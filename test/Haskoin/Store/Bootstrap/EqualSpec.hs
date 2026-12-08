@@ -60,36 +60,39 @@ import Haskoin.Store.Integration.Work (mineHeader)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck
 
+-- | Each test is a group of its own, so that each runs in a process of its
+-- own (@slow-specs@): each writes two databases at every case.
 spec :: Spec
-spec = describe "Haskoin.Store.Bootstrap" . modifyMaxSuccess (const 10) $ do
-  forM_ [btcRegTest, bchRegTest] $ \net ->
+spec = do
+  forM_ [btcRegTest, bchRegTest] $ \net -> describe ("The bootstrap on " <> net.name) $
     it ("builds the database of a store that followed the chain, and takes back what it built, on " <> net.name) $
       property . forAll (chainOf net) $ \blocks ->
         forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
           ioProperty (sameDatabases net 600 blocks end back)
-  it "gives each block of Bitcoin Cash the subsidy of its ticks, where the chain switches to one-minute blocks" $
-    -- the switch at the median time past of any block of the chain, or
-    -- after it; the branch of the reorganisation has blocks two hours
-    -- apart, and switches earlier than the chain that it replaces
-    property . forAll (chainOf bchRegTest) $ \blocks ->
-      forAll (choose (0, length blocks + 2)) $ \k ->
-        forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
-          let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
-           in ioProperty (sameDatabases bchRegTest {fasterBlocksTime = Just time} 7200 blocks end back)
-  it "gives the subsidy that a Bitcoin Cash Node paid, on a regtest chain that it switched" $
-    pendingWith . unwords $
-      [ "no release of Bitcoin Cash Node implements CHIP-2025-03 yet: 29.2.0 has its time and none of its rules.",
-        "With one that does, start it with -upgrade2027activationtime in the past, mine blocks across the",
-        "switch, and compare the subsidy of each block of the store with the subsidy of getblockstats, and",
-        "/blockchain/q/bcperblock with that of the block that the node mines next (a store of that network",
-        "with fasterBlocksTime set to the time given to the node)"
-      ]
-  it "gives the amount of tokens received that the import gives when it passes 2^64 - 1, and after a revert" $
-    once . ioProperty $
-      conjoin <$> sequence [sameDatabases bchRegTest 600 ceilingChain end back | end <- [1, 4, 7], back <- [0, 2, 7]]
+  describe "The bootstrap across the switch of Bitcoin Cash to one-minute blocks" $ do
+    it "gives each block of Bitcoin Cash the subsidy of its ticks, where the chain switches to one-minute blocks" $
+      -- the switch at the median time past of any block of the chain, or
+      -- after it; the branch of the reorganisation has blocks two hours
+      -- apart, and switches earlier than the chain that it replaces
+      property . forAll (chainOf bchRegTest) $ \blocks ->
+        forAll (choose (0, length blocks + 2)) $ \k ->
+          forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
+            let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
+             in ioProperty (sameDatabases bchRegTest {fasterBlocksTime = Just time} 7200 blocks end back)
+    it "gives the subsidy that a Bitcoin Cash Node paid, on a regtest chain that it switched" $
+      pendingWith . unwords $
+        [ "no release of Bitcoin Cash Node implements CHIP-2025-03 yet: 29.2.0 has its time and none of its rules.",
+          "With one that does, start it with -upgrade2027activationtime in the past, mine blocks across the",
+          "switch, and compare the subsidy of each block of the store with the subsidy of getblockstats, and",
+          "/blockchain/q/bcperblock with that of the block that the node mines next (a store of that network",
+          "with fasterBlocksTime set to the time given to the node)"
+        ]
+  describe "The bootstrap of a category whose tokens received pass 2^64 - 1" $
+    it "gives the amount of tokens received that the import gives when it passes 2^64 - 1, and after a revert" $
+      once . ioProperty $
+        conjoin <$> sequence [sameDatabases bchRegTest 600 ceilingChain end back | end <- [1, 4, 7], back <- [0, 2, 7]]
 
 -- | A chain of Bitcoin Cash where the whole supply of a category, 2^63 - 1
 -- tokens, goes from one address to another and back, and comes to the first

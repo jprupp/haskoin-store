@@ -116,6 +116,16 @@ placesSpec join = describe "the spenders" $ do
     -- come from the last output to the first
     (map (.tx) . VS.toList <$> wideJoin join [byOutput output | output <- [39, 38 .. 0]])
       `shouldBe` Right [100 .. 139]
+  it "skips a block of no transaction between two others, and refuses a record that names a height of it" $ do
+    -- block 500 of transactions aa (2 outputs) and bb (1), block 501 of
+    -- none, block 502 of cc (1): the outputs of ranks 0 to 3
+    let gap = RangeBlocks 500 (VS.fromList [0, 2, 2, 3]) (VS.fromList [0, 3, 3, 4])
+        starts = VS.fromList ["aa00000000000001", "bb00000000000002", "cc00000000000003"]
+        at = VS.fromList [TxPlace 81 0, TxPlace 200 2, TxPlace 81 0]
+        gapJoin = fmap (map (.tx) . VS.toList) . join gap 1000 starts at . VS.fromList
+    gapJoin [spend "cc00000000000003" 502 0 700, spend "bb00000000000002" 500 0 701]
+      `shouldBe` Right [none, none, 701, 700]
+    gapJoin [spend "aa00000000000001" 501 0 700] `shouldBe` Left (Stopped 0 (Refused NoTransaction))
   it "gives no spender for a range with no block" $
     (VS.toList <$> join (RangeBlocks 9 (VS.fromList [0]) (VS.fromList [0])) 1000 VS.empty VS.empty VS.empty)
       `shouldBe` Right []

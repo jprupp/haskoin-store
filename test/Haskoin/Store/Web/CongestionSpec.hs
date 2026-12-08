@@ -76,6 +76,25 @@ spec = do
         let c = c0 {ceiling = c0.floor}
          in all ((== c.floor) . (.limit)) (steps c (window c) os)
 
+  describe "the controller of the limit, at the edge of each rule" $ do
+    let c = Control {floor = 1, ceiling = 100, target = 1000}
+        w = (window c) {limit = 50, level = 50, peak = 50}
+    it "cuts when the delay is just over the target and the cores are just busy, and not one short of either" $ do
+      (control c (Observation 1001 90 True 0 0) w).limit `shouldBe` 37
+      (control c (Observation 1001 89 True 0 0) w).limit `shouldBe` 50
+      (control c (Observation 1000 90 True 0 0) w).limit `shouldBe` 50
+    it "cuts again once a whole round trip has passed since the last cut, and not a microsecond before" $ do
+      (control c (Observation 1001 95 True 500 100) w {sinceCut = 400}).limit `shouldBe` 37
+      (control c (Observation 1001 95 True 501 100) w {sinceCut = 400}).limit `shouldBe` 50
+    it "climbs the curve only while the delay is under the target and the cores have room" $ do
+      (control c (Observation 999 89 True 0 500000) w).climbed `shouldBe` 0.5
+      (control c (Observation 999 90 True 0 500000) w).climbed `shouldBe` 0
+      (control c (Observation 1000 89 True 0 500000) w).climbed `shouldBe` 0
+    it "is free to rise one slot under the ceiling with the cores just short of busy, and not at either" $ do
+      rising c (Observation 0 89 True 0 0) w {limit = 99} `shouldBe` True
+      rising c (Observation 0 90 True 0 0) w {limit = 99} `shouldBe` False
+      rising c (Observation 0 89 True 0 0) w {limit = 100} `shouldBe` False
+
   describe "the percentile" $ do
     it "is the value at its rank" $ do
       percentile 90 [1 .. 100] `shouldBe` 90
@@ -125,10 +144,21 @@ spec = do
       held <- evaluate (IntMap.fromList [(i, i) | i <- [1 .. 1_000_000 :: Int]])
       withProbes $ \ps -> do
         _ <- delays ps
-        earlier <- delays ps
         let collectGC n = when (n > (0 :: Int)) (performMajorGC >> collectGC (n - 1))
-        collectGC 20
-        d <- delays ps
+            measure = do
+              earlier <- delays ps
+              collectGC 20
+              d <- delays ps
+              return (earlier, d)
+            -- a machine that stalls the whole program between two
+            -- collections (a starved virtual machine) adds a delay that is
+            -- not the collector's, and spoils a measure: a wrong count of
+            -- the pauses spoils every one of them
+            spoiled (_, d) = d.scheduling >= d.raw `div` 2
+            again n m
+              | n > (1 :: Int) && spoiled m = measure >>= again (n - 1)
+              | otherwise = return m
+        (earlier, d) <- measure >>= again 3
         IntMap.size held `shouldBe` 1_000_000
         d.collected `shouldSatisfy` (> earlier.collected)
         d.raw `shouldSatisfy` (> 5000)

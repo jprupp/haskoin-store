@@ -11,13 +11,14 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
+import Data.List (nub)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
 import Foreign.Ptr (castPtr)
 import Haskoin.Store.Settled.Hex (hex)
 import Haskoin.Store.Settled.Kernel.Route
 import Test.Hspec hiding (Selector)
-import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.Hspec.QuickCheck (prop)
 import System.IO.Unsafe (unsafePerformIO)
 import Test.QuickCheck (Gen, choose, chooseInt, elements, forAll, frequency, ioProperty, vectorOf, (===))
 
@@ -106,47 +107,95 @@ spec = do
     it "gives the bucket of the table, and none past its end or for a bucket that does not exist" $
       map (bucketOf (Table (VS.fromList [1, 0, 5])) 2) [0, 1, 2, 3] `shouldBe` [Just 1, Just 0, Nothing, Nothing]
 
-  modifyMaxSuccess (const 500) . describe "on generated records" $ do
+  describe "on records of every shape of 'routingGrid'" $ do
+    it "routeRecords by ranges gives each bucket the records whose number, times the count of buckets, \
+       \divided by 2^32, is its rank" $
+      [c | c <- routingGrid, uncurry (/=) (byRanges c)] `shouldBe` []
+    it "routeRecords by a table gives each bucket the records whose number the table sends there" $
+      [c | c <- routingGrid, uncurry (/=) (byTable c)] `shouldBe` []
+    it "route gives each full buffer as a whole count of records that fit in the buffer, and leaves the rest \
+       \to drain" $
+      mapM_ (\c -> fullBuffers c >>= \(got, wanted) -> (c, got) `shouldBe` (c, wanted)) routingGrid
+
+  describe "on generated records" $ do
     prop "routeRecords by ranges gives each bucket the records whose number, times the count of buckets, \
          \divided by 2^32, is its rank" $
-      forAll routing $ \(count, capacity, size, records) ->
-        routeRecords Even count capacity size (BS.concat records)
-          === Right
-            [ BS.concat
-                [ record
-                  | record <- records,
-                    (toInteger (numberOf record) * toInteger count) `div` 2 ^ (32 :: Int) == toInteger bucket
-                ]
-              | bucket <- [0 .. count - 1]
-            ]
+      forAll routing (uncurry (===) . byRanges)
     prop "routeRecords by a table gives each bucket the records whose number the table sends there" $
-      forAll routing $ \(count, capacity, size, records) ->
-        -- Number N goes to bucket N modulo the count, in a table of 50
-        let table = VS.fromList [fromIntegral (n `mod` count) | n <- [0 .. 49 :: Int]]
-            numbered =
-              [ BS.pack [0, 0, 0, fromIntegral (numberOf record `mod` 50)] <> BS.drop 4 record
-                | record <- records
-              ]
-         in routeRecords (Table table) count capacity size (BS.concat numbered)
-              === Right
-                [ BS.concat [record | record <- numbered, fromIntegral (BS.index record 3) `mod` count == bucket]
-                  | bucket <- [0 .. count - 1]
-                ]
+      forAll routing (uncurry (===) . byTable)
     prop "route gives each full buffer as a whole count of records that fit in the buffer, and leaves the rest \
          \to drain" $
-      forAll routing $ \(count, capacity, size, records) -> ioProperty $ do
-        given <- newIORef []
-        let note _ _ bytes = modifyIORef' given (bytes :)
-        routed <- withBuckets count capacity $ \buckets -> do
-          routed <- BS.useAsCStringLen (BS.concat records) $ \(bytes, _) ->
-            route Even buckets size (castPtr bytes) (length records) note
-          drain buckets note
-          pure routed
-        sizes <- readIORef given
-        pure
-          ( (routed, all (\bytes -> bytes > 0 && bytes <= capacity && bytes `mod` size == 0) sizes, sum sizes)
-              === (Right (), True, size * length records)
-          )
+      forAll routing (ioProperty . fmap (uncurry (===)) . fullBuffers)
+
+-- | What 'routeRecords' by ranges gives, and the plain partition.
+byRanges :: (Int, Int, Int, [ByteString]) -> (Either RouteError [ByteString], Either RouteError [ByteString])
+byRanges (count, capacity, size, records) =
+  ( routeRecords Even count capacity size (BS.concat records),
+    Right
+      [ BS.concat
+          [ record
+            | record <- records,
+              (toInteger (numberOf record) * toInteger count) `div` 2 ^ (32 :: Int) == toInteger bucket
+          ]
+        | bucket <- [0 .. count - 1]
+      ]
+  )
+
+-- | What 'routeRecords' by a table gives, and the plain partition: number
+-- N goes to bucket N modulo the count, in a table of 50.
+byTable :: (Int, Int, Int, [ByteString]) -> (Either RouteError [ByteString], Either RouteError [ByteString])
+byTable (count, capacity, size, records) =
+  ( routeRecords (Table table) count capacity size (BS.concat numbered),
+    Right
+      [ BS.concat [record | record <- numbered, fromIntegral (BS.index record 3) `mod` count == bucket]
+        | bucket <- [0 .. count - 1]
+      ]
+  )
+  where
+    table = VS.fromList [fromIntegral (n `mod` count) | n <- [0 .. 49 :: Int]]
+    numbered = [BS.pack [0, 0, 0, fromIntegral (numberOf record `mod` 50)] <> BS.drop 4 record | record <- records]
+
+-- | What 'route' and 'drain' give of the buffers: whether it routed, that
+-- every buffer given is a whole count of records that fit in a buffer, and
+-- the bytes of all; and what they must be.
+fullBuffers ::
+  (Int, Int, Int, [ByteString]) ->
+  IO ((Either RouteError (), Bool, Int), (Either RouteError (), Bool, Int))
+fullBuffers (count, capacity, size, records) = do
+  given <- newIORef []
+  let note _ _ bytes = modifyIORef' given (bytes :)
+  routed <- withBuckets count capacity $ \buckets -> do
+    routed <- BS.useAsCStringLen (BS.concat records) $ \(bytes, _) ->
+      route Even buckets size (castPtr bytes) (length records) note
+    drain buckets note
+    pure routed
+  sizes <- readIORef given
+  pure
+    ( (routed, all (\bytes -> bytes > 0 && bytes <= capacity && bytes `mod` size == 0) sizes, sum sizes),
+      (Right (), True, size * length records)
+    )
+
+-- | Every shape that 'routing' draws from, at its edges: one bucket, two,
+-- three and twelve; records of 4, 5 and 40 bytes; buffers of one record,
+-- of one record and all but one byte of another, of five records, and of
+-- five and all but one byte; and no record, one, a buffer's worth, one
+-- more, and 120. The numbers of the records go through 0, 2^32 - 1, the
+-- two sides of each half and third, and others.
+routingGrid :: [(Int, Int, Int, [ByteString])]
+routingGrid =
+  [ (count, capacity, size, take n (records size))
+    | count <- [1, 2, 3, 12],
+      size <- [4, 5, 40],
+      capacity <- [size, 2 * size - 1, 5 * size, 6 * size - 1],
+      n <- nub [0, 1, capacity `div` size, capacity `div` size + 1, 120]
+  ]
+  where
+    records size =
+      [ hex number <> BS.replicate (size - 4) (fromIntegral k)
+        | (k, number) <- zip [0 :: Int ..] (cycle numbers)
+      ]
+    numbers =
+      ["00000000", "ffffffff", "7fffffff", "80000000", "55555555", "55555556", "aaaaaaaa", "aaaaaaab", "12345678"]
 
 -- | The number at the start of a record: its first 4 bytes, most
 -- significant byte first.

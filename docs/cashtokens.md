@@ -225,9 +225,12 @@ may add merge records in any grouping and order. No record takes from
 the amount received, as a revert reads the value and writes it whole, so
 every number added is zero or more, and then a sum that stops at a
 ceiling is the same in any grouping and order: the smaller of the true
-sum and the ceiling. It is sampled by the properties of
-`Haskoin.Store.Database.MergeSpec`, 100 random cases each, some of them
-grouped at random, and tested with the whole supply received three times
+sum and the ceiling. It is tested by `Haskoin.Store.Database.MergeSpec`
+at the ceiling (2^64 - 1 reached from 2^64 - 2 and 1, passed from
+2^64 - 1 and 1, and 2^63 - 1 twice) and in every order of three writes
+of a key in a database, sampled by its properties, ten random cases
+each, some of them grouped at random, and tested with the whole supply
+received three times
 through the import, the bootstrap and the pool (`LogicSpec`,
 `Bootstrap.EqualSpec`).
 

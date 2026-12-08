@@ -28,7 +28,14 @@ import Haskoin.Store.Fleet.XPub (Built (..), cacheBuild, cacheDrop, cacheHave, c
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.XPub (XPubReads (..))
-import Haskoin.Store.XPub.Indexer (Answer (..), IndexerStats (..), Refusal (..), indexerIdle, indexerStats)
+import Haskoin.Store.XPub.Indexer
+  ( Answer (..),
+    IndexerStats (..),
+    Refusal (..),
+    indexerIdle,
+    indexerRest,
+    indexerStats,
+  )
 import Haskoin.Store.XPub.Service (Session (..), xpubAsk, xpubDelete)
 import Haskoin.Network (btcRegTest)
 import Haskoin.Store.Api.Errors (ApiError (..), storeErrors)
@@ -40,7 +47,7 @@ import Data.Text qualified as T
 import Network.HTTP.Types (status400)
 import Warpy (Errors (..))
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
 
 spec :: Spec
@@ -56,11 +63,10 @@ spec = do
   describe "the count of bytes of the cache of xpubs, in a Valkey" $ case usable of
     Left why -> it "is the sum of the sizes of its entries" (pendingWith why)
     Right () -> aroundAll withRedis $ do
-      modifyMaxSuccess (const 10) $
-        it "is the sum of the sizes of its entries, and an eviction keeps the cache within its bounds" $
-          \(conn, fresh) -> property $ forAll (listOf1 arbitrary) $ \steps -> ioProperty $ do
-            keys <- fresh
-            inValkey conn keys.prefix steps
+      it "is the sum of the sizes of its entries, and an eviction keeps the cache within its bounds" $
+        \(conn, fresh) -> property $ forAll (listOf1 arbitrary) $ \steps -> ioProperty $ do
+          keys <- fresh
+          inValkey conn keys.prefix steps
       it "estimates an entry at 1.5 to 2.5 times what Valkey says that its keys take" (`withBed` estimateTest)
       it "caches no entry larger than the whole cache, and drops one that grows past it" (`withBed` tooLargeTest)
       it "tells each store's request for a wallet larger than the whole cache that this server does not serve it" $
@@ -406,6 +412,9 @@ rememberedTest bed = do
   forM_ [bed.a, bed.b] $ \m -> do
     let door = Just m.door
         none = Aside id
+    -- the build that was refused answered before its job let go of its
+    -- lock: the count is taken once the indexer is at rest
+    indexerRest m.indexer
     counted <- (.counts) <$> indexerStats m.indexer
     -- the balances and a page, as a request asks for them
     forM_ [\r -> void (askXPubs door none r [x]), \r -> void (xpubHad door none r x)] $ \reading ->

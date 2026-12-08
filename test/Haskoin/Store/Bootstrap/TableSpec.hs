@@ -34,11 +34,10 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTxHash)
 import System.FilePath ((</>))
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck
 
 spec :: Spec
-spec = describe "Haskoin.Store.Bootstrap.Table" $ modifyMaxSuccess (const 20) $ do
+spec = describe "Haskoin.Store.Bootstrap.Table" $ do
   describe "txTable" $ do
     it "writes the place of each transaction under its id, as the import does" $
       property $

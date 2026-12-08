@@ -41,13 +41,13 @@ import Haskoin.Store.Settled.Scan.RecordCases
 import Haskoin.Store.Settled.Scan.Reference (compactOf, routeOf)
 import Haskoin.Network.Common (VarInt (..))
 import Haskoin.Network.Constants (bch, btc, btcRegTest)
-import Haskoin.Network.Data (Network)
+import Haskoin.Network.Data (Network (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
 import Haskoin.Util (eitherToMaybe)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTx)
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
   ( Gen,
     arbitrary,
@@ -214,18 +214,19 @@ spec = do
           `shouldBe` []
       it "refuses each block that the tests above refuse, as the reference does" $
         [what | (what, asked, _) <- refusals, not (isLeft (referenceRecords btc asked))] `shouldBe` []
-      modifyMaxSuccess (const 300) $ do
-        prop "gives generated blocks with generated undo records the records of the reference, and refuses none" $
-          forAll (madeBlock True) $ \made ->
-            let scanned = kernelRecords btc made.asked
-             in (eitherToMaybe scanned === eitherToMaybe (referenceRecords btc made.asked))
-                  .&&. property (isRight scanned)
-        prop
-          "gives generated blocks whose undo records have any height and any amount the answer of the reference: a \
-          \refusal, or the same records"
-          $
-          forAll (madeBlock False) $ \made ->
-            eitherToMaybe (kernelRecords btc made.asked) === eitherToMaybe (referenceRecords btc made.asked)
+      -- the edges are those of the examples above, the blocks of the node
+      -- damaged at every byte, and the shapes below; these are a few more
+      prop "gives generated blocks with generated undo records the records of the reference, and refuses none" $
+        forAll (madeBlock True) $ \made ->
+          let scanned = kernelRecords btc made.asked
+           in (eitherToMaybe scanned === eitherToMaybe (referenceRecords btc made.asked))
+                .&&. property (isRight scanned)
+      prop
+        "gives generated blocks whose undo records have any height and any amount the answer of the reference: a \
+        \refusal, or the same records"
+        $
+        forAll (madeBlock False) $ \made ->
+          eitherToMaybe (kernelRecords btc made.asked) === eitherToMaybe (referenceRecords btc made.asked)
 
     describe "on damaged undo records, each with the checksum of its damaged bytes" $ do
       it "refuses the undo data of blocks 121, 127 and 204 cut at any byte, as the reference does" $ do
@@ -332,26 +333,39 @@ spec = do
             not (isCut one.expectedTxs cut (kernelRecords btcRegTest one {blockBytes = BS.take cut one.blockBytes}))
           ]
           `shouldBe` []
-      -- The large blocks: any one byte and any change, drawn at random
-      forM_ [126, 130, 131] $ \height -> beforeAll (askedAt height) $ do
-        modifyMaxSuccess (const 300) $
-          it ("gives block " <> show height <> " with one byte changed the answer of the reference") $ \one ->
-            forAll ((,) <$> choose (0, BS.length one.blockBytes - 1) <*> choose (1, 255)) $ \(at, change) ->
-              let damaged = one {blockBytes = changed at change one.blockBytes}
-               in eitherToMaybe (kernelRecords btcRegTest damaged)
-                    === eitherToMaybe (referenceRecords btcRegTest damaged)
-        modifyMaxSuccess (const 300) $
-          it ("refuses block " <> show height <> " cut at a byte: as cut, or for its count") $ \one ->
-            forAll (choose (0, BS.length one.blockBytes - 1)) $ \cut ->
-              isCut one.expectedTxs cut (kernelRecords btcRegTest one {blockBytes = BS.take cut one.blockBytes})
-      modifyMaxSuccess (const 1000) $
-        prop "gives any bytes the answer of the reference" $ \garbage (Positive txCount) ->
-          let asked = alone txCount (BS.pack garbage)
-           in eitherToMaybe (kernelRecords btc asked) === eitherToMaybe (referenceRecords btc asked)
-      modifyMaxSuccess (const 1000) $
-        prop "gives a header and a count followed by any bytes the answer of the reference" $ \garbage ->
-          let asked = alone 1 (block [T.pack (concatMap (printf2 . fromIntegral) (garbage :: [Word8]))])
-           in eitherToMaybe (kernelRecords btc asked) === eitherToMaybe (referenceRecords btc asked)
+      -- The large blocks, whose counts take three bytes: every byte of
+      -- those counts and the bytes beside them changed, and the block cut
+      -- inside them and at its end; and a few bytes anywhere, at random
+      forM_ largeCounts $ \(height, counts) -> beforeAll (askedAt height) $ do
+        it ("gives block " <> show height <> " with a byte of a count of three bytes changed the answer of the \
+            \reference") $ \one ->
+          [ (at, change)
+            | at <- countBytes counts one,
+              change <- [0x01, 0x80, 0xff],
+              let damaged = one {blockBytes = changed at change one.blockBytes},
+              eitherToMaybe (kernelRecords btcRegTest damaged) /= eitherToMaybe (referenceRecords btcRegTest damaged)
+          ]
+            `shouldBe` []
+        it ("refuses block " <> show height <> " cut inside a count of three bytes or at its end, as cut") $ \one ->
+          [ cut
+            | cut <- countBytes counts one <> [BS.length one.blockBytes - 1],
+              not (isCut one.expectedTxs cut (kernelRecords btcRegTest one {blockBytes = BS.take cut one.blockBytes}))
+          ]
+            `shouldBe` []
+        it ("gives block " <> show height <> " with one byte changed the answer of the reference") $ \one ->
+          forAll ((,) <$> choose (0, BS.length one.blockBytes - 1) <*> choose (1, 255)) $ \(at, change) ->
+            let damaged = one {blockBytes = changed at change one.blockBytes}
+             in eitherToMaybe (kernelRecords btcRegTest damaged)
+                  === eitherToMaybe (referenceRecords btcRegTest damaged)
+        it ("refuses block " <> show height <> " cut at a byte: as cut, or for its count") $ \one ->
+          forAll (choose (0, BS.length one.blockBytes - 1)) $ \cut ->
+            isCut one.expectedTxs cut (kernelRecords btcRegTest one {blockBytes = BS.take cut one.blockBytes})
+      prop "gives any bytes the answer of the reference" $ \garbage (Positive txCount) ->
+        let asked = alone txCount (BS.pack garbage)
+         in eitherToMaybe (kernelRecords btc asked) === eitherToMaybe (referenceRecords btc asked)
+      prop "gives a header and a count followed by any bytes the answer of the reference" $ \garbage ->
+        let asked = alone 1 (block [T.pack (concatMap (printf2 . fromIntegral) (garbage :: [Word8]))])
+         in eitherToMaybe (kernelRecords btc asked) === eitherToMaybe (referenceRecords btc asked)
 
   describe "withRecordScans" $ do
     it
@@ -427,37 +441,62 @@ spec = do
 
   describe "compactAddress" $ do
     compactsOfExamples (compactAddress . addressKinds)
-    modifyMaxSuccess (const 3000) $ do
-      prop
-        "answers as haskoin-core on Bitcoin, on scripts of every kind and on scripts that are one byte away from one"
-        $
-        forAll anyScript $ \script ->
-          counterexample (show (BS.unpack script)) $
-            compactAddress (addressKinds btc) script === compactOf btc script
-      prop "answers as haskoin-core on Bitcoin Cash, on scripts of every kind, with and without a token prefix" $
-        forAll (anyScript >>= withToken) $ \script ->
-          counterexample (show (BS.unpack script)) $
-            compactAddress (addressKinds bch) script === compactOf bch script
+    it "answers as haskoin-core on Bitcoin, on every script one step away from one of every kind" $
+      [script | script <- nearScripts, compactAddress (addressKinds btc) script /= compactOf btc script]
+        `shouldBe` []
+    it "answers as haskoin-core on Bitcoin Cash, on every script one step away from one of every kind, and with \
+       \token prefixes" $
+      [ script
+        | script <- nearScripts <> tokenScripts,
+          compactAddress (addressKinds bch) script /= compactOf bch script
+      ]
+        `shouldBe` []
+    prop
+      "answers as haskoin-core on Bitcoin, on scripts of every kind and on scripts that are one byte away from one"
+      $
+      forAll anyScript $ \script ->
+        counterexample (show (BS.unpack script)) $
+          compactAddress (addressKinds btc) script === compactOf btc script
+    prop "answers as haskoin-core on Bitcoin Cash, on scripts of every kind, with and without a token prefix" $
+      forAll (anyScript >>= withToken) $ \script ->
+        counterexample (show (BS.unpack script)) $
+          compactAddress (addressKinds bch) script === compactOf bch script
 
   describe "addressRoute" $ do
     forM_ routeExamples $ \(what, network, compact, route) ->
       it ("gives " <> what) $ addressRoute (addressKinds network) compact `shouldBe` route
-    modifyMaxSuccess (const 1000) $ do
-      prop
-        "gives the route of the table of the classes on Bitcoin and on Bitcoin Cash, to the compact address of any \
-        \script"
-        $
-        forAll anyScript $ \script ->
-          counterexample (show (BS.unpack script)) $
-            let compacts = [(network, compact) | network <- [btc, bch], Just compact <- [compactOf network script]]
-             in [addressRoute (addressKinds network) compact | (network, compact) <- compacts]
-                  === [routeOf network compact | (network, compact) <- compacts]
-      prop "gives sorted compact addresses routes that never fall, on Bitcoin and on Bitcoin Cash" $
-        forAll (vectorOf 50 (anyScript >>= withToken)) $ \scripts ->
-          let rising network =
-                isSorted (map (addressRoute (addressKinds network)) (sort (concatMap (compactsOn network) scripts)))
-              compactsOn network script = [compact | Just compact <- [compactAddress (addressKinds network) script]]
-           in rising btc .&&. rising bch
+    it "gives the route of the table of the classes to the compact address of every script one step away from one \
+       \of every kind, on both chains" $
+      [ (network.name, compact)
+        | network <- [btc, bch],
+          script <- nearScripts <> tokenScripts,
+          Just compact <- [compactOf network script],
+          addressRoute (addressKinds network) compact /= routeOf network compact
+      ]
+        `shouldBe` []
+    it "gives the sorted compact addresses of all those scripts routes that never fall, on both chains" $
+      [ network.name
+        | network <- [btc, bch],
+          let compacts =
+                [c | script <- nearScripts <> tokenScripts, Just c <- [compactAddress (addressKinds network) script]],
+          not (isSorted (map (addressRoute (addressKinds network)) (sort compacts)))
+      ]
+        `shouldBe` []
+    prop
+      "gives the route of the table of the classes on Bitcoin and on Bitcoin Cash, to the compact address of any \
+      \script"
+      $
+      forAll anyScript $ \script ->
+        counterexample (show (BS.unpack script)) $
+          let compacts = [(network, compact) | network <- [btc, bch], Just compact <- [compactOf network script]]
+           in [addressRoute (addressKinds network) compact | (network, compact) <- compacts]
+                === [routeOf network compact | (network, compact) <- compacts]
+    prop "gives sorted compact addresses routes that never fall, on Bitcoin and on Bitcoin Cash" $
+      forAll (vectorOf 50 (anyScript >>= withToken)) $ \scripts ->
+        let rising network =
+              isSorted (map (addressRoute (addressKinds network)) (sort (concatMap (compactsOn network) scripts)))
+            compactsOn network script = [compact | Just compact <- [compactAddress (addressKinds network) script]]
+         in rising btc .&&. rising bch
 
 -- | The bytes of an array of records, as the kernel wrote them.
 bytesOf :: (VS.Storable a) => VS.Vector a -> ByteString
@@ -618,6 +657,83 @@ routeExamples =
 -- | Whether numbers never fall.
 isSorted :: [Word32] -> Bool
 isSorted numbers = and (zipWith (<=) numbers (drop 1 numbers))
+
+-- | The large blocks of the regtest node, with the three bytes that start
+-- each of their counts that takes three: 302 outputs (@fd2e01@) and a
+-- script of 301 bytes (@fd2d01@) in block 126, 280 inputs (@fd1801@) in
+-- block 130, and 256 transactions (@fd0001@) in block 131.
+largeCounts :: [(Int, [ByteString])]
+largeCounts =
+  [ (126, [BS.pack [0xfd, 0x2e, 0x01], BS.pack [0xfd, 0x2d, 0x01]]),
+    (130, [BS.pack [0xfd, 0x18, 0x01]]),
+    (131, [BS.pack [0xfd, 0x00, 0x01]])
+  ]
+
+-- | The places of the bytes of each of these counts in a block, after its
+-- header, and of a byte on each side: where the first such bytes are.
+countBytes :: [ByteString] -> Asked -> [Int]
+countBytes counts one =
+  [ at
+    | count <- counts,
+      let (ahead, from) = BS.breakSubstring count (BS.drop 80 one.blockBytes),
+      not (BS.null from),
+      let start = 80 + BS.length ahead,
+      at <- [start - 1 .. start + 3]
+  ]
+
+-- | Every script one step away from a script of each kind that has an
+-- address on Bitcoin or on Bitcoin Cash ('withAddress'): itself, each byte
+-- changed in its low bit, its high bit or all bits, each byte taken off,
+-- a byte of zeros or of ones put in at each place; and a witness program
+-- of every size from 0 to 75 bytes after each byte that pushes a small
+-- number or is beside one. What 'nearly' draws from at random.
+nearScripts :: [ByteString]
+nearScripts =
+  concatMap near kinds
+    <> [ BS.pack [version, fromIntegral size] <> BS.pack (take size (cycle [1 .. 255]))
+         | version <- [0x00, 0x4f, 0x50, 0x51, 0x52, 0x60, 0x61],
+           size <- [0 .. 75]
+       ]
+  where
+    hash n = BS.pack (take n [0x11 ..])
+    program version pushed = BS.pack [version, fromIntegral (BS.length pushed)] <> pushed
+    kinds =
+      [ BS.pack [0x76, 0xa9, 20] <> hash 20 <> BS.pack [0x88, 0xac],
+        BS.pack [0xa9, 20] <> hash 20 <> BS.singleton 0x87,
+        BS.pack [0xaa, 32] <> hash 32 <> BS.singleton 0x87,
+        program 0x00 (hash 20),
+        program 0x00 (hash 32),
+        BS.pack [0x51, 0x02, 0x4e, 0x73]
+      ]
+        <> [program version (hash size) | version <- [0x51 .. 0x60], size <- [2, 32, 40]]
+    near script =
+      script
+        : [changed at change script | at <- [0 .. BS.length script - 1], change <- [0x01, 0x80, 0xff]]
+        <> [BS.take at script <> BS.drop (at + 1) script | at <- [0 .. BS.length script - 1]]
+        <> [ BS.take at script <> BS.singleton byte <> BS.drop at script
+             | at <- [0 .. BS.length script],
+               byte <- [0x00, 0xff]
+           ]
+
+-- | The scripts of each kind of 'nearScripts' after each token prefix that
+-- 'withToken' draws from: flags of an amount, of none, or of a wrong kind,
+-- and an amount of 1, 0 or 252.
+tokenScripts :: [ByteString]
+tokenScripts =
+  [ BS.singleton 0xef <> BS.replicate 32 0x22 <> BS.pack [flags, amount] <> script
+    | script <- take 6 nearScripts',
+      flags <- [0x10, 0x00, 0x80],
+      amount <- [1, 0, 252]
+  ]
+  where
+    nearScripts' =
+      [ BS.pack [0x76, 0xa9, 20] <> BS.replicate 20 0x11 <> BS.pack [0x88, 0xac],
+        BS.pack [0xa9, 20] <> BS.replicate 20 0x11 <> BS.singleton 0x87,
+        BS.pack [0xaa, 32] <> BS.replicate 32 0x11 <> BS.singleton 0x87,
+        BS.pack [0x00, 20] <> BS.replicate 20 0x11,
+        BS.pack [0x51, 32] <> BS.replicate 32 0x11,
+        BS.pack [0x6a, 1, 1]
+      ]
 
 -- | A script, or the same script after a token prefix of Bitcoin Cash: a
 -- category and flags that say there is an amount, sometimes wrong.

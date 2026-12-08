@@ -4,7 +4,8 @@
 -- that the node reserves. The block index of the node is a folder made
 -- here: a manifest and a log, whose size a test changes to stand for a
 -- flush, and whose manifest it renames to stand for a start of the node.
--- What the real nodes do is in "Haskoin.Store.Node.WatchNodeSpec".
+-- What a real node does is in "Haskoin.Store.SharedNodeSpec", whose node
+-- killed with @SIGKILL@ has a watch beside its store.
 --
 -- The layouts of a node started again after an unclean stop, written
 -- over the leftovers of its past instance, are made with the test writer
@@ -55,8 +56,7 @@ import Haskoin.Store.Settled.RegtestData
 import System.Directory (createDirectory, removeFile, renameFile)
 import System.FilePath ((</>))
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess)
-import Test.QuickCheck (choose, counterexample, elements, forAll, ioProperty, shuffle, vectorOf)
+import Test.QuickCheck (choose, conjoin, counterexample, elements, forAll, ioProperty, once, shuffle, vectorOf)
 import Text.Printf (printf)
 
 spec :: Spec
@@ -273,7 +273,7 @@ findSpec = describe "locate" $ do
       answers `shouldBe` [Left NotWritten]
 
 growSpec :: Spec
-growSpec = describe "a folder that the node writes" $ modifyMaxSuccess (const 25) $ do
+growSpec = describe "a folder that the node writes" $ do
   truth <- runIO loadTruth
   files <- runIO loadFiles
   let undone = Map.keys truth.undo
@@ -294,9 +294,14 @@ growSpec = describe "a folder that the node writes" $ modifyMaxSuccess (const 25
         let wrongLate = [h | (h, Right l) <- zip rest late, Just l.block /= Map.lookup h truth.blocks]
         pure . counterexample (show (wrong, wrongLate, [(h, a) | (h, a) <- zip rest late, isLeft a])) $
           wrong == [] && wrongLate == [] && length gave + length [() | Right _ <- late] == length hashes
+  -- every part of the last record that a cut may end in: the end of the
+  -- record before, its frame, its header, its transactions, and all of it
   it "stops before a record cut at any byte of the last block file, with or without the zeros after it" $ do
     let file4 = blockFileOf files 4
-    forAll ((,) <$> choose (0, file4.recordsEnd) <*> elements [False, True]) $ \(cut, zeros) ->
+        lastBlock = last file4.blocks
+        ends = [lastBlock.offset + d | d <- [-8, -5, -1, 0, 40, 79, 80]] <> [lastBlock.offset + lastBlock.size - 1]
+        cuts = [(cut, zeros) | cut <- ends <> [file4.recordsEnd], zeros <- [False, True]]
+    once . conjoin . flip map cuts $ \(cut, zeros) ->
       ioProperty . withWatched $ \dir folder -> do
         let path = dir </> "blk00004.dat"
         bytes <- B.readFile path
@@ -317,7 +322,9 @@ growSpec = describe "a folder that the node writes" $ modifyMaxSuccess (const 25
     let undo4 = case drop 4 files.undoFiles of
           f : _ -> f
           [] -> error "no undo file 4"
-    forAll (choose (0, undo4.recordsEnd)) $ \cut ->
+        lastUndo = last undo4.records
+        ends = [lastUndo.offset + d | d <- [-8, -1, 0, lastUndo.size, lastUndo.size + 31, lastUndo.size + 32]]
+    once . conjoin . flip map ends $ \cut ->
       ioProperty . withWatched $ \dir folder -> do
         let path = dir </> "rev00004.dat"
         bytes <- B.readFile path
@@ -344,10 +351,13 @@ placeSpec = describe "checkBlockAt and checkUndoAt" $ do
         (isRight <$> checkBlockAt folder hash place) `shouldReturn` True
       forM_ (Map.toList truth.undo) $ \(hash, place) ->
         checkUndoAt folder (parents Map.! hash) place `shouldReturn` Right ()
-  modifyMaxSuccess (const 40) $
-    it "name a changed byte of a header, of a frame or of an undo record" $ do
+  it "name a changed byte of a header, of a frame or of an undo record" $ do
       let parents = Map.fromList [(hashOf b.hash, maybe (hashOf b.hash) hashOf b.previous) | b <- chain]
-      forAll ((,,) <$> elements (Map.toList truth.blocks) <*> choose (-8, 79) <*> elements (Map.toList truth.undo)) $
+          -- the first and last bytes of the frame and of the header, and
+          -- one in each, of the first block and undo record and of the last
+          ends xs = take 1 xs <> take 1 (reverse xs)
+          placed = zip (ends (Map.toList truth.blocks)) (ends (Map.toList truth.undo))
+      once . conjoin . flip map [(b, at, u) | (b, u) <- placed, at <- [-8, -5, -1, 0, 40, 79]] $
         \((hash, place), at, (undoHash, undoPlace)) -> ioProperty . withWatched $ \dir folder -> do
           changeByte (dir </> printf "blk%05d.dat" place.file) (place.offset + at)
           block <- checkBlockAt folder hash place
@@ -555,18 +565,25 @@ siblingsSpec = describe "blocks of one parent of the same shape" $ do
         same <- (==) <$> traverse (undoBytesAt dir) first.undo <*> traverse (undoBytesAt dir) own.undo
         same `shouldBe` True
       _ -> fail "not two siblings"
-  modifyMaxSuccess (const 30) $
-    it "each get an undo record of their own bytes, whatever their number, coins and order in the file" $
-      forAll drawn $ \(spent, order) ->
-        ioProperty . withSiblings spent $ \dir folder watch made -> do
-          let asked = map (made !!) order
-          (_, answers) <- follow folder watch (map fst asked)
-          got <- forM answers $ \case
-            Right l -> traverse (undoBytesAt dir) l.undo
-            Left notYet -> fail (show notYet)
-          own <- forM asked $ \(_, val) -> traverse (undoBytesAt dir) val.undo
-          pure (counterexample (show (spent, order)) (got == own))
+  it "each get an undo record of their own bytes, whatever their number, coins and order in the file" $
+    forAll drawn ownUndo
+  -- the edges: all twins, as many siblings as can be, asked in the order
+  -- of the file and against it, and twins beside one of their own
+  it "each get an undo record of their own bytes, all twins, five, and twins beside another" $
+    once . conjoin $
+      map
+        ownUndo
+        [([0, 0, 0], [2, 1, 0]), ([0, 1, 2, 3, 0], [4, 3, 2, 1, 0]), ([3, 3], [0, 1]), ([1, 2, 1], [1, 0, 2])]
   where
+    ownUndo (spent, order) =
+      ioProperty . withSiblings spent $ \dir folder watch made -> do
+        let asked = map (made !!) order
+        (_, answers) <- follow folder watch (map fst asked)
+        got <- forM answers $ \case
+          Right l -> traverse (undoBytesAt dir) l.undo
+          Left notYet -> fail (show notYet)
+        own <- forM asked $ \(_, val) -> traverse (undoBytesAt dir) val.undo
+        pure (counterexample (show (spent, order)) (got == own))
     -- the output that each sibling spends, in the order of the file, and
     -- the order in which they are asked for
     drawn = do

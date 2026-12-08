@@ -17,10 +17,11 @@
 -- files, as it follows a node in production.
 --
 -- The node runs in a container of podman-test ("Test.Podman"), whose bridge
--- joins its RPC and peer-to-peer ports to Unix sockets of its pod: the
--- tests and the store call the RPC through one, with the client of
--- haskoin-core ("Haskoin.Bitcoind.Rpc"). Neither node listens on a socket
--- itself for its RPC.
+-- joins its RPC port to a Unix socket of its pod: the tests and the store
+-- call the RPC through it, with the client of haskoin-core
+-- ("Haskoin.Bitcoind.Rpc"). Neither node listens on a socket itself for
+-- its RPC. No node of the tests takes part in the peer-to-peer network
+-- ('quietNetwork').
 --
 -- Only RPC calls that both nodes have are used. Bitcoin Cash Node has no
 -- @generateblock@, so the reorganisation test is built on coinbase maturity
@@ -30,6 +31,7 @@ module Haskoin.Store.Integration.Node
     Node (..),
     nodeContainer,
     nodeContainerAt,
+    quietNetwork,
     nodePod,
     nodeOf,
     nodeAt,
@@ -116,9 +118,6 @@ data Node = Node
     rpcSocket :: !FilePath,
     -- | the RPC of the node as the store reaches it: 'url' and 'rpcSocket'
     rpcConfig :: !RpcConfig,
-    -- | the peer of the store: the Unix socket of the peer-to-peer
-    -- interface, as @unix:PATH@
-    peer :: !String,
     -- | where the node publishes what it takes over ZeroMQ, as the
     -- address that a subscriber is given: @ipc:\/\/PATH@
     zmq :: !String,
@@ -139,7 +138,6 @@ nodeOf = nodeAt 0
 nodeAt :: Int -> NodeKind -> Pod -> IO Node
 nodeAt i kind p = do
   rpcSocket <- socketOf ("rpc" <> suffix i)
-  p2pSocket <- socketOf ("p2p" <> suffix i)
   zmqSocket <- socketOf ("zmq" <> suffix i)
   return
     Node
@@ -151,7 +149,6 @@ nodeAt i kind p = do
             { endpoint = UnixEndpoint rpcSocket,
               credentials = UserPassword "store" (password "store")
             },
-        peer = "unix:" <> p2pSocket,
         zmq = "ipc://" <> zmqSocket,
         zmqSocket,
         blocks = takeDirectory rpcSocket </> dataFolder i </> "regtest" </> "blocks"
@@ -243,21 +240,17 @@ dataFolder i = "chain" <> suffix i
 -- read the block files, which the node writes readable by their owner
 -- alone. A container of a pod cannot be given @--userns=keep-id@, which
 -- would map the image's user to the tests' user.
--- Its RPC and peer-to-peer ports are bridged to the sockets @rpc@ and
--- @p2p@ of its pod: neither node listens on a Unix socket for those. It
--- publishes over ZeroMQ on the socket @zmq@ of its pod, which it makes
--- itself.
---
--- Every peer is whitelisted, so that the store may ask for the mempool and
--- gets transactions relayed without delay.
+-- Its RPC port is bridged to the socket @rpc@ of its pod: neither node
+-- listens on a Unix socket for it. It publishes over ZeroMQ on the socket
+-- @zmq@ of its pod, which it makes itself. It has no peers and asks the
+-- router for no port ('quietNetwork').
 nodeContainer :: NodeKind -> ContainerSpec
 nodeContainer = nodeContainerAt 0
 
 -- | Node number @i@ of a pod of several nodes, as 'nodeContainer' is the
--- first: the containers of a pod share its network, so each listens on
--- ports of its own, ten above those of the one before, with endpoints
--- @rpcI@ and @p2pI@ (no number for the first). Add
--- @-addnode=127.0.0.1:18444@ to its command for the first as a peer.
+-- first: the containers of a pod share its network, so each listens on an
+-- RPC port of its own, ten above that of the one before, with the
+-- endpoint @rpcI@ (no number for the first).
 nodeContainerAt :: Int -> NodeKind -> ContainerSpec
 nodeContainerAt i kind =
   ( container
@@ -287,11 +280,7 @@ nodeContainerAt i kind =
           "-rpcpassword=test",
           "-rpcbind=0.0.0.0",
           "-rpcallowip=0.0.0.0/0",
-          "-bind=0.0.0.0",
-          "-port=" <> show p2pPort,
           "-rpcport=" <> show rpcPort,
-          "-listen=1",
-          "-whitelist=0.0.0.0/0",
           "-txindex=1",
           "-fallbackfee=0.0002",
           "-dbcache=16",
@@ -310,6 +299,7 @@ nodeContainerAt i kind =
           "-zmqpubhashtx=" <> zmqAddress,
           "-zmqpubhashblock=" <> zmqAddress
         ]
+          <> map ('-' :) (quietNetwork kind)
           <> storeAccess kind
           <> case kind of
             -- releases of Bitcoin Cash Node stop serving RPC some months
@@ -323,14 +313,12 @@ nodeContainerAt i kind =
             BitcoinCore -> ["-zmqpubsequence=" <> zmqAddress],
       endpoints =
         [ Bridged ("rpc" <> suffix i) rpcPort,
-          Bridged ("p2p" <> suffix i) p2pPort,
           Native ("zmq" <> suffix i)
         ]
     }
   where
     dataDir = socketFolder </> dataFolder i
     rpcPort = 18443 + 10 * i
-    p2pPort = 18444 + 10 * i
     -- The two nodes write a Unix socket differently. Bitcoin Core 32
     -- takes @ipc:\/\/@ for a port that it cannot read, and does not
     -- start: a node of a server did not, for 25 minutes, while these
@@ -338,6 +326,30 @@ nodeContainerAt i kind =
     zmqAddress = case kind of
       BitcoinCore -> "unix:" <> socketInside ("zmq" <> suffix i)
       BitcoinCashNode -> "ipc://" <> socketInside ("zmq" <> suffix i)
+
+-- | The settings that keep a node of the tests off the networks of the
+-- machine, as lines of a @bitcoin.conf@ (or options, with a dash before
+-- each): every node that a test starts is given them, here and in
+-- "Haskoin.Store.StartSpec".
+--
+-- A node that listens for peers asks the router of the machine to open
+-- its port to the Internet, by NAT-PMP and PCP (@-natpmp@, on by default
+-- in Bitcoin Core 32) and on Bitcoin Cash Node by UPnP too, and a router
+-- that grants such mappings makes the port of a test reachable from
+-- anywhere, whatever the firewall says: the router of the owner's home
+-- mapped port 18444 to the machine at every run of the suite. So no node
+-- listens for peers (no test connects one to another, and the store has
+-- none), and the mapping and Tor's onion service are off as well, so that
+-- a node that one day listens still opens nothing. Each name is one that
+-- @bitcoind -help@ of the pinned node knows (the units of the pod, in
+-- @containers\/pod\/@, have the same list): a name that a node does not
+-- know makes it refuse to start.
+quietNetwork :: NodeKind -> [String]
+quietNetwork kind =
+  ["listen=0", "listenonion=0", "natpmp=0"] <> case kind of
+    BitcoinCore -> []
+    -- Bitcoin Core 32 has no UPnP
+    BitcoinCashNode -> ["upnp=0"]
 
 -- | The users of the RPC of a node of the tests, besides @test@, which the
 -- tests call as and which may call any method:

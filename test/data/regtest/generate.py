@@ -347,6 +347,10 @@ class Node:
         self.datadir, self.port = datadir, free_port()
         command = [bitcoind, "-regtest", f"-datadir={datadir}", f"-rpcport={self.port}"]
         command += ["-listen=0", "-connect=0", "-dnsseed=0", "-fixedseeds=0", "-disablewallet"]
+        # no port asked of the router (NAT-PMP, PCP) and no onion service,
+        # as every node of the tests ('quietNetwork' of the integration
+        # tests): -listen=0 turns them off too, and these say it
+        command += ["-natpmp=0", "-listenonion=0"]
         command += ["-server=1", "-printtoconsole=0", *options]
         self.process = subprocess.Popen(command)
         try:

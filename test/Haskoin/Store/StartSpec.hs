@@ -9,13 +9,20 @@
 -- The start of a store ("Haskoin.Store.Start"): the user's node found
 -- where its @bitcoin-cli@ finds it, the Redis on the default port, two
 -- stores on one folder, and the refusals when no node or no Redis runs.
--- Each example has a home of its own, so that the machine's own node and
--- Redis are never found: the user's node of an example runs in a
--- container of podman-test, with its data directory, its configuration
--- and its ZeroMQ sockets at the same paths inside as on this machine, and
--- its RPC published on a port of @127.0.0.1@, as a node installed on the
--- machine has them. The Redis of an example is looked for on a port of
--- its own.
+-- Each example has a home that is not the user's, so that the machine's
+-- own node and Redis are never found: the user's node of an example runs
+-- in a container of podman-test, with its data directory, its
+-- configuration and its ZeroMQ sockets at the same paths inside as on
+-- this machine, and its RPC published on a port of @127.0.0.1@, as a node
+-- installed on the machine has them. The Redis of an example is looked
+-- for on a port of its own.
+--
+-- The examples whose node has the same configuration share it: one node
+-- of each kind with its index of coin statistics and its topics at one
+-- socket ('sharedNode'), each example with a store folder of its own
+-- beside it, in any order. A node of another configuration (no ZeroMQ,
+-- topics at two addresses, a node still in its initial download) is the
+-- example's own.
 --
 -- The decisions themselves are tested whole, without Podman, in
 -- "Haskoin.Store.ResolveSpec".
@@ -85,6 +92,8 @@ import Haskoin.Bitcoind.Rpc (NodeKind (..), RpcConfig, call, describeRpcError, r
 import Haskoin.Store (Store (..), StoreConfig (..), withStore)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Image (bchnImage, coreImage, podmanReady)
+import Haskoin.Store.Integration.Node (quietNetwork)
+import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Integration.Temp (withSocketDirectory)
 import Haskoin.Store.Integration.Wait (holdsWithin)
@@ -145,26 +154,26 @@ spec = do
 
 everything :: Spec
 everything = do
-  -- each in a group of its own, so that each runs in a process of its own
-  -- (@slow-specs@)
-  forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
-    describe ("the user's " <> show kind) $
-      it "is found where bitcoin-cli finds it, decides the network, and is followed" (found kind)
+  -- each group runs in a process of its own (@slow-specs@); the examples
+  -- of a shared node one after the other, in one process
+  describe "the user's BitcoinCore with its index of coin statistics" $ aroundAll (sharedNode BitcoinCore) $ do
+    it "is found where bitcoin-cli finds it, decides the network, and is followed" (found BitcoinCore)
+    it "builds the database of an empty store by the bootstrap, as a store that followed from the genesis block" $
+      bootstrapped BitcoinCore
+    it "is followed on from a store whose database has data, block by block, however far behind it is" hasData
+    it "refuses a database of an older version untouched, and with --replace-old-database builds it again" $
+      olderDatabase
+  describe "the user's BitcoinCashNode with its index of coin statistics" $ aroundAll (sharedNode BitcoinCashNode) $ do
+    it "is found where bitcoin-cli finds it, decides the network, and is followed" (found BitcoinCashNode)
+    it "builds the database of an empty store by the bootstrap, as a store that followed from the genesis block" $
+      bootstrapped BitcoinCashNode
+    it "takes the Redis on the default port, or refuses to start when none answers there" defaultRedis
   describe "the user's node without ZeroMQ" $
     it "is refused, with the lines to add to its configuration" noZmq
   describe "the user's node with its topics on two addresses" $
     it "is followed at both" twoAddresses
-  describe "the user's node and the Redis on the default port" $
-    it "takes that Redis, or refuses to start when none answers there" defaultRedis
   describe "an empty store of a node in its initial download" $
     it "waits for the node's initial download, says so on /health, and then follows" waitsForDownload
-  forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
-    describe ("an empty store of the user's " <> show kind <> " with its index of coin statistics") $
-      it "builds its database by the bootstrap, as a store that followed from the genesis block" (bootstrapped kind)
-  describe "a store whose database has data" $
-    it "follows on from it, block by block, however far behind its node is" hasData
-  describe "a store whose database is of an older version" $
-    it "refuses it untouched, and with --replace-old-database builds it again from the node's files" olderDatabase
 
 -------------------------------------------------------------------------------
 -- Nothing to follow
@@ -186,25 +195,24 @@ nothingRuns = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort $ \red
 -- The user's node
 -------------------------------------------------------------------------------
 
-found :: NodeKind -> IO ()
-found kind = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNode dir kind (allAt kind (dir </> "z" </> "zmq.sock")) $ \rpc ->
-    withValkey $ \url -> do
-      let cfg = (startConfig logger dir 1) {redisUrl = Just (T.pack url)}
-          net = regtestOf kind
-          folder = dir </> "store" </> net.name
-      withStart cfg $ \started -> do
-        -- no --net: the node decides
-        started.network.name `shouldBe` net.name
-        started.folder `shouldBe` folder
-        started.follow.zmq `shouldBe` Nothing
-        started.follow.blocks `shouldBe` Just (dir </> "home" </> ".bitcoin" </> "regtest" </> "blocks")
-        -- a second store on the folder stops before it looks for Redis
-        second <- try (withStart cfg (\_ -> return ()))
-        either (\(StoreLocked d) -> d) (const "started") second `shouldBe` folder
-        follows logger net started
-        _ <- mine rpc net
-        return ()
+found :: NodeKind -> Shared -> IO ()
+found kind (Shared dir rpc) = withTestLog $ \logger _ ->
+  withValkey $ \url -> do
+    let cfg = (startConfigIn logger dir "found" 1) {redisUrl = Just (T.pack url)}
+        net = regtestOf kind
+        folder = dir </> "found" </> net.name
+    withStart cfg $ \started -> do
+      -- no --net: the node decides
+      started.network.name `shouldBe` net.name
+      started.folder `shouldBe` folder
+      started.follow.zmq `shouldBe` Nothing
+      started.follow.blocks `shouldBe` Just (dir </> "home" </> ".bitcoin" </> "regtest" </> "blocks")
+      -- a second store on the folder stops before it looks for Redis
+      second <- try (withStart cfg (\_ -> return ()))
+      either (\(StoreLocked d) -> d) (const "started") second `shouldBe` folder
+      follows logger net started
+      _ <- mine rpc net
+      return ()
 
 noZmq :: IO ()
 noZmq = withDir $ \dir -> withTestLog $ \logger _ ->
@@ -230,20 +238,19 @@ twoAddresses = withDir $ \dir -> withTestLog $ \logger _ -> do
 -- | The user's node, found, and a Redis looked for on the default port:
 -- something that answers @+PONG@ there is taken; with nothing there, the
 -- store does not start, and says what to set.
-defaultRedis :: IO ()
-defaultRedis = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNode dir BitcoinCashNode (allAt BitcoinCashNode (dir </> "z" </> "zmq.sock")) $ \_ -> do
-    withFakeRedis $ \redisPort ->
-      withStart (startConfig logger dir redisPort) $ \started -> do
-        started.redis `shouldBe` "redis://127.0.0.1:" <> show redisPort
-        started.network.name `shouldBe` bchRegTest.name
-    withClosedPort $ \redisPort ->
-      try (withStart (startConfig logger dir redisPort) (\_ -> return ())) >>= \case
-        Left (StartupError why) -> do
-          why `shouldSatisfy` T.isInfixOf ("none answers on port " <> T.pack (show redisPort))
-          why `shouldSatisfy` T.isInfixOf "--redis-url (or REDIS_URL)"
-          why `shouldSatisfy` T.isInfixOf podSection
-        Right () -> expectationFailure "The store started with no Redis"
+defaultRedis :: Shared -> IO ()
+defaultRedis (Shared dir _) = withTestLog $ \logger _ -> do
+  withFakeRedis $ \redisPort ->
+    withStart (startConfigIn logger dir "default-redis" redisPort) $ \started -> do
+      started.redis `shouldBe` "redis://127.0.0.1:" <> show redisPort
+      started.network.name `shouldBe` bchRegTest.name
+  withClosedPort $ \redisPort ->
+    try (withStart (startConfigIn logger dir "default-redis" redisPort) (\_ -> return ())) >>= \case
+      Left (StartupError why) -> do
+        why `shouldSatisfy` T.isInfixOf ("none answers on port " <> T.pack (show redisPort))
+        why `shouldSatisfy` T.isInfixOf "--redis-url (or REDIS_URL)"
+        why `shouldSatisfy` T.isInfixOf podSection
+      Right () -> expectationFailure "The store started with no Redis"
 
 -------------------------------------------------------------------------------
 -- An empty store ("Haskoin.Store.Prepare")
@@ -315,25 +322,24 @@ waitsForDownload = withDir $ \dir -> withTestLog $ \logger _ ->
 
 -- | A store that followed its node's short chain, stopped while the node
 -- found 150 blocks more: started again, it catches up block by block.
-hasData :: IO ()
-hasData = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNodeWith dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \rpc ->
-    withValkey $ \url -> do
-      let cfg = (startConfig logger dir 1) {redisUrl = Just (T.pack url)}
-          folder = dir </> "store" </> btcRegTest.name
-      -- a block ends the node's initial download: its genesis block alone
-      -- is too old
-      _ <- mine rpc btcRegTest
-      withStart cfg $ \started -> do
-        prepare (prepareConfig logger started (\_ -> return ()))
-        follows logger btcRegTest started
-      databaseState btcRegTest folder `shouldReturn` HasData
-      tip <- mineMany rpc btcRegTest 150
-      withStart cfg $ \started -> do
-        reports <- newIORef []
-        prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :)))
-        readIORef reports `shouldReturn` []
-        withStore (storeOf logger started) (`waitBest` tip)
+hasData :: Shared -> IO ()
+hasData (Shared dir rpc) = withTestLog $ \logger _ ->
+  withValkey $ \url -> do
+    let cfg = (startConfigIn logger dir "has-data" 1) {redisUrl = Just (T.pack url)}
+        folder = dir </> "has-data" </> btcRegTest.name
+    -- a block ends the node's initial download: its genesis block alone
+    -- is too old
+    _ <- mine rpc btcRegTest
+    withStart cfg $ \started -> do
+      prepare (prepareConfig logger started (\_ -> return ()))
+      follows logger btcRegTest started
+    databaseState btcRegTest folder `shouldReturn` HasData
+    tip <- mineMany rpc btcRegTest 150
+    withStart cfg $ \started -> do
+      reports <- newIORef []
+      prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :)))
+      readIORef reports `shouldReturn` []
+      withStore (storeOf logger started) (`waitBest` tip)
 
 -- | A store whose database a release of an older version wrote: without
 -- @--replace-old-database@ it refuses the database, and no file of it
@@ -342,90 +348,93 @@ hasData = withDir $ \dir -> withTestLog $ \logger _ ->
 -- the preparation (what @\/health@ serves). The old database is made by a
 -- bootstrap of this store, with an older version written over its own and
 -- a key that only it has.
-olderDatabase :: IO ()
-olderDatabase = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNodeWith dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \rpc ->
-    withValkey $ \url -> do
-      let cfg = (startConfig logger dir 1) {redisUrl = Just (T.pack url)}
-          folder = dir </> "store" </> btcRegTest.name
-          db = folder </> "db"
-          old = currentVersion - 1
-          oldKey = C.pack "left by the older version"
-          opened :: (DatabaseReader -> IO a) -> IO a
-          opened = withLayeredReader btcRegTest 32 db Nothing Nothing
-      _ <- mine rpc btcRegTest
-      withStart cfg $ \started -> prepare (prepareConfig logger started (\_ -> return ()))
-      stored <- opened $ \r -> insert r.db VersionKey old >> put r.db oldKey oldKey >> allFamilies r
-      tip <- mineMany rpc btcRegTest 5
-      was <- filesOf folder
-      withStart cfg $ \started ->
-        prepare (prepareConfig logger started (\_ -> return ())) `shouldThrow` \(PrepareFailed why) ->
-          T.pack (versionRefusal False old) == why
-      -- every file as it was, but RocksDB's own log of what it did, LOG,
-      -- which it starts again at each open
-      let kept = filter (not . ("LOG" `isPrefixOf`) . takeFileName . fst)
-      (kept <$> filesOf folder) `shouldReturn` kept was
-      opened allFamilies `shouldReturn` stored
-      withStart cfg $ \started -> do
-        reports <- newIORef []
-        prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :))) {replaceOld = True}
-        said <- readIORef reports
-        map (.phase) said `shouldSatisfy` elem PrepareBootstrap
-        map (.rebuild) said `shouldSatisfy` all (maybe False (T.isInfixOf "--replace-old-database"))
-      storedVersion db `shouldReturn` Just currentVersion
-      opened $ \r -> do
-        (chainRead r).getBestBlock `shouldReturn` Just tip
-        get r.db oldKey `shouldReturn` Nothing
-      doesDirectoryExist (replacedFolder folder) `shouldReturn` False
+olderDatabase :: Shared -> IO ()
+olderDatabase (Shared dir rpc) = withTestLog $ \logger _ ->
+  withValkey $ \url -> do
+    let cfg = (startConfigIn logger dir "older" 1) {redisUrl = Just (T.pack url)}
+        folder = dir </> "older" </> btcRegTest.name
+        db = folder </> "db"
+        old = currentVersion - 1
+        oldKey = C.pack "left by the older version"
+        opened :: (DatabaseReader -> IO a) -> IO a
+        opened = withLayeredReader btcRegTest 32 db Nothing Nothing
+    _ <- mine rpc btcRegTest
+    withStart cfg $ \started -> prepare (prepareConfig logger started (\_ -> return ()))
+    stored <- opened $ \r -> insert r.db VersionKey old >> put r.db oldKey oldKey >> allFamilies r
+    tip <- mineMany rpc btcRegTest 5
+    was <- filesOf folder
+    withStart cfg $ \started ->
+      prepare (prepareConfig logger started (\_ -> return ())) `shouldThrow` \(PrepareFailed why) ->
+        T.pack (versionRefusal False old) == why
+    -- every file as it was, but RocksDB's own log of what it did, LOG,
+    -- which it starts again at each open
+    let kept = filter (not . ("LOG" `isPrefixOf`) . takeFileName . fst)
+    (kept <$> filesOf folder) `shouldReturn` kept was
+    opened allFamilies `shouldReturn` stored
+    withStart cfg $ \started -> do
+      reports <- newIORef []
+      prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :))) {replaceOld = True}
+      said <- readIORef reports
+      map (.phase) said `shouldSatisfy` elem PrepareBootstrap
+      map (.rebuild) said `shouldSatisfy` all (maybe False (T.isInfixOf "--replace-old-database"))
+    storedVersion db `shouldReturn` Just currentVersion
+    opened $ \r -> do
+      (chainRead r).getBestBlock `shouldReturn` Just tip
+      get r.db oldKey `shouldReturn` Nothing
+    doesDirectoryExist (replacedFolder folder) `shouldReturn` False
 
 -- | A store started with no argument in an empty folder, on the user's
--- node with 130 blocks and its index of coin statistics: the bootstrap
--- builds its database to block 130, the node's best block, checked by the
+-- node with its index of coin statistics, which finds 130 blocks first
+-- (on top of what the other examples of the shared node left): the
+-- bootstrap builds its database to the node's best block, checked by the
 -- node. The store then follows the node to its tip, and answers the
 -- blocks, the transactions and the address of the miner as a store that
 -- followed the same node from the genesis block does. Neither adds a file
 -- to the node's folder, or changes one of its block files.
-bootstrapped :: NodeKind -> IO ()
-bootstrapped kind = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNodeWith dir kind ["coinstatsindex=1"] (allAt kind (dir </> "z" </> "zmq.sock")) $ \rpc ->
-    withValkey $ \url -> withValkey $ \genesisUrl -> do
-      let net = regtestOf kind
-      tip <- mineMany rpc net 130
-      let nodeFolder = dir </> "home" </> ".bitcoin" </> "regtest"
-      filesBefore <- filesOf nodeFolder
-      withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started -> do
-        reports <- newIORef []
-        prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :)))
-        said <- readIORef reports
-        map (.phase) said `shouldSatisfy` elem PrepareBootstrap
-        -- each step of the bootstrap is told, in the same phase
-        [st | r <- said, r.phase == PrepareBootstrap, Just st <- [r.step]] `shouldSatisfy` (not . null)
-        databaseState net started.folder `shouldReturn` HasData
-        doesFileExist (bootstrapMarker started.folder) `shouldReturn` False
-        let genesis = (baseConfig net logger (dir </> "genesis-db") genesisUrl) {Manager.follow = Just started.follow}
-            miner = T.unpack (addressText net)
-        withStore (storeOf logger started) $ \built -> do
-          best <- Q.getBestBlock built.db
-          height <- traverse (Q.getBlock built.db) best
-          fmap (fmap (\(d :: BlockData) -> d.height)) height `shouldBe` Just (Just 130)
-        serving logger (storeOf logger started) $ \fromBoot -> serving logger genesis $ \fromGenesis -> do
-          waitBest fromBoot.store tip
-          waitBest fromGenesis.store tip
-          txids <- concat <$> mapM (txidsAt rpc) [0 .. 130]
-          let paths =
-                ["/block/height/" <> show h | h <- [0 .. 130 :: Int]]
-                  <> ["/transaction/" <> t | t <- txids]
-                  <> ["/address/" <> miner <> "/balance", "/address/" <> miner <> "/transactions?limit=200"]
-          forM_ paths $ \path -> do
-            a <- getJSON fromBoot.server path
-            b <- getJSON fromGenesis.server path
-            (path, a) `shouldBe` (path, b)
-            fst a `shouldBe` 200
-        -- the store and its bootstrap wrote nothing in the node's folder
-        filesAfter <- filesOf nodeFolder
-        let new = [f | f@(path, _) <- filesAfter, path `notElem` map fst filesBefore, not (nodeMade path)]
-            changed = [(path, was) | (path, was) <- filesBefore, readOnly path, lookup path filesAfter /= Just was]
-        (new, changed) `shouldBe` ([], [])
+bootstrapped :: NodeKind -> Shared -> IO ()
+bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
+  withValkey $ \url -> withValkey $ \genesisUrl -> do
+    let net = regtestOf kind
+    tip <- mineMany rpc net 130
+    top <-
+      call rpc (rawMethod "getblockcount" []) >>= \case
+        Right (Number n) -> return (round n :: Int)
+        other -> fail ("getblockcount answered " <> show other)
+    let nodeFolder = dir </> "home" </> ".bitcoin" </> "regtest"
+    filesBefore <- filesOf nodeFolder
+    withStart (startConfigIn logger dir "bootstrapped" 1) {redisUrl = Just (T.pack url)} $ \started -> do
+      reports <- newIORef []
+      prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :)))
+      said <- readIORef reports
+      map (.phase) said `shouldSatisfy` elem PrepareBootstrap
+      -- each step of the bootstrap is told, in the same phase
+      [st | r <- said, r.phase == PrepareBootstrap, Just st <- [r.step]] `shouldSatisfy` (not . null)
+      databaseState net started.folder `shouldReturn` HasData
+      doesFileExist (bootstrapMarker started.folder) `shouldReturn` False
+      let genesis = (baseConfig net logger (dir </> "genesis-db") genesisUrl) {Manager.follow = Just started.follow}
+          miner = T.unpack (addressText net)
+      withStore (storeOf logger started) $ \built -> do
+        best <- Q.getBestBlock built.db
+        height <- traverse (Q.getBlock built.db) best
+        fmap (fmap (\(d :: BlockData) -> fromIntegral d.height)) height `shouldBe` Just (Just top)
+      serving logger (storeOf logger started) $ \fromBoot -> serving logger genesis $ \fromGenesis -> do
+        waitBest fromBoot.store tip
+        waitBest fromGenesis.store tip
+        txids <- concat <$> mapM (txidsAt rpc) [0 .. top]
+        let paths =
+              ["/block/height/" <> show h | h <- [0 .. top]]
+                <> ["/transaction/" <> t | t <- txids]
+                <> ["/address/" <> miner <> "/balance", "/address/" <> miner <> "/transactions?limit=200"]
+        forM_ paths $ \path -> do
+          a <- getJSON fromBoot.server path
+          b <- getJSON fromGenesis.server path
+          (path, a) `shouldBe` (path, b)
+          fst a `shouldBe` 200
+      -- the store and its bootstrap wrote nothing in the node's folder
+      filesAfter <- filesOf nodeFolder
+      let new = [f | f@(path, _) <- filesAfter, path `notElem` map fst filesBefore, not (nodeMade path)]
+          changed = [(path, was) | (path, was) <- filesBefore, readOnly path, lookup path filesAfter /= Just was]
+      (new, changed) `shouldBe` ([], [])
   where
     -- what the node writes by itself: its databases, its log and its state
     nodeMade path = any (`isPrefixOf` path) ["blocks/index/", "chainstate/", "indexes/"] || '/' `notElem` path
@@ -548,6 +557,7 @@ withUserNodeWith dir kind extra zmq act = do
                  "dbcache=16",
                  "maxmempool=16"
                ]
+            <> quietNetwork (case kind of BitcoinCore -> Node.BitcoinCore; BitcoinCashNode -> Node.BitcoinCashNode)
             <> ["zmqpub" <> t <> "=" <> scheme <> path | (t, path) <- zmq]
       node =
         ( container
@@ -577,6 +587,17 @@ withUserNodeWith dir kind extra zmq act = do
   where
     insidePort = 18443
 
+-- | A node of the user's that examples share, and the folder of its home.
+data Shared = Shared FilePath RpcConfig
+
+-- | The user's node of a kind with its index of coin statistics and every
+-- topic at one socket, for the examples of a group ('aroundAll'), and the
+-- folder of its home. Each example puts its store in a folder of its own
+-- there, and finds as many blocks as it needs on top of what the node has.
+sharedNode :: NodeKind -> (Shared -> IO ()) -> IO ()
+sharedNode kind go = withDir $ \dir ->
+  withUserNodeWith dir kind ["coinstatsindex=1"] (allAt kind (dir </> "z" </> "zmq.sock")) (go . Shared dir)
+
 -- | The RPC of 'withUserNode', with the credentials of its configuration.
 userRpc :: Int -> RpcConfig
 userRpc port =
@@ -589,13 +610,19 @@ userRpc port =
 -- | A start with nothing given, a home of its own and Redis looked for on
 -- a port given.
 startConfig :: Logger -> FilePath -> Int -> StartConfig
-startConfig logger dir redisPort =
+startConfig logger dir = startConfigIn logger dir "store"
+
+-- | 'startConfig', with the store's folder under a name of the example's
+-- own beside the home: the examples of a shared node have the node's home
+-- and a store each.
+startConfigIn :: Logger -> FilePath -> FilePath -> Int -> StartConfig
+startConfigIn logger dir folder redisPort =
   StartConfig
     { given = noArguments,
       redisUrl = Nothing,
       redisPort,
       environment = Environment {home = Just (dir </> "home"), workingDirectory = dir, platform = Unix},
-      dir = dir </> "store",
+      dir = dir </> folder,
       nodeBlocks = Nothing,
       rpcWait = 1000000,
       logger

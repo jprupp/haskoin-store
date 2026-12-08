@@ -1,11 +1,12 @@
 module Haskoin.Store.Database.Views.ReadersSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.List (nub, sort)
 import Data.Map.Strict qualified as Map
 import Haskoin.Store.Database.Views.Readers
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (Gen, chooseInt, elements, forAll, frequency, listOf, sublistOf, vectorOf)
+import Test.QuickCheck (Gen, chooseInt, forAll, frequency, listOf, sublistOf)
 
 -- | Views of blocks named by small numbers, with snapshots named by
 -- numbers too.
@@ -134,32 +135,31 @@ spec = describe "readers of the views of the database" $ do
       -- once every reader is done and every view let go, all are released
       let end = foldl' run (foldl' run start steps) (replicate (length steps) (Leave 0) <> [Keep []])
       sort end.released `shouldBe` sort end.made
-  prop "lets two requests of one view leave in either order" $
-    forAll (vectorOf 2 (chooseInt (0, 1))) $ \order -> do
+  it "lets two requests of one view leave in either order" $
+    forM_ (mapM (const [0, 1]) [1, 2 :: Int]) $ \order -> do
       let r = foldl' run start ([Take 0, Enter 0, Enter 0, Keep []] <> map Leave order)
       (r.released, concatMap sound [r]) `shouldBe` ([0], [])
 
   -- What Liquid Haskell once proved of one view, as properties of the
   -- functions that the store calls, on a map of one view
   describe "one view" $ do
-    prop "is released when let go only if nobody reads it, and keeps its count otherwise" $
-      forAll view $ \v -> case letGo (const False) (Map.singleton (0 :: Int) v) of
+    it "is released when let go only if nobody reads it, and keeps its count otherwise" $
+      forM_ views $ \v -> case letGo (const False) (Map.singleton (0 :: Int) v) of
         ([s], rest) -> (s, readersOf v, Map.null rest) `shouldBe` (snapshotOf v, 0, True)
         (_, rest) -> Map.map readersOf rest `shouldBe` Map.singleton 0 (readersOf v)
-    prop "counts one reader more for one that enters, unless it is doomed" $
-      forAll view $ \v -> case enter 0 (Map.singleton (0 :: Int) v) of
+    it "counts one reader more for one that enters, unless it is doomed" $
+      forM_ views $ \v -> case enter 0 (Map.singleton (0 :: Int) v) of
         Just (s, m) ->
           (s, isDoomed v, Map.map readersOf m)
             `shouldBe` (snapshotOf v, False, Map.singleton 0 (readersOf v + 1))
         Nothing -> isDoomed v `shouldBe` True
-    prop "counts one reader less for one that leaves, and releases only for the last of a doomed view" $
-      forAll view $ \v -> case leave 0 (Map.singleton (0 :: Int) v) of
+    it "counts one reader less for one that leaves, and releases only for the last of a doomed view" $
+      forM_ views $ \v -> case leave 0 (Map.singleton (0 :: Int) v) of
         (Just s, m) -> (s, readersOf v, isDoomed v, Map.null m) `shouldBe` (snapshotOf v, 1, True, True)
         (Nothing, m) ->
           Map.map readersOf m `shouldBe` Map.singleton 0 (if readersOf v > 0 then readersOf v - 1 else 0)
   where
-    view :: Gen (View Int)
-    view = do
-      n <- fromIntegral <$> chooseInt (0, 3)
-      elements [Live 7 n, Doomed 7 n]
+    -- every view of up to three readers, live and doomed
+    views :: [View Int]
+    views = [k 7 n | k <- [Live, Doomed], n <- [0 .. 3]]
 

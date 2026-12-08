@@ -13,10 +13,11 @@
 -- nodes in Podman: the store's pool is the node's mempool once the node is
 -- quiet, on Bitcoin Core at once, on Bitcoin Cash Node after the next
 -- block for what the node let go silently, through each of the events
--- that the machine is checked against in its model: acceptance,
--- replacement, eviction, expiry, a block, a reorganisation, a lost
--- message of ZeroMQ, a loss of Redis, a restart of the store, and a fleet
--- tip behind the keeper's own block.
+-- that the machine is checked against in its model: replacement,
+-- eviction, expiry, a block, a lost message of ZeroMQ, a loss of Redis, a
+-- restart of the store, and a fleet tip behind the keeper's own block.
+-- Acceptance and a reorganisation are those of a store that follows its
+-- node in "Haskoin.Store.MempoolSpec", which are not repeated here.
 --
 -- The transactions are those of "Haskoin.Store.MempoolSpec": chains that
 -- spend outputs that anyone can spend. Each test is a group with a pod of
@@ -29,7 +30,7 @@ import Control.Concurrent.Async (race_, wait, withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, newTVarIO, readTVar, writeTVar)
 import Control.Exception (bracket, finally, throwIO, try)
 import Haskoin.Store.Exception (tryAny)
-import Control.Monad (forM_, forever, replicateM_, unless, void, when)
+import Control.Monad (forM_, forever, unless, void, when)
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bits (shiftR, (.|.))
@@ -111,8 +112,11 @@ spec = do
       -- A scenario runs on Bitcoin Core alone, unless the mirror takes
       -- another path on Bitcoin Cash Node for it ("Haskoin.Store.Mirror",
       -- 'Haskoin.Store.Mirror.Chain'). The other paths of that node, its
-      -- announcements of a block's transactions and its reading at each
-      -- block, are those of "Haskoin.Store.MempoolSpec" on both nodes.
+      -- announcements of a block's transactions, are those of
+      -- "Haskoin.Store.MempoolSpec" on that node. A store that takes the
+      -- node's mempool into an empty pool, and has what a block taken back
+      -- gives back, is 'Haskoin.Store.MempoolSpec.alone' on Bitcoin Cash
+      -- Node, and @noPeerEver@ and @atTheTip@ there on Bitcoin Core.
       forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
         let on what = describe ("The mirror of the mempool of " <> name kind <> ", " <> what)
         -- Bitcoin Cash Node says nothing of what expired
@@ -127,11 +131,6 @@ spec = do
           it "is in step again without reading the node's whole mempool" $
             mirrored kind (noReadingAtBlock kind)
       let onCore what = describe ("The mirror of the mempool of Bitcoin Core, " <> what)
-      onCore "from an empty pool" $
-        it "has the node's mempool, what the node takes next, and what its block leaves" $
-          mirrored BitcoinCore accepts
-      onCore "through a reorganisation" $
-        it "has what the abandoned block gave back to the mempool" (mirrored BitcoinCore reorganised)
       onCore "when the store is started again" $
         it "has what the node took and what its block left while the store was away" (mirrored BitcoinCore restarted)
       onCore "through rounds of many transactions" $
@@ -160,38 +159,6 @@ spec = do
 -------------------------------------------------------------------------------
 -- The tests
 -------------------------------------------------------------------------------
-
--- | A store that starts with an empty pool takes the node's mempool, then
--- what the node takes, and says that it is in sync; a block confirms it
--- all, and the pool is empty.
-accepts :: Bed -> IO ()
-accepts bed = do
-  roots <- fund bed 12
-  let (early, late) = splitAt 6 roots
-  submit bed (map (chainOf 4) early)
-  withMember bed $ \_ server -> do
-    converges bed server 60
-    standing server True 40
-    submit bed (map (chainOf 4) late)
-    converges bed server 60
-    void (generateTo bed.node 1 bed.miner)
-    converges bed server 60
-    rawMempool bed.node `shouldReturn` []
-
--- | The node takes a block back, and finds two empty ones in its place:
--- what the block confirmed is in its mempool again, and in the pool.
-reorganised :: Bed -> IO ()
-reorganised bed = do
-  roots <- fund bed 6
-  withMember bed $ \_ server -> do
-    submit bed (map (chainOf 3) roots)
-    converges bed server 60
-    block <- last <$> generateTo bed.node 1 bed.miner
-    converges bed server 60
-    void (rpc bed.node "invalidateblock" [String block])
-    replicateM_ 2 (rpc bed.node "generateblock" [String bed.miner, toJSON ([] :: [Text])])
-    length <$> rawMempool bed.node `shouldReturn` 18
-    converges bed server 60
 
 -- | A block of more transactions than the node's socket of ZeroMQ keeps
 -- for a subscriber (a thousand messages, @-zmqpub…hwm@ of Bitcoin Core)

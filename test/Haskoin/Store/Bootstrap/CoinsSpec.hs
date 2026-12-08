@@ -2,6 +2,7 @@
 -- what a bootstrap writes and reads back.
 module Haskoin.Store.Bootstrap.CoinsSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.Aeson (Value (..), object, (.=))
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word64BE)
@@ -56,6 +57,15 @@ spec = do
       forAll (listOf1 coin) $ \coins ->
         forAll (choose (1, 55)) $ \cut ->
           let bytes = encoded coins in decodeCoins (B.take (B.length bytes - cut) bytes) === Nothing
+    it "read back a coin of an empty script and the largest numbers, and refuse it cut short or with more" $ do
+      let c = CoinRecord (B.replicate 36 0xff) maxBound maxBound maxBound ""
+      decodeCoins (encoded [c, c]) `shouldBe` Just [c, c]
+      decodeCoins (B.take 55 (encoded [c])) `shouldBe` Nothing
+      decodeCoins (encoded [c] <> B.replicate 10 0) `shouldBe` Nothing
+      decodeCoins "" `shouldBe` Just []
+    it "go to the first and last buckets at the least and greatest keys" $
+      forM_ [1, 2, 4096] $ \buckets ->
+        map (bucketOf buckets) [B.replicate 36 0, B.replicate 36 0xff] `shouldBe` [0, buckets - 1]
     prop "go to buckets in the order of their keys" $
       forAll (choose (1, 4096)) $ \buckets ->
         forAll (listOf (B.pack <$> vectorOf 36 arbitrary)) $ \keys ->

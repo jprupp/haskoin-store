@@ -4,15 +4,21 @@ import Control.Monad (forM_)
 import Haskoin.Store.Data (BlocksHealth (..), blocksCheck)
 import Haskoin.Store.Fleet
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess)
-import Test.QuickCheck
 
 -- | What happens to a member, for the spec of its turns.
 data Happening = Best | Health Bool | Timer
   deriving (Show)
 
-instance Arbitrary Happening where
-  arbitrary = elements [Best, Health True, Health False, Timer]
+-- | Every order of four happenings: 256 runs. A member that is well has
+-- nothing waiting, and one that is unwell owes a turn and may wait for a
+-- block, the timer or both, so three happenings reach every state and the
+-- fourth takes every happening from each.
+everyRun :: [[Happening]]
+everyRun = mapM (const [Best, Health True, Health False, Timer]) [1 .. 4 :: Int]
+
+-- | The runs of 'everyRun' that break a rule: none, if it holds.
+breaking :: ([Happening] -> Bool) -> [[Happening]]
+breaking holds = filter (not . holds) everyRun
 
 -- | A member that is well and has nothing to do.
 idle :: Wake
@@ -44,26 +50,28 @@ spec = do
   votes
 
 turns :: Spec
-turns = describe "turns of a member" $ modifyMaxSuccess (const 2000) $ do
+turns = describe "turns of a member" $ do
   it "takes none while the store is unwell" $
-    property $
-      \hs -> and [not t | (w, h, t) <- history hs, not (fst (happen w h)).well]
+    breaking (\hs -> and [not t | (w, h, t) <- history hs, not (fst (happen w h)).well]) `shouldSatisfy` null
   it "leaves nothing undone while the store is well" $
-    property $ \hs ->
-      let waiting v = v.owed || v.block || v.due
-       in and [not (waiting later) | (w, h, _) <- history hs, let later = fst (happen w h), later.well]
+    let waiting v = v.owed || v.block || v.due
+     in breaking (\hs -> and [not (waiting later) | (w, h, _) <- history hs, let later = fst (happen w h), later.well])
+          `shouldSatisfy` null
   it "takes a turn when the store is well again" $
-    property $
-      \hs -> and [t | (w, Health True, t) <- history hs, not w.well]
+    breaking (\hs -> and [t | (w, Health True, t) <- history hs, not w.well]) `shouldSatisfy` null
   it "takes a turn at each block and each time the two seconds are over, while the store is well" $
-    property $ \hs ->
-      and [t | (w, h, t) <- history hs, w.well, case h of Health _ -> False; _ -> True]
+    breaking (\hs -> and [t | (w, h, t) <- history hs, w.well, case h of Health _ -> False; _ -> True])
+      `shouldSatisfy` null
   -- the first start of a store on a testnet4 node 100 blocks ahead of it
   -- took a turn before it had heard its node's best block: the check of
   -- its blocks had only its own to measure against, and passed
   it "deems the store well only when it has heard its node's best block, its blocks pass, and it is near" $
-    property $ \behind ok ->
-      memberWell behind ok === (ok && maybe False (<= toInteger farthest) behind)
+    [ (behind, ok)
+      | behind <- Nothing : map Just [-1, 0, toInteger farthest, toInteger farthest + 1],
+        ok <- [False, True],
+        memberWell behind ok /= (ok && maybe False (<= toInteger farthest) behind)
+    ]
+      `shouldSatisfy` null
   it "deems a store that has not heard its node's best block unwell, whatever its blocks say" $ do
     memberWell Nothing True `shouldBe` False
     memberWell Nothing False `shouldBe` False
@@ -95,39 +103,53 @@ votes = describe "the vote of a store on the block that the keeper holds next" $
           (map fst (drop h store) `startsWith` fst (keeper !! h))
           (heldAt store (length store - 1))
       startsWith xs x = take 1 xs == [x]
-      -- a fork at a height, a branch of the keeper's above it, and one of
-      -- the store's, of other blocks, each block of some work
-      chains = do
-        f <- chooseInt (0, 4)
-        k <- chooseInt (1, 4)
-        n <- chooseInt (0, 4)
-        let worked bs = mapM (\b -> (,) b <$> chooseInteger (1, 3)) bs
-        common <- worked [0 .. f]
-        ours <- worked [100 + f + 1 .. 100 + f + k]
-        theirs <- worked [200 + f + 1 .. 200 + f + n]
-        return (common <> ours, common <> theirs, f)
-  modifyMaxSuccess (const 2000) $ do
-    it "agrees exactly when the block is on the store's chain" $
-      forAll chains $ \(keeper, store, _) -> forAll (chooseInt (0, length keeper - 1)) $ \h ->
-        (ballot keeper store h == Agrees) === (map fst (drop h store) `startsWith` fst (keeper !! h))
-    it "never conflicts for a store whose chain the keeper's goes on from" $
-      forAll chains $ \(keeper, _, _) -> forAll (chooseInt (0, length keeper - 1)) $ \h ->
-        forAll (chooseInt (0, length keeper - 1)) $ \top ->
-          ballot keeper (take (top + 1) keeper) h =/= Conflicts
-    it "conflicts exactly for a store on another branch with at least as much work" $
-      forAll chains $ \(keeper, store, f) -> forAll (chooseInt (f + 1, length keeper - 1)) $ \h ->
-        let mine = heldAt store (length store - 1)
-         in (ballot keeper store h == Conflicts) === (mine.work >= (heldAt keeper h).work)
-    it "is behind, not in conflict, for a store whose node has not gone over to a branch of more work" $ do
-      -- the keeper's node took a branch from 2 of more work, one block
-      -- shorter than the store's chain
-      let keeper = [(0, 1), (1, 1), (2, 1), (103, 5)]
-          old = [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)]
-      ballot keeper old 3 `shouldBe` Behind
-      -- the store went over too
-      ballot keeper (take 4 keeper) 3 `shouldBe` Agrees
-      -- a branch of as much work as the keeper's is a real disagreement
-      ballot keeper [(0, 1), (1, 1), (2, 1), (203, 5)] 3 `shouldBe` Conflicts
+      -- every fork at a height of 0 to 2, with a branch of the keeper's
+      -- of 1 to 3 blocks above it and one of the store's of 0 to 3 other
+      -- blocks, each block of the branches of work 1 or 2: 630 pairs, with
+      -- branches of less, as much and more work than each other
+      chains =
+        [ (common <> ours, common <> theirs, f)
+          | f <- [0 .. 2],
+            k <- [1 .. 3],
+            n <- [0 .. 3],
+            let common = [(b, 1) | b <- [0 .. f]],
+            ours <- worked [100 + f + 1 .. 100 + f + k],
+            theirs <- worked [200 + f + 1 .. 200 + f + n]
+        ]
+      worked = mapM (\b -> [(b, 1), (b, 2)])
+  it "agrees exactly when the block is on the store's chain" $
+    [ (keeper, store, h)
+      | (keeper, store, _) <- chains,
+        h <- [0 .. length keeper - 1],
+        (ballot keeper store h == Agrees) /= (map fst (drop h store) `startsWith` fst (keeper !! h))
+    ]
+      `shouldSatisfy` null
+  it "never conflicts for a store whose chain the keeper's goes on from" $
+    [ (keeper, h, top)
+      | (keeper, _, _) <- chains,
+        h <- [0 .. length keeper - 1],
+        top <- [0 .. length keeper - 1],
+        ballot keeper (take (top + 1) keeper) h == Conflicts
+    ]
+      `shouldSatisfy` null
+  it "conflicts exactly for a store on another branch with at least as much work" $
+    [ (keeper, store, h)
+      | (keeper, store, f) <- chains,
+        h <- [f + 1 .. length keeper - 1],
+        let mine = heldAt store (length store - 1),
+        (ballot keeper store h == Conflicts) /= (mine.work >= (heldAt keeper h).work)
+    ]
+      `shouldSatisfy` null
+  it "is behind, not in conflict, for a store whose node has not gone over to a branch of more work" $ do
+    -- the keeper's node took a branch from 2 of more work, one block
+    -- shorter than the store's chain
+    let keeper = [(0, 1), (1, 1), (2, 1), (103, 5)]
+        old = [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)]
+    ballot keeper old 3 `shouldBe` Behind
+    -- the store went over too
+    ballot keeper (take 4 keeper) 3 `shouldBe` Agrees
+    -- a branch of as much work as the keeper's is a real disagreement
+    ballot keeper [(0, 1), (1, 1), (2, 1), (203, 5)] 3 `shouldBe` Conflicts
   it "is close one block below the block, and not two, on every network" $ do
     let at h = Held {height = h, work = toInteger h}
     closeBlocks `shouldBe` 2

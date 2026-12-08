@@ -70,10 +70,12 @@ import Haskoin.Store.Integration.BlockWriter
   )
 import Haskoin.Store.Logic (ImportException, importBlock, importBlockAt, initBest, revertBlock)
 import Haskoin.Store.TestBlocks (nextBlock)
+import System.Directory (removePathForcibly)
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | Open a database as the store does, with a folder of block files of a
--- made-up node beside it, which 'mine' writes and the database reads.
+-- made-up node beside it, which 'mine' writes and the database reads,
+-- and which is removed when the action ends.
 openLayered :: Network -> FilePath -> (DatabaseReader -> IO a) -> IO a
 openLayered net dir action =
   withLayeredReader net 32 dir Nothing Nothing $ \db -> do
@@ -81,8 +83,10 @@ openLayered net dir action =
     writer <- newChainWriter net folder maxBlockFileSize
     files <- openNodeReader net folder >>= either throwIO return
     modifyIORef' writers (Map.insert folder writer)
+    -- the folder is beside the database's, which its caller removes: it
+    -- goes with the database
     action db {blockFiles = Just files}
-      `finally` (closeBlockReader files >> modifyIORef' writers (Map.delete folder))
+      `finally` (closeBlockReader files >> modifyIORef' writers (Map.delete folder) >> removePathForcibly folder)
 
 -- | The writers of the block files of the databases that 'openLayered'
 -- opened, by folder: how 'mine' finds where to write a block of a

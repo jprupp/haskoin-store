@@ -317,7 +317,9 @@ spec = do
     -- the check @blocks@ fails when the best block is older than the limit,
     -- and the limit follows the chain: 'blockTimeoutAt' on a network, by
     -- whether its chain has switched at the best block
-    let cases = [(net, sw) | net <- allNets, sw <- Nothing : [Just 50 | isJust net.fasterBlocksTime]]
+    -- 'blockTimeoutAt' reads the chain of the network alone: one network
+    -- of each chain, and Bitcoin Cash switched and not
+    let cases = [(btc, Nothing), (bch, Nothing), (bch, Just 50)]
         limitIn limits (net, sw) = blockTimeoutAt limits net sw 100
     forM_ cases $ \(net, sw) ->
       it ("is " <> show (limitOf net (isJust sw) `div` 60) <> " minutes on " <> net.name <> ", " <> how sw) $

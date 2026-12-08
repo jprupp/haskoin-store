@@ -139,6 +139,14 @@ cacheTest bed = do
 -- | An eviction deletes before it writes, so a Redis over its limit
 -- carries it out: the memory of the entry is freed, and a build that was
 -- refused for want of it is then taken, with Redis at the same limit.
+--
+-- The limit is half the big entry below the memory in use with it. The
+-- memory in use moves by itself, by what Valkey frees in a thread of its
+-- own and by the buffers of its clients: a limit of one byte below it, as
+-- this test had, was under it at the measure and over it a moment later
+-- now and then, and the small build was taken before any eviction. Half
+-- the entry is far more than that drift, and far more than the small
+-- build needs once the entry is gone.
 evictionTest :: Bed -> IO ()
 evictionTest bed = do
   let keys = fleetKeys bed.prefix 32
@@ -146,12 +154,18 @@ evictionTest bed = do
       small = xpub 44
   payKey bed big [0 .. 99] True
   mapM_ (\_ -> payKey bed big [0 .. 99] True) [1 .. 9 :: Int]
+  without <- usedMemory bed.conn
   xpubAsk bed.a.door big `shouldReturn` Indexed
-  used <- usedMemory bed.conn
+  with <- usedMemory bed.conn
+  -- an entry of a thousand transactions, about 700 kB: a drift does not
+  -- approach half of it
+  (with - without) `shouldSatisfy` (> entryAtLeast)
+  let limit = with - (with - without) `div` 2
   flip finally (setLimit bed.conn "128mb") $ do
-    setLimit bed.conn (C.pack (show (used - 1)))
-    -- The limit is the memory in use, which moves by a few bytes: the lock
-    -- of the build is refused, or it passes and the build is refused after
+    setLimit bed.conn (C.pack (show limit))
+    usedMemory bed.conn >>= (`shouldSatisfy` (> limit))
+    -- the lock of the build is refused, or it passes and the build is
+    -- refused after
     try (xpubAsk bed.a.door small) >>= \case
       Right Failed -> return ()
       other -> refused other
@@ -159,8 +173,10 @@ evictionTest bed = do
     cacheSize bed.conn keys `shouldReturn` (0, 0)
     -- Valkey frees a large value in a thread of its own after its deletion
     -- (lazyfree-lazy-user-del): the room comes a moment after the eviction
-    freed bed.conn (used - 1)
+    freed bed.conn limit
     xpubAsk bed.a.door small `shouldReturn` Indexed
+  where
+    entryAtLeast = 256 * 1024
 
 -- | A read of an address with more postings in the pool than a fold must
 -- read to be kept throws while Redis is full: it keeps the fold after its

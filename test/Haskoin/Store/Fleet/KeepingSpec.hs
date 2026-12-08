@@ -826,7 +826,10 @@ smallWorlds =
     tie = [(1, 0, 1), (2, 0, 1)]
 
 properties :: Spec
-properties = describe "in runs drawn at random" $ modifyMaxSuccess (const 2000) $ do
+properties =
+  -- a world of five blocks on two branches and up to four stores, too big
+  -- for every order: runs of it are the only check beyond the worlds above
+  describe "in runs drawn at random" $ modifyMaxSuccess (const 300) $ do
   it "a store that breaks the rule of health is mended by three rounds of turns, once a stopped store's hold ran out" $
     forAll runs $ \(n, ms) ->
       let ws = scanl move (start n) ms

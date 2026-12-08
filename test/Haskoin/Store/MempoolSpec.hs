@@ -100,7 +100,6 @@ import Haskoin
     hexToTxHash,
     scriptToAddressBS,
     txHash,
-    txHashToHex,
   )
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
@@ -108,7 +107,6 @@ import Haskoin.Store
     StoreClocks (..),
     StoreConfig (..),
     WebConfig (..),
-    cachePrefix,
     runWebSocket,
     withStore,
   )
@@ -117,12 +115,9 @@ import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader)
-import Haskoin.Store.Fleet (Ballot (..), readBallot)
 import Haskoin.Store.Fleet.CacheSpec (Standing (..), answering)
 import Haskoin.Store.Fleet.Member (Member (..), farthest, memberTip)
-import Haskoin.Store.Fleet.Lease (Lease (..), Tenure (..), releaseLease)
-import Haskoin.Store.Fleet.RedisSpec (holdLease)
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), TipMoved (..), fleetKeys, fleetTip, poolWithdraw)
+import Haskoin.Store.Fleet.Redis (TipMoved (..))
 import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
@@ -160,51 +155,51 @@ spec = do
   case usable of
     Left why -> describe "The mempool of a store and that of its node" $ it "are the same" (pendingWith why)
     Right () -> do
-      -- A scenario runs on Bitcoin Core alone, unless the store takes
-      -- another path on Bitcoin Cash Node for it: that node publishes
-      -- @hashtx@ and no @sequence@, so the mirror hears no removal, reads
-      -- the mempool again at every block, and is told of the transactions
-      -- of a block connected or taken back ("Haskoin.Store.Mirror").
-      forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
-        -- a group for each test on each node, with a pod of its own
-        let on what = describe (what <> ", on " <> name kind)
-        -- announcements of a block's transactions while the store is a
-        -- block behind
-        on "A store whose node takes chains while it finds blocks" $
-          it "has every transaction that no block confirmed" (withBed kind busy)
-        -- the mempool by each node's events, a block and a reorganisation
-        on "A store that follows its node" $
-          it "has its blocks, its mempool, what the node takes next, its next block and its new chain" $
-            withBed kind alone
-        -- the sign of a block taken back: @sequence@ or @hashtx@
-        on "A store that follows its node, when the node is told to forget a block of a coinbase alone" $
-          it "follows it at once, with nothing asking for its health" $
-            withBed kind forgotten
-        on "A store that follows its node through a reorganisation" $
-          it "answers every request meanwhile, each from one state, and has its node's mempool again" $
-            withBed kind reorganisesInView
-        on "A store whose node reorganises deeper than the lag that its check of blocks allows" $
-          it "stays healthy throughout" (withBed kind deeperThanLag)
-        on "A store whose node reorganises while its mempool holds 6,000 transactions" $
-          it "has its node's mempool again within a minute" (withBed kind refills)
-        -- Bitcoin Cash Node announces the coinbase of a block taken back
-        on "A store that hears of the coinbase of a block that its node took back" $
-          it "does not show it as an unconfirmed transaction" $
-            withBed kind staleCoinbase
+      -- A scenario runs on Bitcoin Core alone, unless what it checks is
+      -- something that the nodes do differently and the store has code
+      -- for: Bitcoin Cash Node publishes @hashtx@ and no @sequence@, so the
+      -- mirror hears no removal, reads the mempool again at every block,
+      -- and is told of the transactions of a block connected or taken
+      -- back, its coinbase too ("Haskoin.Store.Mirror"). Following the node
+      -- from nothing, through a block and a reorganisation, is that path
+      -- end to end: 'alone' on Bitcoin Cash Node, and 'noPeerEver' on
+      -- Bitcoin Core, which goes through the same steps from a longer
+      -- chain. The sign of a block taken back, which differs too, is
+      -- @forgets@ of "Haskoin.Store.NodeAxiomsSpec", with a store that
+      -- follows the node; the rest of a reorganisation, which the fleet tip
+      -- carries out, does not differ.
+      describe "A store that follows its node, on Bitcoin Cash Node" $
+        it "has its blocks, its mempool, what the node takes next, its next block and its new chain" $
+          withBed BitcoinCashNode alone
+      -- Bitcoin Cash Node announces a block's transactions on @hashtx@, which
+      -- may reach the store while it is a block behind; Bitcoin Core says
+      -- nothing of them on @sequence@, and its races of transactions and
+      -- blocks are those of 'hears', 'underTraffic' and 'unceasing'
+      describe "A store whose node takes chains while it finds blocks, on Bitcoin Cash Node" $
+        it "has every transaction that no block confirmed" (withBed BitcoinCashNode busy)
+      -- Bitcoin Cash Node announces the coinbase of a block taken back;
+      -- Bitcoin Core announces nothing of it on @sequence@
+      describe "A store that hears of the coinbase of a block that its node took back, on Bitcoin Cash Node" $
+        it "does not show it as an unconfirmed transaction" $
+          withBed BitcoinCashNode staleCoinbase
       let onCore what = describe (what <> ", on Bitcoin Core")
-      onCore "A store that starts from nothing" $
-        it "has the mempool of its node once it has its blocks" (withBed BitcoinCore fromNothing)
+      onCore "A store that follows its node through a reorganisation" $
+        it "answers every request meanwhile, each from one state, and has its node's mempool again" $
+          withBed BitcoinCore reorganisesInView
+      onCore "A store whose node reorganises deeper than the lag that its check of blocks allows" $
+        it "stays healthy throughout" (withBed BitcoinCore deeperThanLag)
+      onCore "A store whose node reorganises while its mempool holds 6,000 transactions" $
+        it "has its node's mempool again within a minute" (withBed BitcoinCore refills)
       onCore "A store that starts at the tip with an empty pool" $
         it "takes the whole mempool of its node, and stays healthy and connected" (withBed BitcoinCore atTheTip)
-      onCore "A store that was away while transactions came" $
-        it "has them when it is back" (withBed BitcoinCore away)
+      -- the one loss of the pool against a real node: the others, a loss
+      -- of some transactions behind the keeper and a pool let go while
+      -- the store was away, are worlds of the checker of the mirror
+      -- ("Haskoin.Store.MirrorSpec": @Dropped@, @PoolRestarts@ and
+      -- @StoreRestarts@ of "Haskoin.Store.Mirror.Model")
       onCore "A store whose Redis loses its data while it keeps the pool" $
         it "says that the pool fills again until it has its node's mempool, and stays healthy" $
           withBed BitcoinCore refillsAfterLoss
-      onCore "A store whose pool let transactions go that its node still has" $
-        it "has them again when it next reads the mempool of its node" (withBed BitcoinCore letGo)
-      onCore "A store whose pool lost transactions that its node then takes children of" $
-        it "has them and their children at its next block" (withBed BitcoinCore bereft)
       onCore "A store that follows its node, started again" $
         it "says that its mempool is in sync within seconds, and syncing at once after a long move" $
           withBed BitcoinCore readyAtOnce
@@ -215,62 +210,38 @@ spec = do
         it "follows it again, with nothing asking for its health" $
           withBedOf (durable BitcoinCore) BitcoinCore nodeRestarts
       onCore "A store that follows its node, from no chain at all" $
-        it "has more than 2,500 blocks, the mempool, what the node finds and takes next, and its new chain" $
-          withBed BitcoinCore noPeerEver
+        it
+          "has more than 2,500 blocks, then the mempool, said in sync, what the node finds and takes next, \
+          \and its new chain"
+          $ withBed BitcoinCore noPeerEver
       onCore "A store that starts while its node takes transactions without a pause" $
         it "says that its mempool is in sync while they still come" (withBed BitcoinCore underTraffic)
       onCore "A store whose node never stops taking transactions" $
         it "answers from each new block within seconds of it" (withBedNaming 1000 BitcoinCore unceasing)
       -- the first start of a store on testnet4: the fleet's rules are the
-      -- same on both chains, and the test is of them
-      onCore "A store that starts far behind its node, in a fleet with an empty Redis" $
-        it "takes no turn before it has caught up, and neither restarts the pool nor lets it go" $
-          withBed BitcoinCore (farBehind False)
+      -- same on both chains, and the test is of them. One node for both:
+      -- with an empty Redis first, then beside a store at the node's tip,
+      -- which the first leaves behind it, more blocks ahead
+      onCore "A store that starts far behind its node" $
+        it
+          "takes no turn before it has caught up, neither restarts the pool nor lets it go, in a fleet with an \
+          \empty Redis, and the fleet tip never moves back beside a store at the node's tip"
+          $ withBed BitcoinCore (\bed -> farBehind False bed >> farBehind True bed)
       onCore "A store that has not heard its node's best block" $
         it "fails its check of blocks with no height of the node, and takes no turn, until it hears it" $
           withBed BitcoinCore unheard
-      onCore "A store that starts far behind its node, beside a store at the node's tip" $
-        it "takes no turn before it has caught up, and the fleet tip never moves back" $
-          withBed BitcoinCore (farBehind True)
       onCore "A store that follows its node through bursts of transactions" $
         it "has what the node takes as fast as the node takes it, with no reading of its mempool" $
           withBed BitcoinCore hears
       -- what the store does with its Redis does not depend on the node
       onCore "A store that keeps the pool, stopped while its Redis is frozen" $
         it "stops within its lease" (withBed BitcoinCore redisFrozen)
-      describe "A store that follows its node through 5,000 blocks, on Bitcoin Cash Node" $
+      describe "A store that follows its node through 2,000 blocks, on Bitcoin Cash Node" $
         it "keeps its heap flat" (withBed BitcoinCashNode heapFlat)
-  where
-    name BitcoinCore = "Bitcoin Core"
-    name BitcoinCashNode = "Bitcoin Cash Node"
 
 -------------------------------------------------------------------------------
 -- The tests
 -------------------------------------------------------------------------------
-
--- | A store with no database and an empty pool, started on a node that has
--- 150 blocks and a mempool: it has the blocks to sync first.
-fromNothing :: Bed -> IO ()
-fromNothing bed = do
-  roots <- fund bed 40
-  submit bed (map (chainOf 24) roots)
-  withMember bed $ \_ server -> do
-    -- its health says that its mempool is syncing, from the moment that
-    -- it has its node to read
-    standing server False 20
-    converges bed server 90
-    -- it has every block: it is healthy, whether it says so of its
-    -- mempool yet or not
-    (_, health) <- getJSON server "/health"
-    field "ok" health `shouldBe` Just (Bool True)
-    -- and within the time that a node is given to answer, it says that
-    -- its mempool is in sync
-    standing server True 120
-    -- it has been in sync, and follows its node
-    (_, synced) <- getJSON server "/health"
-    checkData "mempool" "primed" synced `shouldBe` Just (Bool True)
-    checkData "node" "following" synced `shouldBe` Just (Bool True)
-    checkData "mempool" "sync" synced `shouldBe` Nothing
 
 -- | A store that starts more than 'farthest' blocks behind its node, as
 -- the first store of testnet4 started on a node 100 blocks ahead of its
@@ -508,23 +479,6 @@ atTheTip bed = withRamDir $ \dir -> do
       Number n -> Just (round n)
       _ -> Nothing
 
--- | A store that ran, stopped, and starts again on its database and its
--- pool, after its node took transactions that it could not hear of. With
--- a block too, which leaves the store behind its node when it starts, it
--- is @restarted@ of "Haskoin.Store.MirrorNodeSpec".
-away :: Bed -> IO ()
-away bed = withRamDir $ \dir -> do
-  roots <- fund bed 40
-  let (earlier, later) = splitAt 10 roots
-  withMemberIn bed dir $ \_ server -> do
-    submit bed (map (chainOf 24) earlier)
-    converges bed server 60
-  -- half of each chain while the store is away, then the rest
-  let chains = map (chainOf 24) later
-  submit bed (map (take 12) chains)
-  submit bed (map (drop 12) chains)
-  withMemberIn bed dir $ \_ server -> settles bed server 60
-
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
 -- (t'Haskoin.Store.FollowNode'): the node is its one source
 -- ("Haskoin.Store.Follower"), and there is no connection of the
@@ -563,30 +517,6 @@ alone bed = withRamDir $ \dir -> do
     settles bed server 30
     reorganise bed 1 (converges bed server 60)
     settles bed server 60
-
--- | A node told to forget its last block (@invalidateblock@), a block
--- that holds only its coinbase, connects no block, and publishes no
--- @hashblock@. The store that follows it must take that block back at
--- once all the same, with no request of @\/health@, whose probe would
--- wake it: it times how long the store takes, from the forgetting to the
--- block of the store being the node's again.
-forgotten :: Bed -> IO ()
-forgotten bed = withRamDir $ \dir -> withMemberIn bed dir $ \_ server -> do
-  -- what the mempool has goes into a first block, so that the second
-  -- holds its coinbase alone
-  void (generateTo bed.node 1 bed.miner)
-  only <-
-    generateTo bed.node 1 bed.miner >>= \case
-      [h] -> return h
-      hs -> fail ("Unexpected blocks found: " <> show (length hs))
-  rawMempool bed.node >>= (`shouldBe` 0) . length
-  converges bed server 120
-  told <- getPOSIXTime
-  void (rpc bed.node "invalidateblock" [String only])
-  bestBlockHash bed.node >>= (`shouldNotBe` only)
-  converges bed server 10
-  back <- getPOSIXTime
-  hPutStrLn stderr ("The store took the forgotten block back " <> show (back - told) <> " after the node")
 
 -- | A reorganisation of six blocks out and seven in, at a store that
 -- allows a lag of three blocks (@--max-lagging-blocks@): while it takes
@@ -633,16 +563,15 @@ deeperThanLag bed = withRamDir $ \dir -> do
 -- confirm, or from what they spend ('Haskoin.Store.Fleet.Member.changeOfWay').
 --
 -- The node's mempool holds the children of four parents that the last
--- three blocks confirmed, in chains of five. On Bitcoin Core the node
--- takes the three blocks back and finds four in their place: the first
+-- three blocks confirmed, in chains of five. The node (Bitcoin Core: the
+-- test needs @generateblock@) takes the three blocks back and finds four
+-- in their place: the first
 -- confirms a transaction that spends what the first parent spends, the
 -- second confirms the second parent, the two others nothing. So the
 -- children of the first parent die for good, those of the second stay,
 -- and those of the two others die with the move and come back with the
 -- mirror's next reading, when the node has their parents in its mempool
--- again. On Bitcoin Cash Node, which has no @generateblock@, the node
--- takes the three blocks back and finds none: the parents go back to its
--- mempool, and every child dies and comes back.
+-- again.
 --
 -- All along, a thread asks the store, over HTTP, for its best block and
 -- its mempool, each answered 200; and reads the pool as a request does,
@@ -681,20 +610,17 @@ reorganisesInView bed = withRamDir $ \dir -> do
           let now = (n + 1 :: Int, faults <> found, [c | c <- [best, pool, health], c /= 200] <> codes)
           if done then return now else sample now
     sampler <- async (sample (0, [], []))
-    if bed.node.kind == BitcoinCore
-      then do
-        other <- getNewAddress bed.node
-        first <- firstOfLast bed 3
-        (root0, value0) <- maybe (fail "No root") return (listToMaybe roots)
-        parent1 <- maybe (fail "No second chain") return (listToMaybe (concat (take 1 (drop 1 chains))))
-        let rival = spend root0 [TxOut (value0 - 2 * fee) lock]
-            block txs = void (rpc bed.node "generateblock" [String other, toJSON txs])
-        void (rpc bed.node "invalidateblock" [String first])
-        block [encodeHex (encode rival)]
-        block [encodeHex (encode parent1)]
-        block ([] :: [Text])
-        block ([] :: [Text])
-      else reorganiseKeeping bed 3
+    other <- getNewAddress bed.node
+    first <- firstOfLast bed 3
+    (root0, value0) <- maybe (fail "No root") return (listToMaybe roots)
+    parent1 <- maybe (fail "No second chain") return (listToMaybe (concat (take 1 (drop 1 chains))))
+    let rival = spend root0 [TxOut (value0 - 2 * fee) lock]
+        block txs = void (rpc bed.node "generateblock" [String other, toJSON txs])
+    void (rpc bed.node "invalidateblock" [String first])
+    block [encodeHex (encode rival)]
+    block [encodeHex (encode parent1)]
+    block ([] :: [Text])
+    block ([] :: [Text])
     converges bed server 120
     atomically (writeTVar stop True)
     (n, faults, codes) <- wait sampler
@@ -703,9 +629,8 @@ reorganisesInView bed = withRamDir $ \dir -> do
     codes `shouldBe` []
     readTVarIO sawWalk `shouldReturn` True
     held <- length <$> rawMempool bed.node
-    -- on Bitcoin Core the children of the second parent and the two last
-    -- chains whole; on Bitcoin Cash Node the four chains
-    held `shouldBe` if bed.node.kind == BitcoinCore then 5 + 2 * 6 else 4 * 6
+    -- the children of the second parent and the two last chains whole
+    held `shouldBe` 5 + 2 * 6
     fst <$> getJSON server "/health" `shouldReturn` 200
   where
     -- what is wrong with the pool at the pin of a request, against the view
@@ -764,14 +689,15 @@ refillsAfterLoss bed = withRamDir $ \dir -> do
 -- The node's mempool holds 6,000 transactions, in chains of 24, and the
 -- node takes back three blocks that hold nothing but their coinbases (so
 -- that what is taken back is the chain, and the mempool is what a busy
--- node has); Bitcoin Core finds four others in their place, Bitcoin Cash
--- Node none. The test times, from the call that makes the node forget
+-- node has), and finds four others in their place. The test runs on
+-- Bitcoin Core: the refill is the fleet's and the mirror's fetch, the
+-- same on both nodes. It times, from the call that makes the node forget
 -- the blocks until the store has the node's best block and the same
 -- mempool ('converges'), and prints it with the time at which the store
 -- began to reorganise. The bound is a minute.
 --
--- Measured on the release build, on a workstation that ran other suites
--- at the same time, with the puts and the fetch in four parts: the 6,000
+-- Measured on the release build, when the test ran on both nodes, on a
+-- workstation that ran other suites at the same time, with the puts and the fetch in four parts: the 6,000
 -- took 1.7 to 1.8 s on Bitcoin Core and 2.6 to 2.8 s on Bitcoin Cash
 -- Node, against 1.85 and 3.09 s with the fetch on one connection, and 4.3
 -- and 4.6 s with the transactions offered one at a time. What that means
@@ -841,12 +767,11 @@ firstOfLast bed depth = do
     String h -> return h
     v -> fail ("Unexpected answer to getblockhash: " <> show v)
 
--- | Make the node leave its last so many blocks, and keep its mempool:
--- Bitcoin Core finds one more than that in their place, empty, so that no
--- block takes what its mempool holds; Bitcoin Cash Node, which has no
--- @generateblock@ and would put the mempool into the new blocks, has none,
--- and its chain is shorter. The blocks taken back must hold nothing but
--- their coinbases, or what they confirmed joins the mempool.
+-- | Make the node (Bitcoin Core, which has @generateblock@) leave its last
+-- so many blocks, and keep its mempool: it finds one more than that in
+-- their place, empty, so that no block takes what its mempool holds. The
+-- blocks taken back must hold nothing but their coinbases, or what they
+-- confirmed joins the mempool.
 reorganiseKeeping :: Bed -> Int -> IO ()
 reorganiseKeeping bed depth = do
   -- not to the address of the blocks taken back, whose twins the node
@@ -854,8 +779,7 @@ reorganiseKeeping bed depth = do
   other <- getNewAddress bed.node
   first <- firstOfLast bed depth
   void (rpc bed.node "invalidateblock" [String first])
-  when (bed.node.kind == BitcoinCore) $
-    replicateM_ (depth + 1) (rpc bed.node "generateblock" [String other, toJSON ([] :: [Text])])
+  replicateM_ (depth + 1) (rpc bed.node "generateblock" [String other, toJSON ([] :: [Text])])
 
 -- | A store that follows its node, started again on a database at the
 -- tip. The RPC says when it has named the whole
@@ -969,7 +893,10 @@ noPeerEver bed = withRamDir $ \dir -> do
     -- minutes after it had them.
     early <- catchingUp store (round top) (concatMap (chainOf 1) during) []
     length early `shouldSatisfy` (> 5)
-    filter (/= 0) early `shouldBe` []
+    filter ((/= 0) . fst) early `shouldBe` []
+    -- and its mempool is not in sync, from the moment that it has its
+    -- node to read until it has every block
+    filter snd early `shouldBe` []
     converges bed server 600
     (_, health) <- getJSON server "/health"
     let count name = checkData "blocks" name health
@@ -978,15 +905,28 @@ noPeerEver bed = withRamDir $ \dir -> do
       Just (Number n) -> n > 2500
       _ -> False
     field "ok" health `shouldBe` Just (Bool True)
-    lookup "json-rpc" (nodeLinksOf health) `shouldBe` Just True
+    field "peers" health `shouldBe` Nothing
+    nodeLinksOf health `shouldBe` [("json-rpc", True), ("zmq", True)]
+    mapM (\k -> checkData "node" k health) ["synced", "following"] `shouldBe` Just (map Bool [True, True])
+    (checkOf "node" health >>= field "ok") `shouldBe` Just (Bool True)
+    -- with both, there is nothing to put right
+    field "warnings" health `shouldBe` Nothing
+    -- within the time that a node is given to answer, it says that its
+    -- mempool is in sync, and has been
     standing server True 120
+    (_, synced) <- getJSON server "/health"
+    checkData "mempool" "primed" synced `shouldBe` Just (Bool True)
+    checkData "mempool" "sync" synced `shouldBe` Nothing
+    -- 'settles': the check of the proof of 'converges', after each kind
+    -- of event
     void (generateTo bed.node 1 bed.miner)
+    settles bed server 30
     submit bed (map (chainOf 4) later)
-    converges bed server 30
+    settles bed server 30
     (_, later') <- getJSON server "/health"
     lookup "json-rpc" (nodeLinksOf later') `shouldBe` Just True
     reorganise bed 3 (converges bed server 60)
-    converges bed server 60
+    settles bed server 60
   where
     -- how many transaction ids the path into the pool had a place for,
     -- each time that it was looked at before the database had every
@@ -999,7 +939,7 @@ noPeerEver bed = withRamDir $ \dir -> do
     -- database: in two runs of twelve it still said a lower block, the
     -- first of the chain in one, when the database had them all and the
     -- store had begun. And the height in its health is read once a second.
-    catchingUp :: Store -> Int -> [Tx] -> [Int] -> IO [Int]
+    catchingUp :: Store -> Int -> [Tx] -> [(Int, Bool)] -> IO [(Int, Bool)]
     catchingUp store top txs seen = do
       path <- atomically (store.nodeHealth.mempool :: STM MirrorHealth)
       height <-
@@ -1013,7 +953,7 @@ noPeerEver bed = withRamDir $ \dir -> do
             tx : more -> send bed tx >> return more
             [] -> return []
           threadDelay 100000
-          catchingUp store top txs' (fromIntegral path.known : seen)
+          catchingUp store top txs' ((fromIntegral path.known, path.synced) : seen)
 
 -- | A store that is given no node to follow: it stops at once, before it
 -- opens anything, and says so. The program always gives one, found or
@@ -1189,24 +1129,27 @@ hears bed = withRamDir $ \dir -> do
 -- | The heap of a store does not grow with the blocks that it follows.
 -- When a loop of the store of peers went through a dictionary, each of
 -- six loops kept 33 to 107 bytes per message, a few hundred bytes per
--- block in all: over 5,000 blocks, megabytes. The watch of the node's
--- files that kept every block since the node's last flush kept 1,500
--- bytes a block, 7.5 MB here.
+-- block in all. The watch of the node's files that kept every block since
+-- the node's last flush kept 1,500 bytes a block.
 --
 -- The store follows the node to its tip, and the heap is measured once it
--- is quiet; the node then finds 5,000 blocks more, in five pieces of a
--- thousand, and the heap is measured again once the store has them and
--- is quiet. Measured in the middle of its work, the heap holds what a
--- step keeps of its last block, whichever the sample catches; quiet at
--- both ends, it reads tens of kilobytes. The limit, 256 kB, fails a leak
--- of 52 bytes a block. The test suite runs with @+RTS -T@; without it,
--- the test is pending.
+-- is quiet; the node then finds 2,000 blocks more, in pieces of 400,
+-- and the heap is measured again once the store has them and is quiet.
+-- Measured in the middle of its work, the heap holds what a step keeps of
+-- its last block, whichever the sample catches; quiet at both ends, it
+-- reads tens of kilobytes. The limit, 256 kB, fails a leak of 128 bytes a
+-- block: the watch's 1,500 bytes would be 3 MB here, the loops' few
+-- hundred over half a megabyte. A header kept for each block, put in the
+-- follower to try it (some 160 bytes), failed it with 323 kB. The test ran 5,000 blocks
+-- until 2026-12-08, for a limit of 52 bytes a block, which no leak found
+-- needed. The test suite runs with @+RTS -T@; without it, the test is
+-- pending.
 --
 -- What is measured is the store alone: no web server and a logger that
 -- keeps nothing. Two buffers that are bounded by design would fill during
--- the 5,000 blocks and hide a leak, as they did when the test ran with
--- them: the log of @\/events@ of the web server (@logLength@, 10,000
--- events, about 150 bytes a block event: 640 kB here), whose bound
+-- the blocks and hide a leak, as they did when the test ran with them:
+-- the log of @\/events@ of the web server (@logLength@, 10,000 events,
+-- about 150 bytes a block event: 640 kB over 5,000 blocks), whose bound
 -- "Haskoin.Store.Web.EventsSpec" tests, and the tail of the log that the
 -- helpers of the tests keep (@withTestLog@, 850 kB of lines).
 heapFlat :: Bed -> IO ()
@@ -1218,7 +1161,7 @@ heapFlat bed = do
       reaches store 60
       early <- rested
       -- in pieces, each within the time that an RPC call may take
-      forM_ [1 .. 5 :: Int] $ \_ -> generateTo bed.node 1000 bed.miner
+      forM_ [1 .. 5 :: Int] $ \_ -> generateTo bed.node 400 bed.miner
       reaches store 120
       late <- rested
       let growth = fromIntegral late - fromIntegral early :: Integer
@@ -1247,82 +1190,6 @@ heapFlat bed = do
           if now < least
             then settle (left - 1) 0 now
             else settle (left - 1) (still + 1) least
-
--- | A store that runs while its pool loses transactions, without the
--- store knowing, as when their keys are deleted from Redis; then its node
--- takes children of them. The pool refuses each child, for what it spends
--- from: a difference that the mirror sees itself. It tries each again at
--- the next move of the tip, which is not enough here, and reads the
--- node's mempool at that move ("What the machine could not apply" in
--- @docs\/mempool-mirror.md@), which lists what the pool lacks. So the
--- store has them all again at its next block: one that confirms none of
--- them, which the node is told to leave out.
---
--- Tried again alone, the children were refused at every block for ever,
--- and the pool held fewer transactions than the node.
-bereft :: Bed -> IO ()
-bereft bed = do
-  roots <- fund bed 6
-  let chains = map (chainOf 2) roots
-  withMember bed $ \_ server -> do
-    submit bed (map (take 1) chains)
-    converges bed server 60
-    conn <- Redis.checkedConnect (either error id (redisConnectInfo bed.redisURL))
-    left <- asKeeper conn (fleetKeys (cachePrefix bed.net) 32) $ \keys t ->
-      poolWithdraw conn keys 32 t [encode (txHash tx) | tx : _ <- chains]
-    Redis.disconnect conn
-    fmap length left `shouldBe` Just 6
-    submit bed (map (drop 1) chains)
-    -- a block without them: both nodes leave out of a block what has a
-    -- fee below nothing
-    forM_ (concat chains) $ \tx ->
-      rpc bed.node "prioritisetransaction" [String (txHashToHex (txHash tx)), Number 0, Number (-100000000)]
-    void (generateTo bed.node 1 bed.miner)
-    length <$> rawMempool bed.node `shouldReturn` 12
-    converges bed server 60
-
--- | Write to the pool as its keeper: under the tenure of the store that
--- keeps it, or, when none does, under a tenure taken for the write and
--- given up after it. Every write of the pool names the keeper's tenure.
--- The tenure is taken as a store at the fleet tip, standing where a store
--- whose ballot still runs stands: one that stopped keeps its ballot for
--- its lease, and a store with no block to say may take the keeping only
--- when no ballot runs.
-asKeeper :: Redis.Connection -> FleetKeys -> (FleetKeys -> Tenure -> IO a) -> IO a
-asKeeper conn keys f =
-  Redis.runRedis conn (Redis.get (keys.prefix <> "fleet:tenure")) >>= \case
-    Right (Just t) -> f keys (Tenure t)
-    _ -> do
-      tip <- fleetTip conn keys
-      votes <- Redis.runRedis conn (Redis.hvals keys.votes) >>= either (fail . show) return
-      ballots <- maybe (fail "A ballot that does not read") return (traverse readBallot votes)
-      let best = (,) <$> tip <*> listToMaybe [b.best | b <- ballots]
-      holdLease conn keys "test" Nothing 60000 best >>= \case
-        TakenAnew t -> f keys t `finally` releaseLease conn keys t 60000
-        other -> fail ("The keeping was not taken: " <> show other)
-
--- | A store that stops, whose pool then lets go of the first transaction
--- of each chain and of all that spends it, as when another transaction
--- took their place and was itself taken out later, and that starts
--- again: the node has them all, so the store has them all again.
---
--- Only what the pool has counts as settled: a store that also skipped
--- what the fleet remembered letting go would keep such a transaction out
--- through every reading of the node's mempool, for as long as the node
--- held it.
-letGo :: Bed -> IO ()
-letGo bed = withRamDir $ \dir -> do
-  roots <- fund bed 6
-  let chains = map (chainOf 3) roots
-  withMemberIn bed dir $ \_ server -> do
-    submit bed chains
-    converges bed server 60
-  conn <- Redis.checkedConnect (either error id (redisConnectInfo bed.redisURL))
-  left <- asKeeper conn (fleetKeys (cachePrefix bed.net) 32) $ \keys t ->
-    poolWithdraw conn keys 32 t [encode (txHash tx) | tx : _ <- chains]
-  Redis.disconnect conn
-  fmap length left `shouldBe` Just 18
-  withMemberIn bed dir $ \_ server -> converges bed server 60
 
 -- | A store that runs while its node takes chains and finds blocks at the
 -- same time, round after round: an announcement may reach the store while

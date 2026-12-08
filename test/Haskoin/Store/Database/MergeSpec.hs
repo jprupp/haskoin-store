@@ -19,6 +19,7 @@ import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
 import Data.Serialize (encode)
 import Data.Word (Word32, Word64)
 import Database.RocksDB
@@ -67,7 +68,7 @@ import Haskoin.Store.Database.Types
 import Haskoin.Store.Histories (openLayered)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
   ( Gen,
     arbitrary,
@@ -139,6 +140,16 @@ spec = describe "the merge operator of the database" $ do
         let now = addReceived had more
          in (now >= had && now >= more, toInteger now)
               === (True, min (toInteger had + toInteger more) (toInteger (maxBound :: Word64)))
+    it "stops at 2^64 - 1 from a sum of 2^64, the least that passes it, and not below" $ do
+      addReceived maxBound 1 `shouldBe` maxBound
+      addReceived (maxBound - 1) 2 `shouldBe` maxBound
+      addReceived (maxBound - 1) 1 `shouldBe` maxBound
+      addReceived (maxBound - 2) 1 `shouldBe` maxBound - 1
+      addReceived (2 ^ (63 :: Int) - 1) (2 ^ (63 :: Int) - 1) `shouldBe` maxBound - 1
+      fullOf tokenOperator Nothing [encode (TokBalVal 0 0 0 0 (maxBound - 1)), encode (TokBalVal 0 0 0 0 2)]
+        `shouldReturn` Just (encode (TokBalVal 0 0 0 0 maxBound))
+      fullOf tokenOperator Nothing [encode (TokBalVal 0 0 0 0 (maxBound - 2)), encode (TokBalVal 0 0 0 0 1)]
+        `shouldReturn` Just (encode (TokBalVal 0 0 0 0 (maxBound - 1)))
     it "stops at 2^64 - 1 when the whole supply of a category comes in three times" $ do
       let supply = TokBalVal 0 0 0 0 (2 ^ (63 :: Int) - 1)
           ceiling' = TokBalVal 0 0 0 0 maxBound
@@ -154,46 +165,96 @@ spec = describe "the merge operator of the database" $ do
       fullOf tokenOperator (Just (encode had)) [encode spent]
         `shouldReturn` Just (encode TokBalVal {amount = 30, nfts = 1, outputs = 1, count = 4, received = maxBound})
 
-  describe "in a database" $
-    modifyMaxSuccess (const 25) $ do
-      prop "give the balances that the same writes give when each is read and written whole" $
-        forAll (listOf (genStep genBalVal)) $ \steps -> ioProperty . withDB $ \db -> do
-          let cf = balanceCF db.db
-              wanted = model addBalVal def steps
-              agree = forM_ [0 .. keys - 1] $ \k -> do
-                let a = address (fromIntegral k)
-                Q.getBalance db a `shouldReturn` (valToBalance a <$> Map.lookup k wanted)
-                retrieveCF db.db cf (BalKey a) `shouldReturn` Map.lookup k wanted
-          forM_ steps $ \case
-            Whole k v -> putCF db.db cf (encode (BalKey (address (fromIntegral k)))) (encode v)
-            Gone k -> deleteCF db.db cf (encode (BalKey (address (fromIntegral k))))
-            Change k v -> mergeCF db.db cf (encode (BalKey (address (fromIntegral k)))) (encode v)
-            ToFile -> flush db.db (Just cf)
-          agree
-          flush db.db (Just cf)
-          agree
-          compactRange db.db (Just cf) Nothing Nothing
-          agree
-      prop "give the token balances that the same writes give when each is read and written whole" $
-        forAll (listOf (genStep genTokBalVal)) $ \steps -> ioProperty . withTokenDB $ \db -> do
-          let wanted = model addTokBalVal def steps
-              families = [(tokBalCF db.db, encode . tokKey), (holderCF db.db, encode . holderKey)]
-              agree = forM_ families $ \(cf, keyOf) -> forM_ [0 .. keys - 1] $ \k ->
-                getCF db.db cf (keyOf k) `shouldReturn` (encode <$> Map.lookup k wanted)
-          forM_ families $ \(cf, keyOf) -> forM_ steps $ \case
-            Whole k v -> putCF db.db cf (keyOf k) (encode v)
-            Gone k -> deleteCF db.db cf (keyOf k)
-            Change k v -> mergeCF db.db cf (keyOf k) (encode v)
-            ToFile -> flush db.db (Just cf)
-          agree
-          forM_ families $ \(cf, _) -> flush db.db (Just cf) >> compactRange db.db (Just cf) Nothing Nothing
-          agree
-      it "has the operator on its column families, the one that keeps older stores out, and those of the tokens" $
-        withDB $
-          \db -> length (columnFamilies db.db) `shouldBe` 13
+  describe "in a database" $ do
+    -- the edges are the orders of a value written whole, a deletion, a
+    -- merge and a flush to a file, around one key: every three of them,
+    -- each order on a key of its own
+    it "give the balances that the same writes give when each is read and written whole, in every order" $
+      withDB $ \db ->
+        balancesAgree db (everyThree (BalVal 5 0 1 maxBound 3) (BalVal (negate 7) 2 (negate 1) 1 maxBound))
+    it "give the token balances that the same writes give when each is read and written whole, in every order" $
+      withTokenDB $ \db ->
+        tokensAgree db (everyThree (TokBalVal 1 0 1 1 (maxBound - 1)) (TokBalVal (negate 1) 1 0 1 2))
+    prop "give the balances that the same writes give when each is read and written whole" $
+      forAll (listOf (genStep genBalVal)) $ \steps -> ioProperty (withDB (`balancesAgree` steps))
+    prop "give the token balances that the same writes give when each is read and written whole" $
+      forAll (listOf (genStep genTokBalVal)) $ \steps -> ioProperty (withTokenDB (`tokensAgree` steps))
+    it "has the operator on its column families, the one that keeps older stores out, and those of the tokens" $
+      withDB $
+        \db -> length (columnFamilies db.db) `shouldBe` 13
 
--------------------------------------------------------------------------------
--- Calling the operators as RocksDB does
+-- | The steps written to the column family of balances, then read through
+-- the database and from the family, after a flush, and after compaction:
+-- what the model says each key of the steps holds.
+balancesAgree :: DatabaseReader -> [Step BalVal] -> IO ()
+balancesAgree db steps = do
+  let cf = balanceCF db.db
+      wanted = model addBalVal def steps
+      agree = forM_ (keysOf steps) $ \k -> do
+        let a = address (fromIntegral k)
+        Q.getBalance db a `shouldReturn` (valToBalance a <$> Map.lookup k wanted)
+        retrieveCF db.db cf (BalKey a) `shouldReturn` Map.lookup k wanted
+  forM_ steps $ \case
+    Whole k v -> putCF db.db cf (encode (BalKey (address (fromIntegral k)))) (encode v)
+    Gone k -> deleteCF db.db cf (encode (BalKey (address (fromIntegral k))))
+    Change k v -> mergeCF db.db cf (encode (BalKey (address (fromIntegral k)))) (encode v)
+    ToFile -> flush db.db (Just cf)
+  agree
+  flush db.db (Just cf)
+  agree
+  compactRange db.db (Just cf) Nothing Nothing
+  agree
+
+-- | The same for the two column families of token balances.
+tokensAgree :: DatabaseReader -> [Step TokBalVal] -> IO ()
+tokensAgree db steps = do
+  let wanted = model addTokBalVal def steps
+      families = [(tokBalCF db.db, encode . tokKey), (holderCF db.db, encode . holderKey)]
+      agree = forM_ families $ \(cf, keyOf) -> forM_ (keysOf steps) $ \k ->
+        getCF db.db cf (keyOf k) `shouldReturn` (encode <$> Map.lookup k wanted)
+  forM_ families $ \(cf, keyOf) -> forM_ steps $ \case
+    Whole k v -> putCF db.db cf (keyOf k) (encode v)
+    Gone k -> deleteCF db.db cf (keyOf k)
+    Change k v -> mergeCF db.db cf (keyOf k) (encode v)
+    ToFile -> flush db.db (Just cf)
+  agree
+  forM_ families $ \(cf, _) -> flush db.db (Just cf) >> compactRange db.db (Just cf) Nothing Nothing
+  agree
+
+-- | The keys that steps write to, and those of 'keys' besides.
+keysOf :: [Step v] -> [Int]
+keysOf steps = Set.toList (Set.fromList ([0 .. keys - 1] <> [k | step <- steps, k <- keyOfStep step]))
+  where
+    keyOfStep = \case
+      Whole k _ -> [k]
+      Gone k -> [k]
+      Change k _ -> [k]
+      ToFile -> []
+
+-- | What 'everyThree' does to a key at one step.
+data Act = PutWhole | Delete | MergeIn | MergeWhole | Flush
+  deriving (Eq)
+
+-- | Every order of three steps on one key, of a value written whole, a
+-- deletion, a merge of either value and a flush: 125 orders, each on a
+-- key of its own. The first steps of every order come first, then the
+-- second, then the third, with one flush where any order has one.
+everyThree :: v -> v -> [Step v]
+everyThree whole change =
+  concat
+    [ [stepOf k (order !! at) | (k, order) <- zip [0 ..] orders, order !! at /= Flush]
+        <> [ToFile | any ((== Flush) . (!! at)) orders]
+      | at <- [0 .. 2]
+    ]
+  where
+    orders = mapM (const [PutWhole, Delete, MergeIn, MergeWhole, Flush]) [1 .. 3 :: Int]
+    stepOf k = \case
+      PutWhole -> Whole k whole
+      Delete -> Gone k
+      MergeIn -> Change k change
+      MergeWhole -> Change k whole
+      Flush -> ToFile
+
 -------------------------------------------------------------------------------
 
 foreign import ccall "dynamic" callFull :: FunPtr FullMerge -> FullMerge

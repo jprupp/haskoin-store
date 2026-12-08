@@ -350,7 +350,7 @@ Redis is told anything.
 | A decision does nothing but ask and write | by its type: it is run as `forall m. Monad m => Atomic m a` |
 | The script compares before it writes, and decides nothing | by reading it: a hundred lines, with no rule of the fleet in them |
 | A decision sees its own writes as the model of Redis says them (`replay`) | by construction and sampled (1) |
-| The rest of what a decision sees of its own writes | sampled on 5,000 cases against the model, tested on 300 against a Valkey (2) |
+| The rest of what a decision sees of its own writes | checked against the model after every two of 26 writes, on an empty and a full Redis, and against a Valkey after each write; sampled on ten random cases of each (2) |
 | The model of Redis says what Redis says | tested against a Valkey: any writes, then every question |
 | A decision whose answers changed writes nothing | tested against a Valkey, with a set and a hash of 200 members in whatever order Redis lists them |
 | No change is lost when many decide at once | tested: eight threads, four hundred additions to one number |
@@ -379,10 +379,13 @@ Redis is told anything.
 4. That is more words than Redis takes as arguments of one command
    (1,048,576). Questions and writes go a thousand to an argument,
    packed, and the script unpacks one argument at a time.
-5. Writes that a later delete undoes are not sent (`tidy`): sampled on
-   5,000 random cases in the model of Redis. The rest become commands
-   with many members: tested against a Valkey on 300 random lists of
-   writes.
+5. Writes that a later delete undoes are not sent (`tidy`): checked in
+   the model of Redis on every list of up to three of 26 writes (each kind
+   of write on each kind of key, at the edges of its values, and a wipe of
+   each area), on an empty and a full Redis, and sampled on ten random
+   lists. The rest become commands with many members: tested against a
+   Valkey after each write and each two writes of one key, and on ten
+   random lists of writes.
 6. A key has its kind in its type (`Haskoin.Store.Fleet.Atomic.Keys`),
    given once where the key is named, and each write takes keys of one
    kind. A hash written to a set, or an addition to what is no number,
@@ -577,14 +580,14 @@ How this is known:
 
 | Claim | How it is known |
 | --- | --- |
-| While its store keeps the beat, no other decision changes an answer that the move depends on, however long that lasts; neither does the beat | sampled, 2,000 cases (1) |
+| While its store keeps the beat, no other decision changes an answer that the move depends on, however long that lasts; neither does the beat | checked over every run of up to four decisions of the others, and one of thirty (1) |
 | A move carried out twelve seconds after it was decided is carried out, with leases of ten seconds | tested against a Valkey (2) |
 | A move takes out of the pool what its block confirms, and what spends what it spends, and keeps the children of what it confirms | tested against a Valkey (3) |
 | A move over a full block is carried out at its first try while others write | tested against a Valkey (4) |
 | The fleet only moves forward: no request that began after the fleet agreed on a state is answered from an older one | checked and tested: [one-fleet.md, "The fleet only moves forward"](one-fleet.md#the-fleet-only-moves-forward) |
 | One store writes at a time; no run of the stores is stuck, or changes the keeping for ever; a stuck or forked keeper is replaced | checked, sampled and tested (5) |
 | A request at a tip whose block its store has not imported waits for the import, and the others wait in line | tested against a Valkey (6) |
-| A store answers from each new block while its node never stops taking transactions | tested against both nodes (7) |
+| A store answers from each new block while its node never stops taking transactions | tested against Bitcoin Core (7) |
 
 1. In the model of Redis: a pool, a move decided, then any mix of builds,
    drops, evictions, another move of the cache begun, written and given
@@ -592,7 +595,7 @@ How this is known:
    makes none during its move. Each comes seven seconds after the one
    before, with a beat a second before it. Every answer of the move is
    the same after them. With the floor taken and no beat after, the same
-   property fails, and it fails without the floor: both are sampled too.
+   check fails, and it fails without the floor: both are checked too.
 2. A move over a block of 200 transactions of the pool, with builds of
    the xpub cache at their addresses every 5 ms and a beat every two
    seconds. With no beat the same move is refused, which is tested too.
@@ -603,7 +606,7 @@ How this is known:
    store's reports and builds at their addresses every 5 ms. It fails if
    nobody gives way, and if the move depends on when a lease runs out.
 5. Checked over every order of the stores' steps in small worlds, and
-   sampled in 2,000 runs at random (`Haskoin.Store.Fleet.KeepingSpec`:
+   sampled in 300 runs at random (`Haskoin.Store.Fleet.KeepingSpec`:
    [keeper.md, "What was checked, and how far"](keeper.md#what-was-checked-and-how-far)).
    Tested against a Valkey (`Haskoin.Store.Fleet.RedisSpec`): a tie keeps
    the keeper, two stores in conflict step it down, and every other store
@@ -611,8 +614,8 @@ How this is known:
 6. `Haskoin.Store.Fleet.CacheSpec`: the request waits, `memberAwaiting`
    is true, the import ends both, and the store then answers from the
    tip.
-7. Against Bitcoin Core and Bitcoin Cash Node in Podman
-   (`Haskoin.Store.MempoolSpec`): a block that confirms 2,400
+7. Against Bitcoin Core in Podman (`Haskoin.Store.MempoolSpec`): the
+   floor is the fleet's, the same on both nodes. A block that confirms 2,400
    transactions of the pool while about sixty a second keep coming. It
    fails without the floor.
 

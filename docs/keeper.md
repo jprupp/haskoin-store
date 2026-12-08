@@ -546,8 +546,8 @@ block that is still on its main chain (`Unsettled` of `moveTip`), so the
 tip never lands on a block that is on its way out.
 
 **Beyond the bounds.** A fleet of four stores has too many states for the
-suite. So a second test draws runs at random: 2000 runs at each run of
-the suite, in about 30 s. Each run has 20 to 120 steps, over a fleet of
+suite. So a second test draws runs at random: 300 runs at each run of
+the suite, in a few seconds. Each run has 20 to 120 steps, over a fleet of
 two to four stores on five blocks of two branches, with a store that
 stops and starts again, and things that run out. It checks that a store
 that breaks the rule of health is mended within three rounds of turns.

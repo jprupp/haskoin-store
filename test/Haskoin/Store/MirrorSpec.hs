@@ -50,6 +50,8 @@ spec = do
           Nothing -> result.restful `shouldSatisfy` (> 0)
           Just _ -> expectationFailure (describeResult result)
   describe "Haskoin.Store.Mirror in runs drawn at random" $ do
+    -- a world larger than any that the checker goes through in every order:
+    -- runs of it found the three faults of the model below, beyond any world
     modifyMaxSuccess (const 300) $
       forM_ [minBound .. maxBound] $ \c ->
         prop ("of random scripts in a larger world, " <> show c) $

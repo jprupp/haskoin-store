@@ -271,28 +271,39 @@ spec = do
       aroundAll (withEnvAt (Just (30 * 24 * 3600)) BitcoinCore) $
         describe "Regtest Bitcoin Core with blocks of a month ago" $
           it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
-      -- each chain in two environments, so that its examples run in two
+      -- Bitcoin Core in two environments, so that its examples run in two
       -- processes: the examples of one environment take 20 s, and the
-      -- start of an environment 10 s
-      forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
-        aroundAll (withEnv kind) $
-          describe ("Regtest " <> chainName kind) (chainSpec kind)
-        aroundAll (withEnv kind) $
-          describe ("Regtest " <> chainName kind <> ", the web server and the files") (serverSpec kind)
-  where
-    chainName BitcoinCore = "Bitcoin Core"
-    chainName BitcoinCashNode = "Bitcoin Cash Node"
+      -- start of an environment 10 s; Bitcoin Cash Node, with a third of
+      -- the examples, in one
+      aroundAll (withEnv BitcoinCore) $
+        describe "Regtest Bitcoin Core" (chainSpec BitcoinCore)
+      aroundAll (withEnv BitcoinCore) $
+        describe "Regtest Bitcoin Core, the web server and the files" (serverSpec BitcoinCore)
+      aroundAll (withEnv BitcoinCashNode) $
+        describe "Regtest Bitcoin Cash Node" (chainSpec BitcoinCashNode >> serverSpec BitcoinCashNode)
 
 -- | What a store answers of addresses, wallets, transactions and errors,
 -- and what it publishes. Each example makes its own wallet and keys, and
 -- needs nothing of another.
+--
+-- An example runs on Bitcoin Core alone unless what it checks is something
+-- that differs by chain and that the store has code for: the endpoints
+-- against each node's answers, the addresses of an xpub, the client's
+-- reading of the JSON of each network, the examples of the reference, the
+-- tokens, each chain's multisig, and the words of each node for what it
+-- has already, with the longest body of each chain ('publishTest').
+-- Spends, pages of the mempool and the refusals of scripts go through the
+-- same code on both chains, and run on Bitcoin Core; the refusal of
+-- tokens that the node makes is in 'tokenTest'.
 chainSpec :: NodeKind -> SpecWith Env
 chainSpec kind = do
-  it "sees payments up to exactly the gap, and those the gap reaches later" gapTest
-  it "does not see the payment 34 addresses past the last used one" noteTest
-  it "follows spends and change, confirmed and in the mempool" spendTest
-  it "pages mempool transactions of the same second without duplicates" tiesTest
-  it "counts every transaction of a multiaddr wallet" multiaddrTest
+  onCore $ do
+    it "sees payments up to exactly the gap, and those the gap reaches later" gapTest
+    it "does not see the payment 34 addresses past the last used one" noteTest
+  onCore $ do
+    it "follows spends and change, confirmed and in the mempool" spendTest
+    it "pages mempool transactions of the same second without duplicates" tiesTest
+    it "counts every transaction of a multiaddr wallet" multiaddrTest
   it "answers the address, block and transaction endpoints like the node" endpointsTest
   when (kind == BitcoinCore) $ do
     it "derives native and nested SegWit addresses and Taproot addresses" segwitTest
@@ -300,15 +311,22 @@ chainSpec kind = do
     it "answers each kind of address of an xpub apart" derivationsApartTest
   when (kind == BitcoinCashNode) $
     it "takes the kind of address of an xpub and ignores it, with one entry in the cache" deriveIgnoredTest
-  it "refuses unknown parameters and values it cannot read" strictTest
-  it "answers an error in JSON, whatever was asked for" errorFormatTest
+  onCore $ do
+    it "refuses unknown parameters and values it cannot read" strictTest
+    it "answers an error in JSON, whatever was asked for" errorFormatTest
   it "answers with success what its reference sends when a reader tries an operation" trialsTest
   it "answers the Haskell client of haskoin-core" clientTest
+  -- each node's words for what it has already ('nodeSaid'), and the
+  -- longest body of each chain
   it "gives what it is posted to its node, and answers what the node said" publishTest
-  it "publishes over the RPC of its node, refuses what the node refuses, and answers 500 without it" askTest
+  onCore $
+    it "publishes over the RPC of its node, refuses what the node refuses, and answers 500 without it" askTest
   when (kind == BitcoinCashNode) $
     it "publishes transactions that make and spend tokens" tokenTest
   it "publishes spends of a multisig, signed the old way and with Schnorr signatures" multisigTest
+  where
+    onCore :: SpecWith Env -> SpecWith Env
+    onCore = when (kind == BitcoinCore)
 
 -- | How the web server speaks, what it tells clients, and what the store
 -- does with reorganisations, forgotten payments, a fleet and the node's
@@ -316,9 +334,11 @@ chainSpec kind = do
 --
 -- A test runs on one node kind, unless the store takes another path on
 -- the other for it: a payment that the node forgot, which Bitcoin Cash
--- Node does not announce as gone; the node's files, whose format differs;
--- the refusals, whose addresses differ. The rest do not depend on the
--- node.
+-- Node does not announce as gone; the node's files, whose format differs
+-- (the places of the blocks and the undo records; a reorganisation from
+-- them is that of Bitcoin Core, and the reorganisations of
+-- "Haskoin.Store.SharedNodeSpec" read Bitcoin Cash Node's); the refusals,
+-- whose addresses differ. The rest do not depend on the node.
 serverSpec :: NodeKind -> SpecWith Env
 serverSpec kind = do
   onCore $ do
@@ -330,8 +350,9 @@ serverSpec kind = do
     it "keeps a stream of events open while it has nothing to tell" quietTest
     it "drops a payment double-spent in a reorganisation, and says that it reorganised meanwhile" reorgTest
   it "lets go of a payment that its node forgot, and has it again once it is posted again" resendTest
-  it "follows reorganisations of 20 and 55 blocks from the node's files, healthy and answering the new chain at once"
-    (\env -> deepReorgTest env 20 >> deepReorgTest env 55)
+  onCore $
+    it "follows reorganisations of 20 and 55 blocks from the node's files, healthy and answering the new chain at once"
+      (\env -> deepReorgTest env 20 >> deepReorgTest env 55)
   when (kind == BitcoinCashNode) $
     it "gives the same answers from every store of a fleet, from one block and one mempool" fleetTest
   it "records where the node's files hold each block and its undo data, and serves raw blocks from them"
@@ -2197,7 +2218,8 @@ httpTest env = do
 -- the node's reason: an output that nothing has or that a block spent, a
 -- signature that does not verify, and one that pays no fee, which never
 -- shows. A transaction that the store has in a block is answered 200, and
--- not sent.
+-- not sent; given to the node all the same, the node says that it has it
+-- in its chain, in words that the store reads as 'Publish.InChain'.
 publishTest :: Env -> IO ()
 publishTest env = do
   first <- unsent env
@@ -2232,6 +2254,9 @@ publishTest env = do
   publishTx env (cheaper first) >>= refusedWith missing
   -- and the transaction in that block is answered 200: nothing to send
   publishTx env first >>= \(code, v) -> (code, textField "txid" v) `shouldBe` (200, Just firstId)
+  -- what the node says of it, in its own words, is that it is in its chain,
+  -- as for a block that the fleet tip has not reached yet
+  withTestLogger $ \logger -> sendNode logger env.node.rpcConfig first `shouldReturn` Publish.InChain
   where
     -- the message of an input that is missing or spent: Bitcoin Core and
     -- Bitcoin Cash Node say it differently
@@ -2410,8 +2435,8 @@ inflatedTokens env = do
 -- | A store publishes through the RPC of its node, and answers what the
 -- node said: the node runs every script, so a good spend of a coin that a
 -- script locks is published, and one that shows another script is refused
--- with the node's reason. So are a push in a longer form than it needs and,
--- on Bitcoin Cash, more tokens out than in. Each that is published is
+-- with the node's reason. So is a push in a longer form than it needs
+-- (more tokens out than in is in 'tokenTest'). Each that is published is
 -- answered 202, and the node has it. A server whose node does not answer
 -- publishes nothing, and answers 500.
 askTest :: Env -> IO ()
@@ -2433,8 +2458,6 @@ askTest env = withTestLogger $ \logger -> listening $ \(deaf, deafServer) ->
       -- a signature pushed in a longer form than it needs
       legacy <- legacySpend env
       refused scriptFails (withInputs legacy [withScript (longer i.script) i | i <- legacy.inputs])
-      -- more tokens out than in
-      when (env.kind == BitcoinCashNode) $ inflatedTokens env >>= refused ["token"]
       -- without its node, nothing is published
       lost <- unsent env
       publishTx unanswered lost >>= \(code, _) -> code `shouldBe` 500
@@ -2611,8 +2634,14 @@ multisigTest env = do
 -- first with both transactions in the mempool, then confirmed by a block.
 -- Both outputs hold 1000 tokens at the same address, so its balance has
 -- 1000 tokens in one output and two transactions, and has received 2000.
+--
+-- Before all that, a spend that gives more tokens than it spends, of
+-- another category, is refused with the node's reason ('inflatedTokens').
 tokenTest :: Env -> IO ()
 tokenTest env = do
+  -- more tokens out than in: refused with the node's reason, as the
+  -- refusals of 'askTest'
+  inflatedTokens env >>= publishTx env >>= refusedWith ["token"]
   coins <- arr <$> rpc env.node "listunspent" []
   to <- getNewAddress env.node
   -- the category of new tokens is the transaction of a first output spent

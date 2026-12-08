@@ -1,18 +1,25 @@
 -- | A store that reads the block files of the node that it follows
--- (@docs\/shared-files.md@), against the real nodes of both chains in
--- Podman, whose data directory is in the folder of the pod
--- ("Haskoin.Store.Integration.Node", "Haskoin.Store.Node.WatchNodeSpec.sharedNode"):
+-- (@docs\/shared-files.md@), against real nodes in Podman, whose data
+-- directory is in the folder of the pod ("Haskoin.Store.Integration.Node",
+-- 'sharedNode'):
 --
 -- * a store that shares the folder of the running node follows its
 --   blocks and a reorganisation from the genesis block, and serves the
 --   spent outputs of its transactions, which come from the undo records of
---   the node's files;
--- * a store that follows the node from the genesis block, when the node is
+--   the node's files: on both nodes, whose files differ;
+-- * on Bitcoin Core, a store that follows the node from the genesis block, when the node is
 --   killed with @SIGKILL@ and forgets its newest blocks, waits while the
 --   node is behind and takes nothing back, follows on once the node has
 --   the blocks again, and stops for good, saying why, once the node makes
 --   other blocks over the places of those that it forgot again and leaves
---   them: the store keeps no copy of a block to take it back;
+--   them: the store keeps no copy of a block to take it back. A watch of
+--   the node's files ("Haskoin.Store.Node.Watch") follows the same node
+--   beside the store, as the store's own does: the node's flush, its
+--   crossing into a new file, and its start after the kill, as a real
+--   node writes them, and every place of a new block found, with every
+--   place that the node wrote over reported. The same node checks
+--   "Haskoin.Store.Node.Locate": the log path that it gives, and its
+--   folder found from it;
 -- * the program decides where it reads its blocks from its command line:
 --   it reads the folder given, refuses with no folder and says what to
 --   do, and refuses another folder on its database.
@@ -63,12 +70,36 @@ import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Wait (holdsWithin)
 import Haskoin.Store.IntegrationSpec (Server, getJSON, listening, storeConfig, webConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Node.WatchNodeSpec (sharedNode)
+import Haskoin.Store.Integration.Spends (folderSpends)
+import Haskoin.Store.Node.Locate (Ask (..), Decision (..), SharedFolder (..), locateFiles)
+import Haskoin.Store.Node.Watch
+  ( Located (..),
+    NotYet,
+    Update (..),
+    Watch,
+    WatchFailure,
+    WatchFolder (..),
+    checkBlockAt,
+    deepen,
+    describeNotYet,
+    describeWatchFailure,
+    durable,
+    leftForGood,
+    locate,
+    openWatchFolder,
+    startWatch,
+    updateWatch,
+    vouched,
+  )
+import Haskoin.Store.Node.Watch qualified as Watch
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Web (runWebSocket)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
+import System.Directory (listDirectory)
+import System.FilePath (takeDirectory, (</>))
+import Text.Read (readMaybe)
 import System.IO (Handle, hGetLine, hIsEOF, hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
 import System.Process
@@ -87,18 +118,23 @@ import Test.Podman
 spec :: Spec
 spec = do
   usable <- runIO podmanReady
-  forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
-    let on what = describe (what <> ", on " <> name kind)
-        run test = either pendingWith (const (test kind)) usable
-    on "A store that shares the folder of a running node" $
+  -- the files of the two nodes differ: Bitcoin Core's are masked with a
+  -- key, and only Bitcoin Cash Node's undo records hold tokens
+  forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
+    describe ("A store that shares the folder of a running node, on " <> name kind) $
       it "follows blocks and a reorganisation, serves spent outputs of its undo files" $
-        run inPlace
-    on "A store that shares the files of a node killed with SIGKILL" $
-      it "waits while the node is behind, follows it on, and stops for good for a block that it cannot take back" $
-        run killed
-    on "Where the program reads its blocks" $
-      it "reads the folder given, refuses without one and says what to do, refuses another folder on its database" $
-        run commandLine
+        either pendingWith (const (inPlace kind)) usable
+  -- what a node writes after a crash, and what the store does with it, is
+  -- the same on both
+  describe "A store that shares the files of a node killed with SIGKILL, on Bitcoin Core" $
+    it "waits while the node is behind, follows it on, and stops for good for a block that it cannot take back" $
+      either pendingWith (const (killed BitcoinCore)) usable
+  -- the rules of the folder are the same for both nodes, and the check of
+  -- a folder of Bitcoin Cash Node's is that of "Haskoin.Store.StartSpec",
+  -- which finds that node's folder by its log
+  describe "Where the program reads its blocks, on Bitcoin Core" $
+    it "reads the folder given, refuses without one and says what to do, refuses another folder on its database" $
+      either pendingWith (const (commandLine BitcoinCore)) usable
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -199,10 +235,23 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node 
   ensureWallet node
   let net = nodeNetwork kind
       -- Bitcoin Core leaves a file of 64 KiB (-fastprune) after about 255
-      -- blocks: the blocks that it forgets cross into the next file
-      (early, late) = (151, 6)
+      -- blocks of a coinbase alone: the blocks that it forgets, more than
+      -- that, cross into the next file, and so do those that it makes over
+      -- their places after the crash
+      (early, late) = (151, 300)
+  -- a watch of the node's files beside the store's, from the start
+  folder <- orFailWith =<< openWatchFolder net blocks (blocks </> "index")
+  watch0 <- orFailWith =<< startWatch folder 0
   miner <- getNewAddress node
   void (generateTo node 101 miner)
+  -- the node says where its log is, and the store finds its blocks
+  -- beside it: inside the container the data directory is in the folder
+  -- of the pod, which this machine sees elsewhere
+  info <- rpc node "getrpcinfo" []
+  textField "logpath" info `shouldBe` Just (T.pack (socketFolder </> "chain" </> "regtest" </> "debug.log"))
+  let ask = Ask net (Just (takeDirectory node.blocks </> "debug.log")) Nothing
+  atFirst <- bestOf node
+  locateFiles ask atFirst `shouldReturn` Share SharedFolder {blocks = node.blocks, index = node.blocks </> "index"}
   (logger, logged) <- keeping
   let shared =
         (storeConfig net logger (dir </> "shared") (valkeyURL p "redis-shared") node)
@@ -211,16 +260,36 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node 
     to <- getNewAddress node
     forM_ [1 .. 3 :: Int] $ \_ -> sendTo node to 1000000
     void (generateTo node early miner)
+    -- the watch finds every block so far, none of them durable yet
+    (watch1, answered) <- locatedTo node folder watch0
+    u2 <- updated folder watch1
+    u2.change `shouldBe` Watch.Unchanged
     -- the node flushes: these blocks stay
     void (rpc node "gettxoutsetinfo" [String "none"])
     flushed <- bestOf node
     waitBest store flushed
+    u3 <- updated folder u2.watch
+    u3.change `shouldBe` Watch.Flushed
+    [h | (h, l) <- answered, not (durable u3.watch l.block l.undo)] `shouldBe` []
+    let lastFile = maximum [l.block.file | (_, l) <- answered]
+    leftForGood u3.watch `shouldBe` lastFile
     -- blocks that no flush covers, coinbases alone, to an address of
     -- their own; the store takes them in from the node's files
     gone <- getNewAddress node
     lost <- generateTo node late gone
     top <- hashOf (last lost)
     waitBest store top
+    -- the watch finds them, vouched for by this instance of the node and
+    -- not durable; they cross into the next file, which the node left
+    -- the file of the flush for, not for good
+    lostHashes <- mapM hashOf lost
+    u4 <- updated folder u3.watch
+    (watch5, lostAt) <- locatedAll folder u4.watch lostHashes
+    [h | (h, l) <- lostAt, durable watch5 l.block l.undo] `shouldBe` []
+    [h | (h, l) <- lostAt, not (vouched watch5 l.block l.undo)] `shouldBe` []
+    files <- blockFiles blocks
+    maximum files `shouldSatisfy` (> lastFile)
+    leftForGood watch5 `shouldBe` lastFile
     lostBlocks <- forM lost $ \h -> (h,) <$> blockTxids node h
     raws <- forM lost $ \h ->
       rpc node "getblock" [String h, Number 0] >>= \case
@@ -229,6 +298,12 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node 
     -- killed, and started again at its flush: it forgot the blocks
     crash p kind node
     bestOf node `shouldReturn` flushed
+    -- the new instance vouches for none of the places that the flush did
+    -- not cover, and for every one that it did
+    u6 <- updated folder watch5
+    u6.change `shouldBe` Watch.Reopened
+    [h | (h, l) <- lostAt, vouched u6.watch l.block l.undo] `shouldBe` []
+    [h | (h, l) <- answered, not (durable u6.watch l.block l.undo)] `shouldBe` []
     -- the node is behind the store, which waits and takes nothing back
     waitStop store "the node is behind the store"
     Q.getBestBlock store.db `shouldReturn` Just top
@@ -246,7 +321,14 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node 
     crash p kind node
     bestOf node `shouldReturn` flushed
     other <- getNewAddress node
-    void (generateTo node (late + 5) other)
+    newHashes <- generateTo node (late + 5) other >>= mapM hashOf
+    -- every place of the new chain holds its block; every place that went
+    -- stale holds another; every durable place still holds its own
+    u7 <- updated folder u6.watch
+    (watch8, new) <- locatedAll folder u7.watch newHashes
+    forM_ new $ \(h, l) -> checkBlockAt folder h l.block >>= (`shouldSatisfy` isRight')
+    forM_ lostAt $ \(h, l) -> checkBlockAt folder h l.block >>= (`shouldSatisfy` (not . isRight'))
+    forM_ answered $ \(h, l) -> checkBlockAt folder h l.block >>= (`shouldSatisfy` isRight')
     -- the new blocks are where the forgotten ones were: a forgotten block
     -- asked for is the block or an error, never other bytes
     neverOther server lostBlocks
@@ -261,6 +343,15 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node 
     -- it goes on answering from its own chain
     (status, best) <- getJSON server "/block/best?notx=true"
     (status, textField "hash" best) `shouldBe` (200, Just (blockHashToHex top))
+    -- the new blocks become durable at the node's next flush, given
+    -- before an update that came before it
+    u9 <- updated folder watch8
+    void (rpc node "gettxoutsetinfo" [String "none"])
+    u10 <- updated folder u9.watch
+    u10.change `shouldBe` Watch.Flushed
+    [h | (h, l) <- new, not (durable u10.watch l.block l.undo)] `shouldBe` []
+  where
+    isRight' = either (const False) (const True)
 
 -- | Kill the node of a pod with @SIGKILL@ and start it again, with its
 -- wallet.
@@ -275,6 +366,85 @@ crash p kind node = do
   rpc node "listwallets" [] >>= \case
     Array ws | not (null ws) -> return ()
     _ -> void (rpc node "loadwallet" [String "test"])
+
+-------------------------------------------------------------------------------
+-- The watch of the node's files
+-------------------------------------------------------------------------------
+
+-- | A node whose block files are small, so that a few hundred blocks
+-- cross several files: @-fastprune@ of Bitcoin Core, which makes files of
+-- 64 KiB. Its data directory is in the folder of its pod, as every node of
+-- the tests ('Haskoin.Store.Integration.Node.blocks'). Bitcoin Cash Node
+-- has no such option and starts a new file at 128 MiB, which a test does
+-- not reach.
+sharedNode :: NodeKind -> ContainerSpec
+sharedNode kind =
+  c {command = c.command <> fastprune}
+  where
+    c = nodeContainer kind
+    fastprune = case kind of
+      BitcoinCore -> ["-fastprune"]
+      BitcoinCashNode -> []
+
+-- | Every block of the node's chain, from block 1 to its best block,
+-- located by the watch after an update. Every block must be found.
+locatedTo :: Node -> WatchFolder -> Watch -> IO (Watch, [(BlockHash, Located)])
+locatedTo node folder watch = do
+  top <- heightOf node =<< bestOf node
+  hashes <- forM [1 .. top] $ \h ->
+    rpc node "getblockhash" [Number (fromIntegral h)] >>= \case
+      String t -> hashOf t
+      other -> fail ("getblockhash: " <> show other)
+  u <- updated folder watch
+  locatedAll folder u.watch hashes
+
+-- | Blocks located, as by 'locateAll'; every one must be found.
+locatedAll :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [(BlockHash, Located)])
+locatedAll folder watch hashes = do
+  (w, answers) <- locateAll folder watch hashes
+  located <- forM (zip hashes answers) $ \(h, answer) -> case answer of
+    Right l -> pure (h, l)
+    Left why -> fail (describeNotYet h why)
+  pure (w, located)
+
+-- | Each block located, as the store does ('Haskoin.Store.Node.Shared.placeOf'):
+-- once more after an update if it is not found, and once more after a
+-- walk again from the cursors, which a block written over a leftover that
+-- a walk had read needs.
+locateAll :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+locateAll folder watch hashes = go watch hashes []
+  where
+    go w [] done = pure (w, reverse done)
+    go w (h : hs) done = do
+      (w', answer) <- look w h >>= \case
+        (w1, Left _) -> (.watch) <$> updated folder w1 >>= (`look` h) >>= \case
+          (w2, Left _) -> (.watch) <$> updated folder (deepen w2) >>= (`look` h)
+          found -> pure found
+        found -> pure found
+      go w' hs (answer : done)
+    look w h =
+      orFailWith
+        =<< (fmap (fmap (fmap fst)) <$> locate folder (folderSpends folder.blocks) w Watch.HeldByNode Nothing h)
+
+-- | The watch after an update.
+updated :: WatchFolder -> Watch -> IO Update
+updated folder watch = orFailWith =<< updateWatch folder watch
+
+-- | A value, or the test fails with the failure.
+orFailWith :: Either WatchFailure a -> IO a
+orFailWith = either (fail . describeWatchFailure) pure
+
+-- | The numbers of the block files of a folder.
+blockFiles :: FilePath -> IO [Int]
+blockFiles path = do
+  names <- listDirectory path
+  pure
+    [ number
+    | n <- names,
+      Just rest <- [T.stripPrefix "blk" (T.pack n)],
+      Just digits <- [T.stripSuffix ".dat" rest],
+      Just number <- [readMaybe (T.unpack digits)]
+    ]
 
 -- | Wait until the follower of a store has stopped with words that say
 -- this, by the variable that @\/health@ reads.

@@ -13,7 +13,7 @@ import Haskoin
 import Haskoin.Store.Settled.Kernel.Coins
 import Haskoin.Util.Arbitrary (arbitraryTx)
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
 
 -- | A block as the kernel is given one: its bytes, the places of its
@@ -98,7 +98,7 @@ spec = describe "the coins kernel" $ do
   prop "gives the unspent outputs that the decoder of haskoin-core gives, with their ids" $
     forAll (blockOf 12) $ \c -> fmap Right (expected c) === Just (given c)
   -- More transactions than the kernel hashes at once
-  modifyMaxSuccess (const 10) . prop "does so in a block of hundreds of transactions" $
+  prop "does so in a block of hundreds of transactions" $
     forAll (blockOf 300) $ \c -> fmap Right (expected c) === Just (given c)
   prop "reads no output past the end of the bits" $
     forAll (blockOf 12) $ \c ->
@@ -119,5 +119,7 @@ spec = describe "the coins kernel" $ do
             [ either (Just . snd) (const Nothing) (given outside) === Just BadPlace,
               either (Just . snd) (const Nothing) (given fewer) === Just OutputsDiffer
             ]
+  it "gives no output for a block of no transaction" $
+    fmap recordCount (unspentOutputs (B.replicate 81 0) "" 0 "" 0) `shouldBe` Right 0
   it "refuses places that are not whole" $
     unspentOutputs "" "1234567" 0 "" 0 `shouldBe` Left (0, BadCall)

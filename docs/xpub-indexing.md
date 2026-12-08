@@ -207,8 +207,11 @@ the pool. Both are built that way: a transaction is what changes a
 balance. `CacheSpec` checks it on every balance that it reads from real
 stores. The same rule spares the pool: the script asks the pool only
 about the addresses with no balance kept. `XPubPageSpec` holds the
-script to the scan as Haskell ran it (`window`, kept in the tests), over
-random entries and pools in a Valkey.
+script to the scan as Haskell ran it (`window`, kept in the tests), in a
+Valkey, over entries and pools at the edges of the scan (gaps of none,
+one and two, a used address one short of the gap and one past it, an
+address missing, a transaction of the pool that makes an address used,
+and one withdrawn) and over random ones.
 
 **Every store makes the same decision**, from the one estimate in the
 lock.

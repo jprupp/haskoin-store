@@ -168,52 +168,56 @@ import Haskoin.Store.XPub.Indexer (Answer (..), Settings (..), defaultSettings, 
 import Haskoin.Store.XPub.Lock (Lock (..), LockConfig (..), Taken (..), defaultLockConfig, redisLock)
 import Haskoin.Store.XPub.Service (Session (..), xpubAsk, xpubDelete)
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck
 import System.Timeout (timeout)
 
 spec :: Spec
 spec = do
   usable <- runIO podmanReady
-  describe "xpub cache of a fleet" $ case usable of
-    Left why -> it "keeps entries equal to the chain and the pool" (pendingWith why)
-    Right () -> aroundAll withRedis $ do
-      it "builds a key once for a burst on two members, and both answer it" (`withBed` burstTest)
-      it "refuses on two members with the same Retry-After" (`withBed` retryTest)
-      it "takes over the dibs of a holder that died" (`withBed` deadHolderTest)
-      it "reads a key at the version of the pool that the request took, whatever the pool does meanwhile" $
-        (`withBed` poolChangeTest)
-      it "has a request answered again when the tip moves" (`withBed` tipMoveTest)
-      it "never answers an entry that a move of the tip is writing, and reads it at the end of the move" $
-        (`withBed` markedTest)
-      it
-        "from the move of the tip on, returns no transaction that the block confirmed as unconfirmed, \
-        \none that lost to the block nor any that spends it, and every child of a confirmed one"
-        $ (`withBed` blockReadsTest)
-      it "answers a key without what a block confirmed, from the move of the tip on" (`withBed` leavingTest)
-      it "answers a key without what a block made invalid, from the move of the tip on" (`withBed` conflictTest)
-      it "puts nothing right after a move that the new block made invalid" (`withBed` lateForwardTest)
-      it "puts no child of a transaction of an abandoned block right after the move" (`withBed` lateReorgTest)
-      it "fills the pool again after it started again" (`withBed` restartTest)
-      it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
-      it "offers again a transaction that left the pool and is sent again" (`withBed` resendTest)
-      it "says which transaction an orphan waits for, and takes it after that one" (`withBed` orphanTest)
-      it "puts no child of an orphan of the same put, nor a child listed before its parent" $
-        (`withBed` orphanChildTest)
-      it "puts no child of a parent that it read for a put and that left the pool since" (`withBed` keptParentTest)
-      it "has the tip moved by the keeper of the pool alone" (`withBed` keeperMovesTest)
-      it "votes on the block that the keeper holds next, from its own chain" (`withBed` voteTest)
-      it "holds a request at a tip that the store has not imported until it has, never answering the tip before" $
-        (`withBed` awaitTipTest)
-      it "answers no request that began after a move at the tip before, however recently it saw that tip" $
-        (`withBed` freshTipTest)
-      it "answers the tokens of the chain with what the pool does to them" (\r -> withBedOn bchRegTest r tokenTest)
-      it "answers every route from the fleet tip, whatever the store imported after it" (`withBed` aheadTest)
-      it "answers every route from one state whole, whatever moves between two of its reads" $
-        (\r -> withBedOn bchRegTest r everyRouteTest)
-      modifyMaxSuccess (const 10) $
-        it "keeps every cached entry equal to the chain at the tip and the pool" $ \r ->
-          property $ \steps -> ioProperty (withBed r (\bed -> modelTest bed (take 12 steps)) >> return True)
+  -- in groups, each with a Redis of its own, which run apart
+  -- (@slow-specs@): one alone was the longest share of a whole run
+  let cache what tests = describe ("xpub cache of a fleet, " <> what) $ case usable of
+        Left why -> it "keeps entries equal to the chain and the pool" (pendingWith why)
+        Right () -> aroundAll withRedis tests
+  cache "on two members, and at a tip that moves" $ do
+    it "builds a key once for a burst on two members, and both answer it" (`withBed` burstTest)
+    it "refuses on two members with the same Retry-After" (`withBed` retryTest)
+    it "takes over the dibs of a holder that died" (`withBed` deadHolderTest)
+    it "reads a key at the version of the pool that the request took, whatever the pool does meanwhile" $
+      (`withBed` poolChangeTest)
+    it "has a request answered again when the tip moves" (`withBed` tipMoveTest)
+    it "never answers an entry that a move of the tip is writing, and reads it at the end of the move" $
+      (`withBed` markedTest)
+  cache "at a move of the tip, and in the pool" $ do
+    it
+      "from the move of the tip on, returns no transaction that the block confirmed as unconfirmed, \
+      \none that lost to the block nor any that spends it, and every child of a confirmed one"
+      $ (`withBed` blockReadsTest)
+    it "answers a key without what a block confirmed, from the move of the tip on" (`withBed` leavingTest)
+    it "answers a key without what a block made invalid, from the move of the tip on" (`withBed` conflictTest)
+    it "puts nothing right after a move that the new block made invalid" (`withBed` lateForwardTest)
+    it "puts no child of a transaction of an abandoned block right after the move" (`withBed` lateReorgTest)
+    it "fills the pool again after it started again" (`withBed` restartTest)
+    it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
+    it "offers again a transaction that left the pool and is sent again" (`withBed` resendTest)
+    it "says which transaction an orphan waits for, and takes it after that one" (`withBed` orphanTest)
+    it "puts no child of an orphan of the same put, nor a child listed before its parent" $
+      (`withBed` orphanChildTest)
+    it "puts no child of a parent that it read for a put and that left the pool since" (`withBed` keptParentTest)
+    it "has the tip moved by the keeper of the pool alone" (`withBed` keeperMovesTest)
+    it "votes on the block that the keeper holds next, from its own chain" (`withBed` voteTest)
+    it "holds a request at a tip that the store has not imported until it has, never answering the tip before" $
+      (`withBed` awaitTipTest)
+    it "answers no request that began after a move at the tip before, however recently it saw that tip" $
+      (`withBed` freshTipTest)
+    it "answers the tokens of the chain with what the pool does to them" (\r -> withBedOn bchRegTest r tokenTest)
+  cache "by every route" $ do
+    it "answers every route from the fleet tip, whatever the store imported after it" (`withBed` aheadTest)
+    it "answers every route from one state whole, whatever moves between two of its reads" $
+      (\r -> withBedOn bchRegTest r everyRouteTest)
+  cache "against its model" $ do
+    it "keeps every cached entry equal to the chain at the tip and the pool" $ \r ->
+      property $ \steps -> ioProperty (withBed r (\bed -> modelTest bed (take 12 steps)) >> return True)
   -- A request reads the pool at the version that its first read took
   -- (v'Haskoin.Store.Fleet.Redis.Pin'): what the keeper writes meanwhile
   -- is not part of its answer, however many reads it makes.

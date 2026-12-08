@@ -2,7 +2,8 @@
 -- can read them ("Haskoin.Store.Node.Locate"): the pure decision, every
 -- rule of it, and the check of folders made from the regtest data of
 -- Bitcoin Core. The check of a real node's folder, from the log path that
--- the node gives, is in "Haskoin.Store.Node.WatchNodeSpec".
+-- the node gives, is in "Haskoin.Store.SharedNodeSpec", on the node that
+-- it kills.
 module Haskoin.Store.Node.LocateSpec (spec) where
 
 import Control.Exception (finally)
@@ -22,26 +23,24 @@ import System.Process (callProcess)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
 import Test.Hspec
-import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (Arbitrary (..), elements)
 
 spec :: Spec
 spec = do
   planSpec
   probeSpec
 
--- | Every input of 'plan' that the tests try.
+-- | Every input of 'plan' that the tests try ('everyInput').
 data Inputs = Inputs
   { logged :: Maybe FilePath,
     folder :: Maybe FilePath
   }
   deriving (Show)
 
-instance Arbitrary Inputs where
-  arbitrary =
-    Inputs
-      <$> elements [Nothing, Just "/var/lib/node/regtest/debug.log", Just "/srv/log/debug.log"]
-      <*> elements [Nothing, Just "/srv/blocks"]
+everyInput :: [Inputs]
+everyInput =
+  Inputs
+    <$> [Nothing, Just "/var/lib/node/regtest/debug.log", Just "/srv/log/debug.log"]
+    <*> [Nothing, Just "/srv/blocks"]
 
 askOf :: Inputs -> Ask
 askOf i =
@@ -53,15 +52,17 @@ askOf i =
 
 planSpec :: Spec
 planSpec = describe "plan and afterProbe" $ do
-  prop "check a folder that the user gave" $ \i ->
-    case plan (askOf i {folder = Just "/srv/blocks"}) of
-      Check c -> c.blocks == "/srv/blocks" && c.given && take 1 c.indexes == ["/srv/blocks/index"]
-      Decided _ -> False
-  prop "guess the folder from the node's log, and refuse a node without one" $ \i ->
-    case (i.logged, plan (askOf i {folder = Nothing})) of
-      (Just _, Check c) -> not c.given
-      (Nothing, Decided (Refuse (NotFound Nothing))) -> True
-      _ -> False
+  it "check a folder that the user gave" $
+    let wrong i = case plan (askOf i {folder = Just "/srv/blocks"}) of
+          Check c -> not (c.blocks == "/srv/blocks" && c.given && take 1 c.indexes == ["/srv/blocks/index"])
+          Decided _ -> True
+     in filter wrong everyInput `shouldSatisfy` null
+  it "guess the folder from the node's log, and refuse a node without one" $
+    let wrong i = case (i.logged, plan (askOf i {folder = Nothing})) of
+          (Just _, Check c) -> c.given
+          (Nothing, Decided (Refuse (NotFound Nothing))) -> False
+          _ -> True
+     in filter wrong everyInput `shouldSatisfy` null
   it "guesses the blocks folder beside the log, and its index inside it" $
     plan (Ask btcRegTest (Just "/var/lib/node/regtest/debug.log") Nothing)
       `shouldBe` Check

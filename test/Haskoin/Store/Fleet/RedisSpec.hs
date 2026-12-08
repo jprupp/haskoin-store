@@ -24,9 +24,10 @@ module Haskoin.Store.Fleet.RedisSpec
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent.Async (Async, async, poll, wait, waitCatch)
 import Control.Exception (catch, finally, try)
-import Control.Monad (foldM_, forM, forM_, unless, void)
+import Control.Monad (foldM_, forM, forM_, mfilter, unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -64,7 +65,6 @@ import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Integration.Wait (holdsWithin)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.Podman (ContainerSpec (..), containerName, podman, withContainer)
 import Test.QuickCheck
 import System.Random (randomIO)
@@ -300,12 +300,17 @@ spec = do
   -- request may hold, whatever the keeper did since
   describe "the folds of the pool kept for each change" $ case usable of
     Left why -> it "are the folds of the postings" (pendingWith why)
-    Right () -> aroundAll withRedis $
-      modifyMaxSuccess (const 100) $
-        it "are the folds of the postings, for a new request and for one that began before" $ \(conn, fresh) ->
-          property $ \steps -> ioProperty $ do
-            keys <- fresh
-            wipedAfter conn [keys] (keptFolds conn keys steps)
+    Right () -> aroundAll withRedis $ do
+      -- every order of three of a put, a withdrawal, a confirmation, a
+      -- publication and a clean-up
+      it "are the folds of the postings, for a new request and for one that began before, in every order" $
+        \(conn, fresh) -> once . conjoin $ map (\steps -> ioProperty $ do
+          keys <- fresh
+          wipedAfter conn [keys] (keptFolds conn keys steps)) (upTo 3 foldSteps)
+      it "are the folds of the postings, for a new request and for one that began before" $ \(conn, fresh) ->
+        property $ \steps -> ioProperty $ do
+          keys <- fresh
+          wipedAfter conn [keys] (keptFolds conn keys steps)
   -- the read of the events of the fleet waits in Redis without a period:
   -- an event ends it, and so does the death of its Redis, in the thread
   -- that waits ('fleetEventsAfter')
@@ -339,21 +344,31 @@ spec = do
   -- back what the node took back ('changeOfWay')
   describe "a move of the tip over a reorganisation" $ case usable of
     Left why -> it "leaves only what the chain at the new tip lets be" (pendingWith why)
-    Right () -> aroundAll withRedis $
-      modifyMaxSuccess (const 300) $
-        it "leaves only what the chain at the new tip lets be, from its step until the mirror puts back the rest" $
-          \(conn, fresh) -> property $ \r -> ioProperty $ do
-            keys <- fresh
-            wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))
+    Right () -> aroundAll withRedis $ do
+      it "leaves only what the chain at the new tip lets be, in each small reorganisation of 'smallReorgs'" $
+        \(conn, fresh) -> once . conjoin $ map (\r -> ioProperty $ do
+          keys <- fresh
+          wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))) smallReorgs
+      it "leaves only what the chain at the new tip lets be, from its step until the mirror puts back the rest" $
+        \(conn, fresh) -> property $ \r -> ioProperty $ do
+          keys <- fresh
+          wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))
   describe "fleet tip in Redis" $ case usable of
     Left why -> it "does what the rules say" (pendingWith why)
     Right () -> aroundAll withRedis $ do
-      modifyMaxSuccess (const 300) $
-        it "does what the rules say, step by step" $ \(conn, fresh) ->
-          property $ \steps -> ioProperty $ do
-            keys <- fresh
-            wipedAfter conn [keys] $
-              foldM_ (check conn keys) (empty :: Fleet ByteString ByteString, 1000) (steps :: [Step])
+      -- every order of four of two reports, a move from the tip and from
+      -- another block, and a wait: two waits make a lease run out, at the
+      -- millisecond that it ends
+      it "does what the rules say, step by step, in every order of four steps" $ \(conn, fresh) ->
+        forM_ (upTo 4 [Reports 0 [1], Reports 1 [2, 1], Shift Nothing, Shift (Just 1), Wait 5]) $ \steps -> do
+          keys <- fresh
+          wipedAfter conn [keys] $
+            foldM_ (check conn keys) (empty :: Fleet ByteString ByteString, 1000) steps
+      it "does what the rules say, step by step" $ \(conn, fresh) ->
+        property $ \steps -> ioProperty $ do
+          keys <- fresh
+          wipedAfter conn [keys] $
+            foldM_ (check conn keys) (empty :: Fleet ByteString ByteString, 1000) (steps :: [Step])
       it "gives the keeping up only for the store that has it" $ \(conn, fresh) -> do
         keys <- fresh
         a <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
@@ -767,17 +782,20 @@ spec = do
         return (model', now)
       -- the move of the tip as the keeper makes it, over blocks that did
       -- nothing to the pool, to its newest block; or, when its lease ran
-      -- out, to one that no store reported
+      -- out, to the newest block that it reported, as a keeper that has
+      -- not seen its lease end would, unless the tip is there (a move to
+      -- the tip stays), or else to one that no store reported
       Shift wrong -> do
         let seen = maybe model.tip (Just . block) wrong
             target = newest now "a" model
+            lastReported = mfilter ((/= model.tip) . Just) (Map.lookup "a" model.recents >>= listToMaybe)
             (expected, model') = case move now "a" seen model of
               Moves next -> (maybe Stays MovedTo next.tip, next)
               Keeps
                 | Just _ <- target -> (Stays, model)
                 | otherwise -> (Raced, model)
               Beaten -> (Raced, model)
-        fleetCommit conn keys 4 (Just now) seen (fromMaybe (block 99) target) (Just nothing) [] ""
+        fleetCommit conn keys 4 (Just now) seen (fromMaybe (block 99) (target <|> lastReported)) (Just nothing) [] ""
           `shouldReturn` expected
         same conn keys now model'
         return (model', now)
@@ -1172,6 +1190,36 @@ instance Arbitrary PoolStep where
       output = (,) <$> tx <*> choose (0, 1)
       few :: Gen a -> Gen [a]
       few one = choose (0, 3) >>= (`vectorOf` one)
+
+-- | Every list of up to so many of these.
+upTo :: Int -> [a] -> [[a]]
+upTo n xs = concatMap (\k -> mapM (const xs) [1 .. k]) [0 .. n]
+
+-- | A put of a transaction that touches an address, a category and a
+-- payment, and one that touches two others, a withdrawal, a confirmation,
+-- a publication and a clean-up: the steps of 'keptFolds' in every order.
+foldSteps :: [FoldStep]
+foldSteps =
+  [ FoldPut [0] (Just 1) (Just (0, 1)) Nothing,
+    FoldPut [1, 2] Nothing Nothing (Just 1),
+    FoldWithdraw 0,
+    FoldConfirm 0,
+    FoldPublish,
+    FoldCleanUp
+  ]
+
+-- | Small reorganisations of every kind ('reorgWorld'): one transaction
+-- taken back or two; a pool empty, of one transaction, or of two, the
+-- second spending two outputs; and new blocks of nothing, of a transaction
+-- taken back, of one of the pool, of one of their own, and of all three,
+-- their own first, spending what the others spend.
+smallReorgs :: [Reorg]
+smallReorgs =
+  [ Reorg (abandoned, pool, added)
+    | abandoned <- [[[0]], [[0], [1, 2]]],
+      pool <- [[], [[0]], [[0], [7, 1]]],
+      added <- [[], [(0, [0])], [(1, [0])], [(2, [0])], [(2, [1, 13]), (1, [0]), (0, [1])]]
+  ]
 
 -- | A reorganisation of the tests, as the choices that make it
 -- ('reorgWorld'): one list of numbers for each transaction of the

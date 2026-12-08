@@ -106,6 +106,7 @@ module Haskoin.Store.XPub.Indexer
     Refusals (..),
     indexerStats,
     indexerIdle,
+    indexerRest,
 
     -- * Steps
     sweep,
@@ -121,6 +122,7 @@ import Control.Concurrent.Async (link, replicateConcurrently_, withAsync)
 import Control.Concurrent.STM
   ( STM,
     TVar,
+    check,
     atomically,
     modifyTVar',
     newTVar,
@@ -911,6 +913,13 @@ data IndexerStats = IndexerStats
 -- lock, running or letting go of its lock. For tests.
 indexerIdle :: Indexer k -> IO Bool
 indexerIdle i = HashMap.null . (.jobs) <$> atomically (readTVar i.queue)
+
+-- | Wait until the indexer has nothing to do ('indexerIdle'). A job
+-- answers before it lets go of its lock, so the indexer is still at work
+-- for a moment after its answer: a test that counts jobs waits for this
+-- first. For tests.
+indexerRest :: Indexer k -> IO ()
+indexerRest i = atomically (readTVar i.queue >>= check . HashMap.null . (.jobs))
 
 -- | What the indexer holds and has done now.
 indexerStats :: Indexer k -> IO IndexerStats

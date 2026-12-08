@@ -9,6 +9,7 @@ import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (withAsync)
 import Control.Exception (IOException, bracket, evaluate, finally, onException, try)
 import Control.Monad (forever, unless, void, when)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import Data.ByteString qualified as B
 import Data.Text qualified as T
@@ -96,6 +97,12 @@ withImage act = do
 -- | A server of this process on a free port of 127.0.0.1, for an action:
 -- it sends each connection the bytes given, if any, and then keeps it
 -- open and reads nothing, until the action ends.
+--
+-- Each connection is held in a list until then: a socket of the network
+-- library that nothing refers to is closed when the garbage collector
+-- finds it, and a connection closed on the unread @PING@ is reset, which
+-- the probe took for a port that could not be reached, at a collection
+-- within its five seconds.
 answering :: Maybe B.ByteString -> (Int -> IO a) -> IO a
 answering banner act = bracket (socket AF_INET Stream defaultProtocol) close $ \s -> do
   bind s (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
@@ -104,10 +111,12 @@ answering banner act = bracket (socket AF_INET Stream defaultProtocol) close $ \
     getSocketName s >>= \case
       SockAddrInet q _ -> return (fromIntegral q)
       a -> fail ("not an IPv4 address: " <> show a)
+  held <- newIORef []
   let serve = forever $ do
         (c, _) <- accept s
+        modifyIORef' held (c :)
         mapM_ (sendAll c) banner
-  withAsync serve (\_ -> act port)
+  withAsync serve (\_ -> act port) `finally` (readIORef held >>= mapM_ close)
 
 -- | Run an action with a port, while a container of the image serves on it
 -- on the network of the machine: @podman run@ of Valkey with its

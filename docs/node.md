@@ -76,7 +76,9 @@ again when a block that has it becomes the tip, and a third time when
 that block stops being part of the node's chain. The coinbase of such a
 block is published too, though no mempool has it: the store never takes
 a coinbase into the pool (`staleCoinbase` in
-`Haskoin.Store.MempoolSpec`, both nodes).
+`Haskoin.Store.MempoolSpec`, on Bitcoin Cash Node, whose `hashtx` the
+store hears; on Bitcoin Core it hears `sequence`, which says nothing of a
+coinbase).
 
 A block is published when it becomes the tip, once for a whole
 reorganisation, and not while the node is in its initial download. The
@@ -141,9 +143,9 @@ Events that come while it walks are one: the walk that follows asks the
 node anew, and sees all that they would.
 
 Every move of the node's chain is covered, a forced one included, on
-both nodes: `forgotten` in `Haskoin.Store.MempoolSpec` tells each node to
-forget a block of a coinbase alone, and the store takes it back within
-the same moment, with no request of `/health`. On Bitcoin Core the store
+both nodes: `forgets` in `Haskoin.Store.NodeAxiomsSpec` tells each node
+to forget a block of a coinbase alone, and the store that follows it
+takes it back within the same moment, with no request of `/health`. On Bitcoin Core the store
 hears it twice, by `sequence` and by the coinbase; with the second taken
 away, Bitcoin Core is still followed at once and Bitcoin Cash Node is
 not, which is how each of the two was seen to work.
@@ -389,15 +391,14 @@ Cash Node, and against Bitcoin Core alone where it does not.
 | Test | What it shows |
 | --- | --- |
 | `Haskoin.Store.FollowSpec`, pure | Each step, and the walk against a node that reorganises at any moment, the walk included |
-| `publishes` in `Haskoin.Store.NodeAxiomsSpec`, both nodes | The store's own subscriber hears what a node publishes: the id of each transaction, the hash of each block, the counters |
-| `alone` in `Haskoin.Store.MempoolSpec`, both nodes | A store has the node's blocks, its mempool, what the node takes next, its next block, what a block taken back puts back in the mempool, and the new chain; it names the RPC and the socket as connected, and is healthy |
-| `noPeerEver`, Bitcoin Core | The same from no chain at all, on a chain of more than 2,500 blocks, with three blocks taken back |
+| `publishes` in `Haskoin.Store.NodeAxiomsSpec`, Bitcoin Cash Node | The store's own subscriber hears what a node publishes: the id of each transaction, the hash of each block, the counters. The `sequence` of Bitcoin Core and its counter are heard by `lost` of `Haskoin.Store.MirrorNodeSpec` |
+| `alone` in `Haskoin.Store.MempoolSpec`, Bitcoin Cash Node | A store has the node's blocks, its mempool, what the node takes next, its next block, what a block taken back puts back in the mempool, and the new chain; it names the RPC and the socket as connected, and is healthy |
+| `noPeerEver`, Bitcoin Core | The same from no chain at all, on a chain of more than 2,500 blocks, with three blocks taken back; the mempool is not said to be in sync before the store has every block, and is said to be in sync, and primed, within the time of a call after |
 | `nodeStops`, Bitcoin Core | A node frozen (`SIGSTOP`) is said to be disconnected (`rpc` false) within the time of a call (three seconds in the test); it is followed again once it goes on (`SIGCONT`) |
 | `nodeRestarts`, Bitcoin Core | A node stopped and started again, with no request of `/health` meanwhile, is followed again, with what it took and found once back |
 | `readyAtOnce`, Bitcoin Core | The mempool is said to be in sync within seconds of a start, and after twenty blocks at once |
-| `forgets` in `Haskoin.Store.NodeAxiomsSpec` (F3), both nodes | A node told to forget a block of a coinbase alone publishes no new tip, but the id of the coinbase, and Bitcoin Core the block disconnected on `sequence`, which the store's reader of it reads |
-| `forgotten`, both nodes | A node told to forget a block of a coinbase alone is followed at once, with no request of `/health` |
-| `staleCoinbase`, both nodes | The coinbase of a block that the node took back is not shown as unconfirmed |
+| `forgets` in `Haskoin.Store.NodeAxiomsSpec` (F3), both nodes | A node told to forget a block of a coinbase alone publishes no new tip, but the id of the coinbase, and Bitcoin Core the block disconnected on `sequence`, which the store's reader of it reads; a store that follows the node takes the block back at once, with no request of `/health` |
+| `staleCoinbase`, Bitcoin Cash Node | The coinbase of a block that the node took back is not shown as unconfirmed |
 | `hears`, Bitcoin Core | 800 transactions that the node took in seconds are in the store within five seconds of the last |
 | `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | A store given no node stops at once, with why; `--node-zmq`, `--own-node`, `--peer` and the options of the peer-to-peer mode are refused as unknown |
 | `Haskoin.Store.ResolveSpec`, pure | The decision of the node and of the network, for every network given or none against every outcome of the look and every answer of a node; no node, no Redis; a node with an unchecked snapshot |

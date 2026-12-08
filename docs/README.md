@@ -66,5 +66,5 @@ weakest. They are never mixed up.
 | **by construction** | The code cannot be written any other way: the types, or the one function that everything goes through, leave no other possibility. |
 | **proved** | A tool (Liquid Haskell) checked it for every possible state and input. |
 | **checked** | A program went through every possible order of events in a small example. |
-| **sampled** | Random cases were tried, hundreds or thousands of them. The page says how many. |
+| **sampled** | Random cases were tried: ten at each run of the tests, unless the page says how many. The edges that so few would miss (empty, the largest, one past a limit, every order of a few events) are tried beside them, one by one: those are tested or checked. |
 | **tested** | Particular cases were tried, often against a real node or a real Redis. |

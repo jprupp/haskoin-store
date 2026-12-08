@@ -54,6 +54,14 @@ spec = do
           forAll (choose (0, 8)) $ \o ->
             let limits = Limits l o Nothing
              in merged limits ss === reference limits ss
+    it "pages like sorting, with no stream, empty streams, ties across streams and a limit of none" $
+      sequence_
+        [ merged limits ss `shouldBe` reference limits ss
+          | ss <- [[], [[]], [[], [(9, 1)]], [[(9, 1), (8, 2)], [(9, 3), (7, 4)]], [[(5, 1), (5, 2)], [(5, 3)], []]],
+            l <- [0 .. 3],
+            o <- [0 .. 3],
+            let limits = Limits l o Nothing
+        ]
     it "stops reading once the page is full" $
       -- an undefined item after the first key of each stream would throw
       let ss = [[(9, 1), (8, 2)] <> undefined, [(9, 3), (7, 4)] <> undefined]
@@ -73,6 +81,14 @@ spec = do
               | otherwise = lastReached 0 gap used + fromIntegral gap
             ok (m, n) = n <= limit m (if m == 0 then ext else chg)
          in counterexample (show seen) (all ok seen)
+    it "keeps exactly the gap after the last used address of each chain, in every small wallet" $
+      sequence_
+        [ map (.path) (scan igap gap ext chg) `shouldBe` modelPaths igap gap ext chg
+          | igap <- [0 .. 3],
+            gap <- [0 .. 3],
+            ext <- small,
+            chg <- small
+        ]
     it "reads only the initial block of an unused xpub" $
       property $ \(NonNegative igap) (Positive gap) ->
         let seen = execExplicit (scanXPubBals (countReads [] []) (igap `mod` 40) (gap `mod` 40) (chain 0) (chain 1)) []
@@ -137,6 +153,11 @@ balancesOf ext chg = map f
     f a
       | a `HashSet.member` used = (zeroBalance a) {txs = 1, received = 1}
       | otherwise = zeroBalance a
+
+-- | The used addresses of a chain in the small wallets: none, the first,
+-- one past the first, both, and runs with holes of one and of two.
+small :: [[Int]]
+small = [[], [0], [1], [0, 1], [0, 2], [0, 3], [2, 5]]
 
 scan :: Word32 -> Word32 -> [Int] -> [Int] -> [XPubBal]
 scan igap gap ext chg =

@@ -7,7 +7,7 @@
 -- the lists against the slice of the whole list that it names.
 module Haskoin.Store.Fleet.XPubPageSpec (spec) where
 
-import Control.Monad (foldM_, forM_, unless, void)
+import Control.Monad (foldM_, forM, forM_, unless, void)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -34,37 +34,39 @@ import Haskoin.Store.Fleet.Atomic.Redis (transact)
 import Haskoin.Store.Fleet.Pool.Types (PoolEntry (..), PoolTx (..))
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys, newCleared, newPin)
 import Haskoin.Store.Fleet.RedisSpec (keeperPut, keeperWithdraw)
-import Haskoin.Store.Fleet.RedisSpec (inPart, parts, wipedAfter, withRedis)
+import Haskoin.Store.Fleet.RedisSpec (wipedAfter, withRedis)
 import Haskoin.Store.Fleet.XPub
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.Fleet.XPubSpec (window)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Database.Redis qualified as Redis
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck
 
 spec :: Spec
 spec = do
   usable <- runIO podmanReady
-  forM_ (parts 2) $ \(part, name) ->
-    describe ("what a page reads of an entry, " <> name) $ case usable of
-      Left why -> it "is what the balances of the entry say" (pendingWith why)
-      Right () -> aroundAll withRedis $
-        modifyMaxSuccess (const 250) $
-          it "is what the balances of the entry say, and the paths of its outputs too" $ \(conn, fresh) ->
-            inPart part $ \c -> ioProperty $ do
-              k <- fresh
-              let keys = fleetKeys k.prefix 32
-              seen <- wipedAfter conn [keys] (agree conn keys c)
-              -- each answer is met often enough
-              let hits = [o | Hit o <- [seen]]
-              return $
-                cover 20 (null hits) "a miss" $
-                  cover 5 (any (.short) hits) "short" $
-                    cover 10 (any (not . (.had)) hits) "no transaction" $
-                      cover 15 (any (.had) hits) "transactions" $
-                        cover 10 (not (null c.pool) && not (null hits)) "a pool" True
+  describe "what a page reads of an entry" $ case usable of
+    Left why -> it "is what the balances of the entry say" (pendingWith why)
+    Right () -> aroundAll withRedis $ do
+      it "is what the balances of the entry say, and the paths of its outputs too, in each case of 'edgeCases'" $
+        \(conn, fresh) -> do
+          seen <- forM edgeCases $ \c -> do
+            k <- fresh
+            let keys = fleetKeys k.prefix 32
+            wipedAfter conn [keys] (agree conn keys c)
+          -- every answer comes up among them
+          let hits = [o | Hit o <- seen]
+          [() | Miss <- seen] `shouldNotBe` []
+          map (.short) hits `shouldContain` [True]
+          map (.short) hits `shouldContain` [False]
+          map (.had) hits `shouldContain` [True]
+          map (.had) hits `shouldContain` [False]
+      it "is what the balances of the entry say, and the paths of its outputs too" $ \(conn, fresh) ->
+        property $ \c -> ioProperty $ do
+          k <- fresh
+          let keys = fleetKeys k.prefix 32
+          void (wipedAfter conn [keys] (agree conn keys c))
   describe "a page read in two calls" $ case usable of
     Left why -> it "is moved by a build between them" (pendingWith why)
     Right () -> aroundAll withRedis $
@@ -191,6 +193,36 @@ instance Arbitrary Case where
       <> [c {pool = p, withdrawn = filter (< length p) c.withdrawn} | p <- shrink c.pool]
       <> [c {hole = Nothing} | Just _ <- [c.hole]]
       <> [c {gaps = g} | g <- shrink c.gaps]
+
+-- | The edges of the scan: no address; a gap of none, of one and of two;
+-- the unused addresses after the last used one fewer than the gap, as many
+-- and one more; an initial gap that the first used address is within and
+-- one past; an address missing in the used run, at the first place of
+-- either chain and in the gap; the pool making the first unused address
+-- used, then that transaction withdrawn; two transactions of the pool at
+-- one used address, the first spending its output; and a long run.
+edgeCases :: [Case]
+edgeCases =
+  [ plain (0, 0) [] [],
+    plain (0, 0) [True] [True],
+    plain (0, 1) [True, False, True, False] [True, False],
+    plain (0, 2) [True, False] [],
+    plain (0, 2) [True, True, False, False] [False, False],
+    plain (0, 2) [True, False, False, False] [False, False],
+    plain (0, 2) [False, False, False] [False, False, False],
+    plain (2, 2) [False, False, True, False, False] [False, False],
+    plain (2, 2) [False, False, False, True, False, False] [False, False],
+    plain (4, 4) (replicate 8 True <> replicate 9 False) (replicate 4 False),
+    (plain (0, 2) [True, True, False, False] [False, False]) {hole = Just (0, 1)},
+    (plain (0, 2) [True, True, False, False] [False, False]) {hole = Just (0, 0)},
+    (plain (0, 2) [True, True, False, False] [False, False]) {hole = Just (1, 0)},
+    (plain (0, 2) [True, True, False, False] [False, False]) {hole = Just (0, 3)},
+    (plain (0, 2) [True, False, False] [False, False]) {pool = [[(0, 1)]]},
+    (plain (0, 2) [True, False, False] [False, False]) {pool = [[(0, 1)]], withdrawn = [0]},
+    (plain (0, 2) [True, False, False] [False, False]) {pool = [[(0, 0)], [(0, 0), (1, 0)]]}
+  ]
+  where
+    plain gaps a b = Case {gaps, chains = (a, b), hole = Nothing, pool = [], withdrawn = []}
 
 -- | The fleet tip of the spec.
 tip :: B.ByteString

@@ -395,8 +395,9 @@ Cash Node, whose undo data carries token prefixes. The readers of
 
 ## What a crash does
 
-Seen with both nodes, killed with `SIGKILL` in
-`Haskoin.Store.Node.WatchNodeSpec`, and read in their sources:
+Seen with both nodes, killed with `SIGKILL` in the test that is now
+"killed with SIGKILL" of `Haskoin.Store.SharedNodeSpec` (on Bitcoin Core
+since 2026-12-08), and read in their sources:
 
 1. The node starts again at the best block of its last flush. It forgets
    every block that came after.
@@ -557,12 +558,12 @@ repaired in silence: it needs a new database.
 | Claim | How |
 | --- | --- |
 | Every block of a masked folder of five files is found at its place | tested on the regtest data (`WatchSpec`) |
-| A record cut at any byte, with or without reserved zeros, is never given | sampled (`WatchSpec`, properties) |
+| A record cut at any byte, with or without reserved zeros, is never given | tested at every part of the last record of a file where a cut may end: in the record before it, its frame, its header, its transactions, at its end; with and without the zeros (`WatchSpec`) |
 | A folder caught at any moment of its writing gives no wrong place | sampled (`WatchSpec`, properties) |
 | Nothing is durable before an update after it was given and a flush of the same instance | tested (`WatchSpec`) |
 | A leftover that a walk read and the node wrote its own copy over is walked again before a place is given | tested (`WatchSpec`) |
 | After a start of the node and a look for a forgotten block whose leftover is still there, a new block is found where the node writes it: at the start of the leftovers, over one in their middle, across two, with undo records of another size, from the start of a later file | tested with the test writer (`WatchSpec`); each case fails when the look moves the cursors |
-| Blocks of one parent of the same shape, whose undo records all fit each one's checksum, each get their own record, whatever their number, the coins they spend and the order asked; twins get the first copy | tested, and sampled over random sets of siblings (`WatchSpec`, "blocks of one parent of the same shape") |
+| Blocks of one parent of the same shape, whose undo records all fit each one's checksum, each get their own record, whatever their number, the coins they spend and the order asked; twins get the first copy | tested on all twins, five siblings, and twins beside another, asked in and against the order of the file, and sampled over random sets of siblings (`WatchSpec`, "blocks of one parent of the same shape") |
 | At a start of the store, a block whose record comes after a stale sibling's holds its places; a twin record is a `Twin`, not `Moved`; a record that is gone is still `Moved` | tested (`SharedSpec`) |
 | The outputs that tell the records are those of the parent's chain, through a reorganisation: the branch left gives none, the stale block's spent outputs are found, and so are those that the block spent once the store took it in | tested on a database (`SpendsSpec`) |
 | Within an instance a node only appends, and truncates only unused room | read in the sources of both nodes |
@@ -570,19 +571,19 @@ repaired in silence: it needs a new database.
 | A store keeps every record of the files from the first that may not be left for good, every file without one | tested on the regtest data (`SharedSpec`, `WatchCostSpec`) |
 | After a bootstrap on many block files, written out of order and with the undo records in the order of the chain as a node in its first download writes them, every block of the chain holds its places, those in files left for good too; the test fails without the recorded place | tested with the test writer (`SharedSpec`, "checkRecorded after a bootstrap") |
 | The first check costs time linear in the blocks checked, not in the records of their undo files before them | tested with the test writer, under a limit of time that a look trying every record passes several times over (`SharedSpec`, "the first check after a bootstrap on files of thousands of blocks") |
-| After `SIGKILL`, both nodes start at their flush and write over what followed | tested (`WatchNodeSpec`) |
-| After `SIGKILL`, the new instance vouches for no place that the flush did not cover and for every one it did, and every block of the new chain is found | tested (`WatchNodeSpec`) |
+| After `SIGKILL`, both nodes start at their flush and write over what followed | read in the sources of both nodes; tested on Bitcoin Core (`SharedNodeSpec`, "killed with SIGKILL", with a watch of the files beside the store), whose forgotten blocks, and those it writes over their places, cross into the next file |
+| After `SIGKILL`, the new instance vouches for no place that the flush did not cover and for every one it did, and every block of the new chain is found | tested on Bitcoin Core (`SharedNodeSpec`, "killed with SIGKILL") |
 | The index is written only at a flush once the node runs | read in the sources; tested while blocks are made |
 | Leftovers lie after what the present instance wrote | read in the sources; not tested on a real network |
 | Every rule of finding the folder, and that each refusal says what to do | tested (`LocateSpec`) |
 | A block is read at its place and checked against its hash and Merkle root; a changed byte, or an undo record whose checksum fails, is refused | tested on the regtest data (`SharedSpec`) |
 | A check of the places counts only if no start of the node was seen during it | tested (`SharedSpec`) |
-| A change of the folder of an existing database is refused, untouched | tested (`VersionSpec`), and from the command line on both nodes (`SharedNodeSpec`) |
-| A store that shares the folder of a running node follows blocks and a reorganisation from the genesis block, and serves the spent outputs of its transactions from the node's undo records | tested on both nodes (`SharedNodeSpec`) |
-| After `SIGKILL`, and other blocks over those that the node forgot, a store that followed the node through the crash answers as a store started after the crash on the same files, which never saw them: the same chain, transactions and addresses, the forgotten blocks off its chain | tested on both nodes (`SharedNodeSpec`) |
-| The program reads the folder given, refuses without one and says what to do, and refuses another folder on its database | tested on both nodes (`SharedNodeSpec`) |
+| A change of the folder of an existing database is refused, untouched | tested (`VersionSpec`), and from the command line on Bitcoin Core (`SharedNodeSpec`) |
+| A store that shares the folder of a running node follows blocks and a reorganisation from the genesis block, and serves the spent outputs of its transactions from the node's undo records | tested on both nodes (`SharedNodeSpec`), whose files differ: a key on Bitcoin Core, tokens in the undo records of Bitcoin Cash Node |
+| After `SIGKILL`, and other blocks over those that the node forgot, a store that followed the node through the crash answers as a store started after the crash on the same files, which never saw them: the same chain, transactions and addresses, the forgotten blocks off its chain | tested on Bitcoin Core (`SharedNodeSpec`): what the store does is the same on both nodes |
+| The program reads the folder given, refuses without one and says what to do, and refuses another folder on its database | tested on Bitcoin Core (`SharedNodeSpec`): the rules are the same for both nodes, and a folder of Bitcoin Cash Node is found and checked in `StartSpec` |
 | A raw block read at a place that holds another block is the block, read where the follower finds it, or not found; never the other bytes | tested on the regtest data (`SharedSpec`) |
-| After `SIGKILL`, with new blocks at the places of the forgotten ones, the raw block and the transactions of a forgotten block, asked before the check of the store's chain and after, are the block or an error, never other bytes; the test fails without the check | tested on both nodes (`SharedNodeSpec`) |
+| After `SIGKILL`, with new blocks at the places of the forgotten ones, the raw block and the transactions of a forgotten block, asked before the check of the store's chain and after, are the block or an error, never other bytes; the test fails without the check | tested on Bitcoin Core (`SharedNodeSpec`) |
 
 ## In the store
 

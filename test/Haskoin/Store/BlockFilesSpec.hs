@@ -95,7 +95,12 @@ checkFolder reader stored =
 
 spec :: Spec
 spec = describe "the reader of a node's block files" $ do
+  -- The reader differs between the chains in its key alone: a folder of
+  -- Bitcoin has one, which masks the files, and one of Bitcoin Cash has
+  -- none. What does not depend on the key runs on Bitcoin, where the reads
+  -- are masked, which is the path of Bitcoin Cash and the unmasking.
   forM_ [btcRegTest, bchRegTest] $ \net -> describe net.name $ do
+    let onBitcoin = when (net.chain == Bitcoin)
     it "gives back each block and its undo data, across the files" $
       withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
         stored <- nodeFolder net (dir </> "blocks") 60
@@ -104,38 +109,40 @@ spec = describe "the reader of a node's block files" $ do
         checkFolder reader stored
         closeBlockReader reader
 
-    it "is read by many threads at once, which share its descriptors" $
-      withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
-        stored <- nodeFolder net (dir </> "blocks") 200
-        reader <- openNodeReader net (dir </> "blocks") >>= either throwIO return
-        forConcurrently_ [0 .. 7 :: Int] $ \k ->
-          forM_ (take 60 (drop (k * 17) stored)) $ \((b, undo), v) -> do
-            okb <- holds reader v.block b
-            oku <- maybe (return True) (\pu -> holdsUndo reader pu b.header.prev undo) v.undo
-            unless (okb && oku) (fail "a reader read what was not written")
-        closeBlockReader reader
+    onBitcoin $
+      it "is read by many threads at once, which share its descriptors" $
+        withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
+          stored <- nodeFolder net (dir </> "blocks") 200
+          reader <- openNodeReader net (dir </> "blocks") >>= either throwIO return
+          forConcurrently_ [0 .. 7 :: Int] $ \k ->
+            forM_ (take 60 (drop (k * 17) stored)) $ \((b, undo), v) -> do
+              okb <- holds reader v.block b
+              oku <- maybe (return True) (\pu -> holdsUndo reader pu b.header.prev undo) v.undo
+              unless (okb && oku) (fail "a reader read what was not written")
+          closeBlockReader reader
 
-    it "reads where a node keeps them, and nothing in the folder changes" $
-      withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
-        let folder = dir </> "blocks"
-        stored <- nodeFolder net folder 30
-        -- a folder of the node that the store may only read
-        names <- listDirectory folder
-        let paths = map (folder </>) names
-            look = forM paths $ \path -> (,,) path <$> B.readFile path <*> getModificationTime path
-        earlier <- look
-        forM_ paths $ \path -> getPermissions path >>= setPermissions path . \perms -> perms {writable = False}
-        getPermissions folder >>= setPermissions folder . \perms -> perms {writable = False}
-        reader <- openNodeReader net folder >>= either throwIO return
-        checkFolder reader stored
-        closeBlockReader reader
-        later <- look
-        listDirectory folder `shouldReturn` names
-        -- the bytes and the times of the files, not the blocks themselves
-        map (\(path, bytes, time) -> (path, B.length bytes, time)) later
-          `shouldBe` map (\(path, bytes, time) -> (path, B.length bytes, time)) earlier
-        and (zipWith (\(_, a, _) (_, b, _) -> a == b) earlier later) `shouldBe` True
-        getPermissions folder >>= setPermissions folder . \perms -> perms {writable = True}
+    onBitcoin $
+      it "reads where a node keeps them, and nothing in the folder changes" $
+        withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
+          let folder = dir </> "blocks"
+          stored <- nodeFolder net folder 30
+          -- a folder of the node that the store may only read
+          names <- listDirectory folder
+          let paths = map (folder </>) names
+              look = forM paths $ \path -> (,,) path <$> B.readFile path <*> getModificationTime path
+          earlier <- look
+          forM_ paths $ \path -> getPermissions path >>= setPermissions path . \perms -> perms {writable = False}
+          getPermissions folder >>= setPermissions folder . \perms -> perms {writable = False}
+          reader <- openNodeReader net folder >>= either throwIO return
+          checkFolder reader stored
+          closeBlockReader reader
+          later <- look
+          listDirectory folder `shouldReturn` names
+          -- the bytes and the times of the files, not the blocks themselves
+          map (\(path, bytes, time) -> (path, B.length bytes, time)) later
+            `shouldBe` map (\(path, bytes, time) -> (path, B.length bytes, time)) earlier
+          and (zipWith (\(_, a, _) (_, b, _) -> a == b) earlier later) `shouldBe` True
+          getPermissions folder >>= setPermissions folder . \perms -> perms {writable = True}
 
     it "refuses a node's folder that is gone, and on Bitcoin one without its key" $
       withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
@@ -183,79 +190,84 @@ spec = describe "the reader of a node's block files" $ do
               checkFolder reader stored
               closeBlockReader reader
 
-    it "gives nothing for a record that its file does not hold whole, however long" $
-      withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
-        let folder = dir </> "blocks"
-        stored <- nodeFolder net folder 20
-        reader <- openNodeReader net folder >>= either throwIO return
-        let ((b, _), v) = last stored
-            path = folder </> fileName BlockFile v.block.file
-        -- the node is still writing the last block: its file ends inside it
-        bytes <- B.readFile path
-        B.writeFile path (B.take (v.block.offset + v.block.size - 1) bytes)
-        readBlockBytes reader v.block `shouldReturn` Nothing
-        -- a place that a damaged index names, longer than any file: no
-        -- memory is taken for it
-        readBlockBytes reader (Place v.block.file v.block.offset (2 ^ (40 :: Int))) `shouldReturn` Nothing
-        readBlockBytes reader (Place v.block.file (-1) v.block.size) `shouldReturn` Nothing
-        readUndoBytes reader (Place v.block.file v.block.offset (2 ^ (40 :: Int))) `shouldReturn` Nothing
-        -- the blocks before it are still read
-        forM_ (init stored) $ \((b', _), v') -> holds reader v'.block b' `shouldReturn` True
-        b `seq` closeBlockReader reader
+    onBitcoin $
+      it "gives nothing for a record that its file does not hold whole, however long" $
+        withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
+          let folder = dir </> "blocks"
+          stored <- nodeFolder net folder 20
+          reader <- openNodeReader net folder >>= either throwIO return
+          let ((b, _), v) = last stored
+              path = folder </> fileName BlockFile v.block.file
+          -- the node is still writing the last block: its file ends inside it
+          bytes <- B.readFile path
+          B.writeFile path (B.take (v.block.offset + v.block.size - 1) bytes)
+          readBlockBytes reader v.block `shouldReturn` Nothing
+          -- a place that a damaged index names, longer than any file: no
+          -- memory is taken for it
+          readBlockBytes reader (Place v.block.file v.block.offset (2 ^ (40 :: Int))) `shouldReturn` Nothing
+          readBlockBytes reader (Place v.block.file (-1) v.block.size) `shouldReturn` Nothing
+          readUndoBytes reader (Place v.block.file v.block.offset (2 ^ (40 :: Int))) `shouldReturn` Nothing
+          -- the blocks before it are still read
+          forM_ (init stored) $ \((b', _), v') -> holds reader v'.block b' `shouldReturn` True
+          b `seq` closeBlockReader reader
 
-    it "refuses an undo record that its file does not hold whole, or whose checksum differs" $
-      withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
-        let folder = dir </> "blocks"
-        stored <- nodeFolder net folder 20
-        reader <- openNodeReader net folder >>= either throwIO return
-        let withUndo = [(b, u, undo) | ((b, undo), v) <- stored, Just u <- [v.undo]]
-            (b1, u1, _) = withUndo !! 3
-            (b2, u2, _) = last withUndo
-            path place = folder </> fileName UndoFile place.file
-        -- a byte of the undo data changed: the checksum differs
-        bytes <- B.readFile (path u1)
-        let at = u1.offset + u1.size `div` 2
-        B.writeFile (path u1) (B.take at bytes <> B.singleton (complement (B.index bytes at)) <> B.drop (at + 1) bytes)
-        readUndoData reader u1 b1.header.prev >>= (`shouldSatisfy` isLeft)
-        -- the right data, against another parent: the checksum differs too
-        readUndoData reader u2 b1.header.prev >>= (`shouldSatisfy` isLeft)
-        -- the file ends inside the checksum of the last record
-        later <- B.readFile (path u2)
-        B.writeFile (path u2) (B.take (u2.offset + u2.size + 31) later)
-        readUndoData reader u2 b2.header.prev `shouldReturn` Left "the undo record is not whole in the file"
-        closeBlockReader reader
+    onBitcoin $
+      it "refuses an undo record that its file does not hold whole, or whose checksum differs" $
+        withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
+          let folder = dir </> "blocks"
+          stored <- nodeFolder net folder 20
+          reader <- openNodeReader net folder >>= either throwIO return
+          let withUndo = [(b, u, undo) | ((b, undo), v) <- stored, Just u <- [v.undo]]
+              (b1, u1, _) = withUndo !! 3
+              (b2, u2, _) = last withUndo
+              path place = folder </> fileName UndoFile place.file
+          -- a byte of the undo data changed: the checksum differs
+          bytes <- B.readFile (path u1)
+          let at = u1.offset + u1.size `div` 2
+          B.writeFile (path u1) $
+            B.take at bytes <> B.singleton (complement (B.index bytes at)) <> B.drop (at + 1) bytes
+          readUndoData reader u1 b1.header.prev >>= (`shouldSatisfy` isLeft)
+          -- the right data, against another parent: the checksum differs too
+          readUndoData reader u2 b1.header.prev >>= (`shouldSatisfy` isLeft)
+          -- the file ends inside the checksum of the last record
+          later <- B.readFile (path u2)
+          B.writeFile (path u2) (B.take (u2.offset + u2.size + 31) later)
+          readUndoData reader u2 b2.header.prev `shouldReturn` Left "the undo record is not whole in the file"
+          closeBlockReader reader
 
-    it "throws when a file is not there" $
-      withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
-        let folder = dir </> "blocks"
-        stored <- nodeFolder net folder 20
-        reader <- openNodeReader net folder >>= either throwIO return
-        let (_, v) = last stored
-        removeFile (folder </> fileName BlockFile v.block.file)
-        readBlockBytes reader v.block `shouldThrow` isDoesNotExistError
-        closeBlockReader reader
+    onBitcoin $
+      it "throws when a file is not there" $
+        withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
+          let folder = dir </> "blocks"
+          stored <- nodeFolder net folder 20
+          reader <- openNodeReader net folder >>= either throwIO return
+          let (_, v) = last stored
+          removeFile (folder </> fileName BlockFile v.block.file)
+          readBlockBytes reader v.block `shouldThrow` isDoesNotExistError
+          closeBlockReader reader
 
-    it "walks a file as its name holds it now, masked, and lists the files of each kind" $
-      withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
-        let folder = dir </> "blocks"
-        stored <- nodeFolder net folder 30
-        reader <- openNodeReader net folder >>= either throwIO return
-        let files = [0 .. maximum [v.block.file | (_, v) <- stored]]
-        fileNumbers reader BlockFile `shouldReturn` files
-        fileNumbers reader UndoFile `shouldReturn` files
-        let ((b, _), v) = stored !! 0
-            path = folder </> fileName BlockFile v.block.file
-        -- a record read first keeps its file open
-        holds reader v.block b `shouldReturn` True
-        bytes <- B.readFile path
-        withNodeFile reader BlockFile v.block.file (\file -> (,) <$> file.size <*> file.range 0 (B.length bytes))
-          `shouldReturn` (B.length bytes, bytes)
-        -- a file made again under the same name: the walk reads the new one
-        let other = B.map (`xor` 0xff) bytes
-        B.writeFile (path <> ".new") other
-        renameFile (path <> ".new") path
-        withNodeFile reader BlockFile v.block.file (\file -> file.range 0 (B.length other)) `shouldReturn` other
-        closeBlockReader reader
+    onBitcoin $
+      it "walks a file as its name holds it now, masked, and lists the files of each kind" $
+        withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
+          let folder = dir </> "blocks"
+          stored <- nodeFolder net folder 30
+          reader <- openNodeReader net folder >>= either throwIO return
+          let files = [0 .. maximum [v.block.file | (_, v) <- stored]]
+          fileNumbers reader BlockFile `shouldReturn` files
+          fileNumbers reader UndoFile `shouldReturn` files
+          let ((b, _), v) = stored !! 0
+              path = folder </> fileName BlockFile v.block.file
+          -- a record read first keeps its file open
+          holds reader v.block b `shouldReturn` True
+          bytes <- B.readFile path
+          withNodeFile reader BlockFile v.block.file (\file -> (,) <$> file.size <*> file.range 0 (B.length bytes))
+            `shouldReturn` (B.length bytes, bytes)
+          -- a file made again under the same name: the walk reads the new one
+          let other = B.map (`xor` 0xff) bytes
+          B.writeFile (path <> ".new") other
+          renameFile (path <> ".new") path
+          withNodeFile reader BlockFile v.block.file (\file -> file.range 0 (B.length other)) `shouldReturn` other
+          closeBlockReader reader
 
   describe "in the store" $
     it "serves every block that the store imports from its places, the same after a reorganisation" $

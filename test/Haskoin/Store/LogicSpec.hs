@@ -59,7 +59,6 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Logic (ImportException (..), PreparedBlock (..), PreparedTx (..), prepareBlock, revertBlock)
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck
   ( Gen,
     Property,
@@ -123,10 +122,9 @@ spec = describe "the rules of the chain" $ do
         allFamilies db `shouldReturn` kept
 
   describe "a revert of any depth" $
-    modifyMaxSuccess (const 10) $
-      forM_ [btcRegTest, bchRegTest] $ \net ->
-        it ("takes back every key that the blocks put in, from the node's files alone, on " <> net.name) $
-          property . forAll history $ \(plans, k) -> ioProperty (revertedProperty net plans k)
+    forM_ [btcRegTest, bchRegTest] $ \net ->
+      it ("takes back every key that the blocks put in, from the node's files alone, on " <> net.name) $
+        property . forAll history $ \(plans, k) -> ioProperty (revertedProperty net plans k)
 
   it "index the tokens of Bitcoin Cash, and take out with a revert exactly what they put in" $
     withSystemTempDirectory "haskoin-store-tokens-" $ \dir ->
@@ -315,31 +313,32 @@ spec = describe "the rules of the chain" $ do
           holders 3 def {limit = 1} `shouldReturn` Just (take 1 present)
           holders 2 def {limit = 1} `shouldReturn` Nothing
 
-    modifyMaxSuccess (const 1000) $
-      it "are listed and paged as a model of the chain and the pool says" $
-        property . forAll holdersCase $ \(most, chain, pooled, limits) ->
-          let walked = runConduitPure (yieldMany chain .| holdersPage modelCategory most pooled limits)
-              entries = length (nub (map fst chain <> map fst pooled))
-           in cover 10 (isNothing walked) "past the bound"
-                . cover
-                  20
-                  (maybe False (\page -> length page < min entries (fromIntegral limits.limit)) walked)
-                  "a page shorter than the entries"
-                . counterexample (show (most, chain, pooled, limits))
-                $ walked === holdersModel most chain pooled limits
+    it "are listed and paged as a model of the chain and the pool says, for every small category" $
+      [ c
+        | c@(most, chain, pooled, limits) <- smallHolders,
+          runConduitPure (yieldMany chain .| holdersPage modelCategory most pooled limits)
+            /= holdersModel most chain pooled limits
+      ]
+        `shouldSatisfy` null
+    it "are listed and paged as a model of the chain and the pool says" $
+      property . forAll holdersCase $ \(most, chain, pooled, limits) ->
+        let walked = runConduitPure (yieldMany chain .| holdersPage modelCategory most pooled limits)
+            entries = length (nub (map fst chain <> map fst pooled))
+         in cover 10 (isNothing walked) "past the bound"
+              . cover
+                20
+                (maybe False (\page -> length page < min entries (fromIntegral limits.limit)) walked)
+                "a page shorter than the entries"
+              . counterexample (show (most, chain, pooled, limits))
+              $ walked === holdersModel most chain pooled limits
 
-  describe "prepareBlock" $
-    modifyMaxSuccess (const 50) $
-      it "gives the hash of each transaction, the order of sortTxs, and the size and weight of the block" $
-        property . forAll payments $ \txs -> ioProperty $ do
-          let block = Block btcRegTest.genesisHeader (coinbaseTx 1 : txs)
-              stripped = Block block.header (map (\tx -> Tx tx.version tx.inputs tx.outputs [] tx.locktime) block.txs)
-          pb <- prepareBlock btcRegTest block
-          map (.txid) pb.txs `shouldBe` map txHash block.txs
-          map (.tx) pb.txs `shouldBe` block.txs
-          [(i, p.tx) | (i, p) <- pb.ordered] `shouldBe` sortTxs block.txs
-          pb.size `shouldBe` B.length (encode block)
-          pb.weight `shouldBe` 3 * B.length (encode stripped) + B.length (encode block)
+  describe "prepareBlock" $ do
+    -- every block of up to three payments of the four kinds: a child before
+    -- its parent, with and without a witness
+    it "gives the hash of each transaction, the order of sortTxs, and the size and weight of every small block" $
+      forM_ (concatMap (\n -> mapM (const [0 .. 3]) [1 .. n]) [0 .. 3 :: Int]) (prepared . paymentsOf)
+    it "gives the hash of each transaction, the order of sortTxs, and the size and weight of the block" $
+      property . forAll payments $ \txs -> ioProperty (prepared txs)
   where
     -- the column families of the chain whose keys a block adds and a revert
     -- takes out: addresses, outputs, transactions, unspent outputs,
@@ -349,15 +348,33 @@ spec = describe "the rules of the chain" $ do
     -- category, transactions and unspent outputs of the categories
     tokenFamilies db = mapM (dump db . ($ db.db)) [tokBalCF, holderCF, catTxCF, catOutCF]
 
+-- | What 'prepareBlock' gives of a block of these payments after a
+-- coinbase: the hash of each transaction, the order of 'sortTxs', and the
+-- size and weight of the block.
+prepared :: [Tx] -> IO ()
+prepared txs = do
+  let block = Block btcRegTest.genesisHeader (coinbaseTx 1 : txs)
+      stripped = Block block.header (map (\tx -> Tx tx.version tx.inputs tx.outputs [] tx.locktime) block.txs)
+  pb <- prepareBlock btcRegTest block
+  map (.txid) pb.txs `shouldBe` map txHash block.txs
+  map (.tx) pb.txs `shouldBe` block.txs
+  [(i, p.tx) | (i, p) <- pb.ordered] `shouldBe` sortTxs block.txs
+  pb.size `shouldBe` B.length (encode block)
+  pb.weight `shouldBe` 3 * B.length (encode stripped) + B.length (encode block)
+
 -- | Transactions that spend one another and some coins, some with a
 -- witness, in a random order.
 payments :: Gen [Tx]
 payments = do
   n <- choose (0, 20)
-  seeds <- vectorOf n (choose (0, 3 :: Int))
+  paymentsOf <$> vectorOf n (choose (0, 3 :: Int))
+
+-- | Payments of these kinds, the last first: one of kind 0 spends the one
+-- before it, so that the block names a child before its parent, and one
+-- of kind 2 has a witness.
+paymentsOf :: [Int] -> [Tx]
+paymentsOf seeds =
   let coin i = OutPoint (TxHash (sha256 (encode i))) 0
-      -- one of kind 0 spends the one before it, and one of kind 2 has a
-      -- witness
       tx prev (i, kind) =
         Tx
           1
@@ -367,7 +384,7 @@ payments = do
           0
       chained _ [] = []
       chained prev (x : xs) = let t = tx prev x in t : chained (Just t) xs
-  return (reverse (chained Nothing (zip [0 :: Int ..] seeds)))
+   in reverse (chained Nothing (zip [0 :: Int ..] seeds))
 
 -- | What the transactions of a block do, before the coins that they spend
 -- are known: for each, the picks of the coins that it spends and the
@@ -571,6 +588,46 @@ holdersCase = do
             spentOutputs = signum spent + spentNfts,
             received = free
           }
+
+-- | Every category of three addresses, each with nothing, a holder in the
+-- chain, a past holder in the chain that holds nothing, a holder in the
+-- chain whose all the pool spends, or a holder in the pool alone; with
+-- every bound of records from none to all three, and every page of an
+-- offset of up to two and a limit of up to three, or none.
+smallHolders :: [(Word32, [(Address, TokBalVal)], [(Address, PoolTokens)], Limits)]
+smallHolders =
+  [ ( most,
+      [(a, v) | (a, Just v, _) <- rows],
+      [(a, t) | (a, _, Just t) <- rows],
+      Limits {limit, offset, start = Nothing}
+    )
+    | kinds <- mapM (const [0 .. 4 :: Int]) [1 .. 3 :: Int],
+      let rows = [row a k | (a, k) <- zip addresses kinds],
+      most <- [0 .. 3],
+      offset <- [0 .. 2],
+      limit <- [0 .. 3]
+  ]
+  where
+    addresses = sortOn encode [cashAddress (p2pkhOf b) | b <- [0 .. 2]]
+    holder = TokBalVal {amount = 500, nfts = 1, outputs = 2, count = 1, received = 500}
+    past = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 2, received = 500}
+    pool spent free =
+      PoolTokens
+        { txs = 1,
+          free,
+          freeNfts = 0,
+          freeOutputs = signum free,
+          spent,
+          spentNfts = if spent > 0 then 1 else 0,
+          spentOutputs = if spent > 0 then 2 else 0,
+          received = free
+        }
+    row a = \case
+      0 -> (a, Nothing, Nothing)
+      1 -> (a, Just holder, Nothing)
+      2 -> (a, Just past, Nothing)
+      3 -> (a, Just holder, Just (pool 500 0))
+      _ -> (a, Nothing, Just (pool 0 7))
 
 -- | Where an address of 'holdersCase' has something of the category.
 data HolderKind = InChain | InBoth | InPool

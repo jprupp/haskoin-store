@@ -19,12 +19,14 @@ import Haskoin.Store.Settled.Files.Spenders (Spender (..))
 import Haskoin.Store.Settled.Kernel.Spend
 import Haskoin.Store.Settled.Scan.BuildRecord (IdPrefix (..), SpendRecord (..), TxPlace (..))
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (Gen, choose, chooseInt, elements, forAll, frequency, vectorOf, (===))
 
 spec :: Spec
 spec = do
-  describe "kernelSpenders" . modifyMaxSuccess (const 2000) $ do
+  -- the edges are the cases of "Haskoin.Store.Settled.Build.SpendJoinSpec",
+  -- which asks the kernel and the rules each of them
+  describe "kernelSpenders" $ do
     prop
       "answers as the rules do for any range and any records: the same spenders, or the same stop at the same rank"
       $

@@ -551,8 +551,8 @@ them ("How it is known", below).
 - **M5. A pool that starts again is filled again from the node.**
   *How it is known:* checked (the worlds with the pool started again).
   After a restart of the store, the pool is mirrored again: tested
-  against Bitcoin Core (`MempoolSpec`, a store that was away;
-  `MirrorNodeSpec`, a store started again after a block). A loss of Redis
+  against Bitcoin Core (`MirrorNodeSpec`, a store started again after
+  transactions and a block that it could not hear of). A loss of Redis
   ends the store, which is started again.
 - **M6. A lost message is repaired at the next message of the topic.**
   That next message shows the loss: its counter jumps, or it is the first

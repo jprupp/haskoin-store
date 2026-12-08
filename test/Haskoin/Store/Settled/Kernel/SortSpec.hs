@@ -7,6 +7,7 @@
 module Haskoin.Store.Settled.Kernel.SortSpec (spec) where
 
 import Control.Exception (evaluate)
+import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder qualified as Builder
@@ -87,6 +88,11 @@ spec = do
         `shouldBe` Right (hex "0302ff01")
     it "gives no records for no records" $
       sortRecords (Layout 12 0 12) "" `shouldBe` Right ""
+    -- a group of 32 records or fewer is sorted by insertion, a larger one
+    -- by its bits
+    it "puts 31, 32 and 33 reversed records in order, on either side of the sort by insertion" $
+      forM_ [31, 32, 33] $ \n ->
+        sortRecords (Layout 12 0 12) (numbered [n - 1, n - 2 .. 0]) `shouldBe` Right (numbered [0 .. n - 1])
     it "gives one record as it is" $
       sortRecords (Layout 12 0 12) (hex "ffeeddccbbaa998877665544")
         `shouldBe` Right (hex "ffeeddccbbaa998877665544")

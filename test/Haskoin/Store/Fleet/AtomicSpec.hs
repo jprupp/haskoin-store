@@ -20,28 +20,34 @@ import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.Hspec.QuickCheck (prop)
 import Test.Podman (withContainer)
 import Test.QuickCheck
 
 spec :: Spec
 spec = do
   describe "a decision, in the model of Redis" $ do
-    modifyMaxSuccess (const 5000) $
-      prop "sees what it wrote as Redis would say it, or says that it cannot tell" $
-        forAll writesAndQuestion $ \(earlier, during, q) ->
-          let db = foldl (flip perform) emptyDb (map (under "") earlier)
-              ops = map (under "") during
-              later = foldl (flip perform) db ops
-              told' = runPure 0 (mapM_ write ops >> query (questionUnder "" q)) db
-           in classify (either (const True) (const False) told') "cannot tell" $ case told' of
-                Left _ -> property True
-                Right (a, db') -> (a, db') === (answer later (questionUnder "" q), later)
-    modifyMaxSuccess (const 5000) $
-      prop "leaves Redis the same without the writes that a later one undoes" $
-        forAll ((,) <$> listOf anOp <*> listOf anOp) $ \(earlier, during) ->
-          let db = foldl (flip perform) emptyDb earlier
-           in foldl (flip perform) db (tidy during) === foldl (flip perform) db during
+    -- the edges are two writes of one key, on a key that is there or
+    -- not: every pair of 'someOps' after nothing and after 'filled'
+    it "sees what it wrote as Redis would say it, or says that it cannot tell, after any two writes" $
+      [ (earlier, during, q)
+        | earlier <- [[], filled],
+          during <- upToTwo,
+          q <- everyQuestion,
+          not (seesWhatItWrote earlier during q)
+      ]
+        `shouldBe` []
+    prop "sees what it wrote as Redis would say it, or says that it cannot tell" $
+      forAll writesAndQuestion $ \(earlier, during, q) -> seesWhatItWrote earlier during q
+    it "leaves Redis the same without the writes that a later one undoes, after any three writes" $
+      [ (earlier, during)
+        | earlier <- [[], filled],
+          during <- concatMap (\n -> mapM (const someOps) [1 .. n]) [0 .. 3 :: Int],
+          not (tidies earlier during)
+      ]
+        `shouldBe` []
+    prop "leaves Redis the same without the writes that a later one undoes" $
+      forAll ((,) <$> listOf anOp <*> listOf anOp) $ \(earlier, during) -> tidies earlier during
     it "tells what it cannot tell, and no more than that" $ do
       let z = "z1"
           full = perform (HSet "h1" "a" "1") emptyDb
@@ -150,39 +156,32 @@ spec = do
         transact conn 1 large `shouldReturn` Just ()
         Right said <- Redis.runRedis conn (Redis.get (p <> "s1"))
         said `shouldBe` Just "2000"
-      modifyMaxSuccess (const 300) $
-        it "finds Redis to say what the model says, after any writes" $ \(conn, fresh) ->
-          property . forAll (listOf anOp) $ \during -> ioProperty $ do
-            p <- fresh
-            let ops = map (under p) during
-                db = foldl (flip perform) emptyDb ops
-                qs = map (questionUnder p) everyQuestion
-            transact conn 1 (writingTo p ops) `shouldReturn` Just ()
-            Just answers <- transact conn 1 (mapM query qs)
-            -- and the index of each area holds the keys of the model that
-            -- are in it, which is what a wipe deletes
-            indexed <- forM areaNames $ \n -> do
-              let a = areaNamed p n
-              Right members <- Redis.runRedis conn (Redis.smembers (areaIndex a))
-              return (areaNamed p n, Set.fromList members)
-            return . conjoin $
-              [counterexample (show q) (a === answer db q) | (q, a) <- zip qs answers]
-                <> [ counterexample ("the index " <> show (areaIndex a)) (members === inArea' a db)
-                   | (a, members) <- indexed
-                   ]
-      modifyMaxSuccess (const 300) $
-        it "sees what it wrote as Redis says it afterwards" $ \(conn, fresh) ->
-          property . forAll writesAndQuestion $ \(earlier, during, q) -> ioProperty $ do
-            p <- fresh
-            let (old, new, asked') = (map (under p) earlier, map (under p) during, questionUnder p q)
-            transact conn 1 (writingTo p old) `shouldReturn` Just ()
-            planned <- (Just <$> plan conn (writingTo p new >> query asked')) `orStuck` Nothing
-            case planned of
-              Nothing -> return (property True)
-              Just told' -> do
-                isRight <$> carry conn told' `shouldReturn` True
-                Just [now] <- transact conn 1 (mapM query [asked'])
-                return (told'.result === now)
+      -- each write alone and each two writes of one key, and a wipe with
+      -- any write: what a key that is emptied, or made, becomes in Redis
+      it "finds Redis to say what the model says, after each write and each two writes of a key" $ \(conn, fresh) ->
+        forM_ ([[op] | op <- someOps] <> [[a, b] | a <- someOps, b <- someOps, oneKey a b]) $ \during -> do
+          wrong <- redisDiffers conn fresh during
+          (during, wrong) `shouldBe` (during, [])
+      it "finds Redis to say what the model says, after any writes" $ \(conn, fresh) ->
+        property . forAll (listOf anOp) $ \during -> ioProperty $ do
+          wrong <- redisDiffers conn fresh during
+          return (counterexample (unlines wrong) (null wrong))
+      it "sees what it wrote as Redis says it afterwards, for each write on a key that is there or not" $
+        \(conn, fresh) ->
+          forM_
+            [ (earlier, [op], q)
+              | earlier <- [[], filled],
+                op <- someOps,
+                q <- everyQuestion,
+                asksOf op q
+            ]
+            $ \(earlier, during, q) -> do
+              wrong <- seenInRedis conn fresh earlier during q
+              ((earlier, during, q), wrong) `shouldBe` ((earlier, during, q), Nothing)
+      it "sees what it wrote as Redis says it afterwards" $ \(conn, fresh) ->
+        property . forAll writesAndQuestion $ \(earlier, during, q) -> ioProperty $ do
+          wrong <- seenInRedis conn fresh earlier during q
+          return (counterexample (show wrong) (wrong == Nothing))
       it "changes nothing when an answer that it depends on is no longer true" $ \(conn, fresh) -> do
         p <- fresh
         let (k, other, out) = (p <> "s1", p <> "s2", p <> "h1")
@@ -247,6 +246,129 @@ spec = do
         Right a -> return a
         Left (Faulty _) -> return x
         Left e -> throwIO e
+    -- what Redis says otherwise than the model, after the writes: an
+    -- answer, or an index of an area, which holds the keys of the model
+    -- that are in it, which is what a wipe deletes
+    redisDiffers conn fresh during = do
+      p <- fresh
+      let ops = map (under p) during
+          db = foldl (flip perform) emptyDb ops
+          qs = map (questionUnder p) everyQuestion
+      transact conn 1 (writingTo p ops) `shouldReturn` Just ()
+      Just answers <- transact conn 1 (mapM query qs)
+      indexed <- forM areaNames $ \n -> do
+        let a = areaNamed p n
+        Right members <- Redis.runRedis conn (Redis.smembers (areaIndex a))
+        return (a, Set.fromList members)
+      return $
+        [show q <> ": " <> show a | (q, a) <- zip qs answers, a /= answer db q]
+          <> ["the index " <> show (areaIndex a) | (a, members) <- indexed, members /= inArea' a db]
+    -- what a decision told of its own writes, and Redis said after it was
+    -- carried out, when they differ; nothing for a decision that asks what
+    -- cannot be told
+    seenInRedis conn fresh earlier during q = do
+      p <- fresh
+      let (old, new, asked') = (map (under p) earlier, map (under p) during, questionUnder p q)
+      transact conn 1 (writingTo p old) `shouldReturn` Just ()
+      planned <- (Just <$> plan conn (writingTo p new >> query asked')) `orStuck` Nothing
+      case planned of
+        Nothing -> return Nothing
+        Just told' -> do
+          isRight <$> carry conn told' `shouldReturn` True
+          Just [now] <- transact conn 1 (mapM query [asked'])
+          return (if told'.result == now then Nothing else Just (told'.result, now))
+
+-- | Whether a decision that writes after these writes sees, of its own
+-- writes, what Redis would say, or says that it cannot tell.
+seesWhatItWrote :: [Op] -> [Op] -> Query -> Bool
+seesWhatItWrote earlier during q =
+  let db = foldl (flip perform) emptyDb (map (under "") earlier)
+      ops = map (under "") during
+      later = foldl (flip perform) db ops
+   in case runPure 0 (mapM_ write ops >> query (questionUnder "" q)) db of
+        Left _ -> True
+        Right (a, db') -> (a, db') == (answer later (questionUnder "" q), later)
+
+-- | Whether the writes leave Redis as they do without those that a later
+-- one undoes ('tidy').
+tidies :: [Op] -> [Op] -> Bool
+tidies earlier during =
+  let db = foldl (flip perform) emptyDb earlier
+   in foldl (flip perform) db (tidy during) == foldl (flip perform) db during
+
+-- | Each kind of write of 'anOp', on each kind of key, with the edges of
+-- its values: an empty word, bytes that are not text, a score below zero
+-- and one of a time, a number taken down past zero; and a wipe of each
+-- area.
+someOps :: [Op]
+someOps =
+  [ Set "s1" "a",
+    Set "s1" "",
+    Del "s1",
+    IncrBy "n1" 3,
+    IncrBy "n1" (-3),
+    Del "n1",
+    HSet "h1" "a" "\0\255",
+    HSet "h2" "b" "a b",
+    HDel "h1" "a",
+    HIncrBy "h1" "c1" (-3),
+    HDel "h1" "c1",
+    Del "h1",
+    SAdd "g1" "a",
+    SAdd "g1" "",
+    SRem "g1" "a",
+    Del "g1",
+    ZAdd "z1" (-2) "a",
+    ZAdd "z1" 1700000000000 "a",
+    ZAdd "z2" 2 "b",
+    ZRem "z1" "a",
+    Del "z1",
+    XAdd "x1" 5 [("k", "a")]
+  ]
+    <> [Wipe (areaNamed "" n) | n <- areaNames]
+
+-- | No write, each of 'someOps', and every two of them.
+upToTwo :: [[Op]]
+upToTwo = [] : [[a] | a <- someOps] <> [[a, b] | a <- someOps, b <- someOps]
+
+-- | A write to every key of 'anOp' but one of each hash and sorted set:
+-- keys that are there before the writes of a decision.
+filled :: [Op]
+filled =
+  [ Set "s1" "b",
+    IncrBy "n1" 1,
+    HSet "h1" "a" "b",
+    HIncrBy "h1" "c1" 2,
+    HSet "h2" "a" "c",
+    SAdd "g1" "b",
+    ZAdd "z1" 1 "b",
+    ZAdd "z2" 0 "a",
+    XAdd "x1" 5 [("k", "b")]
+  ]
+
+-- | Whether two writes meet: on one key, or one of them a wipe.
+oneKey :: Op -> Op -> Bool
+oneKey a b = case (opKey a, opKey b) of
+  (Right x, Right y) -> x == y
+  _ -> True
+
+-- | Whether a question asks of what a write changes: of its key, or of a
+-- key of the area that it wipes.
+asksOf :: Op -> Query -> Bool
+asksOf op q = case opKey op of
+  Right k -> k == key
+  Left prefix -> prefix `B.isPrefixOf` key
+  where
+    key = case q of
+      Get k -> k
+      HGet k _ -> k
+      HGetAll k -> k
+      HKeys k -> k
+      HAbove k _ -> k
+      SMembers k -> k
+      ZCard k -> k
+      ZRangeByScore k _ -> k
+      Exists k -> k
 
 -- | Writes before a decision, the writes of the decision, and a question:
 -- all about a few keys, each of one kind.

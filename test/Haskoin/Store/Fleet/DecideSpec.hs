@@ -47,21 +47,17 @@ import Haskoin.Store.Fleet.XPub (Begun (..), cacheBeat, cacheBegin)
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
-import Test.QuickCheck
 
 spec :: Spec
 spec = do
   describe "a move of the tip, in the model of Redis" $ do
-    modifyMaxSuccess (const 2000) $
-      prop "has no answer changed by what others decide, for as long as its store says that it is at it" $
-        \during -> undisturbed Kept during
-    modifyMaxSuccess (const 2000) $
-      prop "has answers changed by them ten seconds after its store last said so" $
-        \during -> expectFailure (undisturbed Silent during)
-    modifyMaxSuccess (const 2000) $
-      prop "has answers changed by them when no store has the floor" $
-        \during -> expectFailure (undisturbed Free during)
+    it "has no answer changed by what others decide, for as long as its store says that it is at it" $
+      [(during, changed) | during <- othersRuns, let changed = disturbed Kept during, not (null changed)]
+        `shouldSatisfy` null
+    it "has answers changed by them ten seconds after its store last said so" $
+      filter (not . null . disturbed Silent) othersRuns `shouldNotSatisfy` null
+    it "has answers changed by them when no store has the floor" $
+      filter (not . null . disturbed Free) othersRuns `shouldNotSatisfy` null
   describe "a move over a reorganisation, in the model of Redis" $
     it "publishes what the keeper wrote ahead and empties the cache alone; a way too long empties the pool" $ do
       let k = D.poolKeys ""
@@ -247,12 +243,15 @@ data Floor
 -- stayed where it was, its move taking longer than that to decide. Nor
 -- does it without the floor. The last two properties say so, so that the
 -- first is known to see what it is for.
-undisturbed :: Floor -> [PoolStep] -> Property
-undisturbed how during =
+--
+-- What the others do depends only on whether a step is a move of the tip
+-- and on its count and sum of transactions, so 'othersRuns' goes through
+-- every order of up to four of a few such steps, and one long run.
+disturbed :: Floor -> [PoolStep] -> [String]
+disturbed how during =
   case runIdentity (runAtomic (inModel begun) move) of
-    Stuck why -> counterexample (show why) False
-    Decided _ depends _ _ _ ->
-      conjoin [counterexample (show q) (answer later q === a) | (q, a) <- depends]
+    Stuck why -> ["stuck: " <> show why]
+    Decided _ depends _ _ _ -> [show q | (q, a) <- depends, answer later q /= a]
   where
     now = 5000
     k = D.poolKeys ""
@@ -311,6 +310,19 @@ undisturbed how during =
           . decided at (X.piece kx "other" "" [X.Piece (address (fromIntegral (length done))) "" [] [] []])
           . decided at (X.abort kx "other")
     added a = X.Addition {address = address a, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}
+
+-- | The decisions of the others during a move ('disturbed'): every list of
+-- up to four steps, and a run of thirty moves, seven seconds apart, which
+-- outlasts many a renewal of the floor. A step writes nothing, or makes
+-- the writes of 'disturbed' for a move of the tip: of no, one, two or three
+-- transactions, so that its builds and pieces fall on each of the four
+-- addresses, the three of cached keys and one of none, and past them.
+othersRuns :: [[PoolStep]]
+othersRuns =
+  concatMap (\n -> mapM (const steps) [1 .. n]) [0 .. 4 :: Int]
+    <> [take 30 (cycle (drop 1 steps))]
+  where
+    steps = [Take [], Go [] [], Go [1] [], Go [2] [], Go [1, 2] [], Go [3, 5, 11] []]
 
 -- | A move of the tip that takes eight hundred transactions out of the
 -- pool, while two others write without a pause: another store renews its

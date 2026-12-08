@@ -35,6 +35,7 @@ import Data.Foldable (toList)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Haskoin
   ( TxHash (..),
     blockHashToHex,
@@ -48,7 +49,7 @@ import Haskoin.Store.Integration.Node
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Wait (holdsWithin)
-import Haskoin.Store.MempoolSpec (Bed (..), chainOf, fund, send, submit, withBed)
+import Haskoin.Store.MempoolSpec (Bed (..), chainOf, converges, fund, send, submit, withBed, withMemberIn)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, readPool)
@@ -89,22 +90,28 @@ spec = do
   usable <- runIO podmanReady
   case usable of
     Left why -> describe "What is assumed of a node" $ it "is what the nodes do" (pendingWith why)
-    Right () -> forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
-      let on what = describe (name kind <> " " <> what)
-      on "asked for its mempool over its RPC" $
-        it
-          ( unwords
-              [ "gives all of it, the transactions asked for with the time it took each, and its word for one it",
-                "has not, and is asked for the bytes of none that a block confirms while the fetch is on its way"
-              ]
-          )
-          $ withBed kind (overRpc kind)
-      on "publishes over ZeroMQ" $
+    Right () -> do
+      forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
+        let on what = describe (name kind <> " " <> what)
+        -- the RPC asked differs (@getrawmempool@ with or without its
+        -- sequence number), and so does the sign of a block taken back
+        on "asked for its mempool over its RPC" $
+          it
+            ( unwords
+                [ "gives all of it, the transactions asked for with the time it took each, and its word for one it",
+                  "has not, and is asked for the bytes of none that a block confirms while the fetch is on its way"
+                ]
+            )
+            $ withBed kind (overRpc kind)
+        on "told to forget a block of a coinbase alone" $
+          it "publishes no new tip, but the id of the coinbase, and on Bitcoin Core the block disconnected (F3)" $
+            withBed kind (forgets kind)
+      -- the store hears @hashtx@ only from Bitcoin Cash Node: from Bitcoin
+      -- Core it hears @sequence@, whose counter "Haskoin.Store.MirrorNodeSpec"
+      -- checks when a message is lost
+      describe "Bitcoin Cash Node publishes over ZeroMQ" $
         it "the id of each transaction that it takes and the hash of each new tip, with a counter (F2)" $
-          withBed kind publishes
-      on "told to forget a block of a coinbase alone" $
-        it "publishes no new tip, but the id of the coinbase, and on Bitcoin Core the block disconnected (F3)" $
-          withBed kind (forgets kind)
+          withBed BitcoinCashNode publishes
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -171,8 +178,14 @@ publishes bed = do
 -- does not have. A store that follows its node hears a forced disconnect
 -- by these ("Haskoin.Store.Follower"), and this is also the test of
 -- 'sequenceEvent' against what Bitcoin Core publishes.
+--
+-- A store follows the node all along, and must take the block back at
+-- once, with no request of @\/health@, whose probe would wake it: the test
+-- times how long the store takes, from the forgetting to the block of the
+-- store being the node's again. It was @forgotten@ of
+-- "Haskoin.Store.MempoolSpec", a pod of its own on each node.
 forgets :: NodeKind -> Bed -> IO ()
-forgets kind bed = do
+forgets kind bed = withRamDir $ \dir -> do
   heard <- newIORef []
   ready <- newEmptyMVar
   where' <- either (fail . T.unpack) return (parseZmqAddress (T.pack bed.node.zmq))
@@ -184,46 +197,52 @@ forgets kind bed = do
     timeout 10000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
     -- a publisher takes a moment to act on a subscription
     hearsNode bed heard
-    -- what the mempool has goes into a first block, so that the second
-    -- holds its coinbase alone
-    void (generateTo bed.node 1 bed.miner)
-    only <-
-      generateTo bed.node 1 bed.miner >>= \case
-        [h] -> return h
-        hs -> fail ("Unexpected blocks found: " <> show (length hs))
-    coinbase <-
-      rpc bed.node "getblock" [String only] >>= \case
-        Object o | Just (Array txs) <- KeyMap.lookup "tx" o, [String c] <- toList txs -> return c
-        _ -> fail "Not a block of a coinbase alone"
-    -- the blocks are published a moment after they are found: what came
-    -- so far is not of the forgetting
-    heardOnce <- holdsWithin 10 (heardBlock only coinbase <$> readIORef heard)
-    unless heardOnce $ expectationFailure "The block of a coinbase alone was not heard"
-    writeIORef heard []
-    void (rpc bed.node "invalidateblock" [String only])
-    -- All that the node publishes of the forgetting is in its socket once
-    -- it has handed over what it had to publish; then a transaction that
-    -- it takes, which it publishes after that, marks the end of it.
-    void (rpc bed.node "syncwithvalidationinterfacequeue" [])
-    marker <- case concatMap (chainOf 1) roots of
-      [m] -> m <$ send bed m
-      _ -> fail "Not one transaction"
-    let markedIn = elemIndex (B.reverse (encode (txHash marker))) . map body
-    marked <- holdsWithin 10 (isJust . markedIn . reverse <$> readIORef heard)
-    unless marked $ expectationFailure "The node's transaction after the forgetting was not heard"
-    msgs <- reverse <$> readIORef heard
-    let forgetting = maybe msgs (`take` msgs) (markedIn msgs)
-        of' t = filter ((== t) . (.topic)) forgetting
-        txs = of' "hashtx"
-        tips = of' "hashblock"
-    length tips `shouldBe` 0
-    let events = mapMaybe change (of' "sequence")
-    case kind of
-      -- one event, and of no other block: no block was connected
-      BitcoinCore -> [blockHashToHex h | BlockDisconnected h <- events] `shouldBe` [only]
-      BitcoinCashNode -> length events `shouldBe` 0
-    -- as the RPC writes an id: the reverse of its bytes
-    map (encodeHex . body) txs `shouldBe` [coinbase]
+    withMemberIn bed dir $ \_ server -> do
+      -- what the mempool has goes into a first block, so that the second
+      -- holds its coinbase alone
+      void (generateTo bed.node 1 bed.miner)
+      only <-
+        generateTo bed.node 1 bed.miner >>= \case
+          [h] -> return h
+          hs -> fail ("Unexpected blocks found: " <> show (length hs))
+      coinbase <-
+        rpc bed.node "getblock" [String only] >>= \case
+          Object o | Just (Array txs) <- KeyMap.lookup "tx" o, [String c] <- toList txs -> return c
+          _ -> fail "Not a block of a coinbase alone"
+      -- the blocks are published a moment after they are found: what came
+      -- so far is not of the forgetting
+      heardOnce <- holdsWithin 10 (heardBlock only coinbase <$> readIORef heard)
+      unless heardOnce $ expectationFailure "The block of a coinbase alone was not heard"
+      writeIORef heard []
+      converges bed server 120
+      told <- getPOSIXTime
+      void (rpc bed.node "invalidateblock" [String only])
+      converges bed server 10
+      back <- getPOSIXTime
+      hPutStrLn stderr ("The store took the forgotten block back " <> show (back - told) <> " after the node")
+      -- All that the node publishes of the forgetting is in its socket once
+      -- it has handed over what it had to publish; then a transaction that
+      -- it takes, which it publishes after that, marks the end of it.
+      void (rpc bed.node "syncwithvalidationinterfacequeue" [])
+      marker <- case concatMap (chainOf 1) roots of
+        [m] -> m <$ send bed m
+        _ -> fail "Not one transaction"
+      let markedIn = elemIndex (B.reverse (encode (txHash marker))) . map body
+      marked <- holdsWithin 10 (isJust . markedIn . reverse <$> readIORef heard)
+      unless marked $ expectationFailure "The node's transaction after the forgetting was not heard"
+      msgs <- reverse <$> readIORef heard
+      let forgetting = maybe msgs (`take` msgs) (markedIn msgs)
+          of' t = filter ((== t) . (.topic)) forgetting
+          txs = of' "hashtx"
+          tips = of' "hashblock"
+      length tips `shouldBe` 0
+      let events = mapMaybe change (of' "sequence")
+      case kind of
+        -- one event, and of no other block: no block was connected
+        BitcoinCore -> [blockHashToHex h | BlockDisconnected h <- events] `shouldBe` [only]
+        BitcoinCashNode -> length events `shouldBe` 0
+      -- as the RPC writes an id: the reverse of its bytes
+      map (encodeHex . body) txs `shouldBe` [coinbase]
 
 -- | Make the node publish, until a subscriber hears it: a block, found
 -- again until both its hash and the id of its coinbase are heard, which
