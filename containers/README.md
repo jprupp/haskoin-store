@@ -1,37 +1,38 @@
 # Containers
 
-The recipes of the images of the programs that haskoin-store needs beside
-it, for its tests: a full node, which the store follows, and Valkey, the
-Redis where it keeps the data of its fleet; and the Podman pod that runs
-a node, Valkey and the store, built by Nix. The store itself starts none
-of them: run them from the pod, from these files otherwise, or in any
-other way, and the store finds them where it looks on its machine, or is
-told where they are (the README, "Running").
+The images of the programs that haskoin-store needs beside it, for its
+tests: a full node, which the store follows, and Valkey, the Redis where
+it keeps the data of its fleet; and the Podman pod that runs a node,
+Valkey and the store, built by Nix. The store itself starts none of
+them: run them from the pod, or in any other way, and the store finds
+them where it looks on its machine, or is told where they are (the
+README, "Running").
 
-| Folder | Image | What it runs |
-| --- | --- | --- |
-| [`bitcoin-core/`](bitcoin-core/Containerfile) | Bitcoin Core | `bitcoind` of the official release, for Bitcoin |
-| [`bitcoin-cash-node/`](bitcoin-cash-node/Containerfile) | Bitcoin Cash Node | `bitcoind` of the official release, for Bitcoin Cash |
-| [`valkey/`](valkey/Containerfile) | Valkey | `valkey-server` of Ubuntu's package |
+The tests' images are built by Nix ([`nix/test-images.nix`](../nix/test-images.nix))
+and published on ghcr.io. [`test-images`](test-images) lists them: name,
+tag, reference by digest (what the tests pull), and content ID.
 
-Each folder is the whole context of its build, so Podman builds an image
-from the folder alone:
+| Image | What it runs |
+| --- | --- |
+| `bitcoin-core` | `bitcoind` of Bitcoin Core, for Bitcoin |
+| `bitcoin-cash-node` | `bitcoind` of Bitcoin Cash Node, for Bitcoin Cash |
+| `valkey` | `valkey-server` |
+| `tools` | `openssl`, `curl` and `sleep`, for the test of HTTPS |
+
+Each is at `ghcr.io/jprupp/haskoin-test-NAME`. They hold the same builds
+of the nodes as the pod, no program runs as root of its container, and
+all four are a 59 MB download. To run one by hand:
 
 ```sh
-podman build --tag haskoin-store-bitcoin-core containers/bitcoin-core
-podman build --tag haskoin-store-bitcoin-cash-node containers/bitcoin-cash-node
-podman build --tag haskoin-store-valkey containers/valkey
+podman run --volume bitcoin-data:/data "$(awk '$1 == "bitcoin-core" {print $3}' containers/test-images)"
 ```
 
-Every image starts from Ubuntu 26.04, named by its digest, with packages
-from a dated snapshot of the Ubuntu archive. A node's image downloads the
-release archive of the node and refuses it unless its SHA-256 is the one
-pinned at the top of its Containerfile. No program runs as root of its
-container. The test suite builds and runs these images; the pod does not
-use them.
+The maintainer publishes new images with `scripts/publish-images test`
+when a node's version changes. Its header says how to check a published
+image against the source with its content ID.
 
-What is pinned and why, how the layers make a download happen once, and
-how to move to a new release of a node: [docs/containers.md](../docs/containers.md).
+What is pinned and why, and how to move to a new release of a node:
+[docs/containers.md](../docs/containers.md).
 
 ## The pod
 

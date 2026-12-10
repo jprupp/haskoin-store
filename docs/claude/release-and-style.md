@@ -11,8 +11,9 @@ Moved from CLAUDE.md. Read it before a release, a change of the database layout,
   from the projects' own sites (`bitcoincore.org`, `bitcoincashnode.org`
   with its GitLab and its `announcements` repository). No release
   candidate, no test build.
-- If one is newer than the pin of its Containerfile in `containers/`, pin its
-  version, address and SHA-256 hashes there, as `docs/containers.md` says,
+- If one is newer than its pin in `packaging/nodes/releases`, pin its
+  version and SHA-256 hashes there, and publish its test image, as
+  `docs/containers.md` says ("Upgrading the pinned node"),
   and move every other place that names the version with it (README, docs,
   the helpers of the tests, CHANGELOG).
 - Run the whole suite against the new nodes before the release.

@@ -457,13 +457,14 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   the one on port 6379. It starts neither: what is missing, or what it
   finds that it cannot use, is an error that says what it is and what to
   set (README, "Running").
-- **Containerfiles of Bitcoin Core, Bitcoin Cash Node and Valkey, for
-  the tests** (`containers/`): Ubuntu 26.04 by its digest, packages from a
-  dated snapshot of Ubuntu's archive and from no other source (the live
-  archive is never read: its indexes can disagree with themselves for
-  hours and fail a build), each node's official release checked against
-  a pinned SHA-256 in the build, no program run as root. The tests build their
-  images of the nodes and of Valkey from these files
+- **Images of Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools,
+  for the tests**, built by Nix (`nix/test-images.nix`) and published on
+  ghcr.io by `scripts/publish-images`, with layers compressed with zstd
+  (59 MB to download for all four). `containers/test-images` names each by
+  its digest and gives its content ID, which anyone can check against the
+  source. They replace the Containerfiles that the tests built before, and
+  the Ubuntu and apt snapshot pins with them. The nodes' versions and
+  release SHA-256s for the node packages are in `packaging/nodes/releases`
   ([docs/containers.md](docs/containers.md)).
 - **An installer and an uninstaller of Podman pods** (`containers/pod/`):
   the node, Valkey and the store, each in its container, with a read-only

@@ -8,26 +8,23 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The container images of the integration tests: the images of the
--- repository's own Containerfiles (@containers\/@, @docs\/containers.md@),
--- the files that a user builds, so that every run of the suite builds and
--- runs them.
+-- The container images of the integration tests: small images built by
+-- Nix (@nix\/test-images.nix@) and published on ghcr.io by
+-- @scripts\/publish-images@, which writes their references, by digest, to
+-- @containers\/test-images@ (@docs\/containers.md@).
 --
--- Each Containerfile is read into the test program when it is compiled
+-- That file is read into the test program when it is compiled
 -- ('embedFile'), so the tests, which may run from any folder, need no file
--- to find. podman-test ("Test.Podman.Image") tags each image by a hash of
--- its Containerfile: an image is built the first time a test needs it,
--- and again only when its file changes. Its layers are Podman's own, and
--- the first steps of every image are the same (the base, then its
--- certificates), so they are built once for all.
+-- to find. podman-test ("Test.Podman.Image") pulls an image the first time
+-- a test needs it and keeps it; the digest makes it the same image on
+-- every machine. The images share their layers of common packages, which
+-- Podman downloads once.
 module Haskoin.Store.Integration.Image
   ( coreImage,
     bchnImage,
     valkeyImage,
     toolsImage,
-    coreContainerfile,
-    bchnContainerfile,
-    valkeyContainerfile,
+    testImages,
     podmanReady,
   )
 where
@@ -36,8 +33,9 @@ import Control.Exception (evaluate)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C8
 import Data.FileEmbed (embedFile, makeRelativeToProject)
+import Data.List (isPrefixOf)
 import System.IO.Unsafe (unsafePerformIO)
-import Test.Podman (Image (..), ImageSpec (..), podmanUsable)
+import Test.Podman (Image (..), podmanUsable)
 
 -- | Whether this machine can run the containers of the tests, and why not
 -- ('Test.Podman.podmanUsable'), asked once in a process.
@@ -56,50 +54,47 @@ podmanAnswer :: Either String ()
 podmanAnswer = unsafePerformIO podmanUsable
 {-# NOINLINE podmanAnswer #-}
 
--- | @containers\/bitcoin-core\/Containerfile@.
-coreContainerfile :: ByteString
-coreContainerfile = $(makeRelativeToProject "containers/bitcoin-core/Containerfile" >>= embedFile)
+-- | @containers\/test-images@: a line for each image, its name, tag,
+-- reference by digest and content ID, after comments of @#@.
+testImagesFile :: ByteString
+testImagesFile = $(makeRelativeToProject "containers/test-images" >>= embedFile)
 
--- | @containers\/bitcoin-cash-node\/Containerfile@.
-bchnContainerfile :: ByteString
-bchnContainerfile = $(makeRelativeToProject "containers/bitcoin-cash-node/Containerfile" >>= embedFile)
+-- | The images of @containers\/test-images@: name, tag, reference by
+-- digest and content ID.
+testImages :: [(String, String, String, String)]
+testImages =
+  [ (name, tag, ref, content)
+  | l <- lines (C8.unpack testImagesFile),
+    not ("#" `isPrefixOf` l),
+    [name, tag, ref, content] <- [words l]
+  ]
 
--- | @containers\/valkey\/Containerfile@.
-valkeyContainerfile :: ByteString
-valkeyContainerfile = $(makeRelativeToProject "containers/valkey/Containerfile" >>= embedFile)
-
--- | An image of one Containerfile of the repository, which needs no other
--- file to build.
-built :: String -> ByteString -> Image
-built name containerfile = Built ImageSpec {name, containerfile, files = []}
+-- | The image of that name in @containers\/test-images@, pulled by its
+-- digest. A name that the file does not list once fails loudly.
+published :: String -> Image
+published name = case [ref | (n, _, ref, _) <- testImages, n == name] of
+  [ref] -> Registry ref
+  refs -> error ("containers/test-images lists " <> show (length refs) <> " images named " <> name)
 
 -- | The image of Bitcoin Core: its daemon is @bitcoind@ on the @PATH@,
--- and it runs as the user @bitcoin@.
+-- with busybox's @\/bin\/sh@ and @mkdir@, and it runs as the user 1001
+-- in @\/data@.
 coreImage :: Image
-coreImage = built "haskoin-store-bitcoin-core" coreContainerfile
+coreImage = published "bitcoin-core"
 
 -- | The image of Bitcoin Cash Node, as 'coreImage'.
 bchnImage :: Image
-bchnImage = built "haskoin-store-bitcoin-cash-node" bchnContainerfile
+bchnImage = published "bitcoin-cash-node"
 
 -- | The image of Valkey: its entry point is @valkey-server@, and it runs
--- as the user @valkey@.
+-- as the user 1001 in @\/var\/lib\/valkey@.
 valkeyImage :: Image
-valkeyImage = built "haskoin-store-valkey" valkeyContainerfile
+valkeyImage = published "valkey"
 
 -- | The programs that a test runs in a container rather than from the
 -- machine: @openssl@ and @curl@ (the test of HTTPS of
--- "Haskoin.Store.IntegrationSpec"). It is the image of Valkey with @curl@
--- added, run as root of its container, which is the user of the tests on
--- the machine: so its first layers are those of 'valkeyImage', and the
--- base and the snapshot are named once, in the Containerfile, whose list
--- of sources this step reads. @openssl@
--- comes with the certificates of the base. No user builds it.
+-- "Haskoin.Store.IntegrationSpec"), and busybox's @sleep@, its entry
+-- point, run as root of its container, which is the user of the tests on
+-- the machine.
 toolsImage :: Image
-toolsImage =
-  built "haskoin-store-test-tools" . (valkeyContainerfile <>) . C8.pack . unlines $
-    [ "USER root",
-      "RUN apt-get -o Acquire::Retries=8 update --error-on=any \\",
-      " && apt-get -o Acquire::Retries=8 install -y --no-install-recommends curl \\",
-      " && rm -rf /var/lib/apt/lists/*"
-    ]
+toolsImage = published "tools"

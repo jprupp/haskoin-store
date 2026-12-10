@@ -897,14 +897,14 @@ the data folder of a network as below, it may not even read its
 `bitcoin.conf` (seen on Fedora 45). So on both systems
 each node is the project's official release, at the version that the
 store's release pins, checked against the SHA-256 that the repository
-pins in `containers/` (the same as the project's signed list of
+pins in `packaging/nodes/releases` (the same as the project's signed list of
 hashes). To
 check the signatures as well, follow the project's own instructions:
 [Bitcoin Core](https://bitcoincore.org/en/download/), "Verify your
 download"; [Bitcoin Cash Node](https://gitlab.com/bitcoin-cash-node/announcements),
 whose `SHA256SUMS` files the maintainers sign. On an ARM processor,
 the archives are named `aarch64` in place of `x86_64`, and their hashes
-are the `SHA256_ARM64` of the Containerfiles.
+are the last column of `packaging/nodes/releases`.
 
 Bitcoin Core, for Bitcoin:
 

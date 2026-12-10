@@ -19,8 +19,9 @@ check keeps them in step. It compares:
      builds: flake.nix's, or nixpkgs' own when flake.nix names none;
   4. each Hackage revision that flake.nix applies (`revised "N" "HASH"`)
      with the hash of the .cabal that stack.yaml.lock records;
-  5. the version of each node that the flake builds with that of its
-     Containerfile in containers/, which the tests and the pod run.
+  5. the version of each node that the flake builds with the tag of its
+     test image (containers/test-images) and the release that the node
+     packages hold (packaging/nodes/releases).
 
 It needs stack and nix on the PATH, and the network the first time Nix
 reads nixpkgs. It exits 0 when everything agrees, 1 with a line for each
@@ -165,21 +166,24 @@ def main():
             problems.append(f"{name}: revision {revision} of flake.nix is .cabal {digest}, "
                             f"stack.yaml.lock records {hashes[name]}")
 
-    # 5. the nodes, against their Containerfiles
-    def containerfile(node):
-        m = re.search(r"^ARG VERSION=(\S+)", read(f"containers/{node}/Containerfile"), re.M)
-        return m.group(1) if m else None
+    # 5. the nodes, against the tags of their test images and the releases
+    # of the node packages
+    def column(path, node, col):
+        for line in read(path).splitlines():
+            f = line.split()
+            if f and f[0] == node and len(f) > col:
+                return f[col]
+        return None
 
     m = re.search(r'bitcoindPin = \{\s*version = "([^"]+)"', flake)
     core = m.group(1) if m else None
-    if core != containerfile("bitcoin-core"):
-        problems.append(f"Bitcoin Core: flake.nix builds {core}, "
-                        f"containers/bitcoin-core/Containerfile pins {containerfile('bitcoin-core')}")
     m = re.search(r'version = "([^"]+)"', read("nix/bitcoin-cash-node.nix"))
     bchn = m.group(1) if m else None
-    if bchn != containerfile("bitcoin-cash-node"):
-        problems.append(f"Bitcoin Cash Node: nix/bitcoin-cash-node.nix builds {bchn}, "
-                        f"containers/bitcoin-cash-node/Containerfile pins {containerfile('bitcoin-cash-node')}")
+    for node, built in [("bitcoin-core", core), ("bitcoin-cash-node", bchn)]:
+        for path in ["containers/test-images", "packaging/nodes/releases"]:
+            pinned = column(path, node, 1)
+            if built != pinned:
+                problems.append(f"{node}: the flake builds {built}, {path} has {pinned}")
 
     for note in notes:
         print(f"note: {note}")

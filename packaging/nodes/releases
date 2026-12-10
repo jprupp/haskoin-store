@@ -1,0 +1,9 @@
+# The official releases of the nodes that the node packages of
+# packaging/build hold (docs/packaging.md, "The nodes"): their version and
+# the SHA-256 of the project's archive for each processor, which
+# packaging/build checks. The versions are those that the flake builds for
+# the pods and the tests' images (scripts/check-nix-pins checks them).
+#
+# node               version  SHA-256 of the x86_64 archive                                    SHA-256 of the aarch64 archive
+bitcoin-core         32.1     61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963 7ed37c7373eb6aa3e3f72842596a1afeba1b223717033cade9842b25773e1922
+bitcoin-cash-node    29.2.0   23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc 27e177e5a07dc78c2c0d18798ea2e3925111955509ecdc476e828e7ce8f46383

@@ -145,8 +145,8 @@ and `base` 4.18 of that GHC is outside the bound `^>= 4.21.2.0` of
 | `haskoin-bitcoin-cash-node` | `/usr/bin/bitcoind`, `/usr/bin/bitcoin-cli`, their manual pages | `bitcoin-cash-node.service` | `/etc/bitcoin-cash-node/bitcoin.conf` |
 
 The programs of the nodes are those of the official archive, byte for
-byte (the build checks it), at the version and SHA-256 that the pod's
-images pin in `containers/*/Containerfile`: one pin for both, which
+byte (the build checks it), at the version and SHA-256 that
+`packaging/nodes/releases` pins: one pin for both, which
 `scripts/check-nix-pins` compares with Nix's. Only the server programs:
 no wallet program, no graphical one, no test program.
 
@@ -734,7 +734,7 @@ package file of the release ([release.d](../release.d/README.md)).
 - **A new Debian stable**: the code names move, the indexes under
   `stable`, `testing` follow the table's `Suite` column: change the
   column, add the new testing.
-- **A new node** pinned in `containers/*/Containerfile`: its package on
+- **A new node** pinned in `packaging/nodes/releases`: its package on
   every target (`--only haskoin-bitcoin-core`).
 
 ## What is tested where

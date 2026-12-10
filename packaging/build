@@ -162,15 +162,15 @@ if [[ $only != haskoin-store-pod && ! -x $stack_bin ]]; then
   mv "$stack_bin.part" "$stack_bin"
 fi
 
-# The nodes: the package, the version and SHA-256 that the pod's image pins
-# in containers/NODE/Containerfile, and the address of the archive
+# The nodes: the package, the version and SHA-256 that packaging/nodes/releases
+# pins, and the address of the archive
 declare -A node_package=([core]=haskoin-bitcoin-core [cash]=haskoin-bitcoin-cash-node)
 declare -A node_version node_sha256 node_archive node_url
 for n in core cash; do
   case $n in core) d=bitcoin-core ;; cash) d=bitcoin-cash-node ;; esac
-  v=$(sed -n 's/^ARG VERSION=//p' "$repo/containers/$d/Containerfile")
-  h=$(sed -n 's/^ARG SHA256_AMD64=//p' "$repo/containers/$d/Containerfile")
-  [[ -n $v && -n $h ]] || die "containers/$d/Containerfile pins no version or hash"
+  v=$(awk -v d="$d" '$1 == d { print $2 }' "$repo/packaging/nodes/releases")
+  h=$(awk -v d="$d" '$1 == d { print $3 }' "$repo/packaging/nodes/releases")
+  [[ -n $v && -n $h ]] || die "packaging/nodes/releases pins no version or hash of $d"
   node_version[$n]=$v node_sha256[$n]=$h
   case $n in
     core)

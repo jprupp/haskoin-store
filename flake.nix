@@ -109,12 +109,10 @@
           ./src
           ./cbits
           ./integration
-          # the Containerfiles of the tests' images, which the library of
-          # the tests embeds; not the pod's installer, whose change then
-          # builds no store
-          ./containers/bitcoin-core/Containerfile
-          ./containers/bitcoin-cash-node/Containerfile
-          ./containers/valkey/Containerfile
+          # the table of the tests' images, which the library of the tests
+          # embeds; not the pod's installer, whose change then builds no
+          # store
+          ./containers/test-images
           ./tools
         ];
       };

@@ -39,7 +39,7 @@ Which behaviour is tested by which spec is another question, answered by
 | **the pod**, **the fleet** | The pod is the Podman pod that runs a store, its node and Valkey under systemd ([containers.md](containers.md)). A fleet is several stores sharing one Redis ([fleet.md](fleet.md)). |
 | **the development build** | The build of `haskell-dev build` and `haskell-dev test`: without optimisation, so it compiles fast, in `.stack-work`. |
 | **the release build** | The build that is released, with optimisation: `stack build`, and `haskell-dev test --release` in `.stack-work-release`. Slower to compile, faster to run. |
-| **the test images** | The container images of Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools (openssl and curl), built by Podman from the Containerfiles of `containers/` the first time a test needs them, and kept (`localhost/haskoin-store-*`). |
+| **the test images** | The container images of Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools (openssl and curl), built by Nix and published on ghcr.io (`containers/test-images`); the tests pull them by digest the first time they need them, and Podman keeps them. |
 | **the gate** | What the maintainer runs before each push to the branch `haskoin-lite` ([below](#4-the-gate-before-a-push)). That branch is the work towards 3.0.0, with a pull request open to `master`, so each push to it also runs GitHub's CI. |
 | **virtual machine** | A whole computer that QEMU runs inside this one, with KVM. The release tests start each from the **cloud image** that the distribution publishes for servers: a disk with the system installed and nothing else. |
 | **cloud-init** | The program of a cloud image that sets it up at its first boot, from a small disk that a script writes: here, the users and their ssh key. |
@@ -89,7 +89,7 @@ beside it: compare two runs only back to back.
 | [2. The suite, development build](#2-the-whole-suite-on-the-development-build) | `haskell-dev test` | the same, and rootless Podman | fresh checkout: 2 min 4 s | 84 s | before a commit |
 | [3. The suite, release build](#3-the-whole-suite-on-the-release-build) | `haskell-dev test --release` | the same | fresh checkout: 7 min 37 s | 56 to 65 s | before a push |
 | [4. The gate](#4-the-gate-before-a-push) | the suite of tier 3 and five checks | the same, and Nix | not measured as one run | about 3 min | before each push to `haskoin-lite` |
-| [5. GitHub CI](#5-github-ci) | runs by itself | nothing on your machine | not measured | 14 to 42 min: Stack's cache restored, the test images built every time | each push to a pull request, and to `master` |
+| [5. GitHub CI](#5-github-ci) | runs by itself | nothing on your machine | not measured | 14 to 42 min when the images were built on CI (not yet measured with the pulled images) | each push to a pull request, and to `master` |
 | [6. `ci-local`](#6-the-ci-job-on-your-own-computer-ci-local) | `ci-local --vm --job os ...` | QEMU with KVM | 28 to 41 min: GHC and every library compiled | not measured; 18 min 30 s with some libraries to build | to see CI's verdict before a pull request |
 | [7. The suite built by Nix](#7-the-suite-built-by-nix) | `nix run .#test` | Nix with flakes, rootless Podman | not measured | 3 min 19 s to 3 min 30 s: the store's dependencies built | to test a commit without Stack |
 | [The model checker of the mirror](#the-model-checker-of-the-mirror) | `scripts/check-mirror.sh` | GHC 9.12.4 | 45 s, its compile with it | 41 s | after a change to the mirror |
@@ -103,9 +103,10 @@ were compiled, the store was not. A machine with nothing at all
 adds the download of GHC and the build of every library: 17 to 18
 minutes in a VM of the release tests with 8 processors (host-vm,
 [below](#what-was-run)), 16 to 17 minutes in a VM of `ci-local` with 4
-(tier 6). Building the test images takes 297 s one after another; the
-suite builds them while its other tests run, and a warm run of tier 3
-with them to build took 154 s instead of about one minute
+(tier 6). Building the test images took 297 s one after another, when
+Podman built them (now they are pulled); the suite built them while its
+other tests ran, and a warm run of tier 3 with them to build took 154 s
+instead of about one minute
 ([tier 2](#2-the-whole-suite-on-the-development-build)).
 
 ## 1. One spec or a few
@@ -190,14 +191,13 @@ The suite takes longer here than on the release build: the longest share
 was the model checker of the keeper (`Fleet.Keeping`), 58 s without
 optimisation, against 20 to 27 s with it in the gate's runs.
 
-The first run on a machine also builds the test images. Built with
-`podman build --no-cache` on the workstation on 9 December 2026: Valkey
-20 s, Bitcoin Core 225 s, Bitcoin Cash Node 52 s: 297 s for the three
-one after another, most of it downloads. The image of the test tools was
-not measured. The suite builds them while its other tests run: a warm run
-of the release build with the images to build took 154 s, against 57 to
-103 s with them built (tier 3). It builds an image again only when its
-Containerfile changes: each image is tagged by a hash of its file.
+The first run on a machine also pulls the test images from ghcr.io (59 MB
+for the four). Podman built them from Containerfiles before 10 December
+2026, which took 297 s for the three nodes' images one after another
+(measured on 9 December 2026), and a warm run of the release build with
+the images to build took 154 s, against 57 to 103 s with them built
+(tier 3). It pulls an image again only when its digest in
+`containers/test-images` changes.
 
 ## 3. The whole suite on the release build
 
@@ -227,7 +227,7 @@ the built suite with `haskell-dev test --no-build` (tier 5).
 | Fresh checkout: every module compiled with optimisation | 7 min 37 s | 104 s | measured for this page, 9 December 2026, with other work beside |
 | Warm: nothing changed | 64 s | 62 s | measured for this page, 9 December 2026 |
 | Warm: the changed modules compiled | 59 to 79 s | 56 to 65 s | the gate's runs 117 to 122, 9 December 2026 |
-| Warm, but the test images to build again (their Containerfiles had changed) | not measured | 154 s, against 57 to 103 s with them built | the gate's runs 123, 9 December 2026; 103 s with other work on the machine |
+| Warm, but the test images to fetch again (they had been built by Podman, then) | not measured | 154 s, against 57 to 103 s with them built | the gate's runs 123, 9 December 2026; 103 s with other work on the machine |
 
 ## 4. The gate before a push
 
@@ -239,7 +239,7 @@ this order:
 | The suite | `haskell-dev test --release` | tier 3 | 59 to 79 s, the build of the changed modules with it |
 | The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing that `known-doc-problems.txt` does not list | 72 to 76 s |
 | Long lines | `check-long-lines BASE 120` (jprupp/tools) | no added line of 120 columns or more | under 1 s |
-| The pins | `scripts/check-nix-pins` | the flake pins the same libraries, Hackage versions and nodes as Stack and the Containerfiles ([nix.md](nix.md), "Pins in two places") | 1 to 2 s |
+| The pins | `scripts/check-nix-pins` | the flake pins the same libraries, Hackage versions and nodes as Stack, `containers/test-images` and `packaging/nodes/releases` ([nix.md](nix.md), "Pins in two places") | 1 to 2 s |
 | The flake | `nix flake check --no-build` | every output of the flake evaluates | 4 s |
 | The website hook | `release.d/website/test` | the hook of a release that updates the public page works end to end, against a repository, a web server and an agent of its own ([release.d](../release.d/README.md)) | 13 to 14 s |
 
@@ -288,7 +288,7 @@ Ubuntu and the hashes of `stack.yaml`, `stack.yaml.lock` and
 `package.yaml`. When the key matches, the dependencies are built already
 and only the changed modules compile. When it does not, the nearest
 older cache of the same Ubuntu is restored, and what changed is built
-again. The test images are not cached: every run builds all four, so a
+again. The test images are not cached: every run pulls all four, so a
 run is cold for them whatever the cache.
 
 **What it proves:** the whole suite passes on a fresh Ubuntu 26.04
@@ -308,7 +308,7 @@ view`), each with the cache restored:
 | ce12899a | 41 min 8 s | 173 s | 11 s | 37 s | 80 s | 1,909 s | 230 s |
 | e6a959a8 | 41 min 48 s | 96 s | 192 s | 130 s | 81 s | 1,632 s | 240 s |
 
-The suite's step holds the build of the four test images, and so varies
+Until 10 December 2026 the suite's step held the build of the four test images, and so varied
 most: in the run of ce12899a the longest share took 1,878 of its 1,903
 seconds, the first test of a node waiting for its image. With no cache at
 all (a new Ubuntu, or the cache expired), not measured on GitHub: the
@@ -457,7 +457,7 @@ the column says otherwise.
 
 | Test | What it proves | How long |
 | --- | --- | --- |
-| `pins` | The flake pins the same libraries, Hackage versions and nodes as `stack.yaml` and the Containerfiles (`scripts/check-nix-pins`) | 1 to 2 s |
+| `pins` | The flake pins the same libraries, Hackage versions and nodes as `stack.yaml`, `containers/test-images` and `packaging/nodes/releases` (`scripts/check-nix-pins`) | 1 to 2 s |
 | `mirror-model` | The larger worlds of the model checker of the mirror, which the suite leaves out (`scripts/check-mirror.sh longer`) | 281 s |
 | `host-vm ubuntu`, `fedora` | The README's installation on the host of that system ([below](#host-vm-the-installation-on-the-host)) | 21 min 46 s, 19 min 16 s |
 | `suite-vm debian` | The whole suite, `haskell-dev test --release`, in a fresh machine of Debian 13, against its C libraries and with its Podman (also `ubuntu`, `fedora`; [packaging.md](packaging.md), "Debian 13") | 51 min 55 s |

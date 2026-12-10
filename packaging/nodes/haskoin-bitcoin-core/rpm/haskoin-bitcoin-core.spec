@@ -5,7 +5,7 @@
 # so that Fedora's node cannot start again once its block index has a table
 # file. This package takes its place: nothing is compiled, the programs are
 # those of the project's archive, checked by packaging/build against the
-# SHA-256 that containers/bitcoin-core/Containerfile pins. packaging/build
+# SHA-256 that packaging/nodes/releases pins. packaging/build
 # gives the version and the release:
 #
 #   rpmbuild -bb --define 'pkg_version 32.1' --define 'pkg_release 1' haskoin-bitcoin-core.spec

@@ -36,11 +36,11 @@ extra-source-files:
   # (Haskoin.Store.Wire)
   - test/data/wire/*.txt
   - src/Haskoin/Store/Fleet/lua/*.lua
-  # the images of the node and of Valkey, which the integration tests
-  # build, and the installer of the Podman pods, which QuadletSpec runs,
-  # with its table and templates (docs/containers.md)
+  # the table of the images that the integration tests pull, and the
+  # installer of the Podman pods, which QuadletSpec runs, with its table
+  # and templates (docs/containers.md)
   - containers/README.md
-  - containers/*/Containerfile
+  - containers/test-images
   - containers/pod/install
   - containers/pod/uninstall
   - containers/pod/common.sh

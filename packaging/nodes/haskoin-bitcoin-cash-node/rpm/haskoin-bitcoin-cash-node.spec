@@ -1,7 +1,7 @@
 # The package of the official release of Bitcoin Cash Node for Fedora
 # (docs/packaging.md, "The nodes"). Nothing is compiled: the programs are
 # those of the project's archive, checked by packaging/build against the
-# SHA-256 that containers/bitcoin-cash-node/Containerfile pins, and
+# SHA-256 that packaging/nodes/releases pins, and
 # installed as the project built them. packaging/build gives the version and
 # the release:
 #

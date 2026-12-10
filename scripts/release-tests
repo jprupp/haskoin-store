@@ -113,7 +113,7 @@ class Test:
 TESTS = [
     Test("pins", "run", "15 s",
          "flake.nix and flake.lock pin the same libraries, Hackage versions and nodes as stack.yaml and "
-         "the Containerfiles (scripts/check-nix-pins)"),
+         "the tests' images and node packages (scripts/check-nix-pins)"),
     Test("mirror-model", "run", "5 min",
          "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "
          "(scripts/check-mirror.sh longer; needs ghc-9.12.4)"),
