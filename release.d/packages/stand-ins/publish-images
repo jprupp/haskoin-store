@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Stand-in of scripts/publish-images for release.d/packages/test: pod-check
+# --out writes one image file of a few bytes, where the real one pulls six
+# of 50 MB; pod-check and pod-release only note their call.
+set -euo pipefail
+
+echo "publish-images $*" >> "$STANDIN/calls"
+case "$*" in
+  pod-check | pod-release) ;;
+  "pod-check --out "*)
+    [ -d "$3" ] || exit 2
+    echo "an image" > "$3/haskoin-pod-btcreg.tar.xz"
+    ;;
+  *) exit 2 ;;
+esac

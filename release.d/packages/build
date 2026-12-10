@@ -11,9 +11,10 @@
 # The steps, each noted when it ends well, so that a run stopped half way
 # goes on from the step that failed:
 #
-#   1. The image of each network's pod as a file (containers/pod/archive
-#      all), into WORK/pod-images. Minutes when the volume haskoin-nix
-#      holds the build; most of an hour from nothing.
+#   1. The image of each network's pod as a file, pulled by digest from
+#      ghcr.io as anyone pulls it (scripts/publish-images pod-check --out),
+#      into WORK/pod-images: the images published before the release and
+#      named by containers/pod/images, built once. Minutes.
 #   2. The packages of every target and the pod packages (packaging/build
 #      all --pod-images), into WORK/packages, with the version of the
 #      release: before the tag, packaging/version would give a pre-release
@@ -47,7 +48,7 @@ if ! packages_on; then
   say "PACKAGES=off in $settings: no packages are built"
   exit 0
 fi
-need_tools podman git sha256sum base64
+need_tools podman git sha256sum base64 skopeo jq nix
 need_file PACKAGES_NIX_KEY "the secret key of the Nix cache (nix key generate-secret)"
 need PACKAGES_CACHE "the folder of the Stack roots and downloads of packaging/build"
 
@@ -69,7 +70,8 @@ if $check; then
 fi
 
 mkdir -p "$work"
-step archive "$repo/containers/pod/archive" --out "$images" all
+mkdir -p "$images"
+step images "$repo/scripts/publish-images" pod-check --out "$images"
 step packages "$repo/packaging/build" --work "$built" --cache "$PACKAGES_CACHE" --release "$version" \
   --pod-images "$images" all
 step nix-cache "$repo/scripts/publish-nix-cache" --key "$PACKAGES_NIX_KEY" --out "$nix_cache"

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Before anything is built: the images of the pods that the table
+# containers/pod/images names are of this release and this commit, and
+# served to anyone with their content IDs (scripts/publish-images
+# pod-check). They were pushed before the release, under a candidate's tag.
+exec "$(dirname "$0")/../../scripts/publish-images" pod-check

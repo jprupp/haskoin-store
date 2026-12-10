@@ -24,9 +24,11 @@ All the hooks, in the order in which they run:
 | Hook | What it does | How long |
 | --- | --- | --- |
 | `before-tag/10-packages-ready` | Sees that every step below can run: settings, keys, tools, the server | seconds |
+| `before-tag/15-pod-images` | Sees that the images of the pods, published before the release, are this commit's and served to anyone | seconds |
 | `before-tag/20-website-ready` | Sees that the page of the service can be brought up to date later | seconds |
-| `before-tag/30-packages-build` | The images of the pods, the packages, the Nix cache, the stamped `install.sh` | about 2 hours, less when warm |
+| `before-tag/30-packages-build` | The images of the pods pulled, the packages, the Nix cache, the stamped `install.sh` | about 2 hours, less when warm |
 | `before-tag/40-release-tests` | The deep tests, `scripts/release-tests`, on the packages just built | hours |
+| `after-upload/05-pod-images` | The images of the pods tagged with the release's version | seconds |
 | `after-upload/10-packages-sign` | The signed repositories, with `install.sh` and its signature | a minute or two |
 | `after-upload/20-packages-upload` | The repositories and the Nix cache uploaded, then checked from the outside | minutes |
 | `after-upload/30-install-script` | `install.sh` and `install.sh.asc`, last, then checked | seconds |
@@ -35,6 +37,33 @@ All the hooks, in the order in which they run:
 The tests come after the builds, so that the packages they install are
 the files that will be published; the page comes after the packages, so
 that what it says of them is true when it is written.
+
+## The images of the pods
+
+The installer pulls the image of each pod from ghcr.io by the digest that
+`containers/pod/images` names, and the pod packages hold the same images.
+haskell-release tags the commit it starts from, and no hook may make a
+commit, so the images are published and the table committed before it
+starts:
+
+```sh
+scripts/publish-images pod        # builds the six images, pushes them, writes the table
+git commit -m "Pod images of 3.0.0" containers/pod/images
+git push
+haskell-release
+```
+
+`publish-images pod` pushes each image under a candidate's tag,
+`VERSION-COMMIT`; nothing names the images yet but the table on master.
+`15-pod-images` checks that the table is of the release and of this
+commit, nothing but the table changed since the commit that the images
+were built from, and that anyone can pull each image with its content ID
+(a new package on ghcr.io is private until the owner makes it public in
+the browser). `30-packages-build` pulls them into the pod packages, and
+the deep tests install them. Only then does `05-pod-images` tag them with
+the version; the digests, and so the table, stay. A release whose tests
+fail leaves candidates that nothing installs: fix, commit, and publish
+again.
 
 ## Settings
 
@@ -88,7 +117,7 @@ the maintainer to type at a release is done by plain scripts of
    `PACKAGES_SITE` holds every package file that the server holds, since
    the indexes are written again from that folder and would forget a
    package it lacks.
-2. **`build`** writes the images of the pods (`containers/pod/archive`),
+2. **`build`** pulls the images of the pods (`scripts/publish-images pod-check --out`),
    builds every package (`packaging/build --release VERSION`), writes the
    Nix cache of what the release adds (`scripts/publish-nix-cache`, no
    upload), and stamps `install.sh` (`containers/pod/setup --stamp`), all

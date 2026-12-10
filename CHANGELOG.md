@@ -355,9 +355,12 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   no build. ARM and other processors still build from source with Nix, as
   do `--build` (new, forces the build), `--no-cache`, `--host-nix` and
   `--nix-option`. `containers/pod/setup` says which it will do, and
-  `scripts/pod-test --pulled` tests a pulled install. With `--out`,
-  `publish-images pod` also writes the archives of the pod packages from
-  the pushed images.
+  `scripts/pod-test --pulled` tests a pulled install. The images are
+  published before a release under a candidate's tag and the table
+  committed; the release's hooks check that anyone can pull them
+  (`publish-images pod-check`), put them in the pod packages (`pod-check
+  --out`), and tag them with the version once the tests have passed
+  (`publish-images pod-release`).
 - **The pods of a system install have a network of their own, and the
   installer opens ufw for it.** `--system` puts every pod on one Podman
   network, `haskoin-store` (a Quadlet unit `haskoin-store.network`, bridge

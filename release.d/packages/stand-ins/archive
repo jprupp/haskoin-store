@@ -1,9 +1,0 @@
-#!/usr/bin/env bash
-# Stand-in of containers/pod/archive for release.d/packages/test: one image
-# file of a few bytes, where the real one writes six of 50 MB.
-set -euo pipefail
-
-echo "archive $*" >> "$STANDIN/calls"
-[ "$1" = --out ] && [ "$3" = all ] || exit 2
-mkdir -p "$2"
-echo "an image" > "$2/haskoin-pod-btcreg.tar.xz"

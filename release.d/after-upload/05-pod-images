@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Once the tests have passed and Hackage has the release, before the
+# installer that pulls them is signed: the images of the pods tagged with
+# the release's version, their digests unchanged (scripts/publish-images
+# pod-release).
+exec "$(dirname "$0")/../../scripts/publish-images" pod-release

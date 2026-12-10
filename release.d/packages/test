@@ -14,7 +14,7 @@ of what is real at a release:
 - the keys: a throwaway OpenPGP key, whose public half replaces
   packaging/haskoin-store.asc in the copy, and a made-up key of the Nix
   cache, whose public half replaces the key of containers/pod/nix-cache;
-- the builds of hours: release-tests, containers/pod/archive, packaging/build
+- the builds of hours: release-tests, scripts/publish-images, packaging/build
   and publish-nix-cache are replaced in the copy by the scripts of
   stand-ins/, which note their arguments and lay out files of a few bytes;
   the packages are real ones of a few bytes, made once in containers
@@ -57,7 +57,7 @@ AFTER = ("10-packages-sign", "20-packages-upload", "30-install-script")
 # What the copy replaces with a stand-in of stand-ins/
 STAND_INS = {
     "scripts/release-tests": "release-tests",
-    "containers/pod/archive": "archive",
+    "scripts/publish-images": "publish-images",
     "packaging/build": "build",
     "scripts/publish-nix-cache": "publish-nix-cache",
 }
@@ -212,15 +212,26 @@ class Hooks(unittest.TestCase):
     def test_the_hooks_in_order(self):
         """The builds before the deep tests, which install what they built."""
         hooks = sorted(os.listdir(REPO / "release.d/before-tag"))
-        self.assertEqual(hooks, ["10-packages-ready", "20-website-ready", "30-packages-build", "40-release-tests"])
-        self.assertEqual(sorted(os.listdir(REPO / "release.d/after-upload")), [*AFTER, "50-website"])
+        self.assertEqual(hooks, ["10-packages-ready", "15-pod-images", "20-website-ready", "30-packages-build",
+                                 "40-release-tests"])
+        self.assertEqual(sorted(os.listdir(REPO / "release.d/after-upload")),
+                         ["05-pod-images", *AFTER, "50-website"])
+
+    def test_the_pod_images(self):
+        """Checked before the builds, pulled by them, tagged after the tests,
+        whatever PACKAGES says: the installer pulls them."""
+        self.settings(PACKAGES="off", TESTS="off")
+        self.ok(self.hook("before-tag", "15-pod-images"))
+        self.ok(self.hook("after-upload", "05-pod-images"))
+        self.assertEqual(self.calls(), ["publish-images pod-check", "publish-images pod-release"])
 
     def test_a_whole_release(self):
         for name in BEFORE:
             self.ok(self.hook("before-tag", name))
         calls = self.calls()
-        self.assertEqual([c.split()[0] for c in calls[:3]], ["archive", "build", "publish-nix-cache"])
+        self.assertEqual([c.split()[0] for c in calls[:3]], ["publish-images", "build", "publish-nix-cache"])
         self.assertEqual(calls[3:], self.released(*LISTED), "every test of all, alone, on the release's packages")
+        self.assertEqual(calls[0], f"publish-images pod-check --out {self.root / 'work/pod-images'}")
         build = calls[1]
         self.assertIn(f"--work {self.root / 'work/packages'}", build)
         self.assertIn(f"--release {VERSION}", build)

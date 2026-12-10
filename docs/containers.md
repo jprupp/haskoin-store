@@ -229,7 +229,8 @@ layer gives.
 ### Pulled, not built
 
 On x86-64 the installer does not build. `scripts/publish-images pod`,
-run by the maintainer at a release, builds each network's image with Nix
+run by the maintainer before a release (release.d/README.md, "The images
+of the pods"), builds each network's image with Nix
 and pushes it to `ghcr.io/jprupp/haskoin-pod-NETWORK`, then writes the
 table `containers/pod/images`: the commit, and for each network its
 release, its reference by digest and its content ID. In step 2,

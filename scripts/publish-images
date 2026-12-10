@@ -7,15 +7,27 @@
 #       the images of the test suite's containers (nix/test-images.nix),
 #       when a pinned version changes; the table is containers/test-images
 #   scripts/publish-images pod [--tag TAG] [--out DIR]
-#       the image of each network's pod (nix/pod.nix), at a release, from a
-#       checkout with no change; the table is containers/pod/images, which
-#       containers/pod/install reads. The tag is the release's version
-#       (package.yaml); --tag gives another, for a rehearsal (the table
-#       still names the release, so the installer pulls the rehearsal).
-#       --out also writes each image as DIR/haskoin-pod-NETWORK.tar.xz, the
-#       file of the pod packages (packaging/build --pod-images DIR), from
-#       the archive that was pushed, as containers/pod/archive writes it:
-#       the packages hold the published images, built once.
+#       the image of each network's pod (nix/pod.nix), before a release,
+#       from a checkout with no change; the table is containers/pod/images,
+#       which containers/pod/install reads, to commit and push before
+#       haskell-release, which tags that commit. The tag on ghcr.io is a
+#       candidate's, VERSION-COMMIT (package.yaml's version, 12 digits of
+#       the commit), until the release's tests have passed; --tag gives
+#       another, for a rehearsal (the table still names the release, so the
+#       installer pulls the rehearsal). --out also writes each image as
+#       DIR/haskoin-pod-NETWORK.tar.xz, as containers/pod/archive writes it.
+#   scripts/publish-images pod-check [--out DIR]
+#       sees, as anyone would, with no login, that the table is of this
+#       release and of this commit (nothing but the table changed since the
+#       commit that it names) and that every image it names is served with
+#       its content ID: release.d/before-tag/15-pod-images. --out also pulls
+#       each into DIR/haskoin-pod-NETWORK.tar.xz, the file of the pod
+#       packages (packaging/build --pod-images DIR): the packages hold the
+#       published images, built once (release.d/packages/build).
+#   scripts/publish-images pod-release
+#       tags each image of the table with the release's version, once the
+#       release's tests have passed: release.d/after-upload/05-pod-images.
+#       The digests do not change, so neither does the table.
 #
 # Each image is built by Nix from this checkout, then copied to
 # ghcr.io/jprupp/haskoin-test-NAME:TAG or haskoin-pod-NETWORK:TAG with
@@ -59,35 +71,99 @@ content() {
   jq -S -c . <<< "$config" | sha256sum | cut -d' ' -f1
 }
 
-usage="usage: scripts/publish-images test | pod [--tag TAG] [--out DIR]"
+usage="usage: scripts/publish-images test | pod [--tag TAG] [--out DIR] | pod-check [--out DIR] | pod-release"
 mode=${1:-}
 shift || true
 tag=""
 out_dir=""
 case $mode in
   test) [ $# -eq 0 ] || die "$usage" ;;
-  pod)
+  pod | pod-check)
     while [ $# -gt 0 ]; do
       case $1 in
-        --tag) [ $# -ge 2 ] || die "$usage"; tag=$2; shift 2 ;;
+        --tag) [ $# -ge 2 ] && [ "$mode" = pod ] || die "$usage"; tag=$2; shift 2 ;;
         --out) [ $# -ge 2 ] || die "$usage"; mkdir -p "$2"; out_dir=$(cd "$2" && pwd); shift 2 ;;
         *) die "$usage" ;;
       esac
     done
     ;;
+  pod-release) [ $# -eq 0 ] || die "$usage" ;;
   *) die "$usage" ;;
 esac
 for p in nix skopeo gh jq git; do
   command -v "$p" > /dev/null || die "$p is not installed"
 done
 
-auth=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/publish-images.XXXXXX")
-trap 'rm -f "$auth"' EXIT
-chmod 600 "$auth"
-token=$(gh auth token) || die "gh has no token: gh auth login"
-printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
-  "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > "$auth"
-unset token
+# login: the token of gh in the file $auth, for skopeo, removed at the end
+login() {
+  auth=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/publish-images.XXXXXX")
+  trap 'rm -f "$auth"' EXIT
+  chmod 600 "$auth"
+  token=$(gh auth token) || die "gh has no token: gh auth login"
+  printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
+    "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > "$auth"
+  unset token
+}
+
+table=$here/containers/pod/images
+version=$(sed -n 's/^version: *//p' "$here/package.yaml")
+[ -n "$version" ] || die "no version in package.yaml"
+mapfile -t names < <(grep -v '^#' "$here/containers/pod/networks" | awk 'NF { print $1 }')
+
+# entry NETWORK: the reference and content ID of the network's image in
+# the table, for this release, or the script stops.
+entry() {
+  local found
+  found=$(awk -v n="$1" -v v="$version" '$1 == n && $2 == v { print $3, $4 }' "$table")
+  [ -n "$found" ] || die "${table#"$here"/} has no image of $1 for release $version: run scripts/publish-images pod"
+  echo "$found"
+}
+
+if [ "$mode" = pod-check ]; then
+  [ -f "$table" ] || die "no ${table#"$here"/}: run scripts/publish-images pod"
+  [ -z "$(git -C "$here" status --porcelain --untracked-files=no)" ] || die "the checkout has changes"
+  built=$(awk '$1 == "commit" { print $2 }' "$table")
+  if [ -z "$built" ] || ! git -C "$here" cat-file -e "$built^{commit}" 2> /dev/null; then
+    die "${table#"$here"/} names no commit of this repository"
+  fi
+  git -C "$here" diff --quiet "$built" HEAD -- . ':(exclude)containers/pod/images' \
+    || die "files changed since ${built:0:12}, which the images were built from: run scripts/publish-images pod again"
+  for n in "${names[@]}"; do
+    read -r ref id <<< "$(entry "$n")"
+    [ "sha256:$(content --no-creds "docker://$ref")" = "$id" ] \
+      || die "$ref is not served, to anyone, with the content ID $id (is the package public?)"
+    if [ -n "$out_dir" ]; then
+      archive=$(mktemp -d)/pod-$n.tar
+      skopeo copy --quiet --src-no-creds "docker://$ref" "docker-archive:$archive:localhost/haskoin-pod-$n:$version"
+      [ "sha256:$(content "docker-archive:$archive")" = "$id" ] || die "the image pulled from $ref is not $id"
+      nix shell --inputs-from "$here" nixpkgs#xz --command \
+        xz -9 --threads=0 --block-size=64MiB < "$archive" > "$out_dir/haskoin-pod-$n.tar.xz"
+      rm -rf "$(dirname "$archive")"
+    fi
+    echo "$n: $ref, $id" >&2
+  done
+  exit 0
+fi
+
+if [ "$mode" = pod-release ]; then
+  login
+  for n in "${names[@]}"; do
+    read -r ref id <<< "$(entry "$n")"
+    repotag=${ref%@*}:$version
+    if published=$(skopeo inspect --authfile "$auth" --format '{{.Digest}}' "docker://$repotag" 2> /dev/null); then
+      [ "${ref%@*}@$published" = "$ref" ] || die "$repotag is published already as another image: a published tag never changes"
+      echo "$repotag: tagged already" >&2
+    else
+      skopeo copy --quiet --authfile "$auth" --preserve-digests "docker://$ref" "docker://$repotag"
+      [ "$(skopeo inspect --authfile "$auth" --format '{{.Digest}}' "docker://$repotag")" = "${ref#*@}" ] \
+        || die "$repotag does not name $ref"
+      echo "$repotag: tagged" >&2
+    fi
+  done
+  exit 0
+fi
+
+login
 
 # push REPOTAG ARCHIVE: the digest of the image of the docker archive on
 # ghcr.io under that name and tag, pushed if it is not there.
@@ -116,9 +192,6 @@ if [ "$mode" = pod ]; then
   # checkout pulls only while nothing but the table changed since.
   [ -z "$(git -C "$here" status --porcelain)" ] || die "the checkout has changes: commit them first"
   commit=$(git -C "$here" rev-parse HEAD)
-  version=$(sed -n 's/^version: *//p' "$here/package.yaml")
-  [ -n "$version" ] || die "no version in package.yaml"
-  mapfile -t names < <(grep -v '^#' "$here/containers/pod/networks" | awk 'NF { print $1 }')
   # from the commit, not the working tree, which may change meanwhile
   installables=()
   for n in "${names[@]}"; do
@@ -135,7 +208,7 @@ if [ "$mode" = pod ]; then
     archive=$work/pod-$n.tar
     "${outs[$i]}" > "$archive" 2> /dev/null
     repo=$registry/$owner/haskoin-pod-$n
-    digest=$(push "$repo:${tag:-$version}" "$archive")
+    digest=$(push "$repo:${tag:-$version-${commit:0:12}}" "$archive")
     id=sha256:$(content "docker-archive:$archive")
     if [ -n "$out_dir" ]; then
       # xz from the pinned nixpkgs, with containers/pod/archive's settings
@@ -146,7 +219,6 @@ if [ "$mode" = pod ]; then
     rm -f "$archive"
     lines+=("$(printf '%-9s %-7s %s@%s %s' "$n" "$version" "$repo" "$digest" "$id")")
   done
-  table=$here/containers/pod/images
   {
     echo "# The image of each network's pod, as published on ghcr.io by"
     echo "# scripts/publish-images, which writes this file: the commit that they"

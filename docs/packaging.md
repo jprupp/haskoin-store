@@ -85,8 +85,9 @@ and the archives of the nodes.
   `haskoin-store-pod-common`, what the pods share.
 - **Image archive**: the image of a network's pod written as one file,
   `haskoin-pod-NETWORK.tar.xz`, by `containers/pod/archive`, or by
-  `scripts/publish-images pod --out DIR` from the image that it pushed
-  to ghcr.io, so that the packages hold the published images, built once.
+  `scripts/publish-images pod-check --out DIR`, which pulls the images
+  that `containers/pod/images` names from ghcr.io: at a release the
+  packages hold the published images, built once.
 
 ## The targets
 
@@ -716,8 +717,9 @@ package file of the release ([release.d](../release.d/README.md)).
 - **The pod packages** with every release of the store, and whenever
   the nodes, Valkey or the libraries of the flake move: the image is in
   the package. Write the images from the same commit
-  (`containers/pod/archive all`, or `scripts/publish-images pod --out DIR`,
-  which also publishes them), then `packaging/build --pod-images`.
+  (`containers/pod/archive all`; at a release, the hooks pull the
+  published ones with `scripts/publish-images pod-check --out DIR`), then
+  `packaging/build --pod-images`.
 
 - **A new version of the store**: every target, `packaging/build all`.
 - **A moved library** in Debian testing or unstable, or in a new Ubuntu
