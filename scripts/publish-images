@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Publishes the images of the test suite's containers (nix/test-images.nix)
+# on ghcr.io, where the tests pull them by digest, and writes their names
+# and digests to containers/test-images. The maintainer runs it on his own
+# machine when a pinned version changes: nothing builds or pushes images in
+# CI.
+#
+#   scripts/publish-images test
+#
+# Each image is built by Nix from this checkout, then copied to
+# ghcr.io/jprupp/haskoin-test-NAME:TAG with skopeo, its layers compressed
+# with zstd at level 19: smaller than gzip and faster to unpack, which
+# Podman reads since 4.0 and Docker since 23.
+#
+# The content ID of an image is the SHA-256 of its configuration, which
+# names the SHA-256 of every uncompressed layer, written as canonical JSON
+# (jq -S -c): the same for the image that Nix built and for the one on
+# ghcr.io, whose configuration skopeo rewrote in the OCI format that zstd
+# needs (the same fields, other bytes, so another image ID). Anyone can
+# check a published image with it:
+#
+#   skopeo inspect --config docker-archive:result | jq -S -c . | sha256sum
+#   skopeo inspect --config docker://REFERENCE | jq -S -c . | sha256sum
+#
+# An image whose tag is already published is not pushed again: if the
+# published one has the same content ID, its digest is kept; if not, the
+# script stops, since a tag once published never changes. Raise the tag in
+# nix/test-images.nix for a new image.
+#
+# The push needs a GitHub token allowed to write packages, the one of gh
+# (gh auth refresh -s write:packages). It goes to skopeo in a file of
+# $XDG_RUNTIME_DIR that only this user reads, removed at the end.
+set -euo pipefail
+
+owner=jprupp
+registry=ghcr.io
+level=19
+here=$(cd "$(dirname "$0")/.." && pwd)
+table=$here/containers/test-images
+
+die() { echo "publish-images: $*" >&2; exit 1; }
+
+# The content ID of an image, without its sha256: prefix (above).
+content() {
+  local config
+  config=$(skopeo inspect --config "$@") || return 1
+  jq -S -c . <<< "$config" | sha256sum | cut -d' ' -f1
+}
+
+[ "${1:-}" = test ] && [ $# -eq 1 ] || die "usage: scripts/publish-images test"
+for p in nix skopeo gh jq; do
+  command -v "$p" > /dev/null || die "$p is not installed"
+done
+
+auth=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/publish-images.XXXXXX")
+trap 'rm -f "$auth"' EXIT
+chmod 600 "$auth"
+token=$(gh auth token) || die "gh has no token: gh auth login"
+printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
+  "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > "$auth"
+unset token
+
+names=(bitcoin-core bitcoin-cash-node valkey tools)
+installables=()
+for n in "${names[@]}"; do
+  installables+=("$here#test-image-$n")
+done
+echo "building ${names[*]}" >&2
+mapfile -t outs < <(nix build --no-link --print-out-paths --no-write-lock-file "${installables[@]}")
+[ "${#outs[@]}" -eq "${#names[@]}" ] || die "nix built ${#outs[@]} images, not ${#names[@]}"
+
+lines=()
+for i in "${!names[@]}"; do
+  n=${names[$i]} out=${outs[$i]}
+  # the name and tag that Nix gave the image, and its content ID
+  repotag=$(tar -xzOf "$out" manifest.json | jq -r '.[0].RepoTags[0]')
+  id=sha256:$(content "docker-archive:$out")
+  case $repotag in
+    "$registry/$owner/haskoin-test-$n:"*) ;;
+    *) die "the image $n is named $repotag" ;;
+  esac
+  ref=docker://$repotag
+  if published=$(content --authfile "$auth" "$ref" 2> /dev/null); then
+    [ "sha256:$published" = "$id" ] ||
+      die "$repotag is published with another image ID: raise its tag in nix/test-images.nix"
+    echo "$repotag: published already" >&2
+    digest=$(skopeo inspect --authfile "$auth" --format '{{.Digest}}' "$ref")
+  else
+    echo "$repotag: pushing" >&2
+    digestfile=$(mktemp)
+    skopeo copy --quiet --authfile "$auth" --format oci \
+      --dest-compress-format zstd --dest-compress-level "$level" \
+      --digestfile "$digestfile" "docker-archive:$out" "$ref"
+    digest=$(cat "$digestfile")
+    rm -f "$digestfile"
+  fi
+  lines+=("$(printf '%-18s %-7s %s@%s %s' "$n" "${repotag##*:}" "${repotag%:*}" "$digest" "$id")")
+done
+
+{
+  echo "# The images of the test suite's containers, as published on ghcr.io by"
+  echo "# scripts/publish-images, which writes this file: name, tag, the"
+  echo "# reference that the tests pull (by digest alone: Podman and skopeo"
+  echo "# take no tag beside a digest), and the content ID of the image"
+  echo "# (scripts/publish-images says how to check it)."
+  printf '%s\n' "${lines[@]}"
+} > "$table"
+echo "wrote ${table#"$here"/}" >&2

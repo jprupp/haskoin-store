@@ -39,7 +39,12 @@ let
         Env = [ "PATH=/bin" "HOME=${home}" ];
         Entrypoint = entrypoint;
         Cmd = cmd;
-        Labels."org.haskoin.test-image" = name;
+        # The repository on GitHub, to which ghcr.io links the package.
+        Labels = {
+          "org.haskoin.test-image" = name;
+          "org.opencontainers.image.source" = "https://github.com/jprupp/haskoin-store";
+          "org.opencontainers.image.description" = "haskoin-store test image: ${name}";
+        };
       };
     };
 

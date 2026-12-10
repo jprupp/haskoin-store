@@ -1,0 +1,9 @@
+# The images of the test suite's containers, as published on ghcr.io by
+# scripts/publish-images, which writes this file: name, tag, the
+# reference that the tests pull (by digest alone: Podman and skopeo
+# take no tag beside a digest), and the content ID of the image
+# (scripts/publish-images says how to check it).
+bitcoin-core       32.1    ghcr.io/jprupp/haskoin-test-bitcoin-core@sha256:1b86a08a10af21308d2fba3a2493d63945c45ee93ba569f38feb8397b90e4f30 sha256:2374493ebc84ff4c08f5da4f6901008499ad05d232913e996f50845e07b5b0e8
+bitcoin-cash-node  29.2.0  ghcr.io/jprupp/haskoin-test-bitcoin-cash-node@sha256:5c7afd5425b3788952f49fafced0c8047fdd62770f408bd0f4c1d55d53b6c553 sha256:12140cad361e1997aae4a9bb5d4bb6e77fa95cb73303d43513f40e60d434c049
+valkey             9.2.0   ghcr.io/jprupp/haskoin-test-valkey@sha256:f6f7ec1c51f81bbf0d849d797e36bf8b3e2317a20e16a5d36c397048f0329231 sha256:29457b5a954252ae1980d73595921432e60587eafe545f5fd00f5b469ad7d866
+tools              1       ghcr.io/jprupp/haskoin-test-tools@sha256:8d368ba27550d494bcd40938ac2f6db1c02fd9205c1bb7fa205eaa18af379d10 sha256:79cda594acc8c40f4dccc8f84a4ae15ef7006ae7b822fc4cec1fce56c57c814d
