@@ -34,7 +34,11 @@ extra-deps:
   - rocksdb-haskell-jprupp-2.8.1
   - rocksdb-query-0.7.0
   - nqe-0.7.0
-  - podman-test-0.1.0
+  # podman-test after 0.1.0 (it allows containers 0.8) is not on Hackage yet:
+  # this commit of its master stands in for it, and its Hackage release must
+  # replace it before this package is released.
+  - git: https://github.com/jprupp/podman-test.git
+    commit: fb2e08a993a87b3949bdbdbe780bb10b69246984
   # haskoin-core 4.0.0 (branch master), which holds the data types
   # and the client of the API and the clients of the node's RPC and ZeroMQ,
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
