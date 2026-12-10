@@ -521,6 +521,48 @@ copy_source() {
   fi
 }
 
+# The images of the pods that scripts/publish-images published on ghcr.io
+# (containers/pod/images), which the installer pulls rather than builds:
+# fills the array published with the reference, by digest, of the image of
+# each network named after the release ($1), in their order. Fails, and
+# says why on the standard error, unless every one is published: only for
+# x86_64, only for the release of these files, and in a git checkout only
+# while nothing that git tracks changed since the commit that the images
+# were built from, but the table itself.
+published_images() {
+  local version=$1 table=$pod_dir/images repo commit net ref
+  local g=(git -c safe.directory='*' -C "$(cd "$pod_dir/../.." && pwd)")
+  shift
+  published=()
+  if [ "$(uname -m)" != x86_64 ]; then
+    echo "No image is published for $(uname -m): building them from source." >&2
+    return 1
+  fi
+  if [ ! -f "$table" ]; then
+    echo "No image is published for these files: building them from source." >&2
+    return 1
+  fi
+  repo=$(cd "$pod_dir/../.." && pwd)
+  if [ -e "$repo/.git" ]; then
+    commit=$(awk '$1 == "commit" { print $2 }' "$table")
+    if ! command -v git > /dev/null || [ -z "$commit" ] \
+      || ! "${g[@]}" cat-file -e "$commit^{commit}" 2> /dev/null \
+      || [ -n "$("${g[@]}" status --porcelain --untracked-files=no)" ] \
+      || ! "${g[@]}" diff --quiet "$commit" HEAD -- . ':(exclude)containers/pod/images'; then
+      echo "This checkout is not the commit of the published images: building them from source." >&2
+      return 1
+    fi
+  fi
+  for net in "$@"; do
+    ref=$(awk -v n="$net" -v v="$version" '$1 == n && $2 == v { print $3 }' "$table")
+    if [ -z "$ref" ]; then
+      echo "No image of haskoin-$net is published for release $version: building them from source." >&2
+      return 1
+    fi
+    published+=("$ref")
+  done
+}
+
 # Runs a command in the container of Nix, with the volume of its store:
 # the options of Podman first, then -- and the command.
 in_nix() {

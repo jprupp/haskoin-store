@@ -75,6 +75,8 @@ let
         "org.haskoin.pod.node" = "${n.node} ${nodes.${n.chain}.version}";
         "org.haskoin.pod.database.current" = database.current;
         "org.haskoin.pod.database.oldest" = database.oldest;
+        # ghcr.io links the published image to its repository by this
+        "org.opencontainers.image.source" = "https://github.com/jprupp/haskoin-store";
       };
     };
   };

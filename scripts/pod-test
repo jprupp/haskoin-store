@@ -16,6 +16,12 @@
 #   scripts/pod-test [--system] --keep
 #                               the same, but a test that passes leaves
 #                               the pods installed, for a reboot
+#   scripts/pod-test [--system] --pulled
+#                               the first install pulls the images that
+#                               containers/pod/images publishes for this
+#                               commit, rather than build them, and the
+#                               test checks that it did (x86-64, a clean
+#                               checkout of the commit of the table)
 #   scripts/pod-test [--system] --after-reboot
 #                               after that reboot: checks that the pods
 #                               came back by themselves, then uninstalls
@@ -25,7 +31,7 @@
 # --nix-option max-jobs 3 --nix-option cores 8. Every install is also
 # given --no-cache: the binary cache holds the releases, not the commit
 # under test, and the test depends on no server of the project
-# (scripts/release-tests pod-cache tests the cache).
+# (scripts/release-tests pod-cache tests the cache); not with --pulled.
 #
 # What it checks, after the install (which builds the images with Nix):
 #
@@ -89,11 +95,13 @@ nix_image=$(sed -n 's/^nix_image=//p' "$pod/common.sh")
 system=false
 keep=false
 after_reboot=false
+pulled=false
 while [ $# -gt 0 ]; do
   case $1 in
     --system) system=true; shift ;;
     --keep) keep=true; shift ;;
     --after-reboot) after_reboot=true; shift ;;
+    --pulled) pulled=true; shift ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
     --*) break ;;
     *) echo "pod-test: unknown argument $1" >&2; exit 2 ;;
@@ -106,7 +114,11 @@ mkdir -p "$cache"
 # what was there before the test, kept from --keep to --after-reboot
 before_file=$cache/pod-test-before
 # the rest goes to every install
-extra=(--no-cache "$@")
+if [ "$pulled" = true ]; then
+  extra=("$@")
+else
+  extra=(--no-cache "$@")
+fi
 
 if [ "$system" = true ]; then
   as=(sudo)
@@ -312,6 +324,17 @@ if [ "$after_reboot" = false ]; then
   start=$SECONDS
   "${as[@]}" "$pod/install" "${mode[@]}" "${extra[@]}" "${networks[@]}"
   echo "the install took $((SECONDS - start)) seconds"
+  if [ "$pulled" = true ]; then
+    # each image is the one published: its repository's digest is that of
+    # the table
+    for net in "${networks[@]}"; do
+      want=$(awk -v n="$net" '$1 == n { print $3 }' "$pod/images")
+      [ -n "$want" ] || fail "containers/pod/images has no image of $net"
+      pm image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "localhost/haskoin-pod-$net:latest" \
+        | grep -q "@${want#*@}\$" || fail "the image of $net is not $want"
+    done
+    echo "the images are those published: ${networks[*]}"
+  fi
 fi
 
 # A call of a node's RPC on its published port, with the cookie of its

@@ -104,8 +104,10 @@ The ways, chosen by the machine (/etc/os-release and the processor):
   the pod, built here any other Linux, an older release, ARM (allowed,
                       untested), or --direct: the source of the release
                       fetched with git at the commit written in this file,
-                      checked, and the pod built with Nix in a container
-                      (containers/pod/install); upgraded by this script
+                      checked, and the pod installed from it
+                      (containers/pod/install): on x86-64 its images pulled
+                      from ghcr.io by digest, elsewhere built with Nix in a
+                      container; upgraded by this script
   the native packages --native, on the releases of the pod package: the
                       store, its node and Valkey as services of the machine,
                       one network
@@ -584,7 +586,7 @@ plan_room() {
         fi
         room_needs+=("$(($(room_of "$net" node) + $(room_of "$net" store)))")
       done
-      if [ "$way" = direct ]; then
+      if [ "$way" = direct ] && [ "$machine" != x86_64 ]; then
         builder=${SUDO_USER:-}
         room_dirs+=("$(user_storage "$builder")")
         room_needs+=("$nix_room")
@@ -630,7 +632,7 @@ check_room() {
     ! is_installed "$net" || continue
     say "  - $net: $(room_of "$net" node) GB for the node, $(room_of "$net" store) GB for the store"
   done
-  [ "$way" != direct ] || say "  - Nix's store, for the build: $nix_room GB"
+  [ "$way" != direct ] || [ "$machine" = x86_64 ] || say "  - Nix's store, for the build: $nix_room GB"
   for fs in "${!need[@]}"; do
     if [ "${avail[$fs]}" -ge "${need[$fs]}" ]; then
       say "  on $fs (${where[$fs]}): ${need[$fs]} GB needed, ${avail[$fs]} GB free"
@@ -1033,8 +1035,12 @@ describe_install() {
         say "This will:"
       fi
       say "  - fetch the source of haskoin-store at commit $release_commit with git, unless run from a"
-      say "    checkout, and build the image with Nix in a container (minutes from the binary cache,"
-      say "    most of an hour without);"
+      if [ "$machine" = x86_64 ]; then
+        say "    checkout, and pull the release's images from ghcr.io, checked by digest;"
+      else
+        say "    checkout, and build the image with Nix in a container (minutes from the binary cache,"
+        say "    most of an hour without);"
+      fi
       say "  - install the pods ${networks[*]}; upgrades are this script again, later."
       ;;
     native)
@@ -1107,7 +1113,11 @@ interactive() {
     if [ "$n" = 2 ]; then way=native; else way=package; fi
   else
     why_unpackaged >&3
-    say "The pod is built here, with Nix in a container, and upgraded by this script." >&3
+    if [ "$machine" = x86_64 ]; then
+      say "The pod is installed here from the release's images on ghcr.io, and upgraded by this script." >&3
+    else
+      say "The pod is built here, with Nix in a container, and upgraded by this script." >&3
+    fi
     way=direct
   fi
   if [ "$way" = direct ] && [ "$(id -u)" -ne 0 ]; then

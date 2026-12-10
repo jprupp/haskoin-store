@@ -33,6 +33,9 @@
 #                     from the node's files, rather than refuse to start;
 #                     for an upgrade whose notes ask for it. It stays in
 #                     the store's unit until the next install without it.
+#   --build           build the images from source with Nix, as on a
+#                     machine that is not x86_64, rather than pull the
+#                     release's published images
 #   --no-cache        compile everything that the binary cache of the
 #                     releases would give (containers/pod/nix-cache), most
 #                     of an hour; without it, Nix downloads what the cache
@@ -84,7 +87,12 @@
 #   1. --system: makes the system user haskoin-store, a system account
 #      with no login and no home, as whom the programs of the containers
 #      run; no sub-ids, no lingering: the pods are the machine's units.
-#   2. Builds the image of every network with Nix, from a copy of this
+#   2. On x86_64, pulls the image of every network from ghcr.io, by the
+#      digest that containers/pod/images gives for this release
+#      (scripts/publish-images published them, from this commit): no Nix
+#      and no build. A checkout with changes since, another processor, or
+#      --build, --no-cache, --host-nix or --nix-option builds them instead:
+#      builds the image of every network with Nix, from a copy of this
 #      checkout's files (those that git tracks), in a rootless container
 #      of the image docker.io/nixos/nix, whose store, /nix, is the Podman
 #      volume haskoin-nix: Nix need not be on the machine. For --system,
@@ -143,6 +151,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     --system) system=true; shift ;;
     --replace-old-database) replace_db=true; shift ;;
+    --build) built=true; shift ;;
     --no-cache) use_cache=false; built=true; shift ;;
     --host-nix) host_nix=true; built=true; shift ;;
     --nix-option)
@@ -175,7 +184,7 @@ for net in "${networks[@]}"; do
 done
 if [ -n "$image_file" ]; then
   [ ${#networks[@]} -eq 1 ] || die "--image installs one network"
-  [ "$built" = false ] || die "--image builds nothing: --no-cache, --host-nix and --nix-option are for a build"
+  [ "$built" = false ] || die "--image builds nothing: --build, --no-cache, --host-nix and --nix-option are for a build"
   [ -f "$image_file" ] || die "no file $image_file"
 fi
 if [ "$packaged" = true ] && { [ "$system" = false ] || [ -z "$image_file$units_only" ]; }; then
@@ -240,9 +249,6 @@ if [ "$system" = true ]; then
   make_system_user
   system_ids
   mkdir -p "$system_unit_dir" "$state"
-  if [ -z "$image_file" ] && [ "$host_nix" = false ]; then
-    set_builder
-  fi
 else
   if ! grep -q "^$(id -un):" /etc/subuid || ! grep -q "^$(id -un):" /etc/subgid; then
     die "you have no sub-ids in /etc/subuid and /etc/subgid (README, \"Running in a Podman pod\")"
@@ -313,57 +319,90 @@ else
     die "release $installed is installed, newer than this checkout's $version: install from a newer checkout"
   fi
 
+  # Pulled if they are published (published_images), else built.
+  pulling=false
+  if [ "$built" = false ] && published_images "$version" "${networks[@]}"; then
+    pulling=true
+  elif [ "$host_nix" = false ]; then
+    set_builder
+  fi
+
   # What the builds will make, if it is not there: the image of Nix and the
   # volume of its store, in the Podman of the user who builds (for
   # --system, the user who ran sudo, named on the line). The uninstaller
   # removes them with the last pod, and only them: a volume haskoin-nix that
   # was there before (nix/run makes it too) stays.
-  if [ "$host_nix" = false ] && [ ! -f "$state/made" ]; then
+  if [ "$pulling" = false ] && [ "$host_nix" = false ] && [ ! -f "$state/made" ]; then
     {
       "${builder_pm[@]}" image exists "$nix_image" || echo "image $nix_image ${builder_user:-}"
       "${builder_pm[@]}" volume exists "$nix_volume" || echo "volume $nix_volume ${builder_user:-}"
     } > "$state/made"
   fi
 
-  # The source that the build reads: a copy of the checkout's files, which
-  # the user who builds can read, removed when the script ends.
-  source=$state/build
-  rm -rf "$source"
-  copy_source "$repo" "$source"
-  if [ -n "${builder_user:-}" ]; then
-    chmod 755 "$state"
-    chown -R "$builder_user:" "$source"
-  fi
-  trap 'rm -rf "$source"' EXIT
-
-  # Step 2: every image, built and loaded under the tag that Nix gave it,
-  # before any is used.
-  if [ "$host_nix" = true ]; then
-    echo "Building the images of release $version for ${networks[*]} with the Nix of this machine."
+  if [ "$pulling" = true ]; then
+    # Step 2, pulled: each image under a name of its own until step 3, and
+    # checked to be of its network and release. The name by digest that
+    # the pull gave is taken off, so that the image goes, as a loaded one
+    # does, once no tag is left (the prune at the end).
+    echo "Pulling the images of release $version for ${networks[*]} from ghcr.io, by digest."
+    for i in "${!networks[@]}"; do
+      net=${networks[$i]}
+      name=$(image_of "$net"):pulled
+      echo "Pulling the image of haskoin-$net: ${published[$i]}"
+      if ! "${pm[@]}" pull --quiet "${published[$i]}" > /dev/null \
+        || ! "${pm[@]}" tag "${published[$i]}" "$name" \
+        || ! "${pm[@]}" untag "$name" "${published[$i]}"; then
+        drop_loaded
+        die "the image of haskoin-$net could not be pulled: nothing was changed"
+      fi
+      loaded+=("$name")
+      if [ "$(pod_label "$name")" != "$net" ] \
+        || [ "$(pod_label "$name" version)" != "$version" ]; then
+        drop_loaded
+        die "${published[$i]} is not the image of haskoin-$net $version: nothing was changed"
+      fi
+    done
   else
-    echo "Building the images of release $version for ${networks[*]} with Nix, in a container of"
-    echo "$nix_image, whose store is the volume $nix_volume."
-  fi
-  if [ "$use_cache" = true ]; then
-    read_cache
-    echo "Nix downloads what the binary cache $cache_url holds, each file checked against"
-    echo "the key $cache_key."
-    echo "What the cache lacks is compiled: if it lacks this release, or does not answer, the first build"
-    echo "compiles the store, its libraries and the nodes, 20 to 50 minutes on 8 processors."
-  else
-    echo "Without the binary cache (--no-cache), the first build compiles the store, its libraries and"
-    echo "the nodes: 20 to 50 minutes on 8 processors, with downloads of about 1 GB."
-  fi
-  echo "Later builds compile only what changed."
-  nix_build "$source" "${networks[@]}" || die "the build failed: nothing was changed"
-  for net in "${networks[@]}"; do
-    echo "Loading the image of haskoin-$net into Podman"
-    if ! name=$(load_image "$net") || [ -z "$name" ]; then
-      drop_loaded
-      die "the image of haskoin-$net could not be loaded: nothing was changed"
+    # The source that the build reads: a copy of the checkout's files, which
+    # the user who builds can read, removed when the script ends.
+    source=$state/build
+    rm -rf "$source"
+    copy_source "$repo" "$source"
+    if [ -n "${builder_user:-}" ]; then
+      chmod 755 "$state"
+      chown -R "$builder_user:" "$source"
     fi
-    loaded+=("$name")
-  done
+    trap 'rm -rf "$source"' EXIT
+
+    # Step 2: every image, built and loaded under the tag that Nix gave it,
+    # before any is used.
+    if [ "$host_nix" = true ]; then
+      echo "Building the images of release $version for ${networks[*]} with the Nix of this machine."
+    else
+      echo "Building the images of release $version for ${networks[*]} with Nix, in a container of"
+      echo "$nix_image, whose store is the volume $nix_volume."
+    fi
+    if [ "$use_cache" = true ]; then
+      read_cache
+      echo "Nix downloads what the binary cache $cache_url holds, each file checked against"
+      echo "the key $cache_key."
+      echo "What the cache lacks is compiled: if it lacks this release, or does not answer, the first build"
+      echo "compiles the store, its libraries and the nodes, 20 to 50 minutes on 8 processors."
+    else
+      echo "Without the binary cache (--no-cache), the first build compiles the store, its libraries and"
+      echo "the nodes: 20 to 50 minutes on 8 processors, with downloads of about 1 GB."
+    fi
+    echo "Later builds compile only what changed."
+    nix_build "$source" "${networks[@]}" || die "the build failed: nothing was changed"
+    for net in "${networks[@]}"; do
+      echo "Loading the image of haskoin-$net into Podman"
+      if ! name=$(load_image "$net") || [ -z "$name" ]; then
+        drop_loaded
+        die "the image of haskoin-$net could not be loaded: nothing was changed"
+      fi
+      loaded+=("$name")
+    done
+  fi
   # The store of each new image must open the database of the store that
   # its pod runs, unless told to build it again.
   if [ "$replace_db" = false ]; then
