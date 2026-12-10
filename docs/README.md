@@ -82,6 +82,15 @@ section of the home.
 | Every way the repository is tested, the gate, CI, the tests before a release, and their times | [testing.md](testing.md) |
 | Settings, endpoints, the checks of `/health`, metrics, troubleshooting | the [README](../README.md) |
 
+## Notes for Claude
+
+`docs/claude/` holds the procedures and reference that `CLAUDE.md` sends
+Claude to when a task needs them; they are written for Claude, not as
+pages of this set: [build-and-test.md](claude/build-and-test.md),
+[concurrency-rules.md](claude/concurrency-rules.md),
+[node-files.md](claude/node-files.md) and
+[release-and-style.md](claude/release-and-style.md).
+
 ## Words used on every page
 
 A page lists the words of its own subject. These are the ones they share.
