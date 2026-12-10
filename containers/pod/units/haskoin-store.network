@@ -1,0 +1,23 @@
+# The network of the pods of a system install, shared by all of them: a
+# bridge of its own, haskoin-store, so that the machine's firewall can
+# name the traffic of the pods and no other (containers/pod/install --system
+# adds the rules that ufw needs, docs/containers.md, "The firewall of a
+# system install"). A user install has none: its network is pasta.
+
+[Unit]
+Description=haskoin-store: the network of the pods
+
+[Network]
+NetworkName=haskoin-store
+# The name of the bridge on the machine: the limit is 15 characters.
+InterfaceName=haskoin-store
+# A subnet and gateway that Podman's own networks do not take (10.88.0.0/16
+# is its default network's, 10.89.0.0/24 and on those it gives new ones).
+# The gateway is the address from which a connection to the node's
+# published RPC port arrives (NAME-node.container).
+Subnet=@SUBNET@
+Gateway=@GATEWAY@
+# No resolver of Podman's on the gateway: a pod takes the machine's own
+# resolvers, as on Podman's default network. A resolver on the gateway would
+# be a service of the machine for the firewall to let in.
+DisableDNS=true

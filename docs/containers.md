@@ -728,15 +728,15 @@ package's script into `/etc/containers/systemd/` ([packaging.md](packaging.md),
   connection to the pod's other address by default, where nothing
   listens. `Network=pasta:--host-lo-to-ns-lo` delivers a connection made
   to the machine's loopback to the pod's, and the node's RPC answers
-  there, with no change to the node. For the machine, the pod is on
-  Podman's default bridge, `podman` (10.88.0.0/16), and a connection to
+  there, with no change to the node. For the machine, the pods are on a
+  bridge of their own, `haskoin-store` (10.89.88.0/24), and a connection to
   the port published on the machine's `127.0.0.1` arrives at the pod's
-  address on the bridge, from the bridge's gateway, 10.88.0.1. So the
+  address on the bridge, from the bridge's gateway, 10.89.88.1. So the
   system install's node also listens on every address of its pod
   (`-rpcbind=0.0.0.0`) and lets in that gateway alone
-  (`-rpcallowip=10.88.0.1`). The pod's address is reachable only from the
+  (`-rpcallowip=10.89.88.1`). The pod's address is reachable only from the
   machine itself and its other containers on that bridge, and the cookie
-  is still needed. The owner chose the bridge for the machine and pasta
+  is still needed. The owner chose a bridge for the machine and pasta
   for one user, who cannot have a bridge.
 - **What the firewall sees.** For one user, a published port is a socket
   that pasta holds on the machine, so a firewall treats it as any port of
@@ -793,7 +793,7 @@ package's script into `/etc/containers/systemd/` ([packaging.md](packaging.md),
   pasta forwards a port of the pod's loopback to the machine's
   (`-T,6379` added to the pod's `Network=` in a drop-in), and the store
   finds it where it looks by default. For the machine, the pod reaches
-  the machine at the bridge's gateway, 10.88.0.1, where that Redis must
+  the machine at the bridge's gateway, 10.89.88.1, where that Redis must
   listen, and `REDIS_URL` names it (not tested).
 - **The uninstaller keeps the data.** A synced chain is days of work, so
   the volumes go only with `--data`. It removes only the files that start
@@ -950,26 +950,68 @@ machine: netavark writes it into the kernel's firewall. Seen on the
 machines of the tests (Debian 13 with Podman 5.4.2, Ubuntu 26.04, Fedora
 45, NixOS 26.11), netavark used its nftables driver on each:
 
+- **The pods' network.** Every pod of a system install is on one Podman
+  network, `haskoin-store` (the Quadlet unit `haskoin-store.network`, the
+  bridge interface of the same name, subnet 10.89.88.0/24, with no DNS of
+  Podman's on the gateway: a pod uses the machine's resolvers). A firewall
+  can name that interface and no other traffic of Podman's. A change of
+  the subnet (a drop-in of the unit) needs the node's `-rpcallowip` to name the new
+  gateway.
 - **nftables.** netavark keeps its rules in a table of its own, `inet
   netavark`: a destination NAT from each published address and port to
   the pod's address on the bridge, and a masquerade of what the pod sends
   out, so that its node reaches its peers. `sudo nft list table inet
   netavark` shows them.
-- **firewalld (Fedora).** "All subnets of Podman-managed networks will be
-  automatically added to the trusted zone to allow this access"
-  (netavark-firewalld(7)), so that the forward works. If an
-  administrator sets firewalld's `StrictForwardPorts=yes`, a rootful pod
-  that publishes ports no longer starts, by design of that setting (the
-  same page); the pods publish ports, so they need it off, its default.
-- **ufw (Ubuntu) and Debian.** Neither runs a firewall by default.
+- **firewalld (Fedora).** netavark puts the pods' network in the `trusted`
+  zone ("All subnets of Podman-managed networks will be automatically
+  added to the trusted zone", netavark-firewalld(7)), and firewalld's
+  forward chain accepts DNATed traffic: the published ports (the peers'
+  port, the store's port) are reached from other machines with the zone
+  `public` and no port opened; opening them there changes nothing. The
+  pods' own outbound traffic (DNS, peers) works. Seen on Fedora 45, from
+  outside the VM, before and after a reboot. The installer adds no rule.
+  To keep a port to this machine, publish it on `127.0.0.1` in a drop-in
+  of the pod (`PublishPort=` empty, then the list, as regtest does).
+  `StrictForwardPorts=yes` of firewalld is the other way (the ports
+  are then closed unless the zone opens them), but a rootful pod that
+  publishes ports no longer starts under it (netavark-firewalld(7)); the
+  pods publish ports, so they need it off, its default.
+- **ufw (Ubuntu).** ufw sets the forward policy to drop. With ufw on and
+  no rule, the pods' traffic out is dropped (the node resolves nothing and
+  has no peers), and so is a published port from outside, whether or not
+  `ufw allow PORT/tcp` was given: that rule is for the machine's own ports
+  (the INPUT chain), not for forwarded ones. The node's RPC, published on
+  `127.0.0.1`, is dropped from outside by both firewalls. Debian has no
+  firewall on by default; this was not tried there.
 
-What follows from it: a published port is forwarded by the kernel to the
-pod, not delivered to a program of the machine, so a firewall that
-filters only the machine's own ports may not see it. Which firewall, in
-which setting, stops a forwarded port from another machine was not
-tested here: the machines of the tests have one network interface, and
-nothing outside to try from. The ports on `127.0.0.1` (the node's RPC,
-and every port of regtest) are matched only on the machine's loopback.
+**What the installer does for ufw.** When `ufw status` says active at the
+install (the installer, `--system`, and the postinst or `%post` of a pod
+package, which run it), the installer adds these rules, each with a
+comment, and prints one line that says what it added:
+
+```sh
+sudo ufw route allow in on haskoin-store comment haskoin-store-pod                                       # the pods out
+sudo ufw route allow out on haskoin-store proto tcp to any port 3000 comment haskoin-store-pod-api       # the store's port
+sudo ufw route allow out on haskoin-store proto tcp to any port 8333 comment haskoin-store-pod-btc       # each public network's peers' port
+```
+
+The ports are those inside the pods, where netavark's NAT has sent the
+traffic: 3000 for the store, whatever its published port, which all the
+networks have, so one rule serves them all (comment `haskoin-store-pod-api`,
+there while a public network is installed); the peers' port of each network
+that publishes on every interface (the comment ends with the network's
+name; none for regtest, which publishes on `127.0.0.1` alone and needs no
+rule). The first rule belongs to every pod and goes with the last. The
+uninstaller removes the rules of the pods it removes (`sudo ufw show added
+| grep haskoin-store-pod` lists what is there; whether ufw is on or not),
+and the rules that it did not add, never. Installing again is the way to
+change them. If ufw is off or absent at the install, the installer adds
+nothing: when you turn it on later, run the three lines above for the
+networks you have (the peers' port from `containers/pod/networks`), or the
+installer again (`sudo containers/pod/install --system NETWORK...`; for a
+pod package, `sudo apt install --reinstall haskoin-store-pod-NETWORK` or
+`sudo dnf reinstall haskoin-store-pod-NETWORK`).
+
 To keep the store's port to the machine whatever the firewall, publish
 it on `127.0.0.1` in a drop-in of the pod (`PublishPort=` empty, then
 the list). A user install is simpler: pasta holds a socket, and the
@@ -1082,7 +1124,9 @@ processes, `catatonit` (as root) and the three programs (as
 `haskoin-store`), as `container_t` with categories of their pod, the
 usual confinement of a container. On both, netavark used its nftables driver (the table
 `inet netavark`), and firewalld (Fedora) and ufw (Ubuntu) were not
-running, as their cloud images ship them.
+running, as their cloud images ship them; with them on, the machine's pods
+and the installer's rules for ufw were run by hand, see
+"The firewall of a system install" above.
 
 Not run on this form: `pod-system` on Debian 13 (its pod packages were,
 below in testing.md), the pods of the main networks and of testnet4, a

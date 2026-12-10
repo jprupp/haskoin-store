@@ -26,6 +26,12 @@
 #      the pod itself.
 #   3. --data: removes its two volumes.
 #
+# For --system, it also removes the ufw rules that the installer added for
+# the pods named (those with a comment that starts with haskoin-store-pod,
+# whether ufw is on or not; none is touched that it did not add), and
+# with the last pod the network that all the pods share, haskoin-store, and
+# its bridge.
+#
 # Then it removes the image of each network named, with its older builds,
 # and the link by which a build with the machine's Nix (install --host-nix)
 # kept its packages from Nix's garbage collector; the packages stay in the
@@ -248,6 +254,16 @@ others() {
     esac
   done
 }
+
+# For --system, the ufw rules of the pods that go, and with the last pod the
+# network that they shared and its rules.
+if [ "$system" = true ]; then
+  # shellcheck disable=SC2046 # one network a word
+  ufw_sync $(others)
+  if [ -z "$(others)" ]; then
+    remove_network
+  fi
+fi
 
 # With the last pod, what the installer made for its builds goes: the
 # image of Nix and its volume, if they were not there before, in the

@@ -593,15 +593,20 @@ two ways:
   the machine, so a firewall treats them as any port of the machine:
   with `ufw`, `sudo ufw allow 8333/tcp` lets peers in.
 - **For the whole machine**, no program of the machine listens on them:
-  Podman's network helper, netavark, adds rules to the kernel's firewall
-  that forward each published port to the pod, and puts the pod's network
-  in firewalld's zone `trusted` where firewalld runs. A firewall that
-  filters only the machine's own ports may not see a forwarded one; this
-  project has not tested, from another machine, which firewall stops what.
-  To keep the store to this machine whatever the firewall, publish it on
-  `127.0.0.1` in a drop-in of the pod (as in [A Unix socket](#a-unix-socket)).
-  docs/containers.md, "The firewall of a system install", has what each
-  system was seen to do.
+  Podman's network helper, netavark, forwards each published port to the
+  pod, and the machine's firewall sees forwarded traffic, not a port of
+  the machine. On **Fedora**, firewalld lets it through: netavark puts the
+  pods' network in the zone `trusted`, so the ports are open to everyone
+  whatever zone you set, and `firewall-cmd --add-port` changes nothing. To
+  keep the store to this machine, publish it on `127.0.0.1` in a drop-in
+  of the pod (as in [A Unix socket](#a-unix-socket); regtest does so). On
+  **Ubuntu** with `ufw` on, `ufw allow PORT/tcp` does nothing for the
+  pods, and the node could not reach its peers either: so the installer
+  adds the rules itself when `ufw` is on, each with a comment that starts
+  with `haskoin-store-pod`, tells you in one line, and the uninstaller
+  removes them. If you turn `ufw` on later, run the installer again, or
+  give the rules yourself (docs/containers.md, "The firewall of a system
+  install"). Seen on Ubuntu 26.04 and Fedora 45 there.
 
 ### Logs and health
 
@@ -676,10 +681,10 @@ nothing between them and systemd.
   store run as `haskoin-store`. The image is built in your own rootless
   Podman, not root's, so that Nix's builder, which needs loosened
   settings of its container, never runs as root.
-- **The network.** The pod is on Podman's bridge, `podman`, not pasta.
-  The node's RPC, published on `127.0.0.1`, arrives from the bridge's
-  gateway, which the node lets in (`-rpcallowip=10.88.0.1`); the cookie
-  is still needed.
+- **The network.** The pods are on a bridge of their own, `haskoin-store`
+  (10.89.88.0/24; the unit `haskoin-store.network`), not pasta. The node's
+  RPC, published on `127.0.0.1`, arrives from the bridge's gateway, which
+  the node lets in (`-rpcallowip=10.89.88.1`); the cookie is still needed.
 - **The logs.** In the machine's journal, by service: `sudo journalctl
   -u haskoin-btc-store`.
 
@@ -732,8 +737,8 @@ its option (`--host-lo-to-ns-lo`, which lets the published JSON-RPC port
 reach the node). For a Redis on another port of the machine,
 `-T,6379:6380` forwards the pod's 6379 to the machine's 6380. For the
 whole machine there is no pasta: the pod reaches the machine at the
-bridge's gateway, `10.88.0.1`, where the Redis must listen too, and step
-2 names it (`REDIS_URL=redis://10.88.0.1:6379`; not tested).
+bridge's gateway, `10.89.88.1`, where the Redis must listen too, and step
+2 names it (`REDIS_URL=redis://10.89.88.1:6379`; not tested).
 
 Drop-ins are yours: a new install never touches them, and the
 uninstaller removes them only with `--data`.

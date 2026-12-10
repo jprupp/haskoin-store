@@ -345,6 +345,21 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Added
 
+- **The pods of a system install have a network of their own, and the
+  installer opens ufw for it.** `--system` puts every pod on one Podman
+  network, `haskoin-store` (a Quadlet unit `haskoin-store.network`, bridge
+  interface `haskoin-store`, subnet 10.89.88.0/24), no longer on Podman's
+  default bridge. With ufw on, `ufw`'s forward policy drops the pods'
+  traffic out and the published ports, so the installer adds `ufw route`
+  rules for that bridge (`route allow in on haskoin-store`, and `route
+  allow out on haskoin-store proto tcp to any port P` for the store's port
+  and each public network's peers' port), each commented
+  `haskoin-store-pod...`, says so in one line, and the uninstaller removes
+  them and, with the last pod, the network; the pod packages do the same
+  from their scripts. With ufw off or absent it adds nothing; firewalld
+  needs none. Seen on Ubuntu 26.04 and Fedora 45
+  ([docs/containers.md](docs/containers.md), "The firewall of a system
+  install").
 - **The installer stops on Store 2** (`install.sh`, `containers/pod/install`): a
   `haskoin-store` whose `--version` is 2.x is never replaced in place, and no
   command carries the old layout's volumes over; remove Store 2 by hand, then

@@ -10,7 +10,9 @@
 #   common    haskoin-store-pod-common: the installer and the uninstaller
 #             of containers/pod/ with what they read (common.sh, the table
 #             of networks, the database file, the templates of the units),
-#             in /usr/lib/haskoin-store-pod/. The system user is the
+#             in /usr/lib/haskoin-store-pod/, and the unit of the network
+#             that all the pods share, haskoin-store.network, in
+#             /usr/share/containers/systemd/. The system user is the
 #             package's sysusers.d file, which debhelper and the spec
 #             install each in its own way.
 #   NETWORK   haskoin-store-pod-NETWORK: the Quadlet units of the network's
@@ -36,6 +38,12 @@ case $part in
     install -m 0755 -t "$lib" "$pod/install" "$pod/uninstall"
     install -m 0644 -t "$lib" "$pod/common.sh" "$pod/networks" "$pod/database"
     install -m 0644 -t "$lib/units" "$pod"/units/*
+    # the network that all the pods share, haskoin-store.network, is the
+    # common package's: the packages of the networks all depend on it
+    units=$(mktemp -d)
+    "$pod/install" --system --packaged --units "$units" btc
+    install -D -m 0644 -t "$dest/usr/share/containers/systemd" "$units/haskoin-store.network"
+    rm -rf "$units"
     ;;
   *)
     images=${3:?the folder of the images}
@@ -43,6 +51,7 @@ case $part in
     [ -f "$image" ] || { echo "packaging/pod/stage: no $image" >&2; exit 1; }
     units=$(mktemp -d)
     "$pod/install" --system --packaged ${4:+"$4"} --units "$units" "$part"
+    rm "$units/haskoin-store.network"
     install -d "$dest/usr/share/containers/systemd"
     install -m 0644 -t "$dest/usr/share/containers/systemd" "$units"/*
     rm -rf "$units"

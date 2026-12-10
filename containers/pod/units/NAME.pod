@@ -24,10 +24,13 @@ PodName=@NAME@
 # A system install, in the Podman of root: no user namespace, so an id in
 # a container is the same id on the machine. Each container runs as the
 # system user haskoin-store, whose id the drop-in folder @NAME@-.container.d
-# gives (User= and Group=). The network is Podman's own bridge, podman
-# (10.88.0.0/16), where Podman's netavark forwards the published ports.
+# gives (User= and Group=). The network is a bridge of the pods alone,
+# haskoin-store (haskoin-store.network, shared by every pod), where
+# Podman's netavark forwards the published ports; the machine's firewall
+# can name it.
 # The service is named after the pod, @NAME@.service, rather than Quadlet's
 # @NAME@-pod.service: systemctl start|stop|status @NAME@.
+@system@Network=haskoin-store.network
 @system@ServiceName=@NAME@
 # What the pod publishes, and nothing else. Valkey and the node's ZeroMQ
 # are reached from inside the pod only. Every network has ports of its own

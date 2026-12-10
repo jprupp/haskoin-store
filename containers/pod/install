@@ -102,6 +102,12 @@
 #      haskoin-store. Other drop-ins (NAME.d/) are the administrator's and
 #      are never touched. Quadlet writes the services at the
 #      daemon-reload, and its [Install] lines make each pod start at boot.
+#      For --system, also the unit of the network that the pods share,
+#      haskoin-store.network (a bridge of its own, haskoin-store), and, if
+#      ufw is on, its rules for that bridge and for the published ports
+#      of each public pod, each with a comment that starts with
+#      haskoin-store-pod; the line that says what was added is printed.
+#      The uninstaller removes them with the pod that needs them.
 #   4. Starts each pod, and restarts one that runs whose image or units
 #      changed. Volumes, which hold the chain and the database, are never
 #      touched; for --system, Podman gives them to haskoin-store as each
@@ -408,6 +414,9 @@ for i in "${!networks[@]}"; do
         cmp -s "$f" "$unit_dir/$(basename "$f")" || same=false
       fi
     done
+    if [ "$system" = true ]; then
+      cmp -s "$staging/$network_unit" "$unit_dir/$network_unit" || same=false
+    fi
   fi
   [ "$same" = true ] || changed+=("$net")
 done
@@ -430,6 +439,9 @@ else
   rm -rf "$staging"
 fi
 "${systemctl[@]}" daemon-reload
+# For --system, the rules that ufw needs for the pods, if it is on
+# shellcheck disable=SC2046 # one network a word
+ufw_sync $(system_networks)
 
 # Step 4, for a package: the pod restarted if it runs and its image, units
 # or ids changed; the package's scripts decide whether it is started

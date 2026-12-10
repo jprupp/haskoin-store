@@ -40,6 +40,21 @@ system_unit_dir=/etc/containers/systemd
 # other's. The drop-in of the user's ids is in system_unit_dir for both.
 package_unit_dir=/usr/share/containers/systemd
 
+# The network that all the pods of the machine share (--system): a Podman
+# bridge of its own, from the unit units/haskoin-store.network, so that the
+# machine's firewall can name the pods' traffic. The network and its bridge
+# interface have the same name (the interface's limit is 15 characters).
+# The subnet is one that Podman's own networks do not take (the default
+# network has 10.88.0.0/16, new ones start at 10.89.0.0/24); the node lets
+# the gateway into its RPC (units/NAME-node.container).
+network_name=haskoin-store
+network_unit=haskoin-store.network
+network_subnet=10.89.88.0/24
+network_gateway=10.89.88.1
+# What the installer adds to ufw, when it is on (ufw_sync): every rule has
+# a comment that starts with this, and the uninstaller removes those only.
+ufw_comment=haskoin-store-pod
+
 # The layout of the machine's pods before 3.0.0's release, which a
 # pre-release installed: the pods in the rootless Podman of haskoin-store,
 # with its home in old_home, lingering on, its units in its user manager,
@@ -258,6 +273,8 @@ render() {
     -e "$boot_tag" \
     -e "$replace_tag" \
     -e "s|@TARGET@|$target|g" \
+    -e "s|@SUBNET@|$network_subnet|g" \
+    -e "s|@GATEWAY@|$network_gateway|g" \
     -e "s|@NAME@|haskoin-$net|g" \
     -e "s|@TITLE@|$title|g" \
     -e "s|@NODE@|$node|g" \
@@ -271,16 +288,22 @@ render() {
 }
 
 # Writes the units of the networks into a folder, and fails if a unit
-# keeps a @NAME@ that render does not fill in.
+# keeps a @NAME@ that render does not fill in. A system install's folder
+# gets the units of the network that the pods share, haskoin-store.network,
+# too.
 write_units() {
   local dir=$1 net template
   shift
   mkdir -p "$dir"
   for net in "$@"; do
-    for template in "$pod_dir"/units/*; do
+    for template in "$pod_dir"/units/NAME*; do
       render_to "$template" "$net" "$dir/$(basename "${template/NAME/haskoin-$net}")" || return 1
     done
   done
+  # the network that the pods of a system install share, once
+  if [ "$system" = true ]; then
+    render_to "$pod_dir/units/$network_unit" "$1" "$dir/$network_unit" || return 1
+  fi
 }
 
 # Writes, for --system, the drop-in that gives the three containers of a
@@ -383,6 +406,94 @@ installed_networks() {
     name=$(basename "$f" .pod)
     echo "${name#haskoin-}"
   done
+}
+
+# The networks of every pod of the machine, the installer's and the pod
+# packages': what the firewall's rules are for.
+system_networks() {
+  {
+    unit_dir=$system_unit_dir installed_networks
+    unit_dir=$package_unit_dir installed_networks
+  } | sort -u
+}
+
+# The rules that ufw needs for the pods of the networks given (--system),
+# one a line, "COMMENT|RULE", the rule as ufw's command takes it after
+# "ufw". A pod sits on the bridge haskoin-store, and ufw drops what is
+# forwarded unless a rule allows it (docs/containers.md, "The firewall of
+# a system install"):
+#   - everything that comes in from the bridge: the pods' own traffic out;
+#   - a published port reaches its pod as forwarded traffic out on the
+#     bridge, to the port inside the pod, after netavark has changed the
+#     address: the peers' port of each network that publishes on every
+#     interface, and the store's port inside the pod, 3000, which all
+#     the networks have, so that its rule is one for all of them. Ports
+#     published on 127.0.0.1 alone (regtest, the node's RPC) are not
+#     forwarded and need none.
+ufw_wanted() {
+  local net any_pod=false any_public=false
+  for net in "$@"; do
+    any_pod=true
+    read_network "$net"
+    [ "$public" = yes ] || continue
+    any_public=true
+    echo "$ufw_comment-$net|route allow out on $network_name proto tcp to any port $peers"
+  done
+  [ "$any_pod" = false ] || echo "$ufw_comment|route allow in on $network_name"
+  [ "$any_public" = false ] || echo "$ufw_comment-api|route allow out on $network_name proto tcp to any port 3000"
+}
+
+# Makes the rules of ufw those of the pods of the networks given: the
+# rules that this installer added and that no pod needs go (whether ufw is
+# on or not, it is how they are removed), and, if ufw is on, the missing
+# ones are added, each with its comment (ufw_comment). Idempotent. Nothing
+# for a user install, nor without ufw; a firewall that is off, or turned on
+# later, gets no rule (docs/containers.md says which to add by hand).
+ufw_sync() {
+  [ "$system" = true ] && command -v ufw > /dev/null || return 0
+  local wanted present line comment rule added=()
+  wanted=$(ufw_wanted "$@")
+  present=$(LC_ALL=C ufw show added 2> /dev/null \
+    | sed -n "s/^ufw \(.*\) comment '\(${ufw_comment}[-a-z0-9]*\)'\$/\2|\1/p")
+  while IFS='|' read -r comment rule; do
+    [ -n "$comment" ] || continue
+    if ! grep -qxF "$comment|$rule" <<< "$wanted"; then
+      echo "Removing the ufw rule \"$rule\" ($comment)"
+      # shellcheck disable=SC2086 # the rule is words of ufw's command
+      ufw --force delete $rule > /dev/null < /dev/null || echo "  ufw could not delete it: remove it by hand (ufw status numbered)" >&2
+    fi
+  done <<< "$present"
+  LC_ALL=C ufw status 2> /dev/null | grep -q '^Status: active' || return 0
+  while IFS='|' read -r comment rule; do
+    [ -n "$comment" ] || continue
+    if ! grep -qxF "$comment|$rule" <<< "$present"; then
+      # shellcheck disable=SC2086
+      ufw $rule comment "$comment" > /dev/null < /dev/null
+      added+=("$rule")
+    fi
+  done <<< "$wanted"
+  if [ ${#added[@]} -gt 0 ]; then
+    line=$(printf '"%s", ' "${added[@]}")
+    echo "ufw is on: added the rules ${line%, } for the pods, commented $ufw_comment (docs/containers.md, \"The firewall of a system install\")"
+  fi
+}
+
+# Removes the network of the pods, haskoin-store.network, when no pod is
+# left (--system): its service, the Podman network and the bridge with it,
+# and the unit of the installer's (a pod package's belongs to its package).
+remove_network() {
+  [ "$system" = true ] || return 0
+  "${systemctl[@]}" stop "haskoin-store-network.service" 2> /dev/null || true
+  if "${pm[@]}" network exists "$network_name"; then
+    echo "  removing the Podman network $network_name"
+    "${pm[@]}" network rm "$network_name" > /dev/null || echo "  $network_name is still used: it stays"
+  fi
+  local f=$system_unit_dir/$network_unit
+  if [ -f "$f" ] && [ "$(head -n 1 "$f")" = "$marker" ]; then
+    rm "$f"
+  fi
+  "${systemctl[@]}" daemon-reload
+  "${systemctl[@]}" reset-failed "haskoin-store-network.service" 2> /dev/null || true
 }
 
 # Copies the source of a checkout ($1) into a new folder ($2), which the

@@ -68,6 +68,7 @@ extra-source-files:
     containers/pod/uninstall
     containers/pod/common.sh
     containers/pod/networks
+    containers/pod/units/haskoin-store.network
     containers/pod/units/NAME-node.container
     containers/pod/units/NAME-node.volume
     containers/pod/units/NAME-store.container

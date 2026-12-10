@@ -62,4 +62,5 @@ install -D -m 0644 packaging/pod/haskoin-store-pod.sysusers %{buildroot}%{_sysus
 %{_prefix}/lib/haskoin-store-pod/networks
 %{_prefix}/lib/haskoin-store-pod/database
 %{_prefix}/lib/haskoin-store-pod/units
+%{_datadir}/containers/systemd/haskoin-store.network
 %{_sysusersdir}/haskoin-store-pod.conf

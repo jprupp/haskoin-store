@@ -25,6 +25,7 @@ import Control.Monad (forM, forM_, unless)
 import Data.ByteString.Char8 qualified as C8
 import Data.Char (isDigit, isSpace)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub, sort, (\\))
+import Data.Maybe (fromMaybe)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.Environment (getEnvironment)
@@ -65,11 +66,33 @@ spec = beforeAll installed $ do
         (label p, final "Pod" "Network" (unit p ".pod")) `shouldBe` (label p, Just "pasta:--host-lo-to-ns-lo")
         (label p, [f | (f, _) <- p.files, ".network" `isSuffixOf` f]) `shouldBe` (label p, [])
   describe "Every pod of a system install, in the Podman of root" $ do
-    it "has no user namespace and Podman's own network, and is the service haskoin-NETWORK" $ \us ->
+    it "has no user namespace and the network of the pods, and is the service haskoin-NETWORK" $ \us ->
       forM_ (podsOf System us) $ \p -> do
         (label p, values "Pod" "UserNS" (unit p ".pod")) `shouldBe` (label p, [])
-        (label p, values "Pod" "Network" (unit p ".pod")) `shouldBe` (label p, [])
+        (label p, values "Pod" "Network" (unit p ".pod")) `shouldBe` (label p, ["haskoin-store.network"])
         (label p, values "Pod" "ServiceName" (unit p ".pod")) `shouldBe` (label p, [podName p])
+    it "shares one network, a bridge of its own that the firewall can name, and a user install has none" $ \us -> do
+      forM_ [m | (m, _) <- us, m /= User, m /= UserReplace] $ \m -> do
+        let net = entries <$> lookup "haskoin-store.network" (fromMaybe [] (lookup m us))
+        n <- maybe (fail (show m <> " has no haskoin-store.network")) return net
+        (m, values "Network" "NetworkName" n) `shouldBe` (m, ["haskoin-store"])
+        (m, values "Network" "InterfaceName" n) `shouldBe` (m, ["haskoin-store"])
+        -- the limit of a Linux interface name
+        (m, all ((<= 15) . length) (values "Network" "InterfaceName" n)) `shouldBe` (m, True)
+        -- no resolver of Podman's on the gateway, which ufw would drop
+        (m, values "Network" "DisableDNS" n) `shouldBe` (m, ["true"])
+        -- the node lets in the gateway of the network, from which the published RPC arrives
+        let gateway = values "Network" "Gateway" n
+            subnet = values "Network" "Subnet" n
+            node = [t | (f, t) <- fromMaybe [] (lookup m us), "-node.container" `isSuffixOf` f]
+        (m, length gateway, length subnet) `shouldBe` (m, 1, 1)
+        forM_ node $ \t ->
+          (m, all (`elem` words (concat (values "Container" "Exec" (entries t)))) ["-rpcallowip=" <> g | g <- gateway])
+            `shouldBe` (m, True)
+        -- not the default network's range
+        (m, any ("10.88." `isPrefixOf`) (gateway <> subnet)) `shouldBe` (m, False)
+      forM_ [User, UserReplace] $ \m ->
+        (m, "haskoin-store.network" `elem` map fst (fromMaybe [] (lookup m us))) `shouldBe` (m, False)
     it "runs its three containers as haskoin-store, by the ids of a drop-in for all of them" $ \us ->
       forM_ (podsOf System us) $ \p -> do
         -- the example ids of --units with no user haskoin-store
@@ -99,6 +122,7 @@ spec = beforeAll installed $ do
               | f == name <> ".pod" =
                   [ "UserNS=keep-id:uid=1001,gid=1001",
                     "Network=pasta:--host-lo-to-ns-lo",
+                    "Network=haskoin-store.network",
                     "ServiceName=" <> name,
                     "WantedBy=default.target",
                     "WantedBy=multi-user.target"
@@ -107,7 +131,7 @@ spec = beforeAll installed $ do
                   [ "Volume=" <> name <> "-node.volume:/data",
                     "Volume=" <> name <> "-node.volume:/data:U",
                     exec,
-                    exec <> " -rpcbind=0.0.0.0 -rpcallowip=10.88.0.1"
+                    exec <> " -rpcbind=0.0.0.0 -rpcallowip=10.89.88.1"
                   ]
               | f == name <> "-store.container" =
                   [ "Volume=" <> name <> "-store.volume:/home/haskoin/.haskoin-store",
@@ -176,7 +200,10 @@ spec = beforeAll installed $ do
           (got, out, err) <- piped script env ("--dry-run" : args)
           (os, args, got, expected `isInfixOf` (out <> err)) `shouldBe` (os, args, code, True)
   describe "The units of a pod package" $
-    it "are a system install's without the drop-in of the ids, and on Fedora without [Install]" $ \us ->
+    it "are a system install's without the drop-in of the ids, and on Fedora without [Install]" $ \us -> do
+      let network m = lookup "haskoin-store.network" (fromMaybe [] (lookup m us))
+      network Package `shouldBe` network System
+      network PackageNoBoot `shouldBe` network System
       forM_ allNetworks $ \n -> do
         let system = filesOf System n us
             package = filesOf Package n us
@@ -189,6 +216,48 @@ spec = beforeAll installed $ do
           let off = maybe [] code (lookup f fedora)
               expected = if f == name <> ".pod" then ["[Install]", "WantedBy=multi-user.target"] else []
           (n.name, f, code t \\ off, off \\ code t) `shouldBe` (n.name, f, expected, [])
+  describe "The rules of ufw (a stand-in for ufw, which keeps the rules in a file)" $ do
+    it "adds the rules of the pods with comments, once, and says so" $ \_ ->
+      withUfw "active" $ \run -> do
+        (_, out1, _) <- run "ufw_sync btc bch btcreg"
+        (_, out2, _) <- run "ufw_sync btc bch btcreg"
+        (_, listed, _) <- run "ufw show added"
+        sort (rulesOf listed)
+          `shouldBe` sort
+            [ "ufw route allow in on haskoin-store comment 'haskoin-store-pod'",
+              "ufw route allow out on haskoin-store proto tcp to any port 3000 comment 'haskoin-store-pod-api'",
+              "ufw route allow out on haskoin-store proto tcp to any port 8333 comment 'haskoin-store-pod-btc'",
+              "ufw route allow out on haskoin-store proto tcp to any port 8433 comment 'haskoin-store-pod-bch'"
+            ]
+        length (lines out1) `shouldBe` 1
+        out1 `shouldSatisfy` ("ufw is on: added the rules" `isPrefixOf`)
+        out2 `shouldBe` ""
+    it "removes the rules of a network when its pod goes, and all of them with the last pod, ufw on or off" $ \_ ->
+      forM_ ["active", "inactive"] $ \state ->
+        withUfw "active" $ \run -> do
+          _ <- run "ufw_sync btc bch btcreg"
+          _ <- run ("ufw --stub-state " <> state)
+          (_, out, _) <- run "ufw_sync btc btcreg"
+          (_, listed, _) <- run "ufw show added"
+          (state, "8433" `isInfixOf` listed, "8333" `isInfixOf` listed, "haskoin-store-pod-api" `isInfixOf` listed)
+            `shouldBe` (state, False, True, True)
+          out `shouldSatisfy` ("Removing the ufw rule" `isPrefixOf`)
+          _ <- run "ufw_sync btcreg"
+          (_, listed2, _) <- run "ufw show added"
+          (state, rulesOf listed2) `shouldBe` (state, ["ufw route allow in on haskoin-store comment 'haskoin-store-pod'"])
+          _ <- run "ufw_sync"
+          (_, listed3, _) <- run "ufw show added"
+          (state, rulesOf listed3) `shouldBe` (state, [])
+    it "adds nothing while ufw is off, and leaves the administrator's own rules alone" $ \_ ->
+      withUfw "inactive" $ \run -> do
+        _ <- run "ufw route allow in on podman0 comment 'mine'"
+        (_, out, _) <- run "ufw_sync btc"
+        (_, listed, _) <- run "ufw show added"
+        out `shouldBe` ""
+        rulesOf listed `shouldBe` ["ufw route allow in on podman0 comment 'mine'"]
+        _ <- run "ufw_sync"
+        (_, listed2, _) <- run "ufw show added"
+        rulesOf listed2 `shouldBe` ["ufw route allow in on podman0 comment 'mine'"]
   describe "All the pods together" $
     it "can run on one machine at once: no name and no port of the machine in common" $ \us -> do
       let ps = podsOf System us
@@ -287,6 +356,49 @@ allNetworks =
     Network "btcreg" bitcoin "-regtest",
     Network "bchreg" bitcoinCash "-regtest"
   ]
+
+-- | A folder with a stand-in @ufw@ in front of the real one on the PATH,
+-- which keeps its rules in a file, and a way to run commands of
+-- @containers\/pod\/common.sh@ with it, as the system install does. The
+-- argument is the state of the firewall, @active@ or @inactive@. The
+-- stand-in knows what @ufw_sync@ uses: @status@, @show added@, a rule with a
+-- comment (an identical rule is skipped), @--force delete RULE@, which finds
+-- the rule whatever its comment, and @--stub-state STATE@.
+withUfw :: String -> ((String -> IO (ExitCode, String, String)) -> IO a) -> IO a
+withUfw state act = withSystemTempDirectory "ufw" $ \tmp -> do
+  writeFile (tmp </> "state") state
+  writeFile (tmp </> "rules") ""
+  writeFile (tmp </> "ufw") $
+    unlines
+      [ "#!/usr/bin/env bash",
+        "dir=$(dirname \"$0\"); state=$dir/state; rules=$dir/rules",
+        "case \"$1\" in",
+        "  status) echo \"Status: $(cat \"$state\")\"; exit 0 ;;",
+        "  show) echo \"Added user rules (see 'ufw status' for running firewall):\"",
+        "        if [ -s \"$rules\" ]; then cat \"$rules\"; else echo '(None)'; fi; exit 0 ;;",
+        "  --stub-state) echo \"$2\" > \"$state\"; exit 0 ;;",
+        "  --force) shift 2",
+        "    grep -v -F -x -e \"$(grep -F -e \"ufw $* comment '\" \"$rules\" | head -n 1)\" \"$rules\" > \"$rules.new\" || true",
+        "    mv \"$rules.new\" \"$rules\"; exit 0 ;;",
+        "esac",
+        "comment=${*: -1}; rule=${*:1:$#-2}",
+        "line=\"ufw $rule comment '$comment'\"",
+        "grep -q -F -e \"ufw $rule comment '\" \"$rules\" || echo \"$line\" >> \"$rules\""
+      ]
+  _ <- readProcessWithExitCode "chmod" ["+x", tmp </> "ufw"] ""
+  base <- getEnvironment
+  let run cmd =
+        readCreateProcessWithExitCode
+          ( (proc "bash" ["-c", ". containers/pod/common.sh; system=true; " <> cmd])
+              { env = Just (("PATH", tmp <> ":" <> maybe "" id (lookup "PATH" base)) : [kv | kv@(k, _) <- base, k /= "PATH"])
+              }
+          )
+          ""
+  act run
+
+-- | The rules in the output of @ufw show added@.
+rulesOf :: String -> [String]
+rulesOf = filter ("ufw " `isPrefixOf`) . lines
 
 -- | Runs a script piped into bash, as @curl ... | bash -s -- ARGS@ runs
 -- it: with the environment of the tests and @ENV@ over it, and no terminal.
@@ -445,9 +557,9 @@ programs p = do
       -- a list, which Podman runs with no shell: the image has none
       cli = Just (show ["bitcoin-cli", conf, "-datadir=/data", "getrpcinfo"])
       list = filter (/= ' ')
-      -- on Podman's bridge, the RPC on every address of the pod, for the
+      -- on the pods' bridge, the RPC on every address of the pod, for the
       -- bridge's gateway alone (NAME-node.container)
-      bridge = if p.mode == System then ["-rpcbind=0.0.0.0", "-rpcallowip=10.88.0.1"] else []
+      bridge = if p.mode == System then ["-rpcbind=0.0.0.0", "-rpcallowip=10.89.88.1"] else []
   (label p, nodeExec p) `shouldBe` (label p, ["bitcoind", conf, "-datadir=/data"] <> bridge)
   forM_ ["HealthCmd", "HealthStartupCmd"] $ \k ->
     (label p, k, list <$> final "Container" k (unit p "-node.container")) `shouldBe` (label p, k, cli)
