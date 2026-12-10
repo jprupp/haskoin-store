@@ -881,7 +881,11 @@ dry run of 5.4.2. Quadlet's dry run accepted the units of both ways, for
 every network, in 5.4.2 (Debian 13), 5.7.0 (Ubuntu 26.04) and 6.2.1
 (Fedora 45). Nothing newer than what
 Ubuntu 26.04 ships is used: `StopTimeout=` of a pod, which came in 5.7,
-is left out, since the containers stop before the pod.
+is left out, since the containers stop before the pod. For the same
+reason the network unit of a system install names its bridge with
+`Options=com.docker.network.bridge.name=haskoin-store`, not with
+`InterfaceName=`, which the Quadlet of Podman 5.4.2 refuses ("unsupported
+key"; the VM test of Debian 13 found it, 10 Dec 2026).
 
 ### Traps
 

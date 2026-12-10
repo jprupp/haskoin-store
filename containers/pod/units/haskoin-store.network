@@ -9,8 +9,11 @@ Description=haskoin-store: the network of the pods
 
 [Network]
 NetworkName=haskoin-store
-# The name of the bridge on the machine: the limit is 15 characters.
-InterfaceName=haskoin-store
+# The name of the bridge on the machine: the limit is 15 characters. Not
+# InterfaceName=, which Quadlet does not know in Podman 5.4: Debian 13's
+# Podman 5.4 refuses the unit with it. This option of netavark's bridge
+# gives the same name to every Podman that has netavark.
+Options=com.docker.network.bridge.name=haskoin-store
 # A subnet and gateway that Podman's own networks do not take (10.88.0.0/16
 # is its default network's, 10.89.0.0/24 and on those it gives new ones).
 # The gateway is the address from which a connection to the node's

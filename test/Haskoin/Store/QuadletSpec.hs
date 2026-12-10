@@ -76,9 +76,9 @@ spec = beforeAll installed $ do
         let net = entries <$> lookup "haskoin-store.network" (fromMaybe [] (lookup m us))
         n <- maybe (fail (show m <> " has no haskoin-store.network")) return net
         (m, values "Network" "NetworkName" n) `shouldBe` (m, ["haskoin-store"])
-        (m, values "Network" "InterfaceName" n) `shouldBe` (m, ["haskoin-store"])
+        (m, values "Network" "Options" n) `shouldBe` (m, ["com.docker.network.bridge.name=haskoin-store"])
         -- the limit of a Linux interface name
-        (m, all ((<= 15) . length) (values "Network" "InterfaceName" n)) `shouldBe` (m, True)
+        (m, all ((<= 15) . length . drop 1 . dropWhile (/= '=')) (values "Network" "Options" n)) `shouldBe` (m, True)
         -- no resolver of Podman's on the gateway, which ufw would drop
         (m, values "Network" "DisableDNS" n) `shouldBe` (m, ["true"])
         -- the node lets in the gateway of the network, from which the published RPC arrives
