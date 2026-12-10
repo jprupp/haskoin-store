@@ -369,7 +369,7 @@ overRpc kind bed = do
             zmq = (UnixEndpoint "/nowhere/zmq.sock", [HashBlock]) :| [],
             rpcWait = 1000000,
             rpcServerTimeout = 30000000,
-            logger = Logger {level = LevelError, source = "", push = \_ -> return ()}
+            logger = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
           }
 
 -- | A fetch that a block overtakes ("Haskoin.Store.Mirror.Node",

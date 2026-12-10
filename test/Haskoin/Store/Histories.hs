@@ -132,7 +132,7 @@ openOlder net dir =
 run :: DatabaseReader -> (Writer -> IO a) -> IO (Either ImportException a)
 run db = try . fmap fst . runWriterReport db.net db quiet
   where
-    quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+    quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 -- | Give a new database its genesis block.
 startChain :: DatabaseReader -> IO ()
@@ -150,7 +150,7 @@ startChainAs net db = runAs net db initBest >>= either (fail . show) return
 runAs :: Network -> DatabaseReader -> (Writer -> IO a) -> IO (Either ImportException a)
 runAs net db = try . fmap fst . runWriterReport net (db :: DatabaseReader) {net = net} quiet
   where
-    quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+    quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 -- | Import a block with these transactions on the best block, and give its
 -- hash.

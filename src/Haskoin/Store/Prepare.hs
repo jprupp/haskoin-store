@@ -87,6 +87,13 @@
 -- An index of coin statistics that is being built is waited for alike:
 -- the store asks again at the next block.
 --
+-- A node that downloads publishes no block until it has the chain, hours
+-- on a main network, and the figures of its progress would stay those of
+-- the first answer. So a request of @\/health@ is an event too: while the
+-- store waits for the download or for the index, it makes the store ask
+-- once more, and answers with what the node says then ('Ask',
+-- 'askAgain'). Requests share the one call that the wait makes at a time.
+--
 -- = What the store says meanwhile
 --
 -- What the store does is a 'Haskoin.Store.Data.PreparationHealth' of
@@ -104,6 +111,11 @@ module Haskoin.Store.Prepare
     needsIndex,
 
     -- * Running it
+    Ask (..),
+    newAsk,
+    askAgain,
+    awaitAsk,
+    answered,
     PrepareConfig (..),
     PrepareFailed (..),
     databaseState,
@@ -121,7 +133,7 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
+import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (Exception (..), throwIO, try)
 import Control.Monad (forever, void, when)
 import Data.Foldable (find)
@@ -132,7 +144,7 @@ import Data.Text.IO qualified as T
 import GHC.Conc (getNumProcessors)
 import Haskoin (BlockHeight, Network (..))
 import Haskoin.Bitcoind.Endpoint (Endpoint)
-import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), call, getBlockchainInfo)
+import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), call, getBlockchainInfo, rpcServerTimeout)
 import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
 import Haskoin.Store.Node.Rpc (IndexState (..), describeCallFailure, describeDiscovery, getCoinStatsIndex)
 import Haskoin.Bitcoind.Zmq (Topic (..), zmqConnect)
@@ -155,6 +167,7 @@ import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly, renameDirectory)
 import System.FilePath ((</>))
+import System.Timeout (timeout)
 
 -- | Whether the database of a store holds anything.
 data DatabaseState
@@ -228,6 +241,60 @@ newtype PrepareFailed = PrepareFailed Text
 instance Exception PrepareFailed where
   displayException (PrepareFailed why) = T.unpack why
 
+-- | The events that make the wait for the node ask it again, other than a
+-- block that it publishes: the request of @\/health@ ('askAgain'). It is
+-- shared by the wait ('awaitAsk', 'answered') and the web server of the
+-- preparation.
+--
+-- The wait asks one call at a time. A request wants a call that starts
+-- after it came: it counts the calls started, and waits until the call
+-- after that count has been answered.
+data Ask = Ask
+  { -- | the node should be asked again
+    wanted :: !(TVar Bool),
+    -- | calls that the wait has begun
+    started :: !(TVar Int),
+    -- | calls that the wait has begun, and whose answer the store has
+    -- taken in: the report of the store says what the node said
+    done :: !(TVar Int)
+  }
+
+-- | A new 'Ask', which wants a first call.
+newAsk :: IO Ask
+newAsk = Ask <$> newTVarIO True <*> newTVarIO 0 <*> newTVarIO 0
+
+-- | Wait until the node should be asked, and take the want: the call that
+-- follows is one more started.
+awaitAsk :: Ask -> IO ()
+awaitAsk ask =
+  atomically $ do
+    readTVar ask.wanted >>= check
+    writeTVar ask.wanted False
+    modifyTVar' ask.started (+ 1)
+
+-- | The answer of the call that 'awaitAsk' began is taken in and reported.
+answered :: Ask -> IO ()
+answered ask = atomically (readTVar ask.started >>= writeTVar ask.done)
+
+-- | The request of @\/health@ while the store waits for its node (its
+-- download or its index): make the store ask the node again, and wait for
+-- the answer to be in the state, so that the request is answered with the
+-- node's figures of now. It waits no longer than the node itself waits for
+-- a request ('rpcServerTimeout'), and ends at once when the store goes on
+-- to another phase. In any other phase it does nothing: the store asks
+-- again by itself, or does not wait for the node.
+askAgain :: Ask -> TVar PreparationHealth -> IO ()
+askAgain ask state = do
+  before <- (.phase) <$> readTVarIO state
+  when (before `elem` [PrepareWaitingForDownload, PrepareWaitingForIndex]) $ do
+    target <- atomically $ do
+      writeTVar ask.wanted True
+      (+ 1) <$> readTVar ask.started
+    void . timeout rpcServerTimeout . atomically $ do
+      seen <- readTVar ask.done
+      now <- (.phase) <$> readTVar state
+      check (seen >= target || now /= before)
+
 -- | What 'prepare' needs.
 data PrepareConfig = PrepareConfig
   { net :: !Network,
@@ -239,6 +306,8 @@ data PrepareConfig = PrepareConfig
     -- blocks in a shared cache: the table files of a bootstrap are written
     -- with the same options
     cached :: !Bool,
+    -- | the events that ask the node again besides its blocks ('Ask')
+    ask :: !Ask,
     -- | the wait between two calls while the node does not answer
     rpcWait :: !Int,
     -- | whether to delete a database of an older version and build it
@@ -348,21 +417,20 @@ prepare cfg = do
       logInfo cfg.logger "The database is empty: the store asks its node whether it has the chain"
       cfg.report (preparing rebuild PrepareAsking)
       endpoint <- hashBlockAt cfg rebuild
-      fresh <- newTVarIO True
-      withAsync (hear endpoint fresh) $ \_ -> decide rebuild fresh
+      withAsync (hear endpoint) $ \_ -> decide rebuild
   where
     -- every block that the node takes, and every new subscription, makes
     -- the store ask again
-    hear endpoint fresh = forever $ do
-      void (zmqConnect cfg.net endpoint [HashBlock] (\_ -> atomically (writeTVar fresh True)))
+    hear endpoint = forever $ do
+      void (zmqConnect cfg.net endpoint [HashBlock] (\_ -> atomically (writeTVar cfg.ask.wanted True)))
       threadDelay cfg.rpcWait
     regtest = cfg.net.name `elem` ["btcreg", "bchreg"]
-    decide rebuild fresh = do
-      atomically (readTVar fresh >>= check >> writeTVar fresh False)
+    decide rebuild = do
+      awaitAsk cfg.ask
       answers <- (,) <$> call cfg.node.rpc getBlockchainInfo <*> indexState cfg
       case answers of
-        (Left e, _) -> notAnswering rebuild fresh (describeCallFailure [getBlockchainInfo.name] e)
-        (_, Left why) -> notAnswering rebuild fresh why
+        (Left e, _) -> notAnswering rebuild (describeCallFailure [getBlockchainInfo.name] e)
+        (_, Left why) -> notAnswering rebuild why
         (Right info, Right index) -> do
           let state = NodeState {initialDownload = info.initialBlockDownload, height = info.blocks}
               -- what the node said, in a phase; the height of its index of
@@ -385,10 +453,12 @@ prepare cfg = do
             FollowData -> pure ()
             WaitForNode -> do
               cfg.report (said PrepareWaitingForDownload)
-              decide rebuild fresh
+              answered cfg.ask
+              decide rebuild
             WaitForIndex -> do
               cfg.report (said PrepareWaitingForIndex)
-              decide rebuild fresh
+              answered cfg.ask
+              decide rebuild
             NeedsIndex -> throwIO (PrepareFailed needsIndex)
             FollowFromGenesis ->
               logInfo cfg.logger . T.unwords $
@@ -397,11 +467,12 @@ prepare cfg = do
                   "blocks: the store follows it from the genesis block"
                 ]
             Bootstrap -> build (said PrepareBootstrap)
-    notAnswering rebuild fresh why = do
+    notAnswering rebuild why = do
       cfg.report (unanswered rebuild why)
+      answered cfg.ask
       threadDelay cfg.rpcWait
-      atomically (writeTVar fresh True)
-      decide rebuild fresh
+      atomically (writeTVar cfg.ask.wanted True)
+      decide rebuild
     build said = do
       cfg.report said
       shared <- nodeFolder cfg.net cfg.node.rpc cfg.node.blocks >>= either (throwIO . PrepareFailed . T.pack) pure

@@ -1167,7 +1167,7 @@ heapFlat bed = do
       let growth = fromIntegral late - fromIntegral early :: Integer
       growth `shouldSatisfy` (< 256 * 1024)
   where
-    silent = Logger {level = LevelError, source = "", push = \_ -> return ()}
+    silent = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
     -- the store has the best block of its node, within so many seconds
     reaches store seconds = do
       let ourBest = fmap blockHashToHex <$> Q.getBestBlock store.db

@@ -566,7 +566,7 @@ keeping :: IO (Logger, IO [C.ByteString])
 keeping = do
   ref <- newIORef []
   let push l = atomicModifyIORef' ref (\ls -> (fromLogStr l : ls, ()))
-  return (Logger {level = LevelInfo, source = "", push}, reverse <$> readIORef ref)
+  return (Logger {level = LevelInfo, source = "", priorities = False, push}, reverse <$> readIORef ref)
 
 -- | An action that prints the last lines of the log if it fails.
 showingLog :: IO [C.ByteString] -> IO a -> IO a

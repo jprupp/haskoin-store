@@ -246,7 +246,11 @@ block download to end (`Haskoin.Store.Prepare`), a server of its own answers `/h
 `preparation` in place of the others, which fails and says what the store
 is doing, as `The store is not ready: it waits for its node's initial
 block download to end, at block 812 of 925301 headers.`, with the phase
-and the heights in its `data`.
+and the heights in its `data`. A node that downloads publishes no block
+until it has the chain, so each request of `/health` makes the store ask
+the node again (`getblockchaininfo`, one call at a time, shared by the
+requests that come meanwhile), and is answered with what the node says
+then; nothing asks on a clock.
 
 The `text` of the check is a sentence for people: the state of each
 check and of the setup. `stop` says why the follower stopped, in the
@@ -254,7 +258,10 @@ follower's own words. During the first check of the store's chain since
 the store or its node started, before the follower asks for the node's
 best block, `stop` says that, and how far the check has gone: `The store
 is not following its node yet: it is checking where the node's files hold
-the blocks of its chain, at block 500 of 2100.`
+the blocks of its chain, at block 500 of 2100.` The `text` of the check
+says the same, as a step of the start, and not in the words of a stop
+(`The store no longer follows the node's chain...`), which are kept for a
+follower that has stopped.
 ([shared-files.md](shared-files.md), "Checking the store's chain").
 
 A gap in the ZeroMQ messages, which the store sees by their counters,

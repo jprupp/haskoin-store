@@ -33,7 +33,7 @@ import Control.Concurrent.Async (link, withAsync)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Time.Clock (UTCTime)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryReadMVar)
-import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
+import Control.Concurrent.STM (atomically, check, newTVarIO, readTVarIO, readTVar, writeTVar)
 import Data.Aeson qualified as A
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
@@ -48,10 +48,13 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Prepare
   ( DatabaseState (..),
+    Ask (..),
     PrepareConfig (..),
     PrepareFailed (..),
+    askAgain,
     bootstrapMarker,
     databaseState,
+    newAsk,
     prepare,
     replacedFolder,
   )
@@ -284,17 +287,30 @@ waitsForDownload = withDir $ \dir -> withTestLog $ \logger _ ->
     bracket loopback close $ \sock -> do
       port <- portOf sock
       manager <- newManager defaultManagerSettings
-      let web = PreparingWeb {net = btcRegTest, version = "test", tls = Nothing}
+      ask <- newAsk
+      let web = PreparingWeb {net = btcRegTest, version = "test", tls = Nothing, refresh = askAgain ask state}
           get path = do
             req <- parseRequest ("http://127.0.0.1:" <> show port <> path)
             r <- httpLbs req manager
             return (statusCode (responseStatus r), responseBody r)
-      withAsync (servePreparing web sock state) $ \_ ->
-        withAsync (prepare (prepareConfig logger started (atomically . writeTVar state)) >> putMVar done ()) $ \_ -> do
+      withAsync (servePreparing web sock state) $ \_ -> do
+        let preparation = do
+              c <- prepareConfig logger started (atomically . writeTVar state)
+              prepare c {ask}
+              putMVar done ()
+        withAsync preparation $ \_ -> do
           -- the store says that it waits for the download
           atomically $
             readTVar state >>= \s' -> check (s'.phase == PrepareWaitingForDownload)
+          -- the node says nothing when its download ends, only when it takes
+          -- a block: each request asks it again, and is answered with what
+          -- it said then
+          calls <- readTVarIO ask.started
           (code, body) <- get "/health"
+          calls' <- readTVarIO ask.started
+          -- (the new subscription to the node's blocks may ask once more)
+          calls' `shouldSatisfy` (>= calls + 1)
+          readTVarIO ask.done >>= (`shouldSatisfy` (>= calls + 1))
           code `shouldBe` 503
           health :: Health <- either fail return (A.eitherDecode body)
           health.ok `shouldBe` False
@@ -331,13 +347,13 @@ hasData (Shared dir rpc) = withTestLog $ \logger _ ->
     -- is too old
     _ <- mine rpc btcRegTest
     withStart cfg $ \started -> do
-      prepare (prepareConfig logger started (\_ -> return ()))
+      prepareConfig logger started (\_ -> return ()) >>= prepare
       follows logger btcRegTest started
     databaseState btcRegTest folder `shouldReturn` HasData
     tip <- mineMany rpc btcRegTest 150
     withStart cfg $ \started -> do
       reports <- newIORef []
-      prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :)))
+      prepareConfig logger started (\r -> modifyIORef' reports (r :)) >>= prepare
       readIORef reports `shouldReturn` []
       withStore (storeOf logger started) (`waitBest` tip)
 
@@ -359,12 +375,12 @@ olderDatabase (Shared dir rpc) = withTestLog $ \logger _ ->
         opened :: (DatabaseReader -> IO a) -> IO a
         opened = withLayeredReader btcRegTest 32 db Nothing Nothing
     _ <- mine rpc btcRegTest
-    withStart cfg $ \started -> prepare (prepareConfig logger started (\_ -> return ()))
+    withStart cfg $ \started -> prepareConfig logger started (\_ -> return ()) >>= prepare
     stored <- opened $ \r -> insert r.db VersionKey old >> put r.db oldKey oldKey >> allFamilies r
     tip <- mineMany rpc btcRegTest 5
     was <- filesOf folder
     withStart cfg $ \started ->
-      prepare (prepareConfig logger started (\_ -> return ())) `shouldThrow` \(PrepareFailed why) ->
+      (prepareConfig logger started (\_ -> return ()) >>= prepare) `shouldThrow` \(PrepareFailed why) ->
         T.pack (versionRefusal False old) == why
     -- every file as it was, but RocksDB's own log of what it did, LOG,
     -- which it starts again at each open
@@ -373,7 +389,7 @@ olderDatabase (Shared dir rpc) = withTestLog $ \logger _ ->
     opened allFamilies `shouldReturn` stored
     withStart cfg $ \started -> do
       reports <- newIORef []
-      prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :))) {replaceOld = True}
+      prepareConfig logger started (\r -> modifyIORef' reports (r :)) >>= \c -> prepare c {replaceOld = True}
       said <- readIORef reports
       map (.phase) said `shouldSatisfy` elem PrepareBootstrap
       map (.rebuild) said `shouldSatisfy` all (maybe False (T.isInfixOf "--replace-old-database"))
@@ -404,7 +420,7 @@ bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
     filesBefore <- filesOf nodeFolder
     withStart (startConfigIn logger dir "bootstrapped" 1) {redisUrl = Just (T.pack url)} $ \started -> do
       reports <- newIORef []
-      prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :)))
+      prepareConfig logger started (\r -> modifyIORef' reports (r :)) >>= prepare
       said <- readIORef reports
       map (.phase) said `shouldSatisfy` elem PrepareBootstrap
       -- each step of the bootstrap is told, in the same phase
@@ -476,18 +492,21 @@ serving logger cfg go =
 data Serving = Serving {store :: !Store, server :: !Server}
 
 -- | The preparation of a store, as the program runs it.
-prepareConfig :: Logger -> Started -> (PreparationHealth -> IO ()) -> PrepareConfig
-prepareConfig logger started report =
-  PrepareConfig
-    { net = started.network,
-      folder = started.folder,
-      node = started.follow,
-      cached = False,
-      rpcWait = 1000000,
-      replaceOld = False,
-      logger,
-      report
-    }
+prepareConfig :: Logger -> Started -> (PreparationHealth -> IO ()) -> IO PrepareConfig
+prepareConfig logger started report = do
+  ask <- newAsk
+  return
+    PrepareConfig
+      { net = started.network,
+        folder = started.folder,
+        node = started.follow,
+        cached = False,
+        ask,
+        rpcWait = 1000000,
+        replaceOld = False,
+        logger,
+        report
+      }
 
 -- | Mine blocks to the address of 'mine': the hash of the last.
 mineMany :: RpcConfig -> Network -> Int -> IO BlockHash

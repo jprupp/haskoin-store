@@ -300,7 +300,7 @@ sameDatabases net branchStep txss end back =
   where
     merkle txs = either error id (buildMerkleRoot (map txHash txs))
     timesOf nodes = [n.header.timestamp | n <- nodes]
-    quiet = Logger {level = LevelError, source = "", push = \_ -> pure ()}
+    quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> pure ()}
     pkh = "\x76\xa9\x14" <> B.replicate 20 0x77 <> "\x88\xac"
 
 -- | The subsidy of each block of the main chain of a database, from the

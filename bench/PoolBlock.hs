@@ -108,6 +108,7 @@ poolBlockBench args = do
           Logger
             { level = LevelDebug,
               source = "",
+              priorities = False,
               push = \s -> do
                 t <- getMonotonicTimeNSec
                 let line = fromLogStr s
@@ -233,7 +234,7 @@ readers store kind miner load served = when (load > 0) $ do
             tls = Nothing,
             nodeRpc = Nothing,
             idleTimeout = 30,
-            logger = Logger {level = LevelError, source = "", push = \_ -> return ()},
+            logger = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()},
             wrapReads = return
           }
   withAsync (runWebSocket web sock) $ \_ ->

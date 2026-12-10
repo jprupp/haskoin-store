@@ -1841,6 +1841,7 @@ withBedWebWith change bed go = withTestLog $ \logger _ -> do
                   stop = Nothing,
                   reorganising = False
                 },
+          checking = return Nothing,
           mempool =
             return
               MirrorHealth

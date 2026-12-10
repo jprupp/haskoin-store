@@ -88,7 +88,7 @@ net :: Network
 net = btcRegTest
 
 quiet :: Logger
-quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 -- | What to measure.
 data Plan = Plan

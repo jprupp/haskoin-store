@@ -2891,7 +2891,12 @@ The resident memory of the store is its GHC heap plus RocksDB.
 ### Logs
 
 Logs go to standard error, one line per message, tagged with the component,
-such as `[Info#Follower] Best block: ...`.
+such as `[Info#Follower] Best block: ...`. Run as a service of systemd or in
+a container of Podman, with the output not a terminal, each line begins with
+its priority mark for the journal (`<7>` debug, `<6>` Info, `<4>` Warn, `<3>`
+Error), which the journal strips and uses: `journalctl -p warning -u
+haskoin-btc-store` shows the Warn and Error lines only. A terminal or a file
+gets the plain line.
 
 | Level | What it is for |
 | --- | --- |

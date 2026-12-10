@@ -53,6 +53,12 @@ data HealthReads = HealthReads
     -- of @\/health@: the link's two connections, the node's download, the
     -- follower's stop in its own words, and whether it reorganises
     node :: !(STM NodeHealth),
+    -- | how far the first check of the store's chain has gone, while it
+    -- runs, as the blocks looked at and their count
+    -- ('Haskoin.Store.Follower.followerChecking'): a normal step of a
+    -- start, which @\/health@ says in its own words and not as a stop of
+    -- the follower
+    checking :: !(STM (Maybe (Int, Int))),
     -- | how the mempool stands with the node's (the check @mempool@)
     mempool :: !(STM MirrorHealth),
     -- | the transactions of the node's mempool that the mirror asked for

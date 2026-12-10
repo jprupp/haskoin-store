@@ -60,7 +60,13 @@ data PreparingWeb = PreparingWeb
   { net :: !Network,
     version :: !String,
     -- | the certificate and key, as the store's web server has them
-    tls :: !(Maybe (FilePath, FilePath))
+    tls :: !(Maybe (FilePath, FilePath)),
+    -- | what a request of @\/health@ does before it reads what the store
+    -- says: make the store ask its node again, and wait for the answer
+    -- while it waits for the node ('Haskoin.Store.Prepare.askAgain'). A
+    -- node that downloads says nothing by itself, so the figures of its
+    -- progress would be those of the first answer
+    refresh :: !(IO ())
   }
 
 -- | The health of a store that is not ready, at a time (seconds): the
@@ -78,6 +84,7 @@ preparingHealth web now p =
 preparingApp :: PreparingWeb -> TVar PreparationHealth -> Application
 preparingApp web state req respond = case pathInfo req of
   ["health"] -> do
+    web.refresh
     now <- round <$> getPOSIXTime
     p <- readTVarIO state
     respond (answer (A.encode (preparingHealth web now p)))

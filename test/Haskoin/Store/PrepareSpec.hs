@@ -5,7 +5,17 @@
 -- the runs against a node are in "Haskoin.Store.StartSpec".
 module Haskoin.Store.PrepareSpec (spec) where
 
-import Control.Monad (forM_)
+import Control.Concurrent.Async (concurrently_, wait, withAsync)
+import Control.Concurrent.STM
+  ( atomically,
+    check,
+    modifyTVar',
+    newTVarIO,
+    readTVar,
+    readTVarIO,
+    writeTVar,
+  )
+import Control.Monad (forM_, forever)
 import Data.Text qualified as T
 import Haskoin.Store.Data
   ( Check (..),
@@ -17,12 +27,17 @@ import Haskoin.Store.Data
     checkType,
   )
 import Haskoin.Store.Prepare
-  ( DatabaseState (..),
+  ( Ask (..),
+    DatabaseState (..),
     IndexState (..),
     NodeState (..),
     PrepareStep (..),
     PrepareFailed (..),
+    answered,
+    askAgain,
+    awaitAsk,
     clearMarked,
+    newAsk,
     needsIndex,
     replacedFolder,
     settleVersion,
@@ -143,9 +158,70 @@ spec = describe "Haskoin.Store.Prepare" $ do
             then settleVersion quiet on folder `shouldReturn` [replacedWhy]
             else settleVersion quiet on folder `shouldThrow` \(PrepareFailed _) -> True
           doesPathExist (replacedFolder folder) `shouldReturn` False
+  describe "askAgain" $ do
+    let waiting =
+          PreparationHealth
+            { phase = PrepareWaitingForDownload,
+              rpc = True,
+              synced = False,
+              headers = Just 0,
+              blocks = Just 0,
+              index = Nothing,
+              step = Nothing,
+              problem = Nothing,
+              rebuild = Nothing
+            }
+    it "answers a request with what the node says after the request, while the store waits for it" $ do
+      ask <- newAsk
+      state <- newTVarIO waiting
+      node <- newTVarIO (0 :: Int)
+      gate <- newTVarIO True
+      -- the wait of the store: a call, whose answer is read when it starts,
+      -- and which may be held back
+      let call = do
+            awaitAsk ask
+            seen <- readTVarIO node
+            atomically (readTVar gate >>= check)
+            atomically (modifyTVar' state (\p -> p {headers = Just (fromIntegral seen)}))
+            answered ask
+          headersOf = (.headers) <$> readTVarIO state
+      withAsync (forever call) $ \_ -> do
+        -- the first call, wanted at the start
+        atomically (readTVar ask.done >>= check . (>= 1))
+        headersOf `shouldReturn` Just 0
+        -- the node moved, and no block said so
+        atomically (writeTVar node 5)
+        askAgain ask state
+        headersOf `shouldReturn` Just 5
+        -- a call that began before a request does not answer it: the request
+        -- waits for the one after, which sees what changed meanwhile
+        atomically (writeTVar gate False)
+        atomically (writeTVar node 6)
+        withAsync (askAgain ask state) $ \first -> do
+          atomically $ do
+            began <- readTVar ask.started
+            ended <- readTVar ask.done
+            check (began > ended)
+          atomically (writeTVar node 7)
+          concurrently_
+            (askAgain ask state)
+            (atomically (readTVar ask.wanted >>= check) >> atomically (writeTVar gate True))
+          wait first
+        headersOf `shouldReturn` Just 7
+    it "does nothing in a phase where the store does not wait for the node, and stops when the phase changes" $ do
+      ask <- newAsk
+      state <- newTVarIO waiting {phase = PrepareWaitingForNode}
+      -- no call is made, and none is awaited
+      askAgain ask state
+      readTVarIO ask.started `shouldReturn` 0
+      atomically (writeTVar state waiting)
+      -- nobody answers: the phase moves on, which ends the wait
+      concurrently_
+        (askAgain ask state)
+        (atomically (readTVar ask.wanted >>= check >> writeTVar state waiting {phase = PrepareBootstrap}))
   describe "preparingHealth" $
     it "fails, with the service and what the store does and how far its node is" $ do
-      let web = PreparingWeb {net = btcRegTest, version = "test", tls = Nothing}
+      let web = PreparingWeb {net = btcRegTest, version = "test", tls = Nothing, refresh = pure ()}
           p =
             PreparationHealth
               { phase = PrepareWaitingForDownload,
@@ -180,7 +256,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
     versioned folder v =
       withLayeredReader btcRegTest 32 (folder </> "db") Nothing Nothing $ \db ->
         insert db.db VersionKey v >> insert db.db BestKey (headerHash (genesisBlock btcRegTest).header)
-    quiet = Logger {level = LevelError, source = "", push = \_ -> pure ()}
+    quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> pure ()}
     heights = [0, 1, 144, 925301, maxBound]
     longer = [1, 7, 144, 925301, maxBound]
     indexes = [NoIndex, IndexAt 0, IndexAt 500, IndexReady]

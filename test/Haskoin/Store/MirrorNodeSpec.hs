@@ -506,7 +506,7 @@ storeMempool server = do
 silenced :: Bed -> Bed
 silenced Bed {pod = inPod, ..} = Bed {pod = inPod, logger = nothing, ..}
   where
-    nothing = Logger {level = LevelError, source = "", push = \_ -> return ()}
+    nothing = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 -- | A proxy of ZeroMQ between a node and a store, on a Unix socket of its
 -- own: it hears the node as a subscriber, and publishes what it hears to

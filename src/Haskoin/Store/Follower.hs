@@ -752,7 +752,8 @@ describeChecking (done, total) =
       "the blocks of its chain, at block",
       show done,
       "of",
-      show total <> "."
+      show total <> ".",
+      "It is a step of every start, and it takes no more than a minute or so on a main network."
     ]
 
 -- | The tip of the store.

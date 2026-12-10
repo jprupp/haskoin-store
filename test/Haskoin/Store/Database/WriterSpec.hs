@@ -208,7 +208,7 @@ spec = describe "a batch of writes" $ do
         Q.getBalance large (address 5001) `shouldReturn` Just (numbers 5001 10002 0 2 0)
 
 quiet :: Logger
-quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 withDB :: (DatabaseReader -> IO a) -> IO a
 withDB action = withSystemTempDirectory "haskoin-store-writer-" $ \dir -> openLayered btcRegTest dir action

@@ -468,7 +468,7 @@ withBootstrappedOf count fileSize txsOf action =
         windows = \case
           [] -> []
           blocks -> let (window, rest) = splitAt 16 blocks in window : windows rest
-        quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+        quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
     writer <- newChainWriter net folder fileSize
     _ <- writeChainBlock writer 0 genesis
     placed <- fmap concat . forM (windows chain) $ \window -> do

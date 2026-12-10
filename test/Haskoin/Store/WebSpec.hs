@@ -130,7 +130,7 @@ loggedSending :: IO () -> Bool -> [T.Text] -> Int -> Int -> IO [T.Text]
 loggedSending send access path status wait = do
   said <- newIORef []
   let keep line = modifyIORef' said (decodeUtf8 (fromLogStr line) :)
-      logger = Logger {level = LevelDebug, source = "", push = keep}
+      logger = Logger {level = LevelDebug, source = "", priorities = False, push = keep}
       answer = case status of
         200 -> status200
         404 -> status404
@@ -152,6 +152,7 @@ well =
   HealthReport
     { service = ServiceHealth {version = "0", net = "btc", time = 0},
       node = up,
+      checking = Nothing,
       blocks = blocksAged 60 14400,
       database =
         DatabaseHealth
@@ -569,7 +570,7 @@ spec = do
       cut <- loggedSending leave False ["block", "x", "raw"] 200 0
       levels cut `shouldBe` ["Debug", "Warn"]
       last cut `shouldSatisfy` T.isInfixOf "200 OK, cut short"
-      let quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+      let quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
           app _ respond = respond (responseLBS status200 [] "")
           sending _ = throwIO (ErrorCall "client left")
       logIt quiet False 1 app defaultRequest sending `shouldThrow` (== ErrorCall "client left")
@@ -604,9 +605,25 @@ spec = do
       ailments unheard `shouldSatisfy` T.isPrefixOf "The best block of the node is not known yet"
       -- the first check of the store's chain, before it asks for the node's
       -- best block: the stop says so
-      let checking = describeChecking (500, 2100)
-      ailments (withNode (stoppedBy checking)) `shouldSatisfy` T.isInfixOf checking
-      checking `shouldSatisfy` T.isInfixOf "where the node's files hold the blocks of its chain, at block 500 of 2100"
+      let said = describeChecking (500, 2100)
+      ailments (withNode (stoppedBy said)) `shouldSatisfy` T.isInfixOf said
+      said `shouldSatisfy` T.isInfixOf "where the node's files hold the blocks of its chain, at block 500 of 2100"
+    -- the first check is a step of every start, not a stop of the follower:
+    -- /health says so in its own words, and keeps the alarm for a real stop
+    it "says the first check of the store's chain as a step of the start, and not as a stop" $ do
+      let HealthReport {node = _, checking = _, ..} = well
+          progress = describeChecking (500, 2100)
+          starting n = reportHealth HealthReport {node = withStop n, checking = Just (500, 2100), ..}
+          withStop n = up {stop = Just progress, rpc = n}
+          alarm = "no longer follows"
+      (starting True).ok `shouldBe` False
+      ailments (starting True) `shouldSatisfy` T.isPrefixOf progress
+      ailments (starting True) `shouldSatisfy` (not . T.isInfixOf alarm)
+      (checkOf "node" (starting True) >>= dataField "following") `shouldBe` Just (Bool False)
+      -- what else is wrong with the node is still said
+      ailments (starting False) `shouldSatisfy` T.isInfixOf "The node does not answer its RPC"
+      -- a stop is still an alarm
+      ailments (withNode (stoppedBy "its files moved.")) `shouldSatisfy` T.isInfixOf alarm
   describe "the body of /health" $ do
     it "has ok, degraded, text and the checks of the store in order, and nothing of peers or warnings" $ do
       let body = toJSON (reportHealth well)

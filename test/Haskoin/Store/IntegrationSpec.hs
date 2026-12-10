@@ -522,6 +522,7 @@ withTestLog f = do
         Logger
           { level = LevelDebug,
             source = "",
+            priorities = False,
             push = \line -> do
               time <- stamp
               let stamped = time <> line

@@ -49,7 +49,7 @@ import Haskoin.Store.RedisChoice (redisPort)
 import Haskoin.Store.Resolve (Given (..), nodeNetworkFor)
 import Haskoin.Store.Start (StartConfig (..), Started (..), StoreLocked, withStart)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
-import Haskoin.Store.Prepare (PrepareConfig (..), PrepareFailed, prepare)
+import Haskoin.Store.Prepare (PrepareConfig (..), PrepareFailed, askAgain, newAsk, prepare)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
 import Data.Streaming.Network (bindPortTCP)
@@ -681,6 +681,7 @@ run cfg =
               problem = Nothing,
               rebuild = Nothing
             }
+      ask <- newAsk
       let serve = case listener of
             Nothing -> pure ()
             Just sock ->
@@ -688,7 +689,8 @@ run cfg =
                 PreparingWeb
                   { net = started.network,
                     version = haskoinStoreVersion,
-                    tls = tlsOf
+                    tls = tlsOf,
+                    refresh = askAgain ask state
                   }
                 sock
                 state
@@ -707,6 +709,7 @@ run cfg =
               folder = started.folder,
               node = started.follow,
               cached = cfg.blockCacheMB > 0,
+              ask,
               rpcWait = defaultClocks.rpcWait,
               replaceOld = cfg.replaceOldDatabase,
               logger = prepLogger,

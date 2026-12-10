@@ -915,6 +915,32 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   block, whichever is earlier.
 - **`swagger.yaml`** wrote `n` bare, which a reader of YAML 1.1 takes for
   the Boolean `false`. It is quoted.
+- **`/health` of a store that waits for its node's download showed the
+  node's first answer for hours.** A node that downloads the chain
+  publishes no block until it has it, and the store asked it again only
+  when one came, so the text stayed at "at block 0 of 0 headers" while the
+  node had thousands. Each request of `/health` now makes the store ask the
+  node once more, while it waits for the download or for the node's index
+  of coin statistics, and is answered with what the node says then. The
+  requests share one call at a time, and no clock asks (`askAgain` of
+  `Haskoin.Store.Prepare`).
+- **`/health` called the first check of the store's chain an alarm.** Just
+  after the download, while the store looks where the node's files hold its
+  blocks, it said "The store no longer follows the node's chain: its
+  follower has stopped...", the words for a real stop. It now says "The
+  store is not following its node yet: it is checking where the node's
+  files hold the blocks of its chain, at block 500 of 4583. It is a step of
+  every start..." and keeps the alarm for a stop (`nodeCheckOf` of
+  `Haskoin.Store.Web.Health`).
+- **The journal showed every line of the store as one priority.** Standard
+  error carries no level, so `journalctl -p warning` listed the store's
+  information lines (in the pod, as errors). Under systemd or Podman, with
+  the output not a terminal, each line now begins with its priority mark
+  (`<7>` debug, `<6>` information, `<4>` warning, `<3>` error), which the
+  journal reads and strips: `journalctl -p warning` shows only warnings and
+  errors, for the units of a package and for the pod alike
+  (`journalOutput`, `priorityMark` of `Haskoin.Store.Log`). A terminal or a
+  file gets the plain line.
 
 ## [2.2.0] - 2026-12-03
 

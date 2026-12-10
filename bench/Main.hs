@@ -250,6 +250,7 @@ alwaysWell heard =
     { node =
         return
           NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, embedded = False, reorganising = False},
+      checking = return Nothing,
       mempool =
         return MirrorHealth {dirty = False, known = 0, held = 0, synced = True, primed = True, refilling = False},
       pending = return 0,
@@ -316,7 +317,7 @@ storeConfig net dir redis logger cache =
     }
 
 quiet :: Logger
-quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 webConfig :: Store -> Int -> WebConfig
 webConfig store port =

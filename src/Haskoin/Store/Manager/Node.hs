@@ -352,7 +352,10 @@ anyM f = \case
 --
 -- The follower's stop goes into @stop@ in the follower's own words, one
 -- sentence for an operator: @following@ of the @node@ section is then
--- false, and @\/health@ fails with that reason. The rule of the keeper's
+-- false, and @\/health@ fails with that reason. The first check of the
+-- store's chain is not a stop: it is in @stop@ too, so that @following@
+-- is false, and 'checking' lets @\/health@ say it in its own words
+-- ("Haskoin.Store.Web.Health"). The rule of the keeper's
 -- next block that makes a member of a fleet unwell fails the check of the
 -- fleet instead ("Haskoin.Store.Web.Health").
 followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
@@ -369,6 +372,7 @@ followHealth lk mirror follower =
         let stop = maybe checking Just stopped
         reorganising <- followerReorganising follower
         return NodeHealth {rpc, zmq, synced, stop, reorganising},
+      checking = followerChecking follower,
       mempool = maybe (return unmirrored) runnerHealth mirror,
       pending = maybe (return 0) runnerPending mirror,
       asked = nodeAsked lk,
