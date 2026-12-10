@@ -990,9 +990,12 @@ package, which run it), the installer adds these rules, each with a
 comment, and prints one line that says what it added:
 
 ```sh
-sudo ufw route allow in on haskoin-store comment haskoin-store-pod                                       # the pods out
-sudo ufw route allow out on haskoin-store proto tcp to any port 3000 comment haskoin-store-pod-api       # the store's port
-sudo ufw route allow out on haskoin-store proto tcp to any port 8333 comment haskoin-store-pod-btc       # each public network's peers' port
+# the pods out
+sudo ufw route allow in on haskoin-store comment haskoin-store-pod
+# the store's port, inside the pod
+sudo ufw route allow out on haskoin-store to any port 3000 proto tcp comment haskoin-store-pod-api
+# the peers' port of each public network (here btc)
+sudo ufw route allow out on haskoin-store to any port 8333 proto tcp comment haskoin-store-pod-btc
 ```
 
 The ports are those inside the pods, where netavark's NAT has sent the

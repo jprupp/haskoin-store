@@ -352,7 +352,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   default bridge. With ufw on, `ufw`'s forward policy drops the pods'
   traffic out and the published ports, so the installer adds `ufw route`
   rules for that bridge (`route allow in on haskoin-store`, and `route
-  allow out on haskoin-store proto tcp to any port P` for the store's port
+  allow out on haskoin-store to any port P proto tcp` for the store's port
   and each public network's peers' port), each commented
   `haskoin-store-pod...`, says so in one line, and the uninstaller removes
   them and, with the last pod, the network; the pod packages do the same

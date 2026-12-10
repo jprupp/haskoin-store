@@ -430,6 +430,8 @@ system_networks() {
 #     the networks have, so that its rule is one for all of them. Ports
 #     published on 127.0.0.1 alone (regtest, the node's RPC) are not
 #     forwarded and need none.
+# The rules are written as "ufw show added" prints them (ufw 0.36: "to any
+# port P proto tcp"), so that what is there is told from what is wanted.
 ufw_wanted() {
   local net any_pod=false any_public=false
   for net in "$@"; do
@@ -437,10 +439,10 @@ ufw_wanted() {
     read_network "$net"
     [ "$public" = yes ] || continue
     any_public=true
-    echo "$ufw_comment-$net|route allow out on $network_name proto tcp to any port $peers"
+    echo "$ufw_comment-$net|route allow out on $network_name to any port $peers proto tcp"
   done
   [ "$any_pod" = false ] || echo "$ufw_comment|route allow in on $network_name"
-  [ "$any_public" = false ] || echo "$ufw_comment-api|route allow out on $network_name proto tcp to any port 3000"
+  [ "$any_public" = false ] || echo "$ufw_comment-api|route allow out on $network_name to any port 3000 proto tcp"
 }
 
 # Makes the rules of ufw those of the pods of the networks given: the
@@ -459,8 +461,9 @@ ufw_sync() {
     [ -n "$comment" ] || continue
     if ! grep -qxF "$comment|$rule" <<< "$wanted"; then
       echo "Removing the ufw rule \"$rule\" ($comment)"
+      # ufw's own syntax for a forwarding rule: "ufw route delete allow ..."
       # shellcheck disable=SC2086 # the rule is words of ufw's command
-      ufw --force delete $rule > /dev/null < /dev/null || echo "  ufw could not delete it: remove it by hand (ufw status numbered)" >&2
+      ufw --force route delete ${rule#route } > /dev/null < /dev/null || echo "  ufw could not delete it: remove it by hand (ufw status numbered)" >&2
     fi
   done <<< "$present"
   LC_ALL=C ufw status 2> /dev/null | grep -q '^Status: active' || return 0

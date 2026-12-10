@@ -225,9 +225,9 @@ spec = beforeAll installed $ do
         sort (rulesOf listed)
           `shouldBe` sort
             [ "ufw route allow in on haskoin-store comment 'haskoin-store-pod'",
-              "ufw route allow out on haskoin-store proto tcp to any port 3000 comment 'haskoin-store-pod-api'",
-              "ufw route allow out on haskoin-store proto tcp to any port 8333 comment 'haskoin-store-pod-btc'",
-              "ufw route allow out on haskoin-store proto tcp to any port 8433 comment 'haskoin-store-pod-bch'"
+              "ufw route allow out on haskoin-store to any port 3000 proto tcp comment 'haskoin-store-pod-api'",
+              "ufw route allow out on haskoin-store to any port 8333 proto tcp comment 'haskoin-store-pod-btc'",
+              "ufw route allow out on haskoin-store to any port 8433 proto tcp comment 'haskoin-store-pod-bch'"
             ]
         length (lines out1) `shouldBe` 1
         out1 `shouldSatisfy` ("ufw is on: added the rules" `isPrefixOf`)
@@ -362,7 +362,7 @@ allNetworks =
 -- @containers\/pod\/common.sh@ with it, as the system install does. The
 -- argument is the state of the firewall, @active@ or @inactive@. The
 -- stand-in knows what @ufw_sync@ uses: @status@, @show added@, a rule with a
--- comment (an identical rule is skipped), @--force delete RULE@, which finds
+-- comment (an identical rule is skipped), @--force route delete RULE@ (ufw's syntax for a forwarding rule), which finds
 -- the rule whatever its comment, and @--stub-state STATE@.
 withUfw :: String -> ((String -> IO (ExitCode, String, String)) -> IO a) -> IO a
 withUfw state act = withSystemTempDirectory "ufw" $ \tmp -> do
@@ -377,8 +377,8 @@ withUfw state act = withSystemTempDirectory "ufw" $ \tmp -> do
         "  show) echo \"Added user rules (see 'ufw status' for running firewall):\"",
         "        if [ -s \"$rules\" ]; then cat \"$rules\"; else echo '(None)'; fi; exit 0 ;;",
         "  --stub-state) echo \"$2\" > \"$state\"; exit 0 ;;",
-        "  --force) shift 2",
-        "    grep -v -F -x -e \"$(grep -F -e \"ufw $* comment '\" \"$rules\" | head -n 1)\" \"$rules\" > \"$rules.new\" || true",
+        "  --force) [ \"$2 $3\" = 'route delete' ] || exit 1; shift 3",
+        "    grep -v -F -x -e \"$(grep -F -e \"ufw route $* comment '\" \"$rules\" | head -n 1)\" \"$rules\" > \"$rules.new\" || true",
         "    mv \"$rules.new\" \"$rules\"; exit 0 ;;",
         "esac",
         "comment=${*: -1}; rule=${*:1:$#-2}",
