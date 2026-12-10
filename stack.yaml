@@ -35,13 +35,13 @@ extra-deps:
   - rocksdb-query-0.7.0
   - nqe-0.7.0
   - podman-test-0.1.0
-  # haskoin-core 4.0.0 (branch haskoin-lite), which holds the data types
+  # haskoin-core 4.0.0 (branch health-checking), which holds the data types
   # and the client of the API and the clients of the node's RPC and ZeroMQ,
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
   - github: jprupp/haskoin-core
-    commit: e3e8e97bade5bd6a7680082c5c6f61dabfe26a53
+    commit: cf084288c485f70d2f549be4271d1d45a6d04e69
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases
