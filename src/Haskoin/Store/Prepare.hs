@@ -91,7 +91,7 @@
 -- on a main network, and the figures of its progress would stay those of
 -- the first answer. So a request of @\/health@ is an event too: while the
 -- store waits for the download or for the index, it makes the store ask
--- once more, and answers with what the node says then ('Ask',
+-- once more, and answers with what the node says then ('t:Ask',
 -- 'askAgain'). Requests share the one call that the wait makes at a time.
 --
 -- = What the store says meanwhile
@@ -259,7 +259,7 @@ data Ask = Ask
     done :: !(TVar Int)
   }
 
--- | A new 'Ask', which wants a first call.
+-- | A new 't:Ask', which wants a first call.
 newAsk :: IO Ask
 newAsk = Ask <$> newTVarIO True <*> newTVarIO 0 <*> newTVarIO 0
 
@@ -306,7 +306,7 @@ data PrepareConfig = PrepareConfig
     -- blocks in a shared cache: the table files of a bootstrap are written
     -- with the same options
     cached :: !Bool,
-    -- | the events that ask the node again besides its blocks ('Ask')
+    -- | the events that ask the node again besides its blocks ('t:Ask')
     ask :: !Ask,
     -- | the wait between two calls while the node does not answer
     rpcWait :: !Int,

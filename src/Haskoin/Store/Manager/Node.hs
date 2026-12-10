@@ -354,7 +354,7 @@ anyM f = \case
 -- false, and @\/health@ fails with that reason. The first check of the
 -- store's chain is not a stop: its progress goes into @checking@
 -- ('followerChecking'), so that @following@ is false and haskoin-core's
--- 'nodeCheck' says it in the words of a step of the start. The rule of the keeper's
+-- 'Haskoin.Store.Data.nodeCheck' says it in the words of a step of the start. The rule of the keeper's
 -- next block that makes a member of a fleet unwell fails the check of the
 -- fleet instead ("Haskoin.Store.Web.Health").
 followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> HealthReads

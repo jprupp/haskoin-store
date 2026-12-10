@@ -735,7 +735,7 @@ followerWalkedFrom self = readTVar self.walkedFrom
 -- (@checkChain@). It is the first thing that a store does once its link is
 -- up, before it hears its node's best block, and takes a minute or so on
 -- a main network: @\/health@ says so, in @checking@ of its @node@ section
--- (haskoin-core's 'checkingText'), rather than only that the node's best block is
+-- (haskoin-core's 'Haskoin.Store.Data.checkingText'), rather than only that the node's best block is
 -- not known yet. A check after a new session of the link alone, which
 -- finds the places where they were in a few seconds, is not reported.
 followerChecking :: Follower -> STM (Maybe (Int, Int))
