@@ -13,7 +13,7 @@ systemd; the programs run as the system user haskoin-store. The image is
 in the package: the install needs no build and downloads nothing more. As
 Fedora's packages do, it starts nothing: start the pod with
   sudo systemctl start haskoin-@NET@
-and its store answers on port @API@@WHERE@; the README's "Installing"
+and its store answers on port @API@@WHERE@; docs/installing.md of haskoin-store
 says how to start it at every boot. An upgrade loads the new image while
 the pod runs, then restarts a running pod on it. Removing the package
 removes the pod and keeps its data; to delete the data too, run first

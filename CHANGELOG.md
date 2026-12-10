@@ -100,10 +100,10 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   same on one machine: one Podman pod of Bitcoin Core, Valkey, three
   stores and nginx, all built and configured by Nix, on testnet4 or
   regtest, which `scripts/release-tests fleet-pod` tests.
-- **Three ways to install** (README, "Installing"): the pod, the default
+- **Three ways to install** ([docs/installing.md](docs/installing.md)): the pod, the default
   for nearly everyone; or on the host, on Ubuntu 26.04 or Fedora 45, the
   store built with Stack beside the official releases of both nodes and
-  the distribution's Valkey, with a systemd unit for each. The README's
+  the distribution's Valkey, with a systemd unit for each. The page's
   commands for the host are typed as written in fresh virtual machines of
   both systems by `scripts/release-tests host-vm`. That script is the one
   entry point of every test that a release must pass and GitHub's CI does
@@ -353,8 +353,9 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   Cash), and `haskoin-store-pod-common`. Installing one installs the pod as
   `containers/pod/install --system` does, its units in
   `/usr/share/containers/systemd`; on Debian and Ubuntu it starts, on
-  Fedora it is installed off, as Fedora's services are (`setup --start`
-  adds the start at boot in a drop-in of `/etc`). The package
+  Fedora the package installs it off, as Fedora's services are, and the
+  install script adds the start at boot in a drop-in of `/etc` unless
+  told `--no-start`. The package
   manager's upgrade loads the new image while the old pod runs, then
   restarts a running pod on it; an image that cannot load, or whose store
   cannot open the pod's database, leaves the old pod running and fails the
@@ -363,15 +364,28 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   from a pool that each release lists ([docs/packaging.md](docs/packaging.md),
   "The pod packages"). `scripts/release-tests pod-package-vm` tests them in
   fresh machines.
-- **`containers/pod/setup`**, one script that installs the pod on any Linux,
-  published as `https://packages.haskoin.com/install.sh`
-  (README, "Quick start"): the pod package on the releases that the
-  repositories build for, the pod built from a checkout's source
-  elsewhere (from the exact commit written into the published copy,
-  checked by git), and nothing on NixOS but what to do. It says what it
-  will do before it acts, asks only on a terminal, and `--uninstall` is
-  the way back.
-- **Packages of Debian, Ubuntu and Fedora** (README, "From a package"),
+- **One command installs it**: `curl -fsSL
+  https://packages.haskoin.com/install.sh | bash`, the README's whole
+  "Installing" ([docs/installing.md](docs/installing.md), "The script").
+  The script, `containers/pod/setup`, installs the pod of Bitcoin the best
+  way the machine allows: the pod package on the releases that the
+  repositories build for, the pod built from the source of its release
+  elsewhere (the exact commit written into the published copy, checked by
+  git), and nothing on NixOS but what to do. It finds an installation
+  already there and offers to upgrade or remove it (`--upgrade`,
+  `--uninstall`). Before an install it compares the room that the chains
+  need, measured on 10 December 2026, with the free space where the data
+  goes. On a terminal it asks, with the command line's answers as the
+  defaults: the pod or the native packages (`--native`), the networks,
+  and whether to start the services (`--no-start`); `--yes`, or no
+  terminal, asks nothing. The services start now and at boot by default,
+  on Fedora too. It is made
+  to be piped into bash: everything runs from one function called by the
+  last line, so a download cut short runs nothing, and it asks on
+  `/dev/tty`, never reading the rest of the script as an answer.
+  `--dry-run` says what it would do. Its signature, `install.sh.asc`, is
+  published beside it for those who check it first.
+- **Packages of Debian, Ubuntu and Fedora** ([docs/installing.md](docs/installing.md), "From a package"),
   without containers: signed APT repositories for Debian 13 (stable),
   testing and unstable and Ubuntu 26.04 and 26.10, and a signed DNF
   repository for Fedora 45, at `packages.haskoin.com`. `haskoin-store`
@@ -482,7 +496,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   units changed, so that the store and its pinned node move at once; a
   failed build changes nothing. Never to an older release.
   `--replace-old-database` lets the store build again a database that it
-  cannot convert (README, "Upgrading"); without it, the installer refuses,
+  cannot convert ([docs/installing.md](docs/installing.md), "Upgrading"); without it, the installer refuses,
   before it changes anything, a store that does not open the database of
   the store installed, by the versions that each image carries as labels
   (from `containers/pod/database`, which `VersionSpec` ties to the code).

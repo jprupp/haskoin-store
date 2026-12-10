@@ -23,10 +23,11 @@ The full test (debian, ubuntu, fedora: the machines of Debian 13, Ubuntu
 26.04 and Fedora 45), in order, each step timed:
 
   1. setup --repository URL btcreg, a copy of containers/pod/setup alone
-     in the machine: on Debian and Ubuntu the pod runs at once; on Fedora
-     it is ready and off (the unit not started, not wanted at boot, the
-     image loaded), and setup again with --start, as it says, starts it now
-     and at every boot. 101 blocks mined: /health 200. Who runs which
+     in the machine, piped into bash as `curl ... | bash` runs it: on
+     Debian and Ubuntu the pod runs at once. On Fedora setup is first told
+     --no-start: the pod is ready and off (the unit not started, not
+     wanted at boot, the image loaded); then setup again, by default,
+     starts it now and at every boot. 101 blocks mined: /health 200. Who runs which
      process is printed: the programs must run as haskoin-store. On
      Fedora, SELinux enforcing and no denial since the boot, after this
      step and each of the next.
@@ -285,8 +286,11 @@ class PodPackageVm:
 
     def install(self):
         start = time.monotonic()
-        # as the README has it: as an ordinary user, setup calling sudo itself
-        self.vm.sh("tester", f"bash in/setup --repository {self.url} {NET}", timeout=1800)
+        # as docs/installing.md has it: as an ordinary user, piped into
+        # bash as from curl, setup calling sudo itself
+        setup = f"cat in/setup | bash -s -- --repository {self.url}"
+        first = f"{setup} --no-start {NET}" if self.dnf else f"{setup} {NET}"
+        self.vm.sh("tester", first, timeout=1800)
         log(f"  setup took {time.monotonic() - start:.0f} s")
         if self.dnf:
             # Fedora: ready, and off: not started, not wanted at boot
@@ -297,10 +301,10 @@ class PodPackageVm:
                 raise RuntimeError(f"on Fedora the pod is {active}, wanted at boot: {wanted}")
             if not self.probe("images").strip():
                 raise RuntimeError("no image loaded")
-            # what setup says: itself again, with --start
-            self.vm.sh("tester", f"bash in/setup --repository {self.url} --start {NET}", timeout=1800)
+            # setup again, by default: started, and wanted at boot
+            self.vm.sh("tester", f"{setup} {NET}", timeout=1800)
             if not self.vm.ok("tester", wants):
-                raise RuntimeError("after --start, the pod is not wanted at boot")
+                raise RuntimeError("after setup without --no-start, the pod is not wanted at boot")
         took = self.until("the node's RPC", 600, "mine", NET, "101")
         log(f"  the node answered {took:.0f} s after")
         self.at_height(101, 600)

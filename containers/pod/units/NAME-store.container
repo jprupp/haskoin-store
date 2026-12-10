@@ -29,7 +29,8 @@ DropCapability=all
 Exec=haskoin-store
 # Only with install --replace-old-database: a database of an older
 # version, which no migration converts, is deleted and built again from
-# the node's files, rather than refused (README, "Upgrading").
+# the node's files, rather than refused (docs/installing.md,
+# "Upgrading").
 @replace@Environment=REPLACE_OLD_DATABASE=true
 
 [Service]

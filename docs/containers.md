@@ -1148,7 +1148,7 @@ each way of running the store cost the clients of its web API? Four
 stores answered the same requests:
 
 - **N**, native: the store compiled with Stack and run outside any
-  container, as in the README's "On the host".
+  container, as in "On the host" of [installing.md](installing.md).
 - **U**, the pod for one user, as `containers/pod/install btcreg` leaves
   it. Rootless Podman: every connection from the machine to the store
   passes through **pasta**, a program that copies the traffic between the

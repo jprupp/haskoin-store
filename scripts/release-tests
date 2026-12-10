@@ -9,12 +9,12 @@ listed here, each test a sub-command that runs alone:
 
     scripts/release-tests list                 every test, what it proves, how long
     scripts/release-tests pins                 the pins of Nix and of Stack agree
-    scripts/release-tests host-vm ubuntu       the README's install on the host, in a VM
+    scripts/release-tests host-vm ubuntu       the install on the host of docs/installing.md, in a VM
     scripts/release-tests suite-vm debian      the whole suite against a distribution's libraries, in a VM
     scripts/release-tests pod-user fedora      the pod for one user, in a VM (scripts/pod-test)
     scripts/release-tests package-build        the packages of HEAD for every target, which the next install
     scripts/release-tests package-install all  the packages from their repository, in containers
-    scripts/release-tests package-vm ubuntu    the README's "From a package", in a VM
+    scripts/release-tests package-vm ubuntu    "From a package" of docs/installing.md, in a VM
     scripts/release-tests package-suite forky  the suite without Podman, in a target's build container
     scripts/release-tests repo-sign            packaging/repo's signatures, install.sh's too, on tiny packages
     scripts/release-tests pod-package-vm ubuntu the pod packages, through containers/pod/setup, in a VM
@@ -118,7 +118,7 @@ TESTS = [
          "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "
          "(scripts/check-mirror.sh longer; needs ghc-9.12.4)"),
     Test("host-vm ubuntu", "run", "25 min",
-         "the README's install on the host of Ubuntu 26.04, typed as written in a fresh machine: the "
+         "the install on the host of docs/installing.md on Ubuntu 26.04, typed as written in a fresh machine: the "
          "store built with Stack, Valkey, both nodes and their units, on regtest; both stores follow "
          "and are healthy, and are back after a reboot"),
     Test("host-vm fedora", "run", "20 min", "the same on Fedora 45"),
@@ -136,7 +136,7 @@ TESTS = [
          "pre-release keeping edited settings, the two nodes swapped, removed and purged "
          "(packaging/in-container/test-install)"),
     Test("package-vm ubuntu", "run", "15 min",
-         "the README's \"From a package\" in a fresh machine of Ubuntu 26.04, the repository served "
+         "\"From a package\" of docs/installing.md in a fresh machine of Ubuntu 26.04, the repository served "
          "from the host: installed with its recommendations, Bitcoin Core then Bitcoin Cash Node on "
          "regtest with their stores followed and healthy, a reboot, a removal (also on fedora, with "
          "SELinux enforcing, and on debian)"),
@@ -154,12 +154,12 @@ TESTS = [
     Test("pod-package-vm ubuntu", "run", "30 min",
          "the pod packages (docs/packaging.md, \"The pod packages\") in a fresh machine of Ubuntu 26.04, "
          "built by packaging/build in three revisions and published by packaging/repo with a throwaway "
-         "key: containers/pod/setup installs haskoin-store-pod-btcreg from the repository, the pod "
+         "key: containers/pod/setup, piped into bash, installs haskoin-store-pod-btcreg from the repository, the pod "
          "healthy with no other step; back after a reboot; upgraded by the package manager to another "
          "image, the data kept, the image loaded before the old pod stopped; removed with its data "
          "kept and installed again; an upgrade whose image cannot load fails and leaves the old pod "
-         "running; setup --uninstall --data leaves nothing (also on debian and fedora, where the pod "
-         "is installed off, as Fedora's packages are)"),
+         "running; setup --uninstall --data leaves nothing (also on debian and fedora, where setup "
+         "--no-start leaves the pod off, as Fedora's packages are, and setup again starts it)"),
     Test("pod-package-vm stonking", "run", "15 min",
          "the short test of the pod packages on the other targets: setup installs the package, "
          "/health 200, setup --uninstall --data leaves nothing (also forky and sid)"),
@@ -494,7 +494,7 @@ def make_parser():
         q.add_argument("--max-jobs", type=int, default=2,
                        help="packages that Nix builds at once in the pod's machine (the installer's 2)")
 
-    q = sub.add_parser("host-vm", help="the README's install on the host, in a fresh virtual machine")
+    q = sub.add_parser("host-vm", help="docs/installing.md's install on the host, in a fresh virtual machine")
     q.add_argument("distro", choices=["ubuntu", "fedora"])
     vm_options(q)
     q.set_defaults(fn=cmd_host_vm)
@@ -530,7 +530,7 @@ def make_parser():
     q.add_argument("targets", nargs="+", help="targets of packaging/targets, or all")
     work_option(q)
     q.set_defaults(fn=cmd_package_install)
-    q = sub.add_parser("package-vm", help="the README's install from a package, in a fresh virtual machine")
+    q = sub.add_parser("package-vm", help="docs/installing.md's install from a package, in a fresh virtual machine")
     q.add_argument("distro", choices=["ubuntu", "fedora", "debian"])
     vm_options(q)
     work_option(q)

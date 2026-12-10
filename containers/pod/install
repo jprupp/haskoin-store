@@ -3,7 +3,8 @@
 # each network's image with Nix, in a container, writes the Quadlet units
 # where systemd finds them, and starts each pod. Nothing installed refers
 # to this checkout, which can be deleted afterwards. Run again, from the
-# same checkout or a newer one, it is the upgrade (README, "Upgrading").
+# same checkout or a newer one, it is the upgrade (docs/installing.md,
+# "Upgrading").
 #
 #   containers/pod/install [--system] [--replace-old-database] [--no-cache] [--host-nix]
 #                          [--nix-option NAME VALUE]... NETWORK...
@@ -280,7 +281,7 @@ if [ -n "$image_file" ]; then
       drop_loaded
       die "the store of release $version cannot open the database of release $installed, and is not" \
         "installed: the pod runs on as it was. Building the database again is a person's decision:" \
-        "README, \"Upgrading\"."
+        "docs/installing.md, \"Upgrading\"."
     fi
   fi
 else
@@ -363,7 +364,7 @@ else
         drop_loaded
         die "the store of release $version cannot open the database of haskoin-${networks[$i]}:" \
           "nothing was changed. If the release's notes say that it must be built again, install with" \
-          "--replace-old-database (README, \"Upgrading\")."
+          "--replace-old-database (docs/installing.md, \"Upgrading\")."
       fi
     done
   fi

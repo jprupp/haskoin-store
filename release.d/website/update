@@ -4,8 +4,8 @@
 # store does, how to run one's own), so what a release changes in it is found
 # by reading, not by a rule: an agent edits it. Everything else is done by
 # this script, so that the agent needs no power: it runs with file tools
-# only, in a folder that holds the page and its sources (the released README
-# and CHANGELOG, and the facts that release.d/website/facts reads from the
+# only, in a folder that holds the page and its sources (the released README,
+# docs/installing.md and CHANGELOG, and the facts that release.d/website/facts reads from the
 # live services), with no shell, no network, and none of the maintainer's
 # settings or connectors.
 #
@@ -167,6 +167,7 @@ mkdir "$room"
 cp "$page" "$room/index.html"
 git -C "$repo" show "$commit:README.md" > "$room/README.md"
 git -C "$repo" show "$commit:CHANGELOG.md" > "$room/CHANGELOG.md"
+git -C "$repo" show "$commit:docs/installing.md" > "$room/installing.md"
 rehearsal=()
 [ "$mode" != draft ] || rehearsal=(--rehearsal)
 git -C "$repo" show "$commit:packaging/targets" > "$work/targets"

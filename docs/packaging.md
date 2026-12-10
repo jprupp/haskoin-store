@@ -2,7 +2,7 @@
 
 The store is installed on Debian, Ubuntu and Fedora from packages of the
 system, which the repositories of `packages.haskoin.com` serve, signed
-(README, "From a package"). This page is for the maintainer: how the
+([installing.md](installing.md), "From a package"). This page is for the maintainer: how the
 packages are built, signed and published, what is in them and why, which
 rules of each distribution they follow, and when they must be built
 again.
@@ -353,7 +353,7 @@ drop-in of the ids of `haskoin-store`,
 
 | When | Debian, Ubuntu | Fedora |
 | --- | --- | --- |
-| Install | the user made (`sysusers`), the image loaded into root's Podman, the drop-in of its ids written; the pod starts at boot (its `[Install]`) and is started now | the same, but the units have no `[Install]`: nothing starts, now or at boot, until the administrator says so (`setup --start`, or the README's drop-in) |
+| Install | the user made (`sysusers`), the image loaded into root's Podman, the drop-in of its ids written; the pod starts at boot (its `[Install]`) and is started now | the same, but the units have no `[Install]`: nothing starts, now or at boot, until the administrator says so (the script, which starts it unless told `--no-start`, or the drop-in of [installing.md](installing.md)) |
 | Upgrade | the new image loaded while the pod runs; then a running pod restarted on it; then the pod started, as debhelper's packages start their services at an upgrade: a pod that was stopped starts, unless it was taken out of the boot or `policy-rc.d` forbids it | the new image loaded, a running pod restarted on it, a stopped one left stopped |
 | Remove | the pod stopped; its containers, image and drop-in of ids removed, the units gone with the package; the volumes kept | the same |
 | Purge (Debian) or the documented command (Fedora) | the volumes of the network and the drop-ins of its units deleted; with the last pod, the user | `sudo /usr/lib/haskoin-store-pod/uninstall --system --data NETWORK`, before `dnf remove`, which takes the common package with it (dnf removes what was installed as a dependency only), the same result |
@@ -374,9 +374,11 @@ What each rule asks, and how it is met:
   other machines (above), and the owner chose what Fedora's users expect:
   off. Fedora's units are written with no `[Install]` (`install --units
   --no-boot`); Fedora's presets cannot enable a Quadlet service, which
-  `systemctl enable` refuses. `containers/pod/setup --start` adds the
-  `[Install]` in a drop-in of `/etc` (`haskoin-NETWORK.pod.d/boot.conf`)
-  and starts the pod. The scriptlets are plain: `%post` runs the
+  `systemctl enable` refuses. `containers/pod/setup`, run by the
+  administrator, adds the `[Install]` in a drop-in of `/etc`
+  (`haskoin-NETWORK.pod.d/boot.conf`) and starts the pod, unless told
+  `--no-start`: the package stays off, and the person who runs the
+  script decides. The scriptlets are plain: `%post` runs the
   installer, `%preun` (at the removal) stops the pod and runs the
   uninstaller, `%postun` reloads systemd, so that Quadlet writes the
   services again from the units that are left.
@@ -447,20 +449,40 @@ says how to move.
 
 ### The script that installs anywhere
 
-`containers/pod/setup NETWORK...` is the one command of the README for
-any Linux. It reads `/etc/os-release`: on a release of
-`packaging/targets` it adds the repository (the key is written in the
-script, the sources or `.repo` file written as the README's commands
-write them) and installs `haskoin-store-pod-NETWORK`; on any other Linux,
-a processor other than x86-64, or with `--direct`, it runs `containers/pod/install` (for the machine as
-root, for the user otherwise); on NixOS it stops, and says where to look.
-`--uninstall` is the way back for each; where no pod is installed, as
-after an install that found no package, `--uninstall
---remove-repository` removes the repository alone, with no source
-fetched. On Fedora that includes the key that dnf imported into rpm's
-keys (`rpmkeys --delete`). It is a script apart from the
-installer: the installer is what the packages' scripts run, and must
-never add repositories nor call a package manager.
+`containers/pod/setup` is the one command of the README for any Linux,
+published as `install.sh` and run as `curl -fsSL
+https://packages.haskoin.com/install.sh | bash`. What a user sees of
+it, its options and its questions, is in
+[installing.md](installing.md), "The script". For the maintainer:
+
+- It reads `/etc/os-release`. On a release of `packaging/targets` it
+  adds the repository (the key is written in the script, the sources or
+  `.repo` file written as the commands of installing.md write them) and
+  installs `haskoin-store-pod-NETWORK`, or with `--native` the native
+  packages. On any other Linux, a processor other than x86-64, or with
+  `--direct`, it runs `containers/pod/install`. On NixOS it stops, and
+  says where to look.
+- It finds what is installed (the packages by `dpkg-query` or `rpm`, the
+  pods of a checkout by their units), and offers to upgrade or remove
+  it. `--uninstall` is the way back for each way; where nothing is
+  installed, `--uninstall --remove-repository` removes the repository
+  alone, with no source fetched. On Fedora that includes the key that
+  dnf imported into rpm's keys (`rpmkeys --delete`).
+- Before an install, it compares the room that the networks need with
+  the free space where the data goes. The figures are a table in the
+  script, measured on the owner's server; move them when a release
+  finds the chains much larger.
+- It is made to be piped into bash: every command is in `main`, called
+  by the last line, so a download cut short runs nothing; its questions
+  read `/dev/tty`, and its commands get the terminal or nothing as their
+  input, never the rest of the script. `QuadletSpec` pipes it into bash
+  cut at three places, and checks that nothing runs, and that each way is
+  taken on its systems (`--dry-run`, with `HASKOIN_SETUP_OS_RELEASE` and
+  `HASKOIN_SETUP_MACHINE`).
+
+It is a script apart from the installer: the installer is what the
+packages' scripts run, and must never add repositories nor call a
+package manager.
 
 Fetched alone, outside a checkout, its direct way needs the source of
 its release: it fetches, with git, the commit written in its line
@@ -478,16 +500,19 @@ The stamped copy is published as `install.sh`, at
 of the script's header; on the server, `/srv/packages/install.sh`, plain
 text, cached 5 minutes), at each release, last, after the repositories
 and the packages that it installs, so that it never names a package that
-is not there yet. It is a script that
-people run as root after reading it: it never pipes a download into a
-shell.
+is not there yet. People pipe it into bash, so it is the one file of a
+release that nothing checks before it runs: hence its signature, for
+those who download it first, and the address of the README, which
+must keep serving the script of the newest release. It never pipes a
+download into a shell itself: what it fetches is checked by git or by
+the package manager.
 
 **Its signature.** Beside it, `install.sh.asc` is its detached, armored
 OpenPGP signature, by the key that signs the repositories
 ([The repositories](#the-repositories)). Hashes alone would say only
 that a download is whole; a signature also says who wrote it, if the
-reader checks the key's fingerprint against the README on GitHub
-(README, "Quick start", says why the key fetched from the server proves
+reader checks the key's fingerprint against the page on GitHub
+([installing.md](installing.md), "Reading and checking it first", says why the key fetched from the server proves
 nothing alone). It is made where the key is already handled:
 `packaging/repo --install-script FILE` copies the stamped file into its
 output as `install.sh` and signs it in a container, with the key

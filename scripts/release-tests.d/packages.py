@@ -5,8 +5,8 @@ package-install TARGET...   in a fresh container of each target's image: the
                             installed, upgraded, swapped and removed
                             (packaging/in-container/test-install)
 package-vm DISTRO           in a fresh virtual machine of Debian 13, Ubuntu
-                            26.04 or Fedora 45: the README's "From a
-                            package", then both nodes on regtest with their
+                            26.04 or Fedora 45: "From a package" of
+                            docs/installing.md, then both nodes on regtest with their
                             stores, a reboot, and the life cycle of the
                             packages
 repo-sign                   packaging/repo alone, on packages of a few bytes
@@ -425,15 +425,15 @@ class PackageVm:
         return f"http://10.0.2.2:{self.server.server_address[1]}"
 
     def readme_blocks(self, url):
-        readme = (self.repo / "README.md").read_text()
-        start = readme.index("### From a package")
-        end = readme.index("\n### ", start + 1)
+        readme = (self.repo / "docs/installing.md").read_text()
+        start = readme.index("## From a package")
+        end = readme.index("\n## ", start + 1)
         blocks = [body.replace(PUBLISHED, url) for systems, body in MARK.findall(readme[start:end])
                   if self.key_name in systems.split() or "all" in systems.split()]
         if not blocks:
-            raise RuntimeError(f"the README marks no block of From a package for {self.key_name}")
-        # the README's last block enables the units of mainnet: the test
-        # runs regtest, whose instance it makes itself (README, "Another
+            raise RuntimeError(f"docs/installing.md marks no block of From a package for {self.key_name}")
+        # the page's last block enables the units of mainnet: the test
+        # runs regtest, whose instance it makes itself (docs/installing.md, "Another
         # network")
         return [b for b in blocks if "systemctl enable" not in b]
 
@@ -460,7 +460,7 @@ class PackageVm:
         self.vm.sh("tester", f"sudo systemctl enable {unit} && sudo systemctl restart {unit}")
 
     def regtest(self, node):
-        """The README's "Another network" for regtest: the node's settings
+        """The page's "Another network" for regtest: the node's settings
         on regtest, and an instance of the store for it."""
         n = NODES[node]
         self.vm.sh("tester", "\n".join([

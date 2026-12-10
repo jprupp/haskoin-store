@@ -27,9 +27,10 @@ import Data.Char (isDigit, isSpace)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub, sort, (\\))
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import System.Directory (doesDirectoryExist, listDirectory)
+import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import System.Process (readProcessWithExitCode)
+import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode, readProcessWithExitCode)
 import Test.Hspec
 
 spec :: Spec
@@ -133,21 +134,47 @@ spec = beforeAll installed $ do
           block = takeWhile (not . (end `isPrefixOf`)) . dropWhile (/= begin)
           embedded = block [if "key='" `isPrefixOf` l then drop 5 l else l | l <- setup]
       embedded `shouldBe` block asc
-    it "names the key's fingerprint as the README does" $ \_ -> do
+    it "names the key's fingerprint as docs/installing.md does" $ \_ -> do
       setup <- lines <$> readFile "containers/pod/setup"
-      readme <- lines <$> readFile "README.md"
+      readme <- lines <$> readFile "docs/installing.md"
       let written = [drop 1 (dropWhile (/= '=') l) | l <- setup, "key_fingerprint=" `isPrefixOf` l]
-          -- the README's line "has the fingerprint `41C5 ... 65D7`", without spaces
+          -- the page's line "has the fingerprint `41C5 ... 65D7`", without spaces
           shown =
             [ filter (not . isSpace) (takeWhile (/= '`') (drop 1 (dropWhile (/= '`') l)))
-            | l <- readme
-            , "has the fingerprint `" `isPrefixOf` l
+            | l <- readme,
+              "has the fingerprint `" `isPrefixOf` l
             ]
       written `shouldBe` shown
     it "knows the networks of containers/pod/networks" $ \_ -> do
       setup <- lines <$> readFile "containers/pod/setup"
       let known = [drop 1 (dropWhile (/= '=') l) | l <- setup, "networks_known=" `isPrefixOf` l]
       map (words . filter (/= '\'')) known `shouldBe` [map (.name) allNetworks]
+  describe "containers/pod/setup, piped into bash as from curl" $ do
+    it "runs nothing of a download cut short, wherever it is cut" $ \_ -> do
+      script <- readFile "containers/pod/setup"
+      let ls = lines script
+          -- each cut: before the last line, in the middle, after the key
+          cuts = [length ls - 1, length ls `div` 2, length (takeWhile (not . ("key='" `isPrefixOf`)) ls) + 3]
+      forM_ cuts $ \n -> do
+        (_, out, _) <- piped (unlines (take n ls)) [] ["--help"]
+        (n, out) `shouldBe` (n, "")
+    it "prints its help, which names every option that it takes" $ \_ -> do
+      (code, out, _) <- piped' ["--help"]
+      code `shouldBe` ExitSuccess
+      forM_ ["--interactive", "--yes", "--no-start", "--native", "--direct", "--system", "--upgrade", "--uninstall"] $
+        \o -> (o, o `isInfixOf` out) `shouldBe` (o, True)
+    it "takes the way of each machine, and says it" $ \_ ->
+      forM_ ways $ \(os, machine, args, code, expected) ->
+        withSystemTempDirectory "setup" $ \tmp -> do
+          writeFile (tmp </> "os-release") os
+          script <- readFile "containers/pod/setup"
+          let env =
+                [ ("HOME", tmp),
+                  ("HASKOIN_SETUP_OS_RELEASE", tmp </> "os-release"),
+                  ("HASKOIN_SETUP_MACHINE", machine)
+                ]
+          (got, out, err) <- piped script env ("--dry-run" : args)
+          (os, args, got, expected `isInfixOf` (out <> err)) `shouldBe` (os, args, code, True)
   describe "The units of a pod package" $
     it "are a system install's without the drop-in of the ids, and on Fedora without [Install]" $ \us ->
       forM_ allNetworks $ \n -> do
@@ -169,9 +196,9 @@ spec = beforeAll installed $ do
           names p =
             concat
               [ map ((s <> " ") <>) (values s k u)
-                | (_, text) <- p.files,
-                  let u = entries text,
-                  (s, k) <- [("Pod", "PodName"), ("Container", "ContainerName"), ("Volume", "VolumeName")]
+              | (_, text) <- p.files,
+                let u = entries text,
+                (s, k) <- [("Pod", "PodName"), ("Container", "ContainerName"), ("Volume", "VolumeName")]
               ]
       length ps `shouldBe` length allNetworks
       sort hostPorts `shouldBe` nub (sort hostPorts)
@@ -261,6 +288,51 @@ allNetworks =
     Network "bchreg" bitcoinCash "-regtest"
   ]
 
+-- | Runs a script piped into bash, as @curl ... | bash -s -- ARGS@ runs
+-- it: with the environment of the tests and @ENV@ over it, and no terminal.
+piped :: String -> [(String, String)] -> [String] -> IO (ExitCode, String, String)
+piped script extra args = do
+  base <- getEnvironment
+  let env = extra <> [kv | kv@(k, _) <- base, k `notElem` map fst extra]
+  readCreateProcessWithExitCode ((proc "bash" ("-s" : "--" : args)) {env = Just env}) script
+
+-- | The script of the repository, piped.
+piped' :: [String] -> IO (ExitCode, String, String)
+piped' args = readFile "containers/pod/setup" >>= \s -> piped s [] args
+
+-- | Each way of the script, and its edges: a system and release that the
+-- packages are built for, one that they are not, another family, another
+-- processor, NixOS, and the native packages asked for where they exist
+-- and where they do not; with the exit code and a line of what it says.
+ways :: [(String, String, [String], ExitCode, String)]
+ways =
+  [ (ubuntu "resolute", "x86_64", [], ExitSuccess, "apt-get install haskoin-store-pod-btc;"),
+    ( ubuntu "resolute",
+      "x86_64",
+      ["btc", "bch"],
+      ExitSuccess,
+      "apt-get install haskoin-store-pod-btc haskoin-store-pod-bch;"
+    ),
+    (fedora, "x86_64", ["--no-start"], ExitSuccess, "start nothing, now or at boot"),
+    ( fedora,
+      "x86_64",
+      ["--native", "bch"],
+      ExitSuccess,
+      "install haskoin-store, haskoin-bitcoin-cash-node and valkey"
+    ),
+    (fedora, "x86_64", ["--native", "btc", "bch"], ExitFailure 1, "the native packages run one node"),
+    (ubuntu "resolute", "x86_64", ["--direct"], ExitSuccess, "fetch the source of haskoin-store"),
+    (ubuntu "noble", "x86_64", [], ExitSuccess, "build for none of its release"),
+    (ubuntu "resolute", "aarch64", [], ExitSuccess, "build for x86-64 alone"),
+    ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", [], ExitSuccess, "Debian, Ubuntu and Fedora alone"),
+    ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", ["--native"], ExitFailure 1, "No native packages here"),
+    ("ID=nixos\nPRETTY_NAME=NixOS\n", "x86_64", [], ExitFailure 1, "services.haskoin-store-pod.networks.btc"),
+    (fedora, "x86_64", ["doge"], ExitFailure 1, "no network doge")
+  ]
+  where
+    ubuntu r = "ID=ubuntu\nPRETTY_NAME=Ubuntu\nVERSION_ID=26.04\nVERSION_CODENAME=" <> r <> "\n"
+    fedora = "ID=fedora\nPRETTY_NAME=Fedora\nVERSION_ID=45\n"
+
 -- | The units that the installer wrote, in each mode: their names and
 -- their text; a file of a drop-in folder by its path in the unit folder.
 type Installed = [(Mode, [(FilePath, String)])]
@@ -303,9 +375,9 @@ podName p = "haskoin-" <> p.net.name
 filesOf :: Mode -> Network -> Installed -> [(FilePath, String)]
 filesOf m n us =
   [ (f, t)
-    | Just files <- [lookup m us],
-      (f, t) <- files,
-      any (`isPrefixOf` f) ["haskoin-" <> n.name <> ".", "haskoin-" <> n.name <> "-"]
+  | Just files <- [lookup m us],
+    (f, t) <- files,
+    any (`isPrefixOf` f) ["haskoin-" <> n.name <> ".", "haskoin-" <> n.name <> "-"]
   ]
 
 podsOf :: Mode -> Installed -> [Pod]
@@ -327,9 +399,9 @@ label p = show p.mode <> " " <> p.net.name
 containers :: Installed -> [(String, [Entry])]
 containers us =
   [ (show m <> " " <> f, entries t)
-    | (m, files) <- us,
-      (f, t) <- files,
-      ".container" `isSuffixOf` f
+  | (m, files) <- us,
+    (f, t) <- files,
+    ".container" `isSuffixOf` f
   ]
 
 -- | The node's Exec, its words.

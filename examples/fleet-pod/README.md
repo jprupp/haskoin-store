@@ -12,7 +12,7 @@ servers is in [docs/fleet.md](../../docs/fleet.md).
 A **fleet** is several stores of one network that share one Redis or
 Valkey: they agree there on the block that they answer from and on the
 mempool, so that the same request gets the same answer from any of them
-([README, "A fleet"](../../README.md#a-fleet); the design is in
+([docs/installing.md, "A fleet"](../../docs/installing.md#a-fleet); the design is in
 [docs/one-fleet.md](../../docs/one-fleet.md)).
 
 ## Running it
@@ -84,7 +84,7 @@ install calls the pod's builder and its other functions
 example's scripts share.
 
 The three stores share the node as the stores of one machine do
-([README, "Sharing one node"](../../README.md#sharing-one-node)): each
+([docs/installing.md, "Sharing one node"](../../docs/installing.md#sharing-one-node)): each
 mounts the node's data folder read only, where it finds the node's
 cookie, its RPC and its block files, and reads the blocks in place. Each
 store builds its own database from them, at the same time.

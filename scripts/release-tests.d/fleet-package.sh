@@ -30,7 +30,7 @@ install -D -m 0644 "$files/haskoin-store.tmpfiles" /usr/lib/tmpfiles.d/haskoin-s
 install -D -m 0644 "$files/haskoin-store@.service" /usr/lib/systemd/system/haskoin-store@.service
 systemd-sysusers haskoin-store.conf
 systemd-tmpfiles --create haskoin-store.conf
-# the network of the test, as the README's "Another network" makes it
+# the network of the test, as "Another network" of docs/installing.md makes it
 install -d -o bitcoin -g bitcoin -m 0750 "/var/lib/haskoin/$net" "/var/lib/haskoin/$net/.bitcoin"
 ln -sfn /etc/bitcoin/bitcoin.conf "/var/lib/haskoin/$net/.bitcoin/bitcoin.conf"
 install -d "/etc/haskoin-store/$net"

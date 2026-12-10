@@ -7,7 +7,7 @@ packages that name every input by its hash; one static file that runs on
 any Linux; and the whole test suite of a commit, built from GitHub and run
 on a machine with no checkout. This page is for those who change the flake
 or build with it. A user installs the store with the pod, or builds it
-with Stack on the host (README, "Installing"); on NixOS, the pod is a
+with Stack on the host ([installing.md](installing.md)); on NixOS, the pod is a
 module of the flake ([nixos.md](nixos.md)). Nix alone, without the pod,
 is not a way to install it.
 

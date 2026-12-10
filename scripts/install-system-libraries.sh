@@ -3,8 +3,8 @@
 # the distribution packages it: RocksDB, libsecp256k1 and zlib, with
 # pkg-config to find them, and what the GHC that Stack downloads needs (a C
 # compiler, GMP, libffi, ncurses). It knows Ubuntu and Debian (apt) and
-# Fedora (dnf), and runs the package manager with sudo. The README's
-# "Installing" calls it; CI installs the same libraries through the shared
+# Fedora (dnf), and runs the package manager with sudo. "On the host"
+# of docs/installing.md calls it; CI installs the same libraries through the shared
 # workflow of jprupp/tools.
 set -euo pipefail
 

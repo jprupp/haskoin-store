@@ -1,81 +1,32 @@
 #!/usr/bin/env bash
-# Installs the Podman pod of haskoin-store for one or more networks, on any
-# Linux, the best way that the machine allows (README, "Installing"):
+# Installs haskoin-store on any Linux, the best way that the machine allows,
+# and finds an installation already there, to upgrade or remove it. It is
+# published, stamped with its release's commit, at
+# https://packages.haskoin.com/install.sh, made to be run straight from the
+# download:
 #
-#   setup [--yes] [--start] [--direct] [--repository URL] NETWORK... [-- INSTALL-OPTION...]
-#   setup --uninstall [--yes] [--data] [--remove-repository] [--repository URL] NETWORK...
-#   setup --stamp FILE
+#   curl -fsSL https://packages.haskoin.com/install.sh | bash
 #
-# Published, stamped with its release's commit, at
-# https://packages.haskoin.com/install.sh, where `bash install.sh btc` is
-# `setup btc` (docs/packaging.md, "Publishing the script").
-#
-# NETWORK is btc, bch, btctest4, bchtest4, btcreg or bchreg.
-#
-# It reads /etc/os-release, then takes one of three ways:
-#
-#   1. Debian, Ubuntu or Fedora, in a release that the repositories of
-#      packages.haskoin.com build for: it adds that repository to the
-#      package manager, with the key written below, and installs the
-#      package haskoin-store-pod-NETWORK of each network. From then on the
-#      package manager upgrades the pods with the rest of the system. On
-#      Debian and Ubuntu the pod starts at once, and at every boot, as a
-#      package's service does there; on Fedora, as Fedora's packages do, it
-#      is installed and left off, and this prints the commands that start
-#      it now and at every boot, or runs them with --start.
-#   2. NixOS: it says what to do (the module of the flake, docs/nixos.md),
-#      and does nothing.
-#   3. Any other Linux, an older release of the three, a processor other
-#      than x86-64 (ARM: allowed, untested), or --direct: the pod
-#      of containers/pod/install, built on the machine with Nix in a
-#      container: for the machine (--system) when run as root (with sudo,
-#      from an account that builds the image), for the user who runs it
-#      otherwise. From a checkout it runs the checkout's
-#      installer; a copy fetched alone first fetches the source of its
-#      release with git, by the exact commit written into it when it was
-#      published, and checks that commit. Upgrades are then by hand
-#      (README, "Upgrading").
-#
-# Before it changes anything it says what it will do, and, when its input
-# is a terminal, asks; --yes, or no terminal, goes on without asking. It
-# never runs a downloaded script: what it downloads is the source of its
-# release (git checks it against the commit) or, through the package
-# manager, packages that the repository's key signs.
-#
-#   --yes                 ask nothing
-#   --start               on Fedora, start each pod after the install, and
-#                         at every boot: a drop-in boot.conf with the
-#                         [Install] of the pod's unit, in
-#                         /etc/containers/systemd/haskoin-NETWORK.pod.d/
-#   --direct              take the third way even where a package exists
-#   --repository URL      the repositories at URL, with the key of
-#                         URL/keys/haskoin-store.asc, in place of
-#                         packages.haskoin.com and the key written below:
-#                         for a test, or a mirror of one's own
-#   --uninstall           the way back: the package removed (purged with
-#                         --data on Debian and Ubuntu), or for the third
-#                         way containers/pod/uninstall; the data stays
-#                         unless --data
-#   --data                with --uninstall, delete the pods' data too
-#   --remove-repository   with --uninstall, remove the repository and its
-#                         key from the package manager too
-#   -- INSTALL-OPTION...  for the third way, options of
-#                         containers/pod/install, such as --nix-option
-#                         max-jobs 1 on a small machine
-#   --stamp FILE          for a maintainer, from a checkout with nothing
-#                         uncommitted: write FILE, the copy to publish as
-#                         install.sh, with the commit of HEAD written in
+# `setup --help` lists its options; docs/installing.md says how it works and
+# why. Everything below runs inside main, called by the last line: bash
+# reads a script from a pipe as it arrives, so a download cut short runs
+# nothing, and no command run by the script can read the rest of it from
+# its standard input.
 set -euo pipefail
 
-# The commit of haskoin-store whose source the third way installs when this
-# file runs alone, outside a checkout. The published copy has it written in
-# by `containers/pod/setup --stamp FILE` (docs/packaging.md, "Publishing the script").
+# Only constants up here: they run as they arrive, and change nothing.
+# Haskoin.Store.QuadletSpec reads some of them at the start of a line.
+
+# The commit of haskoin-store whose source the pod built on the machine
+# comes from when this file runs alone, outside a checkout. The published
+# copy has it written in by `setup --stamp FILE` (docs/packaging.md,
+# "Publishing the script").
 release_commit=@COMMIT@
 source_url=https://github.com/jprupp/haskoin-store.git
 
 # The repositories, and the key that signs them (packaging/haskoin-store.asc,
 # fingerprint 41C5 E633 E172 F5F2 BB14 0A42 1220 3B59 9D72 65D7).
-repository=https://packages.haskoin.com
+default_repository=https://packages.haskoin.com
 key_fingerprint=41C5E633E172F5F2BB140A4212203B599D7265D7
 key='-----BEGIN PGP PUBLIC KEY BLOCK-----
 
@@ -104,144 +55,366 @@ fedora 45
 '
 networks_known='btc bch btctest4 bchtest4 btcreg bchreg'
 
-prog=setup
+# Room on the disk, in GB (10^9 bytes), for each network: the node's data
+# folder (blocks, undo data, coins, the index of coin statistics; no
+# txindex, as the pod's and the packages' nodes run) and the store's
+# database at the peak of its first build, each with a tenth more. Measured
+# on 10 December 2026, Bitcoin at block 979,538 and Bitcoin Cash at 981,144
+# (docs/installing.md, "Room on the disk"). The testnets' peaks are their
+# final databases times 1.7, the ratio of the main networks; regtest is a
+# chain of this machine, as large as one mines it.
+#
+# network   node  store
+room='
+btc         1004  626
+bch         280   172
+btctest4    17    9
+bchtest4    1     1
+btcreg      1     1
+bchreg      1     1
+'
+# Nix's store, the volume haskoin-nix, for a pod built on the machine: about
+# 11 GB after a build compiled from source, less from the binary cache.
+nix_room=12
+
+usage() {
+  cat << 'EOF'
+Installs haskoin-store: the Podman pod of the node, Valkey and the store, or
+the native packages, for one or more networks. On a terminal it asks: what
+to do with an installation that it finds (upgrade or remove it), the pod or
+the native packages, the networks, whether to start the services; the
+command line gives the default answers. Without a terminal, or with --yes,
+it asks nothing, and installs the pod of Bitcoin (or the networks named) the
+best way that this machine allows.
+
+  install.sh [OPTION...] [NETWORK...] [-- INSTALL-OPTION...]
+  install.sh --upgrade [-- INSTALL-OPTION...]
+  install.sh --uninstall [--data] [--remove-repository] [NETWORK...]
+  install.sh --interactive
+
+NETWORK is btc (the default), bch, btctest4, bchtest4, btcreg or bchreg.
+
+The ways, chosen by the machine (/etc/os-release and the processor):
+
+  the pod package     Debian 13, testing, unstable, Ubuntu 26.04, 26.10 or
+                      Fedora 45, on x86-64: the repository of
+                      packages.haskoin.com and its key, then the package
+                      haskoin-store-pod-NETWORK; the package manager
+                      upgrades it with the rest of the system
+  the pod, built here any other Linux, an older release, ARM (allowed,
+                      untested), or --direct: the source of the release
+                      fetched with git at the commit written in this file,
+                      checked, and the pod built with Nix in a container
+                      (containers/pod/install); upgraded by this script
+  the native packages --native, on the releases of the pod package: the
+                      store, its node and Valkey as services of the machine,
+                      one network
+  NixOS               nothing: it prints the lines of the system's
+                      configuration that install the pod
+
+Options:
+
+  --yes, -y           ask nothing: take what the command line says, with
+                      the defaults for the rest
+  --interactive, -i   ask, as on a terminal it does anyway; refuse to run
+                      without one
+  --no-start          install, and start nothing, now or at boot
+  --start             start the services now and at every boot (the default)
+  --native            the native packages, not the pod
+  --direct            the pod built here, even where a package exists
+  --system            with the pod built here, run as an ordinary user: the
+                      pod of the whole machine, through sudo, not your own
+  --repository URL    the repositories at URL, with the key of
+                      URL/keys/haskoin-store.asc, in place of
+                      packages.haskoin.com and the key written in: for a
+                      test, or a mirror of one's own
+  --dry-run           say what it would do, and the room on the disk; change
+                      nothing, run no sudo
+  --upgrade           upgrade every installation found, without asking which:
+                      packages by the package manager, pods built here by
+                      building this release
+  --uninstall         remove the installations of the networks named, or of
+                      every network found; the data stays unless --data
+  --data              with --uninstall, delete the chain and the database
+                      too (of the native packages: the stores' databases,
+                      not the node's data folder)
+  --remove-repository with --uninstall, remove the repository and its key
+                      from the package manager too
+  -- INSTALL-OPTION...
+                      for the pod built here, options of
+                      containers/pod/install, such as --nix-option max-jobs 1
+                      on a small machine
+  --stamp FILE        for a maintainer, from a checkout with nothing
+                      uncommitted: write FILE, the copy to publish as
+                      install.sh, with the commit of HEAD written in
+  --help, -h          this text
+
+Before it changes anything, it says what it will do, and the room that the
+chain needs on the disk against the room there is, and asks once more. It
+asks on the terminal, /dev/tty, so it asks when piped from curl too. It never runs a downloaded script: what it
+downloads is the source of its release, which git checks against the
+commit, or packages that the repository's key signs.
+
+For tests: HASKOIN_SETUP_OS_RELEASE names a file read in place of
+/etc/os-release, and HASKOIN_SETUP_MACHINE a processor in place of uname -m.
+
+docs/installing.md of haskoin-store says all of this at length.
+EOF
+}
+
+say() { printf '%s\n' "$*"; }
 die() {
-  echo "$prog: $*" >&2
+  printf 'install.sh: %s\n' "$*" >&2
   exit 1
 }
-usage() {
-  sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
-}
 
-yes=false
-start=false
-direct=false
-uninstall=false
-data=false
-remove_repository=false
-stamp=""
-own_repository=false
-networks=()
-install_options=()
-while [ $# -gt 0 ]; do
-  case $1 in
-    --) shift; install_options=("$@"); break ;;
-    --yes) yes=true; shift ;;
-    --start) start=true; shift ;;
-    --direct) direct=true; shift ;;
-    --uninstall) uninstall=true; shift ;;
-    --data) data=true; shift ;;
-    --remove-repository) remove_repository=true; shift ;;
-    --repository)
-      [ $# -ge 2 ] || die "--repository takes a url"
-      repository=${2%/}
-      own_repository=true
-      shift 2
-      ;;
-    --stamp)
-      [ $# -ge 2 ] || die "--stamp takes a file"
-      stamp=$2
-      shift 2
-      ;;
-    -h|--help) usage; exit 0 ;;
-    -*) die "unknown option $1 (see --help)" ;;
-    *) networks+=("$1"); shift ;;
-  esac
-done
+# ---- the terminal ---------------------------------------------------------
 
-# The maintainer's step of a release: the published copy, with the commit
-# of HEAD written in, from a checkout with nothing left uncommitted.
-if [ -n "$stamp" ]; then
-  here=$(cd "$(dirname "$0")" && pwd)
-  [ -z "$(git -C "$here" status --porcelain --untracked-files=no)" ] || die "commit everything first"
-  commit=$(git -C "$here" rev-parse HEAD)
-  sed "s/^release_commit=.*/release_commit=$commit/" "$0" > "$stamp"
-  chmod 755 "$stamp"
-  echo "$stamp: release_commit=$commit"
-  exit 0
-fi
-
-[ ${#networks[@]} -gt 0 ] || die "name at least one network: $networks_known (see --help)"
-for net in "${networks[@]}"; do
-  case " $networks_known " in
-    *" $net "*) ;;
-    *) die "no network $net: choose among $networks_known" ;;
-  esac
-done
-
-# Root, or sudo for the commands that need it.
-if [ "$(id -u)" -eq 0 ]; then
-  as_root=()
-else
-  command -v sudo > /dev/null || die "run it as root, or install sudo"
-  as_root=(sudo)
-fi
-
-# Asks before a change, unless --yes or no terminal.
-confirm() {
-  echo
-  if [ "$yes" = false ] && [ -t 0 ]; then
-    read -r -p "Go on? [y/N] " answer
-    case $answer in
-      y|Y|yes) ;;
-      *) die "nothing was changed" ;;
-    esac
+# The questions go to the terminal on file descriptor 3, read and written:
+# piped from curl, the standard input is the script itself, never the user.
+tty=false
+open_tty() {
+  if [ "$yes" = false ] && (exec 3<> /dev/tty) 2> /dev/null; then
+    exec 3<> /dev/tty
+    tty=true
   fi
 }
 
-# The machine: family and release, and the way.
-[ -r /etc/os-release ] || die "no /etc/os-release: which Linux is this?"
-# (the machine's file, read where the script runs)
-# shellcheck source=/dev/null
-os_id=$(. /etc/os-release && echo "${ID:-}")
-# shellcheck source=/dev/null
-os_name=$(. /etc/os-release && echo "${PRETTY_NAME:-$ID}")
-# shellcheck source=/dev/null
-case $os_id in
-  fedora) release=$(. /etc/os-release && echo "${VERSION_ID:-}") ;;
-  *) release=$(. /etc/os-release && echo "${VERSION_CODENAME:-}") ;;
-esac
-# the packages are built for x86-64 alone (docs/packaging.md)
-machine=$(uname -m)
-packaged=false
-if [ "$machine" = x86_64 ] && grep -qx "$os_id $release" <<< "$targets"; then
-  packaged=true
-fi
-case $os_id in
-  debian|ubuntu) manager=apt ;;
-  fedora) manager=dnf ;;
-  *) manager="" ;;
-esac
+# ask PROMPT DEFAULT: one line of answer, or DEFAULT for an empty one.
+ask() {
+  local answer
+  printf '%s ' "$1" >&3
+  IFS= read -r answer <&3 || answer=""
+  printf '%s\n' "${answer:-$2}"
+}
 
-if [ "$os_id" = nixos ]; then
-  # ---- NixOS: the system's configuration, not this script ------------
-  echo "This is NixOS ($os_name): this script installs nothing here."
-  echo "A pod of the machine is three lines of the system's configuration: the module"
-  echo "nixosModules.default of the flake github:jprupp/haskoin-store, and"
-  echo "  services.haskoin-store-pod.networks.${networks[0]} = { };"
-  echo "then nixos-rebuild switch (docs/nixos.md of haskoin-store)."
-  echo "A pod for one user: containers/pod/install --host-nix ${networks[0]}, from a checkout."
-  exit 1
-  # --------------------------------------------------------------------
-fi
-
-if [ "$direct" = false ] && [ -n "$manager" ] && [ "$packaged" = false ] && [ "$machine" != x86_64 ]; then
-  echo "$os_name on $machine: the repositories of packages.haskoin.com build for x86-64 alone."
-  echo "The pod is installed directly instead, and upgraded by hand."
-elif [ "$direct" = false ] && [ -n "$manager" ] && [ "$packaged" = false ]; then
-  echo "$os_name: the repositories of packages.haskoin.com build for none of its release."
-  echo "The pod is installed directly instead, and upgraded by hand."
-fi
-
-# The source of the release, for the third way: this checkout, or a fetch
-# of the commit written in, checked. Sets pod_dir; a fetched source is
-# removed at the end.
-direct_source() {
-  local here folder
-  here=$(cd "$(dirname "$0")" && pwd)
-  if [ -x "$here/install" ] && [ -f "$here/common.sh" ]; then
-    pod_dir=$here
+# yes_no PROMPT y|n: true for yes; without a terminal, the default.
+yes_no() {
+  local hint answer
+  if [ "$tty" = false ]; then
+    [ "$2" = y ]
     return
+  fi
+  if [ "$2" = y ]; then hint="[Y/n]"; else hint="[y/N]"; fi
+  while :; do
+    answer=$(ask "$1 $hint" "$2")
+    case $answer in
+      y | Y | yes | Yes) return 0 ;;
+      n | N | no | No) return 1 ;;
+      *) say "Answer y or n." >&3 ;;
+    esac
+  done
+}
+
+# choose PROMPT DEFAULT ITEM...: the number of an item, 1 to N.
+choose() {
+  local prompt=$1 default=$2 i=1 item answer
+  shift 2
+  for item in "$@"; do
+    printf '  %d) %s\n' "$i" "$item" >&3
+    i=$((i + 1))
+  done
+  while :; do
+    answer=$(ask "$prompt [$default]" "$default")
+    if [[ $answer =~ ^[0-9]+$ ]] && [ "$answer" -ge 1 ] && [ "$answer" -le $# ]; then
+      printf '%s\n' "$answer"
+      return
+    fi
+    say "Answer a number from 1 to $#." >&3
+  done
+}
+
+# ---- the networks ---------------------------------------------------------
+
+network_title() {
+  case $1 in
+    btc) say "Bitcoin" ;;
+    bch) say "Bitcoin Cash" ;;
+    btctest4) say "Bitcoin testnet4" ;;
+    bchtest4) say "Bitcoin Cash testnet4" ;;
+    btcreg) say "Bitcoin regtest, a chain of this machine alone, for tests" ;;
+    bchreg) say "Bitcoin Cash regtest, a chain of this machine alone, for tests" ;;
+  esac
+}
+
+# The port of the store's HTTP API: the pod's table (containers/pod/networks),
+# kept by the native packages too.
+api_port() {
+  case $1 in
+    btc) say 3000 ;;
+    bch) say 3001 ;;
+    btctest4) say 3002 ;;
+    bchtest4) say 3003 ;;
+    btcreg) say 3004 ;;
+    bchreg) say 3005 ;;
+  esac
+}
+
+chain_of() {
+  case $1 in
+    btc*) say btc ;;
+    bch*) say bch ;;
+  esac
+}
+
+# room_of NETWORK node|store: GB, from the table above.
+room_of() {
+  local col=2
+  [ "$2" = node ] || col=3
+  awk -v n="$1" -v c="$col" '$1 == n { print $c }' <<< "$room"
+}
+
+# ---- the machine ----------------------------------------------------------
+
+detect_machine() {
+  local file=${HASKOIN_SETUP_OS_RELEASE:-/etc/os-release}
+  [ -r "$file" ] || die "no $file: which Linux is this?"
+  # the machine's file, read in a subshell where the script runs
+  local version_id codename
+  {
+    read -r os_id
+    read -r os_name
+    read -r version_id
+    read -r codename
+  } < <(
+    # shellcheck source=/dev/null
+    . "$file"
+    printf '%s\n' "${ID:-}" "${PRETTY_NAME:-${ID:-}}" "${VERSION_ID:-}" "${VERSION_CODENAME:-}"
+  )
+  case $os_id in
+    fedora) release=$version_id ;;
+    *) release=$codename ;;
+  esac
+  # the packages are built for x86-64 alone (docs/packaging.md)
+  machine=${HASKOIN_SETUP_MACHINE:-$(uname -m)}
+  packaged=false
+  if [ "$machine" = x86_64 ] && grep -qx "$os_id $release" <<< "$targets"; then
+    packaged=true
+  fi
+  case $os_id in
+    debian | ubuntu) manager=apt ;;
+    fedora) manager=dnf ;;
+    *) manager="" ;;
+  esac
+}
+
+# Why the packages are not for this machine, in one line.
+why_unpackaged() {
+  if [ -z "$manager" ]; then
+    say "$os_name: the repositories of packages.haskoin.com build for Debian, Ubuntu and Fedora alone."
+  elif [ "$machine" != x86_64 ]; then
+    say "$os_name on $machine: the repositories of packages.haskoin.com build for x86-64 alone."
+  else
+    say "$os_name: the repositories of packages.haskoin.com build for none of its release."
+  fi
+}
+
+# ---- what is installed ----------------------------------------------------
+
+# Whether a package is installed, in whatever state: a failed upgrade leaves
+# a .deb half-configured, and it is still there. With "or-config", also a
+# .deb removed whose files of settings remain, which a purge still takes.
+has_package() {
+  local state
+  case $manager in
+    apt)
+      state=$(dpkg-query -W -f '${db:Status-Status}' "$1" 2> /dev/null) || return 1
+      case $state in
+        "" | not-installed) return 1 ;;
+        config-files) [ "${2:-}" = or-config ] ;;
+        *) return 0 ;;
+      esac
+      ;;
+    dnf) rpm -q "$1" > /dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Fills the lists of what is installed here, of every network:
+#   found_packages   pods of a pod package
+#   found_system     pods of the machine from a checkout (also the layout
+#                    before 3.0.0, in the home of haskoin-store)
+#   found_user       pods of this user from a checkout (not when root)
+#   found_native     stores of the native packages (/etc/haskoin-store/NET)
+#   found_native_packages  the native packages themselves
+#   found_by_hand    a store installed by hand (/usr/local/bin/haskoin-store)
+detect_installed() {
+  local net
+  found_packages=()
+  found_system=()
+  found_user=()
+  found_native=()
+  found_native_packages=()
+  found_by_hand=false
+  for net in $networks_known; do
+    if has_package "haskoin-store-pod-$net"; then found_packages+=("$net"); fi
+    if [ -f "/etc/containers/systemd/haskoin-$net.pod" ] ||
+      [ -f "/var/lib/haskoin-store/.config/containers/systemd/haskoin-$net.pod" ]; then
+      found_system+=("$net")
+    fi
+    if [ "$(id -u)" -ne 0 ] && [ -f "$HOME/.config/containers/systemd/haskoin-$net.pod" ]; then
+      found_user+=("$net")
+    fi
+  done
+  for net in haskoin-store haskoin-bitcoin-core haskoin-bitcoin-cash-node; do
+    if has_package "$net"; then found_native_packages+=("$net"); fi
+  done
+  if has_package haskoin-store; then
+    for net in $networks_known; do
+      if [ -f "/etc/haskoin-store/$net/store.env" ]; then found_native+=("$net"); fi
+    done
+  fi
+  if [ -x /usr/local/bin/haskoin-store ] || [ -f /etc/systemd/system/haskoin-store@.service ]; then
+    found_by_hand=true
+  fi
+}
+
+# Whether a network is installed here, in any way.
+is_installed() {
+  in_list "$1" "${found_packages[@]}" "${found_system[@]}" "${found_user[@]}" "${found_native[@]}"
+}
+
+found_anything() {
+  [ ${#found_packages[@]} -gt 0 ] || [ ${#found_system[@]} -gt 0 ] || [ ${#found_user[@]} -gt 0 ] ||
+    [ ${#found_native_packages[@]} -gt 0 ]
+}
+
+describe_installed() {
+  [ ${#found_packages[@]} -eq 0 ] || say "  - the pod packages of ${found_packages[*]} (upgraded by $manager)"
+  [ ${#found_system[@]} -eq 0 ] || say "  - the pods of the machine, built here, of ${found_system[*]}"
+  [ ${#found_user[@]} -eq 0 ] || say "  - your own pods, built here, of ${found_user[*]}"
+  if [ ${#found_native_packages[@]} -gt 0 ]; then
+    say "  - the native packages ${found_native_packages[*]}, with stores of: ${found_native[*]:-none}"
+  fi
+  if [ "$found_by_hand" = true ]; then
+    say "  - a store installed by hand (/usr/local/bin/haskoin-store): this script leaves it alone"
+  fi
+}
+
+# in_list WORD LIST...
+in_list() {
+  local w=$1 x
+  shift
+  for x in "$@"; do
+    [ "$x" != "$w" ] || return 0
+  done
+  return 1
+}
+
+# ---- the source, the repository ------------------------------------------
+
+# The source of the release, for the pod built here: the checkout that this
+# file is in, or a fetch of the commit written in, checked. Sets pod_dir; a
+# fetched source is removed at the end. Piped into bash, the script is no
+# file, and so never takes the folder that the user is in for a checkout.
+direct_source() {
+  local self=${BASH_SOURCE[0]:-} here folder
+  if [ -n "$self" ] && [ -f "$self" ]; then
+    here=$(cd "$(dirname "$self")" && pwd)
+    if [ -x "$here/install" ] && [ -f "$here/common.sh" ]; then
+      pod_dir=$here
+      return
+    fi
   fi
   case $release_commit in
     [0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
@@ -249,8 +422,10 @@ direct_source() {
   esac
   command -v git > /dev/null || die "git is needed to fetch the source of the release: install it first"
   folder=$(mktemp -d "${TMPDIR:-/var/tmp}/haskoin-pod-source.XXXXXX")
-  trap 'rm -rf "$folder"' EXIT
-  echo "Fetching the source of haskoin-store at commit $release_commit from $source_url"
+  # expanded now: the trap runs after this function's locals are gone
+  # shellcheck disable=SC2064 # on purpose: $folder is gone by then
+  trap "rm -rf $(printf %q "$folder")" EXIT
+  say "Fetching the source of haskoin-store at commit $release_commit from $source_url"
   git -C "$folder" init -q
   git -C "$folder" fetch -q --depth 1 "$source_url" "$release_commit"
   git -C "$folder" -c advice.detachedHead=false checkout -q FETCH_HEAD
@@ -260,13 +435,14 @@ direct_source() {
   pod_dir=$folder/containers/pod
 }
 
-# The way of the packages: the repository and its key, written as the
-# README writes them by hand.
+# The repository and its key, written as docs/installing.md writes them by
+# hand.
 add_repository() {
   local key_text
   if [ "$own_repository" = true ]; then
-    key_text=$(curl -fsSL "$repository/keys/haskoin-store.asc") \
-      || die "cannot fetch $repository/keys/haskoin-store.asc"
+    command -v curl > /dev/null || die "curl is needed for --repository"
+    key_text=$(curl -fsSL "$repository/keys/haskoin-store.asc") ||
+      die "cannot fetch $repository/keys/haskoin-store.asc"
   else
     key_text=$key
   fi
@@ -274,31 +450,31 @@ add_repository() {
     apt)
       "${as_root[@]}" install -d -m 0755 /etc/apt/keyrings
       printf '%s\n' "$key_text" | "${as_root[@]}" tee /etc/apt/keyrings/haskoin-store.asc > /dev/null
-      printf '%s\n' "# haskoin-store and its pods: README of haskoin-store, \"Installing\"" \
+      printf '%s\n' "# haskoin-store: docs/installing.md of haskoin-store" \
         "Types: deb" "URIs: $repository/$os_id/" "Suites: $release" "Components: main" \
-        "Architectures: amd64" "Signed-By: /etc/apt/keyrings/haskoin-store.asc" \
-        | "${as_root[@]}" tee /etc/apt/sources.list.d/haskoin-store.sources > /dev/null
+        "Architectures: amd64" "Signed-By: /etc/apt/keyrings/haskoin-store.asc" |
+        "${as_root[@]}" tee /etc/apt/sources.list.d/haskoin-store.sources > /dev/null
       "${as_root[@]}" apt-get update
       ;;
     dnf)
       printf '%s\n' "$key_text" | "${as_root[@]}" tee /etc/pki/rpm-gpg/haskoin-store.asc > /dev/null
-      printf '%s\n' "# haskoin-store and its pods: README of haskoin-store, \"Installing\"" \
+      printf '%s\n' "# haskoin-store: docs/installing.md of haskoin-store" \
         "[haskoin-store]" "name=haskoin-store for Fedora \$releasever" \
         "baseurl=$repository/fedora/\$releasever/\$basearch/" "enabled=1" "gpgcheck=1" "repo_gpgcheck=1" \
-        "gpgkey=file:///etc/pki/rpm-gpg/haskoin-store.asc" \
-        | "${as_root[@]}" tee /etc/yum.repos.d/haskoin-store.repo > /dev/null
+        "gpgkey=file:///etc/pki/rpm-gpg/haskoin-store.asc" |
+        "${as_root[@]}" tee /etc/yum.repos.d/haskoin-store.repo > /dev/null
       ;;
   esac
 }
 
 remove_repository_files() {
   local fpr
-  echo "Removing the repository of haskoin-store from $manager"
+  say "Removing the repository of haskoin-store from $manager"
   # dnf imported the key into rpm's keys too: its fingerprint, from the
   # file (another for --repository), else the one written above
   if [ "$manager" = dnf ]; then
-    fpr=$(gpg --show-keys --with-colons /etc/pki/rpm-gpg/haskoin-store.asc 2> /dev/null \
-      | awk -F : '$1 == "fpr" { print $10; exit }') || true
+    fpr=$(gpg --show-keys --with-colons /etc/pki/rpm-gpg/haskoin-store.asc 2> /dev/null |
+      awk -F : '$1 == "fpr" { print $10; exit }') || true
     fpr=${fpr:-$key_fingerprint}
     if grep -qi "^$fpr " <<< "$(rpmkeys --list 2> /dev/null)"; then
       "${as_root[@]}" rpmkeys --delete "$fpr"
@@ -308,104 +484,431 @@ remove_repository_files() {
     /etc/yum.repos.d/haskoin-store.repo /etc/pki/rpm-gpg/haskoin-store.asc
 }
 
-# Whether the pod package of a network is installed, in whatever state: a
-# failed upgrade leaves a .deb half-configured, and it is still the pod's.
-# With "or-config", also a .deb removed whose files of settings remain, which
-# a purge still has to take.
-has_package() {
-  local state
-  case $manager in
-    apt)
-      state=$(dpkg-query -W -f '${db:Status-Status}' "haskoin-store-pod-$1" 2> /dev/null) || return 1
-      case $state in
-        "" | not-installed) return 1 ;;
-        config-files) [ "${2:-}" = or-config ] ;;
-        *) return 0 ;;
-      esac
+# ---- room on the disk -----------------------------------------------------
+
+# The nearest folder of PATH that exists and that this user may look at.
+existing_parent() {
+  local d=$1
+  while [ ! -d "$d" ]; do d=$(dirname "$d"); done
+  say "$d"
+}
+
+# Where root's Podman keeps volumes and images.
+system_storage() {
+  local g=""
+  if [ -r /etc/containers/storage.conf ]; then
+    g=$(sed -n 's/^[[:space:]]*graphroot[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' /etc/containers/storage.conf |
+      head -1)
+  fi
+  say "${g:-/var/lib/containers/storage}"
+}
+
+# Where a user's rootless Podman keeps them: USER, or this user.
+user_storage() {
+  local who=${1:-} home g=""
+  if [ -z "$who" ] || [ "$who" = "$(id -un)" ]; then
+    if command -v podman > /dev/null && [ "$(id -u)" -ne 0 ]; then
+      g=$(podman info --format '{{.Store.GraphRoot}}' 2> /dev/null) || g=""
+    fi
+    say "${g:-${XDG_DATA_HOME:-$HOME/.local/share}/containers/storage}"
+  else
+    home=$(getent passwd "$who" | cut -d: -f6)
+    say "${home:-/home/$who}/.local/share/containers/storage"
+  fi
+}
+
+# Fills room_dirs and room_needs: the folders that the install fills, and
+# the GB that each needs, by the way and the networks of the plan.
+plan_room() {
+  local net builder
+  room_dirs=()
+  room_needs=()
+  case $way in
+    package | direct)
+      for net in "${networks[@]}"; do
+        # an installed network has its data already
+        ! is_installed "$net" || continue
+        if [ "$way" = package ] || [ "$pod_system" = true ]; then
+          room_dirs+=("$(system_storage)")
+        else
+          room_dirs+=("$(user_storage)")
+        fi
+        room_needs+=("$(($(room_of "$net" node) + $(room_of "$net" store)))")
+      done
+      if [ "$way" = direct ]; then
+        builder=${SUDO_USER:-}
+        room_dirs+=("$(user_storage "$builder")")
+        room_needs+=("$nix_room")
+      fi
       ;;
-    dnf) rpm -q "haskoin-store-pod-$1" > /dev/null 2>&1 ;;
-    *) return 1 ;;
+    native)
+      net=${networks[0]}
+      ! is_installed "$net" || return 0
+      if [ "$(chain_of "$net")" = btc ]; then
+        room_dirs+=(/var/lib/bitcoin)
+      else
+        room_dirs+=(/var/lib/bitcoin-cash-node)
+      fi
+      room_needs+=("$(room_of "$net" node)")
+      room_dirs+=(/var/lib/haskoin)
+      room_needs+=("$(room_of "$net" store)")
+      ;;
   esac
 }
 
-# Whether a pod of one of the networks was installed from a checkout, in the
-# mode of this run (for the machine as root, for the user otherwise): its
-# .pod unit, where containers/pod/install writes it (common.sh, set_mode),
-# or the pod of the layout before 3.0.0, in the home of haskoin-store.
-checkout_pods_here() {
-  local dir=$HOME/.config/containers/systemd net
-  if [ "$(id -u)" -eq 0 ]; then dir=/etc/containers/systemd; fi
+# Says, for each file system, the room needed and the room free; sets
+# room_short to the file systems that lack room.
+check_room() {
+  local i dir parent fs free
+  local -A need=() where=() avail=()
+  room_short=()
+  [ ${#room_dirs[@]} -gt 0 ] || return 0
+  for i in "${!room_dirs[@]}"; do
+    dir=${room_dirs[$i]}
+    parent=$(existing_parent "$dir")
+    # the file system by its mount point, the last field of df's line
+    read -r free fs < <(df -Pk "$parent" | awk 'NR == 2 { printf "%d %s\n", $4 * 1024 / 1e9, $NF }')
+    need[$fs]=$((${need[$fs]:-0} + ${room_needs[$i]}))
+    case ", ${where[$fs]:-}, " in
+      *", $dir, "*) ;;
+      *) where[$fs]="${where[$fs]:+${where[$fs]}, }$dir" ;;
+    esac
+    avail[$fs]=$free
+  done
+  say "Room on the disk, for the chain and the store's database at the peak of its first build, as measured"
+  say "on 10 December 2026 with a tenth more (the chain grows; docs/installing.md, \"Room on the disk\"):"
   for net in "${networks[@]}"; do
-    [ ! -f "$dir/haskoin-$net.pod" ] || return 0
-    if [ "$(id -u)" -eq 0 ]; then
-      [ ! -f "/var/lib/haskoin-store/.config/containers/systemd/haskoin-$net.pod" ] || return 0
+    ! is_installed "$net" || continue
+    say "  - $net: $(room_of "$net" node) GB for the node, $(room_of "$net" store) GB for the store"
+  done
+  [ "$way" != direct ] || say "  - Nix's store, for the build: $nix_room GB"
+  for fs in "${!need[@]}"; do
+    if [ "${avail[$fs]}" -ge "${need[$fs]}" ]; then
+      say "  on $fs (${where[$fs]}): ${need[$fs]} GB needed, ${avail[$fs]} GB free"
+    else
+      say "  on $fs (${where[$fs]}): ${need[$fs]} GB needed, ${avail[$fs]} GB free: SHORT by" \
+        "$((${need[$fs]} - ${avail[$fs]})) GB"
+      room_short+=("$fs")
     fi
   done
-  return 1
 }
 
-# Starts the pods of the packages of Fedora now and at every boot: the
-# [Install] that their units leave out, in a drop-in of each, then systemd
-# reads the units again (Quadlet applies an [Install] as it writes the
-# service: podman-systemd.unit(5), "Enabling unit files").
-start_at_boot() {
-  local net
-  for net in "${networks[@]}"; do
-    "${as_root[@]}" install -d -m 0755 "/etc/containers/systemd/haskoin-$net.pod.d"
-    printf '%s\n' "# The pod starts at boot (containers/pod/setup --start)." "[Install]" \
-      "WantedBy=multi-user.target" | "${as_root[@]}" tee "/etc/containers/systemd/haskoin-$net.pod.d/boot.conf" \
-      > /dev/null
+# ---- starting at boot -----------------------------------------------------
+
+# A pod starts at boot by the [Install] of its unit. The script's drop-in
+# boot.conf, which systemctl cannot replace for a unit that Quadlet writes
+# (README, "Logs and health"), turns it off (--no-start) or, for the
+# packages of Fedora, which leave it out, on (--start).
+boot_marker="# Written by haskoin-store's install.sh (docs/installing.md)."
+
+# boot_dir system|user NETWORK
+boot_dir() {
+  if [ "$1" = system ]; then
+    say "/etc/containers/systemd/haskoin-$2.pod.d"
+  else
+    say "$HOME/.config/containers/systemd/haskoin-$2.pod.d"
+  fi
+}
+
+# write_boot system|user NETWORK on|off
+write_boot() {
+  local dir run=() wanted=""
+  dir=$(boot_dir "$1" "$2")
+  [ "$1" = user ] || run=("${as_root[@]}")
+  [ "$3" = off ] || wanted=multi-user.target
+  "${run[@]}" install -d -m 0755 "$dir"
+  printf '%s\n' "$boot_marker" "[Install]" "WantedBy=$wanted" | "${run[@]}" tee "$dir/boot.conf" > /dev/null
+}
+
+# drop_boot system|user NETWORK: the script's own boot.conf, if there is one.
+drop_boot() {
+  local dir run=()
+  dir=$(boot_dir "$1" "$2")
+  [ "$1" = user ] || run=("${as_root[@]}")
+  if [ -f "$dir/boot.conf" ] && grep -qxF "$boot_marker" "$dir/boot.conf"; then
+    "${run[@]}" rm -f "$dir/boot.conf"
+  fi
+}
+
+# pod_units system|user NETWORK...: the service of each pod.
+pod_units() {
+  local mode=$1 net
+  shift
+  for net in "$@"; do
+    if [ "$mode" = system ]; then say "haskoin-$net"; else say "haskoin-$net-pod"; fi
   done
-  "${as_root[@]}" systemctl daemon-reload
-  "${as_root[@]}" systemctl start "${units[@]}"
 }
 
-packages=()
-for net in "${networks[@]}"; do
-  packages+=("haskoin-store-pod-$net")
-done
+# set_running system|user on|off NETWORK...: started, or stopped, now.
+set_running() {
+  local mode=$1 state=$2 units
+  shift 2
+  mapfile -t units < <(pod_units "$mode" "$@")
+  if [ "$mode" = system ]; then
+    "${as_root[@]}" systemctl daemon-reload
+    if [ "$state" = on ]; then
+      "${as_root[@]}" systemctl start "${units[@]}"
+    else
+      "${as_root[@]}" systemctl stop "${units[@]}"
+    fi
+  else
+    systemctl --user daemon-reload
+    if [ "$state" = on ]; then
+      systemctl --user start "${units[@]}"
+    else
+      systemctl --user stop "${units[@]}"
+    fi
+  fi
+}
 
-if [ "$uninstall" = true ]; then
-  if [ -n "$manager" ] && has_package "${networks[0]}" or-config; then
-    echo "The pods are the packages ${packages[*]}. This will, as root:"
+# ---- the ways: install ----------------------------------------------------
+
+install_packages() {
+  local net pkgs=()
+  for net in "${networks[@]}"; do pkgs+=("haskoin-store-pod-$net"); done
+  add_repository
+  for net in "${networks[@]}"; do
+    # before the package: its script starts the pod only if it is wanted
+    if [ "$start" = false ]; then
+      write_boot system "$net" off
+    elif [ "$manager" = dnf ]; then
+      write_boot system "$net" on
+    else
+      drop_boot system "$net"
+    fi
+  done
+  case $manager in
+    apt) "${as_root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}" ;;
+    dnf) "${as_root[@]}" dnf install -y "${pkgs[@]}" ;;
+  esac
+  if [ "$start" = true ]; then
+    set_running system on "${networks[@]}"
+  fi
+}
+
+install_direct() {
+  local mode=user net run=() opts=()
+  if [ "$pod_system" = true ]; then
+    mode=system
+    opts=(--system)
+    [ "$(id -u)" -eq 0 ] || run=(sudo)
+  fi
+  direct_source
+  for net in "${networks[@]}"; do
+    # the installer never touches a drop-in folder: it is the administrator's
+    if [ "$start" = false ]; then write_boot "$mode" "$net" off; else drop_boot "$mode" "$net"; fi
+  done
+  "${run[@]}" "$pod_dir/install" "${opts[@]}" "${install_options[@]}" "${networks[@]}"
+  # the installer starts every pod that it installs
+  if [ "$start" = false ]; then
+    set_running "$mode" off "${networks[@]}"
+  fi
+}
+
+# The node of a native install: its package, its settings file, its unit.
+native_node() {
+  if [ "$(chain_of "$1")" = btc ]; then
+    node_package=haskoin-bitcoin-core
+    node_conf=/etc/bitcoin/bitcoin.conf
+    node_unit=bitcoin.service
+    other_node=haskoin-bitcoin-cash-node
+  else
+    node_package=haskoin-bitcoin-cash-node
+    node_conf=/etc/bitcoin-cash-node/bitcoin.conf
+    node_unit=bitcoin-cash-node.service
+    other_node=haskoin-bitcoin-core
+  fi
+  case $manager in
+    apt) valkey_package=valkey-server ;;
+    dnf) valkey_package=valkey ;;
+  esac
+  valkey_unit=$valkey_package
+}
+
+# The option of the node's network and the section of its settings, for a
+# network other than the main one (docs/installing.md, "Another network").
+native_network() {
+  case $1 in
+    btctest4) net_option=testnet4=1 net_section=testnet4 ;;
+    bchtest4) net_option=testnet4=1 net_section=test4 ;;
+    btcreg | bchreg) net_option=regtest=1 net_section=regtest ;;
+    *) net_option="" net_section=main ;;
+  esac
+}
+
+install_native() {
+  local net=${networks[0]} flags=() store_env
+  native_node "$net"
+  native_network "$net"
+  add_repository
+  case $manager in
+    apt)
+      "${as_root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        haskoin-store "$node_package" "$valkey_package"
+      ;;
+    dnf)
+      # the other node's package conflicts: dnf removes it only when told
+      if has_package "$other_node"; then flags=(--allowerasing); fi
+      "${as_root[@]}" dnf install -y --setopt=install_weak_deps=False "${flags[@]}" \
+        haskoin-store "$node_package" "$valkey_package"
+      ;;
+  esac
+  # Valkey keeps nothing on disk (docs/installing.md, step 3)
+  if ! grep -qx 'save ""' /etc/valkey/valkey.conf 2> /dev/null; then
+    printf 'save ""\nappendonly no\n' | "${as_root[@]}" tee -a /etc/valkey/valkey.conf > /dev/null
+  fi
+  # the node on the network, and a store of that name
+  if [ -n "$net_option" ]; then
+    "${as_root[@]}" sed -i -e "1i $net_option" -e "s/^\\[main\\]/[$net_section]/" "$node_conf"
+    "${as_root[@]}" install -d -o bitcoin -g bitcoin -m 0750 "/var/lib/haskoin/$net" "/var/lib/haskoin/$net/.bitcoin"
+    "${as_root[@]}" ln -sfn "$node_conf" "/var/lib/haskoin/$net/.bitcoin/bitcoin.conf"
+    "${as_root[@]}" install -d "/etc/haskoin-store/$net"
+  fi
+  store_env=/etc/haskoin-store/$net/store.env
+  if [ ! -f "$store_env" ]; then
+    printf 'NET=%s\nPORT=%s\n' "$net" "$(api_port "$net")" | "${as_root[@]}" tee "$store_env" > /dev/null
+  fi
+  if [ "$start" = true ]; then
+    "${as_root[@]}" systemctl enable "$valkey_unit"
+    "${as_root[@]}" systemctl restart "$valkey_unit"
+    "${as_root[@]}" systemctl enable --now "$node_unit" "haskoin-store@$net"
+  elif systemctl is-active -q "$valkey_unit"; then
+    "${as_root[@]}" systemctl restart "$valkey_unit"
+  fi
+}
+
+# Whether the node's settings name another network than NETWORK: one node a
+# machine, in the native packages.
+native_conflict() {
+  native_node "$1"
+  native_network "$1"
+  [ -r "$node_conf" ] || return 1
+  if [ -n "$net_option" ]; then
+    ! grep -qx "$net_option" "$node_conf" && grep -qE '^(testnet4|regtest|testnet)=1' "$node_conf"
+  else
+    grep -qE '^(testnet4|regtest|testnet)=1' "$node_conf"
+  fi
+}
+
+# ---- the ways: upgrade and remove -----------------------------------------
+
+upgrade_all() {
+  local pkgs=() net run=()
+  if [ ${#found_packages[@]} -gt 0 ] || [ ${#found_native_packages[@]} -gt 0 ]; then
+    for net in "${found_packages[@]}"; do pkgs+=("haskoin-store-pod-$net"); done
+    pkgs+=("${found_native_packages[@]}")
+    case $manager in
+      apt)
+        "${as_root[@]}" apt-get update
+        "${as_root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade "${pkgs[@]}"
+        ;;
+      dnf) "${as_root[@]}" dnf upgrade -y --refresh "${pkgs[@]}" ;;
+    esac
+  fi
+  if [ ${#found_system[@]} -gt 0 ] || [ ${#found_user[@]} -gt 0 ]; then
+    direct_source
+    # the installer takes along every pod of its mode
+    if [ ${#found_system[@]} -gt 0 ]; then
+      [ "$(id -u)" -eq 0 ] || run=(sudo)
+      "${run[@]}" "$pod_dir/install" --system "${install_options[@]}" "${found_system[@]}"
+    fi
+    if [ ${#found_user[@]} -gt 0 ]; then
+      "$pod_dir/install" "${install_options[@]}" "${found_user[@]}"
+    fi
+  fi
+}
+
+# Fills the lists of what --uninstall removes: those of the networks named,
+# or everything found.
+plan_removal() {
+  local net
+  rm_packages=()
+  rm_system=()
+  rm_user=()
+  rm_native=false
+  for net in "${found_packages[@]}"; do
+    if [ ${#networks[@]} -eq 0 ] || in_list "$net" "${networks[@]}"; then rm_packages+=("$net"); fi
+  done
+  for net in "${found_system[@]}"; do
+    if [ ${#networks[@]} -eq 0 ] || in_list "$net" "${networks[@]}"; then rm_system+=("$net"); fi
+  done
+  for net in "${found_user[@]}"; do
+    if [ ${#networks[@]} -eq 0 ] || in_list "$net" "${networks[@]}"; then rm_user+=("$net"); fi
+  done
+  if [ ${#found_native_packages[@]} -gt 0 ]; then
+    if [ ${#networks[@]} -eq 0 ]; then
+      rm_native=true
+    else
+      for net in "${found_native[@]}"; do
+        if in_list "$net" "${networks[@]}"; then rm_native=true; fi
+      done
+    fi
+  fi
+}
+
+describe_removal() {
+  local net pkgs=()
+  for net in "${rm_packages[@]}"; do pkgs+=("haskoin-store-pod-$net"); done
+  if [ ${#pkgs[@]} -gt 0 ]; then
     case $manager in
       apt)
         if [ "$data" = true ]; then
-          echo "  - apt-get purge ${packages[*]}: the pods and their data go"
+          say "  - apt-get purge ${pkgs[*]}: the pods and their data go"
         else
-          echo "  - apt-get remove ${packages[*]}: the pods go, their data stays"
+          say "  - apt-get remove ${pkgs[*]}: the pods go, their data stays"
         fi
         ;;
       dnf)
         if [ "$data" = true ]; then
-          echo "  - /usr/lib/haskoin-store-pod/uninstall --system --data ${networks[*]}: the pods and"
-          echo "    their data go (dnf has no purge; this comes first, since dnf remove takes the"
-          echo "    uninstaller away with haskoin-store-pod-common)"
+          say "  - /usr/lib/haskoin-store-pod/uninstall --system --data ${rm_packages[*]}: their data goes"
+          say "    (first: dnf remove takes the uninstaller away with haskoin-store-pod-common)"
         fi
-        echo "  - dnf remove ${packages[*]}: the pods go, their data stays"
+        say "  - dnf remove ${pkgs[*]}: the pods go, their data stays"
         ;;
     esac
-    echo "  - and haskoin-store-pod-common, if no pod package is left"
-    [ "$remove_repository" = false ] || echo "  - remove the repository of haskoin-store, with its key"
-    confirm
+    say "  - and haskoin-store-pod-common, if no pod package is left"
+  fi
+  if [ ${#rm_system[@]} -gt 0 ]; then
+    say "  - containers/pod/uninstall --system ${data_opt[*]} ${rm_system[*]}: the machine's pods built here"
+  fi
+  if [ ${#rm_user[@]} -gt 0 ]; then
+    say "  - containers/pod/uninstall ${data_opt[*]} ${rm_user[*]}: your own pods built here"
+  fi
+  if [ "$rm_native" = true ]; then
+    if [ "$manager" = apt ] && [ "$data" = true ]; then
+      say "  - apt-get purge ${found_native_packages[*]}: the store and its node go, with their settings"
+    else
+      say "  - $manager remove ${found_native_packages[*]}: the store and its node go, their data stays"
+    fi
+    if [ "$data" = true ]; then
+      say "  - rm -rf /var/lib/haskoin: the stores' databases (the node's data folder stays: delete it yourself)"
+    fi
+  fi
+  [ "$remove_repository" = false ] || say "  - remove the repository of haskoin-store, with its key"
+}
+
+remove_all() {
+  local net pkgs=() left run=()
+  for net in "${rm_packages[@]}"; do pkgs+=("haskoin-store-pod-$net"); done
+  if [ ${#pkgs[@]} -gt 0 ]; then
     case $manager in
       apt)
         if [ "$data" = true ]; then
-          "${as_root[@]}" apt-get purge -y "${packages[@]}"
+          "${as_root[@]}" apt-get purge -y "${pkgs[@]}"
         else
-          "${as_root[@]}" apt-get remove -y "${packages[@]}"
+          "${as_root[@]}" apt-get remove -y "${pkgs[@]}"
         fi
         ;;
       dnf)
         if [ "$data" = true ]; then
-          "${as_root[@]}" /usr/lib/haskoin-store-pod/uninstall --system --data "${networks[@]}"
+          "${as_root[@]}" /usr/lib/haskoin-store-pod/uninstall --system --data "${rm_packages[@]}"
         fi
-        "${as_root[@]}" dnf remove -y "${packages[@]}"
+        "${as_root[@]}" dnf remove -y "${pkgs[@]}"
         ;;
     esac
     left=false
     for net in $networks_known; do
-      if has_package "$net"; then left=true; fi
+      if has_package "haskoin-store-pod-$net"; then left=true; fi
     done
     if [ "$left" = false ]; then
       case $manager in
@@ -424,97 +927,393 @@ if [ "$uninstall" = true ]; then
           ;;
       esac
     fi
-    [ "$remove_repository" = false ] || remove_repository_files
-  elif [ "$data" = false ] && ! checkout_pods_here; then
-    # Neither a package nor a pod of a checkout: nothing of the source is
-    # needed, as after an install whose package could not be found
-    echo "No pod of ${networks[*]} is installed here, by a package or from a checkout."
-    if [ "$remove_repository" = true ] && [ -n "$manager" ]; then
-      echo "This will, as root, remove the repository of haskoin-store, with its key."
-      confirm
-      remove_repository_files
-    fi
-  else
+  fi
+  if [ ${#rm_system[@]} -gt 0 ] || [ ${#rm_user[@]} -gt 0 ]; then
     direct_source
-    mode=()
-    if [ "$(id -u)" -eq 0 ]; then mode=(--system); fi
-    opts=()
-    if [ "$data" = true ]; then opts=(--data); fi
-    echo "Removing the pods ${networks[*]} with containers/pod/uninstall ${mode[*]} ${opts[*]}"
-    confirm
-    "$pod_dir/uninstall" "${mode[@]}" "${opts[@]}" "${networks[@]}"
-    if [ "$remove_repository" = true ] && [ -n "$manager" ]; then
-      remove_repository_files
+    if [ ${#rm_system[@]} -gt 0 ]; then
+      [ "$(id -u)" -eq 0 ] || run=(sudo)
+      "${run[@]}" "$pod_dir/uninstall" --system "${data_opt[@]}" "${rm_system[@]}"
+    fi
+    if [ ${#rm_user[@]} -gt 0 ]; then
+      "$pod_dir/uninstall" "${data_opt[@]}" "${rm_user[@]}"
     fi
   fi
-  exit 0
-fi
+  if [ "$rm_native" = true ]; then
+    if [ "$manager" = apt ] && [ "$data" = true ]; then
+      "${as_root[@]}" apt-get purge -y "${found_native_packages[@]}"
+    elif [ "$manager" = apt ]; then
+      "${as_root[@]}" apt-get remove -y "${found_native_packages[@]}"
+    else
+      "${as_root[@]}" dnf remove -y "${found_native_packages[@]}"
+    fi
+    if [ "$data" = true ]; then
+      "${as_root[@]}" rm -rf /var/lib/haskoin
+    fi
+  fi
+  if [ "$remove_repository" = true ] && [ -n "$manager" ]; then
+    remove_repository_files
+  fi
+}
 
-if [ "$direct" = false ] && [ "$packaged" = true ]; then
-  # ---- the first way: the packages -----------------------------------
-  echo "$os_name: the pods come from the repository $repository, as packages of the system,"
-  echo "upgraded by $manager with the rest of it. This will, as root:"
-  case $manager in
-    apt)
-      echo "  - write its key to /etc/apt/keyrings/haskoin-store.asc and the repository to"
-      echo "    /etc/apt/sources.list.d/haskoin-store.sources, then apt-get update;"
-      echo "  - apt-get install ${packages[*]}: each pod starts, and starts again at boot."
-      ;;
-    dnf)
-      echo "  - write its key to /etc/pki/rpm-gpg/haskoin-store.asc and the repository to"
-      echo "    /etc/yum.repos.d/haskoin-store.repo;"
-      if [ "$start" = true ]; then
-        echo "  - dnf install ${packages[*]}, then start each pod, now and at every boot (a drop-in"
-        echo "    boot.conf in /etc/containers/systemd/haskoin-NETWORK.pod.d/)."
+# ---- the plan -------------------------------------------------------------
+
+describe_install() {
+  local net pkgs=()
+  for net in "${networks[@]}"; do pkgs+=("haskoin-store-pod-$net"); done
+  case $way in
+    package)
+      say "$os_name: the pod, as the packages ${pkgs[*]} of the repository $repository,"
+      say "upgraded by $manager with the rest of the system. This will, as root:"
+      if [ "$manager" = apt ]; then
+        say "  - write its key to /etc/apt/keyrings/haskoin-store.asc and the repository to"
+        say "    /etc/apt/sources.list.d/haskoin-store.sources, then apt-get update;"
+        say "  - apt-get install ${pkgs[*]};"
       else
-        echo "  - dnf install ${packages[*]}: each pod is ready and left off, as Fedora's"
-        echo "    packages are (--start would start it)."
+        say "  - write its key to /etc/pki/rpm-gpg/haskoin-store.asc and the repository to"
+        say "    /etc/yum.repos.d/haskoin-store.repo;"
+        say "  - dnf install ${pkgs[*]};"
+      fi
+      ;;
+    direct)
+      [ "$packaged" = true ] || why_unpackaged
+      if [ "$pod_system" = true ]; then
+        say "The pods of the machine, in the Podman of root, their programs run as the system user"
+        say "haskoin-store (containers/pod/install --system, through sudo). This will:"
+      else
+        say "Your own pods, $(id -un): your rootless Podman and systemd (containers/pod/install)."
+        say "This will:"
+      fi
+      say "  - fetch the source of haskoin-store at commit $release_commit with git, unless run from a"
+      say "    checkout, and build the image with Nix in a container (minutes from the binary cache,"
+      say "    most of an hour without);"
+      say "  - install the pods ${networks[*]}; upgrades are this script again, later."
+      ;;
+    native)
+      native_node "${networks[0]}"
+      say "$os_name: the native packages of the repository $repository, as services of the machine,"
+      say "upgraded by $manager with the rest of the system. This will, as root:"
+      say "  - add the repository and its key to $manager;"
+      say "  - install haskoin-store, $node_package and $valkey_package"
+      if has_package "$other_node"; then
+        say "    (and remove $other_node: the two nodes conflict, one node a machine);"
+      fi
+      say "  - keep nothing of Valkey on disk (save \"\", appendonly no in /etc/valkey/valkey.conf);"
+      if [ "${networks[0]}" != btc ] && [ "${networks[0]}" != bch ]; then
+        native_network "${networks[0]}"
+        say "  - put the node on ${networks[0]} ($net_option, [$net_section] in $node_conf), and make the"
+        say "    store's instance haskoin-store@${networks[0]};"
       fi
       ;;
   esac
-  if [ "$own_repository" = true ]; then
-    echo "The key is the one that $repository/keys/haskoin-store.asc holds (--repository)."
+  if [ "$start" = true ]; then
+    say "  - start the services now and at every boot."
+  else
+    say "  - start nothing, now or at boot (--no-start)."
   fi
-  confirm
-  command -v curl > /dev/null || [ "$own_repository" = false ] || die "curl is needed for --repository"
-  add_repository
-  case $manager in
-    apt) "${as_root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}" ;;
-    dnf) "${as_root[@]}" dnf install -y "${packages[@]}" ;;
-  esac
-  units=()
   for net in "${networks[@]}"; do
-    units+=("haskoin-$net")
-  done
-  if [ "$manager" = dnf ]; then
-    if [ "$start" = true ]; then
-      start_at_boot
+    if is_installed "$net"; then
+      say "The store of $net is installed already: this upgrades it, and keeps its data."
     else
-      echo
-      echo "Installed, and off. To start the pods now:"
-      echo "  sudo systemctl start ${units[*]}"
-      echo "and at every boot too: this script again with --start, or the README's \"Installing\"."
+      say "The store of $net will answer at http://localhost:$(api_port "$net")/health once it runs."
+    fi
+  done
+}
+
+# The choices of an interactive run.
+interactive() {
+  local n items=() nets=() answer i defaults
+  if found_anything; then
+    say "haskoin-store is installed here:" >&3
+    describe_installed >&3
+    n=$(choose "What now?" 1 "Upgrade it to this release" "Remove it" "Install another network" "Quit")
+    case $n in
+      1)
+        action=upgrade
+        return
+        ;;
+      2)
+        action=uninstall
+        networks=()
+        if yes_no "Delete the data too: the chains and the databases, days of downloads to get again?" n; then
+          data=true
+        fi
+        if [ -n "$manager" ] && yes_no "Remove the repository of packages.haskoin.com from $manager too?" n; then
+          remove_repository=true
+        fi
+        return
+        ;;
+      3) ;;
+      4) die "nothing was changed" ;;
+    esac
+  fi
+  action=install
+  if [ "$direct" = true ]; then
+    way=direct
+  elif [ "$packaged" = true ]; then
+    n=1
+    [ "$native" = false ] || n=2
+    n=$(choose "How?" "$n" \
+      "The pod (recommended): the node, Valkey and the store in containers, one package for each network" \
+      "The native packages: the store, its node and Valkey as services of the machine, one network")
+    if [ "$n" = 2 ]; then way=native; else way=package; fi
+  else
+    why_unpackaged >&3
+    say "The pod is built here, with Nix in a container, and upgraded by this script." >&3
+    way=direct
+  fi
+  if [ "$way" = direct ] && [ "$(id -u)" -ne 0 ]; then
+    n=1
+    [ "$pod_system" = false ] || n=2
+    n=$(choose "Whose pod?" "$n" "Yours: your rootless Podman, nothing as root" \
+      "The whole machine's: root's Podman, through sudo")
+    if [ "$n" = 2 ]; then pod_system=true; fi
+  fi
+  for n in $networks_known; do
+    nets+=("$n")
+    items+=("$n: $(network_title "$n")")
+  done
+  # the default answer: the networks of the command line, or btc
+  defaults=""
+  for n in "${networks[@]:-btc}"; do
+    for i in "${!nets[@]}"; do
+      [ "${nets[$i]}" != "$n" ] || defaults="${defaults:+$defaults }$((i + 1))"
+    done
+  done
+  if [ "$way" = native ]; then
+    n=$(choose "Which network? (one: the native packages run one node)" "${defaults%% *}" "${items[@]}")
+    networks=("${nets[$((n - 1))]}")
+  else
+    for i in "${!items[@]}"; do printf '  %d) %s\n' $((i + 1)) "${items[$i]}" >&3; done
+    while :; do
+      answer=$(ask "Which networks? (numbers, separated by spaces) [$defaults]" "$defaults")
+      networks=()
+      for n in $answer; do
+        if [[ $n =~ ^[1-6]$ ]]; then
+          in_list "${nets[$((n - 1))]}" "${networks[@]}" || networks+=("${nets[$((n - 1))]}")
+        else
+          networks=()
+          break
+        fi
+      done
+      [ ${#networks[@]} -eq 0 ] || break
+      say "Answer numbers from 1 to 6." >&3
+    done
+  fi
+  n=y
+  [ "$start" = true ] || n=n
+  if yes_no "Start the services now, and at every boot?" "$n"; then start=true; else start=false; fi
+}
+
+# ---- main -----------------------------------------------------------------
+
+main() {
+  yes=false
+  start=true
+  native=false
+  direct=false
+  pod_system=false
+  uninstall=false
+  upgrade=false
+  data=false
+  remove_repository=false
+  interactive_run=false
+  dry_run=false
+  stamp=""
+  own_repository=false
+  repository=$default_repository
+  networks=()
+  install_options=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --)
+        shift
+        install_options=("$@")
+        break
+        ;;
+      --yes | -y) yes=true ;;
+      --start) start=true ;;
+      --no-start) start=false ;;
+      --native) native=true ;;
+      --direct) direct=true ;;
+      --system) pod_system=true ;;
+      --uninstall) uninstall=true ;;
+      --upgrade) upgrade=true ;;
+      --data) data=true ;;
+      --remove-repository) remove_repository=true ;;
+      --interactive | -i) interactive_run=true ;;
+      --dry-run) dry_run=true ;;
+      --repository)
+        [ $# -ge 2 ] || die "--repository takes a url"
+        repository=${2%/}
+        own_repository=true
+        shift
+        ;;
+      --stamp)
+        [ $# -ge 2 ] || die "--stamp takes a file"
+        stamp=$2
+        shift
+        ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      -*) die "unknown option $1 (see --help)" ;;
+      *) networks+=("$1") ;;
+    esac
+    shift
+  done
+
+  # The maintainer's step of a release: the published copy, with the commit
+  # of HEAD written in, from a checkout with nothing left uncommitted.
+  if [ -n "$stamp" ]; then
+    local here commit
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    [ -z "$(git -C "$here" status --porcelain --untracked-files=no)" ] || die "commit everything first"
+    commit=$(git -C "$here" rev-parse HEAD)
+    sed "s/^release_commit=.*/release_commit=$commit/" "${BASH_SOURCE[0]}" > "$stamp"
+    chmod 755 "$stamp"
+    say "$stamp: release_commit=$commit"
+    exit 0
+  fi
+
+  local net
+  for net in "${networks[@]}"; do
+    # shellcheck disable=SC2086 # a list of words
+    in_list "$net" $networks_known || die "no network $net: choose among $networks_known"
+  done
+  [ "$native" = false ] || [ "$direct" = false ] || die "--native or --direct, not both"
+
+  # The questions go to the terminal; the commands that the script runs get
+  # the terminal as their input too, or nothing: never the rest of a script
+  # piped into bash.
+  open_tty
+  if [ "$tty" = true ]; then exec 0<&3; else exec 0< /dev/null; fi
+  if [ "$interactive_run" = true ] && [ "$tty" = false ]; then
+    die "--interactive asks on the terminal, and there is none (or --yes was given)"
+  fi
+
+  detect_machine
+  if [ "$os_id" = nixos ]; then
+    say "This is NixOS ($os_name): this script installs nothing here."
+    say "A pod of the machine is three lines of the system's configuration: the module"
+    say "nixosModules.default of the flake github:jprupp/haskoin-store, and"
+    say "  services.haskoin-store-pod.networks.${networks[0]:-btc} = { };"
+    say "then nixos-rebuild switch (docs/nixos.md of haskoin-store)."
+    say "A pod for one user: containers/pod/install --host-nix ${networks[0]:-btc}, from a checkout."
+    exit 1
+  fi
+
+  # Root, or sudo for the commands that need it.
+  if [ "$(id -u)" -eq 0 ]; then
+    as_root=()
+    pod_system=true
+  else
+    as_root=(sudo)
+  fi
+
+  detect_installed
+  action=install
+  [ "$uninstall" = false ] || [ "$upgrade" = false ] || die "--upgrade or --uninstall, not both"
+  if [ "$uninstall" = true ]; then
+    action=uninstall
+  elif [ "$upgrade" = true ]; then
+    action=upgrade
+    found_anything || die "no installation of haskoin-store was found here to upgrade"
+  elif [ "$tty" = true ]; then
+    # on a terminal it asks, the command line giving the default answers
+    interactive_run=true
+    interactive
+  fi
+
+  data_opt=()
+  [ "$data" = false ] || data_opt=(--data)
+
+  case $action in
+    uninstall)
+      plan_removal
+      if [ ${#rm_packages[@]} -eq 0 ] && [ ${#rm_system[@]} -eq 0 ] && [ ${#rm_user[@]} -eq 0 ] &&
+        [ "$rm_native" = false ]; then
+        say "No installation of ${networks[*]:-haskoin-store} was found here."
+        [ "$found_by_hand" = false ] || describe_installed
+        if [ "$remove_repository" = false ] || [ -z "$manager" ]; then exit 0; fi
+      fi
+      say "This will:"
+      describe_removal
+      [ "$dry_run" = false ] || exit 0
+      yes_no "Go on?" n || [ "$tty" = false ] || die "nothing was changed"
+      [ "$(id -u)" -eq 0 ] || command -v sudo > /dev/null || die "run it as root, or install sudo"
+      remove_all
+      say "Done."
+      exit 0
+      ;;
+    upgrade)
+      say "This will upgrade:"
+      describe_installed
+      [ "$dry_run" = false ] || exit 0
+      yes_no "Go on?" y || die "nothing was changed"
+      [ "$(id -u)" -eq 0 ] || command -v sudo > /dev/null || die "run it as root, or install sudo"
+      upgrade_all
+      say "Done. The release notes are in CHANGELOG.md of haskoin-store."
+      exit 0
+      ;;
+  esac
+
+  # An install: the way, unless the questions chose it.
+  [ ${#networks[@]} -gt 0 ] || networks=(btc)
+  if [ "$interactive_run" = false ]; then
+    if [ "$native" = true ]; then
+      [ "$packaged" = true ] || die "$(why_unpackaged) No native packages here: take the pod."
+      way=native
+    elif [ "$direct" = false ] && [ "$packaged" = true ]; then
+      way=package
+    else
+      way=direct
     fi
   fi
-  echo
-  echo "Status: sudo systemctl status ${units[0]}; the store's /health, at the port that the README's"
-  echo "\"The networks and their ports\" gives (3000 for btc): curl -s http://localhost:3000/health"
-  exit 0
-  # --------------------------------------------------------------------
-fi
+  if [ "$way" = native ]; then
+    [ ${#networks[@]} -eq 1 ] || die "the native packages run one node: name one network, or take the pod"
+    if native_conflict "${networks[0]}"; then
+      die "the node of $node_conf is set for another network: the native packages run one node a machine"
+    fi
+  fi
+  if [ "$way" = package ] && [ ${#found_system[@]} -gt 0 ]; then
+    say "Note: the machine has pods built here (${found_system[*]}); a pod package of the same network"
+    say "refuses to install beside one, and says to uninstall it first, which keeps its data."
+  fi
 
-# ---- the third way: the pod built on the machine ------------------------
-direct_source
-mode=()
-if [ "$(id -u)" -eq 0 ]; then
-  mode=(--system)
-  echo "As root: the pods of the machine, in the Podman of root, their programs run as the system user"
-  echo "haskoin-store (install --system)."
-else
-  echo "For you, $(id -un): your rootless Podman and systemd (install, without --system; run it"
-  echo "as root for the pods of the machine)."
-fi
-echo "containers/pod/install builds the image with Nix in a container (minutes from the binary cache,"
-echo "most of an hour without), then installs and starts the pods ${networks[*]}."
-confirm
-"$pod_dir/install" "${mode[@]}" "${install_options[@]}" "${networks[@]}"
+  describe_install
+  say ""
+  plan_room
+  check_room
+  [ "$dry_run" = false ] || exit 0
+  say ""
+  if [ ${#room_short[@]} -gt 0 ]; then
+    say "There is not room for the whole chain. The data of an earlier install, if it is still there,"
+    say "needs less; a disk mounted at the folder named gives more."
+    if [ "$tty" = true ]; then
+      yes_no "Go on all the same?" n || die "nothing was changed"
+    else
+      say "No terminal to ask: going on."
+    fi
+  else
+    yes_no "Go on?" y || die "nothing was changed"
+  fi
+  [ "$(id -u)" -eq 0 ] || command -v sudo > /dev/null || die "run it as root, or install sudo"
+  case $way in
+    package) install_packages ;;
+    direct) install_direct ;;
+    native) install_native ;;
+  esac
+  say ""
+  say "Installed. The node now downloads the chain, then the store builds its database: hours to days."
+  for net in "${networks[@]}"; do
+    say "  curl -s http://localhost:$(api_port "$net")/health"
+  done
+  if [ "$start" = false ]; then
+    say "Nothing was started: docs/installing.md says how to start it."
+  fi
+}
+
+# Called on the last line, with exit on the same line: bash has read the
+# whole script once it runs, and reads nothing more from a pipe after it.
+main "$@"; exit $?

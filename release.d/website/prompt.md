@@ -10,6 +10,8 @@ You have file tools only, in this folder:
 - `README.md`: the README of the released version. It is the reference for
   every statement about what the software does and how it is installed. It
   is long: search it, and read the sections you need.
+- `installing.md`: `docs/installing.md` of the released version: how the
+  one install command works, its options, and the other ways to install.
 - `CHANGELOG.md`: what changed in the release, under its version.
 - `facts.md`: what the release script found out a minute ago: the version,
   where it is published, and what each public server answers.
@@ -19,15 +21,17 @@ When you are done, write `changes.md` (see the end).
 ## What to change
 
 Read the whole page first, then check each of its statements against the
-three sources.
+four sources.
 
 - Correct what the release made untrue: a feature that is gone, a way to
   install or to run that changed, a requirement or a figure that changed, a
   note about a version being unreleased once it is released.
 - Add what a newcomer now needs and the page lacks, in the section where it
-  belongs. The usual case is in "Run your own": the page names the
-  recommended way to install and links to the README for the steps. It does
-  not repeat the README's steps.
+  belongs. The usual case is in "Run your own": the page gives the one
+  install command of the README's "Installing", exactly as the README
+  writes it, as one line of code, says in a sentence what it does by
+  default, and links to `docs/installing.md` on GitHub for its options and
+  the other ways. It does not repeat the steps of `installing.md`.
 - Remove what describes something the software no longer does.
 - If the page is already right, change nothing. That is a good outcome.
 
@@ -56,8 +60,8 @@ three sources.
 
 ## Rules for the text
 
-- Every statement must be supported by `README.md`, `CHANGELOG.md` or
-  `facts.md`. Never write from memory about Haskoin, Bitcoin Core or any
+- Every statement must be supported by `README.md`, `installing.md`,
+  `CHANGELOG.md` or `facts.md`. Never write from memory about Haskoin, Bitcoin Core or any
   other software, and never guess a figure. What you cannot support, leave
   out.
 - State which version the public servers run only as `facts.md` reports it.

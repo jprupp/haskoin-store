@@ -3,8 +3,8 @@
 # first: it may install this release over the one installed only if this
 # release opens the database of that one, keeping its data, as it is or by
 # a migration. Otherwise the database would have to be built again
-# (install --replace-old-database), which a person decides (README,
-# "Upgrading").
+# (install --replace-old-database), which a person decides
+# (docs/installing.md, "Upgrading").
 #
 #   current  the version that the store writes (currentVersion of
 #            Haskoin.Store.Database.Version)

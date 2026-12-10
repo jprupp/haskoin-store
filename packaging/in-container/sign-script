@@ -5,7 +5,7 @@
 # /out/install.sh, and its detached, armored signature to
 # /out/install.sh.asc, with the key that signs the repositories. The
 # signature is then checked against the public key of /out/keys alone, as
-# a user checks it (README, "Quick start"). Environment: OTHER_KEY.
+# a user checks it (docs/installing.md, "Reading and checking it first"). Environment: OTHER_KEY.
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=key.sh
 . /in-container/key.sh

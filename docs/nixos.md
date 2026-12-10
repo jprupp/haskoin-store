@@ -119,7 +119,7 @@ optional:
 | `port` | the network's port of `containers/pod/networks` | The port of the machine where the pod publishes the store's API |
 | `socket` | `false` | Serve the API on the Unix socket `/run/haskoin-NETWORK/api.sock`, owned by `haskoin-store`, instead of a port (README, "A Unix socket") |
 | `redis` | `null` | The address of a Redis or Valkey of your own (`REDIS_URL`); the pod's Valkey is then left out (README, "Your own Valkey or Redis") |
-| `replaceOldDatabase` | `false` | The store may delete a database of an older version and build it again (README, "Upgrading") |
+| `replaceOldDatabase` | `false` | The store may delete a database of an older version and build it again ([installing.md](installing.md), "Upgrading") |
 | `dropIns` | `{ }` | Drop-ins of the pod's units, by their path in the folder of units, such as `"haskoin-btc-node.container.d/rpcauth.conf"` |
 
 And for all networks:

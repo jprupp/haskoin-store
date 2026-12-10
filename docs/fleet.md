@@ -100,8 +100,8 @@ the internet.
 
 ## The stores
 
-Each machine of a store gets the package `haskoin-store` ([README, "From
-a package"](../README.md#from-a-package-debian-ubuntu-fedora)): the unit
+Each machine of a store gets the package `haskoin-store` ([installing.md, "From
+a package"](installing.md#from-a-package-debian-ubuntu-fedora)): the unit
 `haskoin-store@NET`, the store's settings in
 `/etc/haskoin-store/NET/store.env`, and its data in
 `/var/lib/haskoin/NET/`, run by the user `bitcoin`. The node's machine
@@ -115,7 +115,7 @@ Pre-releases of the packages are in `https://packages.haskoin.com/ubuntu/`
 until 3.0.0.
 
 Below, the network is Bitcoin, `btc`. For a test network, see "Another
-network" in the README's "From a package".
+network" in [installing.md](installing.md), "From a package".
 
 ## 1. Each store with its own node
 

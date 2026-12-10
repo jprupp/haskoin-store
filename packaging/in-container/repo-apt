@@ -73,8 +73,8 @@ done <<< "$TABLE"
 for family in debian ubuntu; do
   [ -n "${first_release[$family]:-}" ] || continue
   cat > "/out/keys/$family.sources" << EOF2
-# haskoin-store and its nodes for ${family^}: README of haskoin-store,
-# "From a package" (or "The pod package"). Suites: the code name of
+# haskoin-store and its nodes for ${family^}: docs/installing.md of
+# haskoin-store, "From a package" (or "The pod package"). Suites: the code name of
 # your release, among those of $URL/$family/dists/.
 Types: deb
 URIs: $URL/$family/

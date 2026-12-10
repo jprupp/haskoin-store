@@ -6,10 +6,10 @@
 # data folder (datadir), its cookie and its block files. It runs as the
 # node's user, bitcoin, since the node makes its files readable by its own
 # user alone. The package enables and starts no
-# instance (README, "From a package").
+# instance (docs/installing.md, "From a package").
 [Unit]
 Description=haskoin-store, network %i
-Documentation=https://github.com/jprupp/haskoin-store#from-a-package
+Documentation=https://github.com/jprupp/haskoin-store/blob/master/docs/installing.md
 Wants=network-online.target
 After=network-online.target valkey.service valkey-server.service redis.service redis-server.service
 After=bitcoin.service bitcoin-cash-node.service

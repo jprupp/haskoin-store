@@ -176,8 +176,8 @@ The design gives the agent the judgement and nothing else:
   with no shell, no network, and none of the maintainer's instructions,
   connectors or settings. The script fetches what it needs to know
   beforehand (`website/facts`) and does every step that reaches a machine.
-- **Its sources are the release's.** It gets the page, the released README
-  and CHANGELOG, and the facts, and its instructions (`website/prompt.md`)
+- **Its sources are the release's.** It gets the page, the released README,
+  `docs/installing.md` and CHANGELOG, and the facts, and its instructions (`website/prompt.md`)
   let it state nothing else.
 - **Its work is checked by plain code** (`website/check`): the style and the
   script of the page byte for byte, nothing loaded from elsewhere, every

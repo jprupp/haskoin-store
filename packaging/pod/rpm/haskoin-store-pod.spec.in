@@ -43,7 +43,7 @@ which requires this one, to get a pod.
 packaging/pod/stage common %{buildroot}
 # --no-boot: Fedora's packages start nothing by themselves, and the
 # service of a Quadlet unit cannot be enabled: the pod starts at boot once
-# a drop-in gives its unit an [Install] (README, "Installing")
+# a drop-in gives its unit an [Install] (docs/installing.md, "The pod package")
 for n in @NETWORKS@; do
   packaging/pod/stage "$n" %{buildroot} %{_sourcedir}/images --no-boot
 done

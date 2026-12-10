@@ -462,7 +462,7 @@ the column says otherwise.
 | `host-vm ubuntu`, `fedora` | The README's installation on the host of that system ([below](#host-vm-the-installation-on-the-host)) | 21 min 46 s, 19 min 16 s |
 | `suite-vm debian` | The whole suite, `haskell-dev test --release`, in a fresh machine of Debian 13, against its C libraries and with its Podman (also `ubuntu`, `fedora`; [packaging.md](packaging.md), "Debian 13") | 51 min 55 s |
 | `package-install all` | The packages of every target, from signed repositories made with a throwaway key, each in a fresh container of its image: refused with another key, the versions in order, installed, upgraded keeping edited settings, the nodes swapped, removed and purged (`packaging/in-container/test-install`) | 16 min 18 s for forky, sid and fedora45 (11 min 46 s of it Fedora) |
-| `package-vm ubuntu`, `fedora`, `debian` | The README's "From a package" in a fresh machine, the repository served from the host: both nodes on regtest with their stores followed and healthy, a reboot, a removal; on Fedora with SELinux enforcing | 2 min 13 s to 2 min 39 s, the packages built |
+| `package-vm ubuntu`, `fedora`, `debian` | "From a package" of [installing.md](installing.md) in a fresh machine, the repository served from the host: both nodes on regtest with their stores followed and healthy, a reboot, a removal; on Fedora with SELinux enforcing | 2 min 13 s to 2 min 39 s, the packages built |
 | `package-suite forky`, `sid`, `stonking` | The suite in a target's build container, against its libraries, without Podman: the tests of the nodes and Valkey are skipped | not measured (the script estimates 30 min) |
 | `pod-user fedora`, `pod-system ubuntu` | The Podman pod for real, for one user or for the machine, in a fresh machine (also `debian`; [below](#pod-user-and-pod-system-the-pod)) | not measured as a whole (the script estimates 50 min each, most of it the first build); a first system install from an empty volume took 21 to 25 min in a VM of `ci-local` ([containers.md](containers.md), "What was run") |
 | `fleet-pod` | The toy fleet of [examples/fleet-pod](../examples/fleet-pod/README.md) on regtest, on this machine ([below](#fleet-pod-the-toy-fleet)) | 107 s, the store built |
@@ -529,7 +529,7 @@ ordinary user with `sudo`, who types what the README says; the user
 `checker` checks, as root through `sudo`. In order
 (`scripts/release-tests.d/host_vm.py`):
 
-1. **The README's blocks**, read from `README.md` itself: every block of
+1. **The page's blocks**, read from `docs/installing.md` itself: every block of
    the part "On the host: Ubuntu 26.04 or Fedora 45" that is marked for
    the system, by a line `<!-- host-vm: ubuntu -->`, `fedora` or `both`
    before it, which GitHub does not show. Each block runs as one script
@@ -775,10 +775,10 @@ the first run on `WORK` prepares them once, in
 
 In the machine, the full test (Debian 13, Ubuntu 26.04, Fedora 45):
 
-1. `setup --repository URL btcreg`, the script alone, as the README has
-   it fetched: the pod runs with no other step on Debian and Ubuntu; on
-   Fedora it is installed off, not wanted at boot, and `setup --start`,
-   as `setup` says, starts it now and at boot. 101 blocks mined, and
+1. `setup --repository URL btcreg`, the script alone, piped into bash as
+   `curl ... | bash` runs it: the pod runs with no other step on Debian
+   and Ubuntu. On Fedora, `setup --no-start` installs it off, not wanted
+   at boot, and `setup` again, by default, starts it now and at boot. 101 blocks mined, and
    `/health` answers 200. Who runs which process is printed, and the
    programs must run as `haskoin-store`, with no pasta and no lingering;
    on Fedora, SELinux enforcing with no denial, checked again after each
