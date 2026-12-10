@@ -230,6 +230,10 @@
         inherit (pkgs) valkey nginx;
       };
 
+      # The images of the test suite's containers (nix/test-images.nix),
+      # published on ghcr.io, where the tests pull them by digest.
+      testImages = pkgs.callPackage ./nix/test-images.nix { inherit bitcoind bitcoin-cash-node; };
+
       app = program: description: {
         type = "app";
         inherit program;
@@ -254,7 +258,10 @@
       # and of the toy fleet: pod-fleet-btctest4, pod-fleet-btcreg, so that
       # the pod's builder (nix_build of containers/pod/common.sh) builds it
       // pkgs.lib.mapAttrs' (net: image: pkgs.lib.nameValuePair "pod-fleet-${net}" image)
-        (pkgs.lib.filterAttrs (_: pkgs.lib.isDerivation) fleetPods);
+        (pkgs.lib.filterAttrs (_: pkgs.lib.isDerivation) fleetPods)
+      # and of the tests: test-image-bitcoin-core, test-image-valkey...
+      // pkgs.lib.mapAttrs' (n: image: pkgs.lib.nameValuePair "test-image-${n}" image)
+        (pkgs.lib.filterAttrs (_: pkgs.lib.isDerivation) testImages);
       apps = {
         default = app "${haskoin-store}/bin/haskoin-store" "The store";
         haskoin-store = app "${haskoin-store}/bin/haskoin-store" "The store";
