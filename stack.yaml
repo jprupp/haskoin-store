@@ -35,7 +35,7 @@ extra-deps:
   - rocksdb-query-0.7.0
   - nqe-0.7.0
   - podman-test-0.1.0
-  # haskoin-core 4.0.0 (branch health-checking), which holds the data types
+  # haskoin-core 4.0.0 (branch master), which holds the data types
   # and the client of the API and the clients of the node's RPC and ZeroMQ,
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
   # released on Hackage, and put here in place of the commit, before this
