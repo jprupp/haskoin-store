@@ -234,11 +234,13 @@ whole format):
 | `zmq` | the subscription to its ZeroMQ messages is connected, and nothing else |
 | `synced` | the node says that it is out of its initial block download |
 | `following` | the follower has not stopped ([What stops the store](#what-stops-the-store)), and is not making its first check of the store's chain |
-| `stop` | (a text, or `null`) why the follower stopped, exactly when `following` is false |
+| `stop` | (a text, or `null`) why the follower stopped |
+| `checking` | (an object `{"done": N, "total": M}`, or `null`) how far the first check of the store's chain has gone, while it runs: the blocks looked at, of how many |
 | `reorganising` | the store takes in a reorganisation of the node's chain |
 
 The check fails unless `rpc`, `zmq`, `synced` and `following` are all
-true; it is never degraded. `reorganising` decides nothing.
+true; it is never degraded. `following` is true exactly when `stop` and
+`checking` are both `null`. `reorganising` decides nothing.
 
 Before the store follows its node, while it waits for the node's initial
 block download to end (`Haskoin.Store.Prepare`), a server of its own answers `/health`
@@ -256,10 +258,11 @@ The `text` of the check is a sentence for people: the state of each
 check and of the setup. `stop` says why the follower stopped, in the
 follower's own words. During the first check of the store's chain since
 the store or its node started, before the follower asks for the node's
-best block, `stop` says that, and how far the check has gone: `The store
-is not following its node yet: it is checking where the node's files hold
-the blocks of its chain, at block 500 of 2100.` The `text` of the check
-says the same, as a step of the start, and not in the words of a stop
+best block, `stop` is `null` and `checking` says how far the check has
+gone (`{"done": 500, "total": 2100}`). The `text` of the check says it as
+a step of the start: `The store is not following its node yet: it is
+checking where the node's files hold the blocks of its chain, at block 500
+of 2100.` (`checkingText` of haskoin-core), and not in the words of a stop
 (`The store no longer follows the node's chain...`), which are kept for a
 follower that has stopped.
 ([shared-files.md](shared-files.md), "Checking the store's chain").
@@ -412,7 +415,7 @@ Cash Node, and against Bitcoin Core alone where it does not.
 | `Haskoin.Store.ResolveSpec`, pure | The decision of the node and of the network, for every network given or none against every outcome of the look and every answer of a node; no node, no Redis; a node with an unchecked snapshot |
 | `Haskoin.Store.Node.TopicsSpec`, pure | Where to hear a node from its `getzmqnotifications`: one address or several, a needed topic missing, `hashds` missing |
 | `Haskoin.Store.StartSpec`, both nodes | No node and no Redis: the store does not start, and says what to set; the user's node found and followed on its network, without ZeroMQ, with its topics on two addresses; two stores on one folder; the Redis on the default port, and none there |
-| The body of `/health` in `Haskoin.Store.WebSpec`, pure | It has `ok`, `degraded`, `text` and its checks in order, and nothing of peers, consensus or warnings; `following` and `stop` of the check `node` say why the follower stopped; a failing check of the node fails the health, with why; a reorganisation of the store or of its fleet passes |
+| The body of `/health` in `Haskoin.Store.WebSpec`, pure | It has `ok`, `degraded`, `text` and its checks in order, and nothing of peers, consensus or warnings; `following`, `stop` and `checking` of the check `node` say why the store does not follow, or that it is making its first check; a failing check of the node fails the health, with why; a reorganisation of the store or of its fleet passes |
 | `overRpc` in `Haskoin.Store.NodeAxiomsSpec`, both nodes | Every store of the tests calls its node as a user whose `-rpcwhitelist` is the README's list; a method left out of it fails with a message that names it, HTTP 403 and the whitelist, and a wrong password with HTTP 401 |
 | `Haskoin.Store.Node.RpcSpec`, pure | The README's list of the RPC methods is the list of the code, and the methods that the code can call |
 

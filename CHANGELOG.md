@@ -930,8 +930,12 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   follower has stopped...", the words for a real stop. It now says "The
   store is not following its node yet: it is checking where the node's
   files hold the blocks of its chain, at block 500 of 4583. It is a step of
-  every start..." and keeps the alarm for a stop (`nodeCheckOf` of
-  `Haskoin.Store.Web.Health`).
+  every start..." and keeps the alarm for a stop. The words are
+  haskoin-core's (`checkingText`), and the check of the chain is no longer
+  put into `stop`: the `data` of the check `node` has a new field,
+  `checking`, `{"done": 500, "total": 4583}` while the check runs and `null`
+  otherwise, and `following` is true exactly when `stop` and `checking` are
+  both `null`.
 - **The journal showed every line of the store as one priority.** Standard
   error carries no level, so `journalctl -p warning` listed the store's
   information lines (in the pod, as errors). Under systemd or Podman, with

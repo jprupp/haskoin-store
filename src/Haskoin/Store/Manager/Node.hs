@@ -63,7 +63,6 @@ import Haskoin.Store.Follower
   ( Follower (..),
     FollowerConfig (..),
     Stopped (..),
-    describeChecking,
     followerAccept,
     followerChecking,
     followerNodeBest,
@@ -353,9 +352,9 @@ anyM f = \case
 -- The follower's stop goes into @stop@ in the follower's own words, one
 -- sentence for an operator: @following@ of the @node@ section is then
 -- false, and @\/health@ fails with that reason. The first check of the
--- store's chain is not a stop: it is in @stop@ too, so that @following@
--- is false, and 'checking' lets @\/health@ say it in its own words
--- ("Haskoin.Store.Web.Health"). The rule of the keeper's
+-- store's chain is not a stop: its progress goes into @checking@
+-- ('followerChecking'), so that @following@ is false and haskoin-core's
+-- 'nodeCheck' says it in the words of a step of the start. The rule of the keeper's
 -- next block that makes a member of a fleet unwell fails the check of the
 -- fleet instead ("Haskoin.Store.Web.Health").
 followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
@@ -365,14 +364,12 @@ followHealth lk mirror follower =
         rpc <- readTVar lk.rpcUp
         zmq <- readTVar lk.zmqUp
         synced <- readTVar lk.synced
-        stopped <- fmap (.reason) <$> readTVar follower.stopped
-        checking <- fmap describeChecking <$> followerChecking follower
+        stop <- fmap (.reason) <$> readTVar follower.stopped
         -- a stop says why; the first check of the store's chain is what
         -- the store does before it follows
-        let stop = maybe checking Just stopped
+        checking <- followerChecking follower
         reorganising <- followerReorganising follower
-        return NodeHealth {rpc, zmq, synced, stop, reorganising},
-      checking = followerChecking follower,
+        return NodeHealth {rpc, zmq, synced, stop, checking, reorganising},
       mempool = maybe (return unmirrored) runnerHealth mirror,
       pending = maybe (return 0) runnerPending mirror,
       asked = nodeAsked lk,

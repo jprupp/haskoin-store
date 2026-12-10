@@ -120,7 +120,6 @@ module Haskoin.Store.Follower
     followerReorganising,
     followerWalkedFrom,
     followerChecking,
-    describeChecking,
   )
 where
 
@@ -735,26 +734,12 @@ followerWalkedFrom self = readTVar self.walkedFrom
 -- node started has gone, while it runs: the blocks looked at, of how many
 -- (@checkChain@). It is the first thing that a store does once its link is
 -- up, before it hears its node's best block, and takes a minute or so on
--- a main network: @\/health@ says so, in @stop@ of its @node@ section
--- ('describeChecking'), rather than only that the node's best block is
+-- a main network: @\/health@ says so, in @checking@ of its @node@ section
+-- (haskoin-core's 'checkingText'), rather than only that the node's best block is
 -- not known yet. A check after a new session of the link alone, which
 -- finds the places where they were in a few seconds, is not reported.
 followerChecking :: Follower -> STM (Maybe (Int, Int))
 followerChecking self = readTVar self.checking
-
--- | What @\/health@ says while the store checks its chain, given the
--- blocks looked at and their count ('followerChecking'), in the form of
--- the server of a store that prepares ("Haskoin.Store.Web.Preparing").
-describeChecking :: (Int, Int) -> Text
-describeChecking (done, total) =
-  cs . unwords $
-    [ "The store is not following its node yet: it is checking where the node's files hold",
-      "the blocks of its chain, at block",
-      show done,
-      "of",
-      show total <> ".",
-      "It is a step of every start, and it takes no more than a minute or so on a main network."
-    ]
 
 -- | The tip of the store.
 storeTip :: Follower -> IO Tip

@@ -249,8 +249,7 @@ alwaysWell heard =
   HealthReads
     { node =
         return
-          NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, embedded = False, reorganising = False},
-      checking = return Nothing,
+          NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, checking = Nothing, reorganising = False},
       mempool =
         return MirrorHealth {dirty = False, known = 0, held = 0, synced = True, primed = True, refilling = False},
       pending = return 0,

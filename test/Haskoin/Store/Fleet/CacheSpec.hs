@@ -1839,9 +1839,9 @@ withBedWebWith change bed go = withTestLog $ \logger _ -> do
                   zmq = True,
                   synced = True,
                   stop = Nothing,
+                  checking = Nothing,
                   reorganising = False
                 },
-          checking = return Nothing,
           mempool =
             return
               MirrorHealth

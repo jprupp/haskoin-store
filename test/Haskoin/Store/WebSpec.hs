@@ -20,7 +20,6 @@ import Data.Maybe (fromJust, isJust, listToMaybe)
 import Data.String (fromString)
 import Data.Word (Word32)
 import Data.Text qualified as T
-import Haskoin.Store.Follower (describeChecking)
 import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
@@ -62,6 +61,7 @@ import Haskoin.Store.Data
     ServiceHealth (..),
     blocksCheck,
     checkType,
+    checkingText,
   )
 import Haskoin.Store.Web
   ( AfterMove (..),
@@ -152,7 +152,6 @@ well =
   HealthReport
     { service = ServiceHealth {version = "0", net = "btc", time = 0},
       node = up,
-      checking = Nothing,
       blocks = blocksAged 60 14400,
       database =
         DatabaseHealth
@@ -244,7 +243,7 @@ checkOf kind h = listToMaybe [c | c <- h.checks, checkType c.detail == kind]
 -- arrive, it is out of its initial download, why the store stopped
 -- following it, and whether the store runs it.
 nodeOf :: Bool -> Bool -> Bool -> Maybe T.Text -> NodeHealth
-nodeOf rpc zmq synced stop = NodeHealth {rpc, zmq, synced, stop, reorganising = False}
+nodeOf rpc zmq synced stop = NodeHealth {rpc, zmq, synced, stop, checking = Nothing, reorganising = False}
 
 -- | A node that passes its checks, and that the store follows.
 up :: NodeHealth
@@ -604,17 +603,16 @@ spec = do
       let unheard = reportHealth HealthReport {blocks = late {headers = Nothing}, node = up, ..}
       ailments unheard `shouldSatisfy` T.isPrefixOf "The best block of the node is not known yet"
       -- the first check of the store's chain, before it asks for the node's
-      -- best block: the stop says so
-      let said = describeChecking (500, 2100)
-      ailments (withNode (stoppedBy said)) `shouldSatisfy` T.isInfixOf said
+      -- best block: the check says so
+      let said = checkingText 500 2100
+      ailments (withNode up {checking = Just (500, 2100)}) `shouldSatisfy` T.isInfixOf said
       said `shouldSatisfy` T.isInfixOf "where the node's files hold the blocks of its chain, at block 500 of 2100"
     -- the first check is a step of every start, not a stop of the follower:
     -- /health says so in its own words, and keeps the alarm for a real stop
     it "says the first check of the store's chain as a step of the start, and not as a stop" $ do
-      let HealthReport {node = _, checking = _, ..} = well
-          progress = describeChecking (500, 2100)
-          starting n = reportHealth HealthReport {node = withStop n, checking = Just (500, 2100), ..}
-          withStop n = up {stop = Just progress, rpc = n}
+      let HealthReport {node = _, ..} = well
+          progress = checkingText 500 2100
+          starting n = reportHealth HealthReport {node = up {checking = Just (500, 2100), rpc = n}, ..}
           alarm = "no longer follows"
       (starting True).ok `shouldBe` False
       ailments (starting True) `shouldSatisfy` T.isPrefixOf progress
@@ -639,7 +637,7 @@ spec = do
     it "says that the store reorganises its chain, with requests going on, and stays healthy" $ do
       let HealthReport {node = _, ..} = well
           walking =
-            NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, reorganising = True}
+            NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, checking = Nothing, reorganising = True}
           busy = reportHealth HealthReport {node = walking, ..}
       busy.ok `shouldBe` True
       ailments busy `shouldBe` ""

@@ -27,7 +27,6 @@ module Haskoin.Store.Web.Health
     HealthReport (..),
     gatherHealth,
     reportHealth,
-    nodeCheckOf,
     memberWellBy,
     switchedAt,
     maxPendingTxs,
@@ -51,7 +50,6 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Fleet qualified as F
-import Haskoin.Store.Follower (describeChecking)
 import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, headerSince)
@@ -82,11 +80,6 @@ handleHealth cfg feeds st _ =
 data HealthReport = HealthReport
   { service :: !ServiceHealth,
     node :: !NodeHealth,
-    -- | how far the first check of the store's chain has gone, while it
-    -- runs: the store has not stopped, it has not started to follow yet
-    -- ('Haskoin.Store.Follower.followerChecking'). Said in its own words by
-    -- the check @node@, and not as the stop of a follower
-    checking :: !(Maybe (Int, Int)),
     blocks :: !BlocksHealth,
     database :: !DatabaseHealth,
     mempool :: !MempoolHealth,
@@ -180,11 +173,10 @@ gatherHealth cfg feeds priced = do
     found <- switchedAt feeds.switched cfg.store.net (Q.getBlocksAtHeight db) (Q.getBlock db) best
     return (best, found)
   let h = cfg.store.nodeHealth
-  (node, checking, heard, walked, database, mirror, pending, newest, fleet, pricing) <-
+  (node, heard, walked, database, mirror, pending, newest, fleet, pricing) <-
     atomically $
-      (,,,,,,,,,)
+      (,,,,,,,,)
         <$> h.node
-        <*> h.checking
         <*> h.nodeBest
         <*> h.walkedFrom
         <*> readTVar cfg.store.writes
@@ -238,31 +230,13 @@ reportHealth :: HealthReport -> Health
 reportHealth r =
   healthOf $
     [ serviceCheck r.service,
-      nodeCheckOf r,
+      nodeCheck r.node,
       blocksCheck r.blocks,
       databaseCheck r.database,
       mempoolCheck r.mempool
     ]
       <> map fleetCheck (maybeToList r.fleet)
       <> map pricesCheck (maybeToList r.prices)
-
--- | The check @node@ of a report. The first check of the store's chain
--- since it started is no stop of the follower, which 'nodeCheck' says in
--- the words of an alarm ("The store no longer follows the node's chain");
--- it is a normal step of a start, and the check says so, with how far it
--- has gone ('describeChecking'). The check still fails, as the store takes
--- no block yet, and still says first what else is wrong with the node (its
--- RPC, its ZeroMQ messages, its download).
-nodeCheckOf :: HealthReport -> Check
-nodeCheckOf r = case r.checking of
-  Nothing -> nodeCheck r.node
-  Just progress ->
-    let others = nodeCheck r.node {stop = Nothing}
-     in Check
-          { status = Failing,
-            text = T.unwords (describeChecking progress : [others.text | others.status == Failing]),
-            detail = NodeDetail r.node
-          }
 
 -- | The height at which the chain up to a block switched to one-minute
 -- blocks, if it has ('Haskoin.Network.fasterBlocksHeight'), from the

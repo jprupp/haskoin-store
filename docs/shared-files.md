@@ -624,9 +624,10 @@ block whole, and its recorded undo record, and asks the database
 nothing for it ("Which undo record", above). It logs how far it has gone
 every 500 blocks ("Checking the recorded blocks: 500 of 2100"), and how
 long it took at its end. Until it ends, the check `node` of `/health`
-fails with `following` false and a `stop` that says so ("The store is not
-following its node yet: it is checking where the node's files hold the
-blocks of its chain, at block 500 of 2100."), which the `text` of the
+fails with `following` false and a `checking` of `{"done": 500, "total":
+2100}`, and its `text` says so ("The store is not following its node yet:
+it is checking where the node's files hold the blocks of its chain, at
+block 500 of 2100."), which the `text` of the
 whole answer says first. The check `blocks` fails too, as the node's best
 block is not known yet: the store asks for it only once the check is done
 (`followerChecking` of `Haskoin.Store.Follower`). A check after a new
