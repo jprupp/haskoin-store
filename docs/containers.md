@@ -992,43 +992,26 @@ sudo containers/pod/uninstall --system btc
 ```
 
 Without `--data` it keeps the old volumes, and with them the user and
-its home. Then either:
+its home. Nothing carries them over to the new layout: remove
+the rest with `sudo containers/pod/uninstall --system --data btc`, and an
+install starts from nothing. The node downloads and checks the chain
+again (days on Bitcoin's main network, less on Bitcoin Cash), and the
+store builds its database from the node's files once it has them
+([Where the data is](../README.md#where-the-data-is)).
 
-- **Sync again.** `sudo containers/pod/uninstall --system --data btc`
-  removes the rest, and an install starts from nothing: the node
-  downloads and checks the chain again (days on Bitcoin's main network,
-  less on Bitcoin Cash), and the store builds its database from the
-  node's files once it has them ([Where the data is](../README.md#where-the-data-is)).
-- **Carry the volumes over**, before the install. As root, for each
-  network (here `btc`):
+### Store 2
 
-  ```sh
-  net=btc
-  old=/var/lib/haskoin-store/.local/share/containers/storage/volumes
-  for v in "haskoin-$net-node" "haskoin-$net-store"; do
-    test -d "$old/$v/_data" || continue
-    podman volume create "$v"
-    new=$(podman volume inspect --format '{{.Mountpoint}}' "$v")
-    rmdir "$new"
-    mv "$old/$v/_data" "$new"
-  done
-  ```
-
-  Then remove the old user and its home (its files have moved), and
-  install:
-
-  ```sh
-  loginctl terminate-user haskoin-store
-  userdel --remove haskoin-store
-  containers/pod/install --system btc
-  ```
-
-  The moved files belong to ids of the old user's sub-ids; at the first
-  start, Podman gives them to the new `haskoin-store` (the `U` of the
-  units), once. `scripts/pod-test --system` runs these commands, as they
-  are written here, on a made-up install of the old layout, and finds
-  the old volume's file in the new pod, owned by `haskoin-store`. `mv`
-  within one filesystem moves no data, so it takes seconds.
+Store 3 never replaces Store 2, and nothing converts its database. Store 2
+had no standard way to be installed, so there is no automated replacement
+either. The installer (`install.sh`, and `containers/pod/install`) looks
+for a `haskoin-store` program whose `--version` says 2.x (on the `PATH`,
+in `/usr/local/bin`, `/usr/bin`, `/opt/haskoin-store/bin`, `~/.local/bin`
+and `~/.cabal/bin`, and the program of a running `haskoin-store`), and
+stops, with `--yes` and `--dry-run` too, saying that Store 2 is there and
+must be removed by hand: stop its service, delete its program, and its
+data if it is not wanted. Then run the installer again. A pod of Store 3
+runs its store inside a container, and a native package's program says
+3.x, so neither is taken for Store 2. `--uninstall` is not stopped.
 
 ### What was run
 
@@ -1075,8 +1058,8 @@ its first install compiling from an empty Nix store:
 | `pod-user debian`, for one user, unchanged | Debian 13, Podman 5.4.2 | passed (after the test started tester's bus of the user, which Debian's `dbus-user-session` gives only at the next login) | 23 min 46 s |
 
 `scripts/pod-test --system` there: the made-up install of the layout
-before 3.0.0 refused with one message, removed, its volume carried over
-by the commands of [The layout before 3.0.0](#the-layout-before-300) and
+before 3.0.0 refused with one message and removed (see
+[The layout before 3.0.0](#the-layout-before-300)) and
 its file found in the new pod, owned by `haskoin-store`; both regtest
 pods healthy; the node, Valkey and the store running as
 `haskoin-store` by name, `conmon` and `catatonit` as root, no pasta; no

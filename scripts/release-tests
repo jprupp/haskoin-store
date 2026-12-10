@@ -178,7 +178,7 @@ TESTS = [
     Test("pod-system ubuntu", "run", "50 min",
          "the same for the machine (scripts/pod-test --system): rootful Quadlet units of the "
          "machine's systemd, the programs as the system user haskoin-store, no lingering; a killed "
-         "container started again; an install of the layout before 3.0.0 refused, removed, its volume "
+         "container started again; an install of the layout before 3.0.0 refused, removed, nothing "
          "carried over; on Fedora SELinux enforcing, no denial (also on fedora or debian)"),
     Test("fleet-pod", "run", "2 min",
          "the toy fleet of examples/fleet-pod on regtest, on this machine (examples/fleet-pod/test): "

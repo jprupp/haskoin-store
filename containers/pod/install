@@ -115,7 +115,8 @@
 # read the database of the newer one. A pod of the machine is either a
 # package's or a checkout's: each refuses a pod of the other. --system
 # refuses the machine's pods of the layout before 3.0.0, in the rootless
-# Podman of haskoin-store, and says how to remove them.
+# Podman of haskoin-store, and says how to remove them. It refuses a machine
+# that has Store 2, which is never replaced in place.
 set -euo pipefail
 
 # shellcheck source-path=SCRIPTDIR source=common.sh
@@ -204,6 +205,8 @@ podman_version=$(podman --version 2> /dev/null | awk '{ print $3 }') || die "Pod
 [ "$(printf '%s\n' 5.4 "$podman_version" | sort -V | head -n 1)" = 5.4 ] \
   || die "Podman $podman_version is too old: 5.4 or later"
 command -v systemctl > /dev/null || die "no systemd"
+
+refuse_store2
 
 # A pod of the machine is a package's or a checkout's, never both: the
 # units of a package are in /usr/share/containers/systemd, those of a

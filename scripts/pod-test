@@ -53,9 +53,7 @@
 #   0. --system, before the install: a fake install of the layout before
 #      3.0.0 (its user, home, lingering, a pod's unit, a system unit and a
 #      volume with a file) is refused by the installer; the uninstaller
-#      removes it but the volume, which docs/containers.md's commands
-#      carry over to the new layout, where the file is found after the
-#      install.
+#      removes it, and its user and home with it. Nothing is carried over.
 #   6. A user install: the store of btcreg runs on a Valkey of the
 #      user's own, the pod's own Valkey masked, as the README says.
 #   7. The store has no REPLACE_OLD_DATABASE without
@@ -264,15 +262,15 @@ trap "exit 130" INT TERM
 releases=$(mktemp -d "$cache/pod-test-releases.XXXXXX")
 checkout=$(mktemp -d "$cache/pod-test-checkout.XXXXXX")
 
-# --system: the layout before 3.0.0, made up, then removed, its volume
-# carried over by the commands of docs/containers.md ("The layout before
-# 3.0.0"): the user haskoin-store with its home, sub-ids and lingering, the
+# --system: the layout before 3.0.0, made up, refused, then removed
+# (docs/containers.md, "The layout before 3.0.0"); nothing is carried over:
+# the user haskoin-store with its home, sub-ids and lingering, the
 # unit of a pod, a system unit, and the node's volume of btcreg in its
 # rootless Podman, with a file in it.
 old_home=/var/lib/haskoin-store
 marker="# Written by containers/pod/install of haskoin-store."
 if [ "$system" = true ] && [ "$after_reboot" = false ]; then
-  step "The layout before 3.0.0: refused, removed, its volume carried over"
+  step "The layout before 3.0.0: refused, removed"
   sudo useradd --system --add-subids-for-system --user-group --create-home --home-dir "$old_home" \
     --shell /usr/sbin/nologin --comment "haskoin-store pods (containers/pod/install)" haskoin-store
   sudo loginctl enable-linger haskoin-store
@@ -289,7 +287,7 @@ if [ "$system" = true ] && [ "$after_reboot" = false ]; then
     | sudo tee /etc/systemd/system/haskoin-btcreg.service > /dev/null
   old_as podman volume create haskoin-btcreg-node > /dev/null
   old_data=$(old_as podman volume inspect --format '{{.Mountpoint}}' haskoin-btcreg-node)
-  echo "carried over" | old_as tee "$old_data/pod-test-carried" > /dev/null
+  echo "left behind" | old_as tee "$old_data/pod-test-left" > /dev/null
   if out=$(sudo "$pod/install" --system "${extra[@]}" "${networks[@]}" 2>&1); then
     fail "the install over the layout before 3.0.0 was not refused: $out"
   fi
@@ -299,25 +297,14 @@ if [ "$system" = true ] && [ "$after_reboot" = false ]; then
   [ ! -e /etc/systemd/system/haskoin-btcreg.service ] || fail "the old system unit is left"
   [ ! -e /var/lib/systemd/linger/haskoin-store ] || fail "lingering is left on"
   [ ! -e "$old_home/.config/containers/systemd/haskoin-btcreg.pod" ] || fail "the old pod's unit is left"
-  sudo test -f "$old_data/pod-test-carried" || fail "the old volume was not kept"
-  # docs/containers.md, "The layout before 3.0.0": the commands, as they
-  # are written there
-  net=btcreg
-  old=/var/lib/haskoin-store/.local/share/containers/storage/volumes
-  for v in "haskoin-$net-node" "haskoin-$net-store"; do
-    sudo test -d "$old/$v/_data" || continue
-    sudo podman volume create "$v"
-    new=$(sudo podman volume inspect --format '{{.Mountpoint}}' "$v")
-    sudo rmdir "$new"
-    sudo mv "$old/$v/_data" "$new"
-  done
+  sudo test -f "$old_data/pod-test-left" || fail "the old volume was not kept"
   sudo loginctl terminate-user haskoin-store 2> /dev/null || true
   no_process() { ! pgrep -u haskoin-store > /dev/null; }
   until_within 60 "no process of haskoin-store" no_process
   sudo userdel --remove haskoin-store
   [ -z "$(sudo find /var/lib/haskoin-store -maxdepth 0 2> /dev/null)" ] || fail "the old home is left"
   ! grep -q '^haskoin-store:' /etc/subuid /etc/subgid || fail "the old sub-ids are left"
-  echo "the old layout: refused, removed, its volume carried over"
+  echo "the old layout: refused, removed, nothing carried over"
 fi
 
 if [ "$after_reboot" = false ]; then
@@ -434,16 +421,7 @@ done
 step "The two pods run at once, the node and the store as the user of the pods"
 # (podman top names the user of the machine by its id in a rootless pod,
 # where the user namespace hides the names, and by its name in root's)
-owner=$(if [ "$system" = true ]; then id -u haskoin-store; else id -u; fi)
 owner_seen=$(if [ "$system" = true ]; then echo haskoin-store; else id -u; fi)
-if [ "$system" = true ]; then
-  # the volume carried over from the layout before 3.0.0, and given to
-  # haskoin-store by the U of the node's unit
-  data=$(pm volume inspect --format '{{.Mountpoint}}' haskoin-btcreg-node)
-  [ "$(sudo cat "$data/pod-test-carried")" = "carried over" ] || fail "the carried file is not in the new volume"
-  [ "$(sudo stat -c %u "$data/pod-test-carried")" = "$owner" ] || fail "the carried file is not haskoin-store's"
-  echo "the volume carried over: its file is there, haskoin-store's"
-fi
 for net in "${networks[@]}"; do
   status=$(pm pod ps --format '{{.Status}}' --filter "name=^haskoin-$net\$")
   [ "$status" = Running ] || fail "the pod haskoin-$net is $status"

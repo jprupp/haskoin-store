@@ -345,6 +345,10 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Added
 
+- **The installer stops on Store 2** (`install.sh`, `containers/pod/install`): a
+  `haskoin-store` whose `--version` is 2.x is never replaced in place, and no
+  command carries the old layout's volumes over; remove Store 2 by hand, then
+  install ([docs/containers.md](docs/containers.md), "Store 2").
 - **The pod as a package of Debian, Ubuntu and Fedora** (README, "The pod
   package"), the default way to install on those systems and the way
   upgrades are delivered there: `haskoin-store-pod-btc`, `-bch`,

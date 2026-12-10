@@ -160,8 +160,54 @@ refuse_old_layout() {
   echo "$left" | sed 's/^/  /' >&2
   echo "Remove them first, with containers/pod/uninstall --system NETWORK... of this release or of" >&2
   echo "the old one (/usr/lib/haskoin-store-pod/uninstall for a pod package), which keeps their data," >&2
-  echo "or with --data, which deletes it: docs/containers.md, \"The layout before 3.0.0\", says how to" >&2
-  echo "carry the data over, or how long a new sync takes. Nothing was changed." >&2
+  echo "or with --data, which deletes it: docs/containers.md, \"The layout before 3.0.0\". Nothing was" >&2
+  echo "changed." >&2
+  exit 1
+}
+
+# What is on the machine of Store 2, a line each: a haskoin-store program
+# whose --version is 2.x, found on the PATH, in the usual folders, and as
+# the program of a running haskoin-store. Store 2 had no standard install,
+# so the program is the one reliable sign: a pod of this release runs its
+# store inside a container, and a native package's (3.x) answers 3.x. Empty
+# when there is none. HASKOIN_STORE2_DIRS names more folders (for tests).
+store2_found() {
+  local f v pid seen=""
+  local -a candidates=()
+  f=$(command -v haskoin-store 2> /dev/null) && candidates+=("$f")
+  for f in /usr/local/bin /usr/bin /usr/local/sbin /opt/haskoin-store/bin "$HOME/.local/bin" \
+    "$HOME/.cabal/bin" "$HOME/.local/bin" ${HASKOIN_STORE2_DIRS:-}; do
+    candidates+=("$f/haskoin-store")
+  done
+  if command -v pgrep > /dev/null; then
+    for pid in $(pgrep -x haskoin-store 2> /dev/null || true); do
+      f=$(readlink "/proc/$pid/exe" 2> /dev/null) && candidates+=("$f")
+    done
+  fi
+  for f in "${candidates[@]}"; do
+    [ -x "$f" ] && [ -f "$f" ] || continue
+    f=$(readlink -f "$f")
+    case " $seen " in *" $f "*) continue ;; esac
+    seen="$seen $f"
+    v=$(timeout 10 "$f" --version 2> /dev/null | sed -n 's/^haskoin-store version //p' | head -n 1) || true
+    case $v in
+      2.*) echo "$f (version $v)" ;;
+    esac
+  done
+  return 0
+}
+
+# Stops, whatever else was asked (--yes and --dry-run too), if Store 2 is
+# on the machine: it is never replaced in place by Store 3.
+refuse_store2() {
+  local left
+  left=$(store2_found)
+  [ -z "$left" ] && return 0
+  echo "$prog: Store 2 is on this machine:" >&2
+  # shellcheck disable=SC2001 # one line a thing
+  echo "$left" | sed 's/^/  /' >&2
+  echo "Store 3 does not replace Store 2 in place, and nothing converts its database. Stop and remove" >&2
+  echo "Store 2 by hand (its service, its program and its data), then run this again. Nothing was changed." >&2
   exit 1
 }
 
