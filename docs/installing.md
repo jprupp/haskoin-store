@@ -139,6 +139,7 @@ each (the native packages take one).
 | `--direct` | The pod built here, even where a package exists. |
 | `--system` | With the pod built here, run as an ordinary user: the pods of the whole machine, through `sudo`, not your own. As root, the pods are always the machine's. |
 | `--repository URL` | The repositories at `URL`, with the key of `URL/keys/haskoin-store.asc`, in place of `packages.haskoin.com` and the key written in the script: for a test, or a mirror of your own. |
+| `--ignore-disk-space` | Installs although the disk is short of the room that the chain needs ([Room on the disk](#room-on-the-disk)). Without it, a short disk stops the script when it cannot ask (no terminal, or `--yes`); on a terminal it asks, no by default. |
 | `--dry-run` | Says what it would do, and the room on the disk. Changes nothing and runs no `sudo`. |
 | `--upgrade` | Upgrades every installation found, without asking which: the packages by the package manager, the pods built here by building this release ([Upgrading](#upgrading)). |
 | `--uninstall` | Removes the installations of the networks named, or of every network found. The data stays unless `--data`. |
@@ -217,8 +218,10 @@ ratio of the two main networks. Their nodes were measured with
 `txindex`, so their figures are upper bounds.
 
 When there is not room, the script says by how much, and asks whether
-to go on all the same (no by default). Without a terminal, it says so
-and goes on. The space may be elsewhere: a disk mounted at the folder
+to go on all the same (no by default). Without a terminal, or with
+`--yes`, it cannot ask: it refuses, changes nothing and exits with 1,
+unless you give `--ignore-disk-space`, which goes on all the same, on a
+terminal too, without the question. The space may be elsewhere: a disk mounted at the folder
 named gives it. A network already installed is left out of the count,
 since its data is there already. The data of an earlier install that
 was removed without `--data` is still on the disk too, and needs less.

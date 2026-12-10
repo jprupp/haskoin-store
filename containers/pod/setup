@@ -128,6 +128,9 @@ Options:
                       URL/keys/haskoin-store.asc, in place of
                       packages.haskoin.com and the key written in: for a
                       test, or a mirror of one's own
+  --ignore-disk-space install although the disk is short of the room that
+                      the chain needs: without a terminal, or with --yes, it
+                      refuses then; on a terminal it asks (no by default)
   --dry-run           say what it would do, and the room on the disk; change
                       nothing, run no sudo
   --upgrade           upgrade every installation found, without asking which:
@@ -1164,6 +1167,7 @@ main() {
   remove_repository=false
   interactive_run=false
   dry_run=false
+  ignore_room=false
   stamp=""
   own_repository=false
   repository=$default_repository
@@ -1188,6 +1192,7 @@ main() {
       --remove-repository) remove_repository=true ;;
       --interactive | -i) interactive_run=true ;;
       --dry-run) dry_run=true ;;
+      --ignore-disk-space) ignore_room=true ;;
       --repository)
         [ $# -ge 2 ] || die "--repository takes a url"
         repository=${2%/}
@@ -1337,10 +1342,12 @@ main() {
   if [ ${#room_short[@]} -gt 0 ]; then
     say "There is not room for the whole chain. The data of an earlier install, if it is still there,"
     say "needs less; a disk mounted at the folder named gives more."
-    if [ "$tty" = true ]; then
+    if [ "$ignore_room" = true ]; then
+      say "Going on all the same (--ignore-disk-space)."
+    elif [ "$tty" = true ]; then
       yes_no "Go on all the same?" n || die "nothing was changed"
     else
-      say "No terminal to ask: going on."
+      die "no terminal to ask, and not enough room: nothing was changed (--ignore-disk-space installs all the same)"
     fi
   else
     yes_no "Go on?" y || die "nothing was changed"

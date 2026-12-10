@@ -631,6 +631,13 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Changed
 
+- **The installer refuses a short disk when it cannot ask.** With no
+  terminal, or with `--yes`, `containers/pod/setup` used to say "No
+  terminal to ask: going on" and install although the disk lacked the room
+  that the chain needs. It now exits with 1 and "nothing was changed",
+  unless `--ignore-disk-space` is given. On a terminal it still asks, no by
+  default ([docs/installing.md](docs/installing.md), "Room on the disk").
+
 - **Bitcoin Core: a block no longer makes the keeper read its node's whole
   mempool.** The pool is in step with the node about 10 ms after the move of
   the fleet tip, which itself ends 100 to 200 ms after the import: measured
