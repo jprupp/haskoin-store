@@ -345,6 +345,19 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Added
 
+- **The installer pulls the published pod images on x86-64.** At a
+  release, `scripts/publish-images pod` builds each network's pod image
+  with Nix, pushes it to `ghcr.io/jprupp/haskoin-pod-NETWORK`, and writes
+  the table `containers/pod/images` (each network's release, its
+  reference by digest and its content ID). `containers/pod/install` pulls
+  those images by digest when the table is of this release and, in a git
+  checkout, nothing but the table has changed since its commit: no Nix and
+  no build. ARM and other processors still build from source with Nix, as
+  do `--build` (new, forces the build), `--no-cache`, `--host-nix` and
+  `--nix-option`. `containers/pod/setup` says which it will do, and
+  `scripts/pod-test --pulled` tests a pulled install. With `--out`,
+  `publish-images pod` also writes the archives of the pod packages from
+  the pushed images.
 - **The pods of a system install have a network of their own, and the
   installer opens ufw for it.** `--system` puts every pod on one Podman
   network, `haskoin-store` (a Quadlet unit `haskoin-store.network`, bridge

@@ -119,9 +119,10 @@ if [ "$mode" = pod ]; then
   version=$(sed -n 's/^version: *//p' "$here/package.yaml")
   [ -n "$version" ] || die "no version in package.yaml"
   mapfile -t names < <(grep -v '^#' "$here/containers/pod/networks" | awk 'NF { print $1 }')
+  # from the commit, not the working tree, which may change meanwhile
   installables=()
   for n in "${names[@]}"; do
-    installables+=("$here#pod-$n")
+    installables+=("git+file://$here?rev=$commit#pod-$n")
   done
   echo "building the pods of ${names[*]}, release $version" >&2
   mapfile -t outs < <(nix build --no-link --print-out-paths --no-write-lock-file "${installables[@]}")

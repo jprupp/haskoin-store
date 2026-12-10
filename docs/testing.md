@@ -619,6 +619,11 @@ the same two users (`scripts/release-tests.d/pod_vm.py`). In order:
    height of before, with no block mined; then the uninstall, and a check
    that nothing of the pods is left.
 
+`scripts/pod-test --pulled` runs the same with one change: the first
+install pulls the images that `containers/pod/images` publishes for this
+commit, and the test checks that it did not build them (x86-64, a clean
+checkout of the commit of the table).
+
 `scripts/pod-test` alone runs the same on the developer's machine, for
 the developer (it installs pods there: regtest only, and it removes
 them), or with `--system` in the machine of `ci-local --vm --job

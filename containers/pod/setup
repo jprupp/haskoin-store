@@ -671,13 +671,15 @@ write_boot() {
   printf '%s\n' "$boot_marker" "[Install]" "WantedBy=$wanted" | "${run[@]}" tee "$dir/boot.conf" > /dev/null
 }
 
-# drop_boot system|user NETWORK: the script's own boot.conf, if there is one.
+# drop_boot system|user NETWORK: the script's own boot.conf, if there is
+# one, and its folder if nothing else is in it.
 drop_boot() {
   local dir run=()
   dir=$(boot_dir "$1" "$2")
   [ "$1" = user ] || run=("${as_root[@]}")
   if [ -f "$dir/boot.conf" ] && grep -qxF "$boot_marker" "$dir/boot.conf"; then
     "${run[@]}" rm -f "$dir/boot.conf"
+    "${run[@]}" rmdir "$dir" 2> /dev/null || true
   fi
 }
 
@@ -957,6 +959,7 @@ remove_all() {
         "${as_root[@]}" dnf remove -y "${pkgs[@]}"
         ;;
     esac
+    for net in "${rm_packages[@]}"; do drop_boot system "$net"; done
     left=false
     for net in $networks_known; do
       if has_package "haskoin-store-pod-$net"; then left=true; fi
@@ -984,9 +987,11 @@ remove_all() {
     if [ ${#rm_system[@]} -gt 0 ]; then
       [ "$(id -u)" -eq 0 ] || run=(sudo)
       "${run[@]}" "$pod_dir/uninstall" --system "${data_opt[@]}" "${rm_system[@]}"
+      for net in "${rm_system[@]}"; do drop_boot system "$net"; done
     fi
     if [ ${#rm_user[@]} -gt 0 ]; then
       "$pod_dir/uninstall" "${data_opt[@]}" "${rm_user[@]}"
+      for net in "${rm_user[@]}"; do drop_boot user "$net"; done
     fi
   fi
   if [ "$rm_native" = true ]; then

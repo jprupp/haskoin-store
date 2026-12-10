@@ -29,7 +29,7 @@ see each step or lay the machine out themselves.
 | **the script** | `install.sh`, published at `https://packages.haskoin.com/install.sh`. In the repository it is `containers/pod/setup`. |
 | **the pod** | The node, Valkey and the store of one network, each in a container, run together by Podman and started by systemd. Each network is a pod of its own, `haskoin-btc` for Bitcoin. |
 | **the pod package** | The pod as a package of Debian, Ubuntu or Fedora, one for each network: `haskoin-store-pod-btc` and the others. It holds the pod's image, so the install downloads nothing else. |
-| **the pod built here** | The same pod, built on your machine from the source of the release, with Nix in a container (`containers/pod/install`). For a Linux that has no pod package. |
+| **the pod built here** | The same pod, installed from the source of the release by `containers/pod/install`. For a Linux that has no pod package. On x86-64 the installer pulls the release's published images from ghcr.io; on ARM and other processors, or with `--build`, it builds them on your machine with Nix in a container. |
 | **the native packages** | `haskoin-store`, `haskoin-bitcoin-core` and `haskoin-bitcoin-cash-node`: the programs as services of the machine, without containers. |
 | **a network** | `btc` (Bitcoin), `bch` (Bitcoin Cash), `btctest4` and `bchtest4` (their test networks), `btcreg` and `bchreg` (regtest, a chain of your machine alone, for tests). |
 | **for the whole machine** | Pods of root's Podman, run by the machine's systemd. The pod package is always this. |
@@ -193,7 +193,7 @@ go:
 | --- | --- |
 | The pod package, or the pod built here for the whole machine | root's Podman: `/var/lib/containers/storage`, or the `graphroot` of `/etc/containers/storage.conf` |
 | Your own pod built here | your Podman's storage, as `podman info` names it, usually `~/.local/share/containers/storage` |
-| The pod built here, in both cases | also Nix's store, the volume `haskoin-nix`, in the storage of the person who builds: 12 GB |
+| The pod built here, in both cases | also, for a build only (not a pull), Nix's store, the volume `haskoin-nix`, in the storage of the person who builds: 12 GB |
 | The native packages | the node's data folder, `/var/lib/bitcoin` or `/var/lib/bitcoin-cash-node`, and the stores' databases, `/var/lib/haskoin` |
 
 The figures, measured on 10 December 2026 on the owner's server, in GB
@@ -700,7 +700,15 @@ Name several networks to install several pods at once, such as
    containers run. It refuses to go on if it finds the layout of a
    pre-release before 3.0.0, and says how to remove it
    (docs/containers.md, "The layout before 3.0.0").
-2. It builds the image of each network with Nix, in a container of the
+2. On x86-64 it pulls the image of each network from ghcr.io, by the
+   digest that the table `containers/pod/images` gives for this release
+   (`scripts/publish-images pod` published them): no Nix and no build.
+   It does so only when the table is of this release and, in a git
+   checkout, nothing but the table has changed since its commit. In
+   any other case, on ARM and other processors, and with `--build`,
+   `--no-cache`, `--host-nix` or `--nix-option`, it builds as follows.
+   `containers/pod/setup` says which it will do. The build: it builds
+   the image of each network with Nix, in a container of the
    official image of Nix (`docker.io/nixos/nix`, pinned by its digest),
    from a copy of the files of the checkout that git tracks. Nix
    downloads what the binary cache holds and compiles the rest. Nix's
@@ -724,7 +732,8 @@ its database from the node's block files (the bootstrap), then follows
 the node. Until then `/health` answers 503 and says what the store is
 doing. `containers/pod/install --help` says all of this too.
 
-How long the build takes:
+How long the build takes (a pull takes the time of the download, and
+`--build` forces the build):
 
 | Install | Time |
 | --- | --- |

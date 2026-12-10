@@ -79,6 +79,7 @@ containers/
   test-images                     the tests' images on ghcr.io: tag, digest, content ID
   pod/install, pod/uninstall      install and remove the pods of networks
   pod/archive                     writes the image of a network as a file, for the pod packages
+  pod/images                      the pod images on ghcr.io: release, digest, content ID, written by publish-images pod
   pod/networks                    the table of the networks: their ports
   pod/units/                      the templates of the units of a pod
   pod/common.sh                   what the scripts share, the build among it
@@ -86,7 +87,7 @@ containers/
   pod/database                    the versions of the database that the release opens
 nix/pod.nix                       the image of each network's pod
 nix/test-images.nix               the four images of the tests
-scripts/publish-images            builds the tests' images and publishes them on ghcr.io
+scripts/publish-images            builds the tests' images and the pod's, and publishes them on ghcr.io
 packaging/nodes/releases          the nodes' versions and archive SHA-256s, for the node packages
 nix/settings.nix                  the files of the node and of Valkey, from the table
 scripts/pod-test                  the test of the pods, for real
@@ -221,9 +222,23 @@ with a Containerfile around it (`FROM` it, to add a user) was not
 needed: what a Containerfile would add, a file and an owner, the last
 layer gives.
 
+### Pulled, not built
+
+On x86-64 the installer does not build. `scripts/publish-images pod`,
+run by the maintainer at a release, builds each network's image with Nix
+and pushes it to `ghcr.io/jprupp/haskoin-pod-NETWORK`, then writes the
+table `containers/pod/images`: the commit, and for each network its
+release, its reference by digest and its content ID. In step 2,
+`containers/pod/install` pulls each image by that digest when the table
+is of this release and, in a git checkout, nothing but the table has
+changed since its commit. It builds as below in every other case: on
+ARM and other processors, and with `--build`, `--no-cache`, `--host-nix`
+or `--nix-option`. `containers/pod/setup` says which it will do.
+`scripts/pod-test --pulled` tests the pulled install.
+
 ### The builder
 
-`containers/pod/install` runs Nix in a rootless container of the image
+When it builds, `containers/pod/install` runs Nix in a rootless container of the image
 `docker.io/nixos/nix`, pinned in `common.sh` by the digest of its index
 of architectures, with the volume `haskoin-nix` at `/nix`. The first
 time, Podman fills the empty volume with the image's own `/nix`. The

@@ -444,17 +444,20 @@ machine by `containers/pod/install` elsewhere
 | `haskoin-btc-valkey` | Valkey, the store's Redis |
 | `haskoin-btc-store` | haskoin-store |
 
-All three run one image, `localhost/haskoin-pod-btc`, which the pod
-package holds and the installer builds on your machine, both with
-[Nix](https://nixos.org/) from this
+All three run one image, `localhost/haskoin-pod-btc`. The pod package
+holds it. The installer pulls it from ghcr.io on x86-64 (the release's
+published image, checked by its digest), or builds it on your machine
+with [Nix](https://nixos.org/) on any other processor or with `--build`.
+Both are built by Nix from this
 repository's flake: the store, Valkey and the node, each compiled from
 its source, and the configuration file of each program, which Nix writes
 from one table of settings. The image holds nothing else: no Linux
 distribution, no shell, no package manager. Nix itself runs in a
-container too, so the machine needs Podman and nothing more. Nix
+container too, so the machine needs Podman and nothing more. A build
 downloads the compiled programs of a release from the project's binary
-cache, so an install takes minutes; without the cache it compiles them,
-most of an hour ([The binary cache](docs/installing.md#the-binary-cache)).
+cache, so it takes minutes; without the cache it compiles them, most of
+an hour ([The binary cache](docs/installing.md#the-binary-cache)). A
+pull takes no build at all.
 
 The installer then writes **Quadlet units**: small files that Podman's
 Quadlet turns into systemd services. From then on systemd does all the
