@@ -872,10 +872,10 @@ the node still writes. Bitcoin Cash Node takes the same option.
 | --- | --- | --- |
 | `haskoin-btc-node` | The node's data folder: its block and undo files, the index of its blocks, its coins, its index of coin statistics, its cookie | The node downloads and checks the whole chain again, and the store's database, which names places in those files, must be built again too |
 | `haskoin-btc-store` | The store's database (RocksDB), and the temporary files of a bootstrap while one runs | The store builds its database again from the node's files: hours on Bitcoin, about one on Bitcoin Cash |
-| `haskoin-nix` | Nix's store: every package that the builds downloaded or compiled, of every release installed, for the next build | The next install compiles everything again |
+| `haskoin-nix` | Only where the image was built (not pulled): Nix's store, every package that the builds downloaded or compiled, of every release installed, for the next build | The next build compiles everything again |
 
-Each network has its two volumes, named after its pod; `haskoin-nix`
-serves them all (it is the volume of `nix/run` too, for those who work
+Each network has its two volumes, named after its pod; `haskoin-nix`,
+if there is one, serves them all (it is the volume of `nix/run` too, for those who work
 on the store). They are folders under the folder of the first table
 (`podman volume inspect` names it), owned by you in your pods, and by
 `haskoin-store` in the machine's: the programs run as the user whose pod
@@ -900,6 +900,43 @@ its database, the mempool from the node, the cache as requests ask. A
 Valkey that came back from a snapshot of an older state would be worse
 than an empty one: it could make the store answer from behind what it
 already showed ([docs/one-fleet.md](docs/one-fleet.md)).
+
+### Checking the image
+
+The published images are only as good as the way to check them, and
+anyone can. Nix builds the same image bit for bit on any machine (every
+file dated 1970, every package at a fixed path, the layers in a fixed
+order), so the source of a release gives back the image that ghcr.io
+serves.
+
+What you run: the digest of the installed image is the one that the
+release's table `containers/pod/images` names (here btc; the table also
+lists the other networks):
+
+```sh
+podman image inspect --format '{{.Digest}}' localhost/haskoin-pod-btc:latest
+```
+
+That the image is the source's: build it from the release's tag and
+compare its *content ID*, the SHA-256 of its configuration, which names
+the SHA-256 of every layer, with the published one's (the last column
+of the table). Both commands must print the same:
+
+```sh
+v=3.0.0 net=btc
+ref=$(curl -sf "https://raw.githubusercontent.com/jprupp/haskoin-store/v$v/containers/pod/images" \
+  | awk -v n="$net" '$1 == n { print $3 }')
+"$(nix build --no-link --print-out-paths "github:jprupp/haskoin-store/v$v#pod-$net")" > pod.tar
+skopeo inspect --config docker-archive:pod.tar | jq -S -c . | sha256sum
+skopeo inspect --config "docker://$ref" | jq -S -c . | sha256sum
+```
+
+The image's own ID won't do: the push to ghcr.io writes the same
+configuration with other bytes. Nix compiles the store and the node
+from source, most of an hour, so the check trusts no build of ours;
+with the project's binary cache added to Nix's settings
+([The binary cache](docs/installing.md#the-binary-cache)) it takes
+minutes.
 
 ## Tutorial: following a wallet
 

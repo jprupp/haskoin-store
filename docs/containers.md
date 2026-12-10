@@ -34,13 +34,17 @@ of a Redis by `Haskoin.Store.RedisChoiceSpec` and
    systemd, the way Podman documents system services, and the programs
    inside them run as the system user `haskoin-store`, never as root.
 3. A pod's three containers run one image of its network, which Nix
-   builds from the repository's flake in a rootless container of the
-   image `docker.io/nixos/nix`, with its store in the Podman volume
-   `haskoin-nix`: the store, Valkey, the network's node, and their
-   configuration files, which Nix writes from one table of settings. Nix
-   downloads the packages of a release from the project's binary cache,
-   each checked against a pinned key, and compiles what it lacks. The
-   machine needs Podman and nothing else.
+   builds from the repository's flake: the store, Valkey, the network's
+   node, and their configuration files, which Nix writes from one table
+   of settings. On x86-64 the installer pulls the release's image from
+   ghcr.io, by digest, as the maintainer built and published it ("Pulled,
+   not built", below; README, "Checking the image", says how anyone can
+   check it). Elsewhere, or with `--build`, Nix builds it on the machine
+   in a rootless container of the image `docker.io/nixos/nix`, with its
+   store in the Podman volume `haskoin-nix`, downloading the packages of
+   a release from the project's binary cache, each checked against a
+   pinned key, and compiling what it lacks. The machine needs Podman and
+   nothing else.
 4. Each program is given the path of its file and its data folder, and
    nothing more. The store is given no setting but its network, and
    finds the node and Valkey where it looks on any machine.
@@ -234,7 +238,10 @@ is of this release and, in a git checkout, nothing but the table has
 changed since its commit. It builds as below in every other case: on
 ARM and other processors, and with `--build`, `--no-cache`, `--host-nix`
 or `--nix-option`. `containers/pod/setup` says which it will do.
-`scripts/pod-test --pulled` tests the pulled install.
+`scripts/pod-test --pulled` tests the pulled install. The table is not
+among the files that the image is built from, so the release's tag, on
+the commit that adds the table, builds the very image that was published
+(README, "Checking the image").
 
 ### The builder
 

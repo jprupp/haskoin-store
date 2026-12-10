@@ -1168,9 +1168,10 @@ By hand, a [pod package](#the-pod-package-debian-ubuntu-fedora) is
 upgraded by the package manager, with the rest of the system, and so are
 the [native packages](#from-a-package-debian-ubuntu-fedora); what follows
 is for a pod from a checkout. Nothing upgrades it by itself. To upgrade, you run
-the installer again from a newer release. Nix builds that release's images: the store, and
-the node and Valkey that it pins, with their files. Only what changed is
-built again; the rest comes from Nix's store, the volume `haskoin-nix`.
+the installer again from a newer release. On x86-64 it pulls that
+release's images; elsewhere Nix builds them: the store, and the node and
+Valkey that it pins, with their files. Only what changed is built again;
+the rest comes from Nix's store, the volume `haskoin-nix`.
 The store and the node move together: the node is always the version
 that the store's release pins, built from its source.
 
