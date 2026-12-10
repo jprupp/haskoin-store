@@ -45,14 +45,14 @@ extra-deps:
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
   - github: jprupp/haskoin-core
-    commit: cf084288c485f70d2f549be4271d1d45a6d04e69
+    commit: 3ae1c5d72b74d6b3bab5ef4a91d8ebea66a6e15b
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases
   # (warpy-0.1.0, warpy-server-0.1.0) must replace them before this package
   # is released.
   - git: https://github.com/jprupp/warpy.git
-    commit: ab324f8c24c709c10fca48224f66a9689355ec5c
+    commit: 0f650e0a008cc2d5a72ebe97a409ede71f9e6594
   - git: https://github.com/jprupp/warpy-server.git
     commit: fab7e0ef3262493bd6b6f5f5dd68768f88588d37
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
