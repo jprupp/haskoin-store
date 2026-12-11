@@ -18,7 +18,7 @@
     # warpy and warpy-server from branch block-streaming of the local
     # repositories until it is pushed, then github:jprupp/<repo>/<commit>.
     haskoin-core = {
-      url = "git+file:///home/jprupp/Source/haskoin-core?ref=block-streaming&rev=a83b439b7767e579e5295cee1d194856fac4178a";
+      url = "git+file:///home/jprupp/Source/haskoin-core?ref=block-streaming&rev=4e13cc544be06dce63720ff73efb0ea632695421";
       flake = false;
     };
     warpy = {
@@ -26,7 +26,7 @@
       flake = false;
     };
     warpy-server = {
-      url = "git+file:///home/jprupp/Source/warpy-server?ref=block-streaming&rev=5d19b113a8674a08e08176f0fee05ac473c76044";
+      url = "git+file:///home/jprupp/Source/warpy-server?ref=block-streaming&rev=607698728c740031659bf6f4fdf63697986c0973";
       flake = false;
     };
     # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must

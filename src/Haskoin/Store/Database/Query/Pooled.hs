@@ -77,7 +77,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn, zip4)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Ord (Down (..))
 import Data.Serialize (Serialize, encode)
 import Data.Word (Word16, Word32, Word64)
@@ -103,7 +103,6 @@ import Haskoin.Store.Common
     blockBytePieces,
     blockTxPieces,
     deOffset,
-    getTransactions,
     mergeDescGroups,
     scanXPubBals,
     txRefKey,

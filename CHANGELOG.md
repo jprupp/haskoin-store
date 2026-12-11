@@ -818,7 +818,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   (warpy's `Encoded` items), with no decoding and no encoding again. The
   Blockchain.info blocks are warpy's nested streams (the block's fields,
   then its transactions under `"tx"`), served as any other stream. warpy
-  a48276c, warpy-server 5d19b11, haskoin-core a83b439b.
+  a48276c, warpy-server 6076987, haskoin-core 4e13cc54.
 - **The answers about one block read it a page at a time.** A raw block
   (`/block/:block/raw` and the other raw blocks, `/blockchain/rawblock` in
   hexadecimal) is read in the node's files in slices of 256 KiB, one a

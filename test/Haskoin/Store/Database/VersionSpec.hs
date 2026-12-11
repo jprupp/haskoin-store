@@ -130,7 +130,7 @@ spec = describe "the version of the database" $ do
           startChain db
           replicateM_ 2 (mine db [])
           flush db.db Nothing
-          mine db []
+          _ <- mine db []
           contents db
         was <- filesOf dir
         length [() | f <- map fst was, ".log" `isSuffixOf` f] `shouldSatisfy` (> 1)
