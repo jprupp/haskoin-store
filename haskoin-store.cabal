@@ -718,6 +718,7 @@ benchmark haskoin-store-bench
       Catchup
       Import
       Merge
+      Offsets
       PoolBlock
       PoolReads
       RawBlock

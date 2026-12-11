@@ -22,6 +22,7 @@ module Haskoin.Store.Web.Binfo
     binfoBlocksDay,
     binfoMultiAddr,
     binfoRawAddr,
+    getBinfoTxs,
     binfoReceived,
     binfoSent,
     binfoAddrBalance,

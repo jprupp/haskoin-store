@@ -100,6 +100,7 @@ import Haskoin.Store.Log (LogLevel (..), withLogger)
 import Import (importBench)
 import Merge (mergeBench)
 import Network.Socket (close)
+import Offsets (offsetsBench)
 import PoolBlock (poolBlockBench)
 import PoolReads (poolReadsBench)
 import RawBlock (rawBlockBench)
@@ -124,6 +125,7 @@ main = do
     "xpub-page" : more -> xpubPageBench more
     "xpub-load" : more -> xpubLoadBench more
     "xpub-depth" : more -> xpubDepthBench more
+    "offsets" : more -> offsetsBench more
     "pool-reads" : more -> poolReadsBench more
     "pool-block" : more -> poolBlockBench more
     _ -> server args
