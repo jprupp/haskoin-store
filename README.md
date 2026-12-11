@@ -3421,7 +3421,11 @@ deriving the addresses and reading their balances (one multi-get, and one
 read per address). B: the real `cacheBuild` of such wallets into Valkey,
 split into the address derivation, the scan, the lookahead, the three
 reads of the addresses with transactions and of the empty ones (gap and
-lookahead), and what is left (the Redis writes). C: the cost of opening and
+lookahead), and what is left (the Redis writes). A also splits the read of
+a history into the scan of the index for the places alone and the lookup of
+the ids of those places (`getTxIdsAt`), once per address and once for all,
+for wallets whose payments are in a few blocks and for wallets paid once in
+a block each. C: the cost of opening and
 seeking N iterators. The database is small and in memory, so every figure is
 a best case. Build it as the release build and run it as
 `haskoin-store-bench xpub-depth +RTS -N8 -A64m`.

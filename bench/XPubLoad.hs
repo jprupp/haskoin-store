@@ -102,6 +102,8 @@ module XPubLoad
     walletOf,
     mix64,
     blocksOf,
+    perBlock,
+    blocksOfBy,
     chunksOf,
     perTx,
     valkey,
@@ -400,8 +402,14 @@ makeChain net seed count = do
 -- with an output for each transaction, which the transactions spend, and
 -- each later one 'perBlock' of them.
 blocksOf :: Network -> [[ByteString]] -> IO [Block]
-blocksOf net groups = do
-  let ntx = length groups
+blocksOf net groups = blocksOfBy net (chunksOf perBlock groups)
+
+-- | Like 'blocksOf', with the transactions of each later block given: a
+-- list of the groups of each.
+blocksOfBy :: Network -> [[[ByteString]]] -> IO [Block]
+blocksOfBy net perBlocks = do
+  let groups = concat perBlocks
+      ntx = length groups
       coinbase1 =
         Tx 1 [TxIn nullOutPoint (encode (1 :: Word32)) maxBound] [TxOut funding (scriptOf hot) | _ <- [1 .. ntx]] [] 0
       cb1 = txHash coinbase1
@@ -413,13 +421,14 @@ blocksOf net groups = do
         Tx 1 [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound] [TxOut 5000000000 (scriptOf hot)] [] 0
       first = mine net.genesisHeader [coinbase1]
       go _ _ [] = []
-      go parent h ts =
-        let (now, later) = splitAt perBlock ts
-            b = mine parent (coinbase h : now)
+      go parent h (now : later) =
+        let b = mine parent (coinbase h : now)
          in b : go b.header (h + 1 :: Int) later
       hot = pubKeyAddr (derivePublicKey (wrapSecKey True (fromMaybe (error "key") (secKey (C.replicate 32 '\x42')))))
+      blockTxs _ [] = []
+      blockTxs ts (g : gs) = let (now, later) = splitAt (length g) ts in now : blockTxs later gs
   _ <- evaluate (length txs)
-  return (first : go first.header 2 txs)
+  return (first : go first.header 2 (blockTxs txs perBlocks))
 
 chunksOf :: Int -> [a] -> [[a]]
 chunksOf n = \case

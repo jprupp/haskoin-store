@@ -77,6 +77,7 @@
 module XPubDepth (xpubDepthBench) where
 
 import BenchStore (benchStore, quiet, scriptOf, storeConfig)
+import Conduit (concatMapC, runConduit, sinkList, (.|))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.STM (atomically)
@@ -90,6 +91,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (mapAccumL, sort, transpose)
 import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
+import Data.Set qualified as Set
 import Data.Word (Word32)
 import Database.RocksDB (iterSeek, iterValid)
 import GHC.Conc (getNumCapabilities, getNumProcessors)
@@ -109,7 +111,7 @@ import System.IO (BufferMode (..), hFlush, hSetBuffering, stdout)
 import System.Timeout (timeout)
 import Test.Podman (withContainer)
 import Text.Printf (printf)
-import XPubLoad (Wallet (..), blocksOf, chunksOf, mix64, nanos, perTx, valkey, walletOf)
+import XPubLoad (Wallet (..), blocksOfBy, chunksOf, mix64, nanos, perBlock, perTx, valkey, walletOf)
 
 -------------------------------------------------------------------------------
 -- Settings
@@ -150,17 +152,21 @@ data Kind = Kind
   { label :: String,
     usedOf :: Int -> Int,
     countOf :: Int -> Int,
-    paidTimes :: !(Maybe Int)
+    paidTimes :: !(Maybe Int),
+    -- | each payment of a set in a block of its own
+    spread :: !Bool
   }
 
 kinds :: [Kind]
 kinds =
-  [ Kind "2 to 8 addresses (median 4)" (\j -> [2, 2, 3, 3, 4, 4, 4, 5, 6, 8] !! (j `mod` 10)) (* 4) Nothing,
-    Kind "10 addresses" (const 10) id Nothing,
-    Kind "100 addresses" (const 100) id Nothing,
-    Kind "1,000 addresses" (const 1000) id Nothing,
-    Kind "10,000 addresses" (const 10000) id Nothing,
-    Kind "100 addresses, 50 payments each" (const 100) id (Just 50)
+  [ Kind "2 to 8 addresses (median 4)" (\j -> [2, 2, 3, 3, 4, 4, 4, 5, 6, 8] !! (j `mod` 10)) (* 4) Nothing False,
+    Kind "10 addresses" (const 10) id Nothing False,
+    Kind "100 addresses" (const 100) id Nothing False,
+    Kind "1,000 addresses" (const 1000) id Nothing False,
+    Kind "10,000 addresses" (const 10000) id Nothing False,
+    Kind "100 addresses, 50 payments each" (const 100) id (Just 50) False,
+    Kind "100 addresses, 1 payment, a block each" (const 100) id (Just 1) True,
+    Kind "1,000 addresses, 1 payment, a block each" (const 1000) id (Just 1) True
   ]
 
 -- | A set of wallets of one kind, for one of the measurements.
@@ -229,9 +235,12 @@ makeChain net cfg = do
   paying <- concat <$> forConcurrently (chunksOf 128 background) (evaluate . force . concatMap (backgroundPayments cfg.seed))
   let rounds = [[s | (k, s) <- paying, k > r] | r <- [0 .. 2 :: Int]]
       plain = concatMap (chunksOf perTx) rounds
-  measured <- concat <$> mapM (setGroups cfg.seed) sets
-  blocks <- blocksOf net (plain <> measured)
-  return (blocks, sets, length plain + length measured)
+  grouped <- forM sets $ \s -> (,) s.kind.spread <$> setGroups cfg.seed s
+  let together = concat [g | (False, g) <- grouped]
+      -- the payments of a set that is spread, a transaction in each block
+      alone = [[g] | (True, gs) <- grouped, g <- gs]
+  blocks <- blocksOfBy net (chunksOf perBlock (plain <> together) <> alone)
+  return (blocks, sets, length plain + length together + length alone)
 
 -- | What a background wallet is paid: for each used address, how many
 -- times and the script ("XPubLoad").
@@ -282,6 +291,21 @@ deriveScanned net gap w = do
     evaluate (force (map snd (take (n + gap) (deriveAddresses (deriveFunction net DeriveNormal) child 0))))
   return (concat chains)
 
+-- | The places in the chain of the history of an address, newest first, as
+-- the scan of its rows of the index gives them (no ids): what the build's
+-- read of the history does before it asks for the ids.
+positionsOf :: DatabaseReader -> Address -> IO [BlockRef]
+positionsOf db a =
+  Q.withManyIters db (addrTxCF db.db) [AddrTxKeyA a] $ \case
+    [it] -> do
+      refs <- runConduit (Q.scan it (AddrTxKeyA a) .| concatMapC place .| sinkList)
+      evaluate (foldl' (\n b -> b `seq` n + 1) (0 :: Int) refs) >> return refs
+    its -> fail ("xpub-depth: one iterator wanted, not " <> show (length its))
+  where
+    place :: (AddrTxKey, ()) -> Maybe BlockRef
+    place (AddrTxKey _ b, ()) = Just b
+    place _ = Nothing
+
 -- | One read, as it is repeated: its name and what it runs, which gives
 -- how many rows it returned.
 data Probe = Probe
@@ -299,15 +323,26 @@ data Known = Known
     txCount :: !Int,
     utxos :: !Int,
     scanned :: !Int,
+    -- | the rows of the history of its addresses, the places that they are
+    -- (one transaction may be in the rows of several addresses), and the
+    -- blocks that these are in
+    historyRows :: !Int,
+    historyPlaces :: !Int,
+    historyBlocks :: !Int,
     first :: !Double,
     samples :: [(String, ([Double], [Int]))]
   }
 
-measureA :: Config -> Network -> Int -> StoreRead -> Wallet -> IO Known
-measureA cfg net gap chain w = do
+measureA :: Config -> Network -> Int -> DatabaseReader -> StoreRead -> Wallet -> IO Known
+measureA cfg net gap db chain w = do
   let spec = XPubSpec {key = w.key, deriv = DeriveNormal}
   (bals, firstScan) <- timed (chain.xPubBals spec >>= \b -> evaluate (length b) >> return b)
   scanAddrs <- deriveScanned net gap w
+  -- the places of the history of each address, read apart (not timed)
+  let withTxs' = [b.balance.address | b <- bals, b.balance.txs > 0]
+  places <- mapM (positionsOf db) withTxs'
+  let allPlaces = concat places
+      heights = Set.fromList [b.height | b@BlockRef {} <- allPlaces]
   let usedAs = Q.usedAddresses bals
       withTxs = [b.balance.address | b <- bals, b.balance.txs > 0]
       withOuts = [b.balance.address | b <- bals, b.balance.utxo > 0]
@@ -320,7 +355,10 @@ measureA cfg net gap chain w = do
           Probe "scan, xPubBals (derived)" (length <$> chain.xPubBals spec),
           Probe "  derive the scanned addresses" (length <$> deriveScanned net gap w),
           Probe "  getBalances, one multi-get" (length <$> chain.getBalances scanAddrs),
-          Probe "  getBalance, one per address" (length <$> mapM chain.getBalance scanAddrs)
+          Probe "  getBalance, one per address" (length <$> mapM chain.getBalance scanAddrs),
+          Probe "history, positions only (scan, per address)" (sum <$> mapM (fmap length . positionsOf db) withTxs),
+          Probe "  ids, getTxIdsAt once per address" (sum <$> mapM (\ps -> length <$> Q.getTxIdsAt db ps) places),
+          Probe "  ids, getTxIdsAt once for all places" (length <$> Q.getTxIdsAt db allPlaces)
         ]
   rows <- forM probes $ \p -> do
     _ <- p.run
@@ -334,6 +372,9 @@ measureA cfg net gap chain w = do
         txCount = count,
         utxos = outs,
         scanned = length scanAddrs,
+        historyRows = length allPlaces,
+        historyPlaces = Set.size (Set.fromList [(b.height, b.position) | b@BlockRef {} <- allPlaces]),
+        historyBlocks = Set.size heights,
         first = firstScan,
         samples = rows
       }
@@ -347,6 +388,11 @@ reportA cfg s ks = do
     (range (map (.txCount) ks))
     (range (map (.utxos) ks))
     (range (map (.scanned) ks))
+  printf
+    "  history of the addresses with transactions: rows %s, distinct places (transactions) %s, distinct blocks %s\n"
+    (range (map (.historyRows) ks))
+    (range (map (.historyPlaces) ks))
+    (range (map (.historyBlocks) ks))
   printf "  %-34s %10s %10s %12s\n" ("read" :: String) ("median" :: String) ("worst" :: String) ("rows (med)" :: String)
   forM_ (map fst (head' ks).samples) $ \name -> do
     let per = [maybe ([], []) id (lookup name k.samples) | k <- ks]
@@ -558,7 +604,7 @@ xpubDepthBench args = do
             gap = fromIntegral store.db.maxGap
         putStrLn "\nA. Depth from the database with the addresses known (RocksDB alone, no Redis, empty pool)"
         known <- forM [s | s <- sets, s.forA] $ \s -> do
-          ks <- forM s.members (measureA cfg net gap chain)
+          ks <- forM s.members (measureA cfg net gap store.db chain)
           reportA cfg s ks
           return (s, ks)
         putStrLn "\nB. Where the time of a cold build goes (the real cacheBuild into Valkey)"
