@@ -731,6 +731,19 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Changed
 
+- **A balance names its two newest transactions (database version 33).**
+  The record of an address's balance grows from five numbers (40 bytes) to
+  seven (56 bytes): `newest` and `second` are the places (height times
+  2^32 plus position) of its two newest transactions, 0 for none. The merge
+  operator (now `haskoin-store-balance-2`) adds the first five and keeps
+  the two largest distinct places of its operands; the import writes the
+  place of its block in the record it already writes, and a revert reads
+  the two newest rows below the block, once for each address of a batch.
+  The bootstrap writes the head too. Nothing reads it yet. There is no
+  migration: a database of version 32 is built again, and the token
+  balances keep their forty bytes and their operator
+  ([docs/block-import.md](docs/block-import.md)).
+
 - **The installer refuses a short disk when it cannot ask.** With no
   terminal, or with `--yes`, `containers/pod/setup` used to say "No
   terminal to ask: going on" and install although the disk lacked the room

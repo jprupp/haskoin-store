@@ -111,8 +111,11 @@ int haskoin_store_table_spread(
  *   addr-tx key   0x05 . address . 0x01 . ~height . ~position
  *           value nothing
  *   balance key   0x04 . address
- *           value confirmed, unconfirmed (0), utxo, txs, received:
- *                 8 bytes each, most significant first (BalVal)
+ *           value confirmed, unconfirmed (0), utxo, txs, received,
+ *                 newest, second: 8 bytes each, most significant
+ *                 first (BalVal). The last two are the places
+ *                 (height * 2^32 + position) of the two newest
+ *                 transactions, 0 for none.
  *
  * "address" is the serialisation of haskoin-core: the compact address
  * with the one byte of the length of a program of tag 0x04 written as 8.

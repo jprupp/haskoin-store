@@ -317,7 +317,8 @@ A block changes the balance of every address that it pays or spends from.
 Reading each balance to change it was most of the reads of a block. So the
 import writes, for each address, a **merge record** instead: a small
 record that holds only the change to each of the five numbers of a
-balance. RocksDB adds those changes to the stored balance later, with a
+balance (a balance has two more, its head: the places of its two newest
+transactions, of which the record carries the new one). RocksDB adds those changes to the stored balance later, with a
 function in C (`Database.Merge`, `cbits/haskoin_store_merge.c`): when the
 key is read, or when it rewrites its files in the background (a
 **compaction**). Reading a balance is a few microseconds slower. Taking a

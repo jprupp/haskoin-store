@@ -3,7 +3,7 @@
 <rect width="1080" height="640" fill="#ffffff"/>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#424242"/></marker></defs>
 <text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">A balance (BalVal) and the merge records that change it</text>
-<text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">Haskoin.Store.Database.Types.BalVal, Database.Merge, cbits/haskoin_store_merge.c. Five numbers of 8 bytes, most significant byte first: 40 bytes.</text>
+<text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">Haskoin.Store.Database.Types.BalVal, Database.Merge, cbits/haskoin_store_merge.c. Seven numbers of 8 bytes, most significant byte first: 56 bytes. The five shown come first; newest and second follow (below).</text>
 <rect x="20" y="65" width="16" height="14" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
 <text x="42" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">amount (satoshis)</text>
 <rect x="169.6" y="65" width="16" height="14" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
@@ -84,5 +84,7 @@
 <text x="60" y="444" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">2 + (2^64 − 1) = 1  (mod 2^64)</text>
 <text x="40" y="476" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">Why: the import of a block writes a merge record for each address that it touches, and reads no balance.</text>
 <text x="40" y="494" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">RocksDB adds the records when the key is read, and when a compaction meets them. Taking a block back, which is rare, reads the balance and writes it whole.</text>
-<text x="40" y="512" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">unconfirmed is always 0 in the database: what the mempool adds comes from the pool in Redis. The token balances use the same operator.</text>
+<text x="40" y="512" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">unconfirmed is always 0 in the database: what the mempool adds comes from the pool in Redis. The token balances have an operator of their own, of 40 bytes.</text>
+<text x="40" y="536" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">The last two numbers, newest (bytes 40–47) and second (bytes 48–55), are the places (height × 2^32 + position) of the two newest transactions; 0 is none, and txs tells how many are real.</text>
+<text x="40" y="554" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">They do not add: the merge keeps the two largest distinct places among the value and the records. An import writes the place of its block in a record; taking a block back reads the rows below it.</text>
 </svg>

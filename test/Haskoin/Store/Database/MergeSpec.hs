@@ -87,8 +87,9 @@ spec :: Spec
 spec = describe "the merge operator of the database" $ do
   describe "the format that it reads and writes" $
     it "is that of the values: fifty-six bytes for a balance, forty for a token balance" $ do
+      let number n = [0, 0, 0, 0, 0, 0, 0, n]
       encode (BalVal 1 2 3 4 0x0102030405060708 9 10)
-        `shouldBe` B.pack (concat [[0, 0, 0, 0, 0, 0, 0, n] | n <- [1 .. 4]] <> [1 .. 8] <> concat [[0, 0, 0, 0, 0, 0, 0, n] | n <- [9, 10]])
+        `shouldBe` B.pack (concatMap number [1 .. 4] <> [1 .. 8] <> concatMap number [9, 10])
       B.length (encode (TokBalVal 1 2 3 4 5)) `shouldBe` 40
 
   describe "of balances" $ do
@@ -113,11 +114,14 @@ spec = describe "the merge operator of the database" $ do
           combined <- mapM (partialOf balanceOperator . map encode) groups
           fullOf balanceOperator (encode <$> existing) [r | Just r <- combined] `shouldReturn` wanted
     it "takes a number down by its two's complement" $ do
-      let had = BalVal {confirmed = 5000, unconfirmed = 0, utxo = 2, txs = 7, received = 9000, newest = 70, second = 60}
+      let had =
+            BalVal {confirmed = 5000, unconfirmed = 0, utxo = 2, txs = 7, received = 9000, newest = 70, second = 60}
           spent = (def :: BalVal) {confirmed = negate 3000, utxo = negate 1, txs = 1, newest = 80}
       fullOf balanceOperator (Just (encode had)) [encode spent]
         `shouldReturn` Just
-          (encode BalVal {confirmed = 2000, unconfirmed = 0, utxo = 1, txs = 8, received = 9000, newest = 80, second = 70})
+          ( encode
+              BalVal {confirmed = 2000, unconfirmed = 0, utxo = 1, txs = 8, received = 9000, newest = 80, second = 70}
+          )
     it "keeps the two largest distinct places of the heads, with 0 for those that are missing" $ do
       let records hs = [(def :: BalVal) {newest = n, second = s} | (n, s) <- hs]
           cases =

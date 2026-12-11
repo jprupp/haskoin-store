@@ -13,5 +13,5 @@
 #            ones
 #
 # Haskoin.Store.Database.VersionSpec checks both against the code.
-current  32
-oldest   32
+current  33
+oldest   33

@@ -144,7 +144,8 @@ So the block writes how they change, and reads neither.
 - **A balance** gets one merge record with the differences. A block that
   pays 5,000 satoshis to an address writes: 5,000 more confirmed, one
   more unspent output, one more transaction. All that a block does to an
-  address is summed into that record.
+  address is summed into that record. The record also carries the place
+  of the block among the address's newest transactions (see below).
 - **A spender** is a put of the key of its output, which no other spend
   touches: there is nothing to read and nothing to merge. (In 2.2.0 a
   group of sixteen got a merge record with the spenders to add.)
@@ -152,7 +153,19 @@ So the block writes how they change, and reads neither.
   compaction brings the records and the value together. It uses a merge
   operator written in C (`Haskoin.Store.Database.Merge`).
 - **A revert reads.** Taking a block out checks that nothing goes below
-  zero, and deletes a balance that goes back to nothing.
+  zero, and deletes a balance that goes back to nothing. It also reads,
+  for each address that the block touched, the two newest rows of the
+  address's index below the block (one read for an address in a batch),
+  because the head of the balance must name them (next).
+
+**The head.** Since database version 33 a balance holds seven numbers
+(56 bytes). The last two, `newest` and `second`, are the places
+(`height * 2^32 + position`, 0 for none) of the address's two newest
+transactions; `txs` tells how many of the two are real. They do not add.
+The merge operator keeps the two largest distinct places among the stored
+value and the records, which gives the same answer in any order and
+grouping, as addition does. A revert sets the head to the two newest rows
+below the block's height. No reader uses the head yet.
 
 The cost: a reader pays a few microseconds for a key whose merge records
 are not compacted yet (`haskoin-store-bench merge` measures it). The
@@ -216,9 +229,9 @@ Everything that keeps the store's own data right:
 
 | Test | What it holds |
 | --- | --- |
-| `Haskoin.Store.LogicSpec` | A revert takes out exactly what the import of a block put in, key for key, on random chains. And `prepareBlock` gives the hashes, addresses and sizes that the block gives. |
+| `Haskoin.Store.LogicSpec` | A revert takes out exactly what the import of a block put in, key for key, on random chains. After any imports and reverts, each balance counts the rows of its address and its head names the newest two. And `prepareBlock` gives the hashes, addresses and sizes that the block gives. |
 | `Haskoin.Store.Database.WriterSpec` | The read cache of a batch never hides a change. |
-| `Haskoin.Store.Database.MergeSpec` | Merge records add up to the whole values. |
+| `Haskoin.Store.Database.MergeSpec` | Merge records add up to the whole values, heads included, in any order and grouping. |
 
 ## The benchmark
 

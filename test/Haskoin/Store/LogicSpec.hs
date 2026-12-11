@@ -6,8 +6,11 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.List (nub, sortOn)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromJust, fromMaybe, isJust, isNothing)
 import Data.Serialize (decode, encode)
+import Data.Set qualified as Set
+import Data.Text (Text)
 import Data.Word (Word32, Word64, Word8)
 import Database.RocksDB (columnFamilies)
 import Database.RocksDB.Query (retrieveCF)
@@ -44,13 +47,17 @@ import Haskoin.Store.Database.Query.Pooled
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), catOutCF, catTxCF, holderCF, tokBalCF)
 import Haskoin.Store.Database.Types
-  ( BlockFileKey (..),
+  ( AddrTxKey (..),
+    BalKey (..),
+    BalVal (..),
+    BlockFileKey (..),
     BlockKey (..),
     BlockTxsKey (..),
     HolderKey (..),
     PoolTokens (..),
     TokBalVal (..),
     TxPlacesKey (..),
+    headPlaces,
   )
 import Haskoin.Store.Fleet.Pool.Layout (Posting (..), tokenTotals)
 import Haskoin.Store.Fleet.Pool.Types (PoolEntry (..), PoolTokenOut (..))
@@ -63,6 +70,7 @@ import Test.QuickCheck
   ( Gen,
     Property,
     choose,
+    conjoin,
     counterexample,
     cover,
     elements,
@@ -430,6 +438,7 @@ revertedProperty net plans k =
       return $
         mains === map (const (Just False)) gone
           .&&. counterexample (firstDifference expected reverted) (reverted == expected)
+          .&&. conjoin (map headsAreRight (reverted : snapshots))
   where
     scripts = case net.bech32Prefix of
       Just _ ->
@@ -474,6 +483,29 @@ revertedProperty net plans k =
     blockKeys h = [encode (BlockKey h), encode (BlockFileKey h), encode (TxPlacesKey h)]
     -- the chunks of the ids of a block: its prefix and hash, then a number
     ofIds key h = B.take 33 (encode (BlockTxsKey h 0)) `B.isPrefixOf` key
+
+-- | The head of every balance is right: its @txs@ is the number of rows of
+-- its address in the index of transactions, and its head names the newest
+-- @min txs 2@ of those rows, newest first. No address has rows without a
+-- balance. This holds after any imports and reverts.
+headsAreRight :: [(Text, [(ByteString, ByteString)])] -> Property
+headsAreRight families =
+  counterexample
+    "an address has rows in the index and no balance"
+    (Map.keysSet rowsOf `Set.isSubsetOf` Map.keysSet balances)
+    .&&. conjoin
+      [ counterexample (show a <> ": " <> show b <> " against the rows " <> show rows) $
+          fromIntegral b.txs === length rows .&&. headPlaces b === take 2 rows
+      | (a, b) <- Map.toList balances,
+        let rows = Map.findWithDefault [] a rowsOf
+      ]
+  where
+    rowsFor name = fromMaybe [] (lookup name families)
+    -- the rows of each address, newest first, as the keys sort
+    rowsOf =
+      Map.fromListWith (flip (<>)) [(a, [r]) | (k, _) <- rowsFor "addr-tx", Right (AddrTxKey a r) <- [decode k]]
+    balances =
+      Map.fromList [(a, b) | (k, v) <- rowsFor "balance", Right (BalKey a) <- [decode k], Right b <- [decode v]]
 
 -- | What differs first between the families of two databases.
 firstDifference :: [(a, [(ByteString, ByteString)])] -> [(a, [(ByteString, ByteString)])] -> String

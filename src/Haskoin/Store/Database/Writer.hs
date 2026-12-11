@@ -52,7 +52,8 @@
 -- touches. It does not need to know the balance, and reading the balances
 -- was most of the reads of a block. So a batch can hold, for a balance, a
 -- change to a value that it has not read: the differences to the five
--- numbers of a balance ('mergeBalance'). They are written as merge
+-- numbers of a balance, and the place of a transaction for its head
+-- ('mergeBalance'). They are written as merge
 -- records, one for each key, which RocksDB combines with the value when it
 -- is read ("Haskoin.Store.Database.Merge"). A spender needs none: each
 -- spent output has a key of its own, which the import puts without
@@ -383,8 +384,9 @@ setBalance w a b = do
 
 -- | Add differences to the balance of an address without reading it: to
 -- each of its five numbers, modulo 2^64, so that a number goes down by the
--- two's complement of what is taken off. A balance that is not there
--- counts from zero.
+-- two's complement of what is taken off, and the places of the difference
+-- to its head, which keeps the two largest distinct ones. A balance that
+-- is not there counts from zero.
 --
 -- If the batch has the balance as a whole value, the differences are
 -- applied to it. Otherwise they are added to those that the batch holds

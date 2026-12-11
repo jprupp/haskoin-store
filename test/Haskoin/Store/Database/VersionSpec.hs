@@ -70,7 +70,7 @@ spec = describe "the version of the database" $ do
           all (`isInfixOf` said) ["Nothing was changed", "remove the database folder", "--dir"]
 
   it "refuses a database of version 31, whose blocks hold the ids of their transactions, and says to resync" $ do
-    currentVersion `shouldBe` 32
+    currentVersion `shouldBe` 33
     versionStep False (Just 31) `shouldBe` RefuseDatabase 31
     versionRefusal False 31 `shouldSatisfy` \said ->
       all (`isInfixOf` said) ["version 31", "full resync", "--replace-old-database", "Nothing was changed"]

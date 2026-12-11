@@ -1,6 +1,7 @@
 /* The table writer of haskoin-store: see haskoin_store_table.h. */
 
 #include "haskoin_store_table.h"
+#include "haskoin_store_merge.h"
 
 #include <rocksdb/c.h>
 #include <stdlib.h>
@@ -237,12 +238,14 @@ static size_t expand_address(const uint8_t *compact, uint8_t *out)
 /* The balance of an address so far. */
 struct balance {
     uint64_t confirmed, utxo, txs, received;
+    /* the head: the places of its two newest transactions, 0 for none */
+    uint64_t newest, second;
 };
 
 static int put_balance(struct sink *s, const uint8_t *address, size_t size,
                        const struct balance *b)
 {
-    uint8_t key[1 + 64], value[40];
+    uint8_t key[1 + 64], value[HASKOIN_STORE_BALANCE_SIZE];
     key[0] = 0x04;
     memcpy(key + 1, address, size);
     put_be64(value, b->confirmed);
@@ -250,6 +253,8 @@ static int put_balance(struct sink *s, const uint8_t *address, size_t size,
     put_be64(value + 16, b->utxo);
     put_be64(value + 24, b->txs);
     put_be64(value + 32, b->received);
+    put_be64(value + 40, b->newest);
+    put_be64(value + 48, b->second);
     return sink_put(s, key, 1 + size, value, sizeof value);
 }
 
@@ -295,6 +300,12 @@ static int put_address(struct sink *txs, struct sink *bals, const uint8_t *addre
         if (sink_put(txs, key, 10 + size, NULL, 0))
             return 1;
         b->txs++;
+        /* the places are in the keys complemented, newest first: the
+         * first two are the head */
+        if (b->txs == 1)
+            b->newest = ~get_be64(p->at + 8 * k);
+        else if (b->txs == 2)
+            b->second = ~get_be64(p->at + 8 * k);
     }
     p->count = 0;
     return put_balance(bals, address, size, b);
@@ -308,7 +319,7 @@ int haskoin_store_table_addresses(
 {
     static const uint8_t none[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
     struct sink txs, bals;
-    struct balance b = {0, 0, 0, 0};
+    struct balance b = {0, 0, 0, 0, 0, 0};
     struct places places = {NULL, 0, 0};
     uint8_t address[64];
     size_t size = 0;

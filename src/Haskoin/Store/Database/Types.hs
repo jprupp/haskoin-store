@@ -1083,7 +1083,7 @@ withHead places v = case map placeOf places <> repeat 0 of
   _ -> error "withHead: an endless list has two places"
 
 -- | A balance after the transaction at one place is given another, later
--- place (a coinbase that a later block repeats, 'Haskoin.Store.Logic'):
+-- place (a coinbase that a later block repeats, "Haskoin.Store.Logic"):
 -- its head is the two newest places of those that it had without the
 -- first, and the second. A place that was not in the head is below it, and
 -- the new one is then in the head only if it is newer than its second.
@@ -1116,7 +1116,18 @@ addBalVal a b =
       second = s
     }
   where
-    (n, s) = largestTwo [a.newest, a.second, b.newest, b.second]
+    (n, s) = largestTwoOf a.newest a.second b.newest b.second
+
+-- | The two largest distinct numbers of four, the larger first, and 0 for
+-- those that are missing: 'largestTwo' without lists, for the merge, which
+-- runs for every address of every block.
+largestTwoOf :: Word64 -> Word64 -> Word64 -> Word64 -> (Word64, Word64)
+largestTwoOf w x y z = (n, s)
+  where
+    n = max (max w x) (max y z)
+    s = max (max (below w) (below x)) (max (below y) (below z))
+    below v = if v == n then 0 else v
+{-# INLINE largestTwoOf #-}
 
 -- | Default balance for an address.
 instance Default BalVal where

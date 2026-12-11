@@ -66,6 +66,17 @@
 -- ("Haskoin.Store.Manager.Fleet", "Haskoin.Store.Bootstrap"): it gives a
 -- new database its version, and refuses any other there too.
 --
+-- = Version 33
+--
+-- Version 33 differs from 32 in one record: a balance has seven numbers,
+-- not five (56 bytes). The last two, @newest@ and @second@, are the places
+-- of the two newest transactions of the address, so that a reader finds
+-- the head of its history without a seek. The merge operator of balances
+-- is named @haskoin-store-balance-2@ (it keeps the two largest distinct
+-- places among its operands), so a store of version 32 cannot open a
+-- database of 33, nor the reverse. There is no migration: a database of
+-- version 32 is built again.
+--
 -- = Version 32
 --
 -- 2.2.0 wrote version 24: the chain alone, merge records, the tokens of
@@ -125,7 +136,7 @@ import System.FilePath ((</>))
 
 -- | The version that the store runs on: see the head of the module.
 currentVersion :: Word32
-currentVersion = 32
+currentVersion = 33
 
 -- | What a store does with the database that it finds at its start: see
 -- the head of the module.

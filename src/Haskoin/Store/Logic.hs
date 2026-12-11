@@ -128,6 +128,7 @@ import Haskoin
     Block (..),
     BlockHash,
     BlockHeader (..),
+    BlockHeight,
     Network (..),
     OutPoint (..),
     TokenData (..),
@@ -164,6 +165,9 @@ import Haskoin.Store.Database.Types
     SpenderVal (..),
     TokBalVal (..),
     addTokBalVal,
+    movePlace,
+    placeOf,
+    withHead,
   )
 import Haskoin.Store.Database.Writer
 
@@ -529,6 +533,7 @@ moveChainTx wr p old new time = do
   forM_ (nub' (catMaybes p.paid)) $ \a -> do
     deleteAddrTx wr a old
     insertAddrTx wr a new
+    modifyBalance wr a (movePlace old new)
   let made = [(Nothing, k) | o <- p.tx.outputs, Just k <- [scriptTokens' wr o.script]]
   forM_ (tokenCategories [] made) $ \c -> do
     deleteCatTx wr c TxRef {block = old, txid = h}
@@ -629,8 +634,8 @@ prepareTxData br tt tx us =
     ps = I.fromList $ zip [0 ..] $ map mkprv us
 
 -- | Change the balance of an address in the chain, by reading it and
--- writing it whole. An address whose balance goes back to nothing, as when
--- the only block that paid it is reverted, has none.
+-- writing it whole, head included. An address whose balance goes back to
+-- nothing, as when the only block that paid it is reverted, has none.
 --
 -- The import of a block does not go through here: it changes a balance
 -- without reading it (@addChainTx@). This is for taking a block out.
@@ -751,11 +756,15 @@ lessReceived x y = x - min x y
 -- count of transactions of every address that the transaction touches
 -- goes up by one, so none of them comes to nothing. Taking a block out
 -- reads each value and writes it whole ('removeChainTx').
+--
+-- The record that an address gets for the transaction carries the place of
+-- the transaction's block, which the merge keeps as the newest of the head
+-- of the balance if it is one of the two newest ('Haskoin.Store.Database.Types.BalVal').
 addChainTx :: Writer -> PreparedTx -> TxData -> [Unspent] -> IO ()
 addChainTx wr p td us = do
   forM_ (S.toList (S.fromList (mapMaybe (.address) us <> catMaybes p.paid))) $ \a -> do
     insertAddrTx wr a td.block
-    mergeBalance wr a (def :: BalVal) {txs = 1}
+    mergeBalance wr a (def :: BalVal) {txs = 1, newest = placeOf td.block}
   forM_ (tokenCategories spent made) $ \c -> insertCatTx wr c TxRef {block = td.block, txid = h}
   forM_ (tokenHolders spent made) $ \(a, c) -> mergeTokBal wr a c (def :: TokBalVal) {count = 1}
   forM_ (zip4 [0 ..] td.tx.outputs p.paid p.tokens) $ \(i, o, address, tokens) -> do
@@ -796,6 +805,12 @@ addChainTx wr p td us = do
         deleteCatUnspent wr t.category u
         forM_ u.address $ \a -> mergeTokBal wr a t.category (tokensOut t)
 
+-- | The height of a place in the chain.
+chainHeight :: BlockRef -> BlockHeight
+chainHeight = \case
+  BlockRef {height} -> height
+  MemRef {} -> error "A transaction taken out of the chain is in a block"
+
 -- | Take a confirmed transaction that nothing in the chain spends out of
 -- every index of the chain, and make the outputs that it spent unspent
 -- again.
@@ -803,11 +818,19 @@ addChainTx wr p td us = do
 -- Gives the outputs that it made unspent again. A count or an amount that
 -- would go below zero stops the store (@less@), but for the amount of
 -- tokens received, which stops at zero ('lessReceived').
+--
+-- The head of the balance of each address of the transaction becomes the
+-- two newest rows of the address below the height of the transaction's
+-- block, which are in the database: a revert runs one block at a time, in
+-- a batch of its own, so the rows of the block are not yet gone from it
+-- but are above that height, and are not read ('getHeadBelow', once for
+-- each address and height in a batch).
 removeChainTx :: Writer -> TxData -> IO [Unspent]
 removeChainTx wr td = do
   forM_ (txDataAddresses wr td) $ \a -> do
     deleteAddrTx wr a td.block
-    modifyBalance wr a $ \b -> (b :: BalVal) {txs = less "count of transactions" b.txs 1}
+    below <- getHeadBelow wr a (chainHeight td.block)
+    modifyBalance wr a $ \b -> withHead below (b {txs = less "count of transactions" b.txs 1} :: BalVal)
   let spent = [(scriptAddress wr pv.script, t) | pv <- I.elems td.prevs, Just t <- [scriptTokens' wr pv.script]]
       made = [(scriptAddress wr o.script, t) | o <- td.tx.outputs, Just t <- [scriptTokens' wr o.script]]
   forM_ (tokenCategories spent made) $ \c -> deleteCatTx wr c TxRef {block = td.block, txid = h}

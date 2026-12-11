@@ -1866,7 +1866,7 @@ what is trusted.
 
 ### A database of another version
 
-This is version 32 of the database. **No release converts a database of
+This is version 33 of the database. **No release converts a database of
 another version yet.** Later releases of Store 3 will convert the
 databases of earlier ones; a database of Store 2 is never converted.
 When the store starts, it reads the version of its database before

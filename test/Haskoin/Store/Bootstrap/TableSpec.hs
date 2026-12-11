@@ -8,12 +8,12 @@ module Haskoin.Store.Bootstrap.TableSpec (spec) where
 import Control.Monad (forM, forM_, replicateM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bits (shiftL, (.|.))
 import Data.ByteString.Unsafe (unsafeUseAsCString)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (encode, putWord32be, putWord32le, putWord64be, runPut)
 import Data.Vector.Storable qualified as VS
-import Data.Bits (shiftL, (.|.))
 import Data.Word (Word32, Word64)
 import Database.RocksDB (ColumnFamily, DB, ingestFilesCF, iterFirst, iterKey, iterNext, iterValue, withIterCF)
 import Foreign.Ptr (castPtr)
@@ -232,7 +232,17 @@ expectedAddresses chain part fundings =
         [(a, [fst (outputs !! n)] <> maybe [] pure (spenderOf n)) | (n, a, _) <- fundings]
     balances =
       Map.fromListWith add
-        [ (a, BalVal {confirmed = unspent v, unconfirmed = 0, utxo = unspent 1, txs = 0, received = v, newest = 0, second = 0})
+        [ ( a,
+            BalVal
+              { confirmed = unspent v,
+                unconfirmed = 0,
+                utxo = unspent 1,
+                txs = 0,
+                received = v,
+                newest = 0,
+                second = 0
+              }
+          )
         | (n, a, v) <- fundings,
           let unspent x = maybe x (const 0) (spenderOf n)
         ]

@@ -135,7 +135,8 @@ mergeBench args = do
     s :: String -> String
     s = id
     whole = BalVal {confirmed = 5000, unconfirmed = 0, utxo = 2, txs = 1, received = 5000, newest = 100, second = 0}
-    difference = BalVal {confirmed = 1000, unconfirmed = 0, utxo = 1, txs = 1, received = 1000, newest = 101, second = 0}
+    difference =
+      BalVal {confirmed = 1000, unconfirmed = 0, utxo = 1, txs = 1, received = 1000, newest = 101, second = 0}
 
 -- | Open a database as the store does, with a block cache and Bloom
 -- filters, but for the compactions of RocksDB, which are off: a merge
