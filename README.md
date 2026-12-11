@@ -1501,12 +1501,16 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   the transactions of a block (`/transactions/block/:block` and its `/raw`),
   the raw blocks (`/block/.../raw`), and the blocks of the Blockchain.info
   API (`/blockchain/rawblock/:block`, `/blockchain/block-height/:height`).
-  The first byte leaves sooner and the server holds two hundred
-  transactions, not the whole answer. A block is the exception: its
-  transactions are read with one read of the block, from the node's
-  block files, and then sent a hundred at a time, so the server holds
-  the block. These answers have no
-  `Content-Length`. What can refuse a request is checked before the first
+  The first byte leaves sooner and the server holds a few pages, not the
+  whole answer. The transactions of a block are read a page at a time
+  from the node's block files, each page where the one before stopped;
+  the server holds the ids of the block (32 bytes a transaction) and a
+  few pages. A raw block (`/block/:block/raw` and the like, and the hex
+  of `/blockchain/rawblock/:block`) is read in slices of 256 KiB. Two
+  answers still hold whole items: the raw blocks at a height
+  (`/block/height/:height/raw`) hold each block whole, a few read ahead,
+  and so do lists that the client names (below). These
+  answers have no `Content-Length`. What can refuse a request is checked before the first
   byte; a failure after it ends the answer before it is complete. Lists
   that the client names, such as `/transactions?txids=`, are read whole
   first, because what is asked for may not be there.

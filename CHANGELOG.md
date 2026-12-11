@@ -804,9 +804,12 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 - **Long answers are streams.** Every list and every long answer (lists of
   transactions, addresses, unspent outputs, blocks; raw blocks and raw
   transactions; `/events`; the Blockchain.info blocks) is declared in
-  haskoin-core as a warpy `Stream` and sent page by page by warpy-server:
-  the store holds one page at a time, never the whole answer, and each page
-  is encoded in the thread that reads it. The bytes on the wire are those
+  haskoin-core as a warpy `Stream` and sent page by page by warpy-server,
+  each page encoded in the thread that reads it: the store holds a few
+  pages, not the whole answer, but for two answers whose pages are whole
+  items: the raw blocks at a height (`/block/height/:height/raw`), a block
+  a page and a few read ahead, and the lists that the client names, such
+  as `/transactions/raw?txids=`, which are read whole first. The bytes on the wire are those
   of before. Clients read such an endpoint with `storeEach` or `storeWith`
   (page by page) or `storeStrict` (whole); `storeCall` on a stream endpoint
   no longer compiles. `Haskoin.Store.Web.Pieces` keeps only `pieced` and
@@ -822,9 +825,12 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   page, where it was read whole. `/transactions/block/:block`, its `raw`
   form and the Blockchain.info blocks read each page of transactions on in
   the block's record and its undo record (the coins that it spent), where
-  the page before stopped, with the ids of the page alone. So the memory of
-  such an answer is a page and a slice of the records, whatever the size of
-  the block. The checksum of an undo record is not checked when it is read
+  the page before stopped. `/transactions/block/:block` reads the ids of
+  the block, and asks the pool for the spenders of its outputs, once,
+  before the status, as before: the answer is of one moment of the pool,
+  and a new block while it is sent does not end it. So the memory of such
+  an answer is a few pages, a slice of the records and the ids of the
+  block (32 bytes a transaction), whatever the size of the block. The checksum of an undo record is not checked when it is read
   for an answer; the import still checks it.
 - **Database version 32: the ids of a block's transactions are in chunks.**
   The row of a block (`BlockKey`) no longer holds the ids of its
