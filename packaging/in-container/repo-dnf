@@ -22,6 +22,7 @@ while read -r t family _ release _ _ _; do
   [ "$family" = fedora ] || continue
   dir=/out/fedora/$release/x86_64
   for f in /packages/"$t"/*.rpm; do
+    [ -e "$f" ] || continue
     if place "$f" "$dir" same_rpm; then
       mkdir -p /tmp/sign
       cp "$f" /tmp/sign/
