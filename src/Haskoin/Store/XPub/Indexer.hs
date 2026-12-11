@@ -37,6 +37,12 @@
 -- when a new job would be done ('estimate'): (place ÷ threads + 1) × the
 -- median time of recent jobs. That is rough, since the size of an xpub is
 -- not known until it is read, but it only has to tell soon from later.
+--
+-- A job that runs tells its size, as soon as it has read the balances of
+-- what it has to index (t'Budget'); the indexer learns from the latest
+-- jobs how long a unit of size takes. A request that joins a running job
+-- is told what it has left by that, and past it, by the overrun
+-- (@joinEstimate@).
 -- 'decide' then picks one of three, a pure function of the estimate, the
 -- wait, the horizon, the room in the queue and the lock:
 --
@@ -724,20 +730,22 @@ joinJob i k p v = do
 -- one from its place, the place at the end of the first part for upkeep,
 -- which the request moves there; a running one from what it has left.
 --
--- What a running job has left is what its size says it takes, at the rate
--- of the latest jobs that told theirs, less what it has run; without a
--- size, the median less what it has run; and once it has run longer than
--- either, the median again. It never grows with the time that the job has
--- run: an estimate that did, as long again as the job had run, sent clients
--- back at about twice its length.
+-- A running job has run for @e@. Its whole time is what its size says it
+-- takes, at the rate of the latest jobs that told theirs, or the median if
+-- it told no size. While @e@ is under that, it has the rest left. Once it
+-- is over, nothing says how much is left, and the estimate grows by the
+-- overrun: as long again as it has overrun, never less than the median. An
+-- estimate that grew with the whole time run sent clients back at about
+-- twice the job's length; one that stood at the median made a request for
+-- a large wallet wait its whole time, be refused, and come back to wait
+-- again, for as long as the job ran. The overrun grows only as the job
+-- shows that it is larger than thought.
 joinEstimate :: (Hashable k) => Int -> Queue k p -> Int -> Maybe Int -> Int -> k -> Job p -> Int
 joinEstimate threads q med expected now k job = case job.stage of
   Running (Just t) _ ->
     let e = max 0 (now - t)
-     in case expected of
-          Just total | total > e -> total - e
-          Nothing | med > e -> med - e
-          _ -> med
+        total = fromMaybe med expected
+     in if total > e then total - e else max med (e - total)
   Running Nothing _ -> fromMaybe med expected
   Finishing {} -> 0
   Queued | job.asked -> estimate med threads (fromMaybe (Seq.length q.first) (Seq.elemIndexL k q.first))
@@ -756,11 +764,12 @@ expectations i = do
   rate <- median rateGuess <$> readTVar i.rates
   return $ \k -> (\n -> n * rate `div` 1000) <$> HashMap.lookup k sizes
 
--- | Microseconds per thousand transactions of a job, before any job has
--- told its size: 100 microseconds a transaction, about twice what the
--- Redis cache takes for a large wallet.
+-- | Microseconds per thousand units of size ('Haskoin.Store.XPub.indexCost')
+-- of a job, before any job has told its size: 50 microseconds a unit, about
+-- 100 microseconds a transaction, about twice what the Redis cache takes for
+-- a large wallet.
 rateGuess :: Int
-rateGuess = 100000
+rateGuess = 50000
 
 -- | A new waiter, whose time is up at the given time.
 waiter :: Indexer k p -> k -> Int -> STM ((Int, Int), TVar Verdict)

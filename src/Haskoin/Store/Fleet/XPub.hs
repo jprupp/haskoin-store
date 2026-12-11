@@ -489,8 +489,16 @@ cacheDrop conn keys spec = insist conn (X.drop (X.cacheKeys keys.prefix) (xpubId
 --
 -- Each write is taken only while the fleet tip, the block of the cache
 -- and the addresses of the entry are what this store found.
-cacheBuild :: Connection -> FleetKeys -> ByteString -> DatabaseReader -> PoolReads -> XPubSpec -> IO Built
-cacheBuild conn keys tip r pool spec = do
+cacheBuild ::
+  Connection ->
+  FleetKeys ->
+  ByteString ->
+  DatabaseReader ->
+  PoolReads ->
+  XPubSpec ->
+  (Int -> IO ()) ->
+  IO Built
+cacheBuild conn keys tip r pool spec sized = do
   bals <- (pooledRead r pool).xPubBals spec >>= lookahead r pool spec
   let wanted m = [b | b@XPubBal {path = m' : _} <- bals, m' == m]
       (w0, w1) = (length (wanted 0), length (wanted 1))
@@ -500,6 +508,14 @@ cacheBuild conn keys tip r pool spec = do
       then cacheDrop conn keys spec >> return (0, 0)
       else return (h0, h1)
   let new = drop n0 (wanted 0) <> drop n1 (wanted 1)
+  -- the size of what is left to read, from the balances already read: the
+  -- indexer estimates the job from it
+  sized $
+    indexCost
+      (length new)
+      (sum [fromIntegral b.balance.txs | b <- new])
+      (sum [fromIntegral b.balance.utxo | b <- new])
+      0
   go (n0, n1) 0 =<< mapM chainOf new
   where
     chain = pooledRead r emptyPool

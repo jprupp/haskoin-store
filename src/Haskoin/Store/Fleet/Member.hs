@@ -133,7 +133,7 @@ import Data.Either (lefts, rights)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
@@ -188,11 +188,15 @@ import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Fleet.XPub
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Outage (Outage, attempt, newOutage)
-import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
+import Haskoin.Store.XPub (Budget (..), EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Indexer
-  ( Indexer,
+  ( Counts (..),
+    Indexer,
+    IndexerStats (..),
+    Refusals (..),
     Runner (..),
     Settings (..),
+    indexerStats,
     newIndexer,
     plainRunner,
     prefetch,
@@ -278,7 +282,25 @@ data CacheMetrics = CacheMetrics
     xpubs :: !StatGauge,
     -- | addresses that those entries have between them
     -- (@fleet.cache.addresses@)
-    addresses :: !StatGauge
+    addresses :: !StatGauge,
+    -- | jobs queued in the indexer, and jobs running (@fleet.indexer.queued@,
+    -- @fleet.indexer.running@)
+    indexQueued :: !StatGauge,
+    indexRunning :: !StatGauge,
+    -- | requests that wait for a job (@fleet.indexer.waiting@)
+    indexWaiting :: !StatGauge,
+    -- | the median time of recent jobs, in milliseconds
+    -- (@fleet.indexer.median@)
+    indexMedian :: !StatGauge,
+    -- | requests refused, by why (@fleet.indexer.refused.*@), and jobs that
+    -- threw (@fleet.indexer.errors@)
+    refusedOtherStore :: !StatCounter,
+    refusedQueueFull :: !StatCounter,
+    refusedBeyondHorizon :: !StatCounter,
+    refusedTooLong :: !StatCounter,
+    refusedWaitedOut :: !StatCounter,
+    refusedNotInSync :: !StatCounter,
+    indexErrors :: !StatCounter
   }
 
 -- | Register the metrics of the cache.
@@ -293,8 +315,20 @@ newCacheMetrics s = do
   buildTime <- newStatTiming s "fleet.cache.build" 10
   xpubs <- newStatGauge s "fleet.cache.xpubs" 0
   addresses <- newStatGauge s "fleet.cache.addresses" 0
+  indexQueued <- newStatGauge s "fleet.indexer.queued" 0
+  indexRunning <- newStatGauge s "fleet.indexer.running" 0
+  indexWaiting <- newStatGauge s "fleet.indexer.waiting" 0
+  indexMedian <- newStatGauge s "fleet.indexer.median" 0
+  refusedOtherStore <- r "other_store"
+  refusedQueueFull <- r "queue_full"
+  refusedBeyondHorizon <- r "beyond_horizon"
+  refusedTooLong <- r "too_long"
+  refusedWaitedOut <- r "waited_out"
+  refusedNotInSync <- r "not_in_sync"
+  indexErrors <- newStatCounter s "fleet.indexer.errors" 10
   return CacheMetrics {..}
   where
+    r x = newStatCounter s ("fleet.indexer.refused." <> x) 10
     c x = newStatCounter s ("fleet.cache." <> x) 10
 
 -- | Add to a counter of the cache, if metrics are reported.
@@ -356,7 +390,10 @@ data Member = Member
     -- 'getMonotonicTimeNSec': a request that read nothing of the pool
     -- takes it for the tip for 'seenFor', instead of asking Redis
     -- ('answeringWith')
-    seen :: !(IORef (ByteString, Word64))
+    seen :: !(IORef (ByteString, Word64)),
+    -- | the counts of the indexer at the last report, so that each report
+    -- adds only what changed (@indexerGauges@)
+    indexed :: !(IORef Counts)
   }
 
 -- | For how long, in nanoseconds, a tip that Redis was seen to have is
@@ -385,9 +422,10 @@ newMember config redis db = do
   refills <- newTVarIO 0
   refused <- newTVarIO 0
   seen <- newIORef ("", 0)
+  indexed <- newIORef (Counts 0 0 0 0 0 (Refusals 0 0 0 0 0 0) 0 0)
   lock <- redisLock (defaultLockConfig (config.prefix <> "fleet:") config.name) redis xpubId
   fixIO $ \m -> do
-    let runner = (plainRunner (\_ x () -> buildFor m x)) {ready = isJust <$> readTVarIO m.tip}
+    let runner = (plainRunner (\b x () -> buildFor m b.sized x)) {ready = isJust <$> readTVarIO m.tip}
     indexer <- newIndexer config.indexer lock runner
     let door =
           XPubs
@@ -480,6 +518,7 @@ memberTick m = do
   atomically (writeTVar m.tip (fromMaybe Nothing tip))
   prune m
   cacheGauges m
+  indexerGauges m
   unless moved (expirePool m)
   where
     decoded = either (const Nothing) Just . decode
@@ -1558,8 +1597,8 @@ awaitBuilt m x us = bracket enter leave $ \n0 -> do
 -- A build waits while a move of the tip is under way, a few milliseconds
 -- at a time, and is then made at the new tip, which it reads from Redis:
 -- the member's own may be a turn old.
-buildFor :: Member -> XPubSpec -> IO ()
-buildFor m spec = do
+buildFor :: Member -> (Int -> IO ()) -> XPubSpec -> IO ()
+buildFor m sized spec = do
   now <- milliseconds
   building (200 :: Int) >>= \case
     Nothing -> return ()
@@ -1592,7 +1631,7 @@ buildFor m spec = do
         Just tip -> do
           built <-
             handle (\TipMoved -> return (Just Abandoned)) $
-              answeringAt m tip (\r pool _ -> cacheBuild m.redis m.keys tip r pool spec)
+              answeringAt m tip (\r pool _ -> cacheBuild m.redis m.keys tip r pool spec sized)
           case built of
             Just Busy | tries > 0 -> threadDelay 25000 >> building (tries - 1)
             Just Abandoned | tries > 197 -> building (tries - 1)
@@ -1625,6 +1664,30 @@ cacheGauges m =
     (entries, held) <- cacheSize m.redis m.keys
     setGauge x.xpubs entries
     setGauge x.addresses held
+
+-- | Tell StatsD what the indexer of xpubs holds and has done: gauges for
+-- its queue, its running jobs, the requests that wait and the median time
+-- of its jobs, and counters of the refusals by why and of the errors, each
+-- by its change since the last report.
+indexerGauges :: Member -> IO ()
+indexerGauges m =
+  forM_ m.metrics $ \x -> do
+    st <- indexerStats m.indexer
+    before <- atomicModifyIORef' m.indexed (\old -> (st.counts, old))
+    let now' = st.counts
+        change which = which now' - which before
+        refusal f = f now'.refused - f before.refused
+    setGauge x.indexQueued (st.forRequests + st.forUpkeep)
+    setGauge x.indexRunning st.running
+    setGauge x.indexWaiting st.waiting
+    setGauge x.indexMedian (st.median `div` 1000)
+    incrementCounter x.refusedOtherStore (refusal (.otherStore))
+    incrementCounter x.refusedQueueFull (refusal (.queueFull))
+    incrementCounter x.refusedBeyondHorizon (refusal (.beyondHorizon))
+    incrementCounter x.refusedTooLong (refusal (.tooLong))
+    incrementCounter x.refusedWaitedOut (refusal (.waitedOut))
+    incrementCounter x.refusedNotInSync (refusal (.notInSync))
+    incrementCounter x.indexErrors (change (.errors))
 
 -- | The shared pool of a fleet as it is at a tip, for the queries of
 -- "Haskoin.Store.Database.Query.Pooled". Every read throws v'TipMoved' if

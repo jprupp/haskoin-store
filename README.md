@@ -1418,6 +1418,12 @@ The metrics of the fleet's cache:
 | `fleet.cache.emptied` | counter | Times that this server emptied the cache |
 | `fleet.cache.xpubs` | gauge | Xpubs in the cache, whichever server cached them |
 | `fleet.cache.addresses` | gauge | Addresses that those xpubs have between them |
+| `fleet.indexer.queued` | gauge | Jobs queued in the indexer of xpubs |
+| `fleet.indexer.running` | gauge | Jobs running |
+| `fleet.indexer.waiting` | gauge | Requests waiting for a job |
+| `fleet.indexer.median` | gauge | Median time of recent jobs, in milliseconds |
+| `fleet.indexer.refused.*` | counter | Requests refused, by why: `other_store`, `queue_full`, `beyond_horizon`, `too_long`, `waited_out`, `not_in_sync` |
+| `fleet.indexer.errors` | counter | Jobs that threw |
 
 - **Misses include xpubs being built**, and those built for other
   addresses than they have now. So the share of hits says how much of the

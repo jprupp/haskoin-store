@@ -249,7 +249,7 @@ spec = do
       readIORef t.failures `shouldReturn` [('x', [1])]
       readIORef t.locks `shouldReturn` ["take x", "release x"]
 
-    it "tells a request that joins a running job what its size leaves of it, never more as it runs" $ do
+    it "tells a request that joins a running job what its size leaves of it, then its overrun" $ do
       t <- testbed settings
       -- a job of 1,000 transactions that takes 100 ms: 100 microseconds each
       writeIORef t.length' True
@@ -267,25 +267,62 @@ spec = do
       -- two seconds in, three are left
       t.advance 2000000
       prefetch t.indexer 'b' [] `shouldReturn` Refused TooLong 3000000
-      -- six seconds in, it has run longer than its size says: the median
+      -- six seconds in, it has run a second past its size: as long again as
+      -- the overrun, which is more than the median of a tenth of a second
       t.advance 4000000
-      prefetch t.indexer 'b' [] `shouldReturn` Refused TooLong 100000
+      prefetch t.indexer 'b' [] `shouldReturn` Refused TooLong 1000000
       putMVar gate ()
       wait job `shouldReturn` True
+
+    it "refuses at once a request for a job past its estimate once the overrun passes the wait" $ do
+      t <- testbed settings
+      writeIORef t.length' True
+      writeIORef t.size (Just 1000)
+      void (prefetch t.indexer 'a' [100000])
+      void (runNext t.indexer)
+      writeIORef t.length' False
+      writeIORef t.size (Just 50000)
+      gate <- newEmptyMVar
+      writeIORef t.during (readMVar gate)
+      void (prefetch t.indexer 'b' [])
+      job <- async (runNext t.indexer)
+      waitFor (elem 'b' <$> readIORef t.started)
+      -- five seconds is its size; seven in, the overrun of two seconds is
+      -- past the wait of one, and the request is told so without waiting
+      t.advance 7000000
+      request t.indexer 'b' [] `shouldReturn` Refused TooLong 2000000
+      (.waiting) <$> indexerStats t.indexer `shouldReturn` 0
+      putMVar gate ()
+      wait job `shouldReturn` True
+
+    it "makes a request wait for an unsized job that has run for less than the median" $ do
+      t <- testbed settings
+      gate <- newEmptyMVar
+      writeIORef t.during (readMVar gate)
+      void (prefetch t.indexer 'a' [])
+      job <- async (runNext t.indexer)
+      waitFor (elem 'a' <$> readIORef t.started)
+      -- the median is a tenth of a second before any job has been timed
+      t.advance 50000
+      r <- async (request t.indexer 'a' [])
+      waiting t 1
+      putMVar gate ()
+      wait job `shouldReturn` True
+      wait r `shouldReturn` Indexed
 
     it "puts the estimate of a job in its lock when it starts, and when it tells its size" $ do
       t <- testbed settings {workers = 1}
       writeIORef t.size (Just 5000)
       upkeep t.indexer 'a' [1]
       void (runNext t.indexer)
-      -- the median at the start, then 5,000 transactions at the first
-      -- guess of the rate, 100 microseconds each
-      readIORef t.renewed `shouldReturn` [[('a', 100000)], [('a', 500000)]]
+      -- the median at the start, then 5,000 units at the first guess of the
+      -- rate, 50 microseconds each
+      readIORef t.renewed `shouldReturn` [[('a', 100000)], [('a', 250000)]]
 
     it "joins and waits for the job of this store when the door decided so, whatever its estimate" $ do
       t <- testbed settings {workers = 1}
-      -- a job that tells it has 50,000 transactions: five seconds
-      writeIORef t.size (Just 50000)
+      -- a job that tells it has 100,000 units: five seconds at the first guess
+      writeIORef t.size (Just 100000)
       upkeep t.indexer 'a' [5000000]
       gate <- newEmptyMVar
       writeIORef t.during (readMVar gate)

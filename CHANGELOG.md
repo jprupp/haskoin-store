@@ -6,6 +6,29 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-11
+
+A request for a large wallet no longer waits its whole `--xpub-wait`,
+gets 429 with `Retry-After: 1`, and comes back to wait again every
+eleven seconds for as long as the build runs.
+
+### Fixed
+- **A running build is estimated from its size.** The build now tells the
+  indexer its size (`indexCost` of the addresses it still has to read)
+  as soon as it knows it, which nothing did before. The indexer learns a
+  rate from the latest jobs. A job that runs past its estimate is expected
+  to need as long again as it has overrun, never less than the median of
+  recent jobs, where it was estimated at the median for as long as it
+  ran. A request is then refused at once, with a `Retry-After` of the
+  overrun, instead of waiting for nothing.
+
+### Added
+- StatsD gauges `fleet.indexer.queued`, `fleet.indexer.running`,
+  `fleet.indexer.waiting` and `fleet.indexer.median` (milliseconds), and
+  counters `fleet.indexer.refused.*` (`other_store`, `queue_full`,
+  `beyond_horizon`, `too_long`, `waited_out`, `not_in_sync`) and
+  `fleet.indexer.errors`.
+
 ## [2.2.0] - 2026-12-03
 
 Two wrong words in `mempool.sync` of `/health`, found by the regtests of
