@@ -1,0 +1,28 @@
+# Bitcoin Core, the node of the machine, for docs/fleet.md: the user, the
+# settings file and the data folder that the store's unit expects (the same
+# as the unit of Fedora's own package of Bitcoin Core). Bitcoin Core itself
+# you bring: bitcoind in /usr/bin. Settings: /etc/bitcoin/bitcoin.conf.
+# Data: /var/lib/bitcoin, where haskoin-store reads the block files and the
+# cookie; bitcoin.tmpfiles makes it.
+[Unit]
+Description=Bitcoin Core
+Documentation=man:bitcoind(1) https://github.com/jprupp/haskoin-store/blob/master/docs/fleet.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/bitcoind -conf=/etc/bitcoin/bitcoin.conf -datadir=/var/lib/bitcoin
+User=bitcoin
+Group=bitcoin
+# the node writes its state to disk when it stops: give it the time
+TimeoutStopSec=600
+Restart=on-failure
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+NoNewPrivileges=true
+PrivateDevices=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

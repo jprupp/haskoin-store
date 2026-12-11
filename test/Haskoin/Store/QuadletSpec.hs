@@ -148,7 +148,7 @@ spec = beforeAll installed $ do
       setup <- lines <$> readFile "containers/pod/setup"
       table <- readFile "packaging/targets"
       let listed = takeWhile (/= "'") (drop 1 (dropWhile (/= "targets='") setup))
-          built = [(f, r) | l <- lines table, not ("#" `isPrefixOf` l), [_, f, _, r, _, _, _] <- [words l]]
+          built = [(f, r) | l <- lines table, not ("#" `isPrefixOf` l), [_, f, _, r, _, _] <- [words l]]
       sort [(f, r) | [f, r] <- map words listed] `shouldBe` sort built
     it "holds the public key of the repositories, packaging/haskoin-store.asc" $ \_ -> do
       setup <- lines <$> readFile "containers/pod/setup"

@@ -118,10 +118,23 @@ sudo systemd-sysusers haskoin-store.conf
 sudo systemd-tmpfiles --create haskoin-store.conf
 ```
 
-The node's machine gets the node too, the package `haskoin-bitcoin-core`
-(Ubuntu 26.04 has no Bitcoin Core of its own): the unit `bitcoin.service`,
-the user `bitcoin`, its settings in `/etc/bitcoin/bitcoin.conf` and its
-data in `/var/lib/bitcoin`. A machine of a store alone runs no node.
+The node's machine needs Bitcoin Core, which you procure yourself: we
+build no package of it. Ubuntu 26.04 has none of its own, so take the
+project's release from bitcoincore.org, checked against its SHA-256 and
+signatures as [installing.md](installing.md) does ("The node"), with
+`bitcoind` and `bitcoin-cli` in `/usr/bin`. The node is yours; the same
+folder of examples has a unit for it, `bitcoin.service`, and the folder
+of its data, `/var/lib/bitcoin` (the user `bitcoin` is the store's), and
+the guide puts the settings in `/etc/bitcoin/bitcoin.conf` below:
+
+```sh
+sudo install -D -m 0644 examples/fleet-units/bitcoin.tmpfiles /usr/lib/tmpfiles.d/bitcoin.conf
+sudo install -D -m 0644 examples/fleet-units/bitcoin.service /usr/lib/systemd/system/bitcoin.service
+sudo systemd-tmpfiles --create bitcoin.conf
+sudo install -d /etc/bitcoin
+```
+
+A machine of a store alone runs no node.
 
 Below, the network is Bitcoin, `btc`. For a test network, see "Another
 network" in [installing.md](installing.md).
@@ -415,8 +428,8 @@ machines of Ubuntu 26.04, on regtest:
 
 A script of the test (`scripts/release-tests.d/fleet-package.sh`) puts in
 place what the guide starts from: the store built by the flake, the files
-of `examples/fleet-units` and of the package `haskoin-bitcoin-core`, and
-Bitcoin Core 32.1 from the project's archive. The guide's blocks then run as
+of `examples/fleet-units`, and Bitcoin Core 32.1 from the project's
+archive, as the guide says to procure it. The guide's blocks then run as
 written, with the changes for regtest that the test's header lists.
 
 On 9 December 2026 it passed in 5 min 25 s: both stores at the node's

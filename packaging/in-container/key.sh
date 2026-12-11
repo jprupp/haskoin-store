@@ -31,12 +31,7 @@ import_key() {
 
 # place FILE DIR SAME: copy a package into DIR, unless DIR has it already;
 # a file there of the same name and other content stops the run. SAME is
-# the command that says whether two files are the same package. One
-# exception: a package of a node (haskoin-bitcoin-core and
-# haskoin-bitcoin-cash-node) is the official archive of a version that
-# stays the same from one release of the store to the next, and a build of
-# it is not byte for byte the same twice: of those, the file published
-# stays and the new one is dropped, with a line that says so. A changed
+# the command that says whether two files are the same package. A changed
 # recipe needs a new --revision, and so another name.
 place() {
   local file=$1 dir=$2 same=$3 dest
@@ -46,12 +41,6 @@ place() {
       echo "kept: ${dest#/out/}"
       return 1
     fi
-    case $(basename "$file") in
-      haskoin-bitcoin-core[_-]* | haskoin-bitcoin-cash-node[_-]*)
-        echo "kept: ${dest#/out/} (a node package built again with other bytes: the file published stays)"
-        return 1
-        ;;
-    esac
     echo "${dest#/out/} is published already, with other content: build again with another --revision" >&2
     exit 1
   fi

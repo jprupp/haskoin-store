@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Before the tag, in seconds: is the table of the bases of the Stack tests
+# (scripts/release-tests.d/suite-bases) the current release of Fedora, of
+# Ubuntu's LTS and of the regular Ubuntu? scripts/check-bases asks the
+# distributions and stops the release when a line is behind, saying which
+# line to change and to what; with no network it fails, never passes
+# (docs/testing.md, "suite-vm"). The deep tests of a release run the Stack
+# suite on exactly those bases, so a release that skips them (TESTS=off)
+# skips this too.
+#
+#   release.d/packages/bases
+set -euo pipefail
+
+prog=bases
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname "$0")/common.sh"
+
+if [ "$TESTS" = off ]; then
+  say "TESTS=off in $settings: the bases of the tests are not checked"
+  exit 0
+fi
+exec "$repo/scripts/check-bases"

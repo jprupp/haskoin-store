@@ -19,7 +19,7 @@ import_key
 
 same_deb() { cmp -s "$1" "$2"; }
 declare -A first_release
-while read -r t family _ release suite _ _; do
+while read -r t family _ release suite _; do
   case $family in debian | ubuntu) ;; *) continue ;; esac
   [ -n "${first_release[$family]:-}" ] || first_release[$family]=$release
   root=/out/$family
@@ -56,7 +56,7 @@ while read -r t family _ release suite _ _; do
     -o APT::FTPArchive::Release::Codename="$release" \
     -o APT::FTPArchive::Release::Architectures=amd64 \
     -o APT::FTPArchive::Release::Components=main \
-    -o APT::FTPArchive::Release::Description="haskoin-store pods and nodes for $family $release" \
+    -o APT::FTPArchive::Release::Description="haskoin-store pods for $family $release" \
     release "$dists" > /tmp/Release
   mv /tmp/Release "$dists/Release"
   gpg --batch --yes --local-user "$KEY_FPR" --clearsign -o "$dists/InRelease" "$dists/Release"
@@ -73,7 +73,7 @@ done <<< "$TABLE"
 for family in debian ubuntu; do
   [ -n "${first_release[$family]:-}" ] || continue
   cat > "/out/keys/$family.sources" << EOF2
-# The pods of haskoin-store and the nodes for ${family^}: docs/installing.md of
+# The pods of haskoin-store for ${family^}: docs/installing.md of
 # haskoin-store, "The pod package". Suites: the code name of
 # your release, among those of $URL/$family/dists/.
 Types: deb

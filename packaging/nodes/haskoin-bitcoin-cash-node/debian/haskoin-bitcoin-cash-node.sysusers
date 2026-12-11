@@ -1,4 +1,0 @@
-# The user of the node: the user of Bitcoin Core's packages, since a
-# machine runs one of the two. haskoin-store runs as it too, to read the
-# node's files.
-u bitcoin - "Bitcoin node, and haskoin-store beside it" /var/lib/bitcoin

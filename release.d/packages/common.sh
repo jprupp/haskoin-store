@@ -26,7 +26,6 @@ PACKAGES_URL="https://packages.haskoin.com"
 PACKAGES_SITE=""
 PACKAGES_REPO_KEY=""
 PACKAGES_NIX_KEY=""
-PACKAGES_CACHE="${HASKOIN_PACKAGES_WORK:-$HOME/.cache/haskoin-packages}"
 TESTS="all"
 settings="${HASKOIN_RELEASE_SETTINGS:-${XDG_CONFIG_HOME:-$HOME/.config}/haskoin-store/release.env}"
 [ -f "$settings" ] || die "no settings file $settings: release.d/README.md says what it holds"
@@ -38,7 +37,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   esac
   case "${line%%=*}" in
     PACKAGES | PACKAGES_PUBLISH | PACKAGES_NIX_PUBLISH | PACKAGES_URL | PACKAGES_SITE) ;;
-    PACKAGES_REPO_KEY | PACKAGES_NIX_KEY | PACKAGES_CACHE | TESTS) ;;
+    PACKAGES_REPO_KEY | PACKAGES_NIX_KEY | TESTS) ;;
     PACKAGES_* | TESTS_*) die "$settings: no setting is named ${line%%=*}" ;;
     *) continue ;;
   esac

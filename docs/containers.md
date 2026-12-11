@@ -92,7 +92,6 @@ containers/
 nix/pod.nix                       the image of each network's pod
 nix/test-images.nix               the four images of the tests
 scripts/publish-images            builds the tests' images and the pod's, and publishes them on ghcr.io
-packaging/nodes/releases          the nodes' versions and archive SHA-256s, for the node packages
 nix/settings.nix                  the files of the node and of Valkey, from the table
 scripts/pod-test                  the test of the pods, for real
 scripts/publish-nix-cache         writes the binary cache of a release
@@ -117,34 +116,15 @@ libraries by their commits in `flake.lock`, each Hackage package by the
 hash of its archive, and each node by the hash of its source
 ([nix.md](nix.md), "The flake" and "The nodes"). The builder's image is
 pinned by the digest of its index of architectures in
-`containers/pod/common.sh`. What follows is of the images of the tests
-and of the node packages.
+`containers/pod/common.sh`. What follows is of the images of the tests.
 
 | What | How it is fixed | Who vouches for it |
 | --- | --- | --- |
 | A test image | Its digest on ghcr.io, in `containers/test-images` | The digest itself |
 | What is in it | Its content ID, which anyone can compute from the source (below) | The build by Nix, which is the same bit for bit anywhere |
-| The node's release archive | SHA-256 of the archive, for each node and architecture, in `packaging/nodes/releases` | Us (below) |
 
 The tests' images hold the nodes that the flake builds from source, the
-same as the pod's, so no archive is downloaded for them. The release
-archives are pinned for the node packages (`packaging/build`,
-[packaging.md](packaging.md), "The nodes"), which hold the project's own
-binaries. The hash of an archive was checked against the signed checksums
-of the release when it was pinned. No signature is checked at the build,
-and nothing is built from source there: the owner chose a hash checked
-once, by hand, against the signatures of the release's builders, over a
-check of signatures at every build.
-
-Where the archives come from:
-
-- **Bitcoin Core**: `https://bitcoincore.org/bin/bitcoin-core-32.1/`, the
-  project's own site, by a versioned URL.
-- **Bitcoin Cash Node**: the project's own site has no versioned folder
-  for 29.2.0 (`download.bitcoincashnode.org/releases/` stops at 29.1.0;
-  29.2.0 is only under `latest/`, which moves with the next release). So
-  the build uses the versioned URL that the project's download page links
-  to, on its GitHub releases. The pinned hash guards either.
+same as the pod's, so no archive is downloaded for them.
 
 ## The tests' images
 
@@ -487,17 +467,16 @@ HTTPS runs `openssl` and `curl` in the `tools` image.
    `bitcoin-core/guix.sigs`; for Bitcoin Cash Node, the signed
    `SHA256SUMS` of its announcements against
    `contrib/gitian-signing/pubkeys.txt`.
-2. Change the version and the two SHA-256 hashes of the node in
-   `packaging/nodes/releases`, and the URL in `packaging/build` if the
-   project moved it.
-3. Move the pod's node with it: `bitcoindPin` in `flake.nix`, or the
+2. Move the pod's node with it: `bitcoindPin` in `flake.nix`, or the
    version and hash of the source in `nix/bitcoin-cash-node.nix`
    ([nix.md](nix.md), "The nodes").
-4. Raise the tag of the node's test image in `nix/test-images.nix`, then
+3. Raise the tag of the node's test image in `nix/test-images.nix`, then
    run `scripts/publish-images test`. It publishes the new image and
    rewrites `containers/test-images`.
-   `scripts/check-nix-pins` fails while the flake, that file and
-   `packaging/nodes/releases` differ.
+   `scripts/check-nix-pins` fails while the flake and that file differ.
+4. Move the archive that `docs/installing.md` downloads (its version and
+   SHA-256, from the same checked checksums) and the one of
+   `scripts/release-tests.d/fleet-package.sh`.
 5. Run `haskell-dev test Containers`, then the whole suite: the tests pull
    the new image and run every node test on it. Then `scripts/pod-test`,
    for the pod's node.

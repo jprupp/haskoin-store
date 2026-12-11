@@ -15,13 +15,11 @@
 #      ghcr.io as anyone pulls it (scripts/publish-images pod-check --out),
 #      into WORK/pod-images: the images published before the release and
 #      named by containers/pod/images, built once. Minutes.
-#   2. The pod packages and the node packages of every target
-#      (packaging/build all --pod-images), into WORK/packages, with the
-#      version of the release: before the tag, packaging/version would give
-#      a pre-release (X.Y.Z~DATE.COMMIT), so the version is given
-#      (--release). The downloads (the archives of the nodes) are those of
-#      PACKAGES_CACHE, kept between releases; WORK/packages holds this
-#      release's packages alone. Minutes a target.
+#   2. The pod packages of every target (packaging/build all
+#      --pod-images), into WORK/packages, with the version of the release:
+#      before the tag, packaging/version would give a pre-release
+#      (X.Y.Z~DATE.COMMIT), so the version is given (--release).
+#      WORK/packages holds this release's packages alone. Minutes a target.
 #   3. The Nix cache of what the release adds to the served one
 #      (scripts/publish-nix-cache), into WORK/nix-cache, signed with
 #      PACKAGES_NIX_KEY. Seconds after step 1; most of an hour from nothing.
@@ -50,7 +48,6 @@ if ! packages_on; then
 fi
 need_tools podman git sha256sum base64 skopeo jq nix
 need_file PACKAGES_NIX_KEY "the secret key of the Nix cache (nix key generate-secret)"
-need PACKAGES_CACHE "the folder of the downloads of packaging/build"
 
 # The public half of the Nix key: the last 32 of the 64 bytes of the
 # secret, as `nix key convert-secret-to-public` takes them, under the
@@ -63,7 +60,6 @@ public="$key_name:$(printf '%s' "${secret#*:}" | base64 -d | tail -c 32 | base64
 unset secret
 [ "$public" = "$(pinned_nix key)" ] \
   || die "the public half of PACKAGES_NIX_KEY, $public, is not the key of containers/pod/nix-cache, $(pinned_nix key)"
-mkdir -p "$PACKAGES_CACHE" || die "$settings: PACKAGES_CACHE=$PACKAGES_CACHE cannot be made"
 if $check; then
   say "ready: the Nix key is that of containers/pod/nix-cache; podman and git are there"
   exit 0
@@ -72,7 +68,7 @@ fi
 mkdir -p "$work"
 mkdir -p "$images"
 step images "$repo/scripts/publish-images" pod-check --out "$images"
-step packages "$repo/packaging/build" --work "$built" --cache "$PACKAGES_CACHE" --release "$version" \
+step packages "$repo/packaging/build" --work "$built" --release "$version" \
   --pod-images "$images" all
 step nix-cache "$repo/scripts/publish-nix-cache" --key "$PACKAGES_NIX_KEY" --out "$nix_cache"
 step stamp "$repo/containers/pod/setup" --stamp "$script"

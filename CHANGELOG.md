@@ -455,13 +455,18 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   `/dev/tty`, never reading the rest of the script as an answer.
   `--dry-run` says what it would do. Its signature, `install.sh.asc`, is
   published beside it for those who check it first.
-- **Packages of the nodes for Debian, Ubuntu and Fedora**, signed, at
-  `packages.haskoin.com`: `haskoin-bitcoin-core` (not on Fedora, which has
-  its own) and `haskoin-bitcoin-cash-node` repackage the nodes' official
-  releases with their units. Nothing is enabled at the install. Before
-  3.0.0 the repositories hold pre-releases. `packaging/` builds them,
-  and the pod packages above, in containers of each system with Podman
-  alone ([docs/packaging.md](docs/packaging.md)).
+- **The whole suite with Stack, before every release, on the latest
+  Fedora, Ubuntu LTS and regular Ubuntu**: `stack.yaml` stays supported, and
+  `scripts/release-tests suite-vm` runs `haskell-dev test --release` in a fresh
+  virtual machine of this computer for each, with the pinned Stack and the
+  libraries and Podman of the system. A release does not go ahead unless the
+  three pass. The three bases are one table,
+  `scripts/release-tests.d/suite-bases`, and a hook that runs in seconds
+  (`before-tag/12-bases-current`, `scripts/check-bases`) stops the release
+  when Fedora or Ubuntu has published a later release than the table's, saying
+  which line to change; with no network it fails. Debian is no longer a base of
+  the suite
+  ([docs/testing.md](docs/testing.md), [release.d/README.md](release.d/README.md)).
 - **A release brings the page of the public service up to date**, as a hook
   of `haskell-release` ([release.d/README.md](release.d/README.md)): an
   agent with file tools only, no shell and no network, edits the page from
@@ -487,8 +492,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   upload in the order that keeps every client whole, a check of what the
   server then serves, and `install.sh` last. `packaging/build --release
   X.Y.Z` (and `packaging/version --release`) gives the packages built
-  before the tag the version of the release rather than a pre-release's,
-  and `--cache DIR` keeps the Stack roots apart from the packages.
+  before the tag the version of the release rather than a pre-release's.
   `release.d/packages/test` runs the hooks against stand-ins.
 
 - **A store follows a full node** over its RPC and ZeroMQ, taking the node's
@@ -508,9 +512,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   (59 MB to download for all four). `containers/test-images` names each by
   its digest and gives its content ID, which anyone can check against the
   source. They replace the Containerfiles that the tests built before, and
-  the Ubuntu and apt snapshot pins with them. The nodes' versions and
-  release SHA-256s for the node packages are in `packaging/nodes/releases`
-  ([docs/containers.md](docs/containers.md)).
+  the Ubuntu and apt snapshot pins with them. ([docs/containers.md](docs/containers.md)).
 - **An installer and an uninstaller of Podman pods** (`containers/pod/`):
   the node, Valkey and the store, each in its container, with a read-only
   filesystem, no privileges and an ordinary user; the pod publishes the
@@ -890,11 +892,19 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   linked to the C libraries of each system, which were published as
   pre-releases only, and everything that made them: `packaging/debian`,
   `packaging/rpm` and `packaging/stack-build`, their tests (`package-install`,
-  `package-vm`, `package-suite` and `suite-vm` of `scripts/release-tests`),
-  and the option `--native` of `install.sh`. The store comes in the pod
+  `package-vm` and `package-suite` of `scripts/release-tests`), and the option
+  `--native` of `install.sh`. The store comes in the pod
   packages, as the static file that Nix builds
   ([docs/nix.md](docs/nix.md), "The static build"), and as Nix's services.
-  The packages of the nodes and the pod packages stay.
+  The pod packages stay.
+- **The packages of the nodes**, `haskoin-bitcoin-core` and
+  `haskoin-bitcoin-cash-node` for Debian, Ubuntu and Fedora, and
+  `packaging/nodes`, their builders, their pins and their tests. With the
+  static store, bring your own `bitcoind`. We provide the nodes only in the
+  pod packages and in the Nix flake. The fleet guide
+  ([docs/fleet.md](docs/fleet.md)) takes Bitcoin Core from the project's
+  release, with the unit `bitcoin.service` of `examples/fleet-units`.
+  (The owner, 11 December 2026.)
 - **The hand-written `swagger.yaml`** of the repository: the server
   generates it.
 - **Liquid Haskell** and the `proofs/` folder: what it proved is held by

@@ -56,16 +56,13 @@ LINK = {"node": ("52:54:00:00:02:0a", "192.0.2.10"), "store": ("52:54:00:00:02:1
 # what the guide says to copy from the node's machine to each store's
 SECRETS = ["/etc/haskoin-store/valkey.secret", "/etc/haskoin-store/node-rpc.secret"]
 CLI = "sudo -u bitcoin bitcoin-cli -conf=/etc/bitcoin/bitcoin.conf"
-# the unit files of examples/fleet-units and of the package
-# haskoin-bitcoin-core, which fleet-package.sh puts in place
-PACKAGE_FILES = [
+# the unit files of examples/fleet-units, which fleet-package.sh puts in place
+UNIT_FILES = [
     "examples/fleet-units/haskoin-store@.service",
     "examples/fleet-units/haskoin-store.sysusers",
     "examples/fleet-units/haskoin-store.tmpfiles",
-    "packaging/nodes/haskoin-bitcoin-core/files/bitcoin.service",
-    "packaging/nodes/haskoin-bitcoin-core/files/bitcoin.conf",
-    "packaging/nodes/haskoin-bitcoin-core/debian/haskoin-bitcoin-core.sysusers",
-    "packaging/nodes/haskoin-bitcoin-core/debian/haskoin-bitcoin-core.tmpfiles",
+    "examples/fleet-units/bitcoin.service",
+    "examples/fleet-units/bitcoin.tmpfiles",
 ]
 # the flake's store, built in the pod's container of Nix
 NIX_IMAGE_LINE = "nix_image="
@@ -166,7 +163,7 @@ class FleetVm:
         for name in ("fleet-package.sh", "fleet-probe.py"):
             (files / name).write_bytes((self.repo / "scripts/release-tests.d" / name).read_bytes())
         # the unit files, for fleet-package.sh
-        for name in PACKAGE_FILES:
+        for name in UNIT_FILES:
             (files / Path(name).name).write_bytes((self.repo / name).read_bytes())
 
     def boot(self):

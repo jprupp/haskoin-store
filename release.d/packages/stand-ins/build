@@ -10,7 +10,6 @@ work="" release=() images=""
 while (($#)); do
   case $1 in
     --work) work=$2; shift 2 ;;
-    --cache) [ -d "$2" ] || exit 2; shift 2 ;;
     --release) release=(--release "$2"); shift 2 ;;
     --pod-images) images=$2; shift 2 ;;
     all) shift ;;

@@ -1,0 +1,27 @@
+Dist: noble
+Name: Noble Numbat
+Version: 24.04.5 LTS
+Date: Thu, 25 April 2024 00:24:04 UTC
+Supported: 1
+Description: This is the 24.04.5 LTS release
+
+Dist: questing
+Name: Questing Quokka
+Version: 25.10
+Date: Thu, 09 October 2025 00:25:10 UTC
+Supported: 0
+Description: This is the 25.10 release
+
+Dist: resolute
+Name: Resolute Raccoon
+Version: 26.04.1 LTS
+Date: Thu, 23 April 2026 00:26:04 UTC
+Supported: 1
+Description: This is the 26.04.1 LTS release
+
+Dist: stonking
+Name: Stonking Stingray
+Version: 26.10
+Date: Thu, 15 October 2026 00:26:10 UTC
+Supported: 1
+Description: This is the 26.10 release

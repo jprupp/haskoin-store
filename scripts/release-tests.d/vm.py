@@ -39,6 +39,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from bases import name_of, read_table
+
 
 @dataclass
 class Distro:
@@ -52,18 +54,19 @@ class Distro:
     apt: bool
 
 
+def from_table():
+    """fedora, ubuntu (the LTS) and ubuntu-latest: the three bases of
+    suite-bases, which follow the distributions (bases.py). The Generic image
+    of Fedora boots on BIOS."""
+    table = read_table()
+    keys = {"fedora": "fedora", "ubuntu-lts": "ubuntu", "ubuntu-latest": "ubuntu-latest"}
+    return {key: Distro(key, name_of(role, table[role].version), table[role].url, table[role].sums,
+                        table[role].algo, role != "fedora")
+            for role, key in keys.items()}
+
+
 DISTROS = {
-    # The release this project is developed on; the Generic image boots on BIOS.
-    "fedora": Distro(
-        "fedora",
-        "Fedora 45",
-        "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/"
-        "Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
-        "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/"
-        "Fedora-Cloud-45-1.4-x86_64-CHECKSUM",
-        "sha256",
-        False,
-    ),
+    **from_table(),
     # Debian stable; "latest" is the newest point release, so a cached image
     # is checked against the published checksum at every run, and fetched
     # again when Debian has a newer one.
@@ -73,14 +76,6 @@ DISTROS = {
         "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2",
         "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS",
         "sha512",
-        True,
-    ),
-    "ubuntu": Distro(
-        "ubuntu",
-        "Ubuntu 26.04 LTS",
-        "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img",
-        "https://cloud-images.ubuntu.com/releases/resolute/release/SHA256SUMS",
-        "sha256",
         True,
     ),
     # The other targets of the packages, for the pod packages' short test

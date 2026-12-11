@@ -1,0 +1,13 @@
+# The three bases of the tests in virtual machines that must follow the
+# distributions: the latest Fedora, the latest Ubuntu LTS and the latest
+# regular Ubuntu. suite-vm reads this table (bases.py), and so do the other
+# tests of scripts/release-tests that name these machines (vm.py: fedora,
+# ubuntu, ubuntu-latest). The check before a release (scripts/check-bases,
+# release.d/before-tag/12-bases-current) stops it while a line is behind.
+# Moving to a new release is a change of the line and a run of
+# scripts/release-tests suite-vm ROLE (docs/testing.md, "suite-vm").
+#
+# role           version  hash  URL of the cloud image, URL of its checksums
+fedora           45  sha256  https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2  https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-45-1.4-x86_64-CHECKSUM
+ubuntu-lts       26.04  sha256  https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img  https://cloud-images.ubuntu.com/releases/resolute/release/SHA256SUMS
+ubuntu-latest    26.10  sha256  https://cloud-images.ubuntu.com/releases/stonking/release/ubuntu-26.10-server-cloudimg-amd64.img  https://cloud-images.ubuntu.com/releases/stonking/release/SHA256SUMS

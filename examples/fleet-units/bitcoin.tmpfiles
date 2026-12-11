@@ -1,0 +1,3 @@
+# The data folder of the node, for bitcoin.service. Never cleaned: it holds
+# the chain. The user bitcoin is made by haskoin-store.sysusers.
+d /var/lib/bitcoin 0750 bitcoin bitcoin -

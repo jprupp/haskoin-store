@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Is the table of the bases of suite-vm (scripts/release-tests.d/suite-bases)
+current: the newest Fedora, the newest Ubuntu LTS and the newest regular
+Ubuntu? Exit 0 if it is; 1 if a line is behind, saying which line and what
+to change, or if the lists cannot be read (no network is a failure, never a
+pass). docs/testing.md, "suite-vm"; release.d/before-tag/12-bases-current.
+
+    scripts/check-bases [--table FILE] [--today YYYY-MM-DD]
+                        [--ubuntu-file FILE] [--fedora-file FILE]
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "release-tests.d"))
+from bases import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

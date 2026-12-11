@@ -18,7 +18,7 @@ rpmkeys --import /out/keys/haskoin-store.asc
 same_rpm() {
   [ "$(rpm -qp --qf '%{SHA256HEADER}' "$1")" = "$(rpm -qp --qf '%{SHA256HEADER}' "$2")" ]
 }
-while read -r t family _ release _ _ _; do
+while read -r t family _ release _ _; do
   [ "$family" = fedora ] || continue
   dir=/out/fedora/$release/x86_64
   for f in /packages/"$t"/*.rpm; do
@@ -44,7 +44,7 @@ while read -r t family _ release _ _ _; do
 done <<< "$TABLE"
 
 cat > /out/keys/haskoin-store.repo << EOF2
-# The pods of haskoin-store and the nodes for Fedora: docs/installing.md of
+# The pods of haskoin-store for Fedora: docs/installing.md of
 # haskoin-store, "The pod package". Every package and the metadata are signed by the key of gpgkey.
 [haskoin-store]
 name=haskoin-store for Fedora \$releasever

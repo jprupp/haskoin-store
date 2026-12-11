@@ -35,21 +35,18 @@ into the signed repositories, in the folder that is served as
 the same key. Then upload that folder: the packages first, the indexes
 next, `install.sh` last ([Publishing](#publishing)). Nothing else is needed on the machine: no
 Stack, no GHC, no tool of Debian or Fedora. The network is used: the
-images of the systems, their packages and the archives of the nodes.
+images of the systems and their packages.
 
 1. **The pod packages**, `haskoin-store-pod-NETWORK`, one a network, are
    the way to install on these systems: each carries the image
    of its pod and installs the pod as `containers/pod/install --system`
    does. On Debian and Ubuntu the pod starts at the install; on Fedora it
    is installed off. An upgrade of the package is the upgrade of the pod.
-2. A package of Bitcoin Core and one of Bitcoin Cash Node on every
-   target, the projects' official releases unchanged: Debian and Ubuntu
-   have no Bitcoin Core, and Fedora's cannot start again under its own
-   SELinux policy once it has a block index
-   ([SELinux on Fedora](#selinux-on-fedora)). Installing them starts and
-   enables nothing; removing keeps every database. No pod package needs
-   them: the pods hold their own nodes. They serve the fleet guide
-   ([fleet.md](fleet.md)), and whoever lays out a node by hand.
+2. **No package of a node.** There is no `.deb` or `.rpm` of Bitcoin Core
+   or Bitcoin Cash Node (the owner's decision of 11 December 2026). With
+   the static store from Nix, the user brings his own `bitcoind`. We
+   provide nodes only in the pod packages, whose pods hold their own, and
+   in the Nix flake ([The nodes](#the-nodes)).
 3. Before 3.0.0, every package is a pre-release, whose version sorts
    below 3.0.0 and above the pre-releases before it.
 
@@ -89,55 +86,43 @@ neither is built here.
 
 ## The targets
 
-| Target | System | Image | Suite | Nodes |
-| --- | --- | --- | --- | --- |
-| `trixie` | Debian 13, stable | `debian:trixie` | `trixie`, `stable` | Bitcoin Core, Bitcoin Cash Node |
-| `forky` | Debian 14, testing | `debian:forky` | `forky`, `testing` | Bitcoin Core, Bitcoin Cash Node |
-| `sid` | Debian unstable | `debian:sid` | `sid`, `unstable` | Bitcoin Core, Bitcoin Cash Node |
-| `resolute` | Ubuntu 26.04 LTS | `ubuntu:26.04` | `resolute` | Bitcoin Core, Bitcoin Cash Node |
-| `stonking` | Ubuntu 26.10 | `ubuntu:26.10` | `stonking` | Bitcoin Core, Bitcoin Cash Node |
-| `fedora45` | Fedora 45 | `fedora:45` | `45` | Bitcoin Core, Bitcoin Cash Node |
+| Target | System | Image | Suite |
+| --- | --- | --- | --- |
+| `trixie` | Debian 13, stable | `debian:trixie` | `trixie`, `stable` |
+| `forky` | Debian 14, testing | `debian:forky` | `forky`, `testing` |
+| `sid` | Debian unstable | `debian:sid` | `sid`, `unstable` |
+| `resolute` | Ubuntu 26.04 LTS | `ubuntu:26.04` | `resolute` |
+| `stonking` | Ubuntu 26.10 | `ubuntu:26.10` | `stonking` |
+| `fedora45` | Fedora 45 | `fedora:45` | `45` |
 
 Only x86-64. The image is the one that builds the packages of the
 target. `packaging/targets` is the table that every script reads; a
 new target is a new line there ([When to build again](#when-to-build-again)).
 
-## What the packages hold
+## The nodes
 
-| Package | Files | Units | Settings |
-| --- | --- | --- | --- |
-| `haskoin-bitcoin-core` | `/usr/bin/bitcoind`, `/usr/bin/bitcoin-cli`, their manual pages | `bitcoin.service` | `/etc/bitcoin/bitcoin.conf` |
-| `haskoin-bitcoin-cash-node` | `/usr/bin/bitcoind`, `/usr/bin/bitcoin-cli`, their manual pages | `bitcoin-cash-node.service` | `/etc/bitcoin-cash-node/bitcoin.conf` |
+We build no package of Bitcoin Core or Bitcoin Cash Node. Until 11
+December 2026 there were two, repackaged from the projects' archives; the
+owner's decision of that day: whoever installs the static store procures
+his own `bitcoind`, and whoever wants us to provide it takes the pod
+package or the Nix flake, which include theirs. A node comes from:
 
-The pod packages are [below](#the-pod-packages).
+- **the pod packages** (and `containers/pod/install`): each pod holds its
+  own node;
+- **the Nix flake**: the services of [nix.md](nix.md) and
+  [nixos.md](nixos.md) run one;
+- **the user**, with the static store: Bitcoin Core from
+  bitcoincore.org (Debian and Ubuntu have none), or his system's own
+  package; Bitcoin Cash Node from its project. What the store needs of
+  the node is in the README, "The node". Fedora's own package of Bitcoin
+  Core cannot start again under its SELinux policy once it has a block
+  index ([SELinux on Fedora](#selinux-on-fedora)): on Fedora, use the
+  project's release.
 
-The programs of the nodes are those of the official archive, byte for
-byte (the build checks it), at the version and SHA-256 that
-`packaging/nodes/releases` pins: one pin for both, which
-`scripts/check-nix-pins` compares with Nix's. Only the server programs:
-no wallet program, no graphical one, no test program.
+The versions of the pods' nodes are pinned in the flake and in
+`containers/test-images`, which `scripts/check-nix-pins` compares.
 
-### The node's place
-
-Fedora's package of Bitcoin Core, `bitcoin-core-server`, comes with its
-unit, `bitcoin.service`: the user `bitcoin`, `-conf=/etc/bitcoin/bitcoin.conf`
-(a file that the package does not ship, and without which the node does
-not start), `-datadir=/var/lib/bitcoin`. Our node packages copy its
-layout, so that the steps read alike on every system, and so that the
-node's data stays where Fedora's policy expects it:
-
-| | Bitcoin Core | Bitcoin Cash Node |
-| --- | --- | --- |
-| Unit | `bitcoin.service` | `bitcoin-cash-node.service` |
-| User | `bitcoin` | `bitcoin` |
-| Settings | `/etc/bitcoin/bitcoin.conf` | `/etc/bitcoin-cash-node/bitcoin.conf` |
-| Data | `/var/lib/bitcoin` | `/var/lib/bitcoin-cash-node` |
-
-The settings are those that the store needs (README, "The node"): the
-index of coin statistics, the ZeroMQ messages on 127.0.0.1:28332, no
-wallet, no Tor service, no port asked of the router. Bitcoin Cash Node
-refuses an option of Bitcoin Core (`zmqpubsequence`) and Bitcoin Core
-ignores those of Bitcoin Cash Node, so each node has its own file.
+### The node beside a store
 
 A store that runs beside the node reads its block files and its cookie.
 Bitcoin Core 32 makes every file readable by its own user alone, whatever
@@ -145,53 +130,13 @@ the umask (it has no `-sysperms` any more), so such a store runs as the
 user `bitcoin`, as the unit of [examples/fleet-units](../examples/fleet-units)
 does, with its home, `/var/lib/haskoin/NET`, holding a link
 `.bitcoin/bitcoin.conf` to the node's settings file. That file names the
-node's data folder (`datadir`, the same as the unit gives), so the store
-finds the node's RPC, cookie and block files as
-`bitcoin-cli -conf=/etc/bitcoin/bitcoin.conf` would.
-
-The two node packages install the same `/usr/bin/bitcoind`, and so
-conflict: from these packages, a machine runs one node. Both conflict with the
-packages of other Bitcoin nodes of the systems (`bitcoind`,
-`bitcoin-knots` on Debian; `bitcoin-core-server`, `bitcoin-core-utils`
-and `bitcoin-core-selinux` on Fedora). When a
-system adds its own package `bitcoind`, installing it replaces ours
-(they conflict, and ours is named `haskoin-bitcoin-core` so that it is
-never taken for the system's).
-
-### The rules of each system, and how they are met
-
-Installing a node package enables and starts nothing. Fedora's rules for services
-enabled by default (Packaging Guidelines, "DefaultServices") say: "The
-service MUST NOT require configuration before it starts properly", and
-"MUST NOT listen on a network socket for connections originating on a
-separate physical or virtual machine": a node listens to its peers. Debian packages are built with
-`dh_installsystemd --no-enable --no-start`; RPM packages call no
-`%systemd_post`, which would apply the presets.
-
-Debian Policy 10.7.3: "local changes must be preserved during a package
-upgrade, and configuration files must be preserved when the package is
-removed, and only deleted when the package is purged". Every file of
-settings is a conffile in `/etc`. 10.7.4: "The maintainer scripts must
-not alter a conffile of any package, including the one the scripts belong
-to", and "Two packages that specify the same file as a conffile must
-conflict". No script of ours edits a file of settings; the two node
-packages own different files.
-
-Fedora, "Configuration Files": "use `%config(noreplace)` instead of plain
-`%config` unless your best, educated guess is that doing so will break
-things", and "Don't use %config or %config(noreplace) under /usr". Every
-file of settings is `%config(noreplace)` in `/etc`.
-
-No package of ours changes a file of another package, so no diversion
-(Debian), trigger (RPM) or edit by a script is needed: each file of
-settings belongs to the package that installs it. The first design gave
-Fedora's own node its settings by adding `/etc/bitcoin/bitcoin.conf`, a
-file that `bitcoin-core-server` reads and does not ship; a drop-in of
-its unit (`/usr/lib/systemd/system/bitcoin.service.d/`, which Fedora's
-"Systemd" page allows: "Unit drop-ins *must* be shipped in appropriate
-sub-directories" of `%{_unitdir}`, "and *must not* be marked as
-`%config`") would have done too. Neither survived Fedora's SELinux
-policy, below.
+node's data folder (`datadir`), so the store finds the node's RPC,
+cookie and block files as `bitcoin-cli -conf=/etc/bitcoin/bitcoin.conf`
+would. The same folder holds an example unit for Bitcoin Core,
+`bitcoin.service`, with the user, the settings file and the data folder
+that the store's unit expects: the layout of the unit of Fedora's
+package, `/etc/bitcoin/bitcoin.conf` and `/var/lib/bitcoin`
+([fleet.md](fleet.md), "The stores").
 
 ### SELinux on Fedora
 
@@ -224,13 +169,11 @@ repository; the denials are those of `/var/log/audit/audit.log`):
    `bitcoin_var_lib_t`.
 
 A port could be labelled (`semanage port`), but the map of the node's own
-files needs a rule that only a policy module can add. So Fedora 45 gets
-`haskoin-bitcoin-core` too, as the owner allowed when Fedora's node is
-unsuitable. It conflicts with `bitcoin-core-server`, `bitcoin-core-utils`
-and `bitcoin-core-selinux`: without that policy, `/usr/bin/bitcoind` is an
-ordinary program (`bin_t`), and the node runs as any service of the
-system does (`unconfined_service_t`), with the same unit, user, settings
-and data folder as Fedora's.
+files needs a rule that only a policy module can add, and the owner's
+rule allows none. So we do not ship Fedora's node nor ask users to run
+it: on Fedora, a user who brings his own node uses the project's release,
+which runs as any service of the system does (`unconfined_service_t`),
+without that policy.
 
 The pod packages need nothing of SELinux either. Their pods are started
 by root's Podman (`conmon` as `container_runtime_t`), and the containers
@@ -239,20 +182,7 @@ categories of their own); `scripts/release-tests pod-package-vm fedora`
 finds no denial after the install, a reboot, an upgrade and the
 uninstall. A pre-release whose system unit called the user manager of
 `haskoin-store` was refused by SELinux, and needed `SELinuxContext=`; it
-is gone. When Fedora's policy gains the map of the node's files, the
-node package can go.
-
-Users are made by the system's own means: a `sysusers.d` file, which RPM
-6 on Fedora 45 reads itself ("When `rpm` installs a package with such
-`Provides`, it shall create the users and groups according to those
-definitions", "Users and Groups"), and `dh_installsysusers` on Debian
-and Ubuntu. The folders of data are `tmpfiles.d` lines. The user stays
-after a removal, as both systems keep the users of packages.
-
-Removing a node package keeps the data, the nodes' folders. Debian's
-purge deletes the settings and prints what it kept, and the command to
-delete it: a chain takes days to download again, and only the
-administrator decides to delete it.
+is gone.
 
 ## The pod packages
 
@@ -348,8 +278,11 @@ What each rule asks, and how it is met:
   `/etc` (a drop-in of `/etc` applies to a unit of `/usr/share`:
   podman-systemd.unit(5)). `QuadletSpec` checks that the package's units
   are a checkout's system units without that drop-in.
-- **The user.** Made by the systems' own means, a `sysusers.d` file (as
-  the node packages): a system user, with no home and no shell.
+- **The user.** Made by the systems' own means, a `sysusers.d` file,
+  which RPM 6 on Fedora 45 reads itself ("When `rpm` installs a package
+  with such `Provides`, it shall create the users and groups according to
+  those definitions", "Users and Groups"), and `dh_installsysusers` on
+  Debian and Ubuntu: a system user, with no home and no shell.
   It needs no sub-ids and no lingering. Its comment is the installer's,
   so that `uninstall` knows it. The purge of the last pod package removes
   it, since nothing of it is then left.
@@ -509,56 +442,39 @@ adds a revision and the target:
 | Debian, Ubuntu | `haskoin-store-pod-common_3.0.0~20261209.093000.fd6e6602-1_all.deb` (a pod package is built once for every suite, so it has no target's part) |
 | Fedora | `haskoin-store-pod-common-3.0.0~20261209.093000.fd6e6602-1.fc45.noarch.rpm` |
 
-The node packages have the target's part too (`~debian14`, `~debiansid`,
-`~ubuntu26.04`, `.fc45`), which gives the same version two names on two
-targets, which share a pool of files. A second build of one version for one target needs
-`--revision 2`: a published file never changes under its name, since
-the server and its clients keep `.deb` and `.rpm` files forever.
+A second build of one version for one target needs `--revision 2`: a
+published file never changes under its name, since the server and its
+clients keep `.deb` and `.rpm` files forever. (`packaging/targets` gives
+each target a suffix, `~debian14`, `~ubuntu26.04`, `.fc45`, so that one
+version built for two targets would have two names; the pod packages of
+Debian and Ubuntu have none, being built once.)
 
 ## Building
 
 ```sh
-packaging/build [--work DIR] [--cache DIR] [--release X.Y.Z] [--revision N] [--only PACKAGE]
-                [--pod-images DIR] TARGET... | all
+packaging/build --pod-images DIR [--work DIR] [--release X.Y.Z] [--revision N] TARGET... | all
 ```
 
 For each target, in a fresh container of its image (at most 8
-processors and 8 GB, `--cpus`, `--memory`), one after another:
-
-1. each node of the target's line, from its official archive, checked by
-   SHA-256, then `dpkg-buildpackage` or `rpmbuild`, then `lintian` or
-   `rpmlint`;
-2. with `--pod-images DIR`, the pod packages, from the image archives of
-   `DIR` ([The pod packages](#the-pod-packages)): once for all APT
-   targets (in `packages/pod-apt`), and for each Fedora target. About a
-   minute and a half; `--only haskoin-store-pod` builds them alone.
+processors and 8 GB, `--cpus`, `--memory`), one after another, it builds
+the pod packages, from the image archives of `DIR` (`--pod-images`,
+[The pod packages](#the-pod-packages)): once for all APT targets (in
+`packages/pod-apt`), and for each Fedora target. About a minute and a
+half.
 
 The work folder (default `~/.cache/haskoin-packages`) holds the
-downloads, the logs (`logs/TARGET.log`), and the packages
+logs (`logs/TARGET.log`), and the packages
 (`packages/TARGET`, with the reports of lintian and rpmlint in
 `reports/`). A package already built is not built again without
-`--force`. `--cache DIR` keeps the downloads in `DIR` instead: a
-release builds into a work folder of its own, which then holds its
-packages alone, and still finds the archives downloaded before
-(`release.d/packages/build`). Stack is not used here: the store is not
+`--force`. A release builds into a work folder of its own, which holds
+its packages alone (`release.d/packages/build`). Stack is not used here: the store is not
 built by these packages (the pod holds the store that Nix built).
 
-### What lintian and rpmlint still say
+### What lintian and rpmlint say
 
-What they report on the packages as built, and why it stays:
-
-- **The nodes' programs, `.comment` sections, embedded GMP and
-  miniupnpc, manual pages "useless" or not compressed:** the programs
-  are the official archives' own, byte for byte, as the README installs
-  them; changing them would make them something else.
-- **rpmlint, `/var/lib/...` 0750 and owned by `bitcoin`:** on purpose:
-  the node's data is its user's alone, as in Fedora's own Bitcoin Core
-  package.
-- **rpmlint, spelling (mempool, bch, cli, conf, pre):** words of the
-  trade, not mistakes.
-- **rpmlint, `tmpfile-not-in-filelist`:** the node's folders are made by
-  tmpfiles.d at install and boot, and stay with the data when the package
-  goes.
+`lintian` and `rpmlint` run on every package, and their reports stay in
+`packages/TARGET/reports/`. Read them when a build changes. They say
+words of the trade that are not mistakes (mempool, bch, cli, conf, pre).
 
 ## The repositories
 
@@ -610,22 +526,6 @@ changed (a file of the same name but other content is refused) and never
 removed; the indexes are written again with every version. A user of an
 earlier package can always upgrade, or install that version again.
 
-There is one exception, for the packages of the nodes
-(`haskoin-bitcoin-core`, `haskoin-bitcoin-cash-node`). They repackage an
-official archive, and their version does not change from one release of
-the store to the next, so every release builds them again, and a build is
-not the same byte for byte twice. For these two alone, a file of a name
-that `DIR` holds already is not an error: the published file stays, the
-new one is dropped, and the run prints a line that says so (`kept: ...
-(a node package built again with other bytes: the file published
-stays)`). That is safe because the name holds the node's version and the
-package's revision: a change of the recipe in `packaging/nodes/` needs a
-new `--revision`, which gives a new name, and so a new file is published.
-The pod packages keep the refusal, since a different file under their
-name is always a mistake. (Keeping the built
-node packages in `--cache`, or making them byte for byte reproducible,
-would do the same with more machinery: the repositories folder already
-holds the files that must not change.)
 
 ### Publishing
 
@@ -655,7 +555,7 @@ package file of the release ([release.d](../release.d/README.md)).
   `packaging/build --pod-images`.
 
 - **A new Fedora** (46): a line
-  `fedora46 fedora docker.io/library/fedora:46 46 - .fc46 core,cash` in
+  `fedora46 fedora docker.io/library/fedora:46 46 - .fc46` in
   `packaging/targets`, `packaging/build fedora46`; the `.repo` file
   needs no change, since it names `$releasever`.
 - **A new Ubuntu**: a line for it; drop the line of a release past its
@@ -664,21 +564,15 @@ package file of the release ([release.d](../release.d/README.md)).
 - **A new Debian stable**: the code names move, the indexes under
   `stable`, `testing` follow the table's `Suite` column: change the
   column, add the new testing.
-- **A new node** pinned in `packaging/nodes/releases`: its package on
-  every target (`--only haskoin-bitcoin-core`).
 
 ## What is tested where
 
 | Test | Where | What it proves |
 | --- | --- | --- |
-| `scripts/release-tests repo-sign` | packages of a few bytes, made in containers | `packaging/repo` alone, with a throwaway key: the key refused without `--other-key`, a repository made of the packages of one target alone, without those of Fedora, the indexes and `install.sh` signed and verified with the key's public half alone, the signature refused after one byte of the script changed and by the published key, a script not stamped refused; a node package built again with other bytes left as published, a pod package with other bytes refused |
+| `scripts/release-tests repo-sign` | packages of a few bytes, made in containers | `packaging/repo` alone, with a throwaway key: the key refused without `--other-key`, a repository made of the packages of one target alone, without those of Fedora, the indexes and `install.sh` signed and verified with the key's public half alone, the signature refused after one byte of the script changed and by the published key, a script not stamped refused, a pod package with other bytes refused |
 | `scripts/release-tests pod-package-vm ubuntu` | a fresh machine of Ubuntu 26.04 (also debian, fedora) | the pod packages through `containers/pod/setup`: installed and healthy, a reboot, an upgrade to another image keeping the data, removed and installed again, an upgrade that fails leaving the old pod running, uninstalled leaving nothing |
 | `scripts/release-tests pod-package-vm stonking` | a fresh machine of Ubuntu 26.10 (also forky, sid) | `setup`, the pod healthy, uninstalled |
 | `scripts/release-tests pod-package-vm fedora44` | a fresh machine of Fedora 44, no package built for it | `setup`'s direct way: the pod built and installed, healthy, uninstalled |
-
-The node packages have no test of their own any more: nothing installs
-them but the fleet guide ([testing.md](testing.md), "fleet-vm"), which puts
-their files in place by hand.
 
 At a release, the hooks build the packages first, then run these tests
 on those very files (`scripts/release-tests --release X.Y.Z WORK`,
@@ -690,6 +584,5 @@ tests are the ones published, built once.
 These are binary packages only. A Debian source package (`.dsc`) or a
 Fedora SRPM is built by the distributions' builders without the network,
 from the sources it lists: the pod packages hold an image that Nix
-built, and the nodes are the projects' official archives, not built from
-source. Until then, the packages are built from git with the network, as
+built, not built from source. Until then, the packages are built from git with the network, as
 above.

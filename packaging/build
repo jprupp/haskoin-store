@@ -1,32 +1,27 @@
 #!/usr/bin/env bash
-# packaging/build: build the pod packages of haskoin-store and the packages of
-# the nodes (Bitcoin Core, Bitcoin Cash Node) for the targets named, each in a
-# container, so that the building machine needs nothing but Podman and git
-# (docs/packaging.md).
+# packaging/build: build the pod packages of haskoin-store (the only packages
+# we build), for the targets named, each in a container, so that the building
+# machine needs nothing but Podman and git (docs/packaging.md).
 #
-#   packaging/build [options] TARGET...     targets of packaging/targets
-#   packaging/build [options] all           every target, one after another
+#   packaging/build --pod-images DIR [options] TARGET...   targets of packaging/targets
+#   packaging/build --pod-images DIR [options] all         every target, one after another
 #
 # Options:
 #
-#   --work DIR       where the downloads, the logs and the packages go (default
+#   --work DIR       where the logs and the packages go (default
 #                    $HASKOIN_PACKAGES_WORK, or ~/.cache/haskoin-packages);
 #                    the packages are in DIR/packages/TARGET
-#   --cache DIR      the downloads go in DIR/downloads instead: a work folder
-#                    of its own, as a release's, still finds them
 #   --release X.Y.Z  the packages of the release X.Y.Z, before its tag
 #                    exists, in place of the pre-release that HEAD would
 #                    give (packaging/version --release)
 #   --revision N     the revision of the packages (default 1): a second
 #                    build of one version for one target must have another,
 #                    since a published file never changes under its name
-#   --only PACKAGE   build one package alone: haskoin-bitcoin-core or
-#                    haskoin-bitcoin-cash-node; or haskoin-store-pod, the pod
-#                    packages alone
-#   --pod-images DIR build the pod packages too (haskoin-store-pod-common and
-#                    haskoin-store-pod-NETWORK), from the images that
-#                    containers/pod/archive wrote into DIR from the same
-#                    commit: once for every APT target, in a container of
+#   --pod-images DIR the images that containers/pod/archive wrote into DIR
+#                    from the same commit, which the pod packages
+#                    (haskoin-store-pod-common and
+#                    haskoin-store-pod-NETWORK) hold: required. They are
+#                    built once for every APT target, in a container of
 #                    Debian 13, into DIR/packages/pod-apt (one set of files
 #                    for every suite: they hold no program of the
 #                    distribution), and for each Fedora target into its
@@ -39,18 +34,16 @@
 #   --memory SIZE    its memory (default 8g)
 #
 # The packages are built from the commit HEAD (git archive), never from
-# changes not committed. The network is used: the images, the packages of the
-# distribution and the archives of the nodes.
+# changes not committed. The network is used: the images of the containers and
+# the packages of the distribution.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 
 work=${HASKOIN_PACKAGES_WORK:-$HOME/.cache/haskoin-packages}
-cache=""
 release_version=()
 revision=1
-only=""
 force=false
 cpus=8
 memory=8g
@@ -66,10 +59,8 @@ die() {
 while (($#)); do
   case $1 in
     --work) work=$2; shift 2 ;;
-    --cache) cache=$2; shift 2 ;;
     --release) release_version=(--release "$2"); shift 2 ;;
     --revision) revision=$2; shift 2 ;;
-    --only) only=$2; shift 2 ;;
     --force) force=true; shift ;;
     --cpus) cpus=$2; shift 2 ;;
     --memory) memory=$2; shift 2 ;;
@@ -81,26 +72,18 @@ while (($#)); do
   esac
 done
 [[ $revision =~ ^[1-9][0-9]*$ ]] || die "--revision takes a number from 1"
-case $only in
-  "" | haskoin-bitcoin-core | haskoin-bitcoin-cash-node | haskoin-store-pod) ;;
-  *) die "--only takes haskoin-bitcoin-core, haskoin-bitcoin-cash-node or haskoin-store-pod" ;;
-esac
-if [[ $only == haskoin-store-pod && -z $pod_images ]]; then
-  die "--only haskoin-store-pod needs --pod-images DIR (containers/pod/archive)"
-fi
-if [[ -n $pod_images ]]; then
-  pod_images=$(cd "$pod_images" && pwd)
-  for n in ${pod_networks:-$(awk '!/^#/ && NF { print $1 }' "$repo/containers/pod/networks")}; do
-    [[ -f $pod_images/haskoin-pod-$n.tar.xz ]] || die "no $pod_images/haskoin-pod-$n.tar.xz (containers/pod/archive)"
-  done
-fi
+[[ -n $pod_images ]] || die "--pod-images DIR is needed (containers/pod/archive)"
+pod_images=$(cd "$pod_images" && pwd)
+for n in ${pod_networks:-$(awk '!/^#/ && NF { print $1 }' "$repo/containers/pod/networks")}; do
+  [[ -f $pod_images/haskoin-pod-$n.tar.xz ]] || die "no $pod_images/haskoin-pod-$n.tar.xz (containers/pod/archive)"
+done
 ((${#targets[@]})) || die "name a target of packaging/targets, or all"
 
 # the table of targets
-declare -A family image release suffix nodes
+declare -A family image release suffix
 order=()
-while read -r t f i r _ s n; do
-  family[$t]=$f image[$t]=$i release[$t]=$r suffix[$t]=$s nodes[$t]=$n
+while read -r t f i r _ s; do
+  family[$t]=$f image[$t]=$i release[$t]=$r suffix[$t]=$s
   order+=("$t")
 done < <(grep -v '^#' "$here/targets" | grep .)
 if [[ ${targets[*]} == all ]]; then
@@ -112,103 +95,12 @@ done
 
 work=$(mkdir -p "$work" && cd "$work" && pwd)
 case $work in /tmp | /tmp/*) die "not under /tmp: give --work another folder" ;; esac
-cache=$(mkdir -p "${cache:-$work}" && cd "${cache:-$work}" && pwd)
-case $cache in /tmp | /tmp/*) die "not under /tmp: give --cache another folder" ;; esac
-mkdir -p "$cache/downloads" "$work/logs"
+mkdir -p "$work/logs"
 version=$("$here/version" "${release_version[@]}")
 echo "packaging/build: version $version"
 if [[ -n $(git -C "$repo" status --porcelain --untracked-files=no) ]]; then
   echo "packaging/build: changes not committed are left out: the packages are of HEAD" >&2
 fi
-
-# fetch URL FILE SHA256: a download kept in the cache's downloads, checked each time
-fetch() {
-  local url=$1 file=$cache/downloads/$2 want=$3
-  if [[ ! -f $file ]] || ! echo "$want  $file" | sha256sum -c --status; then
-    curl -fsSL --retry 5 -o "$file.part" "$url"
-    echo "$want  $file.part" | sha256sum -c --status ||
-      die "$url: SHA-256 $(sha256sum "$file.part" | cut -d ' ' -f 1), pinned $want"
-    mv "$file.part" "$file"
-  fi
-}
-
-# The nodes: the package, the version and SHA-256 that packaging/nodes/releases
-# pins, and the address of the archive
-declare -A node_package=([core]=haskoin-bitcoin-core [cash]=haskoin-bitcoin-cash-node)
-declare -A node_version node_sha256 node_archive node_url
-for n in core cash; do
-  case $n in core) d=bitcoin-core ;; cash) d=bitcoin-cash-node ;; esac
-  v=$(awk -v d="$d" '$1 == d { print $2 }' "$repo/packaging/nodes/releases")
-  h=$(awk -v d="$d" '$1 == d { print $3 }' "$repo/packaging/nodes/releases")
-  [[ -n $v && -n $h ]] || die "packaging/nodes/releases pins no version or hash of $d"
-  node_version[$n]=$v node_sha256[$n]=$h
-  case $n in
-    core)
-      node_archive[$n]=bitcoin-$v-x86_64-linux-gnu.tar.gz
-      node_url[$n]=https://bitcoincore.org/bin/bitcoin-core-$v/${node_archive[$n]}
-      ;;
-    cash)
-      node_archive[$n]=bitcoin-cash-node-$v-x86_64-linux-gnu.tar.gz
-      node_url[$n]=https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v$v/${node_archive[$n]}
-      ;;
-  esac
-done
-
-# run TARGET NAME SCRIPT [podman options]: a script of in-container/ in a
-# fresh container of the target's image, its output in the target's log
-run() {
-  local t=$1 name=$2 script=$3
-  shift 3
-  echo "== $t: $name ($(date -u +%H:%M:%S))" | tee -a "$work/logs/$t.log"
-  podman run --rm --name "haskoin-pkg-$name-$t" --security-opt label=disable \
-    --cpus "$cpus" --memory "$memory" \
-    -v "$work/build/$t:/build" -v "$work/packages/$t:/out" \
-    -v "$here/in-container:/in-container:ro" \
-    -e RELEASE="${release[$t]}" -e REVISION="$revision" \
-    "$@" "${image[$t]}" "/in-container/$script" >> "$work/logs/$t.log" 2>&1 ||
-    die "$t: $name failed: see $work/logs/$t.log"
-}
-
-# the name of a package of this build, for a target
-deb_version() { echo "$1-$revision${suffix[$2]}"; }
-package_file() {
-  local name=$1 v=$2 t=$3
-  case ${family[$t]} in
-    fedora) echo "$name-$v-$revision${suffix[$t]}.x86_64.rpm" ;;
-    *) echo "${name}_$(deb_version "$v" "$t")_amd64.deb" ;;
-  esac
-}
-
-# the report of lintian or rpmlint that a build left
-lint_report() {
-  case ${family[$1]} in
-    fedora) echo "$work/packages/$1/rpmlint.txt" ;;
-    *) echo "$work/packages/$1/lintian.txt" ;;
-  esac
-}
-
-build_node() {
-  local t=$1 n=$2 file pkg=${node_package[$2]} v=${node_version[$2]} archive=${node_archive[$2]}
-  file=$(package_file "$pkg" "$v" "$t")
-  if [[ -f $work/packages/$t/$file ]] && ! $force; then
-    echo "== $t: $file is built already (--force builds it again)"
-    return
-  fi
-  fetch "${node_url[$n]}" "$archive" "${node_sha256[$n]}"
-  rm -rf "$work/build/$t"
-  mkdir -p "$work/build/$t" "$work/packages/$t/reports"
-  # the packaging of the node, from the commit HEAD
-  git -C "$repo" archive HEAD "packaging/nodes/$pkg" | tar -x -C "$work/build/$t"
-  local opts=(-v "$cache/downloads/$archive:/downloads/$archive:ro"
-    -e NODE="$pkg" -e VERSION="$v" -e SHA256="${node_sha256[$n]}" -e ARCHIVE="$archive")
-  case ${family[$t]} in
-    fedora) run "$t" "build-$n" build-node-rpm "${opts[@]}" ;;
-    *) run "$t" "build-$n" build-node-deb "${opts[@]}" -e DEB_VERSION="$(deb_version "$v" "$t")" ;;
-  esac
-  mv "$work/packages/$t/info.txt" "$work/packages/$t/reports/$pkg-info.txt"
-  mv "$(lint_report "$t")" "$work/packages/$t/reports/$pkg-lint.txt"
-  echo "== $t: $file"
-}
 
 # The pod packages: nothing compiled, the images of DIR (--pod-images) and
 # the scripts of containers/pod/ laid out by packaging/pod/stage. One set of
@@ -272,13 +164,6 @@ run_pod() {
 
 for t in "${targets[@]}"; do
   start=$(date +%s)
-  if [[ -n $pod_images ]] && [[ -z $only || $only == haskoin-store-pod ]]; then
-    build_pod "$t"
-  fi
-  [[ $only == haskoin-store-pod ]] && continue
-  for n in ${nodes[$t]//,/ }; do
-    [[ -n $only && $only != "${node_package[$n]}" ]] || build_node "$t" "$n"
-  done
-  rm -rf "$work/build/$t"
+  build_pod "$t"
   echo "== $t: done in $((($(date +%s) - start) / 60)) min"
 done

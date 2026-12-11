@@ -1,10 +1,9 @@
 #!/bin/sh
 # Run as root in a machine of fleet-vm (fleet_vm.py): puts in place what the
 # guide starts from: the files that fleet_vm.py copies beside this script
-# (the unit of the store, from examples/fleet-units; with node, the files of
-# the package haskoin-bitcoin-core; the sysusers.d and tmpfiles.d files,
-# which systemd applies), the store, and the settings of the store of the
-# network.
+# (the unit of the store, and with node the unit of the node, from
+# examples/fleet-units; the sysusers.d and tmpfiles.d files, which systemd
+# applies), the store, and the settings of the store of the network.
 # docs/fleet.md starts from there.
 #
 #   fleet-package.sh NET node|store
@@ -13,8 +12,8 @@
 # (FILES/haskoin-store-closure.tar.gz, and the path of the store in
 # FILES/haskoin-store-path): it runs on any Linux. With node, Bitcoin Core
 # is the project's release, checked against the SHA-256 that the README
-# pins, in /usr/bin as the package puts it; its settings are the package's,
-# on regtest.
+# pins, in /usr/bin as the guide has it; its settings are those of the
+# README's "The node", on regtest.
 set -eu
 
 net=$1
@@ -37,14 +36,22 @@ install -d "/etc/haskoin-store/$net"
 printf 'NET=%s\nPORT=3000\n' "$net" > "/etc/haskoin-store/$net/store.env"
 
 if [ "$role" = node ]; then
-  install -D -m 0644 "$files/haskoin-bitcoin-core.sysusers" /usr/lib/sysusers.d/haskoin-bitcoin-core.conf
-  install -D -m 0644 "$files/haskoin-bitcoin-core.tmpfiles" /usr/lib/tmpfiles.d/haskoin-bitcoin-core.conf
+  install -D -m 0644 "$files/bitcoin.tmpfiles" /usr/lib/tmpfiles.d/bitcoin.conf
   install -D -m 0644 "$files/bitcoin.service" /usr/lib/systemd/system/bitcoin.service
-  systemd-sysusers haskoin-bitcoin-core.conf
-  systemd-tmpfiles --create haskoin-bitcoin-core.conf
-  # the package's settings, on regtest as the guide's blocks are made
+  systemd-tmpfiles --create bitcoin.conf
+  # the settings of the README's "The node", on regtest as the guide's blocks are made
   install -d /etc/bitcoin
-  sed -e '/^datadir=/a regtest=1' -e 's/^\[main\]/[regtest]/' "$files/bitcoin.conf" > /etc/bitcoin/bitcoin.conf
+  cat > /etc/bitcoin/bitcoin.conf << 'EOF'
+datadir=/var/lib/bitcoin
+regtest=1
+coinstatsindex=1
+disablewallet=1
+listenonion=0
+natpmp=0
+[regtest]
+zmqpubhashblock=tcp://127.0.0.1:28332
+zmqpubsequence=tcp://127.0.0.1:28332
+EOF
   chmod 0644 /etc/bitcoin/bitcoin.conf
   cd /root
   f=bitcoin-32.1-x86_64-linux-gnu.tar.gz

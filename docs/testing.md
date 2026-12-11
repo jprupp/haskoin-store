@@ -239,7 +239,7 @@ this order:
 | The suite | `haskell-dev test --release` | tier 3 | 59 to 79 s, the build of the changed modules with it |
 | The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing that `known-doc-problems.txt` does not list | 72 to 76 s |
 | Long lines | `check-long-lines BASE 120` (jprupp/tools) | no added line of 120 columns or more | under 1 s |
-| The pins | `scripts/check-nix-pins` | the flake pins the same libraries, Hackage versions and nodes as Stack, `containers/test-images` and `packaging/nodes/releases` ([nix.md](nix.md), "Pins in two places") | 1 to 2 s |
+| The pins | `scripts/check-nix-pins` | the flake pins the same libraries, Hackage versions and nodes as Stack, `containers/test-images` ([nix.md](nix.md), "Pins in two places") | 1 to 2 s |
 | The flake | `nix flake check --no-build` | every output of the flake evaluates | 4 s |
 | The website hook | `release.d/website/test` | the hook of a release that updates the public page works end to end, against a repository, a web server and an agent of its own ([release.d](../release.d/README.md)) | 13 to 14 s |
 
@@ -436,6 +436,9 @@ release:
    ([release.d](../release.d/README.md)), and runs again only those that
    did not pass.
 3. Each test runs alone too: `scripts/release-tests host-vm fedora`.
+   Among them is `suite-vm` on the latest Fedora, Ubuntu LTS and regular
+   Ubuntu: the whole suite with Stack. A release does not go ahead unless
+   all three pass.
 4. The benchmarks are in the list too, but a person reads their figures:
    they are not part of `all`.
 5. The script exits 0 only if every test that it ran passed.
@@ -457,18 +460,19 @@ the column says otherwise.
 
 | Test | What it proves | How long |
 | --- | --- | --- |
-| `pins` | The flake pins the same libraries, Hackage versions and nodes as `stack.yaml`, `containers/test-images` and `packaging/nodes/releases` (`scripts/check-nix-pins`) | 1 to 2 s |
+| `pins` | The flake pins the same libraries, Hackage versions and nodes as `stack.yaml`, `containers/test-images` (`scripts/check-nix-pins`) | 1 to 2 s |
 | `mirror-model` | The larger worlds of the model checker of the mirror, which the suite leaves out (`scripts/check-mirror.sh longer`) | 281 s |
 | `host-vm ubuntu`, `fedora` | The README's installation on the host of that system ([below](#host-vm-the-installation-on-the-host)) | 21 min 46 s, 19 min 16 s |
+| `suite-vm fedora`, `ubuntu`, `ubuntu-latest` | The whole suite with Stack (`haskell-dev test --release`), in a fresh machine of the latest Fedora, the latest Ubuntu LTS and the latest regular Ubuntu ([below](#suite-vm-the-suite-with-stack-on-the-latest-systems)) | 25 min 3 s on Ubuntu 26.04 LTS, 20 min 37 s on Fedora 45, 24 min 12 s on Ubuntu 26.10 |
 | `pod-user fedora`, `pod-system ubuntu` | The Podman pod for real, for one user or for the machine, in a fresh machine (also `debian`; [below](#pod-user-and-pod-system-the-pod)) | not measured as a whole (the script estimates 50 min each, most of it the first build); a first system install from an empty volume took 21 to 25 min in a VM of `ci-local` ([containers.md](containers.md), "What was run") |
 | `fleet-pod` | The toy fleet of [examples/fleet-pod](../examples/fleet-pod/README.md) on regtest, on this machine ([below](#fleet-pod-the-toy-fleet)) | 107 s, the store built |
-| `fleet-vm` | [fleet.md](fleet.md), case 2: one node shared by two stores on two machines ([below](#fleet-vm-one-node-shared-by-two-machines)) | 5 min 25 s, the store built |
+| `fleet-vm` | [fleet.md](fleet.md), case 2: one node shared by two stores on two machines ([below](#fleet-vm-one-node-shared-by-two-machines)) | 11 min on 11 December 2026 with the store built (5 min 25 s earlier, the build cached) |
 | `pod-cache ubuntu` | A first install of the pod from a binary cache builds nothing that the cache holds; a cache that does not answer leaves the build to go on from source (also `fedora`, `debian`; [below](#pod-cache-the-binary-cache)) | not measured as a whole (the script estimates 25 min); the cache written in 25 s, the first install from it 110 s ([containers.md](containers.md), "The binary cache") |
 | `nix-services-vm ubuntu`, `fedora` | `nix/services` on a Linux that is not NixOS: Nix installed as [installing.md](installing.md) says, the services of bchreg from a binary cache of the host, a reboot, an upgrade, the store alone beside them, uninstall ([below](#nix-services-vm-the-services-on-another-linux)) | 8 min 59 s, 7 min 39 s (11 December) |
 | `pod-layouts` | Two layouts of the pod for the machine, in a fresh Ubuntu 26.04: bchreg with the machine's Valkey on 10.89.88.1, btcreg's store alone beside a plain node of the machine, a reboot ([below](#pod-layouts-the-pods-redis-and-store-layouts)) | 3 min 6 s, the images prepared (11 December) |
 | `nixos-native` | The NixOS module of the flake: the store, its node and Valkey as services, in a machine of NixOS 26.11 ([below](#nixos-native-the-services-on-nixos)) | 1 min 6 s, the store built |
 | `nixos-pod` | The NixOS module of the pod, `nixosModules.pod`, in a machine of NixOS 26.11 ([below](#nixos-pod-the-pod-on-nixos)) | 1 min 19 s, the store built |
-| `repo-sign` | `packaging/repo` alone, on packages of a few bytes made in containers, with a throwaway key: the key refused without `--other-key`; a repository made of the packages of one target alone, without those of Fedora; the indexes and `install.sh` signed, each signature verified against the key's public half alone, refused after one byte of the script changed and by the published key; a script not stamped refused; a node package built again with other bytes left as published, a store package with other bytes refused ([packaging.md](packaging.md), "Publishing the script") | 1 min 58 s to 2 min 3 s |
+| `repo-sign` | `packaging/repo` alone, on packages of a few bytes made in containers, with a throwaway key: the key refused without `--other-key`; a repository made of the packages of one target alone, without those of Fedora; the indexes and `install.sh` signed, each signature verified against the key's public half alone, refused after one byte of the script changed and by the published key; a script not stamped refused; a pod package with other bytes refused ([packaging.md](packaging.md), "Publishing the script") | 1 min 58 s to 2 min 3 s |
 | `pod-package-vm ubuntu`, `debian`, `fedora` | The pod packages for real, through `containers/pod/setup`: install, reboot, upgrade, removal, a failed upgrade, uninstall ([below](#pod-package-vm-the-pod-packages)) | 5 min 3 s to 14 min 44 s each, the packages prepared |
 | `pod-package-vm forky`, `sid`, `stonking` | The short test of the pod packages: install, `/health`, uninstall | 6 min 7 s to 15 min 18 s each |
 | `pod-package-vm fedora44` | `setup`'s direct way, on a release that no package is built for | 35 min 12 s |
@@ -571,6 +575,74 @@ mistakes in the README, now fixed:
   networks). Bitcoin Cash Node's `bitcoin.conf` now names its own, with
   `bind=127.0.0.1:8434=onion`; a `bind` without `=onion` does not move
   it.
+
+### suite-vm: the suite with Stack on the latest systems
+
+The store keeps `stack.yaml`, and a developer on a current Fedora or Ubuntu
+builds and tests it with Stack against the libraries that his system
+packages. Before a release the whole suite therefore runs, with Stack, on
+the three systems that follow the distributions: the latest Fedora, the
+latest Ubuntu LTS and the latest regular Ubuntu. The three must pass
+before the release goes ahead (`before-tag/40-release-tests`, [release.d](../release.d/README.md)).
+They are local virtual machines of this computer, as host-vm's, not
+containers and not CI. In order (`scripts/release-tests.d/suite_vm.py`):
+
+1. **The source**, `git archive` of `HEAD`, made a repository with no
+   commit (`haskell-dev` needs one); `haskell-dev` of jprupp/tools from the
+   `PATH` of the host; and the pinned Stack, downloaded from the project
+   and checked against its SHA-256 (`STACK_VERSION` and `STACK_SHA256`
+   at the top of `suite_vm.py`, the one place that names it).
+2. **The libraries** of the build (`scripts/install-system-libraries.sh`:
+   RocksDB, libsecp256k1, zlib and GMP of the distribution, a C compiler)
+   and the distribution's Podman, with one container really run, as the
+   suite's are.
+3. **`haskell-dev test --release`**: the release build of the suite, every
+   test run, as on a developer's machine.
+
+The machine's disk is deleted at the end, unless `--keep`. The bases are
+the lines of the table `scripts/release-tests.d/suite-bases` (role, version,
+hash, URL of the cloud image, URL of its checksums): `fedora`, `ubuntu`
+(the LTS) and `ubuntu-latest`. The other tests that name those machines
+(`host-vm`, `pod-user`, `pod-system`) read the same table.
+
+#### The bases follow the distributions
+
+The table must not stay behind: after April 2027, when new versions of
+Fedora and Ubuntu are released, the tests move to them. The check
+`scripts/check-bases`, the hook `before-tag/12-bases-current`, runs first
+among the hooks, in seconds, so that a release stops before any machine
+is run. It asks Ubuntu's `meta-release` for the latest LTS and the latest
+regular release (only those whose date has passed) and Fedora's
+`releases.json` for the newest stable release (a beta is not one), and
+compares them with the table. A line that is behind stops the release,
+and the message says which line to change and to what. If the new release
+has no cloud image yet, it says so and gives no address. With no network,
+or a list that cannot be read, the check fails: it never passes in
+silence. `TESTS=off` skips it, with the tests that need it.
+
+To move to a new release: change the line as the message says, run
+`scripts/release-tests suite-vm ROLE` on it, and release. The parsing is
+tested on saved samples, with no network:
+`python3 scripts/release-tests.d/test_bases.py`; the hook, by
+`release.d/packages/test`.
+
+#### What was run
+
+On 11 December 2026, one after the other on this machine (24 cores; each
+machine 8 CPUs and 10 GB), with the pinned Stack 3.11.1, at the commit that
+brought `suite-vm` back: `haskell-dev test --release` passed on all three,
+1562 examples and no failure each time.
+
+| Base | Image | Whole run | Of which the suite |
+| --- | --- | --- | --- |
+| Ubuntu 26.04 LTS | `resolute/release` | 25 min 3 s | 23 min 13 s |
+| Fedora 45 | Fedora 45 cloud image | 20 min 37 s | 18 min 48 s |
+| Ubuntu 26.10 | `stonking/release` | 24 min 12 s | 20 min 22 s |
+
+Most of each run is the first build of GHC's package set in an empty Stack
+folder (GHC itself and about 190 packages); the tests take under two
+minutes. Ubuntu 26.10 spent 2 min 35 s on the machine because its image was
+not on this computer yet.
 
 ### pod-user and pod-system: the pod
 

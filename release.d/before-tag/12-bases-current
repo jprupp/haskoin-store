@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Before anything is built: are the bases of the Stack tests of the release
+# (scripts/release-tests.d/suite-bases) the latest Fedora, Ubuntu LTS and
+# regular Ubuntu? (release.d/packages/bases.)
+exec "$(dirname "$0")/../packages/bases"

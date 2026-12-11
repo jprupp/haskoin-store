@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Stand-in of scripts/check-bases for release.d/packages/test: the bases are
+# current unless the file $STANDIN/behind exists.
+if [ -e "$STANDIN/behind" ]; then
+  echo "check-bases: suite-bases line 11 (fedora): Fedora 45 is the table's, Fedora 46 is the newest" >&2
+  exit 1
+fi
+echo "check-bases: the table is current"

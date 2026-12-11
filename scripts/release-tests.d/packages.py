@@ -27,8 +27,8 @@ def targets_table(repo):
     rows = {}
     for line in (repo / "packaging/targets").read_text().splitlines():
         if line.strip() and not line.startswith("#"):
-            t, family, image, release, suite, suffix, nodes = line.split()
-            rows[t] = dict(family=family, image=image, release=release, suite=suite, suffix=suffix, nodes=nodes)
+            t, family, image, release, suite, suffix = line.split()
+            rows[t] = dict(family=family, image=image, release=release, suite=suite, suffix=suffix)
     return rows
 
 
@@ -58,13 +58,12 @@ class ThrowawayKey:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def tiny_packages(work, version, node_note=None, pod_note=""):
+def tiny_packages(work, version, pod_note=""):
     """A work folder of packaging/build, work/packages, holding packages of a
     few bytes of the version given (tiny-packages.sh): haskoin-store-pod-common
-    for the pod pool of the APT targets and for fedora45. With a node_note,
-    haskoin-bitcoin-core too, for trixie and fedora45; a note, of the node or
-    of the pod package, changes the bytes of the file and never its name."""
-    env = ["-e", f"POD_NOTE={pod_note}"] + ([] if node_note is None else ["-e", f"NODE_NOTE={node_note}"])
+    for the pod pool of the APT targets and for fedora45, and the empty folder
+    of trixie. A note changes the bytes of the file and never its name."""
+    env = ["-e", f"POD_NOTE={pod_note}"]
     out = work / "packages"
     out.mkdir(parents=True, exist_ok=True)
     for image, kind in (("docker.io/library/debian:trixie", "deb"), ("docker.io/library/fedora:45", "rpm")):
@@ -107,7 +106,7 @@ class RepoSign:
             self.run.mkdir(parents=True)
             self.key = ThrowawayKey()
             c = self.checks
-            c.run("packages of a few bytes, for trixie, the pod pool and fedora45", tiny_packages,
+            c.run("packages of a few bytes, for the pod pool and fedora45", tiny_packages,
                   self.run / "work", "9.9.9", "first")
             c.run("the key refused without --other-key, and taken with it", self.key_choice)
             c.run("packaging/repo --install-script, with --other-key", self.sign)
@@ -117,7 +116,6 @@ class RepoSign:
             c.run("one byte of install.sh changed: the signature fails", self.one_byte)
             c.run("another key (packaging/haskoin-store.asc): the signature fails", self.other_key)
             c.run("an install.sh not stamped is refused", self.not_stamped)
-            c.run("a node package built again with other bytes: the published file stays", self.node_again)
             c.run("a pod package with other bytes under a published name is refused", self.pod_changed)
         finally:
             if self.key:
@@ -158,7 +156,8 @@ class RepoSign:
     def debian_alone(self):
         """A work folder that holds one target, and not the last line of
         packaging/targets: packaging/repo once stopped there, without a word."""
-        shutil.copytree(self.run / "work/packages/trixie", self.run / "alone/packages/trixie")
+        for folder in ("trixie", "pod-apt"):
+            shutil.copytree(self.run / "work/packages" / folder, self.run / "alone/packages" / folder)
         done = self.packaging_repo("--other-key", "--out", str(self.run / "out-alone"), "--work",
                                    str(self.run / "alone"), "--url", "file:///repo")
         if done.returncode != 0:
@@ -197,29 +196,9 @@ class RepoSign:
         return {str(f.relative_to(out)): hashlib.sha256(f.read_bytes()).hexdigest()
                 for f in sorted(out.rglob("*")) if f.suffix in (".deb", ".rpm")}
 
-    def node_again(self):
-        before = self.published()
-        nodes = [name for name in before if "haskoin-bitcoin-core" in name]
-        if len(nodes) != 2:
-            raise RuntimeError(f"expected a node package for trixie and fedora45, found {nodes}")
-        # a second build: the node's packages new, and everything else the files published
-        again = tiny_packages(self.run / "again", "9.9.9", "second")
-        for f in (self.run / "work/packages").rglob("*"):
-            if f.is_file() and "haskoin-bitcoin-core" not in f.name:
-                shutil.copy2(f, again / "packages" / f.relative_to(self.run / "work/packages"))
-        done = self.packaging_repo("--other-key", "--out", str(self.run / "out"), "--work", str(again))
-        log(done.stdout + done.stderr)
-        if done.returncode != 0:
-            raise RuntimeError("packaging/repo refused a node package built again")
-        if self.published() != before:
-            raise RuntimeError("a published file changed")
-        for name in nodes:
-            if f"kept: {name} (a node package built again" not in done.stdout:
-                raise RuntimeError(f"no line that says {name} was kept as published")
-
     def pod_changed(self):
         before = self.published()
-        changed = tiny_packages(self.run / "changed", "9.9.9", "first", "other bytes")
+        changed = tiny_packages(self.run / "changed", "9.9.9", "other bytes")
         done = self.packaging_repo("--other-key", "--out", str(self.run / "out"), "--work", str(changed))
         if done.returncode == 0 or "published already, with other content" not in done.stderr:
             raise RuntimeError(f"a pod package with other bytes was not refused: {done.stdout}{done.stderr}")

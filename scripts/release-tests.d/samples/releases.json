@@ -1,0 +1,86 @@
+[
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Cloud/x86_64/images/Fedora-Cloud-Base-AmazonEC2-45-1.4.x86_64.raw.xz",
+  "variant": "Cloud",
+  "subvariant": "Cloud_Base"
+ },
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Cloud/x86_64/images/Fedora-Cloud-Base-Azure-45-1.4.x86_64.vhdfixed.xz",
+  "variant": "Cloud",
+  "subvariant": "Cloud_Base"
+ },
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Cloud/x86_64/images/Fedora-Cloud-Base-GCE-45-1.4.x86_64.tar.gz",
+  "variant": "Cloud",
+  "subvariant": "Cloud_Base"
+ },
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
+  "variant": "Cloud",
+  "subvariant": "Cloud_Base"
+ },
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Cloud/x86_64/images/Fedora-Cloud-Base-UEFI-UKI-45-1.4.x86_64.qcow2",
+  "variant": "Cloud",
+  "subvariant": "Cloud_Base_UKI"
+ },
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Cloud/x86_64/images/Fedora-Cloud-Base-Vagrant-VirtualBox-45-1.4.x86_64.vagrant.virtualbox.box",
+  "variant": "Cloud",
+  "subvariant": "Cloud_Base"
+ },
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Cloud/x86_64/images/Fedora-Cloud-Base-Vagrant-libvirt-45-1.4.x86_64.vagrant.libvirt.box",
+  "variant": "Cloud",
+  "subvariant": "Cloud_Base"
+ },
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Server/x86_64/images/Fedora-Server-Guest-Generic-45-1.4.x86_64.qcow2",
+  "variant": "Server",
+  "subvariant": "Server_KVM"
+ },
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Server/x86_64/iso/Fedora-Server-dvd-x86_64-45-1.4.iso",
+  "variant": "Server",
+  "subvariant": "Server"
+ },
+ {
+  "version": "45 Beta",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/test/45_Beta/Server/x86_64/iso/Fedora-Server-netinst-x86_64-45-1.4.iso",
+  "variant": "Server",
+  "subvariant": "Server"
+ },
+ {
+  "version": "45",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
+  "variant": "Cloud",
+  "subvariant": "Cloud_Base"
+ },
+ {
+  "version": "45",
+  "arch": "x86_64",
+  "link": "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Server/x86_64/images/Fedora-Server-Guest-Generic-45-1.4.x86_64.qcow2",
+  "variant": "Server",
+  "subvariant": "Server_KVM"
+ }
+]

@@ -50,7 +50,7 @@ VERSION = "9.9.9"
 # A secret key of Nix in its form, NAME:BASE64 of 64 bytes; its public half is the last 32
 NIX_SECRET = "test-1:" + base64.b64encode(bytes(range(64))).decode()
 TOOLS = ("qemu-system-x86_64", "qemu-img", "genisoimage", "ssh", "ssh-keygen", "stack", "nix")
-BEFORE = ("10-packages-ready", "30-packages-build", "40-release-tests")
+BEFORE = ("10-packages-ready", "12-bases-current", "30-packages-build", "40-release-tests")
 # The tests that the stand-in of scripts/release-tests names for all --list
 LISTED = ("pins", "host-vm ubuntu", "repo-sign", "pod-package-vm ubuntu")
 AFTER = ("10-packages-sign", "20-packages-upload", "30-install-script")
@@ -60,6 +60,7 @@ STAND_INS = {
     "scripts/publish-images": "publish-images",
     "packaging/build": "build",
     "scripts/publish-nix-cache": "publish-nix-cache",
+    "scripts/check-bases": "check-bases",
 }
 
 
@@ -97,13 +98,13 @@ class Hooks(unittest.TestCase):
         cls.addClassCleanup(cls.key.close)
         cls.other = ThrowawayKey()
         cls.addClassCleanup(cls.other.close)
-        cls.tiny = tiny_packages(pathlib.Path(cls.shared.name) / "tiny", VERSION, "node")
+        cls.tiny = tiny_packages(pathlib.Path(cls.shared.name) / "tiny", VERSION)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="haskoin-release-hook-")
         self.addCleanup(self.tmp.cleanup)
         self.root = root = pathlib.Path(self.tmp.name)
-        for name in ("server/nix", "site", "work", "state", "cache", "bin"):
+        for name in ("server/nix", "site", "work", "state", "bin"):
             (root / name).mkdir(parents=True)
         (root / f"tiny-{VERSION}").symlink_to(self.tiny)
         (root / "nix.secret").write_text(NIX_SECRET + "\n")
@@ -160,7 +161,6 @@ class Hooks(unittest.TestCase):
             "PACKAGES_SITE": str(self.root / "site"),
             "PACKAGES_REPO_KEY": str(self.key.file),
             "PACKAGES_NIX_KEY": str(self.root / "nix.secret"),
-            "PACKAGES_CACHE": str(self.root / "cache"),
             "TESTS": "all",
         }
         values.update(changed)
@@ -212,10 +212,21 @@ class Hooks(unittest.TestCase):
     def test_the_hooks_in_order(self):
         """The builds before the deep tests, which install what they built."""
         hooks = sorted(os.listdir(REPO / "release.d/before-tag"))
-        self.assertEqual(hooks, ["10-packages-ready", "15-pod-images", "20-website-ready", "30-packages-build",
-                                 "40-release-tests"])
+        self.assertEqual(hooks, ["10-packages-ready", "12-bases-current", "15-pod-images", "20-website-ready",
+                                 "30-packages-build", "40-release-tests"])
         self.assertEqual(sorted(os.listdir(REPO / "release.d/after-upload")),
                          ["05-pod-images", *AFTER, "50-website"])
+
+    def test_the_bases_of_the_stack_tests(self):
+        """Checked early, in seconds, and the release stops while a base is
+        behind; a release with no deep tests does not look."""
+        self.assertIn("current", self.ok(self.hook("before-tag", "12-bases-current")).stdout)
+        (self.root / "behind").write_text("")
+        stopped = self.hook("before-tag", "12-bases-current")
+        self.assertNotEqual(stopped.returncode, 0)
+        self.assertIn("Fedora 46 is the newest", stopped.stderr)
+        self.settings(TESTS="off")
+        self.assertIn("not checked", self.ok(self.hook("before-tag", "12-bases-current")).stdout)
 
     def test_the_pod_images(self):
         """Checked before the builds, pulled by them, tagged after the tests,
@@ -235,7 +246,6 @@ class Hooks(unittest.TestCase):
         build = calls[1]
         self.assertIn(f"--work {self.root / 'work/packages'}", build)
         self.assertIn(f"--release {VERSION}", build)
-        self.assertIn(f"--cache {self.root / 'cache'}", build)
         self.assertEqual(self.uploads(), [], "nothing is uploaded before the tag")
 
         # The upload stops at the Nix cache, its folder not writable, after
@@ -251,8 +261,7 @@ class Hooks(unittest.TestCase):
         self.ok(self.hook("after-upload", "30-install-script"))
 
         server = self.root / "server"
-        for path in ("debian/pool/trixie/main/h/haskoin-bitcoin-core/haskoin-bitcoin-core_27.0-1~debian13_amd64.deb",
-                     "debian/pool/pod/main/h/haskoin-store-pod-common/haskoin-store-pod-common_9.9.9-1_all.deb",
+        for path in ("debian/pool/pod/main/h/haskoin-store-pod-common/haskoin-store-pod-common_9.9.9-1_all.deb",
                      "debian/dists/trixie/InRelease", "debian/dists/stable/InRelease",
                      "fedora/45/x86_64/haskoin-store-pod-common-9.9.9-1.fc45.x86_64.rpm",
                      "fedora/45/x86_64/repodata/repomd.xml.asc", "keys/haskoin-store.asc", "keys/debian.sources",
@@ -356,7 +365,7 @@ class Hooks(unittest.TestCase):
         self.assertIn("is not a secret key of Nix", done.stderr)
 
     def test_a_site_without_a_package_of_the_server(self):
-        old = "debian/pool/trixie/main/h/haskoin-bitcoin-core/haskoin-bitcoin-core_26.0-1~debian13_amd64.deb"
+        old = "debian/pool/pod/main/h/haskoin-store-pod-common/haskoin-store-pod-common_9.9.8-1_all.deb"
         (self.root / "server" / old).parent.mkdir(parents=True)
         (self.root / "server" / old).write_bytes(b"an old package")
         done = self.run_script("release.d/packages/sign", "--check")

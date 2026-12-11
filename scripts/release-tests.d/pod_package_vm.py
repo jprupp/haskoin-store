@@ -2,8 +2,8 @@
 packages"), in a fresh virtual machine, with containers/pod/setup as the
 way in and out, on regtest (haskoin-store-pod-btcreg).
 
-The packages are built by the machinery (packaging/build --only
-haskoin-store-pod) in three revisions of one version, and published by
+The packages are built by the machinery (packaging/build
+--pod-images) in three revisions of one version, and published by
 packaging/repo, signed by a throwaway key, in a repository that the host
 serves to the machine:
 
@@ -145,7 +145,7 @@ def prepare(repo, work, targets, release=None):
             continue
         version = ["--release", release.version] if release else []
         subprocess.run([str(repo / "packaging/build"), "--work", str(work / f"build-{n}"), "--revision", str(n),
-                        *version, "--only", "haskoin-store-pod", "--pod-images", str(images.dirs[n]),
+                        *version, "--pod-images", str(images.dirs[n]),
                         "--pod-networks", NET, *targets], check=True)
     return images
 

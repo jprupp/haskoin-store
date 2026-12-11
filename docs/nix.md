@@ -944,7 +944,7 @@ The commits of haskoin-core, warpy, warpy-server and secp256k1-haskell
 are in `stack.yaml` and in `flake.nix` (and `flake.lock`); the versions
 and revisions of the
 extra-deps in `stack.yaml` and `flake.nix`; the versions of the nodes in
-`containers/test-images`, in `packaging/nodes/releases` and in the flake.
+`containers/test-images` and in the flake.
 `scripts/check-nix-pins` compares them, and exits 1 with a line for each
 difference:
 
@@ -959,8 +959,7 @@ difference:
 4. each revision of Hackage that `flake.nix` applies, against the hash
    of the `.cabal` in `stack.yaml.lock`;
 5. Bitcoin Core and Bitcoin Cash Node, against the tags of their test
-   images (`containers/test-images`) and the releases of the node packages
-   (`packaging/nodes/releases`).
+   images (`containers/test-images`).
 
 It needs `stack` and `nix`, and takes about 15 s. Run it after any change
 of a pin on either side: a new commit of haskoin-core, warpy,

@@ -160,7 +160,9 @@ Install the program alone: the static build of Nix, one file that runs on
 any Linux ([The static build](docs/nix.md#the-static-build)),
 or a build from source (steps 1 to 3 of
 [On the host](docs/installing.md#on-the-host-ubuntu-2604-or-fedora-45)).
-Then:
+The node is yours to procure: we build no DEB or RPM package of Bitcoin Core
+or Bitcoin Cash Node. We provide the nodes only in the pod packages and in
+the Nix flake. Then:
 
 ```sh
 haskoin-store

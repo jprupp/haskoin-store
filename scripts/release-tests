@@ -10,6 +10,7 @@ listed here, each test a sub-command that runs alone:
     scripts/release-tests list                 every test, what it proves, how long
     scripts/release-tests pins                 the pins of Nix and of Stack agree
     scripts/release-tests host-vm ubuntu       the install on the host of docs/installing.md, in a VM
+    scripts/release-tests suite-vm ubuntu      the whole suite with Stack, in a VM of the latest Fedora or Ubuntu
     scripts/release-tests pod-user fedora      the pod for one user, in a VM (scripts/pod-test)
     scripts/release-tests repo-sign            packaging/repo's signatures, install.sh's too, on tiny packages
     scripts/release-tests pod-package-vm ubuntu the pod packages, through containers/pod/setup, in a VM
@@ -87,6 +88,7 @@ from fleet_vm import FleetVm  # noqa: E402
 from host_vm import HostVm  # noqa: E402
 from packages import RepoSign, targets_table  # noqa: E402
 from pod_vm import PodVm  # noqa: E402
+from suite_vm import SuiteVm  # noqa: E402
 from pod_package_vm import DIRECT, PodPackageVm, prepare  # noqa: E402
 from pod_layouts_vm import PodLayoutsVm  # noqa: E402
 from cache_vm import CacheVm  # noqa: E402
@@ -108,7 +110,7 @@ class Test:
 TESTS = [
     Test("pins", "run", "15 s",
          "flake.nix and flake.lock pin the same libraries, Hackage versions and nodes as stack.yaml and "
-         "the tests' images and node packages (scripts/check-nix-pins)"),
+         "the tests' images (scripts/check-nix-pins)"),
     Test("mirror-model", "run", "5 min",
          "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "
          "(scripts/check-mirror.sh longer; needs ghc-9.12.4)"),
@@ -117,12 +119,19 @@ TESTS = [
          "store built with Stack, Valkey, both nodes and their units, on regtest; both stores follow "
          "and are healthy, and are back after a reboot"),
     Test("host-vm fedora", "run", "20 min", "the same on Fedora 45"),
+    Test("suite-vm fedora", "run", "21 min",
+         "the whole test suite with Stack (haskell-dev test --release, the pinned Stack of suite_vm.py) in a "
+         "fresh machine of the latest Fedora, against the libraries and the Podman of the distribution; "
+         "the machine is the line of scripts/release-tests.d/suite-bases, which scripts/check-bases keeps "
+         "current before a release"),
+    Test("suite-vm ubuntu", "run", "25 min", "the same on the latest Ubuntu LTS"),
+    Test("suite-vm ubuntu-latest", "run", "24 min", "the same on the latest regular Ubuntu"),
     Test("repo-sign", "run", "2 min",
          "packaging/repo alone, with a throwaway key, on packages of a few bytes made in containers: the "
          "key refused without --other-key; InRelease, repomd.xml and install.sh (--install-script) signed, "
          "each signature verified by gpgv against the key's public half alone; install.sh the stamped file "
          "byte for byte; its signature refused after one byte of it changed, and by the published key; a "
-         "script not stamped refused; a node package built again with other bytes left as published, a "
+         "script not stamped refused; a "
          "pod package with other bytes refused"),
     Test("pod-package-vm ubuntu", "run", "30 min",
          "the pod packages (docs/packaging.md, \"The pod packages\") in a fresh machine of Ubuntu 26.04, "
@@ -164,7 +173,7 @@ TESTS = [
          "three stores healthy behind nginx, the same answer from each, one stopped and every request "
          "still answered, back again, a stream and a WebSocket through nginx, then uninstalled with "
          "nothing left; needs what the pod needs"),
-    Test("fleet-vm", "run", "6 min once the store is built",
+    Test("fleet-vm", "run", "6 to 11 min, the store built",
          "docs/fleet.md, case 2, in two machines of Ubuntu 26.04 joined by a link: one node shared by "
          "a store beside it and one on the other machine, which reads the node's files over NFS 4.2; "
          "both follow as one fleet behind nginx, block files grow and appear, the node restarts "
@@ -213,6 +222,10 @@ ALL = [
     # one machine after the other: each builds the store, with 8 processors
     "host-vm ubuntu",
     "host-vm fedora",
+    # the whole suite with Stack on the three bases, one machine at a time
+    "suite-vm fedora",
+    "suite-vm ubuntu",
+    "suite-vm ubuntu-latest",
     "pod-user fedora",
     "pod-system ubuntu",
     "pod-layouts",
@@ -300,6 +313,11 @@ def cache_dir(args):
 
 def cmd_host_vm(args):
     run = HostVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory)
+    return run.main()
+
+
+def cmd_suite_vm(args):
+    run = SuiteVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory)
     return run.main()
 
 
@@ -442,6 +460,10 @@ def make_parser():
     q.add_argument("distro", choices=["ubuntu", "fedora"])
     vm_options(q)
     q.set_defaults(fn=cmd_host_vm)
+    q = sub.add_parser("suite-vm", help="the whole test suite with Stack in a fresh virtual machine")
+    q.add_argument("distro", choices=["fedora", "ubuntu", "ubuntu-latest"])
+    vm_options(q)
+    q.set_defaults(fn=cmd_suite_vm)
     for name, what in (("pod-user", "for one user"), ("pod-system", "for the machine")):
         q = sub.add_parser(name, help=f"the Podman pod {what}, in a fresh virtual machine")
         q.add_argument("distro", choices=["fedora", "debian", "ubuntu"])

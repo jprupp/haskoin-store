@@ -4,17 +4,14 @@
 # a real build (tiny_packages of packages.py). Run inside a container:
 #
 #   tiny-packages.sh deb    in Debian: haskoin-store-pod-common for the pod
-#                           pool, and haskoin-bitcoin-core for trixie
-#   tiny-packages.sh rpm    in Fedora: haskoin-store-pod-common and
-#                           haskoin-bitcoin-core for fedora45
+#                           pool, and the empty folder of trixie
+#   tiny-packages.sh rpm    in Fedora: haskoin-store-pod-common for fedora45
 #
 # The version is VERSION; the packages go to /out/TARGET, as in the work
-# folder of packaging/build. Two settings change what is inside a file and
+# folder of packaging/build. A setting changes what is inside a file and
 # never its name, as a build of the same version that is not reproducible
-# does: POD_NOTE (in haskoin-store-pod-common) and, when it is set, NODE_NOTE,
-# which also adds the package haskoin-bitcoin-core, of the version 27.0. Two runs
-# are not the same byte for byte, whatever the notes: the time of the build
-# is in the files.
+# does: POD_NOTE (in haskoin-store-pod-common). Two runs are not the same
+# byte for byte, whatever the note: the time of the build is in the files.
 set -eu
 
 POD_NOTE=${POD_NOTE:-}
@@ -57,15 +54,11 @@ rpm_package() {
 case $1 in
   deb)
     deb haskoin-store-pod-common "$VERSION-1" all pod-apt "$POD_NOTE"
-    if [ -n "${NODE_NOTE+x}" ]; then
-      deb haskoin-bitcoin-core "27.0-1~debian13" amd64 trixie "$NODE_NOTE"
-    fi
+    # the target's folder, with no package of its own, as packaging/build makes it
+    mkdir -p /out/trixie
     ;;
   rpm)
     rpm_package haskoin-store-pod-common "$VERSION" "$POD_NOTE"
-    if [ -n "${NODE_NOTE+x}" ]; then
-      rpm_package haskoin-bitcoin-core 27.0 "$NODE_NOTE"
-    fi
     ;;
   *) echo "usage: $0 deb|rpm" >&2; exit 2 ;;
 esac

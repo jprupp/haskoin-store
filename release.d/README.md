@@ -24,10 +24,11 @@ All the hooks, in the order in which they run:
 | Hook | What it does | How long |
 | --- | --- | --- |
 | `before-tag/10-packages-ready` | Sees that every step below can run: settings, keys, tools, the server | seconds |
+| `before-tag/12-bases-current` | Sees that the three bases of the Stack tests are the latest Fedora, Ubuntu LTS and regular Ubuntu: the release stops while a line of `suite-bases` is behind, and with no network | seconds |
 | `before-tag/15-pod-images` | Sees that the images of the pods, published before the release, are this commit's and served to anyone | seconds |
 | `before-tag/20-website-ready` | Sees that the page of the service can be brought up to date later | seconds |
-| `before-tag/30-packages-build` | The images of the pods pulled, the pod and node packages, the Nix cache, the stamped `install.sh` | under an hour, less when warm |
-| `before-tag/40-release-tests` | The deep tests, `scripts/release-tests`, on the packages just built | hours |
+| `before-tag/30-packages-build` | The images of the pods pulled, the pod packages, the Nix cache, the stamped `install.sh` | under an hour, less when warm |
+| `before-tag/40-release-tests` | The deep tests, `scripts/release-tests`, on the packages just built, among them the whole suite with Stack in the VMs of Fedora and of two Ubuntus (`suite-vm`): all must pass before the release goes ahead | hours |
 | `after-upload/05-pod-images` | The images of the pods tagged with the release's version | seconds |
 | `after-upload/10-packages-sign` | The signed repositories, with `install.sh` and its signature | a minute or two |
 | `after-upload/20-packages-upload` | The repositories and the Nix cache uploaded, then checked from the outside | minutes |
@@ -93,7 +94,6 @@ or skip a step unnoticed. Who releases without one of the steps says so, as
 | `PACKAGES_SITE` | The local folder of the repositories, the same at every release: it holds every package published so far |
 | `PACKAGES_REPO_KEY` | The armored secret key of the APT and DNF repositories, with no passphrase |
 | `PACKAGES_NIX_KEY` | The secret key of the Nix cache, as `nix key generate-secret` writes it |
-| `PACKAGES_CACHE` | The downloads of `packaging/build` (the archives of the nodes), kept between releases (default `~/.cache/haskoin-packages`) |
 
 A name that starts with `PACKAGES_`, `TESTS_` or `WEBSITE_` and is not in
 this table stops the hooks that read it: a misspelt setting is not taken
@@ -117,32 +117,51 @@ the maintainer to type at a release is done by plain scripts of
    `PACKAGES_SITE` holds every package file that the server holds, since
    the indexes are written again from that folder and would forget a
    package it lacks.
-2. **`build`** pulls the images of the pods (`scripts/publish-images pod-check --out`),
-   builds the pod and node packages (`packaging/build --release VERSION`), writes the
+2. **`bases`** (the hook `12-bases-current`, seconds) runs
+   `scripts/check-bases`, which asks Ubuntu (`changelogs.ubuntu.com/meta-release`:
+   the newest LTS and the newest regular release whose date has passed) and
+   Fedora (`fedoraproject.org/releases.json`: the newest stable release,
+   neither a beta nor rawhide), and stops the release when a line of
+   `scripts/release-tests.d/suite-bases` is behind. It says which line to
+   change and to what, and when the new release has no cloud image yet,
+   that it has none. With no network it fails, never passes. A release
+   with `TESTS=off` skips it.
+
+   **Moving to a new release** (Ubuntu's in April and October, Fedora's in
+   spring and autumn): change the line as the message says (version, URL of
+   the image, URL of its checksums), run `scripts/release-tests suite-vm
+   fedora` (or `ubuntu`, `ubuntu-latest`) once on the new line, and
+   release. When a new LTS comes, `ubuntu-lts` takes it and
+   `ubuntu-latest` the regular release after it. The other tests that
+   name these machines (`host-vm`, `pod-user`, `pod-system`) follow the
+   table too.
+3. **`build`** pulls the images of the pods (`scripts/publish-images pod-check --out`),
+   builds the pod packages (`packaging/build --release VERSION`), writes the
    Nix cache of what the release adds (`scripts/publish-nix-cache`, no
    upload), and stamps `install.sh` (`containers/pod/setup --stamp`), all
    into the release's work folder. Before the tag, `packaging/version`
    gives a pre-release (`3.0.0~DATE.COMMIT`); `--release` makes the
    packages carry the plain version of the release, and refuses one that
    is not `package.yaml`'s, or whose tag names another commit.
-3. **`tests`** runs the tests of `scripts/release-tests all`, which
+4. **`tests`** runs the tests of `scripts/release-tests all`, which
    `release-tests all --list` names, or the tests that `TESTS` names, each
    alone, as `release-tests --release VERSION WORK TEST`: the pod package
    tests install the packages that `build` left in the work folder, the
    files to be published, and build none again (without packages,
-   `PACKAGES=off`, they build their own, as by hand). Each that passes is
+   `PACKAGES=off`, they build their own, as by hand). Among them is the
+   whole suite with Stack, `suite-vm`, on the three bases of `suite-bases`
+   (the latest Fedora, Ubuntu LTS and regular Ubuntu), each in a VM of this
+   machine: a release does not go ahead unless all three passed. Each that passes is
    noted for the commit, under
    `~/.local/state/haskoin-store/release-tests/`, whatever ran it: a
    second run on the same commit, even `haskell-release --again`, repeats
    only the tests that did not pass. Under `all`, one that fails does not
    stop the others; in a list of `TESTS`, it stops the rest.
-4. **`sign`** runs `packaging/repo --install-script`: the release's
-   packages join `PACKAGES_SITE` (the node packages, built again at every
-   release with other bytes, keep the files already there), the indexes
-   are written again and
+5. **`sign`** runs `packaging/repo --install-script`: the release's
+   packages join `PACKAGES_SITE`, the indexes are written again and
    signed, and `install.sh` gets its detached signature, `install.sh.asc`,
    by the same key, which is read only inside the containers.
-5. **`upload`** sends with `rsync -a --chmod=D755,F644`, never
+6. **`upload`** sends with `rsync -a --chmod=D755,F644`, never
    `--delete`: the package files, then `dists/` and `repodata/`, then
    `keys/`; the Nix cache's `nar/`, then its `.narinfo` files, then
    `nix-cache-info`. Then it reads back from `PACKAGES_URL` each signed
@@ -150,7 +169,7 @@ the maintainer to type at a release is done by plain scripts of
    against `packaging/haskoin-store.asc`, asks for every package file of
    the release, and checks that each `.narinfo` of the release is served
    and signed under the name of the cache's key.
-6. **`install-script`** sends `install.sh` and `install.sh.asc` last, as
+7. **`install-script`** sends `install.sh` and `install.sh.asc` last, as
    they name what the repositories serve. Only rsync may reach the
    server, so they go in one rsync with `--delay-updates`: rsync writes
    both aside on the server and renames them into place together at the
