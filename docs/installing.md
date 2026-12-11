@@ -58,7 +58,7 @@ does, in order:
    unstable, Ubuntu 26.04 and 26.10, Fedora 45. The pod built here on
    any other Linux, an older release, or ARM (allowed, untested). On
    NixOS it installs nothing, and prints the lines of the system's
-   configuration that install the pod ([On NixOS](#on-nixos)).
+   configuration that install the services ([On NixOS](#on-nixos)).
 5. **It says what it will do**, and the room that the chain needs on
    the disk against the room there is ([Room on the
    disk](#room-on-the-disk)). Then it asks `Go on? [Y/n]`.
@@ -94,8 +94,9 @@ The script takes the first two ways, and the third when told
 | 1. [The pod package](#the-pod-package-debian-ubuntu-fedora): **the way on Debian, Ubuntu and Fedora** | The node, Valkey and the store, each in a container, as one package of the system, signed, which installs and runs the pod, and which the package manager upgrades with the rest of the system | Debian 13, testing or unstable, Ubuntu 26.04 or 26.10, or Fedora 45, on x86-64, and sudo |
 | 2. [The pod from a checkout](#the-pod-from-a-checkout): **the way on any other Linux** | The same pod as 1, built on your machine with Nix in a container; the script fetches the source of its release | Podman 5.4 or later, and git |
 | 3. [From a package](#from-a-package-debian-ubuntu-fedora): the native packages | The store, its node and Valkey from the same repositories, each a systemd service of the machine: for a fleet, or a layout of your own; one network | The releases of 1, and sudo |
-| 4. [On NixOS](#on-nixos): **the way on NixOS** | The same pod, as a module of the repository's flake, set up in the system's configuration | NixOS, with flakes |
-| 5. [On the host, with Stack](#on-the-host-ubuntu-2604-or-fedora-45) | The store built from source with Stack, the node from its official release, Valkey from the distribution, each a systemd service that you write | Ubuntu 26.04 or Fedora 45, sudo, and 20 minutes for the first build |
+| 4. [On NixOS](#on-nixos): **the way on NixOS** | The store, its node and Valkey as services of the machine, from a module of the repository's flake, set up in the system's configuration; the pod is an option there | NixOS, with flakes |
+| 5. [With Nix](#with-nix): **the way on a Linux with Nix** | The same services as 4, from the flake, installed by `nix/services` into a Nix profile; upgraded and removed by it | Nix with its daemon, systemd, and sudo |
+| 6. [On the host, with Stack](#on-the-host-ubuntu-2604-or-fedora-45) | The store built from source with Stack, the node from its official release, Valkey from the distribution, each a systemd service that you write | Ubuntu 26.04 or Fedora 45, sudo, and 20 minutes for the first build |
 
 The pod is the way for almost everyone:
 
@@ -585,37 +586,76 @@ and says what it kept.
 
 ## On NixOS
 
-On NixOS the pod for the whole machine is a module of the flake, which
-the system's configuration imports. Three lines give the pod that
-`install --system` gives elsewhere: the same image, the same containers
-and ports, a pod of root's Podman whose programs run as `haskoin-store`,
-and the service `haskoin-btc.service`:
+On NixOS the store, its node and Valkey are services of the machine,
+from a module of the flake that the system's configuration imports. Two
+lines give the network `btc`: the units `haskoin-btc-node`,
+`haskoin-btc-valkey` and `haskoin-btc-store`, grouped by
+`haskoin-btc.target`, run as the user `haskoin-store`, with their data
+in `/var/lib/haskoin-store/btc`:
 
 ```nix
 # in the modules of a flake's nixosConfigurations, with the input
 # haskoin-store.url = "github:jprupp/haskoin-store/v3.0.0";
 haskoin-store.nixosModules.default
-{ services.haskoin-store-pod.networks.btc = { }; }
+{ services.haskoin-store.networks.btc = { }; }
 ```
 
-`sudo nixos-rebuild switch` builds the image in the machine's own Nix
-store and starts the pod. An upgrade is `nix flake update haskoin-store`
-and a rebuild: the new image is loaded while the old pod runs, then the
-pod restarts on it. Removing the lines and rebuilding stops the pod and
-keeps its data in root's Podman's volumes. The installer refuses
-`--system` on NixOS. The module changes the settings of the machine's
-Nix only when asked: `services.haskoin-store-pod.binaryCache.enable =
-true;` adds the binary cache. [docs/nixos.md](nixos.md) has the
-options (a socket, your own Redis, drop-ins, the firewall, the cache), a
-configuration without flakes, and how it is made.
+`sudo nixos-rebuild switch` builds them in the machine's Nix store and
+starts them. An upgrade is `nix flake update haskoin-store` and a
+rebuild, which restarts what changed. Removing the lines and rebuilding
+stops the services and keeps the data. The same three layouts as the
+pod's are options: a Redis or Valkey elsewhere (`redis`), or the store
+alone with its node on another machine (`node.rpc`, `node.blocks`;
+[docs/fleet.md](fleet.md)). `services.haskoin-store.binaryCache.enable =
+true;` adds the project's binary cache to the machine's Nix.
+[docs/nixos.md](nixos.md) has the options, a configuration without
+flakes, and how it is made.
 
-The flake's outputs and the module exist for ARM (`aarch64-linux`) too.
+**The pod, as an option.** The pod of the other systems is the module
+`nixosModules.pod`, with `services.haskoin-store-pod.networks.btc = { };`:
+the same image and containers, in root's Podman
+([docs/nixos.md](nixos.md), "The pod, as an option"). Take one or the
+other for a network, never both: their ports and unit names are the
+same. The installer refuses `--system` on NixOS.
+
+The flake's outputs and the modules exist for ARM (`aarch64-linux`) too.
 ARM is allowed and **untested**: nothing of the store was built or run
 there, the binary cache holds x86-64 only, so an ARM machine compiles
 the store, its libraries and the nodes itself, and hashing is slower for
 want of an ARM path in haskoin-core's SHA-256
 ([docs/nix.md](nix.md), "Processors"). The APT and DNF packages
 are x86-64 only.
+
+## With Nix
+
+On a Linux that is not NixOS but has Nix (with its daemon, as the
+installers of Nix set it up) and systemd, `nix/services` in a checkout of
+the release installs the same services as the NixOS module, without a
+pod:
+
+```sh
+git clone --branch v3.0.0 https://github.com/jprupp/haskoin-store && cd haskoin-store
+sudo nix/services install btc                    # the node, Valkey and the store
+sudo nix/services install --redis-url redis://10.0.0.5:6379 bch          # a Valkey or Redis elsewhere
+sudo nix/services install --redis-url redis://10.0.0.5:6379 \
+  --node-rpc http://user:password@10.0.0.2:48332/ --node-blocks /mnt/node/blocks btctest4   # the store alone
+sudo nix/services upgrade --flake github:jprupp/haskoin-store/v3.0.1
+sudo nix/services uninstall btc                  # --data deletes its data too
+```
+
+It builds the store, the nodes and Valkey from the flake into the Nix
+profile `/nix/var/nix/profiles/haskoin-store`, downloading them from the
+project's binary cache, and writes the units, the user `haskoin-store`
+and its folders. The URLs, which may hold passwords, go into
+`/etc/haskoin-store/NETWORK/store.env`, readable by root alone. An
+upgrade sets the profile to the new release and restarts the services;
+the old one stays for a rollback. [docs/nixos.md](nixos.md), "Other
+Linux with Nix", says more.
+
+The pod built here stays available on such a machine:
+`containers/pod/install --host-nix` builds it with the machine's Nix
+([The pod from a checkout](#the-pod-from-a-checkout)). Take one or the
+other for a network.
 
 ## The pod from a checkout
 

@@ -1,7 +1,8 @@
-"""nixos-pod: the NixOS module of the flake, in a virtual machine of NixOS
-26.11 that NixOS's test framework makes from this machine's Nix
-(nixos-pod.nix, whose header says what it proves; nixos-pod.py is its
-script).
+"""nixos-native and nixos-pod: the two NixOS modules of the flake, the
+services of the machine (nixosModules.default) and the pod
+(nixosModules.pod), each in a virtual machine of NixOS 26.11 that NixOS's
+test framework makes from this machine's Nix (NAME.nix, whose header says
+what it proves; NAME.py is its script).
 
 The framework builds the machine, its two specialisations and their images
 with the machine's Nix, from the checkout as it is (the files that git
@@ -24,23 +25,31 @@ import time
 
 from checks import Checks, log
 
-EXPR = "(import ./scripts/release-tests.d/nixos-pod.nix { flake = builtins.getFlake (toString ./.); }).driver"
+EXPR = "(import ./scripts/release-tests.d/{}.nix {{ flake = builtins.getFlake (toString ./.); }}).driver"
+
+TITLES = {
+    "nixos-native": ("the NixOS module, in NixOS 26.11",
+                     "run: the services, a reboot, a Redis elsewhere, the store alone, the lines removed"),
+    "nixos-pod": ("the NixOS module of the pod, in NixOS 26.11",
+                  "run: the module's pod, a reboot, a new store, the lines removed"),
+}
 
 
 class NixosVm:
-    def __init__(self, repo, cache, keep, max_jobs):
+    def __init__(self, name, repo, cache, keep, max_jobs):
+        self.name = name
         self.repo = repo
         self.keep = keep
         self.max_jobs = max_jobs
-        self.run = cache / "runs" / f"nixos-pod-{time.strftime('%Y%m%d-%H%M%S')}"
-        self.checks = Checks("nixos-pod: the NixOS module, in NixOS 26.11")
+        self.run = cache / "runs" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+        self.checks = Checks(f"{name}: {TITLES[name][0]}")
 
     def main(self):
         c = self.checks
         self.run.mkdir(parents=True)
         try:
             c.run("build: the machine, its specialisations and the driver", self.build)
-            c.run("run: the module's pod, a reboot, a new store, the lines removed", self.drive)
+            c.run(TITLES[self.name][1], self.drive)
         finally:
             if self.keep:
                 log(f"kept: {self.run}")
@@ -52,7 +61,7 @@ class NixosVm:
     def build(self):
         subprocess.run(
             ["nix", "build", "--impure", "--max-jobs", str(self.max_jobs), "--cores", "8",
-             "--out-link", str(self.run / "driver"), "--expr", EXPR],
+             "--out-link", str(self.run / "driver"), "--expr", EXPR.format(self.name)],
             cwd=self.repo, check=True)
 
     def drive(self):

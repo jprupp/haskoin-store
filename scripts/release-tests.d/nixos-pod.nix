@@ -1,5 +1,5 @@
 # The test nixos-pod of scripts/release-tests (docs/testing.md): the
-# NixOS module of the flake (nix/nixos-module.nix) in a virtual machine of
+# NixOS module of the pod (nix/nixos-module.nix, nixosModules.pod) in a virtual machine of
 # NixOS 26.11, made and driven by NixOS's own test framework from the
 # machine's Nix. Not a check of the flake: nix flake check would build it.
 #
@@ -46,7 +46,7 @@ pkgs.testers.runNixOSTest {
   name = "haskoin-store-nixos-pod";
 
   nodes.machine = { lib, ... }: {
-    imports = [ flake.nixosModules.default ];
+    imports = [ flake.nixosModules.pod ];
 
     # the three lines of a user's configuration
     services.haskoin-store-pod.networks.btcreg = { };

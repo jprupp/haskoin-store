@@ -42,7 +42,7 @@ far as you need:
 | [bootstrap.md](bootstrap.md) | How does a new store get the whole chain from its node quickly, how does it know that it is right, and what does it need? |
 | [publishing.md](publishing.md) | What does `POST /transactions` do with a transaction? |
 | [containers.md](containers.md) | How are the images of the node, of Valkey and of the store in `containers/` pinned and built, how is the Podman pod of `containers/pod/` made and why, and which Redis does a store use? |
-| [nixos.md](nixos.md) | How does the pod run on NixOS, from a module of the flake, and how does the installer use the machine's own Nix? (`scripts/release-tests nixos-pod`) |
+| [nixos.md](nixos.md) | How do the store, its node and Valkey run on NixOS from a module of the flake, and on another Linux with Nix from `nix/services`? The pod there, as an option (`scripts/release-tests nixos-native`, `nixos-pod`) |
 | [nix.md](nix.md) | How does the flake build the store, both nodes and Valkey, the static store and the test suite, for developers? (`scripts/check-nix-pins`) |
 | [packaging.md](packaging.md) | How are the packages of Debian, Ubuntu and Fedora built, signed and published, what is in them, which rules of each system they follow, and how was Debian 13 tried? (`packaging/`) |
 | [testing.md](testing.md) | Which tests are there, from one spec to the virtual machines of a release, what does each prove, and how long does it take cold and warm? (`haskell-dev test`, `scripts/release-tests`) |
@@ -78,7 +78,7 @@ section of the home.
 | Installing: the script `install.sh`, its ways and options, each way by hand, upgrading and removing | [installing.md](installing.md) |
 | The packages of Debian, Ubuntu and Fedora, their repositories and their key | [packaging.md](packaging.md) |
 | The packages of Nix, the static build, `nix run .#test`, the pins of Nix and Stack | [nix.md](nix.md) |
-| The NixOS module of the pod, `install --host-nix`, `default.nix` | [nixos.md](nixos.md) |
+| The NixOS modules, `nix/services`, `install --host-nix`, `default.nix` | [nixos.md](nixos.md) |
 | Every way the repository is tested, the gate, CI, the tests before a release, and their times | [testing.md](testing.md) |
 | Settings, endpoints, the checks of `/health`, metrics, troubleshooting | the [README](../README.md) |
 

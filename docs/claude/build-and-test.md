@@ -78,6 +78,10 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   `install --units --system` in a Nix build: a new file that `install` reads
   must join `podFiles` in `flake.nix`, or the module's build fails. Prove it
   with `scripts/release-tests nixos-pod` (2 minutes once the store is built).
+- The services without a pod (`nix/native.nix`: the units of the NixOS
+  module `nix/nixos-native.nix`, `nixosModules.default`, and of the
+  package `haskoin-services` that `nix/services` installs elsewhere): prove
+  them with `scripts/release-tests nixos-native`.
 - A change of the pod packages (`packaging/pod/`), `install --image` or
   `containers/pod/setup`: `scripts/release-tests pod-package-prepare DIR all`
   first (15 minutes after a change to the README, which is in the image),

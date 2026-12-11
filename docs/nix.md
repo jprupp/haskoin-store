@@ -34,9 +34,10 @@ is not a way to install it.
 6. The packages of a release are in the project's binary cache, from
    which Nix downloads them rather than compile them ("The binary
    cache").
-7. `nixosModules.default` is the pod as a NixOS module, and
-   `default.nix` gives the flake's outputs to a Nix without flakes
-   ([nixos.md](nixos.md)).
+7. `nixosModules.default` runs the store, its node and Valkey as
+   services of NixOS, `nixosModules.pod` the pod, and `nix/services`
+   installs those services on another Linux with Nix; `default.nix` gives
+   the flake's outputs to a Nix without flakes ([nixos.md](nixos.md)).
 
 A developer needs Nix with flakes on: [nixos.org/download](https://nixos.org/download/)
 installs it. Where there is none, `nix/run` runs Nix in a Podman
@@ -77,7 +78,9 @@ a supported way to install: the pod and the builds of the README are.
 | `packages.bitcoin-cash-node` | Bitcoin Cash Node 29.2.0, built from source |
 | `packages.valkey` | nixpkgs' Valkey, built with systemd's notification |
 | `packages.pod-NETWORK` | The image of the pod of a network (`pod-btc` to `pod-bchreg`): the store, Valkey, the network's node and their files, a stream for `podman load` ([containers.md](containers.md), "The pod's image") |
-| `nixosModules.haskoin-store-pod` (`default`) | The pod as a NixOS module: the images above, built by `nixos-rebuild`, and the installer's units ([nixos.md](nixos.md)) |
+| `packages.haskoin-services` | The store, the nodes, Valkey, and the units and settings of every network, which `nix/services` installs into a Nix profile ([nixos.md](nixos.md), "Other Linux with Nix") |
+| `nixosModules.haskoin-store` (`default`) | The store, its node and Valkey as services of NixOS, from the units of `nix/native.nix` ([nixos.md](nixos.md)) |
+| `nixosModules.haskoin-store-pod` (`pod`) | The pod as a NixOS module: the images above, built by `nixos-rebuild`, and the installer's units ([nixos.md](nixos.md), "The pod, as an option") |
 | `apps.haskoin-store` (`default`) | `nix run .#haskoin-store -- --help` |
 | `packages.tests`, `apps.test` | The test program, built and not run, and `nix run .#test`, which runs the whole suite on the machine with its Podman ("Running the tests") |
 

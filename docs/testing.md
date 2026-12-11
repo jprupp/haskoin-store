@@ -468,7 +468,8 @@ the column says otherwise.
 | `fleet-pod` | The toy fleet of [examples/fleet-pod](../examples/fleet-pod/README.md) on regtest, on this machine ([below](#fleet-pod-the-toy-fleet)) | 107 s, the store built |
 | `fleet-vm` | [fleet.md](fleet.md), case 2: one node shared by two stores on two machines ([below](#fleet-vm-one-node-shared-by-two-machines)) | 5 min 25 s, the store built |
 | `pod-cache ubuntu` | A first install of the pod from a binary cache builds nothing that the cache holds; a cache that does not answer leaves the build to go on from source (also `fedora`, `debian`; [below](#pod-cache-the-binary-cache)) | not measured as a whole (the script estimates 25 min); the cache written in 25 s, the first install from it 110 s ([containers.md](containers.md), "The binary cache") |
-| `nixos-pod` | The NixOS module of the flake, in a machine of NixOS 26.11 ([below](#nixos-pod-the-pod-on-nixos)) | 1 min 19 s, the store built |
+| `nixos-native` | The NixOS module of the flake: the store, its node and Valkey as services, in a machine of NixOS 26.11 ([below](#nixos-native-the-services-on-nixos)) | 1 min 6 s, the store built |
+| `nixos-pod` | The NixOS module of the pod, `nixosModules.pod`, in a machine of NixOS 26.11 ([below](#nixos-pod-the-pod-on-nixos)) | 1 min 19 s, the store built |
 | `repo-sign` | `packaging/repo` alone, on packages of a few bytes made in containers, with a throwaway key: the key refused without `--other-key`; a repository made of the packages of one target alone, without those of Fedora; the indexes and `install.sh` signed, each signature verified against the key's public half alone, refused after one byte of the script changed and by the published key; a script not stamped refused; a node package built again with other bytes left as published, a store package with other bytes refused ([packaging.md](packaging.md), "Publishing the script") | 1 min 58 s to 2 min 3 s |
 | `pod-package-vm ubuntu`, `debian`, `fedora` | The pod packages for real, through `containers/pod/setup`: install, reboot, upgrade, removal, a failed upgrade, uninstall ([below](#pod-package-vm-the-pod-packages)) | 5 min 3 s to 14 min 44 s each, the packages prepared |
 | `pod-package-vm forky`, `sid`, `stonking` | The short test of the pod packages: install, `/health`, uninstall | 6 min 7 s to 15 min 18 s each |
@@ -705,6 +706,36 @@ The same machines, from the cloud image to a deleted disk
 
 [containers.md](containers.md), "The binary cache", gives the figures of
 its run.
+
+### nixos-native: the services on NixOS
+
+Made as `nixos-pod` below is, by NixOS's own test framework, from
+`scripts/release-tests.d/nixos-native.nix` and `nixos-native.py`: a
+machine of NixOS 26.11 with the flake's module `nixosModules.default` and
+the line `services.haskoin-store.networks.btcreg = { };`, and three
+specialisations, to switch to. In order:
+
+1. **The module gives the three services.** At the first boot the node,
+   Valkey and the store of Bitcoin's regtest start, under
+   `haskoin-btcreg.target`. 101 blocks mined with the node's client make
+   the store healthy, and a block more reaches it. All three run as
+   `haskoin-store`. What listens on TCP is the API, the node's RPC and its
+   peers' port, on the loopback alone; ZeroMQ and Valkey are Unix sockets.
+   The target stops and starts the three.
+2. **A reboot brings them back**, at the same height.
+3. **A Redis elsewhere** (the specialisation `redis`: a Valkey of
+   nixpkgs' own `services.redis` on port 6379, the network's
+   `redis = "redis://127.0.0.1:6379"`): the module's Valkey stops, and
+   the store, healthy, writes to the other.
+4. **The store alone** (the specialisation `alone`: a node of regtest run
+   by a unit of the test, the store given its RPC URL and blocks folder):
+   the module's node stops, and the store, from an empty database,
+   follows the other node to 105 blocks and is healthy.
+5. **The lines removed** (the specialisation `removed`): every unit of
+   the network stops and goes, and its data stays.
+
+Not tested by it: `nix/services` on another Linux, which installs the
+same units from the package `haskoin-services`.
 
 ### nixos-pod: the pod on NixOS
 

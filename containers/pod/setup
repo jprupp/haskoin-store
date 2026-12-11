@@ -1262,10 +1262,10 @@ main() {
   detect_machine
   if [ "$os_id" = nixos ]; then
     say "This is NixOS ($os_name): this script installs nothing here."
-    say "A pod of the machine is three lines of the system's configuration: the module"
-    say "nixosModules.default of the flake github:jprupp/haskoin-store, and"
-    say "  services.haskoin-store-pod.networks.${networks[0]:-btc} = { };"
-    say "then nixos-rebuild switch (docs/nixos.md of haskoin-store)."
+    say "The store, its node and Valkey are three lines of the system's configuration:"
+    say "the module nixosModules.default of the flake github:jprupp/haskoin-store, and"
+    say "  services.haskoin-store.networks.${networks[0]:-btc} = { };"
+    say "then nixos-rebuild switch (docs/nixos.md of haskoin-store; nixosModules.pod is the pod)."
     say "A pod for one user: containers/pod/install --host-nix ${networks[0]:-btc}, from a checkout."
     exit 1
   fi

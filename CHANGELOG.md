@@ -67,8 +67,21 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   node and Valkey where it looks by default. Valkey can be left out for a
   Redis of one's own (README, "Running in a Podman pod";
   [docs/containers.md](docs/containers.md)).
-- **The pod on NixOS, and with the machine's Nix.** The flake exports a
-  NixOS module (`nixosModules.default`): with
+- **On NixOS and with Nix, no pod by default.** The flake's NixOS module,
+  `nixosModules.default`, runs the store, its node and Valkey as services
+  of the machine: with `services.haskoin-store.networks.btc = { };`,
+  `nixos-rebuild` builds them and starts the units `haskoin-btc-node`,
+  `-valkey` and `-store` under `haskoin-btc.target`, as the user
+  `haskoin-store`, with the data in `/var/lib/haskoin-store/btc`; every
+  network can run at once. Options give the pod's three layouts (a Redis
+  elsewhere, or the store alone with its node elsewhere), the node's
+  settings, the store's environment and a file of secrets. On another
+  Linux with Nix, `nix/services install|upgrade|uninstall NETWORK`
+  installs the same units from the flake's package `haskoin-services`
+  into a Nix profile. `scripts/release-tests nixos-native` proves the
+  module ([docs/nixos.md](docs/nixos.md)).
+- **The pod on NixOS, as an option, and with the machine's Nix.** The
+  flake exports the pod as a NixOS module too (`nixosModules.pod`): with
   `services.haskoin-store-pod.networks.btc = { };`, `nixos-rebuild`
   builds the pod's image in the machine's own Nix store and runs the pod
   of `install --system`, from the installer's own units, in root's

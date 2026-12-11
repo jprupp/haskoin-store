@@ -3,7 +3,7 @@
 # inputs are the same, pinned the same.
 #
 #   nix-build -A packages.x86_64-linux.haskoin-store
-#   imports = [ (import /path/to/haskoin-store).nixosModules.default ];
+#   imports = [ (import /path/to/haskoin-store).nixosModules.default ];   # .pod for the pod
 (import (fetchTarball {
   # NixOS/flake-compat v1.1.0
   url = "https://github.com/NixOS/flake-compat/archive/ff81ac966bb2cae68946d5ed5fc4994f96d0ffec.tar.gz";

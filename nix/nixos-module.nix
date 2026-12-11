@@ -1,4 +1,4 @@
-# The pod of haskoin-store as a NixOS module: nixosModules.default of the
+# The pod of haskoin-store as a NixOS module: nixosModules.pod of the
 # flake (docs/nixos.md). On NixOS a service is declared in the system's
 # configuration, and nixos-rebuild puts it in place; containers/pod/install
 # cannot write units there. A few lines give the same pod as the installer

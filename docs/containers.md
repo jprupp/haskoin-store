@@ -286,8 +286,9 @@ rootless Podman: sub-ids, and pasta for the downloads.
 `--host-nix` builds with the machine's Nix instead, in its store, with
 the same settings less those that its daemon refuses from a user that it
 does not trust; the images are the same. On NixOS the pod for the
-machine is the flake's module, which builds the image in the machine's
-store too ([nixos.md](nixos.md)).
+machine is the flake's module `nixosModules.pod`, which builds the image
+in the machine's store too; the default there is no pod, the store, its
+node and Valkey as services of the machine ([nixos.md](nixos.md)).
 
 ### The binary cache
 

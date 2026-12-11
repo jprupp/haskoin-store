@@ -232,16 +232,28 @@
       # published on ghcr.io, where the tests pull them by digest.
       testImages = pkgs.callPackage ./nix/test-images.nix { inherit bitcoind bitcoin-cash-node; };
 
+      # The store, its node and Valkey as services of the machine, with no
+      # pod (nix/native.nix): read by the NixOS module (nix/nixos-native.nix)
+      # and, as one package, installed by nix/services on other systems.
+      native = import ./nix/native.nix { inherit (pkgs) lib; inherit settings; };
+      haskoin-services = pkgs.callPackage ./nix/services.nix {
+        inherit native haskoin-store;
+        inherit (settings) networks;
+        inherit (pkgs) valkey;
+        nodes = { btc = bitcoind; bch = bitcoin-cash-node; };
+      };
+
       app = program: description: {
         type = "app";
         inherit program;
         meta.description = description;
       };
     in {
-      # for the NixOS module
-      inherit mkPods haskoin-store;
+      # for the NixOS modules
+      inherit mkPods haskoin-store bitcoind bitcoin-cash-node native settings;
+      inherit (pkgs) valkey;
       packages = {
-        inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node;
+        inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node haskoin-services;
         inherit (pkgs) valkey;
         tests = tests.spec;
         default = haskoin-store;
@@ -267,7 +279,8 @@
       };
     });
 
-      # The pod as a NixOS module (nix/nixos-module.nix, docs/nixos.md): the
+      # The pod as a NixOS module (nix/nixos-module.nix, docs/nixos.md), an
+      # option beside the native module below: the
       # images above, built with this flake's nixpkgs for the machine's
       # system whatever the machine's own nixpkgs, so that their packages
       # are those of the binary cache; the installer's templates of units,
@@ -287,12 +300,23 @@
         };
         nixCache = ./containers/pod/nix-cache;
       };
+
+      # The way on NixOS: the store, its node and Valkey as services of the
+      # machine, with no pod (nix/nixos-native.nix, docs/nixos.md).
+      nativeModule = import ./nix/nixos-native.nix {
+        inherit systems;
+        forSystem = system: perSystem.${system};
+        nixCache = ./containers/pod/nix-cache;
+      };
     in {
       packages = lib.mapAttrs (_: s: s.packages) perSystem;
       apps = lib.mapAttrs (_: s: s.apps) perSystem;
       nixosModules = {
+        default = nativeModule;
+        haskoin-store = nativeModule;
+        # the pod, an option on NixOS
+        pod = nixosModule;
         haskoin-store-pod = nixosModule;
-        default = nixosModule;
       };
     };
 }

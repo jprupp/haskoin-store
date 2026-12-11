@@ -1,0 +1,321 @@
+#!/usr/bin/env bash
+# Installs haskoin-store on a Linux with Nix that is not NixOS, with no
+# pod: the store, its node and Valkey from the flake, as services of the
+# machine's systemd (docs/installing.md, "With Nix"; docs/nixos.md says
+# how they are made). Run as root, with sudo.
+#
+#   nix/services install [--flake REF] [--no-cache] [--redis-url URL]
+#                        [--node-rpc URL --node-blocks DIR] [--replace-old-database] NETWORK...
+#   nix/services upgrade [--flake REF] [--no-cache] [--replace-old-database]
+#   nix/services uninstall [--data] NETWORK...
+#   nix/services status
+#
+# NETWORK is a network of containers/pod/networks: btc, bch, btctest4,
+# bchtest4, btcreg or bchreg; each its own services, ports and data, so
+# that all can run at once.
+#
+#   install     builds the package haskoin-services of the flake (nix/services.nix)
+#               into the machine's profile /nix/var/nix/profiles/haskoin-store,
+#               copies the units of each network into /etc/systemd/system, makes
+#               the user haskoin-store and the folders /var/lib/haskoin-store/NET,
+#               and starts haskoin-NET.target. Run again, it changes the layout
+#               of the networks named, and keeps their data.
+#   upgrade     the profile to the flake given (or the same again), the units
+#               copied again, and every network installed restarted
+#   uninstall   stops the networks named and removes their units and settings;
+#               their data (/var/lib/haskoin-store/NET) only with --data. With
+#               the last network, the profile goes too, and the user stays.
+#   status      the networks installed, and the state of their units
+#
+#   --flake REF       the flake to install: the release's,
+#                     github:jprupp/haskoin-store/COMMIT, as containers/pod/setup
+#                     gives it; without it, the checkout that holds this script
+#   --no-cache        leave out the binary cache of the releases
+#                     (containers/pod/nix-cache), and compile what it holds
+#   --redis-url URL   a Redis or Valkey elsewhere; no Valkey runs here
+#   --node-rpc URL    the JSON-RPC URL of a node elsewhere, with its user and
+#                     password; no node runs here. Needs --node-blocks DIR, the
+#                     node's blocks folder as this machine sees it, readable by
+#                     the user haskoin-store (docs/fleet.md). The node must
+#                     publish its ZeroMQ messages where this machine reaches them
+#   --replace-old-database
+#                     the store may delete a database of an older version, which
+#                     no migration converts, and build it again from the node's
+#                     files; it stays until an install or upgrade without it
+#   --data            with uninstall: delete the networks' data too
+#
+# The two URLs, which may hold passwords, go into
+# /etc/haskoin-store/NET/store.env, readable by root alone, which the
+# store's unit reads; any variable of the README's "Configuration" may be
+# added there by hand, and stays through upgrades.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(dirname "$here")
+profile=/nix/var/nix/profiles/haskoin-store
+share=$profile/share/haskoin-store
+units_dir=/etc/systemd/system
+settings_dir=/etc/haskoin-store
+data_dir=/var/lib/haskoin-store
+networks_file=$repo/containers/pod/networks
+cache_file=$repo/containers/pod/nix-cache
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'nix/services: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  sed -n '7,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+# The networks of the table, its first column.
+known_networks() { awk '!/^#/ && NF { print $1 }' "$networks_file"; }
+
+# The networks installed: those whose target is in /etc/systemd/system.
+installed() {
+  local f
+  for f in "$units_dir"/haskoin-*.target; do
+    [ -e "$f" ] || continue
+    f=${f##*/haskoin-}
+    printf '%s\n' "${f%.target}"
+  done
+}
+
+find_nix() {
+  if command -v nix > /dev/null; then
+    nix=$(command -v nix)
+  elif [ -x /nix/var/nix/profiles/default/bin/nix ]; then
+    # where the installers of Nix put it, and where sudo does not look
+    nix=/nix/var/nix/profiles/default/bin/nix
+  else
+    die "no Nix on this machine: install Nix first, or use the pod (docs/installing.md)"
+  fi
+}
+
+# The settings of Nix for the build: flakes on, and the binary cache of the
+# releases unless --no-cache. Root, who runs this, is trusted by the daemon.
+nix_args() {
+  nix_flags=(--extra-experimental-features "nix-command flakes" --option fallback true)
+  if [ "$use_cache" = true ]; then
+    local url key
+    url=$(awk '$1 == "url" { print $2 }' "$cache_file")
+    key=$(awk '$1 == "key" { print $2 }' "$cache_file")
+    [ -n "$url" ] && [ -n "$key" ] || die "$cache_file has no url or key"
+    nix_flags+=(--option extra-substituters "$url" --option extra-trusted-public-keys "$key")
+  fi
+}
+
+# The profile, set to the package of the flake: one thing, which the units
+# name by the profile's path. Its earlier generations stay, for
+# `nix profile rollback --profile /nix/var/nix/profiles/haskoin-store`.
+build_profile() {
+  local system
+  system=$("$nix" "${nix_flags[@]}" eval --impure --raw --expr builtins.currentSystem)
+  say "Building haskoin-services of $flake for $system into $profile"
+  "$nix" "${nix_flags[@]}" build --profile "$profile" "$flake#packages.$system.haskoin-services"
+}
+
+# A variable of a network's store.env: set to a value, or removed (empty).
+set_env() {
+  local net=$1 name=$2 value=$3 file=$settings_dir/$1/store.env
+  install -d -m 755 "$settings_dir"
+  install -d -m 700 "$settings_dir/$net"
+  if [ ! -e "$file" ]; then
+    {
+      echo "# The settings of the store of $net, read by haskoin-$net-store.service after"
+      echo "# its own; any variable of haskoin-store's README, \"Configuration\"."
+      echo "# Readable by root alone: it may hold passwords (REDIS_URL, NODE_RPC)."
+    } > "$file"
+    chmod 600 "$file"
+  fi
+  sed -i "/^$name=/d" "$file"
+  if [ -n "$value" ]; then
+    printf '%s=%s\n' "$name" "$value" >> "$file"
+  fi
+}
+
+# The units of a network that the layout runs, copied from the profile;
+# those that it does not run, removed.
+copy_units() {
+  local net=$1 node=$2 valkey=$3 part
+  for part in node valkey; do
+    local want=$node
+    [ "$part" = valkey ] && want=$valkey
+    if [ "$want" = true ]; then
+      install -m 644 "$share/units/haskoin-$net-$part.service" "$units_dir/"
+    else
+      systemctl disable --now "haskoin-$net-$part.service" 2> /dev/null || true
+      rm -f "$units_dir/haskoin-$net-$part.service"
+    fi
+  done
+  install -m 644 "$share/units/haskoin-$net-store.service" "$share/units/haskoin-$net.target" "$units_dir/"
+  install -m 644 "$share/tmpfiles/$net.conf" "/etc/tmpfiles.d/haskoin-$net.conf"
+  if [ "$node" = true ]; then
+    install -m 644 "$share/tmpfiles/$net-node.conf" "/etc/tmpfiles.d/haskoin-$net-node.conf"
+  else
+    rm -f "/etc/tmpfiles.d/haskoin-$net-node.conf"
+  fi
+}
+
+# The units that a network has now: node and valkey, true or false.
+layout_of() {
+  [ -e "$units_dir/haskoin-$1-node.service" ] && node=true || node=false
+  [ -e "$units_dir/haskoin-$1-valkey.service" ] && valkey=true || valkey=false
+}
+
+enable_network() {
+  local net=$1 units=("haskoin-$1-store.service" "haskoin-$1.target")
+  [ -e "$units_dir/haskoin-$net-node.service" ] && units+=("haskoin-$net-node.service")
+  [ -e "$units_dir/haskoin-$net-valkey.service" ] && units+=("haskoin-$net-valkey.service")
+  systemctl enable "${units[@]}"
+  systemctl restart "haskoin-$net.target"
+}
+
+common_setup() {
+  install -m 644 "$share/sysusers.conf" /etc/sysusers.d/haskoin-store.conf
+  systemd-sysusers /etc/sysusers.d/haskoin-store.conf
+}
+
+refuse_here() {
+  [ "$(id -u)" = 0 ] || die "run it as root, with sudo"
+  command -v systemctl > /dev/null || die "systemd is needed"
+  if [ -e /etc/NIXOS ]; then
+    die "on NixOS, the module services.haskoin-store of the flake installs it (docs/nixos.md)"
+  fi
+}
+
+cmd_install() {
+  local redis="" rpc="" blocks="" net
+  local nets=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --flake) flake=${2:?--flake needs a REF}; shift 2 ;;
+      --no-cache) use_cache=false; shift ;;
+      --redis-url) redis=${2:?--redis-url needs a URL}; shift 2 ;;
+      --node-rpc) rpc=${2:?--node-rpc needs a URL}; shift 2 ;;
+      --node-blocks) blocks=${2:?--node-blocks needs a folder}; shift 2 ;;
+      --replace-old-database) replace=true; shift ;;
+      -*) usage ;;
+      *) nets+=("$1"); shift ;;
+    esac
+  done
+  [ ${#nets[@]} -gt 0 ] || usage
+  for net in "${nets[@]}"; do
+    known_networks | grep -qx "$net" || die "$net: no such network in containers/pod/networks"
+    # a pod of the same network has the same ports and names
+    for f in /etc/containers/systemd/haskoin-"$net".pod /usr/share/containers/systemd/haskoin-"$net".pod; do
+      [ -e "$f" ] && die "$net: a pod of it is installed ($f); uninstall it first"
+    done
+  done
+  if [ -n "$rpc" ] && [ -z "$blocks" ]; then die "--node-rpc needs --node-blocks"; fi
+  if [ -z "$rpc" ] && [ -n "$blocks" ]; then die "--node-blocks needs --node-rpc"; fi
+  local node=true valkey=true
+  [ -n "$rpc" ] && node=false
+  [ -n "$redis" ] && valkey=false
+  find_nix
+  nix_args
+  build_profile
+  common_setup
+  for net in "${nets[@]}"; do
+    copy_units "$net" "$node" "$valkey"
+    set_env "$net" REDIS_URL "$redis"
+    set_env "$net" NODE_RPC "$rpc"
+    set_env "$net" NODE_BLOCKS "$blocks"
+    set_env "$net" REPLACE_OLD_DATABASE "$([ "$replace" = true ] && echo true)"
+  done
+  systemctl daemon-reload
+  for net in "${nets[@]}"; do
+    systemd-tmpfiles --create "/etc/tmpfiles.d/haskoin-$net.conf"
+    [ "$node" = true ] && systemd-tmpfiles --create "/etc/tmpfiles.d/haskoin-$net-node.conf"
+    enable_network "$net"
+    say "haskoin-$net: started (systemctl status haskoin-$net.target; journalctl -u haskoin-$net-store)"
+  done
+}
+
+cmd_upgrade() {
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --flake) flake=${2:?--flake needs a REF}; shift 2 ;;
+      --no-cache) use_cache=false; shift ;;
+      --replace-old-database) replace=true; shift ;;
+      *) usage ;;
+    esac
+  done
+  local nets net node valkey
+  mapfile -t nets < <(installed)
+  [ ${#nets[@]} -gt 0 ] || die "no network is installed"
+  find_nix
+  nix_args
+  build_profile
+  common_setup
+  for net in "${nets[@]}"; do
+    layout_of "$net"
+    copy_units "$net" "$node" "$valkey"
+    set_env "$net" REPLACE_OLD_DATABASE "$([ "$replace" = true ] && echo true)"
+  done
+  systemctl daemon-reload
+  for net in "${nets[@]}"; do
+    systemd-tmpfiles --create /etc/tmpfiles.d/haskoin-"$net".conf
+    if [ -e "/etc/tmpfiles.d/haskoin-$net-node.conf" ]; then
+      systemd-tmpfiles --create "/etc/tmpfiles.d/haskoin-$net-node.conf"
+    fi
+    systemctl restart "haskoin-$net.target"
+    say "haskoin-$net: restarted on $(readlink -f "$profile")"
+  done
+}
+
+cmd_uninstall() {
+  local data=false net nets=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --data) data=true; shift ;;
+      -*) usage ;;
+      *) nets+=("$1"); shift ;;
+    esac
+  done
+  [ ${#nets[@]} -gt 0 ] || usage
+  for net in "${nets[@]}"; do
+    installed | grep -qx "$net" || { say "haskoin-$net: not installed"; continue; }
+    systemctl disable --now "haskoin-$net.target" "haskoin-$net-store.service" \
+      "haskoin-$net-node.service" "haskoin-$net-valkey.service" 2> /dev/null || true
+    rm -f "$units_dir/haskoin-$net".target "$units_dir/haskoin-$net"-{node,valkey,store}.service
+    rm -f "/etc/tmpfiles.d/haskoin-$net.conf" "/etc/tmpfiles.d/haskoin-$net-node.conf"
+    rm -rf "${settings_dir:?}/$net"
+    if [ "$data" = true ]; then
+      rm -rf "${data_dir:?}/$net"
+      say "haskoin-$net: removed, with its data"
+    else
+      say "haskoin-$net: removed; its data stays in $data_dir/$net"
+    fi
+  done
+  systemctl daemon-reload
+  if [ -z "$(installed)" ]; then
+    # the profile and its generations: Nix's next garbage collection
+    # deletes what they held
+    rm -f "$profile" "$profile"-*-link
+    rm -f /etc/sysusers.d/haskoin-store.conf
+    rmdir "$settings_dir" 2> /dev/null || true
+    say "no network left: the profile $profile removed; the user haskoin-store stays"
+  fi
+}
+
+cmd_status() {
+  local net
+  for net in $(installed); do
+    systemctl --no-pager list-units --all "haskoin-$net.target" "haskoin-$net-*.service"
+  done
+}
+
+flake="path:$repo"
+use_cache=true
+replace=false
+[ $# -gt 0 ] || usage
+command=$1
+shift
+case $command in
+  install) refuse_here; cmd_install "$@" ;;
+  upgrade) refuse_here; cmd_upgrade "$@" ;;
+  uninstall) refuse_here; cmd_uninstall "$@" ;;
+  status) cmd_status ;;
+  *) usage ;;
+esac

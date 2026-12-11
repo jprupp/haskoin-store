@@ -208,7 +208,8 @@ fi
 # NixOS writes its system units from its configuration: its pod for the
 # machine is the flake's module
 if [ "$system" = true ] && [ -e /etc/NIXOS ]; then
-  die "on NixOS, the pod for the machine is the module services.haskoin-store-pod of the flake (docs/nixos.md)"
+  die "on NixOS, the flake's module services.haskoin-store runs the store for the machine;" \
+    "nixosModules.pod, services.haskoin-store-pod, is the pod (docs/nixos.md)"
 fi
 set_mode "$system"
 

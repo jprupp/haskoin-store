@@ -21,7 +21,7 @@ let
   # The rows of the table, by the store's name of the network: chain,
   # flag and the node's peer port are what the files need; the ports of
   # the machine are the pod's, which the installer reads from the table
-  # and the NixOS module (nix/nixos-module.nix) from here.
+  # and the services of the machine (nix/native.nix) from here.
   rows = lib.filter (l: l != "" && !(lib.hasPrefix "#" l))
     (lib.splitString "\n" (builtins.readFile ../containers/pod/networks));
   row = l:
@@ -170,11 +170,19 @@ let
   storeSettings = n: { NET = n.name; };
 in
 {
-  networks = lib.mapAttrs (_: n: n // { inherit (chains.${n.chain}) node; }) networks;
+  networks = lib.mapAttrs (_: n: n // { inherit (chains.${n.chain}) node topics; }) networks;
 
   # The files of a network, each a file of the Nix store, and the store's
   # environment as a list of NAME=value, as an image's configuration has it.
   nodeConf = n: nodeFormat.generate "haskoin-${n.name}-bitcoin.conf" (nodeSettings n);
   valkeyConf = valkeyFormat.generate "haskoin-valkey.conf" valkeySettings;
+
+  # The same files with options changed or added, for the services of
+  # the machine that nix/native.nix describes, where several networks
+  # share one machine and its ports: `extra` goes into the network's
+  # section of bitcoin.conf, over what is there, and into valkey.conf.
+  nodeConfWith = n: extra: nodeFormat.generate "haskoin-${n.name}-bitcoin.conf"
+    (let s = nodeSettings n; in s // { sections = lib.mapAttrs (_: v: v // extra) s.sections; });
+  valkeyConfWith = extra: valkeyFormat.generate "haskoin-valkey.conf" (valkeySettings // extra);
   storeEnv = n: lib.mapAttrsToList (k: v: "${k}=${v}") (storeSettings n);
 }
