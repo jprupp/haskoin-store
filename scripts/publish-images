@@ -94,6 +94,18 @@ for p in nix skopeo gh jq git; do
   command -v "$p" > /dev/null || die "$p is not installed"
 done
 
+# The images build with the inputs of flake.nix, the tests with the pins of
+# stack.yaml: each commit that flake.nix takes from GitHub must be the one
+# stack.yaml pins, or the images hold other code than the tested one.
+pins_agree() {
+  local input commit
+  while read -r input commit; do
+    grep -q "commit: $commit\$" "$here/stack.yaml" ||
+      die "flake.nix takes $input at $commit, which stack.yaml does not pin: make them agree"
+  done < <(sed -n 's|.*url = "github:jprupp/\([^/]*\)/\([0-9a-f]\{40\}\)".*|\1 \2|p' "$here/flake.nix")
+}
+case $mode in pod | test) pins_agree ;; esac
+
 # login: the token of gh in the file $auth, for skopeo, removed at the end
 login() {
   auth=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/publish-images.XXXXXX")
