@@ -44,9 +44,7 @@ extra-deps:
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
-  # This commit is on its branch block-limits, which takes warpy's bound of
-  # 64 GiB on an answer.
-  - git: https://github.com/jprupp/haskoin-core.git
+  - github: jprupp/haskoin-core
     commit: acbfe0c9c579a456c70c11007b51bdfcfac99aeb
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
