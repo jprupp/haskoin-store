@@ -254,8 +254,16 @@ project with `scripts/publish-nix-cache` and upload it
 lacks: the store (`packages.haskoin-store`, at `-O2`), both nodes
 (`packages.bitcoind`, `packages.bitcoin-cash-node`), the small files of
 the images, and the files that cabal2nix writes as Nix reads the flake.
+It holds what their build used and cache.nixos.org lacks too: the
+Haskell libraries that the flake builds itself, at `-O2` (those of its
+overlay, and those of nixpkgs built again because they depend on one of
+them, such as warp and tls), and the sources downloaded for them. A
+`nix build .#haskoin-store` from the checkout of a release then
+compiles nothing; from a later commit, only the store and the libraries
+that the commit changed.
 Valkey and everything else of nixpkgs come from cache.nixos.org. The
-store at `-O1`, the test program and the static build are not in it.
+store at `-O1` (its libraries are nixpkgs' own, at `-O1`), the test
+program and the static build are not in it.
 
 A developer's Nix uses it when told of it. With the machine's Nix, in
 `/etc/nix/nix.conf` (the daemon of a multi-user install takes a new

@@ -42,7 +42,13 @@
 #   2. Takes the closure of the six images, with the outputs of the imports
 #      from derivations that the evaluation of the flake builds (the .nix
 #      files that cabal2nix writes for the Haskell packages of the flake),
-#      so that an install from the cache builds nothing at all.
+#      so that an install from the cache builds nothing at all; and what
+#      their build used that this volume holds: the libraries of the
+#      overlay of flake.nix at -O2 and those that nixpkgs has but that are
+#      built again because they depend on one of them (warp, tls...), with
+#      the sources that were downloaded for them. A developer who builds
+#      the store of a release from its checkout (nix build .#haskoin-store)
+#      then compiles only the store, not some fifty libraries.
 #   3. Asks cache.nixos.org which of those paths it serves, and keeps the
 #      others: the store, its Haskell libraries, the nodes, the images'
 #      small files. Asking is exact; the signatures of the paths would not
@@ -71,7 +77,7 @@ usage() {
 # source at /src, the key at /run/cache-key, the folder of the cache at
 # /out.
 in_builder() {
-  local net drv path info url dir installables=() roots=() closure=() ours=() dropped=() pub count
+  local net drv path info url dir installables=() roots=() drvs=() inputs=() closure=() ours=() dropped=() pub count
   for net in "$@"; do
     installables+=("path:/src#pod-$net")
   done
@@ -91,6 +97,12 @@ in_builder() {
     roots+=("$(nix-store --query --outputs "${drv%^out}")")
   done < <(grep -o "built '/nix/store/[^']*\.drv^out' during evaluation" /tmp/build.log | cut -d "'" -f 2 | sort -u)
   echo "$((${#roots[@]} - $#)) imports from derivations"
+  # what the builds of the images used: the outputs in this volume of the
+  # derivations of their build (not the .drv files themselves)
+  mapfile -t drvs < <(nix path-info --derivation --no-eval-cache "${installables[@]}")
+  mapfile -t inputs < <(nix-store --query --requisites --include-outputs "${drvs[@]}" | grep -v '\.drv$')
+  echo "${#inputs[@]} paths used by their builds"
+  roots+=("${inputs[@]}")
   mapfile -t closure < <(nix-store --query --requisites "${roots[@]}" | sort -u)
   # 3. What cache.nixos.org does not serve, and what it does.
   mapfile -t ours < <(nix-store --store https://cache.nixos.org --check-validity --print-invalid "${closure[@]}")

@@ -504,6 +504,10 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   that key, so the server need not be trusted, and compiles what the
   cache lacks or when it does not answer (`fallback`), so the cache never
   stops an install; `--no-cache` compiles everything, most of an hour.
+  The cache holds the Haskell libraries that the flake compiles itself
+  too (its overlay at `-O2`, and nixpkgs' libraries built again on top of
+  it), so a developer's `nix build .#haskoin-store` from a release's
+  checkout downloads them rather than compiling some fifty of them.
   `scripts/publish-nix-cache --key FILE --out DIR` writes that cache at a
   release: it builds the six images in the installer's own builder, and
   writes, signed, the paths of their closure that cache.nixos.org does

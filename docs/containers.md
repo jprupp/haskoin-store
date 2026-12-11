@@ -380,7 +380,10 @@ scripts/publish-nix-cache --key /path/to/secret-key --out ~/haskoin-cache
 
 It builds the images of all six networks (the same build as the
 installer's, so seconds where the volume `haskoin-nix` already holds
-them), takes their closure and the cabal2nix files, asks cache.nixos.org
+them), takes their closure and the cabal2nix files, and what their build
+used that the volume holds (the Haskell libraries that the flake
+compiles, and their sources: a developer's build of the store from a
+release's checkout then compiles nothing else), asks cache.nixos.org
 which of those paths it serves (`nix-store --check-validity` against it:
 exact, where the signatures of the paths would not be, since a path that
 the build compiled has none even if cache.nixos.org serves it), writes
