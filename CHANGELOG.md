@@ -75,7 +75,9 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   of a checkout, a pod package's, and `install.sh` (which asks on a
   terminal) take the same options; passwords come from files and go into a
   file of mode 600 beside the units, never into a unit or onto a command
-  line. Every install and upgrade keeps the layout that it finds, and
+  line; a password may hold any character, which goes percent-escaped into
+  the URL (the store decodes the escapes of `REDIS_URL`'s user and password,
+  as of `NODE_RPC`'s). Every install and upgrade keeps the layout that it finds, and
   `--full` brings back the full pod ([docs/installing.md](docs/installing.md),
   "The three layouts of a pod").
 - **On NixOS and with Nix, no pod by default.** The flake's NixOS module,

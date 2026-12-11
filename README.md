@@ -1169,7 +1169,7 @@ store again. Store 2 had an option for 29 of them; the CHANGELOG
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password, `unix:PATH` for a Redis on a Unix socket. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start ([docs/containers.md](docs/containers.md#which-redis-the-users-or-the-machines)) |
+| `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password (its characters other than letters, digits and `-._~` percent-escaped, `@` as `%40`), `unix:PATH` for a Redis on a Unix socket. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start ([docs/containers.md](docs/containers.md#which-redis-the-users-or-the-machines)) |
 | `--redis-max-xpub-mb` | `REDIS_MAX_XPUB_MB` | `2048` | Memory of Redis that the xpub cache may take, in megabytes, at least 1, as the store estimates it; evicted past it, by cost to index again and by use, as past its 10,000 entries |
 
 Redis is how stores agree, and every store is a member of a fleet, even a

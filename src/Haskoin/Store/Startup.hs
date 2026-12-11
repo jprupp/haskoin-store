@@ -82,6 +82,7 @@ import Control.Exception
     try,
   )
 import Data.ByteString.Char8 qualified as C
+import Data.Char (chr, digitToInt, isHexDigit)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe)
@@ -135,6 +136,13 @@ redisHint =
 -- and hedis sends @AUTH PASSWORD@, as @redis-cli -a@ does. Found with the
 -- Valkey of Ubuntu 26.04 (docs\/fleet.md).
 --
+-- The user and the password may hold percent escapes, as in any URL: a
+-- password with characters that a URL cannot hold as they are (@\@@, @:@,
+-- @\/@, @%@ and the like) is written @%40@ and so on, and decoded here, as
+-- @redis-cli -u@ and the clients of other languages decode it. hedis
+-- leaves them as written. An escape that is not two hexadecimal digits is
+-- refused.
+--
 -- A socket takes no password and no database in the URL: a Redis that
 -- listens on a socket is one of the machine, which its permissions guard.
 -- The tests reach theirs that way, so that tests that run at once each have
@@ -145,11 +153,21 @@ redisConnectInfo = \case
   'u' : 'n' : 'i' : 'x' : ':' : path
     | null path -> Left "a Unix socket needs a path"
     | otherwise -> Right R.defaultConnectInfo {R.connectAddr = R.ConnectAddrUnixSocket path}
-  url -> noEmptyUser <$> R.parseConnectInfo url
+  url -> unescaped . noEmptyUser =<< R.parseConnectInfo url
   where
     noEmptyUser info
       | info.connectUsername == Just "" = info {R.connectUsername = Nothing}
       | otherwise = info
+    unescaped info = do
+      auth <- traverse unescape info.connectAuth
+      user <- traverse unescape info.connectUsername
+      return info {R.connectAuth = auth, R.connectUsername = user}
+    unescape = fmap C.pack . go . C.unpack
+    go = \case
+      [] -> Right []
+      '%' : a : b : more | isHexDigit a, isHexDigit b -> (chr (16 * digitToInt a + digitToInt b) :) <$> go more
+      '%' : _ -> Left "a percent escape of the user or the password of the Redis URL is not two hexadecimal digits"
+      c : more -> (c :) <$> go more
 
 -- | A URL of Redis as a message may show it: the password replaced by
 -- @***@ (all of what is before the \@ when it names no user). A message

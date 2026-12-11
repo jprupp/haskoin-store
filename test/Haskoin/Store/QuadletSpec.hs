@@ -341,14 +341,14 @@ spec = beforeAll installed $ do
         concatMap words (values "Unit" "Wants" store) `shouldBe` [valkey <> ".service"]
         requiring store `shouldBe` [podName p <> "-node.service"]
   describe "The three layouts (install --redis, --node-rpc)" $ do
-    it "leaves Valkey out for --redis, and gives the store the URL with its password in secrets.env alone" $ \_ ->
+    it "leaves Valkey out for --redis, and gives the store its URL, the password escaped, in secrets.env" $ \_ ->
       forM_ [[], ["--system"]] $ \target ->
         withLayout (\tmp -> target <> redisElsewhere tmp) "btc" $ \(dir, fs) -> do
           let store = effective fs "btc" "haskoin-btc-store.container"
           skipped fs "btc" `shouldBe` ["haskoin-btc-valkey.container"]
           values "Container" "EnvironmentFile" store
             `shouldBe` [dir </> "haskoin-btc-store.container.d/secrets.env"]
-          secrets fs `shouldBe` ["REDIS_URL=redis://:s3cret-redis@valkey.lan:6379"]
+          secrets fs `shouldBe` ["REDIS_URL=redis://:s3cret%2Fr%40dis%20%25@valkey.lan:6379"]
           mode <- fileMode (dir </> "haskoin-btc-store.container.d/secrets.env")
           mode `shouldBe` "600"
           -- the pod is the full one's but for Valkey
@@ -370,7 +370,7 @@ spec = beforeAll installed $ do
                        ]
           values "Container" "Environment" store `shouldBe` ["NODE_BLOCKS=/home/haskoin/node-blocks"]
           secrets fs
-            `shouldBe` [ "REDIS_URL=redis://:s3cret-redis@valkey.lan:6379",
+            `shouldBe` [ "REDIS_URL=redis://:s3cret%2Fr%40dis%20%25@valkey.lan:6379",
                          "NODE_RPC=http://alice:p%40ss%2Fw%3Ard@node.lan:8332/"
                        ]
           noPasswords fs
@@ -565,7 +565,7 @@ installUnits dir args = do
 -- node's blocks folder) choose: the folder of the units, and the units.
 withLayout :: (FilePath -> [String]) -> String -> ((FilePath, [(FilePath, String)]) -> IO a) -> IO a
 withLayout flags net act = withSystemTempDirectory "layout" $ \tmp -> do
-  writeFile (tmp </> "redis.pw") "s3cret-redis\n"
+  writeFile (tmp </> "redis.pw") "s3cret/r@dis %\n"
   writeFile (tmp </> "rpc.pw") "alice:p@ss/w:rd\n"
   createDirectory (tmp </> "blocks")
   let dir = tmp </> "units"

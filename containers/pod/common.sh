@@ -413,8 +413,9 @@ read_secret() {
 }
 
 # Text with percent escapes for all but the characters that a URL leaves
-# as they are: a user and a password of the node, which the store reads
-# with its escapes (Haskoin.Store.Node.Rpc.parseRpcUrl).
+# as they are: a user and a password of the node or of Redis, which the
+# store reads with its escapes (Haskoin.Store.Node.Rpc.parseRpcUrl,
+# Haskoin.Store.Startup.redisConnectInfo).
 percent_escaped() {
   local LC_ALL=C s=$1 i c out=""
   for ((i = 0; i < ${#s}; i++)); do
@@ -438,12 +439,15 @@ secrets() {
   url=$redis_url
   if [ -n "$redis_auth" ]; then
     auth=$(read_secret "$redis_auth" --redis-auth)
-    [[ $auth =~ ^([A-Za-z0-9._~-]*:)?[A-Za-z0-9._~-]+$ ]] \
-      || die "--redis-auth: a password (or USER:PASSWORD) of letters, digits and - . _ ~ alone, which a URL" \
-        "of Redis takes as they are"
+    # PASSWORD, or USER:PASSWORD (:PASSWORD for a password with a colon),
+    # each percent-escaped in the URL, which the store decodes
+    # (Haskoin.Store.Startup.redisConnectInfo)
     [[ $auth == *:* ]] || auth=:$auth
+    user=${auth%%:*}
+    pass=${auth#*:}
+    [ -n "$pass" ] || die "--redis-auth: the file holds no password"
     rest=${redis_url#*://}
-    url=${redis_url%%://*}://$auth@$rest
+    url=${redis_url%%://*}://$(percent_escaped "$user"):$(percent_escaped "$pass")@$rest
   fi
   echo "REDIS_URL=$url"
   if [ "$layout" = store ]; then

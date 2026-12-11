@@ -69,6 +69,13 @@ urlSpec =
     it "keeps a user that the URL names" $ do
       let info = either error id (redisConnectInfo "redis://store:secret@valkey.example:6379")
       (info.connectAuth, info.connectUsername) `shouldBe` (Just "secret", Just "store")
+    it "decodes the percent escapes of a password and a user, and refuses a broken escape" $ do
+      let info = either error id (redisConnectInfo "redis://st%3Aore:p%40ss%2Fw%3Ard%25%20x@valkey.example:6379")
+      (info.connectAuth, info.connectUsername) `shouldBe` (Just "p@ss/w:rd% x", Just "st:ore")
+      let plain = either error id (redisConnectInfo "redis://:abc-._~@valkey.example:6379")
+      plain.connectAuth `shouldBe` Just "abc-._~"
+      redisConnectInfo "redis://:pw%4@valkey.example:6379" `shouldSatisfy` isLeft
+      redisConnectInfo "redis://:pw%zz@valkey.example:6379" `shouldSatisfy` isLeft
     it "shows no password in a message" $ do
       shownRedisUrl "redis://:secret@10.0.0.1:6379/1" `shouldBe` "redis://:***@10.0.0.1:6379/1"
       shownRedisUrl "redis://store:secret@10.0.0.1:6379" `shouldBe` "redis://store:***@10.0.0.1:6379"
