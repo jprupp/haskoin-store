@@ -91,9 +91,11 @@ others) are in [README.md](README.md).
 - **Counters** next to the tip: how many times the tip moved
   (`fleet:moves`), how many times the pool was restarted
   (`fleet:restarts`), how many moves abandoned blocks
-  (`fleet:reorganisations`), and how many of those the keeper's mirror
-  has made up for (`fleet:restored`, under its tenure; `restoring` of
-  `/health`, [mempool-mirror.md](mempool-mirror.md#after-a-reorganisation)).
+  (`fleet:reorganisations`), and how many of the moves and of the
+  restarts the keeper's mirror has made up for (`fleet:restored`,
+  `fleet:refilled`, under its tenure). `/health` reads them when it
+  answers: `restoring` and `rebuilding`
+  ([mempool-mirror.md](mempool-mirror.md#after-a-reorganisation)).
 - **A stream of events** (`fleet:events`): what entered, what left, which
   blocks the tip went through, written in the step that publishes them.
 - **The keeping**: the keeper's tenure (`fleet:tenure`,
@@ -365,7 +367,9 @@ at once. What a request sees then, in order:
    of the lease until it is in sync (`refilling` of the keeper's status in
    `fleet:says`), and every store's check `fleet` of `/health` says
    `"rebuilding": true` and is degraded meanwhile, without failing. A
-   restart says the same.
+   restart says the same. Every store also says it from the loss itself,
+   with no lag: `fleet:refilled` went with the data, and `/health`
+   reads it when it answers.
 
 So between the first move and the end of the reading, a store answers
 the chain at the tip with part of the pool, as after the first start of

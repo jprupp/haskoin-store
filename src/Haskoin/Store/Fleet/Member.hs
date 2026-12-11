@@ -63,8 +63,7 @@ module Haskoin.Store.Fleet.Member
     newMember,
     noteBest,
     memberKeeping,
-    memberRestoring,
-    noteRestored,
+    memberShortfall,
     keeperTarget,
     memberAwaiting,
     setHealthy,
@@ -394,11 +393,6 @@ data Member = Member
     metrics :: !(Maybe CacheMetrics),
     -- | the count of restarts of the pool at the last turn (@noteRestarts@)
     restarts :: !(TVar (Maybe Integer)),
-    -- | how many moves of the fleet tip abandoned blocks, and how many of
-    -- them the pool has taken back from since, as Redis had them at the
-    -- member's last turn or move of the tip, read after the tip
-    -- (@noteRestarts@, 'memberRestoring'); nothing before the first
-    restoration :: !(TVar (Maybe (Integer, Integer))),
     -- | how many times this store found the pool emptied, because the
     -- pool started again: the keeper's mirror fills it again each time
     -- ("Haskoin.Store.Mirror.Run")
@@ -486,7 +480,6 @@ newMember config redis db = do
   built <- newTVarIO HashMap.empty
   cleared <- newCleared
   restarts <- newTVarIO Nothing
-  restoration <- newTVarIO Nothing
   refills <- newTVarIO 0
   refused <- newTVarIO 0
   started <- newTVarIO Nothing
@@ -556,29 +549,19 @@ setHealthy m well = do
   writeTVar m.healthy well
   unless well (writeTVar m.owed True)
 
--- | Whether the pool of the fleet is short of what a reorganisation took
--- out of it (@restoring@ of the check @mempool@ of @\/health@): a move of
--- the fleet tip abandoned blocks, and took out of the pool what spent
--- from them, and the keeper has not said since that it took in a whole
--- reading of its node's mempool that began after that move
--- ('Haskoin.Store.Fleet.Pool.Decide.sayRestored').
---
--- As Redis had it when the member last noted the fleet tip: the counts
--- are read after the tip, and noted with it, at each turn and at each
--- move of the keeper (@noteRestarts@). A store is never at a fleet tip
--- past a reorganisation without knowing of it: the move counts the
--- reorganisation in the step that moves the tip. False before the
--- member's first turn, when the store has no fleet tip, and so no pool
--- to answer from.
-memberRestoring :: Member -> STM Bool
-memberRestoring m = maybe False (uncurry (>)) <$> readTVar m.restoration
-
--- | Note that the keeper said that the pool has taken back what the
--- reorganisations up to this count took out of it
--- ('Haskoin.Store.Fleet.Redis.keeperRestored'), so that its own
--- @\/health@ says it at once, and not at its next turn.
-noteRestored :: Member -> Integer -> STM ()
-noteRestored m n = modifyTVar' m.restoration (fmap (\(r, s) -> (r, max s n)))
+-- | Whether the pool of the fleet is short of what a reorganisation or a
+-- restart took out of it
+-- ('Haskoin.Store.Fleet.Pool.Decide.shortByReorganisation',
+-- 'Haskoin.Store.Fleet.Pool.Decide.shortByRestart'):
+-- @restoring@ of the check @mempool@ and @rebuilding@ of the check
+-- @fleet@ of @\/health@. Read from Redis when it is asked, in one round
+-- trip ('fleetShortfall'), not from what the member noted at its last
+-- turn: the move or the restart takes the transactions out of the shared
+-- pool and counts itself in one step, so a store that answers from the
+-- pool says that it is short from that moment, whether it keeps the pool
+-- or not, and whatever its last turn saw.
+memberShortfall :: Member -> IO D.Shortfall
+memberShortfall m = fleetShortfall m.redis m.keys
 
 -- | Whether this store keeps the pool of its fleet, as its last turn took
 -- or renewed the keeping ('memberTurn'): @keeper@ of the check @fleet@
@@ -653,15 +636,9 @@ memberProof m = readProof m.redis m.keys
 -- ('fleetRestarts'), and if so count a refill. The pool is empty then, and the keeper's mirror reads its
 -- node's mempool again; the refill brings back what the pool held before.
 -- The first turn only notes the count.
---
--- It notes the counts of reorganisations too ('fleetRestoration',
--- 'memberRestoring'), which a move of the tip changes in the step that
--- moves it, as it does the count of restarts.
 noteRestarts :: Member -> IO ()
 noteRestarts m = do
   now <- fleetRestarts m.redis m.keys
-  counts <- fleetRestoration m.redis m.keys
-  atomically (writeTVar m.restoration (Just counts))
   restarted <- atomically $ do
     before <- readTVar m.restarts
     writeTVar m.restarts (Just now)

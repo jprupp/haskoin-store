@@ -117,7 +117,8 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Fleet.CacheSpec (Standing (..), answering)
-import Haskoin.Store.Fleet.Member (Member (..), farthest, memberRestoring, memberTip)
+import Haskoin.Store.Fleet.Member (Member (..), farthest, memberShortfall, memberTip)
+import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..), shortByReorganisation)
 import Haskoin.Store.Fleet.Redis (TipMoved (..))
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
@@ -601,9 +602,10 @@ deeperThanLag bed = withRamDir $ \dir -> do
 -- pool has, none is confirmed there, and none spends what the chain
 -- spends. A read that the tip moved under is read again, as a request
 -- is. The store's @\/health@ says that it reorganises at some point,
--- and stays healthy. Its member says that the move left the pool short
--- (@restoring@, 'memberRestoring'), and says so no more once the pool
--- holds what the node took back; @\/health@ then says @restoring@ false.
+-- and stays healthy. The move counts itself in Redis, so that every
+-- @\/health@ says @restoring@ from that moment ('memberShortfall'), and
+-- the keeper says it restored once the pool holds what the node took
+-- back; @\/health@ then says @restoring@ false.
 reorganisesInView :: Bed -> IO ()
 reorganisesInView bed = withRamDir $ \dir -> do
   roots <- fund bed 4
@@ -616,8 +618,8 @@ reorganisesInView bed = withRamDir $ \dir -> do
   withMemberWeb id id bed dir $ \store server -> do
     converges bed server 120
     member <- maybe (fail "The store has no fleet") return store.fleet
-    atomically (memberRestoring member) `shouldReturn` False
-    short <- async (atomically (memberRestoring member >>= check))
+    earlier <- memberShortfall member
+    shortByReorganisation earlier `shouldBe` False
     stop <- newTVarIO False
     sawWalk <- newTVarIO False
     let sample (n, faults, codes) = do
@@ -656,10 +658,12 @@ reorganisesInView bed = withRamDir $ \dir -> do
     held <- length <$> rawMempool bed.node
     -- the children of the second parent and the two last chains whole
     held `shouldBe` 5 + 2 * 6
-    timeout 60000000 (wait short)
-      >>= maybe (expectationFailure "The store did not say that the reorganisation left its pool short") return
-    timeout 60000000 (atomically (memberRestoring member >>= check . not))
-      >>= maybe (expectationFailure "The store still says that its pool is short") return
+    whole <- holdsWithin 60 (not . shortByReorganisation <$> memberShortfall member)
+    unless whole $ expectationFailure "The store still says that its pool is short"
+    later <- memberShortfall member
+    -- the move counted itself: the pool was short from then until the
+    -- keeper took in a reading made after it
+    later.reorganisations `shouldSatisfy` (> earlier.reorganisations)
     (code, health) <- getJSON server "/health"
     code `shouldBe` 200
     checkData "mempool" "restoring" health `shouldBe` Just (Bool False)
@@ -685,8 +689,9 @@ reorganisesInView bed = withRamDir $ \dir -> do
 
 -- | A store that keeps the pool, whose Redis loses its data: the keeper
 -- takes the keeping anew and its mirror reads its node's mempool into the
--- empty pool, in the open. Meanwhile the mirror says that the pool fills
--- again (@refilling@, @rebuilding@ of the check @fleet@ of @\/health@,
+-- empty pool, in the open. From the loss, @\/health@ says that the pool
+-- fills again, from the counts in Redis, and the mirror says so too
+-- (@refilling@, @rebuilding@ of the check @fleet@ of @\/health@,
 -- which is degraded then, and healthy), and says so no more once the pool
 -- is the node's again. The node's mempool holds 2,400 transactions, so
 -- that the refill lasts long enough for the flag to be seen.
@@ -700,6 +705,9 @@ refillsAfterLoss bed = withRamDir $ \dir -> do
     atomically filling `shouldReturn` False
     seen <- async (atomically (filling >>= check))
     flush bed
+    -- at once, from Redis: no keeper filled the pool of the Redis since
+    (_, lost) <- getJSON server "/health"
+    checkData "fleet" "rebuilding" lost `shouldBe` Just (Bool True)
     timeout 60000000 (wait seen)
       >>= maybe (expectationFailure "The store did not say that the pool fills again") return
     converges bed server 120

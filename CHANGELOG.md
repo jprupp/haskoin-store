@@ -643,10 +643,13 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   move of the fleet tip that abandoned blocks, which takes out of the pool
   what spent from them, until the pool holds everything that the first
   whole reading of the node's mempool after that move named; so until it
-  has back what the node took back. Every store of the fleet says it, not
-  only the keeper. `synced` cannot tell a client this: a pool that refused
+  has back what the node took back. Every store reads it from Redis when
+  `/health` answers (one `MGET`), so every store says it from the moment
+  of the move, not only the keeper. `synced` cannot tell a client this: a pool that refused
   one transaction stays not synced until its next block. A pool emptied
-  and filled again says `rebuilding` of the check `fleet` instead
+  and filled again says `rebuilding` of the check `fleet` instead, which
+  is now read from Redis in the same way, from the moment the pool was
+  emptied or Redis lost its data
   ([docs/mempool-mirror.md](docs/mempool-mirror.md), "After a
   reorganisation").
 - **`/openapi.json`.** The API reference, at `/` and `/swagger.yaml` as

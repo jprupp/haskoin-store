@@ -702,8 +702,19 @@ move counts itself in Redis (`fleet:reorganisations`), in the decision
 that takes the transactions out. Before the keeper asks its node for a
 whole reading, it notes that count. When the machine takes that reading
 in and is in sync, the keeper writes the count it noted as restored
-(`fleet:restored`, under its tenure, never lowered). A store is
-`restoring` while the first count is above the second.
+(`fleet:restored`, under its tenure, never lowered), before it shows
+`synced`. A store is `restoring` while the first count is above the
+second. A restart of the pool works the same way, with `fleet:restarts`
+and `fleet:refilled`, and makes the check `fleet` say `rebuilding`.
+
+Every store reads the four counts from Redis each time `/health`
+answers, in one `MGET`: one round trip, well under a millisecond on the
+same machine. A store does not wait for its next turn to learn of a
+move: the shared pool is short from the step that moved the tip, and so
+is the answer of every store, keeper or not. A Redis that cannot be read
+makes both flags `true`. A client that must not miss a transaction
+should check `/health` both before and after it reads the pool: a move
+can come between the check and the read.
 
 Why that is exact: the count is noted before the node is asked, and the
 node reorganised before the store moved, so a reading noted with count
@@ -722,12 +733,14 @@ Cash Node is not a whole reading and notes nothing. So:
 - A pool lost meanwhile is emptied and filled again: `rebuilding` says
   so, and the first reading of the refill was made after the move, so
   it restores the count too.
-- A store started again, or a new keeper, reads both counts from Redis:
-  nothing is lost. A Redis that lost its data lost both counts, and the
-  pool with them: `rebuilding` says so instead.
+- A store started again, or a new keeper, reads the counts from Redis:
+  nothing is lost.
+- A Redis that lost its data lost the counts, the pool and the tenure.
+  No keeper writes there until one takes the keeping anew, and that
+  drops the counts it noted before. `fleet:refilled` is then absent,
+  and `rebuilding` is `true` from the loss until a keeper fills the pool
+  again.
 
-The other stores read both counts at their turn, with the tip, so they
-say `restoring` within a turn of the keeper, as they say `synced`.
 `sayRestoredBy` of `Haskoin.Store.Mirror.Run` holds the proof.
 
 **How long the pool lacks them.** Measured on 2026-12-07 on the release
@@ -1126,8 +1139,11 @@ The status also says whether the mirror fills the pool again
 (`refilling`): from the moment that it hears the pool was emptied
 (`PoolLost`) or its store took the keeping anew, until it is next in
 sync. Every store shows it as `rebuilding` in its check `fleet` of
-`/health`, which is degraded meanwhile and passes. It is a fact for
-people, and nothing waits for it.
+`/health`, which is degraded meanwhile and passes. `rebuilding` is also
+`true` while the counts in Redis say that the pool was emptied and not
+filled again since ("After a reorganisation", above). Every store reads
+those counts as it answers, with no lag. Nothing in the store waits for
+it.
 
 The check `mempool` of `/health` shows, in its `data`
 (`MempoolHealth` of `Haskoin.Store.Data`, in haskoin-core), what the

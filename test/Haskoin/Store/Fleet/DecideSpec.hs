@@ -72,30 +72,42 @@ spec = do
       Map.lookup "fx:e:key" (moved (D.Changing ahead)) `shouldBe` Just (Bytes "entry")
       -- a way too long empties the pool and counts it
       Map.lookup "fleet:restarts" (moved D.TooLong) `shouldBe` Just (Bytes "1")
-  describe "the count of reorganisations, in the model of Redis" $
-    it "counts each move that abandons blocks, and is restored by the keeper alone, never back" $ do
+  describe "the counts of what the pool lacks, in the model of Redis" $ do
+    it "count each move that abandons blocks, and are restored by the keeper alone, never back" $ do
       let k = D.poolKeys ""
           tipped = foldl (flip perform) leased [Set "fleet:tip" (block 999)]
           ahead = D.Written {D.version = 0, D.events = []}
           moved how = decide (D.advance k keeper (Just (block 999)) (block 1000) (Just 5000) 4 how [] "") tipped
-          counts db = either (error . show) fst (runPure 5000 (D.restoration k) db)
           says t n db = either (error . show) id (runPure 5000 (D.sayRestored k t n) db)
           once = moved (D.Reorganising ahead)
       -- the move that abandons blocks counts one, in its own step; the
-      -- others count nothing: a pool emptied is refilled, which
-      -- @refilling@ says
-      counts once `shouldBe` (1, 0)
-      counts (moved (D.Changing ahead)) `shouldBe` (0, 0)
-      counts (moved D.TooLong) `shouldBe` (0, 0)
-      counts (moved D.NotKnowing) `shouldBe` (0, 0)
+      -- others count no reorganisation: a pool emptied counts a restart
+      Map.lookup "fleet:reorganisations" once `shouldBe` Just (Bytes "1")
+      Map.lookup "fleet:reorganisations" (moved (D.Changing ahead)) `shouldBe` Nothing
+      Map.lookup "fleet:reorganisations" (moved D.TooLong) `shouldBe` Nothing
+      Map.lookup "fleet:reorganisations" (moved D.NotKnowing) `shouldBe` Nothing
       -- another tenure says nothing
-      fst (says (Tenure "b:2") 1 once) `shouldBe` False
-      counts (snd (says (Tenure "b:2") 1 once)) `shouldBe` (1, 0)
-      -- the keeper's word restores, and a lower count never replaces it
-      let (ok, restored) = says keeper 1 once
+      fst (says (Tenure "b:2") (1, 0) once) `shouldBe` False
+      Map.lookup "fleet:restored" (snd (says (Tenure "b:2") (1, 0) once)) `shouldBe` Nothing
+      Map.lookup "fleet:refilled" (snd (says (Tenure "b:2") (1, 0) once)) `shouldBe` Nothing
+      -- the keeper's word restores, says the refills even when there were
+      -- none, and a lower count never replaces a higher one
+      let (ok, restored) = says keeper (1, 0) once
       ok `shouldBe` True
-      counts restored `shouldBe` (1, 1)
-      counts (snd (says keeper 0 restored)) `shouldBe` (1, 1)
+      Map.lookup "fleet:restored" restored `shouldBe` Just (Bytes "1")
+      Map.lookup "fleet:refilled" restored `shouldBe` Just (Bytes "0")
+      let again = snd (says keeper (0, 0) (snd (says keeper (1, 2) restored)))
+      Map.lookup "fleet:restored" again `shouldBe` Just (Bytes "1")
+      Map.lookup "fleet:refilled" again `shouldBe` Just (Bytes "2")
+    it "say the pool short while a count is above what the keeper said, or no keeper ever said the refills" $ do
+      let counts n r m f = D.Shortfall {D.reorganisations = n, D.restored = r, D.restarts = m, D.refilled = f}
+          whole = counts 3 3 1 (Just 1)
+      D.shortByReorganisation whole `shouldBe` False
+      D.shortByRestart whole `shouldBe` False
+      D.shortByReorganisation (counts 4 3 1 (Just 1)) `shouldBe` True
+      D.shortByRestart (counts 3 3 2 (Just 1)) `shouldBe` True
+      -- a Redis that is new or lost its data: no keeper filled its pool
+      D.shortByRestart (counts 0 0 0 Nothing) `shouldBe` True
   usable <- runIO podmanReady
   -- each a group of its own, and so a process of its own: each takes
   -- twelve seconds that no event can shorten, the time of the move

@@ -1293,7 +1293,7 @@ node, as the keeper reports it to the whole fleet
 | --- | --- |
 | `synced` | Whether the pool holds the node's mempool as the keeper last read it: everything that the reading named is taken in, and the keeper has missed nothing since. What the node takes after the reading is on its way, and does not make it `false`: a busy node never stops taking transactions. `true` or `false`, never unknown |
 | `primed` | Whether the pool has been synced at least once since the store started, as a pump is primed once it was first filled. A store whose pool started again is primed and not synced |
-| `restoring` | Whether a reorganisation took transactions out of the pool that it has not had back yet: `true` from the move of the fleet tip that abandoned blocks until the pool holds everything that the first whole reading of the node's mempool after it named. A client that must not miss a transaction should wait while it is `true`. A pool emptied and filled again says `rebuilding` of the check `fleet` instead |
+| `restoring` | Whether a reorganisation took transactions out of the pool that it has not had back yet: `true` from the move of the fleet tip that abandoned blocks until the pool holds everything that the first whole reading of the node's mempool after it named. Read from Redis when `/health` answers, so every store says it from the moment of the move. A client that must not miss a transaction should wait while it is `true`, and check again after it reads. A pool emptied and filled again says `rebuilding` of the check `fleet` instead |
 | `dirty` | Whether the keeper may have missed some, and is about to read the node's mempool again |
 | `known`, `held` | How many transactions are on their way to the pool, and how many of them the keeper holds |
 | `pending`, `max-pending` | How many of the node's transactions this store asked for and has not taken in yet, and the most before the check is degraded (10,000, `maxPendingTxs`) |
@@ -1305,7 +1305,8 @@ healthy, and its check `mempool` passes.
 
 **`fleet`:** `rebuilding`, whether the shared mempool fills again from the
 keeper's node, after it was emptied or another store took the keeping,
-until the keeper's mirror is in sync: answers show part of the mempool
+until the keeper's mirror is in sync (read from Redis when `/health`
+answers, so every store says it from the moment the pool was emptied): answers show part of the mempool
 meanwhile, and the check is degraded and passes; `keeper`, whether this store
 keeps the pool of the fleet: it writes the shared mempool and moves the
 fleet tip ([docs/fleet-mempool.md](docs/fleet-mempool.md)); and two that

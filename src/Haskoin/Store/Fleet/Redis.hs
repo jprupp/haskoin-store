@@ -84,7 +84,7 @@ module Haskoin.Store.Fleet.Redis
     Attempt (..),
     fleetRestart,
     fleetRestarts,
-    fleetRestoration,
+    fleetShortfall,
     FleetEvent (..),
     fleetEventsEnd,
     fleetEventsAfter,
@@ -130,6 +130,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (Serialize, decode, encode)
 import Database.Redis (Connection, Redis, Reply (..))
@@ -307,17 +308,32 @@ keeperSaid :: Connection -> FleetKeys -> IO (Maybe KeeperStatus)
 keeperSaid conn keys = insist conn (D.keeperSaid (D.poolKeys keys.prefix) Nothing)
 
 -- | The keeper says that its pool has taken back what the reorganisations
--- up to this count took out of it, under its tenure
+-- and the restarts up to these counts took out of it, under its tenure
 -- ('Haskoin.Store.Fleet.Pool.Decide.sayRestored'): whether it still keeps.
-keeperRestored :: Connection -> FleetKeys -> Tenure -> Integer -> IO Bool
+keeperRestored :: Connection -> FleetKeys -> Tenure -> (Integer, Integer) -> IO Bool
 keeperRestored conn keys t n = insist conn (D.sayRestored (D.poolKeys keys.prefix) t n)
 
--- | How many moves of the fleet tip abandoned blocks, and how many of them
--- the pool has taken back from since, read together
--- ('Haskoin.Store.Fleet.Pool.Decide.restoration'). The pool is short of
--- what a reorganisation took out of it while the first is greater.
-fleetRestoration :: Connection -> FleetKeys -> IO (Integer, Integer)
-fleetRestoration conn keys = insist conn (D.restoration (D.poolKeys keys.prefix))
+-- | The counts that say whether the pool is short of what a reorganisation
+-- or a restart took out of it
+-- ('Haskoin.Store.Fleet.Pool.Decide.shortByReorganisation'), as Redis has them now:
+-- one @MGET@ of four keys, one round trip. A count that is absent is none,
+-- but for that of refills, which says that no keeper filled this pool.
+fleetShortfall :: Connection -> FleetKeys -> IO D.Shortfall
+fleetShortfall conn keys =
+  run conn (R.mget (fmap (keys.prefix <>) names)) >>= \case
+    [reorganisations, restored, restarts, refilled] ->
+      return
+        D.Shortfall
+          { reorganisations = count reorganisations,
+            restored = count restored,
+            restarts = count restarts,
+            refilled = number =<< refilled
+          }
+    got -> fail ("Redis answered " <> show (length got) <> " values to a read of four")
+  where
+    names = "fleet:reorganisations" :| ["fleet:restored", "fleet:restarts", "fleet:refilled"]
+    number = fmap fst . C.readInteger
+    count = fromMaybe 0 . (number =<<)
 
 -- | How many times the pool was emptied, by 'fleetRestart' or by a keeper
 -- that did not have the old tip. A store that sees another number

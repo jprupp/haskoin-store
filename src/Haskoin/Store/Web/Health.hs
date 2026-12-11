@@ -48,8 +48,10 @@ import Haskoin.Store.Common (mainBlockTime)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
+import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet qualified as F
-import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberRestoring)
+import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberShortfall)
+import Haskoin.Store.Fleet.Pool.Decide (shortByReorganisation, shortByRestart)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, headerSince)
 import Haskoin.Store.Web.Config (Feeds (..), WebConfig (..))
@@ -159,8 +161,8 @@ data HealthReport = HealthReport
 -- = The check of the mempool
 --
 -- The mirror's state, whether the pool is short of what a reorganisation
--- took out of it, as the store's member last noted it
--- ('Haskoin.Store.Fleet.Member.memberRestoring'), the transactions of the
+-- took out of it, read from Redis as the check is made
+-- ('Haskoin.Store.Fleet.Member.memberShortfall'), the transactions of the
 -- node's mempool that it asked for and has not taken in, and the age of the newest transaction
 -- of the pool or of the best header, whichever is newer, with their
 -- maximums. The newest transaction is the last that the
@@ -173,10 +175,22 @@ gatherHealth cfg feeds priced = do
     best <- ownBest db
     found <- switchedAt feeds.switched cfg.store.net (Q.getBlocksAtHeight db) (Q.getBlock db) best
     return (best, found)
+  -- whether the pool is short of what a reorganisation or a restart took
+  -- out of it, from Redis now, in one round trip: the move or the restart
+  -- counts itself in the step that takes the transactions out, so no
+  -- store, keeper or not, answers from a short pool and says otherwise. A
+  -- Redis that cannot be read cannot say that the pool is whole: short
+  -- both ways then. A store with no fleet has no pool, and nothing to
+  -- restore or rebuild.
+  (restoring, restarted) <- case cfg.store.fleet of
+    Nothing -> return (False, False)
+    Just m ->
+      either (const (True, True)) (\c -> (shortByReorganisation c, shortByRestart c))
+        <$> tryAny (memberShortfall m)
   let h = cfg.store.nodeHealth
-  (node, heard, walked, database, mirror, pending, newest, fleet, restoring, pricing) <-
+  (node, heard, walked, database, mirror, pending, newest, fleet, pricing) <-
     atomically $
-      (,,,,,,,,,)
+      (,,,,,,,,)
         <$> h.node
         <*> h.nodeBest
         <*> h.walkedFrom
@@ -186,9 +200,7 @@ gatherHealth cfg feeds priced = do
         <*> readTVar feeds.newestTx
         -- the mempool once more, in the same transaction, for whether the
         -- pool fills again
-        <*> traverse (\m -> h.mempool >>= (`fleetHealth` m)) cfg.store.fleet
-        -- a store with no fleet has no pool, and nothing to restore
-        <*> maybe (return False) memberRestoring cfg.store.fleet
+        <*> traverse (\m -> h.mempool >>= \mirror -> fleetHealth mirror restarted m) cfg.store.fleet
         <*> traverse readTVar priced
   -- when the best block counts from: its time, or when the store first
   -- heard of it if that is earlier ('headerSince': a block's time may be
@@ -275,14 +287,15 @@ ownBest db =
 
 -- | How the store stands with its fleet: whether its shared mempool fills
 -- again after it was emptied, as the keeper's mirror says
--- (@refilling@ of t'MirrorHealth'), whether this store keeps it, and
+-- (@refilling@ of t'MirrorHealth') or as Redis says when the check is made
+-- (the second argument: 'shortByRestart'), whether this store keeps it, and
 -- whether this store's node is in conflict with the keeper's next block
 -- or behind it ('Haskoin.Store.Fleet.ailment'). A store that is either
 -- does not answer for its fleet: its member still takes its turns, and
 -- votes.
-fleetHealth :: MirrorHealth -> Member -> STM FleetHealth
-fleetHealth mirror m = do
-  let rebuilding = mirror.refilling
+fleetHealth :: MirrorHealth -> Bool -> Member -> STM FleetHealth
+fleetHealth mirror restarted m = do
+  let rebuilding = mirror.refilling || restarted
   keeper <- memberKeeping m
   ailment <- memberAilment m
   return

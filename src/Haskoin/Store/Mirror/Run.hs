@@ -179,14 +179,14 @@ import Haskoin.Store.Fleet.Member
     memberPut,
     memberTip,
     memberWithdraw,
-    noteRestored,
     wayBetween,
   )
+import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..))
 import Haskoin.Store.Fleet.Proofs (ProofEntry, writeProofSet)
 import Haskoin.Store.Fleet.Redis
   ( KeeperStatus (..),
     TipMoved (..),
-    fleetRestoration,
+    fleetShortfall,
     keeperRestored,
     keeperSaid,
     keeperSay,
@@ -364,15 +364,16 @@ data Loop = Loop
     proofsAgain :: !Bool,
     -- | the status last written to Redis
     written :: !(Maybe ByteString),
-    -- | the whole reading last asked, with the count of reorganisations
-    -- that Redis had before it was asked ('askRead')
-    readAfter :: !(Maybe (M.Req, Integer)),
-    -- | that count for the last whole reading that the machine took
-    -- ('restoredBy')
-    covered :: !(Maybe Integer),
-    -- | the count last said restored in Redis in this lease
+    -- | the whole reading last asked in this tenure, with the counts of
+    -- reorganisations and of restarts that Redis had before it was asked
+    -- ('askRead')
+    readAfter :: !(Maybe (M.Req, (Integer, Integer))),
+    -- | those counts for the last whole reading that the machine took in
+    -- this tenure ('restoredBy')
+    covered :: !(Maybe (Integer, Integer)),
+    -- | the counts last said restored in Redis in this lease
     -- ('sayRestoredBy')
-    restoredSaid :: !(Maybe Integer),
+    restoredSaid :: !(Maybe (Integer, Integer)),
     -- | whether the next message of the machine's topic is the first of
     -- the subscription ('Haskoin.Store.Node.Link.HeardFirst'), heard since
     -- the machine was linked
@@ -756,10 +757,16 @@ leaseTurn r st = do
       -- sync: Redis may have lost it, and another keeper's node had
       -- another mempool (@filling@)
       st1' <- case lease of
-        TakenAnew t -> st1 {filling = True} <$ atomically (writeTVar r.keeping (Just t))
+        -- and counts read before it no longer count: they may be those of
+        -- a Redis that lost its data since ('sayRestoredBy')
+        TakenAnew t ->
+          st1 {filling = True, readAfter = Nothing, covered = Nothing}
+            <$ atomically (writeTVar r.keeping (Just t))
         _ -> return st1
       st2 <- relink r st1' {deadline = Just d}
-      writeStatus r st2 {written = Nothing, restoredSaid = Nothing} >>= sayRestoredBy r
+      shown <- readTVarIO r.health
+      st3 <- sayRestoredBy r shown.synced st2 {restoredSaid = Nothing}
+      writeStatus r st3 {written = Nothing}
   where
     m = r.config.member
 
@@ -1137,26 +1144,30 @@ settled r st = do
             primed,
             refilling
           }
+  -- the counts restored are said before the health that is in sync is
+  -- shown, here and to the other stores: no @\/health@ says @synced@
+  -- while Redis still says that the pool is short
+  st0 <- sayRestoredBy r synced st
   atomically $ do
     writeTVar r.health h
     writeTVar r.pending inFetch
-  timeBlock r st (synced && M.isQuiet mach)
+  timeBlock r st0 (synced && M.isQuiet mach)
   keeps <- isJust <$> readTVarIO r.keeping
-  let st' = st {everSynced = primed, filling = refilling}
-  if keeps then writeStatus r st' >>= sayRestoredBy r else return st'
+  let st' = st0 {everSynced = primed, filling = refilling}
+  if keeps then writeStatus r st' else return st'
 
--- | Note the count of reorganisations that Redis has now, before the whole
--- reading @q@ goes to the worker, which asks the node for it after
--- ('restoredBy').
+-- | Note the counts of reorganisations and of restarts that Redis has now,
+-- before the whole reading @q@ goes to the worker, which asks the node for
+-- it after ('restoredBy').
 askRead :: Runner -> M.Req -> Loop -> IO Loop
 askRead r q st = do
-  (count, _) <- fleetRestoration m.redis m.keys
-  return st {readAfter = Just (q, count)}
+  c <- fleetShortfall m.redis m.keys
+  return st {readAfter = Just (q, (c.reorganisations, c.restarts))}
   where
     m = r.config.member
 
 -- | Before the machine takes the listing of reading @q@: if that is the
--- whole reading out, the count noted before it was asked ('askRead') is
+-- whole reading out, the counts noted before it was asked ('askRead') are
 -- what its being taken in will restore ('sayRestoredBy').
 restoredBy :: M.Req -> Loop -> Loop
 restoredBy q st = case st.readAfter of
@@ -1167,11 +1178,13 @@ restoredBy q st = case st.readAfter of
         st {covered = Just count}
   _ -> st
 
--- | Say in Redis that the pool has taken back what the reorganisations up
--- to the count of the last whole reading took out of it, once the machine
--- is in sync: the @restoring@ of the check @mempool@ of @\/health@ of
--- every store of the fleet ('Haskoin.Store.Fleet.Member.memberRestoring').
--- Said once in each lease, under the keeper's tenure, as its status is.
+-- | Say in Redis that the pool has taken back what the reorganisations and
+-- the restarts up to the counts of the last whole reading took out of it,
+-- once the machine is in sync (the second argument): @restoring@ of the check @mempool@ and
+-- @rebuilding@ of the check @fleet@ of @\/health@ of every store of the
+-- fleet, which reads the counts when it answers
+-- ('Haskoin.Store.Fleet.Member.memberShortfall'). Said once in each lease,
+-- under the keeper's tenure, as its status is.
 --
 -- __Why it is said only when it is true.__ Let a move of the fleet tip
 -- abandon blocks: in the step that moves the tip, it takes out of the
@@ -1186,7 +1199,10 @@ restoredBy q st = case st.readAfter of
 -- makes the machine dirty, and in sync means that it took in every id
 -- that the last reading named, and has not been dirty since
 -- ('Haskoin.Store.Mirror.isSynced'). So the pool holds then all that the
--- node took back of the abandoned blocks and still had at the reading.
+-- node took back of the abandoned blocks and still had at the reading. A
+-- restart, which empties the pool and counts itself in one step, is the
+-- same with the count of restarts: the pool holds then all that the node
+-- had at a reading made after it.
 --
 -- * __Another reorganisation during the reading__ counts @n + 1@, above
 --   the reading's count, and is not said; the move back owes a reading of
@@ -1204,21 +1220,23 @@ restoredBy q st = case st.readAfter of
 -- * __A keeper that changes or restarts__ starts its machine afresh, and
 --   says nothing until its own first reading is taken in. The counts are
 --   in Redis, not in the store, so a restart loses nothing: a fleet whose
---   keeper stopped says @restoring@ until another keeper's first reading
---   is in. A Redis that lost its data has no count of either: its pool was
---   emptied, which @refilling@ says instead.
+--   keeper stopped stays short until another keeper's first reading is
+--   in.
+-- * __A Redis that lost its data__ lost its counts too, and the tenure: no
+--   keeper can write until one takes the keeping anew, which drops the
+--   counts that it noted before ('leaseTurn'), so no count of the Redis
+--   before is written into the new one. Until a keeper says the count of
+--   refills there, the pool is short by restart.
 -- * __A count said by a keeper whose tenure ended__ is refused by the
 --   fence, and a lower count never replaces a higher one.
-sayRestoredBy :: Runner -> Loop -> IO Loop
-sayRestoredBy r st = do
-  h <- readTVarIO r.health
+sayRestoredBy :: Runner -> Bool -> Loop -> IO Loop
+sayRestoredBy r synced st = do
   tenure <- readTVarIO r.keeping
   case (tenure, st.covered) of
     (Just t, Just n)
-      | h.synced,
+      | synced,
         st.restoredSaid /= Just n -> do
           ok <- keeperRestored m.redis m.keys t n
-          when ok (atomically (noteRestored m n))
           return st {restoredSaid = if ok then Just n else Nothing}
     _ -> return st
   where

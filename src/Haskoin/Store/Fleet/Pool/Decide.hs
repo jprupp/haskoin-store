@@ -10,7 +10,7 @@
 -- mempool of a fleet: who keeps it (the tenure: 'hold', 'release',
 -- 'fenced'), what the keeper says of its mirror and of its next block
 -- ('say', 'propose'), what the pool took back after a reorganisation
--- ('sayRestored', 'restoration'), the double-spend proofs ('prove'), the
+-- or a restart ('sayRestored', t'Shortfall'), the double-spend proofs ('prove'), the
 -- move of the tip with the cache of extended public keys ('advance').
 --
 -- = What is not here
@@ -51,7 +51,9 @@ module Haskoin.Store.Fleet.Pool.Decide
     propose,
     say,
     sayRestored,
-    restoration,
+    Shortfall (..),
+    shortByReorganisation,
+    shortByRestart,
     prove,
     How (..),
     Written (..),
@@ -100,8 +102,13 @@ data Keys = Keys
     -- reorganisations that the keeper read before a whole reading of its
     -- node's mempool that it then took in ('sayRestored'). The pool is
     -- short of what a reorganisation took out while it is below
-    -- 'reorganisations' ('restoration')
+    -- @reorganisations@ ('shortByReorganisation')
     restored :: !(K 'Number),
+    -- | the same for @restarts@: the count of restarts that the keeper
+    -- read before a whole reading that it then took in. Absent until a
+    -- keeper first said it, as in a Redis that is new or lost its data,
+    -- whose pool no keeper has filled yet ('shortByRestart')
+    refilled :: !(K 'Number),
     -- | until when each store is live
     lease :: !(K 'Counts),
     -- | the recent blocks of each store, newest first
@@ -167,6 +174,7 @@ poolKeys p =
       restarts = named (p <> "fleet:restarts"),
       reorganisations = named (p <> "fleet:reorganisations"),
       restored = named (p <> "fleet:restored"),
+      refilled = named (p <> "fleet:refilled"),
       lease = named (p <> "fleet:lease"),
       recent = named (p <> "fleet:recent"),
       votes = named (p <> "fleet:votes"),
@@ -563,29 +571,57 @@ say k t status = do
   return ok
 
 -- | The keeper says that its pool has taken back what the reorganisations
--- up to this count took out of it, under its tenure: whether it still
--- had it. The count only rises: a keeper whose reading began before a
--- count that another keeper wrote leaves it.
+-- and the restarts up to these counts took out of it, under its tenure:
+-- whether it still had it. Each count only rises: a keeper whose reading
+-- began before a count that another keeper wrote leaves it. The count of
+-- restarts is written even when it is not higher, if there was none: a
+-- Redis that is new, or lost its data, has its pool filled then.
 --
--- The count is one that the keeper read before it asked its node for a
--- whole reading of its mempool, which it then took in
--- ("Haskoin.Store.Mirror.Run", @restoredBy@): each of those
--- reorganisations was a move of the tip that 'advance' made before, with
--- what it took out of the pool, so the reading was made after all of
--- them.
-sayRestored :: (Monad m) => Keys -> Tenure -> Integer -> Atomic m Bool
-sayRestored k t n = do
+-- The counts are those that the keeper read before it asked its node for
+-- a whole reading of its mempool, which it then took in
+-- ("Haskoin.Store.Mirror.Run", @restoredBy@): each of those moves and
+-- restarts was made before, with what it took out of the pool, so the
+-- reading was made after all of them.
+sayRestored :: (Monad m) => Keys -> Tenure -> (Integer, Integer) -> Atomic m Bool
+sayRestored k t (n, r) = do
   ok <- fenced k t
   when ok $ do
     was <- getNumber k.restored
     when (n > was) (setNumber k.restored n)
+    had <- exists k.refilled
+    filled <- getNumber k.refilled
+    when (not had || r > filled) (setNumber k.refilled r)
   return ok
 
--- | The count of reorganisations and how many of them the pool has taken
--- back from ('sayRestored'): the pool is short of what a reorganisation took
--- out of it while the first is greater.
-restoration :: (Monad m) => Keys -> Atomic m (Integer, Integer)
-restoration k = (,) <$> getNumber k.reorganisations <*> getNumber k.restored
+-- | The counts in Redis that say whether the pool is short of what a move
+-- of the tip or a restart took out of it: 'shortByReorganisation' and
+-- 'shortByRestart'. Read together, at the moment that @\/health@ answers
+-- ("Haskoin.Store.Fleet.Redis", @fleetShortfall@).
+data Shortfall = Shortfall
+  { -- | moves of the tip that abandoned blocks (@fleet:reorganisations@)
+    reorganisations :: !Integer,
+    -- | how many of them the pool took back from (@fleet:restored@)
+    restored :: !Integer,
+    -- | times the pool was emptied (@fleet:restarts@)
+    restarts :: !Integer,
+    -- | how many of them the pool was filled again after, if a keeper ever
+    -- said so in this Redis (@fleet:refilled@)
+    refilled :: !(Maybe Integer)
+  }
+  deriving (Eq, Show)
+
+-- | The pool lacks some of what a reorganisation took out of it: a move of
+-- the tip that abandoned blocks counted itself in the step that took them
+-- out ('advance'), and no keeper has said since that it took in a whole
+-- reading that began after it.
+shortByReorganisation :: Shortfall -> Bool
+shortByReorganisation c = c.reorganisations > c.restored
+
+-- | The pool fills again: it was emptied, and no keeper has said since that
+-- it took in a whole reading that began after; or no keeper ever said so
+-- in this Redis, which is new or lost its data.
+shortByRestart :: Shortfall -> Bool
+shortByRestart c = maybe True (c.restarts >) c.refilled
 
 -- | The keeper replaces the double-spend proofs of the pool by these, under
 -- its tenure: each proof by its id, and the id of the proof of each
