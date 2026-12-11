@@ -4,7 +4,7 @@ import Control.Exception (Exception (..))
 import Control.Monad (forM, forM_, replicateM_)
 import Data.ByteString qualified as B
 import Data.Either (isLeft)
-import Data.List (isInfixOf, isPrefixOf, sort)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
 import Data.Word (Word32)
 import Database.RocksDB
   ( Config (..),
@@ -111,6 +111,27 @@ spec = describe "the version of the database" $ do
             contents db
           storedVersion dir `shouldReturn` Just v
           openLayered net dir contents `shouldReturn` stored
+    it "reads the version of a database whose log has merge records that a flushed family is past" $
+      withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
+        -- as a store leaves its database when it stops: the merge records
+        -- of the balances in the write-ahead log alone, and the default
+        -- family flushed past them, so that RocksDB has to replay the log
+        -- with the merge operators to open it (it stops at the first
+        -- merge record without them, and refuses, since the default
+        -- family is ahead: "SST file is ahead of WALs")
+        written <- openLayered net dir $ \db -> do
+          checkVersion (\_ -> return ()) db
+          startChain db
+          replicateM_ 2 (mine db [])
+          flush db.db Nothing
+          mine db []
+          contents db
+        was <- filesOf dir
+        length [() | f <- map fst was, ".log" `isSuffixOf` f] `shouldSatisfy` (> 1)
+        storedVersion dir `shouldReturn` Just currentVersion
+        now <- filesOf dir
+        withoutLog now `shouldBe` withoutLog was
+        openLayered net dir contents `shouldReturn` written
     it "reads the version of a database of 2.2.0's column families, which the store cannot open" $
       withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
         -- the families that 2.2.0 had and this layout has not, with a

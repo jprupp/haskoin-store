@@ -48,7 +48,17 @@
 -- of an upgrade. So 'storedVersion' asks RocksDB for the names of the
 -- families of the database, opens it read-only with all of them, whatever
 -- they are, and reads the one key of the default family. Nothing of the
--- data is written. RocksDB may still start its own log of what it did
+-- data is written.
+--
+-- The families that have a merge operator in the store's layout
+-- ('Haskoin.Store.Database.Reader.layeredFamilyConfig') are opened with
+-- it. A read-only open still reads the write-ahead log, into memory, and
+-- a store that stops leaves the merge records of its last blocks there,
+-- often in several log files, when other families were written to table
+-- files since. Without the operator, RocksDB stops at the first merge
+-- record, and refuses the database, since a family is ahead of where it
+-- stopped (\"SST file is ahead of WALs\"), and the store did not
+-- start. RocksDB may still start its own log of what it did
 -- (@LOG@) again, and delete the table files that it had dropped from the
 -- database before, as at any open.
 --
@@ -96,14 +106,15 @@ import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Serialize (decode, encode)
 import Data.Text (Text)
 import Data.Word (Word32)
+import Database.RocksDB (Config (..), FullMerge, MergeOperator (..), PartialMerge)
 import Database.RocksDB.Query (insertOp, retrieve, writeBatch)
 import Foreign.C.String (CString, peekCString, withCString)
 import Foreign.C.Types (CInt (..), CSize (..), CUChar (..))
 import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array (allocaArray, peekArray, withArray, withArrayLen)
-import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Ptr (FunPtr, Ptr, nullPtr)
 import Foreign.Storable (peek, poke)
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Reader (DatabaseReader (..), layeredFamilyConfig)
 import Haskoin.Store.Database.Types (VersionKey (..))
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
@@ -197,7 +208,10 @@ versionRefusal replaceOld v
 -- Every column family of the database is opened, as RocksDB lists them,
 -- though only the default one is read: a read-only open of some of them
 -- deletes the table files of the others when it closes, which a test saw
--- with RocksDB 11.1 (@StartSpec@, a database of an older version).
+-- with RocksDB 11.1 (@StartSpec@, a database of an older version). Those
+-- of the store's layout have its merge operators, which the open needs to
+-- read the merge records in the write-ahead log: see the head of the
+-- module.
 storedVersion :: FilePath -> IO (Maybe Word32)
 storedVersion dir = do
   exists <- doesFileExist (dir </> "CURRENT")
@@ -208,12 +222,13 @@ storedVersion dir = do
         withCString dir $ \path ->
           withFamilies opts path $ \names ->
             withArrayLen names $ \n namesPtr ->
-              withArray (replicate n opts) $ \optsPtr ->
-                allocaArray n $ \handles ->
-                  bracket
-                    (failing "open" (c_open_read_only opts path (fromIntegral n) namesPtr optsPtr handles 0))
-                    (\db -> peekArray n handles >>= mapM_ c_family_destroy >> c_close db)
-                    readVersion
+              withFamilyOptions opts names $ \famOpts ->
+                withArray famOpts $ \optsPtr ->
+                  allocaArray n $ \handles ->
+                    bracket
+                      (failing "open" (c_open_read_only opts path (fromIntegral n) namesPtr optsPtr handles 0))
+                      (\db -> peekArray n handles >>= mapM_ c_family_destroy >> c_close db)
+                      readVersion
   where
     -- the names of the column families, as RocksDB lists them
     withFamilies opts path act =
@@ -222,6 +237,26 @@ storedVersion dir = do
           (failing "list the column families of" (c_list_families opts path countPtr))
           (\list -> peek countPtr >>= c_list_families_destroy list)
           (\list -> peek countPtr >>= \count -> peekArray (fromIntegral count) list >>= act)
+    -- the options of each family: the database's own, with the merge
+    -- operator of the family in the store's layout, if it has one
+    withFamilyOptions opts names act = go [] names
+      where
+        go acc [] = act (reverse acc)
+        go acc (name : rest) = do
+          family <- peekCString name
+          case lookup family (layeredFamilyConfig False) >>= (.mergeOperator) of
+            Nothing -> go (opts : acc) rest
+            Just op ->
+              bracket c_options_create c_options_destroy $ \o -> do
+                setMergeOperator o op
+                go (o : acc) rest
+    setMergeOperator o = \case
+      UInt64Add -> c_set_uint64add_merge_operator o
+      MergeFunctions {mergeName, fullMerge, partialMerge} ->
+        withCString mergeName $ \name -> do
+          status <- c_set_merge_operator o name fullMerge partialMerge
+          unless (status == 0) $
+            throwIO (userError (about "set the merge operator " <> mergeName <> " to read the version of"))
     readVersion db =
       bracket c_readoptions_create c_readoptions_destroy $ \ro ->
         unsafeUseAsCStringLen (encode VersionKey) $ \(key, keyLen) ->
@@ -282,6 +317,14 @@ foreign import ccall unsafe "rocksdb/c.h rocksdb_options_create"
 
 foreign import ccall unsafe "rocksdb/c.h rocksdb_options_destroy"
   c_options_destroy :: Ptr RocksOptions -> IO ()
+
+foreign import ccall unsafe "rocksdb/c.h rocksdb_options_set_uint64add_merge_operator"
+  c_set_uint64add_merge_operator :: Ptr RocksOptions -> IO ()
+
+-- the binding's own, in its C files, with which it sets the merge
+-- operators that the store gives it ('Database.RocksDB.mergeOperator')
+foreign import ccall unsafe "rocksdb_haskell_options_set_merge_operator"
+  c_set_merge_operator :: Ptr RocksOptions -> CString -> FunPtr FullMerge -> FunPtr PartialMerge -> IO CInt
 
 foreign import ccall safe "rocksdb/c.h rocksdb_list_column_families"
   c_list_families :: Ptr RocksOptions -> CString -> Ptr CSize -> Ptr CString -> IO (Ptr CString)

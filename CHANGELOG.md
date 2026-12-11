@@ -922,6 +922,16 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Fixed
 
+- **A store starts on a database whose write-ahead log holds merge
+  records.** The read-only open that reads the version of the database
+  gave its column families no merge operator. A store that stops leaves the
+  merge records of the balances of its last blocks in the write-ahead log,
+  sometimes over several log files while other families were written to
+  table files; RocksDB then stopped reading the log at the first merge
+  record and refused the database as corrupt ("SST file is ahead of WALs in
+  CF default"), so the store did not start after a clean stop. The open now
+  gives the balances and the token balances their merge operators, and
+  still writes nothing (`storedVersion` of `VersionSpec`).
 - **A Redis URL with a password and no user works.** With
   `redis://:PASSWORD@HOST:6379`, the form that the messages and the README
   give, hedis sent `AUTH "" PASSWORD`, which Valkey and Redis 6 and later
