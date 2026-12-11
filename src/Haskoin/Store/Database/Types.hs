@@ -107,6 +107,7 @@ module Haskoin.Store.Database.Types
     TxIdChunk (..),
     txIdChunks,
     chunkTxIds,
+    chunkTxIdsIn,
     BalKey (..),
     TokBalKey (..),
     HolderKey (..),
@@ -563,6 +564,14 @@ chunkTxIds :: TxIdChunk -> Either String [TxHash]
 chunkTxIds (TxIdChunk bytes)
   | BS.length bytes `mod` 32 /= 0 = Left "a chunk of ids is not a whole number of ids"
   | otherwise = runGet (replicateM (BS.length bytes `div` 32) get) bytes
+
+-- | The ids of so many positions of a chunk from one, counted in the
+-- chunk, or 'Left' if the chunk does not have them all: only their bytes
+-- are read, not those of the rest of the chunk.
+chunkTxIdsIn :: Int -> Int -> TxIdChunk -> Either String [TxHash]
+chunkTxIdsIn from n (TxIdChunk bytes)
+  | from < 0 || n < 0 || 32 * (from + n) > BS.length bytes = Left "a chunk of ids does not have the positions asked"
+  | otherwise = runGet (replicateM n get) (BS.take (32 * n) (BS.drop (32 * from) bytes))
 
 -- | Key of the places of the records of a block in the block files
 -- ("Haskoin.Store.BlockFiles"), in the column family of the blocks.

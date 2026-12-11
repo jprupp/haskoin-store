@@ -10,7 +10,7 @@ import Data.ByteString qualified as B
 import Data.Serialize (decode, encode)
 import Haskoin.Store.BlockHead (headOf, txIdChunk, withTxIds)
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Types (TxIdChunk (..), chunkTxIds, txIdChunks)
+import Haskoin.Store.Database.Types (TxIdChunk (..), chunkTxIds, chunkTxIdsIn, txIdChunks)
 import Haskoin.Util.Arbitrary
 import Test.Hspec
 import Test.QuickCheck
@@ -30,6 +30,16 @@ spec = describe "the row of a block" $ do
     [length (txIdChunks (ids n)) | n <- [0, 1, 255, 256, 257, 600]] `shouldBe` [0, 1, 1, 1, 2, 3]
     map fst (txIdChunks (ids 600)) `shouldBe` [0, 1, 2]
     [B.length bytes `div` 32 | (_, TxIdChunk bytes) <- txIdChunks (ids 600)] `shouldBe` [txIdChunk, txIdChunk, 88]
+  it "reads any span of a chunk as the whole chunk has it, and refuses one past its end" $ do
+    let ids = take 300 (unGen (infiniteListOf arbitraryTxHash) (mkQCGen 9) 30)
+    c <- case txIdChunks ids of
+      (_, c) : _ -> return c
+      [] -> fail "no chunk of 300 ids"
+    sequence_
+      [ chunkTxIdsIn from n c `shouldBe` Right (take n (drop from ids))
+      | (from, n) <- [(0, 0), (0, 1), (0, 256), (5, 10), (255, 1), (100, 156)]
+      ]
+    chunkTxIdsIn 250 7 c `shouldSatisfy` either (const True) (const False)
   it "refuses a chunk whose bytes are not whole ids" $
     chunkTxIds (TxIdChunk (B.replicate 33 0)) `shouldSatisfy` either (const True) (const False)
 

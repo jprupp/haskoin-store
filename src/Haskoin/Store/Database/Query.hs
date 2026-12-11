@@ -210,10 +210,15 @@ txIdsFrom r h start n
           lastChunk = (start + n - 1) `div` txIdChunk
           numbers = [fromIntegral first .. fromIntegral lastChunk]
       found <- retrieveManyCF r (blockCF r.db) [BlockTxsKey h k | k <- numbers]
+      -- of each chunk, only the ids of the positions asked
       ids <- forM (zip numbers found) $ \case
-        (_, Just c) -> either (throwIO . userError) return (chunkTxIds c)
+        (k, Just c) ->
+          let base = fromIntegral k * txIdChunk
+              from = max start base
+              to = min (start + n) (base + txIdChunk)
+           in either (throwIO . userError) return (chunkTxIdsIn (from - base) (to - from) c)
         (k, Nothing) -> throwIO (TxIdsMissing h k)
-      return (take n (drop (start - first * txIdChunk) (concat ids)))
+      return (concat ids)
 
 -------------------------------------------------------------------------------
 -- Transactions
@@ -270,20 +275,25 @@ getTxIdsAt r refs = do
       keys = Set.toList (Set.fromList [BlockTxsKey h (fromIntegral k) | (_, _, h, k) <- chunked])
   chunks <- retrieveManyCF r (blockCF r.db) keys
   byKey <- fmap Map.fromList $ forM (zip keys chunks) $ \case
-    (key, Just c) -> either (throwIO . userError) (return . (key,)) (chunkTxIds c)
+    (key, Just c) -> return (key, c)
     (BlockTxsKey h k, Nothing) -> throwIO (TxIdsMissing h k)
-  let byPlace =
-        Map.fromList
-          [ ((height, p), ids !! (fromIntegral p - k * txIdChunk))
-          | (height, p, h, k) <- chunked,
-            Just ids <- [Map.lookup (BlockTxsKey h (fromIntegral k)) byKey]
-          ]
+  -- of each chunk, only the 32 bytes of each place asked
+  byPlace <-
+    fmap Map.fromList . sequence $
+      [ either (throwIO . userError) (return . ((height, p),) . head') $
+          chunkTxIdsIn (fromIntegral p - k * txIdChunk) 1 c
+      | (height, p, h, k) <- chunked,
+        Just c <- [Map.lookup (BlockTxsKey h (fromIntegral k)) byKey]
+      ]
   forM refs $ \case
     ref@BlockRef {height, position}
       | Just h <- Map.lookup (height, position) byPlace -> return h
       | otherwise -> throwIO (PlaceUnknown ref)
     ref -> throwIO (PlaceUnknown ref)
   where
+    head' = \case
+      [x] -> x
+      _ -> error "One id read for one place"
     -- the block of the main chain among the others of a height
     mainOf = \case
       [] -> return Nothing

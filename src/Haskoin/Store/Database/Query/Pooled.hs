@@ -356,50 +356,62 @@ getManyTxData r pool hs = do
 -- block but the spenders of its outputs: its place is the height of the
 -- block and its position, its time the time of the block, and it is
 -- neither deleted nor replaceable (@prepareTxData@ of
--- "Haskoin.Store.Logic"). So each piece reads on in the records of the
--- block, where the piece before it stopped
--- ('Haskoin.Store.Database.BlockPages.blockTxDataPages'), its ids from the
--- chunks that hold them ('Haskoin.Store.Database.Query.txIdPages'), with
--- no hash computed, the spenders of its outputs in the chain with one
--- multi-get ('Haskoin.Store.Database.Query.chainSpendersOf'), and those
--- in the pool with one question. What a piece holds is its own
--- transactions and a slice of the records, whatever the size of the
--- block.
+-- "Haskoin.Store.Logic"). Before the status, the ids of the block are
+-- read from their chunks ('Haskoin.Store.Database.Query.blockTxIds'), with
+-- no hash computed, and the spenders that the pool has for their outputs
+-- are asked in a few questions, for the whole block: the answer is of one
+-- moment of the pool, whatever the pool does while it is sent, and a tip
+-- that moves does not end it. Then each piece reads on in the records of
+-- the block, where the piece before it stopped
+-- ('Haskoin.Store.Database.BlockPages.blockTxDataPages'), and the
+-- spenders of its outputs in the chain with one multi-get
+-- ('Haskoin.Store.Database.Query.chainSpendersOf'). What the answer holds
+-- is the ids of the block and the spenders in the pool, 32 bytes and a
+-- few words a transaction, and a piece its own transactions and a slice
+-- of the records, whatever the size of the block.
 --
 -- By key, as before, for a block that is not of the main chain, whose
 -- transactions are not under their keys any more; for one whose records
 -- or undo data the files do not have, or cannot be read; and for the
 -- blocks whose coinbase has the id of another
--- ('Haskoin.Store.Common.sharesCoinbaseId'). A piece of which the pool has
+-- ('Haskoin.Store.Common.sharesCoinbaseId'). A block of which the pool has
 -- the body of a transaction, which never happens, is read by key too, so
 -- that the pool comes first. The answer is the same bytes either way,
 -- which @BlockReadSpec@ tests.
 tipBlockTransactions :: DatabaseReader -> PoolReads -> StoreRead -> Int -> BlockHead -> IO [(Int, IO [Transaction])]
 tipBlockTransactions r pool byKey size b =
-  blockTxDataPages r b size <&> \case
-    Nothing -> blockTxPieces byKey size b
-    Just parts ->
-      [ (n, piece ids tds)
-      | ((_, n), ids, tds) <- zip3 (pageSpans size b.count) (Q.txIdPages r h b.count size) parts
-      ]
+  blockTxDataPages r b size >>= \case
+    Nothing -> return (blockTxPieces byKey size b)
+    Just parts -> do
+      -- the ids, and the spenders in the pool, of the whole block at once,
+      -- before the status: as one answer, whatever the pool does while it
+      -- is sent, and a few questions to the pool, not one a page
+      ids <- Q.blockTxIds r h b.count
+      poolSpenders pool ids <&> \case
+        Nothing -> blockTxPieces byKey size b
+        Just pooled ->
+          let counts = map snd (pageSpans size b.count)
+           in [ (n, piece pageIds pagePool tds)
+              | (n, pageIds, pagePool, tds) <- zip4 counts (cuts counts ids) (cuts counts pooled) parts
+              ]
   where
     h = headerHash b.header
-    piece readIds readData = do
-      ids <- readIds
+    -- a list cut into lists of the counts given
+    cuts = \case
+      [] -> const []
+      n : ns -> \xs -> let (a, rest) = splitAt n xs in a : cuts ns rest
+    piece ids inPools readData = do
       tds <- readData
       unless (length ids == length tds) $
         throwIO . userError $
           "The ids of a page of block " <> show (blockHashToHex h) <> " are not as many as its transactions"
       chain <- Q.chainSpendersOf r tds
-      poolSpenders pool ids >>= \case
-        Nothing -> catMaybes <$> getTransactions byKey ids
-        Just pooled ->
-          return
-            [ toTransactionWithId r.net txid $
-                withSpenders (HashMap.singleton txid inPool) txid $
-                  TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders atTip)
-            | (txid, td, atTip, inPool) <- zip4 ids tds chain pooled
-            ]
+      return
+        [ toTransactionWithId r.net txid $
+            withSpenders (HashMap.singleton txid inPool) txid $
+              TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders atTip)
+        | (txid, td, atTip, inPool) <- zip4 ids tds chain inPools
+        ]
 
 -- | The spenders that the pool has for the outputs of each transaction,
 -- asked in questions of @poolBatch@ hashes, or 'Nothing' if the pool has
