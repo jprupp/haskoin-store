@@ -91,8 +91,12 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   settings, the store's environment and a file of secrets. On another
   Linux with Nix, `nix/services install|upgrade|uninstall NETWORK`
   installs the same units from the flake's package `haskoin-services`
-  into a Nix profile. `scripts/release-tests nixos-native` proves the
-  module ([docs/nixos.md](docs/nixos.md)).
+  into a Nix profile; it takes the passwords from files (`--redis-auth`,
+  `--node-rpc-auth`), and keeps a network's layout when run again unless
+  given one (`--full` for all three). The two modules refuse, by an
+  assertion, to run one network both as services and as a pod.
+  `scripts/release-tests nixos-native` proves the module
+  ([docs/nixos.md](docs/nixos.md)).
 - **The pod on NixOS, as an option, and with the machine's Nix.** The
   flake exports the pod as a NixOS module too (`nixosModules.pod`): with
   `services.haskoin-store-pod.networks.btc = { };`, `nixos-rebuild`
@@ -428,11 +432,16 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 - **One command installs it**: `curl -fsSL
   https://packages.haskoin.com/install.sh | bash`, the README's whole
   "Installing" ([docs/installing.md](docs/installing.md), "The script").
-  The script, `containers/pod/setup`, installs the pod of Bitcoin the best
-  way the machine allows: the pod package on the releases that the
-  repositories build for, the pod built from the source of its release
-  elsewhere (the exact commit written into the published copy, checked by
-  git), and nothing on NixOS but what to do. It finds an installation
+  The script, `containers/pod/setup`, installs Bitcoin the best way the
+  machine allows, in this order: the pod package on the releases that the
+  repositories build for; else, on a machine with Nix, the store, its node
+  and Valkey as services of the machine, by `nix/services` with the flake
+  of its release; else the pod built from the source of its release (the
+  exact commit written into the published copy, checked by git). On NixOS
+  it installs nothing and prints the lines of the system's configuration.
+  `--nix`, `--pod` and `--native` force a way; `--upgrade`, `--uninstall`
+  and `--dry-run` find and handle Nix's services too, and a network is
+  never installed a second way beside the first. It finds an installation
   already there and offers to upgrade or remove it (`--upgrade`,
   `--uninstall`). Before an install it compares the room that the chains
   need, measured on 10 December 2026 and a third more for their growth,

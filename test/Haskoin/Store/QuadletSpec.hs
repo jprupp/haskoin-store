@@ -191,6 +191,8 @@ spec = beforeAll installed $ do
           "--no-start",
           "--native",
           "--direct",
+          "--pod",
+          "--nix",
           "--system",
           "--upgrade",
           "--uninstall",
@@ -204,16 +206,12 @@ spec = beforeAll installed $ do
         $ \o -> (o, o `isInfixOf` out) `shouldBe` (o, True)
     it "takes the way of each machine, and says it" $ \_ ->
       forM_ ways $ \(os, machine, args, code, expected) ->
-        withSystemTempDirectory "setup" $ \tmp -> do
-          writeFile (tmp </> "os-release") os
-          script <- readFile "containers/pod/setup"
-          let env =
-                [ ("HOME", tmp),
-                  ("HASKOIN_SETUP_OS_RELEASE", tmp </> "os-release"),
-                  ("HASKOIN_SETUP_MACHINE", machine)
-                ]
-          (got, out, err) <- piped script env ("--dry-run" : args)
-          (os, args, got, expected `isInfixOf` (out <> err)) `shouldBe` (os, args, code, True)
+        dryRun "none" [] os machine args >>= \(got, said) ->
+          (os, args, got, expected `isInfixOf` said) `shouldBe` (os, args, code, True)
+    it "takes Nix where there is Nix and no package, and finds, upgrades and removes Nix's services" $ \_ ->
+      forM_ nixWays $ \(os, targets, args, code, expected) ->
+        dryRun "nix" targets os "x86_64" args >>= \(got, said) ->
+          (os, targets, args, got, expected `isInfixOf` said) `shouldBe` (os, targets, args, code, True)
   describe "The units of a pod package" $
     it "are a system install's without the drop-in of the ids, and on Fedora without [Install]" $ \us -> do
       let network m = lookup "haskoin-store.network" (fromMaybe [] (lookup m us))
@@ -495,10 +493,55 @@ piped script extra args = do
 piped' :: [String] -> IO (ExitCode, String, String)
 piped' args = readFile "containers/pod/setup" >>= \s -> piped s [] args
 
+-- | A dry run of the script piped, on a machine of the os-release text and
+-- the processor given, whose Nix is the program given (@none@: no Nix),
+-- with Nix's services of the networks given installed: its exit code and
+-- all that it said.
+dryRun :: String -> [String] -> String -> String -> [String] -> IO (ExitCode, String)
+dryRun nix targets os machine args =
+  withSystemTempDirectory "setup" $ \tmp -> do
+    writeFile (tmp </> "os-release") os
+    createDirectory (tmp </> "units")
+    forM_ targets $ \net -> writeFile (tmp </> "units" </> ("haskoin-" <> net <> ".target")) ""
+    script <- readFile "containers/pod/setup"
+    let env =
+          [ ("HOME", tmp),
+            ("HASKOIN_SETUP_OS_RELEASE", tmp </> "os-release"),
+            ("HASKOIN_SETUP_MACHINE", machine),
+            ("HASKOIN_SETUP_NIX", nix),
+            ("HASKOIN_SETUP_UNITS", tmp </> "units")
+          ]
+    (got, out, err) <- piped script env ("--dry-run" : args)
+    return (got, out <> err)
+
+-- | The ways with Nix on the machine (the program is never run by a dry
+-- run): a release with packages takes them, one without takes Nix, the
+-- options force each way; and Nix's services installed (their targets)
+-- found by --upgrade and --uninstall, and kept from another way.
+nixWays :: [(String, [String], [String], ExitCode, String)]
+nixWays =
+  [ (noble, [], [], ExitSuccess, "nix/services install btc"),
+    (noble, [], ["--pod"], ExitSuccess, "fetch the source of haskoin-store"),
+    (resolute, [], [], ExitSuccess, "apt-get install haskoin-store-pod-btc;"),
+    (resolute, [], ["--nix", "btc", "bch"], ExitSuccess, "nix/services install btc bch"),
+    (resolute, [], ["--nix", "--native"], ExitFailure 1, "one way"),
+    (noble, [], ["--redis", "redis://valkey.lan", "btc"], ExitSuccess, "install --redis-url redis://valkey.lan btc"),
+    (noble, ["btc", "bch"], ["--upgrade"], ExitSuccess, "built by Nix (nix/services), of btc bch"),
+    (noble, ["btc", "bch"], ["--uninstall", "bch"], ExitSuccess, "nix/services uninstall bch: Nix's services go"),
+    (noble, ["btc"], ["--uninstall", "--data"], ExitSuccess, "nix/services uninstall --data btc"),
+    (resolute, ["btc"], ["btc"], ExitFailure 1, "btc is installed here by Nix"),
+    (noble, ["btc"], ["btc"], ExitSuccess, "The store of btc is installed already")
+  ]
+  where
+    ubuntu r = "ID=ubuntu\nPRETTY_NAME=Ubuntu\nVERSION_ID=26.04\nVERSION_CODENAME=" <> r <> "\n"
+    noble = ubuntu "noble"
+    resolute = ubuntu "resolute"
+
 -- | Each way of the script, and its edges: a system and release that the
 -- packages are built for, one that they are not, another family, another
 -- processor, NixOS, and the native packages asked for where they exist
 -- and where they do not; with the exit code and a line of what it says.
+-- The machine has no Nix (nixWays has it).
 ways :: [(String, String, [String], ExitCode, String)]
 ways =
   [ (ubuntu "resolute", "x86_64", [], ExitSuccess, "apt-get install haskoin-store-pod-btc;"),
@@ -521,7 +564,8 @@ ways =
     (ubuntu "resolute", "aarch64", [], ExitSuccess, "build for x86-64 alone"),
     ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", [], ExitSuccess, "Debian, Ubuntu and Fedora alone"),
     ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", ["--native"], ExitFailure 1, "No native packages here"),
-    ("ID=nixos\nPRETTY_NAME=NixOS\n", "x86_64", [], ExitFailure 1, "services.haskoin-store-pod.networks.btc"),
+    ("ID=nixos\nPRETTY_NAME=NixOS\n", "x86_64", [], ExitFailure 1, "services.haskoin-store.networks.btc"),
+    ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", ["--nix"], ExitFailure 1, "no Nix on this machine"),
     (fedora, "x86_64", ["doge"], ExitFailure 1, "no network doge"),
     ( fedora,
       "x86_64",

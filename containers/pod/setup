@@ -80,13 +80,14 @@ nix_room=12
 
 usage() {
   cat << 'EOF'
-Installs haskoin-store: the Podman pod of the node, Valkey and the store, or
-the native packages, for one or more networks. On a terminal it asks: what
-to do with an installation that it finds (upgrade or remove it), the pod or
-the native packages, the networks, whether to start the services; the
+Installs haskoin-store: the Podman pod of the node, Valkey and the store, the
+same three as services of the machine built by Nix, or the native packages,
+for one or more networks. On a terminal it asks: what to do with an
+installation that it finds (upgrade or remove it), the way, the networks,
+whether to start the services; the
 command line gives the default answers. Without a terminal, or with --yes,
-it asks nothing, and installs the pod of Bitcoin (or the networks named) the
-best way that this machine allows.
+it asks nothing, and installs Bitcoin (or the networks named) the best way
+that this machine allows.
 
   install.sh [OPTION...] [NETWORK...] [-- INSTALL-OPTION...]
   install.sh [OPTION...] [LAYOUT-OPTION...] NETWORK [-- INSTALL-OPTION...]
@@ -96,15 +97,21 @@ best way that this machine allows.
 
 NETWORK is btc (the default), bch, btctest4, bchtest4, btcreg or bchreg.
 
-The ways, chosen by the machine (/etc/os-release and the processor):
+The ways, chosen by the machine (/etc/os-release, the processor, Nix), the
+first that it allows:
 
   the pod package     Debian 13, testing, unstable, Ubuntu 26.04, 26.10 or
                       Fedora 45, on x86-64: the repository of
                       packages.haskoin.com and its key, then the package
                       haskoin-store-pod-NETWORK; the package manager
                       upgrades it with the rest of the system
+  Nix                 any other Linux with Nix, or --nix: the store, its
+                      node and Valkey as services of the machine, no pod,
+                      built from the flake of the release (the commit
+                      written in this file) by nix/services of its source;
+                      upgraded by this script
   the pod, built here any other Linux, an older release, ARM (allowed,
-                      untested), or --direct: the source of the release
+                      untested), or --pod: the source of the release
                       fetched with git at the commit written in this file,
                       checked, and the pod installed from it
                       (containers/pod/install): on x86-64 its images pulled
@@ -114,7 +121,8 @@ The ways, chosen by the machine (/etc/os-release and the processor):
                       store, its node and Valkey as services of the machine,
                       one network
   NixOS               nothing: it prints the lines of the system's
-                      configuration that install the pod
+                      configuration that install the store, its node and
+                      Valkey
 
 Options:
 
@@ -125,7 +133,8 @@ Options:
   --no-start          install, and start nothing, now or at boot
   --start             start the services now and at every boot (the default)
   --native            the native packages, not the pod
-  --direct            the pod built here, even where a package exists
+  --nix               Nix, even where a package exists
+  --pod, --direct     the pod built here, even where a package or Nix exists
   --system            with the pod built here, run as an ordinary user: the
                       pod of the whole machine, through sudo, not your own
   --repository URL    the repositories at URL, with the key of
@@ -138,13 +147,14 @@ Options:
   --dry-run           say what it would do, and the room on the disk; change
                       nothing, run no sudo
   --upgrade           upgrade every installation found, without asking which:
-                      packages by the package manager, pods built here by
-                      building this release
+                      packages by the package manager, pods built here and
+                      Nix's services by building this release
   --uninstall         remove the installations of the networks named, or of
                       every network found; the data stays unless --data
   --data              with --uninstall, delete the chain and the database
                       too (of the native packages: the stores' databases,
-                      not the node's data folder)
+                      not the node's data folder; of Nix's services:
+                      /var/lib/haskoin-store/NETWORK)
   --remove-repository with --uninstall, remove the repository and its key
                       from the package manager too
   -- INSTALL-OPTION...
@@ -156,10 +166,10 @@ Options:
                       install.sh, with the commit of HEAD written in
   --help, -h          this text
 
-The layout of a pod, for one network: which of its programs run in it
-(docs/installing.md, "The three layouts of a pod"). On a terminal it asks. A pod
-keeps its layout at an upgrade; these options change it. The passwords go
-in files, never on the command line.
+The layout of a pod, or of Nix's services, for one network: which of its
+programs run here (docs/installing.md, "The three layouts of a pod"). On a
+terminal it asks. An install keeps its layout at an upgrade; these options
+change it. The passwords go in files, never on the command line.
 
   --full              the node, Valkey and the store (the default)
   --redis URL         the node and the store, with your Valkey or Redis at
@@ -179,7 +189,9 @@ downloads is the source of its release, which git checks against the
 commit, or packages that the repository's key signs.
 
 For tests: HASKOIN_SETUP_OS_RELEASE names a file read in place of
-/etc/os-release, and HASKOIN_SETUP_MACHINE a processor in place of uname -m.
+/etc/os-release, HASKOIN_SETUP_MACHINE a processor in place of uname -m,
+HASKOIN_SETUP_NIX the program nix (or "none"), and HASKOIN_SETUP_UNITS a
+folder in place of /etc/systemd/system, where Nix's services are.
 
 docs/installing.md of haskoin-store says all of this at length.
 EOF
@@ -319,6 +331,18 @@ detect_machine() {
     fedora) manager=dnf ;;
     *) manager="" ;;
   esac
+  # Nix with its daemon, which root uses too: in the profile where its
+  # installers put it, or on the PATH (a distribution's package)
+  nix_program=${HASKOIN_SETUP_NIX:-}
+  if [ -z "$nix_program" ]; then
+    if [ -x /nix/var/nix/profiles/default/bin/nix ]; then
+      nix_program=/nix/var/nix/profiles/default/bin/nix
+    else
+      nix_program=$(command -v nix 2> /dev/null) || nix_program=none
+    fi
+  fi
+  has_nix=true
+  [ "$nix_program" != none ] || has_nix=false
 }
 
 # Why the packages are not for this machine, in one line.
@@ -360,9 +384,16 @@ has_package() {
 #   found_user       pods of this user from a checkout (not when root)
 #   found_native     stores of the native packages (/etc/haskoin-store/NET)
 #   found_native_packages  the native packages themselves
+#   found_nix        Nix's services (nix/services: haskoin-NET.target in
+#                    /etc/systemd/system), whose settings are in
+#                    /etc/haskoin-store/NET too
 #   found_by_hand    a store installed by hand (/usr/local/bin/haskoin-store)
 detect_installed() {
-  local net
+  local net units=${HASKOIN_SETUP_UNITS:-/etc/systemd/system}
+  found_nix=()
+  for net in $networks_known; do
+    if [ -f "$units/haskoin-$net.target" ]; then found_nix+=("$net"); fi
+  done
   found_packages=()
   found_system=()
   found_user=()
@@ -384,7 +415,9 @@ detect_installed() {
   done
   if has_package haskoin-store; then
     for net in $networks_known; do
-      if [ -f "/etc/haskoin-store/$net/store.env" ]; then found_native+=("$net"); fi
+      if [ -f "/etc/haskoin-store/$net/store.env" ] && ! in_list "$net" "${found_nix[@]}"; then
+        found_native+=("$net")
+      fi
     done
   fi
   if [ -x /usr/local/bin/haskoin-store ] || [ -f /etc/systemd/system/haskoin-store@.service ]; then
@@ -440,18 +473,20 @@ refuse_store2() {
 
 # Whether a network is installed here, in any way.
 is_installed() {
-  in_list "$1" "${found_packages[@]}" "${found_system[@]}" "${found_user[@]}" "${found_native[@]}"
+  in_list "$1" "${found_packages[@]}" "${found_system[@]}" "${found_user[@]}" "${found_native[@]}" \
+    "${found_nix[@]}"
 }
 
 found_anything() {
   [ ${#found_packages[@]} -gt 0 ] || [ ${#found_system[@]} -gt 0 ] || [ ${#found_user[@]} -gt 0 ] ||
-    [ ${#found_native_packages[@]} -gt 0 ]
+    [ ${#found_native_packages[@]} -gt 0 ] || [ ${#found_nix[@]} -gt 0 ]
 }
 
 describe_installed() {
   [ ${#found_packages[@]} -eq 0 ] || say "  - the pod packages of ${found_packages[*]} (upgraded by $manager)"
   [ ${#found_system[@]} -eq 0 ] || say "  - the pods of the machine, built here, of ${found_system[*]}"
   [ ${#found_user[@]} -eq 0 ] || say "  - your own pods, built here, of ${found_user[*]}"
+  [ ${#found_nix[@]} -eq 0 ] || say "  - the services of the machine built by Nix (nix/services), of ${found_nix[*]}"
   if [ ${#found_native_packages[@]} -gt 0 ]; then
     say "  - the native packages ${found_native_packages[*]}, with stores of: ${found_native[*]:-none}"
   fi
@@ -482,6 +517,8 @@ direct_source() {
     here=$(cd "$(dirname "$self")" && pwd)
     if [ -x "$here/install" ] && [ -f "$here/common.sh" ]; then
       pod_dir=$here
+      services=$(dirname "$(dirname "$here")")/nix/services
+      flake_opts=()
       return
     fi
   fi
@@ -501,6 +538,9 @@ direct_source() {
   # the installers need a folder that the user of the pods can read
   chmod 755 "$folder"
   pod_dir=$folder/containers/pod
+  services=$folder/nix/services
+  # the flake of the release, which Nix fetches itself and records
+  flake_opts=(--flake "github:jprupp/haskoin-store/$release_commit")
 }
 
 # The repository and its key, written as docs/installing.md writes them by
@@ -613,6 +653,17 @@ plan_room() {
         room_dirs+=("$(user_storage "$builder")")
         room_needs+=("$nix_room")
       fi
+      ;;
+    nix)
+      for net in "${networks[@]}"; do
+        ! is_installed "$net" || continue
+        room_dirs+=(/var/lib/haskoin-store)
+        if [ "$layout" = store ]; then
+          room_needs+=("$(room_of "$net" store)")
+        else
+          room_needs+=("$(($(room_of "$net" node) + $(room_of "$net" store)))")
+        fi
+      done
       ;;
     native)
       net=${networks[0]}
@@ -889,6 +940,30 @@ install_direct() {
   fi
 }
 
+# The options of the layout as nix/services names them: --redis-url for the
+# pod's --redis, the others the same.
+services_layout() {
+  local o
+  for o in "${layout_opts[@]}"; do
+    if [ "$o" = --redis ]; then say --redis-url; else say "$o"; fi
+  done
+}
+
+# Nix's services, from the flake of the release (nix/services, run as root).
+install_nix() {
+  local net opts
+  direct_source
+  mapfile -t opts < <(services_layout)
+  "${as_root[@]}" "$services" install "${flake_opts[@]}" "${opts[@]}" "${networks[@]}"
+  # nix/services starts and enables every network that it installs
+  if [ "$start" = false ]; then
+    for net in "${networks[@]}"; do
+      "${as_root[@]}" systemctl disable --now "haskoin-$net.target" "haskoin-$net-store.service" \
+        "haskoin-$net-node.service" "haskoin-$net-valkey.service" 2> /dev/null || true
+    done
+  fi
+}
+
 # The node of a native install: its package, its settings file, its unit.
 native_node() {
   if [ "$(chain_of "$1")" = btc ]; then
@@ -1000,6 +1075,11 @@ upgrade_all() {
       "$pod_dir/install" "${install_options[@]}" "${found_user[@]}"
     fi
   fi
+  if [ ${#found_nix[@]} -gt 0 ]; then
+    direct_source
+    # every network installed, in its own layout
+    "${as_root[@]}" "$services" upgrade "${flake_opts[@]}"
+  fi
 }
 
 # Fills the lists of what --uninstall removes: those of the networks named,
@@ -1009,7 +1089,11 @@ plan_removal() {
   rm_packages=()
   rm_system=()
   rm_user=()
+  rm_nix=()
   rm_native=false
+  for net in "${found_nix[@]}"; do
+    if [ ${#networks[@]} -eq 0 ] || in_list "$net" "${networks[@]}"; then rm_nix+=("$net"); fi
+  done
   for net in "${found_packages[@]}"; do
     if [ ${#networks[@]} -eq 0 ] || in_list "$net" "${networks[@]}"; then rm_packages+=("$net"); fi
   done
@@ -1057,6 +1141,13 @@ describe_removal() {
   fi
   if [ ${#rm_user[@]} -gt 0 ]; then
     say "  - containers/pod/uninstall ${data_opt[*]} ${rm_user[*]}: your own pods built here"
+  fi
+  if [ ${#rm_nix[@]} -gt 0 ]; then
+    if [ "$data" = true ]; then
+      say "  - nix/services uninstall --data ${rm_nix[*]}: Nix's services go, with /var/lib/haskoin-store/NETWORK"
+    else
+      say "  - nix/services uninstall ${rm_nix[*]}: Nix's services go, their data stays in /var/lib/haskoin-store"
+    fi
   fi
   if [ "$rm_native" = true ]; then
     if [ "$manager" = apt ] && [ "$data" = true ]; then
@@ -1125,6 +1216,10 @@ remove_all() {
       for net in "${rm_user[@]}"; do drop_boot user "$net"; done
     fi
   fi
+  if [ ${#rm_nix[@]} -gt 0 ]; then
+    direct_source
+    "${as_root[@]}" "$services" uninstall "${data_opt[@]}" "${rm_nix[@]}"
+  fi
   if [ "$rm_native" = true ]; then
     if [ "$manager" = apt ] && [ "$data" = true ]; then
       "${as_root[@]}" apt-get purge -y "${found_native_packages[@]}"
@@ -1145,7 +1240,8 @@ remove_all() {
 # ---- the plan -------------------------------------------------------------
 
 describe_install() {
-  local net pkgs=()
+  local net pkgs=() what=pod
+  [ "$way" != nix ] || what=services
   for net in "${networks[@]}"; do pkgs+=("haskoin-store-pod-$net"); done
   case $way in
     package)
@@ -1179,15 +1275,26 @@ describe_install() {
       fi
       say "  - install the pods ${networks[*]}; upgrades are this script again, later."
       ;;
+    nix)
+      [ "$packaged" = true ] || why_unpackaged
+      say "$os_name, with Nix: the store, its node and Valkey as services of the machine, no pod, built"
+      say "by Nix from the flake of haskoin-store (nix/services). This will, as root:"
+      say "  - fetch the source of haskoin-store at commit $release_commit with git, unless run from a"
+      say "    checkout, and build its flake's package haskoin-services, from the binary cache of the"
+      say "    releases, into the profile /nix/var/nix/profiles/haskoin-store;"
+      say "  - nix/services install $(services_layout | tr '\n' ' ')${networks[*]}: the units haskoin-NETWORK-* in"
+      say "    /etc/systemd/system, the user haskoin-store, the data in /var/lib/haskoin-store/NETWORK;"
+      say "    upgrades are this script again, later."
+      ;;
   esac
   case $way in
-    package | direct)
+    package | direct | nix)
       if [ -n "$layout" ]; then
-        say "  - lay out the pod ${networks[0]}: $(describe_layout "$layout");"
-        [ "$way" = direct ] || [ "$layout" = full ] \
+        say "  - lay out the ${what} ${networks[0]}: $(describe_layout "$layout");"
+        [ "$way" != package ] || [ "$layout" = full ] \
           || say "    (/usr/lib/haskoin-store-pod/install --system --packaged ... ${layout_opts[*]} ${networks[0]});"
       else
-        say "  - keep the layout of a pod installed; a new one is full: the node, Valkey and the store;"
+        say "  - keep the layout of an install there; a new one is full: the node, Valkey and the store;"
       fi
       ;;
     native)
@@ -1251,13 +1358,27 @@ interactive() {
   action=install
   if [ "$direct" = true ]; then
     way=direct
+  elif [ "$nix_way" = true ]; then
+    way=nix
   elif [ "$packaged" = true ]; then
     n=1
     [ "$native" = false ] || n=2
-    n=$(choose "How?" "$n" \
-      "The pod (recommended): the node, Valkey and the store in containers, one package for each network" \
+    items=("The pod (recommended): the node, Valkey and the store in containers, one package for each network"
       "The native packages: the store, its node and Valkey as services of the machine, one network")
-    if [ "$n" = 2 ]; then way=native; else way=package; fi
+    [ "$has_nix" = false ] || items+=("Nix: the store, its node and Valkey as services of the machine, built by Nix")
+    n=$(choose "How?" "$n" "${items[@]}")
+    case $n in
+      2) way=native ;;
+      3) way=nix ;;
+      *) way=package ;;
+    esac
+    items=()
+  elif [ "$has_nix" = true ]; then
+    why_unpackaged >&3
+    n=$(choose "How?" 1 \
+      "Nix (recommended): the store, its node and Valkey as services of the machine, built by Nix" \
+      "The pod: the node, Valkey and the store in containers, installed and upgraded by this script")
+    if [ "$n" = 2 ]; then way=direct; else way=nix; fi
   else
     why_unpackaged >&3
     if [ "$machine" = x86_64 ]; then
@@ -1320,6 +1441,7 @@ main() {
   start=true
   native=false
   direct=false
+  nix_way=false
   pod_system=false
   uninstall=false
   upgrade=false
@@ -1353,7 +1475,8 @@ main() {
       --start) start=true ;;
       --no-start) start=false ;;
       --native) native=true ;;
-      --direct) direct=true ;;
+      --direct | --pod) direct=true ;;
+      --nix) nix_way=true ;;
       --system) pod_system=true ;;
       --uninstall) uninstall=true ;;
       --upgrade) upgrade=true ;;
@@ -1413,7 +1536,9 @@ main() {
     # shellcheck disable=SC2086 # a list of words
     in_list "$net" $networks_known || die "no network $net: choose among $networks_known"
   done
-  [ "$native" = false ] || [ "$direct" = false ] || die "--native or --direct, not both"
+  case "$native$direct$nix_way" in
+    *true*true*) die "one way: --native, --nix or --pod" ;;
+  esac
   set_layout
   if [ -n "$layout" ]; then
     [ "$uninstall" = false ] && [ "$upgrade" = false ] || die "a layout goes with an install"
@@ -1471,7 +1596,7 @@ main() {
     uninstall)
       plan_removal
       if [ ${#rm_packages[@]} -eq 0 ] && [ ${#rm_system[@]} -eq 0 ] && [ ${#rm_user[@]} -eq 0 ] &&
-        [ "$rm_native" = false ]; then
+        [ ${#rm_nix[@]} -eq 0 ] && [ "$rm_native" = false ]; then
         say "No installation of ${networks[*]:-haskoin-store} was found here."
         [ "$found_by_hand" = false ] || describe_installed
         if [ "$remove_repository" = false ] || [ -z "$manager" ]; then exit 0; fi
@@ -1503,12 +1628,31 @@ main() {
     if [ "$native" = true ]; then
       [ "$packaged" = true ] || die "$(why_unpackaged) No native packages here: take the pod."
       way=native
+    elif [ "$nix_way" = true ]; then
+      way=nix
     elif [ "$direct" = false ] && [ "$packaged" = true ]; then
       way=package
+    elif [ "$direct" = false ] && [ "$has_nix" = true ]; then
+      way=nix
     else
       way=direct
     fi
   fi
+  if [ "$way" = nix ]; then
+    [ "$has_nix" = true ] || die "no Nix on this machine (docs/installing.md, \"With Nix\"):" \
+      "install it, or take the pod"
+  fi
+  # one way for each network: the same ports, names and units
+  for net in "${networks[@]}"; do
+    if [ "$way" = nix ] && in_list "$net" "${found_packages[@]}" "${found_system[@]}" "${found_native[@]}"; then
+      die "$net is installed here as a pod or by the native packages: uninstall it first" \
+        "(--uninstall $net, which keeps its data), or take that way again"
+    fi
+    if [ "$way" != nix ] && in_list "$net" "${found_nix[@]}"; then
+      die "$net is installed here by Nix (nix/services): uninstall it first" \
+        "(--uninstall $net, which keeps its data), or take --nix again"
+    fi
+  done
   if [ -n "$layout" ]; then
     [ "$way" != native ] || die "the layouts are the pod's: the native packages are configured by hand"
     [ ${#networks[@]} -eq 1 ] || die "a layout is that of one pod: name one network"
@@ -1547,6 +1691,7 @@ main() {
   case $way in
     package) install_packages ;;
     direct) install_direct ;;
+    nix) install_nix ;;
     native) install_native ;;
   esac
   say ""

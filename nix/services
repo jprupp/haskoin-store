@@ -4,8 +4,9 @@
 # machine's systemd (docs/installing.md, "With Nix"; docs/nixos.md says
 # how they are made). Run as root, with sudo.
 #
-#   nix/services install [--flake REF] [--no-cache] [--redis-url URL]
-#                        [--node-rpc URL --node-blocks DIR] [--replace-old-database] NETWORK...
+#   nix/services install [--flake REF] [--no-cache] [--full | --redis-url URL [--redis-auth FILE]
+#                        [--node-rpc URL [--node-rpc-auth FILE] --node-blocks DIR]]
+#                        [--replace-old-database] NETWORK...
 #   nix/services upgrade [--flake REF] [--no-cache] [--replace-old-database]
 #   nix/services uninstall [--data] NETWORK...
 #   nix/services status
@@ -18,8 +19,8 @@
 #               into the machine's profile /nix/var/nix/profiles/haskoin-store,
 #               copies the units of each network into /etc/systemd/system, makes
 #               the user haskoin-store and the folders /var/lib/haskoin-store/NET,
-#               and starts haskoin-NET.target. Run again, it changes the layout
-#               of the networks named, and keeps their data.
+#               and starts haskoin-NET.target. Run again, it keeps the layout of
+#               a network installed, unless given one, and keeps its data.
 #   upgrade     the profile to the flake given (or the same again), the units
 #               copied again, and every network installed restarted
 #   uninstall   stops the networks named and removes their units and settings;
@@ -32,19 +33,27 @@
 #                     gives it; without it, the checkout that holds this script
 #   --no-cache        leave out the binary cache of the releases
 #                     (containers/pod/nix-cache), and compile what it holds
+#   --full            the node, Valkey and the store, whatever layout a network
+#                     installed has
 #   --redis-url URL   a Redis or Valkey elsewhere; no Valkey runs here
+#   --redis-auth FILE its password, the one line of FILE (or USER:PASSWORD),
+#                     written into the URL percent-escaped
 #   --node-rpc URL    the JSON-RPC URL of a node elsewhere, with its user and
 #                     password; no node runs here. Needs --node-blocks DIR, the
 #                     node's blocks folder as this machine sees it, readable by
 #                     the user haskoin-store (docs/fleet.md). The node must
 #                     publish its ZeroMQ messages where this machine reaches them
+#   --node-rpc-auth FILE
+#                     USER:PASSWORD of the node's RPC, the one line of FILE,
+#                     written into the URL percent-escaped
 #   --replace-old-database
 #                     the store may delete a database of an older version, which
 #                     no migration converts, and build it again from the node's
 #                     files; it stays until an install or upgrade without it
 #   --data            with uninstall: delete the networks' data too
 #
-# The two URLs, which may hold passwords, go into
+# The passwords come from files, never the command line. The two URLs, which
+# may hold them, go into
 # /etc/haskoin-store/NET/store.env, readable by root alone, which the
 # store's unit reads; any variable of the README's "Configuration" may be
 # added there by hand, and stays through upgrades.
@@ -64,7 +73,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'nix/services: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '7,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '7,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -134,6 +143,34 @@ set_env() {
   fi
 }
 
+# Text with percent escapes for all but the characters that a URL leaves
+# as they are, which the store decodes in a URL's user and password.
+percent_escaped() {
+  local LC_ALL=C s=$1 i c out=""
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $c in
+      [A-Za-z0-9._~-]) out+=$c ;;
+      *) out+=$(printf '%%%02X' "'$c") ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# with_auth URL FILE OPTION: URL with the user and password of the one line
+# of FILE (PASSWORD, or USER:PASSWORD), escaped.
+with_auth() {
+  local url=$1 auth user pass
+  [ -r "$2" ] || die "$3: cannot read $2"
+  IFS= read -r auth < "$2" || [ -n "$auth" ] || die "$3: $2 is empty"
+  [[ $auth == *:* ]] || auth=:$auth
+  user=${auth%%:*}
+  pass=${auth#*:}
+  [ -n "$pass" ] || die "$3: $2 holds no password"
+  [[ $url == *://* ]] || die "$3: $url is no URL"
+  printf '%s://%s:%s@%s' "${url%%://*}" "$(percent_escaped "$user")" "$(percent_escaped "$pass")" "${url#*://}"
+}
+
 # The units of a network that the layout runs, copied from the profile;
 # those that it does not run, removed.
 copy_units() {
@@ -185,14 +222,17 @@ refuse_here() {
 }
 
 cmd_install() {
-  local redis="" rpc="" blocks="" net
+  local redis="" rpc="" blocks="" redis_auth="" rpc_auth="" full=false net
   local nets=()
   while [ $# -gt 0 ]; do
     case $1 in
       --flake) flake=${2:?--flake needs a REF}; shift 2 ;;
       --no-cache) use_cache=false; shift ;;
+      --full) full=true; shift ;;
       --redis-url) redis=${2:?--redis-url needs a URL}; shift 2 ;;
+      --redis-auth) redis_auth=${2:?--redis-auth needs a file}; shift 2 ;;
       --node-rpc) rpc=${2:?--node-rpc needs a URL}; shift 2 ;;
+      --node-rpc-auth) rpc_auth=${2:?--node-rpc-auth needs a file}; shift 2 ;;
       --node-blocks) blocks=${2:?--node-blocks needs a folder}; shift 2 ;;
       --replace-old-database) replace=true; shift ;;
       -*) usage ;;
@@ -209,24 +249,40 @@ cmd_install() {
   done
   if [ -n "$rpc" ] && [ -z "$blocks" ]; then die "--node-rpc needs --node-blocks"; fi
   if [ -z "$rpc" ] && [ -n "$blocks" ]; then die "--node-blocks needs --node-rpc"; fi
-  local node=true valkey=true
-  [ -n "$rpc" ] && node=false
-  [ -n "$redis" ] && valkey=false
+  if [ -z "$redis" ] && [ -n "$redis_auth" ]; then die "--redis-auth goes with --redis-url"; fi
+  if [ -z "$rpc" ] && [ -n "$rpc_auth" ]; then die "--node-rpc-auth goes with --node-rpc"; fi
+  if [ "$full" = true ] && [ -n "$redis$rpc" ]; then die "--full, or --redis-url and --node-rpc: not both"; fi
+  [ -z "$redis_auth" ] || redis=$(with_auth "$redis" "$redis_auth" --redis-auth)
+  [ -z "$rpc_auth" ] || rpc=$(with_auth "$rpc" "$rpc_auth" --node-rpc-auth)
+  # a layout given, or the full one for a network not installed; else the
+  # network's own, kept
+  local given=false node valkey
+  [ "$full" = false ] && [ -z "$redis$rpc" ] || given=true
   find_nix
   nix_args
   build_profile
   common_setup
   for net in "${nets[@]}"; do
-    copy_units "$net" "$node" "$valkey"
-    set_env "$net" REDIS_URL "$redis"
-    set_env "$net" NODE_RPC "$rpc"
-    set_env "$net" NODE_BLOCKS "$blocks"
+    if [ "$given" = false ] && installed | grep -qx "$net"; then
+      layout_of "$net"
+      copy_units "$net" "$node" "$valkey"
+    else
+      node=true valkey=true
+      [ -n "$rpc" ] && node=false
+      [ -n "$redis" ] && valkey=false
+      copy_units "$net" "$node" "$valkey"
+      set_env "$net" REDIS_URL "$redis"
+      set_env "$net" NODE_RPC "$rpc"
+      set_env "$net" NODE_BLOCKS "$blocks"
+    fi
     set_env "$net" REPLACE_OLD_DATABASE "$([ "$replace" = true ] && echo true)"
   done
   systemctl daemon-reload
   for net in "${nets[@]}"; do
     systemd-tmpfiles --create "/etc/tmpfiles.d/haskoin-$net.conf"
-    [ "$node" = true ] && systemd-tmpfiles --create "/etc/tmpfiles.d/haskoin-$net-node.conf"
+    if [ -e "/etc/tmpfiles.d/haskoin-$net-node.conf" ]; then
+      systemd-tmpfiles --create "/etc/tmpfiles.d/haskoin-$net-node.conf"
+    fi
     enable_network "$net"
     say "haskoin-$net: started (systemctl status haskoin-$net.target; journalctl -u haskoin-$net-store)"
   done
