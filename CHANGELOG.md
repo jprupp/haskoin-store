@@ -67,6 +67,17 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   node and Valkey where it looks by default. Valkey can be left out for a
   Redis of one's own (README, "Running in a Podman pod";
   [docs/containers.md](docs/containers.md)).
+- **Three layouts of the pod.** A pod runs the node, Valkey and the store
+  (the default); or the node and the store with a Valkey or Redis of one's
+  own (`--redis URL`); or the store alone, following a node elsewhere by
+  its JSON-RPC, its ZeroMQ and its `blocks` folder mounted read only
+  (`--node-rpc URL --node-rpc-auth FILE --node-blocks DIR`). The installer
+  of a checkout, a pod package's, and `install.sh` (which asks on a
+  terminal) take the same options; passwords come from files and go into a
+  file of mode 600 beside the units, never into a unit or onto a command
+  line. Every install and upgrade keeps the layout that it finds, and
+  `--full` brings back the full pod ([docs/installing.md](docs/installing.md),
+  "The three layouts of a pod").
 - **On NixOS and with Nix, no pod by default.** The flake's NixOS module,
   `nixosModules.default`, runs the store, its node and Valkey as services
   of the machine: with `services.haskoin-store.networks.btc = { };`,

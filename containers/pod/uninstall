@@ -191,6 +191,12 @@ for net in "${networks[@]}"; do
     # shellcheck disable=SC2086 # one unit a word
     "${systemctl[@]}" stop $units
   fi
+  # the drop-ins of the pod's layout, and its secrets.env, are the
+  # installer's too
+  for f in $(layout_files "$unit_dir" "$net"); do
+    rm -f "${unit_dir:?}/$f"
+    rmdir "$unit_dir/$(dirname "$f")" 2> /dev/null || true
+  done
   for f in "$unit_dir/haskoin-$net".* "$unit_dir/haskoin-$net"-*; do
     if [ -f "$f" ] && [ "$(head -n 1 "$f")" = "$marker" ]; then
       rm "$f"

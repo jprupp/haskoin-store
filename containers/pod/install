@@ -11,6 +11,13 @@
 #   containers/pod/install [--system] [--replace-old-database] [--packaged] --image FILE NETWORK
 #   containers/pod/install [--system [--packaged [--no-boot]]] [--replace-old-database] --units DIR NETWORK...
 #
+# and, with any of the first two forms or --units without --packaged, for
+# one NETWORK, the layout of its pod (docs/installing.md, "The three
+# layouts of a pod"):
+#
+#   --full | --redis URL [--redis-auth FILE]
+#          | --redis URL [--redis-auth FILE] --node-rpc URL --node-rpc-auth FILE --node-blocks DIR
+#
 # NETWORK is a network of containers/pod/networks: btc, bch, btctest4,
 # bchtest4, btcreg or bchreg. Each is a pod of its own, haskoin-NETWORK,
 # with its own image, volumes and ports, so that all can run at once.
@@ -82,6 +89,30 @@
 #                     no [Install], so the pod does not start at boot until
 #                     a drop-in gives it one (the packages of Fedora)
 #
+# The layout: which of the pod's programs run in it. Without these options
+# a pod keeps the layout that it has (a new one: the full pod); with them,
+# the layout is what they say, and the pod is restarted on it. The
+# addresses go, with their passwords, into a file that only the owner of
+# the units may read, never into a unit (docs/containers.md, "The layouts").
+#
+#   --full            the node, Valkey and the store: the pod as it comes
+#   --redis URL       the node and the store, with the Valkey or Redis at
+#                     URL (redis://HOST:PORT, or rediss:// for TLS) in place
+#                     of the pod's Valkey, which never starts
+#   --redis-auth FILE its password, the one line of FILE (USER:PASSWORD for
+#                     a user of Redis's ACL): never in the URL
+#   --node-rpc URL    with --redis, the store alone: the node's JSON-RPC
+#                     at URL (http://HOST:PORT/) in place of the pod's
+#                     node, which never starts. The node must also publish
+#                     its ZeroMQ on an address that the pod reaches (the
+#                     store asks it where), and let the store's user call
+#                     the methods of the README's whitelist.
+#   --node-rpc-auth FILE
+#                     USER:PASSWORD of that RPC, the one line of FILE
+#   --node-blocks DIR the node's blocks folder, mounted on this machine
+#                     (NFS: docs/fleet.md, "Several stores sharing one
+#                     node"), which the store reads in place, read only
+#
 # What it does, in order:
 #
 #   1. --system: makes the system user haskoin-store, a system account
@@ -146,6 +177,7 @@ image_file=""
 packaged=false
 no_boot=false
 built=false
+given_layout=""
 networks=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -168,6 +200,18 @@ while [ $# -gt 0 ]; do
       ;;
     --packaged) packaged=true; shift ;;
     --no-boot) no_boot=true; shift ;;
+    --full) given_layout=full; shift ;;
+    --redis|--redis-auth|--node-rpc|--node-rpc-auth|--node-blocks)
+      [ $# -ge 2 ] || die "$1 takes a value"
+      case $1 in
+        --redis) redis_url=$2 ;;
+        --redis-auth) redis_auth=$2 ;;
+        --node-rpc) node_rpc=$2 ;;
+        --node-rpc-auth) node_rpc_auth=$2 ;;
+        --node-blocks) node_blocks=$2 ;;
+      esac
+      shift 2
+      ;;
     --units)
       [ $# -ge 2 ] || die "--units takes a folder"
       units_only=$2
@@ -193,6 +237,31 @@ fi
 if [ "$no_boot" = true ] && { [ "$packaged" = false ] || [ -z "$units_only" ]; }; then
   die "--no-boot goes with --units --system --packaged"
 fi
+check_layout_options "$given_layout"
+given_layout=$layout
+if [ -n "$given_layout" ]; then
+  [ ${#networks[@]} -eq 1 ] || die "a layout is that of one pod: name one network"
+  [ "$packaged" = false ] || [ -z "$units_only" ] \
+    || die "the units of a pod package are those of every layout: the layout is the install's"
+  new_secrets=true
+fi
+
+# The layout of each pod into a folder of units, staged ($1), and installed
+# in $2: the one given for the network named, the one installed for every
+# other.
+stage_layouts() {
+  local net
+  for net in "${networks[@]}"; do
+    layout=""
+    new_secrets=false
+    if [ -n "$given_layout" ] && [ "$net" = "${networks[0]}" ]; then
+      layout=$given_layout
+      new_secrets=true
+    fi
+    resolve_layout "$2" "$net"
+    write_layout "$1" "$net" "$2"
+  done
+}
 
 if [ -n "$units_only" ]; then
   write_units "$units_only" "${networks[@]}"
@@ -202,7 +271,19 @@ if [ -n "$units_only" ]; then
       write_user "$units_only" "$net"
     done
   fi
+  if [ "$packaged" = false ]; then
+    home=$(cd "$units_only" && pwd)
+    layouts=$(mktemp -d)
+    trap 'rm -rf "$layouts"' EXIT
+    stage_layouts "$layouts" "$home"
+    for net in "${networks[@]}"; do
+      install_layout "$layouts" "$home" "$net"
+    done
+  fi
   exit 0
+fi
+if [ "$given_layout" = store ]; then
+  [ -d "$node_blocks" ] || die "--node-blocks: no folder $node_blocks on this machine"
 fi
 
 # NixOS writes its system units from its configuration: its pod for the
@@ -437,6 +518,15 @@ if [ "$system" = true ]; then
     write_user "$staging" "$net"
   done
 fi
+# The layouts, staged apart: their drop-ins are the installer's, beside
+# the units of a checkout, in /etc/containers/systemd for a package's.
+layout_home=$unit_dir
+[ "$packaged" = false ] || layout_home=$system_unit_dir
+mkdir -p "$layout_home"
+layouts=$state/layouts
+rm -rf "$layouts"
+mkdir -p "$layouts"
+stage_layouts "$layouts" "$layout_home"
 for i in "${!networks[@]}"; do
   net=${networks[$i]}
   before=$(image_id "$(image_of "$net"):latest")
@@ -458,8 +548,15 @@ for i in "${!networks[@]}"; do
       cmp -s "$staging/$network_unit" "$unit_dir/$network_unit" || same=false
     fi
   fi
+  same_layout "$layouts" "$layout_home" "$net" || same=false
   [ "$same" = true ] || changed+=("$net")
 done
+for net in "${networks[@]}"; do
+  read_layout "$layouts" "$net"
+  echo "The layout of haskoin-$net: $(describe_layout "$installed_layout")"
+  install_layout "$layouts" "$layout_home" "$net"
+done
+rm -rf "$layouts"
 if [ "$packaged" = true ]; then
   net=${networks[0]}
   echo "Writing the ids of $system_user into $system_unit_dir/haskoin-$net-.container.d/user.conf"
@@ -518,12 +615,17 @@ echo
 echo "Installed release $version; each pod starts again at boot."
 for net in "${networks[@]}"; do
   read_network "$net"
+  read_layout "$unit_dir" "$net"
   if [ "$public" = yes ]; then
     at="port "
   else
     at="127.0.0.1:"
   fi
-  echo "  haskoin-$net: peers on $at$peers, the node's RPC on 127.0.0.1:$rpc, the store on $at$api"
+  if [ "$installed_layout" = store ]; then
+    echo "  haskoin-$net: the store alone, on $at$api"
+  else
+    echo "  haskoin-$net: peers on $at$peers, the node's RPC on 127.0.0.1:$rpc, the store on $at$api"
+  fi
 done
 net=${networks[0]}
 if [ "$system" = true ]; then

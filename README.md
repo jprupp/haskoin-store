@@ -697,36 +697,24 @@ nothing between them and systemd.
 
 Valkey is the one part of the pod that can be left out: no other unit
 requires it, and the same image serves with it or without it, so the
-change needs no build. To use a Redis or a Valkey that you run yourself
-(the examples are for yourself; for the machine, `sudo systemctl` in
-place of `systemctl --user`, the folder `/etc/containers/systemd/`, and
-`haskoin-btc` in place of `haskoin-btc-pod`):
+change needs no build. The installer does it, as the layout of the pod
+([docs/installing.md](docs/installing.md#the-three-layouts-of-a-pod)):
 
-1. Leave out the pod's Valkey (`systemctl --user unmask` brings it back):
+```sh
+containers/pod/install --redis redis://redis.example.com:6379 btc
+# with a password: one line in a file that only you read, never in the URL
+containers/pod/install --redis redis://redis.example.com:6379 --redis-auth ~/redis.pw btc
+```
 
-   ```sh
-   systemctl --user mask haskoin-btc-valkey.service
-   ```
-
-2. Give the store its address, in a drop-in, the one file of settings
-   that is yours and not Nix's:
-
-   ```ini
-   # ~/.config/containers/systemd/haskoin-btc-store.container.d/redis.conf
-   [Container]
-   Environment=REDIS_URL=redis://redis.example.com:6379
-   ```
-
-   A password in that address is better kept out of the unit, in a file
-   that only you can read, named by `EnvironmentFile=` in its place.
-3. `systemctl --user daemon-reload`, and
-   `systemctl --user restart haskoin-btc-pod.service`.
+The pod's Valkey then never starts, and the store gets the address from
+a file beside the units that only you (or root) can read. The pod keeps
+this layout at every upgrade; `--full` brings Valkey back. `install.sh`
+takes the same options, and asks on a terminal.
 
 A Valkey or Redis on this same machine, which listens on its loopback
 only as distributions install it, is not reachable from the pod by
 itself: the pod's `127.0.0.1` is its own. Forward the pod's port 6379 to
-it, in a drop-in of the pod, in place of step 2; the store then finds it
-where it looks by default, with no setting:
+it, in a drop-in of the pod, and name it `--redis redis://127.0.0.1:6379`:
 
 ```ini
 # ~/.config/containers/systemd/haskoin-btc.pod.d/redis.conf
@@ -742,11 +730,13 @@ its option (`--host-lo-to-ns-lo`, which lets the published JSON-RPC port
 reach the node). For a Redis on another port of the machine,
 `-T,6379:6380` forwards the pod's 6379 to the machine's 6380. For the
 whole machine there is no pasta: the pod reaches the machine at the
-bridge's gateway, `10.89.88.1`, where the Redis must listen too, and step
-2 names it (`REDIS_URL=redis://10.89.88.1:6379`; not tested).
+bridge's gateway, `10.89.88.1`, where the Redis must listen too:
+`--redis redis://10.89.88.1:6379` (not tested).
 
 Drop-ins are yours: a new install never touches them, and the
-uninstaller removes them only with `--data`.
+uninstaller removes them only with `--data`. The installer's own,
+`layout.conf` and `secrets.env`, are the exception: they hold the
+layout, and go with the pod.
 
 ### A Unix socket
 
