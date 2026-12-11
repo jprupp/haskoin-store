@@ -149,6 +149,28 @@ recent jobs. With 40 jobs ahead, 8 threads and a median of 2 s, that is
 (40 ÷ 8 + 1) × 2 s = 12 s. The estimate is rough, since the size of an
 xpub is unknown until it is read. It only has to tell soon from later.
 
+A job that runs knows more. As soon as it has read the balances of the
+addresses that it has to read, it tells its size: what it costs to read
+them (`indexCost`), counted from the transactions and unspent outputs in
+those balances. The indexer keeps the size while the job runs and forgets
+it when the job ends, however it ends. From the jobs that told their size
+it learns a rate, the median time per thousand units of the latest 31.
+Before any job has told, it takes 100 microseconds a transaction. A
+request that joins a running job is told what is left of it, by one rule.
+The job is expected to take `total` in all: its size times the rate, or
+the median if it told no size. With `e` the time it has run:
+
+- while `e` is less than `total`, `total - e` is left;
+- past `total`, the job is expected to need as long again as it has
+  overrun, and never less than the median: `max(median, e - total)`.
+
+So the estimate of a job that proves larger than it said grows only with
+the overrun. A job expected in 2 s that has run 32 s has 30 s left: a
+request that may wait 10 s is refused at once and told to come back in
+30 s. An estimate held at the median would have it wait the whole 10 s and
+come back in 1 s, again and again, for as long as the build took. Telling
+a size puts the new estimate in the lock once; it sets no timer.
+
 A job is refused at once, and nothing is taken, when the estimate is
 past the horizon (30 s) or the queue is full (1,000 jobs).
 
@@ -169,7 +191,7 @@ puts it in front of the queries.
 | --- | --- |
 | A hit | The cache answers. The other reads of the request use the same version of the entry. If it changed or is gone, the request is answered again, up to three times, and then gets 503. |
 | A miss | The door asks the indexer. One store of the fleet builds the entry: the store that queues the job takes the lock, which carries the estimate of when it will be done, by the clock of Redis (`Haskoin.Store.XPub.Lock`). |
-| The job is expected later than the wait (10 s) | The request is refused at once with 429, and the same `Retry-After` on every store. |
+| The job is expected later than the wait (10 s) | The request is refused at once with 429, and the same `Retry-After` on every store. This includes a job that has run past its estimate by more than the wait: it is expected to need as long again as the overrun, and the request is told so. |
 | The job is expected sooner | The request waits until the build is announced (`fleet:built`). It gets 429 if the wait runs out. |
 | The holder dies | Its lock expires within 30 s. The next store that asks takes the lock and builds. |
 | The wallet would take more than `--redis-max-xpub-mb` | The build writes nothing, and the request gets 400 with a message naming the setting ("How much memory", below). A request that waited on another store's build asks again when the lock goes, and builds itself, with the same answer. The refusal is remembered: later requests get the same 400 at once, with no build. |

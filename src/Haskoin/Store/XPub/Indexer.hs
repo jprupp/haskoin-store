@@ -31,6 +31,9 @@
 -- when a new job would be done ('estimate'): (place ÷ threads + 1) × the
 -- median time of recent jobs. That is rough, since the size of an xpub is
 -- not known until it is read, but it only has to tell soon from later.
+-- A job that runs knows more: once it has read what it has to do, it tells
+-- its size, and the indexer expects it to take that size at the rate of the
+-- latest jobs that told theirs (@joinEstimate@).
 -- 'decide' then picks one of three, a pure function of the estimate, the
 -- wait, the horizon, the room in the queue and the lock:
 --
@@ -64,6 +67,25 @@
 -- holds a lock, and waits in STM for one to be taken otherwise. A wake
 -- on a period would keep GHC from collecting an idle store as an idle
 -- program (README, Memory).
+--
+-- = Estimating a job that runs
+--
+-- A request that joins a running job is told when it will be done, by one
+-- rule. The job is expected to take @total@ in all: its size times the
+-- rate of recent jobs if it told its size, the median if not. With @e@ the
+-- time it has run:
+--
+-- * while @e < total@, what is left is @total - e@;
+-- * past it, a job that has overrun its estimate by @e - total@ is
+--   expected to need as long again as the overrun, and never less than the
+--   median.
+--
+-- The estimate so grows with an overrun, and only by that: a job that
+-- takes ten times its estimate is asked about every few overruns, not
+-- every few seconds. The size of a job is kept while it runs, and forgotten
+-- when it ends, whatever came of it. Telling it sets no timer and wakes
+-- nothing: the estimate in the lock is put there once, as when the job
+-- starts.
 --
 -- = What is a parameter
 --
@@ -201,8 +223,12 @@ recentJobs = 31
 data Runner k = Runner
   { -- | read the key and write it to the cache; it throws if it fails.
     -- The requests that wait read the cache once it is done, as every
-    -- request does: nothing goes from the job to them
-    index :: k -> IO (),
+    -- request does: nothing goes from the job to them. It is given a
+    -- callback to tell how large the job is, in the units of
+    -- 'Haskoin.Store.XPub.indexCost', as soon as it knows, so that a
+    -- request that joins the job is told what is left of it rather than
+    -- the median; a job that never tells is estimated at the median
+    index :: (Int -> IO ()) -> k -> IO (),
     -- | whether the store may take jobs: a store that is not in sync with
     -- its node takes none, since it would write what knows less than the
     -- others
@@ -211,12 +237,12 @@ data Runner k = Runner
     failed :: k -> SomeException -> IO ()
   }
 
--- | A runner that only runs the job: it is always ready, and does nothing
--- when a job fails.
+-- | A runner that only runs the job: it never tells a size, it is always
+-- ready, and does nothing when a job fails.
 plainRunner :: (k -> IO ()) -> Runner k
 plainRunner f =
   Runner
-    { index = f,
+    { index = const f,
       ready = return True,
       failed = \_ _ -> return ()
     }
@@ -436,6 +462,11 @@ data Indexer k = Indexer
     serial :: !(TVar Int),
     -- | microseconds of the latest jobs that requests asked for
     times :: !(TVar (Seq Int)),
+    -- | the size of each running job that told it
+    sizes :: !(TVar (HashMap k Int)),
+    -- | microseconds per thousand units of size of the latest jobs that
+    -- told their size
+    rates :: !(TVar (Seq Int)),
     counts :: !(TVar Counts),
     -- | what the sweeper sleeps on: a request rings it when its deadline
     -- is the earliest ('waiter', 'runIndexer')
@@ -455,6 +486,8 @@ newIndexerWith clock s lock runner = do
     <$> newTVarIO (Queue Seq.empty HashMap.empty)
     <*> newTVarIO Map.empty
     <*> newTVarIO 0
+    <*> newTVarIO Seq.empty
+    <*> newTVarIO HashMap.empty
     <*> newTVarIO Seq.empty
     <*> newTVarIO (Counts 0 0 0 0 0 (Refusals 0 0 0 0 0 0) 0 0)
     <*> newAlarm
@@ -578,10 +611,11 @@ ask i wait k =
       step <- atomically $ do
         q <- readTVar i.queue
         med <- median i.settings.guess <$> readTVar i.times
+        expected <- expectedOf i k
         case HashMap.lookup k q.jobs of
           Just Job {stage = Finishing a} -> return (Done a)
           Just job -> do
-            let est = joinEstimate i.settings.workers q med now k job
+            let est = joinEstimate i.settings.workers q med expected now k job
             case if wait > 0 then Wait else decision est True ThisStore of
               Wait -> do
                 (key, v) <- waiter i k (now + wait)
@@ -674,19 +708,45 @@ joinJob i k v = do
 -- | When the job of a key that a request joins should be done: a queued
 -- one from its place; a running one from what it has left.
 --
--- What a running job has left is the median less what it has run, and
--- once it has run longer than that, the median again. It never grows with
--- the time that the job has run: an estimate that did, as long again as
--- the job had run, sent clients back at about twice its length.
-joinEstimate :: (Hashable k) => Int -> Queue k -> Int -> Int -> k -> Job -> Int
-joinEstimate threads q med now k job = case job.stage of
+-- A running job is expected to take @total@ in all: the time that its size
+-- says, if it told one ('expectedOf'), the median if not. With @e@ the time
+-- it has run, it has @total - e@ left; and once it has run longer than
+-- @total@, as long again as it has overrun, and never less than the median:
+-- @max med (e - total)@. An estimate that held at the median while a job
+-- ran on sent the clients of a large wallet back every few seconds for as
+-- long as it took. One that grew with the whole time run sent them back at
+-- about twice its length. This one grows with the overrun, and only by
+-- that: a job that proves larger than it said is asked about again at
+-- longer and longer gaps.
+joinEstimate :: (Hashable k) => Int -> Queue k -> Int -> Maybe Int -> Int -> k -> Job -> Int
+joinEstimate threads q med expected now k job = case job.stage of
   Running (Just t) ->
     let e = max 0 (now - t)
-     in if med > e then med - e else med
-  Running Nothing -> med
+        total = fromMaybe med expected
+     in if total > e then total - e else max med (e - total)
+  Running Nothing -> fromMaybe med expected
   Finishing {} -> 0
   Queued -> estimate med threads (fromMaybe (Seq.length q.line) (Seq.elemIndexL k q.line))
   Pending -> estimate med threads (Seq.length q.line)
+
+-- | What the running job of a key is expected to take in all, from the
+-- size that it told and the rate of the latest jobs that told theirs; or
+-- 'Nothing' if it told none.
+expectedOf :: (Hashable k) => Indexer k -> k -> STM (Maybe Int)
+expectedOf i k = ($ k) <$> expectations i
+
+-- | 'expectedOf' for every key at once.
+expectations :: (Hashable k) => Indexer k -> STM (k -> Maybe Int)
+expectations i = do
+  known <- readTVar i.sizes
+  rate <- median rateGuess <$> readTVar i.rates
+  return $ \k -> (\n -> n * rate `div` 1000) <$> HashMap.lookup k known
+
+-- | Microseconds per thousand units of size of a job, before any job has
+-- told its size: 50 microseconds a unit, that is 100 a transaction, at the
+-- two units that 'Haskoin.Store.XPub.indexCost' prices a transaction.
+rateGuess :: Int
+rateGuess = 50000
 
 -- | A new waiter, whose time is up at the given time. The serial number
 -- makes the key of each waiter its own, and orders those of one deadline
@@ -785,15 +845,29 @@ run i (k, _) =
       atomically . modifyTVar' i.queue $ \q ->
         q {jobs = HashMap.adjust (\j -> j {stage = started t0 j.stage}) k q.jobs}
       -- the estimate in the lock, which the other stores read, from now
-      -- that the job runs
+      -- that the job runs, and again once it tells its size
       publish i k
-      r <- tryAny (i.runner.index k)
+      let told n = do
+            atomically (modifyTVar' i.sizes (HashMap.insert k (max 0 n)))
+            -- the estimate is advice: a lock that cannot be renewed
+            -- does not fail the job
+            publish i k `catchAny` \_ -> return ()
+          forget = atomically $ do
+            size <- HashMap.lookup k <$> readTVar i.sizes
+            modifyTVar' i.sizes (HashMap.delete k)
+            return size
+      -- the size is forgotten when the job ends, whatever came of it
+      r <- tryAny (i.runner.index told k) `onException` forget
       t1 <- i.clock
+      size <- forget
       case r of
         Right () -> do
           atomically $ do
             modifyTVar' i.counts (\c -> c {done = c.done + 1})
             modifyTVar' i.times (\ts -> Seq.take recentJobs ((t1 - t0) Seq.<| ts))
+            forM_ size $ \n ->
+              when (n > 0) $
+                modifyTVar' i.rates (\rs -> Seq.take recentJobs (((t1 - t0) * 1000 `div` n) Seq.<| rs))
           finish i k Indexed
         Left e -> do
           atomically (modifyTVar' i.counts (\c -> c {errors = c.errors + 1}))
@@ -846,12 +920,13 @@ sweep i = do
       forM_ due $ \(k, v) ->
         readTVar v >>= \case
           Waiting -> do
-            let e = maybe med (joinEstimate i.settings.workers q med now k) (HashMap.lookup k q.jobs)
+            expected <- expectedOf i k
+            let e = maybe med (joinEstimate i.settings.workers q med expected now k) (HashMap.lookup k q.jobs)
             writeTVar v (Answered (Refused WaitedOut e))
           Answered _ -> return ()
 
 -- | Put the estimate of the job of a key in its lock now, rather than at
--- the next renewal: when it starts to run. Every store of a fleet decides
+-- the next renewal: when it starts to run, and when it tells its size. Every store of a fleet decides
 -- from the estimate in the lock, and gives the same @Retry-After@ from it.
 publish :: (Hashable k) => Indexer k -> k -> IO ()
 publish i k = do
@@ -859,7 +934,8 @@ publish i k = do
   est <- atomically $ do
     q <- readTVar i.queue
     med <- median i.settings.guess <$> readTVar i.times
-    return (joinEstimate i.settings.workers q med now k <$> HashMap.lookup k q.jobs)
+    expected <- expectedOf i k
+    return (joinEstimate i.settings.workers q med expected now k <$> HashMap.lookup k q.jobs)
   forM_ est $ \e -> void (i.lock.renew [(k, e)])
 
 -- | Renew the locks of the jobs that this store holds, queued or running,
@@ -870,10 +946,11 @@ renewHeld i = do
   held <- atomically $ do
     q <- readTVar i.queue
     med <- median i.settings.guess <$> readTVar i.times
+    expecting <- expectations i
     let threads = i.settings.workers
         places = HashMap.fromList (zip (foldr (:) [] q.line) [0 :: Int ..])
         estimateOf k job = case job.stage of
-          Running {} -> joinEstimate threads q med now k job
+          Running {} -> joinEstimate threads q med (expecting k) now k job
           _ -> estimate med threads (HashMap.findWithDefault 0 k places)
         mine = [(k, job) | (k, job) <- HashMap.toList q.jobs, holding job.stage]
     return [(k, estimateOf k job) | (k, job) <- mine]

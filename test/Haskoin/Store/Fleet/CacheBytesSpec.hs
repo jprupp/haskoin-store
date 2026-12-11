@@ -320,7 +320,7 @@ built :: Bed -> FleetKeys -> Integer -> XPubSpec -> IO (Maybe Built)
 built bed keys limit x =
   memberTip bed.a >>= \case
     Nothing -> fail "No fleet tip"
-    Just tip -> answeringAt bed.a tip (\r pool _ -> cacheBuild bed.conn keys limit tip r pool x)
+    Just tip -> answeringAt bed.a tip (\r pool _ -> cacheBuild bed.conn keys limit tip r pool (\_ -> return ()) x)
 
 -- | The bytes that the entries of the cache take between them, as
 -- 'Haskoin.Store.Fleet.XPub.Decide.entryBytes' estimates them, and the

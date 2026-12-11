@@ -704,6 +704,15 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   there, as musl has none, and mimalloc gives back free memory on its own
   ([docs/nix.md](docs/nix.md#the-static-build)).
 
+- **The indexer's figures in StatsD.** Each turn the store reports the
+  gauges `fleet.indexer.queued`, `fleet.indexer.running`,
+  `fleet.indexer.waiting` (requests waiting for a job) and
+  `fleet.indexer.median` (milliseconds, of the latest jobs), and counts in
+  `fleet.indexer.refused.other_store`, `.queue_full`, `.beyond_horizon`,
+  `.too_long`, `.waited_out`, `.not_in_sync` and `fleet.indexer.errors`
+  what each did since the last report. They are this store's own, not the
+  fleet's (README, "Metrics").
+
 ### Changed
 
 - **The installer refuses a short disk when it cannot ask.** With no
@@ -961,6 +970,19 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   types or by property tests ([docs/coverage.md](docs/coverage.md)).
 
 ### Fixed
+
+- **A request for a large wallet no longer comes back every 11 seconds for
+  minutes.** The indexer estimated a build that had run longer than the
+  median of recent builds at the median, for as long as it ran, so each
+  request waited the whole `--xpub-wait`, got 429 with `Retry-After: 1`, and
+  came back to wait again. Now the build tells how large it is as soon as it
+  has read the balances of the addresses it has to read, and the indexer
+  expects it to take that size at the rate of recent builds (the median
+  rate, 100 microseconds a transaction before any build has told its size).
+  A build that runs past its estimate is expected to need as long again as
+  it has overrun, never less than the median, so the first request that
+  sees it past the wait is refused at once with a `Retry-After` of that
+  length ([docs/xpub-indexing.md](docs/xpub-indexing.md), "The indexer").
 
 - **A store starts on a database whose write-ahead log holds merge
   records.** The read-only open that reads the version of the database

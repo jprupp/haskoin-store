@@ -2606,6 +2606,7 @@ With `--statsd-host`, the store reports:
 | `db.*` | Database reads |
 | `store.*` | The height of the best block, and the import of each block |
 | `fleet.cache.*` | What a server of a fleet does with the fleet's cache of xpubs |
+| `fleet.indexer.*` | What the indexer of xpubs of this server holds and refused |
 | `rts.*` | GHC's garbage collector |
 
 Every name starts with the prefix and the network: `web.reruns` of a
@@ -2681,6 +2682,26 @@ The metrics of the fleet's cache:
 | `fleet.cache.emptied` | counter | Times that this server emptied the cache |
 | `fleet.cache.xpubs` | gauge | Xpubs in the cache, whichever server cached them |
 | `fleet.cache.addresses` | gauge | Addresses that those xpubs have between them |
+
+The metrics of the indexer of xpubs, which builds the entries that
+requests miss. They are those of this server, not of the fleet:
+
+| Metric | Kind | Meaning |
+| --- | --- | --- |
+| `fleet.indexer.queued` | gauge | Jobs in the queue |
+| `fleet.indexer.running` | gauge | Jobs running |
+| `fleet.indexer.waiting` | gauge | Requests waiting for a job |
+| `fleet.indexer.median` | gauge | Milliseconds that the latest jobs took, the median |
+| `fleet.indexer.refused.other_store` | counter | Requests refused because another server of the fleet holds the job |
+| `fleet.indexer.refused.queue_full` | counter | Requests refused because the queue had no room |
+| `fleet.indexer.refused.beyond_horizon` | counter | Requests refused because a new job would be done after 30 seconds |
+| `fleet.indexer.refused.too_long` | counter | Requests refused because the job is expected after the wait; the job goes on |
+| `fleet.indexer.refused.waited_out` | counter | Requests that waited as long as they may; the job goes on |
+| `fleet.indexer.refused.not_in_sync` | counter | Requests refused because the server is not in step with its node |
+| `fleet.indexer.errors` | counter | Jobs that threw |
+
+Each counter is raised at the member's turn by what it counted since the
+last, and each gauge is set then.
 
 - **Misses include xpubs being built**, and those built for other
   addresses than they have now. So the share of hits says how much of the

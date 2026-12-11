@@ -84,6 +84,7 @@ module Haskoin.Store.Fleet.Member
 
     -- * The cache of extended public keys
     CacheMetrics (..),
+    IndexerMetrics (..),
     memberCacheLoop,
     fleetSession,
 
@@ -209,12 +210,13 @@ import Haskoin.Store.XPub.Indexer
     Runner (..),
     Settings (..),
     Unservable (..),
+    indexerStats,
     newIndexer,
-    plainRunner,
     prefetch,
     requestWithin,
     runIndexer,
   )
+import Haskoin.Store.XPub.Indexer qualified as I
 import Haskoin.Store.XPub.Lock (Lock (..), defaultLockConfig, redisLock)
 import Haskoin.Store.XPub.Service (Backend (..), Session (..), XPubs (..))
 import System.IO (fixIO)
@@ -322,6 +324,47 @@ newCacheMetrics s = do
   where
     c x = newStatCounter s ("fleet.cache." <> x) 10
 
+-- | StatsD metrics of the indexer of xpubs of this store, under
+-- @fleet.indexer@. The gauges are what it holds when the member reports;
+-- each counter is raised by what it counted since the last report
+-- (@indexerGauges@).
+data IndexerMetrics = IndexerMetrics
+  { -- | jobs in the queue (@fleet.indexer.queued@)
+    queued :: !StatGauge,
+    -- | jobs running (@fleet.indexer.running@)
+    running :: !StatGauge,
+    -- | requests waiting for a job (@fleet.indexer.waiting@)
+    waiting :: !StatGauge,
+    -- | the median time of the latest jobs, in milliseconds
+    -- (@fleet.indexer.median@)
+    median :: !StatGauge,
+    -- | requests refused, by why (@fleet.indexer.refused.*@), and jobs
+    -- that threw (@fleet.indexer.errors@), each with what it counts
+    tallies :: ![(I.Counts -> Int, StatCounter)]
+  }
+
+-- | Register the metrics of the indexer.
+newIndexerMetrics :: Stats -> IO IndexerMetrics
+newIndexerMetrics s = do
+  queued <- g "queued"
+  running <- g "running"
+  waiting <- g "waiting"
+  median <- g "median"
+  tallies <- mapM counter named
+  return IndexerMetrics {..}
+  where
+    g x = newStatGauge s ("fleet.indexer." <> x) 0
+    counter (name, count) = (count,) <$> newStatCounter s ("fleet.indexer." <> name) 1
+    named =
+      [ ("refused.other_store", (.refused.otherStore)),
+        ("refused.queue_full", (.refused.queueFull)),
+        ("refused.beyond_horizon", (.refused.beyondHorizon)),
+        ("refused.too_long", (.refused.tooLong)),
+        ("refused.waited_out", (.refused.waitedOut)),
+        ("refused.not_in_sync", (.refused.notInSync)),
+        ("errors", (.errors))
+      ]
+
 -- | Add to a counter of the cache, if metrics are reported.
 tally :: Member -> (CacheMetrics -> StatCounter) -> Int -> IO ()
 tally m which n = forM_ m.metrics (\x -> incrementCounter (which x) n)
@@ -391,6 +434,11 @@ data Member = Member
     door :: !XPubs,
     -- | the metrics of the cache, if the configuration has a StatsD client
     metrics :: !(Maybe CacheMetrics),
+    -- | the metrics of the indexer, if the configuration has a StatsD client
+    indexMetrics :: !(Maybe IndexerMetrics),
+    -- | what the indexer had counted at the last report to StatsD
+    -- (@indexerGauges@)
+    indexReported :: !(IORef I.Counts),
     -- | the count of restarts of the pool at the last turn (@noteRestarts@)
     restarts :: !(TVar (Maybe Integer)),
     -- | how many times this store found the pool emptied, because the
@@ -477,6 +525,8 @@ newMember config redis db = do
   standing <- newTVarIO Nothing
   awaiting <- newTVarIO 0
   metrics <- mapM newCacheMetrics config.stats
+  indexMetrics <- mapM newIndexerMetrics config.stats
+  indexReported <- newIORef (I.Counts 0 0 0 0 0 (I.Refusals 0 0 0 0 0 0) 0 0)
   built <- newTVarIO HashMap.empty
   cleared <- newCleared
   restarts <- newTVarIO Nothing
@@ -493,7 +543,7 @@ newMember config redis db = do
           | Just (NotBuilt _) <- fromException e = return ()
           | Just (Unservable _) <- fromException e = return ()
           | otherwise = config.note LevelWarn ("The xpub " <> decodeUtf8 (xpubId x) <> " was not built: " <> shown e)
-        runner = (plainRunner (buildFor m)) {ready = isJust <$> readTVarIO m.tip, failed}
+        runner = Runner {index = buildFor m, ready = isJust <$> readTVarIO m.tip, failed}
     indexer <- newIndexer config.indexer lock runner
     let door =
           XPubs
@@ -616,6 +666,7 @@ memberTick m = do
     atomically (writeTVar m.tip (fromMaybe Nothing tip))
   prune m
   cacheGauges m
+  indexerGauges m
   where
     decoded = either (const Nothing) Just . decode
 
@@ -1675,7 +1726,9 @@ unservedWhy m =
     ]
 
 -- | Build the entry of a key at the fleet tip, the job of the indexer, and
--- announce it; then evict past the size of the cache.
+-- announce it; then evict past the size of the cache. It passes on to the
+-- build the callback that tells the indexer how large the job is
+-- ('cacheBuild').
 --
 -- A build waits while a move of the tip is under way (v'Busy'), and is
 -- then made at the new tip, which it reads from Redis: the member's own
@@ -1684,8 +1737,8 @@ unservedWhy m =
 -- most ('busyWait'), and tries once more at the end of them; the count of
 -- announcements is read before each try, so one that comes between the
 -- try and the wait ends the wait at once.
-buildFor :: Member -> XPubSpec -> IO ()
-buildFor m spec = do
+buildFor :: Member -> (Int -> IO ()) -> XPubSpec -> IO ()
+buildFor m tell spec = do
   now <- milliseconds
   deadline <- (+ busyWait) <$> microseconds
   building deadline >>= \case
@@ -1734,7 +1787,7 @@ buildFor m spec = do
         Just tip -> do
           built <-
             handle (\TipMoved -> return (Just Abandoned)) $
-              answeringAt m tip (\r pool _ -> cacheBuild m.redis m.keys m.config.cacheBytes tip r pool spec)
+              answeringAt m tip (\r pool _ -> cacheBuild m.redis m.keys m.config.cacheBytes tip r pool tell spec)
           left <- subtract <$> microseconds <*> pure deadline
           case built of
             Just Busy | left > 0 -> awaitCleared m.cleared heard left >> go deadline abandons
@@ -1778,6 +1831,26 @@ cacheGauges m =
     (entries, held) <- cacheSize m.redis m.keys
     setGauge x.xpubs entries
     setGauge x.addresses held
+
+-- | Tell StatsD what the indexer of xpubs of this store holds, at every
+-- turn: the jobs queued and running, the requests that wait and the median
+-- time of a job, as gauges; and, as counters, what it refused and the jobs
+-- that threw since the last report, which the member keeps. These are
+-- this store's own, not the fleet's. It reads memory only, and sets no
+-- timer: the turn is the member's already.
+indexerGauges :: Member -> IO ()
+indexerGauges m =
+  forM_ m.indexMetrics $ \x -> do
+    st <- indexerStats m.indexer
+    setGauge x.queued st.queued
+    setGauge x.running st.running
+    setGauge x.waiting st.waiting
+    setGauge x.median (st.median `div` 1000)
+    before <- readIORef m.indexReported
+    writeIORef m.indexReported st.counts
+    forM_ x.tallies $ \(count, c) ->
+      let more = count st.counts - count before
+       in when (more > 0) (incrementCounter c more)
 
 -- | Transactions of the pool at the version of a pin, each as the pool
 -- keeps it, or 'Nothing' if the pool does not have it there, without

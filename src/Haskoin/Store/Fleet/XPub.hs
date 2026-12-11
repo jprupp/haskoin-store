@@ -704,8 +704,23 @@ cacheDrop conn keys spec = insist conn (X.drop (X.cacheKeys keys.prefix) (xpubId
 --
 -- Each write is taken only while the fleet tip, the block of the cache
 -- and the addresses of the entry are what this store found.
-cacheBuild :: Connection -> FleetKeys -> Integer -> ByteString -> DatabaseReader -> PoolReads -> XPubSpec -> IO Built
-cacheBuild conn keys limit tip r pool spec = do
+--
+-- As soon as it knows which addresses it has to read, it tells the size of
+-- the job through @tell@, in the units of 'Haskoin.Store.XPub.indexCost':
+-- the cost of those addresses, from the counts of transactions and unspent
+-- outputs in their balances, with no read of its own. The indexer
+-- estimates the job from it ("Haskoin.Store.XPub.Indexer").
+cacheBuild ::
+  Connection ->
+  FleetKeys ->
+  Integer ->
+  ByteString ->
+  DatabaseReader ->
+  PoolReads ->
+  (Int -> IO ()) ->
+  XPubSpec ->
+  IO Built
+cacheBuild conn keys limit tip r pool tell spec = do
   let pooled = pooledRead r pool
       chain = pooledRead r emptyPool
   bals <- pooled.xPubBals spec >>= lookahead r pool spec
@@ -717,6 +732,14 @@ cacheBuild conn keys limit tip r pool spec = do
       then cacheDrop conn keys spec >> return (0, 0)
       else return (h0, h1)
   let new = drop n0 (wanted 0) <> drop n1 (wanted 1)
+  -- the size of the job, from the records of the balances that it has
+  -- already read: the indexer tells the requests that wait what is left
+  tell $
+    indexCost
+      (length new)
+      (sum [fromIntegral b.balance.txs | b <- new])
+      (sum [fromIntegral b.balance.utxo | b <- new])
+      0
   read' <- mapM (chainOf chain) new
   -- a new entry that would take more than the whole cache may is not
   -- written at all; one that grows past it is dropped by its write

@@ -255,7 +255,7 @@ spec = do
       readIORef t.failures `shouldReturn` "x"
       readIORef t.locks `shouldReturn` ["take x", "release x"]
 
-    it "tells a request that joins a running job what the median leaves of it, never more as it runs" $ do
+    it "tells a request that joins a running job what the median leaves, then the overrun, at least the median" $ do
       t <- testbed settings
       -- a job that takes a second: the median
       writeIORef t.takes (const 1000000)
@@ -270,11 +270,86 @@ spec = do
       -- 0.4 seconds in, 0.6 are left
       t.advance 400000
       prefetch t.indexer 'b' `shouldReturn` Refused TooLong 600000
-      -- two seconds in, it has run longer than the median: the median
-      t.advance 1600000
+      -- 1.3 seconds in, 0.3 over: the median, no less
+      t.advance 900000
       prefetch t.indexer 'b' `shouldReturn` Refused TooLong 1000000
+      -- 3 seconds in, 2 over: as long again as the overrun
+      t.advance 1700000
+      prefetch t.indexer 'b' `shouldReturn` Refused TooLong 2000000
       putMVar gate ()
       wait job `shouldReturn` True
+
+    it "estimates a job that told its size at the size by the rate, less the time run" $ do
+      t <- testbed settings
+      -- 40000 units at the first guess of 50 microseconds a unit: two seconds
+      writeIORef t.sizes (const (Just 40000))
+      gate <- newEmptyMVar
+      writeIORef t.during (readMVar gate)
+      void (prefetch t.indexer 'a')
+      job <- async (runNext t.indexer)
+      -- the estimate in the lock: at the start the median, and when the
+      -- job tells its size, that
+      waitFor ((== [[('a', 100000)], [('a', 2000000)]]) <$> readIORef t.renewed)
+      t.advance 500000
+      prefetch t.indexer 'a' `shouldReturn` Refused TooLong 1500000
+      putMVar gate ()
+      wait job `shouldReturn` True
+
+    it "puts the overrun of a job in its lock, beyond the wait, so that the door refuses at once" $ do
+      t <- testbed settings
+      -- one second expected
+      writeIORef t.sizes (const (Just 20000))
+      gate <- newEmptyMVar
+      writeIORef t.during (readMVar gate)
+      void (prefetch t.indexer 'a')
+      job <- async (runNext t.indexer)
+      waitFor ((== 2) . length <$> readIORef t.renewed)
+      -- six seconds in, five over: as long again, which the wait of one
+      -- second does not reach, whatever the median
+      t.advance 6000000
+      renewHeld t.indexer
+      last <$> readIORef t.renewed `shouldReturn` [('a', 5000000)]
+      prefetch t.indexer 'a' `shouldReturn` Refused TooLong 5000000
+      -- and a waiting request is sent away with it
+      w <- async (requestWithin t.indexer 1000000 'a')
+      waiting t 1
+      t.advance 1000000
+      sweep t.indexer
+      wait w >>= (`shouldBe` Refused WaitedOut 6000000)
+      putMVar gate ()
+      wait job `shouldReturn` True
+
+    it "learns the rate from the jobs that told their size, and forgets a size when its job ends" $ do
+      t <- testbed settings
+      -- 10000 units in two seconds: 200000 microseconds a thousand units
+      writeIORef t.sizes (\k -> lookup k [('a', 10000), ('b', 5000)])
+      writeIORef t.takes (const 2000000)
+      void (prefetch t.indexer 'a')
+      void (runNext t.indexer)
+      writeIORef t.takes (const 0)
+      -- 5000 units are a second, while the median is two: 0.6 seconds left
+      -- at 0.4 in; the job throws
+      gate <- newEmptyMVar
+      writeIORef t.during (readMVar gate >> fail "the database is gone")
+      void (prefetch t.indexer 'b')
+      job <- async (runNext t.indexer)
+      waitFor (elem 'b' <$> readIORef t.started)
+      waitFor ((== 4) . length <$> readIORef t.renewed)
+      t.advance 400000
+      prefetch t.indexer 'b' `shouldReturn` Refused TooLong 600000
+      putMVar gate ()
+      wait job `shouldReturn` True
+      -- the same key again, telling nothing: the median, not the old size
+      writeIORef t.sizes (const Nothing)
+      gate' <- newEmptyMVar
+      writeIORef t.during (readMVar gate')
+      void (prefetch t.indexer 'b')
+      job' <- async (runNext t.indexer)
+      waitFor ((== "abb") <$> readIORef t.started)
+      t.advance 400000
+      prefetch t.indexer 'b' `shouldReturn` Refused TooLong 1600000
+      putMVar gate' ()
+      wait job' `shouldReturn` True
 
     it "puts the estimate of a job in its lock when it starts" $ do
       t <- testbed settings {workers = 1}
@@ -363,6 +438,8 @@ data Testbed = Testbed
     other :: IORef (Maybe Int),
     ready' :: IORef Bool,
     failures :: IORef [Char],
+    -- | the size that the job of a key tells when it starts, if any
+    sizes :: IORef (Char -> Maybe Int),
     renewed :: IORef [[(Char, Int)]]
   }
 
@@ -379,6 +456,7 @@ testbed s = do
   other <- newIORef Nothing
   ready' <- newIORef True
   failures <- newIORef []
+  sizes <- newIORef (const Nothing)
   renewed <- newIORef []
   let note r x = atomicModifyIORef' r (\xs -> (xs <> [x], ()))
       lock =
@@ -394,8 +472,10 @@ testbed s = do
           }
       runner =
         Runner
-          { index = \k -> do
+          { index = \tell k -> do
               note started k
+              size <- readIORef sizes
+              forM_ (size k) tell
               readIORef during >>= id
               d <- readIORef takes
               modifyIORef' clock (+ d k)
@@ -418,6 +498,7 @@ testbed s = do
         other,
         ready',
         failures,
+        sizes,
         renewed
       }
 
