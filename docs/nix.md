@@ -26,7 +26,9 @@ is not a way to install it.
    ("The settings, as data"; [containers.md](containers.md), "The pod's
    image").
 3. `nix run .#test` builds the test program and runs the whole suite on
-   the machine, with its rootless Podman ("Running the tests").
+   the machine, with its rootless Podman ("Running the tests");
+   `haskell-dev test --nix` and `haskell-dev docs --nix` are the loop of
+   work with Nix instead of Stack ("haskell-dev with Nix").
 4. `haskoin-store-static` is the store as one file, linked statically
    with musl ("The static build").
 5. `scripts/check-nix-pins` checks that the flake and `stack.yaml` pin
@@ -82,7 +84,9 @@ a supported way to install: the pod and the builds of the README are.
 | `nixosModules.haskoin-store` (`default`) | The store, its node and Valkey as services of NixOS, from the units of `nix/native.nix` ([nixos.md](nixos.md)) |
 | `nixosModules.haskoin-store-pod` (`pod`) | The pod as a NixOS module: the images above, built by `nixos-rebuild`, and the installer's units ([nixos.md](nixos.md), "The pod, as an option") |
 | `apps.haskoin-store` (`default`) | `nix run .#haskoin-store -- --help` |
-| `packages.tests`, `apps.test` | The test program, built and not run, and `nix run .#test`, which runs the whole suite on the machine with its Podman ("Running the tests") |
+| `packages.release-tests` (`tests`), `apps.test` | The test program, built and not run, and `nix run .#test`, which runs the whole suite on the machine with its Podman ("Running the tests") |
+| `packages.dev-tests` | The test program at `-O0`, the fastest to build, for `haskell-dev test --nix` ("haskell-dev with Nix") |
+| `packages.docs` | The Haddock pages of the library and what Haddock printed, for `haskell-dev docs --nix` |
 
 Both nodes name their programs `bitcoind` and `bitcoin-cli`, and the
 flake keeps those names. Its package of Bitcoin Cash Node renamed them
@@ -175,15 +179,17 @@ and kept (`localhost/haskoin-store-*`).
 
 What it builds (`nix/tests.nix`):
 
-- `packages.tests`: the store's package built again with its test suite
-  compiled and not run, from the same package set and flags as the
-  shipped store (`-O2` and the specialisation flags), with no
-  documentation and no profiling libraries. Its source is what the store
+- `packages.release-tests` (once `packages.tests`, a name kept): the
+  store's package built again with its test suite compiled and not run,
+  from the same package set and flags as the shipped store (`-O2` and
+  the specialisation flags), with no documentation and no profiling
+  libraries (`nix/haskell-dev.nix`). Its source is what the store
   compiles and the Haskell modules of `test/`, so that a change of a test
   builds the test program again and never the shipped store. It keeps
-  the test program and the store's program in the layout of Cabal's
-  build folder, `spec/spec` and `haskoin-store/haskoin-store`, where the
-  test of the command line looks for the second.
+  the test program and the store's program in `libexec/` in the layout
+  of Cabal's build folder, `spec/spec` and `haskoin-store/haskoin-store`,
+  where the test of the command line looks for the second, and links
+  `bin/spec` to the first.
 - The files that the tests read by a path relative to the root of the
   repository: `test/data`, `containers/` (the test of the pod's units
   runs `containers/pod/install --units`), the README (the tests of its
@@ -248,6 +254,48 @@ test program and its C libraries are 234 MB in the store; the build of
 the package, with its library, refers to GHC and is left to the garbage
 collector.
 
+### haskell-dev with Nix
+
+`haskell-dev` (jprupp/tools) builds with Nix instead of Stack when given
+`--nix`, or with `builder = "nix"` in `haskell-dev.toml`. It then builds
+three outputs of the flake, which `nix/haskell-dev.nix` makes from the
+store's package, the same in each package of the project:
+
+| Output | What it is | Used by |
+| --- | --- | --- |
+| `dev-tests` | The test program and the store's program, the store compiled at `-O0` against the libraries of the shipped store | `haskell-dev build`, `haskell-dev test` |
+| `release-tests` | The test program of `nix run .#test`, at the release's `-O2` | `haskell-dev test --release` |
+| `docs` | The Haddock pages of the library, what Haddock printed, and the modules of every package of the build | `haskell-dev docs` |
+
+`haskell-dev` builds them with `nix build .#OUTPUT --out-link
+.haskell-dev/OUTPUT` and runs the test program from that link in the
+root of the checkout, in several processes, as under Stack; `docs`
+checks the pages there. Since the libraries are those of the shipped
+store, the binary cache of a release serves them all ("The binary
+cache"): a machine that trusts it compiles the store and nothing else.
+As with `nix run .#test`, Nix sees only what git tracks (`haskell-dev`
+stops on a Haskell source that git does not know), and builds the whole
+package again after any change.
+
+Measured on 11 December 2026 on the owner's workstation (12 cores, 24
+threads), on the same commit, each library already in the Nix store or
+in `~/.stack` (the machine did not trust the project's cache, so nothing
+came from it), one run each:
+
+| Step | Nix (`--nix`) | Stack |
+| --- | --- | --- |
+| Build the package and its tests | 49 s, the whole package at `-O0` | 47 s, clean work folder |
+| A build with nothing changed | 0.2 to 6 s | under a second |
+| The whole suite, 12 processes | 127 s: 1,562 examples, 0 failures, 1 pending | 103 s: the same |
+| After a change of one line of `Haskoin.Store.Web` | 46 s: the whole package again | 20 s |
+| `docs`, with the check | 74 s, nothing to report | 225 s, nothing to report |
+| `test --release`: build at `-O2` and the suite | 191 s, of which the suite 65 s: the same counts | not measured |
+
+The suite's time varies by tens of seconds from run to run with the load
+of the machine, whatever built it. Where Nix loses is the change of one
+line: it compiles the whole package in a clean folder, where Stack
+compiles one module and links.
+
 ## The binary cache
 
 At each release the hooks of `haskell-release` write the cache of the
@@ -296,6 +344,38 @@ README and the changelog among them) and `flake.lock` are those of a
 release. Any other commit compiles the store, and takes the rest from
 the caches. The machine's Nix gives the same paths as the installer's
 builder: checked with Nix 2.35.6 against the builder's 2.36.0.
+
+### The binary cache for development
+
+`flake.nix` names the cache and its key in its `nixConfig`, so that a
+developer's `nix build` can take the libraries from it. Nix takes a
+cache from a flake only from a user that it trusts, and asks first:
+
+- **With the machine's settings (best):** the two lines above in
+  `/etc/nix/nix.conf`, and a restart of `nix-daemon`. Every user and
+  every flake of the machine then uses the cache, and the `nixConfig` of
+  the flake is not needed. CI does this (jprupp/tools,
+  `haskell-nix.yml`).
+- **As a trusted user:** `trusted-users = root jprupp` in
+  `/etc/nix/nix.conf`, and `accept-flake-config = true` in
+  `~/.config/nix/nix.conf`, or `--accept-flake-config` on each command.
+  A trusted user can give the daemon any setting, so this is root's power
+  in effect: keep it for one's own machine.
+
+Otherwise Nix prints "ignoring untrusted flake configuration setting"
+and builds without the cache: the build is the same, only longer.
+
+A release's cache holds the libraries of `dev-tests`, `release-tests`
+and `docs` too (`scripts/publish-nix-cache`, step 2): the inputs of
+their derivations, not the outputs, which are the store itself. All of
+them are inputs of the shipped store already, so they add nothing to
+the cache today: the one library of the tests that the flake builds
+itself, `podman-test`, is needed by the package's internal library
+`integration`, and hspec and QuickCheck come from cache.nixos.org. The
+step keeps it so when a test comes to need a library that the store
+does not. Measured on 11 December 2026: 74 of
+the paths that these outputs use are not on cache.nixos.org, 629 MB
+unpacked, every one of them already among the paths of the release.
 
 ## Running Nix: the machine's, or a container
 

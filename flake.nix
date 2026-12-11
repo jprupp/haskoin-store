@@ -1,6 +1,17 @@
 {
   description = "haskoin-store, its nodes and Valkey, built with Nix";
 
+  # The binary cache of haskoin-store (containers/pod/nix-cache), offered to
+  # whoever builds from this flake: the Haskell libraries that the flake
+  # compiles, those of its tests included, come from it rather than being
+  # compiled. Nix takes these settings only from a user that the machine
+  # trusts and who accepts them, or from nix.conf (docs/nix.md, "The
+  # binary cache for development").
+  nixConfig = {
+    extra-substituters = [ "https://packages.haskoin.com/nix" ];
+    extra-trusted-public-keys = [ "packages.haskoin.com-1:CAHD+6SfMfX9ecXXerqQDPUqBn/xLzjcTqecq9eI/eg=" ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # The owner's libraries at the commits that stack.yaml pins.
@@ -210,7 +221,8 @@
 
       # The test suite, built here and run on the machine, with its Podman
       # (nix/tests.nix; docs/nix.md, "Running the tests")
-      tests = pkgs.callPackage ./nix/tests.nix { inherit hl hsO2 storeSource; };
+      # and the outputs of haskell-dev's Nix mode (nix/haskell-dev.nix)
+      tests = pkgs.callPackage ./nix/tests.nix { inherit hsO2 storeSource; };
 
       # The image of each network's pod (nix/pod.nix): the store, Valkey,
       # the network's node and their files, for containers/pod/install.
@@ -255,7 +267,11 @@
       packages = {
         inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node haskoin-services;
         inherit (pkgs) valkey;
-        tests = tests.spec;
+        # the outputs that haskell-dev (jprupp/tools) builds with
+        # builder = "nix" (nix/haskell-dev.nix); tests is the name of
+        # release-tests from before them
+        inherit (tests) dev-tests release-tests docs;
+        tests = tests.release-tests;
         default = haskoin-store;
         # one file linked statically with musl, at -O2 as above (docs/nix.md)
         haskoin-store-static = import ./nix/static.nix { inherit pkgs overlay optimise; };

@@ -48,7 +48,12 @@
 #      built again because they depend on one of them (warp, tls...), with
 #      the sources that were downloaded for them. A developer who builds
 #      the store of a release from its checkout (nix build .#haskoin-store)
-#      then compiles only the store, not some fifty libraries.
+#      then compiles only the store, not some fifty libraries. And the
+#      dependencies of the outputs of haskell-dev's Nix mode (dev-tests,
+#      release-tests, docs; nix/haskell-dev.nix), built here but not the
+#      outputs themselves, which are the store: the libraries of the tests
+#      alone (podman-test...), so that `haskell-dev test --nix` compiles
+#      the store and nothing else.
 #   3. Asks cache.nixos.org which of those paths it serves, and keeps the
 #      others: the store, its Haskell libraries, the nodes, the images'
 #      small files. Asking is exact; the signatures of the paths would not
@@ -78,6 +83,7 @@ usage() {
 # /out.
 in_builder() {
   local net drv path info url dir installables=() roots=() drvs=() inputs=() closure=() ours=() dropped=() pub count
+  local dev=(path:/src#dev-tests path:/src#release-tests path:/src#docs) devdrvs=() deps=()
   for net in "$@"; do
     installables+=("path:/src#pod-$net")
   done
@@ -103,6 +109,15 @@ in_builder() {
   mapfile -t inputs < <(nix-store --query --requisites --include-outputs "${drvs[@]}" | grep -v '\.drv$')
   echo "${#inputs[@]} paths used by their builds"
   roots+=("${inputs[@]}")
+  # The dependencies of haskell-dev's outputs: each output is one
+  # derivation of the store's package, whose input derivations are its
+  # dependencies. They are built (most are the images' already) and their
+  # outputs kept; the outputs of haskell-dev are not built.
+  mapfile -t devdrvs < <(nix path-info --derivation --no-eval-cache "${dev[@]}")
+  mapfile -t deps < <(nix-store --query --references "${devdrvs[@]}" | grep '\.drv$' | sort -u)
+  mapfile -t deps < <(nix-store --realise "${deps[@]}")
+  echo "${#deps[@]} outputs of the dependencies of ${dev[*]#path:/src#}"
+  roots+=("${deps[@]}")
   mapfile -t closure < <(nix-store --query --requisites "${roots[@]}" | sort -u)
   # 3. What cache.nixos.org does not serve, and what it does.
   mapfile -t ours < <(nix-store --store https://cache.nixos.org --check-validity --print-invalid "${closure[@]}")

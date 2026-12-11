@@ -375,6 +375,16 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Added
 
+- **The development loop with Nix.** The flake has the outputs of
+  `haskell-dev`'s Nix mode (jprupp/tools): `dev-tests`, the test program
+  with the store at `-O0`; `release-tests`, the one of `nix run .#test`
+  (once `tests`, a name kept); and `docs`, the Haddock pages and what
+  Haddock printed. `haskell-dev test --nix` and `haskell-dev docs --nix`
+  build them with `nix build` instead of Stack. The flake names the
+  project's binary cache, and the cache of a release holds the libraries
+  of these outputs too ([docs/nix.md](docs/nix.md), "haskell-dev with
+  Nix").
+
 - **The installer pulls the published pod images on x86-64.** At a
   release, `scripts/publish-images pod` builds each network's pod image
   with Nix, pushes it to `ghcr.io/jprupp/haskoin-pod-NETWORK`, and writes

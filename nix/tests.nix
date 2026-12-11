@@ -7,12 +7,16 @@
 # program of the user's, with the machine's own Podman, as `haskell-dev
 # test` does with the program that Stack built.
 #
-# Three derivations:
+# Derivations (nix/haskell-dev.nix makes the first three, the outputs of
+# the same names of every package of jprupp, for haskell-dev's Nix mode):
 #
-#   spec    the store's package built again with its tests compiled and
-#           not run, from the same package set and flags as the store
-#           that ships (hsO2); the test program and the store's program
-#           are kept, in the layout that the tests expect (below)
+#   release-tests  the store's package built again with its tests
+#           compiled and not run, from the same package set and flags as
+#           the store that ships (hsO2); the test program and the store's
+#           program are kept, in the layout that the tests expect (below)
+#   dev-tests  the same without optimisation, on the same dependencies,
+#           for `haskell-dev test` in its Nix mode
+#   docs    the Haddock pages of the library, for `haskell-dev docs`
 #   data    the files that the tests read by a relative path, at run
 #           time: test/data, containers/ (the pod's installer), the
 #           README, and src/ and app/, which two tests read
@@ -21,7 +25,7 @@
 #
 # Each has a source of its own, so that a change of a test builds the
 # test program again and nothing else, and the shipped store never.
-{ lib, hl, hsO2, storeSource, writeShellApplication, python3, runCommand }:
+{ lib, haskell, hsO2, storeSource, writeShellApplication, python3 }:
 
 let
   fs = lib.fileset;
@@ -38,45 +42,33 @@ let
   };
 
   # The package with the tests on: Cabal then builds the test suite too,
-  # and nixpkgs adds its dependencies. Nix runs no test (checkPhase), and
-  # builds no documentation and no profiling library, which only the
-  # library would use. The library is compiled again: the test suite
-  # cannot be built apart from the package without a different cabal file.
+  # and nixpkgs adds its dependencies. The library is compiled again: the
+  # test suite cannot be built apart from the package without a different
+  # cabal file.
   #
   # nixpkgs 26.11 has hspec 2.11.17 and QuickCheck 2.16, below the bounds
   # of package.yaml, which name the versions of Stack's snapshot (2.11.18
-  # and 2.17.1). The tests are built with nixpkgs' (doJailbreak drops the
+  # and 2.17.1). The tests are built with nixpkgs' (jailbreak drops the
   # upper bounds): haskoin-core, whose library has generators of
   # QuickCheck, is built with 2.16 in the shipped store too, and newer
   # versions here would build it, and the store, a second time. The random
   # cases of a seed are so not those that the same seed gives under
-  # haskell-dev.
+  # haskell-dev with Stack.
   #
   # The test of the command line runs the store's program from beside
   # the test program: ../haskoin-store/haskoin-store from the folder of
   # the test program, where Cabal's build folder has it
   # (Haskoin.Store.CommandLineSpec, programPath). Both are kept in that
-  # layout.
-  build = (hl.overrideCabal (old: {
-    src = specSource;
-    doCheck = true;
+  # layout, under libexec. The programs refer to C libraries only, where
+  # the package's library refers to GHC, 5.8 GB with it: the app keeps
+  # 0.2 GB from the garbage collector.
+  built = import ./haskell-dev.nix { inherit lib haskell; } {
+    package = hsO2.haskoin-store;
+    source = specSource;
+    programs = [ "haskoin-store" ];
     jailbreak = true;
-    doHaddock = false;
-    enableLibraryProfiling = false;
-    postInstall = (old.postInstall or "") + ''
-      mkdir -p $out/libexec/haskoin-store-tests/spec $out/libexec/haskoin-store-tests/haskoin-store
-      cp dist/build/spec/spec $out/libexec/haskoin-store-tests/spec/
-      cp dist/build/haskoin-store/haskoin-store $out/libexec/haskoin-store-tests/haskoin-store/
-    '';
-  }) hsO2.haskoin-store).overrideAttrs { checkPhase = ":"; };
-
-  # The two programs alone: they refer to C libraries only, where the
-  # package's library refers to GHC, 5.8 GB with it. The app keeps this
-  # from the garbage collector, 0.2 GB with its libraries.
-  spec = runCommand "haskoin-store-tests" { } ''
-    mkdir -p $out
-    cp -r ${build}/libexec $out/
-  '';
+  };
+  spec = built.release-tests;
 
   data = fs.toSource {
     root = ./..;
@@ -97,7 +89,7 @@ let
   app = writeShellApplication {
     name = "haskoin-store-test";
     runtimeEnv = {
-      HASKOIN_TEST_PROGRAM = "${spec}/libexec/haskoin-store-tests/spec/spec";
+      HASKOIN_TEST_PROGRAM = "${spec}/libexec/spec/spec";
       HASKOIN_TEST_DATA = "${data}";
     };
     # -I: Python reads no module from the folder where it runs
@@ -105,5 +97,6 @@ let
   };
 in
 {
-  inherit spec app;
+  inherit (built) dev-tests release-tests docs;
+  inherit app;
 }

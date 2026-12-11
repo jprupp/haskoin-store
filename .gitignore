@@ -32,3 +32,6 @@ TAGS
 .stack-work-bench/
 # the bytecode that Python writes beside tools/hsq
 __pycache__/
+
+# The links to the builds of haskell-dev --nix (jprupp/tools)
+.haskell-dev/

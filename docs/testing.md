@@ -370,6 +370,11 @@ use.
 
 **Needs:** Nix with flakes on, and rootless Podman on the `PATH`.
 
+`haskell-dev test --nix` (and `docs --nix`) is the loop of work on the
+same kind of build: the store at `-O0` against the libraries of the
+shipped store, run from the checkout as under Stack ([nix.md](nix.md),
+"haskell-dev with Nix", with its times beside Stack's).
+
 **How long**, on the workstation:
 
 | State | Time | Source |
