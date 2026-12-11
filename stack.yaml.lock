@@ -62,26 +62,26 @@ packages:
     commit: fb2e08a993a87b3949bdbdbe780bb10b69246984
     git: https://github.com/jprupp/podman-test.git
 - completed:
+    commit: acbfe0c9c579a456c70c11007b51bdfcfac99aeb
+    git: https://github.com/jprupp/haskoin-core.git
     name: haskoin-core
     pantry-tree:
-      sha256: 7f864868100293e7079bfb142ff576485d66dcdfa2addea2bb1f7443601486c7
+      sha256: 1d10efb48dfef86e39ea30e5fa88d4cabbc793a8dcd80bf9634363c1f4872ea3
       size: 18138
-    sha256: 331deeb4e90c2a7f145f8391ceaa751027378e2210ac81f897710bc9e4e181b0
-    size: 1470293
-    url: https://github.com/jprupp/haskoin-core/archive/42831da2f4cb6ec8dd13f50826829c337cd0c42f.tar.gz
     version: 4.0.0
   original:
-    url: https://github.com/jprupp/haskoin-core/archive/42831da2f4cb6ec8dd13f50826829c337cd0c42f.tar.gz
+    commit: acbfe0c9c579a456c70c11007b51bdfcfac99aeb
+    git: https://github.com/jprupp/haskoin-core.git
 - completed:
-    commit: 0f650e0a008cc2d5a72ebe97a409ede71f9e6594
+    commit: 050b8bfad9131bfd2d60ccd7fc1775f32e554c48
     git: https://github.com/jprupp/warpy.git
     name: warpy
     pantry-tree:
-      sha256: cc2366d673a77826d7b084d20ec93c95cecf9f0de1900481fb5ca7fb0725e8e4
+      sha256: a49fd501e7fbf79886ffcf0bf1afee8e6efd6717ef2558f07488deaec69c24a9
       size: 2877
     version: 0.1.0
   original:
-    commit: 0f650e0a008cc2d5a72ebe97a409ede71f9e6594
+    commit: 050b8bfad9131bfd2d60ccd7fc1775f32e554c48
     git: https://github.com/jprupp/warpy.git
 - completed:
     commit: fab7e0ef3262493bd6b6f5f5dd68768f88588d37

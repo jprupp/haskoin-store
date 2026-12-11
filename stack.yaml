@@ -44,17 +44,17 @@ extra-deps:
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
-  # This commit is on its branch mempool-restoring, which adds restoring to
-  # the health of the mempool.
-  - github: jprupp/haskoin-core
-    commit: 42831da2f4cb6ec8dd13f50826829c337cd0c42f
+  # This commit is on its branch block-limits, which takes warpy's bound of
+  # 64 GiB on an answer.
+  - git: https://github.com/jprupp/haskoin-core.git
+    commit: acbfe0c9c579a456c70c11007b51bdfcfac99aeb
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases
   # (warpy-0.1.0, warpy-server-0.1.0) must replace them before this package
   # is released.
   - git: https://github.com/jprupp/warpy.git
-    commit: 0f650e0a008cc2d5a72ebe97a409ede71f9e6594
+    commit: 050b8bfad9131bfd2d60ccd7fc1775f32e554c48
   - git: https://github.com/jprupp/warpy-server.git
     commit: fab7e0ef3262493bd6b6f5f5dd68768f88588d37
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to

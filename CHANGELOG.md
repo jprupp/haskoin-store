@@ -787,6 +787,14 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 - **The Grafana dashboard** of `tools/grafana` reads the metrics as Telegraf
   (the collector that receives the store's StatsD metrics) sums them, with
   real percentiles of response times ([docs/grafana.md](docs/grafana.md)).
+- **Answers as large as the largest block.** The clients that the store
+  uses (warpy's, through haskoin-core: its node's RPC, other stores) read
+  answers of up to 64 GiB, 512 MiB before: twice the most detailed answer
+  about a block of 2,000 MB, the most that Bitcoin Cash's adaptive limit
+  can ever allow, at 10.3 bytes of JSON per byte of block
+  (`/blockchain/rawblock` on a block of the smallest transactions). The
+  server had no bound on its answers and still has none: it sends blocks
+  in pieces. warpy 050b8bf, haskoin-core acbfe0c9.
 - **Dependencies:** haskoin-core 4.0, secp256k1-haskell 3.1.2 (which has
   no dependency on base16), warpy and warpy-server; no longer
   haskoin-store-data, haskoin-node, `mtl`, `transformers` or
