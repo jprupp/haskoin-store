@@ -44,22 +44,17 @@ extra-deps:
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
-  # Branch block-streaming, not pushed yet: taken from the local repository
-  # until then; at push time, put back the GitHub form with the same commit.
-  - git: /home/jprupp/Source/haskoin-core
-    commit: 4e13cc544be06dce63720ff73efb0ea632695421
+  - git: https://github.com/jprupp/haskoin-core.git
+    commit: eb8c45040a53c6c190d9bcae2ba460766ff9281f
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases
   # (warpy-0.1.0, warpy-server-0.1.0) must replace them before this package
   # is released.
-  # Branch block-streaming of both, not pushed yet: taken from the local
-  # repositories until then; at push time, put back the GitHub URLs with the
-  # same commits.
-  - git: /home/jprupp/Source/warpy
+  - git: https://github.com/jprupp/warpy.git
     commit: a48276c34a756c407033685fddf6e9e5395f4b8f
-  - git: /home/jprupp/Source/warpy-server
-    commit: 607698728c740031659bf6f4fdf63697986c0973
+  - git: https://github.com/jprupp/warpy-server.git
+    commit: b8ecab1ccf80ff9f6f09134130bd103f9ac6928a
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every

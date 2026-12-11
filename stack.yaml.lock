@@ -62,19 +62,19 @@ packages:
     commit: fb2e08a993a87b3949bdbdbe780bb10b69246984
     git: https://github.com/jprupp/podman-test.git
 - completed:
-    commit: 4e13cc544be06dce63720ff73efb0ea632695421
-    git: /home/jprupp/Source/haskoin-core
+    commit: eb8c45040a53c6c190d9bcae2ba460766ff9281f
+    git: https://github.com/jprupp/haskoin-core.git
     name: haskoin-core
     pantry-tree:
-      sha256: dc6697f8975ec06ed50ff1ad4758a8ac04b7d30cc34a940715718b148ab15590
+      sha256: 7150d4c9605f2d8080e28de8a42c910374a946e6904ea249957b5cc1e07c01fa
       size: 18298
     version: 4.0.0
   original:
-    commit: 4e13cc544be06dce63720ff73efb0ea632695421
-    git: /home/jprupp/Source/haskoin-core
+    commit: eb8c45040a53c6c190d9bcae2ba460766ff9281f
+    git: https://github.com/jprupp/haskoin-core.git
 - completed:
     commit: a48276c34a756c407033685fddf6e9e5395f4b8f
-    git: /home/jprupp/Source/warpy
+    git: https://github.com/jprupp/warpy.git
     name: warpy
     pantry-tree:
       sha256: 53be7b75a93d3c5c75df891a4c8c78de121b627da20fecb6d26d2ae14e209227
@@ -82,18 +82,18 @@ packages:
     version: 0.1.0
   original:
     commit: a48276c34a756c407033685fddf6e9e5395f4b8f
-    git: /home/jprupp/Source/warpy
+    git: https://github.com/jprupp/warpy.git
 - completed:
-    commit: 607698728c740031659bf6f4fdf63697986c0973
-    git: /home/jprupp/Source/warpy-server
+    commit: b8ecab1ccf80ff9f6f09134130bd103f9ac6928a
+    git: https://github.com/jprupp/warpy-server.git
     name: warpy-server
     pantry-tree:
-      sha256: 96bf5c1498289417ad11b95f3f1e41d3ceaf597788a725c82b041809baaecda5
+      sha256: d0d05514af2b74b13949d3ed629fd86343056037b737cd7dc9fb3d11946428bb
       size: 2368
     version: 0.1.0
   original:
-    commit: 607698728c740031659bf6f4fdf63697986c0973
-    git: /home/jprupp/Source/warpy-server
+    commit: b8ecab1ccf80ff9f6f09134130bd103f9ac6928a
+    git: https://github.com/jprupp/warpy-server.git
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550
     pantry-tree:
