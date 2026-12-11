@@ -106,6 +106,7 @@ import RawBlock (rawBlockBench)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
 import System.IO (hFlush, isEOF, stdout)
+import XPubDepth (xpubDepthBench)
 import XPubLoad (xpubLoadBench)
 import XPubPage (xpubPageBench)
 
@@ -122,6 +123,7 @@ main = do
     "rawblock" : more -> rawBlockBench more
     "xpub-page" : more -> xpubPageBench more
     "xpub-load" : more -> xpubLoadBench more
+    "xpub-depth" : more -> xpubDepthBench more
     "pool-reads" : more -> poolReadsBench more
     "pool-block" : more -> poolBlockBench more
     _ -> server args

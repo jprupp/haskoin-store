@@ -96,7 +96,19 @@
 -- The CSV file given with @--csv FILE@ has a row for every phase and for
 -- every interval of the overload, the same figures plus the whole of the
 -- indexer's counts.
-module XPubLoad (xpubLoadBench) where
+module XPubLoad
+  ( xpubLoadBench,
+    Wallet (..),
+    walletOf,
+    mix64,
+    blocksOf,
+    chunksOf,
+    perTx,
+    valkey,
+    nanos,
+    seconds,
+  )
+where
 
 import BenchStore (benchStore, mine, quiet, scriptOf, storeConfig, webConfig)
 import Control.Concurrent (forkFinally, threadDelay)
@@ -369,12 +381,32 @@ makeChain net seed count = do
   paying <- concat <$> forConcurrently (chunksOf 128 ws) (evaluate . force . concatMap (paymentsOf seed))
   let rounds = [[(w, s) | (k, w, s) <- paying, k > r] | r <- [0 .. 2]]
       groups = concatMap (chunksOf perTx) rounds
-      ntx = length groups
+      perWallet =
+        IntMap.fromListWith
+          (+)
+          [(w, 1) | g <- groups, w <- IntSet.toList (IntSet.fromList (map fst g))]
+  blocks <- blocksOf net (map (map snd) groups)
+  return
+    Chain
+      { blocks = blocks,
+        wallets = ws,
+        transactions = perWallet,
+        payments = length paying,
+        txCount = length groups
+      }
+
+-- | The blocks of a chain whose transactions are the groups of scripts that
+-- they pay, one output of 'paid' for each: the first block holds a coinbase
+-- with an output for each transaction, which the transactions spend, and
+-- each later one 'perBlock' of them.
+blocksOf :: Network -> [[ByteString]] -> IO [Block]
+blocksOf net groups = do
+  let ntx = length groups
       coinbase1 =
         Tx 1 [TxIn nullOutPoint (encode (1 :: Word32)) maxBound] [TxOut funding (scriptOf hot) | _ <- [1 .. ntx]] [] 0
       cb1 = txHash coinbase1
       txs =
-        [ Tx 1 [TxIn (OutPoint cb1 (fromIntegral j)) "" maxBound] [TxOut paid s | (_, s) <- g] [] 0
+        [ Tx 1 [TxIn (OutPoint cb1 (fromIntegral j)) "" maxBound] [TxOut paid s | s <- g] [] 0
         | (j, g) <- zip [0 :: Int ..] groups
         ]
       coinbase h =
@@ -386,19 +418,8 @@ makeChain net seed count = do
             b = mine parent (coinbase h : now)
          in b : go b.header (h + 1 :: Int) later
       hot = pubKeyAddr (derivePublicKey (wrapSecKey True (fromMaybe (error "key") (secKey (C.replicate 32 '\x42')))))
-      perWallet =
-        IntMap.fromListWith
-          (+)
-          [(w, 1) | g <- groups, w <- IntSet.toList (IntSet.fromList (map fst g))]
   _ <- evaluate (length txs)
-  return
-    Chain
-      { blocks = first : go first.header 2 txs,
-        wallets = ws,
-        transactions = perWallet,
-        payments = length paying,
-        txCount = ntx
-      }
+  return (first : go first.header 2 txs)
 
 chunksOf :: Int -> [a] -> [[a]]
 chunksOf n = \case

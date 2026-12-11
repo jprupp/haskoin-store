@@ -3409,6 +3409,23 @@ with 503 under many concurrent builds: the build decides from a version
 number of the cache that every other build changes, and is refused five
 times in a row.
 
+`haskoin-store-bench xpub-depth [--wallets N] [--reps N] [--background N]
+[--seed N] [--valkey-mb N]` (`bench/XPubDepth.hs`) measures what a cache of
+only the addresses and balances of a wallet would cost to answer from
+RocksDB. A: with the used addresses and balances in hand, the median and
+worst time over `--reps` repeats (20) of the newest 100 transaction ids, 100
+and all unspent outputs, the exact transaction count and the scan, for
+wallets of 2 to 8 (a Pareto draw), 10, 100, 1,000 and 10,000 used addresses
+and of 100 addresses paid 50 times each; the scan is also split into
+deriving the addresses and reading their balances (one multi-get, and one
+read per address). B: the real `cacheBuild` of such wallets into Valkey,
+split into the address derivation, the scan, the lookahead, the three
+reads of the addresses with transactions and of the empty ones (gap and
+lookahead), and what is left (the Redis writes). C: the cost of opening and
+seeking N iterators. The database is small and in memory, so every figure is
+a best case. Build it as the release build and run it as
+`haskoin-store-bench xpub-depth +RTS -N8 -A64m`.
+
 ### Measurements of the web server
 
 `scripts/bench-web.sh [BLOCKS] [DURATION] [CONNECTIONS]` runs the load-test
