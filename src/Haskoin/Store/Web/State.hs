@@ -42,6 +42,7 @@ module Haskoin.Store.Web.State
     rawBlock,
     rawHex,
     decodedOf,
+    serialEncoded,
     transactionPieces,
     priceOutcome,
     priceAges,
@@ -72,6 +73,7 @@ import Control.Monad (filterM, forM, forM_, join, when)
 import Data.Aeson qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
+import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.Bytes.Get (runGetS)
@@ -130,6 +132,7 @@ import Network.Wai (Response, responseLBS)
 import Network.Wreq.Session as Wreq (Session)
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
+import Warpy (Encoded (..))
 
 -- | Limits of the API.
 --
@@ -599,6 +602,18 @@ rawHex = hexBuilder . L.fromStrict
 decodedOf :: (Serial a) => String -> ByteString -> IO a
 decodedOf what bytes =
   either (throwIO . userError . (("A stored " <> what <> " does not decode: ") <>)) return (runGetS deserialize bytes)
+
+-- | A value stored serialized, as an item of a stream whose codec writes it
+-- in hexadecimal in a JSON string (haskoin-core's @serialHexJson@): its
+-- bytes go out as they are, in hexadecimal, with no decoding and no
+-- encoding again. The value is decoded only if something reads it, and
+-- bytes that do not decode then are a fault, raised as 'decodedOf' says.
+serialEncoded :: (Serial a) => String -> ByteString -> Encoded a
+serialEncoded what bytes =
+  Encoded
+    { bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"',
+      value = either (error . (("A stored " <> what <> " does not decode: ") <>)) id (runGetS deserialize bytes)
+    }
 
 -- | Transactions by their hashes, in pieces of 'pieceSize' that are each
 -- read with one multi-get. The hashes are those that the request's view

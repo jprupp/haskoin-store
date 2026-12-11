@@ -14,17 +14,19 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # The owner's libraries at the commits that stack.yaml pins.
+    # The owner's libraries at the commits that stack.yaml pins: haskoin-core,
+    # warpy and warpy-server from branch block-streaming of the local
+    # repositories until it is pushed, then github:jprupp/<repo>/<commit>.
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/acbfe0c9c579a456c70c11007b51bdfcfac99aeb";
+      url = "git+file:///home/jprupp/Source/haskoin-core?ref=block-streaming&rev=a83b439b7767e579e5295cee1d194856fac4178a";
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/050b8bfad9131bfd2d60ccd7fc1775f32e554c48";
+      url = "git+file:///home/jprupp/Source/warpy?ref=block-streaming&rev=a48276c34a756c407033685fddf6e9e5395f4b8f";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/fab7e0ef3262493bd6b6f5f5dd68768f88588d37";
+      url = "git+file:///home/jprupp/Source/warpy-server?ref=block-streaming&rev=5d19b113a8674a08e08176f0fee05ac473c76044";
       flake = false;
     };
     # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must

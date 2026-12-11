@@ -52,7 +52,7 @@ import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction
-import Warpy (Stream, stream, streamOf)
+import Warpy (Stream, streamEncoded)
 
 -- | Handler for @GET \/transaction\/:txid@: a transaction.
 handleTx :: WebState -> Pinned -> GetTx -> IO Transaction
@@ -92,7 +92,7 @@ handleTxsRaw ::
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
   found <- catMaybes <$> p.query.getManyTxBytes (nub txids)
-  streamOf <$> mapM (decodedOf "transaction") found
+  return (streamEncoded [return (map (serialEncoded "transaction") found)])
 
 -- | A block by hash, without the ids of its transactions, which its
 -- pages read. Responds with an error if not found.
@@ -113,10 +113,12 @@ handleTxsBlock st p (GetTxsBlock h) = p.query.getBlockTransactions pieceSize =<<
 
 -- | Handler for @GET \/transactions\/block\/:block\/raw@: the transactions of a block, serialized, in pieces.
 -- Each piece reads on in the record of the block, where the piece before
--- it stopped ('getBlockTxBytes'), as 'handleTxsBlock' does.
+-- it stopped ('getBlockTxBytes'), as 'handleTxsBlock' does. The bytes of
+-- each transaction go out as they are read, in hexadecimal, never decoded
+-- ('serialEncoded').
 handleTxsBlockRaw :: WebState -> Pinned -> GetTxsBlockRaw -> IO (Stream Tx)
 handleTxsBlockRaw st p (GetTxsBlockRaw h) =
-  stream . map ((mapM (decodedOf "transaction") =<<) . snd)
+  streamEncoded . map (fmap (map (serialEncoded "transaction")) . snd)
     <$> (p.query.getBlockTxBytes pieceSize =<< getTxsBlock st p h)
 
 -- | Handler for @GET \/transaction\/:txid\/after\/:height@: whether any ancestor

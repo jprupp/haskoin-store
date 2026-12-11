@@ -53,7 +53,7 @@ import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
-import Warpy (Stream, stream)
+import Warpy (Stream, stream, streamEncoded)
 
 -- | Handler for @GET \/block\/:block@: a block by hash.
 handleBlock ::
@@ -160,12 +160,14 @@ handleBlockHeights st p (GetBlockHeights (HeightsParam heights) (NoTx notx)) =
       >>= (\hs -> getBlocks p hs notx) . concat
 
 -- | Handler for @GET \/block\/height\/:height\/raw@: the blocks at a height, serialized,
--- one at a time: a page is a block, read whole ('rawBlock').
+-- one at a time: a page is a block, read whole ('rawBlock'), and sent in
+-- hexadecimal as it was read, never decoded ('serialEncoded').
 handleBlockHeightRaw :: WebState -> Pinned -> GetBlockHeightRaw -> IO (Stream Block)
 handleBlockHeightRaw st p (GetBlockHeightRaw h) = do
   blocks <- mapM found =<< p.query.getBlocksAtHeight (fromIntegral h)
-  return (stream [pure <$> (decodedOf "block" . B.concat . concat =<< sequence =<< rawBlock p.query b) | b <- blocks])
+  return (streamEncoded [pure . serialEncoded "block" <$> whole b | b <- blocks])
   where
+    whole b = B.concat . concat <$> (sequence =<< rawBlock p.query b)
     found = maybe (raise st ThingNotFound) return <=< p.query.getBlockHead
 
 -- | Handler for @GET \/block\/time\/:time@: the last block with a timestamp at or before a time.

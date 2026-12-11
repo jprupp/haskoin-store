@@ -178,7 +178,7 @@ import Data.Aeson qualified as A
 import Data.Aeson.Types (parseMaybe)
 -- the endpoints of the API as values of warpy, and their server
 
-import Data.ByteString.Builder qualified as Builder
+import Data.Bifunctor (bimap)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.Foldable qualified as Foldable
@@ -286,10 +286,8 @@ import NQE
     unsubscribe,
   )
 import Network.HTTP.Types
-  ( ResponseHeaders,
-    Status (..),
+  ( Status (..),
     methodOptions,
-    status200,
     status204,
     status429,
     status503,
@@ -339,7 +337,6 @@ import Warpy.Compression qualified as Compression
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error qualified as Warpy
 import Warpy.Request qualified as Warpy
-import Warpy.Response (Outgoing (..), Payload (..), Pieces (..))
 import Warpy.Server qualified as W
 import Warpy.Socket qualified as Warpy
 import Warpy.Stream (Stream (..), readingAhead, stream, streamOf, streamUntil)
@@ -1467,7 +1464,17 @@ guardStream ctx make =
   tryAny make >>= \case
     Left e -> guardW ctx (throwIO e)
     Right (Paged k pages) -> Paged k <$> guardFirst ctx (return pages)
+    Right (PagedEncoded k pages) -> PagedEncoded k <$> guardFirst ctx (return pages)
     Right s -> guardW ctx (return s)
+
+-- | 'guardStream' for an answer that is one of two streams, as the request
+-- chooses: a block of Blockchain.info in JSON or in hexadecimal.
+guardChoice :: Ctx -> IO (Either (Stream a) (Stream b)) -> IO (Either (Stream a) (Stream b))
+guardChoice ctx make =
+  tryAny make >>= \case
+    Left e -> guardW ctx (throwIO e)
+    Right (Left s) -> Left <$> guardStream ctx (return s)
+    Right (Right s) -> Right <$> guardStream ctx (return s)
 
 -- | Give a route another action, for a route whose answer the forms of
 -- warpy-server do not make: its headers chosen by the request, or a
@@ -1482,7 +1489,7 @@ withAction a r = r {W.action = a}
 --
 -- A route is of one of three kinds, chosen here:
 --
--- * __a read__ (@short@, @long@, @streamed@, @listed@, @inPieces@): it answers from its
+-- * __a read__ (@short@, @long@, @streamed@, @listed@): it answers from its
 --   t'Pinned', and is answered again from the start, from a new one, when
 --   a read finds the tip moved or an entry of the cache of xpubs changed
 --   (@computed@: a read that reads nothing, a sum of its input);
@@ -1618,31 +1625,18 @@ webRoutes config feeds st n =
     shortList, longList :: Warpy.Endpoint i (Stream o) -> (WebState -> Pinned -> i -> IO [o]) -> W.Route Ctx Meta
     shortList e h = short e (\s p i -> streamOf <$> h s p i)
     longList e h = long e (\s p i -> streamOf <$> h s p i)
-    -- an answer that the store writes in pieces itself, for a block of
-    -- Blockchain.info: one item of it, too large to hold encoded whole
-    -- ('binfoBlockActions')
-    inPieces ::
-      (WebMetrics -> StatTiming) ->
-      Warpy.Endpoint i o ->
-      (i -> ResponseHeaders) ->
-      (Builder.Builder, Builder.Builder) ->
-      (WebState -> Pinned -> i -> IO [IO (Maybe L.ByteString)]) ->
-      W.Route Ctx Meta
-    inPieces df e hs (open, close) h =
-      let answer ctx i =
-            Outgoing status200 (hs i) . InPieces . Pieces open mempty close n
-              <$> guardFirst ctx (pinnedOf ctx >>= \p -> h ctx.state p i)
-       in W.withMeta (Meta Long (Just df) False) (W.serveReplyWith e answer)
-    -- the content type of a block of Blockchain.info is that of what it is
-    -- in, which the request chooses
-    binfoBlockRoute = inPieces (.binfoBlockRaw) (Api.getBinfoBlock net) (binfoBlockType . (.hex)) mempty binfoBlockOf
-    binfoBlocksRoute =
-      inPieces
-        (.binfoBlockHeight)
-        (Api.getBinfoBlockHeight net)
-        (const (binfoBlockType False))
-        ("{\"blocks\":[", "]}")
-        binfoBlocksAt
+    -- a block of Blockchain.info: in JSON, in parts (the block, then its
+    -- transactions), or in hexadecimal, as the request chooses; warpy sets
+    -- the content type of each
+    binfoBlockRoute =
+      W.withMeta (Meta Long (Just (.binfoBlockRaw)) False) $
+        W.serveWith
+          (Api.getBinfoBlock net)
+          ( \ctx i ->
+              guardChoice ctx $
+                pinnedOf ctx >>= \p -> bimap (readingAhead n) (readingAhead n) <$> binfoBlockOf ctx.state p i
+          )
+    binfoBlocksRoute = streamed Long (.binfoBlockHeight) (Api.getBinfoBlockHeight net) binfoBlocksAt
     -- the line stream of events, which a client may hold for days: its
     -- headers are sent at once, and then each event as it comes
     eventsRoute =

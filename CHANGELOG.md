@@ -811,8 +811,11 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   (page by page) or `storeStrict` (whole); `storeCall` on a stream endpoint
   no longer compiles. `Haskoin.Store.Web.Pieces` keeps only `pieced` and
   `rendered`; its pieces are warpy's. The raw endpoints typed as
-  transactions or blocks decode the stored bytes and warpy writes them
-  again. warpy 08b8ab3, warpy-server f6f1d66, haskoin-core 9f9f2fa.
+  transactions or blocks send the stored bytes in hexadecimal as they are
+  (warpy's `Encoded` items), with no decoding and no encoding again. The
+  Blockchain.info blocks are warpy's nested streams (the block's fields,
+  then its transactions under `"tx"`), served as any other stream. warpy
+  a48276c, warpy-server 5d19b11, haskoin-core a83b439b.
 - **The answers about one block read it a page at a time.** A raw block
   (`/block/:block/raw` and the other raw blocks, `/blockchain/rawblock` in
   hexadecimal) is read in the node's files in slices of 256 KiB, one a
