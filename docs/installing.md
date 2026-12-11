@@ -640,7 +640,7 @@ sudo nix/services install --redis-url redis://10.0.0.5:6379 bch          # a Val
 sudo nix/services install --redis-url redis://10.0.0.5:6379 \
   --node-rpc http://user:password@10.0.0.2:48332/ --node-blocks /mnt/node/blocks btctest4   # the store alone
 sudo nix/services upgrade --flake github:jprupp/haskoin-store/v3.0.1
-sudo nix/services uninstall btc                  # --data deletes its data too
+sudo nix/services uninstall btc                  # --data deletes its data, even later
 ```
 
 It builds the store, the nodes and Valkey from the flake into the Nix

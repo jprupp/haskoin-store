@@ -226,7 +226,7 @@ sudo nix/services install --redis-url redis://10.0.0.5:6379 \
   --node-rpc http://user:password@10.0.0.2:48332/ --node-blocks /mnt/node/testnet4/blocks btctest4
 sudo nix/services status
 sudo nix/services upgrade --flake github:jprupp/haskoin-store/v3.0.1
-sudo nix/services uninstall btc                  # --data deletes /var/lib/haskoin-store/btc too
+sudo nix/services uninstall btc                  # --data deletes /var/lib/haskoin-store/btc, even later
 ```
 
 What it does:

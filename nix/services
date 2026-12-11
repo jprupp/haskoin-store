@@ -42,7 +42,8 @@
 #                     the store may delete a database of an older version, which
 #                     no migration converts, and build it again from the node's
 #                     files; it stays until an install or upgrade without it
-#   --data            with uninstall: delete the networks' data too
+#   --data            with uninstall: delete the networks' data too, also
+#                     that of a network uninstalled earlier without it
 #
 # The two URLs, which may hold passwords, go into
 # /etc/haskoin-store/NET/store.env, readable by root alone, which the
@@ -277,7 +278,16 @@ cmd_uninstall() {
   done
   [ ${#nets[@]} -gt 0 ] || usage
   for net in "${nets[@]}"; do
-    installed | grep -qx "$net" || { say "haskoin-$net: not installed"; continue; }
+    if ! installed | grep -qx "$net"; then
+      # uninstalled earlier without --data: delete what that kept
+      if [ "$data" = true ] && [ -d "$data_dir/$net" ]; then
+        rm -rf "${data_dir:?}/$net"
+        say "haskoin-$net: not installed; its data removed"
+      else
+        say "haskoin-$net: not installed"
+      fi
+      continue
+    fi
     systemctl disable --now "haskoin-$net.target" "haskoin-$net-store.service" \
       "haskoin-$net-node.service" "haskoin-$net-valkey.service" 2> /dev/null || true
     rm -f "$units_dir/haskoin-$net".target "$units_dir/haskoin-$net"-{node,valkey,store}.service
