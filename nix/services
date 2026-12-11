@@ -172,6 +172,8 @@ enable_network() {
 }
 
 common_setup() {
+  # Ubuntu 26.04 ships without /etc/sysusers.d; make the folders we write into.
+  install -d -m 755 /etc/sysusers.d /etc/tmpfiles.d
   install -m 644 "$share/sysusers.conf" /etc/sysusers.d/haskoin-store.conf
   systemd-sysusers /etc/sysusers.d/haskoin-store.conf
 }
