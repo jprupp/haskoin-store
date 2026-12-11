@@ -64,8 +64,8 @@ where
 import Codec.Compression.GZip qualified as GZip
 import Codec.Compression.Zstd.Lazy qualified as Zstd
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.Async (async, cancel, link, wait, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically)
 import Control.Concurrent.STM qualified as STM
 import Control.Exception (handle, throwIO, try)
@@ -78,8 +78,8 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
-import Data.Bytes.Put (runPutS)
 import Data.Bytes.Get (runGetS)
+import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (deserialize, serialize)
 import Data.Default (def)
 import Data.Foldable (toList)
@@ -93,6 +93,7 @@ import Data.Serialize (decode, encode)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
 import Data.Text.IO qualified as T
 import Data.Time (addDays, defaultTimeLocale, formatTime, getCurrentTime, utctDay)
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -138,24 +139,28 @@ import Haskoin
     xPubWitnessAddr,
   )
 import Haskoin qualified as H
-import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
+import Haskoin.Bitcoind.Endpoint qualified as Bitcoind
+import Haskoin.Bitcoind.Rpc (RpcConfig (..))
 import Haskoin.Store
-  ( defaultClocks,
-    StoreClocks (..),
-    DeriveType (..),
+  ( DeriveType (..),
     HealthReads (..),
     Store (..),
+    StoreClocks (..),
     StoreConfig (..),
     WebConfig (..),
     WebLimits (..),
     XPubSpec (..),
     apiLimits,
     cachePrefix,
+    defaultClocks,
     defaultXPubConfig,
     runWebSocket,
     withStore,
     xpubGapInit,
   )
+import Haskoin.Store.Api qualified as Api
+import Haskoin.Store.Api.Binfo qualified as Api (getBinfoRawAddr)
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes, readUndoData)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data
   ( Balance (..),
@@ -164,9 +169,9 @@ import Haskoin.Store.Data
     BlocksHealth (..),
     Check (..),
     DatabaseHealth (..),
-    Detail (..),
     DbFamilyStats (..),
     DbStats (..),
+    Detail (..),
     Event (..),
     EventCommand (..),
     Except (..),
@@ -183,61 +188,52 @@ import Haskoin.Store.Data
     following,
     scriptTokens,
   )
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (bracket, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Fleet.Redis (fleetKeys)
 import Haskoin.Store.Fleet.XPub (cacheHave, xpubId)
-import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes, readUndoData)
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
-import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.Image (podmanReady, toolsImage)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Integration.Wait (holdsWithin, pollWithin)
 import Haskoin.Store.Integration.Valkey (redisContainer)
 import Haskoin.Store.Integration.Valkey qualified as Valkey
-import Haskoin.Store.Startup (redisConnectInfo)
+import Haskoin.Store.Integration.Wait (holdsWithin, pollWithin)
+import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store.Records (anonymous, loggingTo)
+import Haskoin.Store.Startup (redisConnectInfo)
+import Haskoin.Store.Web (rawAddrAt)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.ToNode (sendNode)
 import Haskoin.Store.WebClient qualified as Client
-import Haskoin.Store.Api qualified as Api
-import Haskoin.Store.Api.Binfo qualified as Api (getBinfoRawAddr)
-import Data.Text.Encoding qualified as T
-import Haskoin.Store.Web (rawAddrAt)
-import Warpy.OpenApi (Trial (..), TrialRequest (..), document, trialRequests, trialTarget)
 import Haskoin.Store.WebCommon (LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
+import Haskoin.Store.Wire
 import Haskoin.Store.XPub.Indexer (Settings (..))
 import Haskoin.Store.XPub.Service (XPubConfig (..))
+import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
+import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
+import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
+import Haskoin.Util.Arbitrary.Keys (arbitraryKeyPair, arbitraryXPubKey)
+import Haskoin.Util.Arbitrary.Transaction (arbitraryTx, arbitraryTxHash)
 import NQE (receive, withSubscription)
 import Network.HTTP.Client (Manager, ManagerSettings (..), defaultManagerSettings, newManager)
 import Network.HTTP.Client qualified as HTTP
-import Network.HTTP.Types qualified as HTTP (statusCode)
 import Network.HTTP.Client.Internal (socketConnection)
+import Network.HTTP.Types qualified as HTTP (statusCode)
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString (recv, sendAll)
 import Network.WebSockets qualified as WS
 import Network.Wreq qualified as Wreq
 import Network.Wreq.Types (FormParam ((:=)))
 import System.Environment (lookupEnv)
-import Haskoin.Store.Wire
-import Test.QuickCheck (suchThat)
-import Test.QuickCheck.Gen (unGen)
-import Test.QuickCheck.Random (mkQCGen)
-import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
-import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
-import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
-import Haskoin.Util.Arbitrary.Keys (arbitraryKeyPair, arbitraryXPubKey)
-import Haskoin.Util.Arbitrary.Transaction (arbitraryTx, arbitraryTxHash)
 import System.FilePath (takeDirectory, (</>))
-import System.Timeout (timeout)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
+import System.Timeout (timeout)
 import Test.Hspec
-import Haskoin.Bitcoind.Endpoint qualified as Bitcoind
-import Haskoin.Bitcoind.Rpc (RpcConfig (..))
 import Test.Podman
   ( ContainerSpec (..),
     Endpoint (..),
@@ -253,6 +249,10 @@ import Test.Podman
     withPod,
   )
 import Test.Podman qualified as Podman (Address (..))
+import Test.QuickCheck (suchThat)
+import Test.QuickCheck.Gen (unGen)
+import Test.QuickCheck.Random (mkQCGen)
+import Warpy.OpenApi (Trial (..), TrialRequest (..), document, trialRequests, trialTarget)
 
 -- | Each environment, a node, a Redis and a store of its own, is a group at
 -- the top of the module, so that haskell-dev (of jprupp/tools) runs each in
@@ -351,11 +351,13 @@ serverSpec kind = do
     it "drops a payment double-spent in a reorganisation, and says that it reorganised meanwhile" reorgTest
   it "lets go of a payment that its node forgot, and has it again once it is posted again" resendTest
   onCore $
-    it "follows reorganisations of 20 and 55 blocks from the node's files, healthy and answering the new chain at once"
+    it
+      "follows reorganisations of 20 and 55 blocks from the node's files, healthy and answering the new chain at once"
       (\env -> deepReorgTest env 20 >> deepReorgTest env 55)
   when (kind == BitcoinCashNode) $
     it "gives the same answers from every store of a fleet, from one block and one mempool" fleetTest
-  it "records where the node's files hold each block and its undo data, and serves raw blocks from them"
+  it
+    "records where the node's files hold each block and its undo data, and serves raw blocks from them"
     blockFilesTest
   it "refuses every request of the corpus as it was recorded" wireTest
   onCore $ do
@@ -1277,8 +1279,9 @@ multiaddrTest env = do
   w1 <- plainJSON env (m <> "&n=1")
   length (arr ((w1 ! "txs"))) `shouldBe` 1
   let wallet1 = (w1 ! "wallet")
-  num "n_tx" wallet1 `shouldBe` 4
-  num "n_tx_filtered" wallet1 `shouldBe` 4
+  -- the counts of the wallet are of the transactions in the answer
+  num "n_tx" wallet1 `shouldBe` 1
+  num "n_tx_filtered" wallet1 `shouldBe` 1
   num "final_balance" wallet1 `shouldBe` (100000 + 200000 + 300000 + 110000 + 120000 + 130000)
   w2 <- plainJSON env (m <> "&onlyShow=" <> cs q)
   num "n_tx" ((w2 ! "wallet")) `shouldBe` 2
@@ -1688,12 +1691,14 @@ blockFilesTest env = do
   elsewhere <- getNewAddress env.node
   void $ generateTo env.node 2 elsewhere
   waitSynced env
-  count <- rpc env.node "getblockcount" [] >>= \case
-    Number n -> return (round n :: Int)
-    v -> fail ("Unexpected block count: " <> show v)
-  hashes <- forM [0 .. count] $ \i -> rpc env.node "getblockhash" [Number (fromIntegral i)] >>= \case
-    String h -> return h
-    v -> fail ("Unexpected block hash: " <> show v)
+  count <-
+    rpc env.node "getblockcount" [] >>= \case
+      Number n -> return (round n :: Int)
+      v -> fail ("Unexpected block count: " <> show v)
+  hashes <- forM [0 .. count] $ \i ->
+    rpc env.node "getblockhash" [Number (fromIntegral i)] >>= \case
+      String h -> return h
+      v -> fail ("Unexpected block hash: " <> show v)
   reader <- openNodeReader env.net env.node.blocks >>= either throwIO return
   let hashOf = fromMaybe (error "Not a block hash") . hexToBlockHash
       holds h place = maybe False ((== Right h) . fmap headerHash . decode . B.take 80) <$> readBlockBytes reader place
@@ -2447,7 +2452,8 @@ askTest env = withTestLogger $ \logger -> listening $ \(deaf, deafServer) ->
         -- an RPC that does not answer: a socket that nothing listens on
         silent =
           (webConfig logger env.store)
-            {nodeRpc = Just env.node.rpcConfig {endpoint = Bitcoind.UnixEndpoint (dir <> "/nothing.sock")}}
+            { nodeRpc = Just env.node.rpcConfig {endpoint = Bitcoind.UnixEndpoint (dir <> "/nothing.sock")}
+            }
     withAsync (runWebSocket silent deaf) $ \b -> do
       link b
       waitFor "the server whose node does not answer" $
@@ -2927,9 +2933,10 @@ quietTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
       hash <- opened $ \c -> do
         -- nothing to tell, for longer than a connection may stay silent
         threadDelay 2500000
-        hash <- mine env 1 >>= \case
-          [h] -> return (cs h :: C8.ByteString)
-          hs -> fail ("Unexpected blocks found: " <> show hs)
+        hash <-
+          mine env 1 >>= \case
+            [h] -> return (cs h :: C8.ByteString)
+            hs -> fail ("Unexpected blocks found: " <> show hs)
         let heard = WS.receiveData c >>= \m -> unless (hash `C8.isInfixOf` m) heard
         timeout 30000000 heard `shouldReturn` Just ()
         return hash
@@ -3171,8 +3178,12 @@ capsTest env = withTestLogger $ \logger -> do
           ("addresses", "/blockchain/multiaddr?active=" <> many n a),
           ("onlyShow", "/blockchain/multiaddr?active=" <> a <> "&onlyShow=" <> many n a),
           ( "addresses",
-            "/blockchain/export-history?active=" <> many n a <> "&start=" <> T.pack (day (-1))
-              <> "&end=" <> T.pack (day 1)
+            "/blockchain/export-history?active="
+              <> many n a
+              <> "&start="
+              <> T.pack (day (-1))
+              <> "&end="
+              <> T.pack (day 1)
           )
         ]
       history = "/blockchain/export-history?active=" <> cs a <> "&start=" <> day (-1) <> "&end=" <> day 1

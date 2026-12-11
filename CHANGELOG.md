@@ -318,6 +318,13 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   (README, "Health" and "Health check").
 - **`GET /peers` is gone.** `connected` in `info` of `/blockchain/multiaddr`
   is always 0.
+- **`n_tx` and `n_tx_filtered` in `wallet` of `/blockchain/multiaddr` are the
+  number of transactions in the answer**, not of the wallet. Counting the
+  transactions of a wallet read the whole history of every address of it on
+  each request, and counting those that pass a filter read every
+  transaction too. A client that wants the next page asks for it until one
+  comes back short. `n_tx` of each entry of `addresses`, and of
+  `/blockchain/rawaddr`, is still the count of that address or xpub.
 - **`POST /transactions` gives the transaction to the node and answers what
   it said:** 202 when the node took it, 400 with the node's reason when it
   refused it, 500 when it did not answer, and 200 for a transaction already
