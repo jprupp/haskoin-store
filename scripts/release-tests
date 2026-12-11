@@ -20,6 +20,7 @@ listed here, each test a sub-command that runs alone:
     scripts/release-tests pod-package-vm ubuntu the pod packages, through containers/pod/setup, in a VM
     scripts/release-tests pod-package-prepare DIR all   their builds, once, for several runs (--prepared DIR)
     scripts/release-tests pod-system ubuntu    the pod for the machine, in a VM
+    scripts/release-tests pod-layouts          the pod's redis and store layouts, in a VM
     scripts/release-tests fleet-pod            the toy fleet of examples/fleet-pod, here
     scripts/release-tests fleet-vm             docs/fleet.md: one node, two stores, two VMs
     scripts/release-tests pod-cache ubuntu     a first install from a binary cache, in a VM
@@ -95,6 +96,7 @@ from host_vm import HostVm  # noqa: E402
 from packages import PackageInstall, PackageVm, RepoSign, targets_table  # noqa: E402
 from pod_vm import PodVm  # noqa: E402
 from pod_package_vm import DIRECT, PodPackageVm, prepare  # noqa: E402
+from pod_layouts_vm import PodLayoutsVm  # noqa: E402
 from cache_vm import CacheVm  # noqa: E402
 from nixos_vm import NixosVm  # noqa: E402
 from suite_vm import SuiteVm  # noqa: E402
@@ -181,6 +183,12 @@ TESTS = [
          "machine's systemd, the programs as the system user haskoin-store, no lingering; a killed "
          "container started again; an install of the layout before 3.0.0 refused, removed, nothing "
          "carried over; on Fedora SELinux enforcing, no denial (also on fedora or debian)"),
+    Test("pod-layouts", "run", "15 min",
+         "two layouts of the pod for the machine (docs/installing.md, \"The three layouts of a pod\"), in a "
+         "fresh machine of Ubuntu 26.04, from images of HEAD: bchreg's node and store with Ubuntu's Valkey "
+         "on the machine, at the bridge's gateway 10.89.88.1, its password of characters that a URL escapes; "
+         "btcreg's store alone, following a plain node of the machine by its RPC, ZeroMQ and blocks folder; "
+         "both healthy, and back after a reboot (Valkey started before the bridge, by ip_nonlocal_bind)"),
     Test("fleet-pod", "run", "2 min",
          "the toy fleet of examples/fleet-pod on regtest, on this machine (examples/fleet-pod/test): "
          "three stores healthy behind nginx, the same answer from each, one stopped and every request "
@@ -232,6 +240,7 @@ ALL = [
     "suite-vm debian",
     "pod-user fedora",
     "pod-system ubuntu",
+    "pod-layouts",
     "fleet-pod",
     "fleet-vm",
     "pod-cache ubuntu",
@@ -257,7 +266,7 @@ ALL = [
 # keeps to its own default there: fleet-vm's two small machines, and one
 # job of Nix in pod-package-vm's.
 ALL_OPTIONS = ("keep", "cache", "cpus", "memory", "max_jobs", "work")
-OWN_IN_ALL = {"fleet-vm": ("cpus", "memory"), "pod-package-vm": ("max_jobs",)}
+OWN_IN_ALL = {"fleet-vm": ("cpus", "memory"), "pod-layouts": ("cpus", "memory"), "pod-package-vm": ("max_jobs",)}
 
 
 @dataclass
@@ -414,6 +423,11 @@ def cmd_pod(args):
     return run.main()
 
 
+def cmd_pod_layouts(args):
+    images = Path(args.images).resolve() if args.images else None
+    return PodLayoutsVm(REPO, cache_dir(args), args.keep, args.cpus, args.memory, images).main()
+
+
 def cmd_fleet_pod(_args):
     return subprocess.run([str(REPO / "examples/fleet-pod/test")]).returncode
 
@@ -516,6 +530,10 @@ def make_parser():
         q.add_argument("distro", choices=["fedora", "debian", "ubuntu"])
         vm_options(q)
         q.set_defaults(fn=cmd_pod)
+    q = sub.add_parser("pod-layouts", help="the pod's redis and store layouts for the machine, in a fresh VM")
+    vm_options(q)
+    q.add_argument("--images", help="a folder of containers/pod/archive's images of btcreg and bchreg")
+    q.set_defaults(fn=cmd_pod_layouts, cpus=4, memory=6)
     sub.add_parser("fleet-pod", help="examples/fleet-pod/test, on this machine").set_defaults(fn=cmd_fleet_pod)
     q = sub.add_parser("fleet-vm", help="docs/fleet.md in two fresh virtual machines (each --cpus, --memory)")
     vm_options(q)
