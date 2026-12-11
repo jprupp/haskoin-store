@@ -189,7 +189,6 @@ spec = beforeAll installed $ do
         [ "--interactive",
           "--yes",
           "--no-start",
-          "--native",
           "--direct",
           "--pod",
           "--nix",
@@ -524,7 +523,7 @@ nixWays =
     (noble, [], ["--pod"], ExitSuccess, "fetch the source of haskoin-store"),
     (resolute, [], [], ExitSuccess, "apt-get install haskoin-store-pod-btc;"),
     (resolute, [], ["--nix", "btc", "bch"], ExitSuccess, "nix/services install btc bch"),
-    (resolute, [], ["--nix", "--native"], ExitFailure 1, "one way"),
+    (resolute, [], ["--nix", "--pod"], ExitFailure 1, "one way"),
     (noble, [], ["--redis", "redis://valkey.lan", "btc"], ExitSuccess, "install --redis-url redis://valkey.lan btc"),
     (noble, ["btc", "bch"], ["--upgrade"], ExitSuccess, "built by Nix (nix/services), of btc bch"),
     (noble, ["btc", "bch"], ["--uninstall", "bch"], ExitSuccess, "nix/services uninstall bch: Nix's services go"),
@@ -539,8 +538,8 @@ nixWays =
 
 -- | Each way of the script, and its edges: a system and release that the
 -- packages are built for, one that they are not, another family, another
--- processor, NixOS, and the native packages asked for where they exist
--- and where they do not; with the exit code and a line of what it says.
+-- processor, NixOS, and Nix asked for where it is and where it is not; with
+-- the exit code and a line of what it says.
 -- The machine has no Nix (nixWays has it).
 ways :: [(String, String, [String], ExitCode, String)]
 ways =
@@ -552,18 +551,10 @@ ways =
       "apt-get install haskoin-store-pod-btc haskoin-store-pod-bch;"
     ),
     (fedora, "x86_64", ["--no-start"], ExitSuccess, "start nothing, now or at boot"),
-    ( fedora,
-      "x86_64",
-      ["--native", "bch"],
-      ExitSuccess,
-      "install haskoin-store, haskoin-bitcoin-cash-node and valkey"
-    ),
-    (fedora, "x86_64", ["--native", "btc", "bch"], ExitFailure 1, "the native packages run one node"),
     (ubuntu "resolute", "x86_64", ["--direct"], ExitSuccess, "fetch the source of haskoin-store"),
     (ubuntu "noble", "x86_64", [], ExitSuccess, "build for none of its release"),
     (ubuntu "resolute", "aarch64", [], ExitSuccess, "build for x86-64 alone"),
     ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", [], ExitSuccess, "Debian, Ubuntu and Fedora alone"),
-    ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", ["--native"], ExitFailure 1, "No native packages here"),
     ("ID=nixos\nPRETTY_NAME=NixOS\n", "x86_64", [], ExitFailure 1, "services.haskoin-store.networks.btc"),
     ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", ["--nix"], ExitFailure 1, "no Nix on this machine"),
     (fedora, "x86_64", ["doge"], ExitFailure 1, "no network doge"),
@@ -573,8 +564,7 @@ ways =
       ExitSuccess,
       "lay out the pod btc: the node and the store, with Valkey or Redis at redis://valkey.lan:6379"
     ),
-    (fedora, "x86_64", ["--redis", "redis://valkey.lan:6379", "btc", "bch"], ExitFailure 1, "that of one pod"),
-    (fedora, "x86_64", ["--native", "--redis", "redis://valkey.lan:6379"], ExitFailure 1, "the layouts are the pod's")
+    (fedora, "x86_64", ["--redis", "redis://valkey.lan:6379", "btc", "bch"], ExitFailure 1, "that of one pod")
   ]
   where
     ubuntu r = "ID=ubuntu\nPRETTY_NAME=Ubuntu\nVERSION_ID=26.04\nVERSION_CODENAME=" <> r <> "\n"

@@ -5,8 +5,8 @@
 # settings file: the store finds the node from it as bitcoin-cli would, its
 # data folder (datadir), its cookie and its block files. It runs as the
 # node's user, bitcoin, since the node makes its files readable by its own
-# user alone. The package enables and starts no
-# instance (docs/installing.md, "From a package").
+# user alone. Nothing enables or starts an instance but the guide
+# (docs/fleet.md, "The stores").
 [Unit]
 Description=haskoin-store, network %i
 Documentation=https://github.com/jprupp/haskoin-store/blob/master/docs/installing.md

@@ -214,7 +214,7 @@ refuse_old_layout() {
 # whose --version is 2.x, found on the PATH, in the usual folders, and as
 # the program of a running haskoin-store. Store 2 had no standard install,
 # so the program is the one reliable sign: a pod of this release runs its
-# store inside a container, and a native package's (3.x) answers 3.x. Empty
+# store inside a container, and a Store 3 program (Nix's) answers 3.x. Empty
 # when there is none. HASKOIN_STORE2_DIRS names more folders (for tests).
 store2_found() {
   local f v pid seen=""

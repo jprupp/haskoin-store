@@ -43,8 +43,8 @@ while read -r t family _ release _ _ _; do
 done <<< "$TABLE"
 
 cat > /out/keys/haskoin-store.repo << EOF2
-# haskoin-store and its nodes for Fedora: README of haskoin-store, "From a
-# package". Every package and the metadata are signed by the key of gpgkey.
+# The pods of haskoin-store and the nodes for Fedora: docs/installing.md of
+# haskoin-store, "The pod package". Every package and the metadata are signed by the key of gpgkey.
 [haskoin-store]
 name=haskoin-store for Fedora \$releasever
 baseurl=$URL/fedora/\$releasever/\$basearch/

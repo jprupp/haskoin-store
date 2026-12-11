@@ -2,10 +2,6 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: haskoin-store
 Upstream-Contact: JP Rupp <jprupp@protonmail.ch>
 Source: https://github.com/jprupp/haskoin-store
-Comment:
- The program also holds the Haskell libraries that Stack compiled into it.
- Their licences, with the text of each, are in
- /usr/share/doc/haskoin-store/haskell-licenses.txt.
 
 Files: *
 Copyright: 2020 Haskoin Developers

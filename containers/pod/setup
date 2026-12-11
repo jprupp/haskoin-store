@@ -57,7 +57,7 @@ networks_known='btc bch btctest4 bchtest4 btcreg bchreg'
 
 # Room on the disk, in GB (10^9 bytes), for each network: the node's data
 # folder (blocks, undo data, coins, the index of coin statistics; no
-# txindex, as the pod's and the packages' nodes run) and the store's
+# txindex, as the pod's nodes run) and the store's
 # database at the peak of its first build, each with a third more for the
 # growth of the chains, rounded up. Measured
 # on 10 December 2026, Bitcoin at block 979,538 and Bitcoin Cash at 981,144
@@ -81,11 +81,10 @@ nix_room=12
 usage() {
   cat << 'EOF'
 Installs haskoin-store: the Podman pod of the node, Valkey and the store, the
-same three as services of the machine built by Nix, or the native packages,
-for one or more networks. On a terminal it asks: what to do with an
-installation that it finds (upgrade or remove it), the way, the networks,
-whether to start the services; the
-command line gives the default answers. Without a terminal, or with --yes,
+same three as services of the machine built by Nix, for one or more
+networks. On a terminal it asks: what to do with an installation that it
+finds (upgrade or remove it), the way, the networks, whether to start the
+services; the command line gives the default answers. Without a terminal, or with --yes,
 it asks nothing, and installs Bitcoin (or the networks named) the best way
 that this machine allows.
 
@@ -117,9 +116,6 @@ first that it allows:
                       (containers/pod/install): on x86-64 its images pulled
                       from ghcr.io by digest, elsewhere built with Nix in a
                       container; upgraded by this script
-  the native packages --native, on the releases of the pod package: the
-                      store, its node and Valkey as services of the machine,
-                      one network
   NixOS               nothing: it prints the lines of the system's
                       configuration that install the store, its node and
                       Valkey
@@ -132,7 +128,6 @@ Options:
                       without one
   --no-start          install, and start nothing, now or at boot
   --start             start the services now and at every boot (the default)
-  --native            the native packages, not the pod
   --nix               Nix, even where a package exists
   --pod, --direct     the pod built here, even where a package or Nix exists
   --system            with the pod built here, run as an ordinary user: the
@@ -152,9 +147,7 @@ Options:
   --uninstall         remove the installations of the networks named, or of
                       every network found; the data stays unless --data
   --data              with --uninstall, delete the chain and the database
-                      too (of the native packages: the stores' databases,
-                      not the node's data folder; of Nix's services:
-                      /var/lib/haskoin-store/NETWORK)
+                      too (of Nix's services: /var/lib/haskoin-store/NETWORK)
   --remove-repository with --uninstall, remove the repository and its key
                       from the package manager too
   -- INSTALL-OPTION...
@@ -272,8 +265,7 @@ network_title() {
   esac
 }
 
-# The port of the store's HTTP API: the pod's table (containers/pod/networks),
-# kept by the native packages too.
+# The port of the store's HTTP API: the pod's table (containers/pod/networks).
 api_port() {
   case $1 in
     btc) say 3000 ;;
@@ -382,8 +374,6 @@ has_package() {
 #   found_system     pods of the machine from a checkout (also the layout
 #                    before 3.0.0, in the home of haskoin-store)
 #   found_user       pods of this user from a checkout (not when root)
-#   found_native     stores of the native packages (/etc/haskoin-store/NET)
-#   found_native_packages  the native packages themselves
 #   found_nix        Nix's services (nix/services: haskoin-NET.target in
 #                    /etc/systemd/system), whose settings are in
 #                    /etc/haskoin-store/NET too
@@ -397,8 +387,6 @@ detect_installed() {
   found_packages=()
   found_system=()
   found_user=()
-  found_native=()
-  found_native_packages=()
   found_by_hand=false
   for net in $networks_known; do
     if has_package "haskoin-store-pod-$net"; then found_packages+=("$net"); fi
@@ -410,16 +398,6 @@ detect_installed() {
       found_user+=("$net")
     fi
   done
-  for net in haskoin-store haskoin-bitcoin-core haskoin-bitcoin-cash-node; do
-    if has_package "$net"; then found_native_packages+=("$net"); fi
-  done
-  if has_package haskoin-store; then
-    for net in $networks_known; do
-      if [ -f "/etc/haskoin-store/$net/store.env" ] && ! in_list "$net" "${found_nix[@]}"; then
-        found_native+=("$net")
-      fi
-    done
-  fi
   if [ -x /usr/local/bin/haskoin-store ] || [ -f /etc/systemd/system/haskoin-store@.service ]; then
     found_by_hand=true
   fi
@@ -429,7 +407,7 @@ detect_installed() {
 # whose --version is 2.x, found on the PATH, in the usual folders, and as
 # the program of a running haskoin-store. Store 2 had no standard install,
 # so the program is the one reliable sign: a pod of this release runs its
-# store inside a container, and a native package's (3.x) answers 3.x. Empty
+# store inside a container, and a store of Store 3 answers 3.x. Empty
 # when there is none. HASKOIN_STORE2_DIRS names more folders (for tests).
 store2_found() {
   local f v pid seen=""
@@ -473,13 +451,12 @@ refuse_store2() {
 
 # Whether a network is installed here, in any way.
 is_installed() {
-  in_list "$1" "${found_packages[@]}" "${found_system[@]}" "${found_user[@]}" "${found_native[@]}" \
-    "${found_nix[@]}"
+  in_list "$1" "${found_packages[@]}" "${found_system[@]}" "${found_user[@]}" "${found_nix[@]}"
 }
 
 found_anything() {
   [ ${#found_packages[@]} -gt 0 ] || [ ${#found_system[@]} -gt 0 ] || [ ${#found_user[@]} -gt 0 ] ||
-    [ ${#found_native_packages[@]} -gt 0 ] || [ ${#found_nix[@]} -gt 0 ]
+    [ ${#found_nix[@]} -gt 0 ]
 }
 
 describe_installed() {
@@ -487,9 +464,6 @@ describe_installed() {
   [ ${#found_system[@]} -eq 0 ] || say "  - the pods of the machine, built here, of ${found_system[*]}"
   [ ${#found_user[@]} -eq 0 ] || say "  - your own pods, built here, of ${found_user[*]}"
   [ ${#found_nix[@]} -eq 0 ] || say "  - the services of the machine built by Nix (nix/services), of ${found_nix[*]}"
-  if [ ${#found_native_packages[@]} -gt 0 ]; then
-    say "  - the native packages ${found_native_packages[*]}, with stores of: ${found_native[*]:-none}"
-  fi
   if [ "$found_by_hand" = true ]; then
     say "  - a store installed by hand (/usr/local/bin/haskoin-store): this script leaves it alone"
   fi
@@ -665,18 +639,6 @@ plan_room() {
         fi
       done
       ;;
-    native)
-      net=${networks[0]}
-      ! is_installed "$net" || return 0
-      if [ "$(chain_of "$net")" = btc ]; then
-        room_dirs+=(/var/lib/bitcoin)
-      else
-        room_dirs+=(/var/lib/bitcoin-cash-node)
-      fi
-      room_needs+=("$(room_of "$net" node)")
-      room_dirs+=(/var/lib/haskoin)
-      room_needs+=("$(room_of "$net" store)")
-      ;;
   esac
 }
 
@@ -703,7 +665,7 @@ check_room() {
   say "on 10 December 2026 with a third more (the chain grows; docs/installing.md, \"Room on the disk\"):"
   for net in "${networks[@]}"; do
     ! is_installed "$net" || continue
-    if [ "$layout" = store ] && [ "$way" != native ]; then
+    if [ "$layout" = store ]; then
       say "  - $net: $(room_of "$net" store) GB for the store (the node and its chain are elsewhere)"
     else
       say "  - $net: $(room_of "$net" node) GB for the node, $(room_of "$net" store) GB for the store"
@@ -964,98 +926,12 @@ install_nix() {
   fi
 }
 
-# The node of a native install: its package, its settings file, its unit.
-native_node() {
-  if [ "$(chain_of "$1")" = btc ]; then
-    node_package=haskoin-bitcoin-core
-    node_conf=/etc/bitcoin/bitcoin.conf
-    node_unit=bitcoin.service
-    other_node=haskoin-bitcoin-cash-node
-  else
-    node_package=haskoin-bitcoin-cash-node
-    node_conf=/etc/bitcoin-cash-node/bitcoin.conf
-    node_unit=bitcoin-cash-node.service
-    other_node=haskoin-bitcoin-core
-  fi
-  case $manager in
-    apt) valkey_package=valkey-server ;;
-    dnf) valkey_package=valkey ;;
-  esac
-  valkey_unit=$valkey_package
-}
-
-# The option of the node's network and the section of its settings, for a
-# network other than the main one (docs/installing.md, "Another network").
-native_network() {
-  case $1 in
-    btctest4) net_option=testnet4=1 net_section=testnet4 ;;
-    bchtest4) net_option=testnet4=1 net_section=test4 ;;
-    btcreg | bchreg) net_option=regtest=1 net_section=regtest ;;
-    *) net_option="" net_section=main ;;
-  esac
-}
-
-install_native() {
-  local net=${networks[0]} flags=() store_env
-  native_node "$net"
-  native_network "$net"
-  add_repository
-  case $manager in
-    apt)
-      "${as_root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        haskoin-store "$node_package" "$valkey_package"
-      ;;
-    dnf)
-      # the other node's package conflicts: dnf removes it only when told
-      if has_package "$other_node"; then flags=(--allowerasing); fi
-      "${as_root[@]}" dnf install -y --setopt=install_weak_deps=False "${flags[@]}" \
-        haskoin-store "$node_package" "$valkey_package"
-      ;;
-  esac
-  # Valkey keeps nothing on disk (docs/installing.md, step 3)
-  if ! grep -qx 'save ""' /etc/valkey/valkey.conf 2> /dev/null; then
-    printf 'save ""\nappendonly no\n' | "${as_root[@]}" tee -a /etc/valkey/valkey.conf > /dev/null
-  fi
-  # the node on the network, and a store of that name
-  if [ -n "$net_option" ]; then
-    "${as_root[@]}" sed -i -e "1i $net_option" -e "s/^\\[main\\]/[$net_section]/" "$node_conf"
-    "${as_root[@]}" install -d -o bitcoin -g bitcoin -m 0750 "/var/lib/haskoin/$net" "/var/lib/haskoin/$net/.bitcoin"
-    "${as_root[@]}" ln -sfn "$node_conf" "/var/lib/haskoin/$net/.bitcoin/bitcoin.conf"
-    "${as_root[@]}" install -d "/etc/haskoin-store/$net"
-  fi
-  store_env=/etc/haskoin-store/$net/store.env
-  if [ ! -f "$store_env" ]; then
-    printf 'NET=%s\nPORT=%s\n' "$net" "$(api_port "$net")" | "${as_root[@]}" tee "$store_env" > /dev/null
-  fi
-  if [ "$start" = true ]; then
-    "${as_root[@]}" systemctl enable "$valkey_unit"
-    "${as_root[@]}" systemctl restart "$valkey_unit"
-    "${as_root[@]}" systemctl enable --now "$node_unit" "haskoin-store@$net"
-  elif systemctl is-active -q "$valkey_unit"; then
-    "${as_root[@]}" systemctl restart "$valkey_unit"
-  fi
-}
-
-# Whether the node's settings name another network than NETWORK: one node a
-# machine, in the native packages.
-native_conflict() {
-  native_node "$1"
-  native_network "$1"
-  [ -r "$node_conf" ] || return 1
-  if [ -n "$net_option" ]; then
-    ! grep -qx "$net_option" "$node_conf" && grep -qE '^(testnet4|regtest|testnet)=1' "$node_conf"
-  else
-    grep -qE '^(testnet4|regtest|testnet)=1' "$node_conf"
-  fi
-}
-
 # ---- the ways: upgrade and remove -----------------------------------------
 
 upgrade_all() {
   local pkgs=() net run=()
-  if [ ${#found_packages[@]} -gt 0 ] || [ ${#found_native_packages[@]} -gt 0 ]; then
+  if [ ${#found_packages[@]} -gt 0 ]; then
     for net in "${found_packages[@]}"; do pkgs+=("haskoin-store-pod-$net"); done
-    pkgs+=("${found_native_packages[@]}")
     case $manager in
       apt)
         "${as_root[@]}" apt-get update
@@ -1090,7 +966,6 @@ plan_removal() {
   rm_system=()
   rm_user=()
   rm_nix=()
-  rm_native=false
   for net in "${found_nix[@]}"; do
     if [ ${#networks[@]} -eq 0 ] || in_list "$net" "${networks[@]}"; then rm_nix+=("$net"); fi
   done
@@ -1103,15 +978,6 @@ plan_removal() {
   for net in "${found_user[@]}"; do
     if [ ${#networks[@]} -eq 0 ] || in_list "$net" "${networks[@]}"; then rm_user+=("$net"); fi
   done
-  if [ ${#found_native_packages[@]} -gt 0 ]; then
-    if [ ${#networks[@]} -eq 0 ]; then
-      rm_native=true
-    else
-      for net in "${found_native[@]}"; do
-        if in_list "$net" "${networks[@]}"; then rm_native=true; fi
-      done
-    fi
-  fi
 }
 
 describe_removal() {
@@ -1147,16 +1013,6 @@ describe_removal() {
       say "  - nix/services uninstall --data ${rm_nix[*]}: Nix's services go, with /var/lib/haskoin-store/NETWORK"
     else
       say "  - nix/services uninstall ${rm_nix[*]}: Nix's services go, their data stays in /var/lib/haskoin-store"
-    fi
-  fi
-  if [ "$rm_native" = true ]; then
-    if [ "$manager" = apt ] && [ "$data" = true ]; then
-      say "  - apt-get purge ${found_native_packages[*]}: the store and its node go, with their settings"
-    else
-      say "  - $manager remove ${found_native_packages[*]}: the store and its node go, their data stays"
-    fi
-    if [ "$data" = true ]; then
-      say "  - rm -rf /var/lib/haskoin: the stores' databases (the node's data folder stays: delete it yourself)"
     fi
   fi
   [ "$remove_repository" = false ] || say "  - remove the repository of haskoin-store, with its key"
@@ -1219,18 +1075,6 @@ remove_all() {
   if [ ${#rm_nix[@]} -gt 0 ]; then
     direct_source
     "${as_root[@]}" "$services" uninstall "${data_opt[@]}" "${rm_nix[@]}"
-  fi
-  if [ "$rm_native" = true ]; then
-    if [ "$manager" = apt ] && [ "$data" = true ]; then
-      "${as_root[@]}" apt-get purge -y "${found_native_packages[@]}"
-    elif [ "$manager" = apt ]; then
-      "${as_root[@]}" apt-get remove -y "${found_native_packages[@]}"
-    else
-      "${as_root[@]}" dnf remove -y "${found_native_packages[@]}"
-    fi
-    if [ "$data" = true ]; then
-      "${as_root[@]}" rm -rf /var/lib/haskoin
-    fi
   fi
   if [ "$remove_repository" = true ] && [ -n "$manager" ]; then
     remove_repository_files
@@ -1297,22 +1141,6 @@ describe_install() {
         say "  - keep the layout of an install there; a new one is full: the node, Valkey and the store;"
       fi
       ;;
-    native)
-      native_node "${networks[0]}"
-      say "$os_name: the native packages of the repository $repository, as services of the machine,"
-      say "upgraded by $manager with the rest of the system. This will, as root:"
-      say "  - add the repository and its key to $manager;"
-      say "  - install haskoin-store, $node_package and $valkey_package"
-      if has_package "$other_node"; then
-        say "    (and remove $other_node: the two nodes conflict, one node a machine);"
-      fi
-      say "  - keep nothing of Valkey on disk (save \"\", appendonly no in /etc/valkey/valkey.conf);"
-      if [ "${networks[0]}" != btc ] && [ "${networks[0]}" != bch ]; then
-        native_network "${networks[0]}"
-        say "  - put the node on ${networks[0]} ($net_option, [$net_section] in $node_conf), and make the"
-        say "    store's instance haskoin-store@${networks[0]};"
-      fi
-      ;;
   esac
   if [ "$start" = true ]; then
     say "  - start the services now and at every boot."
@@ -1361,15 +1189,11 @@ interactive() {
   elif [ "$nix_way" = true ]; then
     way=nix
   elif [ "$packaged" = true ]; then
-    n=1
-    [ "$native" = false ] || n=2
-    items=("The pod (recommended): the node, Valkey and the store in containers, one package for each network"
-      "The native packages: the store, its node and Valkey as services of the machine, one network")
+    items=("The pod (recommended): the node, Valkey and the store in containers, one package for each network")
     [ "$has_nix" = false ] || items+=("Nix: the store, its node and Valkey as services of the machine, built by Nix")
-    n=$(choose "How?" "$n" "${items[@]}")
+    n=$(choose "How?" 1 "${items[@]}")
     case $n in
-      2) way=native ;;
-      3) way=nix ;;
+      2) way=nix ;;
       *) way=package ;;
     esac
     items=()
@@ -1406,27 +1230,22 @@ interactive() {
       [ "${nets[$i]}" != "$n" ] || defaults="${defaults:+$defaults }$((i + 1))"
     done
   done
-  if [ "$way" = native ]; then
-    n=$(choose "Which network? (one: the native packages run one node)" "${defaults%% *}" "${items[@]}")
-    networks=("${nets[$((n - 1))]}")
-  else
-    for i in "${!items[@]}"; do printf '  %d) %s\n' $((i + 1)) "${items[$i]}" >&3; done
-    while :; do
-      answer=$(ask "Which networks? (numbers, separated by spaces) [$defaults]" "$defaults")
-      networks=()
-      for n in $answer; do
-        if [[ $n =~ ^[1-6]$ ]]; then
-          in_list "${nets[$((n - 1))]}" "${networks[@]}" || networks+=("${nets[$((n - 1))]}")
-        else
-          networks=()
-          break
-        fi
-      done
-      [ ${#networks[@]} -eq 0 ] || break
-      say "Answer numbers from 1 to 6." >&3
+  for i in "${!items[@]}"; do printf '  %d) %s\n' $((i + 1)) "${items[$i]}" >&3; done
+  while :; do
+    answer=$(ask "Which networks? (numbers, separated by spaces) [$defaults]" "$defaults")
+    networks=()
+    for n in $answer; do
+      if [[ $n =~ ^[1-6]$ ]]; then
+        in_list "${nets[$((n - 1))]}" "${networks[@]}" || networks+=("${nets[$((n - 1))]}")
+      else
+        networks=()
+        break
+      fi
     done
-  fi
-  if [ "$way" != native ] && [ ${#networks[@]} -eq 1 ]; then
+    [ ${#networks[@]} -eq 0 ] || break
+    say "Answer numbers from 1 to 6." >&3
+  done
+  if [ ${#networks[@]} -eq 1 ]; then
     ask_layout
   fi
   n=y
@@ -1439,7 +1258,6 @@ interactive() {
 main() {
   yes=false
   start=true
-  native=false
   direct=false
   nix_way=false
   pod_system=false
@@ -1474,7 +1292,6 @@ main() {
       --yes | -y) yes=true ;;
       --start) start=true ;;
       --no-start) start=false ;;
-      --native) native=true ;;
       --direct | --pod) direct=true ;;
       --nix) nix_way=true ;;
       --system) pod_system=true ;;
@@ -1536,13 +1353,12 @@ main() {
     # shellcheck disable=SC2086 # a list of words
     in_list "$net" $networks_known || die "no network $net: choose among $networks_known"
   done
-  case "$native$direct$nix_way" in
-    *true*true*) die "one way: --native, --nix or --pod" ;;
+  case "$direct$nix_way" in
+    truetrue) die "one way: --nix or --pod" ;;
   esac
   set_layout
   if [ -n "$layout" ]; then
     [ "$uninstall" = false ] && [ "$upgrade" = false ] || die "a layout goes with an install"
-    [ "$native" = false ] || die "the layouts are the pod's: the native packages are configured by hand"
     [ ${#networks[@]} -eq 1 ] || die "a layout is that of one pod: name one network"
   fi
 
@@ -1596,7 +1412,7 @@ main() {
     uninstall)
       plan_removal
       if [ ${#rm_packages[@]} -eq 0 ] && [ ${#rm_system[@]} -eq 0 ] && [ ${#rm_user[@]} -eq 0 ] &&
-        [ ${#rm_nix[@]} -eq 0 ] && [ "$rm_native" = false ]; then
+        [ ${#rm_nix[@]} -eq 0 ]; then
         say "No installation of ${networks[*]:-haskoin-store} was found here."
         [ "$found_by_hand" = false ] || describe_installed
         if [ "$remove_repository" = false ] || [ -z "$manager" ]; then exit 0; fi
@@ -1625,10 +1441,7 @@ main() {
   # An install: the way, unless the questions chose it.
   [ ${#networks[@]} -gt 0 ] || networks=(btc)
   if [ "$interactive_run" = false ]; then
-    if [ "$native" = true ]; then
-      [ "$packaged" = true ] || die "$(why_unpackaged) No native packages here: take the pod."
-      way=native
-    elif [ "$nix_way" = true ]; then
+    if [ "$nix_way" = true ]; then
       way=nix
     elif [ "$direct" = false ] && [ "$packaged" = true ]; then
       way=package
@@ -1644,8 +1457,8 @@ main() {
   fi
   # one way for each network: the same ports, names and units
   for net in "${networks[@]}"; do
-    if [ "$way" = nix ] && in_list "$net" "${found_packages[@]}" "${found_system[@]}" "${found_native[@]}"; then
-      die "$net is installed here as a pod or by the native packages: uninstall it first" \
+    if [ "$way" = nix ] && in_list "$net" "${found_packages[@]}" "${found_system[@]}"; then
+      die "$net is installed here as a pod: uninstall it first" \
         "(--uninstall $net, which keeps its data), or take that way again"
     fi
     if [ "$way" != nix ] && in_list "$net" "${found_nix[@]}"; then
@@ -1654,14 +1467,7 @@ main() {
     fi
   done
   if [ -n "$layout" ]; then
-    [ "$way" != native ] || die "the layouts are the pod's: the native packages are configured by hand"
     [ ${#networks[@]} -eq 1 ] || die "a layout is that of one pod: name one network"
-  fi
-  if [ "$way" = native ]; then
-    [ ${#networks[@]} -eq 1 ] || die "the native packages run one node: name one network, or take the pod"
-    if native_conflict "${networks[0]}"; then
-      die "the node of $node_conf is set for another network: the native packages run one node a machine"
-    fi
   fi
   if [ "$way" = package ] && [ ${#found_system[@]} -gt 0 ]; then
     say "Note: the machine has pods built here (${found_system[*]}); a pod package of the same network"
@@ -1692,7 +1498,6 @@ main() {
     package) install_packages ;;
     direct) install_direct ;;
     nix) install_nix ;;
-    native) install_native ;;
   esac
   say ""
   if [ "$layout" = store ]; then

@@ -26,7 +26,7 @@ rm -rf debian
 mkdir debian
 cp -R "$pod/debian/source" "$pod/debian/rules" debian/
 cp "$pod/haskoin-store-pod.sysusers" debian/haskoin-store-pod-common.sysusers
-cp packaging/debian/copyright debian/copyright
+cp "$pod/debian/copyright" debian/copyright
 cp "$pod/debian/control.in" debian/control
 for net in $networks; do
   read -r chain flag api public < <(awk -v n="$net" '$1 == n { print $2, $3, $7, $8 }' containers/pod/networks)
