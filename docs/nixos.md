@@ -224,9 +224,10 @@ of the release installs the same services:
 
 ```sh
 sudo nix/services install btc                    # all three
-sudo nix/services install --redis-url redis://10.0.0.5:6379 bch
-sudo nix/services install --redis-url redis://10.0.0.5:6379 \
-  --node-rpc http://user:password@10.0.0.2:48332/ --node-blocks /mnt/node/testnet4/blocks btctest4
+sudo nix/services install --redis-url redis://10.0.0.5:6379 --redis-auth redis.pw bch
+sudo nix/services install --redis-url redis://10.0.0.5:6379 --node-rpc http://10.0.0.2:48332/ \
+  --node-rpc-auth rpc.pw --node-blocks /mnt/node/testnet4/blocks btctest4
+sudo nix/services install --full bch              # back to all three
 sudo nix/services status
 sudo nix/services upgrade --flake github:jprupp/haskoin-store/v3.0.1
 sudo nix/services uninstall btc                  # --data deletes /var/lib/haskoin-store/btc too
@@ -245,8 +246,12 @@ What it does:
   profile. It writes the user `haskoin-store` (`/etc/sysusers.d`) and the
   folders (`/etc/tmpfiles.d`), then enables and starts
   `haskoin-NETWORK.target`.
-- **The secrets.** `--redis-url` and `--node-rpc`, which may hold
-  passwords, go into `/etc/haskoin-store/NETWORK/store.env`, readable by
+- **The layout** of a network installed stays when it is installed
+  again without `--full`, `--redis-url` or `--node-rpc`.
+- **The secrets.** The passwords come from files: `--redis-auth FILE`
+  (the password, or `USER:PASSWORD`) and `--node-rpc-auth FILE`
+  (`USER:PASSWORD`), written into the URLs percent-escaped. The URLs go
+  into `/etc/haskoin-store/NETWORK/store.env`, readable by
   root alone. Any variable of the README's "Configuration" can be added
   there by hand; it stays through upgrades.
 - **An upgrade** sets the profile to the new release, copies the units
