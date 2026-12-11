@@ -44,7 +44,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / "scripts/release-tests.d"))
 
-from packages import ThrowawayKey, earlier_store_package, gpgv, tiny_packages  # noqa: E402
+from packages import ThrowawayKey, gpgv, tiny_packages  # noqa: E402
 
 VERSION = "9.9.9"
 # A secret key of Nix in its form, NAME:BASE64 of 64 bytes; its public half is the last 32
@@ -52,7 +52,7 @@ NIX_SECRET = "test-1:" + base64.b64encode(bytes(range(64))).decode()
 TOOLS = ("qemu-system-x86_64", "qemu-img", "genisoimage", "ssh", "ssh-keygen", "stack", "nix")
 BEFORE = ("10-packages-ready", "30-packages-build", "40-release-tests")
 # The tests that the stand-in of scripts/release-tests names for all --list
-LISTED = ("pins", "host-vm ubuntu", "package-install all", "pod-package-vm ubuntu")
+LISTED = ("pins", "host-vm ubuntu", "repo-sign", "pod-package-vm ubuntu")
 AFTER = ("10-packages-sign", "20-packages-upload", "30-install-script")
 # What the copy replaces with a stand-in of stand-ins/
 STAND_INS = {
@@ -97,7 +97,7 @@ class Hooks(unittest.TestCase):
         cls.addClassCleanup(cls.key.close)
         cls.other = ThrowawayKey()
         cls.addClassCleanup(cls.other.close)
-        cls.tiny = tiny_packages(pathlib.Path(cls.shared.name) / "tiny", VERSION)
+        cls.tiny = tiny_packages(pathlib.Path(cls.shared.name) / "tiny", VERSION, "node")
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="haskoin-release-hook-")
@@ -206,7 +206,7 @@ class Hooks(unittest.TestCase):
     def released(self, *tests):
         """The calls of the stand-in of scripts/release-tests for these
         tests, given the release's packages."""
-        return [f"release-tests --release {VERSION} {self.root / 'work'} --previous {self.root / 'site'} {t}"
+        return [f"release-tests --release {VERSION} {self.root / 'work'} {t}"
                 for t in tests]
 
     def test_the_hooks_in_order(self):
@@ -251,10 +251,10 @@ class Hooks(unittest.TestCase):
         self.ok(self.hook("after-upload", "30-install-script"))
 
         server = self.root / "server"
-        for path in ("debian/pool/trixie/main/h/haskoin-store/haskoin-store_9.9.9-1~debian13_amd64.deb",
+        for path in ("debian/pool/trixie/main/h/haskoin-bitcoin-core/haskoin-bitcoin-core_27.0-1~debian13_amd64.deb",
                      "debian/pool/pod/main/h/haskoin-store-pod-common/haskoin-store-pod-common_9.9.9-1_all.deb",
                      "debian/dists/trixie/InRelease", "debian/dists/stable/InRelease",
-                     "fedora/45/x86_64/haskoin-store-9.9.9-1.fc45.x86_64.rpm",
+                     "fedora/45/x86_64/haskoin-store-pod-common-9.9.9-1.fc45.x86_64.rpm",
                      "fedora/45/x86_64/repodata/repomd.xml.asc", "keys/haskoin-store.asc", "keys/debian.sources",
                      "nix/nar/0abc.nar.zst", "nix/0abc.narinfo", "nix/nix-cache-info"):
             self.assertTrue((server / path).is_file(), path)
@@ -356,7 +356,7 @@ class Hooks(unittest.TestCase):
         self.assertIn("is not a secret key of Nix", done.stderr)
 
     def test_a_site_without_a_package_of_the_server(self):
-        old = "debian/pool/trixie/main/h/haskoin-store/haskoin-store_9.9.8-1~debian13_amd64.deb"
+        old = "debian/pool/trixie/main/h/haskoin-bitcoin-core/haskoin-bitcoin-core_26.0-1~debian13_amd64.deb"
         (self.root / "server" / old).parent.mkdir(parents=True)
         (self.root / "server" / old).write_bytes(b"an old package")
         done = self.run_script("release.d/packages/sign", "--check")
@@ -380,16 +380,16 @@ class Hooks(unittest.TestCase):
 
         # all: each test alone, with a mark of its own; one fails, the
         # others run on, and a second run repeats only the one that failed
-        (self.root / "failing").write_text("package-install all\n")
+        (self.root / "failing").write_text("repo-sign\n")
         failed = self.run_script(tests)
         self.assertEqual(failed.returncode, 1)
-        self.assertIn("release-tests package-install all failed", failed.stderr)
+        self.assertIn("release-tests repo-sign failed", failed.stderr)
         self.assertEqual(self.calls()[built:], self.released(*LISTED))
         marks = self.root / "state/haskoin-store/release-tests" / self.git("rev-parse", "HEAD")
         self.assertEqual(sorted(os.listdir(marks)), ["host-vm_ubuntu", "pins", "pod-package-vm_ubuntu"])
         (self.root / "failing").write_text("")
         self.ok(self.run_script(tests))
-        self.assertEqual(self.calls()[built + len(LISTED):], self.released("package-install all"))
+        self.assertEqual(self.calls()[built + len(LISTED):], self.released("repo-sign"))
         self.assertIn("passed already", self.ok(self.run_script(tests)).stdout)
         self.assertEqual(len(self.calls()), built + len(LISTED) + 1)
 
@@ -412,22 +412,20 @@ class Hooks(unittest.TestCase):
         self.assertEqual(self.calls()[-3:], self.released("pins", "host-vm fedora", "host-vm debian"))
 
         # no packages published: the tests build their own, as by hand
-        self.settings(PACKAGES="off", TESTS="package-install all")
+        self.settings(PACKAGES="off", TESTS="pod-package-vm ubuntu")
         self.ok(self.run_script(tests))
-        self.assertEqual(self.calls()[-1], "release-tests package-install all")
+        self.assertEqual(self.calls()[-1], "release-tests pod-package-vm ubuntu")
 
         self.settings(TESTS="off")
         self.assertIn("without the deep tests", self.ok(self.run_script(tests)).stdout)
 
     def test_the_list_and_the_release_of_release_tests(self):
         """The real scripts/release-tests: all --list names tests that it
-        knows, the build step before the package tests; --release takes the
-        packages of release.d/packages/build, of package.yaml's version, and
-        refuses any other."""
+        knows; --release takes the packages of release.d/packages/build, of
+        package.yaml's version, and refuses any other."""
         listed = subprocess.run([str(REPO / "scripts/release-tests"), "all", "--list"], check=True,
                                 capture_output=True, text=True).stdout.splitlines()
         self.assertEqual(listed[0], "pins")
-        self.assertLess(listed.index("package-build"), listed.index("package-install all"))
         for line in listed:
             subprocess.run([str(REPO / "scripts/release-tests"), line.split()[0], "--help"], check=True,
                            capture_output=True)
@@ -442,22 +440,17 @@ class Hooks(unittest.TestCase):
         (work / "pod-images").mkdir(parents=True)
         (work / "packages").symlink_to(self.tiny)
 
-        def build(version, folder=work):
+        def prepare(version, folder=work):
+            # refused before anything is built, or it would build: the
+            # folder named for its result does not exist
             return subprocess.run([str(copy / "scripts/release-tests"), "--release", version, str(folder),
-                                   "package-build"], capture_output=True, text=True)
+                                   "pod-package-prepare", str(self.root / "prepared"), "none"],
+                                  capture_output=True, text=True)
 
-        done = build(VERSION)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(f"the packages of {VERSION} that the release built", done.stdout + done.stderr)
-        self.assertIn("package.yaml says 9.9.9", build("9.9.8").stderr)
+        self.assertIn("package.yaml says 9.9.9", prepare("9.9.8").stderr)
         (self.root / "no-images").mkdir()
         (self.root / "no-images/packages").symlink_to(self.tiny)
-        self.assertIn("no " + str(self.root / "no-images/pod-images"), build(VERSION, self.root / "no-images").stderr)
-        with open(copy / "packaging/targets", "a") as targets:
-            targets.write("forky debian docker.io/library/debian:forky forky testing ~debian14 core,cash\n")
-        lacking = build(VERSION)
-        self.assertEqual(lacking.returncode, 1)
-        self.assertIn(f"no haskoin-store {VERSION}", lacking.stdout + lacking.stderr)
+        self.assertIn("no " + str(self.root / "no-images/pod-images"), prepare(VERSION, self.root / "no-images").stderr)
 
 
 class Version(unittest.TestCase):
@@ -514,38 +507,6 @@ class Version(unittest.TestCase):
             done = self.version(*args)
             self.assertEqual(done.returncode, 1)
             self.assertIn(f"HEAD is tagged v1.0.0, and package.yaml says {VERSION}", done.stderr)
-
-
-class EarlierPackage(unittest.TestCase):
-    """The earlier store package that package-install upgrades from, found in
-    a repositories folder: no container, only file names."""
-
-    def test_the_newest_earlier_version_of_the_store_alone(self):
-        with tempfile.TemporaryDirectory(prefix="haskoin-earlier-") as tmp:
-            site = pathlib.Path(tmp)
-            deb = site / "debian/pool/trixie/main/h/haskoin-store"
-            rpm = site / "fedora/45/x86_64"
-            deb.mkdir(parents=True)
-            rpm.mkdir(parents=True)
-            names = [deb / f"haskoin-store_{v}-1~debian13_amd64.deb" for v in
-                     ("3.0.0~20261209.164559.13e8f09d", "3.0.0~20261210.011329.19a1eef6", "3.0.1", "2.9.0")]
-            names += [rpm / f"haskoin-store-{v}-1.fc45.x86_64.rpm" for v in
-                      ("3.0.0~20261209.164559.13e8f09d", "2.9.0")]
-            names += [rpm / "haskoin-store-pod-btc-3.0.0~20261209.164559.13e8f09d-1.fc45.x86_64.rpm"]
-            for f in names:
-                f.write_bytes(b"x")
-            trixie = dict(family="debian", release="trixie")
-            fedora = dict(family="fedora", release="45")
-            # a release of 3.0.1: the pre-releases of 3.0.0 and 2.9.0 are earlier, the newest is taken
-            self.assertEqual(earlier_store_package(site, trixie, "3.0.1").name,
-                             "haskoin-store_3.0.0~20261210.011329.19a1eef6-1~debian13_amd64.deb")
-            # a release of 3.0.0 comes after its own pre-releases, and a file of 3.0.1 is not earlier
-            self.assertIn("3.0.0~20261210", earlier_store_package(site, trixie, "3.0.0").name)
-            self.assertEqual(earlier_store_package(site, fedora, "3.0.0").name,
-                             "haskoin-store-3.0.0~20261209.164559.13e8f09d-1.fc45.x86_64.rpm")
-            # nothing earlier than 2.9.0, nothing at all for another release
-            self.assertIsNone(earlier_store_package(site, fedora, "2.9.0"))
-            self.assertIsNone(earlier_store_package(site, dict(family="ubuntu", release="resolute"), "3.0.0"))
 
 
 if __name__ == "__main__":

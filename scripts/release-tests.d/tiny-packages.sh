@@ -3,20 +3,21 @@
 # the tests that need packaging/repo to sign real files without the hour of
 # a real build (tiny_packages of packages.py). Run inside a container:
 #
-#   tiny-packages.sh deb    in Debian: haskoin-store for trixie, and
-#                           haskoin-store-pod-common for the pod pool
-#   tiny-packages.sh rpm    in Fedora: haskoin-store for fedora45
+#   tiny-packages.sh deb    in Debian: haskoin-store-pod-common for the pod
+#                           pool, and haskoin-bitcoin-core for trixie
+#   tiny-packages.sh rpm    in Fedora: haskoin-store-pod-common and
+#                           haskoin-bitcoin-core for fedora45
 #
 # The version is VERSION; the packages go to /out/TARGET, as in the work
 # folder of packaging/build. Two settings change what is inside a file and
 # never its name, as a build of the same version that is not reproducible
-# does: STORE_NOTE (in haskoin-store) and, when it is set, NODE_NOTE, which
-# also adds the package haskoin-bitcoin-core, of the version 27.0. Two runs
+# does: POD_NOTE (in haskoin-store-pod-common) and, when it is set, NODE_NOTE,
+# which also adds the package haskoin-bitcoin-core, of the version 27.0. Two runs
 # are not the same byte for byte, whatever the notes: the time of the build
 # is in the files.
 set -eu
 
-STORE_NOTE=${STORE_NOTE:-}
+POD_NOTE=${POD_NOTE:-}
 
 # deb NAME VERSION ARCHITECTURE FOLDER [NOTE]
 deb() {
@@ -55,14 +56,13 @@ rpm_package() {
 
 case $1 in
   deb)
-    deb haskoin-store "$VERSION-1~debian13" amd64 trixie "$STORE_NOTE"
-    deb haskoin-store-pod-common "$VERSION-1" all pod-apt
+    deb haskoin-store-pod-common "$VERSION-1" all pod-apt "$POD_NOTE"
     if [ -n "${NODE_NOTE+x}" ]; then
       deb haskoin-bitcoin-core "27.0-1~debian13" amd64 trixie "$NODE_NOTE"
     fi
     ;;
   rpm)
-    rpm_package haskoin-store "$VERSION" "$STORE_NOTE"
+    rpm_package haskoin-store-pod-common "$VERSION" "$POD_NOTE"
     if [ -n "${NODE_NOTE+x}" ]; then
       rpm_package haskoin-bitcoin-core 27.0 "$NODE_NOTE"
     fi

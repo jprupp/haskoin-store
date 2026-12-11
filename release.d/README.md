@@ -26,7 +26,7 @@ All the hooks, in the order in which they run:
 | `before-tag/10-packages-ready` | Sees that every step below can run: settings, keys, tools, the server | seconds |
 | `before-tag/15-pod-images` | Sees that the images of the pods, published before the release, are this commit's and served to anyone | seconds |
 | `before-tag/20-website-ready` | Sees that the page of the service can be brought up to date later | seconds |
-| `before-tag/30-packages-build` | The images of the pods pulled, the packages, the Nix cache, the stamped `install.sh` | about 2 hours, less when warm |
+| `before-tag/30-packages-build` | The images of the pods pulled, the pod and node packages, the Nix cache, the stamped `install.sh` | under an hour, less when warm |
 | `before-tag/40-release-tests` | The deep tests, `scripts/release-tests`, on the packages just built | hours |
 | `after-upload/05-pod-images` | The images of the pods tagged with the release's version | seconds |
 | `after-upload/10-packages-sign` | The signed repositories, with `install.sh` and its signature | a minute or two |
@@ -93,7 +93,7 @@ or skip a step unnoticed. Who releases without one of the steps says so, as
 | `PACKAGES_SITE` | The local folder of the repositories, the same at every release: it holds every package published so far |
 | `PACKAGES_REPO_KEY` | The armored secret key of the APT and DNF repositories, with no passphrase |
 | `PACKAGES_NIX_KEY` | The secret key of the Nix cache, as `nix key generate-secret` writes it |
-| `PACKAGES_CACHE` | The Stack roots and downloads of `packaging/build`, kept between releases (default `~/.cache/haskoin-packages`) |
+| `PACKAGES_CACHE` | The downloads of `packaging/build` (the archives of the nodes), kept between releases (default `~/.cache/haskoin-packages`) |
 
 A name that starts with `PACKAGES_`, `TESTS_` or `WEBSITE_` and is not in
 this table stops the hooks that read it: a misspelt setting is not taken
@@ -118,7 +118,7 @@ the maintainer to type at a release is done by plain scripts of
    the indexes are written again from that folder and would forget a
    package it lacks.
 2. **`build`** pulls the images of the pods (`scripts/publish-images pod-check --out`),
-   builds every package (`packaging/build --release VERSION`), writes the
+   builds the pod and node packages (`packaging/build --release VERSION`), writes the
    Nix cache of what the release adds (`scripts/publish-nix-cache`, no
    upload), and stamps `install.sh` (`containers/pod/setup --stamp`), all
    into the release's work folder. Before the tag, `packaging/version`
@@ -127,13 +127,9 @@ the maintainer to type at a release is done by plain scripts of
    is not `package.yaml`'s, or whose tag names another commit.
 3. **`tests`** runs the tests of `scripts/release-tests all`, which
    `release-tests all --list` names, or the tests that `TESTS` names, each
-   alone, as `release-tests --release VERSION WORK --previous SITE TEST`:
-   the package tests install the packages that `build` left in the work
-   folder, the files to be published, and build none again; `package-install`
-   also installs the newest earlier `haskoin-store` that `PACKAGES_SITE`
-   holds for each target and upgrades from it to the release's (none
-   there, as at a first release, and it says so and skips the upgrade)
-   (without packages,
+   alone, as `release-tests --release VERSION WORK TEST`: the pod package
+   tests install the packages that `build` left in the work folder, the
+   files to be published, and build none again (without packages,
    `PACKAGES=off`, they build their own, as by hand). Each that passes is
    noted for the commit, under
    `~/.local/state/haskoin-store/release-tests/`, whatever ran it: a

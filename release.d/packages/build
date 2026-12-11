@@ -15,13 +15,13 @@
 #      ghcr.io as anyone pulls it (scripts/publish-images pod-check --out),
 #      into WORK/pod-images: the images published before the release and
 #      named by containers/pod/images, built once. Minutes.
-#   2. The packages of every target and the pod packages (packaging/build
-#      all --pod-images), into WORK/packages, with the version of the
-#      release: before the tag, packaging/version would give a pre-release
-#      (X.Y.Z~DATE.COMMIT), so the version is given (--release). The Stack
-#      roots and downloads are those of PACKAGES_CACHE, kept between
-#      releases; WORK/packages holds this release's packages alone. About
-#      20 minutes a target with a warm Stack root.
+#   2. The pod packages and the node packages of every target
+#      (packaging/build all --pod-images), into WORK/packages, with the
+#      version of the release: before the tag, packaging/version would give
+#      a pre-release (X.Y.Z~DATE.COMMIT), so the version is given
+#      (--release). The downloads (the archives of the nodes) are those of
+#      PACKAGES_CACHE, kept between releases; WORK/packages holds this
+#      release's packages alone. Minutes a target.
 #   3. The Nix cache of what the release adds to the served one
 #      (scripts/publish-nix-cache), into WORK/nix-cache, signed with
 #      PACKAGES_NIX_KEY. Seconds after step 1; most of an hour from nothing.
@@ -50,7 +50,7 @@ if ! packages_on; then
 fi
 need_tools podman git sha256sum base64 skopeo jq nix
 need_file PACKAGES_NIX_KEY "the secret key of the Nix cache (nix key generate-secret)"
-need PACKAGES_CACHE "the folder of the Stack roots and downloads of packaging/build"
+need PACKAGES_CACHE "the folder of the downloads of packaging/build"
 
 # The public half of the Nix key: the last 32 of the 64 bytes of the
 # secret, as `nix key convert-secret-to-public` takes them, under the

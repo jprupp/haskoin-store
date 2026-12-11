@@ -1,10 +1,10 @@
 #!/bin/sh
 # Run as root in a machine of fleet-vm (fleet_vm.py): puts in place what the
-# packages haskoin-store and, with node, haskoin-bitcoin-core install
-# (packaging/), until they are published: the files of packaging/ that
-# fleet_vm.py copies beside this script (the units, the settings of the node,
-# the sysusers.d and tmpfiles.d files, which systemd applies as the packages'
-# scripts do), the store, and the settings of the store of the network.
+# guide starts from: the files that fleet_vm.py copies beside this script
+# (the unit of the store, from examples/fleet-units; with node, the files of
+# the package haskoin-bitcoin-core; the sysusers.d and tmpfiles.d files,
+# which systemd applies), the store, and the settings of the store of the
+# network.
 # docs/fleet.md starts from there.
 #
 #   fleet-package.sh NET node|store

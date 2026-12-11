@@ -17,15 +17,13 @@
 #   NAME ARG,NAME ARG   these tests of scripts/release-tests, each with its
 #                       arguments, separated by commas, the first that
 #                       fails stopping the rest:
-#                       TESTS=pins,host-vm ubuntu,package-install all
+#                       TESTS=pins,host-vm ubuntu,pod-package-vm ubuntu
 #
 # With PACKAGES=on, each runs as `release-tests --release VERSION WORK
-# TEST`: the package tests install the packages that release.d/packages/build
-# left in the release's work folder, the files that will be published, and
-# build none of them again; package-install also installs the newest earlier
-# haskoin-store of the repositories folder PACKAGES_SITE and upgrades from it
-# to the release's (--previous). With PACKAGES=off they build their own, as by
-# hand.
+# TEST`: the pod package tests install the packages that
+# release.d/packages/build left in the release's work folder, the files that
+# will be published, and build none of them again. With PACKAGES=off they
+# build their own, as by hand.
 #
 # Each test that passes is noted for the commit, under
 # ${XDG_STATE_HOME:-~/.local/state}/haskoin-store/release-tests/COMMIT/,
@@ -81,10 +79,6 @@ release=()
 if packages_on; then
   [ -d "$built/packages" ] || die "no packages in $built: release.d/packages/build first"
   release=(--release "$version" "$work")
-  # the packages published before, for the upgrade of package-install
-  if [ -n "$PACKAGES_SITE" ]; then
-    release+=(--previous "$PACKAGES_SITE")
-  fi
 fi
 
 failed=()

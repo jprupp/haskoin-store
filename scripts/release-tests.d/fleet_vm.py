@@ -12,10 +12,10 @@ In order:
 
   1. The store's build: the closure of the flake's haskoin-store, built in
      the container of Nix of the pod (the volume haskoin-nix), to stand in
-     for the package, which is not published yet (fleet-package.sh puts
-     in place what the packages will; Bitcoin Core is the project's
+     for the static store of Nix (fleet-package.sh puts it in place with
+     the unit files of examples/fleet-units; Bitcoin Core is the project's
      release).
-  2. The machines, the link, and the stand-in of the packages on both.
+  2. The machines, the link, and the files of the guide's start on both.
   3. Every block of docs/fleet.md marked `<!-- fleet-vm: node -->`,
      `store` or `both`, in the order of the guide, each typed on its
      machine as one script with set -e; the secrets that the guide says
@@ -56,12 +56,12 @@ LINK = {"node": ("52:54:00:00:02:0a", "192.0.2.10"), "store": ("52:54:00:00:02:1
 # what the guide says to copy from the node's machine to each store's
 SECRETS = ["/etc/haskoin-store/valkey.secret", "/etc/haskoin-store/node-rpc.secret"]
 CLI = "sudo -u bitcoin bitcoin-cli -conf=/etc/bitcoin/bitcoin.conf"
-# the files of the packages haskoin-store and haskoin-bitcoin-core that
-# fleet-package.sh puts in place
+# the unit files of examples/fleet-units and of the package
+# haskoin-bitcoin-core, which fleet-package.sh puts in place
 PACKAGE_FILES = [
-    "packaging/files/haskoin-store@.service",
-    "packaging/files/haskoin-store.sysusers",
-    "packaging/files/haskoin-store.tmpfiles",
+    "examples/fleet-units/haskoin-store@.service",
+    "examples/fleet-units/haskoin-store.sysusers",
+    "examples/fleet-units/haskoin-store.tmpfiles",
     "packaging/nodes/haskoin-bitcoin-core/files/bitcoin.service",
     "packaging/nodes/haskoin-bitcoin-core/files/bitcoin.conf",
     "packaging/nodes/haskoin-bitcoin-core/debian/haskoin-bitcoin-core.sysusers",
@@ -165,7 +165,7 @@ class FleetVm:
                         image, "sh", "-c", script], check=True)
         for name in ("fleet-package.sh", "fleet-probe.py"):
             (files / name).write_bytes((self.repo / "scripts/release-tests.d" / name).read_bytes())
-        # what the packages install, from packaging/, for fleet-package.sh
+        # the unit files, for fleet-package.sh
         for name in PACKAGE_FILES:
             (files / Path(name).name).write_bytes((self.repo / name).read_bytes())
 
