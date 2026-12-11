@@ -77,7 +77,8 @@
 --
 -- Since version 23 the values of t'BalKey' can also be written as merge
 -- records, which RocksDB combines into the value:
--- "Haskoin.Store.Database.Merge". Since version 24 those of t'TokBalKey'
+-- "Haskoin.Store.Database.Merge". Since version 33 a balance names its two
+-- newest transactions too (its head). Since version 24 those of t'TokBalKey'
 -- and t'HolderKey' too, with an operator of the same format whose amount
 -- received stops at 2^64 - 1 ('addTokBalVal').
 --
@@ -136,8 +137,13 @@ module Haskoin.Store.Database.Types
     txPlaces,
     txPlace,
     BalVal (..),
+    headSize,
+    placeOf,
+    placeRef,
+    headPlaces,
+    withHead,
+    movePlace,
     valToBalance,
-    balanceToVal,
     addBalVal,
     UnspentVal (..),
     toUnspent,
@@ -151,12 +157,16 @@ import Control.DeepSeq (NFData)
 import Control.Monad (forM_, guard, replicateM)
 import Data.Bits
   ( shift,
+    shiftL,
+    shiftR,
     (.&.),
+    (.|.),
   )
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Default (Default (..))
 import Data.Hashable (Hashable)
+import Data.List (nub, sort)
 import Data.Serialize
   ( Serialize (..),
     getByteString,
@@ -190,7 +200,7 @@ import Haskoin
 import Haskoin.Store.BlockHead (BlockHead, txIdChunk)
 import Haskoin.Store.Data
   ( Balance (..),
-    BlockRef,
+    BlockRef (..),
     TxRef (..),
     Unspent (..),
   )
@@ -995,16 +1005,30 @@ instance KeyValue VersionKey Word32
 -- | Balance of an address as stored in the database. The address itself is in
 -- the key.
 --
--- The value is the five numbers, each of eight bytes with the most
--- significant first: forty bytes.
+-- The value is seven numbers, each of eight bytes with the most
+-- significant first: fifty-six bytes. The first five are the balance. The
+-- last two are its head: the places in the chain of the two newest
+-- transactions of the address, newest first ('headPlaces'). A place is the
+-- height times 2^32 plus the position in the block ('placeOf').
+--
+-- The head is there so that the newest transactions of an address are
+-- known from its balance, without a scan of its index (under
+-- t'AddrTxKey'). It is 'headSize' places, 2, and the same number is
+-- @HASKOIN_STORE_HEAD@ in @cbits\/haskoin_store_merge.h@. The number of
+-- transactions says how many of the places are real, the first of the
+-- smaller of it and 'headSize': the place 0 is that of the coinbase of the
+-- genesis block, so a 0 alone does not say that there is none.
 --
 -- Since database version 23 the column family has merge records too, which
 -- the import of a block writes instead of reading a balance to change it
 -- ("Haskoin.Store.Database.Merge"). A merge record is of this type and
 -- these bytes, with five differences in place of the five numbers: each is
--- added to its number modulo 2^64, so that a number goes down by the two's
--- complement of what is taken off. RocksDB adds them up when the balance
--- is read ('addBalVal' is the same sum), and a reader never sees one.
+-- added to its number modulo 2^64, so that a number goes down by the
+-- two's complement of what is taken off. The head of a sum is the two
+-- largest distinct places among those of the value and of every record
+-- ('addBalVal'), which is the same in any order and grouping, as the sums
+-- are. RocksDB adds them up when the balance is read, and a reader never
+-- sees a record.
 data BalVal = BalVal
   { -- | confirmed balance in satoshi
     confirmed :: !Word64,
@@ -1015,23 +1039,70 @@ data BalVal = BalVal
     -- | number of transactions
     txs :: !Word64,
     -- | total amount received in satoshi, including unconfirmed
-    received :: !Word64
+    received :: !Word64,
+    -- | place of the newest transaction, 0 if none
+    newest :: !Word64,
+    -- | place of the second newest transaction, 0 if none
+    second :: !Word64
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
 
--- | Build a t'Balance' from an address and its stored value.
+-- | Build a t'Balance' from an address and its stored value, without the
+-- head.
 valToBalance :: Address -> BalVal -> Balance
 valToBalance address BalVal {..} =
   Balance {..}
 
--- | Stored value of a t'Balance'.
-balanceToVal :: Balance -> BalVal
-balanceToVal Balance {..} =
-  BalVal {..}
+-- | How many of the newest transactions of an address its balance names.
+headSize :: Int
+headSize = 2
+
+-- | The place of a transaction of the chain, as a balance stores it: the
+-- height times 2^32 plus the position in the block, so that a later
+-- transaction has the greater place.
+placeOf :: BlockRef -> Word64
+placeOf = \case
+  BlockRef {height, position} -> shiftL (fromIntegral height) 32 .|. fromIntegral position
+  MemRef {} -> error "A place in the head of a balance is in the chain"
+
+-- | Where in the chain a stored place is.
+placeRef :: Word64 -> BlockRef
+placeRef w = BlockRef {height = fromIntegral (shiftR w 32), position = fromIntegral (w .&. 0xffffffff)}
+
+-- | The places in the chain of the newest transactions of an address,
+-- newest first: the first of the smaller of its number of transactions and
+-- 'headSize' of the head.
+headPlaces :: BalVal -> [BlockRef]
+headPlaces v = map placeRef (take (fromIntegral (min v.txs (fromIntegral headSize))) [v.newest, v.second])
+
+-- | A balance with the head that the places give, newest first, and 0 for
+-- those that are missing. At most 'headSize' places.
+withHead :: [BlockRef] -> BalVal -> BalVal
+withHead places v = case map placeOf places <> repeat 0 of
+  n : s : _ -> v {newest = n, second = s}
+  _ -> error "withHead: an endless list has two places"
+
+-- | A balance after the transaction at one place is given another, later
+-- place (a coinbase that a later block repeats, 'Haskoin.Store.Logic'):
+-- its head is the two newest places of those that it had without the
+-- first, and the second. A place that was not in the head is below it, and
+-- the new one is then in the head only if it is newer than its second.
+movePlace :: BlockRef -> BlockRef -> BalVal -> BalVal
+movePlace old new v = v {newest = n, second = s}
+  where
+    (n, s) = largestTwo (placeOf new : [p | p <- [v.newest, v.second], p /= placeOf old])
+
+-- | The two largest distinct numbers of a list, the larger first, and 0 for
+-- those that are missing.
+largestTwo :: [Word64] -> (Word64, Word64)
+largestTwo xs = case reverse (sort (nub xs)) <> [0, 0] of
+  n : s : _ -> (n, s)
+  _ -> error "largestTwo: a list of two"
 
 -- | The sum of two stored balances, or of a balance and its differences,
--- or of two sets of differences: each number modulo 2^64. It is what the
--- merge operator of the column family does
+-- or of two sets of differences: each of the five numbers modulo 2^64, and
+-- for the head the two largest distinct places among the four. It is what
+-- the merge operator of the column family does
 -- ('Haskoin.Store.Database.Merge.balanceOperator').
 addBalVal :: BalVal -> BalVal -> BalVal
 addBalVal a b =
@@ -1040,8 +1111,12 @@ addBalVal a b =
       unconfirmed = a.unconfirmed + b.unconfirmed,
       utxo = a.utxo + b.utxo,
       txs = a.txs + b.txs,
-      received = a.received + b.received
+      received = a.received + b.received,
+      newest = n,
+      second = s
     }
+  where
+    (n, s) = largestTwo [a.newest, a.second, b.newest, b.second]
 
 -- | Default balance for an address.
 instance Default BalVal where
@@ -1051,7 +1126,9 @@ instance Default BalVal where
         unconfirmed = 0,
         utxo = 0,
         txs = 0,
-        received = 0
+        received = 0,
+        newest = 0,
+        second = 0
       }
 
 -- | Unspent output as stored in the database. The outpoint is in the key.

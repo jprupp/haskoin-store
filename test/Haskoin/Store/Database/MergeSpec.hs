@@ -79,15 +79,17 @@ import Test.QuickCheck
     listOf,
     listOf1,
     oneof,
+    shuffle,
     (===),
   )
 
 spec :: Spec
 spec = describe "the merge operator of the database" $ do
   describe "the format that it reads and writes" $
-    it "is that of the values: forty bytes for a balance" $
-      encode (BalVal 1 2 3 4 0x0102030405060708)
-        `shouldBe` B.pack (concat [[0, 0, 0, 0, 0, 0, 0, n] | n <- [1 .. 4]] <> [1 .. 8])
+    it "is that of the values: fifty-six bytes for a balance, forty for a token balance" $ do
+      encode (BalVal 1 2 3 4 0x0102030405060708 9 10)
+        `shouldBe` B.pack (concat [[0, 0, 0, 0, 0, 0, 0, n] | n <- [1 .. 4]] <> [1 .. 8] <> concat [[0, 0, 0, 0, 0, 0, 0, n] | n <- [9, 10]])
+      B.length (encode (TokBalVal 1 2 3 4 5)) `shouldBe` 40
 
   describe "of balances" $ do
     prop "adds the differences to the balance, each number modulo 2^64, from zero if there is none" $
@@ -99,20 +101,47 @@ spec = describe "the merge operator of the database" $ do
       forAll ((,) <$> oneof [pure Nothing, Just <$> genBalVal] <*> listOf1 (listOf1 genBalVal)) $
         \(existing, parts) -> ioProperty $ do
           combined <- mapM (partialOf balanceOperator . map encode) parts
-          map (fmap B.length) combined `shouldBe` map (const (Just 40)) parts
+          map (fmap B.length) combined `shouldBe` map (const (Just 56)) parts
           combined `shouldBe` map (Just . encode . foldl1 addBalVal) parts
           one <- fullOf balanceOperator (encode <$> existing) (map encode (concat parts))
           fullOf balanceOperator (encode <$> existing) [r | Just r <- combined] `shouldReturn` one
+    prop "gives the same bytes in any order of the records, and in any grouping of them" $
+      forAll ((,) <$> oneof [pure Nothing, Just <$> genBalVal] <*> listOf1 genBalVal) $ \(existing, records) ->
+        forAll ((,) <$> shuffle records <*> grouping records) $ \(shuffled, groups) -> ioProperty $ do
+          let wanted = Just (encode (foldl addBalVal (fromMaybe def existing) records))
+          fullOf balanceOperator (encode <$> existing) (map encode shuffled) `shouldReturn` wanted
+          combined <- mapM (partialOf balanceOperator . map encode) groups
+          fullOf balanceOperator (encode <$> existing) [r | Just r <- combined] `shouldReturn` wanted
     it "takes a number down by its two's complement" $ do
-      let had = BalVal {confirmed = 5000, unconfirmed = 0, utxo = 2, txs = 7, received = 9000}
-          spent = (def :: BalVal) {confirmed = negate 3000, utxo = negate 1, txs = 1}
+      let had = BalVal {confirmed = 5000, unconfirmed = 0, utxo = 2, txs = 7, received = 9000, newest = 70, second = 60}
+          spent = (def :: BalVal) {confirmed = negate 3000, utxo = negate 1, txs = 1, newest = 80}
       fullOf balanceOperator (Just (encode had)) [encode spent]
-        `shouldReturn` Just (encode BalVal {confirmed = 2000, unconfirmed = 0, utxo = 1, txs = 8, received = 9000})
-    it "refuses what is not forty bytes" $ do
+        `shouldReturn` Just
+          (encode BalVal {confirmed = 2000, unconfirmed = 0, utxo = 1, txs = 8, received = 9000, newest = 80, second = 70})
+    it "keeps the two largest distinct places of the heads, with 0 for those that are missing" $ do
+      let records hs = [(def :: BalVal) {newest = n, second = s} | (n, s) <- hs]
+          cases =
+            [ ([], (0, 0)),
+              ([(5, 0)], (5, 0)),
+              ([(5, 0), (5, 0)], (5, 0)),
+              ([(5, 3), (5, 3)], (5, 3)),
+              ([(5, 3), (9, 0)], (9, 5)),
+              ([(9, 0), (5, 3)], (9, 5)),
+              ([(5, 3), (4, 2)], (5, 4)),
+              ([(5, 0), (0, 0)], (5, 0)),
+              ([(0, 0), (0, 0)], (0, 0)),
+              ([(maxBound, maxBound - 1), (maxBound - 1, 0)], (maxBound, maxBound - 1))
+            ]
+      forM_ cases $ \(hs, (n, s)) -> do
+        let wanted = (def :: BalVal) {newest = n, second = s}
+        fullOf balanceOperator Nothing (map encode (records hs)) `shouldReturn` Just (encode wanted)
+        foldl addBalVal def (records hs) `shouldBe` wanted
+    it "refuses what is not fifty-six bytes" $ do
       let good = encode (def :: BalVal)
       fullOf balanceOperator (Just good) [good] `shouldReturn` Just good
       fullOf balanceOperator (Just (B.init good)) [good] `shouldReturn` Nothing
       fullOf balanceOperator (Just good) [good, good <> "\0"] `shouldReturn` Nothing
+      fullOf balanceOperator (Just good) [encode (def :: TokBalVal)] `shouldReturn` Nothing
       fullOf balanceOperator Nothing [""] `shouldReturn` Nothing
       fullOf balanceOperator (Just "") [good] `shouldReturn` Nothing
       partialOf balanceOperator [good, B.take 8 good] `shouldReturn` Nothing
@@ -156,9 +185,12 @@ spec = describe "the merge operator of the database" $ do
       fullOf tokenOperator Nothing (replicate 3 (encode supply)) `shouldReturn` Just (encode ceiling')
       partialOf tokenOperator (replicate 3 (encode supply)) `shouldReturn` Just (encode ceiling')
       -- the balances in satoshis keep the sum modulo 2^64
-      let coins = BalVal 0 0 0 0 (2 ^ (63 :: Int) - 1)
+      let coins = BalVal 0 0 0 0 (2 ^ (63 :: Int) - 1) 0 0
       fullOf balanceOperator Nothing (replicate 3 (encode coins))
-        `shouldReturn` Just (encode (BalVal 0 0 0 0 (2 ^ (63 :: Int) - 3)))
+        `shouldReturn` Just (encode (BalVal 0 0 0 0 (2 ^ (63 :: Int) - 3) 0 0))
+    it "refuses the fifty-six bytes of a balance" $ do
+      fullOf tokenOperator Nothing [encode (def :: BalVal)] `shouldReturn` Nothing
+      partialOf tokenOperator [encode (def :: TokBalVal), encode (def :: BalVal)] `shouldReturn` Nothing
     it "takes the other numbers down by their two's complement" $ do
       let had = TokBalVal {amount = 50, nfts = 1, outputs = 2, count = 3, received = maxBound}
           spent = (def :: TokBalVal) {amount = negate 20, outputs = negate 1, count = 1}
@@ -171,7 +203,7 @@ spec = describe "the merge operator of the database" $ do
     -- each order on a key of its own
     it "give the balances that the same writes give when each is read and written whole, in every order" $
       withDB $ \db ->
-        balancesAgree db (everyThree (BalVal 5 0 1 maxBound 3) (BalVal (negate 7) 2 (negate 1) 1 maxBound))
+        balancesAgree db (everyThree (BalVal 5 0 1 maxBound 3 9 8) (BalVal (negate 7) 2 (negate 1) 1 maxBound 10 0))
     it "give the token balances that the same writes give when each is read and written whole, in every order" $
       withTokenDB $ \db ->
         tokensAgree db (everyThree (TokBalVal 1 0 1 1 (maxBound - 1)) (TokBalVal (negate 1) 1 0 1 2))
@@ -344,11 +376,31 @@ model merge zero = foldl step Map.empty
     step m (Change k v) = Map.insert k (merge (Map.findWithDefault zero k m) v) m
     step m ToFile = m
 
--- | Numbers of any size, so that sums wrap around, and small ones.
+-- | Numbers of any size, so that sums wrap around, and small ones. The
+-- places of the head are of any size and small, so that heads share places.
 genBalVal :: Gen BalVal
-genBalVal = BalVal <$> number <*> number <*> number <*> number <*> number
+genBalVal = do
+  confirmed <- number
+  unconfirmed <- number
+  utxo <- number
+  txs <- number
+  received <- number
+  -- a head as the database holds it: the newest place first, and 0 for none
+  (a, b) <- (,) <$> place <*> place
+  let (newest, second) = if a == b then (a, 0) else (max a b, min a b)
+  return BalVal {confirmed, unconfirmed, utxo, txs, received, newest, second}
   where
     number = oneof [arbitrary, fromIntegral <$> choose (0, 3 :: Int), negate . fromIntegral <$> choose (1, 3 :: Int)]
+    place = oneof [arbitrary, fromIntegral <$> choose (0, 5 :: Int), pure maxBound]
+
+-- | A list cut into parts of any size, in order: the groups of records that
+-- partial merges make.
+grouping :: [a] -> Gen [[a]]
+grouping [] = return []
+grouping xs = do
+  n <- choose (1, length xs)
+  rest <- grouping (drop n xs)
+  return (take n xs : rest)
 
 -- | Numbers as 'genBalVal' has them, and an amount received that is large
 -- or small but never a two's complement: no record takes from it.

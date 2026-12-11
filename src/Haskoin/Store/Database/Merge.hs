@@ -40,13 +40,15 @@
 -- It is a C function, in @cbits\/haskoin_store_merge.c@, because RocksDB
 -- calls it from its own threads. A merge record has the format of a
 -- value, so that applying records to a value and combining records with
--- each other are one operation: a record is five differences in the forty
--- bytes of a 'Haskoin.Store.Database.Types.BalVal', and merging adds each
--- of the five numbers modulo 2^64 ('balanceOperator'). A key without a
--- value counts from zero.
+-- each other are one operation: a record is five differences and a head in
+-- the fifty-six bytes of a 'Haskoin.Store.Database.Types.BalVal', and
+-- merging adds each of the five numbers modulo 2^64 and keeps the two
+-- largest distinct places of the heads ('balanceOperator'). A key without
+-- a value counts from zero.
 --
 -- The token balances have records of the same format and an operator of
--- their own, 'tokenOperator', which adds the same way but for the last
+-- their own, 'tokenOperator', of forty bytes and with no head, which adds
+-- the same way but for the last
 -- number, the amount of tokens received: it stops at 2^64 - 1 instead of
 -- wrapping around ('Haskoin.Store.Database.Types.addReceived').
 --
@@ -91,12 +93,20 @@ foreign import ccall "&haskoin_store_token_partial_merge" tokenPartialMerge :: F
 -- | The merge operator of the column family of address balances. A merge
 -- record is a 'Haskoin.Store.Database.Types.BalVal' of five differences,
 -- each added to its number modulo 2^64, so that a number goes down by
--- adding its two's complement. A balance that is not there counts from
--- zero.
+-- adding its two's complement, and of a head of two places. The head of the
+-- result is the two largest distinct places among those of the value and
+-- of the records, 0 for those that are missing: a set, so that the order
+-- and the grouping of the records do not matter. A balance that is not
+-- there counts from zero.
+--
+-- The name is the one that RocksDB writes into the table files, and that a
+-- program that opens them must give again: @-2@ since the head of
+-- database version 33, so that a program of an earlier version cannot open
+-- a database that has it.
 balanceOperator :: MergeOperator
 balanceOperator =
   MergeFunctions
-    { mergeName = "haskoin-store-balance-1",
+    { mergeName = "haskoin-store-balance-2",
       fullMerge = balanceFullMerge,
       partialMerge = balancePartialMerge
     }

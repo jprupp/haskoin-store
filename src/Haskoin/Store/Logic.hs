@@ -634,10 +634,15 @@ prepareTxData br tt tx us =
 --
 -- The import of a block does not go through here: it changes a balance
 -- without reading it (@addChainTx@). This is for taking a block out.
-modifyBalance :: Writer -> Address -> (Balance -> Balance) -> IO ()
+modifyBalance :: Writer -> Address -> (BalVal -> BalVal) -> IO ()
 modifyBalance wr a f = do
-  b <- f . fromMaybe (zeroBalance a) <$> getBalance wr a
-  if nullBalance b then deleteBalance wr a else setBalance wr b
+  b <- f . fromMaybe def <$> getBalance wr a
+  if nullBalVal b then deleteBalance wr a else setBalance wr a b
+
+-- | Whether a balance is that of an address that was never used: every
+-- number of it is zero. Its head is then none.
+nullBalVal :: BalVal -> Bool
+nullBalVal b = all (== 0) [b.confirmed, b.unconfirmed, b.utxo, b.txs, b.received]
 
 -- | Change the tokens of a category at an address in the chain, by reading
 -- them and writing them whole, as 'modifyBalance' does a balance.
@@ -802,7 +807,7 @@ removeChainTx :: Writer -> TxData -> IO [Unspent]
 removeChainTx wr td = do
   forM_ (txDataAddresses wr td) $ \a -> do
     deleteAddrTx wr a td.block
-    modifyBalance wr a $ \b -> (b :: Balance) {txs = less "count of transactions" b.txs 1}
+    modifyBalance wr a $ \b -> (b :: BalVal) {txs = less "count of transactions" b.txs 1}
   let spent = [(scriptAddress wr pv.script, t) | pv <- I.elems td.prevs, Just t <- [scriptTokens' wr pv.script]]
       made = [(scriptAddress wr o.script, t) | o <- td.tx.outputs, Just t <- [scriptTokens' wr o.script]]
   forM_ (tokenCategories spent made) $ \c -> deleteCatTx wr c TxRef {block = td.block, txid = h}
@@ -815,7 +820,7 @@ removeChainTx wr td = do
     forM_ u.address $ \a -> do
       deleteAddrUnspent wr a u
       modifyBalance wr a $ \b ->
-        (b :: Balance)
+        (b :: BalVal)
           { confirmed = less "confirmed balance" b.confirmed o.value,
             utxo = less "count of unspent outputs" b.utxo 1,
             received = less "amount received" b.received o.value
@@ -839,7 +844,7 @@ removeChainTx wr td = do
     insertUnspent wr u
     forM_ u.address $ \a -> do
       insertAddrUnspent wr a u
-      modifyBalance wr a $ \b -> (b :: Balance) {confirmed = b.confirmed + prev.value, utxo = b.utxo + 1}
+      modifyBalance wr a $ \b -> (b :: BalVal) {confirmed = b.confirmed + prev.value, utxo = b.utxo + 1}
     forM_ (unspentTokens wr u) $ \t -> do
       insertCatUnspent wr t.category u
       forM_ u.address $ \a -> modifyTokBal wr a t.category (addTokBalVal (tokensIn t))

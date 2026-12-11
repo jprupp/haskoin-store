@@ -32,24 +32,42 @@
 
 #include <stddef.h>
 
-/* Bytes of an address balance: five numbers of eight bytes. */
-#define HASKOIN_STORE_BALANCE_SIZE 40
+/*
+ * How many of the newest transactions of an address its balance names:
+ * the head. The same number is HEAD in Haskoin.Store.Database.Types.
+ */
+#define HASKOIN_STORE_HEAD 2
+
+/* Bytes of an address balance: five numbers and the head, of eight bytes. */
+#define HASKOIN_STORE_BALANCE_SIZE (8 * (5 + HASKOIN_STORE_HEAD))
+
+/* Bytes of a token balance: five numbers of eight bytes. */
+#define HASKOIN_STORE_TOKEN_SIZE 40
 
 /*
  * Address balances: the values of the "balance" column family.
  *
- * A value is five unsigned numbers of 64 bits, most significant byte
- * first: the confirmed balance, the unconfirmed balance, the number of
- * unspent outputs, the number of transactions, and the amount received. It
- * is what the store has always written (BalVal).
+ * A value is seven unsigned numbers of 64 bits, most significant byte
+ * first (BalVal): the confirmed balance, the unconfirmed balance, the
+ * number of unspent outputs, the number of transactions, the amount
+ * received, and then the head: the places in the chain of the two newest
+ * transactions of the address, the newest first. A place is the height
+ * times 2^32 plus the position in the block. Which of the two are real
+ * is told by the number of transactions (the first of the smaller of it
+ * and 2): the place 0 is that of the coinbase of the genesis block, so 0
+ * alone does not say that there is none.
  *
- * A merge record has the same forty bytes: five differences, each to be
- * added to its number modulo 2^64, so that a number goes down by adding
- * its two's complement. A key without a value counts from five zeros.
+ * A merge record has the same fifty-six bytes: five differences, each to
+ * be added to its number modulo 2^64, so that a number goes down by adding
+ * its two's complement, and places. A key without a value counts from
+ * seven zeros.
  *
- * The full merge adds the records to the value, and the partial merge adds
- * records to each other. Addition modulo 2^64 does not care about order or
- * grouping, so both are the same sum.
+ * The head of the result is the two largest distinct numbers among the
+ * heads of the value and of every record, with 0 for what is missing.
+ * That is a set of numbers, and a union of sets does not care about order
+ * or grouping, as addition modulo 2^64 does not either. So the full merge,
+ * which adds the records to the value, and the partial merge, which
+ * combines records with each other, give the same result.
  */
 char *haskoin_store_balance_full_merge(
     void *state,
@@ -75,9 +93,9 @@ char *haskoin_store_balance_partial_merge(
 
 /*
  * Token balances: the values of the "tok-bal" and "holder" column
- * families (TokBalVal). The same forty bytes and the same sums as a
- * balance, but for the last number, the amount of tokens received, which
- * stops at 2^64 - 1 instead of wrapping around.
+ * families (TokBalVal). Forty bytes: the five numbers of a balance and
+ * the same sums, with no head, but for the last number, the amount of
+ * tokens received, which stops at 2^64 - 1 instead of wrapping around.
  *
  * Why: a category has at most 2^63 - 1 tokens, but the amount received
  * counts them each time they come back to the address, and can pass 64

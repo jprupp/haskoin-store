@@ -47,6 +47,8 @@ module Haskoin.Store.Database.Query
 
     -- * Addresses
     getBalance,
+    getBalVal,
+    getHeadBelow,
     getTokBal,
     getAddressTokens,
     withCategoryHolders,
@@ -78,6 +80,7 @@ import Conduit
     liftIO,
     runConduit,
     sinkList,
+    takeC,
     yield,
     (.|),
   )
@@ -400,9 +403,13 @@ getTokBal r a c = retrieveCF r.db (tokBalCF r.db) (TokBalKey a c)
 
 -- | Balance of an address, if it was ever used.
 getBalance :: DatabaseReader -> Address -> IO (Maybe Balance)
-getBalance r a = do
+getBalance r a = fmap (valToBalance a) <$> getBalVal r a
+
+-- | Balance of an address as stored, with its head, if it was ever used.
+getBalVal :: DatabaseReader -> Address -> IO (Maybe BalVal)
+getBalVal r a = do
   count r $ \s -> incrementCounter s.dataBalanceCount 1
-  fmap (valToBalance a) <$> retrieveCF r.db (balanceCF r.db) (BalKey a)
+  retrieveCF r.db (balanceCF r.db) (BalKey a)
 
 -- | Balances of addresses, in the same order, read with one multi-get.
 -- Addresses never used get a zero balance.
@@ -415,6 +422,20 @@ getBalances r as = do
   where
     f a Nothing = zeroBalance a
     f a (Just v) = valToBalance a v
+
+-- | The places in the chain of the two newest transactions of an address
+-- below a height, newest first, read from its index (under t'AddrTxKey'):
+-- the head that its balance has once the transactions of that height and
+-- above are taken out ('headSize' places at most).
+getHeadBelow :: DatabaseReader -> Address -> BlockHeight -> IO [BlockRef]
+getHeadBelow _ _ 0 = return []
+getHeadBelow r a h =
+  withIterCFStat r (addrTxCF r.db) (AddrTxKeyA a) $ \it ->
+    runConduit $
+      scanFrom it (AddrTxKeyA a) (AddrTxKey a BlockRef {height = h - 1, position = maxBound})
+        .| concatMapC (\case (AddrTxKey _ b, ()) -> [b]; _ -> [])
+        .| takeC headSize
+        .| sinkList
 
 -- | Unspent output, if it exists and is unspent.
 getUnspent :: DatabaseReader -> OutPoint -> IO (Maybe Unspent)

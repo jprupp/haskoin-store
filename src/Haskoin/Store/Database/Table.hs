@@ -108,6 +108,10 @@ instance TableKey (Address, BlockRef, OutPoint) where
 instance TableKey (Address, TxHash) where
   tableHash salt (a, c) = tableHash salt a `hashWithSalt` c
 
+-- | An address and a height.
+instance TableKey (Address, Word32) where
+  tableHash salt (a, h) = tableHash salt a `hashWithSalt` h
+
 -- | The category and the hash of the transaction, as for an address.
 instance TableKey (TxHash, TxRef) where
   tableHash salt (c, t) = salt `hashWithSalt` c `hashWithSalt` t.txid
