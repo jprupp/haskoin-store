@@ -151,8 +151,8 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Serialize (decode, encode, runPut)
-import Data.Set qualified as Set
 import Data.Serialize.Put (putWord32be, putWord8)
+import Data.Set qualified as Set
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word32, Word64)
 import Database.Redis (Connection, Redis, Reply)
@@ -209,6 +209,7 @@ import Haskoin.Store.Fleet.Redis
   )
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.XPub (greedyLua, indexCost)
+import System.Random (randomIO)
 
 -------------------------------------------------------------------------------
 -- Encoding
@@ -349,9 +350,10 @@ pooledAddress = \case
 -- the rows after it.
 pooledAddresses :: [ByteString] -> Maybe ([(ByteString, ByteString, [L.Posting])], [ByteString])
 pooledAddresses = \case
-  n : rows -> C.readInt n >>= \case
-    (count, "") -> go count rows
-    _ -> Nothing
+  n : rows ->
+    C.readInt n >>= \case
+      (count, "") -> go count rows
+      _ -> Nothing
   [] -> Nothing
   where
     go 0 rows = Just ([], rows)
@@ -775,8 +777,8 @@ cacheBuild conn keys limit tip r pool tell spec = do
               0
           additions = map address now'
           count m = length [() | (XPubBal {path = m' : _}, _, _, _) <- now', m' == m]
-          step :: (Monad m) => Atomic m X.Step
-          step =
+          step :: Integer -> (forall m. (Monad m) => Atomic m X.Step)
+          step version =
             X.build
               (X.cacheKeys keys.prefix)
               tip
@@ -784,10 +786,12 @@ cacheBuild conn keys limit tip r pool tell spec = do
               (toInteger n0, toInteger n1)
               (toInteger cost)
               limit
+              version
               additions
       -- one that other stores change the ground of five times is given up,
       -- as one that found the entry changed
-      transact conn 5 step >>= \case
+      version <- X.changeStamp <$> randomIO
+      transact conn 5 (step version) >>= \case
         Just X.StepAdded -> go whole (n0 + count 0, n1 + count 1) (added + length now') later
         Just X.StepBusy -> return Busy
         Just X.StepTooLarge -> return (TooLarge whole)
@@ -972,11 +976,12 @@ cachePieces conn keys token seen = go
     go moves = do
       let (now', later) = batch chunk moves
           pieces = map one now'
-          written :: (Monad m) => Atomic m Bool
-          written = X.piece (X.cacheKeys keys.prefix) token seen pieces
+          written :: Integer -> (forall m. (Monad m) => Atomic m Bool)
+          written version = X.piece (X.cacheKeys keys.prefix) token seen version pieces
       -- a piece that other stores change the ground of five times is not
       -- written, and the caller aborts the move
-      transact conn 5 written >>= \case
+      version <- X.changeStamp <$> randomIO
+      transact conn 5 (written version) >>= \case
         Just True -> go later
         _ -> return False
     weight x = 1 + length x.added + length x.gone + length x.unspent

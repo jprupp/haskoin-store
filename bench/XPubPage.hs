@@ -167,7 +167,7 @@ built w conn keys = do
       go (n0, n1) as = do
         let (now, later) = splitAt 2000 as
             count m = toInteger (length [() | a <- now, B.take 1 a.path == B.singleton m])
-        ok <- transact conn 5 (X.build (X.cacheKeys keys.prefix) tip (xpubId w.spec) (n0, n1) 1 (2 ^ (62 :: Int)) now)
+        ok <- transact conn 5 (X.build (X.cacheKeys keys.prefix) tip (xpubId w.spec) (n0, n1) 1 (2 ^ (62 :: Int)) (X.changeStamp (fromIntegral (n0 + n1))) now)
         unless (ok == Just X.StepAdded) (fail ("The build was not written: " <> show ok))
         go (n0 + count 0, n1 + count 1) later
   go (0, 0) additions

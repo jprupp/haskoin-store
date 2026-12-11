@@ -40,6 +40,7 @@ module Haskoin.Store.Fleet.Pool.Decide
     entryKey,
     entryOval,
     entryMeta,
+    moveStamp,
     floorHeld,
     report,
     turn,
@@ -151,7 +152,6 @@ data Keys = Keys
     -- | the keys that hold the transactions of the pool
     -- ("Haskoin.Store.Fleet.Pool.Layout"), which an emptying deletes
     held :: ![K 'Text],
-    xver :: !(K 'Number),
     -- | the place of the tip that the cache of extended public keys is at
     xtip :: !(K 'Text),
     -- | the move of the cache that is under way: its token
@@ -191,7 +191,6 @@ poolKeys p =
       tips = named n.tips,
       epoch = named n.epoch,
       held = map named [n.tx, n.life, n.addr, n.cat, n.spent, n.time, n.ids, n.addrs, n.died, n.changed, n.memo],
-      xver = named (p <> "fleet:xver"),
       xtip = cached "tip",
       moving = cached "moving",
       beat = cached "beat",
@@ -225,6 +224,25 @@ entryOval k i = entryKey k (i <> ":oval")
 -- read the entry at an older version reads it again.
 entryMeta :: Keys -> ByteString -> K 'Counts
 entryMeta k i = entryKey k (i <> ":meta")
+
+-- | The version that a move of the tip gives the entries that it changed,
+-- from the count of the moves before it: 2^61 and the count, which no
+-- other move has.
+--
+-- A version says one thing: that the entry is not what a request read
+-- before. Readers compare it and never order it (@xpub.lua@), so it need
+-- only differ from every other version of the entry. The versions of a
+-- build are random numbers from 2^62
+-- ('Haskoin.Store.Fleet.XPub.Decide.changeStamp'), and no move is one of
+-- those.
+--
+-- The versions came from a counter in Redis that every change read and
+-- raised. So every build of an entry depended on a key that every other
+-- build wrote, and of the builds that ran at once all but one were
+-- refused and made again. A build of a large key, which is written in
+-- many steps, lost a step five times running and was given up.
+moveStamp :: Integer -> Integer
+moveStamp count = 2 ^ (61 :: Int) + count
 
 -- | A key of an entry of the cache, by what follows the start of the
 -- entries in its name.
@@ -758,10 +776,10 @@ advance k keeper saw target given bsize how path token = do
                   let before = num count <> "@" <> at
                       after = num (count + 1) <> "@" <> target
                   case how of
-                    NotKnowing -> emptied at after
-                    TooLong -> emptied at after
-                    Changing written -> floored (changed False written before after)
-                    Reorganising written -> floored (changed True written before after)
+                    NotKnowing -> emptied count at after
+                    TooLong -> emptied count at after
+                    Changing written -> floored (changed count False written before after)
+                    Reorganising written -> floored (changed count True written before after)
     -- A move over blocks is for the store that began the move of the
     -- cache.
     floored go = do
@@ -774,18 +792,16 @@ advance k keeper saw target given bsize how path token = do
     -- entries gone if the pool is, or the way abandons blocks, or if it
     -- was not at the place before;
     -- and otherwise every entry that the move marked with a new version
-    settle emptying before after = do
+    settle count emptying before after = do
       place <- get k.xtip
       if emptying || maybe False (/= before) place
         then wipe (cacheArea k.prefix)
         else do
           ids <- Set.toList <$> smembers k.marked
           unless (null ids) $ do
-            version <- getNumber k.xver
-            incrBy k.xver 1
             forM_ ids $ \i -> do
               there <- exists (entryMeta k i)
-              when there (hsetNumber (entryMeta k i) "ver" (version + 1))
+              when there (hsetNumber (entryMeta k i) "ver" (moveStamp count))
           del k.marked
           del k.moving
           del k.beat
@@ -795,7 +811,7 @@ advance k keeper saw target given bsize how path token = do
     -- versions goes on, and the floor rises to it: a request that took a
     -- version before reads nothing of a pool that is gone, and is
     -- answered again.
-    emptied at after = do
+    emptied count at after = do
       mapM_ del k.held
       incrBy k.ver 1
       -- a counter that counts has a word, as the writes of the pool give
@@ -808,14 +824,14 @@ advance k keeper saw target given bsize how path token = do
       setNumber k.floor v
       set k.tips (num v)
       unless (B.null at) (incrBy k.restarts 1)
-      settle True "" after
+      settle count True "" after
       set k.tip target
       incrBy k.moves 1
       emit k "b" target
       return (MovedTo target)
-    changed restart written before after = do
+    changed count restart written before after = do
       ver <- getNumber k.ver
-      if ver /= written.version then return Raced else publish written >> moved restart before after
+      if ver /= written.version then return Raced else publish written >> moved count restart before after
     -- what the keeper wrote ahead becomes what readers read, and the
     -- floor rises to where the oldest of the last 'readableTips' tips
     -- began: what died below it may go
@@ -829,8 +845,8 @@ advance k keeper saw target given bsize how path token = do
     readNumber w = case C.readInteger w of
       Just (x, "") -> Just x
       _ -> Nothing
-    moved restart before after = do
-      settle restart before after
+    moved count restart before after = do
+      settle count restart before after
       set k.tip target
       incrBy k.moves 1
       -- a way that abandons blocks took out of the pool what spent from

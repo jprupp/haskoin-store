@@ -8,18 +8,22 @@
 -- remembered.
 module Haskoin.Store.Fleet.CacheBytesSpec (spec) where
 
+import Control.Exception (try)
 import Control.Monad (forM, forM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isNothing)
+import Data.Text qualified as T
 import Database.Redis qualified as Redis
+import Haskoin.Network (btcRegTest)
+import Haskoin.Store.Api.Errors (ApiError (..), storeErrors)
+import Haskoin.Store.Data (Except (..), XPubSpec)
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic qualified as A
 import Haskoin.Store.Fleet.Atomic.Keys (cacheArea, keyName, wipe)
 import Haskoin.Store.Fleet.Atomic.Redis (transact)
 import Haskoin.Store.Fleet.CacheSpec hiding (spec)
-import Haskoin.Store.Data (XPubSpec)
 import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Pool.Decide qualified as P
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys)
@@ -27,6 +31,8 @@ import Haskoin.Store.Fleet.RedisSpec (withRedis)
 import Haskoin.Store.Fleet.XPub (Built (..), cacheBuild, cacheDrop, cacheHave, cacheSized, xpubId)
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.Integration.Image (podmanReady)
+import Haskoin.Store.Web.Admission (Aside (..))
+import Haskoin.Store.Web.State (askXPubs, unindexed, xpubHad)
 import Haskoin.Store.XPub (XPubReads (..))
 import Haskoin.Store.XPub.Indexer
   ( Answer (..),
@@ -37,18 +43,11 @@ import Haskoin.Store.XPub.Indexer
     indexerStats,
   )
 import Haskoin.Store.XPub.Service (Session (..), xpubAsk, xpubDelete)
-import Haskoin.Network (btcRegTest)
-import Haskoin.Store.Api.Errors (ApiError (..), storeErrors)
-import Haskoin.Store.Data (Except (..))
-import Haskoin.Store.Web.Admission (Aside (..))
-import Haskoin.Store.Web.State (askXPubs, unindexed, xpubHad)
-import Control.Exception (try)
-import Data.Text qualified as T
 import Network.HTTP.Types (status400)
-import Warpy (Errors (..))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
+import Warpy (Errors (..))
 
 spec :: Spec
 spec = do
@@ -114,30 +113,41 @@ stepDecisions kx have = \case
   Build e adds limit ->
     [ Decision $
         void $
-        X.build kx "" (entryId e) (have, 0) 1 limit
-          [ X.Addition
-              { address = addressOf e j,
-                path = "\0\0\0\0\0",
-                balance = "",
-                txs = [(C.pack ("t" <> show e <> "." <> show j <> "." <> show n), 1) | n <- [1 .. t]],
-                outs = [(C.pack ("o" <> show e <> "." <> show j <> "." <> show n), 1, "1000", "s") | n <- [1 .. o]]
-              }
-          | (j, (t, o)) <- zip [have ..] adds
-          ]
+          X.build
+            kx
+            ""
+            (entryId e)
+            (have, 0)
+            1
+            limit
+            (X.changeStamp (fromIntegral have))
+            [ X.Addition
+                { address = addressOf e j,
+                  path = "\0\0\0\0\0",
+                  balance = "",
+                  txs = [(C.pack ("t" <> show e <> "." <> show j <> "." <> show n), 1) | n <- [1 .. t]],
+                  outs = [(C.pack ("o" <> show e <> "." <> show j <> "." <> show n), 1, "1000", "s") | n <- [1 .. o]]
+                }
+            | (j, (t, o)) <- zip [have ..] adds
+            ]
     ]
   Grow e t o ->
     [ Decision (void (X.begin kx "mover" "")),
       Decision $
         void $
-        X.piece kx "mover" ""
-          [ X.Piece
-              { address = addressOf e 0,
-                balance = "",
-                added = [(C.pack ("g" <> show e <> "." <> show n), 2) | n <- [1 .. t]],
-                gone = [],
-                unspent = [(C.pack ("p" <> show e <> "." <> show n), 2, "1000", "s") | n <- [1 .. o]]
-              }
-          ]
+          X.piece
+            kx
+            "mover"
+            ""
+            (X.changeStamp 1000)
+            [ X.Piece
+                { address = addressOf e 0,
+                  balance = "",
+                  added = [(C.pack ("g" <> show e <> "." <> show n), 2) | n <- [1 .. t]],
+                  gone = [],
+                  unspent = [(C.pack ("p" <> show e <> "." <> show n), 2, "1000", "s") | n <- [1 .. o]]
+                }
+            ]
     ]
   Drop e -> [Decision (X.drop kx (entryId e))]
   Evict most limit -> [Decision (void (X.evict kx most limit))]
@@ -362,6 +372,7 @@ buildOne have limit =
       (have, 0)
       1
       limit
+      (X.changeStamp (fromIntegral have))
       [X.Addition {address = addressOf 1 have, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}]
 
 builtModel :: Expectation

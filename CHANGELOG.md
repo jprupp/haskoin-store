@@ -992,6 +992,21 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   sees it past the wait is refused at once with a `Retry-After` of that
   length ([docs/xpub-indexing.md](docs/xpub-indexing.md), "The indexer").
 
+- **Wallets built at the same time no longer hold each other back, and a
+  large wallet is no longer answered 503 under load.** Every change of an
+  entry of the xpub cache took its version (the number by which a request
+  that reads an entry in two steps sees that it changed in between) from
+  one counter in Redis, which it read and raised. So of the builds that
+  ran at once, in one store or in the stores of a fleet, all but one were
+  refused and made again, and a wallet of hundreds of addresses, which is
+  written in many steps, lost a step five times running and was given up.
+  A build now gives its change a random number, and a move of the fleet
+  tip a number from its count, so no build depends on what another build
+  writes. On the load test `haskoin-store-bench xpub-load`, new wallets
+  served a second rose from 188 to 223 with 20 clients and from 214 to 263
+  with 50, and the 503s of a run went from about 55 to none. The key
+  `fleet:xver` is no longer used.
+
 - **A store starts on a database whose write-ahead log holds merge
   records.** The read-only open that reads the version of the database
   gave its column families no merge operator. A store that stops leaves the

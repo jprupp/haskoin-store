@@ -13,7 +13,7 @@ import Data.Functor.Identity (runIdentity)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (encode)
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
 import Haskoin.Store.Fleet.Atomic
   ( Atomic,
@@ -58,6 +58,11 @@ spec = do
       filter (not . null . disturbed Silent) othersRuns `shouldNotSatisfy` null
     it "has answers changed by them when no store has the floor" $
       filter (not . null . disturbed Free) othersRuns `shouldNotSatisfy` null
+  describe "a build of a cached key, in the model of Redis" $ do
+    it "has no answer changed by the builds of other keys, nor by one that grows another entry" $
+      [(n, changed) | n <- [1 .. 8], let changed = raced n, not (null changed)] `shouldSatisfy` null
+    it "has an answer changed by a build of its own key" $
+      racedByItself `shouldNotSatisfy` null
   describe "a move over a reorganisation, in the model of Redis" $
     it "publishes what the keeper wrote ahead and empties the cache alone; a way too long empties the pool" $ do
       let k = D.poolKeys ""
@@ -204,6 +209,7 @@ longMove saying conn keys = do
         (0, 0)
         1
         (2 ^ (62 :: Int))
+        (X.changeStamp (fromIntegral c))
         [X.Addition {address = C.pack ("addr" <> show c), path = "\0\0\0\0\0", balance = "", txs = [], outs = []}]
     move :: (Monad m) => Tenure -> Integer -> Atomic m Moved
     move t written =
@@ -342,11 +348,72 @@ disturbed how during =
         decided at (X.evict kx (length done) (2 ^ (62 :: Int)))
           . decided at (X.drop kx "x1")
           . decided at (X.refuse kx "x2" 5)
-          . decided at (X.build kx "" "x3" (0, 0) 1 (2 ^ (62 :: Int)) [added (sum done)])
+          . decided at (X.build kx "" "x3" (0, 0) 1 (2 ^ (62 :: Int)) (X.changeStamp (fromIntegral (length done))) [added (sum done)])
           . decided at (X.begin kx "other" "")
-          . decided at (X.piece kx "other" "" [X.Piece (address (fromIntegral (length done))) "" [] [] []])
+          . decided at (X.piece kx "other" "" (X.changeStamp 1000) [X.Piece (address (fromIntegral (length done))) "" [] [] []])
           . decided at (X.abort kx "other")
     added a = X.Addition {address = address a, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}
+
+-- | The answers of a build of one key that the builds of so many other
+-- keys change, each of those written in two steps: none. The builds of a
+-- store run at once, and so do those of the stores of a fleet; one whose
+-- answers the others changed was refused and made again, and the builds
+-- of large keys, of many steps, were given up
+-- ('Haskoin.Store.Fleet.Pool.Decide.moveStamp').
+--
+-- The cache has an entry before, so that it is at its place: the first
+-- build of an empty cache writes the place, which the others ask about.
+raced :: Int -> [String]
+raced n = buildChanged (foldl (flip other) cacheBegun [1 .. n])
+  where
+    other c =
+      modelled (buildOf (keyOf c) (1, 0) (2000 + fromIntegral c) (500 + fromIntegral c))
+        . modelled (buildOf (keyOf c) (0, 0) (1000 + fromIntegral c) (100 + fromIntegral c))
+    keyOf c = C.pack ("other" <> show c)
+
+-- | The same for a build of the same key: its answers do change, so that
+-- 'raced' is known to see a race.
+racedByItself :: [String]
+racedByItself = buildChanged (modelled (buildOf "mine" (0, 0) 7 50) cacheBegun)
+
+-- | The answers of the first build of the key @mine@, decided in a cache
+-- that has one entry, that are others in a later state of it.
+buildChanged :: Db -> [String]
+buildChanged later =
+  case runIdentity (runAtomic inModel (buildOf "mine" (0, 0) 1 50)) of
+    Stuck why -> ["stuck: " <> show why]
+    Decided _ depends _ _ _ -> [show q | (q, a) <- depends, answer later q /= a]
+  where
+    inModel = Backend {fetch = return . map (answer cacheBegun), time = return 5000}
+
+-- | A cache with one entry, of a key that no other build is for.
+cacheBegun :: Db
+cacheBegun = modelled (buildOf "first" (0, 0) 0 1) emptyDb
+
+-- | A decision carried out in the model of Redis.
+modelled :: (forall m. (Monad m) => Atomic m a) -> Db -> Db
+modelled decision db = either (error . show) snd (runPure 5000 decision db)
+
+-- | A step of the build of a key that has so many addresses, with random
+-- bits for its version, which adds the address of a number.
+buildOf :: (Monad m) => B.ByteString -> (Integer, Integer) -> Word64 -> Word32 -> Atomic m X.Step
+buildOf i expected bits a =
+  X.build
+    (X.cacheKeys "")
+    ""
+    i
+    expected
+    1
+    (2 ^ (62 :: Int))
+    (X.changeStamp bits)
+    [ X.Addition
+        { address = C.pack ("addr" <> show a),
+          path = "\0\0\0\0\0",
+          balance = "",
+          txs = [(C.pack ("t" <> show a), 1)],
+          outs = [(C.pack ("o" <> show a), 1, "1000", "s")]
+        }
+    ]
 
 -- | The decisions of the others during a move ('disturbed'): every list of
 -- up to four steps, and a run of thirty moves, seven seconds apart, which
@@ -414,6 +481,7 @@ crowded conn keys = do
         (0, 0)
         1
         (2 ^ (62 :: Int))
+        (X.changeStamp (fromIntegral c))
         [X.Addition {address = addr c, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}]
 
 -- | A store that is live, and reports block 1000.

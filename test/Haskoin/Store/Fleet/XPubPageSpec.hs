@@ -8,38 +8,37 @@
 module Haskoin.Store.Fleet.XPubPageSpec (spec) where
 
 import Control.Monad (foldM_, forM, forM_, unless, void)
-import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Default (def)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (encode)
 import Data.Word (Word32, Word8)
+import Database.Redis qualified as Redis
 import Haskoin (Address (..), addressHash, deriveXPubKey, makeXPrvKey)
+import Haskoin.Store.Common (Limits (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockRef (..),
-    TxRef (..),
     DeriveType (..),
+    TxRef (..),
+    Unspent (..),
     XPubBal (..),
     XPubSpec (..),
-    Unspent (..),
     XPubUnspent (..),
     zeroBalance,
   )
-import Haskoin.Store.Common (Limits (..))
 import Haskoin.Store.Database.Query.Pooled (From (..))
 import Haskoin.Store.Fleet.Atomic.Redis (transact)
 import Haskoin.Store.Fleet.Pool.Types (PoolEntry (..), PoolTx (..))
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys, newCleared, newPin)
-import Haskoin.Store.Fleet.RedisSpec (keeperPut, keeperWithdraw)
-import Haskoin.Store.Fleet.RedisSpec (wipedAfter, withRedis)
+import Haskoin.Store.Fleet.RedisSpec (keeperPut, keeperWithdraw, wipedAfter, withRedis)
 import Haskoin.Store.Fleet.XPub
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.Fleet.XPubSpec (window)
 import Haskoin.Store.Integration.Image (podmanReady)
-import Database.Redis qualified as Redis
 import Test.Hspec
 import Test.QuickCheck
 
@@ -72,79 +71,79 @@ spec = do
     Right () -> aroundAll withRedis $
       it "is moved by a build between them, and is the page without one, of outputs and of transactions" $
         \(conn, fresh) -> do
-        k <- fresh
-        let keys = fleetKeys k.prefix 32
-        void . wipedAfter conn [keys] $ do
-          let x =
-                XPubSpec
-                  { key = deriveXPubKey (either error id (makeXPrvKey (B.replicate 32 3))),
-                    deriv = DeriveNormal
-                  }
-          cleared <- newCleared
-          ran <- newIORef (0 :: Int)
-          void (Redis.runRedis conn (Redis.set keys.tip tip))
-          -- addresses 0 to 5 of the first chain, 0 to 2 used; the pool pays
-          -- address 1, and spends its output of the chain
-          let addition n =
-                let a = addressOf 0 n
-                    o = encode n <> B.replicate 28 0
-                    u = n < 3
-                 in X.Addition
-                      { address = encode a,
-                        path = B.singleton 0 <> encode n,
-                        balance = if u then encode (usedBalance a) else "",
-                        txs = [(o, at) | u],
-                        outs = [(o <> encode (0 :: Word32), at, "700", "script") | u]
-                      }
-                where
-                  at = fromIntegral (score BlockRef {height = 10 + n, position = 0})
-              build n0 ns =
-                transact conn 5 $
-                  X.build (X.cacheKeys keys.prefix) tip (xpubId x) (n0, 0) 1 unlimited (map addition ns)
-              a1 = encode (addressOf 0 1)
-              t = B.replicate 32 7
-              tx =
-                PoolTx
-                  { txid = t,
-                    time = 100,
-                    inputs = [encode (1 :: Word32) <> B.replicate 28 0 <> encode (0 :: Word32)],
-                    body = "body",
-                    entries =
-                      [ PoolTouches a1,
-                        PoolPays a1 (t <> encode (0 :: Word32)) 500 "script",
-                        PoolSpends a1 (encode (1 :: Word32) <> B.replicate 28 0 <> encode (0 :: Word32)) 700
-                      ]
-                  }
-          build 0 [0 .. 5] `shouldReturn` Just X.StepAdded
-          keeperPut conn keys 32 tx `shouldReturn` True
-          -- the pool fills the first item of the page, so a page of two asks
-          -- the chain again for the second
-          let page between = do
-                pin <- newPin tip
-                cachedUnspentsWith between conn keys cleared pin x (6, 0) Top def {limit = 2}
-              txPage between n0 = do
-                pin <- newPin tip
-                cachedTxsWith between conn keys cleared pin x (n0, 0) Top def {limit = 2}
-              counted = modifyIORef' ran (+ 1)
-          -- the output that the pool pays, then the newest of the chain that
-          -- it does not spend, of address 2
-          (fmap (map (encode . (.unspent.outpoint)) . snd) <$> page counted)
-            `shouldReturn` Hit
-              [ t <> encode (0 :: Word32),
-                encode (2 :: Word32) <> B.replicate 28 0 <> encode (0 :: Word32)
-              ]
-          readIORef ran `shouldReturn` 1
-          -- an address added between the two calls: the second call finds
-          -- the entry with more addresses, and the request is answered again
-          (() <$) <$> page (counted >> (build 6 [6] `shouldReturn` Just X.StepAdded)) `shouldReturn` Moved
-          readIORef ran `shouldReturn` 2
-          -- the same of the transactions: the one of the pool, then the
-          -- newest of the chain, of address 2; and moved by a build
-          (fmap (map (\(TxRef _ h) -> encode h) . snd) <$> txPage counted 7)
-            `shouldReturn` Hit [t, encode (2 :: Word32) <> B.replicate 28 0]
-          readIORef ran `shouldReturn` 3
-          (() <$) <$> txPage (counted >> (build 7 [7] `shouldReturn` Just X.StepAdded)) 7 `shouldReturn` Moved
-          readIORef ran `shouldReturn` 4
+          k <- fresh
+          let keys = fleetKeys k.prefix 32
+          void . wipedAfter conn [keys] $ do
+            let x =
+                  XPubSpec
+                    { key = deriveXPubKey (either error id (makeXPrvKey (B.replicate 32 3))),
+                      deriv = DeriveNormal
+                    }
+            cleared <- newCleared
+            ran <- newIORef (0 :: Int)
+            void (Redis.runRedis conn (Redis.set keys.tip tip))
+            -- addresses 0 to 5 of the first chain, 0 to 2 used; the pool pays
+            -- address 1, and spends its output of the chain
+            let addition n =
+                  let a = addressOf 0 n
+                      o = encode n <> B.replicate 28 0
+                      u = n < 3
+                   in X.Addition
+                        { address = encode a,
+                          path = B.singleton 0 <> encode n,
+                          balance = if u then encode (usedBalance a) else "",
+                          txs = [(o, at) | u],
+                          outs = [(o <> encode (0 :: Word32), at, "700", "script") | u]
+                        }
+                  where
+                    at = fromIntegral (score BlockRef {height = 10 + n, position = 0})
+                build n0 ns =
+                  transact conn 5 $
+                    X.build (X.cacheKeys keys.prefix) tip (xpubId x) (n0, 0) 1 unlimited (X.changeStamp (fromIntegral n0)) (map addition ns)
+                a1 = encode (addressOf 0 1)
+                t = B.replicate 32 7
+                tx =
+                  PoolTx
+                    { txid = t,
+                      time = 100,
+                      inputs = [encode (1 :: Word32) <> B.replicate 28 0 <> encode (0 :: Word32)],
+                      body = "body",
+                      entries =
+                        [ PoolTouches a1,
+                          PoolPays a1 (t <> encode (0 :: Word32)) 500 "script",
+                          PoolSpends a1 (encode (1 :: Word32) <> B.replicate 28 0 <> encode (0 :: Word32)) 700
+                        ]
+                    }
+            build 0 [0 .. 5] `shouldReturn` Just X.StepAdded
+            keeperPut conn keys 32 tx `shouldReturn` True
+            -- the pool fills the first item of the page, so a page of two asks
+            -- the chain again for the second
+            let page between = do
+                  pin <- newPin tip
+                  cachedUnspentsWith between conn keys cleared pin x (6, 0) Top def {limit = 2}
+                txPage between n0 = do
+                  pin <- newPin tip
+                  cachedTxsWith between conn keys cleared pin x (n0, 0) Top def {limit = 2}
+                counted = modifyIORef' ran (+ 1)
+            -- the output that the pool pays, then the newest of the chain that
+            -- it does not spend, of address 2
+            (fmap (map (encode . (.unspent.outpoint)) . snd) <$> page counted)
+              `shouldReturn` Hit
+                [ t <> encode (0 :: Word32),
+                  encode (2 :: Word32) <> B.replicate 28 0 <> encode (0 :: Word32)
+                ]
+            readIORef ran `shouldReturn` 1
+            -- an address added between the two calls: the second call finds
+            -- the entry with more addresses, and the request is answered again
+            (() <$) <$> page (counted >> (build 6 [6] `shouldReturn` Just X.StepAdded)) `shouldReturn` Moved
+            readIORef ran `shouldReturn` 2
+            -- the same of the transactions: the one of the pool, then the
+            -- newest of the chain, of address 2; and moved by a build
+            (fmap (map (\(TxRef _ h) -> encode h) . snd) <$> txPage counted 7)
+              `shouldReturn` Hit [t, encode (2 :: Word32) <> B.replicate 28 0]
+            readIORef ran `shouldReturn` 3
+            (() <$) <$> txPage (counted >> (build 7 [7] `shouldReturn` Just X.StepAdded)) 7 `shouldReturn` Moved
+            readIORef ran `shouldReturn` 4
 
 -- | An entry and a pool: the initial gap and the gap; whether each address
 -- of each chain is used in the chain, with a place of a chain left out at
@@ -252,7 +251,7 @@ agree conn keys c = do
                 outs = [(t <> encode (0 :: Word32), place n, "700", "script") | u]
               }
   unless (null rows) $ do
-    built <- transact conn 5 (X.build (X.cacheKeys keys.prefix) tip (xpubId x) (0, 0) 1 unlimited (map addition rows))
+    built <- transact conn 5 (X.build (X.cacheKeys keys.prefix) tip (xpubId x) (0, 0) 1 unlimited (X.changeStamp 0) (map addition rows))
     built `shouldBe` Just X.StepAdded
   -- each transaction of the pool pays the addresses that it touches, and
   -- spends the output in the chain of the first of them that has one that
@@ -263,7 +262,8 @@ agree conn keys c = do
         let t = encode (9000 + i) <> B.replicate 28 1
             as = nub [encode (addressOf m n) | (m, n) <- touched]
             spends =
-              take 1
+              take
+                1
                 [ (encode (addressOf m n), chainOut m n)
                 | (m, n) <- touched,
                   (m, n, True) `elem` rows,
