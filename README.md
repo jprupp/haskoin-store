@@ -156,8 +156,8 @@ ports, the logs, a Redis of your own, and where the data is; the
 
 ### Beside a node of yours
 
-Install the program alone: the package `haskoin-store` on Debian, Ubuntu
-and Fedora ([From a package](docs/installing.md#from-a-package-debian-ubuntu-fedora)),
+Install the program alone: the static build of Nix, one file that runs on
+any Linux ([The static build](docs/nix.md#the-static-build)),
 or a build from source (steps 1 to 3 of
 [On the host](docs/installing.md#on-the-host-ubuntu-2604-or-fedora-45)).
 Then:
@@ -436,7 +436,7 @@ is a pod that holds all it needs. A **pod** is a group of containers
 that Podman runs together: they share one network, so each reaches the
 others on `127.0.0.1`. The one command of [Installing](#installing)
 installs such a pod for each network that you name, with three
-containers: from a package on Debian, Ubuntu and Fedora, built on the
+containers: from a pod package on Debian, Ubuntu and Fedora, built on the
 machine by `containers/pod/install` elsewhere
 ([docs/installing.md](docs/installing.md)). For Bitcoin, the pod
 `haskoin-btc`:

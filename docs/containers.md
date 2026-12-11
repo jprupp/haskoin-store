@@ -1086,8 +1086,8 @@ and `~/.cabal/bin`, and the program of a running `haskoin-store`), and
 stops, with `--yes` and `--dry-run` too, saying that Store 2 is there and
 must be removed by hand: stop its service, delete its program, and its
 data if it is not wanted. Then run the installer again. A pod of Store 3
-runs its store inside a container, and a native package's program says
-3.x, so neither is taken for Store 2. `--uninstall` is not stopped.
+runs its store inside a container, and a program of Store 3 (the static
+build of Nix, say) says 3.x, so neither is taken for Store 2. `--uninstall` is not stopped.
 
 ### What was run
 

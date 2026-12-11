@@ -100,27 +100,36 @@ the internet.
 
 ## The stores
 
-Each machine of a store gets the package `haskoin-store` ([installing.md, "From
-a package"](installing.md#from-a-package-debian-ubuntu-fedora)): the unit
-`haskoin-store@NET`, the store's settings in
-`/etc/haskoin-store/NET/store.env`, and its data in
-`/var/lib/haskoin/NET/`, run by the user `bitcoin`. The node's machine
-gets the node too, `haskoin-bitcoin-core` (Ubuntu 26.04 has no Bitcoin
-Core of its own), which `haskoin-store` recommends: the unit
-`bitcoin.service`, the user `bitcoin`, its settings in
-`/etc/bitcoin/bitcoin.conf` and its data in `/var/lib/bitcoin`. A
-machine of a store alone runs no node: there, install the store with
-`sudo apt-get install --no-install-recommends haskoin-store`.
-Pre-releases of the packages are in `https://packages.haskoin.com/ubuntu/`
-until 3.0.0.
+Each machine of a store gets the store from Nix, `haskoin-store-static`, one
+file with no libraries to match
+([nix.md, "The static build"](nix.md#the-static-build)), linked as
+`/usr/bin/haskoin-store`, and the files of
+[examples/fleet-units](../examples/fleet-units): the unit
+`haskoin-store@NET`, run by the user `bitcoin`, which reads the store's
+settings in `/etc/haskoin-store/NET/store.env`; its data is in
+`/var/lib/haskoin/NET/`. The two other files, `sysusers.d` and
+`tmpfiles.d`, make the user and the folders:
+
+```sh
+sudo install -D -m 0644 examples/fleet-units/haskoin-store.sysusers /usr/lib/sysusers.d/haskoin-store.conf
+sudo install -D -m 0644 examples/fleet-units/haskoin-store.tmpfiles /usr/lib/tmpfiles.d/haskoin-store.conf
+sudo install -D -m 0644 'examples/fleet-units/haskoin-store@.service' /usr/lib/systemd/system/haskoin-store@.service
+sudo systemd-sysusers haskoin-store.conf
+sudo systemd-tmpfiles --create haskoin-store.conf
+```
+
+The node's machine gets the node too, the package `haskoin-bitcoin-core`
+(Ubuntu 26.04 has no Bitcoin Core of its own): the unit `bitcoin.service`,
+the user `bitcoin`, its settings in `/etc/bitcoin/bitcoin.conf` and its
+data in `/var/lib/bitcoin`. A machine of a store alone runs no node.
 
 Below, the network is Bitcoin, `btc`. For a test network, see "Another
-network" in [installing.md](installing.md), "From a package".
+network" in [installing.md](installing.md).
 
 ## 1. Each store with its own node
 
-Each machine of a store is a whole install of the README's "From a
-package", node and store together, as one machine alone would be. Only the Valkey is shared:
+Each machine of a store gets the node and the store as above, as one
+machine alone would. Only the Valkey is shared:
 
 **On the machine of the Valkey** (`node` in the table, or one of its
 own), Valkey listens on its private address too, with a password, never
@@ -404,12 +413,10 @@ machines of Ubuntu 26.04, on regtest:
   never on a loopback. The store's machine has no node and no node's
   folder; root there cannot write into the mount.
 
-Until the packages are published, a script of the test
-(`scripts/release-tests.d/fleet-package.sh`) puts in place what they
-will: the store built by the flake, and the units, settings,
-`sysusers.d` and `tmpfiles.d` files of `packaging/`, applied as the
-packages' scripts apply them, and Bitcoin Core 32.1 from the project's
-archive. The guide's blocks then run as
+A script of the test (`scripts/release-tests.d/fleet-package.sh`) puts in
+place what the guide starts from: the store built by the flake, the files
+of `examples/fleet-units` and of the package `haskoin-bitcoin-core`, and
+Bitcoin Core 32.1 from the project's archive. The guide's blocks then run as
 written, with the changes for regtest that the test's header lists.
 
 On 9 December 2026 it passed in 5 min 25 s: both stores at the node's

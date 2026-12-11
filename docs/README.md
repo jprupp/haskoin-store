@@ -26,7 +26,7 @@ far as you need:
 
 | Page | The question it answers |
 | --- | --- |
-| [installing.md](installing.md) | How do I install a store with one command, what does the script do and ask, and how do I install by hand, from a package, on NixOS, from a checkout or on the host? |
+| [installing.md](installing.md) | How do I install a store with one command, what does the script do and ask, and how do I install by hand, from a pod package, on NixOS, from a checkout or on the host? |
 | [architecture.md](architecture.md) | What are the parts of a store, how does data flow between them, and how is every key of the database laid out? |
 | [one-fleet.md](one-fleet.md) | Why does every store need Redis, and what do the stores of a fleet share? |
 | [keeper.md](keeper.md) | How do the stores of a fleet choose the one that writes the pool, step by step, and what was checked of it? |

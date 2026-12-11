@@ -12,7 +12,7 @@ curl -fsSL https://packages.haskoin.com/install.sh | bash
 
 It asks a few questions, each with an answer ready for Enter: the way,
 which networks, whether to start the services. On Debian, Ubuntu and
-Fedora it installs packages of the system, which the package manager
+Fedora it installs a package of the system, which the package manager
 upgrades from then on. On any other Linux with Nix, Nix builds the three
 as services of the machine. Elsewhere it installs the pod from the
 source of its release. It says what it will do and how much disk the
@@ -31,7 +31,6 @@ see each step or lay the machine out themselves.
 | **the pod** | The node, Valkey and the store of one network, each in a container, run together by Podman and started by systemd. Each network is a pod of its own, `haskoin-btc` for Bitcoin. |
 | **the pod package** | The pod as a package of Debian, Ubuntu or Fedora, one for each network: `haskoin-store-pod-btc` and the others. It holds the pod's image, so the install downloads nothing else. |
 | **the pod built here** | The same pod, installed from the source of the release by `containers/pod/install`. For a Linux that has no pod package. On x86-64 the installer pulls the release's published images from ghcr.io; on ARM and other processors, or with `--build`, it builds them on your machine with Nix in a container. |
-| **the native packages** | `haskoin-store`, `haskoin-bitcoin-core` and `haskoin-bitcoin-cash-node`: the programs as services of the machine, without containers. |
 | **Nix's services** | The node, Valkey and the store as services of the machine, without containers, built by Nix from the repository's flake: on NixOS by its module, elsewhere by `nix/services`. |
 | **a network** | `btc` (Bitcoin), `bch` (Bitcoin Cash), `btctest4` and `bchtest4` (their test networks), `btcreg` and `bchreg` (regtest, a chain of your machine alone, for tests). |
 | **for the whole machine** | Pods of root's Podman, run by the machine's systemd. The pod package is always this. |
@@ -50,7 +49,7 @@ does, in order:
 1. **It looks at the machine:** the system and its release, from
    `/etc/os-release`, and the processor.
 2. **It looks for haskoin-store already there:** pod packages, pods
-   built here, the native packages, a store installed by hand. If it
+   built here, Nix's services, a store installed by hand. If it
    finds one, it asks what to do: upgrade it, remove it, or go on
    ([An installation already there](#an-installation-already-there)).
 3. **It asks its questions** ([Choosing on the terminal](#choosing-on-the-terminal)).
@@ -90,7 +89,7 @@ second asks nothing, and installs the pod of Bitcoin.
 
 ## The ways to install
 
-In the order that the script tries them; `--nix`, `--pod` and `--native`
+In the order that the script tries them; `--nix` and `--pod`
 force one. A **layout** is which of the three programs run on the
 machine ([The three layouts of a pod](#the-three-layouts-of-a-pod)):
 **full** (all three), **own Redis** (the node and the store, with your
@@ -102,7 +101,6 @@ Valkey or Redis), **store alone** (the node and Redis elsewhere).
 | 2. [On NixOS](#on-nixos) | NixOS | Nix's services, from the flake's module, in the system's configuration (the script prints the lines) | all three, by the module's options |
 | 2. [With Nix](#with-nix) | any other Linux with Nix and systemd | The same services, installed by `nix/services`, which the script runs | all three, by the script's options |
 | 3. [The pod built here](#the-pod-from-a-checkout) | any Linux with Podman 5.4 | The pod, from the source of the release; the script upgrades it | all three, by the script's options |
-| [The native packages](#from-a-package-debian-ubuntu-fedora) | the releases of 1, with `--native` | The store, its node and Valkey as services of the machine; one network | full; the others by hand |
 
 [On the host, with Stack](#on-the-host-ubuntu-2604-or-fedora-45) builds
 the store from source by hand; the script never takes it.
@@ -122,9 +120,8 @@ The pod is the way for almost everyone:
 - **Easy to remove.** One command removes it, and keeps the data unless
   told otherwise.
 
-The native packages suit a fleet of stores, or a node and a layout of
-your own. They run one node a machine: Bitcoin or Bitcoin Cash, on one
-network.
+Nix's services suit a fleet of stores, or a node and a layout of
+your own: they run on the machine, without containers.
 
 ## The script
 
@@ -138,7 +135,7 @@ install.sh --uninstall [--data] [--remove-repository] [NETWORK...]
 ```
 
 With no network, it installs `btc`. With several, it installs a pod for
-each (the native packages take one).
+each.
 
 | Option | What it does |
 | --- | --- |
@@ -146,7 +143,6 @@ each (the native packages take one).
 | `--interactive`, `-i` | Asks, as it does anyway on a terminal ([below](#choosing-on-the-terminal)), and refuses to run without one. |
 | `--no-start` | Installs, and starts nothing, now or at boot. |
 | `--start` | Starts the services now and at every boot. This is the default. |
-| `--native` | The native packages, not the pod. Only where the pod package exists too. |
 | `--nix` | Nix's services ([With Nix](#with-nix)), even where a package exists. Needs Nix. |
 | `--pod`, `--direct` | The pod built here, even where a package or Nix exists. |
 | `--system` | With the pod built here, run as an ordinary user: the pods of the whole machine, through `sudo`, not your own. As root, the pods are always the machine's. |
@@ -155,7 +151,7 @@ each (the native packages take one).
 | `--dry-run` | Says what it would do, and the room on the disk. Changes nothing and runs no `sudo`. |
 | `--upgrade` | Upgrades every installation found, without asking which: the packages by the package manager, the pods built here and Nix's services by building this release ([Upgrading](#upgrading)). |
 | `--uninstall` | Removes the installations of the networks named, or of every network found. The data stays unless `--data`. |
-| `--data` | With `--uninstall`, deletes the chain and the database too. For the native packages, the stores' databases in `/var/lib/haskoin`; the node's data folder stays, for you to delete. For Nix's services, `/var/lib/haskoin-store/NETWORK`. |
+| `--data` | With `--uninstall`, deletes the chain and the database too. For Nix's services, `/var/lib/haskoin-store/NETWORK`. |
 | `--remove-repository` | With `--uninstall`, removes the repository and its key from the package manager too. |
 | `-- INSTALL-OPTION...` | For the pod built here, options of `containers/pod/install`, such as `--nix-option max-jobs 1` on a small machine ([Installing it](#installing-it)). |
 | `--full` | The layout of a pod or of Nix's services ([The three layouts of a pod](#the-three-layouts-of-a-pod)), for one network: the node, Valkey and the store. A new install has it anyway; this brings back an install of another layout. |
@@ -178,20 +174,20 @@ show what the script would do on another system.
 
 On a terminal, the script asks, in order. Each question has an answer in
 brackets, which Enter takes; the command line sets those answers, so
-`bash -s -- --native bch` offers the native packages and Bitcoin Cash.
+`bash -s -- --nix bch` offers Nix's services and Bitcoin Cash.
 
 1. **What to do with an installation already there**, if it finds one:
    upgrade it, remove it, install another network, or quit. To remove
    it, it asks too whether to delete the data, and whether to remove the
    repository from the package manager.
-2. **How:** where the pod package exists, the pod, the native packages,
+2. **How:** where the pod package exists, the pod package,
    or Nix's services if the machine has Nix. Elsewhere it says why, and
    offers Nix's services or the pod built here, or with no Nix takes
    the pod built here.
 3. **Whose pod**, for the pod built here, run as an ordinary user: yours,
    in your rootless Podman, or the whole machine's, through `sudo`.
 4. **Which networks:** one or more numbers, such as `1 2` for Bitcoin and
-   Bitcoin Cash. The native packages take one.
+   Bitcoin Cash.
 5. **Which layout**, for the pod or Nix's services of one network: full, the node and the
    store with your Valkey or Redis, or the store alone. For the last two
    it asks the addresses, and the passwords without showing them; it
@@ -220,12 +216,11 @@ go:
 | The pod package, or the pod built here for the whole machine | root's Podman: `/var/lib/containers/storage`, or the `graphroot` of `/etc/containers/storage.conf` |
 | Your own pod built here | your Podman's storage, as `podman info` names it, usually `~/.local/share/containers/storage` |
 | The pod built here, in both cases | also, for a build only (not a pull), Nix's store, the volume `haskoin-nix`, in the storage of the person who builds: 12 GB |
-| The native packages | the node's data folder, `/var/lib/bitcoin` or `/var/lib/bitcoin-cash-node`, and the stores' databases, `/var/lib/haskoin` |
 
 The figures, measured on 10 December 2026 on the owner's server, in GB
 (10^9 bytes). The node's data is its blocks and undo data, its coins and
-its index of coin statistics, without `txindex`, as the pod's node and
-the packages' nodes run. The store's database is largest at the peak of
+its index of coin statistics, without `txindex`, as the pod's node
+runs. The store's database is largest at the peak of
 its first build, the bootstrap, when its temporary files are on the
 disk too:
 
@@ -267,13 +262,12 @@ Before it installs, the script looks for haskoin-store on the machine:
 | A pod package | the package `haskoin-store-pod-NETWORK`, by `dpkg-query` or `rpm` |
 | A pod of the machine built here | its unit `/etc/containers/systemd/haskoin-NETWORK.pod`, or the layout before 3.0.0 |
 | Your own pod built here | its unit `~/.config/containers/systemd/haskoin-NETWORK.pod` |
-| The native packages | the package `haskoin-store`, and the stores of `/etc/haskoin-store/NETWORK/store.env` |
 | Nix's services | their target `/etc/systemd/system/haskoin-NETWORK.target` |
 | A store installed by hand | `/usr/local/bin/haskoin-store`, as in [On the host](#on-the-host-ubuntu-2604-or-fedora-45) |
 
 If it finds one on a terminal, it lists them and offers:
 
-1. **Upgrade it to this release.** Pod packages and native packages
+1. **Upgrade it to this release.** Pod packages
    through the package manager (`apt-get install --only-upgrade`, `dnf
    upgrade`). Pods built here by building the release's image and
    running the installer again, which takes along every pod of its mode
@@ -287,7 +281,7 @@ If it finds one on a terminal, it lists them and offers:
 
 A store installed by hand is listed, and left alone. A network runs one
 way: the script refuses to install it another way while it is installed
-as a pod or by the native packages and Nix's services are asked for, or
+as a pod and Nix's services are asked for, or
 the other way round. Uninstall it first, which keeps its data.
 
 Without a terminal, or with `--yes`, it does not ask: it installs what
@@ -369,9 +363,45 @@ built from the development branch. The script takes this way on these
 systems ([The one command](#the-one-command)). By hand, three steps, for
 Bitcoin:
 
-**1. The repository and its key**, the commands of [the native
-packages](#from-a-package-debian-ubuntu-fedora), step 1 (on Debian
-13, write `trixie` in place of `forky`).
+**1. The repository and its key.** The key that signs the repositories
+has the fingerprint `41C5 E633 E172 F5F2 BB14  0A42 1220 3B59 9D72 65D7`
+(`gpg --show-keys` on the downloaded file prints it).
+
+On Debian (the file names `trixie`, Debian 13; on testing or unstable,
+add `sudo sed -i 's/^Suites: .*/Suites: forky/'
+/etc/apt/sources.list.d/haskoin-store.sources`, or `sid`):
+
+```sh
+sudo curl -fsSL -o /etc/apt/keyrings/haskoin-store.asc https://packages.haskoin.com/keys/haskoin-store.asc
+sudo curl -fsSL -o /etc/apt/sources.list.d/haskoin-store.sources https://packages.haskoin.com/keys/debian.sources
+sudo apt-get update
+```
+
+On Ubuntu (the file names `resolute`, 26.04; on 26.10, add `sudo sed -i
+'s/^Suites: .*/Suites: stonking/' /etc/apt/sources.list.d/haskoin-store.sources`):
+
+```sh
+sudo curl -fsSL -o /etc/apt/keyrings/haskoin-store.asc https://packages.haskoin.com/keys/haskoin-store.asc
+sudo curl -fsSL -o /etc/apt/sources.list.d/haskoin-store.sources https://packages.haskoin.com/keys/ubuntu.sources
+sudo apt-get update
+```
+
+On Fedora (dnf asks once to trust the key, and checks every package and
+the repository's metadata with it):
+
+```sh
+sudo curl -fsSL -o /etc/yum.repos.d/haskoin-store.repo https://packages.haskoin.com/keys/haskoin-store.repo
+```
+
+The releases that the repositories are built for:
+
+| System | Release | Name in the repository |
+| --- | --- | --- |
+| Debian | 13 (stable), 14 (testing), unstable | `trixie`, `forky`, `sid` |
+| Ubuntu | 26.04 LTS, 26.10 | `resolute`, `stonking` |
+| Fedora | 45 | `45` |
+
+Only x86-64.
 
 **2. The package:**
 
@@ -445,174 +475,10 @@ haskoin-store-pod-common` brings it back for that command. With the
 last pod package purged (or its data deleted on Fedora), nothing of the
 pods is left, not the user `haskoin-store`.
 
-**Beside the native packages.** The pod of a network and the native
-packages' node and store of the same network want the same ports
-(8333 and 8332 for Bitcoin, 3000 for its store): the packages install
-together, but the second to start fails, its port taken. Run one of
-them for each network, or move the store's port of one ([The networks
-and their ports](../README.md#the-networks-and-their-ports)). A pod of a checkout
+**Beside another way.** A pod of a checkout
 and a pod package of the same network do not install together: each
 refuses the other's, and says to uninstall it first, which keeps the
 data for the other to find.
-
-## From a package: Debian, Ubuntu, Fedora
-
-On Debian, Ubuntu and Fedora, the store also comes from the repositories
-of `packages.haskoin.com` as programs of the machine, without
-containers, as packages of the system, signed, and updated with the rest
-of it: for a fleet ([docs/fleet.md](fleet.md)), or a node and a
-layout of your own. **Until the release of 3.0.0, what they hold are
-pre-releases**, built from the development branch, whose version says
-so (`3.0.0~DATE.TIME.COMMIT`); the release replaces them by an ordinary
-upgrade. [docs/packaging.md](packaging.md) says how the packages
-are built and checked. The script installs them with `--native`, for one
-network: the steps below, with the node set for that network and the
-store given the port of the pod's table (3002 for `btctest4`).
-
-| System | Release | Name in the repository |
-| --- | --- | --- |
-| Debian | 13 (stable), 14 (testing), unstable | `trixie`, `forky`, `sid` |
-| Ubuntu | 26.04 LTS, 26.10 | `resolute`, `stonking` |
-| Fedora | 45 | `45` |
-
-Debian
-"testing" and "unstable" are releases that change every day: when one
-moves a library that the store links (RocksDB, libsecp256k1), the
-package can stop installing there until it is built again. Only
-x86-64.
-
-The packages:
-
-| Package | What it holds |
-| --- | --- |
-| `haskoin-store` | The store, its unit `haskoin-store@NET` (an instance for each network: `btc`, `bch`), the store's settings in `/etc/haskoin-store/NET/store.env`, and its database in `/var/lib/haskoin/NET` |
-| `haskoin-bitcoin-core` | Bitcoin Core, the project's official release unchanged, with its unit `bitcoin.service`, run by the user `bitcoin`, its settings in `/etc/bitcoin/bitcoin.conf` and its data in `/var/lib/bitcoin`. Debian and Ubuntu package no Bitcoin Core; Fedora's own, `bitcoin-core-server`, cannot start again under its SELinux policy once it has a block index ([docs/packaging.md](packaging.md#selinux-on-fedora)), and this package replaces it |
-| `haskoin-bitcoin-cash-node` | Bitcoin Cash Node, the project's official release unchanged, with its unit `bitcoin-cash-node.service`, its settings in `/etc/bitcoin-cash-node/bitcoin.conf` and its data in `/var/lib/bitcoin-cash-node` |
-
-The node's settings are those that the store needs, the same as in the
-host install ([The node](../README.md#the-node)). `haskoin-store` recommends a
-node of Bitcoin and Valkey, which the system installs with it unless
-told not to; it requires neither, so a node or a Redis of your own will
-do ([Running](../README.md#running)). Both nodes install a program named
-`/usr/bin/bitcoind`, so the packages of the two conflict: **from
-packages, one machine runs one node**, of Bitcoin or of Bitcoin Cash.
-For both chains on one machine, take [the pod
-package](#the-pod-package-debian-ubuntu-fedora).
-
-The store runs as the node's user, `bitcoin`: the node makes its files
-readable by its own user alone, and the store reads its block files and
-its cookie. It finds them from the node's settings file, which its home
-links to (`/var/lib/haskoin/NET/.bitcoin/bitcoin.conf`) and which names
-the node's data folder (`datadir`). Nothing is enabled or started by an
-install.
-
-**1. The repository and its key** (the same for the pod packages). The key that signs the repositories
-has the fingerprint `41C5 E633 E172 F5F2 BB14  0A42 1220 3B59 9D72 65D7`
-(`gpg --show-keys` on the downloaded file prints it).
-
-On Debian (the file names `trixie`, Debian 13; on testing or unstable,
-add `sudo sed -i 's/^Suites: .*/Suites: forky/'
-/etc/apt/sources.list.d/haskoin-store.sources`, or `sid`):
-
-<!-- package-vm: debian -->
-```sh
-sudo curl -fsSL -o /etc/apt/keyrings/haskoin-store.asc https://packages.haskoin.com/keys/haskoin-store.asc
-sudo curl -fsSL -o /etc/apt/sources.list.d/haskoin-store.sources https://packages.haskoin.com/keys/debian.sources
-sudo apt-get update
-```
-
-On Ubuntu (the file names `resolute`, 26.04; on 26.10, add `sudo sed -i
-'s/^Suites: .*/Suites: stonking/' /etc/apt/sources.list.d/haskoin-store.sources`):
-
-<!-- package-vm: ubuntu -->
-```sh
-sudo curl -fsSL -o /etc/apt/keyrings/haskoin-store.asc https://packages.haskoin.com/keys/haskoin-store.asc
-sudo curl -fsSL -o /etc/apt/sources.list.d/haskoin-store.sources https://packages.haskoin.com/keys/ubuntu.sources
-sudo apt-get update
-```
-
-On Fedora (dnf asks once to trust the key, and checks every package and
-the repository's metadata with it):
-
-<!-- package-vm: fedora -->
-```sh
-sudo curl -fsSL -o /etc/yum.repos.d/haskoin-store.repo https://packages.haskoin.com/keys/haskoin-store.repo
-```
-
-**2. The store, its node and Valkey:**
-
-<!-- package-vm: debian ubuntu -->
-```sh
-sudo apt-get install -y haskoin-store
-```
-
-<!-- package-vm: fedora -->
-```sh
-sudo dnf install -y haskoin-store
-```
-
-**3. Valkey with nothing kept on disk**: step 4 of [the host
-install](#on-the-host-ubuntu-2604-or-fedora-45), the same commands
-(those of Ubuntu on Debian).
-
-**4. Enable the node and the store**, for Bitcoin:
-
-<!-- package-vm: all -->
-```sh
-sudo systemctl enable --now bitcoin.service haskoin-store@btc
-```
-
-The store may start before the node's RPC answers: it then stops, and
-systemd starts it again five seconds later. Then, as in step 8 of the
-host install, `curl -s http://localhost:3000/health` says what it is
-doing; the node downloads the chain, and the store builds its database
-from the node's files once it has. To follow them: `journalctl -f -u
-haskoin-store@btc`, and `sudo -u bitcoin bitcoin-cli
--conf=/etc/bitcoin/bitcoin.conf getblockchaininfo`.
-
-**Bitcoin Cash instead.** Install its node, which removes the node of
-Bitcoin (`dnf` asks for `--allowerasing` to do so), and enable its
-units:
-
-```sh
-sudo systemctl disable --now haskoin-store@btc bitcoin.service   # if Bitcoin ran
-sudo apt-get install -y haskoin-bitcoin-cash-node                # Debian, Ubuntu
-sudo dnf install -y --allowerasing haskoin-bitcoin-cash-node     # Fedora
-sudo systemctl enable --now bitcoin-cash-node.service haskoin-store@bch
-```
-
-Its store answers on port 3001.
-
-**Another network** (`testnet4`, `regtest`, and the others of
-[Configuration](../README.md#configuration)): put the network's option first in the
-node's settings file, and its section in place of `[main]`, as for the
-host install; then give the store an instance of that name, whose home
-links to the node's settings file, and enable it in place of the `btc`
-one. For Bitcoin on testnet4 (Bitcoin Cash Node's section is
-`[test4]`):
-
-```sh
-sudo sed -i -e '1i testnet4=1' -e 's/^\[main\]/[testnet4]/' /etc/bitcoin/bitcoin.conf
-sudo install -d -o bitcoin -g bitcoin -m 0750 /var/lib/haskoin/btctest4 /var/lib/haskoin/btctest4/.bitcoin
-sudo ln -s /etc/bitcoin/bitcoin.conf /var/lib/haskoin/btctest4/.bitcoin/bitcoin.conf
-sudo install -d /etc/haskoin-store/btctest4
-printf 'NET=btctest4\nPORT=3002\n' | sudo tee /etc/haskoin-store/btctest4/store.env
-sudo systemctl enable --now bitcoin.service haskoin-store@btctest4
-```
-
-**Upgrading** is the system's own: `sudo apt-get upgrade` or `sudo dnf
-upgrade`. An upgrade of `haskoin-store` restarts the stores that run;
-an upgrade of a node package does not restart the node. Your edits of
-the settings files are kept. Read the notes of the release in
-[CHANGELOG.md](../CHANGELOG.md) first: if they say that the store's
-database must be built again, add `REPLACE_OLD_DATABASE=true` to
-`store.env` for that start ([A database of another
-version](../README.md#a-database-of-another-version)).
-
-**Removing** a package stops what it ran and keeps the data:
-`/var/lib/haskoin` (the stores' databases), the node's data folder and
-the user `bitcoin` stay. `apt-get purge` deletes the settings files too,
-and says what it kept.
 
 ## On NixOS
 
@@ -1329,8 +1195,7 @@ Options after `--` go to the installer, such as `--replace-old-database`
 a package's too.
 
 By hand, a [pod package](#the-pod-package-debian-ubuntu-fedora) is
-upgraded by the package manager, with the rest of the system, and so are
-the [native packages](#from-a-package-debian-ubuntu-fedora); what follows
+upgraded by the package manager, with the rest of the system; what follows
 is for a pod from a checkout. Nothing upgrades it by itself. To upgrade, you run
 the installer again from a newer release. On x86-64 it pulls that
 release's images; elsewhere Nix builds them: the store, and the node and

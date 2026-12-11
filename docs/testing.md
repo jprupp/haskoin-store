@@ -460,10 +460,6 @@ the column says otherwise.
 | `pins` | The flake pins the same libraries, Hackage versions and nodes as `stack.yaml`, `containers/test-images` and `packaging/nodes/releases` (`scripts/check-nix-pins`) | 1 to 2 s |
 | `mirror-model` | The larger worlds of the model checker of the mirror, which the suite leaves out (`scripts/check-mirror.sh longer`) | 281 s |
 | `host-vm ubuntu`, `fedora` | The README's installation on the host of that system ([below](#host-vm-the-installation-on-the-host)) | 21 min 46 s, 19 min 16 s |
-| `suite-vm debian` | The whole suite, `haskell-dev test --release`, in a fresh machine of Debian 13, against its C libraries and with its Podman (also `ubuntu`, `fedora`; [packaging.md](packaging.md), "Debian 13") | 51 min 55 s |
-| `package-install all` | The packages of every target, from signed repositories made with a throwaway key, each in a fresh container of its image: refused with another key, the versions in order, installed, upgraded keeping edited settings, the nodes swapped, removed and purged (`packaging/in-container/test-install`) | 16 min 18 s for forky, sid and fedora45 (11 min 46 s of it Fedora) |
-| `package-vm ubuntu`, `fedora`, `debian` | "From a package" of [installing.md](installing.md) in a fresh machine, the repository served from the host: both nodes on regtest with their stores followed and healthy, a reboot, a removal; on Fedora with SELinux enforcing | 2 min 13 s to 2 min 39 s, the packages built |
-| `package-suite forky`, `sid`, `stonking` | The suite in a target's build container, against its libraries, without Podman: the tests of the nodes and Valkey are skipped | not measured (the script estimates 30 min) |
 | `pod-user fedora`, `pod-system ubuntu` | The Podman pod for real, for one user or for the machine, in a fresh machine (also `debian`; [below](#pod-user-and-pod-system-the-pod)) | not measured as a whole (the script estimates 50 min each, most of it the first build); a first system install from an empty volume took 21 to 25 min in a VM of `ci-local` ([containers.md](containers.md), "What was run") |
 | `fleet-pod` | The toy fleet of [examples/fleet-pod](../examples/fleet-pod/README.md) on regtest, on this machine ([below](#fleet-pod-the-toy-fleet)) | 107 s, the store built |
 | `fleet-vm` | [fleet.md](fleet.md), case 2: one node shared by two stores on two machines ([below](#fleet-vm-one-node-shared-by-two-machines)) | 5 min 25 s, the store built |
@@ -503,27 +499,14 @@ above is several hours, most of it first builds in fresh machines.
 `nixos-pod` takes `--keep`, `--cache` and `--max-jobs`; its machine is
 its own, 4 processors and 4 GB. The package tests use what
 `packaging/build` left in its work folder (`--work`, default
-`~/.cache/haskoin-packages` or `HASKOIN_PACKAGES_WORK`); `all` builds
-them first, in its step `package-build`.
+`~/.cache/haskoin-packages` or `HASKOIN_PACKAGES_WORK`).
 
 At a release, `--release X.Y.Z WORK`, before the test's name, gives the
 package tests the release's own packages, which `release.d/packages/build`
-left in its work folder `WORK`: `package-install` and `package-vm`
-install those files, `pod-package-vm` takes the release's pod package and
-image as its revision 1, and `package-build` only checks that the
-packages of `X.Y.Z` are there. Nothing of them is built again, and what
-is tested is what is published. The version must be `package.yaml`'s.
-The other tests are the same with it. Under `--release`, the work folder
-holds one version of each package, so `package-install` takes the earlier
-one from the repositories folder that the release publishes into: the
-hook gives it as `--previous SITE` (the `PACKAGES_SITE` of the release
-settings, a local folder; nothing is downloaded). For each target the
-newest `haskoin-store` of an earlier version that `SITE` holds goes into
-the test's repository, is installed first, and is upgraded to the
-release's, with the same checks as in the other mode. A target for which
-`SITE` holds none (a first release) is said so in the output and its
-upgrade is left out. Without `--previous`, as by hand, the same
-message is printed and the upgrade is left out.
+left in its work folder `WORK`: `pod-package-vm` takes the release's pod
+package and image as its revision 1. Nothing of them is built again, and
+what is tested is what is published. The version must be `package.yaml`'s.
+The other tests are the same with it.
 
 ### host-vm: the installation on the host
 
@@ -668,7 +651,7 @@ in each, two Unix sockets of QEMU between them), on regtest: the node,
 Valkey, NFS, nginx and store A on one, store B alone on the other. Its
 header lists the steps. The store is the flake's, built in the pod's
 container of Nix (the volume `haskoin-nix`), and `fleet-package.sh` puts
-in place what the packages will, until they are published. Each machine
+it in place with the unit files of `examples/fleet-units`. Each machine
 has 3 GB and 4 processors. `FLEET_VM_HOLD=1` keeps the machines up after
 a failure, with the commands to reach them, until the file `HOLD-END`
 appears in the run's folder.
@@ -968,15 +951,6 @@ the uninstall. The pod packages of all six networks, with no
 `--pod-networks`, were built once for trixie and fedora45 (7 min 10 s,
 the six images included). Not run on this form: sid, stonking, and the
 direct way of fedora44.
-
-### The packages of the host
-
-`package-install`, `package-vm`, `package-suite` and `suite-vm` test the
-native packages of Debian, Ubuntu and Fedora. [packaging.md](packaging.md),
-"What is tested where", says what each proves, and "Debian 13" tells the
-run of `suite-vm`. The figures of 9 December 2026 are in the table of
-[the tests](#the-tests) above; `package-install` ran its targets in
-containers on the workstation, the others in machines with 8 processors.
 
 ### What is not covered
 

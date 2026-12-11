@@ -439,14 +439,14 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   of its release; else the pod built from the source of its release (the
   exact commit written into the published copy, checked by git). On NixOS
   it installs nothing and prints the lines of the system's configuration.
-  `--nix`, `--pod` and `--native` force a way; `--upgrade`, `--uninstall`
+  `--nix` and `--pod` force a way; `--upgrade`, `--uninstall`
   and `--dry-run` find and handle Nix's services too, and a network is
   never installed a second way beside the first. It finds an installation
   already there and offers to upgrade or remove it (`--upgrade`,
   `--uninstall`). Before an install it compares the room that the chains
   need, measured on 10 December 2026 and a third more for their growth,
   with the free space where the data goes. On a terminal it asks, with the command line's answers as the
-  defaults: the pod or the native packages (`--native`), the networks,
+  defaults: the way, the networks,
   and whether to start the services (`--no-start`); `--yes`, or no
   terminal, asks nothing. The services start now and at boot by default,
   on Fedora too. It is made
@@ -455,19 +455,13 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   `/dev/tty`, never reading the rest of the script as an answer.
   `--dry-run` says what it would do. Its signature, `install.sh.asc`, is
   published beside it for those who check it first.
-- **Packages of Debian, Ubuntu and Fedora** ([docs/installing.md](docs/installing.md), "From a package"),
-  without containers: signed APT repositories for Debian 13 (stable),
-  testing and unstable and Ubuntu 26.04 and 26.10, and a signed DNF
-  repository for Fedora 45, at `packages.haskoin.com`. `haskoin-store`
-  holds the program, built with the store's Haskell libraries compiled in
-  and the system's C libraries, its unit `haskoin-store@NET` and its
-  settings; it recommends a node and Valkey. `haskoin-bitcoin-core` (not
-  on Fedora, which has its own) and `haskoin-bitcoin-cash-node` repackage
-  the nodes' official releases with their units. Nothing is enabled at the
-  install. Before 3.0.0 the repositories hold pre-releases. `packaging/`
-  builds them in containers of each system with Podman alone
-  ([docs/packaging.md](docs/packaging.md)), and `scripts/release-tests`
-  has their tests (`package-install`, `package-vm`, `package-suite`).
+- **Packages of the nodes for Debian, Ubuntu and Fedora**, signed, at
+  `packages.haskoin.com`: `haskoin-bitcoin-core` (not on Fedora, which has
+  its own) and `haskoin-bitcoin-cash-node` repackage the nodes' official
+  releases with their units. Nothing is enabled at the install. Before
+  3.0.0 the repositories hold pre-releases. `packaging/` builds them,
+  and the pod packages above, in containers of each system with Podman
+  alone ([docs/packaging.md](docs/packaging.md)).
 - **A release brings the page of the public service up to date**, as a hook
   of `haskell-release` ([release.d/README.md](release.d/README.md)): an
   agent with file tools only, no shell and no network, edits the page from
@@ -892,6 +886,15 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   its own.
 - **29 options**, now constants (Upgrading, above).
 - **The Dockerfile.**
+- **The packages of `haskoin-store` itself for Debian, Ubuntu and Fedora**,
+  linked to the C libraries of each system, which were published as
+  pre-releases only, and everything that made them: `packaging/debian`,
+  `packaging/rpm` and `packaging/stack-build`, their tests (`package-install`,
+  `package-vm`, `package-suite` and `suite-vm` of `scripts/release-tests`),
+  and the option `--native` of `install.sh`. The store comes in the pod
+  packages, as the static file that Nix builds
+  ([docs/nix.md](docs/nix.md), "The static build"), and as Nix's services.
+  The packages of the nodes and the pod packages stay.
 - **The hand-written `swagger.yaml`** of the repository: the server
   generates it.
 - **Liquid Haskell** and the `proofs/` folder: what it proved is held by
