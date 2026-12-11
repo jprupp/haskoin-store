@@ -42,6 +42,7 @@
 -- and, in the tests, state by state against a Redis that runs the script.
 module Haskoin.Store.Fleet.XPub.Decide
   ( Keys (..),
+    changeStamp,
     cacheKeys,
     Addition (..),
     Piece (..),
@@ -59,11 +60,13 @@ module Haskoin.Store.Fleet.XPub.Decide
 where
 
 import Control.Monad (foldM, forM_, unless, when)
+import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set qualified as Set
+import Data.Word (Word64)
 import Haskoin.Store.Fleet.Atomic.Keys
 import Haskoin.Store.Fleet.Pool.Decide qualified as P
 import Prelude hiding (drop)
@@ -75,8 +78,6 @@ data Keys = Keys
     fleet :: !(K 'Text),
     -- | how many times the tip moved
     moves :: !(K 'Number),
-    -- | the version that the last change of an entry got
-    xver :: !(K 'Number),
     -- | the place of the tip that the cache is at: a move and its block
     place :: !(K 'Text),
     -- | the entries by their priority, lowest first to go
@@ -103,7 +104,7 @@ data Keys = Keys
   }
 
 -- | The keys under a prefix. Those that the pool has too, the tip, the
--- count of its moves, the version of the entries, the move under way, the
+-- count of its moves, the move under way, the
 -- entries that have each address and what the pool holds at each, are
 -- taken from the keys of the pool: each has one name and one kind.
 cacheKeys :: ByteString -> Keys
@@ -111,7 +112,6 @@ cacheKeys p =
   Keys
     { fleet = pool.tip,
       moves = pool.moves,
-      xver = pool.xver,
       place = pool.xtip,
       prio = named (p <> "fx:prio"),
       level = named (p <> "fx:level"),
@@ -349,22 +349,30 @@ begin k token saw = do
           clock >>= setNumber k.beat
           return BeganMove
 
+-- | The version of one change of an entry, from 64 random bits: a number
+-- from 2^62 to below 2^63. It differs from that of every other change of
+-- the entry but for a chance of one in 2^62, and from that of every move
+-- of the tip ('Haskoin.Store.Fleet.Pool.Decide.moveStamp', which says why
+-- a version is not counted). The caller draws the bits once for a change:
+-- a decision is made again with the same version.
+changeStamp :: Word64 -> Integer
+changeStamp bits = 2 ^ (62 :: Int) + toInteger (bits `shiftR` 2)
+
 -- | Write what a move of the tip does at addresses into every entry that
--- has one of them, and mark those entries: whether it was written, which
+-- has one of them, with a version for them ('changeStamp'), and mark
+-- those entries: whether it was written, which
 -- it is not if the tip is another block or the move another.
 --
 -- What is taken out of an entry is only what has a score of the chain, at
 -- or above zero, so that the pool's layer stays as it is.
-piece :: (Monad m) => Keys -> ByteString -> ByteString -> [Piece] -> Atomic m Bool
-piece k token saw pieces = do
+piece :: (Monad m) => Keys -> ByteString -> ByteString -> Integer -> [Piece] -> Atomic m Bool
+piece k token saw version pieces = do
   at <- fromMaybe "" <$> get k.fleet
   own <- if at /= saw then return False else mine k token
   if not own
     then return False
     else do
       clock >>= setNumber k.beat
-      version <- (+ 1) <$> getNumber k.xver
-      incrBy k.xver 1
       forM_ pieces $ \p -> do
         ids <- smembers (k.watchers `under` p.address)
         forM_ (Set.toList ids) $ \i -> do
@@ -394,12 +402,22 @@ piece k token saw pieces = do
 --
 -- Given are the tip that the store answers from, the key, the numbers of
 -- addresses that the entry is to have before, in each of the two chains
--- of the key, what the addresses cost to read, and the addresses. It is
+-- of the key, what the addresses cost to read, the version of this change
+-- ('changeStamp') and the addresses. It is
 -- for a request that missed, and so a use of the key, at the cost so far.
 --
 -- A cache with nothing in it starts at the place of the tip, here.
-build :: (Monad m) => Keys -> ByteString -> ByteString -> (Integer, Integer) -> Integer -> [Addition] -> Atomic m Step
-build k tip i expected cost additions = do
+build ::
+  (Monad m) =>
+  Keys ->
+  ByteString ->
+  ByteString ->
+  (Integer, Integer) ->
+  Integer ->
+  Integer ->
+  [Addition] ->
+  Atomic m Step
+build k tip i expected cost version additions = do
   at <- fromMaybe "" <$> get k.fleet
   if at /= tip
     then return StepRaced
@@ -428,8 +446,6 @@ build k tip i expected cost additions = do
                   hincrBy e.meta "cost" cost
                   used k i spent
                   (m0, m1) <- foldM add (n0, n1) additions
-                  version <- (+ 1) <$> getNumber k.xver
-                  incrBy k.xver 1
                   hsetNumber e.meta "n0" m0
                   hsetNumber e.meta "n1" m1
                   hsetNumber e.meta "ver" version

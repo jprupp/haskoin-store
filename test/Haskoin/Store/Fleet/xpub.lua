@@ -253,7 +253,9 @@ elseif what == 'piece' then
     return {'raced'}
   end
   redis.call('SET', key.beat, now())
-  local ver = redis.call('INCR', prefix .. 'fleet:xver')
+  -- the version that Haskell takes as an argument, the last of the
+  -- arguments, as a decimal string written as it is
+  local ver = ARGV[#ARGV]
   -- take out what has a score of the chain, and leave the pool's layer
   local function chained(z, m)
     local s = redis.call('ZSCORE', z, m)
@@ -379,7 +381,7 @@ if what == 'build' then
       redis.call('HSET', e .. 'oval', o, kept(a, string.sub(value, 1, space - 1), string.sub(value, space + 1)))
     end
   end
-  redis.call('HSET', e .. 'meta', 'n0', n0, 'n1', n1, 'ver', redis.call('INCR', prefix .. 'fleet:xver'))
+  redis.call('HSET', e .. 'meta', 'n0', n0, 'n1', n1, 'ver', ARGV[#ARGV])
   redis.call('INCRBY', key.addrs, tonumber(ARGV[9]))
   return {'ok'}
 end

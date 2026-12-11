@@ -127,6 +127,8 @@ import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transact, transac
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Types
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
+import Haskoin.Store.Fleet.XPub.Decide qualified as X
+import System.Random (randomIO)
 
 -- | The keys of a fleet in Redis, and the size of its blocks in bytes.
 data FleetKeys = FleetKeys
@@ -200,19 +202,25 @@ poolOffer ::
   [Bool] ->
   [ByteString] ->
   IO Offered
-poolOffer conn keys tsize seen tx unspents replaced =
-  fromMaybe Late <$> transact conn 5 (D.offer (D.poolKeys keys.prefix tsize) seen unspents replaced tx)
+poolOffer conn keys tsize seen tx unspents replaced = do
+  -- drawn once for the offer: a decision made again has the same version
+  version <- X.changeStamp <$> randomIO
+  fromMaybe Late <$> transact conn 5 (D.offer (D.poolKeys keys.prefix tsize) version seen unspents replaced tx)
 
 -- | Take transactions out of the pool, with all that spends them. Gives
 -- those that left.
 poolWithdraw :: Connection -> FleetKeys -> Int -> [ByteString] -> IO [ByteString]
-poolWithdraw conn keys tsize ts = insist conn (D.withdraw (D.poolKeys keys.prefix tsize) ts)
+poolWithdraw conn keys tsize ts = do
+  version <- X.changeStamp <$> randomIO
+  insist conn (D.withdraw (D.poolKeys keys.prefix tsize) version ts)
 
 -- | Take out of the pool what has been in it since before a time, in
 -- seconds of the clock of Redis, so many at most, with all that spends
 -- them, choosing and withdrawing them in one call. Gives those that left.
 poolExpire :: Connection -> FleetKeys -> Int -> Integer -> Int -> IO [ByteString]
-poolExpire conn keys tsize before most = insist conn (D.expire (D.poolKeys keys.prefix tsize) before most)
+poolExpire conn keys tsize before most = do
+  version <- X.changeStamp <$> randomIO
+  insist conn (D.expire (D.poolKeys keys.prefix tsize) version before most)
 
 -- | The transactions that a move of the tip marked as leaving and that
 -- the pool still has ('Haskoin.Store.Fleet.Pool.Decide.takeOut').
@@ -222,7 +230,9 @@ poolLeaving conn keys = run conn (R.hkeys (keys.prefix <> "pool:leaving"))
 -- | Take some of them out of the pool: how many of these were marked.
 -- One that another store took out first counts for nothing.
 poolTakeOut :: Connection -> FleetKeys -> Int -> [ByteString] -> IO Int
-poolTakeOut conn keys tsize ts = insist conn (D.takeOut (D.poolKeys keys.prefix tsize) ts)
+poolTakeOut conn keys tsize ts = do
+  version <- X.changeStamp <$> randomIO
+  insist conn (D.takeOut (D.poolKeys keys.prefix tsize) version ts)
 
 -- | Of these transactions, which are settled: those that the pool has.
 --

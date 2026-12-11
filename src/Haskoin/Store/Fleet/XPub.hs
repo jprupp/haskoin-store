@@ -189,6 +189,7 @@ import Haskoin.Store.Fleet.Pool.Decide qualified as P
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), Script, evalScript, script)
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.XPub (greedyLua, indexCost)
+import System.Random (randomIO)
 
 -------------------------------------------------------------------------------
 -- Encoding
@@ -439,7 +440,10 @@ ask conn keys what args = go (400 :: Int)
         -- the entry has transactions that a move of the tip marked as
         -- leaving the pool: they are taken out, and it is read again
         "leaving" : ts
-          | tries > 0 -> insist conn (P.takeOut (P.poolKeys keys.prefix 32) ts) >> go (tries - 1)
+          | tries > 0 -> do
+              version <- X.changeStamp <$> randomIO
+              insist conn (P.takeOut (P.poolKeys keys.prefix 32) version ts)
+              go (tries - 1)
           | otherwise -> return Moved
         other -> fail ("Unexpected answer of the xpub script: " <> show (take 1 other))
 
@@ -542,18 +546,20 @@ cacheBuild conn keys tip r pool spec sized = do
               0
           additions = map address now'
           count m = length [() | (XPubBal {path = m' : _}, _, _, _) <- now', m' == m]
-          step :: (Monad m) => Atomic m X.Step
-          step =
+          step :: Integer -> (forall m. (Monad m) => Atomic m X.Step)
+          step version =
             X.build
               (X.cacheKeys keys.prefix)
               tip
               (xpubId spec)
               (toInteger n0, toInteger n1)
               (toInteger cost)
+              version
               additions
       -- one that other stores change the ground of five times is given up,
       -- as one that found the entry changed
-      transact conn 5 step >>= \case
+      version <- X.changeStamp <$> randomIO
+      transact conn 5 (step version) >>= \case
         Just X.StepAdded -> go (n0 + count 0, n1 + count 1) (added + length now') later
         Just X.StepBusy -> return Busy
         _ -> return Abandoned
@@ -741,11 +747,12 @@ cachePieces conn keys token seen = go
     go moves = do
       let (now', later) = batch chunk moves
           pieces = map one now'
-          written :: (Monad m) => Atomic m Bool
-          written = X.piece (X.cacheKeys keys.prefix) token seen pieces
+          written :: Integer -> (forall m. (Monad m) => Atomic m Bool)
+          written version = X.piece (X.cacheKeys keys.prefix) token seen version pieces
       -- a piece that other stores change the ground of five times is not
       -- written, and the caller aborts the move
-      transact conn 5 written >>= \case
+      version <- X.changeStamp <$> randomIO
+      transact conn 5 (written version) >>= \case
         Just True -> go later
         _ -> return False
     weight x = 1 + length x.abandoned + length x.added + length x.gone + length x.unspent

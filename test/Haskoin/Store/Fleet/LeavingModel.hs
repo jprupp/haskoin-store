@@ -211,6 +211,11 @@ k = D.poolKeys "" 4
 kx :: X.Keys
 kx = X.cacheKeys ""
 
+-- | A version for the changes of the model, which it compares as whether
+-- there is one.
+stamp :: Integer
+stamp = X.changeStamp 1000
+
 target :: ByteString
 target = idOf 1000
 
@@ -269,7 +274,7 @@ offering :: Maybe ByteString -> (Coin -> Bool) -> Cand -> Db -> (Offered, Db)
 offering tip unspent c = run (offer tip unspent c)
 
 offer :: Maybe ByteString -> (Coin -> Bool) -> Cand -> (forall m. (Monad m) => Atomic m Offered)
-offer tip unspent c = D.offer k tip (map unspent c.uses) [] (poolTxOf c)
+offer tip unspent c = D.offer k stamp tip (map unspent c.uses) [] (poolTxOf c)
 
 -- | Whether a coin is one of the chain.
 ofChain :: Coin -> Bool
@@ -402,7 +407,7 @@ pair fault w offered confirmed = do
     (sort (marked begun) == sort (filter (`notElem` pooled once) (pooled pool)))
     ("what is marked, " <> show (marked begun) <> ", is not what the move in one step takes out")
   -- all of them in one decision
-  let (taken, atOnce) = run (D.takeOut k (marked begun)) begun
+  let (taken, atOnce) = run (D.takeOut k stamp (marked begun)) begun
   check (taken == length (marked begun)) "taking all of them out at once did not count them all"
   check (same atOnce == same once) "taken out in one decision, Redis is not as after the move in one step"
   walk once [begun] [] 0
@@ -432,7 +437,7 @@ pair fault w offered confirmed = do
       | db `elem` seen = walk once todo seen n
       | otherwise = do
           let left = marked db
-              final = foldl (\d t -> snd (run (D.takeOut k [t]) d)) db left
+              final = foldl (\d t -> snd (run (D.takeOut k stamp [t]) d)) db left
           if null left
             then do
               check (Map.notMember "pool:leaving" db) "no transaction is marked and the marks are still there"
@@ -443,13 +448,13 @@ pair fault w offered confirmed = do
             else do
               mapM_ (waits db) (others db)
           mapM_ (aimed db final) (aims w)
-          walk once ([snd (run (D.takeOut k [t]) db) | t <- left] <> todo) (db : seen) (n + 1)
+          walk once ([snd (run (D.takeOut k stamp [t]) db) | t <- left] <> todo) (db : seen) (n + 1)
     waits db (what, f) = check (f db == db) (what <> " changed Redis while a transaction was marked")
     -- a read: exact if nothing marked is in its way, and made exact by
     -- taking out what is
     aimed db final aim = do
       let inWay = inTheWay aim db
-          helped = snd (run (D.takeOut k inWay) db)
+          helped = snd (run (D.takeOut k stamp inWay) db)
       check
         (not (null inWay) || readOf w aim db == readOf w aim final)
         (show aim <> " goes by no marked transaction, and reads other than once everything is out")
@@ -470,9 +475,9 @@ pair fault w offered confirmed = do
            | c <- w.cands,
              idOf c.number `elem` pooled db
            ]
-        <> [ ("a withdrawal", attempt (D.withdraw k (pooled db))),
-             ("an expiry", attempt (D.expire k 1000000000 100)),
-             ("a build of an entry", attempt (X.build kx target "x9" (0, 0) 1 [added])),
+        <> [ ("a withdrawal", attempt (D.withdraw k stamp (pooled db))),
+             ("an expiry", attempt (D.expire k stamp 1000000000 100)),
+             ("a build of an entry", attempt (X.build kx target "x9" (0, 0) 1 stamp [added])),
              ("a drop of an entry", attempt (X.drop kx "x1")),
              ("an eviction", attempt (X.evict kx 0)),
              ("the beginning of a move of the cache", attempt (X.begin kx "other" target)),

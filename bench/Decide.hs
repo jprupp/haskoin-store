@@ -79,6 +79,10 @@ import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Types
 import Text.Printf (printf)
 
+-- | The version of every change that the benchmark makes: it is not read.
+stamp :: Integer
+stamp = 2 ^ (62 :: Int)
+
 decideBench :: [String] -> IO ()
 decideBench args = do
   let numbers = map read args <> drop (length args) [4000, 20000, 3, 3, 0, 0] :: [Int]
@@ -218,7 +222,7 @@ filled shape pool = foldl' offered start [1 .. pool]
           with = offer (unspent shape c) (poolTx shape c) db
        in if shape.outs > 1 && c `mod` 10 == 0 then offer [False] (child c) with else with
     offer :: [Bool] -> PoolTx -> Db -> Db
-    offer oks tx db = case runPure now (D.offer keys Nothing oks [] tx) db of
+    offer oks tx db = case runPure now (D.offer keys stamp Nothing oks [] tx) db of
       Right (Taken, after) -> after
       Right (other, _) -> error ("A transaction was not taken: " <> show other)
       Left why -> error (show why)
@@ -314,7 +318,7 @@ decided shape pool db n = do
   printf "  marked: %d ms, %d answers, %d writes, in %d calls\n" ms asked wrote calls
   let chunks = pieces 200 confirmed
       go (total, longest, most, d) chunk = do
-        (t, _, w, _, d') <- step d (D.takeOut keys chunk)
+        (t, _, w, _, d') <- step d (D.takeOut keys stamp chunk)
         return (total + t, max longest t, max most w, d')
   (total, longest, most, _) <- foldM go (0, 0, 0 :: Int, after1) chunks
   printf

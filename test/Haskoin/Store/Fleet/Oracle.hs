@@ -37,8 +37,13 @@ import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Fleet.XPub.Decide (Addition (..), Began (..), Piece (..), Step (..))
 import Haskoin.Store.XPub (greedyLua)
 
-luaOffer :: Connection -> FleetKeys -> Int -> Maybe ByteString -> PoolTx -> [Bool] -> [ByteString] -> IO Offered
-luaOffer conn keys tsize seen tx unspents replaced =
+-- | The offer of a transaction. Like the withdrawal, the expiry and the
+-- builds of the cache, it takes the version that it stamps on the entries
+-- of the cache that it touches, as the decisions of Haskell do, so that
+-- the specs give both the same and compare what each wrote.
+luaOffer ::
+  Connection -> FleetKeys -> Int -> Integer -> Maybe ByteString -> PoolTx -> [Bool] -> [ByteString] -> IO Offered
+luaOffer conn keys tsize version seen tx unspents replaced =
   run conn (evalScript poolScript [] args) >>= \case
     ["taken"] -> return Taken
     ["known"] -> return Known
@@ -48,15 +53,15 @@ luaOffer conn keys tsize seen tx unspents replaced =
     other -> fail ("Unexpected answer of the pool script: " <> show (other :: [ByteString]))
   where
     flags = C.pack [if unspent then '1' else '0' | unspent <- unspents]
-    args = ["offer", keys.prefix, num tsize, fromMaybe "" seen, flags, B.concat replaced] <> txArgs tx
+    args = ["offer", keys.prefix, num tsize, fromMaybe "" seen, flags, B.concat replaced] <> txArgs tx <> [num version]
 
-luaWithdraw :: Connection -> FleetKeys -> Int -> [ByteString] -> IO [ByteString]
-luaWithdraw conn keys tsize ts =
-  run conn (evalScript poolScript [] ["withdraw", keys.prefix, num tsize, B.concat ts])
+luaWithdraw :: Connection -> FleetKeys -> Int -> Integer -> [ByteString] -> IO [ByteString]
+luaWithdraw conn keys tsize version ts =
+  run conn (evalScript poolScript [] ["withdraw", keys.prefix, num tsize, B.concat ts, num version])
 
-luaExpire :: Connection -> FleetKeys -> Int -> Integer -> Int -> IO [ByteString]
-luaExpire conn keys tsize before most =
-  run conn (evalScript poolScript [] ["expire", keys.prefix, num tsize, C.pack (show before), num most])
+luaExpire :: Connection -> FleetKeys -> Int -> Integer -> Integer -> Int -> IO [ByteString]
+luaExpire conn keys tsize version before most =
+  run conn (evalScript poolScript [] ["expire", keys.prefix, num tsize, C.pack (show before), num most, num version])
 
 -- | The commit of a move of the tip: by a store that says what the blocks
 -- did, or by one that does not know and may empty the pool if it is alone.
@@ -157,9 +162,21 @@ luaHave conn keys i =
     other -> fail ("Unexpected answer of the xpub script: " <> show (other :: [Integer]))
 
 luaBuild ::
-  Connection -> FleetKeys -> ByteString -> ByteString -> (Integer, Integer) -> Integer -> [Addition] -> IO Step
-luaBuild conn keys tip i (n0, n1) cost additions =
-  xpub conn keys "build" ([tip, i, num n0, num n1, num cost, num (length additions)] <> concatMap one additions)
+  Connection ->
+  FleetKeys ->
+  ByteString ->
+  ByteString ->
+  (Integer, Integer) ->
+  Integer ->
+  Integer ->
+  [Addition] ->
+  IO Step
+luaBuild conn keys tip i (n0, n1) cost version additions =
+  xpub
+    conn
+    keys
+    "build"
+    ([tip, i, num n0, num n1, num cost, num (length additions)] <> concatMap one additions <> [num version])
     >>= \case
       ["ok"] -> return StepAdded
       ["raced"] -> return StepRaced
@@ -182,9 +199,9 @@ luaBegin conn keys token seen =
     ["raced"] -> return TipElsewhere
     other -> fail ("Unexpected answer of the xpub script: " <> show other)
 
-luaPiece :: Connection -> FleetKeys -> ByteString -> ByteString -> [Piece] -> IO Bool
-luaPiece conn keys token seen pieces =
-  xpub conn keys "piece" ([token, seen, num (length pieces)] <> concatMap one pieces) >>= \case
+luaPiece :: Connection -> FleetKeys -> ByteString -> ByteString -> Integer -> [Piece] -> IO Bool
+luaPiece conn keys token seen version pieces =
+  xpub conn keys "piece" ([token, seen, num (length pieces)] <> concatMap one pieces <> [num version]) >>= \case
     ["ok"] -> return True
     ["raced"] -> return False
     other -> fail ("Unexpected answer of the xpub script: " <> show other)

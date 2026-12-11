@@ -118,6 +118,12 @@
 -- address goes in or out of the entry of every key that has the address,
 -- here, in the same step.
 local what, prefix, tsize = ARGV[1], ARGV[2], tonumber(ARGV[3])
+-- the version that a change stamps on the entries of the cache that it
+-- touches, as a decimal string and written as it is: the decisions of
+-- Haskell take it as an argument, and the tests give the script the same,
+-- as the last argument of an offer, a withdrawal and an expiry. A move of
+-- the tip makes its own, below.
+local stamp = ARGV[#ARGV]
 local osize = tsize + 4
 local key = {
   tip = prefix .. 'fleet:tip',
@@ -396,12 +402,11 @@ local function account(t, time, entries, sign)
     end
   end
   -- every entry with an address that the transaction touches has a new
-  -- version, so that a request that read it before reads it again
-  local ver = nil
+  -- version, so that a request that read it before reads it again; no
+  -- counter in Redis is read or raised.
   for a, _ in pairs(touched) do
     for _, id in ipairs(redis.call('SMEMBERS', key.of .. a)) do
-      ver = ver or redis.call('INCR', prefix .. 'fleet:xver')
-      redis.call('HSET', key.entry .. id .. ':meta', 'ver', ver)
+      redis.call('HSET', key.entry .. id .. ':meta', 'ver', stamp)
     end
   end
   -- the transaction in the lists of the categories that it moves, and in
@@ -681,6 +686,10 @@ end
 -- xpub.lua has them, and the move of the cache that the store began
 local moves = tonumber(redis.call('GET', key.moves) or '0')
 local before, after = moves .. '@' .. tip, (moves + 1) .. '@' .. target
+-- 2^61 plus the count of moves, as 'moveStamp' of Haskell. Lua numbers
+-- are not exact up there, so the sum is made on the last digits of
+-- 2305843009213693952, which is right while moves is below 6048
+stamp = '230584300921369' .. string.format('%04d', 3952 + moves)
 local function token(at)
   return ARGV[at + 1] or ''
 end
@@ -693,10 +702,9 @@ local function settle(wipe)
   else
     local ids = redis.call('SMEMBERS', key.marked)
     if #ids > 0 then
-      local ver = redis.call('INCR', prefix .. 'fleet:xver')
       for _, id in ipairs(ids) do
         if redis.call('EXISTS', key.entry .. id .. ':meta') == 1 then
-          redis.call('HSET', key.entry .. id .. ':meta', 'ver', ver)
+          redis.call('HSET', key.entry .. id .. ':meta', 'ver', stamp)
         end
       end
     end

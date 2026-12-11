@@ -6,6 +6,27 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-12-11
+
+Building the cache entry of a large wallet no longer fails with a 503
+when other builds, or transactions offered to the shared mempool, run at
+the same time.
+
+### Fixed
+- **Cache entries are versioned without a shared counter.** Every build
+  step, every move of the tip and every change of the pool at an address
+  that a cached wallet watches read and raised one counter in Redis,
+  `fleet:xver`, to give the entry a new version. A change is carried out
+  only if nothing it read has changed, so changes that ran at once
+  refused one another and were made again, and a build of a large wallet,
+  which is written in many steps, that lost a step five times in a row
+  was given up with a 503. Readers only compare a version with the one
+  they read, never order it, so a version now needs only to differ from
+  the others: a step of a build, an offer, a withdrawal and a taking out
+  draw a random one, and a move of the tip makes one from the number of
+  moves. Nothing reads or writes `fleet:xver` any more, and the key is
+  left unused in Redis.
+
 ## [2.2.1] - 2026-12-11
 
 A request for a large wallet no longer waits its whole `--xpub-wait`,

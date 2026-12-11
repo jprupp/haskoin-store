@@ -44,6 +44,7 @@ module Haskoin.Store.Fleet.Pool.Decide
     entryKey,
     entryOval,
     entryMeta,
+    moveStamp,
     floorHeld,
     leavingHeld,
     takeOut,
@@ -96,7 +97,6 @@ data Keys = Keys
     -- | the recent blocks of each store, newest first
     recent :: !(K 'Hash),
     events :: !(K 'Stream),
-    xver :: !(K 'Number),
     -- | the outputs that each transaction spends, one after the other
     spends :: !(K 'Hash),
     -- | the transaction that spends each output
@@ -164,7 +164,6 @@ poolKeys p tsize =
       lease = named (p <> "fleet:lease"),
       recent = named (p <> "fleet:recent"),
       events = named (p <> "fleet:events"),
-      xver = named (p <> "fleet:xver"),
       spends = ours (p <> "pool:spends"),
       spender = ours (p <> "pool:spender"),
       body = ours (p <> "pool:body"),
@@ -221,6 +220,26 @@ entryOval k i = entryKey k (i <> ":oval")
 
 entryMeta :: Keys -> ByteString -> K 'Counts
 entryMeta k i = entryKey k (i <> ":meta")
+
+-- | The version that a move of the tip gives the entries that it changed,
+-- from the count of the moves before it: 2^61 and the count, which no
+-- other move has.
+--
+-- A version says one thing: that the entry is not what a request read
+-- before. Readers compare it and never order it (@xpub.lua@), so it need
+-- only differ from every other version of the entry. The versions of a
+-- change that is not a move are random numbers from 2^62
+-- ('Haskoin.Store.Fleet.XPub.Decide.changeStamp'), and no move is one of
+-- those.
+--
+-- The versions came from a counter in Redis that every change read and
+-- raised. So every build of an entry, and every offer of a transaction
+-- that touched one, depended on a key that every other of them wrote, and
+-- of those that ran at once all but one were refused and made again. A
+-- build of a large key, which is written in many steps, lost a step five
+-- times running and was given up.
+moveStamp :: Integer -> Integer
+moveStamp count = 2 ^ (61 :: Int) + count
 
 -- | A key of an entry of the cache, by what follows the start of the
 -- entries in its name: guarded as the keys of the pool are ('poolKeys').
@@ -296,9 +315,10 @@ tokens k o which sign = do
 -- | Put what a transaction does at addresses and to tokens in, with sign
 -- 1, or take it out, with sign -1: the lists and the summary of each
 -- address, the lists and counts of each category, and the pool's layer of
--- every cached key that has one of the addresses.
-account :: (Monad m) => Keys -> ByteString -> Word64 -> [PoolEntry] -> Integer -> Atomic m ()
-account k t at es sign = do
+-- every cached key that has one of the addresses, which is given the
+-- version.
+account :: (Monad m) => Keys -> Integer -> ByteString -> Word64 -> [PoolEntry] -> Integer -> Atomic m ()
+account k version t at es sign = do
   forM_ es $ \case
     PoolMakes o -> do
       let c = o.category
@@ -371,9 +391,7 @@ account k t at es sign = do
   -- version, so that a request that read it before reads it again
   watched <- nub . concat <$> forM touched (\a -> Set.toList <$> smembers (under k.watchers a))
   unless (null watched) $ do
-    before <- getNumber k.xver
-    incrBy k.xver 1
-    forM_ watched $ \i -> hsetNumber (entryMeta k i) "ver" (before + 1)
+    forM_ watched $ \i -> hsetNumber (entryMeta k i) "ver" version
   -- the transaction in the lists of the categories that it moves, and in
   -- the count of each address that it moves tokens of
   forM_ cats $ \c -> do
@@ -450,7 +468,7 @@ departing k t es =
         ]
     watching a asks =
       thenMembers (under k.watchers a) $ \ids ->
-        [only (askingNumber k.xver) | not (Set.null ids)] <> map (only . asks) (Set.toList ids)
+        map (only . asks) (Set.toList ids)
 
 -- | What a move of the tip over blocks asks, in the steps in which it can
 -- be named: the tip; then what is asked of each transaction that the
@@ -480,8 +498,7 @@ foreseen k saw target now light change =
         only (askingWhether k.leaving),
         only (asking k.xtip),
         thenMembers k.marked $ \ids ->
-          [only (askingNumber k.xver) | not (Set.null ids)]
-            <> [only (askingWhether (entryMeta k i)) | i <- Set.toList ids]
+          [only (askingWhether (entryMeta k i)) | i <- Set.toList ids]
       ]
         <> [ only (askingRange z MinusInf (At (fromIntegral (h - 2016))) Nothing)
            | h <- maybe [] pure change.height,
@@ -533,14 +550,14 @@ outputs k s
 
 -- | Take one transaction out, leaving what spends it: quietly if a block
 -- confirmed it, which is no event of the mempool.
-remove :: (Monad m) => Keys -> Bool -> ByteString -> Atomic m ()
-remove k quiet t =
+remove :: (Monad m) => Keys -> Integer -> Bool -> ByteString -> Atomic m ()
+remove k version quiet t =
   hget k.spends t >>= \case
     Nothing -> return ()
     Just inputs -> do
       unless quiet (emit k "d" t)
       (at, es) <- maybe (0, []) kept <$> hget k.entries t
-      account k t at es (-1)
+      account k version t at es (-1)
       hdel k.entries t
       zrem k.time t
       zrem k.ids t
@@ -551,8 +568,8 @@ remove k quiet t =
       hdel k.body t
 
 -- | Put a transaction in.
-insert :: (Monad m) => Keys -> PoolTx -> Atomic m ()
-insert k tx = do
+insert :: (Monad m) => Keys -> Integer -> PoolTx -> Atomic m ()
+insert k version tx = do
   let t = tx.txid
   hset k.spends t (B.concat tx.inputs)
   hset k.body t tx.body
@@ -562,7 +579,7 @@ insert k tx = do
   hset k.entries t (keep tx.time tx.entries)
   zadd k.time (fromIntegral tx.time) t
   zadd k.ids 0 t
-  account k t tx.time tx.entries 1
+  account k version t tx.time tx.entries 1
   emit k "t" t
 
 -- | Whether a store has the floor: it began a move of the tip
@@ -619,9 +636,11 @@ leavingHeld k = exists k.leaving
 -- Redis, which answers nobody else meanwhile. The move now marks them,
 -- which is one write for each, and the tip is at the new block. They
 -- leave here, a few at a time, in the same way and to the same end, and
--- a request that would read one of them takes it out first.
-takeOut :: (Monad m) => Keys -> [ByteString] -> Atomic m Int
-takeOut k ts = do
+-- a request that would read one of them takes it out first. The version
+-- is given to the cached keys that watch an address of what leaves, as in
+-- 'offer'.
+takeOut :: (Monad m) => Keys -> Integer -> [ByteString] -> Atomic m Int
+takeOut k version ts = do
   -- the one decision that is made among marked transactions
   unguarded
   ready <- ahead [thenField k.leaving t (maybe [] (going t)) | t <- ts]
@@ -637,39 +656,43 @@ takeOut k ts = do
         Nothing -> return False
         Just by -> do
           if B.null by
-            then remove k True t
-            else remove k False t >> replaced k t by
+            then remove k version True t
+            else remove k version False t >> replaced k t by
           hdel k.leaving t
           return True
 
 -- | Withdraw transactions and all that spends them: those that left. None
--- while a store is moving the tip.
-withdraw :: (Monad m) => Keys -> [ByteString] -> Atomic m [ByteString]
-withdraw k from = do
+-- while a store is moving the tip. The version is given to the cached keys
+-- that watch an address of what leaves, as in 'offer'.
+withdraw :: (Monad m) => Keys -> Integer -> [ByteString] -> Atomic m [ByteString]
+withdraw k version from = do
   held <- floorHeld k
   busy <- leavingHeld k
-  if held || busy then return [] else withdrawn k from
+  if held || busy then return [] else withdrawn k version from
 
 -- | 'withdraw' whoever has the floor: for the move of the tip itself.
-withdrawn :: (Monad m) => Keys -> [ByteString] -> Atomic m [ByteString]
-withdrawn k from = do
+withdrawn :: (Monad m) => Keys -> Integer -> [ByteString] -> Atomic m [ByteString]
+withdrawn k version from = do
   order <- descendants k from
-  forM_ order (remove k False)
+  forM_ order (remove k version False)
   return order
 
 -- | Withdraw what has been in the pool since before a time, so many at
 -- most, chosen here and withdrawn in the same step. Chosen by the caller
 -- in a step before, a transaction could leave and come back in between
--- with a new time, and be withdrawn for the time that it had.
-expire :: (Monad m) => Keys -> Integer -> Int -> Atomic m [ByteString]
-expire k before most = do
+-- with a new time, and be withdrawn for the time that it had. The version
+-- is that of 'withdraw'.
+expire :: (Monad m) => Keys -> Integer -> Integer -> Int -> Atomic m [ByteString]
+expire k version before most = do
   old <- zrangeByScore k.time (At 0) (At (fromIntegral before)) (Just most)
-  withdraw k (map fst old)
+  withdraw k version (map fst old)
 
--- | Offer a transaction, which the store checked against a tip: the tip
--- that it saw or nothing, whether each output that the transaction spends
--- is unspent at that tip, the transactions that it replaces, and the
--- transaction.
+-- | Offer a transaction, which the store checked against a tip: the version
+-- that it gives to the cached keys that watch an address of the
+-- transaction ('Haskoin.Store.Fleet.XPub.Decide.changeStamp', drawn once
+-- for the offer), the tip that it saw or nothing, whether each output
+-- that the transaction spends is unspent at that tip, the transactions
+-- that it replaces, and the transaction.
 --
 -- It is taken if no other of the pool spends what it spends, and each
 -- output that it spends is made by a transaction of the pool or unspent
@@ -679,8 +702,8 @@ expire k before most = do
 -- It is 'Late' while a store is moving the tip ('floorHeld'), as it is
 -- when the tip is no longer the one that the store saw: the store offers
 -- it again.
-offer :: (Monad m) => Keys -> Maybe ByteString -> [Bool] -> [ByteString] -> PoolTx -> Atomic m Offered
-offer k saw unspent replaces tx = do
+offer :: (Monad m) => Keys -> Integer -> Maybe ByteString -> [Bool] -> [ByteString] -> PoolTx -> Atomic m Offered
+offer k version saw unspent replaces tx = do
   prefetch (likely k tx <> map (askingWhetherField k.spends) replaces)
   at <- get k.tip
   held <- floorHeld k
@@ -704,8 +727,8 @@ offer k saw unspent replaces tx = do
               if not (null orphans)
                 then return (Orphan orphans)
                 else do
-                  forM_ leaving (remove k False)
-                  insert k tx
+                  forM_ leaving (remove k version False)
+                  insert k version tx
                   return Taken
 
 -- | What the offer of a transaction asks when the transaction is taken
@@ -726,7 +749,6 @@ likely k tx =
       | o <- tx.inputs
       ]
     <> concatMap entry tx.entries
-    <> [askingNumber k.xver]
   where
     t = tx.txid
     entry = \case
@@ -862,12 +884,12 @@ advance k saw target given bsize how path token = do
                   case how of
                     AloneNotKnowing caller
                       | live /= [caller] -> return Raced
-                      | otherwise -> emptied at after
-                    TooLong -> emptied at after
+                      | otherwise -> emptied count at after
+                    TooLong -> emptied count at after
                     Changing change
-                      | plain change -> floored (marked change before after)
-                      | otherwise -> floored (changed change before after)
-                    AtOnce change -> floored (changed change before after)
+                      | plain change -> floored (marked count change before after)
+                      | otherwise -> floored (changed count change before after)
+                    AtOnce change -> floored (changed count change before after)
     -- A move over blocks is for the store that began the move of the
     -- cache, and waits for what the move before it left in the pool.
     floored go = do
@@ -886,37 +908,35 @@ advance k saw target given bsize how path token = do
     -- the cache of extended public keys at the new place of the tip: its
     -- entries gone if the pool is, or if it was not at the place before;
     -- and otherwise every entry that the move marked with a new version
-    settle emptying before after = do
+    settle count emptying before after = do
       place <- get k.xtip
       if emptying || maybe False (/= before) place
         then wipe (k.prefix <> "fx:")
         else do
           ids <- Set.toList <$> smembers k.marked
           unless (null ids) $ do
-            version <- getNumber k.xver
-            incrBy k.xver 1
             forM_ ids $ \i -> do
               there <- exists (entryMeta k i)
-              when there (hsetNumber (entryMeta k i) "ver" (version + 1))
+              when there (hsetNumber (entryMeta k i) "ver" (moveStamp count))
           del k.marked
           del k.moving
           del k.beat
       set k.xtip after
     -- the pool starts again, and a counter tells the stores to fill it
     -- again; the first tip of a fleet empties nothing.
-    emptied at after = do
+    emptied count at after = do
       -- with its marks: nothing of the pool is left for them to guard
       unguarded
       wipe (k.prefix <> "pool:")
       unless (B.null at) (incrBy k.restarts 1)
-      settle True "" after
+      settle count True "" after
       set k.tip target
       incrBy k.moves 1
       emit k "b" target
       return (MovedTo target)
     -- The move over new blocks alone, with what leaves the pool only
     -- marked: 'takeOut' takes it out, a few transactions at a time.
-    marked change before after = do
+    marked count change before after = do
       let confirming = Set.fromList change.confirmed
       forM_ change.confirmed $ \t -> do
         ours <- member k t
@@ -957,12 +977,12 @@ advance k saw target given bsize how path token = do
           forM_ value $ \v -> srem (under k.lostby (B.take k.tsize v)) t
           hdel k.lost t
           zrem k.lostat t
-      settle False before after
+      settle count False before after
       set k.tip target
       incrBy k.moves 1
       forM_ (if null path then [target] else path) (emit k "b")
       return (MovedTo target)
-    changed change before after = do
+    changed count change before after = do
       -- the abandoned blocks: what can come back does, and what spends the
       -- same in the pool gives way. What a transaction that comes back
       -- replaced is not replaced any more.
@@ -972,8 +992,8 @@ advance k saw target given bsize how path token = do
         ours <- member k tx.txid
         unless ours $ do
           rivals <- forM tx.inputs (hget k.spender)
-          _ <- withdrawn k [s | Just s <- rivals]
-          insert k tx
+          _ <- withdrawn k (moveStamp count) [s | Just s <- rivals]
+          insert k (moveStamp count) tx
       -- what the store has as replaced of the abandoned blocks waits for
       -- the transaction that replaced it
       forM_ (concatMap (pieces (2 * k.tsize + 4)) change.lost) $ \item -> do
@@ -985,9 +1005,9 @@ advance k saw target given bsize how path token = do
         zadd k.lostat (heightOf k value) t
       -- what spends from those that are gone for good leaves
       orphaned <- concat <$> forM change.gone (fmap Set.toList . smembers . under k.kids)
-      _ <- withdrawn k orphaned
+      _ <- withdrawn k (moveStamp count) orphaned
       -- the new blocks: what they confirm leaves alone
-      forM_ change.confirmed (remove k True)
+      forM_ change.confirmed (remove k (moveStamp count) True)
       -- what waited for a transaction that they confirm was replaced
       forM_ change.confirmed $ \t -> do
         waiting <- smembers (under k.lostby t)
@@ -1003,7 +1023,7 @@ advance k saw target given bsize how path token = do
         let (o, by) = B.splitAt (k.tsize + 4) item
         s <- hget k.spender o
         forM_ s $ \rival -> do
-          left <- withdrawn k [rival]
+          left <- withdrawn k (moveStamp count) [rival]
           forM_ left (\t -> replaced k t by)
       -- forget what was replaced, or waits, 2016 blocks before the block
       -- of the tip
@@ -1017,7 +1037,7 @@ advance k saw target given bsize how path token = do
           forM_ value $ \v -> srem (under k.lostby (B.take k.tsize v)) t
           hdel k.lost t
           zrem k.lostat t
-      settle False before after
+      settle count False before after
       set k.tip target
       incrBy k.moves 1
       -- the blocks that the tip moved through, oldest first, if the store

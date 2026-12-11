@@ -21,7 +21,7 @@ import Data.Maybe (fromMaybe)
 import Data.Sequence qualified as Seq
 import Data.Serialize (encode)
 import Data.Set qualified as Set
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
 import Haskoin.Store.Fleet.Atomic
   ( Atomic,
@@ -60,6 +60,15 @@ spec = do
     modifyMaxSuccess (const 2000) $
       prop "has answers changed by them when no store has the floor" $
         \earlier during confirmed -> expectFailure (undisturbed Free earlier during confirmed)
+  describe "a build of a cached key, in the model of Redis" $ do
+    it "has no answer changed by the builds of other keys, nor by one that grows another entry" $
+      [(n, changed) | n <- [1 .. 8], let changed = raced n, not (null changed)] `shouldSatisfy` null
+    it "has an answer changed by a build of its own key" $
+      racedByItself `shouldNotSatisfy` null
+    it "has no answer changed by the offer of a transaction at an address of another key" $
+      offeredAt 0 `shouldSatisfy` null
+    it "has an answer changed by the offer of a transaction at an address that it adds" $
+      offeredAt 7 `shouldNotSatisfy` null
   -- The move that only marks what leaves the pool, against the one that
   -- takes it out in its own step: in the model, where thousands of
   -- histories take a minute, and with the others trying to write between
@@ -132,6 +141,7 @@ spec = do
                       "key1"
                       (0, 0)
                       1
+                      stamp
                       [X.Addition {address = "addr3", path = "\0\0\0\0\0", balance = "", txs = [], outs = []}]
               forM_ txs $ \tx -> poolOffer conn keys 4 Nothing tx [True] [] `shouldReturn` Taken
               when related $ do
@@ -165,13 +175,58 @@ spec = do
             marked <- fresh
             out' <- fresh
             foldM_ (reading conn marked out') (Nothing, 0) (steps :: [PoolStep])
+      -- The functions that carry a decision out in Redis draw the version
+      -- of their changes by chance, so what they wrote cannot be compared
+      -- with what another wrote, only with what was there before: the
+      -- entry at a changed address has a version that it never had, and
+      -- the entry at another has the one that it had. (The other specs
+      -- give the decisions a version, and compare it as it is.)
+      it "gives the entry at a changed address a new version, and the others the one they had" $ \(conn, fresh) -> do
+        keys <- fresh
+        let named c = C.pack ("key" <> show c)
+            building :: (Monad m) => Word32 -> Atomic m X.Step
+            building c =
+              X.build
+                (X.cacheKeys keys.prefix)
+                ""
+                (named c)
+                (0, 0)
+                1
+                stamp
+                [X.Addition {address = address c, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}]
+            versionOf c =
+              either (error . show) id
+                <$> Redis.runRedis conn (Redis.hget (keys.prefix <> "fx:e:" <> named c <> ":meta") "ver")
+            touching = (txOf 1 []) {entries = [PoolTouches (address 0)]}
+            changes =
+              [ poolOffer conn keys 4 Nothing touching [] [] `shouldReturn` Taken,
+                poolWithdraw conn keys 4 [touching.txid] `shouldReturn` [touching.txid],
+                poolOffer conn keys 4 Nothing touching [] [] `shouldReturn` Taken,
+                poolExpire conn keys 4 (toInteger (timeOf 1) + 1) 10 `shouldReturn` [touching.txid]
+              ]
+        forM_ [0, 1] $ \c -> transact conn 1 (building c) `shouldReturn` Just X.StepAdded
+        other <- versionOf 1
+        other `shouldBe` Just (C.pack (show stamp))
+        let step seen change = do
+              change
+              watched' <- versionOf 0
+              watched' `shouldSatisfy` (`notElem` seen)
+              versionOf 1 `shouldReturn` other
+              return (watched' : seen)
+        foldM_ step [Just (C.pack (show stamp))] changes
       modifyMaxSuccess (const 300) $
         it "is decided in Haskell as the script decides it, state by state" $ \(conn, fresh) ->
           property $ \steps -> ioProperty $ do
             lua <- fresh
             ours <- fresh
             forM_ [lua, ours] (watched conn)
-            foldM_ (both conn lua ours) ([], [], Nothing, 0) (steps :: [PoolStep])
+            -- each step has a version of its own, the same for the script
+            -- and for the decision
+            let version i = X.changeStamp (4 * (1000 + i))
+            foldM_
+              (\walk (i, step) -> both conn lua ours (version i) walk step)
+              ([], [], Nothing, 0)
+              (zip [0 ..] (steps :: [PoolStep]))
 
 -- | A move of the tip that is carried out twelve seconds after it was
 -- decided, as that of a full block is on a slow machine, while
@@ -338,17 +393,93 @@ undisturbed how earlier during confirmed =
     others at step = case step of
       Give t inputs replaced ->
         let outs = [(out a i, ok) | (a, i, ok) <- nubOrdOn (\(a, i, _) -> (a, i)) inputs, a < t]
-         in decided at (D.offer k Nothing (map snd outs) (map block replaced) (txOf t (map fst outs)))
-      Take ts -> decided at (D.withdraw k (map block ts))
+         in decided at (D.offer k stamp Nothing (map snd outs) (map block replaced) (txOf t (map fst outs)))
+      Take ts -> decided at (D.withdraw k stamp (map block ts))
       Go back dead done _ ->
-        decided at (D.expire k (toInteger (timeOf (sum dead))) (length done + 1))
+        decided at (D.expire k stamp (toInteger (timeOf (sum dead))) (length done + 1))
           . decided at (X.evict kx (length done))
           . decided at (X.drop kx "x1")
-          . decided at (X.build kx "" "x3" (0, 0) 1 [added (sum dead)])
+          . decided at (X.build kx "" "x3" (0, 0) 1 stamp [added (sum dead)])
           . decided at (X.begin kx "other" "")
-          . decided at (X.piece kx "other" "" [X.Piece (address (fromIntegral (length back))) "" [] [] [] []])
+          . decided at (X.piece kx "other" "" stamp [X.Piece (address (fromIntegral (length back))) "" [] [] [] []])
           . decided at (X.abort kx "other")
     added a = X.Addition {address = address a, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}
+
+-- | A version for the changes of the tests, which compare it as whether
+-- there is one.
+stamp :: Integer
+stamp = X.changeStamp 1000
+
+-- | The answers of a build of one key that the builds of so many other
+-- keys change, each of those written in two steps: none. The builds of a
+-- store run at once, and so do those of the stores of a fleet; one whose
+-- answers the others changed was refused and made again, and the builds
+-- of large keys, of many steps, were given up
+-- ('Haskoin.Store.Fleet.Pool.Decide.moveStamp').
+--
+-- The cache has an entry before, so that it is at its place: the first
+-- build of an empty cache writes the place, which the others ask about.
+raced :: Int -> [String]
+raced n = buildChanged (foldl (flip other) cacheBegun [1 .. n])
+  where
+    other c =
+      modelled (buildOf (keyOf c) (1, 0) (2000 + fromIntegral c) (500 + fromIntegral c))
+        . modelled (buildOf (keyOf c) (0, 0) (1000 + fromIntegral c) (100 + fromIntegral c))
+    keyOf c = C.pack ("other" <> show c)
+
+-- | The same for a build of the same key: its answers do change, so that
+-- 'raced' is known to see a race.
+racedByItself :: [String]
+racedByItself = buildChanged (modelled (buildOf "mine" (0, 0) 7 50) cacheBegun)
+
+-- | The same for the offer of a transaction that touches an address: of
+-- the entry that the cache has, which the build does not read, and of an
+-- address that the build adds (the number of the address, 7), whose
+-- transactions in the pool it reads.
+offeredAt :: Word32 -> [String]
+offeredAt a = buildChanged (modelled (D.offer (D.poolKeys "" 4) stamp Nothing [] [] tx) cacheBegun)
+  where
+    tx = (txOf 1 []) {entries = [PoolTouches (C.pack ("addr" <> show a))]}
+
+-- | The answers of the first build of the key @mine@, which adds the
+-- address @addr7@ ('buildOf'), decided in a cache that has one entry,
+-- that are others in a later state of it.
+buildChanged :: Db -> [String]
+buildChanged later =
+  case runIdentity (runAtomic inModel (buildOf "mine" (0, 0) 1 7)) of
+    Stuck why -> ["stuck: " <> show why]
+    Decided _ depends _ _ -> [show q | (q, a) <- depends, answer later q /= a]
+  where
+    inModel = Backend {fetch = return . map (answer cacheBegun), time = return 5000}
+
+-- | A cache with one entry, of a key that no other build is for, with the
+-- tip that a build is for and the address @addr0@.
+cacheBegun :: Db
+cacheBegun = modelled (buildOf "first" (0, 0) 0 0) emptyDb
+
+-- | A decision carried out in the model of Redis.
+modelled :: (forall m. (Monad m) => Atomic m a) -> Db -> Db
+modelled decision db = either (error . show) snd (runPure 5000 decision db)
+
+-- | A step of the build of a key that has so many addresses, with random
+-- bits for its version, which adds the address of a number.
+buildOf :: (Monad m) => ByteString -> (Integer, Integer) -> Word64 -> Word32 -> Atomic m X.Step
+buildOf i expected bits a =
+  X.build
+    (X.cacheKeys "")
+    ""
+    i
+    expected
+    1
+    (X.changeStamp bits)
+    [ X.Addition
+        { address = C.pack ("addr" <> show a),
+          path = "\0\0\0\0\0",
+          balance = "",
+          txs = [(block a, 1)],
+          outs = [(out a 0, 1, "1000", "s")]
+        }
+    ]
 
 -- | A pool, and a move of the tip over a block that confirms some
 -- transactions and spends some outputs, made twice: taking everything out
@@ -413,7 +544,7 @@ marking earlier during confirmed used order =
     -- the others try first, and change nothing; then some are taken out
     step (db, ok) (piece, other) =
       let tried = maybe db (\o -> others (Just target) o db) other
-       in (decided (D.takeOut k piece) tried, ok && (null (leaving db) || tried == db))
+       in (decided (D.takeOut k stamp piece) tried, ok && (null (leaving db) || tried == db))
     decided :: (forall m. (Monad m) => Atomic m a) -> Db -> Db
     decided decision db = either (error . show) snd (runPure now decision db)
     -- what the others decide, each with the tip as it is, so that what
@@ -425,17 +556,17 @@ marking earlier during confirmed used order =
         at seen = \case
           Give t inputs replaced ->
             let outs = [(out a i, ok) | (a, i, ok) <- nubOrdOn (\(a, i, _) -> (a, i)) inputs, a < t]
-             in decided (D.offer k tip (map snd outs) (map block replaced) (txOf t (map fst outs)))
-          Take ts -> decided (D.withdraw k (map block ts))
+             in decided (D.offer k stamp tip (map snd outs) (map block replaced) (txOf t (map fst outs)))
+          Take ts -> decided (D.withdraw k stamp (map block ts))
           Go _ dead done _ ->
-            decided (D.expire k (toInteger (timeOf (sum dead))) (length done + 1))
+            decided (D.expire k stamp (toInteger (timeOf (sum dead))) (length done + 1))
               . decided (X.evict kx (length done))
               . decided (X.drop kx "x1")
-              . decided (X.build kx seen "x3" (0, 0) 1 [added (sum dead)])
+              . decided (X.build kx seen "x3" (0, 0) 1 stamp [added (sum dead)])
               -- a move of the cache that begins, writes a piece and is given
               -- up: nothing of it while a transaction is marked
               . decided (X.abort kx "other")
-              . decided (X.piece kx "other" seen [X.Piece (address (sum dead)) "" [] [] [] []])
+              . decided (X.piece kx "other" seen stamp [X.Piece (address (sum dead)) "" [] [] [] []])
               . decided (X.begin kx "other" seen)
     added a = X.Addition {address = address a, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}
     -- Redis with the events in no order, and with the version of an
@@ -535,6 +666,7 @@ crowded conn keys = do
         (C.pack ("key" <> show c))
         (0, 0)
         1
+        stamp
         [X.Addition {address = addr c, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}]
 
 -- | All that Redis has under a prefix: each key with what it holds.
@@ -564,8 +696,8 @@ watched conn (keys :: FleetKeys) = do
 -- carry a step out by the script under one prefix and by the decision
 -- in Haskell under another, and compare what each said and all that
 -- Redis has under each
-both :: Redis.Connection -> FleetKeys -> FleetKeys -> Walk -> PoolStep -> IO Walk
-both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = do
+both :: Redis.Connection -> FleetKeys -> FleetKeys -> Integer -> Walk -> PoolStep -> IO Walk
+both conn (lua :: FleetKeys) (ours :: FleetKeys) version (there0, here0, tip, n) step = do
   let k = D.poolKeys ours.prefix 4
       go :: Redis.Redis (Either Redis.Reply a) -> IO ()
       go f = Redis.runRedis conn f >>= either (error . show) (const (return ()))
@@ -574,13 +706,13 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
     Give t inputs replaced -> do
       let outs = [(out a i, ok) | (a, i, ok) <- nubOrdOn (\(a, i, _) -> (a, i)) inputs, a < t]
           tx = txOf t (map fst outs)
-      expected <- luaOffer conn lua 4 tip tx (map snd outs) (map block replaced)
-      got <- transact conn 1 (D.offer k tip (map snd outs) (map block replaced) tx)
+      expected <- luaOffer conn lua 4 version tip tx (map snd outs) (map block replaced)
+      got <- transact conn 1 (D.offer k version tip (map snd outs) (map block replaced) tx)
       fmap sorted got `shouldBe` Just (sorted expected)
       return (tip, n)
     Take ts -> do
-      expected <- luaWithdraw conn lua 4 (map block ts)
-      got <- transact conn 1 (D.withdraw k (map block ts))
+      expected <- luaWithdraw conn lua 4 version (map block ts)
+      got <- transact conn 1 (D.withdraw k version (map block ts))
       fmap Set.fromList got `shouldBe` Just (Set.fromList expected)
       return (tip, n)
     -- the tip moves, as in the steps of the model above, in each of
@@ -631,25 +763,31 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
       -- nothing else is put in or taken out.
       marked <- either (error . show) id <$> Redis.runRedis conn (Redis.hkeys (ours.prefix <> "pool:leaving"))
       unless (null marked) $ do
-        transact conn 1 (D.offer k (Just target) [] [] (txOf 4000 [])) `shouldReturn` Just Late
-        transact conn 1 (D.withdraw k marked) `shouldReturn` Just []
+        transact conn 1 (D.offer k version (Just target) [] [] (txOf 4000 [])) `shouldReturn` Just Late
+        transact conn 1 (D.withdraw k version marked) `shouldReturn` Just []
         let order = if even n then marked else reverse marked
             size = 1 + fromIntegral (n `mod` 3)
             pieces xs = case splitAt size xs of
               (a, []) -> [a]
               (a, rest) -> a : pieces rest
-        counts <- forM (pieces order) (\piece -> transact conn 1 (D.takeOut k piece))
+        counts <- forM (pieces order) (\piece -> transact conn 1 (D.takeOut k version piece))
         fmap sum (sequence counts) `shouldBe` Just (length marked)
         -- and taking them out again takes nothing
-        transact conn 1 (D.takeOut k marked) `shouldReturn` Just 0
+        transact conn 1 (D.takeOut k version marked) `shouldReturn` Just 0
       let cutoff = toInteger (timeOf (sum dead))
           most = length done + 1
-      expected <- luaExpire conn lua 4 cutoff most
-      got <- transact conn 1 (D.expire k cutoff most)
+      expected <- luaExpire conn lua 4 version cutoff most
+      got <- transact conn 1 (D.expire k version cutoff most)
       fmap Set.fromList got `shouldBe` Just (Set.fromList expected)
       return (if moved == MovedTo target then Just target else tip, n + 1)
   there <- everything conn lua.prefix
   here <- everything conn ours.prefix
+  -- What the script and the decisions wrote is the same, each entry of
+  -- the cache having a new version or the one it had in both. The numbers
+  -- are not compared: after a move of the tip that marks what leaves the
+  -- pool, the script has taken it out in the move, at the version of the
+  -- move, and the decisions take it out after, at that of the step, and
+  -- an entry keeps that version through the steps that do not touch it
   versions here0 here `shouldBe` versions there0 there
   return (there, here, tip', n')
 
@@ -685,10 +823,10 @@ reading conn (marked :: FleetKeys) (settled :: FleetKeys) (tip, n) step = do
     Give t inputs replaced -> do
       let spent = [(out a i, ok) | (a, i, ok) <- nubOrdOn (\(a, i, _) -> (a, i)) inputs, a < t]
           tx = txOf t (map fst spent)
-      each $ \_ k -> void (transact conn 1 (D.offer k tip (map snd spent) (map block replaced) tx))
+      each $ \_ k -> void (transact conn 1 (D.offer k stamp tip (map snd spent) (map block replaced) tx))
       return (tip, n)
     Take ts -> do
-      each $ \_ k -> void (transact conn 1 (D.withdraw k (map block ts)))
+      each $ \_ k -> void (transact conn 1 (D.withdraw k stamp (map block ts)))
       return (tip, n)
     Go back dead done used -> do
       let target = block (1000 + n)
@@ -728,9 +866,9 @@ reading conn (marked :: FleetKeys) (settled :: FleetKeys) (tip, n) step = do
 
 -- the version of an entry of the cache as whether it is new since the
 -- step before. Every change to an address gives the entries that have
--- it a new version, the next number: when transactions that spend from
--- the same one leave together, in no order, which entry ends with the
--- highest number is no rule, and that each has a new one is
+-- it a new version: when transactions that spend from the same one
+-- leave together, in no order, which entry ends with which version is
+-- no rule, and that each has a new one is
 versions :: Dump -> Dump -> Dump
 versions earlier now =
   [ if "fx:e:" `B.isPrefixOf` key && ":meta" `B.isSuffixOf` key

@@ -37,7 +37,13 @@ spec = do
           property $ \steps -> ioProperty $ do
             lua <- fresh
             ours <- fresh
-            foldM_ (both conn lua ours) (Nothing, Nothing, 0) (steps :: [CacheStep])
+            -- each step has a version of its own, the same for the script
+            -- and for the decision
+            let version i = X.changeStamp (4 * (1000 + i))
+            foldM_
+              (\walk (i, step) -> both conn lua ours (version i) walk step)
+              (Nothing, Nothing, 0)
+              (zip [0 ..] (steps :: [CacheStep]))
 
 -- | Where a sequence of steps is: the fleet tip, the token of the move of
 -- the cache that began last, and how many times the tip was moved.
@@ -102,12 +108,12 @@ instance Arbitrary CacheStep where
 
 -- | Carry a step out by the script under one prefix and by the decisions
 -- under another, and compare what each said and all that Redis has.
-both :: Redis.Connection -> FleetKeys -> FleetKeys -> Walk -> CacheStep -> IO Walk
-both conn lua ours (tip, under, n) (Astray step) = do
+both :: Redis.Connection -> FleetKeys -> FleetKeys -> Integer -> Walk -> CacheStep -> IO Walk
+both conn lua ours version (tip, under, n) (Astray step) = do
   -- a tip that no step moves to
-  (_, under', n') <- both conn lua ours (Just "away", under, n) step
+  (_, under', n') <- both conn lua ours version (Just "away", under, n) step
   return (tip, under', n')
-both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
+both conn (lua :: FleetKeys) (ours :: FleetKeys) version (tip, under, n) step = do
   let k = X.cacheKeys ours.prefix
       seen = maybe "" id tip
       token b = if b then "one" else "two"
@@ -130,8 +136,9 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
                 }
             | (a, second, txs, outs) <- nubOrdOn (\(a, _, _, _) -> a) as
             ]
-      expectedStep <- luaBuild conn lua seen (name i) expected cost additions
-      transact conn 1 (X.build k seen (name i) expected cost additions) `shouldReturn` Just expectedStep
+      expectedStep <- luaBuild conn lua seen (name i) expected cost version additions
+      transact conn 1 (X.build k seen (name i) expected cost version additions)
+        `shouldReturn` Just expectedStep
       return (tip, under, n)
     Begin b -> do
       began <- luaBegin conn lua (token b) seen
@@ -149,8 +156,8 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
                 }
             | (a, old, new, gone, unspent) <- nubOrdOn (\(a, _, _, _, _) -> a) as
             ]
-      written <- luaPiece conn lua (token b) seen pieces
-      transact conn 1 (X.piece k (token b) seen pieces) `shouldReturn` Just written
+      written <- luaPiece conn lua (token b) seen version pieces
+      transact conn 1 (X.piece k (token b) seen version pieces) `shouldReturn` Just written
       return (tip, under, n)
     Abort b -> do
       luaAbort conn lua (token b)
@@ -186,10 +193,16 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
           evicted <- luaEvict conn lua most
           transact conn 1 (X.evict k most) `shouldReturn` Just evicted
       return (tip, under, n)
-    -- the pool under both is kept by the same decisions
+    -- the pool under both is kept by the same decisions, at the same
+    -- version, so that what the offer stamps on the entries that it
+    -- touches is compared as it is (the functions of Redis that draw their
+    -- own versions are not used here: nothing of what they wrote could be
+    -- compared with what another wrote)
     Offer t inputs -> do
       let outs = [out a i | (a, i) <- nubOrd inputs, a < t]
-      results <- mapM (\keys -> poolOffer conn keys 4 tip (txOf t outs) (map (const True) outs) []) [lua, ours]
+          offer keys =
+            transact conn 1 (P.offer (P.poolKeys keys.prefix 4) version tip (map (const True) outs) [] (txOf t outs))
+      results <- mapM offer [lua, ours]
       results `shouldSatisfy` \case
         [a, b] -> a == b
         _ -> False
