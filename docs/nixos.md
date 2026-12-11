@@ -218,8 +218,9 @@ sudo rm -rf /var/lib/haskoin-store/btc
 
 ## Other Linux with Nix: nix/services
 
-On a Linux that is not NixOS, with Nix installed (as the installers of
-Nix put it, with its daemon) and systemd, `nix/services` in a checkout
+On a Linux that is not NixOS, with Nix installed with its daemon (on
+Ubuntu by the installer of nixos.org, on Fedora by its packages `nix` and
+`nix-daemon`; [installing.md](installing.md), "With Nix") and systemd, `nix/services` in a checkout
 of the release installs the same services:
 
 ```sh
@@ -230,7 +231,7 @@ sudo nix/services install --redis-url redis://10.0.0.5:6379 --node-rpc http://10
 sudo nix/services install --full bch              # back to all three
 sudo nix/services status
 sudo nix/services upgrade --flake github:jprupp/haskoin-store/v3.0.1
-sudo nix/services uninstall btc                  # --data deletes /var/lib/haskoin-store/btc too
+sudo nix/services uninstall btc                  # --data deletes /var/lib/haskoin-store/btc, even later
 ```
 
 What it does:
@@ -241,6 +242,11 @@ What it does:
   project's binary cache unless `--no-cache`. It runs as root, whom the
   daemon trusts, so the cache always works. The flake is the checkout
   that holds the script, or `--flake REF`.
+- **SELinux.** Where it is on (Fedora), everything under `/nix` has no
+  label of its own, and systemd may not run it. After each build the
+  script labels the profile's programs as those of `/usr` are (`bin_t`,
+  `lib_t`, `usr_t`). A full relabel of the machine undoes it: run
+  `nix/services upgrade` after one.
 - **The units.** It copies the units of each network named, for its
   layout, into `/etc/systemd/system`; they name the programs through the
   profile. It writes the user `haskoin-store` (`/etc/sysusers.d`) and the

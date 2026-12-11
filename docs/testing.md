@@ -468,6 +468,7 @@ the column says otherwise.
 | `fleet-pod` | The toy fleet of [examples/fleet-pod](../examples/fleet-pod/README.md) on regtest, on this machine ([below](#fleet-pod-the-toy-fleet)) | 107 s, the store built |
 | `fleet-vm` | [fleet.md](fleet.md), case 2: one node shared by two stores on two machines ([below](#fleet-vm-one-node-shared-by-two-machines)) | 5 min 25 s, the store built |
 | `pod-cache ubuntu` | A first install of the pod from a binary cache builds nothing that the cache holds; a cache that does not answer leaves the build to go on from source (also `fedora`, `debian`; [below](#pod-cache-the-binary-cache)) | not measured as a whole (the script estimates 25 min); the cache written in 25 s, the first install from it 110 s ([containers.md](containers.md), "The binary cache") |
+| `nix-services-vm ubuntu`, `fedora` | `nix/services` on a Linux that is not NixOS: Nix installed as [installing.md](installing.md) says, the services of bchreg from a binary cache of the host, a reboot, an upgrade, the store alone beside them, uninstall ([below](#nix-services-vm-the-services-on-another-linux)) | 8 min 59 s, 7 min 39 s (11 December) |
 | `nixos-native` | The NixOS module of the flake: the store, its node and Valkey as services, in a machine of NixOS 26.11 ([below](#nixos-native-the-services-on-nixos)) | 1 min 6 s, the store built |
 | `nixos-pod` | The NixOS module of the pod, `nixosModules.pod`, in a machine of NixOS 26.11 ([below](#nixos-pod-the-pod-on-nixos)) | 1 min 19 s, the store built |
 | `repo-sign` | `packaging/repo` alone, on packages of a few bytes made in containers, with a throwaway key: the key refused without `--other-key`; a repository made of the packages of one target alone, without those of Fedora; the indexes and `install.sh` signed, each signature verified against the key's public half alone, refused after one byte of the script changed and by the published key; a script not stamped refused; a node package built again with other bytes left as published, a store package with other bytes refused ([packaging.md](packaging.md), "Publishing the script") | 1 min 58 s to 2 min 3 s |
@@ -496,6 +497,8 @@ above is several hours, most of it first builds in fresh machines.
   first build ran out of memory while it compiled both nodes at once:
   give `--max-jobs 1` there.
 
+`nix-services-vm` takes `--keep`, `--cache`, `--cpus` (default 4) and
+`--memory` (default 6 GB); nothing is compiled in its machine.
 `nixos-pod` takes `--keep`, `--cache` and `--max-jobs`; its machine is
 its own, 4 processors and 4 GB. The package tests use what
 `packaging/build` left in its work folder (`--work`, default
@@ -739,7 +742,67 @@ specialisations, to switch to. In order:
    assertions of both; with two different networks it passes them.
 
 Not tested by it: `nix/services` on another Linux, which installs the
-same units from the package `haskoin-services`.
+same units from the package `haskoin-services`; `nix-services-vm` below
+does.
+
+### nix-services-vm: the services on another Linux
+
+`nix/services` ([installing.md](installing.md), "With Nix") in a fresh
+machine of Ubuntu 26.04 or Fedora 45 (SELinux enforcing), from the cloud
+image to a deleted disk (`scripts/release-tests.d/nix_services_vm.py`).
+The user `tester` types the commands in a copy of HEAD made with `git
+archive`. In order:
+
+1. **A cache of the host.** The host's Nix builds the flake's package
+   `haskoin-services` from the same files as the machine's copy, so the
+   store paths are the same, and copies it, with the Haskell libraries
+   that the flake compiles while it evaluates, into a binary cache signed
+   with a key made for the run (written into a file of the run's folder,
+   never printed). Python's `http.server` serves it on the host's
+   `127.0.0.1`, which the machine reaches at `10.0.2.2`.
+2. **Nix**, as [installing.md](installing.md) says: on Ubuntu the
+   installer of nixos.org with its daemon; on Fedora the packages `nix`
+   and `nix-daemon`. The run's cache is added to `/etc/nix/nix.conf`.
+3. **`sudo nix/services install bchreg`** builds nothing big: every line
+   `building '...drv'` is read, and none may name GHC, the store, a node,
+   RocksDB, secp256k1 or Valkey. The `.nix` files that cabal2nix writes
+   while the flake is evaluated are built in the machine, as they are
+   everywhere: Nix does not take them from a cache.
+4. **The services run:** the node, Valkey and the store active under
+   `haskoin-bchreg.target`, each as `haskoin-store`; 101 blocks mined with
+   the node's client; the store at 101 with `/health` ok.
+5. **A reboot**, with nobody logged in: all three back, the store
+   follows one block more.
+6. **`upgrade`** from the same checkout: the store restarted (another
+   process), healthy at the same height.
+7. **The store alone**, beside bchreg: a Bitcoin node of regtest and a
+   Valkey run as transient units from the profile's programs, and
+   `install --redis-url ... --node-rpc ... --node-blocks ... btcreg`.
+   No node or Valkey unit of btcreg is made; the store follows the other
+   node to 105 blocks with `/health` ok and writes to that Valkey, while
+   bchreg stays healthy.
+8. **`uninstall btcreg bchreg`**: every unit and the profile gone, the
+   data and the user kept. Then **`uninstall --data btcreg bchreg`**
+   deletes the data the first left.
+
+#### What was run
+
+On 11 December 2026, both passed, in machines of 4 processors and 6 GB:
+Ubuntu in 8 min 59 s, Fedora in 7 min 39 s. Of that, the install took
+5 min 25 s and 5 min 35 s, most of it downloads: the closure of 284 MiB
+from the host, and cabal2nix with its libraries from cache.nixos.org for
+the `.nix` files of 17 packages. Nix itself took under a minute. The
+store alone wrote 15 keys into the other Valkey. The first runs found
+three faults of `nix/services`, each fixed in a commit of its own: a
+fresh Ubuntu has no `/etc/sysusers.d`; on Fedora systemd may not run
+programs under `/nix`, which SELinux leaves unlabelled; and `uninstall
+--data` of a network uninstalled earlier kept its data.
+
+Not tested by it: `--flake` with a remote reference and the project's
+published cache (the run's cache stands in for it), an upgrade to
+another release, `nix profile rollback`, a full SELinux relabel, and a
+Redis elsewhere with the machine's own node (the NixOS test does that
+layout).
 
 ### nixos-pod: the pod on NixOS
 

@@ -24,6 +24,7 @@ listed here, each test a sub-command that runs alone:
     scripts/release-tests fleet-pod            the toy fleet of examples/fleet-pod, here
     scripts/release-tests fleet-vm             docs/fleet.md: one node, two stores, two VMs
     scripts/release-tests pod-cache ubuntu     a first install from a binary cache, in a VM
+    scripts/release-tests nix-services-vm ubuntu  nix/services from a binary cache of the host, in a VM
     scripts/release-tests nixos-native         the NixOS module: node, Valkey, store, in a VM of NixOS
     scripts/release-tests nixos-pod            the NixOS module of the pod, in a VM of NixOS
     scripts/release-tests all                  every test that is run, one after another
@@ -99,6 +100,7 @@ from pod_package_vm import DIRECT, PodPackageVm, prepare  # noqa: E402
 from pod_layouts_vm import PodLayoutsVm  # noqa: E402
 from cache_vm import CacheVm  # noqa: E402
 from nixos_vm import NixosVm  # noqa: E402
+from nix_services_vm import NixServicesVm  # noqa: E402
 from suite_vm import SuiteVm  # noqa: E402
 
 
@@ -204,6 +206,13 @@ TESTS = [
          "scripts/publish-nix-cache with a key of the run and served by a static web server of the host, "
          "builds nothing that the cache holds; with the cache's address pointing at nothing, the same "
          "install compiles from source (seen starting; also on fedora or debian)"),
+    Test("nix-services-vm ubuntu", "run", "10 min",
+         "nix/services (docs/installing.md, \"With Nix\") in a fresh machine: Nix by the installer of nixos.org, "
+         "then bchreg's node, Valkey and store as services from a binary cache of the host, healthy as "
+         "haskoin-store; back after a reboot; upgraded; btcreg's store alone beside it, against a node and a "
+         "Valkey run apart; uninstalled with the data kept, then deleted"),
+    Test("nix-services-vm fedora", "run", "10 min",
+         "the same on Fedora 45, SELinux enforcing, Nix from Fedora's packages"),
     Test("nixos-native", "run", "3 min once the store is built",
          "the NixOS module of the flake (docs/nixos.md), in a machine of NixOS 26.11 made by NixOS's "
          "test framework from this machine's Nix: regtest's node, Valkey and store as services of the "
@@ -244,6 +253,8 @@ ALL = [
     "fleet-pod",
     "fleet-vm",
     "pod-cache ubuntu",
+    "nix-services-vm ubuntu",
+    "nix-services-vm fedora",
     "nixos-native",
     "nixos-pod",
     # the packages, built first (one container at a time), then installed
@@ -266,7 +277,12 @@ ALL = [
 # keeps to its own default there: fleet-vm's two small machines, and one
 # job of Nix in pod-package-vm's.
 ALL_OPTIONS = ("keep", "cache", "cpus", "memory", "max_jobs", "work")
-OWN_IN_ALL = {"fleet-vm": ("cpus", "memory"), "pod-layouts": ("cpus", "memory"), "pod-package-vm": ("max_jobs",)}
+OWN_IN_ALL = {
+    "fleet-vm": ("cpus", "memory"),
+    "nix-services-vm": ("cpus", "memory"),
+    "pod-layouts": ("cpus", "memory"),
+    "pod-package-vm": ("max_jobs",),
+}
 
 
 @dataclass
@@ -441,6 +457,10 @@ def cmd_pod_cache(args):
     return run.main()
 
 
+def cmd_nix_services_vm(args):
+    return NixServicesVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
+
+
 def cmd_nixos(args):
     return NixosVm(args.command, REPO, cache_dir(args), args.keep, args.max_jobs).main()
 
@@ -542,6 +562,10 @@ def make_parser():
     q.add_argument("distro", choices=["fedora", "debian", "ubuntu"])
     vm_options(q)
     q.set_defaults(fn=cmd_pod_cache)
+    q = sub.add_parser("nix-services-vm", help="nix/services from a binary cache of the host, in a fresh VM")
+    q.add_argument("distro", choices=["ubuntu", "fedora"])
+    vm_options(q)
+    q.set_defaults(fn=cmd_nix_services_vm, cpus=4, memory=6)
     for name, text in [("nixos-native", "the NixOS module's services, in a machine of NixOS's test framework"),
                        ("nixos-pod", "the NixOS module's pod, in a machine of NixOS's test framework")]:
         q = sub.add_parser(name, help=text)

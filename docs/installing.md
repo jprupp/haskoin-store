@@ -664,7 +664,19 @@ installers of Nix set it up) and systemd, `nix/services` in a checkout of
 the release installs the same services as the NixOS module, without a
 pod. The script runs it where there is no pod package, or with `--nix`,
 from the source of its release, with the flake of the same commit; its
-`--upgrade` and `--uninstall` run it too. By hand:
+`--upgrade` and `--uninstall` run it too. It needs Nix on the machine;
+install Nix on each system as follows, if it has none:
+
+```sh
+sh <(curl --proto '=https' --tlsv1.2 -L https://nixos.org/nix/install) --daemon   # Ubuntu
+sudo dnf install nix nix-daemon && sudo systemd-tmpfiles --create \
+  && sudo systemctl enable --now nix-daemon                                       # Fedora
+```
+
+The installer of nixos.org refuses a Fedora with SELinux enforcing, its
+default; Fedora's own packages work with it. They leave the daemon's
+folders to the next boot, which `systemd-tmpfiles --create` makes now.
+Then the services, by hand:
 
 ```sh
 git clone --branch v3.0.0 https://github.com/jprupp/haskoin-store && cd haskoin-store
@@ -674,7 +686,7 @@ sudo nix/services install --redis-url redis://10.0.0.5:6379 --node-rpc http://10
   --node-rpc-auth rpc.pw --node-blocks /mnt/node/blocks btctest4                       # the store alone
 sudo nix/services install --full bch             # back to all three
 sudo nix/services upgrade --flake github:jprupp/haskoin-store/v3.0.1
-sudo nix/services uninstall btc                  # --data deletes its data too
+sudo nix/services uninstall btc                  # --data deletes its data, even later
 ```
 
 The passwords come from files, as the pod's installer takes them:

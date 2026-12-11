@@ -50,7 +50,8 @@
 #                     the store may delete a database of an older version, which
 #                     no migration converts, and build it again from the node's
 #                     files; it stays until an install or upgrade without it
-#   --data            with uninstall: delete the networks' data too
+#   --data            with uninstall: delete the networks' data too, also
+#                     that of a network uninstalled earlier without it
 #
 # The passwords come from files, never the command line. The two URLs, which
 # may hold them, go into
@@ -122,6 +123,26 @@ build_profile() {
   system=$("$nix" "${nix_flags[@]}" eval --impure --raw --expr builtins.currentSystem)
   say "Building haskoin-services of $flake for $system into $profile"
   "$nix" "${nix_flags[@]}" build --profile "$profile" "$flake#packages.$system.haskoin-services"
+  selinux_label
+}
+
+# With SELinux on (Fedora), files under /nix have no label of their own
+# (default_t), which systemd may neither search nor run: every unit failed
+# with status 203/EXEC, "Permission denied", and no denial in the audit
+# log. The profile's programs are labelled as those of /usr are, after
+# every build, since Nix writes new paths with the label of /nix/store.
+selinux_label() {
+  command -v selinuxenabled > /dev/null && selinuxenabled || return 0
+  local paths p d
+  mapfile -t paths < <("$nix" "${nix_flags[@]}" path-info --recursive "$profile")
+  chcon -t usr_t /nix /nix/store /nix/var /nix/var/nix /nix/var/nix/profiles
+  chcon -h -t usr_t "$profile" "$profile"-*-link
+  chcon -R -t usr_t "${paths[@]}"
+  for p in "${paths[@]}"; do
+    for d in bin sbin libexec; do [ -d "$p/$d" ] && chcon -R -t bin_t "$p/$d"; done
+    [ -d "$p/lib" ] && chcon -R -t lib_t "$p/lib"
+  done
+  return 0
 }
 
 # A variable of a network's store.env: set to a value, or removed (empty).
@@ -209,6 +230,8 @@ enable_network() {
 }
 
 common_setup() {
+  # Ubuntu 26.04 ships without /etc/sysusers.d; make the folders we write into.
+  install -d -m 755 /etc/sysusers.d /etc/tmpfiles.d
   install -m 644 "$share/sysusers.conf" /etc/sysusers.d/haskoin-store.conf
   systemd-sysusers /etc/sysusers.d/haskoin-store.conf
 }
@@ -331,7 +354,16 @@ cmd_uninstall() {
   done
   [ ${#nets[@]} -gt 0 ] || usage
   for net in "${nets[@]}"; do
-    installed | grep -qx "$net" || { say "haskoin-$net: not installed"; continue; }
+    if ! installed | grep -qx "$net"; then
+      # uninstalled earlier without --data: delete what that kept
+      if [ "$data" = true ] && [ -d "$data_dir/$net" ]; then
+        rm -rf "${data_dir:?}/$net"
+        say "haskoin-$net: not installed; its data removed"
+      else
+        say "haskoin-$net: not installed"
+      fi
+      continue
+    fi
     systemctl disable --now "haskoin-$net.target" "haskoin-$net-store.service" \
       "haskoin-$net-node.service" "haskoin-$net-valkey.service" 2> /dev/null || true
     rm -f "$units_dir/haskoin-$net".target "$units_dir/haskoin-$net"-{node,valkey,store}.service
