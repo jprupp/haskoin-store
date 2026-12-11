@@ -237,6 +237,11 @@ What it does:
   project's binary cache unless `--no-cache`. It runs as root, whom the
   daemon trusts, so the cache always works. The flake is the checkout
   that holds the script, or `--flake REF`.
+- **SELinux.** Where it is on (Fedora), everything under `/nix` has no
+  label of its own, and systemd may not run it. After each build the
+  script labels the profile's programs as those of `/usr` are (`bin_t`,
+  `lib_t`, `usr_t`). A full relabel of the machine undoes it: run
+  `nix/services upgrade` after one.
 - **The units.** It copies the units of each network named, for its
   layout, into `/etc/systemd/system`; they name the programs through the
   profile. It writes the user `haskoin-store` (`/etc/sysusers.d`) and the

@@ -114,6 +114,26 @@ build_profile() {
   system=$("$nix" "${nix_flags[@]}" eval --impure --raw --expr builtins.currentSystem)
   say "Building haskoin-services of $flake for $system into $profile"
   "$nix" "${nix_flags[@]}" build --profile "$profile" "$flake#packages.$system.haskoin-services"
+  selinux_label
+}
+
+# With SELinux on (Fedora), files under /nix have no label of their own
+# (default_t), which systemd may neither search nor run: every unit failed
+# with status 203/EXEC, "Permission denied", and no denial in the audit
+# log. The profile's programs are labelled as those of /usr are, after
+# every build, since Nix writes new paths with the label of /nix/store.
+selinux_label() {
+  command -v selinuxenabled > /dev/null && selinuxenabled || return 0
+  local paths p d
+  mapfile -t paths < <("$nix" "${nix_flags[@]}" path-info --recursive "$profile")
+  chcon -t usr_t /nix /nix/store /nix/var /nix/var/nix /nix/var/nix/profiles
+  chcon -h -t usr_t "$profile" "$profile"-*-link
+  chcon -R -t usr_t "${paths[@]}"
+  for p in "${paths[@]}"; do
+    for d in bin sbin libexec; do [ -d "$p/$d" ] && chcon -R -t bin_t "$p/$d"; done
+    [ -d "$p/lib" ] && chcon -R -t lib_t "$p/lib"
+  done
+  return 0
 }
 
 # A variable of a network's store.env: set to a value, or removed (empty).
