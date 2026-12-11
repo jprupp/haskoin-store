@@ -74,6 +74,7 @@ extra-source-files:
     containers/pod/units/NAME-valkey.container
     containers/pod/units/NAME.pod
     src/Haskoin/Store/XPub/lua/greedy.lua
+    src/Haskoin/Store/XPub/lua/layer.lua
     src/Haskoin/Store/XPub/lua/peek.lua
     src/Haskoin/Store/XPub/lua/release.lua
     src/Haskoin/Store/XPub/lua/renew.lua
@@ -224,6 +225,7 @@ library
       Haskoin.Store.Web.XPubs
       Haskoin.Store.XPub
       Haskoin.Store.XPub.Indexer
+      Haskoin.Store.XPub.Layer
       Haskoin.Store.XPub.Lock
       Haskoin.Store.XPub.Service
   other-modules:
@@ -635,6 +637,7 @@ test-suite spec
       Haskoin.Store.WebSpec
       Haskoin.Store.Wire
       Haskoin.Store.XPub.IndexerSpec
+      Haskoin.Store.XPub.LayerSpec
       Haskoin.Store.XPub.ServiceSpec
       Spec
       NodeFilesTool

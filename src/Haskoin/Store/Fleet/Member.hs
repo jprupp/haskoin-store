@@ -153,12 +153,13 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Word (Word64)
+import Data.Word (Word32, Word64)
 import Database.Redis qualified as R
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
-  ( BlockHash,
+  ( Address,
+    BlockHash,
     BlockHeader (..),
     ChainFamily (..),
     Network (..),
@@ -175,9 +176,10 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
-import Haskoin.Store.Common (Limits (..), loopForever)
+import Haskoin.Store.Common (Limits (..), StoreRead (..), childKey, deriveAddresses, deriveFunction, loopForever, scanXPubBals)
 import Haskoin.Store.Data
-  ( BlockData (..),
+  ( Balance (..),
+    BlockData (..),
     BlockRef (..),
     Except (..),
     Prev (..),
@@ -185,13 +187,14 @@ import Haskoin.Store.Data
     TxData (..),
     UnixTime,
     Unspent (..),
-    XPubSpec,
+    XPubBal (..),
+    XPubSpec (..),
     scriptTokens,
   )
 import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (From, PoolReads (..), pageStart)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withSnapshotReader)
+import Haskoin.Store.Database.Query.Pooled (From, PoolReads (..), pageStart, pooledRead)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withSnapshotReader)
 import Haskoin.Store.Database.Types (TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Exception (bracket)
@@ -217,6 +220,7 @@ import Haskoin.Store.XPub.Indexer
     runIndexer,
   )
 import Haskoin.Store.XPub.Indexer qualified as I
+import Haskoin.Store.XPub.Layer (Layer (..), decodeLayer, layerGet, layerId, layerOf, layerPut, layered)
 import Haskoin.Store.XPub.Lock (Lock (..), defaultLockConfig, redisLock)
 import Haskoin.Store.XPub.Service (Backend (..), Session (..), XPubs (..))
 import System.IO (fixIO)
@@ -1583,78 +1587,87 @@ answeringWith m tip action = case decode tip of
 -- The cache of extended public keys
 -------------------------------------------------------------------------------
 
--- | The reads of the fleet's cache of xpubs for one request, at the state
--- that it answers from, with its view and the pool: the balances of a key
--- if the cache has it with the addresses that it has now, and its other
--- lists from the entry with as many addresses. A read that finds the tip
--- moved throws v'TipMoved'; a miss is 'Nothing', and the door asks. A miss
--- of a key whose last build was refused for more bytes than this store's
--- cache may take is answered 400 at once, as the build would be
--- (@unservedWhy@), and logged at the level of debug alone: a client that
--- asks again and again for such a wallet costs no build, and no warning.
+-- | The reads about xpubs for one request, at the state that it answers
+-- from, with its view and the pool. Every read is answered at once, by
+-- this store: none waits for another store or for a job.
+--
+-- * __The balances of a key__ are its chain layer with the pool on top
+--   ('xpubBalances'), read once in a request and kept for its other reads.
+-- * __Its transactions and unspent outputs__ are read from the view of the
+--   database with the pool on top, at the used addresses of the balances.
+-- * __Its count of transactions__ is the sum of those of its addresses,
+--   which their balances hold. A transaction that touches several
+--   addresses of the key counts once for each: the store does not walk the
+--   history of a key to count it.
 fleetSession :: Member -> Pin -> DatabaseReader -> PoolReads -> IO () -> IO Session
-fleetSession m pin r pool found = do
+fleetSession m pin r pool _ = do
   seen <- newIORef HashMap.empty
-  let hit :: Cached a -> IO (Maybe a)
-      hit = \case
-        Hit x -> Just x <$ found
-        Miss -> return Nothing
-        Moved -> throwIO TipMoved
-        MissTooLarge n
-          | n > m.config.cacheBytes -> do
-              m.config.note LevelDebug "An xpub refused before as too large for the cache is refused again"
-              throwIO (UserError (T.unpack (unservedWhy m)))
-          | otherwise -> return Nothing
-      entryOf x = HashMap.lookup (xpubId x) <$> readIORef seen
-      -- a list of the version of the entry that the request read, or the
-      -- request is answered again
-      same :: Outline -> Maybe (ByteString, b) -> IO (Maybe b)
-      same e = \case
-        Just (v, a) | v == e.version -> return (Just a)
-        Just _ -> throwIO EntryMoved
-        Nothing -> return Nothing
-      paged :: XPubSpec -> Limits -> (Outline -> From -> IO (Cached (ByteString, [a]))) -> IO (Maybe [a])
-      paged x limits cached =
-        entryOf x >>= \case
-          Nothing -> throwIO EntryMoved
-          Just e ->
-            pageStart r pool limits.start >>= \case
-              Nothing -> return (Just [])
-              Just from -> cached e from >>= hit >>= same e
-      -- a hit: of the version read first, if the request read the key
-      -- before, and kept for the other reads of the request
-      noted x e = do
-        entryOf x >>= mapM_ (\old -> when (old.version /= e.version) (throwIO EntryMoved))
-        tally m (.hits) 1
-        -- payments used up most of the lookahead: the indexer extends it,
-        -- and the entry answers meanwhile
-        when e.short (void (prefetch m.indexer x))
-        modifyIORef' seen (HashMap.insert (xpubId x) e)
+  let plain = pooledRead r pool
+      balancesOf x =
+        HashMap.lookup x <$> readIORef seen >>= \case
+          Just bs -> return bs
+          Nothing -> do
+            bs <- xpubBalances m pin r pool x
+            modifyIORef' seen (HashMap.insert x bs)
+            return bs
   return
     Session
       { reads =
           XPubReads
-            { balances = \x ->
-                cachedEntry m.redis m.keys m.cleared pin r.initGap r.maxGap True x >>= hit >>= \case
-                  Just e -> Just e.balances <$ noted x e.outline
-                  Nothing -> Nothing <$ tally m (.misses) 1,
-              had = \x ->
-                cachedOutline m.redis m.keys m.cleared pin r.initGap r.maxGap True x >>= hit >>= \case
-                  Just e -> Just e.had <$ noted x e
-                  Nothing -> Nothing <$ tally m (.misses) 1,
-              transactions = \x limits ->
-                paged x limits $ \e from -> cachedTxs m.redis m.keys m.cleared pin x e.sizes from limits,
-              unspents = \x limits ->
-                paged x limits $ \e from -> cachedUnspents m.redis m.keys m.cleared pin x e.sizes from limits,
-              count = \x ->
-                entryOf x >>= \case
-                  Nothing -> throwIO EntryMoved
-                  Just e -> cachedCount m.redis m.keys m.cleared pin x e.sizes >>= hit >>= same e,
+            { balances = fmap Just . balancesOf,
+              had = fmap (Just . any (\b -> b.balance.txs > 0)) . balancesOf,
+              transactions = \x limits -> balancesOf x >>= \bs -> Just <$> plain.xPubTxs x bs limits,
+              unspents = \x limits -> balancesOf x >>= \bs -> Just <$> plain.xPubUnspents x bs limits,
+              count = fmap (Just . fromIntegral . sum . map (.balance.txs)) . balancesOf,
               bodies = return . map (const Nothing),
               wallet = return
             },
         settle = return ()
       }
+
+-- | The balances of the addresses of an xpub at the state that a request
+-- answers from: its chain layer ("Haskoin.Store.XPub.Layer") with the
+-- pool on top.
+--
+-- The layer comes from the cache if it has that of this block and these
+-- gaps. If not, this store makes it, from the addresses of the entry that
+-- is there (one of another block), or deriving them, and offers it to the
+-- cache. A key whose layer cannot be an entry ('layerOf') is scanned in
+-- the database with the pool, and not cached.
+xpubBalances :: Member -> Pin -> DatabaseReader -> PoolReads -> XPubSpec -> IO [XPubBal]
+xpubBalances m pin r pool x = do
+  entry <- layerGet m.redis m.keys.prefix name
+  case entry >>= either (const Nothing) Just . decodeLayer of
+    Just l
+      | l.block == pin.tip,
+        l.initGap == r.initGap,
+        l.gap == r.maxGap -> do
+          tally m (.hits) 1
+          over l
+    other -> do
+      tally m (.misses) 1
+      (ext, chg) <- case other of
+        Just l -> return (after 0 l.external, after 1 l.change)
+        Nothing -> do
+          Derived ext chg <- derivedAddrs r x
+          return (ext, chg)
+      chain <- scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg
+      case layerOf pin.tip r.initGap r.maxGap chain of
+        Just l -> do
+          void (layerPut m.redis m.keys.prefix m.config.cacheMax name l)
+          over l
+        Nothing -> scanXPubBals plain.getBalances r.initGap r.maxGap ext chg
+  where
+    name = layerId x
+    plain = pooledRead r pool
+    over l = layered pool.summaries plain.getBalances l (from 0 l.external) (from 1 l.change)
+    -- the addresses of a chain: those that an entry has, which need no
+    -- deriving, and the rest
+    after c known = zip [0 ..] (map (.address) known) <> from c known
+    from :: Word32 -> [Balance] -> [(Word32, Address)]
+    from c known =
+      maybe [] (\k -> deriveAddresses (deriveFunction r.net x.deriv) k (fromIntegral (length known))) $
+        childKey x.key c
 
 -- | The time in milliseconds, by which a build is timed.
 milliseconds :: IO Word64

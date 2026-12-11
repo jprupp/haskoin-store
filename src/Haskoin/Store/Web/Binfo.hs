@@ -809,8 +809,9 @@ binfoRawAddr st p r =
             False
             (fromIntegral amnt)
             .| (dropC off >> takeC n .| sinkList)
-      -- n_tx is every transaction of the xpub, as for an address, not the
-      -- number on this page
+      -- n_tx is the sum of the counts of the xpub's addresses, not the
+      -- number on this page: a transaction counts once for each of the
+      -- xpub's addresses that it touches
       ntx <- p.query.xPubTxCount xspec (xBals xspec xbals)
       let ra =
             BinfoRawAddr
