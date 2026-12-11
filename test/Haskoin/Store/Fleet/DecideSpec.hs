@@ -34,9 +34,9 @@ import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Fleet.RedisSpec
   ( PoolStep (..),
     address,
+    block,
     fleetCommit,
     fleetReport,
-    block,
     keeperPut,
     keeperTenure,
     number,
@@ -72,6 +72,30 @@ spec = do
       Map.lookup "fx:e:key" (moved (D.Changing ahead)) `shouldBe` Just (Bytes "entry")
       -- a way too long empties the pool and counts it
       Map.lookup "fleet:restarts" (moved D.TooLong) `shouldBe` Just (Bytes "1")
+  describe "the count of reorganisations, in the model of Redis" $
+    it "counts each move that abandons blocks, and is restored by the keeper alone, never back" $ do
+      let k = D.poolKeys ""
+          tipped = foldl (flip perform) leased [Set "fleet:tip" (block 999)]
+          ahead = D.Written {D.version = 0, D.events = []}
+          moved how = decide (D.advance k keeper (Just (block 999)) (block 1000) (Just 5000) 4 how [] "") tipped
+          counts db = either (error . show) fst (runPure 5000 (D.restoration k) db)
+          says t n db = either (error . show) id (runPure 5000 (D.sayRestored k t n) db)
+          once = moved (D.Reorganising ahead)
+      -- the move that abandons blocks counts one, in its own step; the
+      -- others count nothing: a pool emptied is refilled, which
+      -- @refilling@ says
+      counts once `shouldBe` (1, 0)
+      counts (moved (D.Changing ahead)) `shouldBe` (0, 0)
+      counts (moved D.TooLong) `shouldBe` (0, 0)
+      counts (moved D.NotKnowing) `shouldBe` (0, 0)
+      -- another tenure says nothing
+      fst (says (Tenure "b:2") 1 once) `shouldBe` False
+      counts (snd (says (Tenure "b:2") 1 once)) `shouldBe` (1, 0)
+      -- the keeper's word restores, and a lower count never replaces it
+      let (ok, restored) = says keeper 1 once
+      ok `shouldBe` True
+      counts restored `shouldBe` (1, 1)
+      counts (snd (says keeper 0 restored)) `shouldBe` (1, 1)
   usable <- runIO podmanReady
   -- each a group of its own, and so a process of its own: each takes
   -- twelve seconds that no event can shorten, the time of the move
@@ -117,6 +141,7 @@ spec = do
               left <- map fst <$> poolSpends conn keys
               sort left `shouldBe` sort (map (.txid) children)
         mapM_ moved [40, 400]
+
 -- | A move of the tip that is carried out twelve seconds after it was
 -- decided, as that of a full block is on a slow machine, while entries of
 -- the cache are built at the addresses of the block without a pause, and
@@ -340,10 +365,10 @@ crowded conn keys = do
   -- some of the addresses are those of cached keys already
   forM_ [1 .. 20] built
   withAsync (forever (fleetReport conn keys Nothing 60000 "b" [target] >> threadDelay 5000)) $ \_ ->
-      withAsync (forM_ (cycle [21 .. n]) (\c -> built c >> threadDelay 5000)) $ \_ -> do
-        threadDelay 300000
-        cacheBegin conn keys "token" "" `shouldReturn` Begun
-        fleetCommit conn keys 4 Nothing Nothing target (Just change) [] "token" `shouldReturn` MovedTo target
+    withAsync (forM_ (cycle [21 .. n]) (\c -> built c >> threadDelay 5000)) $ \_ -> do
+      threadDelay 300000
+      cacheBegin conn keys "token" "" `shouldReturn` Begun
+      fleetCommit conn keys 4 Nothing Nothing target (Just change) [] "token" `shouldReturn` MovedTo target
   fleetTip conn keys `shouldReturn` Just target
   left <- map fst <$> poolSpends conn keys
   filter (`elem` map (.txid) txs) left `shouldBe` []

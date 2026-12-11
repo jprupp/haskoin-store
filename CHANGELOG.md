@@ -639,6 +639,16 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   fails, or is degraded (it works, and someone should look); only a failing
   check makes the answer 503, and `degraded` at the root says that a check
   is degraded while none fails (README, "Health check").
+- **`restoring` in the check `mempool` of `/health`**: `true` from the
+  move of the fleet tip that abandoned blocks, which takes out of the pool
+  what spent from them, until the pool holds everything that the first
+  whole reading of the node's mempool after that move named; so until it
+  has back what the node took back. Every store of the fleet says it, not
+  only the keeper. `synced` cannot tell a client this: a pool that refused
+  one transaction stays not synced until its next block. A pool emptied
+  and filled again says `rebuilding` of the check `fleet` instead
+  ([docs/mempool-mirror.md](docs/mempool-mirror.md), "After a
+  reorganisation").
 - **`/openapi.json`.** The API reference, at `/` and `/swagger.yaml` as
   before, is now generated from the endpoint definitions that the server and
   the Haskell client are both made of, so it always matches the server.

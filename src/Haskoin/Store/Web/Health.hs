@@ -21,7 +21,6 @@
 -- web server's own loop reads the report too: whether the member of the
 -- fleet may take its turns depends on the record of the blocks alone
 -- ('memberWellBy'), and when to look again on the age of the best header.
---
 module Haskoin.Store.Web.Health
   ( handleHealth,
     HealthReport (..),
@@ -50,7 +49,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Fleet qualified as F
-import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping)
+import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberRestoring)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, headerSince)
 import Haskoin.Store.Web.Config (Feeds (..), WebConfig (..))
@@ -159,8 +158,10 @@ data HealthReport = HealthReport
 --
 -- = The check of the mempool
 --
--- The mirror's state, the transactions of the node's mempool that it
--- asked for and has not taken in, and the age of the newest transaction
+-- The mirror's state, whether the pool is short of what a reorganisation
+-- took out of it, as the store's member last noted it
+-- ('Haskoin.Store.Fleet.Member.memberRestoring'), the transactions of the
+-- node's mempool that it asked for and has not taken in, and the age of the newest transaction
 -- of the pool or of the best header, whichever is newer, with their
 -- maximums. The newest transaction is the last that the
 -- events of the fleet said entered the pool, at the time that Redis added
@@ -173,9 +174,9 @@ gatherHealth cfg feeds priced = do
     found <- switchedAt feeds.switched cfg.store.net (Q.getBlocksAtHeight db) (Q.getBlock db) best
     return (best, found)
   let h = cfg.store.nodeHealth
-  (node, heard, walked, database, mirror, pending, newest, fleet, pricing) <-
+  (node, heard, walked, database, mirror, pending, newest, fleet, restoring, pricing) <-
     atomically $
-      (,,,,,,,,)
+      (,,,,,,,,,)
         <$> h.node
         <*> h.nodeBest
         <*> h.walkedFrom
@@ -186,6 +187,8 @@ gatherHealth cfg feeds priced = do
         -- the mempool once more, in the same transaction, for whether the
         -- pool fills again
         <*> traverse (\m -> h.mempool >>= (`fleetHealth` m)) cfg.store.fleet
+        -- a store with no fleet has no pool, and nothing to restore
+        <*> maybe (return False) memberRestoring cfg.store.fleet
         <*> traverse readTVar priced
   -- when the best block counts from: its time, or when the store first
   -- heard of it if that is earlier ('headerSince': a block's time may be
@@ -206,6 +209,7 @@ gatherHealth cfg feeds priced = do
         MempoolHealth
           { synced = mirror.synced,
             primed = mirror.primed,
+            restoring,
             dirty = mirror.dirty,
             known = mirror.known,
             held = mirror.held,

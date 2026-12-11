@@ -163,29 +163,31 @@ import Data.Maybe (isJust)
 import Data.Serialize (decode)
 import Data.Text qualified as T
 import Data.Word (Word64)
+import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin (BlockHash, TxHash)
 import Haskoin.Store.Data (confirmed)
-import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet.Lease (Lease (..), Tenure, releaseLease)
-import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin.Store.Fleet.Member
   ( Between (..),
     BlockStart (..),
     Member (..),
     MemberConfig (..),
-    Way (..),
     PutResult (..),
+    Way (..),
     memberPut,
-    memberWithdraw,
     memberTip,
+    memberWithdraw,
+    noteRestored,
     wayBetween,
   )
 import Haskoin.Store.Fleet.Proofs (ProofEntry, writeProofSet)
 import Haskoin.Store.Fleet.Redis
   ( KeeperStatus (..),
     TipMoved (..),
+    fleetRestoration,
+    keeperRestored,
     keeperSaid,
     keeperSay,
     keeperStatus,
@@ -197,6 +199,7 @@ import Haskoin.Store.Mirror (Chain (..), Input (..), Listing (..), Output (..), 
 import Haskoin.Store.Mirror qualified as M
 import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, proofList, readPool, sequenceHeard)
 import Haskoin.Store.Node.Link (Heard (..), NodeLink)
+import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import System.Metrics.StatsD (StatGauge, StatTiming, Stats, addTiming, newStatGauge, newStatTiming, setGauge)
 
 -- | What the runner needs.
@@ -361,6 +364,15 @@ data Loop = Loop
     proofsAgain :: !Bool,
     -- | the status last written to Redis
     written :: !(Maybe ByteString),
+    -- | the whole reading last asked, with the count of reorganisations
+    -- that Redis had before it was asked ('askRead')
+    readAfter :: !(Maybe (M.Req, Integer)),
+    -- | that count for the last whole reading that the machine took
+    -- ('restoredBy')
+    covered :: !(Maybe Integer),
+    -- | the count last said restored in Redis in this lease
+    -- ('sayRestoredBy')
+    restoredSaid :: !(Maybe Integer),
     -- | whether the next message of the machine's topic is the first of
     -- the subscription ('Haskoin.Store.Node.Link.HeardFirst'), heard since
     -- the machine was linked
@@ -547,16 +559,18 @@ worker r = forever $ do
   -- pool after a block goes (@docs\/mempool-mirror.md@)
   let took = T.pack (show ((ended - began) `div` 1000000)) <> " ms"
   case said of
-    AnsListed _ got -> say r LevelDebug . T.unwords $
-      ["The node listed", T.pack (show (length got.ids)), "transactions of its mempool in", took]
-    AnsFetched _ got -> say r LevelDebug . T.unwords $
-      [ "The node gave",
-        T.pack (show (length [() | (_, Just _) <- got])),
-        "of",
-        T.pack (show (length got)),
-        "transactions fetched in",
-        took
-      ]
+    AnsListed _ got ->
+      say r LevelDebug . T.unwords $
+        ["The node listed", T.pack (show (length got.ids)), "transactions of its mempool in", took]
+    AnsFetched _ got ->
+      say r LevelDebug . T.unwords $
+        [ "The node gave",
+          T.pack (show (length [() | (_, Just _) <- got])),
+          "of",
+          T.pack (show (length got)),
+          "transactions fetched in",
+          took
+        ]
     _ -> return ()
   atomically (writeTQueue r.answers said)
   where
@@ -575,21 +589,24 @@ machineThread r = do
   turns0 <- readTVarIO m.turns
   let loop0 =
         Loop
-        { machine = M.start r.config.bounds,
-          up = False,
-          caughtUp = False,
-          seenSession = Nothing,
-          atTip = tip0,
-          refillCount = refills0,
-          turnCount = turns0,
-          deadline = Nothing,
-          everSynced = False,
-          filling = False,
-          proofsOut = False,
-          proofsAgain = False,
-          written = Nothing,
-          firstNext = False
-        }
+          { machine = M.start r.config.bounds,
+            up = False,
+            caughtUp = False,
+            seenSession = Nothing,
+            atTip = tip0,
+            refillCount = refills0,
+            turnCount = turns0,
+            deadline = Nothing,
+            everSynced = False,
+            filling = False,
+            proofsOut = False,
+            proofsAgain = False,
+            written = Nothing,
+            readAfter = Nothing,
+            covered = Nothing,
+            restoredSaid = Nothing,
+            firstNext = False
+          }
   ref <- newIORef loop0
   atomically (writeTVar r.loopNow (Just loop0))
   forever $ do
@@ -742,7 +759,7 @@ leaseTurn r st = do
         TakenAnew t -> st1 {filling = True} <$ atomically (writeTVar r.keeping (Just t))
         _ -> return st1
       st2 <- relink r st1' {deadline = Just d}
-      writeStatus r st2 {written = Nothing}
+      writeStatus r st2 {written = Nothing, restoredSaid = Nothing} >>= sayRestoredBy r
   where
     m = r.config.member
 
@@ -890,7 +907,7 @@ answer r st = \case
         -- its best block, before and after the list, is the fleet tip
         -- that the machine was last told of
         let onTip = got.before == got.after && Just got.before == st.atTip
-        st' <- feed r st (Listed q Listing {node = got.ids, sequence = got.sequence, kept, onTip})
+        st' <- feed r (restoredBy q st) (Listed q Listing {node = got.ids, sequence = got.sequence, kept, onTip})
         askProofs r st'
       -- the fleet tip moved while the pool was read: nothing is wrong
       -- with the node, and the reading is made again at that move
@@ -985,8 +1002,11 @@ carry r st = \case
               atomically (modifyTVar' r.readings (+ 1))
               return (JobRead q)
         Fetch q ids -> return (JobFetch q ids)
+      st' <- case req of
+        ReadPool q | not (M.sweeping st.machine) -> askRead r q st
+        _ -> return st
       atomically (writeTQueue r.jobs job)
-      carry r st rest
+      carry r st' rest
     -- with the time at which the node took it, which every store and
     -- every fleet that follows the node shows alike.
     --
@@ -1123,7 +1143,86 @@ settled r st = do
   timeBlock r st (synced && M.isQuiet mach)
   keeps <- isJust <$> readTVarIO r.keeping
   let st' = st {everSynced = primed, filling = refilling}
-  if keeps then writeStatus r st' else return st'
+  if keeps then writeStatus r st' >>= sayRestoredBy r else return st'
+
+-- | Note the count of reorganisations that Redis has now, before the whole
+-- reading @q@ goes to the worker, which asks the node for it after
+-- ('restoredBy').
+askRead :: Runner -> M.Req -> Loop -> IO Loop
+askRead r q st = do
+  (count, _) <- fleetRestoration m.redis m.keys
+  return st {readAfter = Just (q, count)}
+  where
+    m = r.config.member
+
+-- | Before the machine takes the listing of reading @q@: if that is the
+-- whole reading out, the count noted before it was asked ('askRead') is
+-- what its being taken in will restore ('sayRestoredBy').
+restoredBy :: M.Req -> Loop -> Loop
+restoredBy q st = case st.readAfter of
+  Just (asked, count)
+    | asked == q,
+      M.reading st.machine == Just q,
+      not (M.sweeping st.machine) ->
+        st {covered = Just count}
+  _ -> st
+
+-- | Say in Redis that the pool has taken back what the reorganisations up
+-- to the count of the last whole reading took out of it, once the machine
+-- is in sync: the @restoring@ of the check @mempool@ of @\/health@ of
+-- every store of the fleet ('Haskoin.Store.Fleet.Member.memberRestoring').
+-- Said once in each lease, under the keeper's tenure, as its status is.
+--
+-- __Why it is said only when it is true.__ Let a move of the fleet tip
+-- abandon blocks: in the step that moves the tip, it takes out of the
+-- pool what spent from them and counts the reorganisation, as number @n@
+-- ('Haskoin.Store.Fleet.Pool.Decide.advance'). A count of @n@ or more is
+-- said here only for a reading whose count, read before the reading went
+-- to the worker, was @n@ or more ('askRead'), and so for a reading that
+-- the node made after the move, and after its own reorganisation, which
+-- came before the block that its store imported and that the keeper moved
+-- to. It is said only while the machine is in sync, with that reading as
+-- the last whole one that it took ('restoredBy'): a whole reading out
+-- makes the machine dirty, and in sync means that it took in every id
+-- that the last reading named, and has not been dirty since
+-- ('Haskoin.Store.Mirror.isSynced'). So the pool holds then all that the
+-- node took back of the abandoned blocks and still had at the reading.
+--
+-- * __Another reorganisation during the reading__ counts @n + 1@, above
+--   the reading's count, and is not said; the move back owes a reading of
+--   its own, asked after the move (@readIfOwed@ asks no reading while one
+--   is out, and the debt stays owed until it asks).
+-- * __A reading that takes nothing out__, as when the node's chain was
+--   not the store's (@onTip@), leaves the machine dirty if it found
+--   anything to take out, until the reading of the next move; one that
+--   cannot read the pool ('M.Unread') is taken by no listing, and owes a
+--   reading at the next move.
+-- * __A sweep__ of Bitcoin Cash Node is no whole reading: it notes no
+--   count, and leaves the last.
+-- * __A pool that is lost__ during it owes a reading at once
+--   ('M.PoolLost'), which makes the machine dirty until it is taken in.
+-- * __A keeper that changes or restarts__ starts its machine afresh, and
+--   says nothing until its own first reading is taken in. The counts are
+--   in Redis, not in the store, so a restart loses nothing: a fleet whose
+--   keeper stopped says @restoring@ until another keeper's first reading
+--   is in. A Redis that lost its data has no count of either: its pool was
+--   emptied, which @refilling@ says instead.
+-- * __A count said by a keeper whose tenure ended__ is refused by the
+--   fence, and a lower count never replaces a higher one.
+sayRestoredBy :: Runner -> Loop -> IO Loop
+sayRestoredBy r st = do
+  h <- readTVarIO r.health
+  tenure <- readTVarIO r.keeping
+  case (tenure, st.covered) of
+    (Just t, Just n)
+      | h.synced,
+        st.restoredSaid /= Just n -> do
+          ok <- keeperRestored m.redis m.keys t n
+          when ok (atomically (noteRestored m n))
+          return st {restoredSaid = if ok then Just n else Nothing}
+    _ -> return st
+  where
+    m = r.config.member
 
 -- | End or drop the measure of the pool after a block at a state after a
 -- step, as 'blockTimed' says, given whether the machine is in step, and

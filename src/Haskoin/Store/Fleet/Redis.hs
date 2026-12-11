@@ -84,6 +84,7 @@ module Haskoin.Store.Fleet.Redis
     Attempt (..),
     fleetRestart,
     fleetRestarts,
+    fleetRestoration,
     FleetEvent (..),
     fleetEventsEnd,
     fleetEventsAfter,
@@ -94,7 +95,6 @@ module Haskoin.Store.Fleet.Redis
     micros,
     TipMoved (..),
 
-
     -- * The keeper
     Tenure (..),
     Lease (..),
@@ -103,6 +103,7 @@ module Haskoin.Store.Fleet.Redis
     readKeeperStatus,
     keeperSay,
     keeperSaid,
+    keeperRestored,
 
     -- * The end of a move
     Cleared,
@@ -130,18 +131,18 @@ import Data.ByteString.Char8 qualified as C
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
 import Data.Maybe (fromMaybe, isJust)
+import Data.Serialize (Serialize, decode, encode)
 import Database.Redis (Connection, Redis, Reply (..))
-import GHC.Clock (getMonotonicTimeNSec)
 import Database.Redis qualified as R
+import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin.Store.Fleet (Held (..), Time, ballotValue, nextBlock, nextValue, readBallot)
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transactTelling)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
-import Data.Serialize (Serialize, decode, encode)
 import Haskoin.Store.Fleet.Pool.Layout (poolLua, poolNames)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
-import Haskoin.Store.Fleet.Pool.Write qualified as W
 import Haskoin.Store.Fleet.Pool.Types
+import Haskoin.Store.Fleet.Pool.Write qualified as W
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
 import System.Timeout (timeout)
 
@@ -304,6 +305,19 @@ keeperSay conn keys t status = insist conn (D.say (D.poolKeys keys.prefix) t sta
 -- Redis.
 keeperSaid :: Connection -> FleetKeys -> IO (Maybe KeeperStatus)
 keeperSaid conn keys = insist conn (D.keeperSaid (D.poolKeys keys.prefix) Nothing)
+
+-- | The keeper says that its pool has taken back what the reorganisations
+-- up to this count took out of it, under its tenure
+-- ('Haskoin.Store.Fleet.Pool.Decide.sayRestored'): whether it still keeps.
+keeperRestored :: Connection -> FleetKeys -> Tenure -> Integer -> IO Bool
+keeperRestored conn keys t n = insist conn (D.sayRestored (D.poolKeys keys.prefix) t n)
+
+-- | How many moves of the fleet tip abandoned blocks, and how many of them
+-- the pool has taken back from since, read together
+-- ('Haskoin.Store.Fleet.Pool.Decide.restoration'). The pool is short of
+-- what a reorganisation took out of it while the first is greater.
+fleetRestoration :: Connection -> FleetKeys -> IO (Integer, Integer)
+fleetRestoration conn keys = insist conn (D.restoration (D.poolKeys keys.prefix))
 
 -- | How many times the pool was emptied, by 'fleetRestart' or by a keeper
 -- that did not have the old tip. A store that sees another number

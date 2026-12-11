@@ -1,28 +1,33 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE RecordWildCards #-}
+
 module Haskoin.Store.WebSpec (spec) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (ErrorCall (..), finally, throwIO, try)
 import Control.Monad (forM_, forever, void, when)
+import Data.Aeson (Value (..), toJSON)
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
+import Data.ByteString.Builder (Builder)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
+import Data.Default (def)
 import Data.Either (isLeft)
-import Data.ByteString.Builder (Builder)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Int (Int64)
 import Data.List qualified as L
 import Data.Maybe (fromJust, isJust, listToMaybe)
 import Data.String (fromString)
-import Data.Word (Word32)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
+import Data.Word (Word32)
 import Haskoin
   ( Address (..),
     BlockHeader (..),
@@ -44,7 +49,8 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
+import Haskoin.Store.Api.Transactions (postTx)
 import Haskoin.Store.Data
   ( BlockData (..),
     BlocksHealth (..),
@@ -63,9 +69,9 @@ import Haskoin.Store.Data
     checkType,
     checkingText,
   )
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Web
   ( AfterMove (..),
-    untilBodyEnds,
     afterMove,
     ageDeadline,
     ailments,
@@ -75,19 +81,11 @@ import Haskoin.Store.Web
     onChange,
     rerunOn,
     shortBalNetwork,
+    untilBodyEnds,
   )
 import Haskoin.Store.Web.Health (HealthReport (..), reportHealth, switchedAt)
 import Haskoin.Store.Web.State (WebLimits (..), blockTimeoutAt, blockTimeoutBy, priceAges, priceOutcome)
-import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
-import Haskoin.Store.Api.Transactions (postTx)
 import Haskoin.Store.WebCommon (PostTx (..))
-import Warpy.Endpoint qualified as Warpy
-import Warpy.Request qualified as Warpy
-import Warpy.Tree (toYaml)
-import Data.Aeson (Value (..), toJSON)
-import Data.Default (def)
-import Data.Int (Int64)
-import Data.Aeson.KeyMap qualified as KeyMap
 import Network.HTTP.Types (status200, status404, status500, status503)
 import Network.Wai (Request (..), Response, defaultRequest, responseLBS, responseStream, responseToStream)
 import Network.Wai.Internal (ResponseReceived (..))
@@ -95,6 +93,9 @@ import System.Log.FastLogger (fromLogStr)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (choose, forAll, listOf1)
+import Warpy.Endpoint qualified as Warpy
+import Warpy.Request qualified as Warpy
+import Warpy.Tree (toYaml)
 
 -- | A transaction written by hand, in the format without witness. It has
 -- version 1, one input that spends output 0 of transaction aa..aa with an
@@ -201,7 +202,7 @@ chainTimed net times =
         fee = 0,
         subsidy = 0
       }
-    | (h, t) <- zip [0 ..] times
+  | (h, t) <- zip [0 ..] times
   ]
 
 -- | The first height of the times given at which the median time past of
@@ -211,9 +212,9 @@ firstMedianAtOrAfter :: Word32 -> [Word32] -> Maybe Word32
 firstMedianAtOrAfter time times =
   listToMaybe
     [ fromIntegral h
-      | h <- [0 .. length times - 1],
-        let window = take (min h 10 + 1) (drop (h - min h 10) times),
-        L.sort window !! (length window `div` 2) >= time
+    | h <- [0 .. length times - 1],
+      let window = take (min h 10 + 1) (drop (h - min h 10) times),
+      L.sort window !! (length window `div` 2) >= time
     ]
 
 -- | How a chain stands for a test name: whether it has switched.
@@ -226,6 +227,7 @@ poolOf synced =
   MempoolHealth
     { synced,
       primed = True,
+      restoring = False,
       dirty = False,
       known = 2,
       held = 1,

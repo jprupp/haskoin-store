@@ -9,8 +9,9 @@
 -- The decisions of "Haskoin.Store.Fleet.Atomic" that go with the shared
 -- mempool of a fleet: who keeps it (the tenure: 'hold', 'release',
 -- 'fenced'), what the keeper says of its mirror and of its next block
--- ('say', 'propose'), the double-spend proofs ('prove'), the move of the
--- tip with the cache of extended public keys ('advance').
+-- ('say', 'propose'), what the pool took back after a reorganisation
+-- ('sayRestored', 'restoration'), the double-spend proofs ('prove'), the
+-- move of the tip with the cache of extended public keys ('advance').
 --
 -- = What is not here
 --
@@ -49,6 +50,8 @@ module Haskoin.Store.Fleet.Pool.Decide
     keeperSaid,
     propose,
     say,
+    sayRestored,
+    restoration,
     prove,
     How (..),
     Written (..),
@@ -61,8 +64,8 @@ import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Haskoin.Store.Fleet
   ( Ballot (..),
@@ -90,6 +93,15 @@ data Keys = Keys
     moves :: !(K 'Number),
     -- | how many times the pool was emptied
     restarts :: !(K 'Number),
+    -- | how many moves of the tip abandoned blocks and took out of the pool
+    -- what spent from them ('advance'): never set back
+    reorganisations :: !(K 'Number),
+    -- | how many of them the pool has taken back from since: the count of
+    -- reorganisations that the keeper read before a whole reading of its
+    -- node's mempool that it then took in ('sayRestored'). The pool is
+    -- short of what a reorganisation took out while it is below
+    -- 'reorganisations' ('restoration')
+    restored :: !(K 'Number),
     -- | until when each store is live
     lease :: !(K 'Counts),
     -- | the recent blocks of each store, newest first
@@ -153,6 +165,8 @@ poolKeys p =
       tip = named (p <> "fleet:tip"),
       moves = named (p <> "fleet:moves"),
       restarts = named (p <> "fleet:restarts"),
+      reorganisations = named (p <> "fleet:reorganisations"),
+      restored = named (p <> "fleet:restored"),
       lease = named (p <> "fleet:lease"),
       recent = named (p <> "fleet:recent"),
       votes = named (p <> "fleet:votes"),
@@ -212,14 +226,12 @@ entryKey k rest = inArea (cacheArea k.prefix) ("e:" <> rest)
 num :: (Show a) => a -> ByteString
 num = C.pack . show
 
-
 -- | Tell every store of the fleet that something happened: @t@ and a
 -- transaction that entered the pool, @d@ and one that left it
 -- unconfirmed. The events go in a stream, with the change, so that every
 -- store serves the same events in the same order.
 emit :: (Monad m) => Keys -> ByteString -> ByteString -> Atomic m ()
 emit k kind what = xadd k.events 10000 [("k", kind), ("h", what)]
-
 
 -- | Whether a store has the floor: it began a move of the tip
 -- ('Haskoin.Store.Fleet.XPub.Decide.begin'), and said in the last ten
@@ -438,7 +450,8 @@ hold k name mine fresh lease given bsize best = do
   ends <- getNumber k.tenureEnds
   case current of
     Just t
-      | ends > now, Just t == fmap (.word) mine -> do
+      | ends > now,
+        Just t == fmap (.word) mine -> do
           ballots <- readBallots now
           -- the block that the keeper's node has now: the ballots cast on
           -- the one it held before say nothing of it, and a keeper whose
@@ -549,6 +562,31 @@ say k t status = do
   when ok (hset k.mirror t.word (keeperStatus status))
   return ok
 
+-- | The keeper says that its pool has taken back what the reorganisations
+-- up to this count took out of it, under its tenure: whether it still
+-- had it. The count only rises: a keeper whose reading began before a
+-- count that another keeper wrote leaves it.
+--
+-- The count is one that the keeper read before it asked its node for a
+-- whole reading of its mempool, which it then took in
+-- ("Haskoin.Store.Mirror.Run", @restoredBy@): each of those
+-- reorganisations was a move of the tip that 'advance' made before, with
+-- what it took out of the pool, so the reading was made after all of
+-- them.
+sayRestored :: (Monad m) => Keys -> Tenure -> Integer -> Atomic m Bool
+sayRestored k t n = do
+  ok <- fenced k t
+  when ok $ do
+    was <- getNumber k.restored
+    when (n > was) (setNumber k.restored n)
+  return ok
+
+-- | The count of reorganisations and how many of them the pool has taken
+-- back from ('sayRestored'): the pool is short of what a reorganisation took
+-- out of it while the first is greater.
+restoration :: (Monad m) => Keys -> Atomic m (Integer, Integer)
+restoration k = (,) <$> getNumber k.reorganisations <*> getNumber k.restored
+
 -- | The keeper replaces the double-spend proofs of the pool by these, under
 -- its tenure: each proof by its id, and the id of the proof of each
 -- transaction. Whether it still had it.
@@ -561,7 +599,6 @@ prove k t byId byTx = do
     forM_ byId (uncurry (hset k.proofs))
     forM_ byTx (uncurry (hset k.proofTx))
   return ok
-
 
 -------------------------------------------------------------------------------
 -- The tip moves
@@ -760,6 +797,11 @@ advance k keeper saw target given bsize how path token = do
       settle restart before after
       set k.tip target
       incrBy k.moves 1
+      -- a way that abandons blocks took out of the pool what spent from
+      -- them, in this step: the pool is short of what the node takes
+      -- back until the keeper says that a reading after it is taken in
+      -- ('sayRestored')
+      when restart (incrBy k.reorganisations 1)
       -- the blocks that the tip moved through, oldest first, if the store
       -- that moves it gave them, and the block that it is at now otherwise
       forM_ (if null path then [target] else path) (emit k "b")

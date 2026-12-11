@@ -44,8 +44,10 @@ extra-deps:
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
+  # This commit is on its branch mempool-restoring, which adds restoring to
+  # the health of the mempool.
   - github: jprupp/haskoin-core
-    commit: 0f311b99acc35e9e3b797ca4d249346f05bc61bc
+    commit: 42831da2f4cb6ec8dd13f50826829c337cd0c42f
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases

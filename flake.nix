@@ -5,7 +5,7 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # The owner's libraries at the commits that stack.yaml pins.
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/0f311b99acc35e9e3b797ca4d249346f05bc61bc";
+      url = "github:jprupp/haskoin-core/42831da2f4cb6ec8dd13f50826829c337cd0c42f";
       flake = false;
     };
     warpy = {

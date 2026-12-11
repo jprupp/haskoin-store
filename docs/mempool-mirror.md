@@ -695,6 +695,41 @@ M2 and M3 hold in every order of events of its worlds of a block taken
 back, with a payment beside it that the move keeps ("How it is known",
 below).
 
+**What `/health` says meanwhile.** The pool lacks what the move took
+out until that reading is taken in, and every store says so: `restoring`
+of the check `mempool` (below, "What the stores tell `/health`"). The
+move counts itself in Redis (`fleet:reorganisations`), in the decision
+that takes the transactions out. Before the keeper asks its node for a
+whole reading, it notes that count. When the machine takes that reading
+in and is in sync, the keeper writes the count it noted as restored
+(`fleet:restored`, under its tenure, never lowered). A store is
+`restoring` while the first count is above the second.
+
+Why that is exact: the count is noted before the node is asked, and the
+node reorganised before the store moved, so a reading noted with count
+`n` was made after every move up to `n` and names everything that the
+node took back. The machine is in sync only once the last whole reading
+it asked was taken in (a reading lost, `Unread`, or a machine started
+afresh leaves it dirty until a newer one is), and a sweep of Bitcoin
+Cash Node is not a whole reading and notes nothing. So:
+
+- A second reorganisation during the reading counts again; the reading
+  noted the lower count, and the next reading, which the second move
+  owes, restores the higher one.
+- A reading that takes nothing out because the node was off the store's
+  tip leaves the machine owing a reading, so not in sync, and restores
+  nothing until a reading on the tip is taken in.
+- A pool lost meanwhile is emptied and filled again: `rebuilding` says
+  so, and the first reading of the refill was made after the move, so
+  it restores the count too.
+- A store started again, or a new keeper, reads both counts from Redis:
+  nothing is lost. A Redis that lost its data lost both counts, and the
+  pool with them: `rebuilding` says so instead.
+
+The other stores read both counts at their turn, with the tip, so they
+say `restoring` within a turn of the keeper, as they say `synced`.
+`sayRestoredBy` of `Haskoin.Store.Mirror.Run` holds the proof.
+
 **How long the pool lacks them.** Measured on 2026-12-07 on the release
 build, with one store on a regtest node of about 100,000 transactions
 (24 cores, load 0.5 to 2.3 from other work), three runs on each node. The
@@ -1103,6 +1138,7 @@ store measures itself:
 | --- | --- |
 | `synced` | not dirty, and the machine has been in sync since it last was dirty: it took in everything that its last reading named, whatever the node took after it |
 | `primed` | has been synced since the store started |
+| `restoring` | a reorganisation took transactions out of the pool, and the pool has not yet taken in the first whole reading made after it ("After a reorganisation", above) |
 | `dirty` | the machine is dirty, or not linked |
 | `known` | ids wanted or in a fetch |
 | `held` | ids that the machine holds, in all its lists |

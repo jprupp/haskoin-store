@@ -766,7 +766,7 @@ flowchart LR
     T -->|take, renew, give up| tenure[(fleet:tenure, fleet:tenure-ends)]
     T --> P
     P --> next[(fleet:next)]
-    S --> says[(fleet:says)]
+    S --> says[(fleet:says, fleet:restored)]
     PR --> proofs[(fleet:dsproofs, fleet:dsproof-tx)]
     A --> tip[(fleet:tip and the published pool)]
     W --> pool[(the pool, ahead of readers)]
@@ -783,6 +783,7 @@ table explains each row whose rule needs more than a phrase.
 | `pool:memo`: the folds that readers keep | any request, after its answer | kept only under the last change of its address (4) |
 | the version of the pool that a request reads | the request | pinned at its first read (5) |
 | `fleet:says`: the keeper's status for `/health` | the keeper, under its tenure | one fenced decision, `say` (6) |
+| `fleet:reorganisations`, `fleet:restored`: what a reorganisation left the pool short of | the move of the tip; the keeper, under its tenure | counted in the move's decision, `advance`; restored by one fenced decision that never lowers it, `sayRestored` (6) |
 | `fleet:next`: the keeper's next block | the keeper, under its tenure | one fenced decision, `propose`, in the turn step (7) |
 | `fleet:votes`: each store's ballot | each store, its own field | written in its turn step (8) |
 | `awaiting`: requests that wait for the tip's block | each such request | counted while it waits, let go in a `bracket` (9) |
@@ -841,6 +842,16 @@ table explains each row whose rule needs more than a phrase.
    tenure ran out is not read, and a pool that no store keeps reads as
    not in sync. The status also says whether the machine fills the pool
    again (`refilling`), a fact for `/health` that nothing waits for.
+   Each move of the tip that abandons blocks counts itself
+   (`fleet:reorganisations`) in the decision that takes transactions out
+   of the pool. The keeper notes the count before it asks its node for a
+   whole reading, and writes it as restored (`fleet:restored`) once that
+   reading is taken in and the machine is in sync: fenced, and never
+   lower, so a keeper whose tenure ran out writes nothing and two
+   keepers' words cannot undo each other. Every store reads both after
+   the tip at its turn (`noteRestarts`); `restoring` of `/health` is the
+   first above the second. Nothing waits for it either. The proof is in
+   [mempool-mirror.md](mempool-mirror.md#after-a-reorganisation).
 7. **The next block.** It is written at each turn of the keeper, in the
    turn step that takes or renews the keeping. A store that takes the
    keeping anew deletes the last keeper's block first, so that a new

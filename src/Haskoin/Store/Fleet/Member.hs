@@ -63,6 +63,8 @@ module Haskoin.Store.Fleet.Member
     newMember,
     noteBest,
     memberKeeping,
+    memberRestoring,
+    noteRestored,
     keeperTarget,
     memberAwaiting,
     setHealthy,
@@ -112,8 +114,8 @@ where
 
 import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.Async (link, withAsync)
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
   ( STM,
     TVar,
@@ -131,6 +133,8 @@ import Control.Concurrent.STM
   )
 import Control.Exception (Exception, fromException, handle, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when)
+import Data.Bifunctor (first)
+import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -144,8 +148,6 @@ import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub, partition)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
-import Data.Bifunctor (first)
-import Data.Bits (complement)
 import Data.Serialize (Serialize, decode, encode, putWord64be, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -173,7 +175,6 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
-import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.Common (Limits (..), loopForever)
 import Haskoin.Store.Data
   ( BlockData (..),
@@ -187,9 +188,9 @@ import Haskoin.Store.Data
     XPubSpec,
     scriptTokens,
   )
+import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (From, PoolReads (..), pageStart)
-import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withSnapshotReader)
 import Haskoin.Store.Database.Types (TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
@@ -198,8 +199,11 @@ import Haskoin.Store.Fleet (farthest)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
+import Haskoin.Store.Fleet.Pool.Layout qualified as L
+import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Fleet.XPub
+import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Indexer
   ( Indexer,
@@ -214,8 +218,6 @@ import Haskoin.Store.XPub.Indexer
   )
 import Haskoin.Store.XPub.Lock (Lock (..), defaultLockConfig, redisLock)
 import Haskoin.Store.XPub.Service (Backend (..), Session (..), XPubs (..))
-import Haskoin.Store.Fleet.Pool.Layout qualified as L
-import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import System.IO (fixIO)
 import System.Metrics.StatsD
   ( StatCounter,
@@ -392,6 +394,11 @@ data Member = Member
     metrics :: !(Maybe CacheMetrics),
     -- | the count of restarts of the pool at the last turn (@noteRestarts@)
     restarts :: !(TVar (Maybe Integer)),
+    -- | how many moves of the fleet tip abandoned blocks, and how many of
+    -- them the pool has taken back from since, as Redis had them at the
+    -- member's last turn or move of the tip, read after the tip
+    -- (@noteRestarts@, 'memberRestoring'); nothing before the first
+    restoration :: !(TVar (Maybe (Integer, Integer))),
     -- | how many times this store found the pool emptied, because the
     -- pool started again: the keeper's mirror fills it again each time
     -- ("Haskoin.Store.Mirror.Run")
@@ -479,6 +486,7 @@ newMember config redis db = do
   built <- newTVarIO HashMap.empty
   cleared <- newCleared
   restarts <- newTVarIO Nothing
+  restoration <- newTVarIO Nothing
   refills <- newTVarIO 0
   refused <- newTVarIO 0
   started <- newTVarIO Nothing
@@ -547,6 +555,30 @@ setHealthy :: Member -> Bool -> STM ()
 setHealthy m well = do
   writeTVar m.healthy well
   unless well (writeTVar m.owed True)
+
+-- | Whether the pool of the fleet is short of what a reorganisation took
+-- out of it (@restoring@ of the check @mempool@ of @\/health@): a move of
+-- the fleet tip abandoned blocks, and took out of the pool what spent
+-- from them, and the keeper has not said since that it took in a whole
+-- reading of its node's mempool that began after that move
+-- ('Haskoin.Store.Fleet.Pool.Decide.sayRestored').
+--
+-- As Redis had it when the member last noted the fleet tip: the counts
+-- are read after the tip, and noted with it, at each turn and at each
+-- move of the keeper (@noteRestarts@). A store is never at a fleet tip
+-- past a reorganisation without knowing of it: the move counts the
+-- reorganisation in the step that moves the tip. False before the
+-- member's first turn, when the store has no fleet tip, and so no pool
+-- to answer from.
+memberRestoring :: Member -> STM Bool
+memberRestoring m = maybe False (uncurry (>)) <$> readTVar m.restoration
+
+-- | Note that the keeper said that the pool has taken back what the
+-- reorganisations up to this count took out of it
+-- ('Haskoin.Store.Fleet.Redis.keeperRestored'), so that its own
+-- @\/health@ says it at once, and not at its next turn.
+noteRestored :: Member -> Integer -> STM ()
+noteRestored m n = modifyTVar' m.restoration (fmap (\(r, s) -> (r, max s n)))
 
 -- | Whether this store keeps the pool of its fleet, as its last turn took
 -- or renewed the keeping ('memberTurn'): @keeper@ of the check @fleet@
@@ -621,9 +653,15 @@ memberProof m = readProof m.redis m.keys
 -- ('fleetRestarts'), and if so count a refill. The pool is empty then, and the keeper's mirror reads its
 -- node's mempool again; the refill brings back what the pool held before.
 -- The first turn only notes the count.
+--
+-- It notes the counts of reorganisations too ('fleetRestoration',
+-- 'memberRestoring'), which a move of the tip changes in the step that
+-- moves it, as it does the count of restarts.
 noteRestarts :: Member -> IO ()
 noteRestarts m = do
   now <- fleetRestarts m.redis m.keys
+  counts <- fleetRestoration m.redis m.keys
+  atomically (writeTVar m.restoration (Just counts))
   restarted <- atomically $ do
     before <- readTVar m.restarts
     writeTVar m.restarts (Just now)
@@ -725,8 +763,18 @@ memberTurn m best = do
       encoded = B.concat (map encode blocks)
   t <-
     insist m.redis $
-      D.turn k m.config.name (toInteger m.config.lease) Nothing m.keys.size encoded mine fresh
-        (first encode <$> best) newest seen
+      D.turn
+        k
+        m.config.name
+        (toInteger m.config.lease)
+        Nothing
+        m.keys.size
+        encoded
+        mine
+        fresh
+        (first encode <$> best)
+        newest
+        seen
   now <- case t.lease of
     NotHeld -> return Nothing
     Renewed -> return mine
@@ -1831,8 +1879,8 @@ redisPool net conn keys pin checked =
         return [(a, t) | (m, t) <- totals, Right a <- [decode m]],
       categorySummary = \c ->
         folds "c" "c" L.categoryTotals [encode c] >>= \case
-        [s] -> return s
-        _ -> throwIO (userError "Not one summary of a category"),
+          [s] -> return s
+          _ -> throwIO (userError "Not one summary of a category"),
       categoryTxs = \c start n -> map listed <$> range "c" (encode c) (stamped start) n,
       categoryOuts = \c start n ->
         outs "c" (encode c) start n L.categoryOutputs (eitherToMaybe . scriptToAddressBS net)

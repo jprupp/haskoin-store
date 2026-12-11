@@ -1293,6 +1293,7 @@ node, as the keeper reports it to the whole fleet
 | --- | --- |
 | `synced` | Whether the pool holds the node's mempool as the keeper last read it: everything that the reading named is taken in, and the keeper has missed nothing since. What the node takes after the reading is on its way, and does not make it `false`: a busy node never stops taking transactions. `true` or `false`, never unknown |
 | `primed` | Whether the pool has been synced at least once since the store started, as a pump is primed once it was first filled. A store whose pool started again is primed and not synced |
+| `restoring` | Whether a reorganisation took transactions out of the pool that it has not had back yet: `true` from the move of the fleet tip that abandoned blocks until the pool holds everything that the first whole reading of the node's mempool after it named. A client that must not miss a transaction should wait while it is `true`. A pool emptied and filled again says `rebuilding` of the check `fleet` instead |
 | `dirty` | Whether the keeper may have missed some, and is about to read the node's mempool again |
 | `known`, `held` | How many transactions are on their way to the pool, and how many of them the keeper holds |
 | `pending`, `max-pending` | How many of the node's transactions this store asked for and has not taken in yet, and the most before the check is degraded (10,000, `maxPendingTxs`) |
@@ -2157,6 +2158,7 @@ to be read. A healthy store, the keeper of its fleet:
       "data": {
         "synced": true,
         "primed": true,
+        "restoring": false,
         "dirty": false,
         "known": 0,
         "held": 0,
@@ -2252,6 +2254,7 @@ is degraded, and the store answers 200.
       "data": {
         "synced": true,
         "primed": true,
+        "restoring": false,
         "dirty": false,
         "known": 0,
         "held": 0,
@@ -2348,6 +2351,7 @@ below), and the mempool is not synced yet, which passes.
       "data": {
         "synced": false,
         "primed": false,
+        "restoring": false,
         "dirty": true,
         "known": 0,
         "held": 0,

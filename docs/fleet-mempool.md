@@ -88,9 +88,12 @@ others) are in [README.md](README.md).
   The store reads the tokens of each output and sends them with the
   transaction, so nothing in Redis reads a token prefix
   ([cashtokens.md](cashtokens.md)).
-- **Two counters** next to the tip: how many times the tip moved
-  (`fleet:moves`), and how many times the pool was restarted
-  (`fleet:restarts`).
+- **Counters** next to the tip: how many times the tip moved
+  (`fleet:moves`), how many times the pool was restarted
+  (`fleet:restarts`), how many moves abandoned blocks
+  (`fleet:reorganisations`), and how many of those the keeper's mirror
+  has made up for (`fleet:restored`, under its tenure; `restoring` of
+  `/health`, [mempool-mirror.md](mempool-mirror.md#after-a-reorganisation)).
 - **A stream of events** (`fleet:events`): what entered, what left, which
   blocks the tip went through, written in the step that publishes them.
 - **The keeping**: the keeper's tenure (`fleet:tenure`,

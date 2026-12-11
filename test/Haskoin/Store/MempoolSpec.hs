@@ -75,35 +75,35 @@ import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as B8
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, transpose)
-import Data.Maybe (fromMaybe, isNothing, listToMaybe, isJust)
-import Data.ByteString.Char8 qualified as B8
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Serialize (decode, encode)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import GHC.Clock (getMonotonicTime)
 import Data.Unique (Unique, newUnique)
 import Data.Word (Word64)
 import Database.Redis qualified as Redis
+import GHC.Clock (getMonotonicTime)
+import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
   ( Network,
-    blockHashToHex,
     OutPoint (..),
     Tx (..),
     TxIn (..),
     TxOut (..),
     addrToText,
-    btcRegTest,
     addressHash,
+    blockHashToHex,
+    btcRegTest,
     encodeHex,
     hexToTxHash,
     scriptToAddressBS,
     txHash,
   )
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
   ( Store (..),
     StoreClocks (..),
@@ -113,14 +113,12 @@ import Haskoin.Store
     withStore,
   )
 import Haskoin.Store.Data (BlockData (..), NodeHealth (..), TxData (..))
-import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Fleet.CacheSpec (Standing (..), answering)
-import Haskoin.Store.Fleet.Member (Member (..), farthest, memberTip)
+import Haskoin.Store.Fleet.Member (Member (..), farthest, memberRestoring, memberTip)
 import Haskoin.Store.Fleet.Redis (TipMoved (..))
-import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
@@ -130,8 +128,8 @@ import Haskoin.Store.Integration.Wait (holdsWithin, pollWithin)
 import Haskoin.Store.IntegrationSpec
   ( Server,
     arr,
-    getJSON,
     baseConfig,
+    getJSON,
     listening,
     nodeWeb,
     storeConfig,
@@ -139,15 +137,17 @@ import Haskoin.Store.IntegrationSpec
     webConfig,
     withTestLog,
   )
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
+import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
 import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
-import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
 import System.Mem (performMajorGC)
 import System.Timeout (timeout)
-import Text.Printf (printf)
 import Test.Hspec
 import Test.Podman (ContainerSpec (..), Pod, containerName, podman, withPod)
+import Text.Printf (printf)
 
 spec :: Spec
 spec = do
@@ -211,11 +211,11 @@ spec = do
       onCore "A store that follows its node, when the node is stopped and started again" $
         it "follows it again, with nothing asking for its health" $
           withBedOf (durable BitcoinCore) BitcoinCore nodeRestarts
-      onCore "A store that follows its node, from no chain at all" $
-        it
+      onCore "A store that follows its node, from no chain at all"
+        $ it
           "has more than 2,500 blocks, then the mempool, said in sync, what the node finds and takes next, \
           \and its new chain"
-          $ withBed BitcoinCore noPeerEver
+        $ withBed BitcoinCore noPeerEver
       onCore "A store that starts while its node takes transactions without a pause" $
         it "says that its mempool is in sync while they still come" (withBed BitcoinCore underTraffic)
       onCore "A store whose node never stops taking transactions" $
@@ -224,11 +224,11 @@ spec = do
       -- same on both chains, and the test is of them. One node for both:
       -- with an empty Redis first, then beside a store at the node's tip,
       -- which the first leaves behind it, more blocks ahead
-      onCore "A store that starts far behind its node" $
-        it
+      onCore "A store that starts far behind its node"
+        $ it
           "takes no turn before it has caught up, neither restarts the pool nor lets it go, in a fleet with an \
           \empty Redis, and the fleet tip never moves back beside a store at the node's tip"
-          $ withBed BitcoinCore (\bed -> farBehind False bed >> farBehind True bed)
+        $ withBed BitcoinCore (\bed -> farBehind False bed >> farBehind True bed)
       onCore "A store that has not heard its node's best block" $
         it "fails its check of blocks with no height of the node, and takes no turn, until it hears it" $
           withBed BitcoinCore unheard
@@ -285,9 +285,10 @@ farBehind occupied bed = withRamDir $ \dir -> do
     within n = holdsWithin (fromIntegral n / 20)
     allowed = 3
     alarms = ["starting the shared mempool again", "let the keeping of the pool go"]
-    nodeHeight = rpc bed.node "getblockcount" [] >>= \case
-      Number n -> return (round n :: Integer)
-      v -> fail ("Not a height: " <> show v)
+    nodeHeight =
+      rpc bed.node "getblockcount" [] >>= \case
+        Number n -> return (round n :: Integer)
+        v -> fail ("Not a height: " <> show v)
     storeHeight store =
       Q.getBestBlock store.db >>= \case
         Nothing -> return 0
@@ -319,8 +320,17 @@ farBehind occupied bed = withRamDir $ \dir -> do
               } ::
               Logger
           strict w = w {maxLaggingBlocks = allowed}
-          watched = Bed {pod = bed.pod, node = bed.node, net = bed.net, miner = bed.miner, redisURL = bed.redisURL,
-                         logger = watching, logTail = bed.logTail, mirrors = bed.mirrors}
+          watched =
+            Bed
+              { pod = bed.pod,
+                node = bed.node,
+                net = bed.net,
+                miner = bed.miner,
+                redisURL = bed.redisURL,
+                logger = watching,
+                logTail = bed.logTail,
+                mirrors = bed.mirrors
+              }
       withMemberWeb id strict watched dir $ \store _ -> do
         member <- maybe (fail "The store has no fleet") return store.fleet
         start <- storeHeight store
@@ -543,8 +553,17 @@ deeperThanLag bed = withRamDir $ \dir -> do
           } ::
           Logger
       strict w = w {maxLaggingBlocks = 3}
-      watched = Bed {pod = bed.pod, node = bed.node, net = bed.net, miner = bed.miner, redisURL = bed.redisURL,
-                     logger = watching, logTail = bed.logTail, mirrors = bed.mirrors}
+      watched =
+        Bed
+          { pod = bed.pod,
+            node = bed.node,
+            net = bed.net,
+            miner = bed.miner,
+            redisURL = bed.redisURL,
+            logger = watching,
+            logTail = bed.logTail,
+            mirrors = bed.mirrors
+          }
   withMemberWeb id strict watched dir $ \store server -> do
     converges bed server 60
     healthy <- holdsWithin 60 ((== 200) . fst <$> getJSON server "/health")
@@ -582,7 +601,9 @@ deeperThanLag bed = withRamDir $ \dir -> do
 -- pool has, none is confirmed there, and none spends what the chain
 -- spends. A read that the tip moved under is read again, as a request
 -- is. The store's @\/health@ says that it reorganises at some point,
--- and stays healthy.
+-- and stays healthy. Its member says that the move left the pool short
+-- (@restoring@, 'memberRestoring'), and says so no more once the pool
+-- holds what the node took back; @\/health@ then says @restoring@ false.
 reorganisesInView :: Bed -> IO ()
 reorganisesInView bed = withRamDir $ \dir -> do
   roots <- fund bed 4
@@ -595,6 +616,8 @@ reorganisesInView bed = withRamDir $ \dir -> do
   withMemberWeb id id bed dir $ \store server -> do
     converges bed server 120
     member <- maybe (fail "The store has no fleet") return store.fleet
+    atomically (memberRestoring member) `shouldReturn` False
+    short <- async (atomically (memberRestoring member >>= check))
     stop <- newTVarIO False
     sawWalk <- newTVarIO False
     let sample (n, faults, codes) = do
@@ -633,7 +656,13 @@ reorganisesInView bed = withRamDir $ \dir -> do
     held <- length <$> rawMempool bed.node
     -- the children of the second parent and the two last chains whole
     held `shouldBe` 5 + 2 * 6
-    fst <$> getJSON server "/health" `shouldReturn` 200
+    timeout 60000000 (wait short)
+      >>= maybe (expectationFailure "The store did not say that the reorganisation left its pool short") return
+    timeout 60000000 (atomically (memberRestoring member >>= check . not))
+      >>= maybe (expectationFailure "The store still says that its pool is short") return
+    (code, health) <- getJSON server "/health"
+    code `shouldBe` 200
+    checkData "mempool" "restoring" health `shouldBe` Just (Bool False)
   where
     -- what is wrong with the pool at the pin of a request, against the view
     -- of the fleet tip that it answers from
@@ -1078,8 +1107,17 @@ nodeRestarts bed = withRamDir $ \dir -> do
               base.push line
           } ::
           Logger
-      watched = Bed {pod = bed.pod, node = bed.node, net = bed.net, miner = bed.miner, redisURL = bed.redisURL,
-                     logger = watching, logTail = bed.logTail, mirrors = bed.mirrors}
+      watched =
+        Bed
+          { pod = bed.pod,
+            node = bed.node,
+            net = bed.net,
+            miner = bed.miner,
+            redisURL = bed.redisURL,
+            logger = watching,
+            logTail = bed.logTail,
+            mirrors = bed.mirrors
+          }
   withMemberIn watched dir $ \store server -> do
     submit bed (map (chainOf 4) earlier)
     converges bed server 120
