@@ -28,7 +28,10 @@ an option").
    the same units, the same user and the same folders, with the programs
    in a Nix profile; `nix/services upgrade` and `uninstall` too.
 6. The pod on NixOS is still there, as the module `nixosModules.pod`, and
-   so is `containers/pod/install --host-nix` elsewhere.
+   so is `containers/pod/install --host-nix` elsewhere. Both modules may
+   be imported, but a network runs one way: a network in both
+   `services.haskoin-store` and `services.haskoin-store-pod` stops
+   `nixos-rebuild` with an assertion of each.
 7. `scripts/release-tests nixos-native` proves the module in a machine of
    NixOS 26.11 that NixOS's own test framework makes;
    `scripts/release-tests nixos-pod` proves the pod's module.

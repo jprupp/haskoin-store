@@ -256,6 +256,12 @@ in
         message = "${at}: no such network in containers/pod/networks";
       }
       {
+        # the pod of nixos-module.nix, when imported, would take the same
+        # ports, data and names: one way for each network
+        assertion = !(lib.attrByPath [ "services" "haskoin-store-pod" "networks" ] { } config ? ${net});
+        message = "${at}: services.haskoin-store-pod.networks.${net} runs the same network as a pod; choose one";
+      }
+      {
         assertion = !(n.valkey.enable && n.redis != null);
         message = "${at}: redis is given and valkey.enable is true; choose one";
       }

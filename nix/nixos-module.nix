@@ -260,6 +260,13 @@ in
       assertion = table ? ${net};
       message = "services.haskoin-store-pod.networks.${net}: no such network in containers/pod/networks";
     }) cfg.networks
+    # the services of nixos-native.nix, when imported, would take the same
+    # ports, data and names: one way for each network
+    ++ lib.mapAttrsToList (net: _: {
+      assertion = !(lib.attrByPath [ "services" "haskoin-store" "networks" ] { } config ? ${net});
+      message = "services.haskoin-store-pod.networks.${net}: services.haskoin-store.networks.${net} runs the same"
+        + " network natively; choose one";
+    }) cfg.networks
     ++ lib.concatLists (lib.mapAttrsToList (net: n: map (file: {
       assertion = lib.hasPrefix "haskoin-${net}" file && !(lib.hasInfix ".." file);
       message = "services.haskoin-store-pod.networks.${net}.dropIns: ${file} is not a drop-in of the pod";

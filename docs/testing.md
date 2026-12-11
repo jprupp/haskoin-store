@@ -733,6 +733,10 @@ specialisations, to switch to. In order:
    follows the other node to 105 blocks and is healthy.
 5. **The lines removed** (the specialisation `removed`): every unit of
    the network stops and goes, and its data stays.
+6. **One way for each network**, checked when the test is evaluated,
+   before anything is built: a machine with a network in both modules,
+   `services.haskoin-store` and `services.haskoin-store-pod`, fails the
+   assertions of both; with two different networks it passes them.
 
 Not tested by it: `nix/services` on another Linux, which installs the
 same units from the package `haskoin-services`.

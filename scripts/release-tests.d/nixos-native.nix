@@ -21,6 +21,9 @@
 #      node's height.
 #   5. The module's lines removed (the specialisation removed) and a
 #      switch: everything stops, and the data stays.
+#   6. Before the machine is built, by evaluation alone: a network in both
+#      services.haskoin-store and services.haskoin-store-pod (the pod's
+#      module) fails the assertions of both modules; two networks do not.
 { flake }:
 
 let
@@ -41,7 +44,24 @@ let
     zmqpubhashblock=tcp://127.0.0.1:28600
     zmqpubsequence=tcp://127.0.0.1:28600
   '';
+  # the assertions that fail in a machine of both modules, the services on
+  # btcreg and the pod on NET; evaluated only, nothing built
+  failing = net: map (a: a.message) (builtins.filter (a: !a.assertion) (flake.inputs.nixpkgs.lib.nixosSystem {
+    system = "x86_64-linux";
+    modules = [ flake.nixosModules.default flake.nixosModules.pod {
+      services.haskoin-store.networks.btcreg = { };
+      services.haskoin-store-pod.networks.${net} = { };
+      boot.loader.grub.enable = false;
+      fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+      system.stateVersion = "26.11";
+    } ];
+  }).config.assertions);
+  # 6. (at evaluation) one network is not both services and a pod
+  guard =
+    if builtins.length (failing "btcreg") == 2 && failing "bchreg" == [ ] then true
+    else throw "nixos-native: the modules do not refuse the same network as services and as a pod";
 in
+assert guard;
 pkgs.testers.runNixOSTest {
   name = "haskoin-store-nixos-native";
 
