@@ -215,8 +215,9 @@ sudo rm -rf /var/lib/haskoin-store/btc
 
 ## Other Linux with Nix: nix/services
 
-On a Linux that is not NixOS, with Nix installed (as the installers of
-Nix put it, with its daemon) and systemd, `nix/services` in a checkout
+On a Linux that is not NixOS, with Nix installed with its daemon (on
+Ubuntu by the installer of nixos.org, on Fedora by its packages `nix` and
+`nix-daemon`; [installing.md](installing.md), "With Nix") and systemd, `nix/services` in a checkout
 of the release installs the same services:
 
 ```sh

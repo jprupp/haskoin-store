@@ -631,7 +631,18 @@ are x86-64 only.
 On a Linux that is not NixOS but has Nix (with its daemon, as the
 installers of Nix set it up) and systemd, `nix/services` in a checkout of
 the release installs the same services as the NixOS module, without a
-pod:
+pod. Nix itself, if the machine has none:
+
+```sh
+sh <(curl --proto '=https' --tlsv1.2 -L https://nixos.org/nix/install) --daemon   # Ubuntu
+sudo dnf install nix nix-daemon && sudo systemd-tmpfiles --create \
+  && sudo systemctl enable --now nix-daemon                                       # Fedora
+```
+
+The installer of nixos.org refuses a Fedora with SELinux enforcing, its
+default; Fedora's own packages work with it. They leave the daemon's
+folders to the next boot, which `systemd-tmpfiles --create` makes now.
+Then the services:
 
 ```sh
 git clone --branch v3.0.0 https://github.com/jprupp/haskoin-store && cd haskoin-store
