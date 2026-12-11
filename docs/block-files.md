@@ -53,6 +53,7 @@ The shared words (store, node, the chain, the tip) are in
 | The key that masks the files (Bitcoin only) | the node's `xor.dat`, 8 bytes |
 | The place of the records of each block | the database, key `0x17` and the hash, in the column family of the blocks |
 | Where each transaction of a block starts in its two records | the database, key `0x1b` (`TxPlacesKey`), in the column family of the blocks |
+| The ids of the transactions of each block, 256 to a chunk | the database, key `0x1e` (`BlockTxsKey`), in the column family of the blocks |
 | The node's folder: its `blocks` folder and its block index, as absolute paths | the database, key `0x1a` (`BlockModeKey`) |
 | The first block file that the node may still write in | the database, key `0x1d` (`LeftForGoodKey`) |
 | Every index of the chain | the database ([architecture.md](architecture.md), "The database") |

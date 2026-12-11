@@ -35,6 +35,7 @@ import Data.Text qualified as T
 import Haskoin.Block qualified as H
 -- the endpoints of the API as values of warpy, and their server
 import Haskoin.Store.Api.Transactions qualified as Api
+import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -93,27 +94,26 @@ handleTxsRaw st p (GetTxsRaw txids) = do
   found <- catMaybes <$> p.query.getManyTxBytes (nub txids)
   streamOf <$> mapM (decodedOf "transaction") found
 
--- | A block by hash. Responds with an error if not found.
-getTxsBlock :: WebState -> Pinned -> H.BlockHash -> IO BlockData
-getTxsBlock st p h = p.query.getBlock h >>= maybe (raise st ThingNotFound) return
+-- | A block by hash, without the ids of its transactions, which its
+-- pages read. Responds with an error if not found.
+getTxsBlock :: WebState -> Pinned -> H.BlockHash -> IO BlockHead
+getTxsBlock st p h = p.query.getBlockHead h >>= maybe (raise st ThingNotFound) return
 
 -- | Handler for @GET \/transactions\/block\/:block@: the transactions of a block, in pieces.
 --
--- = One read of a block
+-- = A page at a time
 --
--- The transactions of a block are read with one read of the whole block
--- in the node's files, which gives them with the outputs that they spend
--- and the spenders of their outputs ('getBlockTransactions'), and are then
--- encoded a piece at a time, so that the first bytes still leave early.
--- The price is memory: the whole block is held until its last piece is
--- written, up to 32 MB of block on Bitcoin Cash, and several times that
--- decoded.
+-- Each piece reads on in the records of the block in the node's files,
+-- where the piece before it stopped, which gives its transactions with the
+-- outputs that they spend, and the spenders of their outputs
+-- ('getBlockTransactions'). What a piece holds is its own transactions and
+-- a slice of the records, whatever the size of the block.
 handleTxsBlock :: WebState -> Pinned -> GetTxsBlock -> IO [(Int, IO [Transaction])]
 handleTxsBlock st p (GetTxsBlock h) = p.query.getBlockTransactions pieceSize =<< getTxsBlock st p h
 
 -- | Handler for @GET \/transactions\/block\/:block\/raw@: the transactions of a block, serialized, in pieces.
--- A block is read once, and its transactions are cut out of it
--- ('getBlockTxBytes'), with the memory that 'handleTxsBlock' says.
+-- Each piece reads on in the record of the block, where the piece before
+-- it stopped ('getBlockTxBytes'), as 'handleTxsBlock' does.
 handleTxsBlockRaw :: WebState -> Pinned -> GetTxsBlockRaw -> IO (Stream Tx)
 handleTxsBlockRaw st p (GetTxsBlockRaw h) =
   stream . map ((mapM (decodedOf "transaction") =<<) . snd)

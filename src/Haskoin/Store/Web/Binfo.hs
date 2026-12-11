@@ -104,6 +104,7 @@ import Haskoin.Network
 import Haskoin.Script
 -- the endpoints of the API as values of warpy, and their server
 import Haskoin.Store.Api.Binfo qualified as Api
+import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
@@ -1007,11 +1008,11 @@ shortBalNetwork cashaddr net
 -- between the brackets of @{"blocks":[…]}@ (@binfoBlockActions@).
 binfoBlocksAt :: WebState -> Pinned -> Api.BinfoBlockHeightRequest -> IO [IO (Maybe L.ByteString)]
 binfoBlocksAt st p r = do
-  bs <- fmap catMaybes $ p.query.getBlocksAtHeight r.height >>= mapM (p.query.getBlock)
+  bs <- fmap catMaybes $ p.query.getBlocksAtHeight r.height >>= mapM (p.query.getBlockHead)
   concat <$> zipWithM (binfoBlockActions st p (not r.txidIndex)) (False : repeat True) bs
 
 -- | The pieces of a block as Blockchain.info, each an action that reads so
--- many of its transactions, from one read of the whole block, as
+-- many of its transactions, a page at a time, as
 -- 'Haskoin.Store.Web.Transactions.handleTxsBlock' says, and encodes them
 -- with what comes before or after them: so the pieces are encoded on as
 -- many cores as are read at once. A block of Blockchain.info is one item
@@ -1026,9 +1027,9 @@ binfoBlocksAt st p r = do
 --
 -- Every piece has the transactions that it was cut for, so the commas go
 -- by place: a piece without one of them is a fault, raised.
-binfoBlockActions :: WebState -> Pinned -> Bool -> Bool -> BlockData -> IO [IO (Maybe L.ByteString)]
+binfoBlockActions :: WebState -> Pinned -> Bool -> Bool -> BlockHead -> IO [IO (Maybe L.ByteString)]
 binfoBlockActions st p numtxid follows b = do
-  nhs <- fmap catMaybes $ p.query.getBlocksAtHeight (b.height + 1) >>= mapM (p.query.getBlock)
+  nhs <- fmap catMaybes $ p.query.getBlocksAtHeight (b.height + 1) >>= mapM (p.query.getBlockHead)
   txs <- p.query.getBlockTransactions pieceSize b
   let h x = H.headerHash x.header
       nxt = [h n | n <- nhs, n.header.prev == h b]
@@ -1045,7 +1046,7 @@ binfoBlockActions st p numtxid follows b = do
             next = nxt,
             fee = b.fee,
             nonce = b.header.nonce,
-            ntx = fromIntegral (length b.txs),
+            ntx = fromIntegral b.count,
             size = b.size,
             index = b.height,
             main = b.main,
@@ -1069,7 +1070,8 @@ binfoBlockActions st p numtxid follows b = do
     | after /= "[]}" -> do
         let whole = do
               items <- map (toBinfoTxSimple numtxid) . concat <$> mapM snd txs
-              Just <$> rendered (lead <> fromEncoding (marshalEncoding net (toBinfoBlock b items nxt)))
+              ids <- concat <$> sequence (p.query.getBlockTxIds pieceSize b)
+              Just <$> rendered (lead <> fromEncoding (marshalEncoding net (toBinfoBlock (withTxIds b ids) items nxt)))
         return [whole]
     | null txs -> return [Just <$> rendered (lead <> lazyByteString bytes)]
     | otherwise -> return (zipWith page [0 :: Int ..] txs)
@@ -1106,7 +1108,7 @@ binfoBlockOf st p r = do
   bh <- case r.block of
     BinfoBlockHash bh -> return bh
     BinfoBlockIndex i -> p.query.getBlocksAtHeight i >>= maybe (raise st ThingNotFound) return . listToMaybe
-  b <- maybe (raise st ThingNotFound) return =<< p.query.getBlock bh
+  b <- maybe (raise st ThingNotFound) return =<< p.query.getBlockHead bh
   if r.hex
     then map (>>= fmap Just . rendered . foldMap rawHex) <$> rawBlock p.query b
     else binfoBlockActions st p (not r.txidIndex) False b

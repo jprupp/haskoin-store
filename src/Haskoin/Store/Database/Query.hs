@@ -29,7 +29,12 @@ module Haskoin.Store.Database.Query
   ( -- * Blocks
     getBestBlock,
     getBlocksAtHeight,
+    getBlockHead,
     getBlock,
+    blockTxIds,
+    txIdPages,
+    txIdsFrom,
+    TxIdsMissing (..),
 
     -- * Transactions
     getTxRef,
@@ -85,8 +90,8 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
-import Data.Set qualified as Set
 import Data.Serialize (Serialize, decode, encode)
+import Data.Set qualified as Set
 import Data.Word (Word32)
 import Database.RocksDB
   ( ChunkConfig (..),
@@ -113,7 +118,9 @@ import Haskoin
     OutPoint (..),
     Tx (..),
     TxHash,
+    blockHashToHex,
   )
+import Haskoin.Store.BlockHead (BlockHead (..), txIdChunk, withTxIds)
 import Haskoin.Store.Common
   ( Limits (..),
     applyLimitsC,
@@ -121,9 +128,9 @@ import Haskoin.Store.Common
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Reader
-import Haskoin.Store.Database.Slices (blockData, blockTxIds)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Exception (bracket, bracket_)
+import Haskoin.Store.Web.Pieces (pageSpans)
 import System.Metrics.StatsD (decrementGauge, incrementCounter, incrementGauge)
 
 -- | Count something in the metrics, if they are enabled.
@@ -149,16 +156,64 @@ getBlocksAtHeight r h =
       count r $ \s -> incrementCounter s.dataBlockCount (length ls)
       return ls
 
--- | Data of a block. Its list of transactions is decoded when it is used,
--- as "Haskoin.Store.Database.Slices" explains: most reads of a block want
--- its height or its header.
+-- | The head of a block: all that the database keeps of it under its key,
+-- without the ids of its transactions. What most reads of a block want: its
+-- height, its header, its time, how many transactions it has.
+getBlockHead :: DatabaseReader -> BlockHash -> IO (Maybe BlockHead)
+getBlockHead r h = do
+  found <- retrieveCF r.db (blockCF r.db) (BlockKey h)
+  forM_ found $ \_ -> count r $ \s -> incrementCounter s.dataBlockCount 1
+  return found
+
+-- | Data of a block, with the ids of all its transactions: its head, and
+-- all the chunks of its ids in one multi-get ('blockTxIds'). For the
+-- answers that give a block whole; those that list its transactions read
+-- them a page at a time ('txIdPages').
 getBlock :: DatabaseReader -> BlockHash -> IO (Maybe BlockData)
 getBlock r h =
-  getCF r.db (blockCF r.db) (encode (BlockKey h)) >>= \case
+  getBlockHead r h >>= \case
     Nothing -> return Nothing
-    Just bytes -> do
-      count r $ \s -> incrementCounter s.dataBlockCount 1
-      return (Just (either error id (blockData bytes)))
+    Just b -> Just . withTxIds b <$> blockTxIds r h b.count
+
+-- | The chunks of the ids of a block are not all in the database: the
+-- hash of the block, and the first chunk missing. The head of the block
+-- says that it has them: the database contradicts itself.
+data TxIdsMissing = TxIdsMissing !BlockHash !Word32
+  deriving (Eq, Show)
+
+instance Exception TxIdsMissing where
+  displayException (TxIdsMissing h k) =
+    "The database has the head of block " <> show (blockHashToHex h) <> " and not chunk " <> show k <> " of its ids"
+
+-- | The ids of all the transactions of a block of so many transactions,
+-- in its order: all its chunks, in one multi-get. Throws t'TxIdsMissing'
+-- if a chunk is not there.
+blockTxIds :: DatabaseReader -> BlockHash -> Int -> IO [TxHash]
+blockTxIds r h n = txIdsFrom r h 0 n
+
+-- | The ids of the transactions of a block, in pages of the size given:
+-- one action a page, in the order of the block, each of which reads only
+-- the chunks that hold its ids. The actions are independent of each
+-- other: they may run in any order, at once, or not at all. The block has
+-- the hash and the count of transactions given, from its head.
+txIdPages :: DatabaseReader -> BlockHash -> Int -> Int -> [IO [TxHash]]
+txIdPages r h n size = [txIdsFrom r h start k | (start, k) <- pageSpans size n]
+
+-- | The ids of so many transactions of a block from a position, read from
+-- the chunks that hold them. Throws t'TxIdsMissing' if a chunk is not
+-- there.
+txIdsFrom :: DatabaseReader -> BlockHash -> Int -> Int -> IO [TxHash]
+txIdsFrom r h start n
+  | n <= 0 = return []
+  | otherwise = do
+      let first = start `div` txIdChunk
+          lastChunk = (start + n - 1) `div` txIdChunk
+          numbers = [fromIntegral first .. fromIntegral lastChunk]
+      found <- retrieveManyCF r (blockCF r.db) [BlockTxsKey h k | k <- numbers]
+      ids <- forM (zip numbers found) $ \case
+        (_, Just c) -> either (throwIO . userError) return (chunkTxIds c)
+        (k, Nothing) -> throwIO (TxIdsMissing h k)
+      return (take n (drop (start - first * txIdChunk) (concat ids)))
 
 -------------------------------------------------------------------------------
 -- Transactions
@@ -185,42 +240,57 @@ instance Exception PlaceUnknown where
 -- | The ids of the transactions of the main chain at some places, in the
 -- same order: the rows of the history of an address and of the spenders
 -- name a transaction by its place alone (under t'AddrTxKey'). Each block is read
--- once, and only the ids asked for are decoded ('blockTxIds'). Throws
--- t'PlaceUnknown' for a place where the main chain has no transaction.
+-- once, and only the chunks of its ids that hold the places asked for.
+-- Throws t'PlaceUnknown' for a place where the main chain has no
+-- transaction.
 --
--- The blocks at the heights are one multi-get, and the first block of
--- each height another: a page of a hundred rows in a hundred blocks is
--- two reads, not two hundred.
+-- The blocks at the heights are one multi-get, the head of the first
+-- block of each height another, and the chunks a third: a page of a
+-- hundred rows in a hundred blocks is three reads, not three hundred.
 getTxIdsAt :: DatabaseReader -> [BlockRef] -> IO [TxHash]
 getTxIdsAt _ [] = return []
 getTxIdsAt r refs = do
   let asked = Map.toList (Map.fromListWith (<>) [(height, [position]) | BlockRef {height, position} <- refs])
-  -- the blocks at each height, and the first of each, in one multi-get
-  -- each: the first is nearly always the block of the main chain
+  -- the blocks at each height, and the head of the first of each, in one
+  -- multi-get each: the first is nearly always the block of the main chain
   lists <- retrieveManyCF r (heightCF r.db) [HeightKey height | (height, _) <- asked]
   let wanted = [(height, Set.toList (Set.fromList ps), hs) | ((height, ps), Just hs@(_ : _)) <- zip asked lists]
-  rows <- retrieveManyBytesCF r (blockCF r.db) [BlockKey h | (_, _, h : _) <- wanted]
-  count r $ \s -> incrementCounter s.dataBlockCount (length rows)
-  found <- forM (zip wanted rows) $ \((height, ps, hs), row) -> do
-    ids <- case row of
-      Just bytes | Right (True, ids) <- blockTxIds bytes (map fromIntegral ps) -> return ids
-      _ -> idsAt ps (drop 1 hs)
-    return [((height, p), h) | (p, Just h) <- zip ps ids]
-  let byPlace = Map.fromList (concat found)
+  heads :: [Maybe BlockHead] <- retrieveManyCF r (blockCF r.db) [BlockKey h | (_, _, h : _) <- wanted]
+  count r $ \s -> incrementCounter s.dataBlockCount (length heads)
+  mains <- fmap catMaybes . forM (zip wanted heads) $ \case
+    ((height, ps, h : _), Just b) | b.main -> return (Just (height, ps, h, b.count))
+    ((height, ps, hs), _) -> fmap (\(h, b) -> (height, ps, h, b.count)) <$> mainOf (drop 1 hs)
+  -- the chunks of all the places, in one multi-get
+  let chunked =
+        [ (height, p, h, fromIntegral p `div` txIdChunk)
+        | (height, ps, h, n) <- mains,
+          p <- ps,
+          fromIntegral p < n
+        ]
+      keys = Set.toList (Set.fromList [BlockTxsKey h (fromIntegral k) | (_, _, h, k) <- chunked])
+  chunks <- retrieveManyCF r (blockCF r.db) keys
+  byKey <- fmap Map.fromList $ forM (zip keys chunks) $ \case
+    (key, Just c) -> either (throwIO . userError) (return . (key,)) (chunkTxIds c)
+    (BlockTxsKey h k, Nothing) -> throwIO (TxIdsMissing h k)
+  let byPlace =
+        Map.fromList
+          [ ((height, p), ids !! (fromIntegral p - k * txIdChunk))
+          | (height, p, h, k) <- chunked,
+            Just ids <- [Map.lookup (BlockTxsKey h (fromIntegral k)) byKey]
+          ]
   forM refs $ \case
     ref@BlockRef {height, position}
       | Just h <- Map.lookup (height, position) byPlace -> return h
       | otherwise -> throwIO (PlaceUnknown ref)
     ref -> throwIO (PlaceUnknown ref)
   where
-    idsAt ps = \case
-      [] -> return []
-      b : bs ->
-        getCF r.db (blockCF r.db) (encode (BlockKey b)) >>= \case
-          Just bytes | Right (True, ids) <- blockTxIds bytes (map fromIntegral ps) -> do
-            count r $ \s -> incrementCounter s.dataBlockCount 1
-            return ids
-          _ -> idsAt ps bs
+    -- the block of the main chain among the others of a height
+    mainOf = \case
+      [] -> return Nothing
+      h : hs ->
+        getBlockHead r h >>= \case
+          Just b | b.main -> return (Just (h, b))
+          _ -> mainOf hs
 
 -- | Where each of some transactions is in the chain, in their order, read
 -- with one multi-get.
@@ -488,7 +558,7 @@ retrieveManyCF :: (Serialize key, Serialize value) => DatabaseReader -> ColumnFa
 retrieveManyCF r cf keys = map (fmap (either error id . decode)) <$> retrieveManyBytesCF r cf keys
 
 -- | The bytes of the values of many keys, as 'retrieveManyCF' reads them,
--- for values that are read in part ("Haskoin.Store.Database.Slices").
+-- for values that are read in part.
 retrieveManyBytesCF :: (Serialize key) => DatabaseReader -> ColumnFamily -> [key] -> IO [Maybe ByteString]
 retrieveManyBytesCF _ _ [] = return []
 retrieveManyBytesCF r cf [key] = pure <$> getCF r.db cf (encode key)

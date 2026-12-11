@@ -3,8 +3,11 @@ module Haskoin.Store.Database.VersionSpec (spec) where
 import Control.Exception (Exception (..))
 import Control.Monad (forM, forM_, replicateM_)
 import Data.ByteString qualified as B
+import Data.Default (def)
 import Data.Either (isLeft)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
+import Data.Serialize (decode, encode)
+import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)
 import Database.RocksDB
   ( Config (..),
@@ -16,27 +19,24 @@ import Database.RocksDB
   )
 import Database.RocksDB.Query (insert, retrieve)
 import Haskoin (btcRegTest)
-import Haskoin.Store.Database.Version
-import Data.Default (def)
+import Haskoin.Store.Database.BlockIndex (ModeChanged (..), settleBlockMode)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
-    withLayeredReader,
     columnFamilyConfig,
     mergeGuardFamily,
     tokenFamilyConfig,
+    withLayeredReader,
     withReader,
   )
-import Data.Serialize (decode, encode)
-import Haskoin.Store.Database.BlockIndex (ModeChanged (..), settleBlockMode)
 import Haskoin.Store.Database.Types (BlockMode (..), BlockModeKey (..), VersionKey (..))
-import Test.QuickCheck (Gen, arbitrary, elements, forAll, listOf, oneof)
+import Haskoin.Store.Database.Version
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import System.Directory (createDirectory, getFileSize, getModificationTime, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Error (ioeGetErrorString)
-import Data.Time.Clock (UTCTime)
 import Test.Hspec
+import Test.QuickCheck (Gen, arbitrary, elements, forAll, listOf, oneof)
 
 spec :: Spec
 spec = describe "the version of the database" $ do
@@ -58,7 +58,7 @@ spec = describe "the version of the database" $ do
         checkVersion (\_ -> fail "nothing to say") db
 
   it "refuses the database of any other version, older or newer, untouched, and says what to do" $
-    forM_ [18, 22, 23, 24, 25, 26, 30, currentVersion + 1 :: Word32] $ \v ->
+    forM_ [18, 22, 23, 24, 25, 26, 30, 31, currentVersion + 1 :: Word32] $ \v ->
       withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
         stored <- openLayered net dir $ \db -> do
           insert db.db VersionKey v
@@ -68,6 +68,12 @@ spec = describe "the version of the database" $ do
           contents db `shouldReturn` stored
         displayException (VersionRefused v) `shouldSatisfy` \said ->
           all (`isInfixOf` said) ["Nothing was changed", "remove the database folder", "--dir"]
+
+  it "refuses a database of version 31, whose blocks hold the ids of their transactions, and says to resync" $ do
+    currentVersion `shouldBe` 32
+    versionStep False (Just 31) `shouldBe` RefuseDatabase 31
+    versionRefusal False 31 `shouldSatisfy` \said ->
+      all (`isInfixOf` said) ["version 31", "full resync", "--replace-old-database", "Nothing was changed"]
 
   describe "versionStep" $ do
     it "keeps no database, one with no version yet and one of the current version, setting or not" $
@@ -171,7 +177,8 @@ spec = describe "the version of the database" $ do
               "--node-blocks" `isInfixOf` said && "bootstrap" `isInfixOf` said
 
     it "is read as it was written" $
-      forAll mode $ \m -> decode (encode m) == Right m
+      forAll mode $
+        \m -> decode (encode m) == Right m
 
     it "refuses the mode of block files of the store's own, which the store no longer keeps" $
       (decode (B.singleton 0) :: Either String BlockMode) `shouldSatisfy` isLeft

@@ -31,9 +31,8 @@ import Haskoin
     sha256,
     txHash,
   )
-import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Common (Limits (..), StoreRead (..), sortTxs)
-import Haskoin.Store.Data (TokenBalance (..))
+import Haskoin.Store.Data (BlockData (..), TokenBalance (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( PoolReads (..),
@@ -47,6 +46,7 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), catOutCF, catTxCF, ho
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockKey (..),
+    BlockTxsKey (..),
     HolderKey (..),
     PoolTokens (..),
     TokBalVal (..),
@@ -124,7 +124,8 @@ spec = describe "the rules of the chain" $ do
   describe "a revert of any depth" $
     forM_ [btcRegTest, bchRegTest] $ \net ->
       it ("takes back every key that the blocks put in, from the node's files alone, on " <> net.name) $
-        property . forAll history $ \(plans, k) -> ioProperty (revertedProperty net plans k)
+        property . forAll history $
+          \(plans, k) -> ioProperty (revertedProperty net plans k)
 
   it "index the tokens of Bitcoin Cash, and take out with a revert exactly what they put in" $
     withSystemTempDirectory "haskoin-store-tokens-" $ \dir ->
@@ -315,9 +316,9 @@ spec = describe "the rules of the chain" $ do
 
     it "are listed and paged as a model of the chain and the pool says, for every small category" $
       [ c
-        | c@(most, chain, pooled, limits) <- smallHolders,
-          runConduitPure (yieldMany chain .| holdersPage modelCategory most pooled limits)
-            /= holdersModel most chain pooled limits
+      | c@(most, chain, pooled, limits) <- smallHolders,
+        runConduitPure (yieldMany chain .| holdersPage modelCategory most pooled limits)
+          /= holdersModel most chain pooled limits
       ]
         `shouldSatisfy` null
     it "are listed and paged as a model of the chain and the pool says" $
@@ -338,7 +339,8 @@ spec = describe "the rules of the chain" $ do
     it "gives the hash of each transaction, the order of sortTxs, and the size and weight of every small block" $
       forM_ (concatMap (\n -> mapM (const [0 .. 3]) [1 .. n]) [0 .. 3 :: Int]) (prepared . paymentsOf)
     it "gives the hash of each transaction, the order of sortTxs, and the size and weight of the block" $
-      property . forAll payments $ \txs -> ioProperty (prepared txs)
+      property . forAll payments $
+        \txs -> ioProperty (prepared txs)
   where
     -- the column families of the chain whose keys a block adds and a revert
     -- takes out: addresses, outputs, transactions, unspent outputs,
@@ -460,7 +462,7 @@ revertedProperty net plans k =
     -- the families after the revert, without what the import keeps of the
     -- blocks taken back
     without gone = map $ \(name, rows) -> (name,) $ case name of
-      "block" -> [(key, v) | (key, v) <- rows, key `notElem` concatMap blockKeys gone]
+      "block" -> [(key, v) | (key, v) <- rows, key `notElem` concatMap blockKeys gone, not (any (ofIds key) gone)]
       "height" ->
         [ (key, encode rest)
         | (key, v) <- rows,
@@ -470,6 +472,8 @@ revertedProperty net plans k =
         ]
       _ -> rows
     blockKeys h = [encode (BlockKey h), encode (BlockFileKey h), encode (TxPlacesKey h)]
+    -- the chunks of the ids of a block: its prefix and hash, then a number
+    ofIds key h = B.take 33 (encode (BlockTxsKey h 0)) `B.isPrefixOf` key
 
 -- | What differs first between the families of two databases.
 firstDifference :: [(a, [(ByteString, ByteString)])] -> [(a, [(ByteString, ByteString)])] -> String
@@ -601,11 +605,11 @@ smallHolders =
       [(a, t) | (a, _, Just t) <- rows],
       Limits {limit, offset, start = Nothing}
     )
-    | kinds <- mapM (const [0 .. 4 :: Int]) [1 .. 3 :: Int],
-      let rows = [row a k | (a, k) <- zip addresses kinds],
-      most <- [0 .. 3],
-      offset <- [0 .. 2],
-      limit <- [0 .. 3]
+  | kinds <- mapM (const [0 .. 4 :: Int]) [1 .. 3 :: Int],
+    let rows = [row a k | (a, k) <- zip addresses kinds],
+    most <- [0 .. 3],
+    offset <- [0 .. 2],
+    limit <- [0 .. 3]
   ]
   where
     addresses = sortOn encode [cashAddress (p2pkhOf b) | b <- [0 .. 2]]

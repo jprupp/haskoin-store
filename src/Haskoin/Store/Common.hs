@@ -96,6 +96,7 @@ import Data.Ord (Down (..))
 import Data.Serialize (encode)
 import Data.Word (Word32, Word64)
 import Haskoin
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..), headerChainView)
 import Haskoin.Store.Data
   ( Balance (..),
@@ -118,7 +119,7 @@ import Haskoin.Store.Data
     toTransactionWithId,
     zeroBalance,
   )
-import Haskoin.Store.Web.Pieces (pieced)
+import Haskoin.Store.Web.Pieces (pageSpans)
 
 -- | The address of one kind of an extended public key: of its own public
 -- key, which is the key of a child when the child is derived first
@@ -185,8 +186,17 @@ data StoreRead = StoreRead
     -- | hashes of all blocks imported at a height, side chains included
     getBlocksAtHeight :: BlockHeight -> IO [BlockHash],
     -- | data of a block imported in the past, whether still in the main
-    -- chain or not; check 'Haskoin.Store.Data.main' to know
+    -- chain or not; check 'Haskoin.Store.Data.main' to know. It has the
+    -- ids of all its transactions: an answer that lists them reads them a
+    -- page at a time instead ('getBlockHead', 'getBlockTxIds')
     getBlock :: BlockHash -> IO (Maybe BlockData),
+    -- | a block as 'getBlock' gives it, without the ids of its
+    -- transactions, and with how many it has
+    getBlockHead :: BlockHash -> IO (Maybe BlockHead),
+    -- | the ids of the transactions of a block, in its order, in pages of
+    -- the size given: one action a page, which reads only the ids of its
+    -- page. The actions are independent of each other
+    getBlockTxIds :: Int -> BlockHead -> [IO [TxHash]],
     -- | data of a transaction that is confirmed or in the mempool. One
     -- that was deleted is not returned, here or by the two queries below;
     -- see 'notDeleted'
@@ -200,22 +210,25 @@ data StoreRead = StoreRead
     -- spenders of their outputs are not read: this is for raw answers
     getManyTxBytes :: [TxHash] -> IO [Maybe ByteString],
     -- | a block as the bytes of the network, as the block files of the
-    -- store hold it, if they do ("Haskoin.Store.BlockFiles"): one read,
-    -- for raw answers
-    getBlockBytes :: BlockHash -> IO (Maybe ByteString),
+    -- store hold it, if they do ("Haskoin.Store.BlockFiles"), in slices
+    -- of 256 KiB in their order, for raw answers: the first read when
+    -- the outer action runs, each other when its own action runs
+    -- ('Haskoin.Store.Database.BlockPages.blockSlices')
+    getBlockSlices :: BlockHash -> IO (Maybe [IO ByteString]),
     -- | the transactions of a block, in its order, in pieces of at most
-    -- the size given, each with how many hashes it has: what 'pieced'
-    -- gives, for an answer written as it is read
-    -- ("Haskoin.Store.Web.Pieces"). A piece leaves out what
-    -- 'getTransactions' leaves out. The outer action does what has to
-    -- be done before the first piece: the one read of the whole block
-    -- from the node's files ('blockTxPieces' says when a store reads by
-    -- key)
-    getBlockTransactions :: Int -> BlockData -> IO [(Int, IO [Transaction])],
+    -- the size given, each with how many it has, for an answer written
+    -- as it is read ("Haskoin.Store.Web.Pieces"). A piece leaves out what
+    -- 'getTransactions' leaves out. The outer action does what has to be
+    -- done before the first piece: the first read of the block from the
+    -- node's files ('blockTxPieces' says when a store reads by key). Read
+    -- from the files, each piece reads on where the one before it stopped,
+    -- so the pieces must be started in their order, each once
+    -- ("Haskoin.Store.Database.BlockPages")
+    getBlockTransactions :: Int -> BlockHead -> IO [(Int, IO [Transaction])],
     -- | the transactions of a block as stored, in the format of the
     -- network, in pieces as 'getBlockTransactions' has them, each
     -- leaving out what 'getManyTxBytes' leaves out
-    getBlockTxBytes :: Int -> BlockData -> IO [(Int, IO [ByteString])],
+    getBlockTxBytes :: Int -> BlockHead -> IO [(Int, IO [ByteString])],
     -- | transaction input that spends an output, if it is spent
     getSpender :: OutPoint -> IO (Maybe Spender),
     -- | balance of an address, or 'Nothing' if it was never used
@@ -499,16 +512,20 @@ getTransactions r hs = zipWith (fmap . toTransactionWithId r.net) hs <$> r.getMa
 -- the main chain, one of the four of 'sharesCoinbaseId', or any block of
 -- a store without block files.
 --
--- It holds nothing of the block until a piece is run, and a piece is let
--- go once it is written, so a slow client of a large block costs a few
--- pieces of memory.
-blockTxPieces :: StoreRead -> Int -> BlockData -> [(Int, IO [Transaction])]
-blockTxPieces r size b = pieced size (fmap catMaybes . getTransactions r) b.txs
+-- It holds nothing of the block until a piece is run, its ids neither
+-- ('getBlockTxIds'), and a piece is let go once it is written, so a slow
+-- client of a large block costs a few pieces of memory.
+blockTxPieces :: StoreRead -> Int -> BlockHead -> [(Int, IO [Transaction])]
+blockTxPieces r size b = byIds r size b (fmap catMaybes . getTransactions r)
 
 -- | The transactions of a block as stored, in pieces as 'blockTxPieces'
 -- reads them, each with 'getManyTxBytes'.
-blockBytePieces :: StoreRead -> Int -> BlockData -> [(Int, IO [ByteString])]
-blockBytePieces r size b = pieced size (fmap catMaybes . r.getManyTxBytes) b.txs
+blockBytePieces :: StoreRead -> Int -> BlockHead -> [(Int, IO [ByteString])]
+blockBytePieces r size b = byIds r size b (fmap catMaybes . r.getManyTxBytes)
+
+-- | The pieces of a block, each read from the ids of its page.
+byIds :: StoreRead -> Int -> BlockHead -> ([TxHash] -> IO a) -> [(Int, IO a)]
+byIds r size b fetch = zip (map snd (pageSpans size b.count)) (map (>>= fetch) (r.getBlockTxIds size b))
 
 -- | Whether a block of the main chain of Bitcoin, which Bitcoin Cash
 -- shares up to its fork, has a coinbase whose id is the id of the

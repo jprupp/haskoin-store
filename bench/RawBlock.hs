@@ -36,8 +36,8 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
+import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.BlockNode qualified as Store
-import Haskoin.Store.Data (BlockData)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
@@ -103,7 +103,7 @@ measure reads' dir funding full =
     start <- getMonotonicTime
     void (runWriterReport net db quiet (\w -> import' atFull w full))
     imported <- subtract start <$> getMonotonicTime
-    Just bd <- Q.getBlock db (headerHash (fst full).header)
+    Just bd <- Q.getBlockHead db (headerHash (fst full).header)
     answers <- forM [1 .. reads'] $ \_ -> answer db bd
     closeBlockReader reader
     case answers of
@@ -112,7 +112,7 @@ measure reads' dir funding full =
       _ -> fail "two answers differ"
 
 -- | The raw block as the route makes it, whole, and how long it took.
-answer :: DatabaseReader -> BlockData -> IO (L.ByteString, Double)
+answer :: DatabaseReader -> BlockHead -> IO (L.ByteString, Double)
 answer db bd = do
   start <- getMonotonicTime
   pages <- rawBlock (pooledRead db emptyPool) bd

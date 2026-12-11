@@ -153,9 +153,9 @@ import Data.Default (def)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
-import Data.Set qualified as Set
 import Data.Serialize (Put, Serialize, decode, encode, put, runPut)
 import Data.Serialize.Put (execPut, putByteString)
+import Data.Set qualified as Set
 import Data.Word (Word32, Word8)
 import Database.RocksDB
   ( BatchOp (..),
@@ -191,13 +191,14 @@ import Haskoin
     TxHash,
     headerHash,
   )
-import Haskoin.Store.Log (Logger)
+import Haskoin.Store.BlockHead (headOf)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Table (Table, TableKey)
 import Haskoin.Store.Database.Table qualified as T
 import Haskoin.Store.Database.Types
+import Haskoin.Store.Log (Logger)
 import System.Metrics.StatsD (incrementCounter)
 
 -- | A batch of writes: the database it reads from and writes to, the
@@ -991,12 +992,18 @@ bestBlockOp r =
     Just Nothing -> return [Ready (deleteOp BestKey)]
     Just (Just b) -> return [Ready (insertOp BestKey b)]
 
--- | Operations for changed blocks.
+-- | Operations for changed blocks: the head of a block under t'BlockKey',
+-- and the chunks of its ids under t'BlockTxsKey', written again whole
+-- when a block is written again (it leaves the main chain). A block
+-- dropped loses its head; its chunks stay, read by no one, and are written
+-- over if it comes back.
 blockHashOps :: DB -> BlockTable -> IO [Change]
-blockHashOps db t = map (uncurry f) <$> (T.toList t)
+blockHashOps db t = concatMap (uncurry f) <$> T.toList t
   where
-    f k (Just d) = setOpCF (blockCF db) (BlockKey k) d
-    f k Nothing = dropOpCF (blockCF db) (BlockKey k)
+    f k (Just d) =
+      setOpCF (blockCF db) (BlockKey k) (headOf d)
+        : [setOpCF (blockCF db) (BlockTxsKey k n) c | (n, c) <- txIdChunks d.txs]
+    f k Nothing = [dropOpCF (blockCF db) (BlockKey k)]
 
 -- | Operations for changed block heights.
 blockHeightOps :: DB -> HeightTable -> IO [Change]

@@ -1866,7 +1866,7 @@ what is trusted.
 
 ### A database of another version
 
-This is version 31 of the database. **No release converts a database of
+This is version 32 of the database. **No release converts a database of
 another version yet.** Later releases of Store 3 will convert the
 databases of earlier ones; a database of Store 2 is never converted.
 When the store starts, it reads the version of its database before
@@ -1975,7 +1975,8 @@ reorganisation empties the cache, and entries are built again on demand.
 | `Haskoin.Store.Database.Query.Pooled` | The queries of the chain with the fleet's pool on top |
 | `Haskoin.Store.Database.Views` | Views of the database at recent blocks, one of them the fleet tip |
 | `Haskoin.Store.Database.Views.Readers` | The count of readers of each view, and when it is released, with its proof |
-| `Haskoin.Store.Database.Slices` | Stored blocks read in part, for what an answer needs |
+| `Haskoin.Store.BlockHead` | The row of a block in the database: a block without the ids of its transactions, which are in chunks of 256 under keys of their own |
+| `Haskoin.Store.Database.BlockPages` | A block read a page at a time in the node's files: its bytes in slices of 256 KiB, its transactions, and those with the coins that they spend |
 | `Haskoin.Store.Database.Bodies` | Confirmed transactions read in the node's block and undo files, where the database says |
 | `Haskoin.Store.Database.Version` | The version of the database, read before anything opens it, and what a start does with another: refuse it, or replace an older one with `--replace-old-database` |
 | `Haskoin.Store.Bootstrap` | The bootstrap of an empty database: its steps in order, from the node's files to the table files loaded into the database |

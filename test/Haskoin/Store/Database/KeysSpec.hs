@@ -29,6 +29,7 @@ spec = describe "the keys of the database" $ do
         back (UnspentKey <$> arbitraryOutPoint),
         back (SpenderKey <$> block <*> arbitrary),
         back (BlockKey <$> arbitraryBlockHash),
+        back (BlockTxsKey <$> arbitraryBlockHash <*> arbitrary),
         back (BlockFileKey <$> arbitraryBlockHash),
         back (TxPlacesKey <$> arbitraryBlockHash),
         back (pure BlockModeKey),

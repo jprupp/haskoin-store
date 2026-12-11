@@ -98,6 +98,7 @@ library
       Haskoin.Store.Alarm
       Haskoin.Store.Attempt
       Haskoin.Store.BlockFiles
+      Haskoin.Store.BlockHead
       Haskoin.Store.BlockNode
       Haskoin.Store.BlockStore.Import
       Haskoin.Store.Bootstrap
@@ -111,13 +112,13 @@ library
       Haskoin.Store.ChainView
       Haskoin.Store.Common
       Haskoin.Store.Database.BlockIndex
+      Haskoin.Store.Database.BlockPages
       Haskoin.Store.Database.Bodies
       Haskoin.Store.Database.Merge
       Haskoin.Store.Database.Properties
       Haskoin.Store.Database.Query
       Haskoin.Store.Database.Query.Pooled
       Haskoin.Store.Database.Reader
-      Haskoin.Store.Database.Slices
       Haskoin.Store.Database.Stalls
       Haskoin.Store.Database.Table
       Haskoin.Store.Database.Types
@@ -522,6 +523,7 @@ test-suite spec
       Haskoin.Store.AlarmSpec
       Haskoin.Store.AttemptSpec
       Haskoin.Store.BlockFilesSpec
+      Haskoin.Store.BlockHeadSpec
       Haskoin.Store.BlockReadSpec
       Haskoin.Store.Bootstrap.CoinsSpec
       Haskoin.Store.Bootstrap.EqualSpec
@@ -533,7 +535,6 @@ test-suite spec
       Haskoin.Store.Database.DbStatsSpec
       Haskoin.Store.Database.KeysSpec
       Haskoin.Store.Database.MergeSpec
-      Haskoin.Store.Database.SlicesSpec
       Haskoin.Store.Database.StallsSpec
       Haskoin.Store.Database.VersionSpec
       Haskoin.Store.Database.Views.ReadersSpec

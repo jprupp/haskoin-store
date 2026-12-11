@@ -34,6 +34,7 @@ module Haskoin.Store.Database.BlockIndex
     getBlockFileVal,
     getTxPlaces,
     getRawBlock,
+    holdsBlock,
     blockFileOps,
     txPlacesOps,
     getLeftForGood,

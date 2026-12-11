@@ -66,10 +66,10 @@
 -- ("Haskoin.Store.Manager.Fleet", "Haskoin.Store.Bootstrap"): it gives a
 -- new database its version, and refuses any other there too.
 --
--- = Version 31
+-- = Version 32
 --
 -- 2.2.0 wrote version 24: the chain alone, merge records, the tokens of
--- Bitcoin Cash. Version 31 keeps those, and differs from it so:
+-- Bitcoin Cash. Version 32 keeps those, and differs from it so:
 --
 -- * It records the places of the blocks in the node's block files
 --   (the key t'Haskoin.Store.Database.Types.BlockModeKey', @docs\/shared-files.md@).
@@ -83,6 +83,10 @@
 --   ("Haskoin.Store.Database.Bodies").
 -- * It keeps no copy of the newest blocks: a block is taken back from the
 --   node's files alone, at any depth ("Haskoin.Store.Follow").
+-- * The row of a block holds no ids of transactions: they are in chunks
+--   under keys of their own (prefix @0x1e@), read a
+--   page at a time. Version 31 had them in the row of the block; no
+--   release wrote it, and a database of version 31 is built again.
 module Haskoin.Store.Database.Version
   ( -- * The version
     currentVersion,
@@ -121,7 +125,7 @@ import System.FilePath ((</>))
 
 -- | The version that the store runs on: see the head of the module.
 currentVersion :: Word32
-currentVersion = 31
+currentVersion = 32
 
 -- | What a store does with the database that it finds at its start: see
 -- the head of the module.
@@ -172,7 +176,7 @@ versionRefusal replaceOld v
         [ found "older",
           "and no migration converts it. Nothing was changed.",
           "Start the store with --replace-old-database (REPLACE_OLD_DATABASE=true) to delete it and build it",
-          "again from the node's files, which takes as long as a first start;",
+          "again from the node's files (a full resync), which takes as long as a first start;",
           "or remove the database folder, or point the store at a new data directory (--dir)."
         ]
   | otherwise =

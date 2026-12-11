@@ -61,7 +61,8 @@ import Conduit
     (.|),
   )
 import Control.Applicative ((<|>))
-import Control.Monad (forM, replicateM)
+import Control.Exception (throwIO)
+import Control.Monad (forM, unless)
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -73,12 +74,12 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortOn)
+import Data.List (sortOn, zip4)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Ord (Down (..))
-import Data.Serialize (Get, Serialize, bytesRead, encode, get, runGet, skip)
+import Data.Serialize (Serialize, encode)
 import Data.Word (Word16, Word32, Word64)
 import Database.RocksDB (Iterator)
 import Database.RocksDB.Query (matchingAsListCF)
@@ -88,11 +89,12 @@ import Haskoin
     Tx (..),
     TxHash,
     TxOut (..),
-    VarInt (..),
+    blockHashToHex,
     eitherToMaybe,
     headerHash,
     scriptToAddressBS,
   )
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common
   ( Limits (..),
     Start (..),
@@ -109,7 +111,6 @@ import Haskoin.Store.Common
   )
 import Haskoin.Store.Data
   ( Balance (..),
-    BlockData (..),
     BlockRef (..),
     Spender,
     TokenBalance (..),
@@ -123,8 +124,8 @@ import Haskoin.Store.Data
     toTransactionWithId,
     zeroBalance,
   )
-import Haskoin.Store.Database.BlockIndex (getRawBlock)
-import Haskoin.Store.Database.Bodies (blockTxData, chainTxBytes, chainTxData)
+import Haskoin.Store.Database.BlockPages (blockSlices, blockTxBytePages, blockTxDataPages)
+import Haskoin.Store.Database.Bodies (chainTxBytes, chainTxData)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
@@ -152,7 +153,7 @@ import Haskoin.Store.Database.Types
     decodeTxKey,
     toUnspent,
   )
-import Haskoin.Store.Web.Pieces (pieced)
+import Haskoin.Store.Web.Pieces (pageSpans)
 
 -- | What a mempool has, as much as the queries need of it. Each function
 -- answers about the pool as it is when asked: one that goes with a block
@@ -211,10 +212,12 @@ pooledRead r pool =
       getBestBlock = Q.getBestBlock r,
       getBlocksAtHeight = Q.getBlocksAtHeight r,
       getBlock = Q.getBlock r,
+      getBlockHead = Q.getBlockHead r,
+      getBlockTxIds = \size b -> Q.txIdPages r (headerHash b.header) b.count size,
       getTxData = \h -> only <$> getManyTxData r pool [h],
       getManyTxData = getManyTxData r pool,
       getManyTxBytes = getManyTxBytes r pool,
-      getBlockBytes = getRawBlock r,
+      getBlockSlices = blockSlices r,
       getBlockTransactions = tipBlockTransactions r pool (pooledRead r pool),
       getBlockTxBytes = tipBlockTxBytes r (pooledRead r pool),
       getSpender = getSpender r pool,
@@ -279,15 +282,20 @@ chainRead r =
       getBestBlock = one (.getBestBlock),
       getBlocksAtHeight = \h -> one (\q -> q.getBlocksAtHeight h),
       getBlock = \h -> one (\q -> q.getBlock h),
+      getBlockHead = \h -> one (\q -> q.getBlockHead h),
+      -- each page on a snapshot of its own, as the other queries
+      getBlockTxIds = \size b ->
+        [ withSnapshotReader r (\s -> Q.txIdsFrom s (headerHash b.header) start n)
+        | (start, n) <- pageSpans size b.count
+        ],
       getTxData = \h -> one (\q -> q.getTxData h),
       getManyTxData = \hs -> one (\q -> q.getManyTxData hs),
       getManyTxBytes = \hs -> one (\q -> q.getManyTxBytes hs),
-      getBlockBytes = \h -> one (\q -> q.getBlockBytes h),
-      -- each piece on a snapshot of its own, as the other queries
-      getBlockTransactions = \size b ->
-        return (pieced size (\hs -> one (\q -> catMaybes <$> getTransactions q hs)) b.txs),
-      getBlockTxBytes = \size b ->
-        return (pieced size (\hs -> one (\q -> catMaybes <$> q.getManyTxBytes hs)) b.txs),
+      -- the slices are read in the node's files, not in the database
+      getBlockSlices = \h -> one (\q -> q.getBlockSlices h),
+      -- each piece on a snapshot of its own, as the other queries, by key
+      getBlockTransactions = \size b -> return (blockTxPieces (chainRead r) size b),
+      getBlockTxBytes = \size b -> return (blockBytePieces (chainRead r) size b),
       getSpender = \p -> one (\q -> q.getSpender p),
       getBalance = \a -> one (\q -> q.getBalance a),
       getUnspent = \p -> one (\q -> q.getUnspent p),
@@ -340,7 +348,7 @@ getManyTxData r pool hs = do
 -- 'getBlockTransactions' gives them: from the block files when they hold
 -- the block, and by key, through the queries given, when they do not.
 --
--- = One read of the block files
+-- = From the block files, a page at a time
 --
 -- The node's files hold every block that the store imports, with its undo
 -- data: the outputs that its transactions spend, in the order of their
@@ -348,48 +356,49 @@ getManyTxData r pool hs = do
 -- block but the spenders of its outputs: its place is the height of the
 -- block and its position, its time the time of the block, and it is
 -- neither deleted nor replaceable (@prepareTxData@ of
--- "Haskoin.Store.Logic"). So a block of the main chain is two reads of the
--- files, its bytes and its undo data ('blockTxData'), and its ids come from
--- its record, with no hash computed. The spenders are read for the
--- whole block at once: one multi-get of the database
--- ('Haskoin.Store.Database.Query.chainSpendersOf'), and the pool in questions of @poolBatch@
--- hashes. Read by key, a hundred transactions at a time, each piece is
--- a read of the pool, of the places of its transactions, of each of them
--- in the files, and of the spenders.
+-- "Haskoin.Store.Logic"). So each piece reads on in the records of the
+-- block, where the piece before it stopped
+-- ('Haskoin.Store.Database.BlockPages.blockTxDataPages'), its ids from the
+-- chunks that hold them ('Haskoin.Store.Database.Query.txIdPages'), with
+-- no hash computed, the spenders of its outputs in the chain with one
+-- multi-get ('Haskoin.Store.Database.Query.chainSpendersOf'), and those
+-- in the pool with one question. What a piece holds is its own
+-- transactions and a slice of the records, whatever the size of the
+-- block.
 --
 -- By key, as before, for a block that is not of the main chain, whose
 -- transactions are not under their keys any more; for one whose records
--- or undo data the files do not have, or cannot be read; for the blocks
--- whose coinbase has the id of another ('Haskoin.Store.Common.sharesCoinbaseId'); and for a
--- block with a transaction whose body the pool has, which never happens,
--- and where the pool would come first. The answer is the same bytes either
--- way, which @BlockReadSpec@ tests.
---
--- The price is memory: the whole block is held, decoded, until its last
--- piece is written, where by key a piece at a time was.
-tipBlockTransactions :: DatabaseReader -> PoolReads -> StoreRead -> Int -> BlockData -> IO [(Int, IO [Transaction])]
+-- or undo data the files do not have, or cannot be read; and for the
+-- blocks whose coinbase has the id of another
+-- ('Haskoin.Store.Common.sharesCoinbaseId'). A piece of which the pool has
+-- the body of a transaction, which never happens, is read by key too, so
+-- that the pool comes first. The answer is the same bytes either way,
+-- which @BlockReadSpec@ tests.
+tipBlockTransactions :: DatabaseReader -> PoolReads -> StoreRead -> Int -> BlockHead -> IO [(Int, IO [Transaction])]
 tipBlockTransactions r pool byKey size b =
-  blockTxData r b >>= \case
-    Nothing -> return (blockTxPieces byKey size b)
-    Just tds -> do
-      chain <- Q.chainSpendersOf r (map snd tds)
-      poolSpenders pool (map fst tds) >>= \case
-        Nothing -> return (blockTxPieces byKey size b)
+  blockTxDataPages r b size <&> \case
+    Nothing -> blockTxPieces byKey size b
+    Just parts ->
+      [ (n, piece ids tds)
+      | ((_, n), ids, tds) <- zip3 (pageSpans size b.count) (Q.txIdPages r h b.count size) parts
+      ]
+  where
+    h = headerHash b.header
+    piece readIds readData = do
+      ids <- readIds
+      tds <- readData
+      unless (length ids == length tds) $
+        throwIO . userError $
+          "The ids of a page of block " <> show (blockHashToHex h) <> " are not as many as its transactions"
+      chain <- Q.chainSpendersOf r tds
+      poolSpenders pool ids >>= \case
+        Nothing -> catMaybes <$> getTransactions byKey ids
         Just pooled ->
           return
-            [ (length part, return part)
-            | part <-
-                chunksOf size $
-                  zipWith3
-                    ( \(h, td) atTip inPool ->
-                        toTransactionWithId r.net h $
-                          withSpenders (HashMap.singleton h inPool) h $
-                            TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp $
-                              IntMap.union td.spenders atTip
-                    )
-                    tds
-                    chain
-                    pooled
+            [ toTransactionWithId r.net txid $
+                withSpenders (HashMap.singleton txid inPool) txid $
+                  TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders atTip)
+            | (txid, td, atTip, inPool) <- zip4 ids tds chain pooled
             ]
 
 -- | The spenders that the pool has for the outputs of each transaction,
@@ -404,37 +413,17 @@ poolSpenders pool hs = do
       else Just (map snd answers)
 
 -- | The transactions of a block as stored, in pieces of at most the size
--- given, as 'getBlockTxBytes' gives them: cut out of one read of the
--- block files ('txSlices'), when they hold a block of the main chain, and
--- by key, through the queries given, when they do not. The bytes of a
--- transaction under its key are those of its block, and the pool holds no
--- transaction of a block of the main chain.
-tipBlockTxBytes :: DatabaseReader -> StoreRead -> Int -> BlockData -> IO [(Int, IO [ByteString])]
-tipBlockTxBytes r byKey size b
-  | not b.main = return (blockBytePieces byKey size b)
-  | otherwise =
-      getRawBlock r (headerHash b.header) <&> \raw ->
-        case raw >>= eitherToMaybe . txSlices of
-          Just txs | length txs == length b.txs -> [(length part, return part) | part <- chunksOf size txs]
-          _ -> blockBytePieces byKey size b
-
--- | The transactions of a block, as the bytes of the network, cut out of
--- the bytes of the block where the decoder of haskoin-core says that each
--- starts and ends. Each is a slice of the bytes of the block, which they
--- keep in memory until the last of them is let go.
-txSlices :: ByteString -> Either String [ByteString]
-txSlices bytes = do
-  places <- runGet spans bytes
-  return [BS.take (end - start) (BS.drop start bytes) | (start, end) <- places]
-  where
-    spans = do
-      skip 80
-      VarInt n <- get
-      replicateM (fromIntegral n) $ do
-        start <- bytesRead
-        _ <- get :: Get Tx
-        end <- bytesRead
-        return (start, end)
+-- given, as 'getBlockTxBytes' gives them: read on in the record of the
+-- block in the node's files, a piece where the one before it stopped
+-- ('Haskoin.Store.Database.BlockPages.blockTxBytePages'), when they hold a
+-- block of the main chain, and by key, through the queries given, when
+-- they do not. The bytes of a transaction under its key are those of its
+-- block, and the pool holds no transaction of a block of the main chain.
+tipBlockTxBytes :: DatabaseReader -> StoreRead -> Int -> BlockHead -> IO [(Int, IO [ByteString])]
+tipBlockTxBytes r byKey size b =
+  blockTxBytePages r b size <&> \case
+    Nothing -> blockBytePieces byKey size b
+    Just parts -> zip (map snd (pageSpans size b.count)) parts
 
 -- | The hashes asked of the pool at once for the spenders of the
 -- transactions of a block: a block of thousands of transactions is a few

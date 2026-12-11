@@ -7,7 +7,8 @@
 -- Portability : POSIX
 --
 -- The rows of the blocks that a bootstrap writes: in the family of the
--- blocks, each block's t'BlockData', its places in the node's files, the
+-- blocks, each block's head (a t'Haskoin.Store.BlockHead.BlockHead'), the chunks of
+-- the ids of its transactions, its places in the node's files, the
 -- places of its transactions; in the family of the heights, the block of each height. They are the rows that
 -- the import of each block writes ("Haskoin.Store.Logic"), made with the
 -- same encoders.
@@ -19,14 +20,15 @@
 -- are made in Haskell, one by one, and written row by row
 -- ('Haskoin.Store.Bootstrap.Table.withTable'). What the scan learns of a
 -- block, its t'BlockFacts', waits in a file of each chunk of the scan,
--- since the ids of every transaction of the chain, which a t'BlockData'
--- lists, do not fit in memory: 35 GB on Bitcoin.
+-- since the ids of every transaction of the chain, which the chunks
+-- hold, do not fit in memory: 35 GB on Bitcoin.
 --
 -- = The order
 --
 -- The keys of the family of the blocks start with a byte for each kind,
--- then the hash of the block: the rows of each kind go in the order of
--- the hashes, one kind after the other, in one table file. The facts are
+-- then the hash of the block (and the number of a chunk of ids): the rows
+-- of each kind go in the order of their keys, one kind after the other,
+-- in one table file each. The facts are
 -- found by an index of their places in the files, sorted by hash: 50
 -- bytes a block in memory.
 module Haskoin.Store.Bootstrap.Blocks
@@ -57,15 +59,17 @@ import Data.Serialize
 import Data.Serialize qualified as S
 import Data.Vector qualified as V
 import Data.Word (Word32, Word64)
-import Haskoin (BlockHash, BlockHeight, BlockHeader (..), Network, blockSubsidy, fasterBlocksHeight)
+import Haskoin (BlockHash, BlockHeader (..), BlockHeight, Network, blockSubsidy, fasterBlocksHeight)
+import Haskoin.Store.BlockHead (BlockHead (..), txIdChunk)
 import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Bootstrap.Table (TableError (..), TableOptions, TableWriter, tablePut, withTable)
-import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
     BlockKey (..),
+    BlockTxsKey (..),
     HeightKey (..),
+    TxIdChunk (..),
     TxPlacesKey (..),
   )
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..))
@@ -144,23 +148,25 @@ blockTables net options dir chain factFiles = do
   let path kind = dir </> ("blocks-" <> kind <> ".sst")
       -- one file for each kind of key: they share no key, and each goes
       -- in the order of the hashes
-      kinds = ["data", "files", "places"]
+      kinds = ["data", "txids", "files", "places"]
       table :: String -> (TableWriter -> IO b) -> IO (b, Int)
       table k = withTable (options "block") (path k)
-  (((((), placess), files), datas)) <-
-    table "data" $ \datas -> table "files" $ \files -> table "places" $ \placess ->
+  ((((((), placess), files), txidss), datas)) <-
+    table "data" $ \datas -> table "txids" $ \txidss -> table "files" $ \files -> table "places" $ \placess ->
       forM_ index $ \found@(Found h _ _) -> do
         f <- readFacts found
         b <-
           maybe (throwIO (TableError dir "a block of the facts is not in the chain")) pure $
             chain V.!? fromIntegral f.height
         unless (b.block.hash == h) $ throwIO (TableError dir "a block of the facts is not that of its height")
-        tablePut datas (encode (BlockKey h)) (encode (blockData b f))
+        tablePut datas (encode (BlockKey h)) (encode (blockHead b f))
+        forM_ (zip [0 ..] (idChunks f.txids)) $ \(k, ids) ->
+          tablePut txidss (encode (BlockTxsKey h k)) (encode (TxIdChunk ids))
         -- the import of the genesis block records no place
         unless (b.block.height == 0) $ do
           tablePut files (encode (BlockFileKey h)) (encode BlockFileVal {block = b.block.place, undo = b.undo})
           tablePut placess (encode (TxPlacesKey h)) f.places
-  let counts = [datas, files, placess]
+  let counts = [datas, txidss, files, placess]
   (_, heightRows) <- withTable (options "height") (path "heights") $ \t ->
     V.forM_ chain $ \b -> tablePut t (encode (HeightKey b.block.height)) (encode [b.block.hash])
   pure ([("block", path k) | (k, n) <- zip kinds counts, n > 0] <> [("height", path "heights") | heightRows > 0])
@@ -178,15 +184,15 @@ blockTables net options dir chain factFiles = do
             fasterBlocksHeight net (\h -> pure (timeAt h)) (fromIntegral (V.length chain - 1))
     timeAt :: BlockHeight -> Word32
     timeAt h = (chain V.! fromIntegral h).block.header.timestamp
-    blockData b f =
-      BlockData
+    blockHead b f =
+      BlockHead
         { height = f.height,
           main = True,
           work = works V.! fromIntegral f.height,
           header = b.block.header,
           size = f.size,
           weight = f.weight,
-          txs = [h | Right h <- map (runGet S.get) (chunks32 f.txids)],
+          count = B.length f.txids `div` 32,
           outputs = f.outputs,
           fee = f.fee,
           subsidy = blockSubsidy net switched f.height
@@ -212,8 +218,9 @@ indexFile (number, path) =
               go (offset + 4 + fromIntegral size) (Found hash number offset : acc)
     go 0 []
 
-chunks32 :: ByteString -> [ByteString]
-chunks32 bytes
+-- | The ids of a block, 32 bytes each, cut into the chunks of its rows
+-- (keys @0x1e@ in "Haskoin.Store.Database.Types"), without being decoded.
+idChunks :: ByteString -> [ByteString]
+idChunks bytes
   | B.null bytes = []
-  | otherwise = B.take 32 bytes : chunks32 (B.drop 32 bytes)
-
+  | otherwise = B.take (32 * txIdChunk) bytes : idChunks (B.drop (32 * txIdChunk) bytes)

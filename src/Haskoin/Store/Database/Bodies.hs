@@ -68,13 +68,13 @@ import Control.Monad (forM, guard, unless)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytes.Put (runPutS)
+import Data.Bytes.Serial (serialize)
+import Data.Functor ((<&>))
 import Data.IORef (readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
 import Data.Map.Strict qualified as Map
-import Data.Functor ((<&>))
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
 import Data.Serialize (decode, encode)
 import Data.Set qualified as Set
 import Database.RocksDB (multiGetCF)
@@ -95,12 +95,12 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes, readUndoData)
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (sharesCoinbaseId)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getTxPlaces)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, heightCF)
-import Haskoin.Store.Database.Slices (blockData)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
@@ -164,7 +164,7 @@ instance Exception BodyMissing where
 -- transactions in the node's files.
 data Held = Held
   { hash :: !BlockHash,
-    block :: !BlockData,
+    block :: !BlockHead,
     places :: !(Maybe (BlockReader, BlockFileVal, TxPlaces))
   }
 
@@ -180,7 +180,7 @@ held r height = do
     mainAt = \case
       [] -> return Nothing
       h : hs ->
-        Q.getBlock r h >>= \case
+        Q.getBlockHead r h >>= \case
           Just b | b.main -> return (Just (h, b))
           _ -> mainAt hs
 
@@ -240,7 +240,7 @@ heldBlocks r refs = do
     [] -> return []
     _ -> multiGetCF r.db (blockCF r.db) (concatMap (keys . snd) firsts)
   found <- forM (zip firsts (triples rows)) $ \((height, hash), (row, files, tx)) ->
-    case eitherToMaybe . blockData =<< row of
+    case eitherToMaybe . decode =<< row of
       Just block | block.main -> do
         let places = (,,) <$> r.blockFiles <*> (eitherToMaybe . decode =<< files) <*> (eitherToMaybe . decode =<< tx)
         return [(height, Held {hash, block, places})]
@@ -297,10 +297,11 @@ readTx r blocks relocating coins h ref = case ref of
         readBlockBytes bf at >>= \case
           Nothing -> return (Left "the block file does not hold it")
           Just bytes -> case decode bytes of
-            Right tx | txHash tx == h ->
-              if not coins || i == 0
-                then return (Right (bytes, tx, []))
-                else fmap (\cs -> (bytes, tx, cs)) <$> readCoins bf files places i (fromIntegral coinStart) tx
+            Right tx
+              | txHash tx == h ->
+                  if not coins || i == 0
+                    then return (Right (bytes, tx, []))
+                    else fmap (\cs -> (bytes, tx, cs)) <$> readCoins bf files places i (fromIntegral coinStart) tx
             _ -> return (Left "the bytes at its place are not the transaction")
     readCoins bf files places i start tx = case files.undo of
       Nothing -> return (Left "its block has no undo record")

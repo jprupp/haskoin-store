@@ -150,21 +150,20 @@ module Haskoin.Store.NodeFiles
     decodeUndo,
     undoListOffsets,
     decodeUndoCoins,
+    undoCoins,
   )
 where
 
 import Control.Monad (replicateM, unless, when)
-import Data.Bits (shiftL, (.|.))
-import Data.Bits (xor)
+import Data.Bits (shiftL, xor, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytes.Get (runGetS)
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (deserialize, serialize)
-import Data.Text qualified as T
 import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.Text qualified as T
 import Data.Word (Word32, Word64)
-import Text.Printf (printf)
 import Haskoin.Block.Common (Block (..), BlockHash (..), BlockHeader, blockHashToHex, headerHash)
 import Haskoin.Crypto.Hash (Hash256, doubleSHA256)
 import Haskoin.Network.Data (ChainFamily (..), Network (..))
@@ -184,6 +183,7 @@ import Haskoin.Store.NodeFiles.Compress
     rawCoinUtxo,
     runParse,
   )
+import Text.Printf (printf)
 
 -------------------------------------------------------------------------------
 -- The mask and the magic
@@ -583,6 +583,13 @@ decodeUndo net = whole (listOf (listOf (undoCoin net)))
 -- 'decodeUndo' reads them, and must be all of the bytes.
 decodeUndoCoins :: Network -> ByteString -> Either UndoError [Utxo]
 decodeUndoCoins net = whole (listOf (undoCoin net))
+
+-- | The list of coins of one transaction, as 'decodeUndoCoins' reads it,
+-- for a reader that takes the undo data a piece at a time: it stops where
+-- the list ends, and says how many bytes it needs when the piece ends
+-- first ('Haskoin.Store.NodeFiles.Compress.Short').
+undoCoins :: Network -> Parse [Utxo]
+undoCoins net = listOf (undoCoin net)
 
 -- | Where the list of coins of each transaction but the coinbase starts in
 -- the undo data of a block, in bytes from the start of the undo data: one

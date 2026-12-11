@@ -21,7 +21,7 @@
 -- +===========+===============+========================================+
 -- | 32 x 0x00 | t'BestKey'    | hash of the best block                 |
 -- +-----------+---------------+----------------------------------------+
--- | 0x01      | t'BlockKey'   | t'BlockData'                           |
+-- | 0x01      | t'BlockKey'   | t'BlockHead': a block without its ids  |
 -- +-----------+---------------+----------------------------------------+
 -- | 0x02      | t'TxKey'      | t'BlockRef': where it is in the chain  |
 -- +-----------+---------------+----------------------------------------+
@@ -67,6 +67,9 @@
 -- | 0x1d      | t'LeftForGoodKey'| the first block file of the node that is  |
 -- |           |                  | not left for good (4 bytes)               |
 -- +-----------+------------------+-------------------------------------------+
+-- | 0x1e      | t'BlockTxsKey'   | t'TxIdChunk': the ids of a chunk of the   |
+-- |           |                  | transactions of a block                   |
+-- +-----------+------------------+-------------------------------------------+
 --
 -- The prefixes @0x07@, @0x08@, @0x0b@ to @0x0e@, @0x18@, @0x19@,
 -- @0x1c@ and @0x40@ to @0x48@ held keys of earlier versions of the
@@ -84,6 +87,10 @@
 -- the node that the store follows, read where they are
 -- (@docs\/shared-files.md@), and t'BlockModeKey' says where they are.
 --
+-- Since version 32 the row of a block under t'BlockKey' is a t'BlockHead',
+-- without the ids of its transactions, which are under t'BlockTxsKey' in
+-- chunks of 'txIdChunk', so that an answer reads them a page at a time.
+--
 -- The database holds no transaction: the record of a
 -- confirmed transaction under t'TxKey' says where it is in the chain, and
 -- its bytes and the outputs that it spends are read in the node's block
@@ -96,6 +103,10 @@ module Haskoin.Store.Database.Types
     AddrOutKey (..),
     BestKey (..),
     BlockKey (..),
+    BlockTxsKey (..),
+    TxIdChunk (..),
+    txIdChunks,
+    chunkTxIds,
     BalKey (..),
     TokBalKey (..),
     HolderKey (..),
@@ -136,7 +147,7 @@ module Haskoin.Store.Database.Types
 where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (forM_, guard)
+import Control.Monad (forM_, guard, replicateM)
 import Data.Bits
   ( shift,
     (.&.),
@@ -153,10 +164,10 @@ import Data.Serialize
     getWord32be,
     getWord8,
     putByteString,
-    remaining,
     putWord32be,
     putWord64be,
     putWord8,
+    remaining,
     runGet,
     runPut,
   )
@@ -175,14 +186,14 @@ import Haskoin
     eitherToMaybe,
     scriptToAddressBS,
   )
-import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.BlockHead (BlockHead, txIdChunk)
 import Haskoin.Store.Data
   ( Balance (..),
-    BlockData,
     BlockRef,
     TxRef (..),
     Unspent (..),
   )
+import Haskoin.Store.NodeFiles (Place (..))
 
 -- | Key of a transaction of the chain that touches an address, in the
 -- @addr-tx@ column family: the address and where the transaction is in
@@ -502,7 +513,56 @@ instance Serialize BlockKey where
 
 instance Key BlockKey
 
-instance KeyValue BlockKey BlockData
+instance KeyValue BlockKey BlockHead
+
+-- | Key of a chunk of the ids of the transactions of a block, in the column
+-- family of the blocks: the hash of the block and the number of the chunk,
+-- from 0. Chunk @k@ holds the ids of the positions from @k * 'txIdChunk'@,
+-- 'txIdChunk' of them, or the rest in the last chunk. A block of @n@
+-- transactions has @ceiling (n \/ 'txIdChunk')@ chunks, whose count is in
+-- its t'BlockHead'. Written beside the head, in the same batch, and never
+-- deleted: a block that leaves the main chain keeps its ids.
+data BlockTxsKey
+  = -- | the key of a chunk of a block
+    BlockTxsKey !BlockHash !Word32
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize BlockTxsKey where
+  -- 0x1e · BlockHash · chunk (four bytes, most significant first), so that
+  -- the chunks of a block are in their order
+  put (BlockTxsKey h k) = putWord8 0x1e >> put h >> putWord32be k
+  get = do
+    guard . (== 0x1e) =<< getWord8
+    BlockTxsKey <$> get <*> getWord32be
+
+instance Key BlockTxsKey
+
+instance KeyValue BlockTxsKey TxIdChunk
+
+-- | The ids of a chunk of transactions of a block, in its order: their 32
+-- bytes each, one after the other, as a list of ids would have them
+-- without its count.
+newtype TxIdChunk = TxIdChunk ByteString
+  deriving stock (Show, Eq, Generic)
+
+instance Serialize TxIdChunk where
+  put (TxIdChunk bytes) = putByteString bytes
+  get = TxIdChunk <$> (remaining >>= getBytes)
+
+-- | The chunks of the ids of a block, in its order, with their numbers.
+txIdChunks :: [TxHash] -> [(Word32, TxIdChunk)]
+txIdChunks = zip [0 ..] . map (TxIdChunk . runPut . mapM_ put) . chunks
+  where
+    chunks [] = []
+    chunks hs = let (a, b) = splitAt txIdChunk hs in a : chunks b
+
+-- | The ids of a chunk, or 'Left' for bytes that are not a whole number
+-- of ids.
+chunkTxIds :: TxIdChunk -> Either String [TxHash]
+chunkTxIds (TxIdChunk bytes)
+  | BS.length bytes `mod` 32 /= 0 = Left "a chunk of ids is not a whole number of ids"
+  | otherwise = runGet (replicateM (BS.length bytes `div` 32) get) bytes
 
 -- | Key of the places of the records of a block in the block files
 -- ("Haskoin.Store.BlockFiles"), in the column family of the blocks.

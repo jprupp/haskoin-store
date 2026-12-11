@@ -39,6 +39,7 @@ import Data.List (nub)
 import Data.Maybe (catMaybes)
 import Haskoin.Block (Block)
 import Haskoin.Block qualified as H
+import Haskoin.Store.ChainView (ChainView (..))
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -100,7 +101,7 @@ handleBlockRaw st p (GetBlockRaw h) = stream <$> getRawBlock st p h
 -- an error if not found.
 getRawBlock :: WebState -> Pinned -> H.BlockHash -> IO [IO [ByteString]]
 getRawBlock st p h =
-  p.query.getBlock h >>= maybe (raise st ThingNotFound) (rawBlock p.query)
+  p.query.getBlockHead h >>= maybe (raise st ThingNotFound) (rawBlock p.query)
 
 -- | Handler for @GET \/block\/best@: the best block.
 handleBlockBest ::
@@ -165,7 +166,7 @@ handleBlockHeightRaw st p (GetBlockHeightRaw h) = do
   blocks <- mapM found =<< p.query.getBlocksAtHeight (fromIntegral h)
   return (stream [pure <$> (decodedOf "block" . B.concat . concat =<< sequence =<< rawBlock p.query b) | b <- blocks])
   where
-    found = maybe (raise st ThingNotFound) return <=< p.query.getBlock
+    found = maybe (raise st ThingNotFound) return <=< p.query.getBlockHead
 
 -- | Handler for @GET \/block\/time\/:time@: the last block with a timestamp at or before a time.
 handleBlockTime ::
@@ -194,14 +195,15 @@ handleBlockMTP st p (GetBlockMTP (TimeParam t) (NoTx notx)) =
 -- | Handler for @GET \/block\/time\/:time\/raw@: the last block with a timestamp at or before a time, serialized.
 handleBlockTimeRaw :: WebState -> Pinned -> GetBlockTimeRaw -> IO (Stream ByteString)
 handleBlockTimeRaw st p (GetBlockTimeRaw (TimeParam t)) =
-  C.blockAtOrBefore p.query t >>= \case
+  (C.chainOf p.query).lastAtOrBefore t >>= \case
     Nothing -> raise st ThingNotFound
-    Just b -> stream <$> rawBlock p.query b
+    Just h -> stream <$> getRawBlock st p h
 
 -- | Handler for @GET \/block\/mtp\/:time\/raw@: the first block with a median time
 -- past at or after a time, serialized.
 handleBlockMTPRaw :: WebState -> Pinned -> GetBlockMTPRaw -> IO (Stream ByteString)
 handleBlockMTPRaw st p (GetBlockMTPRaw (TimeParam t)) =
-  C.blockAtOrAfterMTP p.query t >>= \case
-    Nothing -> raise st ThingNotFound
-    Just b -> stream <$> rawBlock p.query b
+  (C.chainOf p.query).firstMtpAtOrAfter t >>= \case
+    Left e -> error ("handleBlockMTPRaw: the database of headers is corrupt: " <> e)
+    Right Nothing -> raise st ThingNotFound
+    Right (Just h) -> stream <$> getRawBlock st p h

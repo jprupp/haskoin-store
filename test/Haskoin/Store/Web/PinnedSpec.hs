@@ -50,7 +50,8 @@ others = ["Admission", "Certificates", "Config", "Congestion", "Health", "Listen
 -- the store.
 allowed :: [String]
 allowed =
-  [ "Haskoin.Store.ChainView",
+  [ "Haskoin.Store.BlockHead",
+    "Haskoin.Store.ChainView",
     "Haskoin.Store.Common",
     "Haskoin.Store.Data",
     "Haskoin.Store.Exception",

@@ -208,7 +208,7 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
    lists for its chain ("The node's RPC methods"). A method left out makes
    the node refuse the store with HTTP 403, and the store names the methods
    it asked for.
-5. **Make the database again.** The database is at version 31, where 2.2.0
+5. **Make the database again.** The database is at version 32, where 2.2.0
    wrote version 24, and no conversion exists. The store refuses any other
    version at its start, changes nothing in it, and says what to do: delete
    the database folder, give the store a new data directory (`--dir`), or
@@ -813,6 +813,25 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   `rendered`; its pieces are warpy's. The raw endpoints typed as
   transactions or blocks decode the stored bytes and warpy writes them
   again. warpy 08b8ab3, warpy-server f6f1d66, haskoin-core 9f9f2fa.
+- **The answers about one block read it a page at a time.** A raw block
+  (`/block/:block/raw` and the other raw blocks, `/blockchain/rawblock` in
+  hexadecimal) is read in the node's files in slices of 256 KiB, one a
+  page, where it was read whole. `/transactions/block/:block`, its `raw`
+  form and the Blockchain.info blocks read each page of transactions on in
+  the block's record and its undo record (the coins that it spent), where
+  the page before stopped, with the ids of the page alone. So the memory of
+  such an answer is a page and a slice of the records, whatever the size of
+  the block. The checksum of an undo record is not checked when it is read
+  for an answer; the import still checks it.
+- **Database version 32: the ids of a block's transactions are in chunks.**
+  The row of a block (`BlockKey`) no longer holds the ids of its
+  transactions; they are under keys of their own (`BlockTxsKey`, prefix
+  `0x1e`), 256 to a chunk, so that a page of them is read without the
+  rest. The answers in JSON are those of before: `/block/:block` still
+  lists the ids, read from the chunks. No release wrote version 31, so
+  nothing converts it: the store refuses a database of version 31 and says
+  to build it again from the node's files (a full resync), which
+  `--replace-old-database` does by itself.
 - **Dependencies:** haskoin-core 4.0, secp256k1-haskell 3.1.2 (which has
   no dependency on base16), warpy and warpy-server; no longer
   haskoin-store-data, haskoin-node, `mtl`, `transformers` or

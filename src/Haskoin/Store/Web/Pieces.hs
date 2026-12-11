@@ -78,6 +78,7 @@
 -- and nothing would say when a read happens or ends.
 module Haskoin.Store.Web.Pieces
   ( pieced,
+    pageSpans,
     rendered,
   )
 where
@@ -102,3 +103,10 @@ pieced size fetch = map (\ks -> (length ks, fetch ks)) . cut
   where
     cut [] = []
     cut ks = let (part, more) = splitAt (max 1 size) ks in part : cut more
+
+-- | The pages of a list of so many items, of a size each but the last:
+-- the position of the first item of each page, and how many it has.
+pageSpans :: Int -> Int -> [(Int, Int)]
+pageSpans size n = [(start, min step (n - start)) | start <- [0, step .. n - 1]]
+  where
+    step = max 1 size

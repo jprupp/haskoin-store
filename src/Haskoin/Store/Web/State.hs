@@ -71,7 +71,6 @@ import Control.Exception (Exception, throwIO)
 import Control.Monad (filterM, forM, forM_, join, when)
 import Data.Aeson qualified as A
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
@@ -90,6 +89,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Haskoin.Block qualified as H
 import Haskoin.Network
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -549,30 +549,32 @@ encoders = min 8 <$> getNumCapabilities
 --
 -- The database has the place of the record of every block that the store
 -- imports in the node's block files ("Haskoin.Store.BlockFiles"), so the
--- block is one read of the disk, of the bytes that the node wrote: the
--- bytes of the answer are cut in pages of @rawPieceBytes@, to be written
--- as they are made. A block whose record is not at its place, as after a
--- crash of the node ("Haskoin.Store.Database.BlockIndex"), is made from
--- its parts: its header and the number of its transactions, then its
--- transactions, each read at its own place in the node's files
--- ("Haskoin.Store.Database.Bodies"), a hundred at a time. The first page
--- has transactions too, so that a response does not begin before something
--- of them was read. Both give the same bytes.
+-- block is read in slices of 256 KiB of the bytes that the node wrote,
+-- each page one slice, read when the page is
+-- ('Haskoin.Store.Database.BlockPages.blockSlices'). A block whose record
+-- is not at its place, as after a crash of the node
+-- ("Haskoin.Store.Database.BlockIndex"), is made from its parts: its
+-- header and the number of its transactions, then its transactions, each
+-- read at its own place in the node's files
+-- ("Haskoin.Store.Database.Bodies"), a hundred at a time, with their ids
+-- read a page at a time too ('getBlockTxIds'). The first page has
+-- transactions too, so that a response does not begin before something of
+-- them was read. Both give the same bytes.
 --
 -- A transaction of the block that cannot be read there is an error that
 -- names it, never a block without it: the header says how many there are,
 -- and a block with fewer is no block. Raised in the first page, it is a
 -- 500; in a later one, it cuts the response short, which a client sees as
 -- one that does not end ("Haskoin.Store.Web.Pieces").
-rawBlock :: StoreRead -> BlockData -> IO [IO [ByteString]]
+rawBlock :: StoreRead -> BlockHead -> IO [IO [ByteString]]
 rawBlock q b =
-  q.getBlockBytes (H.headerHash b.header) <&> \case
-    Just bytes -> map (return . pure) (slices bytes)
-    Nothing -> case pieced pieceSize everyTx b.txs of
+  q.getBlockSlices (H.headerHash b.header) <&> \case
+    Just slices -> map (fmap pure) slices
+    Nothing -> case map (>>= everyTx) (q.getBlockTxIds pieceSize b) of
       [] -> [return [start]]
-      (_, first) : more -> ((start :) <$> first) : map snd more
+      first : more -> ((start :) <$> first) : more
   where
-    start = runPutS (serialize b.header >> serialize (VarInt (fromIntegral (length b.txs))))
+    start = runPutS (serialize b.header >> serialize (VarInt (fromIntegral b.count)))
     everyTx hs =
       q.getManyTxBytes hs >>= \bs -> case [h | (h, Nothing) <- zip hs bs] of
         [] -> return (catMaybes bs)
@@ -584,14 +586,6 @@ rawBlock q b =
                 "lacks its transaction",
                 T.unpack (txHashToHex missing)
               ]
-    slices bytes
-      | B.length bytes <= rawPieceBytes = [bytes]
-      | otherwise = let (x, rest) = B.splitAt rawPieceBytes bytes in x : slices rest
-
--- | The bytes of a raw block in each page of an answer: 256 KiB, half a
--- megabyte of hexadecimal.
-rawPieceBytes :: Int
-rawPieceBytes = 256 * 1024
 
 -- | The hex of bytes as stored, such as a transaction in the format of the
 -- network: read as they are, and written with the table of haskoin-core's
