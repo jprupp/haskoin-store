@@ -818,7 +818,10 @@ mode 600, the layout kept and taken away, the refusals); `quadlet
   (`-T,6379` added to the pod's `Network=` in a drop-in), and the store
   finds it where it looks by default. For the machine, the pod reaches
   the machine at the bridge's gateway, 10.89.88.1, where that Redis must
-  listen, and `REDIS_URL` names it (not tested).
+  listen, and `REDIS_URL` names it. A Valkey bound there needs
+  `net.ipv4.ip_nonlocal_bind=1`, else it fails at boot: the bridge exists
+  only while a pod runs, and Valkey starts before the pods (tested by
+  `pod-layouts`, [testing.md](testing.md)).
 - **The uninstaller keeps the data.** A synced chain is days of work, so
   the volumes go only with `--data`. It removes only the files that start
   with the installer's line, and the user's drop-in folders only with

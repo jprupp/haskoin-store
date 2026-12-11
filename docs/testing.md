@@ -469,6 +469,7 @@ the column says otherwise.
 | `fleet-vm` | [fleet.md](fleet.md), case 2: one node shared by two stores on two machines ([below](#fleet-vm-one-node-shared-by-two-machines)) | 5 min 25 s, the store built |
 | `pod-cache ubuntu` | A first install of the pod from a binary cache builds nothing that the cache holds; a cache that does not answer leaves the build to go on from source (also `fedora`, `debian`; [below](#pod-cache-the-binary-cache)) | not measured as a whole (the script estimates 25 min); the cache written in 25 s, the first install from it 110 s ([containers.md](containers.md), "The binary cache") |
 | `nix-services-vm ubuntu`, `fedora` | `nix/services` on a Linux that is not NixOS: Nix installed as [installing.md](installing.md) says, the services of bchreg from a binary cache of the host, a reboot, an upgrade, the store alone beside them, uninstall ([below](#nix-services-vm-the-services-on-another-linux)) | 8 min 59 s, 7 min 39 s (11 December) |
+| `pod-layouts` | Two layouts of the pod for the machine, in a fresh Ubuntu 26.04: bchreg with the machine's Valkey on 10.89.88.1, btcreg's store alone beside a plain node of the machine, a reboot ([below](#pod-layouts-the-pods-redis-and-store-layouts)) | 3 min 6 s, the images prepared (11 December) |
 | `nixos-native` | The NixOS module of the flake: the store, its node and Valkey as services, in a machine of NixOS 26.11 ([below](#nixos-native-the-services-on-nixos)) | 1 min 6 s, the store built |
 | `nixos-pod` | The NixOS module of the pod, `nixosModules.pod`, in a machine of NixOS 26.11 ([below](#nixos-pod-the-pod-on-nixos)) | 1 min 19 s, the store built |
 | `repo-sign` | `packaging/repo` alone, on packages of a few bytes made in containers, with a throwaway key: the key refused without `--other-key`; a repository made of the packages of one target alone, without those of Fedora; the indexes and `install.sh` signed, each signature verified against the key's public half alone, refused after one byte of the script changed and by the published key; a script not stamped refused; a node package built again with other bytes left as published, a store package with other bytes refused ([packaging.md](packaging.md), "Publishing the script") | 1 min 58 s to 2 min 3 s |
@@ -709,6 +710,50 @@ The same machines, from the cloud image to a deleted disk
 
 [containers.md](containers.md), "The binary cache", gives the figures of
 its run.
+
+### pod-layouts: the pod's redis and store layouts
+
+Two of the pod's three layouts ([installing.md](installing.md), "The
+three layouts of a pod") for the machine (`install --system`), in a
+fresh machine of Ubuntu 26.04
+(`scripts/release-tests.d/pod_layouts_vm.py`). The full layout is
+`pod-system`'s. The images are those of `containers/pod/archive` from
+HEAD (or `--images DIR`, a folder of them), installed with
+`containers/pod/install --system --image` from a copy of HEAD, as the pod
+packages do. In order:
+
+1. **Valkey of Ubuntu** on the machine, with a password of characters that
+   a URL escapes (`@ / : %` and a space), listening on 10.89.88.1, the
+   pods' gateway. With no pod there is no bridge, and it fails to start;
+   with `net.ipv4.ip_nonlocal_bind=1` it starts, as it must at every
+   boot.
+2. **The redis layout:** the pod of bchreg with its node and store and
+   the machine's Valkey (`--redis ... --redis-auth FILE`); 101 blocks
+   mined, `/health` 200 at 101, the store's keys in that Valkey, the pod's
+   own Valkey not running.
+3. **The store layout:** a plain Bitcoin Core of the btcreg image on the
+   machine, outside any pod, as a unit of the machine (RPC and ZeroMQ on
+   10.89.88.1); the pod of btcreg with the store alone, following it by
+   its RPC (password in a file, escaped too), its ZeroMQ and its blocks
+   folder, with the same Valkey (database 1); 101 blocks, `/health` 200;
+   no node or Valkey of the pod running.
+4. **A reboot**, nobody logged in: Valkey, the plain node and both pods
+   back by themselves; a block more on each node, followed (height 102).
+
+`pod-layouts` takes `--keep`, `--cache`, `--cpus` and `--memory`, and
+`--images DIR`.
+
+#### What was run
+
+On 11 December 2026 it passed in 3 min 6 s with the images already made
+(the machine ready in 48 s, the redis layout 45 s, the store layout
+59 s, the reboot 17 s). The script estimates 15 minutes, which is what
+it takes when it must make the images first.
+
+Not tested by it: the full layout (`pod-system` has it), Fedora or
+Debian, a pod for one user (`install --user` has no gateway to the
+machine), a Redis that is not Valkey, a node on another machine, and a
+Valkey whose password is not one line of a file.
 
 ### nixos-native: the services on NixOS
 

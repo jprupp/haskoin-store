@@ -731,7 +731,10 @@ reach the node). For a Redis on another port of the machine,
 `-T,6379:6380` forwards the pod's 6379 to the machine's 6380. For the
 whole machine there is no pasta: the pod reaches the machine at the
 bridge's gateway, `10.89.88.1`, where the Redis must listen too:
-`--redis redis://10.89.88.1:6379` (not tested).
+`--redis redis://10.89.88.1:6379`. A Valkey bound there needs
+`net.ipv4.ip_nonlocal_bind=1` (a file in `/etc/sysctl.d`): the bridge
+exists only while a pod runs, so without it Valkey fails at boot, when it
+starts before the pods.
 
 Drop-ins are yours: a new install never touches them, and the
 uninstaller removes them only with `--data`. The installer's own,
