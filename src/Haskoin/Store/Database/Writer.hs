@@ -994,9 +994,13 @@ bestBlockOp r =
 
 -- | Operations for changed blocks: the head of a block under t'BlockKey',
 -- and the chunks of its ids under t'BlockTxsKey', written again whole
--- when a block is written again (it leaves the main chain). A block
--- dropped loses its head; its chunks stay, read by no one, and are written
--- over if it comes back.
+-- when a block is written again. A block that leaves the main chain
+-- ('Haskoin.Store.Logic.revertBlock') is written again with @main@ false:
+-- it keeps its head and its chunks, as the record of a block kept its ids
+-- before the chunks, for @\/block\/:block@ answers for a block of a side
+-- chain with its ids, and the block may come back. Nothing drops a block
+-- today; one dropped would lose its head and leave its chunks, which no
+-- one reads.
 blockHashOps :: DB -> BlockTable -> IO [Change]
 blockHashOps db t = concatMap (uncurry f) <$> T.toList t
   where
