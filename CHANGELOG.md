@@ -409,8 +409,8 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   git), and nothing on NixOS but what to do. It finds an installation
   already there and offers to upgrade or remove it (`--upgrade`,
   `--uninstall`). Before an install it compares the room that the chains
-  need, measured on 10 December 2026, with the free space where the data
-  goes. On a terminal it asks, with the command line's answers as the
+  need, measured on 10 December 2026 and a third more for their growth,
+  with the free space where the data goes. On a terminal it asks, with the command line's answers as the
   defaults: the pod or the native packages (`--native`), the networks,
   and whether to start the services (`--no-start`); `--yes`, or no
   terminal, asks nothing. The services start now and at boot by default,

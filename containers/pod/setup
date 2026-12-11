@@ -58,7 +58,8 @@ networks_known='btc bch btctest4 bchtest4 btcreg bchreg'
 # Room on the disk, in GB (10^9 bytes), for each network: the node's data
 # folder (blocks, undo data, coins, the index of coin statistics; no
 # txindex, as the pod's and the packages' nodes run) and the store's
-# database at the peak of its first build, each with a tenth more. Measured
+# database at the peak of its first build, each with a third more for the
+# growth of the chains, rounded up. Measured
 # on 10 December 2026, Bitcoin at block 979,538 and Bitcoin Cash at 981,144
 # (docs/installing.md, "Room on the disk"). The testnets' peaks are their
 # final databases times 1.7, the ratio of the main networks; regtest is a
@@ -66,10 +67,10 @@ networks_known='btc bch btctest4 bchtest4 btcreg bchreg'
 #
 # network   node  store
 room='
-btc         1004  626
-bch         280   172
-btctest4    17    9
-bchtest4    1     1
+btc         1216  759
+bch         339   208
+btctest4    20    10
+bchtest4    2     1
 btcreg      1     1
 bchreg      1     1
 '
@@ -627,7 +628,7 @@ check_room() {
     avail[$fs]=$free
   done
   say "Room on the disk, for the chain and the store's database at the peak of its first build, as measured"
-  say "on 10 December 2026 with a tenth more (the chain grows; docs/installing.md, \"Room on the disk\"):"
+  say "on 10 December 2026 with a third more (the chain grows; docs/installing.md, \"Room on the disk\"):"
   for net in "${networks[@]}"; do
     ! is_installed "$net" || continue
     say "  - $net: $(room_of "$net" node) GB for the node, $(room_of "$net" store) GB for the store"

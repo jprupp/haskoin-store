@@ -205,14 +205,16 @@ disk too:
 
 | Network | The node | The store, at the peak | The store, after | The script asks |
 | --- | --- | --- | --- | --- |
-| `btc` (block 979,538) | 912 | 569 | 349 | 1,630 |
-| `bch` (block 981,144) | 254 | 156 | 93 | 452 |
-| `btctest4` | 15 (with `txindex`) | about 7 | 4.3 | 26 |
-| `bchtest4` | 0.9 (with `txindex`) | about 0.6 | 0.4 | 2 |
+| `btc` (block 979,538) | 912 | 569 | 349 | 1,975 |
+| `bch` (block 981,144) | 254 | 156 | 93 | 547 |
+| `btctest4` | 15 (with `txindex`) | about 7 | 4.3 | 30 |
+| `bchtest4` | 0.9 (with `txindex`) | about 0.6 | 0.4 | 3 |
 | `btcreg`, `bchreg` | as much as you mine | | | 2 |
 
-The script asks for each figure and a tenth more, since the chains grow
-and RocksDB's compactions move the size by some percent. The testnets'
+The script asks for each figure and a third more, rounded up to a whole
+GB: the chains grow, a disk bought for a store should last some years
+of that growth, and RocksDB's compactions move the size by some percent
+too. The testnets'
 peaks were not measured: they are their final databases times 1.7, the
 ratio of the two main networks. Their nodes were measured with
 `txindex`, so their figures are upper bounds.

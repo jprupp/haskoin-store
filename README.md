@@ -278,7 +278,10 @@ and a half cores ([docs/bootstrap.md](docs/bootstrap.md)):
 
 - **disk:** on Bitcoin, 569 GB at the peak, in the network's folder
   inside `--dir`, beside the node's own files, and 352 GB once the
-  bootstrap has deleted its temporary files;
+  bootstrap has deleted its temporary files. Give it a third more than
+  these figures, for the growth of the chain: the installer asks for
+  that much ([docs/installing.md](docs/installing.md), "Room on the
+  disk");
 - **memory:** half of what the system has available when the bootstrap
   starts, or half of what a systemd `MemoryMax` of the service leaves,
   and about a tenth more; give it 4 GB or more. The process held 5.9 GB
