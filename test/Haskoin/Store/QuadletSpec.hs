@@ -27,10 +27,10 @@ import Data.Char (isDigit, isSpace)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub, sort, (\\))
 import Data.Maybe (fromMaybe)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import System.Directory (doesDirectoryExist, listDirectory)
+import System.Directory (createDirectory, doesDirectoryExist, listDirectory)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode, readProcessWithExitCode)
 import Test.Hspec
 
@@ -185,8 +185,23 @@ spec = beforeAll installed $ do
     it "prints its help, which names every option that it takes" $ \_ -> do
       (code, out, _) <- piped' ["--help"]
       code `shouldBe` ExitSuccess
-      forM_ ["--interactive", "--yes", "--no-start", "--native", "--direct", "--system", "--upgrade", "--uninstall"] $
-        \o -> (o, o `isInfixOf` out) `shouldBe` (o, True)
+      forM_
+        [ "--interactive",
+          "--yes",
+          "--no-start",
+          "--native",
+          "--direct",
+          "--system",
+          "--upgrade",
+          "--uninstall",
+          "--full",
+          "--redis",
+          "--redis-auth",
+          "--node-rpc",
+          "--node-rpc-auth",
+          "--node-blocks"
+        ]
+        $ \o -> (o, o `isInfixOf` out) `shouldBe` (o, True)
     it "takes the way of each machine, and says it" $ \_ ->
       forM_ ways $ \(os, machine, args, code, expected) ->
         withSystemTempDirectory "setup" $ \tmp -> do
@@ -325,6 +340,74 @@ spec = beforeAll installed $ do
           (f, filter (valkey `isInfixOf`) (quadletNames u)) `shouldBe` (f, [])
         concatMap words (values "Unit" "Wants" store) `shouldBe` [valkey <> ".service"]
         requiring store `shouldBe` [podName p <> "-node.service"]
+  describe "The three layouts (install --redis, --node-rpc)" $ do
+    it "leaves Valkey out for --redis, and gives the store the URL with its password in secrets.env alone" $ \_ ->
+      forM_ [[], ["--system"]] $ \target ->
+        withLayout (\tmp -> target <> redisElsewhere tmp) "btc" $ \(dir, fs) -> do
+          let store = effective fs "btc" "haskoin-btc-store.container"
+          skipped fs "btc" `shouldBe` ["haskoin-btc-valkey.container"]
+          values "Container" "EnvironmentFile" store
+            `shouldBe` [dir </> "haskoin-btc-store.container.d/secrets.env"]
+          secrets fs `shouldBe` ["REDIS_URL=redis://:s3cret-redis@valkey.lan:6379"]
+          mode <- fileMode (dir </> "haskoin-btc-store.container.d/secrets.env")
+          mode `shouldBe` "600"
+          -- the pod is the full one's but for Valkey
+          values "Pod" "PublishPort" (effective fs "btc" "haskoin-btc.pod") `shouldSatisfy` ((== 3) . length)
+          noPasswords fs
+    it "runs the store alone for --node-rpc: no node, the blocks folder read only, the store's port alone" $ \_ ->
+      forM_ [("btc", Nothing), ("btcreg", Just "127.0.0.1")] $ \(net, ip) ->
+        withLayout (\tmp -> "--system" : redisElsewhere tmp <> nodeElsewhere tmp) net $ \(dir, fs) -> do
+          let name = "haskoin-" <> net
+              store = effective fs net (name <> "-store.container")
+          sort (skipped fs net)
+            `shouldBe` sort [name <> "-node.container", name <> "-node.volume", name <> "-valkey.container"]
+          map ((.ip) . portOf) (values "Pod" "PublishPort" (effective fs net (name <> ".pod"))) `shouldBe` [ip]
+          values "Pod" "PublishPort" (effective fs net (name <> ".pod"))
+            `shouldSatisfy` all (":3000" `isSuffixOf`)
+          values "Container" "Volume" store
+            `shouldBe` [ name <> "-store.volume:/home/haskoin/.haskoin-store:U",
+                         takeDirectory dir </> "blocks" <> ":/home/haskoin/node-blocks:ro"
+                       ]
+          values "Container" "Environment" store `shouldBe` ["NODE_BLOCKS=/home/haskoin/node-blocks"]
+          secrets fs
+            `shouldBe` [ "REDIS_URL=redis://:s3cret-redis@valkey.lan:6379",
+                         "NODE_RPC=http://alice:p%40ss%2Fw%3Ard@node.lan:8332/"
+                       ]
+          noPasswords fs
+    it "keeps the layout installed when given none, and --full takes it away" $ \_ ->
+      withLayout (\tmp -> "--system" : redisElsewhere tmp <> nodeElsewhere tmp) "btc" $ \(dir, fs) -> do
+        again <- installUnits dir ["--system", "btc"]
+        again `shouldBe` fs
+        back <- installUnits dir ["--system", "--full", "btc"]
+        [f | (f, _) <- back, ".d/" `isInfixOf` f] `shouldBe` ["haskoin-btc-.container.d/user.conf"]
+    it "refuses a password on the command line, a part missing, and a layout for two pods" $ \_ ->
+      withSystemTempDirectory "layout" $ \tmp -> do
+        writeFile (tmp </> "rpc.pw") "alice:secret\n"
+        let refused args = do
+              (code, _, err) <- readProcessWithExitCode "containers/pod/install" (["--units", tmp </> "u"] <> args) ""
+              (args, code /= ExitSuccess, null err) `shouldBe` (args, True, False)
+        refused ["--redis", "redis://:pw@valkey.lan:6379", "btc"]
+        refused ["--redis", "redis://valkey.lan:6379", "btc", "bch"]
+        refused ["--node-rpc", "http://node.lan:8332/", "btc"]
+        refused
+          [ "--redis",
+            "redis://valkey.lan:6379",
+            "--node-rpc",
+            "http://alice:secret@node.lan:8332/",
+            "--node-rpc-auth",
+            tmp </> "rpc.pw",
+            "--node-blocks",
+            tmp,
+            "btc"
+          ]
+        refused ["--redis", "redis://valkey.lan:6379", "--node-rpc", "http://node.lan:8332/", "btc"]
+        refused ["--full", "--redis", "redis://valkey.lan:6379", "btc"]
+    it "opens no peer port in ufw for the store alone" $ \_ ->
+      withLayout (\tmp -> "--system" : redisElsewhere tmp <> nodeElsewhere tmp) "btc" $ \(dir, _) ->
+        withUfw "active" $ \run -> do
+          _ <- run ("system_unit_dir=" <> dir <> "; ufw_sync btc bch")
+          (_, listed, _) <- run "ufw show added"
+          ("8333" `isInfixOf` listed, "8433" `isInfixOf` listed) `shouldBe` (False, True)
 
 -- | The two targets of the installer (a user install, and a system install
 -- with @--system@), the user's with @--replace-old-database@, and the units
@@ -439,7 +522,15 @@ ways =
     ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", [], ExitSuccess, "Debian, Ubuntu and Fedora alone"),
     ("ID=alpine\nPRETTY_NAME=Alpine\n", "x86_64", ["--native"], ExitFailure 1, "No native packages here"),
     ("ID=nixos\nPRETTY_NAME=NixOS\n", "x86_64", [], ExitFailure 1, "services.haskoin-store-pod.networks.btc"),
-    (fedora, "x86_64", ["doge"], ExitFailure 1, "no network doge")
+    (fedora, "x86_64", ["doge"], ExitFailure 1, "no network doge"),
+    ( fedora,
+      "x86_64",
+      ["--redis", "redis://valkey.lan:6379", "btc"],
+      ExitSuccess,
+      "lay out the pod btc: the node and the store, with Valkey or Redis at redis://valkey.lan:6379"
+    ),
+    (fedora, "x86_64", ["--redis", "redis://valkey.lan:6379", "btc", "bch"], ExitFailure 1, "that of one pod"),
+    (fedora, "x86_64", ["--native", "--redis", "redis://valkey.lan:6379"], ExitFailure 1, "the layouts are the pod's")
   ]
   where
     ubuntu r = "ID=ubuntu\nPRETTY_NAME=Ubuntu\nVERSION_ID=26.04\nVERSION_CODENAME=" <> r <> "\n"
@@ -454,20 +545,84 @@ type Installed = [(Mode, [(FilePath, String)])]
 -- (@--system --packaged@).
 installed :: IO Installed
 installed = withSystemTempDirectory "quadlet" $ \tmp ->
-  forM modes $ \(mode, flags) -> do
-    let dir = tmp </> show mode
-    (code, out, err) <-
-      readProcessWithExitCode
-        "containers/pod/install"
-        (flags <> ["--units", dir] <> map (.name) allNetworks)
-        ""
-    unless (code == ExitSuccess) $ fail (unlines ["the installer failed", out, err])
-    names <- listDirectory dir
-    paths <- fmap concat . forM (sort names) $ \f -> do
-      folder <- doesDirectoryExist (dir </> f)
-      if folder then map (f </>) . sort <$> listDirectory (dir </> f) else return [f]
-    files <- forM paths $ \f -> (,) f . C8.unpack <$> C8.readFile (dir </> f)
-    return (mode, files)
+  forM modes $ \(mode, flags) ->
+    (,) mode <$> installUnits (tmp </> show mode) (flags <> map (.name) allNetworks)
+
+-- | Runs the installer with @--units DIR@ and the arguments, and reads
+-- what it wrote there.
+installUnits :: FilePath -> [String] -> IO [(FilePath, String)]
+installUnits dir args = do
+  (code, out, err) <- readProcessWithExitCode "containers/pod/install" (["--units", dir] <> args) ""
+  unless (code == ExitSuccess) $ fail (unlines ["the installer failed", out, err])
+  names <- listDirectory dir
+  paths <- fmap concat . forM (sort names) $ \f -> do
+    folder <- doesDirectoryExist (dir </> f)
+    if folder then map (f </>) . sort <$> listDirectory (dir </> f) else return [f]
+  forM paths $ \f -> (,) f . C8.unpack <$> C8.readFile (dir </> f)
+
+-- | The units of a network's pod in a layout, which the options (given
+-- the temporary folder, which holds the files of passwords and the
+-- node's blocks folder) choose: the folder of the units, and the units.
+withLayout :: (FilePath -> [String]) -> String -> ((FilePath, [(FilePath, String)]) -> IO a) -> IO a
+withLayout flags net act = withSystemTempDirectory "layout" $ \tmp -> do
+  writeFile (tmp </> "redis.pw") "s3cret-redis\n"
+  writeFile (tmp </> "rpc.pw") "alice:p@ss/w:rd\n"
+  createDirectory (tmp </> "blocks")
+  let dir = tmp </> "units"
+  fs <- installUnits dir (flags tmp <> [net])
+  act (dir, fs)
+
+redisElsewhere :: FilePath -> [String]
+redisElsewhere tmp = ["--redis", "redis://valkey.lan:6379", "--redis-auth", tmp </> "redis.pw"]
+
+nodeElsewhere :: FilePath -> [String]
+nodeElsewhere tmp =
+  ["--node-rpc", "http://node.lan:8332/", "--node-rpc-auth", tmp </> "rpc.pw", "--node-blocks", tmp </> "blocks"]
+
+-- | A unit with its drop-ins, in the order that Quadlet reads them: its
+-- own folder's, then the one of every container of the network.
+effective :: [(FilePath, String)] -> String -> String -> [Entry]
+effective fs net name =
+  concat $
+    [entries t | (f, t) <- fs, f == name]
+      <> [entries t | (f, t) <- fs, (name <> ".d/") `isPrefixOf` f, ".conf" `isSuffixOf` f]
+      <> [ entries t
+         | ".container" `isSuffixOf` name,
+           (f, t) <- fs,
+           ("haskoin-" <> net <> "-.container.d/") `isPrefixOf` f
+         ]
+
+-- | The units that a drop-in keeps from starting, by a condition that
+-- always fails.
+skipped :: [(FilePath, String)] -> String -> [String]
+skipped fs net =
+  [ name
+  | (name, _) <- fs,
+    '/' `notElem` name,
+    values "Unit" "ConditionPathExists" (effective fs net name) == ["!/"]
+  ]
+
+-- | The settings of the store's secrets.env.
+secrets :: [(FilePath, String)] -> [String]
+secrets fs =
+  [ l
+  | (f, t) <- fs,
+    "-store.container.d/secrets.env" `isSuffixOf` f,
+    l <- lines t,
+    not ("#" `isPrefixOf` l)
+  ]
+
+-- | No password of withLayout in a unit or a drop-in: in secrets.env alone.
+noPasswords :: [(FilePath, String)] -> Expectation
+noPasswords fs =
+  forM_ [(f, t) | (f, t) <- fs, not ("secrets.env" `isSuffixOf` f)] $ \(f, t) ->
+    (f, any (`isInfixOf` t) ["s3cret", "p@ss", "p%40ss"]) `shouldBe` (f, False)
+
+-- | The permissions of a file, in octal.
+fileMode :: FilePath -> IO String
+fileMode f = do
+  (_, out, _) <- readProcessWithExitCode "stat" ["-c", "%a", f] ""
+  return (filter isDigit out)
 
 modes :: [(Mode, [String])]
 modes =
@@ -527,12 +682,13 @@ data Port = Port {ip :: Maybe String, host :: Int, inside :: Int}
   deriving (Eq, Show)
 
 published :: Pod -> [Port]
-published p = map port (values "Pod" "PublishPort" (unit p ".pod"))
-  where
-    port v = case splitOn ':' v of
-      [h, c] -> Port Nothing (number h) (number c)
-      [i, h, c] -> Port (Just i) (number h) (number c)
-      _ -> error ("a port of the form [IP:]HOST:CONTAINER, not " <> v)
+published p = map portOf (values "Pod" "PublishPort" (unit p ".pod"))
+
+portOf :: String -> Port
+portOf v = case splitOn ':' v of
+  [h, c] -> Port Nothing (number h) (number c)
+  [i, h, c] -> Port (Just i) (number h) (number c)
+  _ -> error ("a port of the form [IP:]HOST:CONTAINER, not " <> v)
 
 -- | The node's own RPC port inside the pod: its network's default.
 rpcOf :: Pod -> Int

@@ -34,6 +34,7 @@ see each step or lay the machine out themselves.
 | **a network** | `btc` (Bitcoin), `bch` (Bitcoin Cash), `btctest4` and `bchtest4` (their test networks), `btcreg` and `bchreg` (regtest, a chain of your machine alone, for tests). |
 | **for the whole machine** | Pods of root's Podman, run by the machine's systemd. The pod package is always this. |
 | **for yourself** | Pods of your own rootless Podman, run by your systemd. Only the pod built here can be this. |
+| **the layout** | Which of its three programs a pod runs: all three (the default), the node and the store with a Valkey or Redis of yours, or the store alone with a node and a Valkey or Redis elsewhere ([The three layouts of a pod](#the-three-layouts-of-a-pod)). |
 
 ## The one command
 
@@ -122,6 +123,7 @@ network.
 
 ```text
 install.sh [OPTION...] [NETWORK...] [-- INSTALL-OPTION...]
+install.sh [OPTION...] LAYOUT-OPTION... NETWORK [-- INSTALL-OPTION...]
 install.sh --upgrade [-- INSTALL-OPTION...]
 install.sh --uninstall [--data] [--remove-repository] [NETWORK...]
 ```
@@ -146,6 +148,12 @@ each (the native packages take one).
 | `--data` | With `--uninstall`, deletes the chain and the database too. For the native packages, the stores' databases in `/var/lib/haskoin`; the node's data folder stays, for you to delete. |
 | `--remove-repository` | With `--uninstall`, removes the repository and its key from the package manager too. |
 | `-- INSTALL-OPTION...` | For the pod built here, options of `containers/pod/install`, such as `--nix-option max-jobs 1` on a small machine ([Installing it](#installing-it)). |
+| `--full` | The pod's layout ([The three layouts of a pod](#the-three-layouts-of-a-pod)), for one network: the node, Valkey and the store. A new pod has it anyway; this brings back a pod of another layout. |
+| `--redis URL` | The layout of the node and the store, with your Valkey or Redis at `URL` (`redis://HOST:PORT`, no password in it). |
+| `--redis-auth FILE` | Its password, the one line of `FILE` (`USER:PASSWORD` for a user of Redis's ACL). |
+| `--node-rpc URL` | With `--redis`, the store alone, following the node whose JSON-RPC is at `URL` (`http://HOST:PORT/`, no user in it). Needs the next two. |
+| `--node-rpc-auth FILE` | `USER:PASSWORD` of that RPC, the one line of `FILE`. |
+| `--node-blocks DIR` | The node's `blocks` folder, mounted on this machine, read by the store in place. |
 | `--stamp FILE` | For a maintainer: writes the copy to publish, with the commit of the checkout written in ([docs/packaging.md](packaging.md#publishing-the-script)). |
 | `--help`, `-h` | Prints all of this. |
 
@@ -171,7 +179,12 @@ brackets, which Enter takes; the command line sets those answers, so
    in your rootless Podman, or the whole machine's, through `sudo`.
 4. **Which networks:** one or more numbers, such as `1 2` for Bitcoin and
    Bitcoin Cash. The native packages take one.
-5. **Whether to start the services** now and at every boot.
+5. **Which layout**, for the pod of one network: full, the node and the
+   store with your Valkey or Redis, or the store alone. For the last two
+   it asks the addresses, and the passwords without showing them; it
+   keeps the passwords in files that only you can read, removed when it
+   ends ([The three layouts of a pod](#the-three-layouts-of-a-pod)).
+6. **Whether to start the services** now and at every boot.
 
 Then it says what it will do and the room on the disk, and asks once
 more.
@@ -812,6 +825,75 @@ Nix compiles what `cache.nixos.org` lacks
 containers/pod/install --host-nix btc
 ```
 
+## The three layouts of a pod
+
+A pod runs three programs. You choose which of them it runs; the others
+are yours, elsewhere:
+
+```text
+ full (the default)        redis                     store
++----------------------+  +----------------------+  +----------------------+
+| node  Valkey  store  |  | node          store  |  |               store  |
++----------------------+  +----------------|-----+  +-----|----------|-----+
+                                           v              v          v
+                               your Valkey or Redis    your node   your Valkey
+                                                       (RPC, ZeroMQ,  or Redis
+                                                        blocks over NFS)
+```
+
+- **full:** the node, Valkey and the store. Nothing to give.
+- **redis:** the node and the store, with a Valkey or Redis that you run,
+  shared by a fleet perhaps ([docs/fleet.md](fleet.md)).
+- **store:** the store alone. It follows a node that runs elsewhere,
+  perhaps on another machine: it calls the node's JSON-RPC, listens to its
+  ZeroMQ (the store asks the node where), and reads the node's `blocks`
+  folder in place, mounted read only on this machine, over NFS from
+  another ([docs/fleet.md](fleet.md), "2. Several stores sharing one
+  node", sets up the node and the mount). It needs a Valkey or Redis of
+  yours too.
+
+The options are the same for `install.sh`, `containers/pod/install` and
+the installer of a pod package, for one network at a time:
+
+```sh
+# the node and the store; the password in a file, never on the command line
+printf '%s\n' 'the password' > ~/redis.pw; chmod 600 ~/redis.pw
+containers/pod/install --redis redis://redis.lan:6379 --redis-auth ~/redis.pw btc
+
+# the store alone: the node's RPC user and password, USER:PASSWORD, in a file too
+containers/pod/install --redis redis://redis.lan:6379 --redis-auth ~/redis.pw \
+  --node-rpc http://node.lan:8332/ --node-rpc-auth ~/node-rpc.pw --node-blocks /mnt/node-blocks btc
+
+# a pod package: its installer, as root, with the package's image
+sudo /usr/lib/haskoin-store-pod/install --system --packaged \
+  --image /usr/lib/haskoin-store-pod/images/haskoin-pod-btc.tar.xz --redis redis://redis.lan:6379 btc
+```
+
+The addresses are as the pod reaches them. A program on this machine
+that listens on its loopback alone is out of reach of a pod of your own
+until a drop-in forwards its port ([Your own Valkey or
+Redis](../README.md#your-own-valkey-or-redis)); a pod of the machine
+reaches the machine at `10.89.88.1`. The node must let the store's RPC
+user call the methods of the README's whitelist, and publish ZeroMQ on
+an address that the pod reaches. The store's user reads the blocks
+folder: `haskoin-store` for the machine's pods, you for yours.
+
+**Where it is kept.** The installer writes the layout as drop-ins of its
+own (`layout.conf`) beside the pod's units: in
+`/etc/containers/systemd/` for the machine's pods and the packages',
+`~/.config/containers/systemd/` for yours. A part left out keeps its
+unit but never starts; the store gets the addresses, with the passwords,
+from `haskoin-NETWORK-store.container.d/secrets.env`, a file that only
+root (or you) can read. Every install and upgrade keeps the layout that
+it finds there; a layout option changes it, and restarts the pod.
+`--full` takes the drop-ins away. The uninstaller removes them with the
+pod.
+
+**Health and ports.** The store's `/health` is on its usual port in every
+layout, and checks the node and the Redis wherever they are. The store
+alone publishes the store's port and nothing else: no peers' port, no
+RPC; on a machine with ufw, the installer adds no rule for the peers.
+
 ## On the host: Ubuntu 26.04 or Fedora 45
 
 Without containers, the store runs as a program of the machine beside
@@ -1164,7 +1246,9 @@ curl -fsSL https://packages.haskoin.com/install.sh | bash -s -- --upgrade
 
 The script of each release fetches the source of that release, so a pod
 built here moves to the release whose script runs. Options after `--` go
-to the installer, such as `--replace-old-database` (below).
+to the installer, such as `--replace-old-database` (below). Every pod
+keeps its layout ([The three layouts of a pod](#the-three-layouts-of-a-pod)),
+a package's too.
 
 By hand, a [pod package](#the-pod-package-debian-ubuntu-fedora) is
 upgraded by the package manager, with the rest of the system, and so are

@@ -564,6 +564,53 @@ without the drop-in, which names ids of the machine and is written by the
 package's script into `/etc/containers/systemd/` ([packaging.md](packaging.md),
 "The pod packages"). `QuadletSpec` checks all of it.
 
+### The layouts
+
+A pod runs all three programs, or leaves Valkey out (`install --redis`),
+or the node and Valkey (`--node-rpc` too): [docs/installing.md](installing.md#the-three-layouts-of-a-pod)
+says how to choose. The units are the same in every layout, so a pod
+package's serve all three; the installer adds drop-ins of its own, each
+named `layout.conf` and marked with its first line, in the folder where
+it puts the ids' drop-in (`/etc/containers/systemd/` for the machine's
+pods, a package's too):
+
+| Drop-in | In which layout | What it does |
+| --- | --- | --- |
+| `haskoin-btc-valkey.container.d/layout.conf` | redis, store | `ConditionPathExists=!/`: the service is skipped |
+| `haskoin-btc-node.container.d/layout.conf`, `haskoin-btc-node.volume.d/layout.conf` | store | The same, for the node and its volume |
+| `haskoin-btc-store.container.d/layout.conf` | redis, store | `EnvironmentFile=` names `secrets.env` beside it; for the store alone, the store's volume and the node's blocks folder (`:ro`) in place of the node's volume (an empty `Volume=` clears the unit's), and `NODE_BLOCKS` |
+| `haskoin-btc.pod.d/layout.conf` | store | Publishes the store's port alone (an empty `PublishPort=` clears the pod's three) |
+
+**Why a condition, not a mask or a removed unit.** A unit whose condition
+fails is skipped, not failed, and a unit that requires it starts all the
+same (systemd.unit(5), "Conditions and Asserts"): the store keeps
+`Requires=` of the node. systemd cannot take a dependency away in a
+drop-in, so without the condition the store's unit would need changing,
+and a package's units cannot be. A Quadlet unit cannot be masked by a link
+to `/dev/null` (Quadlet refuses it: no image), and a unit removed from a
+package comes back at its upgrade. The root folder always exists, so the
+condition never holds.
+
+**The passwords.** `secrets.env` holds `REDIS_URL` and, for the store
+alone, `NODE_RPC`, with the passwords from the files of `--redis-auth`
+and `--node-rpc-auth` (the node's user and password percent-escaped, as
+the store reads them; Redis's must be letters, digits and `-._~`, which a
+URL of Redis takes as they are). It is written with mode 600, and Quadlet
+ignores it: only files ending in `.conf` are drop-ins. No password is on a
+command line or in a unit, which any user can read; the store never
+shows the values of `REDIS_URL` and `NODE_RPC` in its errors.
+
+**Kept, and checked.** The drop-ins are the record of the layout: an
+install without a layout option reads them (the blocks folder from the
+store's `Volume=` line), writes them again, and copies `secrets.env`; one
+with an option replaces them all. A changed layout restarts the pod, as a
+changed unit does. The uninstaller removes them, and the firewall of a
+system install opens no peers' port for the store alone. `QuadletSpec`
+checks each layout through `install --units` (that the drop-ins skip what
+they must, the volumes and ports, the passwords in `secrets.env` alone,
+mode 600, the layout kept and taken away, the refusals); `quadlet
+-dryrun` on such a folder shows the services that systemd gets.
+
 ### Why it is made this way
 
 - **Installed, not linked.** The units and the images are on the machine,

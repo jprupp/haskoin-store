@@ -94,6 +94,36 @@ use_cache=true
 # the machine's Nix").
 host_nix=false
 
+# The layout of a pod: which of its three programs run in it
+# (docs/installing.md, "The three layouts of a pod"; docs/containers.md,
+# "The layouts").
+#
+#   full    the node, Valkey and the store (the default)
+#   redis   the node and the store; Valkey or Redis runs elsewhere
+#   store   the store alone; the node and Valkey or Redis run elsewhere
+#
+# Empty: the layout installed, or full for a new pod (read_layout). The
+# layout is kept in drop-ins of the installer, layout.conf, beside the
+# units (write_layout): what a part left out keeps from starting, and what
+# the store is given in its place. The addresses with their passwords are
+# in the store's secrets.env there, which only the owner of the units may
+# read: never in a unit, nor on a command line.
+layout=""
+# What install's options give for the parts that run elsewhere: the URL of
+# Redis (redis_url) and a file of its password (redis_auth); the URL of the
+# node's JSON-RPC (node_rpc) and a file of its USER:PASSWORD
+# (node_rpc_auth); the node's blocks folder on this machine (node_blocks),
+# mounted read-only in the store's container at blocks_inside.
+redis_url=""
+redis_auth=""
+node_rpc=""
+node_rpc_auth=""
+node_blocks=""
+blocks_inside=/home/haskoin/node-blocks
+# Whether write_layout writes the store's secrets.env from these options
+# (true), or keeps the one installed.
+new_secrets=false
+
 die() {
   echo "$prog: $*" >&2
   exit 1
@@ -328,6 +358,250 @@ write_user() {
   } > "$dir/user.conf"
 }
 
+# Checks the options of the layout that install was given, and sets layout
+# from them; with none, layout stays empty (read_layout). Reads nothing of
+# the files of passwords yet but that they are there (secrets).
+check_layout_options() {
+  local given=$1
+  if [ "$given" = full ]; then
+    [ -z "$redis_url$redis_auth$node_rpc$node_rpc_auth$node_blocks" ] \
+      || die "--full takes no --redis, --node-rpc nor --node-blocks"
+    layout=full
+    return
+  fi
+  [ -n "$redis_url$redis_auth$node_rpc$node_rpc_auth$node_blocks" ] || return 0
+  [ -n "$redis_url" ] || die "a pod without its Valkey needs the URL of a Redis: --redis URL"
+  case $redis_url in
+    redis://* | rediss://*) ;;
+    *) die "--redis takes a URL redis://HOST:PORT (or rediss:// for TLS), reached from inside the pod" ;;
+  esac
+  case $redis_url in
+    *@*) die "--redis takes the URL without a password: put the password in a file, --redis-auth FILE" ;;
+  esac
+  if [ -n "$redis_auth" ]; then
+    [ -r "$redis_auth" ] || die "--redis-auth: cannot read $redis_auth"
+  fi
+  if [ -z "$node_rpc$node_rpc_auth$node_blocks" ]; then
+    layout=redis
+    return
+  fi
+  [ -n "$node_rpc" ] && [ -n "$node_rpc_auth" ] && [ -n "$node_blocks" ] \
+    || die "the store alone needs the node's --node-rpc URL, --node-rpc-auth FILE and --node-blocks DIR"
+  case $node_rpc in
+    http://*@*) die "--node-rpc takes the URL without its user and password: put them in --node-rpc-auth FILE" ;;
+    http://?*:[0-9]* | http://?*:[0-9]*/) ;;
+    *) die "--node-rpc takes a URL http://HOST:PORT/ of the node's JSON-RPC, reached from inside the pod" ;;
+  esac
+  [ -r "$node_rpc_auth" ] || die "--node-rpc-auth: cannot read $node_rpc_auth"
+  case $node_blocks in
+    /*) ;;
+    *) die "--node-blocks takes the absolute path of the node's blocks folder on this machine" ;;
+  esac
+  case $node_blocks in
+    *:* | *,* | *[[:space:]]*) die "--node-blocks: Podman cannot mount a path with a colon, a comma or a space" ;;
+  esac
+  layout=store
+}
+
+# The one line of a file of passwords, or a failure that names the option.
+read_secret() {
+  local file=$1 option=$2 line
+  [ "$(wc -l < "$file")" -le 1 ] || die "$option: $file holds more than one line"
+  IFS= read -r line < "$file" || [ -n "$line" ] || die "$option: $file is empty"
+  [ -n "$line" ] || die "$option: $file is empty"
+  printf '%s' "$line"
+}
+
+# Text with percent escapes for all but the characters that a URL leaves
+# as they are: a user and a password of the node, which the store reads
+# with its escapes (Haskoin.Store.Node.Rpc.parseRpcUrl).
+percent_escaped() {
+  local LC_ALL=C s=$1 i c out=""
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $c in
+      [A-Za-z0-9._~-]) out+=$c ;;
+      *) out+=$(printf '%%%02X' "'$c") ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# The text of secrets.env, the store's REDIS_URL and NODE_RPC with their
+# passwords, from the options of the layout. Podman reads it (EnvironmentFile=
+# of the store's drop-in) as the store starts, and so does nobody else.
+secrets() {
+  local auth user pass url rest
+  echo "$marker"
+  echo "# The addresses of what the pod's store reaches elsewhere, with their passwords: only the"
+  echo "# owner may read this file. A new install with --redis or --node-rpc writes it again."
+  url=$redis_url
+  if [ -n "$redis_auth" ]; then
+    auth=$(read_secret "$redis_auth" --redis-auth)
+    [[ $auth =~ ^([A-Za-z0-9._~-]*:)?[A-Za-z0-9._~-]+$ ]] \
+      || die "--redis-auth: a password (or USER:PASSWORD) of letters, digits and - . _ ~ alone, which a URL" \
+        "of Redis takes as they are"
+    [[ $auth == *:* ]] || auth=:$auth
+    rest=${redis_url#*://}
+    url=${redis_url%%://*}://$auth@$rest
+  fi
+  echo "REDIS_URL=$url"
+  if [ "$layout" = store ]; then
+    auth=$(read_secret "$node_rpc_auth" --node-rpc-auth)
+    [[ $auth == ?*:?* ]] || die "--node-rpc-auth: the file holds USER:PASSWORD of the node's RPC"
+    user=${auth%%:*}
+    pass=${auth#*:}
+    rest=${node_rpc#http://}
+    echo "NODE_RPC=http://$(percent_escaped "$user"):$(percent_escaped "$pass")@${rest%/}/"
+  fi
+}
+
+# The layout of a network's pod in a folder of units ($1), from the
+# installer's drop-ins there: sets installed_layout (full when there are
+# none) and installed_blocks (the node's blocks folder of the store alone).
+read_layout() {
+  local dir=$1 net=$2 f=$1/haskoin-$2-store.container.d/layout.conf
+  installed_layout=full
+  installed_blocks=""
+  if [ -f "$dir/haskoin-$net-node.container.d/layout.conf" ]; then
+    installed_layout=store
+    installed_blocks=$(sed -n "s|^Volume=\(.*\):$blocks_inside:ro\$|\1|p" "$f" 2> /dev/null || true)
+  elif [ -f "$dir/haskoin-$net-valkey.container.d/layout.conf" ]; then
+    installed_layout=redis
+  fi
+}
+
+# A drop-in that leaves a part of the pod out. Its unit stays, and Quadlet
+# writes its service, but systemd skips it as it skips any unit whose
+# condition fails (the root folder always exists): a unit that wants or
+# requires it starts all the same, ordered as before (systemd.unit(5),
+# "Conditions and Asserts"). So the units of every layout are the same, and
+# a pod package's serve all three.
+left_out() {
+  echo "$marker"
+  echo "# The layout of the pod: $1. This part never starts."
+  echo "[Unit]"
+  echo "ConditionPathExists=!/"
+}
+
+# Writes into a folder of units ($1) the drop-ins of the layout of a
+# network's pod ($2): layout and, for the store alone, node_blocks. $3 is
+# the folder where the units are installed, which the store's drop-in
+# names for its secrets.env: written from the options if they were given,
+# taken from there otherwise. The full layout has no drop-in: the units
+# alone.
+write_layout() {
+  local dir=$1 net=$2 home=$3 what text
+  case $layout in
+    full) return 0 ;;
+    redis) what="Valkey or Redis runs elsewhere" ;;
+    store) what="the node, and Valkey or Redis, run elsewhere" ;;
+  esac
+  read_network "$net"
+  local store=$dir/haskoin-$net-store.container.d
+  mkdir -p "$store"
+  if [ "$new_secrets" = true ]; then
+    text=$(secrets) || exit 1
+    (umask 077 && printf '%s\n' "$text" > "$store/secrets.env")
+  elif [ -f "$home/haskoin-$net-store.container.d/secrets.env" ]; then
+    [ "$store/secrets.env" -ef "$home/haskoin-$net-store.container.d/secrets.env" ] \
+      || (umask 077 && cp "$home/haskoin-$net-store.container.d/secrets.env" "$store/secrets.env")
+  else
+    die "haskoin-$net: the addresses of its layout ($layout) are lost: give them again (--redis ...)"
+  fi
+  mkdir -p "$dir/haskoin-$net-valkey.container.d"
+  left_out "$what" > "$dir/haskoin-$net-valkey.container.d/layout.conf"
+  {
+    echo "$marker"
+    echo "# The layout of the pod: $what."
+    echo "[Container]"
+    echo "# REDIS_URL, and NODE_RPC for the store alone, with their passwords"
+    echo "EnvironmentFile=$home/haskoin-$net-store.container.d/secrets.env"
+    if [ "$layout" = store ]; then
+      local u=""
+      [ "$system" = false ] || u=:U
+      echo "# Not the node's volume: the blocks folder of the node elsewhere, read only, as"
+      echo "# NFS shares it (docs/fleet.md, \"Several stores sharing one node\")"
+      echo "Volume="
+      echo "Volume=haskoin-$net-store.volume:/home/haskoin/.haskoin-store$u"
+      echo "Volume=$node_blocks:$blocks_inside:ro"
+      echo "Environment=NODE_BLOCKS=$blocks_inside"
+    fi
+  } > "$store/layout.conf"
+  [ "$layout" = store ] || return 0
+  mkdir -p "$dir/haskoin-$net-node.container.d" "$dir/haskoin-$net-node.volume.d" "$dir/haskoin-$net.pod.d"
+  left_out "$what" > "$dir/haskoin-$net-node.container.d/layout.conf"
+  left_out "$what" > "$dir/haskoin-$net-node.volume.d/layout.conf"
+  local public_at=""
+  [ "$public" = yes ] || public_at=127.0.0.1:
+  {
+    echo "$marker"
+    echo "# The layout of the pod: $what. It publishes the store's port alone."
+    echo "[Pod]"
+    echo "PublishPort="
+    echo "PublishPort=$public_at$api:3000"
+  } > "$dir/haskoin-$net.pod.d/layout.conf"
+}
+
+# The files of the layout of a network ($2) in a folder of units ($1), one
+# a line, relative to it: the installer's layout.conf and secrets.env.
+layout_files() {
+  local f
+  for f in "$1/haskoin-$2".*.d/layout.conf "$1/haskoin-$2"-*.d/layout.conf \
+    "$1/haskoin-$2"-*.d/secrets.env; do
+    [ -f "$f" ] && [ "$(head -n 1 "$f")" = "$marker" ] && echo "${f#"$1"/}"
+  done
+  return 0
+}
+
+# Whether the layout of a network ($3) staged in a folder ($1) is the one
+# installed in another ($2).
+same_layout() {
+  local f
+  [ "$(layout_files "$1" "$3")" = "$(layout_files "$2" "$3")" ] || return 1
+  for f in $(layout_files "$1" "$3"); do
+    cmp -s "$1/$f" "$2/$f" || return 1
+  done
+}
+
+# Puts the layout of a network ($3) staged in a folder ($1) in place of
+# the one installed in another ($2), the files of the old one removed
+# with their folders if nothing else is left in them.
+install_layout() {
+  local f
+  for f in $(layout_files "$2" "$3"); do
+    rm -f "${2:?}/$f"
+    rmdir "$2/$(dirname "$f")" 2> /dev/null || true
+  done
+  for f in $(layout_files "$1" "$3"); do
+    mkdir -p "$2/$(dirname "$f")"
+    cp -p "$1/$f" "$2/$f"
+  done
+}
+
+# Sets the layout of a network ($2) whose units are in a folder ($1): the
+# one given, or the one installed there. node_blocks too, for the store
+# alone kept as installed.
+resolve_layout() {
+  local given=$layout
+  read_layout "$1" "$2"
+  if [ -z "$given" ]; then
+    layout=$installed_layout
+    [ "$layout" != store ] || node_blocks=$installed_blocks
+    [ "$layout" != store ] || [ -n "$node_blocks" ] \
+      || die "haskoin-$2: the store's drop-in names no blocks folder of the node: give the layout again"
+  fi
+}
+
+# The layout in words, for a person.
+describe_layout() {
+  case $1 in
+    full) echo "the node, Valkey and the store" ;;
+    redis) echo "the node and the store; Valkey or Redis elsewhere" ;;
+    store) echo "the store alone; the node and Valkey or Redis elsewhere" ;;
+  esac
+}
+
 render_to() {
   render "$1" "$2" > "$3"
   if grep -q '@[A-Z_0-9]*@' "$3"; then
@@ -439,6 +713,10 @@ ufw_wanted() {
     read_network "$net"
     [ "$public" = yes ] || continue
     any_public=true
+    # the store alone has no node, so no peers (its drop-ins are in /etc,
+    # a package's too)
+    read_layout "$system_unit_dir" "$net"
+    [ "$installed_layout" = store ] && continue
     echo "$ufw_comment-$net|route allow out on $network_name to any port $peers proto tcp"
   done
   [ "$any_pod" = false ] || echo "$ufw_comment|route allow in on $network_name"

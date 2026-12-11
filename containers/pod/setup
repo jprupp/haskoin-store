@@ -89,6 +89,7 @@ it asks nothing, and installs the pod of Bitcoin (or the networks named) the
 best way that this machine allows.
 
   install.sh [OPTION...] [NETWORK...] [-- INSTALL-OPTION...]
+  install.sh [OPTION...] [LAYOUT-OPTION...] NETWORK [-- INSTALL-OPTION...]
   install.sh --upgrade [-- INSTALL-OPTION...]
   install.sh --uninstall [--data] [--remove-repository] [NETWORK...]
   install.sh --interactive
@@ -154,6 +155,22 @@ Options:
                       uncommitted: write FILE, the copy to publish as
                       install.sh, with the commit of HEAD written in
   --help, -h          this text
+
+The layout of a pod, for one network: which of its programs run in it
+(docs/installing.md, "The three layouts of a pod"). On a terminal it asks. A pod
+keeps its layout at an upgrade; these options change it. The passwords go
+in files, never on the command line.
+
+  --full              the node, Valkey and the store (the default)
+  --redis URL         the node and the store, with your Valkey or Redis at
+                      URL (redis://HOST:PORT) in place of the pod's
+  --redis-auth FILE   its password, the one line of FILE (or USER:PASSWORD)
+  --node-rpc URL      with --redis, the store alone, following the node at
+                      URL (http://HOST:PORT/), which publishes ZeroMQ too
+  --node-rpc-auth FILE
+                      USER:PASSWORD of the node's RPC, the one line of FILE
+  --node-blocks DIR   the node's blocks folder, mounted here (NFS), which
+                      the store reads in place
 
 Before it changes anything, it says what it will do, and the room that the
 chain needs on the disk against the room there is, and asks once more. It
@@ -474,9 +491,8 @@ direct_source() {
   esac
   command -v git > /dev/null || die "git is needed to fetch the source of the release: install it first"
   folder=$(mktemp -d "${TMPDIR:-/var/tmp}/haskoin-pod-source.XXXXXX")
-  # expanded now: the trap runs after this function's locals are gone
-  # shellcheck disable=SC2064 # on purpose: $folder is gone by then
-  trap "rm -rf $(printf %q "$folder")" EXIT
+  # removed at the exit (main's trap)
+  temporary+=("$folder")
   say "Fetching the source of haskoin-store at commit $release_commit from $source_url"
   git -C "$folder" init -q
   git -C "$folder" fetch -q --depth 1 "$source_url" "$release_commit"
@@ -585,7 +601,12 @@ plan_room() {
         else
           room_dirs+=("$(user_storage)")
         fi
-        room_needs+=("$(($(room_of "$net" node) + $(room_of "$net" store)))")
+        if [ "$layout" = store ]; then
+          # the node's blocks are elsewhere
+          room_needs+=("$(room_of "$net" store)")
+        else
+          room_needs+=("$(($(room_of "$net" node) + $(room_of "$net" store)))")
+        fi
       done
       if [ "$way" = direct ] && [ "$machine" != x86_64 ]; then
         builder=${SUDO_USER:-}
@@ -631,7 +652,11 @@ check_room() {
   say "on 10 December 2026 with a third more (the chain grows; docs/installing.md, \"Room on the disk\"):"
   for net in "${networks[@]}"; do
     ! is_installed "$net" || continue
-    say "  - $net: $(room_of "$net" node) GB for the node, $(room_of "$net" store) GB for the store"
+    if [ "$layout" = store ] && [ "$way" != native ]; then
+      say "  - $net: $(room_of "$net" store) GB for the store (the node and its chain are elsewhere)"
+    else
+      say "  - $net: $(room_of "$net" node) GB for the node, $(room_of "$net" store) GB for the store"
+    fi
   done
   [ "$way" != direct ] || [ "$machine" = x86_64 ] || say "  - Nix's store, for the build: $nix_room GB"
   for fs in "${!need[@]}"; do
@@ -715,6 +740,98 @@ set_running() {
   fi
 }
 
+# ---- the layout -----------------------------------------------------------
+
+# The layout of a pod (containers/pod/install, --redis and --node-rpc):
+# full, redis (Valkey or Redis elsewhere) or store (the store alone), or
+# empty: the one installed, or full. layout_opts are the installer's
+# options for it.
+
+describe_layout() {
+  case $1 in
+    full) say "the node, Valkey and the store" ;;
+    redis) say "the node and the store, with Valkey or Redis at $redis_url" ;;
+    store) say "the store alone, following the node at $node_rpc, with Valkey or Redis at $redis_url" ;;
+  esac
+}
+
+# Sets layout and layout_opts from the options of the layout.
+set_layout() {
+  layout_opts=()
+  if [ "$layout" = full ]; then
+    layout_opts=(--full)
+    return
+  fi
+  if [ -n "$node_rpc$node_rpc_auth$node_blocks" ]; then
+    layout=store
+  elif [ -n "$redis_url$redis_auth" ]; then
+    layout=redis
+  else
+    return 0
+  fi
+  [ -n "$redis_url" ] || die "a pod without its Valkey needs the URL of a Redis: --redis URL"
+  layout_opts=(--redis "$redis_url")
+  [ -z "$redis_auth" ] || layout_opts+=(--redis-auth "$redis_auth")
+  if [ "$layout" = store ]; then
+    [ -n "$node_rpc" ] && [ -n "$node_rpc_auth" ] && [ -n "$node_blocks" ] \
+      || die "the store alone needs the node's --node-rpc URL, --node-rpc-auth FILE and --node-blocks DIR"
+    layout_opts+=(--node-rpc "$node_rpc" --node-rpc-auth "$node_rpc_auth" --node-blocks "$node_blocks")
+  fi
+}
+
+# secret_file PROMPT [PREFIX]: a password read on the terminal without
+# showing it, written after PREFIX into a file that only this user may
+# read, removed at the exit. Sets secret to the file's name; to nothing for
+# an empty answer.
+secret_file() {
+  local answer
+  secret=""
+  printf '%s ' "$1" >&3
+  IFS= read -r -s answer <&3 || answer=""
+  printf '\n' >&3
+  [ -n "$answer" ] || return 0
+  secret=$(umask 077 && mktemp)
+  temporary+=("$secret")
+  printf '%s%s\n' "${2:-}" "$answer" > "$secret"
+}
+
+# The questions of the layout, for one network.
+ask_layout() {
+  local n=1 user
+  [ "$layout" != redis ] || n=2
+  [ "$layout" != store ] || n=3
+  n=$(choose "Which layout of the pod?" "$n" \
+    "Full: the node, Valkey and the store" \
+    "The node and the store; your own Valkey or Redis" \
+    "The store alone; the node (its RPC, ZeroMQ and blocks folder) and Valkey or Redis elsewhere")
+  case $n in
+    1)
+      layout=full
+      redis_url="" redis_auth="" node_rpc="" node_rpc_auth="" node_blocks=""
+      ;;
+    *)
+      say "Addresses as the pod reaches them; for programs on this machine, see \"Your own Valkey or Redis\"" >&3
+      say "in the README of haskoin-store (for the machine's pods, this machine is 10.89.88.1)." >&3
+      redis_url=$(ask "The URL of Valkey or Redis, without a password [${redis_url:-redis://HOST:6379}]" "$redis_url")
+      secret_file "Its password (not shown; none: empty):"
+      redis_auth=$secret
+      if [ "$n" = 3 ]; then
+        node_rpc=$(ask "The URL of the node's JSON-RPC [${node_rpc:-http://HOST:8332/}]" "$node_rpc")
+        user=$(ask "Its user:" "")
+        [ -n "$user" ] || die "the node's RPC needs a user and a password"
+        secret_file "Its password (not shown):" "$user:"
+        [ -n "$secret" ] || die "the node's RPC needs a user and a password"
+        node_rpc_auth=$secret
+        node_blocks=$(ask "The node's blocks folder, mounted on this machine [$node_blocks]" "$node_blocks")
+      else
+        node_rpc="" node_rpc_auth="" node_blocks=""
+      fi
+      layout=""
+      ;;
+  esac
+  set_layout
+}
+
 # ---- the ways: install ----------------------------------------------------
 
 install_packages() {
@@ -722,8 +839,9 @@ install_packages() {
   for net in "${networks[@]}"; do pkgs+=("haskoin-store-pod-$net"); done
   add_repository
   for net in "${networks[@]}"; do
-    # before the package: its script starts the pod only if it is wanted
-    if [ "$start" = false ]; then
+    # before the package: its script starts the pod only if it is wanted;
+    # a pod of another layout is not started before it has it
+    if [ "$start" = false ] || [ ${#layout_opts[@]} -gt 0 ]; then
       write_boot system "$net" off
     elif [ "$manager" = dnf ]; then
       write_boot system "$net" on
@@ -735,6 +853,18 @@ install_packages() {
     apt) "${as_root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}" ;;
     dnf) "${as_root[@]}" dnf install -y "${pkgs[@]}" ;;
   esac
+  if [ ${#layout_opts[@]} -gt 0 ]; then
+    net=${networks[0]}
+    "${as_root[@]}" /usr/lib/haskoin-store-pod/install --system --packaged \
+      --image "/usr/lib/haskoin-store-pod/images/haskoin-pod-$net.tar.xz" "${layout_opts[@]}" "$net"
+    if [ "$start" = false ]; then
+      :
+    elif [ "$manager" = dnf ]; then
+      write_boot system "$net" on
+    else
+      drop_boot system "$net"
+    fi
+  fi
   if [ "$start" = true ]; then
     set_running system on "${networks[@]}"
   fi
@@ -752,7 +882,7 @@ install_direct() {
     # the installer never touches a drop-in folder: it is the administrator's
     if [ "$start" = false ]; then write_boot "$mode" "$net" off; else drop_boot "$mode" "$net"; fi
   done
-  "${run[@]}" "$pod_dir/install" "${opts[@]}" "${install_options[@]}" "${networks[@]}"
+  "${run[@]}" "$pod_dir/install" "${opts[@]}" "${layout_opts[@]}" "${install_options[@]}" "${networks[@]}"
   # the installer starts every pod that it installs
   if [ "$start" = false ]; then
     set_running "$mode" off "${networks[@]}"
@@ -1049,6 +1179,17 @@ describe_install() {
       fi
       say "  - install the pods ${networks[*]}; upgrades are this script again, later."
       ;;
+  esac
+  case $way in
+    package | direct)
+      if [ -n "$layout" ]; then
+        say "  - lay out the pod ${networks[0]}: $(describe_layout "$layout");"
+        [ "$way" = direct ] || [ "$layout" = full ] \
+          || say "    (/usr/lib/haskoin-store-pod/install --system --packaged ... ${layout_opts[*]} ${networks[0]});"
+      else
+        say "  - keep the layout of a pod installed; a new one is full: the node, Valkey and the store;"
+      fi
+      ;;
     native)
       native_node "${networks[0]}"
       say "$os_name: the native packages of the repository $repository, as services of the machine,"
@@ -1164,6 +1305,9 @@ interactive() {
       say "Answer numbers from 1 to 6." >&3
     done
   fi
+  if [ "$way" != native ] && [ ${#networks[@]} -eq 1 ]; then
+    ask_layout
+  fi
   n=y
   [ "$start" = true ] || n=n
   if yes_no "Start the services now, and at every boot?" "$n"; then start=true; else start=false; fi
@@ -1189,6 +1333,15 @@ main() {
   repository=$default_repository
   networks=()
   install_options=()
+  layout=""
+  redis_url=""
+  redis_auth=""
+  node_rpc=""
+  node_rpc_auth=""
+  node_blocks=""
+  # what the script made for its run alone: removed at the exit
+  temporary=()
+  trap 'rm -rf "${temporary[@]}"' EXIT
   while [ $# -gt 0 ]; do
     case $1 in
       --)
@@ -1213,6 +1366,18 @@ main() {
         [ $# -ge 2 ] || die "--repository takes a url"
         repository=${2%/}
         own_repository=true
+        shift
+        ;;
+      --full) layout=full ;;
+      --redis | --redis-auth | --node-rpc | --node-rpc-auth | --node-blocks)
+        [ $# -ge 2 ] || die "$1 takes a value"
+        case $1 in
+          --redis) redis_url=$2 ;;
+          --redis-auth) redis_auth=$2 ;;
+          --node-rpc) node_rpc=$2 ;;
+          --node-rpc-auth) node_rpc_auth=$2 ;;
+          --node-blocks) node_blocks=$2 ;;
+        esac
         shift
         ;;
       --stamp)
@@ -1249,6 +1414,12 @@ main() {
     in_list "$net" $networks_known || die "no network $net: choose among $networks_known"
   done
   [ "$native" = false ] || [ "$direct" = false ] || die "--native or --direct, not both"
+  set_layout
+  if [ -n "$layout" ]; then
+    [ "$uninstall" = false ] && [ "$upgrade" = false ] || die "a layout goes with an install"
+    [ "$native" = false ] || die "the layouts are the pod's: the native packages are configured by hand"
+    [ ${#networks[@]} -eq 1 ] || die "a layout is that of one pod: name one network"
+  fi
 
   # The questions go to the terminal; the commands that the script runs get
   # the terminal as their input too, or nothing: never the rest of a script
@@ -1338,6 +1509,10 @@ main() {
       way=direct
     fi
   fi
+  if [ -n "$layout" ]; then
+    [ "$way" != native ] || die "the layouts are the pod's: the native packages are configured by hand"
+    [ ${#networks[@]} -eq 1 ] || die "a layout is that of one pod: name one network"
+  fi
   if [ "$way" = native ]; then
     [ ${#networks[@]} -eq 1 ] || die "the native packages run one node: name one network, or take the pod"
     if native_conflict "${networks[0]}"; then
@@ -1375,7 +1550,11 @@ main() {
     native) install_native ;;
   esac
   say ""
-  say "Installed. The node now downloads the chain, then the store builds its database: hours to days."
+  if [ "$layout" = store ]; then
+    say "Installed. The store now builds its database from the node's files: hours to days."
+  else
+    say "Installed. The node now downloads the chain, then the store builds its database: hours to days."
+  fi
   for net in "${networks[@]}"; do
     say "  curl -s http://localhost:$(api_port "$net")/health"
   done
