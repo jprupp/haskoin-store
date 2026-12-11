@@ -742,7 +742,7 @@ cacheBuild conn keys limit tip r pool tell spec = do
       (sum [fromIntegral b.balance.txs | b <- new])
       (sum [fromIntegral b.balance.utxo | b <- new])
       0
-  read' <- mapM (chainOf chain) new
+  read' <- chainOf chain new
   -- a new entry that would take more than the whole cache may is not
   -- written at all; one that grows past it is dropped by its write
   let whole =
@@ -754,12 +754,17 @@ cacheBuild conn keys limit tip r pool tell spec = do
     then TooLarge whole <$ transact conn 5 (X.refuse (X.cacheKeys keys.prefix) (xpubId spec) whole)
     else go whole (n0, n1) 0 read'
   where
-    chainOf chain b = do
-      let a = b.balance.address
-      bal <- chain.getBalance a
-      txs <- chain.getAddressTxs a def
-      outs <- chain.getAddressUnspents a def
-      return (b, bal, txs, outs)
+    -- What the chain has at the new addresses. Their balances are one
+    -- read, and say which of them have transactions and which have
+    -- outputs to read: most addresses of a small wallet are its gap and
+    -- its lookahead, which have neither, and cost nothing more.
+    chainOf chain bs = do
+      bals <- chain.getBalances [b.balance.address | b <- bs]
+      forM (zip bs bals) $ \(b, bal) -> do
+        let a = b.balance.address
+        txs <- if bal.txs > 0 then chain.getAddressTxs a def else return []
+        outs <- if bal.utxo > 0 then chain.getAddressUnspents a def else return []
+        return (b, Just bal, txs, outs)
     weight (_, _, txs, outs) = 1 + length txs + length outs
     -- as many addresses as hold about 'chunk' rows between them
     batch _ [] = ([], [])
