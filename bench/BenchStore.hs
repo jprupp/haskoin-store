@@ -1,0 +1,195 @@
+-- | The store of the benchmarks that serve a made-up chain over HTTP: the
+-- load-test server of @bench\/Main.hs@ and @haskoin-store-bench xpub-load@
+-- ("XPubLoad").
+--
+-- A made-up chain has blocks with no work and transactions with no
+-- signatures, so no node would take it, and the store, which follows a
+-- node, cannot be given it as it runs. 'benchStore' puts together a
+-- t'Store' from the parts that 'Haskoin.Store.withStore' starts, with no
+-- node and no follower, and a way to import each block of the chain after
+-- its best block: written to block files as a node writes them, with the
+-- writer of the tests ("Haskoin.Store.Integration.BlockWriter"), and
+-- imported with the import that the follower runs
+-- ('Haskoin.Store.Logic.importBlockAt'). A request goes through the same
+-- web server and the same readers as in a store that follows a node.
+module BenchStore
+  ( benchStore,
+    storeConfig,
+    webConfig,
+    quiet,
+    scriptOf,
+    mine,
+  )
+where
+
+import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, writeTVar)
+import Control.Monad (forM_)
+import Data.ByteString (ByteString)
+import Data.Default (def)
+import Data.Int (Int64)
+import Data.List.NonEmpty qualified as NonEmpty
+import Data.Maybe (fromMaybe)
+import Haskoin
+import Haskoin.Bitcoind.Endpoint (Endpoint (..))
+import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..))
+import Haskoin.Bitcoind.Zmq (Topic (..))
+import Haskoin.Store
+import Haskoin.Store.BlockNode qualified as Store
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Writer (runWriterReport)
+import Haskoin.Store.Fleet.Member (noteBest)
+import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
+import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Logic (importBlockAt, initBest)
+import Haskoin.Store.Manager.Fleet (connectDB, storeMember, withFleetEvents, withStalls, withStoreFleet)
+import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
+import Haskoin.Store.Startup (connectRedis)
+import NQE (publish, withPublisher)
+import System.FilePath ((</>))
+
+-- | A link to a node that is not there, for the member of the fleet
+-- ('storeMember'), which asks a node for the work of a block: the
+-- benchmark has none, so each call fails at once and the member hears
+-- nothing from it.
+noNode :: StoreConfig -> FilePath -> LinkConfig
+noNode cfg folder =
+  LinkConfig
+    { net = cfg.net,
+      rpc =
+        RpcConfig
+          { endpoint = UnixEndpoint (folder </> "no-node.sock"),
+            credentials = CookieFile (folder </> "no-cookie")
+          },
+      zmq = NonEmpty.singleton (UnixEndpoint (folder </> "no-zmq.sock"), [HashBlock]),
+      rpcWait = 1000000,
+      rpcServerTimeout = 1000000,
+      logger = cfg.logger
+    }
+
+-- | The store of the benchmark, with a way to import a block of the chain
+-- after its best block: the parts that 'withStore' starts, but the node
+-- and its follower, with a node whose health is always up (see the head
+-- of the module). A block is written to the block files of the folder
+-- given, which the store reads as a node's, and imported with its places;
+-- it is then the best block of the store, of its member of the fleet and
+-- of its events, as one that the follower imports.
+benchStore :: FilePath -> StoreConfig -> (Store -> (Block -> IO ()) -> IO a) -> IO a
+benchStore folder cfg action = do
+  redis <- mapM connectRedis cfg.redis
+  writer <- newChainWriter cfg.net folder maxBlockFileSize
+  connectDB cfg SharedFolder {blocks = folder, index = folder </> "index"} $ \db ->
+    withStalls cfg db $ \writes ->
+      withPublisher $ \pub -> do
+        lk <- newNodeLink (noNode cfg folder)
+        member <- storeMember cfg lk redis db
+        _ <- runWriterReport cfg.net db cfg.logger initBest
+        own <-
+          Q.getBestBlock db
+            >>= maybe (fail "The database has no best block") (Q.getBlock db)
+            >>= maybe (fail "The database lacks its best block") (\bd -> return (ChainHeader bd.header bd.height))
+        heard <- newTVarIO (own, fromIntegral own.header.timestamp)
+        let add b = do
+              best <-
+                Q.getBestBlock db
+                  >>= maybe (fail "The database has no best block") (Q.getBlock db)
+                  >>= maybe (fail "The database lacks its best block") return
+              let node = Store.BlockNode b.header (best.height + 1) (best.work + Store.headerWork b.header)
+                  h = headerHash b.header
+              places <- writeChainBlock writer node.height b
+              _ <- runWriterReport cfg.net db cfg.logger (\w -> importBlockAt w b node places)
+              atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
+              forM_ member (`noteBest` h)
+              publish (StoreBestBlock h) pub
+        withStoreFleet member . withFleetEvents cfg pub member $ \events ->
+          action
+            Store
+              { db,
+                fleet = member,
+                events,
+                pub,
+                net = cfg.net,
+                writes,
+                nodeHealth = alwaysWell heard,
+                mirror = Nothing
+              }
+            add
+
+-- | The health of a node that is always up, which the store follows, and
+-- whose mempool the store has.
+--
+-- Its best block is the store's own, heard as each block is imported:
+-- the benchmark's member takes its turns, and the age of the best block
+-- is that of its time.
+alwaysWell :: TVar (ChainHeader, Int64) -> HealthReads
+alwaysWell heard =
+  HealthReads
+    { node =
+        return
+          NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, checking = Nothing, reorganising = False},
+      mempool =
+        return MirrorHealth {dirty = False, known = 0, held = 0, synced = True, primed = True, refilling = False},
+      pending = return 0,
+      asked = return (),
+      nodeBest = Just <$> readTVar heard,
+      reorganising = return False,
+      walkedFrom = return Nothing
+    }
+
+-- | The store of the benchmark, with the megabytes of its block cache.
+storeConfig :: Network -> FilePath -> Maybe String -> Logger -> Int -> StoreConfig
+storeConfig net dir redis logger cache =
+  StoreConfig
+    { db = dir,
+      net = net,
+      redis = redis,
+      gap = 32,
+      redisMaxXPubBytes = 2048 * 1048576,
+      xpubs = defaultXPubConfig,
+      clocks = defaultClocks,
+      follow = Nothing,
+      stats = Nothing,
+      blockCache = Just (cache * 1024 * 1024),
+      logger = logger
+    }
+
+-- | A logger that says nothing below an error, and keeps nothing.
+quiet :: Logger
+quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
+
+-- | The web server of the benchmark, on a port, with the store's own
+-- readers and no limit on requests.
+webConfig :: Store -> Int -> WebConfig
+webConfig store port =
+  WebConfig
+    { host = "127.0.0.1",
+      port = port,
+      store = store,
+      maxLaggingBlocks = 1000000,
+      limits = def,
+      version = "bench",
+      stats = Nothing,
+      tickerURL = "",
+      priceHistoryURL = "",
+      noBlockchainInfo = False,
+      accessLog = False,
+      tls = Nothing,
+      nodeRpc = Nothing,
+      idleTimeout = 30,
+      logger = quiet,
+      wrapReads = return
+    }
+
+-- | The output script of an address.
+scriptOf :: Address -> ByteString
+scriptOf = fromMaybe (error "script") . addressToScriptBS
+
+-- | A block that holds the transactions on top of a parent, with a header
+-- that has the work of a regtest chain and the parent's difficulty.
+mine :: BlockHeader -> [Tx] -> Block
+mine parent txs = Block header txs
+  where
+    merkle = either error id (buildMerkleRoot (map txHash txs))
+    candidate = BlockHeader 0x20000000 (headerHash parent) merkle (parent.timestamp + 600) parent.bits
+    header = mineHeader candidate

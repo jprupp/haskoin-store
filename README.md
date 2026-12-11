@@ -3373,6 +3373,42 @@ in the hash of its addresses, 47 in their set, about 450 in its lists
 and what it keeps for its outputs, and 112 in the set of the entries of
 the address.
 
+`haskoin-store-bench xpub-load [--quick] [--OPTION VALUE ...]`
+(`bench/XPubLoad.hs`) measures how many wallets that the cache does not
+have yet a store takes a second, and what happens when it is offered more.
+It makes up a chain of 20,600 wallets from one seed (the used addresses of
+a wallet: median 4, 95th percentile 39, the largest 3,000), imports it,
+starts a store on it as the load-test server does, with a Valkey in
+Podman, and asks for the wallets over HTTP from the same process, in four
+phases: cold at 20 clients and at 50 (each client asks for its next wallet
+when it has the answer), the first wallets again (warm), and an open loop
+that sends requests on the clock, at 1.25 times the higher of the two cold
+rates, 60% for the balances and 40% for the multiaddr page, of wallets
+that no phase asked for before. Clients do not retry and give up after 10
+seconds. It prints a row for each phase (requests a second, new wallets
+served a second, latencies, answers 200, 429, 503 and errors), a row for
+every ten seconds of the overload, and under each the counts of the
+store's own indexer. Every setting, among them the store's xpub wait,
+horizon, queue, workers and gap, is an option or an environment variable
+`XPUB_LOAD_NAME`, and is printed at the start; `--csv FILE` keeps the
+figures; `--quick` runs in one minute. Build it as the release build and
+run it as `haskoin-store-bench xpub-load +RTS -N8 -A64m`.
+
+On a desktop of 2026, with the defaults, the cold phases made 186 to 189
+requests a second at 20 clients and 204 to 218 at 50, in three runs: the
+rate does not change with the number of cores, and with `--workers 1` it
+is 77 and 82. In the overload the store keeps up for about thirty
+seconds; then the indexer's queue grows to more than 2,000 jobs, the
+requests wait out their ten seconds, and the wallets served for the first
+time a second fall from about 230 to about 120, though the indexer goes on
+doing as many jobs: it builds the entries of requests that have been
+answered 429 or have timed out already. With one worker, the same rate
+offered 1.25 times builds a queue that grows slowly and no 429 in a
+minute. The jobs for the largest wallets (thousands of addresses) fail
+with 503 under many concurrent builds: the build decides from a version
+number of the cache that every other build changes, and is refused five
+times in a row.
+
 ### Measurements of the web server
 
 `scripts/bench-web.sh [BLOCKS] [DURATION] [CONNECTIONS]` runs the load-test

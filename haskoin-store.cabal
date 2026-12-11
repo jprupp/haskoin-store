@@ -713,6 +713,7 @@ benchmark haskoin-store-bench
   main-is: Main.hs
   other-modules:
       Admission
+      BenchStore
       Bootstrap
       Catchup
       Import
@@ -720,6 +721,7 @@ benchmark haskoin-store-bench
       PoolBlock
       PoolReads
       RawBlock
+      XPubLoad
       XPubPage
       Paths_haskoin_store
   autogen-modules:

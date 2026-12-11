@@ -21,7 +21,7 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Ten other things are measured without a server: @haskoin-store-bench
+-- Eleven other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
 -- @haskoin-store-bench bootstrap@ the bootstrap of an empty database, step
 -- by step ("Bootstrap"),
@@ -37,7 +37,10 @@
 -- @haskoin-store-bench pool-reads@ what the shared mempool costs to fill,
 -- to move over a block and to read ("PoolReads"), and @haskoin-store-bench
 -- pool-block@ how long a store's shared mempool takes to be in step with
--- its node again after each block, against a real node ("PoolBlock").
+-- its node again after each block, against a real node ("PoolBlock"). The
+-- last, @haskoin-store-bench xpub-load@, drives a store with the first
+-- requests for many wallets that its cache does not have, in four phases
+-- that end in an overload, and drives itself ("XPubLoad").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store.
 --
@@ -66,18 +69,19 @@
 module Main (main) where
 
 import Admission (admissionBench)
+import BenchStore (benchStore, mine, quiet, scriptOf, storeConfig, webConfig)
+import Bootstrap (bootstrapBench)
+import Catchup (catchupBench)
 import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, writeTVar)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (bracket, evaluate)
-import Control.Monad (forM_, unless)
+import Control.Monad (unless)
 import Data.Aeson (toEncoding)
 import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Serialize (decode, encode)
@@ -89,37 +93,21 @@ import Data.Word (Word32)
 import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
 import Haskoin.Store
-import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Common (childKey)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Fleet.Member (noteBest)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
-import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
-import Haskoin.Store.Logic (importBlockAt, initBest)
-import Haskoin.Store.Node.Locate (SharedFolder (..))
-import Haskoin.Store.Manager.Fleet (connectDB, storeMember, withFleetEvents, withStalls, withStoreFleet)
-import Haskoin.Store.Database.Writer (runWriterReport)
-import Haskoin.Store.Startup (connectRedis)
-import Haskoin.Bitcoind.Endpoint (Endpoint (..))
-import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..))
-import Haskoin.Bitcoind.Zmq (Topic (..))
-import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
-import Data.List.NonEmpty qualified as NonEmpty
-import Bootstrap (bootstrapBench)
-import Catchup (catchupBench)
+import Haskoin.Store.Log (LogLevel (..), withLogger)
 import Import (importBench)
 import Merge (mergeBench)
-import NQE (publish, withPublisher)
 import Network.Socket (close)
 import PoolBlock (poolBlockBench)
 import PoolReads (poolReadsBench)
 import RawBlock (rawBlockBench)
-import XPubPage (xpubPageBench)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
 import System.IO (hFlush, isEOF, stdout)
+import XPubLoad (xpubLoadBench)
+import XPubPage (xpubPageBench)
 
 main :: IO ()
 main = do
@@ -133,6 +121,7 @@ main = do
     "admission" : more -> admissionBench more
     "rawblock" : more -> rawBlockBench more
     "xpub-page" : more -> xpubPageBench more
+    "xpub-load" : more -> xpubLoadBench more
     "pool-reads" : more -> poolReadsBench more
     "pool-block" : more -> poolBlockBench more
     _ -> server args
@@ -170,94 +159,6 @@ server args = do
           bracket (bindPortTCP port "127.0.0.1") close $
             runWebSocket
               ((webConfig store port) {limits = limits, logger = if logged then logger else quiet} :: WebConfig)
-
--- | A link to a node that is not there, for the member of the fleet
--- ('storeMember'), which asks a node for the work of a block: the
--- benchmark has none, so each call fails at once and the member hears
--- nothing from it.
-noNode :: StoreConfig -> FilePath -> LinkConfig
-noNode cfg folder =
-  LinkConfig
-    { net = cfg.net,
-      rpc =
-        RpcConfig
-          { endpoint = UnixEndpoint (folder </> "no-node.sock"),
-            credentials = CookieFile (folder </> "no-cookie")
-          },
-      zmq = NonEmpty.singleton (UnixEndpoint (folder </> "no-zmq.sock"), [HashBlock]),
-      rpcWait = 1000000,
-      rpcServerTimeout = 1000000,
-      logger = cfg.logger
-    }
-
--- | The store of the benchmark, with a way to import a block of the chain
--- after its best block: the parts that 'withStore' starts, but the node
--- and its follower, with a node whose health is always up (see the head
--- of the module). A block is written to the block files of the folder
--- given, which the store reads as a node's, and imported with its places;
--- it is then the best block of the store, of its member of the fleet and
--- of its events, as one that the follower imports.
-benchStore :: FilePath -> StoreConfig -> (Store -> (Block -> IO ()) -> IO a) -> IO a
-benchStore folder cfg action = do
-  redis <- mapM connectRedis cfg.redis
-  writer <- newChainWriter cfg.net folder maxBlockFileSize
-  connectDB cfg SharedFolder {blocks = folder, index = folder </> "index"} $ \db ->
-    withStalls cfg db $ \writes ->
-      withPublisher $ \pub -> do
-        lk <- newNodeLink (noNode cfg folder)
-        member <- storeMember cfg lk redis db
-        _ <- runWriterReport cfg.net db cfg.logger initBest
-        own <-
-          Q.getBestBlock db
-            >>= maybe (fail "The database has no best block") (Q.getBlock db)
-            >>= maybe (fail "The database lacks its best block") (\bd -> return (ChainHeader bd.header bd.height))
-        heard <- newTVarIO (own, fromIntegral own.header.timestamp)
-        let add b = do
-              best <-
-                Q.getBestBlock db
-                  >>= maybe (fail "The database has no best block") (Q.getBlock db)
-                  >>= maybe (fail "The database lacks its best block") return
-              let node = Store.BlockNode b.header (best.height + 1) (best.work + Store.headerWork b.header)
-                  h = headerHash b.header
-              places <- writeChainBlock writer node.height b
-              _ <- runWriterReport cfg.net db cfg.logger (\w -> importBlockAt w b node places)
-              atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
-              forM_ member (`noteBest` h)
-              publish (StoreBestBlock h) pub
-        withStoreFleet member . withFleetEvents cfg pub member $ \events ->
-          action
-            Store
-              { db,
-                fleet = member,
-                events,
-                pub,
-                net = cfg.net,
-                writes,
-                nodeHealth = alwaysWell heard,
-                mirror = Nothing
-              }
-            add
-
--- | The health of a node that is always up, which the store follows, and
--- whose mempool the store has.
---
--- Its best block is the store's own, heard as each block is imported:
--- the benchmark's member takes its turns, and the age of the best block
--- is that of its time.
-alwaysWell :: TVar (ChainHeader, Int64) -> HealthReads
-alwaysWell heard =
-  HealthReads
-    { node =
-        return
-          NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, checking = Nothing, reorganising = False},
-      mempool =
-        return MirrorHealth {dirty = False, known = 0, held = 0, synced = True, primed = True, refilling = False},
-      pending = return 0,
-      asked = return (),
-      nodeBest = Just <$> readTVar heard,
-      reorganising = return False,
-      walkedFrom = return Nothing
-    }
 
 -- | Mine the blocks that the commands on the standard input ask for, on top
 -- of the chain and of those mined before, and import them.
@@ -298,47 +199,6 @@ commands blocks add = newIORef [] >>= loop
 addrText :: Network -> Address -> T.Text
 addrText net = fromMaybe (error "address") . addrToText net
 
--- | The store of the benchmark, with the megabytes of its block cache.
-storeConfig :: Network -> FilePath -> Maybe String -> Logger -> Int -> StoreConfig
-storeConfig net dir redis logger cache =
-  StoreConfig
-    { db = dir,
-      net = net,
-      redis = redis,
-      gap = 32,
-      redisMaxXPubBytes = 2048 * 1048576,
-      xpubs = defaultXPubConfig,
-      clocks = defaultClocks,
-      follow = Nothing,
-      stats = Nothing,
-      blockCache = Just (cache * 1024 * 1024),
-      logger = logger
-    }
-
-quiet :: Logger
-quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
-
-webConfig :: Store -> Int -> WebConfig
-webConfig store port =
-  WebConfig
-    { host = "127.0.0.1",
-      port = port,
-      store = store,
-      maxLaggingBlocks = 1000000,
-      limits = def,
-      version = "bench",
-      stats = Nothing,
-      tickerURL = "",
-      priceHistoryURL = "",
-      noBlockchainInfo = False,
-      accessLog = False,
-      tls = Nothing,
-      nodeRpc = Nothing,
-      idleTimeout = 30,
-      logger = quiet,
-      wrapReads = return
-    }
-
 ---------------------
 -- Synthetic chain --
 ---------------------
@@ -353,9 +213,6 @@ hotAddr :: Address
 hotAddr = pubKeyAddr (derivePublicKey (wrapSecKey True key))
   where
     key = fromMaybe (error "key") (secKey (B.replicate 32 0x42))
-
-scriptOf :: Address -> ByteString
-scriptOf = fromMaybe (error "script") . addressToScriptBS
 
 -- | Blocks at heights 1 to n on top of the regtest genesis. The last block
 -- of a chain of 400 blocks or more also spends 3,000 outputs that earlier
@@ -407,13 +264,6 @@ spends h cb =
               []
               0
    in t1 : map tk [0 .. 8]
-
-mine :: BlockHeader -> [Tx] -> Block
-mine parent txs = Block header txs
-  where
-    merkle = either error id (buildMerkleRoot (map txHash txs))
-    candidate = BlockHeader 0x20000000 (headerHash parent) merkle (parent.timestamp + 600) parent.bits
-    header = mineHeader candidate
 
 -----------------------
 -- Microbenchmarks --

@@ -713,6 +713,14 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   what each did since the last report. They are this store's own, not the
   fleet's (README, "Metrics").
 
+- **`haskoin-store-bench xpub-load`**, a load test of cold xpub indexing
+  that drives itself: it makes up a chain of many wallets of very different
+  sizes, starts a store on it, and asks for the wallets over HTTP in four
+  phases (cold at 20 and at 50 clients, warm, and an overload at 1.25 times
+  the cold ceiling). It prints a row for each, with the counts of the
+  store's indexer, and can write a CSV file (README, "Measurements of the
+  cache of xpubs").
+
 ### Changed
 
 - **The installer refuses a short disk when it cannot ask.** With no
