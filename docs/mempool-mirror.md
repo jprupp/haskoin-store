@@ -53,7 +53,11 @@ after each block the store **sweeps** its pool: it reads the node's list
 and takes out what the node let go, without holding back anything else.
 Between two blocks, the store's pool may still hold what the node evicted
 or let expire. That is the only difference, and it lasts until the sweep
-that the store's next block causes is answered.
+that the store's next block causes is answered. In practice it does not
+arise: Bitcoin Cash Node replaces no transaction, and between blocks it
+drops one only after 336 hours in the mempool or when the mempool grows
+past ten times the block size (`CTxMemPool::LimitSize`); every other
+removal comes with a block, which the sweep follows.
 
 The pool refuses a transaction that spends from a parent which the pool
 lacks; such a transaction is an **orphan**. So

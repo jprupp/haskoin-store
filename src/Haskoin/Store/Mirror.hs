@@ -50,7 +50,11 @@
 --   whether the node still has it, and reads the whole mempool again each
 --   time that the store takes a block. Between two blocks the store's pool
 --   may hold transactions that the node let go silently, and no other
---   difference: 'reading' and the document say exactly how far.
+--   difference: 'reading' and the document say exactly how far. In
+--   practice that never happens: the node replaces nothing (no
+--   replace-by-fee), and lets a transaction go between blocks only when it
+--   expires after 336 hours or when the mempool passes ten times the block
+--   size (@CTxMemPool::LimitSize@).
 --
 -- = The shape of it
 --
