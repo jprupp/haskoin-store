@@ -80,8 +80,8 @@
 -- * __Handlers are plain functions of one state.__ A handler takes the
 --   settings of the server (@WebState@), the state that its request
 --   answers from (@Pinned@) and the input of its endpoint, parsed by
---   warpy-server, and returns the output of the endpoint in 'IO' (or its
---   pieces, 'toPieces'). The @Pinned@ is made for each request in one
+--   warpy-server, and returns the output of the endpoint in 'IO' (a long
+--   one as a t'Stream' of pages, read as it is written). The @Pinned@ is made for each request in one
 --   place (@withPinned@): the view of the database at the fleet tip, the
 --   pool in Redis at the version that the request pins, and the fleet's
 --   cache of xpubs at the same pin in front of the queries about them
@@ -126,6 +126,7 @@ module Haskoin.Store.Web
 
     -- * Raw blocks
     rawBlock,
+    rawHex,
 
     -- * The Date header
     Dated,
@@ -152,8 +153,8 @@ module Haskoin.Store.Web
 where
 
 import Control.Concurrent (ThreadId, forkIOWithUnmask, getNumCapabilities, killThread, myThreadId, threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
 import Control.Concurrent.Async (link, race_, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
 import Control.Concurrent.STM
   ( STM,
     TVar,
@@ -173,18 +174,20 @@ import Control.Concurrent.STM
 import Control.Exception (Exception, SomeException, catch, evaluate, fromException, mask_, throwIO, try)
 import Control.Exception qualified as E
 import Control.Monad (forM, forM_, forever, unless, when)
-import Data.Aeson (ToJSON (..))
 import Data.Aeson qualified as A
-import Data.Aeson.Encoding (fromEncoding)
 import Data.Aeson.Types (parseMaybe)
-import Data.Functor ((<&>))
+-- the endpoints of the API as values of warpy, and their server
+
+import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
+import Data.Foldable qualified as Foldable
+import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (nub)
-import Data.Maybe (isJust, isNothing, maybeToList)
+import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
 import Data.Serialize (Serialize, decode, encode)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -197,15 +200,19 @@ import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import Haskoin.Block qualified as H
-import Haskoin.Store.Log
-  ( LogLevel (..),
-    Logger (..),
-    logDebug,
-    logError,
-    logInfo,
-    logWarn,
-    withSource,
-  )
+import Haskoin.Store.Api.Addresses qualified as Api
+import Haskoin.Store.Api.Binfo qualified as Api
+import Haskoin.Store.Api.Binfo.Query qualified as Api
+import Haskoin.Store.Api.Blocks qualified as Api
+import Haskoin.Store.Api.Common qualified as Api
+import Haskoin.Store.Api.Docs qualified as Api
+import Haskoin.Store.Api.Errors qualified as Api
+import Haskoin.Store.Api.Events qualified as Api
+import Haskoin.Store.Api.Health qualified as Api
+import Haskoin.Store.Api.Mempool qualified as Api
+import Haskoin.Store.Api.Transactions qualified as Api
+import Haskoin.Store.Api.XPubs qualified as Api
+import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -215,7 +222,6 @@ import Haskoin.Store.Common hiding
     getTransaction,
     getTransactions,
   )
-import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (chainRead, pooledRead)
 import Haskoin.Store.Exception (bracket, bracket_, finally, onException, tryAny)
@@ -232,9 +238,20 @@ import Haskoin.Store.Fleet.Member
     memberTip,
     setHealthy,
   )
+import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
+import Haskoin.Store.Log
+  ( LogLevel (..),
+    Logger (..),
+    logDebug,
+    logError,
+    logInfo,
+    logWarn,
+    withSource,
+  )
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
+import Haskoin.Store.Web.Addresses
 import Haskoin.Store.Web.Admission
   ( Admission,
     Aside (..),
@@ -247,30 +264,18 @@ import Haskoin.Store.Web.Admission
     newAdmission,
     regulate,
   )
+import Haskoin.Store.Web.Binfo
+import Haskoin.Store.Web.Blocks
+import Haskoin.Store.Web.Certificates (newPriceSession)
+import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks)
 import Haskoin.Store.Web.Events
-import Haskoin.Store.Web.Pieces (Piece, toPieces)
--- the endpoints of the API as values of warpy, and their server
-import Haskoin.Store.Api.Addresses qualified as Api
-import Haskoin.Store.Api.Binfo qualified as Api
-import Haskoin.Store.Api.Binfo.Query qualified as Api
-import Haskoin.Store.Api.Blocks qualified as Api
-import Haskoin.Store.Api.Common qualified as Api
-import Haskoin.Store.Api.Docs qualified as Api
-import Haskoin.Store.Api.Errors qualified as Api
-import Haskoin.Store.Api.Events qualified as Api
-import Haskoin.Store.Api.Health qualified as Api
-import Haskoin.Store.Api.Mempool qualified as Api
-import Haskoin.Store.Api.Transactions qualified as Api
-import Haskoin.Store.Api.XPubs qualified as Api
-import Haskoin.Store.Api.Json qualified as Api
-import Data.ByteString.Builder qualified as Builder
-import Data.Foldable qualified as Foldable
-import Warpy.Endpoint qualified as Warpy
-import Warpy.Error qualified as Warpy
-import Warpy.Request qualified as Warpy
-import Warpy.Compression qualified as Compression
-import Warpy.Server qualified as W
-import Warpy.Socket qualified as Warpy
+import Haskoin.Store.Web.Health
+import Haskoin.Store.Web.Mempool
+import Haskoin.Store.Web.Publish qualified as Publish
+import Haskoin.Store.Web.State
+import Haskoin.Store.Web.ToNode (sendNode)
+import Haskoin.Store.Web.Transactions
+import Haskoin.Store.Web.XPubs
 import Haskoin.Store.XPub (EntryMoved (..))
 import Haskoin.Store.XPub.Service (retryAfter)
 import Haskoin.Store.XPub.Service qualified as Door
@@ -281,8 +286,8 @@ import NQE
     unsubscribe,
   )
 import Network.HTTP.Types
-  ( Status (..),
-    hContentType,
+  ( ResponseHeaders,
+    Status (..),
     methodOptions,
     status200,
     status204,
@@ -292,7 +297,6 @@ import Network.HTTP.Types
     statusIsServerError,
   )
 import Network.Socket (SockAddr (SockAddrUnix), Socket)
-import Network.Wai.Internal (Response (ResponseStream))
 import Network.Wai
   ( Application,
     Middleware,
@@ -313,6 +317,7 @@ import Network.Wai.Handler.Warp
 import Network.Wai.Handler.Warp qualified as Warp
 import Network.Wai.Handler.WarpTLS (runTLSSocket, tlsSettings)
 import Network.Wai.Handler.WebSockets (isWebSocketsReq)
+import Network.Wai.Internal (Response (ResponseStream))
 import Network.Wai.Middleware.Autohead (autohead)
 import Network.WebSockets
   ( PendingConnection,
@@ -330,20 +335,14 @@ import Network.Wreq.Session qualified as Wreq.Session
 import Numeric (showFFloat)
 import System.Metrics.StatsD
 import System.Timeout (timeout)
-import Haskoin.Store.Web.Addresses
-import Haskoin.Store.Web.Binfo
-import Haskoin.Store.Web.Blocks
-import Haskoin.Store.Web.Certificates (newPriceSession)
-import Haskoin.Store.Fleet.Proofs (proofValue)
-import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks)
-import Haskoin.Store.Web.Health
-import Haskoin.Store.Web.Mempool
-import Haskoin.Store.Web.State
-import Haskoin.Store.Web.ToNode (sendNode)
-import Haskoin.Store.Web.Publish qualified as Publish
-import Haskoin.Store.Web.Transactions
-import Haskoin.Store.Web.XPubs
-
+import Warpy.Compression qualified as Compression
+import Warpy.Endpoint qualified as Warpy
+import Warpy.Error qualified as Warpy
+import Warpy.Request qualified as Warpy
+import Warpy.Response (Outgoing (..), Payload (..), Pieces (..))
+import Warpy.Server qualified as W
+import Warpy.Socket qualified as Warpy
+import Warpy.Stream (Stream (..), readingAhead, stream, streamOf, streamUntil)
 
 -- | Run the web server forever on a socket that already listens; the host
 -- and port of the configuration are ignored. Binding port 0 and passing the
@@ -646,21 +645,21 @@ withWebApplication config serve = do
   -- without its health checks, its prices or its line of requests
   let supervise = supervised config.logger
   withAsync (supervise "Prices" (priceUpdater session prices ticker)) $ \_a1 ->
-      withAsync (supervise "Health" (healthCheckLoop feeds prices saidWell newBlock)) $ \_a2 ->
-          withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
-            withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
-              withAsync (feedEvents config feeds) $ \a3 ->
-                link a3 >> do
-                  let logged = logIt config.logger config.accessLog slowRequest
-                      -- a WebSocket goes to its route at once, before the log
-                      -- and the rest
-                      app req
-                        | isWebSocketsReq req = warpyApp req
-                        | otherwise =
-                            (logged . dated date . anyOrigin . preflight . autohead . compressed . counted metrics)
-                              warpyApp
-                              req
-                  ownedConnections (\settings -> serve (setTimeout config.idleTimeout settings) app)
+    withAsync (supervise "Health" (healthCheckLoop feeds prices saidWell newBlock)) $ \_a2 ->
+      withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
+        withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
+          withAsync (feedEvents config feeds) $ \a3 ->
+            link a3 >> do
+              let logged = logIt config.logger config.accessLog slowRequest
+                  -- a WebSocket goes to its route at once, before the log
+                  -- and the rest
+                  app req
+                    | isWebSocketsReq req = warpyApp req
+                    | otherwise =
+                        (logged . dated date . anyOrigin . preflight . autohead . compressed . counted metrics)
+                          warpyApp
+                          req
+              ownedConnections (\settings -> serve (setTimeout config.idleTimeout settings) app)
   where
     priceUpdater session prices =
       unless config.noBlockchainInfo
@@ -965,16 +964,16 @@ serveEventsSocket ::
   PendingConnection ->
   IO ()
 serveEventsSocket config feeds s req open pending =
-          try open >>= \case
-            Left u -> turnBusy u
-            Right (Left e) -> turnAway pending e
-            Right (Right (start, watch)) -> do
-              conn <- acceptRequest pending
-              Warp.pauseTimeout req
-              -- websockets only sees pongs while reading, which the
-              -- thread that hears the commands does
-              withPingPong pingPong conn $ \c ->
-                race_ (hear c watch) (tell c watch start) `catch` gone
+  try open >>= \case
+    Left u -> turnBusy u
+    Right (Left e) -> turnAway pending e
+    Right (Right (start, watch)) -> do
+      conn <- acceptRequest pending
+      Warp.pauseTimeout req
+      -- websockets only sees pongs while reading, which the
+      -- thread that hears the commands does
+      withPingPong pingPong conn $ \c ->
+        race_ (hear c watch) (tell c watch start) `catch` gone
   where
     pingPong = defaultPingPongOptions {pingInterval = 30, pongTimeout = 60}
     net = s.net
@@ -1030,14 +1029,14 @@ serveEventsSocket config feeds s req open pending =
 -- | Refuse to open a WebSocket, with an error of the store.
 turnAway :: PendingConnection -> Except -> IO ()
 turnAway pending e =
-      rejectRequestWith
-        pending
-        WebSockets.defaultRejectRequest
-          { WebSockets.rejectBody = L.toStrict (A.encode e),
-            WebSockets.rejectCode = statusCode (errStatus e),
-            WebSockets.rejectMessage = statusMessage (errStatus e),
-            WebSockets.rejectHeaders = [("Content-Type", "application/json")]
-          }
+  rejectRequestWith
+    pending
+    WebSockets.defaultRejectRequest
+      { WebSockets.rejectBody = L.toStrict (A.encode e),
+        WebSockets.rejectCode = statusCode (errStatus e),
+        WebSockets.rejectMessage = statusMessage (errStatus e),
+        WebSockets.rejectHeaders = [("Content-Type", "application/json")]
+      }
 
 -- | Where a client of the events starts reading the log: at the end, or
 -- after the event that it says it heard last, named by the hash of its
@@ -1454,13 +1453,21 @@ guardW ctx act =
 
 -- | 'guardW' for an answer in pieces, whose first piece is read before the
 -- status is sent: the request has answered once that piece is read.
-guardPieces :: Ctx -> IO (W.Pieces o) -> IO (W.Pieces o)
-guardPieces ctx make =
+guardFirst :: Ctx -> IO [IO a] -> IO [IO a]
+guardFirst ctx make =
   tryAny make >>= \case
     Left e -> guardW ctx (throwIO e)
-    Right p -> case p.actions of
-      [] -> guardW ctx (return p)
-      first : rest -> return p {W.actions = guardW ctx first : rest}
+    Right [] -> guardW ctx (return [])
+    Right (first : rest) -> return (guardW ctx first : rest)
+
+-- | 'guardW' for a stream: one in pages as 'guardFirst', one in hand as a
+-- whole answer.
+guardStream :: Ctx -> IO (Stream a) -> IO (Stream a)
+guardStream ctx make =
+  tryAny make >>= \case
+    Left e -> guardW ctx (throwIO e)
+    Right (Paged k pages) -> Paged k <$> guardFirst ctx (return pages)
+    Right s -> guardW ctx (return s)
 
 -- | Give a route another action, for a route whose answer the forms of
 -- warpy-server do not make: its headers chosen by the request, or a
@@ -1471,11 +1478,11 @@ withAction a r = r {W.action = a}
 -- | The routes of the API, made of the endpoint values of haskoin-core
 -- ("Haskoin.Store.Api"), each with its cost and its handler. A handler
 -- gets the request parsed, and answers from the state that 'W.around'
--- gives it; answers in pieces are read up to so many pieces ahead.
+-- gives it; answers in pages are read up to so many pages ahead.
 --
 -- A route is of one of three kinds, chosen here:
 --
--- * __a read__ (@short@, @long@, @pieces@, @listed@): it answers from its
+-- * __a read__ (@short@, @long@, @streamed@, @listed@, @inPieces@): it answers from its
 --   t'Pinned', and is answered again from the start, from a new one, when
 --   a read finds the tip moved or an entry of the cache of xpubs changed
 --   (@computed@: a read that reads nothing, a sum of its input);
@@ -1488,50 +1495,50 @@ withAction a r = r {W.action = a}
 webRoutes :: WebConfig -> Feeds -> WebState -> Int -> [W.Route Ctx Meta]
 webRoutes config feeds st n =
   [ short (Api.getBlockBest net) handleBlockBest,
-    short (Api.getBlockHeight net) handleBlockHeight,
+    shortList (Api.getBlockHeight net) handleBlockHeight,
     short (Api.getBlockTime net) handleBlockTime,
     short (Api.getBlockMTP net) handleBlockMTP,
     short (Api.getBlock net) handleBlock,
     short (Api.getTx net) handleTx,
-    pieces Short (.txRaw) (Api.getTxRaw net) handleTxRaw,
+    short (Api.getTxRaw net) handleTxRaw,
     write (Api.postTx net) publishTx,
-    long (Api.getAddrTxs net lims) handleAddrTxs,
+    longList (Api.getAddrTxs net lims) handleAddrTxs,
     short (Api.getAddrBalance net) handleAddrBalance,
-    long (Api.getAddrUnspent net lims) handleAddrUnspent,
-    long (Api.getAddrTokens net) handleAddrTokens,
-    long (Api.getTokenHolders net) handleTokenHolders,
-    long (Api.getTokenUnspent net lims) handleTokenUnspent,
-    long (Api.getTokenTxs lims) handleTokenTxs,
+    longList (Api.getAddrUnspent net lims) handleAddrUnspent,
+    longList (Api.getAddrTokens net) handleAddrTokens,
+    longList (Api.getTokenHolders net) handleTokenHolders,
+    longList (Api.getTokenUnspent net lims) handleTokenUnspent,
+    longList (Api.getTokenTxs lims) handleTokenTxs,
     light Api.getHealth (handleHealth config feeds),
-    long Api.getMempool handleMempool,
-    long Api.getDsProofs dsProofs,
+    longList Api.getMempool handleMempool,
+    longList Api.getDsProofs dsProofs,
     short Api.getDsProof dsProof,
-    long (Api.getBlocks net) handleBlocks,
-    pieces Long (.blockRaw) (Api.getBlockRaw net) handleBlockRaw,
-    pieces Long (.blockRaw) Api.getBlockBestRaw handleBlockBestRaw,
-    long (Api.getBlockLatest net) handleBlockLatest,
-    long (Api.getBlockHeights net) handleBlockHeights,
-    pieces Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
-    pieces Long (.blockRaw) (Api.getBlockTimeRaw net) handleBlockTimeRaw,
-    pieces Long (.blockRaw) (Api.getBlockMTPRaw net) handleBlockMTPRaw,
-    long (Api.getTxs net) handleTxs,
-    pieces Long (.txRaw) (Api.getTxsRaw net) handleTxsRaw,
+    longList (Api.getBlocks net) handleBlocks,
+    streamed Long (.blockRaw) (Api.getBlockRaw net) handleBlockRaw,
+    streamed Long (.blockRaw) Api.getBlockBestRaw handleBlockBestRaw,
+    longList (Api.getBlockLatest net) handleBlockLatest,
+    longList (Api.getBlockHeights net) handleBlockHeights,
+    streamed Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
+    streamed Long (.blockRaw) (Api.getBlockTimeRaw net) handleBlockTimeRaw,
+    streamed Long (.blockRaw) (Api.getBlockMTPRaw net) handleBlockMTPRaw,
+    longList (Api.getTxs net) handleTxs,
+    streamed Long (.txRaw) (Api.getTxsRaw net) handleTxsRaw,
     listed (.txBlock) (Api.getTxsBlock net) handleTxsBlock,
-    pieces Long (.txBlockRaw) (Api.getTxsBlockRaw net) handleTxsBlockRaw,
+    streamed Long (.txBlockRaw) (Api.getTxsBlockRaw net) handleTxsBlockRaw,
     long (Api.getTxAfter net) handleTxAfter,
-    long (Api.getAddrsTxs net lims) handleAddrsTxs,
+    longList (Api.getAddrsTxs net lims) handleAddrsTxs,
     listed (.addressTxFull) (Api.getAddrTxsFull net lims) handleAddrTxsFull,
     listed (.addressTxFull) (Api.getAddrsTxsFull net lims) handleAddrsTxsFull,
-    long (Api.getAddrsBalance net) handleAddrsBalance,
-    long (Api.getAddrsUnspent net lims) handleAddrsUnspent,
+    longList (Api.getAddrsBalance net) handleAddrsBalance,
+    longList (Api.getAddrsUnspent net lims) handleAddrsUnspent,
     eventsRoute,
     eventsSocketRoute,
     light Api.getDbStats (dbStats config.store.db),
     long (Api.getXPub net) handleXPub,
-    long (Api.getXPubTxs net lims) handleXPubTxs,
+    longList (Api.getXPubTxs net lims) handleXPubTxs,
     listed (.xpubTxFull) (Api.getXPubTxsFull net lims) handleXPubTxsFull,
-    long (Api.getXPubBalances net) handleXPubBalances,
-    long (Api.getXPubUnspent net lims) handleXPubUnspent,
+    longList (Api.getXPubBalances net) handleXPubBalances,
+    longList (Api.getXPubUnspent net lims) handleXPubUnspent,
     write (Api.delCachedXPub net) handleDelXPub
   ]
     <> (if config.noBlockchainInfo then [] else binfoRoutes)
@@ -1549,9 +1556,9 @@ webRoutes config feeds st n =
         binfoBlockRoute,
         short Api.getBinfoLatest binfoLatest,
         long (Api.getBinfoMempool net) binfoMempoolTxs,
-        pieces Long (.binfoBlockHeight) (Api.getBinfoBlockHeight net) binfoBlocksAt,
-        long (Api.getBinfoBlocksDay net) binfoBlocksDay,
-        long (Api.getBinfoHistory net) binfoHistory,
+        binfoBlocksRoute,
+        longList (Api.getBinfoBlocksDay net) binfoBlocksDay,
+        longList (Api.getBinfoHistory net) binfoHistory,
         computed (Api.getAddressHash net) binfoAddressHash,
         computed (Api.getHashAddress net) binfoHashAddress,
         computed (Api.getPubKeyAddress net) binfoPubKeyAddress,
@@ -1588,40 +1595,59 @@ webRoutes config feeds st n =
     -- answered as the short ones, and given no state to read
     computed :: Warpy.Endpoint i o -> (WebState -> i -> IO o) -> W.Route Ctx Meta
     computed e h = short e (\s _ -> h s)
-    -- routes answered in pieces of the store, timed until the last is sent
-    pieces ::
+    -- routes of a stream read a page at a time while it is written, so
+    -- many pages ahead, timed until the last is sent
+    streamed ::
       Cost ->
       (WebMetrics -> StatTiming) ->
-      Warpy.Endpoint i o ->
-      (WebState -> Pinned -> i -> IO [Piece]) ->
+      Warpy.Endpoint i (Stream o) ->
+      (WebState -> Pinned -> i -> IO (Stream o)) ->
       W.Route Ctx Meta
-    pieces c df e h =
+    streamed c df e h =
       W.withMeta (Meta c (Just df) False) $
-        W.servePiecesWith e (\ctx i -> guardPieces ctx (pinnedOf ctx >>= \p -> toPieces n =<< h ctx.state p i))
+        W.serveWith e (\ctx i -> guardStream ctx (pinnedOf ctx >>= \p -> readingAhead n <$> h ctx.state p i))
     -- routes of lists of transactions read a part at a time
     listed ::
       (WebMetrics -> StatTiming) ->
-      Warpy.Endpoint i [Transaction] ->
+      Warpy.Endpoint i (Stream Transaction) ->
       (WebState -> Pinned -> i -> IO [(Int, IO [Transaction])]) ->
       W.Route Ctx Meta
-    listed df e h =
-      W.withMeta (Meta Long (Just df) False) $
-        W.servePiecesWith e $ \ctx i ->
-          guardPieces ctx $
-            pinnedOf ctx >>= \p -> W.arrayPieces n (Api.transactionJson net) . map snd <$> h ctx.state p i
+    listed df e h = streamed Long df e (\s p i -> stream . map snd <$> h s p i)
+    -- routes of a list from the pinned state, bounded by the limits of the
+    -- server: its items read whole, in hand
+    shortList, longList :: Warpy.Endpoint i (Stream o) -> (WebState -> Pinned -> i -> IO [o]) -> W.Route Ctx Meta
+    shortList e h = short e (\s p i -> streamOf <$> h s p i)
+    longList e h = long e (\s p i -> streamOf <$> h s p i)
+    -- an answer that the store writes in pieces itself, for a block of
+    -- Blockchain.info: one item of it, too large to hold encoded whole
+    -- ('binfoBlockActions')
+    inPieces ::
+      (WebMetrics -> StatTiming) ->
+      Warpy.Endpoint i o ->
+      (i -> ResponseHeaders) ->
+      (Builder.Builder, Builder.Builder) ->
+      (WebState -> Pinned -> i -> IO [IO (Maybe L.ByteString)]) ->
+      W.Route Ctx Meta
+    inPieces df e hs (open, close) h =
+      let answer ctx i =
+            Outgoing status200 (hs i) . InPieces . Pieces open mempty close n
+              <$> guardFirst ctx (pinnedOf ctx >>= \p -> h ctx.state p i)
+       in W.withMeta (Meta Long (Just df) False) (W.serveReplyWith e answer)
     -- the content type of a block of Blockchain.info is that of what it is
     -- in, which the request chooses
-    binfoBlockRoute =
-      let e = Api.getBinfoBlock net
-          answer ctx r =
-            W.Streamed status200 (binfoBlockType r.hex)
-              <$> guardPieces ctx (pinnedOf ctx >>= \p -> toPieces n =<< binfoBlockOf ctx.state p r)
-       in W.withMeta (Meta Long (Just (.binfoBlockRaw)) False) (W.serveReplyWith e answer)
+    binfoBlockRoute = inPieces (.binfoBlockRaw) (Api.getBinfoBlock net) (binfoBlockType . (.hex)) mempty binfoBlockOf
+    binfoBlocksRoute =
+      inPieces
+        (.binfoBlockHeight)
+        (Api.getBinfoBlockHeight net)
+        (const (binfoBlockType False))
+        ("{\"blocks\":[", "]}")
+        binfoBlocksAt
     -- the line stream of events, which a client may hold for days: its
     -- headers are sent at once, and then each event as it comes
     eventsRoute =
       let e = Api.getEvents net
-       in W.withMeta (Meta Light Nothing True) (W.serveReplyWith e (eventLines config feeds))
+       in W.withMeta (Meta Light Nothing True) (W.serveWith e (eventLines config feeds))
     -- the events over a WebSocket, refused before it opens as the router
     -- refused it ('serveEventsSocket')
     eventsSocketRoute =
@@ -1658,7 +1684,7 @@ apiLimits wl =
 -- | The line stream of events of @\/events@: its headers sent at once, then
 -- the events that the client chose, as they come. A client that falls too
 -- far behind falls off the log, and its stream is cut.
-eventLines :: WebConfig -> Feeds -> Ctx -> Api.EventsRequest -> IO W.Reply
+eventLines :: WebConfig -> Feeds -> Ctx -> Api.EventsRequest -> IO (Stream Event)
 eventLines config feeds ctx r = guardW ctx $ do
   (start, watch) <- eventsOpenWith config feeds r >>= either throwIO return
   at <- newIORef start
@@ -1668,12 +1694,12 @@ eventLines config feeds ctx r = guardW ctx $ do
           Nothing -> throwIO FellBehind
           Just entries -> do
             writeIORef at (from + fromIntegral (length entries))
-            fmap (Builder.toLazyByteString . mconcat) . forM (Foldable.toList entries) $ \e -> do
+            fmap (Just . catMaybes) . forM (Foldable.toList entries) $ \e -> do
               wanted <- atomically (stateTVar watch (relevant st.net (chainRead config.store.db).maxGap e.seen))
-              return (if wanted then fromEncoding (toEncoding e.event) <> "\n" else mempty)
-  -- one piece at a time, in order, each the events after the last; the
+              return (if wanted then Just e.event else Nothing)
+  -- one page at a time, in order, each the events after the last; the
   -- first one empty, for the status to go at once
-  return (W.Streamed status200 [(hContentType, "application/json")] (W.rawPieces 1 (return mempty : repeat next)))
+  return (readingAhead 1 (streamUntil (return (Just []) : repeat next)))
   where
     st = ctx.state
 

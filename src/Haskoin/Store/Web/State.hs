@@ -21,7 +21,6 @@
 -- The handlers are split by area as the endpoints of haskoin-core
 -- ("Haskoin.Store.Api") are; the server that makes routes of them is
 -- "Haskoin.Store.Web".
---
 module Haskoin.Store.Web.State
   ( WebLimits (..),
     blockTimeoutAt,
@@ -42,8 +41,7 @@ module Haskoin.Store.Web.State
     encoders,
     rawBlock,
     rawHex,
-    rawResult,
-    rawResultList,
+    decodedOf,
     transactionPieces,
     priceOutcome,
     priceAges,
@@ -66,7 +64,6 @@ module Haskoin.Store.Web.State
   )
 where
 
-
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.STM (TVar)
@@ -75,11 +72,14 @@ import Control.Monad (filterM, forM, forM_, join, when)
 import Data.Aeson qualified as A
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Functor ((<&>))
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
+import Data.Bytes.Get (runGetS)
+import Data.Bytes.Put (runPutS)
+import Data.Bytes.Serial (Serial (..))
 import Data.Default (Default (..))
+import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Int (Int64)
@@ -90,7 +90,6 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Haskoin.Block qualified as H
 import Haskoin.Network
-import Haskoin.Store.Log (Logger (..))
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -103,11 +102,12 @@ import Haskoin.Store.Common hiding
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Exception (bracket, bracket_)
-import Haskoin.Store.Web.Pinned
-import Haskoin.Store.Web.Publish qualified as Publish
+import Haskoin.Store.Log (Logger (..))
 import Haskoin.Store.Web.Admission (Admission, Aside (..), aside)
 import Haskoin.Store.Web.Paging (pageLimit, pageOffset)
-import Haskoin.Store.Web.Pieces (Piece, around, hexOf, piece, pieceOf, pieced)
+import Haskoin.Store.Web.Pieces (pieced)
+import Haskoin.Store.Web.Pinned
+import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.WebCommon
 -- the endpoints of the API as values of warpy, and their server
 import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
@@ -130,7 +130,6 @@ import Network.Wai (Response, responseLBS)
 import Network.Wreq.Session as Wreq (Session)
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
-
 
 -- | Limits of the API.
 --
@@ -543,41 +542,40 @@ errStatus BehindFleet = status503
 encoders :: IO Int
 encoders = min 8 <$> getNumCapabilities
 
--- | The pieces of a block serialized as in the peer-to-peer protocol, in
--- hexadecimal.
+-- | The pages of a block serialized as in the peer-to-peer protocol, its
+-- bytes as they are read: warpy writes them in hexadecimal.
 --
 -- = From the block files
 --
 -- The database has the place of the record of every block that the store
 -- imports in the node's block files ("Haskoin.Store.BlockFiles"), so the
 -- block is one read of the disk, of the bytes that the node wrote: the
--- bytes of the answer are cut in pieces of @rawPieceBytes@, to be written
+-- bytes of the answer are cut in pages of @rawPieceBytes@, to be written
 -- as they are made. A block whose record is not at its place, as after a
 -- crash of the node ("Haskoin.Store.Database.BlockIndex"), is made from
 -- its parts: its header and the number of its transactions, then its
 -- transactions, each read at its own place in the node's files
--- ("Haskoin.Store.Database.Bodies"), a hundred at a time. The first piece
+-- ("Haskoin.Store.Database.Bodies"), a hundred at a time. The first page
 -- has transactions too, so that a response does not begin before something
 -- of them was read. Both give the same bytes.
 --
 -- A transaction of the block that cannot be read there is an error that
 -- names it, never a block without it: the header says how many there are,
--- and a block with fewer is no block. Raised in the first piece, it is a
+-- and a block with fewer is no block. Raised in the first page, it is a
 -- 500; in a later one, it cuts the response short, which a client sees as
 -- one that does not end ("Haskoin.Store.Web.Pieces").
-rawBlock :: StoreRead -> BlockData -> IO [Piece]
+rawBlock :: StoreRead -> BlockData -> IO [IO [ByteString]]
 rawBlock q b =
   q.getBlockBytes (H.headerHash b.header) <&> \case
-    Just bytes -> case slices bytes of
-      first : more -> pieceOf (length b.txs) (return (rawHex first)) : map (piece . return . rawHex) more
-      [] -> []
-    Nothing ->
-      around (hexOf b.header <> hexOf (VarInt (fromIntegral (length b.txs)))) mempty $
-        map (uncurry pieceOf) (pieced pieceSize everyTx b.txs)
+    Just bytes -> map (return . pure) (slices bytes)
+    Nothing -> case pieced pieceSize everyTx b.txs of
+      [] -> [return [start]]
+      (_, first) : more -> ((start :) <$> first) : map snd more
   where
+    start = runPutS (serialize b.header >> serialize (VarInt (fromIntegral (length b.txs))))
     everyTx hs =
       q.getManyTxBytes hs >>= \bs -> case [h | (h, Nothing) <- zip hs bs] of
-        [] -> return (foldMap rawHex (catMaybes bs))
+        [] -> return (catMaybes bs)
         missing : _ ->
           throwIO . userError $
             unwords
@@ -590,7 +588,7 @@ rawBlock q b =
       | B.length bytes <= rawPieceBytes = [bytes]
       | otherwise = let (x, rest) = B.splitAt rawPieceBytes bytes in x : slices rest
 
--- | The bytes of a raw block in each piece of an answer: 256 KiB, half a
+-- | The bytes of a raw block in each page of an answer: 256 KiB, half a
 -- megabyte of hexadecimal.
 rawPieceBytes :: Int
 rawPieceBytes = 256 * 1024
@@ -601,15 +599,12 @@ rawPieceBytes = 256 * 1024
 rawHex :: ByteString -> Builder
 rawHex = hexBuilder . L.fromStrict
 
--- | The pieces of the JSON of a t'RawResult', from those of the hexadecimal.
-rawResult :: [Piece] -> [Piece]
-rawResult = around "{\"result\":\"" "\"}"
-
--- | The pieces of the JSON of a t'RawResultList', from those of the
--- hexadecimal of each of its items.
-rawResultList :: [[Piece]] -> [Piece]
-rawResultList items =
-  around "[" "]" (concat [around (comma <> "\"") "\"" item | (comma, item) <- zip ("" : repeat ",") items])
+-- | A value of its bytes as stored, such as a transaction that the
+-- database holds: bytes that do not decode are a fault, raised with what
+-- they were meant to be.
+decodedOf :: (Serial a) => String -> ByteString -> IO a
+decodedOf what bytes =
+  either (throwIO . userError . (("A stored " <> what <> " does not decode: ") <>)) return (runGetS deserialize bytes)
 
 -- | Transactions by their hashes, in pieces of 'pieceSize' that are each
 -- read with one multi-get. The hashes are those that the request's view

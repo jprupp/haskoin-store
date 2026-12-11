@@ -15,7 +15,6 @@
 -- ("Haskoin.Store.Api.Transactions"), and the publication of a transaction
 -- through the node ("Haskoin.Store.Web.Publish"), which they ask through
 -- 'Haskoin.Store.Web.State.toNode' ("Haskoin.Store.Web.ToNode").
---
 module Haskoin.Store.Web.Transactions
   ( handleTx,
     handleTxs,
@@ -29,14 +28,13 @@ module Haskoin.Store.Web.Transactions
   )
 where
 
-
-import Data.Aeson.Encoding (unsafeToEncoding)
 import Data.HashSet qualified as HashSet
-import Data.List (intersperse, nub)
+import Data.List (nub)
 import Data.Maybe (catMaybes)
 import Data.Text qualified as T
 import Haskoin.Block qualified as H
-import Haskoin.Store.Log (logAt, withSource)
+-- the endpoints of the API as values of warpy, and their server
+import Haskoin.Store.Api.Transactions qualified as Api
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -48,14 +46,12 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
-import Haskoin.Store.Web.Pieces (Piece, listPieces, piece, pieceOf)
+import Haskoin.Store.Log (logAt, withSource)
 import Haskoin.Store.Web.Publish qualified as Publish
-import Haskoin.Store.WebCommon
--- the endpoints of the API as values of warpy, and their server
-import Haskoin.Store.Api.Transactions qualified as Api
-import Haskoin.Transaction
-
 import Haskoin.Store.Web.State
+import Haskoin.Store.WebCommon
+import Haskoin.Transaction
+import Warpy (Stream, stream, streamOf)
 
 -- | Handler for @GET \/transaction\/:txid@: a transaction.
 handleTx :: WebState -> Pinned -> GetTx -> IO Transaction
@@ -79,26 +75,23 @@ handleTxRaw ::
   WebState ->
   Pinned ->
   GetTxRaw ->
-  IO [Piece]
+  IO (RawResult Tx)
 handleTxRaw st p (GetTxRaw txid) =
   p.query.getManyTxBytes [txid] >>= \case
-    [Just bytes] -> return (rawResult [pieceOf 1 (return (rawHex bytes))])
+    [Just bytes] -> RawResult <$> decodedOf "transaction" bytes
     _ -> raise st ThingNotFound
 
 -- | Handler for @GET \/transactions\/raw?txids=…@: several transactions, serialized. The client names
--- them, so they are all read before the answer begins, in one piece.
+-- them, so they are all read before the answer begins, and answered in hand.
 handleTxsRaw ::
   WebState ->
   Pinned ->
   GetTxsRaw ->
-  IO [Piece]
+  IO (Stream Tx)
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
   found <- catMaybes <$> p.query.getManyTxBytes (nub txids)
-  return [piece (return (listOf (map quoted found)))]
-  where
-    listOf items = "[" <> mconcat (intersperse "," items) <> "]"
-    quoted bytes = "\"" <> rawHex bytes <> "\""
+  streamOf <$> mapM (decodedOf "transaction") found
 
 -- | A block by hash. Responds with an error if not found.
 getTxsBlock :: WebState -> Pinned -> H.BlockHash -> IO BlockData
@@ -121,11 +114,10 @@ handleTxsBlock st p (GetTxsBlock h) = p.query.getBlockTransactions pieceSize =<<
 -- | Handler for @GET \/transactions\/block\/:block\/raw@: the transactions of a block, serialized, in pieces.
 -- A block is read once, and its transactions are cut out of it
 -- ('getBlockTxBytes'), with the memory that 'handleTxsBlock' says.
-handleTxsBlockRaw :: WebState -> Pinned -> GetTxsBlockRaw -> IO [Piece]
+handleTxsBlockRaw :: WebState -> Pinned -> GetTxsBlockRaw -> IO (Stream Tx)
 handleTxsBlockRaw st p (GetTxsBlockRaw h) =
-  listPieces hex =<< p.query.getBlockTxBytes pieceSize =<< getTxsBlock st p h
-  where
-    hex bytes = unsafeToEncoding ("\"" <> rawHex bytes <> "\"")
+  stream . map ((mapM (decodedOf "transaction") =<<) . snd)
+    <$> (p.query.getBlockTxBytes pieceSize =<< getTxsBlock st p h)
 
 -- | Handler for @GET \/transaction\/:txid\/after\/:height@: whether any ancestor
 -- of a transaction is a coinbase confirmed after a height.

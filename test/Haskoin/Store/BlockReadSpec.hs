@@ -29,7 +29,6 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Util.Marshal (MarshalJSON (..))
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreRead (..), getTransactions)
 import Haskoin.Store.Data
@@ -50,11 +49,11 @@ import Haskoin.Store.Histories (mineIn, openLayered, startChainIn)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
-import Haskoin.Store.Web.Pieces (pieced, toPieces)
+import Haskoin.Store.Web.Pieces (pieced)
 import Haskoin.Store.Web.State (rawBlock)
+import Haskoin.Util.Marshal (MarshalJSON (..))
 import System.FilePath ((</>))
 import Test.Hspec
-import Warpy.Server.Pieces qualified as W
 
 -- | What every test has: the database, its blocks, and the pool.
 data World = World
@@ -90,7 +89,7 @@ spec = aroundAll withWorld $ do
           -- the reads of the transactions, which have all but one
           holed = scattered {getManyTxBytes = \hs -> zipWith hole hs <$> q.getManyTxBytes hs}
           hole h x = if h == lost then Nothing else x
-          written r = sequence . (.actions) <=< toPieces 1 <=< rawBlock r
+          written r = fmap (B.concat . concat) . sequence <=< rawBlock r
       -- made from its transactions, it is the block of the files
       whole <- written q b
       written scattered b `shouldReturn` whole
@@ -113,7 +112,7 @@ sameAnswers q b = do
   new <- mapM snd newPieces
   oldRaw <- mapM snd (pieced 100 (fmap catMaybes . q.getManyTxBytes) b.txs)
   newRaw <- mapM snd =<< q.getBlockTxBytes 100 b
-  -- each item as 'Haskoin.Store.Web.Pieces.listPieces' encodes it
+  -- each item as warpy encodes it in a page
   let json = map (encodingToLazyByteString . marshalEncoding btcRegTest) :: [Transaction] -> [L.ByteString]
       binfo numeric = map (encodingToLazyByteString . marshalEncoding btcRegTest . toBinfoTxSimple numeric)
   pure $

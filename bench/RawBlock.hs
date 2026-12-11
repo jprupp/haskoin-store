@@ -35,24 +35,24 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
-import Haskoin.Store.BlockNode qualified as Store
-import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
+import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Data (BlockData)
-import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Database.Writer (runWriterReport)
-import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
+import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Logic (importBlockAt, initBest)
-import Haskoin.Store.Web (rawBlock)
-import Haskoin.Store.Web.Pieces (toPieces)
+import Haskoin.Store.Web (rawBlock, rawHex)
+import Haskoin.Store.Web.Pieces (rendered)
 import System.FilePath ((</>))
-import Warpy.Server.Pieces qualified as W
 import Text.Printf (printf)
+import Warpy.Server.Pieces qualified as W
 
 net :: Network
 net = btcRegTest
@@ -115,10 +115,11 @@ measure reads' dir funding full =
 answer :: DatabaseReader -> BlockData -> IO (L.ByteString, Double)
 answer db bd = do
   start <- getMonotonicTime
-  pieces <- rawBlock (pooledRead db emptyPool) bd
+  pages <- rawBlock (pooledRead db emptyPool) bd
   out <- newIORef mempty
-  -- read as warpy-server reads the pieces of an answer, four ahead
-  (pull, _) <- W.openPieces =<< toPieces 4 pieces
+  -- read as warpy-server reads the pages of an answer, four ahead, each
+  -- written in hexadecimal in the thread that reads it, as warpy does
+  (pull, _) <- W.openPieces (W.Pieces mempty mempty mempty 4 (map (>>= fmap Just . rendered . foldMap rawHex) pages))
   let drain = pull >>= maybe (return ()) (\b -> modifyIORef' out (<> lazyByteString b) >> drain)
   drain
   bytes <- toLazyByteString <$> readIORef out

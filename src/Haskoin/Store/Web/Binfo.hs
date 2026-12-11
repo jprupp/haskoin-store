@@ -14,7 +14,6 @@
 -- The handlers of the endpoints compatible with the Blockchain.info API
 -- ("Haskoin.Store.Api.Binfo"), under @\/blockchain\/@, and the prices that
 -- some of them convert amounts with.
---
 module Haskoin.Store.Web.Binfo
   ( price,
     tickerRefresh,
@@ -50,7 +49,6 @@ module Haskoin.Store.Web.Binfo
   )
 where
 
-
 import Conduit
   ( ConduitT,
     await,
@@ -71,8 +69,9 @@ import Conduit
   )
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', readTVarIO, writeTVar)
+import Control.Exception (throwIO)
 import Control.Lens ((&), (.~), (^.))
-import Control.Monad (forM, forM_, unless)
+import Control.Monad (forM, forM_, unless, when, zipWithM)
 import Data.Aeson (ToJSON (..))
 import Data.Aeson.Encoding (encodingToLazyByteString, fromEncoding)
 import Data.ByteString.Builder (lazyByteString)
@@ -86,6 +85,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.Int (Int64)
+import Data.List (intersperse)
 import Data.Maybe (catMaybes, fromJust, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Serialize (decode)
 import Data.String.Conversions (cs)
@@ -101,8 +101,10 @@ import Haskoin.Block qualified as H
 import Haskoin.Crypto.Hash (Hash160)
 import Haskoin.Crypto.Keys
 import Haskoin.Network
-import Haskoin.Store.Log (Logger (..), logError, logWarn)
 import Haskoin.Script
+-- the endpoints of the API as values of warpy, and their server
+import Haskoin.Store.Api.Binfo qualified as Api
+import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -112,14 +114,13 @@ import Haskoin.Store.Common hiding
     getTransaction,
     getTransactions,
   )
-import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Exception (handleAny)
+import Haskoin.Store.Log (Logger (..), logError, logWarn)
 import Haskoin.Store.Web.Paging (countLimit)
-import Haskoin.Store.Web.Pieces (Piece, around, listPieces, piece)
--- the endpoints of the API as values of warpy, and their server
-import Haskoin.Store.Api.Binfo qualified as Api
+import Haskoin.Store.Web.Pieces (rendered)
+import Haskoin.Store.Web.State
 import Haskoin.Store.XPub.Service qualified as Door
 import Haskoin.Transaction
 import Haskoin.Util
@@ -128,8 +129,6 @@ import Network.Wreq qualified as Wreq
 import Network.Wreq.Session as Wreq (Session)
 import Network.Wreq.Session qualified as Wreq.Session
 import Numeric.Natural (Natural)
-
-import Haskoin.Store.Web.State
 
 -- | Historical prices of the coin of the network in a currency at several times. Returns an empty list on failure.
 --
@@ -329,8 +328,10 @@ getBinfoUnspents q numtxid height xbals xspecs addrs = do
             BlockRef h _
               | h > height ->
                   error $
-                    "An unspent output of block " <> show h
-                      <> " is above the block of the request, " <> show height
+                    "An unspent output of block "
+                      <> show h
+                      <> " is above the block of the request, "
+                      <> show height
               | otherwise -> height - h + 1
        in BinfoUnspent
             { txid = u.outpoint.hash,
@@ -969,11 +970,11 @@ binfoBalances st p r =
         }
     getabal net cashaddr a =
       case addrToText (shortBalNetwork cashaddr net) a of
-            Nothing -> return Nothing
-            Just a' ->
-              p.query.getBalance a >>= \case
-                Nothing -> return $ Just (a', shorten (zeroBalance a))
-                Just b -> return $ Just (a', shorten b)
+        Nothing -> return Nothing
+        Just a' ->
+          p.query.getBalance a >>= \case
+            Nothing -> return $ Just (a', shorten (zeroBalance a))
+            Just b -> return $ Just (a', shorten b)
     getxbal net (xpub, cached) = do
       xbals <- maybe (p.query.xPubBals xpub) return cached
       ntx <- fromIntegral <$> p.query.xPubTxCount xpub xbals
@@ -1002,26 +1003,31 @@ shortBalNetwork cashaddr net
   | net.chain == BitcoinCash && not cashaddr = net {cashAddrPrefix = Nothing}
   | otherwise = net
 
--- | The pieces of the blocks at a height, as Blockchain.info.
-binfoBlocksAt :: WebState -> Pinned -> Api.BinfoBlockHeightRequest -> IO [Piece]
+-- | The pieces of the blocks at a height, as Blockchain.info: what comes
+-- between the brackets of @{"blocks":[…]}@ (@binfoBlockActions@).
+binfoBlocksAt :: WebState -> Pinned -> Api.BinfoBlockHeightRequest -> IO [IO (Maybe L.ByteString)]
 binfoBlocksAt st p r = do
-    let numtxid = not r.txidIndex
-        height = r.height
-    bs <- fmap catMaybes $ p.query.getBlocksAtHeight height >>= mapM (p.query.getBlock)
-    blocks <- mapM (binfoBlockPieces st p numtxid) bs
-    return . around "{\"blocks\":[" "]}" $
-      concat [around comma mempty block | (comma, block) <- zip ("" : repeat ",") blocks]
+  bs <- fmap catMaybes $ p.query.getBlocksAtHeight r.height >>= mapM (p.query.getBlock)
+  concat <$> zipWithM (binfoBlockActions st p (not r.txidIndex)) (False : repeat True) bs
 
--- | The pieces of a block as Blockchain.info, with its transactions as
--- they are read: from one read of the whole block, as
--- 'Haskoin.Store.Web.Transactions.handleTxsBlock' says.
+-- | The pieces of a block as Blockchain.info, each an action that reads so
+-- many of its transactions, from one read of the whole block, as
+-- 'Haskoin.Store.Web.Transactions.handleTxsBlock' says, and encodes them
+-- with what comes before or after them: so the pieces are encoded on as
+-- many cores as are read at once. A block of Blockchain.info is one item
+-- of the answer, too large to hold encoded whole, so it is written here,
+-- in pieces, rather than as an item of a t'Warpy.Stream.Stream'. With
+-- 'True', a comma comes first, for a block that follows another.
 --
 -- The block is encoded without its transactions, which are the last thing
 -- in it, and they are put where the empty list was. Should the encoding of
 -- "Haskoin.Store.Data" come to end another way, the block is read and
 -- encoded whole, as it was before.
-binfoBlockPieces :: WebState -> Pinned -> Bool -> BlockData -> IO [Piece]
-binfoBlockPieces st p numtxid b = do
+--
+-- Every piece has the transactions that it was cut for, so the commas go
+-- by place: a piece without one of them is a fault, raised.
+binfoBlockActions :: WebState -> Pinned -> Bool -> Bool -> BlockData -> IO [IO (Maybe L.ByteString)]
+binfoBlockActions st p numtxid follows b = do
   nhs <- fmap catMaybes $ p.query.getBlocksAtHeight (b.height + 1) >>= mapM (p.query.getBlock)
   txs <- p.query.getBlockTransactions pieceSize b
   let h x = H.headerHash x.header
@@ -1049,13 +1055,24 @@ binfoBlockPieces st p numtxid b = do
           }
       bytes = encodingToLazyByteString (marshalEncoding net bare)
       (before, after) = L.splitAt (L.length bytes - 3) bytes
-  if after == "[]}"
-    then
-      around (lazyByteString before) "}"
-        <$> listPieces (marshalEncoding net . toBinfoTxSimple numtxid) txs
-    else do
-      whole <- map (toBinfoTxSimple numtxid) . concat <$> mapM snd txs
-      return [piece (return (fromEncoding (marshalEncoding net (toBinfoBlock b whole nxt))))]
+      lead = if follows then "," else mempty
+      final = length txs - 1
+      page k (n, part) = do
+        items <- part
+        when (length items /= n) . throwIO . userError $
+          "The block " <> T.unpack (H.blockHashToHex (h b)) <> " lacks some of its transactions"
+        let open = if k == 0 then lead <> lazyByteString before <> "[" else ","
+            close = if k == final then "]}" else mempty
+        Just <$> rendered (open <> mconcat (intersperse "," (map encoded items)) <> close)
+      encoded = fromEncoding . marshalEncoding net . toBinfoTxSimple numtxid
+  if
+    | after /= "[]}" -> do
+        let whole = do
+              items <- map (toBinfoTxSimple numtxid) . concat <$> mapM snd txs
+              Just <$> rendered (lead <> fromEncoding (marshalEncoding net (toBinfoBlock b items nxt)))
+        return [whole]
+    | null txs -> return [Just <$> rendered (lead <> lazyByteString bytes)]
+    | otherwise -> return (zipWith page [0 :: Int ..] txs)
   where
     net = st.net
 
@@ -1070,26 +1087,29 @@ binfoLatest st p r =
     let numtxid = not r.txidIndex
     b <- (bestBlock p.query) >>= maybe (raise st ThingNotFound) return
     return
-        BinfoHeader
-          { hash = H.headerHash b.header,
-            timestamp = b.header.timestamp,
-            index = b.height,
-            height = b.height,
-            txids = map (encodeBinfoTxId numtxid) b.txs
-          }
+      BinfoHeader
+        { hash = H.headerHash b.header,
+          timestamp = b.header.timestamp,
+          index = b.height,
+          height = b.height,
+          txids = map (encodeBinfoTxId numtxid) b.txs
+        }
 
 -- | The content type of a block of Blockchain.info, in hexadecimal or not.
 binfoBlockType :: Bool -> ResponseHeaders
 binfoBlockType hex = if hex then [(hContentType, "text/plain; charset=utf-8")] else binfoType
 
--- | The pieces of a block, as Blockchain.info, or in hexadecimal.
-binfoBlockOf :: WebState -> Pinned -> Api.BinfoBlockRequest -> IO [Piece]
+-- | The pieces of a block, as Blockchain.info, or in hexadecimal: those of
+-- 'rawBlock', encoded where they are read.
+binfoBlockOf :: WebState -> Pinned -> Api.BinfoBlockRequest -> IO [IO (Maybe L.ByteString)]
 binfoBlockOf st p r = do
   bh <- case r.block of
     BinfoBlockHash bh -> return bh
     BinfoBlockIndex i -> p.query.getBlocksAtHeight i >>= maybe (raise st ThingNotFound) return . listToMaybe
   b <- maybe (raise st ThingNotFound) return =<< p.query.getBlock bh
-  if r.hex then rawBlock p.query b else binfoBlockPieces st p (not r.txidIndex) b
+  if r.hex
+    then map (>>= fmap Just . rendered . foldMap rawHex) <$> rawBlock p.query b
+    else binfoBlockActions st p (not r.txidIndex) False b
 
 -- | Transaction by hash or short number. Fails with 'TxIndexConflict' if a short number matches several.
 getBinfoTx ::

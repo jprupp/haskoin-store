@@ -1,106 +1,19 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 module Haskoin.Store.Web.PiecesSpec (spec) where
 
-import Control.Concurrent (threadDelay)
-import Control.Exception (ErrorCall (..), throwIO, try)
-import Control.Monad (forM_)
-import Data.Aeson (encode, toEncoding)
-import Data.ByteString.Builder (Builder)
-import Data.ByteString.Lazy qualified as L
-import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
-import Haskoin.Store.Web.Pieces
-import Test.Hspec hiding (around)
-import Warpy.Server.Pieces qualified as W
+import Haskoin.Store.Web.Pieces (pieced)
+import Test.Hspec
 
--- | The pieces of the store, as warpy-server reads them for an answer
--- ('toPieces').
+-- | The pages of what the database names. warpy-server's tests hold those
+-- of how pages are read and written.
 spec :: Spec
-spec = describe "a response in pieces" $ do
-  it "has the bytes of its pieces, in order" $ do
-    answer [] `shouldReturn` ("", True)
-    answer [plain "a"] `shouldReturn` ("a", True)
-    answer (map plain ["a", "", "bc", "d"]) `shouldReturn` ("abcd", True)
-  it "has the bytes of a list encoded at once, for pieces of its items" $ do
-    let lists = [[], [[]], [[1]], [[1, 2], [3]], [[], [1], [], [2, 3], []], [[1 .. 100], [101 .. 150]]]
-        listed :: [[Int]] -> IO (L.ByteString, Bool)
-        listed l = listPieces toEncoding [(length x, return x) | x <- l] >>= answer
-    mapM_ (\l -> listed l `shouldReturn` (encode (concat l), True)) lists
-  it "has the same bytes when its pieces take turns to finish" $ do
-    -- later pieces finish first, so that what is settled in order, the
-    -- commas, is settled after all of them are encoded
-    let slow n items = threadDelay (1000 * (5 - n `mod` 5)) >> return items
-        l = [[], [1, 2], [], [3], [4 .. 9], [], [10 :: Int]]
-    pieces <- listPieces toEncoding (zipWith (\n x -> (length x, slow n x)) [0 ..] l)
-    answer pieces `shouldReturn` (encode (concat l), True)
-  it "cuts keys into pieces of the size, and the last of what is left" $ do
+spec = describe "the pages of keys" $
+  it "cuts keys into pages of the size, and the last of what is left" $ do
     read' <- newIORef []
     let fetch ks = atomicModifyIORef' read' (\r -> (ks : r, ())) >> return ks
-    pieces <- listPieces toEncoding (pieced 3 fetch [1 .. 8 :: Int])
-    answer pieces `shouldReturn` (encode [1 .. 8 :: Int], True)
-    -- pieces are read at the same time, in no fixed order
+        pages = pieced 3 fetch [1 .. 8 :: Int]
+    map fst pages `shouldBe` [3, 3, 2]
+    mapM snd pages `shouldReturn` [[1, 2, 3], [4, 5, 6], [7, 8]]
     sort <$> readIORef read' `shouldReturn` [[1, 2, 3], [4, 5, 6], [7, 8]]
-    map fst (pieced 3 fetch [1 .. 8 :: Int]) `shouldBe` [3, 3, 2]
-  it "puts bytes around pieces without a piece more" $ do
-    let wrapped ps = around "<" ">" (map plain ps)
-    let cases = [[], ["a"], ["a", "b"], ["a", "b", "c"]]
-    mapM (fmap fst . answer . wrapped) cases `shouldReturn` ["<>", "<a>", "<ab>", "<abc>"]
-    map (length . wrapped) cases `shouldBe` [1, 1, 2, 3]
-  it "throws what a piece throws, once the pieces before it are given" $ do
-    (pull, _) <- W.openPieces =<< toPieces 2 [plain "[1", plain "2", piece broken, plain "3"]
-    a <- pull
-    b <- pull
-    r <- try pull
-    (a, b) `shouldBe` (Just "[1", Just "2")
-    either (\(ErrorCall e) -> e) (const "") r `shouldBe` "gone"
-  it "reads as many pieces at once as it is told, and no more" $ do
-    forM_ [1, 3] $ \n -> do
-      now <- newIORef (0 :: Int)
-      most <- newIORef 0
-      let busy = do
-            k <- atomicModifyIORef' now (\c -> (c + 1, c + 1))
-            atomicModifyIORef' most (\m -> (max m k, ()))
-            threadDelay 2000
-            atomicModifyIORef' now (\c -> (c - 1, ()))
-            return "x"
-      (pull, _) <- W.openPieces =<< toPieces n (map piece (replicate 10 busy))
-      drain pull (const (return ()))
-      readIORef most `shouldReturn` n
-  it "reads no further ahead than it is told, of the piece that it writes" $ do
-    events <- newIORef []
-    let note e = atomicModifyIORef' events (\es -> (es <> [e], ()))
-        read' n = note ("read " <> show n) >> return mempty
-    (pull, _) <- W.openPieces =<< toPieces 2 (map (piece . read') [1 .. 6 :: Int])
-    drain pull (\_ -> note "flush")
-    -- by the k-th flush, pieces up to k + 2 may have been read: the one
-    -- written and the two after it
-    seen <- readIORef events
-    let readsBy k = length (filter (/= "flush") (earlier k seen))
-        earlier k = map fst . takeWhile ((< k) . snd) . (zip <*> flushes)
-        flushes = scanl (\c e -> if e == "flush" then c + 1 else c) (0 :: Int)
-    map readsBy [1 .. 6] `shouldSatisfy` and . zipWith (>=) [3, 4, 5, 6, 6, 6]
-  it "cancels the reads that are still running when it is stopped" $ do
-    finished <- newIORef False
-    let slow = threadDelay 200000 >> modifyIORef' finished (const True) >> return "late"
-    (pull, stop) <- W.openPieces =<< toPieces 3 [plain "a", piece broken, piece slow]
-    _ <- pull
-    r <- try pull
-    either (\(ErrorCall e) -> e) (const "") r `shouldBe` "gone"
-    stop
-    threadDelay 300000
-    readIORef finished `shouldReturn` False
-  where
-    broken :: IO Builder
-    broken = throwIO (ErrorCall "gone")
-    -- every piece, each handed to the action given
-    drain pull out = pull >>= maybe (return ()) (\b -> out b >> drain pull out)
-    -- the bytes of the answer, and whether it ended
-    plain :: Builder -> Piece
-    plain = piece . return
-    answer :: [Piece] -> IO (L.ByteString, Bool)
-    answer pieces = do
-      (pull, _) <- W.openPieces =<< toPieces 3 pieces
-      written <- newIORef mempty
-      drain pull (\b -> modifyIORef' written (<> b))
-      (,) <$> readIORef written <*> return True
+    map fst (pieced 3 fetch []) `shouldBe` []

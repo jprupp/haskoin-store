@@ -801,6 +801,18 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   (`/blockchain/rawblock` on a block of the smallest transactions). The
   server had no bound on its answers and still has none: it sends blocks
   in pieces. warpy 050b8bf, haskoin-core acbfe0c9.
+- **Long answers are streams.** Every list and every long answer (lists of
+  transactions, addresses, unspent outputs, blocks; raw blocks and raw
+  transactions; `/events`; the Blockchain.info blocks) is declared in
+  haskoin-core as a warpy `Stream` and sent page by page by warpy-server:
+  the store holds one page at a time, never the whole answer, and each page
+  is encoded in the thread that reads it. The bytes on the wire are those
+  of before. Clients read such an endpoint with `storeEach` or `storeWith`
+  (page by page) or `storeStrict` (whole); `storeCall` on a stream endpoint
+  no longer compiles. `Haskoin.Store.Web.Pieces` keeps only `pieced` and
+  `rendered`; its pieces are warpy's. The raw endpoints typed as
+  transactions or blocks decode the stored bytes and warpy writes them
+  again. warpy 08b8ab3, warpy-server f6f1d66, haskoin-core 9f9f2fa.
 - **Dependencies:** haskoin-core 4.0, secp256k1-haskell 3.1.2 (which has
   no dependency on base16), warpy and warpy-server; no longer
   haskoin-store-data, haskoin-node, `mtl`, `transformers` or

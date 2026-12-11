@@ -14,7 +14,6 @@
 -- The handlers of the endpoints of blocks ("Haskoin.Store.Api.Blocks"): a
 -- block by hash, height or time, the best and latest blocks, and raw blocks,
 -- which are read from the node's block files where the store recorded them.
---
 module Haskoin.Store.Web.Blocks
   ( handleBlock,
     getBlocks,
@@ -33,10 +32,12 @@ module Haskoin.Store.Web.Blocks
   )
 where
 
-
 import Control.Monad ((<=<))
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
 import Data.List (nub)
 import Data.Maybe (catMaybes)
+import Haskoin.Block (Block)
 import Haskoin.Block qualified as H
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
@@ -49,11 +50,9 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
-import Haskoin.Store.Web.Pieces (Piece)
-import Haskoin.Store.WebCommon
--- the endpoints of the API as values of warpy, and their server
-
 import Haskoin.Store.Web.State
+import Haskoin.Store.WebCommon
+import Warpy (Stream, stream)
 
 -- | Handler for @GET \/block\/:block@: a block by hash.
 handleBlock ::
@@ -94,12 +93,12 @@ pruneTx False b = b
 pruneTx True BlockData {..} = BlockData {txs = take 1 txs, ..}
 
 -- | Handler for @GET \/block\/:block\/raw@: a block by hash, serialized as in the peer-to-peer protocol.
-handleBlockRaw :: WebState -> Pinned -> GetBlockRaw -> IO [Piece]
-handleBlockRaw st p (GetBlockRaw h) = rawResult <$> getRawBlock st p h
+handleBlockRaw :: WebState -> Pinned -> GetBlockRaw -> IO (Stream ByteString)
+handleBlockRaw st p (GetBlockRaw h) = stream <$> getRawBlock st p h
 
--- | The pieces of a block by hash, serialized, in hexadecimal. Responds
--- with an error if not found.
-getRawBlock :: WebState -> Pinned -> H.BlockHash -> IO [Piece]
+-- | The pages of a block by hash, serialized ('rawBlock'). Responds with
+-- an error if not found.
+getRawBlock :: WebState -> Pinned -> H.BlockHash -> IO [IO [ByteString]]
 getRawBlock st p h =
   p.query.getBlock h >>= maybe (raise st ThingNotFound) (rawBlock p.query)
 
@@ -114,11 +113,11 @@ handleBlockBest st p (GetBlockBest (NoTx notx)) =
     (bestBlock p.query) >>= maybe (raise st ThingNotFound) (return . pruneTx notx)
 
 -- | Handler for @GET \/block\/best\/raw@: the best block, serialized.
-handleBlockBestRaw :: WebState -> Pinned -> GetBlockBestRaw -> IO [Piece]
+handleBlockBestRaw :: WebState -> Pinned -> GetBlockBestRaw -> IO (Stream ByteString)
 handleBlockBestRaw st p _ =
   p.query.getBestBlock >>= \case
     Nothing -> raise st ThingNotFound
-    Just h -> rawResult <$> getRawBlock st p h
+    Just h -> stream <$> getRawBlock st p h
 
 -- | Handler for @GET \/block\/latest@: the best block and its ancestors, up to 100 blocks.
 handleBlockLatest ::
@@ -159,11 +158,14 @@ handleBlockHeights st p (GetBlockHeights (HeightsParam heights) (NoTx notx)) =
     mapM (p.query.getBlocksAtHeight . fromIntegral) heights
       >>= (\hs -> getBlocks p hs notx) . concat
 
--- | Handler for @GET \/block\/height\/:height\/raw@: the blocks at a height, serialized.
-handleBlockHeightRaw :: WebState -> Pinned -> GetBlockHeightRaw -> IO [Piece]
-handleBlockHeightRaw st p (GetBlockHeightRaw h) =
-  fmap rawResultList $
-    mapM (getRawBlock st p) =<< p.query.getBlocksAtHeight (fromIntegral h)
+-- | Handler for @GET \/block\/height\/:height\/raw@: the blocks at a height, serialized,
+-- one at a time: a page is a block, read whole ('rawBlock').
+handleBlockHeightRaw :: WebState -> Pinned -> GetBlockHeightRaw -> IO (Stream Block)
+handleBlockHeightRaw st p (GetBlockHeightRaw h) = do
+  blocks <- mapM found =<< p.query.getBlocksAtHeight (fromIntegral h)
+  return (stream [pure <$> (decodedOf "block" . B.concat . concat =<< sequence =<< rawBlock p.query b) | b <- blocks])
+  where
+    found = maybe (raise st ThingNotFound) return <=< p.query.getBlock
 
 -- | Handler for @GET \/block\/time\/:time@: the last block with a timestamp at or before a time.
 handleBlockTime ::
@@ -190,16 +192,16 @@ handleBlockMTP st p (GetBlockMTP (TimeParam t) (NoTx notx)) =
       Just b -> return $ pruneTx notx b
 
 -- | Handler for @GET \/block\/time\/:time\/raw@: the last block with a timestamp at or before a time, serialized.
-handleBlockTimeRaw :: WebState -> Pinned -> GetBlockTimeRaw -> IO [Piece]
+handleBlockTimeRaw :: WebState -> Pinned -> GetBlockTimeRaw -> IO (Stream ByteString)
 handleBlockTimeRaw st p (GetBlockTimeRaw (TimeParam t)) =
   C.blockAtOrBefore p.query t >>= \case
     Nothing -> raise st ThingNotFound
-    Just b -> rawResult <$> rawBlock p.query b
+    Just b -> stream <$> rawBlock p.query b
 
 -- | Handler for @GET \/block\/mtp\/:time\/raw@: the first block with a median time
 -- past at or after a time, serialized.
-handleBlockMTPRaw :: WebState -> Pinned -> GetBlockMTPRaw -> IO [Piece]
+handleBlockMTPRaw :: WebState -> Pinned -> GetBlockMTPRaw -> IO (Stream ByteString)
 handleBlockMTPRaw st p (GetBlockMTPRaw (TimeParam t)) =
   C.blockAtOrAfterMTP p.query t >>= \case
     Nothing -> raise st ThingNotFound
-    Just b -> rawResult <$> rawBlock p.query b
+    Just b -> stream <$> rawBlock p.query b

@@ -2015,7 +2015,7 @@ reorganisation empties the cache, and entries are built again on demand.
 | `Haskoin.Store.Web.Config` | The configuration of the server, with the store, which only the server and its reports read |
 | `Haskoin.Store.Web.ToNode` | A posted transaction given to the node, apart from the handlers |
 | `Haskoin.Store.Web.Paging` | The limit and offset of a page, from the request and the server's limits, with their proof |
-| `Haskoin.Store.Web.Pieces` | Answers that are sent while they are read |
+| `Haskoin.Store.Web.Pieces` | Cutting a block into pages, and rendering a page (the answers themselves stream through warpy) |
 | `Haskoin.Store.Web.Listen` | A Unix socket to listen on, made by the store or passed by systemd |
 | `Haskoin.Store.Web.Certificates` | The authorities that the requests for prices trust: the system's, or a bundle that the static build compiles in |
 | `Haskoin.Store.Web.Admission` | The limit on long requests answered at once, and the line in front of it (CoDel) |
