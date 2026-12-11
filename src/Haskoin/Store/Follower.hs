@@ -111,6 +111,7 @@ module Haskoin.Store.Follower
     withFollower,
     followerWakeSTM,
     followerRelinkedSTM,
+    followerUnlinkedSTM,
     followerRelocate,
     filesStopKind,
     followerRefuse,
@@ -277,8 +278,9 @@ data Follower = Follower
     -- | why it stopped, if it did
     stopped :: !(TVar (Maybe Stopped)),
     -- | whether the next walk checks the places of the store's chain in the
-    -- node's files first: at the start, and after each new session of the
-    -- link (@checkChain@)
+    -- node's files first: at the start, from the end of each session of
+    -- the link, and at the start of the next (@checkChain@). While it is
+    -- due, the store does not follow its node ('followerChecking')
     recheck :: !(TVar Bool),
     -- | whether a new session of the link began since the last walk: a
     -- stop of kind 'Walked' is walked again then, whatever changed
@@ -290,10 +292,12 @@ data Follower = Follower
     -- reorganises took its first block back, while it walks
     -- ('followerWalkedFrom')
     walkedFrom :: !(TVar (Maybe Word32)),
-    -- | the blocks looked at so far and in all, while the first check of
-    -- the store's chain since the store or its node started runs
-    -- ('followerChecking')
-    checking :: !(TVar (Maybe (Int, Int)))
+    -- | the blocks looked at so far and in all, from when a walk takes a
+    -- due check until the check ends ('followerChecking')
+    checking :: !(TVar (Maybe (Int, Int))),
+    -- | how many blocks the last check looked at, or the first would: what
+    -- @\/health@ says of a check that is due and has not begun
+    checkTotal :: !(TVar Int)
   }
 
 -- | An import that failed: the walk stops, for good.
@@ -324,6 +328,7 @@ withFollower config action = do
   reorganising <- newTVarIO False
   walkedFrom <- newTVarIO Nothing
   checking <- newTVarIO Nothing
+  checkTotal <- newTVarIO 0
   let self =
         Follower
           { config,
@@ -336,9 +341,12 @@ withFollower config action = do
             relinked,
             reorganising,
             walkedFrom,
-            checking
+            checking,
+            checkTotal
           }
   startImporter importer
+  (_, _, total) <- checkSpan self config.shared
+  atomically (writeTVar checkTotal total)
   withAsync (forever (awaitWork self)) $ \a -> link a >> action self
 
 -- | Wake the follower: the node may have moved.
@@ -349,7 +357,14 @@ followerWakeSTM self = writeTVar self.wake True
 -- started again, and a store that shares its files checks the places of
 -- its chain at the walk (@checkChain@).
 followerRelinkedSTM :: Follower -> STM ()
-followerRelinkedSTM self = writeTVar self.recheck True >> writeTVar self.relinked True >> followerWakeSTM self
+followerRelinkedSTM self = followerUnlinkedSTM self >> writeTVar self.relinked True >> followerWakeSTM self
+
+-- | A session of the link ended: the node may start again before the
+-- next, so a check of the store's chain is due, and the store does not
+-- follow its node until it ends ('followerChecking'). The follower is not
+-- woken: the next session wakes it ('followerRelinkedSTM').
+followerUnlinkedSTM :: Follower -> STM ()
+followerUnlinkedSTM self = writeTVar self.recheck True
 
 -- | Where a block is now in the node's files, asked by a reader that found
 -- other bytes at the places that the database recorded for it
@@ -501,16 +516,25 @@ filesStopKind = \case
 -- | Before a walk: the update of the watch of the node's files, and the
 -- check of the store's chain when it is due. A check that fails is due again
 -- at the next walk.
+--
+-- A due check goes from 'recheck' to 'checking' in one transaction, and
+-- back to 'recheck' if it fails: @\/health@, which reads both
+-- ('followerChecking'), never sees the store follow its node in between.
 prepareFiles :: Follower -> IO ()
 prepareFiles self = do
   let shared = self.config.shared
-  change <- refresh shared
-  again <- atomically (stateTVar self.recheck (,False))
-  checked <- isChecked shared
-  when (again || not checked) $ do
-    when (change == Reopened) $
-      say self LevelWarn "The node started again: checking where its files hold the blocks of the store's chain"
-    checkChain self shared `onException` atomically (writeTVar self.recheck True)
+  again <- atomically $ do
+    due <- stateTVar self.recheck (,False)
+    total <- readTVar self.checkTotal
+    when due (writeTVar self.checking (Just (0, total)))
+    return due
+  flip finally (atomically (writeTVar self.checking Nothing)) $ do
+    change <- refresh shared `onException` atomically (when again (writeTVar self.recheck True))
+    checked <- isChecked shared
+    when (again || not checked) $ do
+      when (change == Reopened) $
+        say self LevelWarn "The node started again: checking where its files hold the blocks of the store's chain"
+      checkChain self shared `onException` atomically (writeTVar self.recheck True)
   recordLeftForGood self shared
 
 -- | The first block file that may not be left for good, written to the
@@ -561,45 +585,42 @@ recordLeftForGood self shared = do
 -- watch gave a block in this run, a check of its places costs two short
 -- reads.
 --
--- The first check since the store or its node started reads each block
--- whole: it logs how far it has gone every 500 blocks, and @\/health@ says
--- so ('followerChecking').
+-- @\/health@ says that the store is checking while it runs
+-- ('followerChecking'); 'prepareFiles' clears it. The first check since
+-- the store or its node started reads each block whole: it logs how far
+-- it has gone every 500 blocks, and @\/health@ says so.
 checkChain :: Follower -> Shared -> IO ()
 checkChain self shared = do
   since <- startsSeen shared
   first <- not <$> isChecked shared
-  tip <- storeTip self
-  low <- leftForGoodNow shared
-  from <- firstToCheck low tip.height
-  let total = fromIntegral (tip.height - from) + 1 :: Int
+  (tip, from, total) <- checkSpan self shared
+  atomically (writeTVar self.checking (Just (0, total)) >> writeTVar self.checkTotal total)
   held <- hashesAt self.config.link [from .. tip.height]
   started <- getCurrentTime
-  flip finally (atomically (writeTVar self.checking Nothing)) $ do
-    when first $ do
-      atomically (writeTVar self.checking (Just (0, total)))
+  when first $ do
+    say self LevelInfo . cs . unwords $
+      [ "Checking where the node's files hold the",
+        show total,
+        "blocks of the store's chain from height",
+        show from
+      ]
+  forM_ (zip3 [1 :: Int ..] [from .. tip.height] (map Just held <> repeat Nothing)) $ \(n, height, nodes) -> do
+    look since tip height nodes
+    when (first && n `mod` progressEvery == 0 && n < total) $ do
+      atomically (writeTVar self.checking (Just (n, total)))
       say self LevelInfo . cs . unwords $
-        [ "Checking where the node's files hold the",
-          show total,
-          "blocks of the store's chain from height",
-          show from
-        ]
-    forM_ (zip3 [1 :: Int ..] [from .. tip.height] (map Just held <> repeat Nothing)) $ \(n, height, nodes) -> do
-      look since tip height nodes
-      when (first && n `mod` progressEvery == 0 && n < total) $ do
-        atomically (writeTVar self.checking (Just (n, total)))
-        say self LevelInfo . cs . unwords $
-          ["Checking the recorded blocks:", show n, "of", show total]
-    when first $ do
-      took <- (`diffUTCTime` started) <$> getCurrentTime
-      say self LevelInfo . cs . unwords $
-        ["Checked where the node's files hold the", show total, "blocks in", show took]
-    markChecked shared since
+        ["Checking the recorded blocks:", show n, "of", show total]
+  when first $ do
+    took <- (`diffUTCTime` started) <$> getCurrentTime
+    say self LevelInfo . cs . unwords $
+      ["Checked where the node's files hold the", show total, "blocks in", show took]
+  markChecked shared since
   where
     db = self.importer.config.db
     net = self.importer.config.net
     progressEvery = 500
     look since tip height nodes =
-      mainAt height >>= \case
+      mainAt db height >>= \case
         Nothing -> throwIO (FilesBroken tip.hash tip.height (lacks height))
         Just h | nodes /= Just h -> return ()
         Just h -> do
@@ -631,27 +652,6 @@ checkChain self shared = do
                 ]
             Lost notYet -> throwIO (FilesBroken h height (describeFetched h (NotInFiles notYet)))
     lacks height = "The database of the store lacks the block of its chain at height " <> cs (show height)
-    -- The lowest height to check: down from the tip, until the places of
-    -- a whole download window of blocks are below the first file that is
-    -- not left for good. A node writes the blocks of its window in the
-    -- order they come, not of their heights (@BLOCK_DOWNLOAD_WINDOW@, 1024
-    -- in both nodes), so a block lower than one in a file left for good
-    -- may still be in a later file, but not a window lower.
-    firstToCheck low top = go top (0 :: Int)
-      where
-        go height below
-          | below >= 1024 || height == 0 = return height
-          | otherwise =
-              mainAt height >>= \case
-                Nothing -> return height
-                Just h -> do
-                  recorded <- getBlockFileVal db h
-                  let durable = maybe False (\v -> v.block.file < low) recorded
-                  go (height - 1) (if durable then below + 1 else 0)
-    mainAt height = do
-      hs <- Q.getBlocksAtHeight db height
-      bds <- mapM (\h -> fmap (h,) <$> Q.getBlock db h) hs
-      return (listToMaybe [h | Just (h, bd) <- bds, bd.main])
     -- the bytes checked, the places written, and the log told where
     mend h height located tell = do
       bytes <- readBlockBytes shared.reader located.block
@@ -662,6 +662,42 @@ checkChain self shared = do
       runImport self.importer net (\wr -> writeRaw wr (blockFileOps db.db h val)) >>= \case
         Left e -> throwIO (ImportFailed e)
         Right () -> tell (describePlaces located.block located.undo)
+
+-- | What a check of the store's chain looks at: the store's tip, the
+-- lowest height to check, and how many blocks that is.
+--
+-- The lowest height to check: down from the tip, until the places of a
+-- whole download window of blocks are below the first file that is not
+-- left for good. A node writes the blocks of its window in the order they
+-- come, not of their heights (@BLOCK_DOWNLOAD_WINDOW@, 1024 in both
+-- nodes), so a block lower than one in a file left for good may still be
+-- in a later file, but not a window lower.
+checkSpan :: Follower -> Shared -> IO (Tip, BlockHeight, Int)
+checkSpan self shared = do
+  tip <- storeTip self
+  low <- leftForGoodNow shared
+  from <- firstToCheck low tip.height
+  return (tip, from, fromIntegral (tip.height - from) + 1)
+  where
+    db = self.importer.config.db
+    firstToCheck low top = go top (0 :: Int)
+      where
+        go height below
+          | below >= 1024 || height == 0 = return height
+          | otherwise =
+              mainAt db height >>= \case
+                Nothing -> return height
+                Just h -> do
+                  recorded <- getBlockFileVal db h
+                  let durable = maybe False (\v -> v.block.file < low) recorded
+                  go (height - 1) (if durable then below + 1 else 0)
+
+-- | The block of the store's chain at a height, if the database has one.
+mainAt :: DatabaseReader -> BlockHeight -> IO (Maybe BlockHash)
+mainAt db height = do
+  hs <- Q.getBlocksAtHeight db height
+  bds <- mapM (\h -> fmap (h,) <$> Q.getBlock db h) hs
+  return (listToMaybe [h | Just (h, bd) <- bds, bd.main])
 
 -- | Stop following, and say why, once for each new reason; for a stop of
 -- kind 'Walked', with what the walk that stopped saw when it began.
@@ -736,10 +772,25 @@ followerWalkedFrom self = readTVar self.walkedFrom
 -- up, before it hears its node's best block, and takes a minute or so on
 -- a main network: @\/health@ says so, in @checking@ of its @node@ section
 -- (haskoin-core's 'Haskoin.Store.Data.checkingText'), rather than only that the node's best block is
--- not known yet. A check after a new session of the link alone, which
--- finds the places where they were in a few seconds, is not reported.
+-- not known yet.
+--
+-- A check that is due and has not begun is reported too, as at block 0 of
+-- as many as the last check looked at: from the start of the store, and
+-- from the end of each session of the link ('followerUnlinkedSTM') until
+-- the walk after the next session has checked. A node that started again
+-- may hold the store's blocks at other places, and the store does not
+-- follow it until it knows; it no longer says that it does while its
+-- mirror has already read the new mempool and the walk has not yet begun
+-- the check.
 followerChecking :: Follower -> STM (Maybe (Int, Int))
-followerChecking self = readTVar self.checking
+followerChecking self = do
+  running <- readTVar self.checking
+  due <- readTVar self.recheck
+  total <- readTVar self.checkTotal
+  return $ case running of
+    Just c -> Just c
+    Nothing | due -> Just (0, total)
+    Nothing -> Nothing
 
 -- | The tip of the store.
 storeTip :: Follower -> IO Tip

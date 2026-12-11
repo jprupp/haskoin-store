@@ -233,9 +233,9 @@ whole format):
 | `rpc` | the node answered its last call of the RPC |
 | `zmq` | the subscription to its ZeroMQ messages is connected, and nothing else |
 | `synced` | the node says that it is out of its initial block download |
-| `following` | the follower has not stopped ([What stops the store](#what-stops-the-store)), and is not making its first check of the store's chain |
+| `following` | the follower has not stopped ([What stops the store](#what-stops-the-store)), and owes no check of the store's chain: none runs, and none is due |
 | `stop` | (a text, or `null`) why the follower stopped |
-| `checking` | (an object `{"done": N, "total": M}`, or `null`) how far the first check of the store's chain has gone, while it runs: the blocks looked at, of how many |
+| `checking` | (an object `{"done": N, "total": M}`, or `null`) how far the check of the store's chain has gone: the blocks looked at, of how many. A check that is due and has not begun is `{"done": 0, "total": M}`, M the blocks that the last check looked at |
 | `reorganising` | the store takes in a reorganisation of the node's chain |
 
 The check fails unless `rpc`, `zmq`, `synced` and `following` are all
@@ -265,6 +265,18 @@ checking where the node's files hold the blocks of its chain, at block 500
 of 2100.` (`checkingText` of haskoin-core), and not in the words of a stop
 (`The store no longer follows the node's chain...`), which are kept for a
 follower that has stopped.
+
+A check is due from the start of the store, and from the moment the link
+loses a session of the node, until a walk after the next session has
+checked; `checking` says so meanwhile, at block 0, and the store does not
+say that it follows its node. A node that stopped and started again may
+hold the blocks at other places, and the store's mirror reads the new
+mempool as soon as the link is back: a store that said `following` then,
+and began its check a moment later, looked healthy and in step to a
+client, and failed the client's next request
+(`followerChecking` of `Haskoin.Store.Follower`; tested by `nodeRestarts`
+of `MempoolSpec`, which watches every change of the health while the node
+starts again).
 ([shared-files.md](shared-files.md), "Checking the store's chain").
 
 A gap in the ZeroMQ messages, which the store sees by their counters,

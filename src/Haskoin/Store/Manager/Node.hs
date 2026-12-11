@@ -70,6 +70,7 @@ import Haskoin.Store.Follower
     followerWalkedFrom,
     followerRefuse,
     followerRelinkedSTM,
+    followerUnlinkedSTM,
     followerRelocate,
     followerSynced,
     followerWakeSTM,
@@ -285,8 +286,11 @@ withStoreNode cfg lc files redis db pub action = do
           followerAccept follower
           first <- newIORef True
           again <- maybe (return retry) awaitResubscribe mirror
+          -- at the end of a session, the store does not follow its node
+          -- until a walk has checked its chain again: the node may start
+          -- again before the next session
           race_ (atomically (awaitDown lk `orElse` again)) (subscribe lk (heard mirror follower first))
-            `finally` mapM_ runnerUnsubscribed mirror
+            `finally` (atomically (followerUnlinkedSTM follower) >> mapM_ runnerUnsubscribed mirror)
     heard mirror follower first h = case h of
       -- the first loss of a session is the subscription made: the node
       -- may have started again, so the follower checks the places of its
@@ -353,7 +357,9 @@ anyM f = \case
 -- sentence for an operator: @following@ of the @node@ section is then
 -- false, and @\/health@ fails with that reason. The first check of the
 -- store's chain is not a stop: its progress goes into @checking@
--- ('followerChecking'), so that @following@ is false and haskoin-core's
+-- ('followerChecking'), and so does a check that is due, from the end of
+-- a session of the link until the walk after the next has checked, so
+-- that @following@ is false and haskoin-core's
 -- 'Haskoin.Store.Data.nodeCheck' says it in the words of a step of the start. The rule of the keeper's
 -- next block that makes a member of a fleet unwell fails the check of the
 -- fleet instead ("Haskoin.Store.Web.Health").

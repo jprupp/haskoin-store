@@ -57,6 +57,7 @@ import Control.Concurrent.STM
   ( STM,
     atomically,
     check,
+    modifyTVar',
     newEmptyTMVarIO,
     newTVarIO,
     orElse,
@@ -65,6 +66,7 @@ import Control.Concurrent.STM
     readTVar,
     readTVarIO,
     registerDelay,
+    retry,
     writeTVar,
   )
 import Control.Exception (bracket_, finally, throwIO, try)
@@ -110,7 +112,7 @@ import Haskoin.Store
     runWebSocket,
     withStore,
   )
-import Haskoin.Store.Data (BlockData (..), TxData (..))
+import Haskoin.Store.Data (BlockData (..), NodeHealth (..), TxData (..))
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
@@ -1052,20 +1054,65 @@ redisFrozen bed = withRamDir $ \dir -> do
 -- gone and the library of ZeroMQ connects to it again by itself; the
 -- counters of the node start again from nothing, which the link takes as
 -- a loss, and reads everything again.
+--
+-- From when its link loses the node until it has checked where the new
+-- run of the node holds the blocks of its chain, the store does not say
+-- that it follows its node: the mirror reads the node's mempool at once,
+-- and a store that said @following@ then, and began its check a moment
+-- later, was healthy and in step for a client that looked, and unhealthy
+-- for its next request (a sync of haskoin-wallet, 11 Dec 2026). A thread
+-- watches every change of the node's part of the health, against the
+-- log's word that the check is done, which comes before the check lets
+-- go of @checking@.
 nodeRestarts :: Bed -> IO ()
 nodeRestarts bed = withRamDir $ \dir -> do
   roots <- fund bed 20
   let (earlier, later) = splitAt 10 roots
-  withMemberIn bed dir $ \_ server -> do
+  checked <- newTVarIO False
+  let base = bed.logger
+      watching =
+        base
+          { push = \line -> do
+              when ("Checked where the node's files hold the" `B.isInfixOf` fromLogStr line) $
+                atomically (writeTVar checked True)
+              base.push line
+          } ::
+          Logger
+      watched = Bed {pod = bed.pod, node = bed.node, net = bed.net, miner = bed.miner, redisURL = bed.redisURL,
+                     logger = watching, logTail = bed.logTail, mirrors = bed.mirrors}
+  withMemberIn watched dir $ \store server -> do
     submit bed (map (chainOf 4) earlier)
     converges bed server 120
-    void (podman ["restart", "--time", "30", containerName bed.pod (nodeContainer bed.node.kind).name])
-    -- no wallet is needed from here: the transactions are signed by none,
-    -- and the blocks are paid to an address of before
-    waitRpc bed.node
-    submit bed (map (chainOf 4) later)
-    void (generateTo bed.node 1 bed.miner)
-    settles bed server 90
+    -- the check of the start, then none until the node starts again
+    timeout 60000000 (atomically (readTVar checked >>= check))
+      >>= maybe (expectationFailure "The store did not check its chain at its start") return
+    atomically (writeTVar checked False)
+    unchecked <- newTVarIO []
+    withAsync (watch store checked unchecked False Nothing) $ \watcher -> do
+      link watcher
+      void (podman ["restart", "--time", "30", containerName bed.pod (nodeContainer bed.node.kind).name])
+      -- no wallet is needed from here: the transactions are signed by none,
+      -- and the blocks are paid to an address of before
+      waitRpc bed.node
+      submit bed (map (chainOf 4) later)
+      void (generateTo bed.node 1 bed.miner)
+      settles bed server 90
+    readTVarIO checked `shouldReturn` True
+    readTVarIO unchecked `shouldReturn` []
+  where
+    -- each change of the node's part of the health: once the link lost
+    -- the node, one that says the store follows it before the check of
+    -- the node's new run is done is wrong
+    watch store checked unchecked lost was = do
+      (n, done) <- atomically $ do
+        n <- store.nodeHealth.node
+        done <- readTVar checked
+        when (Just (n, done) == was) retry
+        return (n, done)
+      let lost' = lost || not n.zmq || not n.rpc
+          following = n.rpc && n.zmq && isNothing n.stop && isNothing n.checking
+      when (lost' && following && not done) $ atomically (modifyTVar' unchecked (n :))
+      watch store checked unchecked lost' (Just (n, done))
 
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
 -- (t'Haskoin.Store.FollowNode'), while the node takes hundreds of

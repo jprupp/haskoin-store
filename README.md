@@ -1264,9 +1264,9 @@ the store fills in `followHealth` of `Haskoin.Store.Manager.Node`):
 | `rpc` | The node answers its JSON-RPC: its last call answered. Fails the check when false |
 | `zmq` | The store's subscription to the node's ZeroMQ messages is connected, and nothing else. Fails the check when false. A gap in the messages leaves it `true`: the store then reads the node's mempool again, which `dirty` of `mempool` shows while it lasts, and asks the node for its best block again, which `blocks` shows until the blocks are in |
 | `synced` | The node is out of its initial block download, as it last said. Fails the check when false |
-| `following` | The store follows the node's chain: its follower has not stopped, and it is not making its first check of the store's chain. Fails the check when false |
+| `following` | The store follows the node's chain: its follower has not stopped, and it owes no check of the store's chain (at the start, or after the link lost its node). Fails the check when false |
 | `stop` | Why the follower stopped, in its own words, one sentence; `null` otherwise. The `text` and the log say it too |
-| `checking` | While the store makes the first check of its chain with the node's files, a step of every start, how far it has gone: `{"done": 500, "total": 2100}`, the blocks looked at, of how many; `null` otherwise. `following` is `true` exactly when `stop` and `checking` are both `null` |
+| `checking` | While the store checks its chain with the node's files, a step of every start and of every return of its node, how far it has gone: `{"done": 500, "total": 2100}`, the blocks looked at, of how many (`done` is 0 while the check is due and has not begun); `null` otherwise. `following` is `true` exactly when `stop` and `checking` are both `null` |
 | `reorganising` | The store is taking a reorganisation of the node's chain in: requests go on meanwhile, from the fleet tip ([How it works](#how-it-works)). Decides nothing |
 
 Each request of `/health` makes the store ask the node how it stands

@@ -953,6 +953,17 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   `checking`, `{"done": 500, "total": 4583}` while the check runs and `null`
   otherwise, and `following` is true exactly when `stop` and `checking` are
   both `null`.
+- **`/health` said that the store followed its node again before it had
+  checked the node's new run.** When the node stopped and started again,
+  the mirror read the new mempool as soon as the link was back, and the
+  store said it followed its node, in step and healthy, for the moment
+  before its walk began the check of its chain; then the check made it
+  unhealthy until it ended. A client that waited for a healthy store in
+  step was refused by its next request (seen in a test of haskoin-wallet).
+  A check that is due now counts as checking from when the link loses its
+  session, and at the start of the store, until a walk has checked:
+  `checking` says `{"done": 0, "total": N}` meanwhile, N the blocks that
+  the last check looked at (`followerChecking` of `Haskoin.Store.Follower`).
 - **The journal showed every line of the store as one priority.** Standard
   error carries no level, so `journalctl -p warning` listed the store's
   information lines (in the pod, as errors). Under systemd or Podman, with

@@ -197,6 +197,7 @@ database is written by it alone, through the importer
 | the node's best block as last heard (`nodeBest`) | the follower | single writer |
 | why the follower stopped (`stopped`) | the follower, and the link's session | one `TVar`, written whole |
 | whether the RPC and the subscription are up (`rpcUp`, `zmqUp`) | the link | one `TVar` each (2) |
+| whether a check of the store's chain is due (`recheck`), and how far one has gone (`checking`) | the link's session sets `recheck` when it ends and when the next begins; the follower moves it to `checking` and clears both | one STM transaction each way (4) |
 | whether `/health` asked for a look at the node (`asked`) | `/health` sets it; the thread of the probes clears it | one `TVar` (3) |
 
 1. Wakes that come while the follower walks become one, and the walk
@@ -205,6 +206,11 @@ database is written by it alone, through the importer
    out of time sets it down, which ends the session. A reader may see
    one of the two a moment late; nothing decides on both at once.
 3. Requests that come while a probe runs become one.
+4. `/health` reads `recheck` and `checking` in one transaction
+   (`followerChecking`), and the walk moves a due check from the one to
+   the other in one, and back if the check fails, so that no reader sees
+   the store follow its node between the end of a session and the end of
+   the check that it owes. Tested: `nodeRestarts` of `MempoolSpec`.
 
 `/health` and the mirror read `nodeBest`. `/health` reports the reason
 in `stopped` as `stop` of its check `node`. The link's session writes
