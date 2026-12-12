@@ -51,10 +51,11 @@ import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Default (def)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, sort, transpose)
 import Data.Serialize (encode)
+import Data.Streaming.Network (bindRandomPortTCP)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
@@ -65,8 +66,8 @@ import Haskoin
     TxOut (..),
     addrToText,
     addressHash,
-    encodeHex,
     deriveXPubKey,
+    encodeHex,
     hexToTxHash,
     makeXPrvKey,
     scriptToAddressBS,
@@ -77,16 +78,16 @@ import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet.Member (Member (..), memberTip, setHealthy)
 import Haskoin.Store.Fleet.Redis (newPin, poolIds)
 import Haskoin.Store.Integration.Node
+import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Temp (withTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Manager (Store (..), withStore)
 import Haskoin.Store.Manager.Config (StoreConfig (..), defaultClocks)
 import Haskoin.Store.Web (WebConfig (..), runWebSocket)
-import Data.Streaming.Network (bindRandomPortTCP)
 import Network.HTTP.Client (defaultManagerSettings, httpLbs, newManager, parseRequest)
-import System.Environment (lookupEnv)
 import System.Directory (getCurrentDirectory)
+import System.Environment (lookupEnv)
 import System.IO (BufferMode (..), IOMode (..), hFlush, hSetBuffering, stdout, withFile)
 import System.Log.FastLogger (fromLogStr)
 import Test.Podman (ContainerSpec (..), withPod)
@@ -116,8 +117,10 @@ poolBlockBench args = do
             }
     load <- maybe 0 read <$> lookupEnv "BENCH_LOAD"
     extra <- maybe [] words <$> lookupEnv "BENCH_NODE_ARGS"
-    withPod (nodePod "poolblock" [bigValkey, bigNode kind blockTxs extra]) $ \p -> do
-      node <- nodeOf kind p
+    secret <- newPassword
+    redisSecret <- newPassword
+    withPod (nodePod "poolblock" [bigValkey redisSecret, bigNode secret kind blockTxs extra]) $ \p -> do
+      node <- nodeOf kind secret p
       waitRpc node
       ensureWallet node
       miner <- getNewAddress node
@@ -133,7 +136,7 @@ poolBlockBench args = do
               StoreConfig
                 { db = dir,
                   net = nodeNetwork kind,
-                  redis = Just (redisURL p),
+                  redis = Just (redisURL redisSecret p),
                   gap = 32,
                   redisMaxXPubs = 10000,
                   follow = Just (followOf node),
@@ -157,32 +160,32 @@ poolBlockBench args = do
           printf "The pool has the node's mempool %.1f s after the last was sent\n" (seconds (t2 - t1))
           served <- newIORef (0 :: Int, [] :: [Word64])
           withAsync (readers store kind miner load served) $ \_ -> do
-           let gap' = (4 * 1000000) `div` max 1 rate
-               sending = mapM_ (\tx -> send node tx >> threadDelay gap') . concat
-               trickle = forConcurrently_ (lanes 4 (map (chainOf 24) rest)) sending
-           withAsync trickle $ \_ -> do
-            threadDelay 5000000
-            forM_ [1 .. blocks] $ \b -> do
-              atomicModifyIORef' lines' (const ([], ()))
-              atomicModifyIORef' served (const ((0, []), ()))
-              before <- mempoolSize node
-              hashes <- generateTo node 1 miner
-              found <- getMonotonicTimeNSec
-              mined <- forM hashes $ \h -> rpc node "getblock" [String h, Number 1]
-              let count = sum [n | Just (Number n) <- map (field "nTx") mined]
-              report lines' b found before (round count :: Int)
-              when (load > 0) $ do
-                (n, ts) <- readIORef served
-                let sorted = sort ts
-                    at q
-                      | null sorted = 0
-                      | otherwise = sorted !! min (length sorted - 1) (q * length sorted `div` 100)
-                printf
-                  "  %d requests of the readers, median %.1f ms, 95%% %.1f ms\n"
-                  n
-                  (millis (at 50))
-                  (millis (at 95))
-              threadDelay 10000000
+            let gap' = (4 * 1000000) `div` max 1 rate
+                sending = mapM_ (\tx -> send node tx >> threadDelay gap') . concat
+                trickle = forConcurrently_ (lanes 4 (map (chainOf 24) rest)) sending
+            withAsync trickle $ \_ -> do
+              threadDelay 5000000
+              forM_ [1 .. blocks] $ \b -> do
+                atomicModifyIORef' lines' (const ([], ()))
+                atomicModifyIORef' served (const ((0, []), ()))
+                before <- mempoolSize node
+                hashes <- generateTo node 1 miner
+                found <- getMonotonicTimeNSec
+                mined <- forM hashes $ \h -> rpc node "getblock" [String h, Number 1]
+                let count = sum [n | Just (Number n) <- map (field "nTx") mined]
+                report lines' b found before (round count :: Int)
+                when (load > 0) $ do
+                  (n, ts) <- readIORef served
+                  let sorted = sort ts
+                      at q
+                        | null sorted = 0
+                        | otherwise = sorted !! min (length sorted - 1) (q * length sorted `div` 100)
+                  printf
+                    "  %d requests of the readers, median %.1f ms, 95%% %.1f ms\n"
+                    n
+                    (millis (at 50))
+                    (millis (at 95))
+                threadDelay 10000000
   where
     kindOf = \case
       "core" -> return BitcoinCore
@@ -249,10 +252,10 @@ readers store kind miner load served = when (load > 0) $ do
 -- | The node of the bench: a mempool and a memory of production size, and
 -- blocks of so many transactions at most, and the options given in
 -- @BENCH_NODE_ARGS@ after them.
-bigNode :: NodeKind -> Int -> [String] -> ContainerSpec
-bigNode kind blockTxs extra = c {memory = Just "6g", command = map widen c.command <> limit <> extra}
+bigNode :: String -> NodeKind -> Int -> [String] -> ContainerSpec
+bigNode secret kind blockTxs extra = c {memory = Just "6g", command = map widen c.command <> limit <> extra}
   where
-    c = nodeContainer kind
+    c = nodeContainer secret kind
     widen = \case
       "-maxmempool=16" -> "-maxmempool=2000"
       "-dbcache=16" -> "-dbcache=300"
@@ -264,9 +267,10 @@ bigNode kind blockTxs extra = c {memory = Just "6g", command = map widen c.comma
 
 -- | The Valkey of the bench: room for a pool of 100,000 transactions,
 -- which the 128 MiB of the tests' do not hold.
-bigValkey :: ContainerSpec
-bigValkey = redisContainer {memory = Just "3g", command = map widen redisContainer.command}
+bigValkey :: String -> ContainerSpec
+bigValkey secret = c {memory = Just "3g", command = map widen c.command}
   where
+    c = redisContainer secret
     widen = \case
       "128mb" -> "2gb"
       a -> a

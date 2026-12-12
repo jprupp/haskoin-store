@@ -67,6 +67,7 @@ import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, scanXPub
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), PutResult (..), forgetXPub, memberPut, memberTip, setHealthy)
 import Haskoin.Store.Fleet.Pool.Types (Tenure)
+import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import Haskoin.Store.Startup (connectRedis)
@@ -375,9 +376,9 @@ xpubBigBench args = do
     chain.outputCount
     (fromIntegral (t1 - t0) / 1e9 :: Double)
   withSystemTempDirectory "haskoin-store-xpub-big-" $ \dir ->
-    withContainer (valkey cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net (dir </> "db") (Just (redisURL pod)) quiet 1024
-      redis <- connectRedis (redisURL pod)
+    newPassword >>= \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
+      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret pod)) quiet 1024
+      redis <- connectRedis (redisURL secret pod)
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "xpub-big: the store has no fleet member") return store.fleet
         atomically (setHealthy m True)

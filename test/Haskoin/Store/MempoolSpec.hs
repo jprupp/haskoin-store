@@ -30,8 +30,8 @@ module Haskoin.Store.MempoolSpec
     -- * For the specs of what a node does
     Bed (..),
     Control (..),
-    withBed,
-    withBedOf,
+    withNodeBed,
+    withNodeBedOf,
     withMember,
     withMemberIn,
     withMemberOf,
@@ -140,7 +140,7 @@ import Haskoin.Store.IntegrationSpec
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
-import Haskoin.Store.Services (Backend (..), Valkey (..), backend, nodeOfRunning, nodeService, withValkey)
+import Haskoin.Store.Services (Backend (..), Valkey (..), backend, newPassword, nodeOfRunning, nodeService, withValkey)
 import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
@@ -1646,9 +1646,6 @@ data Control = Control
     thawsRedis :: IO ()
   }
 
-withBed :: NodeKind -> (Bed -> IO ()) -> IO ()
-withBed kind = withBedOf (nodeContainer kind) kind
-
 -- | A bed on the services of the suite, in whichever way they run
 -- ("Haskoin.Store.Services"): a node and a Valkey, each a plain process of
 -- the flake's program or a container of a pod.
@@ -1682,16 +1679,16 @@ withNodeBedOf :: Bool -> [String] -> NodeKind -> (Bed -> IO ()) -> IO ()
 withNodeBedOf kept extra kind go =
   backend >>= \case
     Processes -> withProcesses extra kind go
-    Containers -> withBedOf (withOptions (if kept then durable kind else nodeContainer kind)) kind go
+    Containers -> withBedOf (\secret -> withOptions (if kept then durable secret kind else nodeContainer secret kind)) kind go
   where
     withOptions c = c {command = c.command <> extra}
 
 -- | The container of a node whose chain is kept in the container, and not
 -- in a tmpfs, which is lost when the container stops.
-durable :: NodeKind -> ContainerSpec
-durable kind = c {tmpfs = [], command = map kept c.command}
+durable :: String -> NodeKind -> ContainerSpec
+durable secret kind = c {tmpfs = [], command = map kept c.command}
   where
-    c = nodeContainer kind
+    c = nodeContainer secret kind
     kept a = if a == "-datadir=/chain" then "-datadir=/tmp" else a
 
 -- | A bed on plain processes: a Valkey on a Unix socket and a node on a
@@ -1699,9 +1696,10 @@ durable kind = c {tmpfs = [], command = map kept c.command}
 -- removed afterwards ("Haskoin.Store.Services").
 withProcesses :: [String] -> NodeKind -> (Bed -> IO ()) -> IO ()
 withProcesses extra kind go =
-  withValkey $ \redis ->
-    withService (nodeService kind extra) $ \running -> do
-      let node = nodeOfRunning kind running
+  withValkey $ \redis -> do
+    secret <- newPassword
+    withService (nodeService kind secret extra) $ \running -> do
+      let node = nodeOfRunning kind secret running
       waitRpc node
       ensureWallet node
       miner <- getNewAddress node
@@ -1727,12 +1725,15 @@ withProcesses extra kind go =
               mirrors
             }
 
--- | 'withBed' with the container of the node given, for a node that is
--- started with other options.
-withBedOf :: ContainerSpec -> NodeKind -> (Bed -> IO ()) -> IO ()
-withBedOf nodeSpec kind go =
-  withPod (nodePod "mempool" [redisContainer, nodeSpec]) $ \p -> do
-    node <- nodeOf kind p
+-- | A bed with the container of the node given (from the password that
+-- the bed makes for the node), for a node that is started with other
+-- options.
+withBedOf :: (String -> ContainerSpec) -> NodeKind -> (Bed -> IO ()) -> IO ()
+withBedOf nodeSpecOf kind go = do
+  secret <- newPassword
+  redisSecret <- newPassword
+  withPod (nodePod "mempool" [redisContainer redisSecret, nodeSpecOf secret]) $ \p -> do
+    node <- nodeOf kind secret p
     waitRpc node
     ensureWallet node
     miner <- getNewAddress node
@@ -1745,22 +1746,22 @@ withBedOf nodeSpec kind go =
               Control
                 { freezesNode = freezeNode p 0 kind,
                   thawsNode = thawNode p 0 kind,
-                  restartsNode = void (podman ["restart", "--time", "30", containerName p (nodeContainer kind).name]),
-                  freezesRedis = signalRedis p "STOP",
-                  thawsRedis = signalRedis p "CONT"
+                  restartsNode = void (podman ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
+                  freezesRedis = signalRedis redisSecret p "STOP",
+                  thawsRedis = signalRedis redisSecret p "CONT"
                 },
             node,
             net = nodeNetwork kind,
             miner,
-            redisURL = Valkey.redisURL p,
+            redisURL = Valkey.redisURL redisSecret p,
             logger,
             logTail,
             mirrors
           }
 
 -- | Send a signal to the Valkey container of a pod.
-signalRedis :: Pod -> String -> IO ()
-signalRedis p sig = void (podman ["kill", "--signal", sig, containerName p redisContainer.name])
+signalRedis :: String -> Pod -> String -> IO ()
+signalRedis secret p sig = void (podman ["kill", "--signal", sig, containerName p (redisContainer secret).name])
 
 -- | Empty the Valkey of the bed, between two runs of a store: a store
 -- that starts with an empty Redis.

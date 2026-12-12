@@ -25,11 +25,10 @@
 module Haskoin.Store.MirrorNodeSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (race_, wait, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (TVar, atomically, check, newTVarIO, readTVar, writeTVar)
 import Control.Exception (bracket, finally, throwIO, try)
-import Haskoin.Store.Exception (tryAny)
 import Control.Monad (forM_, forever, unless, void, when)
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -38,42 +37,14 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.IORef (readIORef)
 import Data.List (sort)
-import Data.Set qualified as Set
 import Data.Serialize (encode)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin (TxOut (..), btcRegTest, txHash, txHashToHex)
-import Haskoin.Store (Store (..), StoreConfig (..))
-import Haskoin.Store.Fleet.Member (memberProofIds)
-import Haskoin.Store.Integration.Image (podmanReady)
-import Haskoin.Store.Integration.Node
-import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.IntegrationSpec (Server, arr, getJSON)
-import Haskoin.Store.Paying qualified as Paying
-import Haskoin.Store.MempoolSpec
-  ( Bed (..),
-    chainOf,
-    converges,
-    atRest,
-    fee,
-    fund,
-    lock,
-    note,
-    send,
-    spend,
-    standing,
-    submit,
-    withBed,
-    withBedOf,
-    withMember,
-    withMemberIn,
-    withMemberOf,
-  )
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Mirror.Run (Rest (..), runnerKeeps, runnerRest)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Zmq
   ( Message (..),
@@ -84,6 +55,34 @@ import Haskoin.Bitcoind.Zmq
     parseZmqAddress,
     zmqConnect,
   )
+import Haskoin.Store (Store (..), StoreConfig (..))
+import Haskoin.Store.Exception (tryAny)
+import Haskoin.Store.Fleet.Member (memberProofIds)
+import Haskoin.Store.Integration.Node
+import Haskoin.Store.Integration.Temp (withRamDir)
+import Haskoin.Store.IntegrationSpec (Server, arr, getJSON)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.MempoolSpec
+  ( Bed (..),
+    atRest,
+    chainOf,
+    converges,
+    fee,
+    fund,
+    lock,
+    note,
+    send,
+    spend,
+    standing,
+    submit,
+    withMember,
+    withMemberIn,
+    withMemberOf,
+    withNodeBed,
+    withNodeBedOf,
+  )
+import Haskoin.Store.Mirror.Run (Rest (..), runnerKeeps, runnerRest)
+import Haskoin.Store.Paying qualified as Paying
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -99,62 +98,55 @@ import Network.Socket.ByteString (recv, sendAll)
 import System.FilePath ((</>))
 import System.Mem (performMajorGC)
 import Test.Hspec
-import Test.Podman (ContainerSpec (..))
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanReady
-  case usable of
-    Left why ->
-      describe "The mirror of the mempool of a node, against real nodes" $
-        it "is the mempool of the node" (pendingWith why)
-    Right () -> do
-      -- A scenario runs on Bitcoin Core alone, unless the mirror takes
-      -- another path on Bitcoin Cash Node for it ("Haskoin.Store.Mirror",
-      -- 'Haskoin.Store.Mirror.Chain'). The other paths of that node, its
-      -- announcements of a block's transactions, are those of
-      -- "Haskoin.Store.MempoolSpec" on that node. A store that takes the
-      -- node's mempool into an empty pool, and has what a block taken back
-      -- gives back, is 'Haskoin.Store.MempoolSpec.alone' on Bitcoin Cash
-      -- Node, and @noPeerEver@ and @atTheTip@ there on Bitcoin Core.
-      forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
-        let on what = describe ("The mirror of the mempool of " <> name kind <> ", " <> what)
-        -- Bitcoin Cash Node says nothing of what expired
-        on "when transactions expire" $
-          it (expiryText kind) (mirrored kind (expired kind))
-        -- the first message of a session and a gap: numbered on
-        -- @sequence@, not on @hashtx@
-        on "when a message of ZeroMQ is lost" $
-          it "has what the lost message said once the next message is heard, the first of a session too" $
-            mirrored kind (lost kind)
-        on "at a block" $
-          it "is in step again without reading the node's whole mempool" $
-            mirrored kind (noReadingAtBlock kind)
-      let onCore what = describe ("The mirror of the mempool of Bitcoin Core, " <> what)
-      onCore "when the store is started again" $
-        it "has what the node took and what its block left while the store was away" (mirrored BitcoinCore restarted)
-      onCore "through rounds of many transactions" $
-        it "keeps a flat live heap, and holds no id once it has them" (mirrored BitcoinCore flatHeap)
-      -- Bitcoin Cash Node replaces nothing by fee
-      describe "The mirror of the mempool of Bitcoin Core, through replacements" $
-        it "has the replacements, and nothing of what they replaced" (mirrored BitcoinCore outbid)
-      describe "The mirror of the mempool of Bitcoin Core, when the node evicts for room" $
-        it "lets go of what the node evicted, at once" $
-          withBedOf (small BitcoinCore) BitcoinCore evicted
-      describe "The mirror of the mempool of Bitcoin Core, when a reorganisation passes the limits of a chain" $
-        it "lets go of the descendants that the node dropped" (mirrored BitcoinCore overLimit)
-      describe "The mirror of the mempool of Bitcoin Cash Node, with a double-spend proof" $
-        it "answers the node's proof, by its id and by its transaction, across a take-over and a restart" $
-          mirrored BitcoinCashNode proven
+  do
+    -- A scenario runs on Bitcoin Core alone, unless the mirror takes
+    -- another path on Bitcoin Cash Node for it ("Haskoin.Store.Mirror",
+    -- 'Haskoin.Store.Mirror.Chain'). The other paths of that node, its
+    -- announcements of a block's transactions, are those of
+    -- "Haskoin.Store.MempoolSpec" on that node. A store that takes the
+    -- node's mempool into an empty pool, and has what a block taken back
+    -- gives back, is 'Haskoin.Store.MempoolSpec.alone' on Bitcoin Cash
+    -- Node, and @noPeerEver@ and @atTheTip@ there on Bitcoin Core.
+    forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
+      let on what = describe ("The mirror of the mempool of " <> name kind <> ", " <> what)
+      -- Bitcoin Cash Node says nothing of what expired
+      on "when transactions expire" $
+        it (expiryText kind) (mirrored kind (expired kind))
+      -- the first message of a session and a gap: numbered on
+      -- @sequence@, not on @hashtx@
+      on "when a message of ZeroMQ is lost" $
+        it "has what the lost message said once the next message is heard, the first of a session too" $
+          mirrored kind (lost kind)
+      on "at a block" $
+        it "is in step again without reading the node's whole mempool" $
+          mirrored kind (noReadingAtBlock kind)
+    let onCore what = describe ("The mirror of the mempool of Bitcoin Core, " <> what)
+    onCore "when the store is started again" $
+      it "has what the node took and what its block left while the store was away" (mirrored BitcoinCore restarted)
+    onCore "through rounds of many transactions" $
+      it "keeps a flat live heap, and holds no id once it has them" (mirrored BitcoinCore flatHeap)
+    -- Bitcoin Cash Node replaces nothing by fee
+    describe "The mirror of the mempool of Bitcoin Core, through replacements" $
+      it "has the replacements, and nothing of what they replaced" (mirrored BitcoinCore outbid)
+    describe "The mirror of the mempool of Bitcoin Core, when the node evicts for room" $
+      it "lets go of what the node evicted, at once" $
+        withNodeBedOf False small BitcoinCore evicted
+    describe "The mirror of the mempool of Bitcoin Core, when a reorganisation passes the limits of a chain" $
+      it "lets go of the descendants that the node dropped" (mirrored BitcoinCore overLimit)
+    describe "The mirror of the mempool of Bitcoin Cash Node, with a double-spend proof" $
+      it "answers the node's proof, by its id and by its transaction, across a take-over and a restart" $
+        mirrored BitcoinCashNode proven
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
     expiryText BitcoinCore = "lets go of what expired at once"
     expiryText BitcoinCashNode = "lets go of what expired at the next block, and has it until then"
-    mirrored kind test = withBed kind test
+    mirrored kind test = withNodeBed kind test
     -- a mempool of 5 MB, the least that Bitcoin Core takes
-    small kind = let c = nodeContainer kind in c {command = map smaller c.command}
-    smaller a = if a == "-maxmempool=16" then "-maxmempool=5" else a
+    small = ["-maxmempool=5"]
 
 -------------------------------------------------------------------------------
 -- The tests

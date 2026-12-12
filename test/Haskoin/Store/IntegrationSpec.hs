@@ -196,6 +196,7 @@ import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Fleet.Redis (fleetKeys)
 import Haskoin.Store.Integration.Image (podmanReady, toolsImage)
 import Haskoin.Store.Integration.Node
+import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Valkey (redisContainer)
 import Haskoin.Store.Integration.Valkey qualified as Valkey
@@ -420,11 +421,13 @@ withEnvAt ago kind go = do
   -- Valkey and the node in one pod, reached through sockets of the pod:
   -- tests that run at once each have their own, and no port of the
   -- machine is taken
-  let envPod = nodePod "env" [redisContainer, nodeContainer kind]
+  redisSecret <- newPassword
+  secret <- newPassword
+  let envPod = nodePod "env" [redisContainer redisSecret, nodeContainer secret kind]
   withPod envPod $ \p -> do
-    let redisURL = Valkey.redisURL p
+    let redisURL = Valkey.redisURL redisSecret p
     writeOldKeys redisURL
-    node <- nodeOf kind p
+    node <- nodeOf kind secret p
     waitRpc node
     -- before the wallet is made: a wallet does not look at blocks older
     -- than itself

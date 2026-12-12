@@ -23,15 +23,16 @@ import Control.Concurrent.Async (concurrently_, wait, withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (bracket, finally)
 import Control.Monad (forM_, forever, unless, void)
-import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (elemIndex, sort)
-import Data.Maybe (isJust, mapMaybe)
-import Data.Serialize (encode)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
 import Data.Foldable (toList)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (elemIndex, sort)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Maybe (isJust, mapMaybe)
+import Data.Serialize (encode)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -44,16 +45,6 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Store.Integration.Image (podmanReady)
-import Haskoin.Store.Integration.Node
-import Haskoin.Store.Exception (tryAny)
-import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Integration.Wait (holdsWithin)
-import Haskoin.Store.MempoolSpec (Bed (..), chainOf, converges, fund, send, submit, withBed, withMemberIn)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Mirror qualified as Mirror
-import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, readPool)
-import Data.List.NonEmpty (NonEmpty (..))
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
 import Haskoin.Bitcoind.Zmq
@@ -65,6 +56,14 @@ import Haskoin.Bitcoind.Zmq
     parseZmqAddress,
     zmqConnect,
   )
+import Haskoin.Store.Exception (tryAny)
+import Haskoin.Store.Integration.Node
+import Haskoin.Store.Integration.Temp (withRamDir)
+import Haskoin.Store.Integration.Wait (holdsWithin)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.MempoolSpec (Bed (..), chainOf, converges, fund, send, submit, withMemberIn, withNodeBed)
+import Haskoin.Store.Mirror qualified as Mirror
+import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, readPool)
 import Haskoin.Store.Node.Link (LinkConfig (..), NodeLink, newNodeLink)
 import Haskoin.Store.Node.Rpc (RpcFailure (..))
 import Network.Socket
@@ -77,6 +76,7 @@ import Network.Socket
     close,
     connect,
     defaultProtocol,
+    tupleToHostAddress,
   )
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString (recv, sendAll)
@@ -87,31 +87,28 @@ import Test.Hspec
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanReady
-  case usable of
-    Left why -> describe "What is assumed of a node" $ it "is what the nodes do" (pendingWith why)
-    Right () -> do
-      forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
-        let on what = describe (name kind <> " " <> what)
-        -- the RPC asked differs (@getrawmempool@ with or without its
-        -- sequence number), and so does the sign of a block taken back
-        on "asked for its mempool over its RPC" $
-          it
-            ( unwords
-                [ "gives all of it, the transactions asked for with the time it took each, and its word for one it",
-                  "has not, and is asked for the bytes of none that a block confirms while the fetch is on its way"
-                ]
-            )
-            $ withBed kind (overRpc kind)
-        on "told to forget a block of a coinbase alone" $
-          it "publishes no new tip, but the id of the coinbase, and on Bitcoin Core the block disconnected (F3)" $
-            withBed kind (forgets kind)
-      -- the store hears @hashtx@ only from Bitcoin Cash Node: from Bitcoin
-      -- Core it hears @sequence@, whose counter "Haskoin.Store.MirrorNodeSpec"
-      -- checks when a message is lost
-      describe "Bitcoin Cash Node publishes over ZeroMQ" $
-        it "the id of each transaction that it takes and the hash of each new tip, with a counter (F2)" $
-          withBed BitcoinCashNode publishes
+  do
+    forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
+      let on what = describe (name kind <> " " <> what)
+      -- the RPC asked differs (@getrawmempool@ with or without its
+      -- sequence number), and so does the sign of a block taken back
+      on "asked for its mempool over its RPC"
+        $ it
+          ( unwords
+              [ "gives all of it, the transactions asked for with the time it took each, and its word for one it",
+                "has not, and is asked for the bytes of none that a block confirms while the fetch is on its way"
+              ]
+          )
+        $ withNodeBed kind (overRpc kind)
+      on "told to forget a block of a coinbase alone" $
+        it "publishes no new tip, but the id of the coinbase, and on Bitcoin Core the block disconnected (F3)" $
+          withNodeBed kind (forgets kind)
+    -- the store hears @hashtx@ only from Bitcoin Cash Node: from Bitcoin
+    -- Core it hears @sequence@, whose counter "Haskoin.Store.MirrorNodeSpec"
+    -- checks when a message is lost
+    describe "Bitcoin Cash Node publishes over ZeroMQ" $
+      it "the id of each transaction that it takes and the hash of each new tip, with a counter (F2)" $
+        withNodeBed BitcoinCashNode publishes
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -319,7 +316,7 @@ overRpc kind bed = do
         BitcoinCore -> Mirror.BitcoinCore
         BitcoinCashNode -> Mirror.BitcoinCashNode
   submit bed chains
-  link <- linkTo "store" "store" (rpcSocketOf bed.node)
+  link <- linkTo "store" bed.node.rpcSecret bed.node.rpcEndpoint
   got <- readPool link chain
   let named = got.ids
       sequenced = got.sequence
@@ -346,26 +343,26 @@ overRpc kind bed = do
     entry <- rpc bed.node "getmempoolentry" [String (txHashToHex h)]
     field "time" entry `shouldBe` Just (Number (fromIntegral n.time))
   -- nobody listens
-  deaf <- linkTo "store" "store" "/nowhere/rpc.sock"
+  deaf <- linkTo "store" bed.node.rpcSecret (UnixEndpoint "/nowhere/rpc.sock")
   readPool deaf chain `shouldThrow` anyException
   fetchTxs deaf asked `shouldThrow` anyException
   -- the node does not know the account
-  stranger <- linkTo "store" "other" (rpcSocketOf bed.node)
+  stranger <- linkTo "store" "other" bed.node.rpcEndpoint
   readPool stranger chain `shouldThrow` \(RpcFailure why) -> "HTTP 401" `T.isInfixOf` why
   fetchTxs stranger asked `shouldThrow` \(RpcFailure _) -> True
   -- the node lets the account call some methods only: the failure names
   -- what was asked, and what to do
-  narrow <- linkTo "narrow" "store" (rpcSocketOf bed.node)
+  narrow <- linkTo "narrow" bed.node.rpcSecret bed.node.rpcEndpoint
   fetchTxs narrow asked >>= \answers -> length answers `shouldBe` length asked
   readPool narrow chain `shouldThrow` \(RpcFailure why) ->
     all (`T.isInfixOf` why) ["getrawmempool", "HTTP 403", "-rpcwhitelist", "README"]
-  overtaken bed (linkTo "store" "store") mine
+  overtaken bed (linkTo "store" bed.node.rpcSecret) mine
   where
-    linkTo user pass socket =
+    linkTo user pass endpoint =
       newNodeLink
         LinkConfig
           { net = bed.net,
-            rpc = RpcConfig {endpoint = UnixEndpoint socket, credentials = UserPassword user (password pass)},
+            rpc = RpcConfig {endpoint, credentials = UserPassword user (password (T.pack pass))},
             zmq = (UnixEndpoint "/nowhere/zmq.sock", [HashBlock]) :| [],
             rpcWait = 1000000,
             rpcServerTimeout = 30000000,
@@ -382,9 +379,9 @@ overRpc kind bed = do
 -- keep @-txindex@, which does not, so the relay counts the calls that
 -- reach the node. Asked first for transactions of the mempool, it counts
 -- one call for the bytes of each.
-overtaken :: Bed -> (FilePath -> IO NodeLink) -> [TxHash] -> IO ()
-overtaken bed linkTo asked = withRelay (rpcSocketOf bed.node) $ \relay -> do
-  link <- linkTo relay.path
+overtaken :: Bed -> (Endpoint -> IO NodeLink) -> [TxHash] -> IO ()
+overtaken bed linkTo asked = withRelay bed.node.rpcEndpoint $ \relay -> do
+  link <- linkTo (UnixEndpoint relay.path)
   map (isJust . snd) <$> fetchTxs link asked `shouldReturn` map (const True) asked
   readTVarIO relay.raws `shouldReturn` length asked
   atomically (writeTVar relay.raws 0 >> writeTVar relay.open False)
@@ -410,7 +407,7 @@ data Relay = Relay
     raws :: !(TVar Int)
   }
 
-withRelay :: FilePath -> (Relay -> IO a) -> IO a
+withRelay :: Endpoint -> (Relay -> IO a) -> IO a
 withRelay upstream go = withRamDir $ \dir -> do
   open <- newTVarIO True
   held <- newTVarIO 0
@@ -426,8 +423,8 @@ withRelay upstream go = withRamDir $ \dir -> do
       atomically (modifyTVar' relay.held (+ 1))
       atomically (readTVar relay.open >>= check)
       atomically (modifyTVar' relay.held (subtract 1))
-      bracket (Socket.socket AF_UNIX Stream defaultProtocol) close $ \n -> do
-        connect n (SockAddrUnix upstream)
+      bracket (Socket.socket family Stream defaultProtocol) close $ \n -> do
+        connect n address
         -- each way ends when its sender is done, and tells the other end
         concurrently_ (up relay c n B.empty) (pipe n c)
     -- what the client sends, the calls counted in all that it sent so
@@ -441,6 +438,10 @@ withRelay upstream go = withRamDir $ \dir -> do
           atomically (modifyTVar' relay.raws (+ (calls sent' - calls sent)))
           sendAll n b
           up relay c n sent'
+    -- the node's RPC: a port of the loopback interface, or a Unix socket
+    (family, address) = case upstream of
+      UnixEndpoint path -> (AF_UNIX, SockAddrUnix path)
+      TcpEndpoint _ port -> (AF_INET, SockAddrInet (fromIntegral port) (tupleToHostAddress (127, 0, 0, 1)))
     said why = hPutStrLn stderr ("The relay of the node's RPC: " <> why)
     pipe from to = do
       b <- recv from 65536

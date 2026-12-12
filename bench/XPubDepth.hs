@@ -85,6 +85,7 @@ import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, xPubTxCo
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
 import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
+import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import System.Environment (getArgs, getProgName)
@@ -433,8 +434,8 @@ xpubDepthBench args = do
   t1 <- nanos
   printf "chain: %d blocks, %d transactions, made in %.1f s\n" (length blocks) ntx (fromIntegral (t1 - t0) / 1e9 :: Double)
   withSystemTempDirectory "haskoin-store-xpub-depth-" $ \dir ->
-    withContainer (valkey cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net (dir </> "db") (Just (redisURL pod)) quiet 1024
+    newPassword >>= \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
+      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret pod)) quiet 1024
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "xpub-depth: the store has no fleet member") return store.fleet
         -- no web server says that the store is well: the member takes no turn

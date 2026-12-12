@@ -79,6 +79,7 @@ import Haskoin.Store.Histories (allFamilies)
 import Haskoin.Store.Integration.Image (bchnImage, coreImage, podmanReady)
 import Haskoin.Store.Integration.Node (quietNetwork)
 import Haskoin.Store.Integration.Node qualified as Node
+import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Temp (withSocketDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Integration.Wait (holdsWithin)
@@ -681,7 +682,9 @@ waitBest store h = do
 -- | A Valkey of the repository's image, in a pod of its own, for the
 -- examples that give their Redis: its address.
 withValkey :: (String -> IO a) -> IO a
-withValkey act = withContainer redisContainer (act . redisURL)
+withValkey act = do
+  secret <- newPassword
+  withContainer (redisContainer secret) (act . redisURL secret)
 
 -- | A port of 127.0.0.1 bound and not listened on, held for an action: a
 -- connection to it is refused, as to a port that nothing listens on.

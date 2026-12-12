@@ -59,6 +59,7 @@ module Test.Service
     placeOf,
     signalService,
     restartService,
+    crashService,
   )
 where
 
@@ -321,6 +322,19 @@ signalService r sig = readIORef r.current >>= \p -> signalProcess sig p.pid
 restartService :: Running -> IO ()
 restartService r = do
   old <- readIORef r.current
+  stopProcess old
+  new <- launch r.service r.exe r.place
+  writeIORef r.current new
+  awaitReady r new `onFailure` stopProcess new
+
+-- | Kill a service with @SIGKILL@, as a machine that fails does (it flushes
+-- nothing), and start it again with the same arguments, in the same folder
+-- and on the same address, and wait until it is ready.
+crashService :: Running -> IO ()
+crashService r = do
+  old <- readIORef r.current
+  handle (\(_ :: IOException) -> return ()) (signalProcessGroup sigKILL old.pid)
+  -- the process is gone: this waits for its end and clears what is left
   stopProcess old
   new <- launch r.service r.exe r.place
   writeIORef r.current new

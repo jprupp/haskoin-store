@@ -25,10 +25,9 @@
 --   do, and refuses another folder on its database.
 module Haskoin.Store.SharedNodeSpec (spec) where
 
-
 import Control.Concurrent.Async (link, race, wait, withAsync)
-import Control.Concurrent.STM (atomically, check)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
+import Control.Concurrent.STM (atomically, check)
 import Control.Exception (onException)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), object, toJSON, (.=))
@@ -61,16 +60,13 @@ import Haskoin
 import Haskoin.Store (Store (..), StoreConfig (..), withStore)
 import Haskoin.Store.CommandLineSpec (programPath)
 import Haskoin.Store.Data (NodeHealth (..))
-import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Integration.Valkey (redisContainer)
-import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
+import Haskoin.Store.Integration.Spends (folderSpends)
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Wait (holdsWithin)
 import Haskoin.Store.IntegrationSpec (Server, getJSON, listening, storeConfig, webConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Integration.Spends (folderSpends)
 import Haskoin.Store.Node.Locate (Ask (..), Decision (..), SharedFolder (..), locateFiles)
 import Haskoin.Store.Node.Watch
   ( Located (..),
@@ -93,13 +89,13 @@ import Haskoin.Store.Node.Watch
   )
 import Haskoin.Store.Node.Watch qualified as Watch
 import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeHealth (HealthReads (..))
+import Haskoin.Store.Services (Backend (..), Valkey (..), backend, newPassword, nodeOfRunning, nodeService, withValkey)
 import Haskoin.Store.Web (runWebSocket)
-import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
+import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.Directory (listDirectory)
 import System.FilePath (takeDirectory, (</>))
-import Text.Read (readMaybe)
 import System.IO (Handle, hGetLine, hIsEOF, hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
 import System.Process
@@ -114,27 +110,28 @@ import System.Process
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Podman
+import Test.Service (crashService, withService)
+import Text.Read (readMaybe)
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanReady
   -- the files of the two nodes differ: Bitcoin Core's are masked with a
   -- key, and only Bitcoin Cash Node's undo records hold tokens
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     describe ("A store that shares the folder of a running node, on " <> name kind) $
       it "follows blocks and a reorganisation, serves spent outputs of its undo files" $
-        either pendingWith (const (inPlace kind)) usable
+        inPlace kind
   -- what a node writes after a crash, and what the store does with it, is
   -- the same on both
   describe "A store that shares the files of a node killed with SIGKILL, on Bitcoin Core" $
     it "waits while the node is behind, follows it on, and stops for good for a block that it cannot take back" $
-      either pendingWith (const (killed BitcoinCore)) usable
+      killed BitcoinCore
   -- the rules of the folder are the same for both nodes, and the check of
   -- a folder of Bitcoin Cash Node's is that of "Haskoin.Store.StartSpec",
   -- which finds that node's folder by its log
   describe "Where the program reads its blocks, on Bitcoin Core" $
     it "reads the folder given, refuses without one and says what to do, refuses another folder on its database" $
-      either pendingWith (const (commandLine BitcoinCore)) usable
+      commandLine BitcoinCore
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -144,7 +141,8 @@ spec = do
 -------------------------------------------------------------------------------
 
 inPlace :: NodeKind -> IO ()
-inPlace kind = withChain "shared-boot" kind [] [valkey "redis"] $ \p node dir blocks -> do
+inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
+  let node = chain.node
   ensureWallet node
   let net = nodeNetwork kind
   void (varied kind node)
@@ -152,7 +150,7 @@ inPlace kind = withChain "shared-boot" kind [] [valkey "redis"] $ \p node dir bl
   void (generateTo node 8 miner)
   (logger, logged) <- keeping
   let cfg =
-        (storeConfig net logger (dir </> "store") (valkeyURL p "redis") node)
+        (storeConfig net logger (dir </> "store") chain.redisUrl node)
           { follow = Just (followReading blocks node)
           }
   showingLog logged $ served logger cfg $ \store server -> do
@@ -231,7 +229,8 @@ spentInAnswer answer = forM (arrayOf "inputs" answer) $ \input ->
 -------------------------------------------------------------------------------
 
 killed :: NodeKind -> IO ()
-killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node dir blocks -> do
+killed kind = withChain "shared-kill" kind [] $ \chain dir blocks -> do
+  let node = chain.node
   ensureWallet node
   let net = nodeNetwork kind
       -- Bitcoin Core leaves a file of 64 KiB (-fastprune) after about 255
@@ -245,17 +244,18 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node 
   miner <- getNewAddress node
   void (generateTo node 101 miner)
   -- the node says where its log is, and the store finds its blocks
-  -- beside it: inside the container the data directory is in the folder
+  -- beside it: inside a container the data directory is in the folder
   -- of the pod, which this machine sees elsewhere
   info <- rpc node "getrpcinfo" []
-  textField "logpath" info `shouldBe` Just (T.pack (socketFolder </> "chain" </> "regtest" </> "debug.log"))
+  textField "logpath" info `shouldBe` Just (T.pack chain.logPath)
   let ask = Ask net (Just (takeDirectory node.blocks </> "debug.log")) Nothing
   atFirst <- bestOf node
   locateFiles ask atFirst `shouldReturn` Share SharedFolder {blocks = node.blocks, index = node.blocks </> "index"}
   (logger, logged) <- keeping
   let shared =
-        (storeConfig net logger (dir </> "shared") (valkeyURL p "redis-shared") node)
-          {follow = Just (followReading blocks node)}
+        (storeConfig net logger (dir </> "shared") chain.redisUrl node)
+          { follow = Just (followReading blocks node)
+          }
   showingLog logged $ served logger shared $ \store server -> do
     to <- getNewAddress node
     forM_ [1 .. 3 :: Int] $ \_ -> sendTo node to 1000000
@@ -296,7 +296,7 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node 
         String raw -> return raw
         other -> fail ("getblock: " <> show other)
     -- killed, and started again at its flush: it forgot the blocks
-    crash p kind node
+    crash chain
     bestOf node `shouldReturn` flushed
     -- the new instance vouches for none of the places that the flush did
     -- not cover, and for every one that it did
@@ -318,7 +318,7 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node 
     tookBack `shouldBe` []
     -- killed again, at the same flush, and then a chain of its own over
     -- the places of the blocks that it forgot again
-    crash p kind node
+    crash chain
     bestOf node `shouldReturn` flushed
     other <- getNewAddress node
     newHashes <- generateTo node (late + 5) other >>= mapM hashOf
@@ -353,13 +353,11 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared"] $ \p node 
   where
     isRight' = either (const False) (const True)
 
--- | Kill the node of a pod with @SIGKILL@ and start it again, with its
--- wallet.
-crash :: Pod -> NodeKind -> Node -> IO ()
-crash p kind node = do
-  let named = containerName p (nodeContainer kind).name
-  void (podman ["kill", "--signal", "KILL", named])
-  void (podman ["start", named])
+-- | Kill the node with @SIGKILL@ and start it again, with its wallet.
+crash :: Chain -> IO ()
+crash chain = do
+  let node = chain.node
+  chain.kill
   waitRpc node
   -- the wallet of 'ensureWallet', which a node does not load at its
   -- start unless told to
@@ -377,14 +375,16 @@ crash p kind node = do
 -- the tests ('Haskoin.Store.Integration.Node.blocks'). Bitcoin Cash Node
 -- has no such option and starts a new file at 128 MiB, which a test does
 -- not reach.
-sharedNode :: NodeKind -> ContainerSpec
-sharedNode kind =
-  c {command = c.command <> fastprune}
+sharedNode :: String -> NodeKind -> ContainerSpec
+sharedNode secret kind = c {command = c.command <> fastprune kind}
   where
-    c = nodeContainer kind
-    fastprune = case kind of
-      BitcoinCore -> ["-fastprune"]
-      BitcoinCashNode -> []
+    c = nodeContainer secret kind
+
+-- | The option that makes the block files of a node small.
+fastprune :: NodeKind -> [String]
+fastprune = \case
+  BitcoinCore -> ["-fastprune"]
+  BitcoinCashNode -> []
 
 -- | Every block of the node's chain, from block 1 to its best block,
 -- located by the watch after an update. Every block must be found.
@@ -416,11 +416,13 @@ locateAll folder watch hashes = go watch hashes []
   where
     go w [] done = pure (w, reverse done)
     go w (h : hs) done = do
-      (w', answer) <- look w h >>= \case
-        (w1, Left _) -> (.watch) <$> updated folder w1 >>= (`look` h) >>= \case
-          (w2, Left _) -> (.watch) <$> updated folder (deepen w2) >>= (`look` h)
+      (w', answer) <-
+        look w h >>= \case
+          (w1, Left _) ->
+            (.watch) <$> updated folder w1 >>= (`look` h) >>= \case
+              (w2, Left _) -> (.watch) <$> updated folder (deepen w2) >>= (`look` h)
+              found -> pure found
           found -> pure found
-        found -> pure found
       go w' hs (answer : done)
     look w h =
       orFailWith
@@ -467,44 +469,50 @@ commandLine :: NodeKind -> IO ()
 commandLine kind = do
   program <- programPath
   built <- doesFileExist program
+  ran <- backend
   if not built
     then pendingWith ("The program is not built at " <> program)
-    else withChain "shared-locate" kind [] [valkey "redis"] $ \p node dir blocks -> do
-      let net = nodeNetwork kind
-          args folder =
-            [ "--net",
-              net.name,
-              "--dir",
-              dir </> folder,
-              "--node-rpc",
-              node.url,
-              "--node-rpc-socket",
-              rpcSocketOf node,
-              "--redis-url",
-              valkeyURL p "redis",
-              "--noweb"
-            ]
-          says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
-          refused text result@(code, _) = (code `shouldBe` Just (ExitFailure 1)) >> says text result
-      -- a block ends the node's initial download, which a store with an
-      -- empty database waits for ("Haskoin.Store.Prepare")
-      ensureWallet node
-      void (generateTo node 1 =<< getNewAddress node)
-      -- the node is on this machine (a Unix socket), and its log path is
-      -- inside its container: no folder of this machine is at it
-      refusal <- runUntil program (args "refused") (const False)
-      refused "Give the folder with --node-blocks DIR" refusal
-      says "and keeps none of its own" refusal
-      doesDirectoryExist (dir </> "refused" </> net.name </> "db") `shouldReturn` False
-      -- the folder given
-      sharing <- runUntil program (args "shared" <> ["--node-blocks", blocks]) (reads' "in the node's block files in")
-      says ("The store reads the node's block files in " <> blocks) sharing
-      -- a copy of the node's folder, which passes every check of a
-      -- node's folder, is not the folder of the database
-      let copy = dir </> "copy"
-      callProcess "cp" ["-r", blocks, copy]
-      refused ("Name " <> blocks <> " with --node-blocks")
-        =<< runUntil program (args "shared" <> ["--node-blocks", copy]) (const False)
+    else
+      if ran == Processes
+        -- its refusals are those of a node whose log is inside a container, out
+        -- of reach of the store; a plain process of the flake writes its log in
+        -- a folder of this machine, which the store finds
+        then pendingWith "Only a node in a container has a log that the store cannot reach: the test runs on Podman"
+        else withChain "shared-locate" kind [] $ \chain dir blocks -> do
+          let node = chain.node
+              net = nodeNetwork kind
+              args folder =
+                [ "--net",
+                  net.name,
+                  "--dir",
+                  dir </> folder,
+                  "--node-rpc",
+                  node.url,
+                  "--redis-url",
+                  chain.redisUrl,
+                  "--noweb"
+                ]
+              says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
+              refused text result@(code, _) = (code `shouldBe` Just (ExitFailure 1)) >> says text result
+          -- a block ends the node's initial download, which a store with an
+          -- empty database waits for ("Haskoin.Store.Prepare")
+          ensureWallet node
+          void (generateTo node 1 =<< getNewAddress node)
+          -- the node is on this machine (a Unix socket), and its log path is
+          -- inside its container: no folder of this machine is at it
+          refusal <- runUntil program (args "refused") (const False)
+          refused "Give the folder with --node-blocks DIR" refusal
+          says "and keeps none of its own" refusal
+          doesDirectoryExist (dir </> "refused" </> net.name </> "db") `shouldReturn` False
+          -- the folder given
+          sharing <- runUntil program (args "shared" <> ["--node-blocks", blocks]) (reads' "in the node's block files in")
+          says ("The store reads the node's block files in " <> blocks) sharing
+          -- a copy of the node's folder, which passes every check of a
+          -- node's folder, is not the folder of the database
+          let copy = dir </> "copy"
+          callProcess "cp" ["-r", blocks, copy]
+          refused ("Name " <> blocks <> " with --node-blocks")
+            =<< runUntil program (args "shared" <> ["--node-blocks", copy]) (const False)
   where
     -- the line of the database that writes the mode
     reads' text line = "The database " `isInfixOf` line && text `isInfixOf` line
@@ -540,19 +548,50 @@ runUntil program args done = do
 -- Helpers
 -------------------------------------------------------------------------------
 
--- | A pod of a node of small block files ('sharedNode'), with options
--- more, and other containers; the action is given a folder for the test
+-- | A node of small block files ('sharedNode') with options more, and a
+-- Valkey, on the services of the suite in whichever way they run
+-- ("Haskoin.Store.Services"); the action is given a folder for the test
 -- and the node's blocks folder as an absolute path, as the program
 -- records it.
-withChain ::
-  String -> NodeKind -> [String] -> [ContainerSpec] -> (Pod -> Node -> FilePath -> FilePath -> IO a) -> IO a
-withChain named kind extra others go = withRamDir $ \dir -> do
-  let c = sharedNode kind
-  withPod (nodePod named (c {command = c.command <> extra} : others)) $ \p -> do
-    node <- nodeOf kind p
-    waitRpc node
-    blocks <- canonicalizePath node.blocks
-    go p node dir blocks
+withChain :: String -> NodeKind -> [String] -> (Chain -> FilePath -> FilePath -> IO a) -> IO a
+withChain named kind extra go = withRamDir $ \dir -> withValkey $ \redis -> do
+  secret <- newPassword
+  let enter chain = do
+        waitRpc chain.node
+        blocks <- canonicalizePath chain.node.blocks
+        go chain dir blocks
+  backend >>= \case
+    Containers -> do
+      let c = sharedNode secret kind
+      withPod (nodePod named [c {command = c.command <> extra}]) $ \p -> do
+        node <- nodeOf kind secret p
+        let container = containerName p c.name
+        enter
+          Chain
+            { node,
+              redisUrl = redis.url,
+              logPath = socketFolder </> "chain" </> "regtest" </> "debug.log",
+              kill = void (podman ["kill", "--signal", "KILL", container]) >> void (podman ["start", container])
+            }
+    Processes -> withService (nodeService kind secret (fastprune kind <> extra)) $ \running -> do
+      let node = nodeOfRunning kind secret running
+      enter
+        Chain
+          { node,
+            redisUrl = redis.url,
+            logPath = takeDirectory node.blocks </> "debug.log",
+            kill = crashService running
+          }
+
+-- | What a test of the node's files is given: the node, the Valkey, where
+-- the node says its log is, and how to kill the node with @SIGKILL@ and
+-- start it again with its data.
+data Chain = Chain
+  { node :: Node,
+    redisUrl :: String,
+    logPath :: FilePath,
+    kill :: IO ()
+  }
 
 -- | A store with its web server, while an action runs.
 served :: Logger -> StoreConfig -> (Store -> Server -> IO a) -> IO a
@@ -644,22 +683,6 @@ arrayOf :: Text -> Value -> [Value]
 arrayOf key v = case field key v of
   Just (Array xs) -> toList xs
   _ -> []
-
--- | A Valkey of the pod under a name of its own: 'redisContainer' on
--- another socket.
-valkey :: String -> ContainerSpec
-valkey name =
-  redisContainer
-    { name,
-      command = [if arg == socketInside "redis" then socketInside name else arg | arg <- redisContainer.command],
-      endpoints = [Native name]
-    }
-
--- | The URL of a Valkey of the pod, as the store reads it.
-valkeyURL :: Pod -> String -> String
-valkeyURL p name = case address p name of
-  UnixSocket path -> "unix:" <> path
-  TcpPort host port -> "redis://" <> host <> ":" <> show port
 
 -- | A chain with coinbases that mature, payments within a block and
 -- across blocks, a branch that the node leaves, and tokens on Bitcoin

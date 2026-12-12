@@ -307,6 +307,7 @@ library integration
       Haskoin.Store.Integration.Image
       Haskoin.Store.Integration.Node
       Haskoin.Store.Integration.NodeFilesWriter
+      Haskoin.Store.Integration.Secret
       Haskoin.Store.Integration.Spends
       Haskoin.Store.Integration.Temp
       Haskoin.Store.Integration.Valkey

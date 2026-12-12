@@ -111,6 +111,9 @@ let
       --match "/Haskoin.Store.Fleet.Atomic/" \
       --match "/Haskoin.Store.Fleet.Cache/" \
       --match "/Haskoin.Store.Mempool/" \
+      --match "/Haskoin.Store.MirrorNode/" \
+      --match "/Haskoin.Store.NodeAxioms/" \
+      --match "/Haskoin.Store.SharedNode/" \
       --seed 1 | tee "$out"
   '';
 in

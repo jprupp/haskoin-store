@@ -32,16 +32,19 @@ module Haskoin.Store.Services
     withValkey,
     nodeService,
     nodeOfRunning,
+    newPassword,
   )
 where
 
 import Control.Exception (evaluate)
 import Control.Monad (void)
 import Data.List (find, isInfixOf)
+import Data.Text qualified as T
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
 import Haskoin.Store.Integration.Image (podmanReady, testImages)
 import Haskoin.Store.Integration.Node (Node (..), NodeKind (..), nodeFlags)
+import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
@@ -99,7 +102,8 @@ backendAnswer = unsafePerformIO $ do
 -- | A Valkey as the tests use it, whichever way it runs: the URL that the
 -- store reads, and what to do to it.
 data Valkey = Valkey
-  { -- | @unix:PATH@, the Unix socket of the Valkey
+  { -- | @unix:\/\/:PASSWORD\@PATH@, the Unix socket of the Valkey with
+    -- its password, made for this Valkey alone; never to be shown
     url :: String,
     -- | stop it where it is, so that it answers nothing (@SIGSTOP@)
     freeze :: IO (),
@@ -110,28 +114,30 @@ data Valkey = Valkey
   }
 
 -- | A Valkey for the action, on a Unix socket in both ways, which is
--- stopped afterwards.
+-- stopped afterwards. It wants a password, made at random for it.
 withValkey :: (Valkey -> IO a) -> IO a
 withValkey go =
   backend >>= \case
-    Processes -> withService valkeyService $ \r ->
-      go
-        Valkey
-          { url = redisURLOf r,
-            freeze = signalService r sigSTOP,
-            thaw = signalService r sigCONT,
-            kill = signalService r sigKILL
-          }
-    Containers -> withContainer redisContainer $ \p ->
-      let signal :: String -> IO ()
-          signal sig = void (podman ["kill", "--signal", sig, containerName p redisContainer.name])
-       in go
-            Valkey
-              { url = redisURL p,
-                freeze = signal "STOP",
-                thaw = signal "CONT",
-                kill = signal "KILL"
-              }
+    Processes ->
+      newPassword >>= \secret -> withService (valkeyService secret) $ \r ->
+        go
+          Valkey
+            { url = redisURLOf secret r,
+              freeze = signalService r sigSTOP,
+              thaw = signalService r sigCONT,
+              kill = signalService r sigKILL
+            }
+    Containers ->
+      newPassword >>= \secret -> withContainer (redisContainer secret) $ \p ->
+        let signal :: String -> IO ()
+            signal sig = void (podman ["kill", "--signal", sig, containerName p (redisContainer secret).name])
+         in go
+              Valkey
+                { url = redisURL secret p,
+                  freeze = signal "STOP",
+                  thaw = signal "CONT",
+                  kill = signal "KILL"
+                }
 
 -- | The variables that hold the full path of each program, with the
 -- program: for the flake and its documentation to name them.
@@ -152,8 +158,8 @@ pinned name = case find (\(n, _, _, _) -> n == name) testImages of
 -- | Valkey on a Unix socket of its folder, and on no port, with nothing
 -- saved to disk and at most 128 MiB of data. It says that it is ready on its
 -- own output once it listens on the socket.
-valkeyService :: Service
-valkeyService =
+valkeyService :: String -> Service
+valkeyService secret =
   Service
     { name = "Valkey",
       variable = "HASKOIN_TEST_VALKEY",
@@ -161,7 +167,9 @@ valkeyService =
       listen = ListenOnSocket "redis",
       arguments = \place -> case place.listening of
         UnixSocket path ->
-          [ "--port",
+          [ "--requirepass",
+            secret,
+            "--port",
             "0",
             "--unixsocket",
             path,
@@ -181,10 +189,11 @@ valkeyService =
       portTaken = const False
     }
 
--- | The URL of a running Valkey, as the store reads it: @unix:PATH@.
-redisURLOf :: Running -> String
-redisURLOf r = case (placeOf r).listening of
-  UnixSocket path -> "unix:" <> path
+-- | The URL of a running Valkey, as the store reads it:
+-- @unix:\/\/:PASSWORD\@PATH@.
+redisURLOf :: String -> Running -> String
+redisURLOf secret r = case (placeOf r).listening of
+  UnixSocket path -> "unix://:" <> secret <> "@" <> path
   TcpPort port -> error ("Valkey listens on the port " <> show port <> ", not on a socket")
 
 -- | A regtest node, with its data in its folder, and the options of
@@ -197,8 +206,8 @@ redisURLOf r = case (placeOf r).listening of
 -- Both nodes say @Done loading@ when their RPC server is up, which is
 -- the sign that the node is ready; both end with "Unable to bind any endpoint
 -- for RPC server" when the port is taken.
-nodeService :: NodeKind -> [String] -> Service
-nodeService kind extra =
+nodeService :: NodeKind -> String -> [String] -> Service
+nodeService kind secret extra =
   Service
     { name = case kind of
         BitcoinCore -> "Bitcoin Core node"
@@ -224,7 +233,7 @@ nodeService kind extra =
             "-rpcallowip=127.0.0.1",
             "-rpcport=" <> show port
           ]
-            <> nodeFlags kind (place.socketPath "zmq")
+            <> nodeFlags kind secret (place.socketPath "zmq")
             <> extra
         UnixSocket _ -> error "A node is started on a port of the loopback interface",
       ready = ReadyOnLine "Done loading",
@@ -233,19 +242,20 @@ nodeService kind extra =
 
 -- | The node of a running 'nodeService', as the tests and the store reach
 -- it.
-nodeOfRunning :: NodeKind -> Running -> Node
-nodeOfRunning kind r = case place.listening of
+nodeOfRunning :: NodeKind -> String -> Running -> Node
+nodeOfRunning kind secret r = case place.listening of
   TcpPort port ->
     let endpoint = TcpEndpoint "127.0.0.1" port
         zmqSocket = place.socketPath "zmq"
      in Node
           { kind,
-            url = "http://store:store@localhost/",
+            url = "http://store:" <> secret <> "@127.0.0.1:" <> show port <> "/",
+            rpcSecret = secret,
             rpcEndpoint = endpoint,
             rpcConfig =
               RpcConfig
                 { endpoint,
-                  credentials = UserPassword "store" (password "store")
+                  credentials = UserPassword "store" (password (T.pack secret))
                 },
             zmq = "ipc://" <> zmqSocket,
             zmqSocket,

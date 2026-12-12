@@ -16,12 +16,14 @@
 -- test follows the node by its RPC, its ZeroMQ messages and its block
 -- files, as it follows a node in production.
 --
--- The node runs in a container of podman-test ("Test.Podman"), whose bridge
--- joins its RPC port to a Unix socket of its pod: the tests and the store
--- call the RPC through it, with the client of haskoin-core
--- ("Haskoin.Bitcoind.Rpc"). Neither node listens on a socket itself for
--- its RPC. No node of the tests takes part in the peer-to-peer network
--- ('quietNetwork').
+-- The node runs in a container of podman-test ("Test.Podman"), which
+-- publishes its RPC port on a port of 127.0.0.1 that Podman picks: the tests
+-- and the store call the RPC there, with the client of haskoin-core
+-- ("Haskoin.Bitcoind.Rpc"). Neither node listens on a Unix socket itself for
+-- its RPC. A loopback port can be reached by the other users of the machine,
+-- so every node is given a password of its own, made at random by the test
+-- ('Haskoin.Store.Integration.Secret.newPassword'), for the user of the tests and for the store alike. No
+-- node of the tests takes part in the peer-to-peer network ('quietNetwork').
 --
 -- Only RPC calls that both nodes have are used. Bitcoin Cash Node has no
 -- @generateblock@, so the reorganisation test is built on coinbase maturity
@@ -36,7 +38,6 @@ module Haskoin.Store.Integration.Node
     nodePod,
     nodeOf,
     nodeAt,
-    rpcSocketOf,
     followOf,
     followReading,
     followHearing,
@@ -64,19 +65,20 @@ module Haskoin.Store.Integration.Node
   )
 where
 
-import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, throwIO)
 import Control.Monad (void)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString.Char8 qualified as C8
 import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (listToMaybe)
+import Data.Serialize (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Haskoin (Network, bchRegTest, btcRegTest)
+import Haskoin (Network, bchRegTest, btcRegTest, encodeHex, hmac256)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Endpoint qualified as Bitcoind
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), call, describeRpcError, password, rawMethod)
@@ -113,11 +115,14 @@ data NodeKind = BitcoinCore | BitcoinCashNode
 data Node = Node
   { kind :: !NodeKind,
     -- | URL of the JSON-RPC interface, with the user and password of the
-    -- store ('storeAccess'); its host is not used, since every request
-    -- goes through 'rpcEndpoint'
+    -- store ('storeAccess'), as the store is given it
     url :: !String,
-    -- | where the JSON-RPC interface listens: a Unix socket (the bridge of
-    -- a container) or a port of the loopback interface (a plain process)
+    -- | the password of the node's RPC users, made for this node
+    -- ('Haskoin.Store.Integration.Secret.newPassword')
+    rpcSecret :: !String,
+    -- | where the JSON-RPC interface listens: a port of the loopback
+    -- interface (published by the pod of a container, or the port of a
+    -- plain process)
     rpcEndpoint :: !Bitcoind.Endpoint,
     -- | the RPC of the node as the store reaches it: 'url' and 'rpcEndpoint'
     rpcConfig :: !RpcConfig,
@@ -134,40 +139,34 @@ data Node = Node
   }
 
 -- | The node of a pod that runs 'nodeContainer'.
-nodeOf :: NodeKind -> Pod -> IO Node
+nodeOf :: NodeKind -> String -> Pod -> IO Node
 nodeOf = nodeAt 0
 
--- | Node number @i@ of a pod that runs 'nodeContainerAt' for it.
-nodeAt :: Int -> NodeKind -> Pod -> IO Node
-nodeAt i kind p = do
-  rpcSocket <- socketOf ("rpc" <> suffix i)
-  zmqSocket <- socketOf ("zmq" <> suffix i)
+-- | Node number @i@ of a pod that runs 'nodeContainerAt' for it, with the
+-- password that it was given.
+nodeAt :: Int -> NodeKind -> String -> Pod -> IO Node
+nodeAt i kind secret p = do
+  zmqSocket <- case address p ("zmq" <> suffix i) of
+    UnixSocket path -> return path
+    a -> fail ("The endpoint zmq of the node is not a socket: " <> show a)
+  (endpoint, host, port) <- case address p ("rpc" <> suffix i) of
+    TcpPort h n -> return (TcpEndpoint h n, h, n)
+    a -> fail ("The endpoint rpc of the node is not a port: " <> show a)
   return
     Node
       { kind,
-        url = "http://store:store@localhost/",
-        rpcEndpoint = UnixEndpoint rpcSocket,
+        url = "http://store:" <> secret <> "@" <> host <> ":" <> show port <> "/",
+        rpcSecret = secret,
+        rpcEndpoint = endpoint,
         rpcConfig =
           RpcConfig
-            { endpoint = UnixEndpoint rpcSocket,
-              credentials = UserPassword "store" (password "store")
+            { endpoint,
+              credentials = UserPassword "store" (password (T.pack secret))
             },
         zmq = "ipc://" <> zmqSocket,
         zmqSocket,
-        blocks = takeDirectory rpcSocket </> dataFolder i </> "regtest" </> "blocks"
+        blocks = takeDirectory zmqSocket </> dataFolder i </> "regtest" </> "blocks"
       }
-  where
-    socketOf e = case address p e of
-      UnixSocket path -> return path
-      a -> fail ("The endpoint " <> e <> " of the node is not a socket: " <> show a)
-
--- | The Unix socket of the RPC of a node of a container, for the tests
--- that put something between the store and the node. A node that is a
--- plain process listens on a port: asking it is an error.
-rpcSocketOf :: Node -> FilePath
-rpcSocketOf n = case n.rpcEndpoint of
-  UnixEndpoint path -> path
-  e -> error ("The RPC of this node is not on a Unix socket: " <> show e)
 
 -- | The node as a store follows it ('Haskoin.Store.FollowNode'): its RPC,
 -- its socket of ZeroMQ given, so that the store asks the node nothing of
@@ -220,7 +219,7 @@ thawNode p i kind = signalNode p i kind "CONT"
 
 signalNode :: Pod -> Int -> NodeKind -> String -> IO ()
 signalNode p i kind sig =
-  void $ podman ["kill", "--signal", sig, containerName p (nodeContainerAt i kind).name]
+  void $ podman ["kill", "--signal", sig, containerName p (nodeContainerAt i "" kind).name]
 
 -- | What sets the names of node number @i@ apart: nothing for the first, so
 -- that the names of a pod of one node stay as they were.
@@ -251,19 +250,20 @@ dataFolder i = "chain" <> suffix i
 -- read the block files, which the node writes readable by their owner
 -- alone. A container of a pod cannot be given @--userns=keep-id@, which
 -- would map the image's user to the tests' user.
--- Its RPC port is bridged to the socket @rpc@ of its pod: neither node
--- listens on a Unix socket for it. It publishes over ZeroMQ on the socket
+-- Its RPC port is published on a port of 127.0.0.1 (the endpoint @rpc@ of its
+-- pod): neither node listens on a Unix socket for it. It is given the
+-- password (the first argument). It publishes over ZeroMQ on the socket
 -- @zmq@ of its pod, which it makes itself. It has no peers and asks the
 -- router for no port ('quietNetwork').
-nodeContainer :: NodeKind -> ContainerSpec
+nodeContainer :: String -> NodeKind -> ContainerSpec
 nodeContainer = nodeContainerAt 0
 
 -- | Node number @i@ of a pod of several nodes, as 'nodeContainer' is the
 -- first: the containers of a pod share its network, so each listens on an
 -- RPC port of its own, ten above that of the one before, with the
 -- endpoint @rpcI@ (no number for the first).
-nodeContainerAt :: Int -> NodeKind -> ContainerSpec
-nodeContainerAt i kind =
+nodeContainerAt :: Int -> String -> NodeKind -> ContainerSpec
+nodeContainerAt i secret kind =
   ( container
       ( ( case kind of
             BitcoinCore -> "bitcoin-core"
@@ -291,9 +291,9 @@ nodeContainerAt i kind =
           "-rpcallowip=0.0.0.0/0",
           "-rpcport=" <> show rpcPort
         ]
-          <> nodeFlags kind (socketInside ("zmq" <> suffix i)),
+          <> nodeFlags kind secret (socketInside ("zmq" <> suffix i)),
       endpoints =
-        [ Bridged ("rpc" <> suffix i) rpcPort,
+        [ Published ("rpc" <> suffix i) rpcPort,
           Native ("zmq" <> suffix i)
         ]
     }
@@ -307,10 +307,10 @@ nodeContainerAt i kind =
 -- that keep it off the networks of the machine ('quietNetwork'). A node of
 -- a container and a plain process are given the same ones, with their own
 -- @-datadir@, @-rpcbind@ and @-rpcport@.
-nodeFlags :: NodeKind -> FilePath -> [String]
-nodeFlags kind zmqSocket =
+nodeFlags :: NodeKind -> String -> FilePath -> [String]
+nodeFlags kind secret zmqSocket =
   [ "-rpcuser=test",
-    "-rpcpassword=test",
+    "-rpcpassword=" <> secret,
     "-txindex=1",
     "-fallbackfee=0.0002",
     "-dbcache=16",
@@ -330,7 +330,7 @@ nodeFlags kind zmqSocket =
     "-zmqpubhashblock=" <> zmqAddress
   ]
     <> map ('-' :) (quietNetwork kind)
-    <> storeAccess kind
+    <> storeAccess kind secret
     <> case kind of
       -- releases of Bitcoin Cash Node stop serving RPC some months
       -- after they come out unless told not to; the transaction of
@@ -385,11 +385,11 @@ quietNetwork kind =
 --   test of what the store says of a method that the node refuses
 --   ("Haskoin.Store.NodeAxiomsSpec").
 --
--- Both have the password @store@, given as a salt and its HMAC-SHA256
+-- Both have the password of the node, given as a salt and its HMAC-SHA256
 -- (@-rpcauth@, as @share\/rpcauth\/rpcauth.py@ of Bitcoin Core makes it),
 -- and @-rpcwhitelistdefault=0@ leaves @test@ unrestricted.
-storeAccess :: NodeKind -> [String]
-storeAccess kind =
+storeAccess :: NodeKind -> String -> [String]
+storeAccess kind secret =
   [ "-rpcauth=store:" <> storeAuth,
     "-rpcauth=narrow:" <> storeAuth,
     "-rpcwhitelist=store:" <> commas (followMethods chain),
@@ -401,10 +401,10 @@ storeAccess kind =
     chain = case kind of
       BitcoinCore -> Rpc.BitcoinCore
       BitcoinCashNode -> Rpc.BitcoinCashNode
-    -- the salt, and the HMAC-SHA256 of the password under it
-    storeAuth =
-      "5ce1e5a1c0ffee5a1d0ddba11ca5cade$\
-      \a06f97961bc5fc44b62ee4dfb78ed941734aec00f548c4c8ac5ff7f949eeeeef"
+    -- the salt, and the HMAC-SHA256 of the password under it; the salt
+    -- need not be secret
+    storeAuth = salt <> "$" <> T.unpack (encodeHex (encode (hmac256 (C8.pack salt) (C8.pack secret))))
+    salt = "5ce1e5a1c0ffee5a1d0ddba11ca5cade"
 
 -- | Error returned by a node.
 data RpcError = RpcError !Text !Value
@@ -415,29 +415,15 @@ instance Exception RpcError
 -- | Call a method of the node, as the user of the tests, and return its
 -- result. The error that the node gives is t'RpcError', with its code and
 -- message as the node wrote them; any other failure of the call fails.
---
--- The node's socket is a relay of @socat@ (podman-test's bridge), with
--- room for five connections that it has not taken yet. A connection that
--- finds it full fails at once (@EAGAIN@: the client's sockets do not
--- wait), with nothing sent; it is made again, every 10 ms for a second at
--- most, as a socket that waits would wait. The tests send transactions
--- four at a time while the store's mirror fetches in four parts.
 rpc :: Node -> Text -> [Value] -> IO Value
-rpc node method params = go (100 :: Int)
+rpc node method params = call testUser (rawMethod method params) >>= answer
   where
-    go n =
-      call testUser (rawMethod method params) >>= \case
-        Left (Rpc.RpcCannotConnect why)
-          | n > 0,
-            "Resource temporarily unavailable" `T.isInfixOf` why ->
-              threadDelay 10000 >> go (n - 1)
-        r -> answer r
     answer = \case
       Right x -> return x
       Left (Rpc.RpcNodeError c m) -> throwIO (RpcError method (object ["code" .= c, "message" .= m]))
       Left (Rpc.RpcWarmingUp c m) -> throwIO (RpcError method (object ["code" .= c, "message" .= m]))
       Left e -> fail (T.unpack (method <> ": " <> describeRpcError e))
-    testUser = RpcConfig {endpoint = node.rpcEndpoint, credentials = UserPassword "test" (password "test")}
+    testUser = RpcConfig {endpoint = node.rpcEndpoint, credentials = UserPassword "test" (password (T.pack node.rpcSecret))}
 
 -- | A pod of nodes and other containers, such as a Valkey, that is given
 -- to the tests once the sockets of the other containers accept
@@ -446,10 +432,10 @@ rpc node method params = go (100 :: Int)
 -- bound its RPC, its peer-to-peer port and its ZeroMQ sockets.
 --
 -- The readiness of 'Test.Podman.pod' would wait for each endpoint of a
--- node too, and the RPC and the peer-to-peer port, which a bridge joins
--- to sockets of the pod, are tried from inside the pod with a
--- @podman exec@ at each look, and a @podman ps@ after each look that
--- fails. Podman takes one such command at a time for all the tests of a
+-- node too, and a published port accepts connections from the host before
+-- the node listens on it (and then resets them), so it proves nothing; a
+-- look at the log is a @podman logs@ at each look, and a @podman ps@ after
+-- each look that fails. Podman takes one such command at a time for all the tests of a
 -- run: with twenty processes, each took a second or two, and the start
 -- of a pod ten to twenty. A node that stops at once is then seen when
 -- 'waitRpc' gives up, with the logs of the pod, and not at once.
@@ -463,12 +449,12 @@ nodePod name cs =
     -- a node has the endpoint of its RPC, whatever its number
     isNode c = any rpcEndpoint c.endpoints
     rpcEndpoint = \case
-      Bridged n _ -> take 3 n == "rpc"
+      Published n _ -> take 3 n == "rpc"
       _ -> False
 
--- | Wait until the node answers RPC calls, for up to 90 seconds. Nothing
--- signals that a node in a container has bound its RPC, so the call is
--- tried again and again ('pollWithin').
+-- | Wait until the node answers RPC calls, for up to 90 seconds. A published
+-- port accepts before the node listens, then resets: the call is tried
+-- again and again ('pollWithin'), a refusal or a reset as any other failure.
 waitRpc :: Node -> IO ()
 waitRpc node =
   pollWithin 90 (either (const Nothing) Just) ask >>= \case

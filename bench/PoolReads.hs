@@ -57,6 +57,7 @@ import Haskoin.Store.Fleet.Pool.Write
     writeAll,
   )
 import Haskoin.Store.Fleet.Redis (fleetKeys, newPin, poolFolds, poolRead)
+import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Startup (redisConnectInfo)
 import System.Random (mkStdGen, uniformByteString, uniformR)
@@ -72,8 +73,9 @@ poolReadsBench args = do
   -- the container of the tests may hold 256 MiB, and the pool takes more;
   -- within that limit the kernel takes the rest from swap, and kills the
   -- server when swap is full
-  withContainer redisContainer {memory = Just "2g"} $ \p -> do
-    conn <- R.checkedConnect (either error id (redisConnectInfo (redisURL p)))
+  secret <- newPassword
+  withContainer (redisContainer secret) {memory = Just "2g"} $ \p -> do
+    conn <- R.checkedConnect (either error id (redisConnectInfo (redisURL secret p)))
     let prefix = "bench:"
         n = poolNames prefix
         keys = fleetKeys prefix 32

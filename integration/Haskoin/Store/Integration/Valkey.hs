@@ -12,7 +12,8 @@
 --
 -- It listens on a Unix socket of its pod and on no port, so tests that run
 -- at once each reach their own, and the store reaches it as @unix:PATH@
--- ('Haskoin.Store.Startup.redisConnectInfo').
+-- ('Haskoin.Store.Startup.redisConnectInfo'), with the password of the
+-- server.
 module Haskoin.Store.Integration.Valkey
   ( redisContainer,
     redisURL,
@@ -24,13 +25,17 @@ import Test.Podman (Address (..), ContainerSpec (..), Endpoint (..), Pod, addres
 
 -- | Valkey, from its image and as its user, on the socket @redis@ of its
 -- pod (whose folder is open to every user), open to every user so that
--- the tests can reach it from outside the container, with nothing saved
+-- the tests can reach it from outside the container, but only with the
+-- password given (the first argument, from
+-- 'Haskoin.Store.Integration.Secret.newPassword'), with nothing saved
 -- to disk, at most 128 MiB of data and 256 MiB of memory.
-redisContainer :: ContainerSpec
-redisContainer =
+redisContainer :: String -> ContainerSpec
+redisContainer secret =
   (container "redis" valkeyImage)
     { command =
-        [ "--port",
+        [ "--requirepass",
+          secret,
+          "--port",
           "0",
           "--unixsocket",
           socketInside "redis",
@@ -47,8 +52,9 @@ redisContainer =
       endpoints = [Native "redis"]
     }
 
--- | The URL of the Valkey of a pod, as the store reads it: @unix:PATH@.
-redisURL :: Pod -> String
-redisURL p = case address p "redis" of
-  UnixSocket path -> "unix:" <> path
-  TcpPort host port -> "redis://" <> host <> ":" <> show port
+-- | The URL of the Valkey of a pod that was given the password, as the store
+-- reads it: @unix:\/\/:PASSWORD\@PATH@.
+redisURL :: String -> Pod -> String
+redisURL secret p = case address p "redis" of
+  UnixSocket path -> "unix://:" <> secret <> "@" <> path
+  TcpPort host port -> "redis://:" <> secret <> "@" <> host <> ":" <> show port
