@@ -106,16 +106,19 @@ module Haskoin.Store.Fleet.Pool.Layout
 where
 
 import Control.Monad (replicateM)
-import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.ByteString.Builder.Extra qualified as BB
 import Data.ByteString.Char8 qualified as C
+import Data.ByteString.Lazy qualified as BL
+import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Serialize
   ( Get,
     Put,
+    execPut,
     getByteString,
     getWord16be,
     getWord32be,
@@ -127,12 +130,9 @@ import Data.Serialize
     putWord64be,
     putWord8,
     remaining,
-    execPut,
     runGet,
     runPut,
   )
-import Data.ByteString.Builder.Extra qualified as BB
-import Data.ByteString.Lazy qualified as BL
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..), addReceived)
@@ -165,7 +165,9 @@ data Names = Names
     -- | every transaction, ordered by its id, scores all zero
     ids :: !ByteString,
     -- | the addresses with a posting: a set that only grows between two
-    -- blocks, and that the clean-up trims
+    -- blocks, and that the clean-up trims. A reader of an extended key asks
+    -- it first, for all its addresses at once: one that is not a member
+    -- has no posting at any version, and is read no further.
     addrs :: !ByteString,
     -- | each transaction that died, by the version at which it last did:
     -- what the clean-up looks at

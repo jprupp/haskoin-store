@@ -22,7 +22,10 @@
 -- version of the read, and the version at which the tip of the read began
 -- (pool:tips); or those two versions, separated by a space ('' if there is
 -- no change at or below the read), how many postings it has, and the
--- postings.
+-- postings. Addresses are asked first of pool:addrs, the set of those with
+-- a posting at any version, many at a time: one that is not in it has no
+-- change and no posting, and is answered '' and '0' without a read of
+-- either.
 --
 -- 'remember', which takes no state: for each four arguments, a field of
 -- pool:changed, the two versions that 'sums' gave, a field of pool:memo
@@ -104,29 +107,48 @@ if what == 'sums' then
   if kind == 'c' then
     zkey = k.cat
   end
+  -- the addresses that no posting was ever put for, by their place in
+  -- ARGV (a call takes few arguments: at most 4,000 at a time)
+  local absent = {}
+  if kind == 'a' then
+    local step = 4000
+    for from = 9, #ARGV, step do
+      local members = redis.call('SMISMEMBER', k.addrs, unpack(ARGV, from, math.min(from + step - 1, #ARGV)))
+      for j, m in ipairs(members) do
+        if m == 0 then
+          absent[from + j - 1] = true
+        end
+      end
+    end
+  end
   for i = 9, #ARGV do
     local key = ARGV[i]
-    -- the fold is the same at every version of one tip from the last
-    -- change on: a transaction dies unmarked only where a tip begins
-    local last = redis.call('HGET', k.changed, kind .. key)
-    if last and tonumber(last) <= v then
-      last = last .. ' ' .. start
+    if absent[i] then
+      answer[#answer + 1] = ''
+      answer[#answer + 1] = '0'
     else
-      last = ''
-    end
-    local kept = false
-    if fold ~= '' and last ~= '' then
-      kept = redis.call('HGET', k.memo, fold .. kind .. key)
-    end
-    if kept and string.sub(kept, 1, #last + 1) == last .. ' ' then
-      answer[#answer + 1] = '='
-      answer[#answer + 1] = string.sub(kept, #last + 2)
-    else
-      local found = pool.postings(k, zkey, key, v, tsize)
-      answer[#answer + 1] = last
-      answer[#answer + 1] = tostring(#found)
-      for _, m in ipairs(found) do
-        answer[#answer + 1] = m
+      -- the fold is the same at every version of one tip from the last
+      -- change on: a transaction dies unmarked only where a tip begins
+      local last = redis.call('HGET', k.changed, kind .. key)
+      if last and tonumber(last) <= v then
+        last = last .. ' ' .. start
+      else
+        last = ''
+      end
+      local kept = false
+      if fold ~= '' and last ~= '' then
+        kept = redis.call('HGET', k.memo, fold .. kind .. key)
+      end
+      if kept and string.sub(kept, 1, #last + 1) == last .. ' ' then
+        answer[#answer + 1] = '='
+        answer[#answer + 1] = string.sub(kept, #last + 2)
+      else
+        local found = pool.postings(k, zkey, key, v, tsize)
+        answer[#answer + 1] = last
+        answer[#answer + 1] = tostring(#found)
+        for _, m in ipairs(found) do
+          answer[#answer + 1] = m
+        end
       end
     end
   end

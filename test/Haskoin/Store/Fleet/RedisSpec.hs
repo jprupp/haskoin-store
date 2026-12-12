@@ -28,47 +28,46 @@ import Control.Applicative ((<|>))
 import Control.Concurrent.Async (Async, async, poll, wait, waitCatch)
 import Control.Exception (catch, finally, try)
 import Control.Monad (foldM_, forM, forM_, mfilter, unless, void)
+import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Either (isLeft)
 import Data.Containers.ListUtils (nubOrd)
+import Data.Either (isLeft)
+import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (permutations, sort, sortOn)
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Ord (Down (..))
-import Data.Serialize (Serialize, decode, encode)
+import Data.Serialize (Serialize, decode, encode, putWord64be, runPut)
 import Data.Set qualified as Set
-import Data.Functor ((<&>))
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
+import Haskoin (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
+import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..))
 import Haskoin.Store.Fleet (Held (..), Time)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
-import Haskoin (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
 import Haskoin.Store.Fleet.Lease (releaseLease)
 import Haskoin.Store.Fleet.Member (changeOfWay)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Layout (Names (..), alive, poolNames, readLife, readRecord)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
-import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..))
-import Data.Bits (complement)
-import Data.Serialize (putWord64be, runPut)
-import Haskoin.Store.Fleet.Proofs (writeProofSet)
 import Haskoin.Store.Fleet.Pool.Write qualified as W
 import Haskoin.Store.Fleet.PoolSums qualified as P
+import Haskoin.Store.Fleet.Proofs (writeProofSet)
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Integration.Wait (holdsWithin)
 import Haskoin.Store.Startup (redisConnectInfo)
+import System.Random (randomIO)
+import System.Timeout (timeout)
 import Test.Hspec
 import Test.Podman (ContainerSpec (..), containerName, podman, withContainer)
 import Test.QuickCheck
-import System.Random (randomIO)
-import System.Timeout (timeout)
 
 -- | The tenure of the keeper of the pool under these keys, taken for a
 -- long lease by store @a@ if no store keeps: a test that writes the pool
@@ -118,6 +117,7 @@ fleetLive conn keys =
   Redis.runRedis conn (Redis.hgetall (keys.prefix <> "fleet:lease")) >>= \case
     Right fields -> return (map (fmap (maybe 0 (fromIntegral . fst) . C.readInteger)) fields)
     Left e -> fail (show e)
+
 -- | Each store's ballot, with its recent blocks, as Redis keeps them
 -- (@fleet:votes@ and @fleet:recent@), what the rules of the keeping read
 -- ('D.hold'). A ballot that does not read fails.
@@ -303,9 +303,14 @@ spec = do
       -- every order of three of a put, a withdrawal, a confirmation, a
       -- publication and a clean-up
       it "are the folds of the postings, for a new request and for one that began before, in every order" $
-        \(conn, fresh) -> once . conjoin $ map (\steps -> ioProperty $ do
-          keys <- fresh
-          wipedAfter conn [keys] (keptFolds conn keys steps)) (upTo 3 foldSteps)
+        \(conn, fresh) ->
+          once . conjoin $
+            map
+              ( \steps -> ioProperty $ do
+                  keys <- fresh
+                  wipedAfter conn [keys] (keptFolds conn keys steps)
+              )
+              (upTo 3 foldSteps)
       it "are the folds of the postings, for a new request and for one that began before" $ \(conn, fresh) ->
         property $ \steps -> ioProperty $ do
           keys <- fresh
@@ -345,9 +350,14 @@ spec = do
     Left why -> it "leaves only what the chain at the new tip lets be" (pendingWith why)
     Right () -> aroundAll withRedis $ do
       it "leaves only what the chain at the new tip lets be, in each small reorganisation of 'smallReorgs'" $
-        \(conn, fresh) -> once . conjoin $ map (\r -> ioProperty $ do
-          keys <- fresh
-          wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))) smallReorgs
+        \(conn, fresh) ->
+          once . conjoin $
+            map
+              ( \r -> ioProperty $ do
+                  keys <- fresh
+                  wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))
+              )
+              smallReorgs
       it "leaves only what the chain at the new tip lets be, from its step until the mirror puts back the rest" $
         \(conn, fresh) -> property $ \r -> ioProperty $ do
           keys <- fresh
@@ -745,6 +755,46 @@ spec = do
           `shouldReturn` Just [block 4, "1", block 4, "0", "", ""]
         readPool conn keys 4 tip "ids" [B.take 3 (block 4)] `shouldReturn` Just (map block [0 .. 8])
         readPool conn keys 4 tip "ids" [block 4] `shouldReturn` Just [block 4]
+      -- An address that no posting was put for is answered without a read
+      -- of its change or its postings (pool:addrs, "read.lua"): the answer
+      -- is the one the full read gives. An address of a transaction that
+      -- died and is not cleaned up yet is still read; one put after the
+      -- pin of the request has no change at the version of the request.
+      it "answers the sums of an address that has no posting as a full read does" $ \(conn, fresh) -> do
+        keys <- fresh
+        fleetReport conn keys (Just 0) 10 "a" [block 1]
+        fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
+        let pays t a =
+              (txOf t [B.replicate 8 (fromIntegral t)])
+                { entries = [PoolTouches a, PoolPays a (block t <> encode (0 :: Word32)) 700 "s"]
+                }
+            addrs = ["living", "dying", "late", "nobody"]
+            sumsAt pin = poolRead conn keys 4 pin "sums" ("a" : "" : addrs)
+            -- the reading of the answer: the version of the last change, the
+            -- number of postings
+            summary = \case
+              l : n : rest -> let (c, more) = splitAt (read (C.unpack n)) rest in (l /= "", length c) : summary more
+              _ -> []
+        keeperPut conn keys 4 (pays 1 "living") `shouldReturn` True
+        keeperPut conn keys 4 (pays 2 "dying") `shouldReturn` True
+        -- a request pins the version at its first read
+        pinned <- newPin (block 1)
+        void (sumsAt pinned)
+        keeperPut conn keys 4 (pays 3 "late") `shouldReturn` True
+        -- the request pinned before the put of the third does not see it,
+        -- nor the address that nothing was put for
+        before <- sumsAt pinned
+        summary before `shouldBe` [(True, 1), (True, 1), (False, 0), (False, 0)]
+        -- a request of now sees the three
+        now <- newPin (block 1) >>= sumsAt
+        summary now `shouldBe` [(True, 1), (True, 1), (True, 1), (False, 0)]
+        -- an address with no posting is answered '' and '0', as the loop does
+        readPool conn keys 4 (Just (block 1)) "sums" ["a", "", "nobody"] `shouldReturn` Just ["", "0"]
+        -- the only transaction of an address dies, and is not cleaned up: the
+        -- address has a change and no posting
+        keeperWithdraw conn keys 4 [block 2] >>= (`shouldSatisfy` isJust)
+        after <- newPin (block 1) >>= sumsAt
+        summary after `shouldBe` [(True, 1), (True, 0), (True, 1), (False, 0)]
       -- what the mirror of the keeper reads of its pool at a reading
       -- ("Haskoin.Store.Mirror.Run"): the ids, in short calls, each piece
       -- of the version that the first took, and no record
@@ -1215,9 +1265,9 @@ foldSteps =
 smallReorgs :: [Reorg]
 smallReorgs =
   [ Reorg (abandoned, pool, added)
-    | abandoned <- [[[0]], [[0], [1, 2]]],
-      pool <- [[], [[0]], [[0], [7, 1]]],
-      added <- [[], [(0, [0])], [(1, [0])], [(2, [0])], [(2, [1, 13]), (1, [0]), (0, [1])]]
+  | abandoned <- [[[0]], [[0], [1, 2]]],
+    pool <- [[], [[0]], [[0], [7, 1]]],
+    added <- [[], [(0, [0])], [(1, [0])], [(2, [0])], [(2, [1, 13]), (1, [0]), (0, [1])]]
   ]
 
 -- | A reorganisation of the tests, as the choices that make it
