@@ -393,6 +393,19 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Added
 
+- **Bitcoin Cash chipnet.** The store follows a Bitcoin Cash Node on
+  chipnet (the network where the next upgrades are tried first, a fork of
+  testnet4) as the network `bchchip` of haskoin-core: `--net bchchip`, or no
+  `--net` with such a node. It shares the genesis block and the network magic
+  of `bchtest4`, so the store tells the two apart by what the node says of its
+  chain (`getblockchaininfo`), and by `--net`. The store has no pod for
+  it yet.
+- **The time of the one-minute blocks, for a regtest.** `--upgrade2027-activation-time`
+  (`UPGRADE2027_ACTIVATION_TIME`) gives a Bitcoin Cash regtest the time, in
+  seconds since the epoch, of the May 2027 upgrade of one-minute blocks, as
+  the node takes it with `-upgrade2027activationtime`. Give both the same
+  time. Any other network, and a number that is not a time, is refused at
+  the start.
 - **The development loop with Nix.** The flake has the outputs of
   `haskell-dev`'s Nix mode (jprupp/tools): `dev-tests`, the test program
   with the store at `-O0`; `release-tests`, the one of `nix run .#test`
