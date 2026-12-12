@@ -731,6 +731,17 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Changed
 
+- **Asking the pool about an xpub costs what the pool holds, not what the
+  xpub holds.** A request for a cached xpub asks the pool (the fleet's
+  mempool, in Redis) for the sums of every address of the xpub, and the
+  script looked up each address in turn: about half a second for 65,536
+  addresses, with the pool empty, and Redis serves nobody else while a
+  script runs. The script now asks the set of the addresses that have a
+  posting in the pool first, reads only those, and answers only those, each
+  with its place in the question; the store fills in the rest. A page of
+  fifty transactions of such an xpub went from about 580 ms to about
+  220 ms.
+
 - **Pages of several addresses read only the addresses that the page
   reaches.** A list of the transactions or unspent outputs of an xpub, or
   of several addresses, used to open the index of every address to find
