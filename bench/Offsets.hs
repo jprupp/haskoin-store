@@ -4,8 +4,7 @@
 --
 -- The lists of the API that take an @offset@ read it by walking: a merge of
 -- the rows of the addresses drops the first @offset@ items of the merged
--- stream ('Haskoin.Store.Common.applyLimitsC'), and a cached wallet asks
--- Redis to skip them in a script. This measures what that costs, on a
+-- stream ('Haskoin.Store.Common.applyLimitsC'). This measures what that costs, on a
 -- made-up chain, one request at a time (median and worst of @--reps@ runs),
 -- with a limit of 100 and the offsets 0, 1,000, 10,000 and 50,000 (the cap
 -- of the API); an offset past the end of a list is left out. Nothing is
@@ -33,18 +32,13 @@
 --    call), for A and B;
 -- 2. several plain addresses merged: A and B, the 20 deep ones, the 1,000
 --    shallow ones;
--- 3. the two wallets as xpubs through the cache in Valkey, warm, as the web
---    server reads them (the outline of the entry, then the page:
---    'cachedOutline', 'cachedTxs', 'cachedUnspents'), with the view of the
---    database that the request takes;
--- 4. the same wallets with no cache: the database path of 'xPubTxs' and
---    'xPubUnspents', which the web server does not use (it answers every
---    xpub from the cache) but which says what the cache saves;
--- 5. Blockchain.info: 'getBinfoTxs', which @rawaddr@ and @multiaddr@ call
+-- 3. the two wallets as xpubs: the database path of 'xPubTxs' and
+--    'xPubUnspents', which is how the web server answers them;
+-- 4. Blockchain.info: 'getBinfoTxs', which @rawaddr@ and @multiaddr@ call
 --    with a page size of @min 1000 (offset + count)@ and then drop the
 --    offset ('Haskoin.Store.Web.Binfo'), with a count of 50, for one
---    address, and for the wallets from the database path of 4;
--- 6. list 1 with 1,000 unconfirmed transactions of the pool at A, from a
+--    address, and for the wallets from the path of 3;
+-- 5. list 1 with 1,000 unconfirmed transactions of the pool at A, from a
 --    pool kept in memory (not Redis: it shows the walk, not a round trip).
 --
 -- = The caveat
@@ -63,7 +57,6 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (atomically)
 import Control.Exception (evaluate)
 import Control.Monad (forM, forM_, unless)
-import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
@@ -77,9 +70,8 @@ import GHC.RTS.Flags (GCFlags (..), getGCFlags)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey)
-import Haskoin.Store.Database.Query.Pooled (From (..), PoolReads (..), emptyPool, pooledRead)
-import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), answeringAt, answeringWith, memberTip, setHealthy)
-import Haskoin.Store.Fleet.XPub (Built (..), Cached (..), Outline (..), cacheBuild, cachedOutline, cachedTxs, cachedUnspents)
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..), emptyPool, pooledRead)
+import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import Haskoin.Store.Web.Binfo (getBinfoTxs)
@@ -361,7 +353,7 @@ offsetsBench args = do
         _ <- evaluate net
         -- counts, for the record
         forM_ [("A", [aA]), ("B", [aB]), ("deep 20", deepAs), ("shallow 1000", shallowAs)] $ \(n :: String, as) -> do
-          c <- chain.getAddressesTxCount as
+          c <- length <$> chain.getAddressesTxs as Limits {limit = 0, offset = 0, start = Nothing}
           u <- length <$> chain.getAddressesUnspents as Limits {limit = 0, offset = 0, start = Nothing}
           printf "  %s: %d transactions, %d unspent outputs\n" n c u
         hFlush stdout
@@ -382,49 +374,18 @@ offsetsBench args = do
             named "shallow wallet, 1000 addresses, transactions" (txsOf shallowAs),
             named "shallow wallet, 1000 addresses, unspent" (outsOf shallowAs)
           ]
-        -- the cache: build both wallets, then read as a request does
-        tip <- memberTip m >>= maybe (fail "offsets: the fleet has no tip") return
-        forM_ [deepW, shallowW] $ \w ->
-          answeringAt m tip (\r pool _ -> cacheBuild m.redis m.keys m.config.cacheBytes tip r pool (\_ -> return ()) (specOf w))
-            >>= \case
-              Just (Built _) -> return ()
-              other -> fail ("offsets: the build of a wallet did not end in Built: " <> maybe "gone" (const "other") other)
-        let igap = db.initGap
-            gap = db.maxGap
-            cachedPage w page = List "" $ \l ->
-              answeringWith
-                m
-                tip
-                ( \pin _ _ _ _ -> do
-                    o <- cachedOutline m.redis m.keys m.cleared pin igap gap True (specOf w) >>= hit
-                    page pin (specOf w) o.sizes l
-                )
-                >>= maybe (fail "offsets: the tip moved") return
-            hit :: Cached a -> IO a
-            hit = \case
-              Hit a -> return a
-              _ -> fail "offsets: the cache did not answer"
-            cTxs w = cachedPage w $ \pin s sizes l -> length <$> (cachedTxs m.redis m.keys m.cleared pin s sizes Top l >>= hit . fmap snd)
-            cOuts w = cachedPage w $ \pin s sizes l -> length <$> (cachedUnspents m.redis m.keys m.cleared pin s sizes Top l >>= hit . fmap snd)
-        run
-          "3. Wallets as xpubs through the cache in Valkey (warm)"
-          [ named "deep wallet transactions" (cTxs deepW),
-            named "deep wallet unspent outputs" (cOuts deepW),
-            named "shallow wallet transactions" (cTxs shallowW),
-            named "shallow wallet unspent outputs" (cOuts shallowW)
-          ]
         deepBals <- chain.xPubBals (specOf deepW)
         shallowBals <- chain.xPubBals (specOf shallowW)
         let dbTxs w bals = List "" (\l -> length <$> chain.xPubTxs (specOf w) bals l)
             dbOuts w bals = List "" (\l -> length <$> chain.xPubUnspents (specOf w) bals l)
         run
-          "4. Wallets as xpubs, database path (no cache; the web server does not use it)"
+          "3. Wallets as xpubs, database path"
           [ named "deep wallet transactions" (dbTxs deepW deepBals),
             named "deep wallet unspent outputs" (dbOuts deepW deepBals),
             named "shallow wallet transactions" (dbTxs shallowW shallowBals),
             named "shallow wallet unspent outputs" (dbOuts shallowW shallowBals)
           ]
-        -- 5: Blockchain.info, count 50: what the handlers of rawaddr and
+        -- 4: Blockchain.info, count 50: what the handlers of rawaddr and
         -- multiaddr call, over the database path for wallets
         let count = 50 :: Word32
             binfo as bals specs = List "" $ \l -> do
@@ -439,21 +400,21 @@ offsetsBench args = do
                     .| (dropC off >> takeC (fromIntegral count) .| sinkList)
               return (length txs)
         run
-          "5. Blockchain.info (rawaddr/multiaddr: getBinfoTxs, count 50, database path)"
+          "4. Blockchain.info (rawaddr/multiaddr: getBinfoTxs, count 50, database path)"
           [ named "rawaddr A" (binfo [aA] [] []),
             named "rawaddr B" (binfo [aB] [] []),
             named "rawaddr deep wallet (xpub)" (binfo [] deepBals [specOf deepW]),
             named "rawaddr shallow wallet (xpub)" (binfo [] shallowBals [specOf shallowW]),
             named "multiaddr A + B" (binfo [aA, aB] [] [])
           ]
-        -- 6: 1,000 unconfirmed transactions of the pool at A
+        -- 5: 1,000 unconfirmed transactions of the pool at A
         let pending =
               [ (fromIntegral (4000000000 + i :: Int), txHash (Tx 1 [TxIn nullOutPoint (encode (fromIntegral i :: Word32)) maxBound] [] [] 0))
               | i <- [1 .. 1000 :: Int]
               ]
             withPool = pooledRead db (poolWith aA pending)
         run
-          "6. List 1 with 1,000 unconfirmed transactions of the pool at A (pool in memory)"
+          "5. List 1 with 1,000 unconfirmed transactions of the pool at A (pool in memory)"
           [ named "A transactions, empty pool" (txsOf [aA]),
             List "A transactions, 1,000 in the pool" (\l -> length <$> withPool.getAddressesTxs [aA] l)
           ]

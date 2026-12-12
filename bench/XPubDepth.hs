@@ -1,52 +1,36 @@
 {-# OPTIONS_GHC -fno-full-laziness -fno-cse #-}
 
--- | What it would cost to keep only the breadth of a wallet in the xpub
--- cache, and where the time of a cold build goes.
+-- | What it costs to read the depth of a wallet (its transactions and
+-- unspent outputs) from the database, given its addresses.
 --
 -- > haskoin-store-bench xpub-depth [--OPTION VALUE ...] +RTS -N8 -A64m
 --
--- The cache of xpubs ("Haskoin.Store.Fleet.XPub") keeps for each wallet its
--- addresses and their balances (the breadth) and the transactions and
--- unspent outputs of each address (the depth). Two questions come before
--- any design that keeps the breadth alone and reads the depth from RocksDB
--- at each request. This measures them on a made-up chain with a store as
--- the load test of cold indexing builds it ("XPubLoad", "BenchStore"):
+-- The web server answers a request about a wallet from the database alone:
+-- the balances of the wallet's addresses come from its chain layer in the
+-- cache of xpubs ("Haskoin.Store.XPub.Layer") or are scanned, and the
+-- transactions and unspent outputs of each address are read from RocksDB
+-- at each request. This measures that on a made-up chain with a store as
+-- the load test builds it ("XPubLoad", "BenchStore"):
 --
 -- A. __Depth from the database, breadth given.__ With the used addresses
---    of a wallet and their balance records in hand (read once, untimed:
---    what the cache would hold), how long RocksDB alone takes, with no Redis
---    and an empty pool, for the newest 100 transaction ids of the wallet
---    ('getAddressesTxs' with a limit of 100, over the addresses that have
---    transactions), for its unspent outputs (over the addresses that have
---    some, with a limit of 100 and with none), and for its exact
---    transaction count ('getAddressesTxCount'). For comparison, the scan of
---    the addresses ('xPubBals') is timed too, the first time (which derives
---    the addresses) and again with them derived.
+--    of a wallet and their balance records in hand (read once, untimed),
+--    how long RocksDB alone takes, with no Redis and an empty pool, for the
+--    newest 100 transaction ids of the wallet ('getAddressesTxs' with a
+--    limit of 100, over the addresses that have transactions) and for its
+--    unspent outputs (over the addresses that have some, with a limit of
+--    100 and with none). For comparison, the scan of the addresses
+--    ('xPubBals') is timed too, the first time (which derives the
+--    addresses) and again with them derived.
 --
 --    The merged read of 'getAddressesTxs' reads each address's own index
 --    lazily, and only as far as the newest 100 distinct transactions need:
 --    "the newest 100 of each address, then merged" is what it already does,
 --    so there is no separate row for it.
 --
--- B. __Where a cold build goes.__ A wallet that the cache does not have is
--- built with the real 'cacheBuild', into the Valkey of the benchmark, and
--- timed as a whole. The stages that it runs are then timed one by one:
--- the scan of the addresses, the lookahead, and for each address the
--- balance, the transactions and the unspent outputs, each read without a
--- limit, as the build reads them. The derivation of the addresses is part
--- of the first scan of a wallet, and is timed apart, by deriving the same
--- addresses with a list of its own, before the build. What the whole takes
--- more than the stages is the Redis writes and what the benchmark does not
--- see apart (the read of the entry, the sizing, the commands that move the
--- tip's checks); it can come out a little negative when the stages, timed
--- after the build, are faster than they were in it.
---
 -- Also timed, for the same sets of addresses: the scan split in two (deriving
--- the addresses alone, with no database, and the balance reads alone), one
--- multi-get of the balances ('getBalances') against one 'getBalance' for each
--- address, and, in B, the reads of the build split between the addresses that
--- have transactions and the empty ones of the gap and the lookahead, which
--- the build reads too. C times what opening and seeking N iterators costs by
+-- the addresses alone, with no database, and the balance reads alone), and
+-- one multi-get of the balances ('getBalances') against one 'getBalance' for
+-- each address. C times what opening and seeking N iterators costs by
 -- itself.
 --
 -- = The chain
@@ -60,8 +44,8 @@
 -- median). A transaction of the measured wallets pays
 -- one address of each of the wallets of its set, so the transactions of a
 -- wallet are not shared between its addresses, as they are in a real
--- wallet. Each size has two sets of wallets (@--wallets@ in each): the
--- first is for A, the second for B, so that both are seen cold.
+-- wallet. Each size has a set of wallets (@--wallets@ of them).
+--
 --
 -- = The caveat
 --
@@ -87,7 +71,6 @@ import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.Default (def)
-import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (mapAccumL, sort, transpose)
 import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
@@ -98,11 +81,10 @@ import GHC.Conc (getNumCapabilities, getNumProcessors)
 import GHC.RTS.Flags (GCFlags (..), getGCFlags)
 import Haskoin
 import Haskoin.Store
-import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction)
+import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, xPubTxCount)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
-import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), answeringAt, memberTip, setHealthy)
-import Haskoin.Store.Fleet.XPub (Built (..), cacheBuild, lookahead)
+import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import System.Environment (getArgs, getProgName)
@@ -172,7 +154,6 @@ kinds =
 -- | A set of wallets of one kind, for one of the measurements.
 data Set = Set
   { kind :: Kind,
-    forA :: Bool,
     members :: [Wallet]
   }
 
@@ -227,11 +208,10 @@ setGroups seed s = do
 makeChain :: Network -> Config -> IO ([Block], [Set], Int)
 makeChain net cfg = do
   let background = map (walletOf cfg.seed) [0 .. cfg.background - 1]
-      places = [(k, a) | k <- kinds, a <- [True, False]]
-      (_, sets) = mapAccumL place cfg.background places
-      place start (k, a) =
+      (_, sets) = mapAccumL place cfg.background kinds
+      place start k =
         let n = k.countOf cfg.wallets
-         in (start + n, Set {kind = k, forA = a, members = [exactWallet cfg.seed i (k.usedOf j) | (j, i) <- zip [0 ..] [start .. start + n - 1]]})
+         in (start + n, Set {kind = k, members = [exactWallet cfg.seed i (k.usedOf j) | (j, i) <- zip [0 ..] [start .. start + n - 1]]})
   paying <- concat <$> forConcurrently (chunksOf 128 background) (evaluate . force . concatMap (backgroundPayments cfg.seed))
   let rounds = [[s | (k, s) <- paying, k > r] | r <- [0 .. 2 :: Int]]
       plain = concatMap (chunksOf perTx) rounds
@@ -276,10 +256,6 @@ median xs = case sort xs of
 
 worst :: [Double] -> Double
 worst = foldl' max 0
-
-mean :: [Double] -> Double
-mean [] = 0
-mean xs = sum xs / fromIntegral (length xs)
 
 -- | The addresses that a scan of a wallet derives: the used addresses of
 -- each chain and a gap after them. Derived with a list of its own, forced,
@@ -351,7 +327,6 @@ measureA cfg net gap db chain w = do
         [ Probe "newest 100 transaction ids" (length <$> chain.getAddressesTxs withTxs newest),
           Probe "100 unspent outputs" (length <$> chain.getAddressesUnspents withOuts newest),
           Probe "all unspent outputs" (length <$> chain.getAddressesUnspents withOuts def),
-          Probe "exact transaction count" (fromIntegral <$> chain.getAddressesTxCount usedAs),
           Probe "scan, xPubBals (derived)" (length <$> chain.xPubBals spec),
           Probe "  derive the scanned addresses" (length <$> deriveScanned net gap w),
           Probe "  getBalances, one multi-get" (length <$> chain.getBalances scanAddrs),
@@ -364,7 +339,7 @@ measureA cfg net gap db chain w = do
     _ <- p.run
     rs <- forM [1 .. cfg.reps] (const (timed p.run))
     return (p.name, (map snd rs, map fst rs))
-  count <- fromIntegral <$> chain.getAddressesTxCount usedAs
+  let count = fromIntegral (xPubTxCount bals)
   outs <- length <$> chain.getAddressesUnspents withOuts def
   return
     Known
@@ -407,132 +382,6 @@ reportA cfg s ks = do
       x : _ -> x
       [] -> error "xpub-depth: nothing was measured"
     range xs = let ys = sort xs in printf "%d to %d" (head' ys) (last ys) :: String
-
--------------------------------------------------------------------------------
--- B: where a cold build goes
--------------------------------------------------------------------------------
-
--- | The time of the three reads of the build for one class of address.
-data ReadTimes = ReadTimes
-  { balance :: !Double,
-    history :: !Double,
-    outputs :: !Double,
-    count :: !Int
-  }
-
-instance Semigroup ReadTimes where
-  a <> b = ReadTimes (a.balance + b.balance) (a.history + b.history) (a.outputs + b.outputs) (a.count + b.count)
-
-instance Monoid ReadTimes where
-  mempty = ReadTimes 0 0 0 0
-
-total :: ReadTimes -> Double
-total r = r.balance + r.history + r.outputs
-
--- | The stages of one cold build, in milliseconds.
-data Split = Split
-  { derivation :: !Double,
-    scan :: !Double,
-    looked :: !Double,
-    usedReads :: !ReadTimes,
-    emptyReads :: !ReadTimes,
-    whole :: !Double
-  }
-
-measureB :: Member -> ByteString -> Wallet -> IO Split
-measureB m tip w = do
-  let spec = XPubSpec {key = w.key, deriv = DeriveNormal}
-      net = m.db.net
-      gap = fromIntegral m.db.maxGap
-      chain r = pooledRead r emptyPool
-  -- the addresses that the scan reads, derived apart with a list of its own
-  (derived, tDerive) <- timed (deriveScanned net gap w)
-  -- the rows of the database that the build reads are warm, as they are in
-  -- the stages timed after the build
-  _ <-
-    answeringAt
-      m
-      tip
-      ( \r _ _ -> forM_ derived $ \a -> do
-          _ <- (chain r).getBalance a
-          _ <- (chain r).getAddressTxs a def >>= evaluate . length
-          (chain r).getAddressUnspents a def >>= evaluate . length
-      )
-      >>= orFail "warm-up"
-  (built, tWhole) <-
-    timed $
-      answeringAt m tip (\r pool _ -> cacheBuild m.redis m.keys m.config.cacheBytes tip r pool (\_ -> return ()) spec)
-        >>= orFail "build"
-  case built of
-    Built _ -> return ()
-    other -> fail ("xpub-depth: the build of a wallet did not end in Built: " <> show other)
-  stages <-
-    answeringAt m tip $ \r pool _ -> do
-      let pooled = pooledRead r pool
-          c = chain r
-      (bals0, tScan) <- timed (pooled.xPubBals spec >>= \b -> evaluate (length b) >> return b)
-      (bals, tLook) <- timed (lookahead r pool spec bals0 >>= \b -> evaluate (length b) >> return b)
-      usedRef <- newIORef mempty
-      emptyRef <- newIORef mempty
-      forM_ bals $ \b -> do
-        let a = b.balance.address
-        (_, t1) <- timed (c.getBalance a)
-        (_, t2) <- timed (c.getAddressTxs a def >>= evaluate . length)
-        (_, t3) <- timed (c.getAddressUnspents a def >>= evaluate . length)
-        modifyIORef' (if b.balance.txs > 0 then usedRef else emptyRef) (<> ReadTimes t1 t2 t3 1)
-      (,,,) tScan tLook <$> readIORef usedRef <*> readIORef emptyRef
-  (tScan, tLook, usedR, emptyR) <- orFail "stages" stages
-  return
-    Split
-      { derivation = tDerive,
-        scan = tScan,
-        looked = tLook,
-        usedReads = usedR,
-        emptyReads = emptyR,
-        whole = tWhole
-      }
-  where
-    orFail what = maybe (fail ("xpub-depth: the view of the fleet tip is gone during: " <> what)) return
-
-reportB :: Set -> [Split] -> IO ()
-reportB s ss = do
-  let col f = mean (map f ss)
-      whole = col (.whole)
-      usedT = col (total . (.usedReads))
-      emptyT = col (total . (.emptyReads))
-      parts :: [(String, Double)]
-      parts =
-        [ ("address derivation (timed apart)", col (.derivation)),
-          ("scan, xPubBals (addresses derived)", col (.scan)),
-          ("lookahead", col (.looked)),
-          ("3 reads of the used addresses", usedT),
-          ("3 reads of the empty addresses", emptyT)
-        ]
-      rest = whole - sum (map snd parts)
-      pct x = if whole == 0 then 0 else 100 * x / whole
-      nUsed = col (fromIntegral . (.usedReads.count))
-      nEmpty = col (fromIntegral . (.emptyReads.count))
-      micros t n = if n == 0 then 0 else 1000 * t / n :: Double
-  printf "\n%s: %d cold builds, means in ms\n" s.kind.label (length ss)
-  printf "  the build reads %.0f addresses: %.0f with transactions, %.0f empty (gap and lookahead)\n" (nUsed + nEmpty) nUsed nEmpty
-  printf "  %-40s %10s %8s\n" ("stage" :: String) ("ms" :: String) ("share" :: String)
-  forM_ parts $ \(n, t) -> printf "  %-40s %10.2f %7.1f%%\n" n t (pct t)
-  printf "  %-40s %10.2f %7.1f%%\n" ("Redis writes and the rest (whole - above)" :: String) rest (pct rest)
-  printf "  %-40s %10.2f %7.1f%%\n" ("whole cold build (cacheBuild)" :: String) whole (100 :: Double)
-  printf "  per address, microseconds: %-28s %10s %10s\n" ("" :: String) ("used" :: String) ("empty" :: String)
-  forM_
-    [ ("getBalance", (.balance)),
-      ("getAddressTxs, unlimited", (.history)),
-      ("getAddressUnspents, unlimited", (.outputs)),
-      ("the three", total)
-    ]
-    $ \(n :: String, f) ->
-      printf
-        "    %-40s %10.1f %10.1f\n"
-        n
-        (micros (col (f . (.usedReads))) nUsed)
-        (micros (col (f . (.emptyReads))) nEmpty)
-  hFlush stdout
 
 -------------------------------------------------------------------------------
 -- C: what an iterator costs
@@ -603,16 +452,10 @@ xpubDepthBench args = do
         let chain = pooledRead store.db emptyPool
             gap = fromIntegral store.db.maxGap
         putStrLn "\nA. Depth from the database with the addresses known (RocksDB alone, no Redis, empty pool)"
-        known <- forM [s | s <- sets, s.forA] $ \s -> do
+        known <- forM sets $ \s -> do
           ks <- forM s.members (measureA cfg net gap store.db chain)
           reportA cfg s ks
           return (s, ks)
-        putStrLn "\nB. Where the time of a cold build goes (the real cacheBuild into Valkey)"
-        forM_ [s | s <- sets, not s.forA] $ \s -> do
-          sp <- forM s.members $ \w -> do
-            tip <- memberTip m >>= maybe (fail "xpub-depth: the fleet has no tip") return
-            measureB m tip w
-          reportB s sp
         case [w | (s, _) <- known, s.kind.label == "10,000 addresses", w <- take 1 s.members] of
           w : _ -> do
             bals <- chain.xPubBals XPubSpec {key = w.key, deriv = DeriveNormal}

@@ -1,20 +1,19 @@
--- | A load test of cold xpub indexing that drives itself: how many wallets
--- that are not in the cache yet a store takes a second, and what happens
--- when it is offered more.
+-- | A load test of xpub requests that drives itself: how many wallets that
+-- a store has not seen a second it answers, and what happens when it is
+-- offered more.
 --
 -- > haskoin-store-bench xpub-load [--quick] [--OPTION VALUE ...]
 -- >   +RTS -N8 -A64m
 --
--- The first request for an xpub that the cache does not have is a job for
--- the indexer ("Haskoin.Store.XPub.Indexer"): the door of the store
--- queues it, waits for it up to the wait, and answers 429 if the job is
--- expected later (@docs\/xpub-indexing.md@). This benchmark is the
--- yardstick for that path: the door, the indexer and the build that
--- writes an entry to the cache. It runs in one process, which
+-- The store answers an xpub request at once: the balances of the wallet's
+-- addresses come from its chain layer in the cache of xpubs
+-- ("Haskoin.Store.XPub.Layer") or, when the wallet has none, from a scan of
+-- its addresses that then writes the layer. This benchmark is the yardstick
+-- for that path. It runs in one process, which
 --
 -- 1. makes up a chain with many wallets of very different sizes, and
---    imports it ("BenchStore": the real web server on a loopback port, the
---    real indexer and door, and a Valkey of the tests in Podman);
+--    imports it ("BenchStore": the real web server on a loopback port and a
+--    Valkey of the tests in Podman);
 -- 2. asks for the wallets over HTTP from the same process, with
 --    @\/blockchain\/multiaddr?active=XPUB&n=100@ and
 --    @\/xpub\/XPUB\/balances@, in four phases.
@@ -41,13 +40,9 @@
 --
 -- Each prints a row: requests made, requests a second, new xpubs served a
 -- second, the latency at the 50th, 95th and 99th percentiles and the
--- longest (seconds, errors that time out included), then the answers: 200,
--- 429, 503 and errors (a timeout, a refused connection, any other status).
--- Clients never retry, and give up after 10 seconds, as the default of an
--- HTTP client does. Under each row, the counts of the store's own indexer
--- over the phase ('indexerStats'): jobs done, jobs that threw, jobs
--- dropped, requests answered after waiting, the refusals by reason, the
--- median time of a job at the end, and what was queued and running.
+-- longest (seconds, errors that time out included), then the answers: 200 and
+-- errors (a timeout, a refused connection, any other status). Clients never
+-- retry, and give up after 10 seconds, as the default of an HTTP client does.
 --
 -- 1. __Cold, 20 clients.__ A closed loop: each client asks for its next
 --    wallet when it has its answer. Every wallet is one that the cache
@@ -55,7 +50,8 @@
 -- 2. __Cold, 50 clients.__ The same on other wallets. The higher of the
 --    requests a second of the two is the ceiling of the store.
 -- 3. __Warm.__ The wallets of the first phase again, 20 clients: the
---    price of an answer from the cache, with every wallet in it.
+--    price of an answer from the cache, with every wallet in it (those that
+--    it kept: see @--cache@).
 -- 4. __Overload.__ An open loop: requests are sent on the clock, at the
 --    ceiling of the cold phases times FACTOR (1.25), whatever is still
 --    waiting for an answer. 60% ask for the balances, 40% for the
@@ -63,16 +59,8 @@
 --    earlier phase asked for, or, for REPEATS percent of the draws (10),
 --    one of the wallets drawn before, at random. It prints a row for every
 --    INTERVAL seconds of the run, by when answers came: requests sent, the
---    answers, the share of 429 among the answers about wallets that the
---    client had not been served yet and among those it had, the new
---    wallets served a second, and what the indexer did meanwhile (the
---    jobs queued and running at the end of the interval, and the jobs done
---    and the refusals in it). A last row counts the answers that came after
---    the end of the run.
---
--- Between phases the benchmark waits for the indexer to have nothing to
--- do, so that every phase starts with an empty queue, and the wallets of
--- the third are all in the cache.
+--    answers, and the new wallets served a second. A last row counts the
+--    answers that came after the end of the run.
 --
 -- = Settings
 --
@@ -80,22 +68,19 @@
 -- @XPUB_LOAD_NAME@ (@XPUB_LOAD_VALKEY_MB@ for @valkey-mb@); an option wins.
 -- @--quick@ takes smaller defaults, for a run of one minute. The settings
 -- are printed at the start, with where each came from. 'options' lists
--- them. Those of the store are its xpub wait, horizon, queue ("room"),
--- workers and gap, put into its configuration here.
+-- them. Those of the store are its xpub gap and the most xpubs that its cache
+-- keeps ("cache", 'redisMaxXPubs'), put into its configuration here.
 --
 -- The made-up chain is small and in memory, so the ceiling is that of the
--- door, the indexer and the cache, not of a database on a disk: no delay
--- is faked. Set @--workers 1@ for a lower one.
---
--- The cache of a store holds 10,000 entries at most
--- ('Haskoin.Store.Manager.Fleet.maxCachedXPubs'). The overload serves more
--- wallets than that with the defaults, so the cache evicts during it, as
--- a store under load does; make the cold phases smaller if the warm phase
--- must find every wallet. The run prints how many wallets were served.
+-- store and the cache, not of a database on a disk: no delay is faked. The
+-- overload serves more wallets than the cache keeps with the defaults, so
+-- the cache evicts during it, as a store under load does; set @--cache@ to
+-- a larger number if the warm phase must find every wallet, or to 0 to
+-- measure the store with no cache. The run prints how many wallets were
+-- served.
 --
 -- The CSV file given with @--csv FILE@ has a row for every phase and for
--- every interval of the overload, the same figures plus the whole of the
--- indexer's counts.
+-- every interval of the overload, the same figures.
 module XPubLoad
   ( xpubLoadBench,
     Wallet (..),
@@ -127,7 +112,7 @@ import Data.Char (toUpper)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (sort)
+import Data.List (intercalate, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
@@ -139,18 +124,8 @@ import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey)
-import Haskoin.Store.Fleet.Member (Member (..))
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
-import Haskoin.Store.XPub.Indexer
-  ( Counts (..),
-    IndexerStats (..),
-    Refusals (..),
-    Settings (..),
-    defaultSettings,
-    indexerRest,
-    indexerStats,
-  )
 import Network.HTTP.Client
   ( HttpException,
     Manager,
@@ -187,11 +162,8 @@ data Option = Option
 -- | Every setting, in the order that they are printed.
 options :: [Option]
 options =
-  [ Option "wait" "10" "10" "seconds that a request waits for its job (the store's xpub wait)",
-    Option "horizon" "60" "60" "seconds beyond which the store takes no new job (the store's horizon)",
-    Option "queue" "5000" "5000" "jobs that the indexer's queue holds (the store's room)",
-    Option "workers" "0" "0" "threads of the indexer, 0 for one a core (the store's workers)",
-    Option "gap" "20" "20" "the store's xpub gap",
+  [ Option "gap" "20" "20" "the store's xpub gap",
+    Option "cache" "10000" "10000" "the most xpubs that the store's cache keeps, 0 for none (the store's redisMaxXPubs)",
     Option "warmup" "100" "10" "wallets asked for before the phases, not reported",
     Option "cold1" "1500" "200" "wallets, and requests, of phase 1",
     Option "clients1" "20" "20" "clients of phases 1 and 3",
@@ -235,11 +207,8 @@ settingsOf args = do
 
 -- | What a run does.
 data Config = Config
-  { wait :: !Int,
-    horizon :: !Int,
-    queue :: !Int,
-    workers :: !Int,
-    gap :: !Int,
+  { gap :: !Int,
+    cache :: !Int,
     warmup :: !Int,
     cold1 :: !Int,
     clients1 :: !Int,
@@ -260,11 +229,8 @@ data Config = Config
 configOf :: Resolved -> Config
 configOf m =
   Config
-    { wait = num "wait",
-      horizon = num "horizon",
-      queue = num "queue",
-      workers = num "workers",
-      gap = num "gap",
+    { gap = num "gap",
+      cache = num "cache",
       warmup = num "warmup",
       cold1 = num "cold1",
       clients1 = num "clients1",
@@ -289,17 +255,6 @@ configOf m =
     num n = case reads (text n) of
       [(v, "")] -> v
       _ -> error ("xpub-load: --" <> n <> " wants a number, not " <> show (text n))
-
--- | The indexer's settings, in microseconds.
-indexerSettings :: Config -> Settings
-indexerSettings c =
-  Settings
-    { workers = c.workers,
-      wait = c.wait * 1000000,
-      horizon = c.horizon * 1000000,
-      room = c.queue,
-      guess = defaultSettings.guess
-    }
 
 -------------------------------------------------------------------------------
 -- The chain
@@ -442,21 +397,17 @@ chunksOf n = \case
 -- | What came of a request.
 data Outcome
   = Served
-  | Busy
-  | Unavailable
   | Failed
   deriving (Eq)
 
 -- | One request: when it was sent and when it was answered, in nanoseconds
--- from the start of its phase, what came of it, for which wallet, whether
--- the wallet had not been served when it was sent, and whether this answer
--- was the first that served the wallet.
+-- from the start of its phase, what came of it, for which wallet, and
+-- whether this answer was the first that served the wallet.
 data Sample = Sample
   { sent :: !Int,
     done :: !Int,
     outcome :: !Outcome,
     wallet :: !Int,
-    unserved :: !Bool,
     first :: !Bool
   }
 
@@ -474,8 +425,6 @@ data Env = Env
     sizes :: V.Vector Int,
     -- | the wallets that some request has been served
     served :: IORef IntSet.IntSet,
-    stats :: IO IndexerStats,
-    settle :: IO (),
     csvOut :: Maybe Handle,
     -- | the first errors that were seen, in words
     oddities :: IORef [String]
@@ -488,14 +437,13 @@ nanos = fromIntegral <$> getMonotonicTimeNSec
 -- clock of the phase, and a failure of the HTTP client is an outcome.
 request :: Env -> Int -> Kind -> Int -> IO Sample
 request env t0 kind w = do
-  was <- IntSet.member w <$> readIORef env.served
   s <- nanos
   o <- fetch env w path
   d <- nanos
   new <- case o of
     Served -> atomicModifyIORef' env.served (\set -> (IntSet.insert w set, not (IntSet.member w set)))
     _ -> return False
-  return Sample {sent = s - t0, done = d - t0, outcome = o, wallet = w, unserved = not was, first = new}
+  return Sample {sent = s - t0, done = d - t0, outcome = o, wallet = w, first = new}
   where
     x = env.xpubs V.! w
     path = case kind of
@@ -509,12 +457,10 @@ fetch env w path = do
   try (httpLbs req env.manager) >>= \case
     Right r -> case statusCode (responseStatus r) of
       200 | not (L.null (responseBody r)) -> return Served
-      429 -> return Busy
-      503 -> do
+      c -> do
         let body = take 200 (C.unpack (L.toStrict (responseBody r)))
-        oddity ("503 for wallet " <> show w <> " of " <> show (env.sizes V.! w) <> " addresses: " <> body)
-        return Unavailable
-      c -> oddity ("status " <> show c) >> return Failed
+        oddity ("status " <> show c <> " for wallet " <> show w <> " of " <> show (env.sizes V.! w) <> " addresses: " <> body)
+        return Failed
     Left (e :: HttpException) -> oddity (take 160 (show e)) >> return Failed
   where
     sameKind a b = takeWhile (/= ' ') a == takeWhile (/= ' ') b
@@ -527,16 +473,8 @@ fetch env w path = do
 data Tally = Tally
   { n :: !Int,
     ok :: !Int,
-    busy :: !Int,
-    down :: !Int,
     failed :: !Int,
     newly :: !Int,
-    -- | answers about wallets not served when asked, and the 429 of them
-    cold :: !Int,
-    coldBusy :: !Int,
-    -- | the same for wallets that were served
-    warm :: !Int,
-    warmBusy :: !Int,
     -- | latencies in nanoseconds, sorted
     latencies :: V.Vector Int
   }
@@ -546,14 +484,8 @@ tally ss =
   Tally
     { n = length ss,
       ok = count ((== Served) . (.outcome)),
-      busy = count ((== Busy) . (.outcome)),
-      down = count ((== Unavailable) . (.outcome)),
       failed = count ((== Failed) . (.outcome)),
       newly = count (.first),
-      cold = count (.unserved),
-      coldBusy = count (\s -> s.unserved && s.outcome == Busy),
-      warm = count (not . (.unserved)),
-      warmBusy = count (\s -> not s.unserved && s.outcome == Busy),
       latencies = V.fromList (sort [s.done - s.sent | s <- ss])
     }
   where
@@ -567,18 +499,11 @@ percentile p t
   where
     i = max 0 (min (V.length t.latencies - 1) (ceiling (p / 100 * fromIntegral (V.length t.latencies)) - 1))
 
--- | A share in percent.
-share :: Int -> Int -> Double
-share a b = if b == 0 then 0 else 100 * fromIntegral a / fromIntegral b
-
--- | What a phase did: its samples, how long it ran, and what the indexer
--- counted before and after.
+-- | What a phase did: its samples and how long it ran.
 data Phase = Phase
   { name :: String,
     samples :: [Sample],
-    elapsed :: !Int,
-    before :: IndexerStats,
-    after :: IndexerStats
+    elapsed :: !Int
   }
 
 -- | Add a sample to a list that clients share.
@@ -588,47 +513,20 @@ push r x = atomicModifyIORef' r (\xs -> (x : xs, ()))
 seconds :: Int -> Double
 seconds t = fromIntegral t / 1e9
 
--- | The indexer's counts between two moments.
-since :: IndexerStats -> IndexerStats -> Counts
-since a b =
-  Counts
-    { done = b.counts.done - a.counts.done,
-      errors = b.counts.errors - a.counts.errors,
-      dropped = b.counts.dropped - a.counts.dropped,
-      answered = b.counts.answered - a.counts.answered,
-      lost = b.counts.lost - a.counts.lost,
-      refused =
-        Refusals
-          { otherStore = r.otherStore - q.otherStore,
-            queueFull = r.queueFull - q.queueFull,
-            beyondHorizon = r.beyondHorizon - q.beyondHorizon,
-            tooLong = r.tooLong - q.tooLong,
-            waitedOut = r.waitedOut - q.waitedOut,
-            notInSync = r.notInSync - q.notInSync
-          },
-      prefetched = b.counts.prefetched - a.counts.prefetched,
-      declined = b.counts.declined - a.counts.declined
-    }
-  where
-    r = b.counts.refused
-    q = a.counts.refused
-
 -- | A closed loop: so many clients, each asking for the next wallet of the
 -- list when it has its answer.
 closed :: Env -> String -> Int -> [Int] -> IO Phase
 closed env label clients ws = do
   next <- newIORef ws
   out <- newIORef []
-  before <- env.stats
   t0 <- nanos
   let client = do
         w <- atomicModifyIORef' next (\case [] -> ([], Nothing); x : xs -> (xs, Just x))
         forM_ w $ \x -> request env t0 Multi x >>= push out >> client
   replicateConcurrently_ clients client
   t1 <- nanos
-  after <- env.stats
   ss <- readIORef out
-  return Phase {name = label, samples = ss, elapsed = t1 - t0, before, after}
+  return Phase {name = label, samples = ss, elapsed = t1 - t0}
 
 -- | An open loop: requests sent on the clock at a rate for so many
 -- seconds, whatever is still pending, for wallets drawn at random with
@@ -638,7 +536,6 @@ open env rate pool = do
   out <- newIORef []
   sentIn <- newIORef (IntMap.empty :: IntMap.IntMap Int)
   pending <- newTVarIO (0 :: Int)
-  before <- env.stats
   printf "\n%s\n" openHeader
   hFlush stdout
   t0 <- nanos
@@ -668,19 +565,18 @@ open env rate pool = do
                 launch (if q <= env.cfg.balances then Balances else Multi) (poolV V.! j)
                 generate (k + 1) (if again then d else d + 1) g3
               else threadDelay 1000 >> generate k d g
-      report :: IndexerStats -> Int -> IO ()
-      report previous k
+      report :: Int -> IO ()
+      report k
         | k >= intervals = return ()
         | otherwise = do
             now <- nanos
             threadDelay (max 0 ((t0 + (k + 1) * iv - now) `div` 1000))
             ss <- readIORef out
             s <- readIORef sentIn
-            current <- env.stats
             let window = [x | x <- ss, x.done `div` iv == k]
-            openRow env k (IntMap.findWithDefault 0 k s) (tally window) previous current
-            report current (k + 1)
-  withAsync (env.stats >>= \s -> report s 0) $ \reporter -> do
+            openRow env k (IntMap.findWithDefault 0 k s) (tally window)
+            report (k + 1)
+  withAsync (report 0) $ \reporter -> do
     link reporter
     drawn <- generate 0 0 (mkStdGen env.cfg.seed)
     when (drawn >= V.length poolV) $
@@ -691,10 +587,9 @@ open env rate pool = do
   left <- readTVarIO pending
   when (drained == Nothing) $ printf "%d requests had no answer 15 seconds after the time out\n" left
   ss <- readIORef out
-  after <- env.stats
   let late = [x | x <- ss, x.done >= intervals * iv]
-  openRow env intervals 0 (tally late) after after
-  return Phase {name = "4 overload", samples = ss, elapsed = t1 - t0, before, after}
+  openRow env intervals 0 (tally late)
+  return Phase {name = "4 overload", samples = ss, elapsed = t1 - t0}
 
 -------------------------------------------------------------------------------
 -- Rows
@@ -703,7 +598,7 @@ open env rate pool = do
 phaseHeader :: String
 phaseHeader =
   printf
-    "%-12s %8s %8s %8s %8s %8s %8s %8s %7s %7s %7s %7s"
+    "%-12s %8s %8s %8s %8s %8s %8s %8s %7s %7s"
     ("phase" :: String)
     ("requests" :: String)
     ("req/s" :: String)
@@ -713,18 +608,16 @@ phaseHeader =
     ("p99 s" :: String)
     ("max s" :: String)
     ("200" :: String)
-    ("429" :: String)
-    ("503" :: String)
     ("errors" :: String)
 
--- | Print the row of a phase and what the indexer did.
+-- | Print the row of a phase.
 phaseRow :: Env -> Phase -> IO ()
 phaseRow env p = do
   let t = tally p.samples
       secs = seconds p.elapsed
       per x = if secs == 0 then 0 else fromIntegral x / secs :: Double
   printf
-    "%-12s %8d %8.1f %8.1f %8.3f %8.3f %8.3f %8.3f %7d %7d %7d %7d\n"
+    "%-12s %8d %8.1f %8.1f %8.3f %8.3f %8.3f %8.3f %7d %7d\n"
     p.name
     t.n
     (per t.n)
@@ -734,10 +627,7 @@ phaseRow env p = do
     (percentile 99 t)
     (percentile 100 t)
     t.ok
-    t.busy
-    t.down
     t.failed
-  indexerLine p.before p.after
   csvRow
     env
     [ p.name,
@@ -752,74 +642,26 @@ phaseRow env p = do
       printf "%.4f" (percentile 99 t),
       printf "%.4f" (percentile 100 t),
       show t.ok,
-      show t.busy,
-      show t.down,
-      show t.failed,
-      "",
-      ""
+      show t.failed
     ]
-    p.before
-    p.after
   hFlush stdout
 
--- | Say what the store's indexer did between two moments.
-indexerLine :: IndexerStats -> IndexerStats -> IO ()
-indexerLine a b = do
-  let c = since a b
-      r = c.refused
-  printf
-    ( "  indexer: %d jobs done, %d threw, %d dropped, %d requests answered after a wait;"
-        <> " refused: %d by another store, %d queue full, %d beyond the horizon, %d too long,"
-        <> " %d waited out, %d not in sync; median job %.1f ms;"
-        <> " at the end %d queued, %d running, %d requests waiting\n"
-    )
-    c.done
-    c.errors
-    c.dropped
-    c.answered
-    r.otherStore
-    r.queueFull
-    r.beyondHorizon
-    r.tooLong
-    r.waitedOut
-    r.notInSync
-    (fromIntegral b.median / 1000 :: Double)
-    b.queued
-    b.running
-    b.waiting
-
 openHeader :: String
-openHeader =
-  "from s     sent    200    429    503 errors  429% new  429% served  new/s"
-    <> " | queued run wait | jobs  too-long horizon full waited-out"
+openHeader = "from s     sent    200 errors  new/s"
 
 -- | Print the row of an interval of the open loop.
-openRow :: Env -> Int -> Int -> Tally -> IndexerStats -> IndexerStats -> IO ()
-openRow env k sentN t a b = do
-  let c = since a b
-      r = c.refused
-      from = k * env.cfg.interval
+openRow :: Env -> Int -> Int -> Tally -> IO ()
+openRow env k sentN t = do
+  let from = k * env.cfg.interval
       ivs = fromIntegral env.cfg.interval :: Double
       newRate = fromIntegral t.newly / ivs :: Double
   printf
-    "%-6s %6d %6d %6d %6d %6d %10.1f %12.1f %6.1f | %6d %3d %4d | %5d %8d %7d %4d %10d\n"
+    "%-6s %6d %6d %6d %6.1f\n"
     (if sentN == 0 && k * env.cfg.interval >= env.cfg.duration then "after" else show from)
     sentN
     t.ok
-    t.busy
-    t.down
     t.failed
-    (share t.coldBusy t.cold)
-    (share t.warmBusy t.warm)
     newRate
-    b.queued
-    b.running
-    b.waiting
-    c.done
-    r.tooLong
-    r.beyondHorizon
-    r.queueFull
-    r.waitedOut
   csvRow
     env
     [ "4 overload",
@@ -834,50 +676,18 @@ openRow env k sentN t a b = do
       printf "%.4f" (percentile 99 t),
       printf "%.4f" (percentile 100 t),
       show t.ok,
-      show t.busy,
-      show t.down,
-      show t.failed,
-      printf "%.2f" (share t.coldBusy t.cold),
-      printf "%.2f" (share t.warmBusy t.warm)
+      show t.failed
     ]
-    a
-    b
   hFlush stdout
 
 -- | The columns of the CSV file.
 csvHeader :: String
 csvHeader =
-  "phase,window,from_s,sent,answers,per_s,new_per_s,p50_s,p95_s,p99_s,max_s,ok,busy_429,unavailable_503,errors,"
-    <> "busy_pct_unserved,busy_pct_served,"
-    <> "queued,running,waiting,median_job_ms,jobs_done,jobs_threw,jobs_dropped,answered_after_wait,"
-    <> "refused_other_store,refused_queue_full,refused_beyond_horizon,"
-    <> "refused_too_long,refused_waited_out,refused_not_in_sync"
+  "phase,window,from_s,sent,answers,per_s,new_per_s,p50_s,p95_s,p99_s,max_s,ok,errors"
 
--- | Write a row of the CSV file, if there is one: the figures of the row,
--- and what the indexer counted between two moments.
-csvRow :: Env -> [String] -> IndexerStats -> IndexerStats -> IO ()
-csvRow env cells a b = forM_ env.csvOut $ \h -> do
-  let c = since a b
-      r = c.refused
-  hPutStrLn h . commas $
-    cells
-      <> [ show b.queued,
-           show b.running,
-           show b.waiting,
-           printf "%.2f" (fromIntegral b.median / 1000 :: Double),
-           show c.done,
-           show c.errors,
-           show c.dropped,
-           show c.answered,
-           show r.otherStore,
-           show r.queueFull,
-           show r.beyondHorizon,
-           show r.tooLong,
-           show r.waitedOut,
-           show r.notInSync
-         ]
-  where
-    commas = foldr1 (\x y -> x <> "," <> y)
+-- | Write a row of the CSV file, if there is one.
+csvRow :: Env -> [String] -> IO ()
+csvRow env cells = forM_ env.csvOut $ \h -> hPutStrLn h (intercalate "," cells)
 
 -------------------------------------------------------------------------------
 -- The run
@@ -919,11 +729,10 @@ xpubLoadBench args = do
       let scfg =
             (storeConfig net (dir </> "db") (Just (redisURL pod)) quiet 1024)
               { gap = fromIntegral cfg.gap,
-                xpubs = XPubConfig {indexer = indexerSettings cfg}
+                redisMaxXPubs = cfg.cache
               } ::
               StoreConfig
       benchStore (dir </> "blocks") scfg $ \store add -> do
-        member <- maybe (fail "xpub-load: the store has no fleet member") return store.fleet
         ti <- nanos
         mapM_ add chain.blocks
         tj <- nanos
@@ -941,15 +750,6 @@ xpubLoadBench args = do
           servedRef <- newIORef IntSet.empty
           odd' <- newIORef []
           let urls = V.fromList [xpubText net w | w <- chain.wallets]
-              settleIdle = do
-                s <- nanos
-                timeout 120000000 (indexerRest member.indexer) >>= \case
-                  Just () -> do
-                    e <- nanos
-                    printf "  (indexer idle after %.1f s)\n" (seconds (e - s))
-                  Nothing -> do
-                    st <- indexerStats member.indexer
-                    printf "  (indexer still busy after 120 s: %d queued, %d running)\n" st.queued st.running
           withCsv cfg.csv $ \csvH -> do
             let env =
                   Env
@@ -959,8 +759,6 @@ xpubLoadBench args = do
                       xpubs = urls,
                       sizes = V.fromList [w.receiving + w.change | w <- chain.wallets],
                       served = servedRef,
-                      stats = indexerStats member.indexer,
-                      settle = settleIdle,
                       csvOut = csvH,
                       oddities = odd'
                     }
@@ -973,18 +771,14 @@ xpubLoadBench args = do
               _ <- closed env "warm-up" cfg.clients1 [0 .. cfg.warmup - 1]
               w1 <- nanos
               printf "warm-up: %d wallets in %.1f s, not reported\n" cfg.warmup (seconds (w1 - w0))
-              env.settle
             putStrLn ""
             putStrLn phaseHeader
             p1 <- closed env "1 cold" cfg.clients1 cold1Ws
             phaseRow env p1
-            env.settle
             p2 <- closed env "2 cold" cfg.clients2 cold2Ws
             phaseRow env p2
-            env.settle
             p3 <- closed env "3 warm" cfg.clients1 cold1Ws
             phaseRow env p3
-            env.settle
             let t1' = tally p1.samples
                 t2' = tally p2.samples
                 perSecond t p = fromIntegral t.n / seconds p.elapsed :: Double
@@ -1005,10 +799,11 @@ xpubLoadBench args = do
             let firsts p = length [() | s <- p, s.first]
             printf
               ( "wallets served for the first time: %d in phases 1 and 2, %d in phase 4,"
-                  <> " of the 10,000 that the cache holds\n"
+                  <> " of the %d that the cache keeps\n"
               )
               (firsts (p1.samples <> p2.samples))
               (firsts p4.samples)
+              cfg.cache
             odds <- readIORef odd'
             unless (null odds) $ putStrLn ("errors seen: " <> show odds)
   where

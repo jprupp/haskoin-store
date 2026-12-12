@@ -32,14 +32,12 @@
 -- the readers of the database ("Merge"), @haskoin-store-bench
 -- admission@ how the limit on long requests behaves under load
 -- ("Admission"), @haskoin-store-bench rawblock@ a raw block from the node's block files
--- ("RawBlock"), @haskoin-store-bench xpub-page@
--- what a page of a cached xpub costs Redis ("XPubPage"), and
--- @haskoin-store-bench pool-reads@ what the shared mempool costs to fill,
+-- ("RawBlock"), and @haskoin-store-bench pool-reads@ what the shared mempool costs to fill,
 -- to move over a block and to read ("PoolReads"), and @haskoin-store-bench
 -- pool-block@ how long a store's shared mempool takes to be in step with
 -- its node again after each block, against a real node ("PoolBlock"). The
--- last, @haskoin-store-bench xpub-load@, drives a store with the first
--- requests for many wallets that its cache does not have, in four phases
+-- last, @haskoin-store-bench xpub-load@, drives a store with
+-- requests for many wallets, most of which its cache does not have, in four phases
 -- that end in an overload, and drives itself ("XPubLoad").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store.
@@ -109,7 +107,6 @@ import System.FilePath ((</>))
 import System.IO (hFlush, isEOF, stdout)
 import XPubDepth (xpubDepthBench)
 import XPubLoad (xpubLoadBench)
-import XPubPage (xpubPageBench)
 
 main :: IO ()
 main = do
@@ -122,7 +119,6 @@ main = do
     "merge" : more -> mergeBench more
     "admission" : more -> admissionBench more
     "rawblock" : more -> rawBlockBench more
-    "xpub-page" : more -> xpubPageBench more
     "xpub-load" : more -> xpubLoadBench more
     "xpub-depth" : more -> xpubDepthBench more
     "offsets" : more -> offsetsBench more

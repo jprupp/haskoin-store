@@ -83,7 +83,6 @@ import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Manager (Store (..), withStore)
 import Haskoin.Store.Manager.Config (StoreConfig (..), defaultClocks)
 import Haskoin.Store.Web (WebConfig (..), runWebSocket)
-import Haskoin.Store.XPub.Service (defaultXPubConfig)
 import Data.Streaming.Network (bindRandomPortTCP)
 import Network.HTTP.Client (defaultManagerSettings, httpLbs, newManager, parseRequest)
 import System.Environment (lookupEnv)
@@ -136,8 +135,7 @@ poolBlockBench args = do
                   net = nodeNetwork kind,
                   redis = Just (redisURL p),
                   gap = 32,
-                  redisMaxXPubBytes = 2048 * 1048576,
-                  xpubs = defaultXPubConfig,
+                  redisMaxXPubs = 10000,
                   follow = Just (followOf node),
                   stats = Nothing,
                   blockCache = Just (64 * 1024 * 1024),

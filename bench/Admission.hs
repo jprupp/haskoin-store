@@ -151,7 +151,7 @@ run perMs mix limit secs clients = do
       kind t = if mix == Switch then (if t < half then Disk else Cpu) else mix
       client = forever $ do
         t0 <- nanos
-        r <- admittedAside a (return . Left) (const (Right <$> request perMs disk (kind t0) t0))
+        r <- admitted a (return . Left) (Right <$> request perMs disk (kind t0) t0)
         t1 <- nanos
         case r of
           Right () -> push rs.answered (t1, t1 - t0)
