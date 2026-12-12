@@ -11,6 +11,11 @@
 # fewer pods: 75 and 77 s with 12, 77 and 92 with 8. Measure again before
 # changing it: the count that is best depends on what the tests cost, not
 # on the machine alone.
+# The project's own checks build with Nix: every `haskell-dev build`, `test`
+# and `docs` uses the outputs of this repository's flake. `--stack` runs one
+# of them with Stack instead, which is what the release tests do.
+builder = "nix"
+
 test-jobs = 12
 
 # The spec modules that take most of the time of the tests. Each of their
