@@ -9,7 +9,7 @@
 -- Portability : POSIX
 --
 -- The cache of extended public keys (xpubs): for a key, the balances of
--- its addresses in the chain as of one block. This is its /chain layer/.
+-- its addresses in the chain as of one block. This is its \/chain layer\/.
 --
 -- = Why it is simple
 --

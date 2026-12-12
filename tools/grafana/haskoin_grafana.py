@@ -435,24 +435,6 @@ def build():
     b.add(graph("Share of hits", "Hits over hits and misses: how much of the load the cache takes.",
                 "percentunit", part(total(hits)), part(total(misses)),
                 math("$A / ($A + $B)"), names={"C": "Hits"}), 8, 8)
-    b.add(graph("Cache size", "Xpubs in the cache, whichever store cached them (fleet.cache.xpubs), and the "
-                "addresses that they have between them (fleet.cache.addresses).", "none",
-                query(last(gauge("fleet_cache_xpubs")), "Xpubs $tag_host"),
-                query(last(gauge("fleet_cache_addresses")), "Addresses $tag_host"), decimals=0), 8, 8)
-    b.add(graph("Cache builds and evictions", "A second: entries that this store built or added addresses to "
-                "(fleet.cache.builds), builds given up (fleet.cache.abandoned), entries evicted "
-                "(fleet.cache.evictions) and times that this store emptied the cache (fleet.cache.emptied)."
-                + SCALED, "ops",
-                query(rate(counter("fleet_cache_builds")), "Builds"),
-                query(rate(counter("fleet_cache_abandoned")), "Abandoned"),
-                query(rate(counter("fleet_cache_evictions")), "Evictions"),
-                query(rate(counter("fleet_cache_emptied")), "Emptied")), 12, 8)
-    build_time = timer("fleet_cache_build")
-    b.add(graph("Time to build an entry", "The time to build an entry (fleet.cache.build): the mean over every "
-                "build, the 90th percentile of each interval of Telegraf, and the longest of the builds whose "
-                "timing the store sent, which is one in ten. Builds are few: the percentile is a rough one.", "ms",
-                query(mean(build_time), "Mean"), query(highest(build_time, pct(90)), "90%"),
-                query(highest(build_time, "upper"), "Longest sent")), 12, 8)
 
     # ---- Runtime
     b.start_row("Runtime: GHC's garbage collector", collapsed=True)

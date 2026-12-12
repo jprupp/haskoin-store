@@ -61,10 +61,9 @@ transaction that reads what the decision depends on.
   (`Fleet.Pool.Write`). Do not write a rule of the fleet in Lua: a script
   that fails after its first write leaves Redis half changed.
 - A decision imports `Fleet.Atomic.Keys`, never the writes of
-  `Fleet.Atomic`. A new decision that writes to the pool or the cache
-  gives way to the floor (`floorHeld`). Test it at the size and traffic of
-  a full block and with leases of ten seconds.
-- Key naming, the xpub scan and the member tests: `docs/claude/concurrency-rules.md`.
+  `Fleet.Atomic`. A new decision that writes to the pool is tested at the
+  size and traffic of a full block and with leases of ten seconds.
+- Key naming and the member tests: `docs/claude/concurrency-rules.md`.
 
 ## The path into the shared mempool
 
@@ -138,7 +137,7 @@ lines of 120 columns or more with
   pod, NixOS and mirror tests. Read when running or writing tests.
 - `docs/claude/node-files.md`: node-file readers, the watch, test data.
   Read when touching `NodeFiles` or its tests.
-- `docs/claude/concurrency-rules.md`: Redis keys, decisions, xpub scan,
+- `docs/claude/concurrency-rules.md`: Redis keys, decisions,
   member tests. Read when touching `Fleet.*`.
 - `docs/claude/release-and-style.md`: node pinning, migrations, writing
   style, long-string forms, documentation checks. Read before a release or

@@ -53,10 +53,8 @@
 -- over a second or more, while others write several times a second,
 -- loses every time: it is right whenever it is carried out, and it never
 -- is. Nothing here prevents that. A decision that reads much has to be
--- given the floor by the others, as the move of the tip is
--- ('Haskoin.Store.Fleet.Pool.Decide.floorHeld'), for as long as it takes
--- and not for a time that it is expected to take, and has to be tested
--- while others write and at the time that it takes on a slow machine.
+-- tested while others write, and at the time that it takes on a slow
+-- machine.
 --
 -- = A decision sees what it wrote
 --

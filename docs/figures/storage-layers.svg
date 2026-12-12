@@ -26,7 +26,7 @@
 <text x="915" y="112" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">shared by every store of a fleet</text>
 <text x="772" y="148" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">fleet:tip: the block to answer from</text>
 <text x="772" y="176" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">pool:*: the mirror of the mempool</text>
-<text x="772" y="204" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">fx:*: the cache of xpubs</text>
+<text x="772" y="204" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">xb:*: balances of xpubs</text>
 <text x="772" y="232" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">fleet:events: the stream of /events</text>
 <text x="772" y="260" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">fleet:keeper: the keeper&#x27;s lease</text>
 <text x="772" y="288" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">every key starts hs3:NETWORK:</text>

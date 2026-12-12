@@ -3094,86 +3094,21 @@
               "hide": false
             }
           ]
-        },
-        {
-          "id": 43,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 8,
-            "x": 16,
-            "y": 92
-          },
-          "interval": "10s",
-          "type": "timeseries",
-          "title": "Cache size",
-          "description": "Xpubs in the cache, whichever store cached them (fleet.cache.xpubs), and the addresses that they have between them (fleet.cache.addresses).",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0,
-              "decimals": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_fleet_cache_xpubs\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "Xpubs $tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_fleet_cache_addresses\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "Addresses $tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        },
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "id": 43,
+      "title": "Runtime: GHC's garbage collector",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 100
+      },
+      "panels": [
         {
           "id": 44,
           "datasource": {
@@ -3182,215 +3117,9 @@
           },
           "gridPos": {
             "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 100
-          },
-          "interval": "10s",
-          "type": "timeseries",
-          "title": "Cache builds and evictions",
-          "description": "A second: entries that this store built or added addresses to (fleet.cache.builds), builds given up (fleet.cache.abandoned), entries evicted (fleet.cache.evictions) and times that this store emptied the cache (fleet.cache.emptied). The store sends one in ten of these samples, and Telegraf counts each of them ten times: a close estimate, not an exact count.",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT sum(\"value\") * 1000 / $__interval_ms FROM \"${prefix}_fleet_cache_builds\" WHERE \"host\" =~ /^$host$/ AND $timeFilter AND time < now() - 20s GROUP BY time($__interval) fill(0)",
-              "alias": "Builds",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT sum(\"value\") * 1000 / $__interval_ms FROM \"${prefix}_fleet_cache_abandoned\" WHERE \"host\" =~ /^$host$/ AND $timeFilter AND time < now() - 20s GROUP BY time($__interval) fill(0)",
-              "alias": "Abandoned",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "C",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT sum(\"value\") * 1000 / $__interval_ms FROM \"${prefix}_fleet_cache_evictions\" WHERE \"host\" =~ /^$host$/ AND $timeFilter AND time < now() - 20s GROUP BY time($__interval) fill(0)",
-              "alias": "Evictions",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "D",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT sum(\"value\") * 1000 / $__interval_ms FROM \"${prefix}_fleet_cache_emptied\" WHERE \"host\" =~ /^$host$/ AND $timeFilter AND time < now() - 20s GROUP BY time($__interval) fill(0)",
-              "alias": "Emptied",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        },
-        {
-          "id": 45,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 100
-          },
-          "interval": "10s",
-          "type": "timeseries",
-          "title": "Time to build an entry",
-          "description": "The time to build an entry (fleet.cache.build): the mean over every build, the 90th percentile of each interval of Telegraf, and the longest of the builds whose timing the store sent, which is one in ten. Builds are few: the percentile is a rough one.",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ms",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT sum(\"sum\") / sum(\"count\") FROM \"${prefix}_fleet_cache_build\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "Mean",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT max(\"90_percentile\") FROM \"${prefix}_fleet_cache_build\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "90%",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "C",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT max(\"upper\") FROM \"${prefix}_fleet_cache_build\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "Longest sent",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "type": "row",
-      "id": 46,
-      "title": "Runtime: GHC's garbage collector",
-      "collapsed": true,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 108
-      },
-      "panels": [
-        {
-          "id": 47,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
             "w": 6,
             "x": 0,
-            "y": 109
+            "y": 101
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3459,7 +3188,7 @@
           ]
         },
         {
-          "id": 48,
+          "id": 45,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3468,7 +3197,7 @@
             "h": 8,
             "w": 6,
             "x": 6,
-            "y": 109
+            "y": 101
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3525,7 +3254,7 @@
           ]
         },
         {
-          "id": 49,
+          "id": 46,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3534,7 +3263,7 @@
             "h": 8,
             "w": 6,
             "x": 12,
-            "y": 109
+            "y": 101
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3603,7 +3332,7 @@
           ]
         },
         {
-          "id": 50,
+          "id": 47,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3612,7 +3341,7 @@
             "h": 8,
             "w": 6,
             "x": 18,
-            "y": 109
+            "y": 101
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3670,7 +3399,7 @@
           ]
         },
         {
-          "id": 51,
+          "id": 48,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3679,7 +3408,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 117
+            "y": 109
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3736,7 +3465,7 @@
           ]
         },
         {
-          "id": 52,
+          "id": 49,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3745,7 +3474,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 117
+            "y": 109
           },
           "interval": "10s",
           "type": "timeseries",

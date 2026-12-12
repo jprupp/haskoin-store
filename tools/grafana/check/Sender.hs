@@ -76,15 +76,10 @@ main = do
             ]
             $ \(k, v) -> (,) v <$> newStatGauge s ("store." <> k) 0
         height <- newStatGauge s "store.blocks" 0
-        -- Haskoin.Store.Fleet.Member: counters and the timing one in ten
+        -- Haskoin.Store.Fleet.Member: counters sampled one in ten
         let cache k = newStatCounter s ("fleet.cache." <> k) 10
         hits <- cache "hits"
         misses <- cache "misses"
-        others <- mapM cache ["builds", "abandoned", "evictions", "emptied"]
-        build <- newStatTiming s "fleet.cache.build" 10
-        cacheGauges <-
-          forM [("xpubs", 1000), ("addresses", 50000)] $ \(k, v) ->
-            (,) v <$> newStatGauge s ("fleet.cache." <> k) 0
         -- Haskoin.Store.Web, createCapStats: every sample sent
         routes <- forM ["xpub_balances", "blockchain_multiaddr"] $ \r -> do
           let key k = "web.cap." <> r <> "." <> k
@@ -140,8 +135,6 @@ main = do
           -- twenty hits and five misses a second: four in five are hits
           when (every 20) (incrementCounter hits 1)
           when (every 5) (incrementCounter misses 1)
-          when (every 2) (mapM_ (`incrementCounter` 1) others)
-          when (every 10) (addTiming build 20)
           -- a collection of the whole heap every ten seconds: this
           -- program's heap is too small to need one, and rts.major_gcs
           -- and rts.live_bytes would say nothing
@@ -153,7 +146,6 @@ main = do
           when (within == 0) $ do
             setGauge height (978000 + second `div` 60)
             forM_ storeGauges (uncurry (flip setGauge))
-            forM_ cacheGauges (uncurry (flip setGauge))
             forM_ routes $ \(_, _, _, running) -> setGauge running 2
             setGauge web.capLimit 48
             setGauge web.running 5

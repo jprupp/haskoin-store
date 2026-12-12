@@ -1315,8 +1315,7 @@ busy bed = do
 -- long as it runs, with its health saying that all is well. Taking the
 -- block's transactions out of the pool is one
 -- decision, carried out only if nothing that it read has changed, and
--- every transaction offered meanwhile changed something
--- ('Haskoin.Store.Fleet.Pool.Decide.floorHeld').
+-- every transaction offered meanwhile changed something.
 unceasing :: Bed -> IO ()
 unceasing bed = do
   -- fewer in the first load than Bitcoin Core remembers having named to
