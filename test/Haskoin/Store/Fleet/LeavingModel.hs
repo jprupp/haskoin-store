@@ -8,8 +8,7 @@
 -- = What a world is
 --
 -- A few transactions that could be in a pool, the candidates: some spend
--- from others, two spend the same coin, some move tokens, and cached keys
--- may watch their addresses. From them:
+-- from others, two spend the same coin, and some move tokens. From them:
 --
 -- * every pool: each set of candidates is offered, and the pool takes
 --   those that it can;
@@ -29,30 +28,27 @@
 -- And in every state on the way, with some transactions out and some
 -- still marked:
 --
--- * __Writers wait.__ An offer, a withdrawal, an expiry, a build, a drop
---   and an eviction of an entry of the cache, the beginning of a move of
---   the cache and another move of the tip each leave Redis as it is. Each
---   asks for itself whether anything is marked, and a write to a key of
---   the pool or of the cache asks whatever the decision does
---   ('Haskoin.Store.Fleet.Atomic.guarding'): this holds with either of
---   the two taken away, and fails with both.
+-- * __Writers wait.__ An offer, a withdrawal, an expiry and another move
+--   of the tip each leave Redis as it is. Each asks for itself whether
+--   anything is marked, and a write to a key of the pool asks whatever
+--   the decision does ('Haskoin.Store.Fleet.Atomic.guarding'): this holds
+--   with either of the two taken away, and fails with both.
 -- * __A read is exact.__ For each address, category of tokens,
---   transaction, output and cached key: if none of the transactions that
+--   transaction and output: if none of the transactions that
 --   its read would go by is marked, then all that the read reads is
 --   already what it is once everything is out. And taking out those that
 --   are marked makes it so.
 -- * __Any order ends the same.__ With no mark left, Redis has what the
 --   move in one step left, and a new transaction is taken again.
 --
--- Two states are the same here with the events in no order, the version
--- of an entry of the cache as whether it has one, and a count of zero as
--- no count ('same'): @docs\/fleet-mempool.md@ says why.
+-- Two states are the same here with the events in no order and a count of
+-- zero as no count ('same'): @docs\/fleet-mempool.md@ says why.
 --
 -- = What it does not show
 --
 -- Nothing about a pool of thousands. The reads are those of
--- @lua\/read.lua@ and @lua\/xpub.lua@ as this module says them again in
--- Haskell ('aims'): that the scripts read those keys and name those
+-- @lua\/read.lua@ as this module says them again in Haskell ('aims'):
+-- that the script reads those keys and names those
 -- transactions is sampled against a Redis
 -- (@Haskoin.Store.Fleet.DecideSpec@), not checked here.
 module Haskoin.Store.Fleet.LeavingModel
@@ -78,7 +74,6 @@ import Data.Word (Word32, Word64)
 import Haskoin.Store.Fleet.Atomic (Atomic, Db, Op (..), Value (..), emptyDb, heldByMark, perform, runPure)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Types
-import Haskoin.Store.Fleet.XPub.Decide qualified as X
 
 -------------------------------------------------------------------------------
 -- Worlds
@@ -101,12 +96,10 @@ data Cand = Cand
     makes :: ![Coin]
   }
 
--- | A world: its name, its candidates, and for some addresses the cached
--- keys that have them.
+-- | A world: its name and its candidates.
 data World = World
   { name :: !String,
-    cands :: ![Cand],
-    watching :: ![(ByteString, [ByteString])]
+    cands :: ![Cand]
   }
 
 -- | What going through a world found: how many pairs of a pool and a
@@ -169,10 +162,9 @@ c3 = Coin "chain-c3" a2 5 Nothing
 -- it confirms.
 worlds :: [World]
 worlds =
-  [ World "a chain of three, two that spend one coin, and one that joins two" plain [],
-    World "the same, with cached keys at both addresses" plain [(a1, ["x1"]), (a2, ["x1", "x2"])],
-    World "tokens made, moved and used up, and two that spend one coin of tokens" coloured [(a1, ["x1"])],
-    World "coins and tokens together, with cached keys" mixed [(a1, ["x1"]), (a2, ["x2"])]
+  [ World "a chain of three, two that spend one coin, and one that joins two" plain,
+    World "tokens made, moved and used up, and two that spend one coin of tokens" coloured,
+    World "coins and tokens together" mixed
   ]
   where
     plain =
@@ -208,14 +200,6 @@ now = 5000
 k :: D.Keys
 k = D.poolKeys "" 4
 
-kx :: X.Keys
-kx = X.cacheKeys ""
-
--- | A version for the changes of the model, which it compares as whether
--- there is one.
-stamp :: Integer
-stamp = X.changeStamp 1000
-
 target :: ByteString
 target = idOf 1000
 
@@ -223,8 +207,7 @@ run :: (forall m. (Monad m) => Atomic m a) -> Db -> (a, Db)
 run decision db = either (error . show) id (runPure now decision db)
 
 -- | What a decision leaves of Redis. One that is stopped at a mark
--- leaves Redis as it is: a write to a key of the pool or of the cache
--- asks first whether anything is marked
+-- leaves Redis as it is: a write to a key of the pool asks first whether anything is marked
 -- ('Haskoin.Store.Fleet.Atomic.guarding'), whatever the decision does
 -- for itself.
 attempt :: (forall m. (Monad m) => Atomic m a) -> Db -> Db
@@ -254,19 +237,9 @@ marked = membersOf "pool:leaving"
 pooled :: Db -> [ByteString]
 pooled = membersOf "pool:spends"
 
--- | Redis with one live store that reported the block, and the cached
--- keys at their addresses.
-start :: World -> Db
-start w =
-  foldl
-    (flip perform)
-    emptyDb
-    ( [HSet "fleet:lease" "a" "900000", HSet "fleet:recent" "a" target]
-        <> [SAdd ("fx:of:" <> a) i | (a, ids) <- w.watching, i <- ids]
-        -- each cached key has a priority, so that an eviction has
-        -- something to evict
-        <> [ZAdd "fx:prio" 1 i | i <- nub (concatMap snd w.watching)]
-    )
+-- | Redis with one live store that reported the block.
+start :: Db
+start = foldl (flip perform) emptyDb [HSet "fleet:lease" "a" "900000", HSet "fleet:recent" "a" target]
 
 -- | Offer a candidate, with the tip that the store saw and whether each
 -- coin that it spends is unspent in the chain at that tip.
@@ -274,20 +247,18 @@ offering :: Maybe ByteString -> (Coin -> Bool) -> Cand -> Db -> (Offered, Db)
 offering tip unspent c = run (offer tip unspent c)
 
 offer :: Maybe ByteString -> (Coin -> Bool) -> Cand -> (forall m. (Monad m) => Atomic m Offered)
-offer tip unspent c = D.offer k stamp tip (map unspent c.uses) [] (poolTxOf c)
+offer tip unspent c = D.offer k tip (map unspent c.uses) [] (poolTxOf c)
 
 -- | Whether a coin is one of the chain.
 ofChain :: Coin -> Bool
 ofChain c = "chain-" `B.isPrefixOf` c.ref
 
--- | Two states of Redis that are the same: with the events in no order,
--- the version of an entry of the cache as whether it has one, and a count
--- of zero as no count.
+-- | Two states of Redis that are the same: with the events in no order and
+-- a count of zero as no count.
 same :: Db -> Db
 same = Map.mapWithKey $ \key -> \case
   Stream events -> Stream (Seq.fromList (sort (toList events)))
   Hash fields
-    | "fx:e:" `B.isPrefixOf` key && ":meta" `B.isSuffixOf` key -> Hash (Map.adjust (const "some") "ver" fields)
     | any (`B.isPrefixOf` key) ["pool:asum:", "pool:csum:", "pool:tsum:"] -> Hash (Map.filter (/= "0") fields)
   other -> other
 
@@ -297,14 +268,13 @@ same = Map.mapWithKey $ \key -> \case
 
 -- | What is read of the pool: by address, by category of tokens, a
 -- transaction with what spends it, an output with what spends it, what
--- replaced a transaction, a cached key, and the list of the pool.
+-- replaced a transaction, and the list of the pool.
 data Aim
   = OfAddress !ByteString
   | OfCategory !ByteString
   | OfTx !ByteString
   | OfOutput !ByteString
   | OfReplaced !ByteString
-  | OfKey !ByteString
   | WholePool
   deriving (Show)
 
@@ -316,7 +286,6 @@ aims w =
     <> map (OfTx . idOf . (.number)) w.cands
     <> map (OfOutput . (.ref)) (concatMap (\c -> c.uses <> c.makes) w.cands)
     <> map (OfReplaced . idOf . (.number)) w.cands
-    <> map OfKey (nub (concatMap snd w.watching))
     <> [WholePool]
 
 -- | The transactions that a read goes by, and that are marked: those that
@@ -328,14 +297,13 @@ inTheWay aim db = filter (`elem` marked db) $ case aim of
   OfTx t -> t : membersOf ("pool:kids:" <> t) db
   OfOutput o -> toList (Map.lookup o (hashOf "pool:spender" db))
   OfReplaced t -> [t]
-  OfKey i -> membersOf ("fx:e:" <> i <> ":txs") db
   -- the list of the pool is read without what is marked: nothing is in
   -- its way
   WholePool -> []
 
 -- | All that a read reads, as a value to compare.
-readOf :: World -> Aim -> Db -> [(ByteString, String)]
-readOf w aim db0 = case aim of
+readOf :: Aim -> Db -> [(ByteString, String)]
+readOf aim db0 = case aim of
   OfAddress a ->
     keys (\key -> key `elem` map (<> a) atAddress || ("pool:tsum:" `B.isPrefixOf` key && a `B.isSuffixOf` key))
   OfCategory c ->
@@ -350,10 +318,6 @@ readOf w aim db0 = case aim of
     let s = field "pool:spender" o
      in [("spender", show s), ("what it spends", show (s >>= field "pool:spends"))]
   OfReplaced t -> [("replaced by", show (field "pool:rep" t))]
-  OfKey i ->
-    keys (\key -> key `elem` map (("fx:e:" <> i) <>) [":txs", ":outs", ":oval"])
-      <> concat [keys (== ("pool:asum:" <> a)) | (a, ids) <- w.watching, i `elem` ids]
-      <> [("spender of " <> o, show (field "pool:spender" o)) | o <- membersOf ("fx:e:" <> i <> ":outs") db]
   WholePool -> case Map.lookup "pool:time" db of
     Just (Sorted members) -> [("the pool", show (Map.toList (Map.withoutKeys members (Set.fromList (marked db)))))]
     _ -> [("the pool", "[]")]
@@ -407,13 +371,13 @@ pair fault w offered confirmed = do
     (sort (marked begun) == sort (filter (`notElem` pooled once) (pooled pool)))
     ("what is marked, " <> show (marked begun) <> ", is not what the move in one step takes out")
   -- all of them in one decision
-  let (taken, atOnce) = run (D.takeOut k stamp (marked begun)) begun
+  let (taken, atOnce) = run (D.takeOut k (marked begun)) begun
   check (taken == length (marked begun)) "taking all of them out at once did not count them all"
   check (same atOnce == same once) "taken out in one decision, Redis is not as after the move in one step"
   walk once [begun] [] 0
   where
     check ok why = if ok then Right () else Left why
-    pool = foldl (\db c -> snd (offering Nothing ofChain c db)) (start w) offered
+    pool = foldl (\db c -> snd (offering Nothing ofChain c db)) start offered
     change =
       PoolChange
         { returned = [],
@@ -424,7 +388,7 @@ pair fault w offered confirmed = do
           lost = []
         }
     move :: D.How -> (forall m. (Monad m) => Atomic m Moved)
-    move how = D.advance k Nothing target (Just now) 4 how [] ""
+    move how = D.advance k Nothing target (Just now) 4 how []
     -- the chain at the new tip: the coins of the chain and what the block
     -- made, without what the block spent
     spentByBlock = [i.ref | c <- confirmed, i <- c.uses]
@@ -437,7 +401,7 @@ pair fault w offered confirmed = do
       | db `elem` seen = walk once todo seen n
       | otherwise = do
           let left = marked db
-              final = foldl (\d t -> snd (run (D.takeOut k stamp [t]) d)) db left
+              final = foldl (\d t -> snd (run (D.takeOut k [t]) d)) db left
           if null left
             then do
               check (Map.notMember "pool:leaving" db) "no transaction is marked and the marks are still there"
@@ -448,24 +412,23 @@ pair fault w offered confirmed = do
             else do
               mapM_ (waits db) (others db)
           mapM_ (aimed db final) (aims w)
-          walk once ([snd (run (D.takeOut k stamp [t]) db) | t <- left] <> todo) (db : seen) (n + 1)
+          walk once ([snd (run (D.takeOut k [t]) db) | t <- left] <> todo) (db : seen) (n + 1)
     waits db (what, f) = check (f db == db) (what <> " changed Redis while a transaction was marked")
     -- a read: exact if nothing marked is in its way, and made exact by
     -- taking out what is
     aimed db final aim = do
       let inWay = inTheWay aim db
-          helped = snd (run (D.takeOut k stamp inWay) db)
+          helped = snd (run (D.takeOut k inWay) db)
       check
-        (not (null inWay) || readOf w aim db == readOf w aim final)
+        (not (null inWay) || readOf aim db == readOf aim final)
         (show aim <> " goes by no marked transaction, and reads other than once everything is out")
       check
         (null (inTheWay aim helped))
         (show aim <> " still goes by a marked transaction after those in its way were taken out")
       check
-        (readOf w aim helped == readOf w aim final)
+        (readOf aim helped == readOf aim final)
         (show aim <> ", with what was in its way taken out, reads other than once everything is out")
-    -- what else writes to the pool or to the cache, each as a change of
-    -- Redis
+    -- what else writes to the pool, each as a change of Redis
     others :: Db -> [(String, Db -> Db)]
     others db =
       [ ("an offer of " <> show c.number, attempt (offer (Just target) unspentAfter c))
@@ -475,12 +438,8 @@ pair fault w offered confirmed = do
            | c <- w.cands,
              idOf c.number `elem` pooled db
            ]
-        <> [ ("a withdrawal", attempt (D.withdraw k stamp (pooled db))),
-             ("an expiry", attempt (D.expire k stamp 1000000000 100)),
-             ("a build of an entry", attempt (X.build kx target "x9" (0, 0) 1 stamp [added])),
-             ("a drop of an entry", attempt (X.drop kx "x1")),
-             ("an eviction", attempt (X.evict kx 0)),
-             ("the beginning of a move of the cache", attempt (X.begin kx "other" target)),
+        <> [ ("a withdrawal", attempt (D.withdraw k (pooled db))),
+             ("an expiry", attempt (D.expire k 1000000000 100)),
              ("another move of the tip", moving)
            ]
     -- the store reports a newer block, which the tip would move to: only
@@ -488,9 +447,8 @@ pair fault w offered confirmed = do
     moving db =
       let reported = perform (HSet "fleet:recent" "a" (idOf 1001 <> target)) db
           next :: (forall m. (Monad m) => Atomic m Moved)
-          next = D.advance k (Just target) (idOf 1001) (Just now) 4 (D.Changing none) [] ""
+          next = D.advance k (Just target) (idOf 1001) (Just now) 4 (D.Changing none) []
           moved = attempt next reported
        in if moved == reported then db else moved
     child c = cand (90 + c.number) (take 1 c.makes) [(a1, 1, Nothing)]
-    added = X.Addition {address = a1, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}
     none = PoolChange [] [] [] [] (Just 101) []

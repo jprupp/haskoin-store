@@ -13,9 +13,9 @@
 -- fit: that the store syncs from a real node, that the xpub endpoints find
 -- the payments a wallet following the gap would find and no others, and that
 -- two web servers of one store answer alike. Each chain gets one node, one
--- Redis and one store. The store is served twice: the cache of xpubs cannot
--- be turned off, so both answer xpubs from it, and both read the same
--- database and the same pool.
+-- Redis and one store. The store is served twice: both servers answer xpubs
+-- from the same chain layers in Redis, and both read the same database and
+-- the same pool.
 --
 -- Every test makes its own xpubs from a fixed seed, sends transactions to
 -- chosen derivation paths, mines them, and checks the answers against a
@@ -136,7 +136,6 @@ import Haskoin.Store
     XPubSpec (..),
     cachePrefix,
     decodeTxBody,
-    defaultXPubConfig,
     runWebSocket,
     unixSocketManager,
     withStore,
@@ -176,10 +175,7 @@ import Haskoin.Store.Integration.Valkey qualified as Valkey
 import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.WebClient qualified as Client
 import Haskoin.Store.WebCommon (ApiResource, LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
-import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
-import Haskoin.Store.XPub.Indexer (Settings (..))
 import Haskoin.Store.XPub.Layer (layerGet, layerId)
-import Haskoin.Store.XPub.Service (XPubConfig (..))
 import NQE (publish, receive, withSubscription)
 import Network.HTTP.Client (Manager, newManager)
 import Network.HTTP.Types (ResponseHeaders)
@@ -283,7 +279,7 @@ data Env = Env
     -- | the first web server
     cached :: !Server,
     -- | the second web server of the same store, which answers xpubs from
-    -- the same cache
+    -- the same chain layers
     plain :: !Server,
     -- | address of the wallet of the node, to mine to
     miner :: !Text,
@@ -346,8 +342,8 @@ withEnvAt whitelisted ago kind go = do
           let web s = runWebSocket (webConfig logger s)
           conn <- Redis.checkedConnect (either error id (redisConnectInfo redisURL))
           withAsync (web store cachedSock) $ \a1 ->
-            -- a second server of the same store: the cache cannot be
-            -- turned off, so both answer xpubs from it
+            -- a second server of the same store: both answer xpubs from
+            -- the same chain layers
             withAsync (web store plainSock) $ \a2 -> do
               link a1
               link a2
@@ -477,7 +473,6 @@ storeConfig net logger dir redisURL peer granted =
       redisMaxXPubs = 10000,
       -- requests wait three seconds for an xpub, not ten, so that the tests
       -- of the wait run fast
-      xpubs = defaultXPubConfig {indexer = defaultXPubConfig.indexer {wait = 3000000}},
       blockWindow = 64,
       mempoolTimeout = 14,
       peerTimeout = 120,

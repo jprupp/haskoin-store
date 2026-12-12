@@ -317,15 +317,13 @@ test-suite spec
       Haskoin.Store.DownloadSpec
       Haskoin.Store.ExceptionSpec
       Haskoin.Store.Fleet.AtomicSpec
-      Haskoin.Store.Fleet.CacheSpec
       Haskoin.Store.Fleet.DecideSpec
       Haskoin.Store.Fleet.LeavingModel
       Haskoin.Store.Fleet.LeavingSpec
+      Haskoin.Store.Fleet.MembersSpec
       Haskoin.Store.Fleet.Oracle
       Haskoin.Store.Fleet.PoolSpec
       Haskoin.Store.Fleet.RedisSpec
-      Haskoin.Store.Fleet.XPubDecideSpec
-      Haskoin.Store.Fleet.XPubSpec
       Haskoin.Store.FleetSpec
       Haskoin.Store.Histories
       Haskoin.Store.Ingest.Model
@@ -344,7 +342,6 @@ test-suite spec
       Haskoin.Store.Web.PublishSpec
       Haskoin.Store.Web.RouterSpec
       Haskoin.Store.WebSpec
-      Haskoin.Store.XPub.IndexerSpec
       Haskoin.Store.XPub.LayerSpec
       Paths_haskoin_store
   autogen-modules:

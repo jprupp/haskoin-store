@@ -1,27 +1,22 @@
--- | The fleet's cache of extended public keys, with two members on one
--- chain in RocksDB and a Redis in Podman: one build for a burst of
--- requests, the same refusal from every member, a dead holder of the dibs
--- taken over, exact reads across a change of the pool and a move of the
--- tip, a reorganisation that keeps the cache, the pool filled again after
--- Redis lost its data, and random histories after which every cached entry
--- is what the chain at the tip and the pool give.
-module Haskoin.Store.Fleet.CacheSpec (spec) where
+-- | The members of a fleet, two on one chain in RocksDB and a Redis in
+-- Podman: the chain layers of extended public keys that they make and
+-- share, answers that are what the chain at the tip and the pool give
+-- across a change of the pool, a move of the tip and a reorganisation, the
+-- pool filled again after Redis lost its data, the pool's own rules (what
+-- is settled, orphans, strangers, the tokens of the chain), and random
+-- histories after which every answer for a key is what the chain at the
+-- tip and the pool give.
+module Haskoin.Store.Fleet.MembersSpec (spec) where
 
-import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (mapConcurrently, withAsync)
 import Control.Concurrent.STM (readTVarIO)
-import Control.Exception (SomeException, try)
-import Control.Monad (forM, forM_, join, replicateM_, unless, void, when)
+import Control.Monad (forM_, replicateM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.Functor ((<&>))
-import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
-import Data.IntMap.Strict qualified as IntMap
 import Data.List (find, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Serialize (encode)
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -56,12 +51,10 @@ import Haskoin
     txHash,
   )
 import Haskoin qualified as H
-import Haskoin.Store.Common (Limits (..), Start (..), StoreRead (..), sortTxs)
+import Haskoin.Store.Common (Limits (..), Start (..), StoreRead (..), sortTxs, xPubTxCount)
 import Haskoin.Store.Data
   ( BlockData (..),
-    BlockRef (..),
     DeriveType (..),
-    Prev (..),
     TokenBalance (..),
     TxData (..),
     TxRef (..),
@@ -74,30 +67,15 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (pooledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
-import Haskoin.Store.Database.Views (withViewAt)
 import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolLeaving)
 import Haskoin.Store.Fleet.RedisSpec (withRedis)
-import Haskoin.Store.Fleet.XPub
-  ( Begun (..),
-    Cached (..),
-    cacheAbort,
-    cacheBegin,
-    cachePieces,
-    cacheSize,
-    cachedEntry,
-    tipMoves,
-    xpubId,
-  )
 import Haskoin.Store.Histories (openLayered, revert, run, startChain)
 import Haskoin.Store.Ingest (Verdict (..))
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Logic (importBlock)
 import Haskoin.Store.TestBlocks (script)
-import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
-import Haskoin.Store.XPub.Indexer (Answer (..), Settings (..), defaultSettings, retryAfter)
-import Haskoin.Store.XPub.Lock (Lock (..), LockConfig (..), Taken (..), defaultLockConfig, redisLock)
-import Haskoin.Store.XPub.Service (Session (..), xpubAsk)
+import Haskoin.Store.XPub.Layer (layerGet, layerId)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.Podman (podmanUsable)
@@ -106,20 +84,17 @@ import Test.QuickCheck
 spec :: Spec
 spec = do
   usable <- runIO podmanUsable
-  describe "xpub cache of a fleet" $ case usable of
-    Left why -> it "keeps entries equal to the chain and the pool" (pendingWith why)
+  describe "the members of a fleet" $ case usable of
+    Left why -> it "answer keys as the chain and the pool give them" (pendingWith why)
     Right () -> aroundAll withRedis $ do
-      it "builds a key once for a burst on two members, and both answer it" (`withBed` burstTest)
-      it "refuses on two members with the same Retry-After" (`withBed` retryTest)
-      it "takes over the dibs of a holder that died" (`withBed` deadHolderTest)
-      it "has a request answered again when the pool changes the entry it read" (`withBed` poolChangeTest)
-      it "has a request answered again when the tip moves" (`withBed` tipMoveTest)
-      it "never answers an entry that a move of the tip is writing" (`withBed` markedTest)
-      it "answers a key without what a block took out of the pool, before the pool has let go of it" $
+      it "make the layer of a key at once, and both members answer it" (`withBed` layerTest)
+      it "answer the pool's change to a key at once, and a move of the tip with a layer of the old tip" $
+        (`withBed` poolChangeTest)
+      it "answer a key without what a block took out of the pool, before the pool has let go of it" $
         (`withBed` leavingTest)
-      it "answers a key without what a block made invalid, before the pool has let go of it" $
+      it "answer a key without what a block made invalid, before the pool has let go of it" $
         (`withBed` conflictTest)
-      it "keeps the cache across a reorganisation, as the chain and the pool give it" (`withBed` reorgTest)
+      it "answer a key as the chain and the pool give it across a reorganisation" (`withBed` reorgTest)
       it "fills the pool again after Redis lost its data" (`withBed` refillTest)
       it "fills the pool again after it started again, once after Redis lost its data" (`withBed` restartTest)
       it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
@@ -132,126 +107,61 @@ spec = do
         (`withBed` strangerTest)
       it "answers the tokens of the chain with what the pool does to them" (\r -> withBedOn bchRegTest r tokenTest)
       modifyMaxSuccess (const 10) $
-        it "keeps every cached entry equal to the chain at the tip and the pool" $ \r ->
+        it "answers every key as the chain at the tip and the pool give it" $ \r ->
           property $ \steps -> ioProperty (withBed r (\bed -> modelTest bed (take 12 steps)) >> return True)
 
 -------------------------------------------------------------------------------
 -- The tests
 -------------------------------------------------------------------------------
 
-burstTest :: Bed -> IO ()
-burstTest bed = do
+-- | The layer of a key is made by the first request, from the database and
+-- the pool, and is in Redis after it: the second member answers it from
+-- there, and what both answer is what the chain and the pool give. A key
+-- that is forgotten is made again.
+layerTest :: Bed -> IO ()
+layerTest bed = do
   let x = xpub 1
   payKey bed x [0, 3] True
-  answers <- mapConcurrently (\i -> xpubAsk (if even i then bed.a else bed.b).door x) [1 .. 20 :: Int]
-  answers `shouldSatisfy` all (== Indexed)
-  threadDelay 300000
-  -- the requests that waited for the announcement are gone, and nothing of
-  -- them is left: the map holds a key only while a request waits for it
-  forM_ [bed.a, bed.b] $ \m -> HashMap.null <$> readTVarIO m.built `shouldReturn` True
-  forM_ [bed.a, bed.b] $ \m -> sameAsChain bed m x
-
-retryTest :: Bed -> IO ()
-retryTest bed = do
-  let x = xpub 2
-  ghost <- redisLock (defaultLockConfig (bed.prefix <> "fleet:") "ghost") bed.conn xpubId
-  -- a job that another store expects to finish in a minute, past the wait
-  taken ghost x 60000000
-  answers <- forM [bed.a, bed.b] (\m -> xpubAsk m.door x)
-  case answers of
-    [Refused _ ta, Refused _ tb] -> do
-      retryAfter ta `shouldBe` retryAfter tb
-      retryAfter ta `shouldSatisfy` (> 10)
-    other -> expectationFailure ("Expected two refusals: " <> show other)
-
-deadHolderTest :: Bed -> IO ()
-deadHolderTest bed = do
-  let x = xpub 3
-  payKey bed x [1] True
-  ghost <- redisLock (defaultLockConfig (bed.prefix <> "fleet:") "ghost") {ttl = 1000} bed.conn xpubId
-  -- its holder expects to be done in half a second, and never renews
-  taken ghost x 500000
-  xpubAsk bed.a.door x `shouldReturn` Indexed
+  layered bed x `shouldReturn` False
   sameAsChain bed bed.a x
+  layered bed x `shouldReturn` True
+  sameAsChain bed bed.b x
+  forgetXPub bed.a x `shouldReturn` True
+  layered bed x `shouldReturn` False
+  sameAsChain bed bed.b x
+  layered bed x `shouldReturn` True
 
+-- | What the pool does to a key shows in the answer at once, with the
+-- layer of the tip as it was, and so does a move of the tip, which leaves
+-- the layer of the old block behind.
 poolChangeTest :: Bed -> IO ()
 poolChangeTest bed = do
   let x = xpub 4
   payKey bed x [0] True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
-  tip <- fleetTipOf bed
-  outcome <- answeringCached bed.a tip $ \_ sess _ -> do
-    first <- sess.reads.balances x
-    first `shouldSatisfy` (/= Nothing)
-    payKey bed x [1] False
-    try (sess.reads.transactions x def) :: IO (Either EntryMoved (Maybe [TxRef]))
-  outcome `shouldBe` Just (Left EntryMoved)
   sameAsChain bed bed.a x
-
-tipMoveTest :: Bed -> IO ()
-tipMoveTest bed = do
-  let x = xpub 5
-  payKey bed x [0] True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
-  tip <- fleetTipOf bed
-  outcome <- answeringCached bed.a tip $ \_ sess _ -> do
-    first <- sess.reads.balances x
-    first `shouldSatisfy` (/= Nothing)
-    payKey bed x [2] True
-    try (sess.reads.transactions x def) :: IO (Either SomeException (Maybe [TxRef]))
-  fmap (either (const True) (const False)) outcome `shouldBe` Just True
+  payKey bed x [1] False
   sameAsChain bed bed.a x
   sameAsChain bed bed.b x
-
-markedTest :: Bed -> IO ()
-markedTest bed = do
-  let x = xpub 6
-  payKey bed x [0] True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
-  tip <- fleetTipOf bed
-  h <- best bed
-  height <- maybe 0 (.height) <$> Q.getBlock bed.db h
-  dest <- addressScript bed x 0
-  coin : _ <- coins bed
-  let tx = spend [coin] [(dest, 100000)]
-      td =
-        TxData
-          { block = BlockRef (height + 1) 1,
-            tx,
-            prevs = IntMap.singleton 0 (Prev coin.script coin.value),
-            deleted = False,
-            rbf = False,
-            timestamp = 0,
-            spenders = IntMap.empty
-          }
-      token = "marked-test"
-  cacheBegin bed.conn bed.a.keys token tip >>= \case
-    Begun -> return ()
-    _ -> expectationFailure "The move of the cache did not begin"
-  Just moves <- withViewAt bed.a.views h (\r -> tipMoves bed.conn bed.a.keys r [] [td])
-  cachePieces bed.conn bed.a.keys token tip moves `shouldReturn` True
-  -- the entry is marked: it is not answered, half written
-  cachedEntry bed.conn bed.a.keys tip bed.db.initGap bed.db.maxGap True x >>= \case
-    Hit _ -> expectationFailure "A marked entry was answered"
-    _ -> return ()
-  cacheAbort bed.conn bed.a.keys token
-  xpubAsk bed.a.door x `shouldReturn` Indexed
+  -- a payment of the next block: the tip moves, the layer of the old tip
+  -- is left behind, and the pool's payment is still on top
+  payKey bed x [2] True
+  poolTxs bed >>= (`shouldSatisfy` (not . null))
   sameAsChain bed bed.a x
+  sameAsChain bed bed.b x
 
 reorgTest :: Bed -> IO ()
 reorgTest bed = do
   let x = xpub 7
   payKey bed x [0] True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
+  sameAsChain bed bed.a x
   payKey bed x [1] True
   payKey bed x [2] True
   sameAsChain bed bed.a x
   -- the two blocks with the payments to 1 and 2 are abandoned for three
   -- empty ones: the payments come back to the pool
   reorganise bed 2
-  (entries, _) <- cacheSize bed.conn bed.a.keys
-  entries `shouldSatisfy` (> 0)
   forM_ [bed.a, bed.b] $ \m -> sameAsChain bed m x
+  layered bed x `shouldReturn` True
 
 -- | What the pool has decided on is settled for every store of the fleet,
 -- which then does not fetch it when a peer names it: both ask the same
@@ -417,8 +327,8 @@ refillTest bed = do
   offer bed tx
   settle bed
   inPool bed tx `shouldReturn` True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
   sameAsChain bed bed.a x
+  layered bed x `shouldReturn` True
 
 -- | A store alone in its fleet reports a block, and reverts it before it
 -- moves the tip there, as a block store does in a reorganisation while the
@@ -465,7 +375,7 @@ data Step
     Mine
   | -- | abandon so many blocks for one more
     Reorg !Int
-  | -- | ask for the entry of a key
+  | -- | ask for a key, which makes its layer
     Build !Int
   deriving (Eq, Show)
 
@@ -479,17 +389,17 @@ instance Arbitrary Step where
         (3, Build <$> choose (0, 1))
       ]
 
--- | After every step of a history, every entry that the cache has, read
--- through the scripts of Redis by each member, is what the chain at the
--- fleet tip and the pool give.
+-- | After every step of a history, what each member answers for each key,
+-- from the layer in Redis or made anew, is what the chain at the fleet tip
+-- and the pool give.
 modelTest :: Bed -> [Step] -> IO ()
 modelTest bed steps =
   forM_ steps $ \s -> do
     step s
-    forM_ keys $ \x -> forM_ [bed.a, bed.b] $ \m ->
-      cachedSeen m x >>= \case
-        Nothing -> return ()
-        Just seen -> expected bed x >>= \e -> (s, seen) `shouldBe` (s, e)
+    forM_ keys $ \x -> forM_ [bed.a, bed.b] $ \m -> do
+      seen <- seenBy bed m x
+      e <- expected bed x
+      (s, seen) `shouldBe` (s, e)
   where
     keys = [xpub 101, xpub 102]
     key i = keys !! i
@@ -512,10 +422,7 @@ modelTest bed steps =
       Reorg n -> do
         height <- best bed >>= Q.getBlock bed.db <&> maybe 0 (.height)
         when (fromIntegral height > n + 1) (reorganise bed n)
-      Build i -> void (xpubAsk bed.a.door (key i))
-    cachedSeen m x = do
-      tip <- fleetTipOf bed
-      join <$> answeringCached m tip (\_ sess _ -> seenIn sess x)
+      Build i -> void (seenBy bed bed.a (key i))
 
 -- | The token balances, holders, transactions and unspent outputs of a
 -- category, from the chain with the pool on top (CashTokens). A block makes
@@ -609,7 +516,7 @@ data Bed = Bed
   }
 
 -- | A new chain with a few blocks of coins, in a new database, and two
--- members on keys of Redis that no other test uses, with their indexers.
+-- members on keys of Redis that no other test uses.
 withBed :: (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
 withBed = withBedOn btcRegTest
 
@@ -624,12 +531,10 @@ withBedOn net (conn, fresh) go = do
       b <- newMember (config keys.prefix "b") conn db
       salt <- newIORef 0
       let bed = Bed {net, conn, prefix = keys.prefix, db, a, b, salt}
-      withAsync (memberCacheLoop a) $ \_ ->
-        withAsync (memberCacheLoop b) $ \_ -> do
-          noted bed
-          replicateM_ 3 (mineBlock bed [])
-          settle bed
-          go bed
+      noted bed
+      replicateM_ 3 (mineBlock bed [])
+      settle bed
+      go bed
   where
     config p name =
       MemberConfig
@@ -639,7 +544,6 @@ withBedOn net (conn, fresh) go = do
           depth = 10,
           expiry = 0,
           cacheMax = 100,
-          indexer = defaultSettings {workers = 2},
           stats = Nothing,
           note = \_ _ -> return ()
         }
@@ -658,22 +562,18 @@ fleetTipOf bed = memberTip bed.a >>= maybe (fail "No fleet tip") return
 
 -- | Both members take a view of the best block, as the block store has
 -- them do after each block.
--- | A block confirms a transaction of the pool at an address of a cached
--- key, and the store that moves the tip stops right after: the
--- transaction is marked as leaving, and still in the pool. The chain at
--- the tip has it, and so has the entry; what the pool keeps for the
--- address still counts it. A read of the key takes it out, and answers
--- what the chain and the pool give.
+-- | A block confirms a transaction of the pool at an address of a key, and
+-- the store that moves the tip stops right after: the transaction is
+-- marked as leaving, and still in the pool. The chain at the tip has it;
+-- what the pool keeps for the address still counts it. A read of the key
+-- takes it out, and answers what the chain and the pool give.
 --
--- The address is one that the key has used already, so that the entry
--- has the addresses that a scan of the key finds, and is the one read:
--- with a new address the entry is a miss, the key is read address by
--- address, and this would pass without the cache taking anything out.
+-- The address is one that the key has used already, so that the layer of
+-- the old tip has it.
 leavingTest :: Bed -> IO ()
 leavingTest bed = do
   let x = xpub 9
   payKey bed x [0] True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
   dest <- addressScript bed x 0
   c : other : _ <- filter ((> 101000) . (.value)) <$> coins bed
   -- one that the block confirms, and one that stays in the pool: while
@@ -692,31 +592,26 @@ leavingTest bed = do
   forM_ [bed.a, bed.b] (\m -> report m `shouldReturn` True)
   moveTip bed.a `shouldReturn` True
   poolLeaving bed.conn bed.a.keys `shouldReturn` [encode (txHash tx)]
-  -- the entry is read, which takes the transaction out
-  tip <- fleetTipOf bed
-  cachedEntry bed.conn bed.a.keys tip bed.db.initGap bed.db.maxGap True x >>= \case
-    Hit _ -> return ()
-    _ -> expectationFailure "The entry of the key was not answered"
-  poolLeaving bed.conn bed.a.keys `shouldReturn` []
+  -- the key is read, which takes the transaction out
   sameAsChain bed bed.a x
+  poolLeaving bed.conn bed.a.keys `shouldReturn` []
   settle bed
   sameAsChain bed bed.b x
 
 -- | A block confirms a transaction that the pool never had, and that
 -- spends what a transaction of the pool spends: the one of the pool pays
--- an address of a cached key, and is no longer valid. The store that
+-- an address of a key, and is no longer valid. The store that
 -- moves the tip stops right after, so it is marked as leaving and still
 -- in the pool, with what it pays the key.
 --
 -- The chain does not have it and never will, so nothing of the chain's
--- side of the entry says that it is gone: only the mark does. A read of
+-- side of the layer says that it is gone: only the mark does. A read of
 -- the key takes it out, and answers what the chain and the pool give,
 -- without the payment.
 conflictTest :: Bed -> IO ()
 conflictTest bed = do
   let x = xpub 11
   payKey bed x [0] True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
   dest <- addressScript bed x 0
   away <- addressScript bed (xpub 12) 0
   c : other : _ <- filter ((> 101000) . (.value)) <$> coins bed
@@ -736,13 +631,9 @@ conflictTest bed = do
   forM_ [bed.a, bed.b] (\m -> report m `shouldReturn` True)
   moveTip bed.a `shouldReturn` True
   poolLeaving bed.conn bed.a.keys `shouldReturn` [encode (txHash loser)]
-  -- the entry is read, which takes the transaction out
-  tip <- fleetTipOf bed
-  cachedEntry bed.conn bed.a.keys tip bed.db.initGap bed.db.maxGap True x >>= \case
-    Hit _ -> return ()
-    _ -> expectationFailure "The entry of the key was not answered"
-  poolLeaving bed.conn bed.a.keys `shouldReturn` []
+  -- the key is read, which takes the transaction out
   sameAsChain bed bed.a x
+  poolLeaving bed.conn bed.a.keys `shouldReturn` []
   inPool bed loser `shouldReturn` False
   inPool bed staying `shouldReturn` True
   -- and the key no longer has what the transaction paid it
@@ -860,40 +751,38 @@ poolTxs bed = atTip bed $ \q -> do
   hs <- map snd <$> q.getMempool
   map (.tx) . catMaybes <$> q.getManyTxData hs
 
--- | Take the dibs of a key for a store that is not a member.
-taken :: Lock XPubSpec -> XPubSpec -> Int -> IO ()
-taken lock x eta =
-  lock.acquire x eta >>= \case
-    Took -> return ()
-    _ -> expectationFailure "The ghost did not take the dibs"
-
 -- | What a request reads of a key: balances, transactions, unspent outputs
 -- and count.
-data Seen = Seen ![XPubBal] ![TxRef] ![XPubUnspent] !Word32
+data Seen = Seen ![XPubBal] ![TxRef] ![XPubUnspent] !Word64
   deriving (Eq, Show)
 
--- | What the cache has of a key, read in one session.
-seenIn :: Session -> XPubSpec -> IO (Maybe Seen)
-seenIn sess x =
-  sess.reads.balances x >>= \case
-    Nothing -> return Nothing
-    Just bals -> do
-      txs <- sess.reads.transactions x def
-      outs <- sess.reads.unspents x bals def
-      n <- sess.reads.count x
-      return (Seen bals <$> txs <*> outs <*> n)
-
--- | What the chain at the fleet tip and the pool give for a key.
-expected :: Bed -> XPubSpec -> IO Seen
-expected bed x = atTip bed $ \q -> do
+-- | What the queries give for a key.
+seenIn :: StoreRead -> XPubSpec -> IO Seen
+seenIn q x = do
   bals <- q.xPubBals x
-  Seen bals <$> q.xPubTxs x bals def <*> q.xPubUnspents x bals def <*> q.xPubTxCount x bals
+  Seen bals <$> q.xPubTxs x bals def <*> q.xPubUnspents x bals def <*> pure (xPubTxCount bals)
 
--- | The cache answers for a key, through a member, what the chain at the
--- fleet tip and the pool give.
+-- | What the chain at the fleet tip and the pool give for a key, by the
+-- queries of the view and the pool alone.
+expected :: Bed -> XPubSpec -> IO Seen
+expected bed x = atTip bed (`seenIn` x)
+
+-- | What a member answers for a key: the queries of a request of the fleet
+-- ('fleetQuery'), which use the layer in Redis if it has one and make it
+-- if not.
+seenBy :: Bed -> Member -> XPubSpec -> IO Seen
+seenBy bed m x = do
+  tip <- fleetTipOf bed
+  answeringAt m tip (\r pool _ -> fleetQuery m tip r pool >>= (`seenIn` x)) >>= maybe (fail "No view of the tip") return
+
+-- | A member answers for a key what the chain at the fleet tip and the
+-- pool give.
 sameAsChain :: Bed -> Member -> XPubSpec -> IO ()
 sameAsChain bed m x = do
-  tip <- fleetTipOf bed
-  seen <- join <$> answeringCached m tip (\_ sess _ -> seenIn sess x)
+  seen <- seenBy bed m x
   e <- expected bed x
-  seen `shouldBe` Just e
+  seen `shouldBe` e
+
+-- | Whether Redis has the layer of a key.
+layered :: Bed -> XPubSpec -> IO Bool
+layered bed x = isJust <$> layerGet bed.conn bed.prefix (layerId x)

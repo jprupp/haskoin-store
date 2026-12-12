@@ -27,7 +27,6 @@ stack exec -- ghc -O1 -Wall -rtsopts "-with-rtsopts=-M4g" \
   "$root/src/Haskoin/Store/Fleet/Atomic/Keys.hs" \
   "$root/src/Haskoin/Store/Fleet/Pool/Types.hs" \
   "$root/src/Haskoin/Store/Fleet/Pool/Decide.hs" \
-  "$root/src/Haskoin/Store/Fleet/XPub/Decide.hs" \
   "$root/test/Haskoin/Store/Fleet/LeavingModel.hs" > "$out/build.log" 2>&1 \
   || { cat "$out/build.log"; exit 1; }
 
