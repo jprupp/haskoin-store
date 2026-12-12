@@ -62,6 +62,10 @@ Nothing is needed: update the store and start it. Then, if you like:
   `fleet.cache.builds`, `build`, `abandoned`, `evictions`, `emptied`,
   `xpubs` and `addresses` are not sent any more. `fleet.cache.hits` and
   `fleet.cache.misses` remain.
+- **Switch on the exact counts if a client needs them.**
+  `--accurate-ntx` (`ACCURATE_NTX`) and `--accurate-filtered-ntx`
+  (`ACCURATE_FILTERED_NTX`) are off by default. See the next section for
+  what they change and what they cost.
 
 ### API change: what the counts mean
 This is a visible change of the API in a patch release.
@@ -72,13 +76,22 @@ This is a visible change of the API in a patch release.
   on each request, and counting those that pass a filter read every
   transaction too. A client that wants the next page asks for it until one
   comes back short. `n_tx` of each entry of `addresses`, and of
-  `/blockchain/rawaddr`, is still the count of that address.
+  `/blockchain/rawaddr`, is still the count of that address. The new
+  switch `--accurate-filtered-ntx` (`ACCURATE_FILTERED_NTX`, off) makes
+  `n_tx_filtered` the number of the wallet's transactions that pass the
+  filter: it reads every transaction reference of the wallet on each
+  request, and with a filter the body of each transaction too.
 - **`n_tx` of an xpub is the sum of the counts of its addresses**, in
   `addresses` of `/blockchain/multiaddr`, in `/blockchain/rawaddr` and in
   `/blockchain/balance`. A transaction that touches three addresses of the
   xpub counts three times, so the number is never less than the number of
   transactions and is often more. The exact number needs the whole history
-  of the xpub, which the store does not keep.
+  of the xpub, which the store does not keep. The new switch
+  `--accurate-ntx` (`ACCURATE_NTX`, off) makes every `n_tx` the number of
+  distinct transactions, the wallet's in `multiaddr` too: it reads every
+  transaction reference of the wallet on each request. Each switch changes
+  only its own field: with `--accurate-filtered-ntx` alone, `n_tx` of the
+  wallet stays the length of the answer.
 
 ### Fixed
 - **Cache entries are versioned without a shared counter.** Every build

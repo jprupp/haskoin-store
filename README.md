@@ -523,6 +523,8 @@ its ZeroMQ socket (`--node-zmq`). The store logs the same as a warning.
 | `--statsd-no-events` | `STATSD_NO_EVENTS` | off | Do not send individual samples |
 | `--statsd-aggregates` | `STATSD_AGGREGATES` | off | Also send aggregated statistics every second |
 | `--access-log` | `ACCESS_LOG` | off | Log every request, with the address of the client and the time it took |
+| `--accurate-ntx` | `ACCURATE_NTX` | off | Every `n_tx` of the `/blockchain/` endpoints is the number of distinct transactions, also that of a wallet in `multiaddr` and that of an xpub, instead of the length of the answer and the sum of the counts of the addresses. It reads every transaction reference of the wallet on each request |
+| `--accurate-filtered-ntx` | `ACCURATE_FILTERED_NTX` | off | `n_tx_filtered` of the wallet in `/blockchain/multiaddr` is the number of its transactions that pass the filter of the request, instead of the length of the answer. It reads every transaction reference of the wallet on each request, and with a filter the body of each transaction too |
 | `--debug` | `DEBUG` | off | Verbose logging |
 
 ### RocksDB

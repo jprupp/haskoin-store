@@ -97,6 +97,7 @@ import Conduit
     dropC,
     dropWhileC,
     headC,
+    lengthC,
     mapC,
     runConduit,
     sinkList,
@@ -461,6 +462,18 @@ data WebConfig = WebConfig
     healthCheckInterval :: !Int,
     -- | log every request, at the level of information ('logIt')
     accessLog :: !Bool,
+    -- | @accurate-ntx@: every @n_tx@ of the Blockchain.info endpoints is the
+    -- number of distinct transactions, read from the database and the pool,
+    -- and not the sum of those of the addresses nor the length of the
+    -- answer. It reads every transaction reference of the wallet on each
+    -- request
+    accurateNtx :: !Bool,
+    -- | @accurate-filtered-ntx@: @n_tx_filtered@ of the wallet of
+    -- @\/blockchain\/multiaddr@ is the number of its transactions that
+    -- pass the filter of the request, and not the length of the answer. It
+    -- reads every transaction reference of the wallet, and every
+    -- transaction that passes the filter, on each request
+    accurateFilteredNtx :: !Bool,
     -- | URL of the JSON-RPC interface of a full node, with its user and
     -- password, to publish transactions through ('sendNode'); 'Nothing'
     -- to publish through peers only. The store has it too, and has the
@@ -2789,6 +2802,34 @@ binfoTxRefs q pageSize xbals sxspecs saddrs =
     xpub_c x = streamThings (q.xPubTxs x (xBals x xbals)) (Just (.txid)) l
     addr_c a = streamThings (q.getAddressTxs a) (Just (.txid)) l
 
+-- | The @n_tx@ of an extended public key, from its balances: the sum of
+-- those of its addresses, or, with @accurate-ntx@, the number of its
+-- distinct transactions ('xPubDistinctTxCount'), which reads every
+-- transaction reference of the key.
+xpubCount :: WebState -> [XPubBal] -> IO Word64
+xpubCount st xbals
+  | st.config.accurateNtx = xPubDistinctTxCount st.query xbals
+  | otherwise = return (xPubTxCount xbals)
+
+-- | Number of transactions of a wallet that pass a filter, as the transactions
+-- of the answer are cut (@accurate-filtered-ntx@): every transaction that
+-- 'getBinfoTxs' streams, read in pages of 1000 references, with no first
+-- ones skipped and none left out. The arguments are those of 'getBinfoTxs'.
+filteredTxCount ::
+  StoreRead ->
+  HashMap XPubSpec [XPubBal] ->
+  HashMap Address (Maybe BinfoXPubPath) ->
+  HashSet XPubSpec ->
+  HashSet Address ->
+  HashSet Address ->
+  BinfoFilter ->
+  Bool ->
+  Bool ->
+  Int64 ->
+  IO Int
+filteredTxCount q xbals abook sxspecs saddrs baddrs fltr numtxid prune ibal =
+  runConduit $ getBinfoTxs q 1000 xbals abook sxspecs saddrs baddrs fltr numtxid prune ibal .| lengthC
+
 -- | Stream the transactions of xpubs and addresses, newest first, in the
 -- Blockchain.info format, with the running balance of the given addresses after
 -- each, keeping only those that pass the filter.
@@ -3055,12 +3096,23 @@ handleMultiAddr st req =
           ibal
           .| (dropC offset >> takeC n .| sinkList)
     -- n_tx and n_tx_filtered of the wallet are the number of transactions
-    -- in this answer, not of the wallet. The transactions of a wallet are
-    -- counted only by reading the whole history of every address of it,
-    -- since one transaction may be at several of them, and those that pass
-    -- a filter only by reading every transaction as well
-    let ntx = fromIntegral (length ftxs)
-        nfiltered = ntx
+    -- in this answer, unless the operator asked for the exact ones. The
+    -- transactions of a wallet are counted only by reading the whole
+    -- history of every address of it, since one transaction may be at
+    -- several of them (@accurate-ntx@), and those that pass a filter only
+    -- by reading every transaction as well (@accurate-filtered-ntx@). With
+    -- no filter the two are the same number, and each switch changes only
+    -- its own field.
+    let inAnswer = fromIntegral (length ftxs)
+        counted = fromIntegral <$> distinctTxCount st.query (HashSet.toList salladdrs)
+    ntx <- if st.config.accurateNtx then counted else return inAnswer
+    nfiltered <-
+      if
+        | not st.config.accurateFilteredNtx -> return inAnswer
+        | fltr == BinfoFilterAll -> if st.config.accurateNtx then return ntx else counted
+        | otherwise ->
+            fromIntegral
+              <$> filteredTxCount st.query xbals abook sxspecs saddrs salladdrs fltr numtxid prune ibal
     let net = st.config.store.net
     best <- get_best_block
     peers <- get_peers
@@ -3105,8 +3157,7 @@ handleMultiAddr st req =
   where
     get_xpub_tx_count xbals =
       fmap HashMap.fromList
-        . mapM
-          (\x -> return (x, fromIntegral (xPubTxCount (xBals x xbals))))
+        . mapM (\x -> (x,) . fromIntegral <$> xpubCount st (xBals x xbals))
         . HashSet.toList
     get_filter = paramOr req parseBinfoFilter "filter" BinfoFilterAll
     get_best_block =
@@ -3235,8 +3286,10 @@ handleRawAddr st req =
             (fromIntegral amnt)
             .| (dropC off >> takeC n .| sinkList)
       -- n_tx is that of the xpub, as for an address, not the number on this
-      -- page
-      let ntx = xPubTxCount (xBals xspec xbals)
+      -- page: the sum of the counts of its addresses, so that a transaction
+      -- counts once for each of them that it touches; with @accurate-ntx@ it
+      -- counts once ('xpubCount')
+      ntx <- xpubCount st (xBals xspec xbals)
       let ra =
             BinfoRawAddr
               { address = BinfoXpub xpub,
@@ -3393,8 +3446,8 @@ handleShortBal st req =
                 Nothing -> return $ Just (a', shorten (zeroBalance a))
                 Just b -> return $ Just (a', shorten b)
     getxbal net (xpub, xbals) = do
-      let ntx = xPubTxCount xbals
-          val = sum $ map (.balance.confirmed) xbals
+      ntx <- xpubCount st xbals
+      let val = sum $ map (.balance.confirmed) xbals
           zro = sum $ map (.balance.unconfirmed) xbals
           exs = [x | x@XPubBal {path = 0 : _} <- xbals]
           final = val + zro

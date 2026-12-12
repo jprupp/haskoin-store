@@ -7094,12 +7094,16 @@ components:
             Number of transactions in this answer: those of the addresses and
             extended public keys shown (`onlyShow`, or all the active ones),
             each counted once, on this page. A client that wants more asks for
-            the next page until one comes back short.
+            the next page until one comes back short. With `--accurate-ntx` it
+            is the number of distinct transactions of the wallet instead.
         n_tx_filtered:
           type: integer
           description: |
             Number of the transactions of this answer, which are those that pass
-            the `filter`. It is the same as `n_tx`.
+            the `filter`. It is the same as `n_tx`, unless the server runs
+            with `--accurate-filtered-ntx`: then it is the number of the
+            transactions of the wallet that pass the `filter`, which the
+            server counts by reading every one of them on each request.
         total_received:
           type: integer
         total_sent:
@@ -7190,7 +7194,8 @@ components:
             The sum of the counts of the transactions of the addresses of the
             extended public key. A transaction that touches three of them
             counts three times, so it is never less than the number of
-            transactions and is often more.
+            transactions and is often more. With `--accurate-ntx` it is the
+            number of distinct transactions of the key instead.
         total_received:
           type: integer
           format: int64

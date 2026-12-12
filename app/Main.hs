@@ -144,6 +144,8 @@ data Config = Config
     noBlockchainInfo :: !Bool,
     healthCheckInterval :: !Int,
     accessLog :: !Bool,
+    accurateNtx :: !Bool,
+    accurateFilteredNtx :: !Bool,
     nodeRpc :: !String,
     nodeRpcSocket :: !String,
     nodeZmq :: !String,
@@ -243,6 +245,10 @@ defConfig = do
     env "HEALTH_CHECK_INTERVAL" 1 readMaybe
   accessLog <-
     env "ACCESS_LOG" False parseBool
+  accurateNtx <-
+    env "ACCURATE_NTX" False parseBool
+  accurateFilteredNtx <-
+    env "ACCURATE_FILTERED_NTX" False parseBool
   nodeRpc <-
     env "NODE_RPC" "" pure
   nodeRpcSocket <-
@@ -743,6 +749,26 @@ config c = do
     flag c.accessLog True $
       long "access-log"
         <> helpEnv "ACCESS_LOG" "Log every request, with the address of the client and the time it took"
+  accurateNtx <-
+    flag c.accurateNtx True $
+      long "accurate-ntx"
+        <> helpEnv
+          "ACCURATE_NTX"
+          ( unwords
+              [ "Make every n_tx of the Blockchain.info endpoints the number of distinct transactions, also of a",
+                "wallet and of an xpub. It reads every transaction reference of the wallet on each request"
+              ]
+          )
+  accurateFilteredNtx <-
+    flag c.accurateFilteredNtx True $
+      long "accurate-filtered-ntx"
+        <> helpEnv
+          "ACCURATE_FILTERED_NTX"
+          ( unwords
+              [ "Make n_tx_filtered of a wallet in multiaddr the number of its transactions that pass the filter,",
+                "not the length of the answer. It reads every transaction reference of the wallet on each request"
+              ]
+          )
   nodeRpc <-
     strOption $
       metavar "URL"
@@ -1023,6 +1049,8 @@ run cfg =
               noBlockchainInfo = cfg.noBlockchainInfo,
               healthCheckInterval = cfg.healthCheckInterval,
               accessLog = cfg.accessLog,
+              accurateNtx = cfg.accurateNtx,
+              accurateFilteredNtx = cfg.accurateFilteredNtx,
               nodeRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
               nodeRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
               nodeZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
