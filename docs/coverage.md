@@ -80,9 +80,7 @@ against a node runs.
 | The tip moves to another block than the keeper's newest, or the fleet goes back to an older state | checked, tested | the move of the tip against a model in a Valkey (`RedisSpec`); property (g) of the checker of the keeping ([keeper.md](keeper.md#what-was-checked-and-how-far)) |
 | A store that does not keep the pool moves the tip | tested | `RedisSpec`: a move under another tenure is `NotKeeping`; `CacheSpec`: only the keeper's turn moves the tip, and a keeper's turn that reports no block renews the keeping |
 | A store answers from another block than the tip | tested | the environments of `IntegrationSpec` |
-| A cached entry of an xpub differs from the chain at the tip with the pool on top | property | `CacheSpec`; tested across a start of the pool again |
-| A request waits past its patience for the job of another store, or is told to come back in no time | tested | `XPub.ServiceSpec` |
-| The queue of the indexer takes more jobs of requests than its room | tested | `IndexerSpec` |
+| An answer for an xpub differs from the chain at the tip with the pool on top | property | `CacheSpec`; tested across a start of the pool again |
 
 The model checker, `scripts/check-mirror.sh`, is a program in Haskell
 that goes through every order of events of small worlds.

@@ -7,7 +7,7 @@ what a store says of itself through its metrics, read from InfluxDB.
 
 A store can send figures about itself as it runs: how many requests it
 answers, how long they take, how long it takes to import a block, what its
-database, its xpub cache and its memory do. The README lists them under
+database, its cache of xpubs and its memory do. The README lists them under
 "StatsD". This dashboard draws them: eight rows, 42 panels.
 
 The store sends each figure as it happens, one small message for each:
@@ -117,7 +117,7 @@ dashboard:
 | Overload | The limit on long requests, those running and waiting; refusals by reason; scheduler delay; cores in use; waits; the same by route ([congestion-control.md](congestion-control.md)) |
 | Blocks | The height of the best block, blocks imported a minute, the mean import time of a block by stage, and the stages of the latest block; the time until the shared mempool is in step after a block, its mean and that of the latest block |
 | Database | Reads by kind, open iterators, pending compaction, whether writes are delayed or stopped |
-| Fleet cache of xpubs | Hits and misses, the share of hits, the size of the cache, builds and evictions, the time to build an entry |
+| Fleet cache of xpubs | Hits and misses, and the share of hits |
 | Runtime | GHC's garbage collector: time stopped, pauses, collections, CPU, allocation, heap |
 
 Every panel has a description, under the "i" beside its title. It names
@@ -132,11 +132,11 @@ of the metric with its prefix; the store sends no StatsD sets.
 
 | Metrics of the store | What the store sends | What Telegraf writes | What the panel reads |
 | --- | --- | --- | --- |
-| Timings sampled one in ten: `web.<kind>`, `fleet.cache.build` | `N:12\|ms\|@0.1` for one timing in ten | `count` and `sum`, each sent timing counted ten times; `mean`, `median`, `stddev`, `upper`, `lower` and `50_percentile` to `99_percentile` of the timings sent | Requests a second from `count`; time spent from `sum`; the mean as the sum of `sum` over the sum of `count`; a percentile, and the longest sent (`upper`) |
+| Timings sampled one in ten: `web.<kind>` | `N:12\|ms\|@0.1` for one timing in ten | `count` and `sum`, each sent timing counted ten times; `mean`, `median`, `stddev`, `upper`, `lower` and `50_percentile` to `99_percentile` of the timings sent | Requests a second from `count`; time spent from `sum`; the mean as the sum of `sum` over the sum of `count`; a percentile, and the longest sent (`upper`) |
 | Timings sent whole: `web.cap.sojourn`, `web.cap.<route>.waited`, `web.cap.<route>.held`, `store.block`, `store.block_prepare`, `_prefetch`, `_read_unspents`, `_apply`, `_write`, `store.block_pool`, `store.block_tip` | `N:12\|ms` for each | The same, of every timing | The same; blocks a minute from `count` of `store.block` |
 | Counters sampled one in ten: `web.server_errors`, `web.client_errors`, `web.reruns`, `fleet.cache.*`, `db.best_block`, `db.blocks`, `db.txs`, `db.balances`, `db.unspents` | `N:3\|c\|@0.1` for one increment in ten | `value`: the sum of the increments sent, each over 0.1 | So many a second |
-| Counters sent whole: `web.requests_refused`, `web.cap.refused_*`, `fleet.indexer.refused.*`, `fleet.indexer.errors`, `web.cap.<route>.refused`, `rts.gcs`, `rts.major_gcs`, `rts.gc_pause_us`, `rts.gc_cpu_us`, `rts.allocated_bytes` | `N:3\|c` for each | `value`: the sum | So many a second |
-| Gauges set: `store.blocks`, `store.last_block_*`, `web.cap.limit`, `web.cap.delay_us`, `web.cap.lateness_us`, `web.cap.used`, `web.cap.round_trip_us`, `web.cap.overloaded`, `web.requests_running`, `web.requests_waiting`, `web.cap.<route>.running`, `db.pending_compaction_bytes`, `db.write_delayed`, `fleet.cache.xpubs`, `fleet.cache.addresses`, `fleet.indexer.queued`, `fleet.indexer.running`, `fleet.indexer.waiting`, `fleet.indexer.median`, `rts.gc_pause_mean_us`, `rts.gc_pause_percent`, `rts.live_bytes`, `rts.heap_bytes` | `N:42\|g` when it changes | `value`: the last one, written again at each interval until another comes | The last value of each bucket, for each host |
+| Counters sent whole: `web.requests_refused`, `web.cap.refused_*`, `web.cap.<route>.refused`, `rts.gcs`, `rts.major_gcs`, `rts.gc_pause_us`, `rts.gc_cpu_us`, `rts.allocated_bytes` | `N:3\|c` for each | `value`: the sum | So many a second |
+| Gauges set: `store.blocks`, `store.last_block_*`, `web.cap.limit`, `web.cap.delay_us`, `web.cap.lateness_us`, `web.cap.used`, `web.cap.round_trip_us`, `web.cap.overloaded`, `web.requests_running`, `web.requests_waiting`, `web.cap.<route>.running`, `db.pending_compaction_bytes`, `db.write_delayed`, `rts.gc_pause_mean_us`, `rts.gc_pause_percent`, `rts.live_bytes`, `rts.heap_bytes` | `N:42\|g` when it changes | `value`: the last one, written again at each interval until another comes | The last value of each bucket, for each host |
 | Gauges moved: `web.events_connected`, `db.iterators` | `N:+1\|g` and `N:-1\|g` at each change | `value`: all the changes added up since Telegraf started | The same |
 
 **Left out**: `rts.nonmoving_sync_us` and `rts.nonmoving_mark_us`, which
@@ -203,8 +203,8 @@ Telegraf marks every point with the name of its machine (`host`).
 - **Times are in milliseconds**, as the store sends them. Those that
   the store measures in microseconds say so in their name (`_us`).
 - **A metric that the store has not sent** shows "No data": no
-  refusals, no errors and no long requests at rest, no builds of the
-  cache without xpub requests.
+  refusals, no errors and no long requests at rest, no hits or misses of
+  the cache without xpub requests.
 - **If Telegraf has templates, or another separator**, the measurements
   have other names than the dashboard asks for, and every panel is
   empty.
@@ -238,7 +238,7 @@ Telegraf marks every point with the name of its machine (`host`).
   blocks were mined and about 16,000 requests of a dozen kinds made.
   Telegraf wrote 109 measurements, and a panel reads every one. The
   queries that came back empty were those of what had not happened:
-  server errors, refusals, reruns, cache misses and builds (one xpub,
+  server errors, refusals, reruns and cache misses (one xpub,
   fewer than the ten after which a sampled counter is sent).
 - **Not tested**: against a store in production; on InfluxDB 2.x or
   3.x; and the panels were not looked at in a browser, though their

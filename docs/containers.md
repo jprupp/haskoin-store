@@ -1482,10 +1482,8 @@ server):
   and nothing writes outside it.
 - Nothing calls `FLUSHDB`, `FLUSHALL`, `SCAN`, `CONFIG` or the commands of
   persistence. It uses database 0 unless the address names another.
-- Nothing walks the keyspace. The emptying of the pool and of the cache
-  (the `!WIPE` step of `atomic.lua`) deletes the keys of an index that
-  the same script keeps, one set for `pool:` and one for `fx:`, under
-  `hs3:NETWORK:areas:` (`docs/concurrency.md`, "The index of an area").
+- Nothing walks the keyspace. The emptying of the pool deletes its few
+  keys by name (`docs/concurrency.md`, "The index of an area").
   What it costs depends on the store's keys, and not on what else the
   database holds.
 - The store does not set the eviction policy. It refuses a server whose

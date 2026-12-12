@@ -101,7 +101,7 @@ flowchart LR
   mirror -- "puts, withdrawals" --> member
   member -- "decisions" --> redis
   rocks -- "view at the fleet tip" --> web
-  redis -- "pool, xpub cache, tip" --> web
+  redis -- "pool, xpub balances, tip" --> web
   web <--> client
 ```
 
@@ -121,7 +121,7 @@ The modules, in the order in which data passes through them:
 | The reader of the node's files | `Haskoin.Store.BlockFiles` | Opens the node's `blocks` folder for reading only, with its key, and reads a block or an undo record at its place, or walks a whole file. The follower, the requests, the watch and the bootstrap all read through it. |
 | The import | `Haskoin.Store.Logic`, `Database.Writer` | Turns one block into one atomic RocksDB write: every index at once, or nothing. |
 | The mirror | `Haskoin.Store.Mirror`, `Mirror.Run`, `Mirror.Node` | Keeps the pool in Redis equal to the node's mempool, from what ZeroMQ says and what the RPC answers. Only the keeper runs it. |
-| The member | `Haskoin.Store.Fleet.Member` | The store as one of a fleet: it reports its blocks, moves the fleet tip, writes the pool and the cache of xpubs. |
+| The member | `Haskoin.Store.Fleet.Member` | The store as one of a fleet: it reports its blocks, moves the fleet tip, writes the pool. |
 | The web server | `Haskoin.Store.Web` | Answers requests from RocksDB, as it was at the fleet tip, with the pool on top. |
 | The wiring | `Haskoin.Store.Manager` | Starts them all in order and stops them together. |
 
@@ -230,9 +230,9 @@ newest. A store answers 503 (Service Unavailable) with the error
 that block: it has just started, or it is still building its database
 (`Web.Preparing`), or the tip moved past its views between two tries.
 
-Requests about an xpub are answered from its entry in Redis (the keys
-`fx:*`), built once by one store of the fleet
-([xpub-indexing.md](xpub-indexing.md)). The routes are values of
+Requests about an xpub are answered by any store, at once, from the
+balances of its addresses that Redis keeps (the keys `xb:*`), with the
+pool laid over them ([xpub-indexing.md](xpub-indexing.md)). The routes are values of
 `Haskoin.Store.Api` in haskoin-core, served by warpy-server, the HTTP
 framework of the project (`webRoutes` of `Haskoin.Store.Web`): the server,
 the Haskell client and the API reference at `/` are made from the same
@@ -246,7 +246,7 @@ How many heavy requests run at once, and what waits: see
 
 A **fleet** is the stores that share one Redis; a single store is a fleet
 of one and runs the same code. Redis holds what must be the same for every
-store: the fleet tip, the pool, the cache of xpubs (`fx:*`), and the
+store: the fleet tip, the pool, the balances of xpubs (`xb:*`), and the
 stream of events (`fleet:events`) that `/events` sends to its clients, a
 message for each new block and each new transaction. Each store keeps its
 own RocksDB, built from its own node.
@@ -259,7 +259,7 @@ flowchart LR
   subgraph b["Store B"]
     nb["node B"] --> db[("RocksDB B")]
   end
-  r[("Redis: fleet:tip, pool:*, fx:*, fleet:events")]
+  r[("Redis: fleet:tip, pool:*, xb:*, fleet:events")]
   da -- "report blocks" --> r
   db -- "report blocks" --> r
   na -- "mempool, by the mirror" --> r
@@ -456,7 +456,7 @@ sequenceDiagram
       end
       M->>R: at its next turn: report the new best block
       M->>R: the keeper: move the fleet tip off the abandoned blocks
-      Note over M,R: the move takes out what spends from the<br/>abandoned blocks, and empties the xpub cache
+      Note over M,R: the move takes out what spends from the<br/>abandoned blocks
       Note over N,R: The node put what is still valid of the abandoned<br/>blocks back in its own mempool, unconfirmed.
       Note over M,R: The keeper reads its node's mempool once,<br/>and adds them to the fleet's pool again.
     end
@@ -475,7 +475,7 @@ chain (`BlockNotInFiles`,
 
 A move of the fleet tip over more than 50 blocks (`farthest` of
 `Haskoin.Store.Fleet`) does not read the way between the two tips: the
-member starts the pool and the xpub cache again from the new tip
+member starts the pool again from the new tip
 ([fleet-mempool.md](fleet-mempool.md), "When nobody can say what the
 blocks did").
 
@@ -484,16 +484,13 @@ puts them back in its mempool, and the mirror reads them from there. What
 spent from them is missing from the pool for the time of one reading of
 the node's mempool
 ([mempool-mirror.md, "After a reorganisation"](mempool-mirror.md#after-a-reorganisation)).
-The xpub cache is emptied with the move: a move of the
-tip only adds the transactions of new blocks to its entries (`tipMoves` of
-`Fleet.XPub`), and cannot take out those of abandoned ones. Entries are
-built again when they are asked for.
+An entry of an xpub is of one block. After the move it is of another
+block than the tip, so the next request that asks for it makes it again.
 
 Why requests go on: each request reads the store's view of its database at
 the fleet tip, which the store's own walk does not change, and the pool at
 the one version that was published with that tip, which is valid on top of
-it. No answer mixes two chains. The move empties nothing but the xpub
-cache, so there is nothing to wait for. `/health` says
+it. No answer mixes two chains. The move empties nothing, so there is nothing to wait for. `/health` says
 `"reorganising": true` in its check `node` while the store walks, a fact
 that decides nothing.
 

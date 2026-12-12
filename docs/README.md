@@ -66,12 +66,12 @@ section of the home.
 | The pool in Redis: its versions, the put, what a move of the tip does to it, filling it again, reading it | [fleet-mempool.md](fleet-mempool.md) |
 | The mirror of the node's mempool, its guarantees M1 to M6, the double-spend proofs | [mempool-mirror.md](mempool-mirror.md) |
 | Following the node: its RPC, its ZeroMQ messages, the walk of its chain, what stops the store | [node.md](node.md) |
-| Decisions in one step, the index of an area, the floor, who may change what at the same time | [concurrency.md](concurrency.md) |
+| Decisions in one step, the index of an area, who may change what at the same time | [concurrency.md](concurrency.md) |
 | Reading blocks in the node's files, their places in the database, a database of another version | [block-files.md](block-files.md) |
 | Finding the node's files, their permissions, which undo record, what a crash of the node does | [shared-files.md](shared-files.md) |
 | Building an empty database from the node's files | [bootstrap.md](bootstrap.md) |
 | Importing a block | [block-import.md](block-import.md) |
-| The cache of xpubs: entries, the indexer, the door | [xpub-indexing.md](xpub-indexing.md) |
+| The cache of xpubs: the balances kept in Redis, and what it costs | [xpub-indexing.md](xpub-indexing.md) |
 | How many heavy requests are answered at once | [congestion-control.md](congestion-control.md) |
 | The limit of the age of the best block, from the real gaps between blocks | [block-gaps.md](block-gaps.md) |
 | The images of the nodes, of Valkey and of the store, the pod that runs them, and which Redis | [containers.md](containers.md) |

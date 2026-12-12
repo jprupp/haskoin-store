@@ -75,9 +75,9 @@ serve public Bitcoin and Bitcoin Cash APIs such as api.haskoin.com.
   by address and ordered before confirmed history. A wallet sees a payment
   the moment the node takes it.
 - **Extended public keys are first class.** Wallets are mostly xpubs, so the
-  store derives their addresses up to an exact gap, remembers the derivations,
-  and keeps wallets ready in a cache in the Redis that the stores of a
-  fleet share.
+  store derives their addresses up to an exact gap, and keeps
+  the balances of their addresses in a cache in the Redis that the stores
+  of a fleet share. Any store answers at once.
 - **Bounded resources.** API limits stop one request from monopolising the
   server, slow event clients are dropped, and RocksDB memory has a budget.
 - **Operable.** A health endpoint that tells a load balancer when an instance is
@@ -1084,22 +1084,18 @@ libraries do, is not cut off for being quiet.
 
 ### 7. Make big wallets fast
 
-Wallets are answered from the fleet's cache in Redis, which follows every
-block and the shared mempool.
+Any store answers a question about a wallet at once, with no waiting and
+no refusal for the wallet's sake.
 
-- **Every xpub is cached** on its first query. The query waits while one
-  store of the fleet reads the wallet, ten seconds at most.
-  If the wallet is not expected that soon, or the wait runs out, the store
-  answers 429 with `Retry-After`, the same on every store: ask again then.
-- **The cache keeps the costly ones longest**, up to 10,000 entries and
-  `--redis-max-xpub-mb` of the memory of Redis. The cache cannot be turned
-  off; that option sets only its bound of memory, at least 1. A wallet
-  whose entry alone would take more than the whole cache is not cached:
-  its queries are answered 400 (`user-error`), with a message that names
-  the setting. The refusal is remembered, so later queries get the 400
-  at once, until the cache is emptied, the xpub is deleted from it, or the
-  setting is raised. `nocache` is accepted and ignored: an
-  answer from the cache is always exact.
+- **The cache keeps the balances of the wallet's addresses** at one block,
+  in Redis. The mempool is laid over them for each request, and the
+  transactions and unspent outputs are read from the database. A missing
+  or stale entry is made on the spot by the store that got the request,
+  and offered to the cache.
+- **The cache keeps at most `--redis-max-xpubs` entries** (10,000 by
+  default; with 0 it keeps none). It prefers the larger and the more
+  recently used. There is no limit in bytes. `nocache` is accepted and
+  ignored: an answer is always exact.
 
 `docs/xpub-indexing.md` has the details.
 
@@ -1123,12 +1119,9 @@ store again. Store 2 had an option for 29 of them; the CHANGELOG
   table file open (`maxOpenFiles`), Bloom filters on what is read by key;
   and `defaultBackgroundJobs` of `Haskoin.Store.Database.Stalls`, one
   background job a core, 2 to 16 ([RocksDB](#rocksdb)).
-- **The cache of xpubs:** `defaultSettings` of `Haskoin.Store.XPub.Indexer`:
-  one thread a core, a wait of 10 seconds for a request, a horizon of 30
-  seconds past which no job is queued, a queue of 1,000; `xpubGapInit` of
+- **The cache of xpubs:** `xpubGapInit` of
   `Haskoin.Store.Database.Reader`, 20 addresses looked at for an xpub with
-  no transactions; `maxCachedXPubs` of `Haskoin.Store.Manager.Fleet`,
-  10,000 entries.
+  no transactions.
 - **The web server:** `Haskoin.Store.Web.State`: 200,000 items in a list
   (`maxListItems`), 5,000 full transactions or items named in a list
   (`maxFullListItems`), an `offset` of 50,000 at most (`maxListOffset`),
@@ -1175,7 +1168,7 @@ store again. Store 2 had an option for 29 of them; the CHANGELOG
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password (its characters other than letters, digits and `-._~` percent-escaped, `@` as `%40`), `unix:PATH` for a Redis on a Unix socket. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start ([docs/containers.md](docs/containers.md#which-redis-the-users-or-the-machines)) |
-| `--redis-max-xpub-mb` | `REDIS_MAX_XPUB_MB` | `2048` | Memory of Redis that the xpub cache may take, in megabytes, at least 1, as the store estimates it; evicted past it, by cost to index again and by use, as past its 10,000 entries |
+| `--redis-max-xpubs` | `REDIS_MAX_XPUBS` | `10000` | Most entries that the xpub cache keeps, 0 or more; with 0 it keeps none. A full cache drops the entry of the lowest priority (its number of addresses plus a level that rises as entries go), and refuses a newcomer only if every entry there ranks higher ([docs/xpub-indexing.md](docs/xpub-indexing.md)) |
 
 Redis is how stores agree, and every store is a member of a fleet, even a
 fleet of one. Every key starts with `hs3:<network>:`. A Redis that may
@@ -1187,17 +1180,18 @@ policies are taken. The store reads the policy with `INFO memory`, which
 an ACL user needs (`+info`, or the category `@dangerous` that holds it).
 **Give Redis room.** A Redis that reaches its `maxmemory` refuses the
 store's writes, and every store stops, saying so, until someone raises
-`maxmemory`, lowers `--redis-max-xpub-mb`, or deletes the xpub cache
-(`hs3:<network>:fx:*` and `hs3:<network>:areas:fx:`); nothing is left half
+`maxmemory`, lowers `--redis-max-xpubs`, or deletes the xpub cache
+(`hs3:<network>:xb:*`, `xbi`, `xbc` and `xbl`); nothing is left half
 written ([docs/fleet-mempool.md](docs/fleet-mempool.md), "Weak points").
 Set `maxmemory` to the sum of:
 
 - **the pool**, which follows the node's mempool, and so is bounded by the
   node's own limit (`maxmempool`, 300 MB by default): about 300 MB of
   Redis for each 100,000 transactions, measured on regtest;
-- **the xpub cache**, `--redis-max-xpub-mb` (2,048 MB by default), which
-  the store keeps by evicting entries, by its estimate of what they take
-  ([docs/xpub-indexing.md](docs/xpub-indexing.md), "How much memory");
+- **the xpub cache**, at most `--redis-max-xpubs` entries (10,000 by
+  default), each about 22 bytes for an address never used and 62 for a
+  used one: some 8 KB for a wallet of 100 used addresses
+  ([docs/xpub-indexing.md](docs/xpub-indexing.md), "What it costs Redis");
 - **a margin** for the rest of the fleet (the tip, the leases, the stream
   of events, the double-spend proofs) and for what Redis needs to work,
   say a tenth.
@@ -1211,7 +1205,7 @@ to. What an operator needs of it:
   (systemd, Kubernetes) starts it again. Nothing keeps a store running
   without Redis. A store that starts with an empty Redis works: the first
   store of a fleet sets the tip, the keeper fills the pool from its node,
-  and xpub entries are built as requests ask for them.
+  and the entries of the xpub cache are made as requests ask for them.
 - **A Redis that lost its data, or was restored from an older copy,** can
   make the stores answer from an older state than they already showed,
   and they cannot tell
@@ -1946,13 +1940,13 @@ wallet derives, so a request names it with `derive`.
 
 ### The cache of a fleet
 
-The fleet keeps a cache of xpubs in Redis (`Haskoin.Store.Fleet.XPub`).
-An entry holds what the chain has for the addresses of an xpub at the
-fleet tip; what the pool has for them is added at each read. The store
-that moves the tip updates every entry in the same step, so an answer
-from the cache is always exact, and no request sees half a move. A
-reorganisation empties the cache, and entries are built again on demand.
-[docs/xpub-indexing.md](docs/xpub-indexing.md) has the design.
+The fleet keeps a cache of xpubs in Redis (`Haskoin.Store.XPub.Layer`).
+An entry holds the balances in the chain of the addresses of an xpub at
+one block, and never changes; what the pool has for them is laid over it
+at each read. A request that finds no entry of the block it answers from
+makes one and offers it to the cache, so an answer is always exact, and
+every store answers at once. [docs/xpub-indexing.md](docs/xpub-indexing.md)
+has the design.
 
 ### Where the code is
 
@@ -1997,12 +1991,8 @@ reorganisation empties the cache, and entries are built again on demand.
 | `Haskoin.Store.NodeFiles.Compress` | The compact forms in which the nodes write a coin: amounts, scripts and the numbers of the disk formats |
 | `Haskoin.Store.Database.BlockIndex` | Where each block is in the files, written with its batch; a raw block from the files |
 | `Haskoin.Store.Database.Stalls` | The default number of RocksDB background jobs, and the watch on write stalls |
-| `Haskoin.Store.XPub` | The vocabulary of the xpub cache: its reads and the cost of an entry |
-| `Haskoin.Store.XPub.Indexer` | The threads that read xpubs into the cache, and the queue of their jobs |
-| `Haskoin.Store.Alarm` | A sleep in the system until a deadline, which another thread cuts short: for the threads that wake only when something is due |
-| `Haskoin.Store.XPub.Lock` | The lock in Redis that keeps two stores from reading the same xpub |
-| `Haskoin.Store.XPub.Service` | The door to the fleet's cache of xpubs: a hit answers, a miss asks the indexer |
-| `Haskoin.Store.Fleet.Member`, `Haskoin.Store.Fleet.XPub` | A fleet, and its cache |
+| `Haskoin.Store.XPub.Layer` | The cache of xpubs: the balances of the addresses of a key at one block, kept in Redis, and the pool laid over them |
+| `Haskoin.Store.Fleet.Member` | A fleet |
 | `Haskoin.Store.Fleet` | The rules of the fleet tip, as pure decisions |
 | `Haskoin.Store.Fleet.Redis` | Those rules carried out in Redis, each change in one step, and the reads of the pool at the version that a request took |
 | `Haskoin.Store.Fleet.Lease` | The lease in Redis that makes one store of the fleet the keeper of the pool |
@@ -2013,7 +2003,6 @@ reorganisation empties the cache, and entries are built again on demand.
 | `Haskoin.Store.Fleet.Pool.Layout` | How the shared mempool lies in Redis, and the sums made from it when it is read |
 | `Haskoin.Store.Fleet.Pool.Write` | The writes of the keeper to the shared mempool: batches of native transactions of Redis, each a new version |
 | `Haskoin.Store.Fleet.Pool.Decide` | The move of the tip, the emptying of the shared mempool and the lease, as such decisions |
-| `Haskoin.Store.Fleet.XPub.Decide` | Every change to the cache of extended public keys, the same way |
 | `Haskoin.Store.Web`, `Haskoin.Store.Web.Events` | The web server, made of the endpoints of haskoin-core |
 | `Haskoin.Store.Web.State`, `...Web.Blocks`, `...Web.Binfo` and the others | Its handlers, by area |
 | `Haskoin.Store.Web.Pinned` | The one state that a request answers from, the only way a handler has to read |
@@ -2561,8 +2550,6 @@ design.
   two a core (`minRequestsPerCore`) and `--max-requests` (sixteen a core).
   Requests that wait for the disk give their cores back, so the limit
   grows for them; busy cores stop it growing.
-- **A request for an xpub that is not cached** gives its slot back while
-  it waits for the indexer, which bounds that work itself.
 - **The line** in front of the slots holds up to 64 requests
   (`requestQueue`) for up to a second (`requestWait`). It is managed by CoDel:
   when even the shortest wait in 100 ms was over 5 ms, the line is
@@ -2574,10 +2561,8 @@ design.
   proxies take it to mean "come back later", where some retry a 503 at
   once. Have the load balancer try another server on a 429 (with nginx,
   `proxy_next_upstream error timeout http_429`).
-- **Xpubs:** reading an xpub into the cache is the work of the indexer,
-  in threads of its own, not of a request. A request that would wait for
-  the indexer too long gets 429, with when to come back
-  ([Extended public keys](#extended-public-keys)).
+- **Xpubs** are long requests like the others, and are answered at once:
+  none waits for a job ([Extended public keys](#extended-public-keys)).
 - **Behind nginx:**
   - **Keep connections to the store open:** `keepalive` in the
     `upstream`, with `keepalive_timeout` under Warp's idle timeout of 30
@@ -2602,11 +2587,10 @@ With `--statsd-host`, the store reports:
 | Prefix | What |
 | --- | --- |
 | `web.*` | Timing of every kind of request |
-| `web.reruns` | Requests answered again because a cached xpub that they read changed meanwhile |
+| `web.reruns` | Requests answered again because the fleet tip moved meanwhile |
 | `db.*` | Database reads |
 | `store.*` | The height of the best block, and the import of each block |
 | `fleet.cache.*` | What a server of a fleet does with the fleet's cache of xpubs |
-| `fleet.indexer.*` | What the indexer of xpubs of this server holds and refused |
 | `rts.*` | GHC's garbage collector |
 
 Every name starts with the prefix and the network: `web.reruns` of a
@@ -2616,7 +2600,7 @@ It sends each sample as it is taken, and no statistics of its own
 (`statsdSamples` and `statsdAggregates` of `app/Main.hs`): the StatsD
 server, such as Telegraf, works them out. Of the commonest it sends one
 sample in ten, marked `@0.1` so that the server counts it ten times: the
-timings of the kinds of request and of the builds of the cache, the
+timings of the kinds of request, the
 counters `web.server_errors`, `web.client_errors` and `web.reruns`, the
 reads of the database and the counters of the fleet's cache. The others
 are sent whole. A gauge is sent when it changes; `web.events_connected`
@@ -2629,7 +2613,7 @@ The metrics of the web server:
 | `web.<kind>` | timing | Milliseconds to answer a request of one kind, one metric for each: `web.address_balance`, `web.xpub_balances`, `web.transaction`, `web.blockchain_multiaddr` and so on |
 | `web.server_errors` | counter | Requests that failed with a server error |
 | `web.client_errors` | counter | Requests that failed with a client error |
-| `web.reruns` | counter | Requests answered again because a cached xpub that they read changed meanwhile |
+| `web.reruns` | counter | Requests answered again because the fleet tip moved meanwhile |
 | `web.events_connected` | gauge | Clients connected to the stream of events |
 
 The reads of the database, each a count of the items read:
@@ -2674,44 +2658,15 @@ The metrics of the fleet's cache:
 | Metric | Kind | Meaning |
 | --- | --- | --- |
 | `fleet.cache.hits` | counter | Requests about an xpub whose balances the cache gave |
-| `fleet.cache.misses` | counter | Requests about an xpub that the cache did not have |
-| `fleet.cache.builds` | counter | Entries that this server built, or added addresses to |
-| `fleet.cache.build` | timing | Milliseconds to build an entry |
-| `fleet.cache.abandoned` | counter | Builds given up because the fleet or the entry moved on |
-| `fleet.cache.evictions` | counter | Entries evicted, those of the lowest priority first (GreedyDual) |
-| `fleet.cache.emptied` | counter | Times that this server emptied the cache |
-| `fleet.cache.xpubs` | gauge | Xpubs in the cache, whichever server cached them |
-| `fleet.cache.addresses` | gauge | Addresses that those xpubs have between them |
-
-The metrics of the indexer of xpubs, which builds the entries that
-requests miss. They are those of this server, not of the fleet:
-
-| Metric | Kind | Meaning |
-| --- | --- | --- |
-| `fleet.indexer.queued` | gauge | Jobs in the queue |
-| `fleet.indexer.running` | gauge | Jobs running |
-| `fleet.indexer.waiting` | gauge | Requests waiting for a job |
-| `fleet.indexer.median` | gauge | Milliseconds that the latest jobs took, the median |
-| `fleet.indexer.refused.other_store` | counter | Requests refused because another server of the fleet holds the job |
-| `fleet.indexer.refused.queue_full` | counter | Requests refused because the queue had no room |
-| `fleet.indexer.refused.beyond_horizon` | counter | Requests refused because a new job would be done after 30 seconds |
-| `fleet.indexer.refused.too_long` | counter | Requests refused because the job is expected after the wait; the job goes on |
-| `fleet.indexer.refused.waited_out` | counter | Requests that waited as long as they may; the job goes on |
-| `fleet.indexer.refused.not_in_sync` | counter | Requests refused because the server is not in step with its node |
-| `fleet.indexer.errors` | counter | Jobs that threw |
+| `fleet.cache.misses` | counter | Requests about an xpub that the cache did not have for the fleet tip and the gaps, which the store made on the spot |
 
 Each counter is raised at the member's turn by what it counted since the
 last, and each gauge is set then.
 
-- **Misses include xpubs being built**, and those built for other
-  addresses than they have now. So the share of hits says how much of the
-  load the cache takes, not how well it holds what it has.
-- **`fleet.cache.emptied`** moves only when the pool starts again: the way
-  to the new tip is longer than the stores go through, abandons blocks (a
-  reorganisation), or the keeper does not know it. The log says
-  why each time.
-- With `--debug` the log also has a line for each entry built and each
-  block that the cache was brought to.
+- **Misses include entries of an earlier block**, and entries made for
+  other gaps. Each new block makes every entry stale, so the first request
+  for a key after a block is a miss. The share of hits says how much of the
+  load the cache takes.
 
 The metrics of the garbage collector, sent once a second:
 
@@ -2938,7 +2893,7 @@ The resident memory of the store is its GHC heap plus RocksDB.
   mirror, which keep its place in the fleet; the poll of RocksDB's
   stalls, every five seconds. Nothing else wakes on a
   clock: the read of the fleet's events waits in Redis until there is
-  one, and the indexer of xpubs, the health check, the link to the node
+  one, and the health check, the link to the node
   and the gauges wait for their events. `docs/concurrency.md` ("What
   still waits on a clock") lists every wait on a clock, and why.
 - **A Redis that is gone ends what waits in it.** The read of the
@@ -3352,83 +3307,43 @@ same keys once compacted.
 
 ### Measurements of the cache of xpubs
 
-`haskoin-store-bench xpub-page [ROUNDS [SIZES]]` (`bench/XPubPage.hs`)
-starts a Valkey in Podman, writes into it the entries of keys of 100,
-1,000 and 5,000 used addresses as the indexer does, and reads them as a
-request does: the balances alone, what a page reads first alone, and pages
-of 100 transactions and of 100 unspent outputs at offset 0 and at the last
-page. It does this with the pool empty, and again after a payment in the
-pool to the key. It prints the median time of each read, the bytes that
-Redis sent for it and the commands that Redis ran, with the time of the
-scripts in Redis (`INFO commandstats`). Build it as the release build
-(`stack build --bench --no-run-benchmarks`).
-
-On a desktop of 2026, for the key of 5,000 used addresses, the balances
-take 19 to 22 ms and 541 KB, of which the script runs for 10 to 11 ms in
-Redis. A page of transactions or of unspent outputs takes 4.4 to 5.8 ms
-and 7 to 13 KB, nearly all of it the script, at the first page and at
-the last alike, with a payment in the pool or without. The bench also
-says what the entry holds in Redis for each of its addresses: 111 bytes
-in the hash of its addresses, 47 in their set, about 450 in its lists
-and what it keeps for its outputs, and 112 in the set of the entries of
-the address.
-
 `haskoin-store-bench xpub-load [--quick] [--OPTION VALUE ...]`
 (`bench/XPubLoad.hs`) measures how many wallets that the cache does not
-have yet a store takes a second, and what happens when it is offered more.
-It makes up a chain of 20,600 wallets from one seed (the used addresses of
-a wallet: median 4, 95th percentile 39, the largest 3,000), imports it,
-starts a store on it as the load-test server does, with a Valkey in
-Podman, and asks for the wallets over HTTP from the same process, in four
-phases: cold at 20 clients and at 50 (each client asks for its next wallet
-when it has the answer), the first wallets again (warm), and an open loop
-that sends requests on the clock, at 1.25 times the higher of the two cold
-rates, 60% for the balances and 40% for the multiaddr page, of wallets
-that no phase asked for before. Clients do not retry and give up after 10
-seconds. It prints a row for each phase (requests a second, new wallets
-served a second, latencies, answers 200, 429, 503 and errors), a row for
-every ten seconds of the overload, and under each the counts of the
-store's own indexer. Every setting, among them the store's xpub wait,
-horizon, queue, workers and gap, is an option or an environment variable
-`XPUB_LOAD_NAME`, and is printed at the start; `--csv FILE` keeps the
-figures; `--quick` runs in one minute. Build it as the release build and
-run it as `haskoin-store-bench xpub-load +RTS -N8 -A64m`.
-
-On a desktop of 2026, with the defaults, the cold phases made 186 to 189
-requests a second at 20 clients and 204 to 218 at 50, in three runs: the
-rate does not change with the number of cores, and with `--workers 1` it
-is 77 and 82. In the overload the store keeps up for about thirty
-seconds; then the indexer's queue grows to more than 2,000 jobs, the
-requests wait out their ten seconds, and the wallets served for the first
-time a second fall from about 230 to about 120, though the indexer goes on
-doing as many jobs: it builds the entries of requests that have been
-answered 429 or have timed out already. With one worker, the same rate
-offered 1.25 times builds a queue that grows slowly and no 429 in a
-minute. The jobs for the largest wallets (thousands of addresses) fail
-with 503 under many concurrent builds: the build decides from a version
-number of the cache that every other build changes, and is refused five
-times in a row.
+have yet a store answers a second, and what happens when it is offered
+more. It makes up a chain of 20,600 wallets from one seed (the used
+addresses of a wallet: median 4, 95th percentile 39, the largest 3,000),
+imports it, starts a store on it as the load-test server does, with a
+Valkey in Podman, and asks for the wallets over HTTP from the same
+process, in four phases: cold at 20 clients and at 50 (each client asks
+for its next wallet when it has the answer), the first wallets again
+(warm), and an open loop that sends requests on the clock, at 1.25 times
+the higher of the two cold rates, 60% for the balances and 40% for the
+multiaddr page, of wallets that no phase asked for before. Clients do not
+retry and give up after 10 seconds. It prints a row for each phase
+(requests a second, new wallets served a second, latencies, answers 200
+and errors) and a row for every ten seconds of the overload. Every
+setting, among them the number of entries that the cache keeps
+(`--cache`, 0 for none) and the gap, is an option or an environment
+variable `XPUB_LOAD_NAME`, and is printed at the start; `--csv FILE` keeps
+the figures; `--quick` runs in one minute. Build it as the release build
+and run it as `haskoin-store-bench xpub-load +RTS -N8 -A64m`.
 
 `haskoin-store-bench xpub-depth [--wallets N] [--reps N] [--background N]
-[--seed N] [--valkey-mb N]` (`bench/XPubDepth.hs`) measures what a cache of
-only the addresses and balances of a wallet would cost to answer from
-RocksDB. A: with the used addresses and balances in hand, the median and
-worst time over `--reps` repeats (20) of the newest 100 transaction ids, 100
-and all unspent outputs, the exact transaction count and the scan, for
-wallets of 2 to 8 (a Pareto draw), 10, 100, 1,000 and 10,000 used addresses
-and of 100 addresses paid 50 times each; the scan is also split into
-deriving the addresses and reading their balances (one multi-get, and one
-read per address). B: the real `cacheBuild` of such wallets into Valkey,
-split into the address derivation, the scan, the lookahead, the three
-reads of the addresses with transactions and of the empty ones (gap and
-lookahead), and what is left (the Redis writes). A also splits the read of
-a history into the scan of the index for the places alone and the lookup of
+[--seed N] [--valkey-mb N]` (`bench/XPubDepth.hs`) measures what it costs
+to read the depth of a wallet from RocksDB, given its addresses and
+balances, which the cache has. A: with the used addresses and balances in
+hand, the median and worst time over `--reps` repeats (20) of the newest
+100 transaction ids, 100 and all unspent outputs, the exact transaction
+count and the scan, for wallets of 2 to 8 (a Pareto draw), 10, 100, 1,000
+and 10,000 used addresses and of 100 addresses paid 50 times each; the
+scan is also split into deriving the addresses and reading their balances
+(one multi-get, and one read per address). A also splits the read of a
+history into the scan of the index for the places alone and the lookup of
 the ids of those places (`getTxIdsAt`), once per address and once for all,
 for wallets whose payments are in a few blocks and for wallets paid once in
-a block each. C: the cost of opening and
-seeking N iterators. The database is small and in memory, so every figure is
-a best case. Build it as the release build and run it as
-`haskoin-store-bench xpub-depth +RTS -N8 -A64m`.
+a block each. C: the cost of opening and seeking N iterators. The database
+is small and in memory, so every figure is a best case. Build it as the
+release build and run it as `haskoin-store-bench xpub-depth +RTS -N8 -A64m`.
 
 ### Measurements of the web server
 

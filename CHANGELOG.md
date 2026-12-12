@@ -24,8 +24,8 @@ store of the fleet that holds a lease in Redis (a key that names it for a
 few seconds and that it must keep renewing) and keeps the pool equal to its
 own node's mempool; that copying is the **mirror**. The **fleet tip** is the
 block that every store of the fleet answers from. The **xpub cache** holds,
-in Redis, the answers about extended public keys (xpubs, the keys from which
-a wallet derives its addresses). The **Blockchain.info endpoints** are those
+in Redis, the balances of the addresses of extended public keys (xpubs, the
+keys from which a wallet derives its addresses) at one block. The **Blockchain.info endpoints** are those
 under `/blockchain/`, which copy the API of that site. The README's "Redis:
 the fleet" and [docs/README.md](docs/README.md) define the rest.
 
@@ -266,8 +266,7 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
    - **Gone because they are now fixed constants**, at the default that they
      had (README, "Configuration", lists the values): `--write-buffer-mb`,
      `--max-wal-mb`, `--background-jobs`, `--max-open-files`, `--no-bloom`
-     and `--bloom` (Bloom filters are always on); `--xpub-workers`,
-     `--xpub-queue`, `--xpub-horizon`, `--xpub-wait`, `--xpub-gap-init`;
+     and `--bloom` (Bloom filters are always on); `--xpub-gap-init`;
      `--statsd`, `--statsd-prefix`, `--statsd-no-events`,
      `--statsd-aggregates`; `--min-requests`, `--target-delay`,
      `--request-queue`, `--request-wait`; `--max-item-count`,
@@ -275,10 +274,12 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
      0 meant no limit; now the limits always hold); `--slow-request`,
      `--ticker-refresh`, `--max-lagging-blocks`, `--max-pending-txs`,
      `--socket-mode` (the socket is `0660`) and `--health-check-interval`.
-   - **Replaced:** `--redis-max-xpubs` (a count of entries) by
-     `--redis-max-xpub-mb` (`REDIS_MAX_XPUB_MB`, 2,048 by default), a bound
-     on the memory of Redis that the xpub cache takes; the cache still holds
-     10,000 entries at most.
+   - **Gone with the xpub indexer:** `--xpub-workers`, `--xpub-queue`,
+     `--xpub-horizon` and `--xpub-wait`. A store answers an xpub at once, so
+     it has no queue and nothing to wait for.
+   - **Kept:** `--redis-max-xpubs` (`REDIS_MAX_XPUBS`), the most entries that
+     the cache of xpubs holds: 10,000 by default, 0 for no bound
+     ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
    - **Same name, new meaning:** `--node-rpc` names the node to follow,
      where it was an extra peer.
    - **New:** `--node-blocks` (`NODE_BLOCKS`), the node's `blocks` folder
@@ -330,7 +331,7 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   `/blockchain/balance`. A transaction that touches three addresses of the
   xpub counts three times, so the number is never less than the number of
   transactions and is often more. The exact number needs the whole history
-  of the xpub, which the store no longer keeps in Redis.
+  of the xpub, which the store does not keep.
 - **`POST /transactions` gives the transaction to the node and answers what
   it said:** 202 when the node took it, 400 with the node's reason when it
   refused it, 500 when it did not answer, and 200 for a transaction already
@@ -368,12 +369,9 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   of xpubs, the cache, the keys of `/events`, `rawaddr` and the message that
   names the right kind of a wallet asked with the wrong one take it. On
   Bitcoin Cash it gives the legacy addresses, as `compat` and `segwit` do.
-  The cache names the entry of a Taproot wallet by a new byte of its kind,
-  beside those of the others, which keep theirs: nothing stored changes.
 - **xpubs that the store cannot serve are 400.** A key at depth 254 or 255
-  has no addresses two levels below it, and a wallet whose cache entry alone
-  would be larger than `--redis-max-xpub-mb` is not cached; both are refused
-  with a message that says why.
+  has no addresses two levels below it, and is refused with a message that
+  says why.
 - **`/token/{category}/holders` lists current holders only** (Changed).
 - **New endpoints:** `/dsproof` and `/dsproof/:id` (Added), and
   `/openapi.json`, the API reference as JSON beside `/swagger.yaml`.
@@ -717,22 +715,12 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   there, as musl has none, and mimalloc gives back free memory on its own
   ([docs/nix.md](docs/nix.md#the-static-build)).
 
-- **The indexer's figures in StatsD.** Each turn the store reports the
-  gauges `fleet.indexer.queued`, `fleet.indexer.running`,
-  `fleet.indexer.waiting` (requests waiting for a job) and
-  `fleet.indexer.median` (milliseconds, of the latest jobs), and counts in
-  `fleet.indexer.refused.other_store`, `.queue_full`, `.beyond_horizon`,
-  `.too_long`, `.waited_out`, `.not_in_sync` and `fleet.indexer.errors`
-  what each did since the last report. They are this store's own, not the
-  fleet's (README, "Metrics").
-
-- **`haskoin-store-bench xpub-load`**, a load test of cold xpub indexing
-  that drives itself: it makes up a chain of many wallets of very different
-  sizes, starts a store on it, and asks for the wallets over HTTP in four
-  phases (cold at 20 and at 50 clients, warm, and an overload at 1.25 times
-  the cold ceiling). It prints a row for each, with the counts of the
-  store's indexer, and can write a CSV file (README, "Measurements of the
-  cache of xpubs").
+- **`haskoin-store-bench xpub-load`**, a load test of xpub requests that
+  drives itself: it makes up a chain of many wallets of very different
+  sizes, starts a store on it, and asks for the wallets over HTTP in
+  phases. It prints a row for each, and can write a CSV file. The option
+  `--cache` sets `--redis-max-xpubs` for the run (10,000 by default, 0 for
+  no cache; README, "Measurements of the cache of xpubs").
 
 ### Changed
 
@@ -781,8 +769,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 - **Only the keeper writes the pool and moves the tip.** In 2.2.0 every
   store added to the pool the transactions that its peers sent it. A
   reorganisation takes out of the pool what depended on the abandoned
-  blocks, and the keeper puts back what its node takes back; it empties the
-  xpub cache. A move of more than 50 blocks empties the pool, which the
+  blocks, and the keeper puts back what its node takes back. A move of more than 50 blocks empties the pool, which the
   keeper fills again ([docs/fleet-mempool.md](docs/fleet-mempool.md)).
 - **The store expires nothing by its own clock**, where 2.2.0 deleted
   unconfirmed transactions after `--mempool-timeout` days. What the node
@@ -792,11 +779,17 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   the node's block and undo files, at the places that the database recorded;
   raw blocks are one read of the node's files, checked against the block's
   hash before they are served (README, "The block files").
-- **The xpub cache is bounded in memory**, by `--redis-max-xpub-mb`, as well
-  as by its 10,000 entries. A wallet too large for the bound is refused, and
-  the refusal is remembered until the cache is emptied, the xpub is deleted
-  from it, or the bound is raised
-  ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
+- **An xpub is answered at once, by any store.** Redis keeps one entry for
+  each xpub: the balances of its derived addresses at one block (the chain
+  layer). The store lays the pool over it for each request, and reads
+  transactions and unspent outputs from its database. A request that finds
+  no entry makes it. There is no indexer, no queue, no wait, and no answer
+  429, 503 or 400 for an xpub that is not ready or too large. The cache
+  holds at most `--redis-max-xpubs` entries (10,000 by default); a full
+  cache drops the entry of lowest priority (its number of addresses, plus a
+  level that rises as entries are dropped), and refuses a newcomer only if
+  every entry is worth more ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
+  `web.reruns` counts requests answered again because the fleet tip moved.
 - **`/token/{category}/holders` lists the addresses that hold some of the
   category now**, confirmed or unconfirmed, fungible or not; past holders
   are skipped. A page that would read more than 250,000 balances is refused
@@ -811,12 +804,11 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   whether writes are stopped.
 - **The Bloom filters of `/events`** match as the node of the network does:
   on Bitcoin Cash the tokens in front of a script are not matched.
-- **Emptying the pool or the xpub cache no longer runs the Redis command
+- **Emptying the pool no longer runs the Redis command
   `KEYS`**, which blocked every client of a shared Redis while it walked
   every key.
 - **An idle store wakes far less often.** Its background loops (the measures
-  of load that limit heavy requests, the expiry of requests waiting for an
-  xpub, and others) now wait for an event instead of waking on a timer, and
+  of load that limit heavy requests, and others) now wait for an event instead of waking on a timer, and
   `/health` is worked out when it is asked. An idle store uses much less
   CPU, and gives back to the system the memory that it used while starting
   (README, "Memory").
@@ -899,7 +891,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   the same on both.** Against Bitcoin Cash Node, the integration tests no
   longer repeat the gap of an xpub, the count of a multiaddr wallet, the
   refusal of unknown parameters and the form of an error, which are the
-  scan of the cache and the web server's, the same on both chains; the
+  scan of an xpub and the web server's, the same on both chains; the
   check of the command line's folder runs on Bitcoin Core, as the folder of
   Bitcoin Cash Node is checked by the same code in `StartSpec`. The reader
   of block files runs on Bitcoin Cash only what its missing key changes,
@@ -933,23 +925,17 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   node is measured over 2,000 blocks instead of 5,000, enough for any leak
   found; the watch of a node's files across a `SIGKILL` runs beside the
   store of the same crash; and the starts of a store on a node of the
-  user's share one node of each configuration. The xpub cache of a fleet
-  runs in four groups with a Redis each, at once.
-- **The test of an eviction from a full Redis no longer races the memory
-  it measures.** It set the limit one byte below the memory in use, which
-  moves by itself, and now and then the build that had to be refused fit;
-  the limit is now half the evicted entry below.
+  user's share one node of each configuration.
 - **The test suite draws ten random cases a property, and tries the edges
   one by one.** The default of QuickCheck, a hundred, and local counts of
   up to 5,000 gave way to one default of ten for the suite
   (`test/Main.hs`). What the volume was there to reach is now tried as
-  examples or as every small case: every order of up to four decisions of
-  other stores during a move, every two writes of a decision of the fleet
+  examples or as every small case: every two writes of a decision of the fleet
   in the model of Redis and each in a Valkey, every order of three writes
   of a balance in RocksDB, the ceiling of an amount received, scripts one
   byte away from each kind that has an address, the records of each shape
   that the kernels route, sort and spend, cuts of a node's files at each
-  part of a record, and the edges of the scan of an xpub. Two counts stay
+  part of a record. Two counts stay
   above ten, each with its reason beside it: the random runs of the mirror
   (300), which found three faults of its model beyond every world of its
   checker, and of the keeping (300, from 2,000), over a world too big to
@@ -967,6 +953,16 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 - **The conversion of older databases.** The store refuses every version but
   its own.
 - **29 options**, now constants (Upgrading, above).
+- **The xpub indexer** and all that served it: its queue and workers, the
+  door of a request, the locks, the history and unspent outputs kept in
+  Redis for each xpub, the builds, the upkeep at each move of the tip and
+  the eviction by bytes. The answers 429 ("not indexed yet"), 503 ("the job
+  broke") and 400 ("larger than the cache") for an xpub. The options
+  `--redis-max-xpub-mb` (`REDIS_MAX_XPUB_MB`) and those of the indexer. The
+  module `Haskoin.Store.Alarm`. The metrics `fleet.indexer.*` and
+  `fleet.cache.builds`, `.build`, `.abandoned`, `.evictions`, `.emptied`,
+  `.xpubs` and `.addresses`. The benchmark `xpub-page`, and the indexer rows
+  and `cacheBuild` part of `xpub-load` and `xpub-depth`.
 - **The Dockerfile.**
 - **The packages of `haskoin-store` itself for Debian, Ubuntu and Fedora**,
   linked to the C libraries of each system, which were published as
@@ -991,34 +987,6 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   types or by property tests ([docs/coverage.md](docs/coverage.md)).
 
 ### Fixed
-
-- **A request for a large wallet no longer comes back every 11 seconds for
-  minutes.** The indexer estimated a build that had run longer than the
-  median of recent builds at the median, for as long as it ran, so each
-  request waited the whole `--xpub-wait`, got 429 with `Retry-After: 1`, and
-  came back to wait again. Now the build tells how large it is as soon as it
-  has read the balances of the addresses it has to read, and the indexer
-  expects it to take that size at the rate of recent builds (the median
-  rate, 100 microseconds a transaction before any build has told its size).
-  A build that runs past its estimate is expected to need as long again as
-  it has overrun, never less than the median, so the first request that
-  sees it past the wait is refused at once with a `Retry-After` of that
-  length ([docs/xpub-indexing.md](docs/xpub-indexing.md), "The indexer").
-
-- **Wallets built at the same time no longer hold each other back, and a
-  large wallet is no longer answered 503 under load.** Every change of an
-  entry of the xpub cache took its version (the number by which a request
-  that reads an entry in two steps sees that it changed in between) from
-  one counter in Redis, which it read and raised. So of the builds that
-  ran at once, in one store or in the stores of a fleet, all but one were
-  refused and made again, and a wallet of hundreds of addresses, which is
-  written in many steps, lost a step five times running and was given up.
-  A build now gives its change a random number, and a move of the fleet
-  tip a number from its count, so no build depends on what another build
-  writes. On the load test `haskoin-store-bench xpub-load`, new wallets
-  served a second rose from 188 to 223 with 20 clients and from 214 to 263
-  with 50, and the 503s of a run went from about 55 to none. The key
-  `fleet:xver` is no longer used.
 
 - **A store starts on a database whose write-ahead log holds merge
   records.** The read-only open that reads the version of the database

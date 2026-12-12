@@ -677,8 +677,8 @@ the same block.
 
 When the store takes a block back, the move of the fleet's tip over it
 takes out of the pool what spends from the transactions of the abandoned
-blocks that the new ones do not confirm, with all that spends from it, and
-empties the xpub cache (`changeOfWay` of `Haskoin.Store.Fleet.Member`,
+blocks that the new ones do not confirm, with all that spends from it
+(`changeOfWay` of `Haskoin.Store.Fleet.Member`,
 `Reorganising` of `Haskoin.Store.Fleet.Pool.Decide`;
 [fleet-mempool.md](fleet-mempool.md), "When the tip moves"). The rest of
 the pool stays, and requests go on. The node takes the block's

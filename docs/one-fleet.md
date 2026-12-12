@@ -7,7 +7,7 @@ part of the package.
 
 Stores behind one load balancer must give the same answer to the same
 question. So everything that changes between blocks is kept once, in Redis,
-where every store reads it: the mempool, the answers about xpubs, and the
+where every store reads it: the mempool, the balances of the addresses of xpubs, and the
 block to answer from. Each store keeps only the chain, in its own database.
 A store alone is a fleet of one. The cost is a Redis on every install, and
 a store that is behind the others does not answer.
@@ -27,8 +27,7 @@ others) are in [README.md](README.md). This page adds:
 | **next block** | The block that the keeper says it holds next, at each of its turns: its node's best block, with its height and the work of its chain as the node gives them (`fleet:next`). |
 | **vote** | What a store says of the next block, with each report: it agrees (the block is on its chain), it is behind (its node has not given it the block yet), or it is in conflict (its node follows another branch). |
 | **put** | The keeper writes a transaction of its node's mempool into the pool, with nothing judged ([fleet-mempool.md](fleet-mempool.md)). |
-| **door** | Where a request about an xpub arrives. It answers from the entry (a hit), or asks for one to be built (a miss). |
-| **indexer** | The background threads of a store that build entries. |
+| **entry** | What Redis keeps for one xpub: the balances of its addresses at one block. See [xpub-indexing.md](xpub-indexing.md). |
 
 ## The design in five rules
 
@@ -42,12 +41,12 @@ others) are in [README.md](README.md). This page adds:
    The pool in Redis is the only mempool that any answer reads.
 4. **The chain lives only in RocksDB.** Each store imports blocks into its
    own database, which holds confirmed data and nothing else.
-5. **Xpubs live only in Redis.** Each xpub is indexed once, by one store,
-   into an entry that every store answers from.
+5. **The balances of xpubs live only in Redis.** A store makes the entry of
+   an xpub when it has none, and every store answers from it.
 
 ## Why
 
-Two stores that each kept their own mempool and their own xpub cache could
+Two stores that each kept their own mempool and their own copy of the xpubs could
 disagree. One has heard of a payment and the other has not: a wallet that
 asks twice sees the payment come and go. Or one has a balance from the
 last block, and the other from the block before.
@@ -67,11 +66,10 @@ exactly the code that a fleet of ten runs.
 ## How a request is answered
 
 ```
-node ──tx──▶ keeper ──reads at tip + pool──▶ put ──▶ pool, xpub entries, events
+node ──tx──▶ keeper ──reads at tip + pool──▶ put ──▶ pool, events
 node ──block──▶ block store ──▶ RocksDB (chain only) ──▶ report ──▶ tip move
 request ──▶ RocksDB view at the fleet tip + pool (Query.Pooled) ──▶ answer
-xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
-                     └─miss──▶ indexer (one store, in the background) ──▶ entry
+xpub request ──▶ entry in Redis (made at once if missing) + pool ──▶ answer
 ```
 
 - **Transactions** come from the node, through the keeper, which puts
@@ -81,7 +79,7 @@ xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
 - **Blocks** come from the node too, and go into RocksDB only
   ([block-import.md](block-import.md)). Each store reports the blocks it
   has. The keeper moves the tip to its own newest block: only the keeper
-  does, and the pool, the tip and the xpub entries change in one step
+  does, and the pool and the tip change in one step
   ([fleet-mempool.md](fleet-mempool.md), "In one step").
 - **A reorganisation** is a move like any other, in that same step. No
   answer has a transaction both confirmed and unconfirmed, and requests go
@@ -105,9 +103,9 @@ xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
   request that finds the tip at a block that its store has not imported
   yet waits until the store has it (`memberAwaitTip` of
   `Haskoin.Store.Fleet.Member`, and "At each block" below).
-- **Xpubs** are answered only from their entries in Redis. A miss asks the
-  indexer, which runs in background threads. One store builds the entry
-  while the others wait for it. See [xpub-indexing.md](xpub-indexing.md).
+- **Xpubs** are answered at once by any store, from the entry in Redis,
+  with the pool laid over it. A miss makes the entry in the request. See
+  [xpub-indexing.md](xpub-indexing.md).
 
 ## One state for a request
 
@@ -115,11 +113,10 @@ xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
 reports: `/health`, `/dbstats`, the events) is the answer of one state
 of the fleet, whole: the chain at the fleet tip that the request took,
 the pool at the version that its first read of Redis pinned, and the
-entries of the xpubs that it read at that pin. Never a mixture of two
+entries of the xpubs, which are of the fleet tip. Never a mixture of two
 states, and never an answer cut short. A request whose state is gone
 before it ends (the tip moved before its first read of Redis, or is no
-longer one of the three that stay readable, or an entry of an xpub that
-it read changed) is answered again from the start, from a new state,
+longer one of the three that stay readable) is answered again from the start, from a new state,
 whole; once its first byte is sent, it fails loudly instead. A write (a
 post of a transaction, a delete of an xpub) does its effect once however
 many times it is answered (`Once`).
@@ -133,7 +130,7 @@ read anything:
   member of the fleet, no node to ask.
 - `Pinned` (`Haskoin.Store.Web.Pinned`): the state of the request. Its
   view of the database is a snapshot of RocksDB at the block of the tip;
-  its pool and its cache of xpubs read Redis at the pin. It is made in
+  its pool reads Redis at the pin. It is made in
   one place, `withPinned` of `Haskoin.Store.Web`, from `answeringWith`
   of `Haskoin.Store.Fleet.Member`.
 
@@ -149,7 +146,7 @@ and pure functions, a new module of the store included.
 flowchart LR
   req[request] --> wp["withPinned: one per answer"]
   wp --> view["view: snapshot of RocksDB at the tip"]
-  wp --> pin["pool and xpub entries in Redis, at the pin"]
+  wp --> pin["pool in Redis, at the pin"]
   wp --> once["Once: the write, done once"]
   view --> p[Pinned]
   pin --> p
@@ -165,16 +162,14 @@ whatever moves between two of its reads"
 (`Haskoin.Store.Fleet.CacheSpec`) asks every request of the corpus of
 the endpoints, writes included, while a hook of the server (`wrapReads`,
 `return` in a store) moves the state after each read of Redis, by turns:
-a transaction enters the pool, one pays an address of a cached xpub, one
-leaves, the entry of the xpub that the request read last is built again,
-and the fleet tip moves to a new block with the clean-up of the pool.
+a transaction enters the pool, one pays an address of an xpub, one
+leaves, and the fleet tip moves to a new block with the clean-up of the pool.
 Each answer must be byte for byte the answer asked before the moves, or,
 when the request was answered again, the answer asked after them. And
 exactly: a request that saw only writes of the pool between its reads is
 never answered again, since an entry holds only the chain at the tip; a
-request about an xpub is answered again if and only if it read an entry
-after a build of that entry or a move of the tip, or read the pool after
-the third move of the tip. A read of the pool made outside the pin, put
+request is answered again if and only if the fleet tip moved before it
+read, or it read the pool after the third move of the tip. A read of the pool made outside the pin, put
 there on purpose, fails it on 25 routes. "answers every route from the
 fleet tip, whatever the store imported after it" tests the same for a
 store whose database and node are ahead of the fleet.
@@ -209,7 +204,7 @@ when its count of moves is higher, or the same with a higher version.
    lower, and an emptying of the pool takes the next version.
 2. **Every request confirms the tip in Redis after it began.** A store
    starts a request at the tip that its last turn read, to save a round
-   trip, and checks it: the first read of the pool or of the xpub cache
+   trip, and checks it: the first read of the pool or of an xpub
    checks the tip in the same step that pins the version, and a request
    that reads neither asks Redis for the tip when its handler is done
    (`answeringWith` of `Haskoin.Store.Fleet.Member`). A request that finds
@@ -256,8 +251,7 @@ the block: the keeper times that apart, as `store.block_tip` to the move
 of the tip and `store.block_pool` until the pool is in step with its node
 again ([mempool-mirror.md](mempool-mirror.md), "The time of the pool after
 a block"). Measured on regtest, on four processors, with a pool of
-100,000 and blocks of 3,500 transactions, without read load or wallets in
-the cache, the move took 100 to 260 ms after the import (about a second
+100,000 and blocks of 3,500 transactions, without read load or wallets, the move took 100 to 260 ms after the import (about a second
 on Bitcoin mainnet in production, before these changes), and
 the pool was in step 10 ms after the move on both nodes: a block owes no
 reading of the node's whole mempool, which took the pool to 0.6 to 2
@@ -383,7 +377,7 @@ Xpub entries are built again on demand.
   "When the keeper changes").
 - **A request is one block, but not one moment of the pool.** A transaction
   can enter between two reads of the same request. Reads of one xpub are
-  exact: they see one version of its entry.
+  exact: they see one entry, of one block, and one version of the pool.
 
 ## Designs that were rejected
 

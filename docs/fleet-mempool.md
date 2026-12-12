@@ -45,7 +45,6 @@ others) are in [README.md](README.md).
 | **withdraw** | Remove a transaction from the pool unconfirmed, with everything that spends from it. |
 | **live** | A store whose report of its blocks was accepted in the last ten seconds ([keeper.md](keeper.md#words-used-here)). |
 | **one write at a time** | The keeper makes its writes to the pool one after the other (`writing` of `Haskoin.Store.Fleet.Member`): a put, a withdrawal, and a move of the tip. |
-| **the floor** | The right of the store that moves the tip to have the builders of the xpub cache wait ([concurrency.md](concurrency.md), "The floor"). Not the same as the lowest readable version below. |
 | **version** | A number of the pool's counter (`pool:ver`): each write of the keeper takes the next one. A version names one state of the pool, which never changes once written. |
 | **life** | The versions at which a transaction entered and left the pool, in turn (`pool:life`). It is in the pool at a version when an odd number of them are at or below it. |
 | **posting** | A line of a sorted set that says what one transaction does at one address or to one category of tokens: what it spends there and what it pays. Sums are made from postings when they are read. |
@@ -68,7 +67,7 @@ others) are in [README.md](README.md).
   | `pool:cat` | the postings of every category of tokens, the same way |
   | `pool:spent` | the inputs of the pool, by the output that each spends: the output, the transaction, the number of the input |
   | `pool:time`, `pool:ids` | every transaction by its time, for the list of the pool, and by its id, for a lookup by the first bytes of an id and for the keeper's list of the pool's ids at a reading, a piece at a time. One order cannot serve both: a sorted set orders by bytes only among members of equal score. |
-  | `pool:addrs` | the addresses that have postings, for the cache of xpubs to ask which of its addresses the pool touches |
+  | `pool:addrs` | the addresses that have postings |
   | `pool:died` | each transaction that left, by the version at which it last left, for the clean-up |
   | `pool:ver`, `pool:published`, `pool:floor`, `pool:tips` | the counter, the version that requests take, the lowest readable version, and the versions at which the last three tips began |
   | `pool:epoch` | the word of the counter: the tenure of the keeper that first counted, set once. A Redis that lost its data counts again from one under another word, so a version taken before never names a state of after. |
@@ -124,7 +123,7 @@ comes between the steps of another. A move of the tip is a decision
 publishes the pool together.
 
 In 2.2.0 every write was such a decision, and kept a sum for each
-address and each category, and the lists of every cached xpub, up to date:
+address and each category, up to date:
 thirty writes or more for each transaction, a move of a full block that
 held Redis for seconds, and reads that saw the pool of the moment of each
 read.
@@ -232,9 +231,7 @@ that it does not know, and the pool starts again there.
      reorganisation, which the new blocks do not confirm. They are no
      longer in the chain at the tip, so whatever in the pool spends one of
      their outputs leaves, with all that spends from it, as a rival does
-     (`changeOfWay` of `Haskoin.Store.Fleet.Member`). The xpub cache is
-     emptied in the step of the move, since what the abandoned blocks did
-     at its addresses is not read. The node takes most of those
+     (`changeOfWay` of `Haskoin.Store.Fleet.Member`). The node takes most of those
      transactions back into its mempool, and the move makes the keeper's
      mirror read its node's mempool again, which puts them back with what
      spends from them ([below](#filling-the-pool-again)).
@@ -244,8 +241,7 @@ that it does not know, and the pool starts again there.
    written ahead for a move that does not happen is taken back
    (`discardAhead`), and so is what a keeper that lost its tenure left
    there, by the next batch that publishes.
-3. **One decision moves the tip** (`advance`), with the xpub entries
-   ([xpub-indexing.md](xpub-indexing.md)). It checks that the store still
+3. **One decision moves the tip** (`advance`). It checks that the store still
    keeps, that the tip is still the one that it read, that the new block is
    the keeper's, and that the counter is still at the version that the
    keeper wrote ahead. Then it moves the tip, publishes that version,
@@ -317,7 +313,7 @@ are past that:
 Either way the decision deletes the keys of the pool, takes one more
 version of the counter, publishes it and raises the lowest readable
 version to it, so that a request that took an older version is answered
-again; it also empties the xpub cache, and counts the restart
+again; it also counts the restart
 (`fleet:restarts`). Each store sees the count
 change at its turn (`noteRestarts`), and the keeper fills the pool again
 ([below](#filling-the-pool-again)).
@@ -424,8 +420,8 @@ and the request is answered again from the state of now.
 So a balance and the list of transactions of an address agree, an output
 that a transaction of the pool spends is not listed with that transaction,
 and a body read after the list of the pool is there. The reads of an xpub
-read the same version, with the version of its entry, and the request is
-answered again if the entry changes.
+read the same version too: the balances kept for it are of one block, and
+the pool at that version is laid over them.
 
 The sums are made in Haskell from the postings, at the version (`summarise`
 and the others of `Haskoin.Store.Fleet.Pool.Layout`). An ordinary address
@@ -559,8 +555,7 @@ block.
 A Redis emptied while the connections hold is not watched for: the
 keeper finds no tenure at its next turn, takes a new one, and reads its
 node's mempool again, as after a lease that ran out; its old tenure
-writes nothing meanwhile; xpub entries are built again
-on demand. What the node lost, in a crash, is lost to the pool too:
+writes nothing meanwhile. What the node lost, in a crash, is lost to the pool too:
 nothing else keeps a mempool.
 
 **2. A Redis that fills up stops the fleet until someone makes room.** A
@@ -572,8 +567,8 @@ policy, which evicts nothing of the store's: its keys have no expiry.
 Such a Redis, past its `maxmemory`, refuses every command that needs
 memory, and takes deletions.
 
-The cache of xpubs is bounded in memory (`--redis-max-xpub-mb`,
-[xpub-indexing.md](xpub-indexing.md), "How much memory"), and the pool
+The cache of xpubs is bounded by a count of entries (`--redis-max-xpubs`,
+[xpub-indexing.md](xpub-indexing.md), "What it costs Redis"), and the pool
 follows the node's mempool, which the node bounds (`maxmempool`). So
 Redis fills up only when its `maxmemory` is less than the two together,
 with what the rest of the fleet keeps: the README says how to size it.
@@ -584,9 +579,8 @@ against Valkey 9:
 | --- | --- |
 | A put, a withdrawal, a write ahead of a move (`Pool.Write`) | Refused whole: Valkey refuses a `MULTI` that holds one command that needs memory. The keeper throws, and stops. |
 | A turn (`memberTurn`), a move (`moveTip`), the keeper's status, the proofs | Refused whole: a decision is one script, and Valkey refuses a script at its first command that needs memory, before anything is written. The store throws, and stops. |
-| The clean-up past the floor (`cleanUp`) | Runs: it only deletes. A piece that holds a transaction put again since also writes a shorter life, and is refused whole. |
-| The eviction of the cache | Runs: it deletes each entry before it writes. Valkey frees a large entry in a thread of its own (`lazyfree-lazy-user-del`, on by default), so the room comes a moment after. |
-| The cache: a read of an entry, a build | Refused: a read notes the use of the entry, and a build takes a lock. The request is answered 500. |
+| The clean-up of the pool (`cleanUp`) | Runs: it only deletes. A piece that holds a transaction put again since also writes a shorter life, and is refused whole. |
+| The cache of xpubs: a read of an entry, an entry put | Refused, and the store goes on: the mark of use of a read and the write of an entry fail, and the request is answered from its own scan, with nothing cached. |
 | A read of a busy address | Answered 500: it keeps its fold after its answer, and that write is refused. |
 
 So:
@@ -594,20 +588,18 @@ So:
 - **Nothing is half written, and no read answers wrong.** A refused batch
   or decision writes nothing. Once a script has written anything, a
   deletion included, Valkey lets it run to its end, past the limit: a
-  decision is never cut in two. A build is cut between its pieces, as a
-  move of the tip cuts it, and an entry with fewer addresses than its key
-  is a miss.
+  decision is never cut in two. An entry of the cache of xpubs is one
+  string and one script, so it is written whole or not at all.
 - **The store stops, and says what to do**: the keeper at its next
   write, every store at its next turn, two seconds at most. Its last line
   says that Redis is full, and names the remedies: raise `maxmemory`, or
-  lower `--redis-max-xpub-mb`; in an emergency, delete the cache
-  (`hs3:<network>:fx:*` and the index `hs3:<network>:areas:fx:`), which
-  the stores build again. Whatever runs it starts it again, and it stops
+  lower `--redis-max-xpubs`; in an emergency, delete the cache
+  (`hs3:<network>:xb:*`, `xbi`, `xbc` and `xbl`), which
+  the stores make again. Whatever runs it starts it again, and it stops
   again at its first turn until there is room. `/health` says nothing of
   it: the store answers as before until it stops.
 - **Nothing frees room by itself.** Between two blocks the pool only
-  grows, the clean-up runs only after a move, and the eviction only after
-  a build, which are refused. Once there is room, the stores run again,
+  grows, the clean-up runs only after a move. Once there is room, the stores run again,
   and the keeper's mirror reads its node's mempool at its start, as after
   any restart, so the pool is the node's again.
 
@@ -615,9 +607,8 @@ So:
 events do not say that its transactions left. Only the new block is told,
 not the ones skipped. A client of `/events` should read again what it
 follows when it sees a block that it cannot connect. The emptying walks
-no key space: the pool has a few keys of fixed names, deleted one by one,
-and the cache keeps an index of its keys ([concurrency.md](concurrency.md),
-"The index of an area"). A Redis that other programs share sees a pause as long
+no key space: the pool has a few keys of fixed names, deleted one by one.
+A Redis that other programs share sees a pause as long
 as the keys of the pool take to delete, and no more.
 
 **4. The store trusts its node.** It checks no script and no rule of
@@ -685,17 +676,16 @@ Random histories are **sampled**, and particular cases are **tested**
 | `Haskoin.Store.Fleet.RedisSpec` | The postings of the pool, by address, by category of tokens and by page, folded as a store folds them, against the sums worked out again from its transactions (`PoolSums`, in the tests). The rules for emptying the pool, the events, and a request whose tip left its block and came back to it, which is answered again. | tested |
 | The same, "the folds of the pool kept for each change" | Random histories of puts that pay, spend and move tokens, withdrawals, confirmations written ahead, publications and clean-ups: after each step, each of the four kept folds, read twice, equals the fold of the postings, for a new request and for one that began before the step. It fails when the deaths are not marked as changes, and when a fold of another version is read. | tested: every history of up to three of a put of one address, a category and a payment, a put of two others, a withdrawal, a confirmation, a publication and a clean-up; sampled: ten histories |
 | The same, "a change of keeper with writes ahead" | Every order of four steps: the old keeper's deaths written ahead of the readers, the loss of its tenure, the new keeper's `discardAhead`, and the new keeper's first published batch. A request pinned before the steps and one pinned after each read the summaries of the addresses, folded and as kept: what the old keeper wrote ahead shows to none, and the new keeper's batch shows to the requests after it only. It fails when `discardAhead` takes nothing back. | tested: all 24 orders |
-| `Haskoin.Store.Fleet.DecideSpec` | A move over a block of 40 and of 400 transactions, with children that stay and rivals that leave with their children. | tested |
-| `Haskoin.Store.Fleet.CacheSpec`: two stores on one chain, and a real Redis | Histories of payments, blocks, reorganisations and builds, with each cached entry held to the queries at the tip and the pool. | sampled: ten histories |
+| `Haskoin.Store.Fleet.CacheSpec`: two stores on one chain, and a real Redis | Payments, blocks and reorganisations, with each answer for an xpub held to the queries at the tip and the pool. | sampled |
 | The same | The pool filling again after a restart. An orphan that names the transaction it waits for and is taken after it, a child put with its parent in one piece, the child of an orphan of the same piece left out with it, and a transaction that left the pool and is put again. The queries of the token endpoints on Bitcoin Cash, with tokens moved twice in the pool and then confirmed. | tested |
 | The same | The rule for reads, through the queries of both stores and naming no key: right after the move of the tip, and after the keeper's whole turn, no read returns what the block confirmed as unconfirmed, the loser of a coin and its child are found by no read, and the child of a confirmed transaction stays. | tested |
-| The same | A store that stops right after it moved the tip: its cached xpub is answered without what the block confirmed, and without what a transaction that the block made invalid paid it, a transaction that the pool had and the chain will never have. | tested |
+| The same | A store that stops right after it moved the tip: an xpub is answered without what the block confirmed, and without what a transaction that the block made invalid paid it, a transaction that the pool had and the chain will never have. | tested |
 | The same, "answers every route from one state whole" | Every route of the API, on Bitcoin Cash, with a busy address and a busy category of tokens in the corpus, whose summaries the requests read as kept while the pool and the tip move between their reads. The test holds an answer to the one of the same state, so it does not see a kept fold that is wrong for every request alike: the line above does. | tested |
 | The same, "a request of a member of a fleet" | One request reads the balance, the transactions and the unspent outputs of an address, a transaction that spends one of its outputs and pays it another enters the pool, and the request reads them again: the same answers. The list of the pool and then the bodies, with one withdrawn between: every body. Both fail on 2.2.0. | tested |
 | `IntegrationSpec`, the fleet test | Two stores against a real node and Redis answer alike, with a payment in the pool and after its block. | tested |
 | `RedisSpec`, "a move of the tip over a reorganisation" | Random pools of chains of transactions, some of them confirmed in blocks that a reorganisation takes back, and a new branch that confirms some of those again or spends their outputs: at the move, every transaction of the pool spends only what the chain at the new tip or the pool has, with no double spend and nothing that the new blocks confirm; after each put of the mirror that follows, the same. It fails when the transactions of the abandoned blocks are left out of the move. | tested: 30 small reorganisations of every kind (`smallReorgs`); sampled: ten pools |
 | `MempoolSpec`, "A store that follows its node through a reorganisation" | A store on Bitcoin Core, with chains of transactions in the pool whose parents were in the three blocks taken back: a reader asks the store all the while, and every answer is of one state that holds by the rule above, every request is answered, and the pool is the node's at the end. It fails when the transactions of the abandoned blocks are left out of the move. | tested, on Bitcoin Core: the move is the fleet's, the same on both nodes, and Bitcoin Cash Node's reorganisation is that of `alone` |
-| `Haskoin.Store.Fleet.FullSpec` | Each writer of the pool, the turn, the move, the clean-up and the cache, run against a Valkey whose `maxmemory` is one byte: each refused with the words of Redis and nothing written, but the clean-up of deletions and the eviction; then each taken once there is room. An eviction in a Valkey over its limit frees the room for a build. | tested |
+| `Haskoin.Store.Fleet.FullSpec` | Each writer of the pool, the turn, the move and the clean-up, run against a Valkey whose `maxmemory` is one byte: each refused with the words of Redis and nothing written, but the clean-up of deletions; then each taken once there is room. | tested |
 | `MempoolSpec`, "A store whose Redis loses its data while it keeps the pool" | The keeper says that the pool fills again (`rebuilding`) until it has its node's mempool again, then says so no more. It fails when a new tenure does not set the flag. | tested |
 
 Not tested: Redis evicting keys, Redis filling up in the middle of a
@@ -710,7 +700,7 @@ move, more than two stores, and a pool of real size.
 | Put, withdraw, write ahead, take back, clean up | `src/Haskoin/Store/Fleet/Pool/Write.hs`, `lua/spent.lua` |
 | Move the tip, empty the pool | `src/Haskoin/Store/Fleet/Pool/Decide.hs` |
 | Decisions carried out in one step | `src/Haskoin/Store/Fleet/Atomic.hs`, `Atomic/Redis.hs`, `lua/atomic.lua` |
-| Reads at a version | `src/Haskoin/Store/Fleet/lua/read.lua`, `lua/xpub.lua` |
+| Reads at a version | `src/Haskoin/Store/Fleet/lua/read.lua` |
 | Calling them | `src/Haskoin/Store/Fleet/Redis.hs` |
 | Putting, moving, restarting, one write at a time | `src/Haskoin/Store/Fleet/Member.hs` |
 | The lease of the keeper, and the double-spend proofs in Redis | `src/Haskoin/Store/Fleet/Lease.hs`, `src/Haskoin/Store/Fleet/Proofs.hs` |
