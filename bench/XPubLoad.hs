@@ -163,6 +163,8 @@ data Option = Option
 options :: [Option]
 options =
   [ Option "gap" "20" "20" "the store's xpub gap",
+    Option "accurate-ntx" "0" "0" "1 to run the store with --accurate-ntx, the distinct count of n_tx of wallets",
+    Option "accurate-filtered-ntx" "0" "0" "1 to run the store with --accurate-filtered-ntx, n_tx_filtered by the request's filter",
     Option "cache" "10000" "10000" "the most xpubs that the store's cache keeps, 0 for none (the store's redisMaxXPubs)",
     Option "warmup" "100" "10" "wallets asked for before the phases, not reported",
     Option "cold1" "1500" "200" "wallets, and requests, of phase 1",
@@ -208,6 +210,8 @@ settingsOf args = do
 -- | What a run does.
 data Config = Config
   { gap :: !Int,
+    accurateNtx :: !Bool,
+    accurateFilteredNtx :: !Bool,
     cache :: !Int,
     warmup :: !Int,
     cold1 :: !Int,
@@ -230,6 +234,8 @@ configOf :: Resolved -> Config
 configOf m =
   Config
     { gap = num "gap",
+      accurateNtx = switch "accurate-ntx",
+      accurateFilteredNtx = switch "accurate-filtered-ntx",
       cache = num "cache",
       warmup = num "warmup",
       cold1 = num "cold1",
@@ -251,6 +257,10 @@ configOf m =
     }
   where
     text n = maybe (error ("xpub-load: no setting " <> n)) fst (Map.lookup n m)
+    switch n = case text n of
+      "0" -> False
+      "1" -> True
+      v -> error ("xpub-load: --" <> n <> " wants 0 or 1, not " <> show v)
     num :: (Read a) => String -> a
     num n = case reads (text n) of
       [(v, "")] -> v
@@ -738,7 +748,13 @@ xpubLoadBench args = do
         tj <- nanos
         printf "imported %d blocks in %.1f s\n" (length chain.blocks) (seconds (tj - ti))
         (port, sock) <- bindRandomPortTCP "127.0.0.1"
-        withAsync (runWebSocket (webConfig store port) sock) $ \server -> do
+        let web =
+              (webConfig store port)
+                { accurateNtx = cfg.accurateNtx,
+                  accurateFilteredNtx = cfg.accurateFilteredNtx
+                } ::
+                WebConfig
+        withAsync (runWebSocket web sock) $ \server -> do
           link server
           manager <-
             newManager
