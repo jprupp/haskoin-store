@@ -9,7 +9,7 @@
 -- Wires the components of a store together: the Redis of its fleet, the
 -- RocksDB database, the peer-to-peer node, the block store that imports
 -- data, and the store's membership of its fleet ("Haskoin.Store.Fleet.Member"),
--- which keeps the shared mempool and the cache of xpubs in Redis. Node
+-- which keeps the shared mempool in Redis. Node
 -- events are forwarded to the block store and turned into 'StoreEvent's.
 --
 -- Keeping the wiring in one place means each component only knows about the
@@ -25,7 +25,7 @@ module Haskoin.Store.Manager
 where
 
 import Control.Concurrent.Async (link, withAsync)
-import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, readTVarIO, retry)
+import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVarIO)
 import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, join, unless, when)
 import Data.ByteString (ByteString)
@@ -113,7 +113,6 @@ import Haskoin.Store.Database.Stalls (noStall, watchStalls)
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),
-    memberCacheLoop,
     memberEvents,
     memberLoop,
     newMember,
@@ -138,7 +137,6 @@ import Haskoin.Store.NodePeer (NodePeer (..), lacksZmq, nodePeerAddress, nodePee
 import Haskoin.Store.NodeRpc (nodeSession)
 import Haskoin.Store.NodeZmq (parseZmqAddress)
 import Haskoin.Store.Startup (connectRedis, explainDatabase)
-import Haskoin.Store.XPub.Service (XPubConfig (..))
 import NQE
   ( Inbox,
     Publisher,
@@ -166,9 +164,8 @@ data Store = Store
     ingest :: !Ingester,
     -- | database reader
     db :: !DatabaseReader,
-    -- | the store as a member of its fleet, with the door to the fleet's
-    -- cache of xpubs that the web server answers them from; 'Nothing'
-    -- without Redis, when the store is unhealthy and answers 503
+    -- | the store as a member of its fleet; 'Nothing' without Redis,
+    -- when the store is unhealthy and answers 503
     fleet :: !(Maybe Member),
     -- | what the store tells its clients: new best blocks and changes of
     -- the mempool, those of the fleet, read from the Redis that it
@@ -221,13 +218,10 @@ data StoreConfig = StoreConfig
     initGap :: !Word32,
     -- | gap for extended public keys
     gap :: !Word32,
-    -- | most xpubs in the fleet's cache, at least 1, by GreedyDual: those
-    -- that cost least to index again go first, of those not used for a
-    -- while
+    -- | most xpubs whose balances the fleet keeps in Redis
+    -- ("Haskoin.Store.XPub.Layer"), those that cost least to make again
+    -- going first, of those not used for a while: 0 keeps none
     redisMaxXPubs :: !Int,
-    -- | the indexers of xpubs ("Haskoin.Store.XPub.Service");
-    -- 'Haskoin.Store.XPub.Service.defaultXPubConfig' for one thread a core
-    xpubs :: !XPubConfig,
     -- | blocks to request from the syncing peer in one batch
     blockWindow :: !Int,
     -- | delete mempool transactions older than this number of days
@@ -446,8 +440,7 @@ storeMember cfg redis db = case redis of
             lease = 10000,
             depth = 6,
             expiry = fromIntegral cfg.mempoolTimeout * 24 * 3600,
-            cacheMax = max 1 cfg.redisMaxXPubs,
-            indexer = cfg.xpubs.indexer,
+            cacheMax = cfg.redisMaxXPubs,
             stats = cfg.stats,
             note = \level -> logAt level (withSource "Fleet" cfg.logger)
           }
@@ -469,8 +462,7 @@ storeMember cfg redis db = case redis of
 withStoreFleet :: Maybe Member -> IO a -> IO a
 withStoreFleet Nothing action = action
 withStoreFleet (Just member) action =
-  withAsync (memberLoop member) $ \a ->
-    withAsync (memberCacheLoop member) $ \b -> link a >> link b >> action
+  withAsync (memberLoop member) $ \a -> link a >> action
 
 -- | Run an action with the events that the store tells its clients: those
 -- of the fleet, which a thread reads from Redis for as long as the action

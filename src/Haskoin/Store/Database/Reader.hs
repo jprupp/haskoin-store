@@ -175,8 +175,6 @@ data DataMetrics = DataMetrics
     dataXPubUnspents :: !StatCounter,
     -- | xpub transactions read (@db.xpub_txs@)
     dataXPubTxs :: !StatCounter,
-    -- | xpub transaction counts (@db.xpub_tx_count@)
-    dataXPubTxCount :: !StatCounter,
     -- | open iterators (@db.iterators@)
     dataIters :: !StatGauge
   }
@@ -193,7 +191,6 @@ createDataMetrics s = do
   dataXPubBals <- newStatCounter s "db.xpub_balances" n
   dataXPubUnspents <- newStatCounter s "db.xpub_unspents" n
   dataXPubTxs <- newStatCounter s "db.xpub_txs" n
-  dataXPubTxCount <- newStatCounter s "db.xpub_tx_count" n
   dataIters <- newStatGauge s "db.iterators" 0
   return DataMetrics {..}
   where

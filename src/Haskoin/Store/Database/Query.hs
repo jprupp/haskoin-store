@@ -63,7 +63,6 @@ module Haskoin.Store.Database.Query
     xPubBals,
     xPubUnspents,
     xPubTxs,
-    xPubTxCount,
     getAddressesTxCount,
 
     -- * Building blocks
@@ -568,24 +567,11 @@ xPubTxs r xbals limits = do
   count r $ \s -> incrementCounter s.dataXPubTxs (length txs)
   return txs
 
--- | Number of transactions of an extended public key, given its balances
--- from 'xPubBals'.
---
--- Each transaction is counted once even when it touches several addresses.
--- The entries of an address are sorted, and the same transaction has the same
--- key after the address prefix in every address, so the addresses are merged
--- by those raw key bytes and the distinct ones counted, without decoding any
--- key or reading any value.
-xPubTxCount :: DatabaseReader -> [XPubBal] -> IO Word32
-xPubTxCount r xbals = do
-  count r $ \s -> incrementCounter s.dataXPubTxCount 1
-  getAddressesTxCount r (usedAddresses xbals)
-
 -- | Number of distinct transactions of a set of addresses: each transaction
 -- is counted once even when it touches several of them. It reads only the
--- keys of the index, once each, as 'xPubTxCount' does, so it costs about as
--- much as reading the references of the transactions once, and much less
--- than paging through them.
+-- keys of the index, once each, so it costs about as much as reading the
+-- references of the transactions once, and much less than paging through
+-- them.
 getAddressesTxCount :: DatabaseReader -> [Address] -> IO Word32
 getAddressesTxCount _ [] = return 0
 getAddressesTxCount r as =

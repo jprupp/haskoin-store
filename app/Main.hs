@@ -4,14 +4,15 @@
 
 module Main (main) where
 
+import Control.Applicative (optional)
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
 import Control.Exception (SomeException, fromException, handle, throwIO)
-import Control.Monad (when)
+import Control.Monad (filterM, unless, when)
 import Data.Char (toLower)
 import Data.Default (Default (..))
-import Data.List (intercalate)
-import Data.Maybe (fromMaybe)
+import Data.List (intercalate, nub)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Set qualified as Set
 import Data.String.Conversions (cs)
 import Data.Text qualified as T
@@ -25,6 +26,7 @@ import Haskoin.Node
   ( LogLevel (..),
     Permission (..),
     logInfo,
+    logWarn,
     withConnection,
     withLogger,
     withSource,
@@ -34,8 +36,6 @@ import Haskoin.Store
     StoreConfig (..),
     WebConfig (..),
     WebLimits (..),
-    XPubConfig (..),
-    defaultXPubConfig,
     runWeb,
     runWebSocket,
     withStore,
@@ -46,7 +46,6 @@ import Haskoin.Store.NodeZmq (parseZmqAddress)
 import Haskoin.Store.Runtime (runtimeMetrics)
 import Haskoin.Store.Startup (StartupError (..), checkReadable, makeDataDirectory)
 import Haskoin.Store.Web.Listen (parseMode, systemdSocket, withUnixSocket)
-import Haskoin.Store.XPub.Indexer (Settings (..))
 import NQE (receive, withSubscription)
 import Numeric (showOct)
 import Options.Applicative
@@ -124,10 +123,7 @@ data Config = Config
     webLimits :: !WebLimits,
     redisURL :: !String,
     redisMaxXPubs :: !Int,
-    xpubWorkers :: !Int,
-    xpubWait :: !Int,
-    xpubHorizon :: !Int,
-    xpubQueue :: !Int,
+    retired :: ![String],
     blockWindow :: !Int,
     peerTimeout :: !Int,
     blockStall :: !Int,
@@ -205,14 +201,8 @@ defConfig = do
     env "REDIS_URL" "redis://localhost:6379" pure
   redisMaxXPubs <-
     env "REDIS_MAX_XPUBS" 10000 readMaybe
-  xpubWorkers <-
-    env "XPUB_WORKERS" 0 readMaybe
-  xpubWait <-
-    env "XPUB_WAIT" 10 readMaybe
-  xpubHorizon <-
-    env "XPUB_HORIZON" 30 readMaybe
-  xpubQueue <-
-    env "XPUB_QUEUE" 1000 readMaybe
+  retired <-
+    filterM (fmap (maybe False (/= "")) . lookupEnv) (map snd retiredSettings)
   blockWindow <-
     env "BLOCK_WINDOW" 64 readMaybe
   mempoolTimeout <-
@@ -601,44 +591,21 @@ config c = do
     strOption $
       metavar "URL"
         <> long "redis-url"
-        <> helpEnv "REDIS_URL" "Redis of the fleet: its tip, mempool and xpub cache"
+        <> helpEnv "REDIS_URL" "Redis of the fleet: its tip and mempool, and the balances of xpubs"
         <> showDefault
         <> value c.redisURL
   redisMaxXPubs <-
     option auto $
       metavar "COUNT"
         <> long "redis-max-xpubs"
-        <> helpEnv "REDIS_MAX_XPUBS" "Size of the xpub cache in Redis, at least 1"
+        <> helpEnv "REDIS_MAX_XPUBS" "Most xpubs whose balances Redis keeps (0 keeps none)"
         <> showDefault
         <> value c.redisMaxXPubs
-  xpubWorkers <-
-    option auto $
-      metavar "COUNT"
-        <> long "xpub-workers"
-        <> helpEnv "XPUB_WORKERS" "Threads that index xpubs into the cache (0 for one per core)"
-        <> showDefault
-        <> value c.xpubWorkers
-  xpubWait <-
-    option auto $
-      metavar "SECONDS"
-        <> long "xpub-wait"
-        <> helpEnv "XPUB_WAIT" "Most seconds a request waits for an xpub to be indexed"
-        <> showDefault
-        <> value c.xpubWait
-  xpubHorizon <-
-    option auto $
-      metavar "SECONDS"
-        <> long "xpub-horizon"
-        <> helpEnv "XPUB_HORIZON" "Take no job for an xpub that would be indexed later than this"
-        <> showDefault
-        <> value c.xpubHorizon
-  xpubQueue <-
-    option auto $
-      metavar "COUNT"
-        <> long "xpub-queue"
-        <> helpEnv "XPUB_QUEUE" "Most xpubs that requests wait for in the queue of the indexer"
-        <> showDefault
-        <> value c.xpubQueue
+  retiredFlags <-
+    fmap catMaybes . sequenceA $
+      [ fmap (const name) <$> (optional (strOption (metavar "IGNORED" <> long dash <> hidden)) :: Parser (Maybe String))
+      | (dash, name) <- retiredSettings
+      ]
   blockWindow <-
     option auto $
       metavar "COUNT"
@@ -883,7 +850,7 @@ config c = do
           )
         <> showDefault
         <> value c.blockCacheMB
-  pure Config {bloom = c.bloom && not noBloom, ..}
+  pure Config {bloom = c.bloom && not noBloom, retired = nub (c.retired ++ retiredFlags), ..}
 
 -- | Network by name.
 networkReader :: String -> Either String Network
@@ -907,9 +874,8 @@ main = handle startupError $ do
   when c.version $ do
     putStrLn haskoinStoreVersion
     exitSuccess
-  -- the cache of xpubs cannot be turned off: its size is all that is set
-  when (c.redisMaxXPubs < 1) $
-    misconfigured "--redis-max-xpubs (or REDIS_MAX_XPUBS) must be at least 1"
+  when (c.redisMaxXPubs < 0) $
+    misconfigured "--redis-max-xpubs (or REDIS_MAX_XPUBS) must not be negative"
   -- a peer that is given no time has named nothing
   when (c.mempoolWait < 1) $
     misconfigured "--mempool-wait (or MEMPOOL_WAIT) must be at least 1 second"
@@ -953,6 +919,17 @@ main = handle startupError $ do
           <> Options.Applicative.header
             ("haskoin-store version " <> haskoinStoreVersion)
 
+-- | The settings of the indexer of xpubs, which is gone: each is still
+-- accepted, as a flag and as an environment variable, and ignored, with a
+-- warning at the start. The flag, and the name that the warning gives.
+retiredSettings :: [(String, String)]
+retiredSettings =
+  [ ("xpub-workers", "XPUB_WORKERS"),
+    ("xpub-wait", "XPUB_WAIT"),
+    ("xpub-horizon", "XPUB_HORIZON"),
+    ("xpub-queue", "XPUB_QUEUE")
+  ]
+
 -- | Run the store with the web server, or without it if disabled, until killed.
 -- Data goes in a directory named after the network inside the data directory.
 run :: Config -> IO ()
@@ -961,6 +938,10 @@ run cfg =
     net <- either (throwIO . StartupError . T.pack) return $ networkReader cfg.net
     with_stats logger net $ \stats -> do
       let dir = cfg.dir </> net.name
+      unless (null cfg.retired) $
+        logWarn (withSource "haskoin-store" logger) $
+          T.pack (intercalate ", " cfg.retired)
+            <> " no longer do anything: xpubs are answered at once, with no indexer, and the settings are ignored"
       logInfo (withSource "haskoin-store" logger) $
         "Creating working directory (if not found): " <> cs dir
       makeDataDirectory dir
@@ -984,16 +965,6 @@ run cfg =
             gap = cfg.webLimits.xpubGap,
             initGap = cfg.webLimits.xpubGapInit,
             redisMaxXPubs = cfg.redisMaxXPubs,
-            xpubs =
-              defaultXPubConfig
-                { indexer =
-                    defaultXPubConfig.indexer
-                      { workers = cfg.xpubWorkers,
-                        wait = cfg.xpubWait * 1000000,
-                        horizon = cfg.xpubHorizon * 1000000,
-                        room = cfg.xpubQueue
-                      }
-                },
             blockWindow = cfg.blockWindow,
             mempoolTimeout = cfg.mempoolTimeout,
             peerTimeout = fromIntegral cfg.peerTimeout,

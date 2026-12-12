@@ -13,8 +13,8 @@
 -- 'StoreRead' is the queries that the web server asks about blocks,
 -- transactions, addresses and extended public keys, as a record of functions
 -- in 'IO': "Haskoin.Store.Database.Query.Pooled" gives them for the RocksDB
--- database with the fleet's pool on top, and the web server puts the cache
--- of xpubs in front of some.
+-- database with the fleet's pool on top, and the web server answers those
+-- about xpubs from their chain layers in Redis.
 --
 -- This module also has helpers for pagination ('Limits'), for deriving
 -- addresses from extended public keys ('scanXPubBals'), for the order of
@@ -45,6 +45,7 @@ module Haskoin.Store.Common
     blockAtOrBefore,
     blockAtOrAfterMTP,
     xPubSummary,
+    xPubTxCount,
     deriveAddresses,
     deriveFunction,
     scanXPubBals,
@@ -163,12 +164,13 @@ instance Default Limits where
 -- | The queries that the web server answers with, as plain functions in
 -- 'IO'. "Haskoin.Store.Database.Query.Pooled" gives them for the chain
 -- with the fleet's pool on top ('Haskoin.Store.Database.Query.Pooled.pooledRead');
--- the web server puts the cache of xpubs in front of some of them.
+-- the web server answers those about xpubs from their chain layers in Redis.
 --
 -- A record of functions rather than a class: a class needs a monad to pick
 -- its instance, and the store has no monads of its own to pick it with, only
 -- 'IO'. The record makes the source of every answer an ordinary value that
--- can be passed around and replaced, as the door to the cache of xpubs does.
+-- can be passed around and replaced, as 'Haskoin.Store.Fleet.Member.fleetQuery'
+-- does for the queries about xpubs.
 data StoreRead = StoreRead
   { -- | network the store indexes
     net :: !Network,
@@ -233,9 +235,6 @@ data StoreRead = StoreRead
     -- | transactions of an extended public key, newest first, given its
     -- balances from 'xPubBals'
     xPubTxs :: XPubSpec -> [XPubBal] -> Limits -> IO [TxRef],
-    -- | number of transactions of an extended public key, given its
-    -- balances from 'xPubBals'
-    xPubTxCount :: XPubSpec -> [XPubBal] -> IO Word32,
     -- | number of distinct transactions of a set of addresses, counted
     -- without reading them
     getAddressesTxCount :: [Address] -> IO Word32,
@@ -404,6 +403,13 @@ scanXPubBals getBals igap gap ext chg = do
       let (ns, ys) = span nullxb acc
           gapped = reverse ys <> take g (reverse ns)
        in if length gapped >= keep then gapped else take keep (reverse acc)
+
+-- | Number of transactions of an extended public key: the sum of those of
+-- its addresses, from its balances. A transaction that touches several
+-- addresses of the key counts once for each: the store does not walk the
+-- history of a key to count it.
+xPubTxCount :: [XPubBal] -> Word64
+xPubTxCount = sum . map (.balance.txs)
 
 -- | Summary of the balances of an extended public key, from the balances of its
 -- addresses. The received total only counts external addresses, and the

@@ -22,7 +22,7 @@
 -- = What is done instead
 --
 -- A key has its kind in its type, t'K', given once, where the key is
--- named: in the record of the keys of the pool or of the cache. Each
+-- named: in the record of the keys of the pool. Each
 -- question and each write here takes keys of one kind, so that a write of
 -- another kind to a key does not compile. A key that holds a number, or a
 -- hash that holds numbers, is a kind of its own ('Number', 'Counts'): it
@@ -30,15 +30,12 @@
 --
 -- A decision that imports this module, and not the writes of
 -- "Haskoin.Store.Fleet.Atomic" itself, cannot write a command that Redis
--- refuses for the kind of its key. The two modules of decisions do.
+-- refuses for the kind of its key. The module of decisions does.
 --
 -- = What it does not do
 --
 -- It does not know what a key holds in Redis: two records that name the
--- same key with two kinds would compile. So a key is named once. The pool
--- and the cache write some of the same keys, the version of the entries
--- and the lists of an entry among them, and the cache takes those from
--- the record of the pool.
+-- same key with two kinds would compile. So a key is named once.
 module Haskoin.Store.Fleet.Atomic.Keys
   ( -- * Keys
     Kind (..),
@@ -188,9 +185,8 @@ named k = K k Nothing
 -- such a key asks first, so a decision has no way to write without it,
 -- short of saying so ('unguarded').
 --
--- The keys of the pool and of the cache of extended public keys are
--- guarded by the mark of the transactions that a move of the tip left to
--- be taken out (@docs\/tip-first.md@).
+-- The keys of the pool are guarded by the mark of the transactions that a
+-- move of the tip left to be taken out (@docs\/tip-first.md@).
 guarded :: ByteString -> ByteString -> K kind
 guarded mark k = K k (Just mark)
 

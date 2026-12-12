@@ -103,7 +103,7 @@ redisHint :: Text
 redisHint =
   T.unwords
     [ "haskoin-store needs a Redis or Valkey server to run: it keeps the tip,",
-      "the mempool and the xpub cache that the stores of a fleet share.",
+      "the mempool and the balances of xpubs that the stores of a fleet share.",
       "Start one (for example `valkey-server` or `redis-server`), or point the store",
       "at a running one with --redis-url or REDIS_URL (redis://[:password@]host:port[/db])."
     ]

@@ -55,14 +55,13 @@
 --
 -- * __Handlers are plain functions.__ A handler takes the 'WebState' and
 --   the request ('Req'), and returns a response in 'IO'. The state holds the
---   queries to answer with in 'query' ('xpubQuery': the database, with the
---   door to the fleet's cache of xpubs in front of the queries about
---   them, which asks the indexer for an xpub that it does not have).
+--   queries to answer with in 'query' (the database, with the balances of
+--   xpubs from their chain layers in Redis, 'fleetQuery').
 --   The state is made for each request, around one view of the database,
 --   so that everything a request reads is of one moment; a store that is a
 --   member of a fleet takes the view at the block that its fleet answers
---   from, with the mempool that the fleet shares on top, and has the
---   fleet's cache of xpubs in front of the queries about them
+--   from, with the mempool that the fleet shares on top, and answers an
+--   xpub at once from the chain layers that the fleet keeps in Redis
 --   ("Haskoin.Store.Fleet.Member").
 --   Routes, parameters and the passing of a request to the next route are
 --   in "Haskoin.Store.Web.Router", a few dozen lines over WAI. A handler
@@ -87,12 +86,6 @@ module Haskoin.Store.Web
     ailments,
 
     -- * Health
-
-    -- * Xpubs
-    Unindexed (..),
-    xpubQuery,
-    askXPubs,
-    unindexedResponseOf,
   )
 where
 
@@ -114,7 +107,7 @@ import Conduit
   )
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities, threadDelay)
-import Control.Concurrent.Async (link, mapConcurrently, race_, withAsync)
+import Control.Concurrent.Async (link, race_, withAsync)
 import Control.Concurrent.STM
   ( STM,
     TVar,
@@ -244,7 +237,9 @@ import Haskoin.Store.Exception (bracket, bracket_, catchAny, finally, handleAny,
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     TipMoved (..),
-    answeringCached,
+    answeringAt,
+    fleetQuery,
+    forgetXPub,
     memberAlive,
     memberEvents,
     memberNewest,
@@ -262,13 +257,11 @@ import Haskoin.Store.NodeRpc qualified as NodeRpc
 import Haskoin.Store.Startup (explainListen, redisProblem)
 import Haskoin.Store.Web.Admission
   ( Admission,
-    Aside (..),
     Load (..),
     Refusal (..),
     Report (..),
     Settings (..),
-    admittedAside,
-    aside,
+    admitted,
     load,
     newAdmission,
     regulate,
@@ -289,15 +282,6 @@ import Haskoin.Store.Web.Pieces
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.Router hiding (header)
 import Haskoin.Store.WebCommon
-import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
-import Haskoin.Store.XPub.Service
-  ( Answer (..),
-    XPubs,
-    retryAfter,
-    unpinned,
-    xpubAsk,
-  )
-import Haskoin.Store.XPub.Service qualified as Door
 import Haskoin.Transaction
 import Haskoin.Util
 import NQE
@@ -337,7 +321,6 @@ import Network.Wai
     mapResponseHeaders,
     modifyResponse,
     responseBuilder,
-    responseHeaders,
     responseLBS,
     responseStatus,
     responseStream,
@@ -515,14 +498,10 @@ data WebState = WebState
     nodeSession :: !Wreq.Session,
     -- | result of the latest health check
     health :: !(TVar HealthCheck),
-    -- | the queries to answer with, the cache included ('xpubQuery'): those
-    -- of one view of the database, taken for the request
+    -- | the queries to answer with, those of one view of the database,
+    -- taken for the request, with the balances of xpubs read once
+    -- ('Haskoin.Store.Fleet.Member.fleetQuery')
     query :: !StoreRead,
-    -- | the same queries without the cache, on the same view
-    direct :: !StoreRead,
-    -- | how the request steps aside from its slot while it waits for the
-    -- indexer of xpubs ("Haskoin.Store.Web.Admission")
-    aside :: !Aside,
     -- | whether Redis answered the last time it was asked
     cacheUp :: !(TVar Bool),
     -- | the events that the clients of @\/events@ read ('feedEvents')
@@ -531,11 +510,7 @@ data WebState = WebState
     -- for until it has them ("Haskoin.Store.Web.Publish")
     asking :: !Publish.Asking,
     -- | the limit on the long requests answered at once
-    admission :: !Admission,
-    -- | the reads of the caches of xpubs for this request, each xpub of one
-    -- version, and the check that ends it ('Haskoin.Store.Fleet.Member.fleetSession'); outside of a
-    -- request, reads of no request
-    reading :: !Door.Session
+    admission :: !Admission
   }
 
 -- | StatsD metrics of the web server: a timing for each kind of request,
@@ -597,9 +572,6 @@ data WebMetrics = WebMetrics
     -- Errors
     serverErrors :: StatCounter,
     clientErrors :: StatCounter,
-    -- | requests answered again because an entry of a cache that they read
-    -- changed meanwhile (@web.reruns@, 'Haskoin.Store.Fleet.Member.fleetSession')
-    reruns :: StatCounter,
     -- Admission
     refused :: StatCounter,
     running :: !StatGauge,
@@ -685,7 +657,6 @@ createMetrics s = do
   -- Errors
   serverErrors <- c "server_errors"
   clientErrors <- c "client_errors"
-  reruns <- c "reruns"
   refused <- newStatCounter s "web.requests_refused" 1
   running <- g "requests_running"
   waiting <- g "requests_waiting"
@@ -821,29 +792,19 @@ serveWeb config serve = do
           patience = fromIntegral config.limits.requestWait * 1000000
         }
   let db = config.store.db
-      -- the door to the fleet's cache of xpubs; only a store without Redis,
-      -- in tests, has none, and answers about no xpub
-      xpubDoor = (.door) <$> config.store.fleet
-      stateOf out sess q =
-        WebState
-          { query = xpubQuery xpubDoor out sess q,
-            direct = q,
-            reading = sess,
-            aside = out,
-            ..
-          }
-      routesOf s = map (guarded s . settled s) (concatMap withPost (handlePaths s config))
+      stateOf q = WebState {query = q, ..}
+      routesOf s = map (guarded s) (concatMap withPost (handlePaths s config))
       -- outside of a request, each query has a view of its own; a request
       -- has one view for all that it reads, which is let go when its
       -- response is sent
-      st = stateOf (Aside id) unpinned (chainRead db)
+      st = stateOf (chainRead db)
       -- every store is a member of a fleet: without Redis, or without a
       -- view of the fleet tip, it is unhealthy and answers 503
-      scoped out answer = case config.store.fleet of
+      scoped answer = case config.store.fleet of
         Nothing -> behind answer
         Just member ->
           readTVarIO cacheUp >>= \case
-            True -> shared member out (3 :: Int) False answer
+            True -> shared member (3 :: Int) False answer
             False -> behind answer
       -- as a member of a fleet: from the view at the fleet tip, with the
       -- pool that the fleet shares on top. The tip is taken to be the one
@@ -853,7 +814,7 @@ serveWeb config serve = do
       -- unless a request saw it in Redis a moment ago ('answeringAt'). If
       -- it is not the tip any more, the request is answered again, from the
       -- tip that Redis has.
-      shared member out tries fresh answer = do
+      shared member tries fresh answer = do
         known <- if fresh then return Nothing else fmap encode <$> readTVarIO member.tip
         asked <- case known of
           Just tip -> return (Just (Just tip))
@@ -868,33 +829,26 @@ serveWeb config serve = do
           Just (Just tip) -> do
             handled <- newIORef False
             let marked confirm r = r {handler = \req -> r.handler req <* confirm <* writeIORef handled True} :: Route
-                -- extended public keys through the fleet's cache of
-                -- them, unless a request asks for the database
-                inFleet plain sess confirm =
-                  answer (map (marked confirm) (routesOf (stateOf out sess plain)))
-            try (try (answeringCached member tip inFleet)) >>= \case
-              -- an entry of the cache changed or was evicted while the
-              -- request read it: answered again, from the start
-              Left EntryMoved
-                | tries > 0 -> do
-                    forM_ metrics (\x -> incrementCounter x.reruns 1)
-                    shared member out (tries - 1) False answer
-                | otherwise -> answer [r {handler = \_ -> unindexedResponse st JobBroke} :: Route | r <- routes]
-              Right r -> case r of
-                Right (Just sent) -> return sent
-                Right Nothing
-                  -- a tip from the member's last turn of which there is no
-                  -- view may not be the tip any more
-                  | not fresh && tries > 0 -> shared member out (tries - 1) True answer
-                  | otherwise -> behind answer
-                Left TipMoved ->
-                  -- the tip moved while the handler was reading: answer
-                  -- again from the new one, unless the response is on its way
-                  readIORef handled >>= \case
-                    True -> throwIO TipMoved
-                    False
-                      | tries > 0 -> shared member out (tries - 1) True answer
-                      | otherwise -> behind answer
+                -- the balances of an extended public key are those of its
+                -- chain layer, read once in the request ('fleetQuery')
+                inFleet r pool confirm = do
+                  q <- fleetQuery member tip r pool
+                  answer (map (marked confirm) (routesOf (stateOf q)))
+            try (answeringAt member tip inFleet) >>= \case
+              Right (Just sent) -> return sent
+              Right Nothing
+                -- a tip from the member's last turn of which there is no
+                -- view may not be the tip any more
+                | not fresh && tries > 0 -> shared member (tries - 1) True answer
+                | otherwise -> behind answer
+              Left TipMoved ->
+                -- the tip moved while the handler was reading: answer
+                -- again from the new one, unless the response is on its way
+                readIORef handled >>= \case
+                  True -> throwIO TipMoved
+                  False
+                    | tries > 0 -> shared member (tries - 1) True answer
+                    | otherwise -> behind answer
       behind answer = answer [r {handler = behindResponse st} :: Route | r <- routes]
       routes = routesOf st
   -- the metrics of each long route, by its name
@@ -910,7 +864,7 @@ serveWeb config serve = do
       -- answered in a slot, or told that the server is full.
       capped r answer = case r.cost of
         Light -> answer routes
-        Short -> scoped (Aside id) answer
+        Short -> scoped answer
         Long -> case (metrics, HashMap.lookup (routeName r) capStats) of
           (Just w, Just m) -> do
             asked <- millis
@@ -918,16 +872,16 @@ serveWeb config serve = do
                   incrementCounter m.refused 1
                   incrementCounter (refusedBy w why) 1
                   answer full
-            admittedAside admission refused $ \out -> do
+            admitted admission refused $ do
               entered <- millis
               addTiming m.waited (entered - asked)
               addTiming w.capSojourn (entered - asked)
               bracket_
                 (atomicModifyIORef' m.inSlot (\n -> (n + 1, ())))
                 (atomicModifyIORef' m.inSlot (\n -> (n - 1, ())))
-                (scoped out answer)
+                (scoped answer)
                 `finally` (millis >>= \left -> addTiming m.held (left - entered))
-          _ -> admittedAside admission (const (answer full)) (`scoped` answer)
+          _ -> admitted admission (const (answer full)) (scoped answer)
       refusedBy w = \case
         LineFull -> w.refusedFull
         WaitedTooLong -> w.refusedWaited
@@ -1112,8 +1066,6 @@ guarded st r = r {handler = \req -> r.handler req `catchAny` answer req}
     answer req e
       | Just Next <- fromException e = throwIO Next
       | Just TipMoved <- fromException e = throwIO TipMoved
-      | Just EntryMoved <- fromException e = throwIO EntryMoved
-      | Just u <- fromException e = unindexedResponse st u
       | Just x <- fromException e = errorResponse st x
       | Just g <- fromException e = goneResponse st g
       | otherwise = do
@@ -1165,8 +1117,7 @@ behindResponse st _ = errorResponse st BehindFleet
 
 -- | What a server that is full answers ("Haskoin.Store.Web.Admission"): 429
 -- with @{"error": "server-busy"}@, and a header that says to try again in a
--- second: as an xpub that the indexer cannot have soon, and as nginx's
--- @limit_conn_status 429@. Clients and proxies take a 429 with
+-- second: as nginx's @limit_conn_status 429@. Clients and proxies take a 429 with
 -- @Retry-After@ to mean "come back later"; a load generator seen on a
 -- production store retried a 503 at once, and the refusals became a storm.
 -- It is not counted as an error of the server: nothing is wrong with it,
@@ -1205,14 +1156,6 @@ reportControl (Just m) r = do
   setGauge m.capUsed r.used
   setGauge m.capRoundTrip r.roundTrip
   setGauge m.capOverloaded (if r.overloaded then 1 else 0)
-
--- | A route whose handler, once it has its response and before the response
--- is sent, checks that every cached xpub that the request read is still of
--- the version that it read ('Haskoin.Store.Fleet.Member.fleetSession'): if one is not, it throws
--- v'EntryMoved', and the request is answered again. The routes of xpubs read
--- the caches only before they respond.
-settled :: WebState -> Route -> Route
-settled st r = r {handler = \req -> r.handler req <* st.reading.settle} :: Route
 
 -- | The metrics of one long route under the limit on requests
 -- ("Haskoin.Store.Web.Admission"), under @web.cap.\<route\>.*@.
@@ -2207,7 +2150,7 @@ webSocketEvents s =
         then turnAway pending ThingNotFound
         else
           try (eventsOpen s (\name -> T.decodeUtf8Lenient <$> join (lookup (T.encodeUtf8 name) asked))) >>= \case
-            Left u -> turnBusy pending u
+            Left (e :: Except) -> turnAway pending e
             Right (Left e) -> turnAway pending e
             Right (Right (start, watch)) -> do
               conn <- acceptRequest pending
@@ -2227,32 +2170,12 @@ webSocketEvents s =
       case read' of
         Nothing -> refuse c "Could not read the command"
         Just cmd ->
-          try (try (command gap (watching s) watch cmd)) >>= \case
-            Right (Right (Right ())) -> hear c watch
-            Right (Right (Left why)) -> refuse c why
-            Right (Left (_ :: Except)) -> refuse c "Could not do the command"
-            Left u -> busy c u
+          try (command gap (watching s) watch cmd) >>= \case
+            Right (Right ()) -> hear c watch
+            Right (Left why) -> refuse c why
+            Left (_ :: Except) -> refuse c "Could not do the command"
     -- 1008: the message is against what the server allows
     refuse c why = WebSockets.sendCloseCode c 1008 (T.pack why)
-    -- 1013: try again later, as 429 or 503 says to a request, for an xpub
-    -- that the indexer refused or could not read
-    busy c u = WebSockets.sendCloseCode c 1013 (T.pack ("Busy: try again in " <> show (secondsOf u) <> " s"))
-    secondsOf = \case
-      NotYet t -> retryAfter t
-      JobBroke -> 1
-    -- the 429 or 503 of 'unindexedResponse', before the websocket opens
-    turnBusy pending u =
-      let r = unindexedResponseOf u
-       in rejectRequestWith
-            pending
-            WebSockets.defaultRejectRequest
-              { WebSockets.rejectBody = case u of
-                  NotYet _ -> "{\"error\":\"server-busy\"}"
-                  JobBroke -> L.toStrict (A.encode ServerError),
-                WebSockets.rejectCode = statusCode (responseStatus r),
-                WebSockets.rejectMessage = statusMessage (responseStatus r),
-                WebSockets.rejectHeaders = responseHeaders r
-              }
     -- the events from a place in the log on, those that the client chose
     tell c watch from =
       atomically (readEvents s.eventLog from) >>= \case
@@ -2410,7 +2333,7 @@ feedEvents st = case own.fleet of
       Right (t, False) -> atomically (appendEvent st.eventLog (TxLeft t))
       Right (t, True) -> do
         -- a transaction that cannot be read is told to every client
-        known <- maybe (st.direct.getTxData t) (`memberPoolBody` t) own.fleet `catchAny` \_ -> return Nothing
+        known <- maybe (st.query.getTxData t) (`memberPoolBody` t) own.fleet `catchAny` \_ -> return Nothing
         atomically (appendEvent st.eventLog (TxEntered t (seenOf own.net <$> known)))
 
 -- GET Address Transactions --
@@ -2550,7 +2473,7 @@ handleDelXPub ::
 handleDelXPub st (DelCachedXPub xpub deriv) =
   withMetrics st (.xpubDelete) $
     GenericResult <$> case st.config.store.fleet of
-      Just member -> Door.xpubDelete member.door (XPubSpec xpub deriv)
+      Just member -> forgetXPub member (XPubSpec xpub deriv)
       Nothing -> return False
 
 -- | Balances of the addresses of an extended public key ('xPubBals'), from
@@ -2827,17 +2750,14 @@ getBinfoUnspents q numtxid height xbals xspecs addrs = do
           g a = streamThings (h a) Nothing l .| mapC f
        in map g (HashSet.toList addrs)
 
--- | Balances of the used addresses of each xpub of a request: those that
--- the cache has, and those that it does not have once the indexer has read
--- them, all asked for at once ('askXPubs'). If any is refused, the request
--- is, with the latest @Retry-After@ of them.
+-- | Balances of the used addresses of each xpub of a request, read at once
+-- from their chain layers, with the pool on top ('fleetQuery').
 getXBals ::
   WebState ->
   HashSet XPubSpec ->
   IO (HashMap XPubSpec [XPubBal])
 getXBals st xspecs = do
-  found <- askXPubs ((.door) <$> st.config.store.fleet) st.aside st.reading.reads (HashSet.toList xspecs)
-  bals <- forM found $ \(x, cached) -> (x,) <$> maybe (st.query.xPubBals x) return cached
+  bals <- forM (HashSet.toList xspecs) $ \x -> (x,) <$> st.query.xPubBals x
   return (HashMap.fromList [(x, filter (not . nullBalance . (.balance)) b) | (x, b) <- bals])
 
 -- | Balances of an xpub, or none if missing.
@@ -3180,11 +3100,7 @@ handleMultiAddr st req =
     get_xpub_tx_count xbals =
       fmap HashMap.fromList
         . mapM
-          ( \x ->
-              (x,)
-                . fromIntegral
-                <$> st.query.xPubTxCount x (xBals x xbals)
-          )
+          (\x -> return (x, fromIntegral (xPubTxCount (xBals x xbals))))
         . HashSet.toList
     get_filter = paramOr req parseBinfoFilter "filter" BinfoFilterAll
     get_best_block =
@@ -3312,14 +3228,14 @@ handleRawAddr st req =
             False
             (fromIntegral amnt)
             .| (dropC off >> takeC n .| sinkList)
-      -- n_tx is every transaction of the xpub, as for an address, not the
-      -- number on this page
-      ntx <- st.query.xPubTxCount xspec (xBals xspec xbals)
+      -- n_tx is that of the xpub, as for an address, not the number on this
+      -- page
+      let ntx = xPubTxCount (xBals xspec xbals)
       let ra =
             BinfoRawAddr
               { address = BinfoXpub xpub,
                 balance = amnt,
-                ntx = fromIntegral ntx,
+                ntx,
                 utxo = summary.utxo,
                 received = summary.received,
                 sent = fromIntegral summary.received - fromIntegral amnt,
@@ -3444,7 +3360,7 @@ handleShortBal st req =
     cashaddr <- getCashAddr req
     let net = st.config.store.net
     abals <- catMaybes <$> mapM (getabal net cashaddr) (HashSet.toList addrs)
-    found <- askXPubs ((.door) <$> st.config.store.fleet) st.aside st.reading.reads (HashSet.toList xspecs)
+    found <- forM (HashSet.toList xspecs) $ \x -> (x,) <$> st.query.xPubBals x
     xbals <- mapM (getxbal net) found
     let res = HashMap.fromList (abals <> xbals)
     streamEncoding $ toEncoding res
@@ -3470,10 +3386,9 @@ handleShortBal st req =
               st.query.getBalance a >>= \case
                 Nothing -> return $ Just (a', shorten (zeroBalance a))
                 Just b -> return $ Just (a', shorten b)
-    getxbal net (xpub, cached) = do
-      xbals <- maybe (st.query.xPubBals xpub) return cached
-      ntx <- fromIntegral <$> st.query.xPubTxCount xpub xbals
-      let val = sum $ map (.balance.confirmed) xbals
+    getxbal net (xpub, xbals) = do
+      let ntx = xPubTxCount xbals
+          val = sum $ map (.balance.confirmed) xbals
           zro = sum $ map (.balance.unconfirmed) xbals
           exs = [x | x@XPubBal {path = 0 : _} <- xbals]
           final = val + zro
@@ -3868,7 +3783,7 @@ getPeersInformation mgr =
 --
 -- = Why 503 for a store without its Redis
 --
--- Redis holds the mempool and the cache of xpubs that every store answers
+-- Redis holds the mempool and the balances of xpubs that every store answers
 -- from (@docs\/one-fleet.md@). Without it a store knows no mempool and
 -- answers no query about an xpub, so the load balancer must stop sending
 -- it requests. The response names what is missing in a @Haskoin-Degraded@
@@ -4140,160 +4055,25 @@ validateLimit wl full limitM =
 -- Utilities --
 ---------------
 
--- | Why a request about xpubs cannot be answered yet: the indexer refused
--- it, saying in how many microseconds to come back (429), or the job of
--- one of its xpubs failed (503). Thrown by the queries of 'xpubQuery', and
--- answered by 'unindexedResponse'.
-data Unindexed
-  = NotYet !Int
-  | JobBroke
-  deriving (Eq, Show)
-
-instance Exception Unindexed
-
--- | The queries that the web server answers with: those of the database,
--- with the door to the fleet's cache of xpubs in front of the queries about
--- xpubs and of the bodies of transactions (@docs\/xpub-indexing.md@).
---
--- * __The balances of an xpub__ come from the cache. On a miss the indexer
---   is asked for the xpub ('xpubAsk'), and the request waits for it, up to
---   the wait of the indexer: once it is indexed, the cache answers;
---   refused, the request is, with 429 and @Retry-After@; if its job failed,
---   with 503. An xpub evicted before the request read it is asked for once
---   more, and then the request has 503.
--- * __Its transactions, outputs and count__ come from the cache too, of
---   the version of the balances. One that is not there, because the entry
---   was evicted since, has the request answered again (v'EntryMoved').
--- * __Bodies of transactions__ come from Redis when it has them, and from
---   the database otherwise.
---
--- The database never answers a query about an xpub (decision of
--- 2026-11-17): every answer is of one version of an entry. There is no
--- setting that turns the cache off. A store without Redis has no door
--- ('Nothing'), and answers 503 to every query about an xpub.
-xpubQuery :: Maybe XPubs -> Aside -> Door.Session -> StoreRead -> StoreRead
-xpubQuery gate out sess base =
-  (base :: StoreRead)
-    { getTxData = fmap listToMaybe' . txData . pure,
-      getManyTxData = txData,
-      xPubBals = balances,
-      xPubUnspents = \x bals l -> cached (r.unspents x bals l),
-      xPubTxs = \x _ l -> cached (r.transactions x l),
-      xPubTxCount = \x _ -> cached (r.count x)
-    }
-  where
-    r = sess.reads
-    cached :: IO (Maybe a) -> IO a
-    cached ask = ask >>= maybe (throwIO EntryMoved) return
-    balances x = r.balances x >>= maybe (asked x (2 :: Int)) return
-    -- once indexed, the cache, read at one version as every read of the
-    -- request ('Haskoin.Store.Fleet.Member.fleetSession'); an xpub evicted at once is asked for again
-    asked x tries = case gate of
-      Nothing -> throwIO JobBroke
-      Just xs -> do
-        a <- aside out (xpubAsk xs x)
-        unindexed [a]
-        r.balances x >>= \case
-          Just bals -> return bals
-          Nothing
-            | tries > 1 -> asked x (tries - 1)
-            | otherwise -> throwIO JobBroke
-    txData [] = return []
-    txData ths = do
-      fromCache <- r.bodies ths
-      let missing = [h | (h, Nothing) <- zip ths fromCache]
-      fromDB <- HashMap.fromList . zip missing <$> base.getManyTxData missing
-      -- deleted ones are left out, wherever they come from, and the wallets
-      -- that the request read say what their entries say of each
-      r.wallet . map notDeleted $
-        zipWith
-          (\h m -> maybe (fromMaybe Nothing (HashMap.lookup h fromDB)) Just m)
-          ths
-          fromCache
-
--- | Throw what the answers of the indexer about the xpubs of a request say,
--- if they do not all say that the cache has them now: the latest
--- @Retry-After@ of those refused, or that a job failed.
-unindexed :: [Answer] -> IO ()
-unindexed answers
-  | not (null waits) = throwIO (NotYet (maximum waits))
-  | Failed `elem` answers = throwIO JobBroke
-  | otherwise = return ()
-  where
-    waits = [t | Refused _ t <- answers]
-
--- | The balances of some xpubs from the cache, with their misses all asked
--- for at once, concurrently, and read from the cache once indexed; with
--- 'Nothing' for a miss evicted at once, which the request reads through
--- its queries. If the indexer refused any, this throws, with the latest
--- @Retry-After@ of them ('unindexed'); a store without Redis throws that
--- the job failed (503).
-askXPubs :: Maybe XPubs -> Aside -> XPubReads -> [XPubSpec] -> IO [(XPubSpec, Maybe [XPubBal])]
-askXPubs gate out r specs = do
-  found <- forM specs $ \x -> (x,) <$> r.balances x
-  let misses = [x | (x, Nothing) <- found]
-  answers <- case (misses, gate) of
-    ([], _) -> return []
-    (_, Nothing) -> throwIO JobBroke
-    (_, Just xs) -> aside out (mapConcurrently (xpubAsk xs) misses)
-  unindexed answers
-  -- the misses that were indexed, read at one version, as every read of
-  -- the request
-  indexed <- HashMap.fromList <$> forM misses (\x -> (x,) <$> r.balances x)
-  return [(x, maybe (join (HashMap.lookup x indexed)) Just b) | (x, b) <- found]
-
--- | The balances of an xpub for the filters of @\/events@, which ask the
--- indexer for an xpub that the cache does not have, as every query does.
--- A filter is not made inside a request, so it reads the cache in a
--- session of its own, at the fleet tip, taken again if the tip moves. A
--- refusal turns the HTTP stream away with 429, as any request, and the
--- websocket with 1013, try again later; so does a store that has no view
--- of the fleet tip, or no Redis.
+-- | The balances of an xpub for the filters of @\/events@. A filter is not
+-- made inside a request, so it reads them in a read of its own, at the
+-- fleet tip, taken again if the tip moves. A store that has no view of
+-- the fleet tip, or no Redis, or whose tip keeps moving, fails the filter
+-- with a 'ServerError'.
 watching :: WebState -> XPubSpec -> IO [XPubBal]
 watching st x = go (3 :: Int)
   where
     go n = case st.config.store.fleet of
-      Nothing -> throwIO JobBroke
+      Nothing -> throwIO ServerError
       Just m ->
         memberTip m >>= \case
-          Nothing -> throwIO JobBroke
+          Nothing -> throwIO ServerError
           Just tip ->
-            try (answeringCached m tip (balances m)) >>= \case
+            try (answeringAt m tip (\r pool _ -> fleetQuery m tip r pool >>= \q -> q.xPubBals x)) >>= \case
               Right (Just bals) -> return bals
               Right Nothing | n > 1 -> go (n - 1)
               Left TipMoved | n > 1 -> go (n - 1)
-              _ -> throwIO JobBroke
-    balances m q sess _ = (xpubQuery (Just m.door) (Aside id) sess q).xPubBals x <* sess.settle
-
--- | The answer to a request about xpubs that cannot be answered yet: 429
--- with @{"error":"server-busy"}@ and @Retry-After@ in whole seconds, the
--- time that the job is expected to take, or 503 with @Retry-After: 1@ for a job that
--- failed.
-unindexedResponse :: WebState -> Unindexed -> IO Response
-unindexedResponse st u = do
-  forM_ st.metrics $ \m -> case u of
-    NotYet _ -> incrementCounter m.refused 1
-    JobBroke -> incrementCounter m.serverErrors 1
-  return (unindexedResponseOf u)
-
--- | The response of 'unindexedResponse'.
-unindexedResponseOf :: Unindexed -> Response
-unindexedResponseOf = \case
-  NotYet t ->
-    responseLBS
-      status429
-      [(hContentType, "application/json"), ("Retry-After", C.pack (show (retryAfter t)))]
-      "{\"error\":\"server-busy\"}"
-  JobBroke ->
-    responseLBS
-      status503
-      [(hContentType, "application/json"), ("Retry-After", "1")]
-      (A.encode ServerError)
-
--- | The only element of a list of one optional value.
-listToMaybe' :: [Maybe a] -> Maybe a
-listToMaybe' [x] = x
-listToMaybe' _ = Nothing
+              _ -> throwIO ServerError
 
 -- | Middleware that logs every request with its response status. Only an
 -- error of the server is logged as one: a request that the server could

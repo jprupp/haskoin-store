@@ -81,8 +81,8 @@
 --
 -- * __Plain functions in 'IO'.__ Queries take the database reader, or a
 --   'StoreRead' record of them, which the web server builds with the
---   fleet's entries of xpubs in Redis in front of the queries about them. Nothing runs in a stack of
---   monad transformers, except the conduits that merge sorted streams. The
+--   chain layers of xpubs in Redis behind the queries about them. Nothing
+--   runs in a stack of monad transformers, except the conduits that merge sorted streams. The
 --   web server runs on WAI with a router of its own.
 --
 -- * __The mempool is a first-class citizen.__ Unconfirmed transactions are indexed
@@ -100,11 +100,6 @@ module Haskoin.Store
     module Haskoin.Store.Database.Types,
     module Haskoin.Store.Data,
     cachePrefix,
-
-    -- * Caches of extended public keys
-    XPubConfig (..),
-    defaultXPubConfig,
-    XPubs,
 
     -- * Store Reader
     StoreRead (..),
@@ -129,4 +124,3 @@ import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Manager
 import Haskoin.Store.Web
-import Haskoin.Store.XPub.Service (XPubConfig (..), XPubs, defaultXPubConfig)

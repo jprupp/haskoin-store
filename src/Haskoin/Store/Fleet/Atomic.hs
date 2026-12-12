@@ -572,7 +572,7 @@ data Stop
 --
 -- A move of the tip marks the transactions that leave the pool, and they
 -- are taken out after it (@docs\/tip-first.md@). Until they are out,
--- nothing else may change the pool or the cache: what a request reads
+-- nothing else may change the pool: what a request reads
 -- there is right only because of that. Each decision that writes there
 -- asks whether anything is marked, and does nothing if so. That was a
 -- line of code in each of them, and a decision written without it would
@@ -852,8 +852,8 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
 
 -- | What a decision that was stopped at a mark says ('guarding'). It is a
 -- fault of the decision, as a question that cannot be answered is: one
--- that writes to the pool or to the cache asks first whether anything is
--- marked, and does nothing then.
+-- that writes to the pool asks first whether anything is marked, and
+-- does nothing then.
 held :: String
 held = "a write to a key that this mark guards, while Redis has the mark: nothing is written"
 

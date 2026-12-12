@@ -92,7 +92,6 @@ module Haskoin.Store.Fleet.Redis
     poolLeaving,
     poolTakeOut,
     fleetAdvance,
-    fleetCommit,
     fleetCommitTelling,
     Attempt (..),
     fleetRestart,
@@ -127,8 +126,6 @@ import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transact, transac
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Types
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
-import Haskoin.Store.Fleet.XPub.Decide qualified as X
-import System.Random (randomIO)
 
 -- | The keys of a fleet in Redis, and the size of its blocks in bytes.
 data FleetKeys = FleetKeys
@@ -203,24 +200,18 @@ poolOffer ::
   [ByteString] ->
   IO Offered
 poolOffer conn keys tsize seen tx unspents replaced = do
-  -- drawn once for the offer: a decision made again has the same version
-  version <- X.changeStamp <$> randomIO
-  fromMaybe Late <$> transact conn 5 (D.offer (D.poolKeys keys.prefix tsize) version seen unspents replaced tx)
+  fromMaybe Late <$> transact conn 5 (D.offer (D.poolKeys keys.prefix tsize) seen unspents replaced tx)
 
 -- | Take transactions out of the pool, with all that spends them. Gives
 -- those that left.
 poolWithdraw :: Connection -> FleetKeys -> Int -> [ByteString] -> IO [ByteString]
-poolWithdraw conn keys tsize ts = do
-  version <- X.changeStamp <$> randomIO
-  insist conn (D.withdraw (D.poolKeys keys.prefix tsize) version ts)
+poolWithdraw conn keys tsize ts = insist conn (D.withdraw (D.poolKeys keys.prefix tsize) ts)
 
 -- | Take out of the pool what has been in it since before a time, in
 -- seconds of the clock of Redis, so many at most, with all that spends
 -- them, choosing and withdrawing them in one call. Gives those that left.
 poolExpire :: Connection -> FleetKeys -> Int -> Integer -> Int -> IO [ByteString]
-poolExpire conn keys tsize before most = do
-  version <- X.changeStamp <$> randomIO
-  insist conn (D.expire (D.poolKeys keys.prefix tsize) version before most)
+poolExpire conn keys tsize before most = insist conn (D.expire (D.poolKeys keys.prefix tsize) before most)
 
 -- | The transactions that a move of the tip marked as leaving and that
 -- the pool still has ('Haskoin.Store.Fleet.Pool.Decide.takeOut').
@@ -230,9 +221,7 @@ poolLeaving conn keys = run conn (R.hkeys (keys.prefix <> "pool:leaving"))
 -- | Take some of them out of the pool: how many of these were marked.
 -- One that another store took out first counts for nothing.
 poolTakeOut :: Connection -> FleetKeys -> Int -> [ByteString] -> IO Int
-poolTakeOut conn keys tsize ts = do
-  version <- X.changeStamp <$> randomIO
-  insist conn (D.takeOut (D.poolKeys keys.prefix tsize) version ts)
+poolTakeOut conn keys tsize ts = insist conn (D.takeOut (D.poolKeys keys.prefix tsize) ts)
 
 -- | Of these transactions, which are settled: those that the pool has.
 --
@@ -282,35 +271,9 @@ fleetAdvance ::
   Maybe PoolChange ->
   [ByteString] ->
   IO Moved
-fleetAdvance conn keys tsize clock store seen target known path =
-  fleetCommit conn keys tsize clock store seen target known path ""
+fleetAdvance = fleetCommitTelling (\_ -> return ())
 
--- | 'fleetAdvance' as the commit of a move of the tip with the cache of
--- extended public keys: given also the token of the move of the cache that
--- the store began ('Haskoin.Store.Fleet.XPub.cacheBegin'), whose pieces
--- marked the entries that it wrote. The cache is never emptied here: a
--- store that cannot say what the abandoned blocks held does not move the
--- tip. The pool, the tip and the cache change together: every marked entry gets
--- a new version and the cache is at the new tip, in the same script. The
--- answer is 'Raced' if another move of the cache is under way, or if the
--- store's was aborted.
-fleetCommit ::
-  Connection ->
-  FleetKeys ->
-  Int ->
-  Maybe Time ->
-  -- | the name of the store that moves the tip: without a change of the
-  -- pool, it empties the pool only if it is the one store that is live
-  ByteString ->
-  Maybe ByteString ->
-  ByteString ->
-  Maybe PoolChange ->
-  [ByteString] ->
-  ByteString ->
-  IO Moved
-fleetCommit = fleetCommitTelling (\_ -> return ())
-
--- | 'fleetCommit', telling of each time that the move was decided what
+-- | 'fleetAdvance', telling of each time that the move was decided what
 -- that cost and, if it was not carried out, which question had another
 -- answer by then ('transactTelling'): what a store says of a tip that
 -- does not move, or moves slowly.
@@ -325,10 +288,9 @@ fleetCommitTelling ::
   ByteString ->
   Maybe PoolChange ->
   [ByteString] ->
-  ByteString ->
   IO Moved
-fleetCommitTelling tell conn keys tsize clock store seen target known path token =
-  advance tell conn keys tsize clock seen target (maybe (D.AloneNotKnowing store) D.Changing known) (path, token)
+fleetCommitTelling tell conn keys tsize clock store seen target known path =
+  advance tell conn keys tsize clock seen target (maybe (D.AloneNotKnowing store) D.Changing known) path
 
 -- | Move the tip to a block and empty the pool, for a store that has both
 -- the tip and the block and finds the way between them longer than it
@@ -344,7 +306,7 @@ fleetCommitTelling tell conn keys tsize clock store seen target known path token
 -- peers for theirs.
 fleetRestart :: Connection -> FleetKeys -> Int -> Maybe Time -> Maybe ByteString -> ByteString -> IO Moved
 fleetRestart conn keys tsize clock seen target =
-  advance (\_ -> return ()) conn keys tsize clock seen target D.TooLong ([], "")
+  advance (\_ -> return ()) conn keys tsize clock seen target D.TooLong []
 
 -- | How many times the pool was emptied, by 'fleetRestart' or by a store
 -- alone that did not have the old tip. A store that sees another number
@@ -355,7 +317,7 @@ fleetRestarts :: Connection -> FleetKeys -> IO Integer
 fleetRestarts conn keys =
   maybe 0 (maybe 0 fst . C.readInteger) <$> run conn (R.get (keys.prefix <> "fleet:restarts"))
 
--- | A move of the tip with the pool and the cache, as one decision
+-- | A move of the tip with the pool, as one decision
 -- ('Haskoin.Store.Fleet.Pool.Decide.advance'). Another store that changes
 -- what the decision asked about makes it be decided again, three times at
 -- most: then the move is 'Raced', and the store tries at its next turn.
@@ -368,13 +330,13 @@ advance ::
   Maybe ByteString ->
   ByteString ->
   D.How ->
-  ([ByteString], ByteString) ->
+  [ByteString] ->
   IO Moved
-advance tell conn keys tsize clock seen target how (path, token) =
+advance tell conn keys tsize clock seen target how path =
   fromMaybe Raced <$> transactTelling conn 3 tell decision
   where
     decision :: (Monad m) => Atomic m Moved
-    decision = D.advance (D.poolKeys keys.prefix tsize) seen target (fromIntegral <$> clock) keys.size how path token
+    decision = D.advance (D.poolKeys keys.prefix tsize) seen target (fromIntegral <$> clock) keys.size how path
 
 -- | Read from the pool as it is at a tip: given the size of a transaction
 -- id, the tip that the caller answers from, what to read and its arguments,

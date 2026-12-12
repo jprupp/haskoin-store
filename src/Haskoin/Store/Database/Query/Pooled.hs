@@ -219,7 +219,6 @@ pooledRead r pool =
         scanXPubBals (getBalances r pool) r.initGap r.maxGap ext chg,
       xPubUnspents = \_ -> xPubUnspents r pool,
       xPubTxs = \_ xbals -> getAddressesTxs r pool (Q.usedAddresses xbals),
-      xPubTxCount = \_ xbals -> getAddressesTxCount r pool (Q.usedAddresses xbals),
       getAddressesTxCount = getAddressesTxCount r pool,
       -- from the pool, which keeps what the blocks replaced as the tip
       -- moves past them, the same for every store: not from the store's
@@ -287,7 +286,6 @@ chainRead r =
       xPubBals = \x -> one (\q -> q.xPubBals x),
       xPubUnspents = \x bs l -> one (\q -> q.xPubUnspents x bs l),
       xPubTxs = \x bs l -> one (\q -> q.xPubTxs x bs l),
-      xPubTxCount = \x bs -> one (\q -> q.xPubTxCount x bs),
       getAddressesTxCount = \as -> one (\q -> q.getAddressesTxCount as),
       getReplaced = \_ -> return Nothing,
       getAddressTokens = \a -> one (\q -> q.getAddressTokens a),
