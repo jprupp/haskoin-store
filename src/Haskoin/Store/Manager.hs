@@ -421,7 +421,7 @@ withStalls cfg db action = do
 -- ("Haskoin.Store.Fleet.Pool.Decide"), which keeps what a transaction does
 -- at addresses in a form that the script before it does not read.
 cachePrefix :: Network -> ByteString
-cachePrefix net = "hs3:" <> C.pack net.name <> ":"
+cachePrefix net = "hs4:" <> C.pack net.name <> ":"
 
 -- | The store as a member of its fleet, on the Redis that 'connectRedis'
 -- connected and checked ('Nothing' only without one, in tests): under a

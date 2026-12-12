@@ -392,7 +392,7 @@ them out when convenient.
 | `--redis-max-xpubs` | `REDIS_MAX_XPUBS` | `10000` | Most entries that the xpub cache keeps, 0 or more; with 0 it keeps none. A full cache drops the entry of the lowest priority (its number of addresses plus a level that rises as entries are dropped), so the larger and the more recently used stay |
 
 Redis is how stores agree, and every store is a member of a fleet, even a
-fleet of one. Every key starts with `hs3:<network>:`.
+fleet of one. Every key starts with `hs4:<network>:`.
 
 - **The block** is the newest that every live store has. A request is
   answered from it, from the store's view of its database at that block.

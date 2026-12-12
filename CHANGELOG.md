@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
-## [2.2.2] - 2026-12-11
+## [2.2.2] - 2026-12-12
 
 Building the cache entry of a large wallet no longer fails with a 503
 when other builds, or transactions offered to the shared mempool, run at
@@ -38,21 +38,18 @@ something else now** (see "API change" below).
   moved while it read.
 
 ### What operators do
-Nothing is needed: update the store and start it. Then, if you like:
-
-- **Delete the keys of the old cache.** The new version does not read
-  them, and they are not removed by the store. They are under
-  `hs3:<network>:` (`hs3:btc:`, `hs3:bch:` and so on): `fx:*` (the old
-  entries and their ranking: `fx:e:*`, `fx:of:*`, `fx:prio`, `fx:level`,
-  `fx:addrs`, `fx:tip`, `fx:marked`, `fx:moving`, `fx:beat`), the locks
-  `idx:*` (they expire by themselves), and `fleet:xver`, which 2.2.2
-  already leaves unused. To see them: `redis-cli --scan --pattern
-  'hs3:btc:fx:*' | head`. To delete them, on a Redis that no store of the
-  old version uses any more:
-  `redis-cli --scan --pattern 'hs3:btc:fx:*' | xargs -r -n 500 redis-cli unlink`
-  and the same for `idx:*` and `fleet:xver`. Keep `hs3:btc:pool:*` and
-  `hs3:btc:fleet:*` other than `fleet:xver`: they are the mempool and the
-  fleet's tip. Until you delete them, the old keys only take memory.
+- **Stores of 2.2.2 and older stores on one Redis are two fleets.** Keys
+  now start with `hs4:<network>:`, where they started with `hs3:`. An
+  older store keeps its cache of xpubs right only with the help of every
+  other store of its fleet, which a store of 2.2.2 no longer gives, so
+  the two must not share keys. While you upgrade the stores one after
+  another, each version has a mempool of its own in Redis, filled from
+  the nodes, and both answer correctly. Upgrading all of them together
+  works as well.
+- **Delete the old keys afterwards.** Once no older store runs, nothing
+  reads the keys under `hs3:`: flush that Redis, or delete them with
+  `redis-cli --scan --pattern 'hs3:*' | xargs -r -n 500 redis-cli unlink`.
+  Until then they only take memory.
 - **Take the retired settings out** of unit files and containers. They are
   still accepted and ignored, and the store writes one line to its log at
   start that names each one that is set: `--xpub-workers`
@@ -89,24 +86,13 @@ This is a visible change of the API in a patch release.
   of the xpub, which the store does not keep. The new switch
   `--accurate-ntx` (`ACCURATE_NTX`, off) makes every `n_tx` the number of
   distinct transactions, the wallet's in `multiaddr` too: it reads every
-  transaction reference of the wallet on each request. Each switch changes
+  transaction reference of the wallet on each request. Measured on a
+  Bitcoin database, that is about half a microsecond for each transaction
+  of the wallet: 40 ms for 70,000 transactions, 2 seconds for 3.7
+  million. The filtered count is far dearer: 94 seconds for the same
+  70,000. Each switch changes
   only its own field: with `--accurate-filtered-ntx` alone, `n_tx` of the
   wallet stays the length of the answer.
-
-### Fixed
-- **Cache entries are versioned without a shared counter.** Every build
-  step, every move of the tip and every change of the pool at an address
-  that a cached wallet watches read and raised one counter in Redis,
-  `fleet:xver`, to give the entry a new version. A change is carried out
-  only if nothing it read has changed, so changes that ran at once
-  refused one another and were made again, and a build of a large wallet,
-  which is written in many steps, that lost a step five times in a row
-  was given up with a 503. Readers only compare a version with the one
-  they read, never order it, so a version now needs only to differ from
-  the others: a step of a build, an offer, a withdrawal and a taking out
-  draw a random one, and a move of the tip makes one from the number of
-  moves. Nothing reads or writes `fleet:xver` any more, and the key is
-  left unused in Redis.
 
 ## [2.2.1] - 2026-12-11
 

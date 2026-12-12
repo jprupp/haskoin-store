@@ -104,7 +104,7 @@ rival :: Int -> Int -> Int
 rival pool i = 10 * ((pool `div` 10) - i)
 
 keys :: D.Keys
-keys = D.poolKeys "hs3:btc:" 32
+keys = D.poolKeys "hs4:btc:" 32
 
 now :: Integer
 now = 1795000000000
@@ -188,8 +188,8 @@ filled shape pool = foldl' offered start [1 .. pool]
       foldl'
         (flip perform)
         emptyDb
-        [ HSet "hs3:btc:fleet:lease" "a" (C.pack (show (now + 10000))),
-          HSet "hs3:btc:fleet:recent" "a" target
+        [ HSet "hs4:btc:fleet:lease" "a" (C.pack (show (now + 10000))),
+          HSet "hs4:btc:fleet:recent" "a" target
         ]
     offered db0 c =
       let with = offer (unspent shape c) (poolTx shape c) db0

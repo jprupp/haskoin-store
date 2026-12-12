@@ -243,8 +243,9 @@ run out has run out, and one that had not is what a script that ran at
 the start would have found.
 
 **Two fleets on one Redis.** The keys of stores that keep the pool in
-this way start with `hs3:`, and those of stores that ran the old script
-with `hs2:`. On one Redis they are two fleets.
+this way started with `hs3:`, and those of stores that ran the old script
+with `hs2:`. Since 2.2.2, which keeps no shared cache of xpubs, they start
+with `hs4:`. On one Redis, stores with different starts are different fleets.
 
 ### A long decision
 
