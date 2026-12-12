@@ -589,12 +589,13 @@ So:
   or decision writes nothing. Once a script has written anything, a
   deletion included, Valkey lets it run to its end, past the limit: a
   decision is never cut in two. An entry of the cache of xpubs is one
-  string and one script, so it is written whole or not at all.
+  field of a hash, written by one script, so it is written whole or not
+  at all.
 - **The store stops, and says what to do**: the keeper at its next
   write, every store at its next turn, two seconds at most. Its last line
   says that Redis is full, and names the remedies: raise `maxmemory`, or
   lower `--redis-max-xpubs`; in an emergency, delete the cache
-  (`hs3:<network>:xb:*`, `xbi`, `xbc` and `xbl`), which
+  (`hs3:<network>:xl:*`, `xli`, `xlc` and `xll`), which
   the stores make again. Whatever runs it starts it again, and it stops
   again at its first turn until there is room. `/health` says nothing of
   it: the store answers as before until it stops.

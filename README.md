@@ -1171,7 +1171,7 @@ store again. Store 2 had an option for 29 of them; the CHANGELOG
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password (its characters other than letters, digits and `-._~` percent-escaped, `@` as `%40`), `unix:PATH` for a Redis on a Unix socket. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start ([docs/containers.md](docs/containers.md#which-redis-the-users-or-the-machines)) |
-| `--redis-max-xpubs` | `REDIS_MAX_XPUBS` | `10000` | Most entries that the xpub cache keeps, 0 or more; with 0 it keeps none. A full cache drops the entry of the lowest priority (its number of addresses plus a level that rises as entries go), and refuses a newcomer only if every entry there ranks higher ([docs/xpub-indexing.md](docs/xpub-indexing.md)) |
+| `--redis-max-xpubs` | `REDIS_MAX_XPUBS` | `10000` | Most xpubs that the xpub cache keeps, 0 or more; with 0 it keeps none. A full cache drops the xpub of the lowest priority (its number of addresses plus a level that rises as xpubs go), and refuses a newcomer only if every xpub there ranks higher ([docs/xpub-indexing.md](docs/xpub-indexing.md)) |
 
 Redis is how stores agree, and every store is a member of a fleet, even a
 fleet of one. Every key starts with `hs3:<network>:`. A Redis that may
@@ -1184,16 +1184,17 @@ an ACL user needs (`+info`, or the category `@dangerous` that holds it).
 **Give Redis room.** A Redis that reaches its `maxmemory` refuses the
 store's writes, and every store stops, saying so, until someone raises
 `maxmemory`, lowers `--redis-max-xpubs`, or deletes the xpub cache
-(`hs3:<network>:xb:*`, `xbi`, `xbc` and `xbl`); nothing is left half
+(`hs3:<network>:xl:*`, `xli`, `xlc` and `xll`); nothing is left half
 written ([docs/fleet-mempool.md](docs/fleet-mempool.md), "Weak points").
 Set `maxmemory` to the sum of:
 
 - **the pool**, which follows the node's mempool, and so is bounded by the
   node's own limit (`maxmempool`, 300 MB by default): about 300 MB of
   Redis for each 100,000 transactions, measured on regtest;
-- **the xpub cache**, at most `--redis-max-xpubs` entries (10,000 by
-  default), each about 22 bytes for an address never used and 62 for a
-  used one: some 8 KB for a wallet of 100 used addresses
+- **the xpub cache**, at most `--redis-max-xpubs` xpubs (10,000 by
+  default), each with its entries of the last two blocks, and each entry
+  about 22 bytes for an address never used and 62 for a used one: some
+  16 KB for a wallet of 100 used addresses
   ([docs/xpub-indexing.md](docs/xpub-indexing.md), "What it costs Redis");
 - **a margin** for the rest of the fleet (the tip, the leases, the stream
   of events, the double-spend proofs) and for what Redis needs to work,
@@ -1945,10 +1946,12 @@ wallet derives, so a request names it with `derive`.
 
 The fleet keeps a cache of xpubs in Redis (`Haskoin.Store.XPub.Layer`).
 An entry holds the balances in the chain of the addresses of an xpub at
-one block, and never changes; what the pool has for them is laid over it
-at each read. A request that finds no entry of the block it answers from
-makes one and offers it to the cache, so an answer is always exact, and
-every store answers at once. [docs/xpub-indexing.md](docs/xpub-indexing.md)
+one block. It is written once, under the name of its block, and never
+changes; what the pool has for them is laid over it at each read. A
+request that finds no entry of the block it answers from makes one, from
+the entry of the block before and the addresses that the new block
+touched when it can, and offers it to the cache. So an answer is always
+exact, and every store answers at once. [docs/xpub-indexing.md](docs/xpub-indexing.md)
 has the design.
 
 ### Where the code is
@@ -1995,6 +1998,7 @@ has the design.
 | `Haskoin.Store.Database.BlockIndex` | Where each block is in the files, written with its batch; a raw block from the files |
 | `Haskoin.Store.Database.Stalls` | The default number of RocksDB background jobs, and the watch on write stalls |
 | `Haskoin.Store.XPub.Layer` | The cache of xpubs: the balances of the addresses of a key at one block, kept in Redis, and the pool laid over them |
+| `Haskoin.Store.XPub.Steps` | What each block touched: the addresses whose balances a block changed, remembered for the last blocks, and the search for an earlier block whose cache entry a new one can be made from |
 | `Haskoin.Store.Fleet.Member` | A fleet |
 | `Haskoin.Store.Fleet` | The rules of the fleet tip, as pure decisions |
 | `Haskoin.Store.Fleet.Redis` | Those rules carried out in Redis, each change in one step, and the reads of the pool at the version that a request took |
@@ -2662,6 +2666,7 @@ The metrics of the fleet's cache:
 | --- | --- | --- |
 | `fleet.cache.hits` | counter | Requests about an xpub whose balances the cache gave |
 | `fleet.cache.misses` | counter | Requests about an xpub that the cache did not have for the fleet tip and the gaps, which the store made on the spot |
+| `fleet.cache.advanced` | counter | Of those, the ones that the store made from the entry of an earlier block and what the blocks between touched, without a full scan |
 
 Each counter is raised at the member's turn by what it counted since the
 last, and each gauge is set then.

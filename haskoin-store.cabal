@@ -214,6 +214,7 @@ library
       Haskoin.Store.Web.Transactions
       Haskoin.Store.Web.XPubs
       Haskoin.Store.XPub.Layer
+      Haskoin.Store.XPub.Steps
   other-modules:
       Paths_haskoin_store
   autogen-modules:

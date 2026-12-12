@@ -25,6 +25,7 @@ module Haskoin.Store.Fleet.CacheSpec
     answering,
     seenBy,
     sameAsChain,
+    cachedNow,
     expected,
   )
 where
@@ -38,21 +39,20 @@ import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (toUpper)
-import Data.Text qualified as T
-import Data.Time (utctDay)
-import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
-import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (sortOn)
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe)
-import Data.Serialize (encode)
-import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Serialize (decode, encode)
+import Data.Text qualified as T
+import Data.Time (utctDay)
+import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
 import Data.Word (Word32, Word64, Word8)
 import Database.Redis qualified as Redis
 import Haskoin
@@ -65,18 +65,18 @@ import Haskoin
     TokenCapability (..),
     TokenData (..),
     Tx (..),
+    TxHash,
     TxIn (..),
     TxOut (..),
-    TxHash,
     XPubKey (..),
     addressToScriptBS,
     bchRegTest,
     blockHashToHex,
     btcRegTest,
     buildMerkleRoot,
-    headerHash,
     deriveXPubKey,
     encodeTokenPrefix,
+    headerHash,
     makeXPrvKey,
     maxTokenAmount,
     nullOutPoint,
@@ -91,7 +91,8 @@ import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (Limits (..), Start (..), StoreRead (..), sortTxs, xPubTxCount)
 import Haskoin.Store.Data
-  ( BinfoAddr (..),
+  ( Balance (..),
+    BinfoAddr (..),
     BlockData (..),
     DatabaseHealth (..),
     DeriveType (..),
@@ -100,7 +101,6 @@ import Haskoin.Store.Data
     TxData (..),
     TxRef (..),
     Unspent (..),
-    Balance (..),
     XPubBal (..),
     XPubSpec (..),
     XPubUnspent (..),
@@ -136,18 +136,19 @@ import Haskoin.Store.WebCommon
     TimeParam (TimeParam),
   )
 import Haskoin.Store.Wire (Ask (..), Probe (..), Samples (..), fetchAsk, mutations, probe, probesOf)
-import Haskoin.Store.XPub.Layer (layerGet, layerId)
+import Haskoin.Store.XPub.Layer (Written (..), layerFetch, layerId)
+import Haskoin.Store.XPub.Steps (Base (..), baseOf)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
 import Haskoin.Util.Arbitrary.Keys (arbitraryKeyPair, arbitraryXPubKey)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTx, arbitraryTxHash)
 import NQE (withPublisher)
-import Test.QuickCheck.Gen (unGen)
-import Test.QuickCheck.Random (mkQCGen)
+import System.Timeout (timeout)
 import Test.Hspec
 import Test.QuickCheck
-import System.Timeout (timeout)
+import Test.QuickCheck.Gen (unGen)
+import Test.QuickCheck.Random (mkQCGen)
 
 spec :: Spec
 spec = do
@@ -162,6 +163,7 @@ spec = do
     it "reads a key at the version of the pool that the request took, whatever the pool does meanwhile" $
       (`withBed` poolChangeTest)
     it "answers a key from the new tip after a move of the tip, and one request from its own" (`withBed` tipMoveTest)
+    it "makes the layer of a block from that of a block before it, the same as a scan makes it" (`withBed` advanceTest)
   cache "at a move of the tip, and in the pool" $ do
     it
       "from the move of the tip on, returns no transaction that the block confirmed as unconfirmed, \
@@ -215,9 +217,9 @@ alikeTest bed = do
   let x = xpub 1
   payKey bed x [0, 3] True
   payKey bed x [5] False
-  layerGet bed.conn bed.a.keys.prefix (layerId x) `shouldReturn` Nothing
+  cachedNow bed x `shouldReturn` Nothing
   forM_ [bed.a, bed.b, bed.a] $ \m -> sameAsChain bed m x
-  layerGet bed.conn bed.a.keys.prefix (layerId x) >>= (`shouldSatisfy` isJust)
+  cachedNow bed x >>= (`shouldSatisfy` isJust)
 
 -- | A request reads a key at the version of the pool that it took: a
 -- payment that enters the pool between two of its reads is not seen by it,
@@ -323,11 +325,50 @@ tipMoveTest bed = do
   case outcome of
     Just (first, second) -> second `shouldBe` first
     Nothing -> expectationFailure "The request was not answered"
-  layered <- layerGet bed.conn bed.a.keys.prefix (layerId x)
+  -- the layer of the old tip stays as it was written, and the new tip has
+  -- its own, with the payment
+  layered <- cachedAt bed x tip
+  layered `shouldSatisfy` isJust
+  cachedNow bed x `shouldReturn` Nothing
   sameAsChain bed bed.a x
   sameAsChain bed bed.b x
-  rebuilt <- layerGet bed.conn bed.a.keys.prefix (layerId x)
+  cachedAt bed x tip `shouldReturn` layered
+  rebuilt <- cachedNow bed x
+  rebuilt `shouldSatisfy` isJust
   rebuilt `shouldNotBe` layered
+
+-- | Blocks pay a key whose layer the cache has, one of them past the
+-- addresses that the layer had: the layer of the new tip is made from the
+-- old one and what the blocks between touched, and it is, byte for byte,
+-- the layer that a member with nothing of the key makes by a scan. A block
+-- that is not before the tip is not one to start from.
+advanceTest :: Bed -> IO ()
+advanceTest bed = do
+  let x = xpub 61
+  payKey bed x [0, 2] True
+  sameAsChain bed bed.a x
+  old <- fleetTipOf bed
+  cachedAt bed x old >>= (`shouldSatisfy` isJust)
+  payKey bed x [2, 7] True
+  payKey bed x [1] True
+  tip <- fleetTipOf bed
+  found <- answeringWith bed.a tip $ \_ r _ _ -> do
+    hash <- either fail return (decode tip)
+    height <- maybe (fail "No block of the tip") (return . (.height)) =<< Q.getBlock r hash
+    let at = Written {height = height - 2, block = old}
+        stranger = Written {height = height - 1, block = B.replicate 32 9}
+    here <- baseOf bed.a.steps r hash height [stranger, at]
+    none <- baseOf bed.a.steps r hash height [stranger]
+    return (fmap (.block) here, fmap (.block) none)
+  found `shouldBe` Just (Just old, Nothing)
+  sameAsChain bed bed.a x
+  advanced <- cachedNow bed x
+  advanced `shouldSatisfy` isJust
+  cachedAt bed x old >>= (`shouldSatisfy` isJust)
+  forgetXPub bed.a x `shouldReturn` True
+  cachedAt bed x old `shouldReturn` Nothing
+  sameAsChain bed bed.b x
+  cachedNow bed x `shouldReturn` advanced
 
 -- | A transaction that a replacement pushed out of the pool, and that a
 -- peer sends again, takes its place back: a member that kept a set of what
@@ -656,6 +697,14 @@ best bed = Q.getBestBlock bed.db >>= maybe (fail "No best block") return
 -- | The fleet tip, as Redis has it.
 fleetTipOf :: Bed -> IO ByteString
 fleetTipOf bed = memberTip bed.a >>= maybe (fail "No fleet tip") return
+
+-- | The layer of a key that the cache has for a block, as bytes.
+cachedAt :: Bed -> XPubSpec -> ByteString -> IO (Maybe ByteString)
+cachedAt bed x = layerFetch bed.conn bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap x)
+
+-- | The layer of a key that the cache has for the fleet tip.
+cachedNow :: Bed -> XPubSpec -> IO (Maybe ByteString)
+cachedNow bed x = fleetTipOf bed >>= cachedAt bed x
 
 -- | Both members take a view of the best block, as the block store has
 -- them do after each block.
@@ -990,8 +1039,18 @@ keeperMovesTest bed = do
   t <- readTVarIO keeper.keeping
   bare <-
     insist bed.conn $
-      D.turn (D.poolKeys bed.prefix) keeper.config.name (toInteger keeper.config.lease) Nothing 32 "" t "x"
-        Nothing Nothing Nothing
+      D.turn
+        (D.poolKeys bed.prefix)
+        keeper.config.name
+        (toInteger keeper.config.lease)
+        Nothing
+        32
+        ""
+        t
+        "x"
+        Nothing
+        Nothing
+        Nothing
   bare.lease `shouldBe` Renewed
   memberTick other
   readTVarIO other.keeping `shouldReturn` Nothing
@@ -1648,7 +1707,13 @@ withBedWebWith change bed go = withTestLog $ \logger _ -> do
           mempool =
             return
               MirrorHealth
-                {dirty = False, known = 0, held = 0, synced = True, primed = True, refilling = False},
+                { dirty = False,
+                  known = 0,
+                  held = 0,
+                  synced = True,
+                  primed = True,
+                  refilling = False
+                },
           pending = return 0,
           asked = return (),
           nodeBest = readTVar heard,

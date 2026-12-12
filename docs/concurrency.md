@@ -421,7 +421,7 @@ Redis waiting. The Redis may be one that other programs use.
 an *index*: a set, under `hs3:NETWORK:areas:`, of the names of the
 keys of the area that exist. The script keeps it, and nothing else reads
 it. No key of the fleet is in an area now: the cache of xpubs is one
-key for each entry, made and dropped by a script of its own
+key for each xpub, made and dropped by a script of its own
 ([xpub-indexing.md](xpub-indexing.md)), and the pool needs none: it lies in a few keys of fixed names
 ([fleet-mempool.md](fleet-mempool.md), "What Redis holds"), which the
 emptying deletes by name (`held` of the keys of
@@ -562,6 +562,54 @@ Each of these invariants is true in every state that the fleet reaches.
   pool starts again (`wayBetween`).
 - **I5**: `prune` decides what to keep in the STM transaction that lets
   views go, and a block joins the recent ones before its view is taken.
+
+### The cache of xpubs: entries that never change
+
+A request answers from one block (its pin), with the database as it was
+at that block and one version of the pool. The cache of xpubs follows the
+same rule ([xpub-indexing.md](xpub-indexing.md)).
+
+- **X1: an entry is a function.** The entry of an xpub at a block is the
+  result of a scan of the xpub's two branches over the balances in the
+  chain at that block. It depends on the key, the gaps and the block, and
+  on nothing else: not on who makes it, when, or by which way.
+- **X2: an entry is written once.** It is a field of the xpub's hash,
+  named by the block, written with `HSETNX` inside one script. A second
+  writer changes nothing. By X1 it would have written the same bytes, so
+  it does not matter which writer was first.
+- **X3: a reader cannot see a change.** A request reads the field of its
+  own block. That field is there or not; while it is there it has one
+  value. Eviction and trimming remove whole fields or whole xpubs, and a
+  request that finds nothing makes the entry itself (X1). So no order of
+  blocks, writes, evictions and reads gives a request balances of another
+  block.
+- **X4: the delta gives the same entry as a scan.** Let A be a block
+  before B on the same chain. The balance in the chain of an address at B
+  differs from the one at A only if a transaction of a block after A, up
+  to B, pays the address or spends a coin of it: only if one of those
+  blocks touched it. The store takes the entry of A, reads at B the
+  balances of the addresses that those blocks touched, and of any address
+  that the entry of A does not have, and scans again. Every balance that
+  the scan sees is therefore the balance at B, so the scan is the scan at
+  B. This holds when the scan goes further than at A (a payment into the
+  gap) and it would hold if it stopped sooner.
+- **X5: what a block touched is a function of the block.** It is read
+  from the block's transactions in the database: the addresses that its
+  outputs pay and the addresses of the coins that it spends, by the same
+  rule as the import. Each store remembers it for the last 16 blocks,
+  and makes it at most once at a time for each block. A store that does
+  not have it reads it again and gets the same set.
+- **X6: A is before B.** The store walks from B back through the parent
+  of each block, as the request's own view of the database gives them,
+  for at most 16 blocks, and takes the first block that has an entry.
+  A block of another branch is never met on that walk, so after a
+  reorganisation the entry of the abandoned block is not used, and the
+  store scans in full.
+
+Two things are per xpub and not per entry, and neither is seen by a
+reader: the priority of the xpub and the list of the blocks that have an
+entry, which the script keeps in the order they were written and trims to
+two. They decide what the cache keeps, never what an entry holds.
 
 ### The member's own state
 

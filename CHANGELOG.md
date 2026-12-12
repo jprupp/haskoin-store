@@ -808,16 +808,22 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   the node's block and undo files, at the places that the database recorded;
   raw blocks are one read of the node's files, checked against the block's
   hash before they are served (README, "The block files").
-- **An xpub is answered at once, by any store.** Redis keeps one entry for
-  each xpub: the balances of its derived addresses at one block (the chain
-  layer). The store lays the pool over it for each request, and reads
-  transactions and unspent outputs from its database. A request that finds
-  no entry makes it. There is no indexer, no queue, no wait, and no answer
+- **An xpub is answered at once, by any store.** Redis keeps, for each
+  xpub, the balances of its derived addresses at one block (the chain
+  layer): one entry for each of the last two blocks, written once under
+  the name of its block and never changed. The store lays the pool over it
+  for each request, and reads transactions and unspent outputs from its
+  database. A request that finds no entry of its block makes it: after a
+  new block, from the entry of the block before, reading again only the
+  addresses that the block touched (`fleet.cache.advanced` counts these).
+  The keys of the cache are `xl:*`, `xli`, `xlc` and `xll`; keys `xb:*`,
+  `xbi`, `xbc` and `xbl` of an earlier build of 3.0.0 are no longer read
+  and can be deleted. There is no indexer, no queue, no wait, and no answer
   429, 503 or 400 for an xpub that is not ready or too large. The cache
-  holds at most `--redis-max-xpubs` entries (10,000 by default); a full
-  cache drops the entry of lowest priority (its number of addresses, plus a
-  level that rises as entries are dropped), and refuses a newcomer only if
-  every entry is worth more ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
+  holds at most `--redis-max-xpubs` xpubs (10,000 by default); a full
+  cache drops the xpub of lowest priority (its number of addresses, plus a
+  level that rises as xpubs are dropped), and refuses a newcomer only if
+  every xpub there is worth more ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
   `web.reruns` counts requests answered again because the fleet tip moved.
 - **`/token/{category}/holders` lists the addresses that hold some of the
   category now**, confirmed or unconfirmed, fungible or not; past holders

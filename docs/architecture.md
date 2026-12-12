@@ -231,7 +231,7 @@ that block: it has just started, or it is still building its database
 (`Web.Preparing`), or the tip moved past its views between two tries.
 
 Requests about an xpub are answered by any store, at once, from the
-balances of its addresses that Redis keeps (the keys `xb:*`), with the
+balances of its addresses that Redis keeps (the keys `xl:*`), with the
 pool laid over them ([xpub-indexing.md](xpub-indexing.md)). The routes are values of
 `Haskoin.Store.Api` in haskoin-core, served by warpy-server, the HTTP
 framework of the project (`webRoutes` of `Haskoin.Store.Web`): the server,
@@ -246,7 +246,7 @@ How many heavy requests run at once, and what waits: see
 
 A **fleet** is the stores that share one Redis; a single store is a fleet
 of one and runs the same code. Redis holds what must be the same for every
-store: the fleet tip, the pool, the balances of xpubs (`xb:*`), and the
+store: the fleet tip, the pool, the balances of xpubs (`xl:*`), and the
 stream of events (`fleet:events`) that `/events` sends to its clients, a
 message for each new block and each new transaction. Each store keeps its
 own RocksDB, built from its own node.
@@ -259,7 +259,7 @@ flowchart LR
   subgraph b["Store B"]
     nb["node B"] --> db[("RocksDB B")]
   end
-  r[("Redis: fleet:tip, pool:*, xb:*, fleet:events")]
+  r[("Redis: fleet:tip, pool:*, xl:*, fleet:events")]
   da -- "report blocks" --> r
   db -- "report blocks" --> r
   na -- "mempool, by the mirror" --> r

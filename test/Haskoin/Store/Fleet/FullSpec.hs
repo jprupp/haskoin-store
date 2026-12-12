@@ -36,7 +36,6 @@ import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys)
 import Haskoin.Store.Fleet.RedisSpec (keeperTenure, withRedis)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.TestBlocks (script)
-import Haskoin.Store.XPub.Layer (layerGet, layerId)
 import Test.Hspec
 
 spec :: Spec
@@ -125,7 +124,7 @@ cleanUpTest bed = do
 cacheTest :: Bed -> IO ()
 cacheTest bed = do
   let x = xpub 41
-      cached = layerGet bed.conn bed.a.keys.prefix (layerId x)
+      cached = cachedNow bed x
   payKey bed x [0, 2] True
   whileFull bed.conn (seenBy bed bed.a x) >>= \seen -> expected bed x >>= (seen `shouldBe`)
   cached `shouldReturn` Nothing

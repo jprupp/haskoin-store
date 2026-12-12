@@ -8,7 +8,7 @@
 -- The store answers a request about an xpub at once: it derives the
 -- addresses, reads their balances from RocksDB, and keeps one record for
 -- each xpub and block in Valkey ("Haskoin.Store.XPub.Layer", key
--- @xb:\<id\>@). This measures that for one wallet of 'addresses' used
+-- @xl:\<id\>@). This measures that for one wallet of 'addresses' used
 -- addresses (65,536 by default) on a made-up chain ("BenchStore"):
 --
 -- 1. the first request ever (nothing derived, nothing in Valkey), and
@@ -17,7 +17,7 @@
 --    dropped;
 -- 2. the same request again at the same block (the record is in Valkey);
 -- 3. the same request after a new block that does not touch the wallet
---    (the record is of the old block);
+--    (the record is made from that of the old block);
 -- 4. the cache off (a second web server over the same store whose member
 --    has a cache of 0 entries, as @REDIS_MAX_XPUBS=0@ makes it);
 -- 5. 0, 100 and 1,000 unconfirmed transactions that pay the wallet in the
@@ -67,7 +67,7 @@ import Haskoin.Store.Fleet.Pool.Types (Tenure)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import Haskoin.Store.Startup (connectRedis)
-import Haskoin.Store.XPub.Layer (encodeLayer, layerId, layerOf, layerPut)
+import Haskoin.Store.XPub.Layer (encodeLayer, layerDrop, layerId, layerOf, layerPut)
 import Network.HTTP.Client qualified as H
 import Network.HTTP.Types (statusCode)
 import System.Environment (getArgs, getProgName)
@@ -290,11 +290,11 @@ evictDerived store =
 -- memory that Valkey uses for its key.
 recordSize :: Env -> IO ()
 recordSize env = do
-  let k = name <> layerId env.spec
-      name = env.member.config.prefix <> "xb:"
-  len <- R.runRedis env.redis (R.strlen k)
+  let k = name <> layerId env.store.db.initGap env.store.db.maxGap env.spec
+      name = env.member.config.prefix <> "xl:"
+  len <- R.runRedis env.redis (R.hlen k)
   mem <- R.runRedis env.redis (R.sendRequest ["MEMORY", "USAGE", k]) :: IO (Either R.Reply Integer)
-  printf "  record %s: %s bytes in the value, MEMORY USAGE %s\n" (C.unpack k) (either show show len) (either show show mem)
+  printf "  record %s: %s fields (a layer for each block kept, and their order), MEMORY USAGE %s\n" (C.unpack k) (either show show len) (either show show mem)
 
 -------------------------------------------------------------------------------
 -- Where the time of a request with no record goes
@@ -327,8 +327,12 @@ components env = do
   layer <- maybe (fail "xpub-big: no layer of the scan") return (layerOf tip r.initGap r.maxGap bals)
   encs <- forM [1 .. env.cfg.reps] $ \_ -> timed (evaluate (C.length (encodeLayer layer)))
   row "encode the record" (map snd encs)
-  puts <- forM [1 .. env.cfg.reps] $ \_ -> timed (layerPut env.redis env.member.config.prefix 10000 (layerId env.spec) layer)
-  row "offer the record to Valkey (encode and SET, one script)" (map snd puts)
+  let name = layerId r.initGap r.maxGap env.spec
+  puts <- forM [1 .. env.cfg.reps] $ \_ -> do
+    -- a layer is written once, so each run starts without it
+    _ <- layerDrop env.redis env.member.config.prefix name
+    timed (layerPut env.redis env.member.config.prefix 10000 name 0 layer)
+  row "offer the record to Valkey (encode and write, one script)" (map snd puts)
   printf "  (the record is %d bytes)\n" (C.length (encodeLayer layer))
   where
     row :: String -> [Double] -> IO ()
