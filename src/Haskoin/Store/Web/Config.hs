@@ -31,7 +31,6 @@ import Haskoin.Store.Manager (Store)
 import Haskoin.Store.Web.Events (EventLog)
 import Haskoin.Store.Web.Pinned (ProofReads)
 import Haskoin.Store.Web.State (WebLimits)
-import Haskoin.Store.XPub.Service (Session)
 import System.Metrics.StatsD (Stats)
 
 -- | Configuration of the web server.
@@ -99,8 +98,7 @@ laggingBlocks :: Int
 laggingBlocks = 3
 
 -- | The reads of a request that can see the state move: the pool in Redis
--- at the version of the request's pin, the cache of extended keys at its
--- entries' versions, and the double-spend proofs. The pinned state of the
+-- at the version of the request's pin, and the double-spend proofs. The pinned state of the
 -- request ('Haskoin.Store.Web.Pinned.Pinned') is made of these and of its
 -- view of the database, which is a snapshot of RocksDB at the block of
 -- the pin: nothing done to the store after the snapshot was taken is in
@@ -111,8 +109,6 @@ laggingBlocks = 3
 data Reads = Reads
   { -- | the pool, at the version of the pin
     pool :: !PoolReads,
-    -- | the cache of extended keys, and the check that ends its reads
-    session :: !Session,
     -- | the double-spend proofs
     proofs :: !ProofReads
   }

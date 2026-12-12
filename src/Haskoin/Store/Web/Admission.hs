@@ -154,9 +154,7 @@ module Haskoin.Store.Web.Admission
     Admission,
     Settings (..),
     newAdmission,
-    admittedAside,
-    Aside (..),
-    aside,
+    admitted,
     Refusal (..),
 
     -- * The controller
@@ -194,7 +192,6 @@ import Control.Concurrent.STM
   )
 import Control.Exception (finally, mask, onException)
 import Control.Monad (replicateM_, unless, when)
-import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Sequence (Seq, ViewL (..), (|>))
 import Data.Sequence qualified as Seq
 import GHC.Clock (getMonotonicTimeNSec)
@@ -348,22 +345,16 @@ data Entry = Enter | Refuse !Refusal | Wait !Waiter
 -- it is refused, do the first action instead, which should cost little: it
 -- runs without a slot. The slot is given back when the second action ends,
 -- however it ends, and a request that is stopped while it waits leaves the
--- line. The action may step 'aside' from its slot.
-admittedAside :: Admission -> (Refusal -> IO a) -> (Aside -> IO a) -> IO a
-admittedAside a refused action
-  | a.settings.ceiling <= 0 = action (Aside id)
+-- line.
+admitted :: Admission -> (Refusal -> IO a) -> IO a -> IO a
+admitted a refused action
+  | a.settings.ceiling <= 0 = action
   | otherwise = mask $ \restore -> do
       let answer t = do
-            since <- newIORef t
             let out = do
                   t' <- a.clock
-                  s <- readIORef since
-                  atomically (hold a (t' - s) >> release a t')
-                back = do
-                  a.clock >>= writeIORef since
-                  atomically (modifyTVar' a.running (+ 1))
-                step = Aside $ \act -> mask $ \inner -> out >> (inner act `finally` back)
-            restore (action step) `finally` out
+                  atomically (hold a (t' - t) >> release a t')
+            restore action `finally` out
       t <- a.clock
       atomically (entry a t) >>= \case
         Enter -> answer t
@@ -372,19 +363,6 @@ admittedAside a refused action
           restore (await w) `onException` (a.clock >>= atomically . abandon a w) >>= \case
             Nothing -> a.clock >>= answer
             Just why -> restore (refused why)
-
--- | How a request in a slot steps aside from it ('aside').
-newtype Aside = Aside (forall b. IO b -> IO b)
-
--- | Give the slot back while the action runs, and take one again when it
--- ends, past the limit if need be, without waiting in line. For a wait
--- that uses no core and that something else bounds: a request for an xpub
--- that is not in the cache waits for the indexer of xpubs, whose threads
--- bound that work. Holding the slot meanwhile would leave a core idle, and
--- a few such waits of seconds would hold every slot, the requests in line
--- waiting behind them for nothing.
-aside :: Aside -> IO b -> IO b
-aside (Aside f) = f
 
 -- | A slot was held so many nanoseconds.
 hold :: Admission -> Int -> STM ()
@@ -586,7 +564,7 @@ data Report = Report
 -- __Nothing while no long request runs or waits.__ After a step in which
 -- none ran, waited or ended, the probes stop, and the controller waits for
 -- the event of the next one: a slot taken or a request in the line
--- ('awaitLong'), which every request makes in 'admittedAside'. Then the
+-- ('awaitLong'), which every request makes in 'admitted'. Then the
 -- probes start again, and the steps with them. Nothing is decided from
 -- the probes while no request is admitted, and nothing waits to be swept.
 -- Probes on an idle store were rejected: GHC collects an idle program only

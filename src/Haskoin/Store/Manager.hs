@@ -61,8 +61,8 @@ import NQE (Publisher, withPublisher)
 data Store = Store
   { -- | database reader
     db :: !DatabaseReader,
-    -- | the store as a member of its fleet, with the door to the fleet's
-    -- cache of xpubs that the web server answers them from; 'Nothing'
+    -- | the store as a member of its fleet, which the web server answers
+    -- from at the fleet tip, with the fleet's cache of xpubs; 'Nothing'
     -- without Redis, when the store is unhealthy and answers 503
     fleet :: !(Maybe Member),
     -- | what the store tells its clients: new best blocks and changes of

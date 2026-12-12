@@ -237,8 +237,6 @@ pooledRead r pool =
         scanXPubBals (getBalances r pool) r.initGap r.maxGap ext chg,
       xPubUnspents = \_ -> xPubUnspents r pool,
       xPubTxs = \_ xbals -> getAddressesTxs r pool (Q.usedAddresses xbals),
-      xPubTxCount = \_ xbals -> getAddressesTxCount r pool (Q.usedAddresses xbals),
-      getAddressesTxCount = getAddressesTxCount r pool,
       getAddressTokens = getAddressTokens r pool,
       getTokenHolders = getTokenHolders r pool,
       getTokenTxs = getTokenTxs r pool,
@@ -311,8 +309,6 @@ chainRead r =
       xPubBals = \x -> one (\q -> q.xPubBals x),
       xPubUnspents = \x bs l -> one (\q -> q.xPubUnspents x bs l),
       xPubTxs = \x bs l -> one (\q -> q.xPubTxs x bs l),
-      xPubTxCount = \x bs -> one (\q -> q.xPubTxCount x bs),
-      getAddressesTxCount = \as -> one (\q -> q.getAddressesTxCount as),
       getAddressTokens = \a -> one (\q -> q.getAddressTokens a),
       getTokenHolders = \c n l -> one (\q -> q.getTokenHolders c n l),
       getTokenTxs = \c l -> one (\q -> q.getTokenTxs c l),
@@ -836,22 +832,6 @@ xPubUnspents r pool xbals limits = paged r pool limits $ \from -> do
         .| sinkList
   where
     funded = filter ((> 0) . (.balance.utxo)) xbals
-
--- | Number of distinct transactions of a set of addresses: those of the
--- chain, and those of the pool, read only when more than one of the
--- addresses has some there.
-getAddressesTxCount :: DatabaseReader -> PoolReads -> [Address] -> IO Word32
-getAddressesTxCount _ _ [] = return 0
-getAddressesTxCount r pool as = do
-  inBlocks <- Q.getAddressesTxCount r as
-  sums <- pool.summaries as
-  inPool <- case [(a, s) | (a, Just s) <- zip as sums, s.txs > 0] of
-    [] -> return 0
-    [(_, s)] -> return (fromIntegral s.txs)
-    several -> do
-      txs <- forM several $ \(a, _) -> runConduit (poolTxsC pool Top 256 a True .| mapC (.txid) .| sinkList)
-      return (HashSet.size (HashSet.fromList (concat txs)))
-  return (inBlocks + fromIntegral inPool)
 
 -------------------------------------------------------------------------------
 -- Tokens

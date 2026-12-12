@@ -19,7 +19,6 @@ module Haskoin.Store.Manager.Fleet
     connectDB,
     withStalls,
     storeMember,
-    maxCachedXPubs,
     withStoreFleet,
     withFleetEvents,
   )
@@ -56,7 +55,6 @@ import Haskoin.Store.Startup (StartupError (..))
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),
-    memberCacheLoop,
     memberEvents,
     memberLoop,
     newMember,
@@ -65,7 +63,6 @@ import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (blockModeOf)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
-import Haskoin.Store.XPub.Service (XPubConfig (..))
 import NQE (Publisher, publish, withPublisher)
 import System.Random (randomIO)
 
@@ -78,14 +75,6 @@ import System.Random (randomIO)
 -- at addresses in a form that the script before it does not read.
 cachePrefix :: Network -> ByteString
 cachePrefix net = "hs3:" <> C.pack net.name <> ":"
-
--- | The most xpubs in the fleet's cache, 10,000, evicted by GreedyDual:
--- those that cost least to index again go first, of those not used for a
--- while. The memory that they take in Redis is the bound that a store sets
--- (@--redis-max-xpub-mb@, @redisMaxXPubBytes@ of t'StoreConfig'); this one
--- is fixed, and a builder who wants another changes it here.
-maxCachedXPubs :: Int
-maxCachedXPubs = 10000
 
 -- | The store as a member of its fleet, on the Redis that
 -- 'Haskoin.Store.Startup.connectRedis' connected and checked ('Nothing'
@@ -103,9 +92,7 @@ storeMember cfg lk redis db = case redis of
             name,
             lease = cfg.clocks.lease,
             depth = 6,
-            cacheMax = maxCachedXPubs,
-            cacheBytes = max 1048576 cfg.redisMaxXPubBytes,
-            indexer = cfg.xpubs.indexer,
+            cacheMax = cfg.redisMaxXPubs,
             stats = cfg.stats,
             note,
             -- a node that does not answer gives nothing: the store does
@@ -137,15 +124,11 @@ withStalls cfg db action = do
 
 -- | Take the store's turns as a member of its fleet while an action runs,
 -- if it is one: every two seconds, and whenever the best block changes
--- ('memberLoop'). Beside them, in a thread of its own, the member builds
--- the entries of the fleet's cache of extended public keys that requests
--- asked for.
+-- ('memberLoop').
 withStoreFleet :: Maybe Member -> IO a -> IO a
 withStoreFleet Nothing action = action
 withStoreFleet (Just member) action =
-  withAsync (memberLoop member) $ \a ->
-    withAsync (memberCacheLoop member) $ \b ->
-      link a >> link b >> action
+  withAsync (memberLoop member) $ \a -> link a >> action
 
 -- | Run an action with the events that the store tells its clients: those
 -- of the fleet, which a thread reads from Redis for as long as the action

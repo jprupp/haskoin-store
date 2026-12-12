@@ -39,8 +39,6 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Data
 import Haskoin.Store.WebCommon
--- the endpoints of the API as values of warpy, and their server
-import Haskoin.Store.XPub.Service qualified as Door
 
 import Haskoin.Store.Web.State
 
@@ -56,8 +54,8 @@ handleXPub st p (GetXPub xpub deriv _) =
      in xPubSummary xs <$> xPubBalsChecked st p xs
 
 -- | Handler for @DELETE \/xpub\/:xpub@: remove an extended public key from
--- the fleet's cache. Returns 'True' if the store has the cache. A write:
--- the key is deleted once in a request, through its t'Once'.
+-- the fleet's cache. Returns 'True' if it was there. A write: the key is
+-- deleted once in a request, through its t'Once'.
 handleDelXPub ::
   WebState ->
   Pinned ->
@@ -65,13 +63,11 @@ handleDelXPub ::
   IO (GenericResult Bool)
 handleDelXPub st p (DelCachedXPub xpub deriv) =
   withMetrics st (.xpubDelete) $
-    GenericResult <$> case p.door of
-      Just door -> once p.effect (Door.xpubDelete door (XPubSpec xpub deriv))
-      Nothing -> return False
+    GenericResult <$> once p.effect (p.forget (XPubSpec xpub deriv))
 
--- | Balances of the addresses of an extended public key ('xPubBals'), from
--- the cache, refusing a key that cannot derive its addresses
--- ('derivableOr400') and a wrong kind of address ('checkDerive').
+-- | Balances of the addresses of an extended public key ('xPubBals'),
+-- refusing a key that cannot derive its addresses ('derivableOr400') and a
+-- wrong kind of address ('checkDerive').
 xPubBalsChecked :: WebState -> Pinned -> XPubSpec -> IO [XPubBal]
 xPubBalsChecked st p xs = do
   derivableOr400 st xs
@@ -79,14 +75,7 @@ xPubBalsChecked st p xs = do
   checkDerive st p xs (any (\b -> b.balance.txs > 0) bals)
   return bals
 
--- | What a page of the lists of an extended public key checks first, as
--- 'xPubBalsChecked' but without reading the balances ('xpubHad').
-xPubPageChecked :: WebState -> Pinned -> XPubSpec -> IO ()
-xPubPageChecked st p xs = do
-  derivableOr400 st xs
-  xpubHad p.door p.aside p.reading.reads xs >>= checkDerive st p xs
-
--- | Transactions of an extended public key, from the cache.
+-- | Transactions of an extended public key.
 getXPubTxs ::
   WebState ->
   Pinned ->
@@ -97,8 +86,7 @@ getXPubTxs ::
 getXPubTxs st p xpub deriv plimits = do
   limits <- paramToLimits st p False plimits
   let xs = XPubSpec xpub deriv
-  -- the cache takes no balances for a page
-  xPubPageChecked st p xs
+  _ <- xPubBalsChecked st p xs
   p.query.xPubTxs xs [] limits
 
 -- | Handler for @GET \/xpub\/:xpub\/transactions@: transactions of an extended public key.
@@ -137,5 +125,5 @@ handleXPubUnspent st p (GetXPubUnspent xpub deriv pLimits _) =
   withMetrics st (.xpubUnspent) $ do
     limits <- paramToLimits st p False pLimits
     let xspec = XPubSpec xpub deriv
-    xPubPageChecked st p xspec
+    _ <- xPubBalsChecked st p xspec
     p.query.xPubUnspents xspec [] limits

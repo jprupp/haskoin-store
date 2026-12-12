@@ -37,9 +37,8 @@
 -- A write is the words of one command, the same with two words in front
 -- of it, or two words, '!WIPE' and an index.
 --
--- The index of an area. A decision that empties the pool or the cache of
--- extended public keys has to delete keys that it does not know, one for
--- each address, transaction or entry, and KEYS would walk every key of the
+-- The index of an area. A decision that empties the pool has to delete keys
+-- that it does not know, one for each address or transaction, and KEYS would walk every key of the
 -- server for them, with every client of that Redis waiting: the server may
 -- be one that other programs use. So each area has an index, a set in a
 -- key of its own that no key of the model of Redis has, of the names of

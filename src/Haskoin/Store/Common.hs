@@ -49,6 +49,7 @@ module Haskoin.Store.Common
     mainBlockTime,
     nextSubsidy,
     xPubSummary,
+    xPubTxCount,
     deriveAddresses,
     deriveFunction,
     networkDerive,
@@ -172,12 +173,12 @@ instance Default Limits where
 -- | The queries that the web server answers with, as plain functions in
 -- 'IO'. "Haskoin.Store.Database.Query.Pooled" gives them for the chain
 -- with the fleet's pool on top ('Haskoin.Store.Database.Query.Pooled.pooledRead');
--- the web server puts the cache of xpubs in front of some of them.
+-- the fleet's member puts the balances of xpubs, read once, in front of some of them ('Haskoin.Store.Fleet.Member.fleetQuery').
 --
 -- A record of functions rather than a class: a class needs a monad to pick
 -- its instance, and the store has no monads of its own to pick it with, only
 -- 'IO'. The record makes the source of every answer an ordinary value that
--- can be passed around and replaced, as the door to the cache of xpubs does.
+-- can be passed around and replaced, as the pool and the balances of xpubs do.
 data StoreRead = StoreRead
   { -- | network the store indexes
     net :: !Network,
@@ -271,12 +272,6 @@ data StoreRead = StoreRead
     -- | transactions of an extended public key, newest first, given its
     -- balances from 'xPubBals'
     xPubTxs :: XPubSpec -> [XPubBal] -> Limits -> IO [TxRef],
-    -- | number of transactions of an extended public key, given its
-    -- balances from 'xPubBals'
-    xPubTxCount :: XPubSpec -> [XPubBal] -> IO Word32,
-    -- | number of distinct transactions of a set of addresses, counted
-    -- without reading them
-    getAddressesTxCount :: [Address] -> IO Word32,
     -- | the token balances of an address, one per category (CashTokens)
     getAddressTokens :: Address -> IO [TokenBalance],
     -- | the holders of a category now, one token balance per address, in
@@ -495,6 +490,13 @@ xPubSummary _xspec xbals =
     uc = sum [b.balance.utxo | b <- bs]
     xt = [b | b@XPubBal {path = [0, _]} <- bs]
     rx = sum [b.balance.received | b <- xt]
+
+-- | Number of transactions of an extended public key: the sum of those of
+-- its addresses, from its balances. A transaction that touches several
+-- addresses of the key counts once for each: the store does not walk the
+-- history of a key to count it.
+xPubTxCount :: [XPubBal] -> Word64
+xPubTxCount = sum . map (.balance.txs)
 
 -- | Transaction with its metadata, or 'Nothing' if it is unknown.
 getTransaction :: StoreRead -> TxHash -> IO (Maybe Transaction)

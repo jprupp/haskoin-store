@@ -28,7 +28,6 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
-    cbits/haskoin_store_alarm.h
     cbits/haskoin_store_coins.h
     cbits/haskoin_store_memory.h
     cbits/haskoin_store_merge.h
@@ -59,7 +58,6 @@ extra-source-files:
     src/Haskoin/Store/Fleet/lua/pool.lua
     src/Haskoin/Store/Fleet/lua/read.lua
     src/Haskoin/Store/Fleet/lua/spent.lua
-    src/Haskoin/Store/Fleet/lua/xpub.lua
     containers/README.md
     containers/test-images
     containers/pod/install
@@ -73,12 +71,7 @@ extra-source-files:
     containers/pod/units/NAME-store.volume
     containers/pod/units/NAME-valkey.container
     containers/pod/units/NAME.pod
-    src/Haskoin/Store/XPub/lua/greedy.lua
     src/Haskoin/Store/XPub/lua/layer.lua
-    src/Haskoin/Store/XPub/lua/peek.lua
-    src/Haskoin/Store/XPub/lua/release.lua
-    src/Haskoin/Store/XPub/lua/renew.lua
-    src/Haskoin/Store/XPub/lua/take.lua
 extra-doc-files:
     README.md
     CHANGELOG.md
@@ -96,7 +89,6 @@ flag fallback-certificates
 library
   exposed-modules:
       Haskoin.Store
-      Haskoin.Store.Alarm
       Haskoin.Store.Attempt
       Haskoin.Store.BlockFiles
       Haskoin.Store.BlockHead
@@ -142,8 +134,6 @@ library
       Haskoin.Store.Fleet.Proofs
       Haskoin.Store.Fleet.Redis
       Haskoin.Store.Fleet.Script
-      Haskoin.Store.Fleet.XPub
-      Haskoin.Store.Fleet.XPub.Decide
       Haskoin.Store.Follow
       Haskoin.Store.Follower
       Haskoin.Store.Log
@@ -223,11 +213,7 @@ library
       Haskoin.Store.Web.ToNode
       Haskoin.Store.Web.Transactions
       Haskoin.Store.Web.XPubs
-      Haskoin.Store.XPub
-      Haskoin.Store.XPub.Indexer
       Haskoin.Store.XPub.Layer
-      Haskoin.Store.XPub.Lock
-      Haskoin.Store.XPub.Service
   other-modules:
       Paths_haskoin_store
   autogen-modules:
@@ -246,7 +232,6 @@ library
   c-sources:
       cbits/haskoin_store_merge.c
       cbits/haskoin_store_probe.c
-      cbits/haskoin_store_alarm.c
       cbits/haskoin_store_coins.c
       cbits/haskoin_store_memory.c
       cbits/haskoin_store_route.c
@@ -522,7 +507,6 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Main.hs
   other-modules:
-      Haskoin.Store.AlarmSpec
       Haskoin.Store.AttemptSpec
       Haskoin.Store.BlockFilesSpec
       Haskoin.Store.BlockHeadSpec
@@ -546,15 +530,11 @@ test-suite spec
       Haskoin.Store.Explicit
       Haskoin.Store.Fleet.Atomic.CellsSpec
       Haskoin.Store.Fleet.AtomicSpec
-      Haskoin.Store.Fleet.CacheBytesSpec
       Haskoin.Store.Fleet.CacheSpec
-      Haskoin.Store.Fleet.DecideSpec
       Haskoin.Store.Fleet.FullSpec
       Haskoin.Store.Fleet.KeepingSpec
       Haskoin.Store.Fleet.PoolSums
       Haskoin.Store.Fleet.RedisSpec
-      Haskoin.Store.Fleet.XPubPageSpec
-      Haskoin.Store.Fleet.XPubSpec
       Haskoin.Store.FleetSpec
       Haskoin.Store.FollowSpec
       Haskoin.Store.Histories
@@ -636,9 +616,7 @@ test-suite spec
       Haskoin.Store.Web.PublishSpec
       Haskoin.Store.WebSpec
       Haskoin.Store.Wire
-      Haskoin.Store.XPub.IndexerSpec
       Haskoin.Store.XPub.LayerSpec
-      Haskoin.Store.XPub.ServiceSpec
       Spec
       NodeFilesTool
       Paths_haskoin_store
@@ -727,7 +705,6 @@ benchmark haskoin-store-bench
       RawBlock
       XPubDepth
       XPubLoad
-      XPubPage
       Paths_haskoin_store
   autogen-modules:
       Paths_haskoin_store

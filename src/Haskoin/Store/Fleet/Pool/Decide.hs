@@ -11,7 +11,7 @@
 -- 'fenced'), what the keeper says of its mirror and of its next block
 -- ('say', 'propose'), what the pool took back after a reorganisation
 -- or a restart ('sayRestored', t'Shortfall'), the double-spend proofs ('prove'), the
--- move of the tip with the cache of extended public keys ('advance').
+-- move of the tip with the pool ('advance').
 --
 -- = What is not here
 --
@@ -35,13 +35,6 @@
 module Haskoin.Store.Fleet.Pool.Decide
   ( Keys (..),
     poolKeys,
-    entryTxs,
-    entryOuts,
-    entryKey,
-    entryOval,
-    entryMeta,
-    moveStamp,
-    floorHeld,
     report,
     turn,
     Turned (..),
@@ -151,17 +144,7 @@ data Keys = Keys
     epoch :: !(K 'Text),
     -- | the keys that hold the transactions of the pool
     -- ("Haskoin.Store.Fleet.Pool.Layout"), which an emptying deletes
-    held :: ![K 'Text],
-    -- | the place of the tip that the cache of extended public keys is at
-    xtip :: !(K 'Text),
-    -- | the move of the cache that is under way: its token
-    moving :: !(K 'Text),
-    -- | when the store that makes that move last said that it is at it
-    beat :: !(K 'Number),
-    -- | the entries of the cache that the move changed
-    marked :: !(K 'Group),
-    -- | the cached keys that have each address
-    watchers :: !(Family 'Group)
+    held :: ![K 'Text]
   }
 
 -- | The keys under a prefix.
@@ -190,64 +173,10 @@ poolKeys p =
       floor = named n.floor,
       tips = named n.tips,
       epoch = named n.epoch,
-      held = map named [n.tx, n.life, n.addr, n.cat, n.spent, n.time, n.ids, n.addrs, n.died, n.changed, n.memo],
-      xtip = cached "tip",
-      moving = cached "moving",
-      beat = cached "beat",
-      marked = cached "marked",
-      watchers = cachedFamily "of:"
+      held = map named [n.tx, n.life, n.addr, n.cat, n.spent, n.time, n.ids, n.addrs, n.died, n.changed, n.memo]
     }
   where
     n = poolNames p
-    -- A key of an area has what follows the start of the area in its
-    -- name, and nothing of the rest of Redis.
-    cached :: ByteString -> K kind
-    cached = inArea (cacheArea p)
-    cachedFamily :: ByteString -> Family kind
-    cachedFamily = inAreaFamily (cacheArea p)
-
--- | The two lists of the entry of a cached key: its transactions and its
--- unspent outputs in the chain. What the pool adds is read with them, at
--- the version of the request (@xpub.lua@).
-entryTxs, entryOuts :: Keys -> ByteString -> K 'Sorted
-entryTxs k i = entryKey k (i <> ":txs")
-entryOuts k i = entryKey k (i <> ":outs")
-
--- | What the entry of a cached key keeps for each of its outputs in the
--- chain, by the output: the amount, the address and the script, so that a
--- list of unspent outputs needs no other read.
-entryOval :: Keys -> ByteString -> K 'Hash
-entryOval k i = entryKey k (i <> ":oval")
-
--- | The numbers of the entry of a cached key. Among them is its version,
--- which each change of its part of the chain sets anew: a request that
--- read the entry at an older version reads it again.
-entryMeta :: Keys -> ByteString -> K 'Counts
-entryMeta k i = entryKey k (i <> ":meta")
-
--- | The version that a move of the tip gives the entries that it changed,
--- from the count of the moves before it: 2^61 and the count, which no
--- other move has.
---
--- A version says one thing: that the entry is not what a request read
--- before. Readers compare it and never order it (@xpub.lua@), so it need
--- only differ from every other version of the entry. The versions of a
--- build are random numbers from 2^62
--- ('Haskoin.Store.Fleet.XPub.Decide.changeStamp'), and no move is one of
--- those.
---
--- The versions came from a counter in Redis that every change read and
--- raised. So every build of an entry depended on a key that every other
--- build wrote, and of the builds that ran at once all but one were
--- refused and made again. A build of a large key, which is written in
--- many steps, lost a step five times running and was given up.
-moveStamp :: Integer -> Integer
-moveStamp count = 2 ^ (61 :: Int) + count
-
--- | A key of an entry of the cache, by what follows the start of the
--- entries in its name.
-entryKey :: Keys -> ByteString -> K kind
-entryKey k rest = inArea (cacheArea k.prefix) ("e:" <> rest)
 
 num :: (Show a) => a -> ByteString
 num = C.pack . show
@@ -258,41 +187,6 @@ num = C.pack . show
 -- store serves the same events in the same order.
 emit :: (Monad m) => Keys -> ByteString -> ByteString -> Atomic m ()
 emit k kind what = xadd k.events 10000 [("k", kind), ("h", what)]
-
--- | Whether a store has the floor: it began a move of the tip
--- ('Haskoin.Store.Fleet.XPub.Decide.begin'), and said in the last ten
--- seconds that it is at it ('Haskoin.Store.Fleet.XPub.Decide.beat').
---
--- A move of the tip is one decision that reads what tens of thousands of
--- questions say, over seconds, and is carried out only if every answer
--- still holds. Entries of the cache of extended public keys are built
--- several times a second by every store, and each build changes some of
--- those answers: left to themselves, builds would have every move
--- refused, and the tip would never move. So the builders give way while a
--- store has the floor ("Haskoin.Store.Fleet.XPub.Decide"), and are tried
--- again. The keeper's own writes to the pool need no floor: it makes them
--- one after the other, never during its move.
---
--- The floor is the store's for as long as it says so, and not for ten
--- seconds from when it took it: the move over a block of Bitcoin was
--- decided in more than ten seconds on a server, lost the floor before it
--- was carried out, and was refused at every turn. What the store says is
--- written to a key of its own, which the move does not read, so that
--- saying it changes no answer of the move.
---
--- Giving way for no reason costs a moment, and the clock can only do
--- that: a move that looks under way and has just gone quiet. A move that
--- has gone quiet at the clock of this decision has still gone quiet when
--- the decision is carried out, if its store said nothing since, which the
--- script checks.
-floorHeld :: (Monad m) => Keys -> Atomic m Bool
-floorHeld k =
-  get k.moving >>= \case
-    Nothing -> return False
-    Just _ -> do
-      now <- clock
-      said <- getNumber k.beat
-      return (now - said <= 10000)
 
 -------------------------------------------------------------------------------
 -- The keeper
@@ -710,24 +604,21 @@ keeperBlock k keeper given bsize = do
   newest <- listToMaybe . pieces bsize . fromMaybe "" <$> hget k.recent me
   return (if running then newest else Nothing)
 
--- | Move the tip, and the pool and the cache of extended public keys with
--- it, in one step: the commit of a move.
+-- | Move the tip, and the pool with it, in one step: the commit of a move.
 --
 -- Only the keeper moves the tip: given are first its tenure, which the
 -- decision checks in the step of its writes ('fenced', and 'NotKeeping'
 -- otherwise), then the tip that it saw or nothing, the block to move to,
 -- the time in milliseconds or nothing for the clock of Redis, the size of
 -- a block in bytes, what the store knows of the way, the blocks that the
--- tip moves through, oldest first, and the token of the move of the cache
--- that the store began, or none.
+-- tip moves through, oldest first.
 --
 -- The tip moves only to the keeper's own newest block: the first of its
 -- last report, while its lease runs (@docs\/one-fleet.md@). A store that
 -- has not imported the block by then holds its requests until it has
 -- ('Haskoin.Store.Fleet.Member.memberAwaitTip'). It says 'Raced' when the tip is not the one that the
--- keeper saw, when the keeper's lease ran out, when the block is not its
--- newest, and when the move of the cache is not the one that the keeper
--- began; and it has changed nothing then.
+-- keeper saw, when the keeper's lease ran out, and when the block is not its
+-- newest; and it has changed nothing then.
 --
 -- With one store alone moving the tip, two moves never race. 'Raced' is
 -- what a keeper sees when its view of the tip is stale, or when its own
@@ -754,9 +645,8 @@ advance ::
   Int ->
   How ->
   [ByteString] ->
-  ByteString ->
   Atomic m Moved
-advance k keeper saw target given bsize how path token = do
+advance k keeper saw target given bsize how path = do
   keeps <- fenced k keeper
   if keeps then moving else return NotKeeping
   where
@@ -772,46 +662,17 @@ advance k keeper saw target given bsize how path token = do
               if chosen /= Just target
                 then return Raced
                 else do
-                  count <- getNumber k.moves
-                  let before = num count <> "@" <> at
-                      after = num (count + 1) <> "@" <> target
                   case how of
-                    NotKnowing -> emptied count at after
-                    TooLong -> emptied count at after
-                    Changing written -> floored (changed count False written before after)
-                    Reorganising written -> floored (changed count True written before after)
-    -- A move over blocks is for the store that began the move of the
-    -- cache.
-    floored go = do
-      current <- get k.moving
-      let other = maybe False (/= token) current
-      if other || (isNothing current && not (B.null token))
-        then return Raced
-        else go
-    -- the cache of extended public keys at the new place of the tip: its
-    -- entries gone if the pool is, or the way abandons blocks, or if it
-    -- was not at the place before;
-    -- and otherwise every entry that the move marked with a new version
-    settle count emptying before after = do
-      place <- get k.xtip
-      if emptying || maybe False (/= before) place
-        then wipe (cacheArea k.prefix)
-        else do
-          ids <- Set.toList <$> smembers k.marked
-          unless (null ids) $ do
-            forM_ ids $ \i -> do
-              there <- exists (entryMeta k i)
-              when there (hsetNumber (entryMeta k i) "ver" (moveStamp count))
-          del k.marked
-          del k.moving
-          del k.beat
-      set k.xtip after
+                    NotKnowing -> emptied at
+                    TooLong -> emptied at
+                    Changing written -> changed False written
+                    Reorganising written -> changed True written
     -- the pool starts again, and a counter tells the stores to fill it
     -- again; the first tip of a fleet empties nothing. The counter of
     -- versions goes on, and the floor rises to it: a request that took a
     -- version before reads nothing of a pool that is gone, and is
     -- answered again.
-    emptied count at after = do
+    emptied at = do
       mapM_ del k.held
       incrBy k.ver 1
       -- a counter that counts has a word, as the writes of the pool give
@@ -824,14 +685,13 @@ advance k keeper saw target given bsize how path token = do
       setNumber k.floor v
       set k.tips (num v)
       unless (B.null at) (incrBy k.restarts 1)
-      settle count True "" after
       set k.tip target
       incrBy k.moves 1
       emit k "b" target
       return (MovedTo target)
-    changed count restart written before after = do
+    changed restart written = do
       ver <- getNumber k.ver
-      if ver /= written.version then return Raced else publish written >> moved count restart before after
+      if ver /= written.version then return Raced else publish written >> moved restart
     -- what the keeper wrote ahead becomes what readers read, and the
     -- floor rises to where the oldest of the last 'readableTips' tips
     -- began: what died below it may go
@@ -845,8 +705,7 @@ advance k keeper saw target given bsize how path token = do
     readNumber w = case C.readInteger w of
       Just (x, "") -> Just x
       _ -> Nothing
-    moved count restart before after = do
-      settle count restart before after
+    moved restart = do
       set k.tip target
       incrBy k.moves 1
       -- a way that abandons blocks took out of the pool what spent from

@@ -27,8 +27,8 @@
 --   which transactions they confirmed and which outputs they spent, and,
 --   across a reorganisation, which transactions of the abandoned blocks
 --   they did not confirm. Across more blocks than a store goes through
---   ('farthest'), it moves the tip and starts the pool and the cache
---   again, which the keeper then fills again (@noteRestarts@).
+--   ('farthest'), it moves the tip and starts the pool again, which the
+--   keeper then fills again (@noteRestarts@).
 --
 -- * __It puts transactions in the shared pool__ ('memberPut') when the
 --   mirror of the node's mempool says ("Haskoin.Store.Mirror.Run"), with
@@ -39,14 +39,10 @@
 --   ('answeringWith', 'redisPool'), and holds a request until it has a view of
 --   the tip ('memberAwaitTip').
 --
--- * __It keeps the fleet's cache of extended public keys__
---   ("Haskoin.Store.Fleet.XPub"): it answers the queries about a key from
---   it when the cache has the key ('fleetSession'), builds the entries
---   that requests missed ('memberCacheLoop'), with the lookahead of each
---   ('Haskoin.Store.Fleet.XPub.lookahead'), and brings the cache to the new
---   block in the same commit as the pool when it moves the tip
---   ('moveTip'). A move over a reorganisation empties the cache instead,
---   which the requests fill again.
+-- * __It answers about extended public keys__ ('fleetQuery'): the balances
+--   of a key are its chain layer in Redis ("Haskoin.Store.XPub.Layer")
+--   with the pool on top, made by this store when Redis has no layer of
+--   this block for the key.
 --
 -- = Why the member does not withdraw transactions
 --
@@ -82,11 +78,10 @@ module Haskoin.Store.Fleet.Member
     redisPool,
     poolRecords,
 
-    -- * The cache of extended public keys
+    -- * Extended public keys
     CacheMetrics (..),
-    IndexerMetrics (..),
-    memberCacheLoop,
-    fleetSession,
+    fleetQuery,
+    forgetXPub,
 
     -- * The parts of a tick
     memberTurn,
@@ -113,17 +108,13 @@ module Haskoin.Store.Fleet.Member
 where
 
 import Control.Applicative ((<|>))
-import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
   ( STM,
     TVar,
     atomically,
-    check,
     modifyTVar',
     newTVarIO,
-    orElse,
     readTVar,
     readTVarIO,
     registerDelay,
@@ -131,7 +122,7 @@ import Control.Concurrent.STM
     stateTVar,
     writeTVar,
   )
-import Control.Exception (Exception, fromException, handle, throwIO, try)
+import Control.Exception (handle, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.Bifunctor (first)
 import Data.Bits (complement)
@@ -152,7 +143,6 @@ import Data.Serialize (Serialize, decode, encode, putWord64be, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
-import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as R
 import GHC.Clock (getMonotonicTimeNSec)
@@ -176,12 +166,11 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
-import Haskoin.Store.Common (Limits (..), StoreRead (..), childKey, deriveAddresses, deriveFunction, loopForever, scanXPubBals)
+import Haskoin.Store.Common (StoreRead (..), childKey, deriveAddresses, deriveFunction, scanXPubBals)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
     BlockRef (..),
-    Except (..),
     Prev (..),
     Spender (..),
     TxData (..),
@@ -193,7 +182,7 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (From, PoolReads (..), pageStart, pooledRead)
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..), pooledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withSnapshotReader)
 import Haskoin.Store.Database.Types (TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
@@ -205,36 +194,13 @@ import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import Haskoin.Store.Fleet.Redis
-import Haskoin.Store.Fleet.XPub
 import Haskoin.Store.Log (LogLevel (..))
-import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
-import Haskoin.Store.XPub.Indexer
-  ( Indexer,
-    Runner (..),
-    Settings (..),
-    Unservable (..),
-    indexerStats,
-    newIndexer,
-    prefetch,
-    requestWithin,
-    runIndexer,
-  )
-import Haskoin.Store.XPub.Indexer qualified as I
-import Haskoin.Store.XPub.Layer (Layer (..), decodeLayer, layerGet, layerId, layerOf, layerPut, layered)
-import Haskoin.Store.XPub.Lock (Lock (..), defaultLockConfig, redisLock)
-import Haskoin.Store.XPub.Service (Backend (..), Session (..), XPubs (..))
-import System.IO (fixIO)
+import Haskoin.Store.XPub.Layer (Layer (..), decodeLayer, layerDrop, layerGet, layerId, layerOf, layerPut, layered)
 import System.Metrics.StatsD
   ( StatCounter,
-    StatGauge,
-    StatTiming,
     Stats,
-    addTiming,
     incrementCounter,
     newStatCounter,
-    newStatGauge,
-    newStatTiming,
-    setGauge,
   )
 import System.Random (randomIO)
 
@@ -252,24 +218,16 @@ data MemberConfig = MemberConfig
     -- stores find a block in common sooner when they import several at
     -- once; each view keeps the files that it reads from being deleted.
     depth :: !Int,
-    -- | how many extended public keys the fleet's cache of them may hold
-    -- ("Haskoin.Store.Fleet.XPub"), evicted by GreedyDual: at least 1, as
-    -- the cache cannot be turned off
+    -- | how many extended public keys the fleet's cache of them may keep
+    -- ("Haskoin.Store.XPub.Layer"), the cheapest to make evicted first:
+    -- 0 keeps none
     cacheMax :: !Int,
-    -- | how many bytes of Redis the entries of that cache may take between
-    -- them, as "Haskoin.Store.Fleet.XPub.Decide".@entryBytes@ estimates
-    -- them: at least one megabyte, as the cache cannot be unbounded either
-    cacheBytes :: !Integer,
-    -- | the settings of the indexer of xpubs: its threads, and how long a
-    -- request waits for an xpub ("Haskoin.Store.XPub.Indexer")
-    indexer :: !Settings,
     -- | StatsD client, to report what the cache of extended public keys
     -- does, as t'CacheMetrics' lists, and, from the keeper's mirror, the
     -- timing of the pool after a block ("Haskoin.Store.Mirror.Run")
     stats :: !(Maybe Stats),
-    -- | where to say what a log should have: that the cache was emptied
-    -- and why, as information, and each entry built and each move of the
-    -- cache, for debugging
+    -- | where to say what a log should have: the moves of the tip and why
+    -- one did not happen
     note :: !(LogLevel -> Text -> IO ()),
     -- | what the store's node says of a block, if it has it: its height
     -- and the work of the chain up to it (@chainwork@ of
@@ -290,26 +248,7 @@ data CacheMetrics = CacheMetrics
     -- | requests about a key that the database answered: the cache did
     -- not have the key, had it with other addresses, or was not at the
     -- fleet tip (@fleet.cache.misses@)
-    misses :: !StatCounter,
-    -- | entries that this store built or added addresses to
-    -- (@fleet.cache.builds@)
-    builds :: !StatCounter,
-    -- | builds that this store gave up, because the tip moved or another
-    -- store wrote the entry (@fleet.cache.abandoned@)
-    abandoned :: !StatCounter,
-    -- | entries that this store evicted, those of the lowest priority by
-    -- GreedyDual (@fleet.cache.evictions@)
-    evictions :: !StatCounter,
-    -- | times that this store emptied the cache (@fleet.cache.emptied@)
-    emptied :: !StatCounter,
-    -- | milliseconds to build an entry (@fleet.cache.build@)
-    buildTime :: !StatTiming,
-    -- | entries in the cache, one for each extended public key, whichever
-    -- store built them (@fleet.cache.xpubs@)
-    xpubs :: !StatGauge,
-    -- | addresses that those entries have between them
-    -- (@fleet.cache.addresses@)
-    addresses :: !StatGauge
+    misses :: !StatCounter
   }
 
 -- | Register the metrics of the cache.
@@ -317,57 +256,9 @@ newCacheMetrics :: Stats -> IO CacheMetrics
 newCacheMetrics s = do
   hits <- c "hits"
   misses <- c "misses"
-  builds <- c "builds"
-  abandoned <- c "abandoned"
-  evictions <- c "evictions"
-  emptied <- c "emptied"
-  buildTime <- newStatTiming s "fleet.cache.build" 10
-  xpubs <- newStatGauge s "fleet.cache.xpubs" 0
-  addresses <- newStatGauge s "fleet.cache.addresses" 0
   return CacheMetrics {..}
   where
     c x = newStatCounter s ("fleet.cache." <> x) 10
-
--- | StatsD metrics of the indexer of xpubs of this store, under
--- @fleet.indexer@. The gauges are what it holds when the member reports;
--- each counter is raised by what it counted since the last report
--- (@indexerGauges@).
-data IndexerMetrics = IndexerMetrics
-  { -- | jobs in the queue (@fleet.indexer.queued@)
-    queued :: !StatGauge,
-    -- | jobs running (@fleet.indexer.running@)
-    running :: !StatGauge,
-    -- | requests waiting for a job (@fleet.indexer.waiting@)
-    waiting :: !StatGauge,
-    -- | the median time of the latest jobs, in milliseconds
-    -- (@fleet.indexer.median@)
-    median :: !StatGauge,
-    -- | requests refused, by why (@fleet.indexer.refused.*@), and jobs
-    -- that threw (@fleet.indexer.errors@), each with what it counts
-    tallies :: ![(I.Counts -> Int, StatCounter)]
-  }
-
--- | Register the metrics of the indexer.
-newIndexerMetrics :: Stats -> IO IndexerMetrics
-newIndexerMetrics s = do
-  queued <- g "queued"
-  running <- g "running"
-  waiting <- g "waiting"
-  median <- g "median"
-  tallies <- mapM counter named
-  return IndexerMetrics {..}
-  where
-    g x = newStatGauge s ("fleet.indexer." <> x) 0
-    counter (name, count) = (count,) <$> newStatCounter s ("fleet.indexer." <> name) 1
-    named =
-      [ ("refused.other_store", (.refused.otherStore)),
-        ("refused.queue_full", (.refused.queueFull)),
-        ("refused.beyond_horizon", (.refused.beyondHorizon)),
-        ("refused.too_long", (.refused.tooLong)),
-        ("refused.waited_out", (.refused.waitedOut)),
-        ("refused.not_in_sync", (.refused.notInSync)),
-        ("errors", (.errors))
-      ]
 
 -- | Add to a counter of the cache, if metrics are reported.
 tally :: Member -> (CacheMetrics -> StatCounter) -> Int -> IO ()
@@ -420,29 +311,8 @@ data Member = Member
     -- | how many requests wait for the store to import the block of the
     -- fleet tip ('memberAwaitTip', 'memberAwaiting')
     awaiting :: !(TVar Int),
-    -- | the indexer that builds the entries of the xpubs that requests
-    -- miss, one store of the fleet for each, holding its dibs in Redis
-    indexer :: !(Indexer XPubSpec),
-    lock :: !(Lock XPubSpec),
-    -- | for each xpub that requests wait for, how many builds Redis
-    -- announced while they waited and how many wait (@awaitBuilt@). A key
-    -- is there only while a request waits for it, so the map holds no more
-    -- keys than there are waiting requests
-    built :: !(TVar (HashMap ByteString (Int, Int))),
-    -- | the ends of moves of the tip, and the takings out of their marks,
-    -- that Redis announced ("Haskoin.Store.Fleet.Redis", @Cleared@): what a
-    -- build that a move held back, and a read of an entry that a move
-    -- writes, wait for
-    cleared :: !Cleared,
-    -- | the door to the cache, for the web server
-    door :: !XPubs,
     -- | the metrics of the cache, if the configuration has a StatsD client
     metrics :: !(Maybe CacheMetrics),
-    -- | the metrics of the indexer, if the configuration has a StatsD client
-    indexMetrics :: !(Maybe IndexerMetrics),
-    -- | what the indexer had counted at the last report to StatsD
-    -- (@indexerGauges@)
-    indexReported :: !(IORef I.Counts),
     -- | the count of restarts of the pool at the last turn (@noteRestarts@)
     restarts :: !(TVar (Maybe Integer)),
     -- | how many times this store found the pool emptied, because the
@@ -529,38 +399,12 @@ newMember config redis db = do
   standing <- newTVarIO Nothing
   awaiting <- newTVarIO 0
   metrics <- mapM newCacheMetrics config.stats
-  indexMetrics <- mapM newIndexerMetrics config.stats
-  indexReported <- newIORef (I.Counts 0 0 0 0 0 (I.Refusals 0 0 0 0 0 0) 0 0)
-  built <- newTVarIO HashMap.empty
-  cleared <- newCleared
   restarts <- newTVarIO Nothing
   refills <- newTVarIO 0
   refused <- newTVarIO 0
   started <- newTVarIO Nothing
   parents <- newIORef (0, HashMap.empty)
-  lock <- redisLock (defaultLockConfig (config.prefix <> "fleet:") config.name) redis xpubId
-  fixIO $ \m -> do
-    -- a build that Redis refused, as a full one refuses its writes, is
-    -- said: the indexer only counts a job that fails. A build that said
-    -- why it failed ('buildFor') is not said twice
-    let failed x e
-          | Just (NotBuilt _) <- fromException e = return ()
-          | Just (Unservable _) <- fromException e = return ()
-          | otherwise = config.note LevelWarn ("The xpub " <> decodeUtf8 (xpubId x) <> " was not built: " <> shown e)
-        runner = Runner {index = buildFor m, ready = isJust <$> readTVarIO m.tip, failed}
-    indexer <- newIndexer config.indexer lock runner
-    let door =
-          XPubs
-            { backend =
-                Backend
-                  { ask = \x w -> requestWithin indexer w x,
-                    await = awaitBuilt m,
-                    eta = \x -> fmap fst <$> lock.holder x,
-                    delete = \x -> True <$ cacheDrop redis (fleetKeys config.prefix 32) x
-                  },
-              patience = config.indexer.wait
-            }
-    return Member {keys = fleetKeys config.prefix 32, ..}
+  return Member {keys = fleetKeys config.prefix 32, ..}
 
 -- | Take a view of the database for its best block. The block store calls
 -- this right after it imports or reverts a block, and when it starts,
@@ -669,8 +513,6 @@ memberTick m = do
     noteRestarts m
     atomically (writeTVar m.tip (fromMaybe Nothing tip))
   prune m
-  cacheGauges m
-  indexerGauges m
   where
     decoded = either (const Nothing) Just . decode
 
@@ -863,30 +705,12 @@ keeperTarget :: Member -> IO (Maybe ByteString)
 keeperTarget m = fmap encode . listToMaybe <$> readTVarIO m.reported
 
 -- | Move the fleet tip to the keeper's block ('keeperTarget'), if it is
--- another one, with what the blocks in between did to the pool and to the
--- cache of extended public keys, in one commit, as the keeper of the pool
--- under this tenure: only the keeper moves the tip. Says whether it moved.
---
--- The move begins under a token ('cacheBegin'), which has builds wait;
--- what the blocks did at the addresses that entries have is written in
--- pieces ('tipMoves',
--- 'cachePieces'); then 'fleetCommitTelling' moves the pool, the tip and the cache
--- together. A move that is refused is aborted, and the entries that it
--- wrote are dropped ('cacheAbort').
---
--- From the beginning of a move to its end the store says every two
--- seconds that it is at it ('cacheBeat'), which keeps the floor: whatever
--- else writes to the pool or to the cache gives way meanwhile
--- ('Haskoin.Store.Fleet.Pool.Decide.floorHeld'). The move of a full block
--- takes seconds to decide, and more than ten on a slow machine. When the
--- floor lasted ten seconds from the last piece, such a move lost it before
--- it was carried out, and the tip of a server stayed where it was while
--- its database went on. A move that is not over in ten minutes has gone
--- wrong: the store stops saying so then, and the floor is free ten
--- seconds later, as it is ten seconds after a store that stopped.
+-- another one, with what the blocks in between did to the pool, in one
+-- commit ('fleetCommitTelling'), as the keeper of the pool under this
+-- tenure: only the keeper moves the tip. Says whether it moved.
 --
 -- When the keeper cannot say what the blocks did, the pool is emptied, and
--- the cache with it, and the keeper's mirror fills it again: no other
+-- the keeper's mirror fills it again: no other
 -- store moves the tip, so none would say it instead. So it is when the way
 -- is too long: v'TooFar'.
 --
@@ -900,34 +724,17 @@ moveTip :: Member -> Tenure -> IO Bool
 moveTip m tenure = do
   seen <- fleetTip m.redis m.keys
   keeperTarget m >>= \case
-    Just target | Just target /= seen -> do
-      token <- C.pack . show <$> (randomIO :: IO Word64)
-      cacheBegin m.redis m.keys token (fromMaybe "" seen) >>= \case
-        Moving -> do
-          m.config.note LevelDebug "Fleet tip not moved: another store is moving it"
-          return False
-        BeginRaced -> return False
-        Begun -> withAsync (beats token (300 :: Int)) (\_ -> moveWith seen token target)
+    Just target | Just target /= seen -> moveWith seen target
     Just _ -> return False
     Nothing -> do
       m.config.note LevelDebug "Fleet tip not moved: this store reported no block"
       return False
   where
-    -- the store says that it is at its move, so many times at most, and
-    -- stops when the move is no longer its own
-    beats token n = when (n > 0) $ do
-      threadDelay 2000000
-      still <- cacheBeat m.redis m.keys token
-      when still (beats token (n - 1))
-    -- the move under a token of the cache: what the blocks did at the
-    -- addresses of the entries is written in pieces, and the commit moves
-    -- the pool, the tip and the cache together
-    moveWith seen token target = do
+    moveWith seen target = do
       began <- getMonotonicTimeNSec
       collected <- collector
       tried <- newIORef []
       cleaned <- newIORef 0
-      cacheAt <- newIORef Nothing
       way <- case (traverse decode seen, decode target) of
         (Right from, Right to) -> wayBetween m.db from to
         _ -> return NoWay
@@ -936,56 +743,37 @@ moveTip m tenure = do
             Way b -> Just b
             _ -> Nothing
           path = maybe [] (map encode . (.path)) between
-      -- what the blocks did at the addresses of the entries, read at the
-      -- new tip: without a view of it, this store does not move the tip
-      written <- case (way, decode target) of
-        -- a way that abandons blocks empties the cache, and what those
-        -- blocks did at its addresses is not read
-        (Way b, _) | b.reorganised -> return True
-        (Way b, Right to) ->
-          withViewAt m.views to (\r -> tipMoves m.redis m.keys r b.added) >>= \case
-            Just moves -> do
-              getMonotonicTimeNSec >>= writeIORef cacheAt . Just
-              cachePieces m.redis m.keys token (fromMaybe "" seen) moves
-            Nothing -> return False
-        (Way _, _) -> return False
-        -- the store's chain moved since its report: not this turn
-        (Unsettled, _) -> return False
-        _ -> return True
-      pieced <- getMonotonicTimeNSec
       moved <-
-        if not written
-          then return Raced
-          else case way of
-            TooFar -> do
-              m.config.note LevelWarn $
-                "The fleet tip is more than "
-                  <> shown farthest
-                  <> " blocks from "
-                  <> blockName target
-                  <> ": starting the shared mempool again there"
-              fleetRestart m.redis m.keys Nothing tenure seen target
-            _ -> do
-              (moved', removed) <-
-                fleetCommitTelling
-                  (\a -> modifyIORef' tried (a :))
-                  m.redis
-                  m.keys
-                  32
-                  Nothing
-                  tenure
-                  seen
-                  target
-                  ((.pool) <$> between)
-                  path
-                  token
-              writeIORef cleaned removed
-              return moved'
+        case way of
+          -- the store's chain moved since its report: not this turn
+          Unsettled -> return Raced
+          TooFar -> do
+            m.config.note LevelWarn $
+              "The fleet tip is more than "
+                <> shown farthest
+                <> " blocks from "
+                <> blockName target
+                <> ": starting the shared mempool again there"
+            fleetRestart m.redis m.keys Nothing tenure seen target
+          _ -> do
+            (moved', removed) <-
+              fleetCommitTelling
+                (\a -> modifyIORef' tried (a :))
+                m.redis
+                m.keys
+                32
+                Nothing
+                tenure
+                seen
+                target
+                ((.pool) <$> between)
+                path
+            writeIORef cleaned removed
+            return moved'
       ended <- getMonotonicTimeNSec
       removed <- readIORef cleaned
       attempts <- reverse <$> readIORef tried
       collecting <- collector
-      readAt <- fromMaybe pieced <$> readIORef cacheAt
       let ms a b = shown ((b - a) `div` 1000000)
           millis n = shown (n `div` 1000000)
           took = ms began ended <> " ms"
@@ -996,14 +784,13 @@ moveTip m tenure = do
             qs -> ", refused for the answer to " <> T.pack (show (last qs))
           -- Where the time went. Transactions wait for as long as a move
           -- takes, and what would shorten it depends on which part is
-          -- long: reading the blocks from the database, the cache, the
+          -- long: reading the blocks from the database, the
           -- decision, which is gone through once for each time that Redis
           -- is asked, or Redis.
           parts =
             T.intercalate ", " $
               [ "over " <> shown (maybe 0 (length . (.pool.confirmed)) between) <> " transactions",
                 "the blocks read in " <> ms began found <> " ms",
-                "the cache read in " <> ms found readAt <> " and written in " <> ms readAt pieced <> " ms",
                 "the pool cleaned of " <> shown removed <> " transactions"
               ]
                 <> [ mconcat
@@ -1081,11 +868,9 @@ moveTip m tenure = do
                   m.config.note LevelInfo . mconcat $
                     [ "The fleet tip moved to ",
                       blockName target,
-                      " over a reorganisation: what spent from the abandoned blocks left the shared mempool, ",
-                      "and the cache of xpubs starts again there"
+                      " over a reorganisation: what spent from the abandoned blocks left the shared mempool"
                     ]
-              | otherwise -> return ()
-            _ -> wasEmptied m target "the shared mempool started again"
+            _ -> return ()
           -- transactions wait for as long as a move takes, so one that
           -- they notice is said, with where its time went. It was said
           -- from five seconds: the move over a full block then came
@@ -1116,7 +901,7 @@ moveTip m tenure = do
               ")",
               refusal
             ]
-          False <$ cacheAbort m.redis m.keys token
+          return False
     -- what the collector has done so far, if the store keeps count
     -- (@+RTS -T@)
     collector =
@@ -1128,12 +913,9 @@ moveTip m tenure = do
 data Between = Between
   { -- | what they did to the pool
     pool :: !PoolChange,
-    -- | the transactions of the blocks of the main chain from where it
-    -- left the way to the first tip, up to the second, in their order
-    added :: ![TxData],
     -- | whether blocks of the way to the first tip were abandoned: what
     -- spends from their transactions leaves the pool then, unless the new
-    -- blocks confirm it, and the cache starts again; the mirror reads the
+    -- blocks confirm it; the mirror reads the
     -- node's mempool again, and puts back what the node took back
     reorganised :: !Bool,
     -- | those blocks of the main chain, oldest first, the second tip last:
@@ -1207,7 +989,7 @@ wayBetween db from to = withSnapshotReader db $ \r -> do
       new <- concat <$> mapM (confirmedBy r) (reverse added)
       let pool = changeOfWay [t | bd <- abandoned, t <- bd.txs] (map (.tx) new)
       let path = map (headerHash . (.header)) (reverse added)
-      return (Way Between {pool, added = new, reorganised = not (null abandoned), path})
+      return (Way Between {pool, reorganised = not (null abandoned), path})
     confirmedBy :: DatabaseReader -> BlockData -> IO [TxData]
     confirmedBy = blockTxDataOrKeys
 
@@ -1275,7 +1057,7 @@ poolTx net td =
   where
     h = txHash td.tx
     -- never 0, which in an entry is the chain's layer
-    -- ("Haskoin.Store.Fleet.XPub".'score')
+    -- ("Haskoin.Store.XPub.Layer")
     time = case td.block of
       MemRef t -> max 1 t
       BlockRef {} -> max 1 td.timestamp
@@ -1482,14 +1264,6 @@ memberPoolBody m h =
         [(td, _)] -> td
         _ -> Nothing
 
--- | What a build that did not put its entry in the cache throws, with why:
--- the job of the indexer fails, and the requests that wait for it are told
--- so ('buildFor').
-newtype NotBuilt = NotBuilt String
-  deriving (Show)
-
-instance Exception NotBuilt
-
 -- | Wait until the store has a view of a block that a request found to be
 -- the fleet tip, as it has once it imported the block: the keeper moved
 -- the tip there before this store imported it. That happens at every
@@ -1547,7 +1321,7 @@ memberTip m = fleetTip m.redis m.keys
 --
 -- The block need not be the tip any more: it can be the one that the
 -- member read at its last turn, which saves a request the round trip of
--- asking first. The first read of the pool or of the cache checks it, in
+-- asking first. The first read of the pool checks it, in
 -- the step that pins the version of the pool, and throws v'TipMoved' if
 -- the tip is another one. The action is also given a check to run when it
 -- has what it needs: it asks Redis for the tip if no such read has, and
@@ -1560,14 +1334,13 @@ memberTip m = fleetTip m.redis m.keys
 -- is not taken without asking: a request that began just after a move
 -- could then be answered at the tip before it.
 answeringAt :: Member -> ByteString -> (DatabaseReader -> PoolReads -> IO () -> IO a) -> IO (Maybe a)
-answeringAt m tip action = answeringWith m tip (\_ r pool _ confirm -> action r pool confirm)
+answeringAt m tip action = answeringWith m tip (\_ r pool confirm -> action r pool confirm)
 
 -- | 'answeringAt', for an action that reads Redis by other ways than the
 -- pool too: it is also given the state that it answers from, which those
--- reads take ('Haskoin.Store.Fleet.XPub.cachedEntry'), and what to run
--- after each such read that found the tip where it should be.
+-- reads take ('fleetQuery').
 answeringWith ::
-  Member -> ByteString -> (Pin -> DatabaseReader -> PoolReads -> IO () -> IO () -> IO a) -> IO (Maybe a)
+  Member -> ByteString -> (Pin -> DatabaseReader -> PoolReads -> IO () -> IO a) -> IO (Maybe a)
 answeringWith m tip action = case decode tip of
   Left _ -> return Nothing
   Right block -> withViewAt m.views block $ \r -> do
@@ -1581,26 +1354,25 @@ answeringWith m tip action = case decode tip of
               if now == Just tip then writeIORef checked True else throwIO TipMoved
         found = writeIORef checked True
     pin <- newPin tip
-    action pin r (redisPool m.db.net m.redis m.keys pin found) found confirm
+    action pin r (redisPool m.db.net m.redis m.keys pin found) confirm
 
 -------------------------------------------------------------------------------
--- The cache of extended public keys
+-- Extended public keys
 -------------------------------------------------------------------------------
 
--- | The reads about xpubs for one request, at the state that it answers
--- from, with its view and the pool. Every read is answered at once, by
--- this store: none waits for another store or for a job.
+-- | The queries of a request at the state that it answers from, with its
+-- view and the pool: those of 'pooledRead', with the reads about xpubs
+-- answered at once, by this store, whatever the cache holds. None waits
+-- for another store or for a job.
 --
 -- * __The balances of a key__ are its chain layer with the pool on top
---   ('xpubBalances'), read once in a request and kept for its other reads.
+--   ('xpubBalances'), read once in a request and kept for its other reads
+--   of the key: the balances that a caller gives to a read of its
+--   transactions or its unspent outputs are those, so they are not used.
 -- * __Its transactions and unspent outputs__ are read from the view of the
 --   database with the pool on top, at the used addresses of the balances.
--- * __Its count of transactions__ is the sum of those of its addresses,
---   which their balances hold. A transaction that touches several
---   addresses of the key counts once for each: the store does not walk the
---   history of a key to count it.
-fleetSession :: Member -> Pin -> DatabaseReader -> PoolReads -> IO () -> IO Session
-fleetSession m pin r pool _ = do
+fleetQuery :: Member -> Pin -> DatabaseReader -> PoolReads -> IO StoreRead
+fleetQuery m pin r pool = do
   seen <- newIORef HashMap.empty
   let plain = pooledRead r pool
       balancesOf x =
@@ -1611,28 +1383,25 @@ fleetSession m pin r pool _ = do
             modifyIORef' seen (HashMap.insert x bs)
             return bs
   return
-    Session
-      { reads =
-          XPubReads
-            { balances = fmap Just . balancesOf,
-              had = fmap (Just . any (\b -> b.balance.txs > 0)) . balancesOf,
-              transactions = \x limits -> balancesOf x >>= \bs -> Just <$> plain.xPubTxs x bs limits,
-              unspents = \x limits -> balancesOf x >>= \bs -> Just <$> plain.xPubUnspents x bs limits,
-              count = fmap (Just . fromIntegral . sum . map (.balance.txs)) . balancesOf,
-              bodies = return . map (const Nothing),
-              wallet = return
-            },
-        settle = return ()
+    plain
+      { xPubBals = balancesOf,
+        xPubTxs = \x _ limits -> balancesOf x >>= \bs -> plain.xPubTxs x bs limits,
+        xPubUnspents = \x _ limits -> balancesOf x >>= \bs -> plain.xPubUnspents x bs limits
       }
+
+-- | Take an extended public key out of the cache, if it is there: whether
+-- it was.
+forgetXPub :: Member -> XPubSpec -> IO Bool
+forgetXPub m x = layerDrop m.redis m.keys.prefix (layerId x)
 
 -- | The balances of the addresses of an xpub at the state that a request
 -- answers from: its chain layer ("Haskoin.Store.XPub.Layer") with the
 -- pool on top.
 --
 -- The layer comes from the cache if it has that of this block and these
--- gaps. If not, this store makes it, from the addresses of the entry that
+-- gaps. If not, this store makes it, from the addresses of the layer that
 -- is there (one of another block), or deriving them, and offers it to the
--- cache. A key whose layer cannot be an entry ('layerOf') is scanned in
+-- cache. A key whose layer cannot be one ('layerOf') is scanned in
 -- the database with the pool, and not cached.
 xpubBalances :: Member -> Pin -> DatabaseReader -> PoolReads -> XPubSpec -> IO [XPubBal]
 xpubBalances m pin r pool x = do
@@ -1661,7 +1430,7 @@ xpubBalances m pin r pool x = do
     name = layerId x
     plain = pooledRead r pool
     over l = layered pool.summaries plain.getBalances l (from 0 l.external) (from 1 l.change)
-    -- the addresses of a chain: those that an entry has, which need no
+    -- the addresses of a chain: those that a layer has, which need no
     -- deriving, and the rest
     after c known = zip [0 ..] (map (.address) known) <> from c known
     from :: Word32 -> [Balance] -> [(Word32, Address)]
@@ -1669,201 +1438,12 @@ xpubBalances m pin r pool x = do
       maybe [] (\k -> deriveAddresses (deriveFunction r.net x.deriv) k (fromIntegral (length known))) $
         childKey x.key c
 
--- | The time in milliseconds, by which a build is timed.
-milliseconds :: IO Word64
-milliseconds = round . (* 1000) <$> getPOSIXTime
-
--- | Run the indexer of the fleet's cache of xpubs, and hear the builds that
--- Redis announces, and the ends of moves (@Cleared@ of
--- "Haskoin.Store.Fleet.Redis"), for as long as the store runs. The indexer is apart from
--- the turns of the member because an entry of a wallet with a long history
--- takes seconds to read, and a member that does not report for that long
--- loses its lease.
-memberCacheLoop :: Member -> IO a
-memberCacheLoop m = withAsync hear $ \a -> do
-  link a
-  emptied <- cacheSized m.redis m.keys
-  when emptied . m.config.note LevelInfo $
-    "The cache of xpubs was built by an older version, whose entries have no size: it starts again"
-  runIndexer m.indexer
-  loopForever (return ())
-  where
-    -- The subscription waits without end between announcements, and ends
-    -- with its connection, as the read of the events does
-    -- ('fleetEventsAfter' says how a Redis that is gone ends it). Its end
-    -- ends the store: Redis is a hard dependency, and is not waited for.
-    hear = do
-      ctl <-
-        R.newPubSubController
-          [ (m.config.prefix <> "fleet:built", heard),
-            (clearedChannel m.keys, \_ -> atomically (heardCleared m.cleared))
-          ]
-          []
-      R.pubSubForever m.redis ctl (return ())
-      fail "The subscription to the announcements of Redis ended"
-    -- only a key that a request waits for is counted
-    heard i = atomically (modifyTVar' m.built (HashMap.adjust (\(n, w) -> (n + 1, w)) i))
-
--- | Wait at most so many microseconds for Redis to announce a build of the
--- entry of a key; whether it did. The request counts itself among those
--- that wait for the key while it waits, and the last to go takes the key
--- out of the map ('built'), so that the map never grows past the requests
--- that wait.
-awaitBuilt :: Member -> XPubSpec -> Int -> IO Bool
-awaitBuilt m x us = bracket enter leave $ \n0 -> do
-  timer <- registerDelay (max 1 us)
-  atomically $
-    (count >>= check . (> n0) >> return True)
-      `orElse` (readTVar timer >>= check >> return False)
-  where
-    k = xpubId x
-    count = maybe 0 fst . HashMap.lookup k <$> readTVar m.built
-    enter = atomically $ do
-      n0 <- count
-      modifyTVar' m.built (HashMap.insertWith (\_ (n, w) -> (n, w + 1)) k (n0, 1))
-      return n0
-    leave _ =
-      atomically . modifyTVar' m.built $
-        HashMap.update (\(n, w) -> if w <= 1 then Nothing else Just (n, w - 1)) k
-
--- | Why this store does not serve an xpub whose wallet would take more
--- than its whole cache, in words for the client: the same whether a build
--- found it or the record of an earlier refusal ('fleetSession').
-unservedWhy :: Member -> Text
-unservedWhy m =
-  T.unwords
-    [ "This server does not serve this xpub: its wallet would take more than the",
-      shown (m.config.cacheBytes `div` 1048576),
-      "MB that the cache of xpubs of this server may hold (--redis-max-xpub-mb).",
-      "Asking again will not change that."
-    ]
-
--- | Build the entry of a key at the fleet tip, the job of the indexer, and
--- announce it; then evict past the size of the cache. It passes on to the
--- build the callback that tells the indexer how large the job is
--- ('cacheBuild').
---
--- A build waits while a move of the tip is under way (v'Busy'), and is
--- then made at the new tip, which it reads from Redis: the member's own
--- may be a turn old. It waits for the end of the move to be announced
--- ('Haskoin.Store.Fleet.Redis.awaitCleared'), for five seconds in all at
--- most ('busyWait'), and tries once more at the end of them; the count of
--- announcements is read before each try, so one that comes between the
--- try and the wait ends the wait at once.
-buildFor :: Member -> (Int -> IO ()) -> XPubSpec -> IO ()
-buildFor m tell spec = do
-  now <- milliseconds
-  deadline <- (+ busyWait) <$> microseconds
-  building deadline >>= \case
-    Nothing -> return ()
-    Just built -> do
-      let name = decodeUtf8 (xpubId spec)
-          -- announced only once it is in the cache: a request woken by the
-          -- announcement reads the entry, and one woken for a build that was
-          -- abandoned found nothing and answered 503
-          announce = void (R.runRedis m.redis (R.publish (m.config.prefix <> "fleet:built") (xpubId spec)))
-      took <- subtract now <$> milliseconds
-      case built of
-        Just (Built n) -> do
-          announce
-          when (n > 0) $ do
-            tally m (.builds) 1
-            forM_ m.metrics (\x -> addTiming x.buildTime (fromIntegral took))
-            m.config.note LevelDebug $
-              "Cached xpub " <> name <> ": " <> shown n <> " addresses added in " <> shown took <> " ms"
-            gone <- cacheEvict m.redis m.keys m.config.cacheMax m.config.cacheBytes
-            when (gone > 0) $ tally m (.evictions) gone
-        -- not built: the job fails, and the requests that wait for it are
-        -- told so, where they were told that it was done
-        Just Abandoned -> tally m (.abandoned) 1 >> throwIO (NotBuilt "abandoned at a move of the tip")
-        -- no eviction could make room for it, now or later: its requests
-        -- are told that this server does not serve it, and why
-        Just (TooLarge bytes) -> do
-          m.config.note LevelWarn . T.unwords $
-            [ "The xpub",
-              name,
-              "is not cached: its entry would take more than the whole cache may (--redis-max-xpub-mb),",
-              "and what it lacked alone about",
-              shown (bytes `div` 1048576),
-              "MB"
-            ]
-          throwIO (Unservable (unservedWhy m))
-        Just other -> throwIO (NotBuilt (show other))
-        Nothing -> return ()
-  where
-    building deadline = go deadline (3 :: Int)
-    -- a build abandoned at a move of the tip is tried three times more
-    go deadline abandons = do
-      heard <- clearedCount m.cleared
-      memberTip m >>= \case
-        Nothing -> return Nothing
-        Just tip -> do
-          built <-
-            handle (\TipMoved -> return (Just Abandoned)) $
-              answeringAt m tip (\r pool _ -> cacheBuild m.redis m.keys m.config.cacheBytes tip r pool tell spec)
-          left <- subtract <$> microseconds <*> pure deadline
-          case built of
-            Just Busy | left > 0 -> awaitCleared m.cleared heard left >> go deadline abandons
-            Just Abandoned | abandons > 0 -> go deadline (abandons - 1)
-            _ -> return (Just built)
-
--- | Microseconds that a build waits in all while a move of the tip holds it
--- back ('buildFor'): five seconds, as long as it tried for before an
--- announcement woke it.
-busyWait :: Int
-busyWait = 5000000
-
--- | Microseconds of the monotonic clock.
-microseconds :: IO Int
-microseconds = (`div` 1000) . fromIntegral <$> getMonotonicTimeNSec
-
--- | Count and say that this store emptied the cache, at a block and for a
--- reason. It is information and not a warning: nothing is wrong with what
--- the fleet answers, and entries are built again on demand. It happens
--- only when the pool starts again: the way is too long, abandons blocks,
--- or is not known to a store alone.
-wasEmptied :: Member -> ByteString -> Text -> IO ()
-wasEmptied m block why = do
-  tally m (.emptied) 1
-  m.config.note LevelInfo ("Emptied the xpub cache at block " <> blockName block <> ": " <> why)
-
 -- | A block as a log names it.
 blockName :: ByteString -> Text
 blockName bytes = either (const "?") blockHashToHex (decode bytes :: Either String BlockHash)
 
 shown :: (Show a) => a -> Text
 shown = T.pack . show
-
--- | Tell StatsD how large the cache of extended public keys is, at every
--- turn: it is one small read, and the numbers are the fleet's, the same
--- from every store. The cache cannot lag behind the tip: it moves with it
--- ('moveTip').
-cacheGauges :: Member -> IO ()
-cacheGauges m =
-  forM_ m.metrics $ \x -> do
-    (entries, held) <- cacheSize m.redis m.keys
-    setGauge x.xpubs entries
-    setGauge x.addresses held
-
--- | Tell StatsD what the indexer of xpubs of this store holds, at every
--- turn: the jobs queued and running, the requests that wait and the median
--- time of a job, as gauges; and, as counters, what it refused and the jobs
--- that threw since the last report, which the member keeps. These are
--- this store's own, not the fleet's. It reads memory only, and sets no
--- timer: the turn is the member's already.
-indexerGauges :: Member -> IO ()
-indexerGauges m =
-  forM_ m.indexMetrics $ \x -> do
-    st <- indexerStats m.indexer
-    setGauge x.queued st.queued
-    setGauge x.running st.running
-    setGauge x.waiting st.waiting
-    setGauge x.median (st.median `div` 1000)
-    before <- readIORef m.indexReported
-    writeIORef m.indexReported st.counts
-    forM_ x.tallies $ \(count, c) ->
-      let more = count st.counts - count before
-       in when (more > 0) (incrementCounter c more)
 
 -- | Transactions of the pool at the version of a pin, each as the pool
 -- keeps it, or 'Nothing' if the pool does not have it there, without

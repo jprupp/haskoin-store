@@ -76,8 +76,7 @@ data Moved
   | -- | the tip is the keeper's newest block already
     Stays
   | -- | the tip was not the one that the keeper saw, the block is not the
-    -- keeper's newest, its lease ran out, or the move of the cache is not
-    -- the keeper's: nothing changed
+    -- keeper's newest, or its lease ran out: nothing changed
     Raced
   | -- | the store that asked does not keep the pool: only the keeper moves
     -- the tip ("Haskoin.Store.Fleet.Lease"), and nothing changed
@@ -156,9 +155,8 @@ data PoolChange = PoolChange
     -- a transaction of the pool that spends one of them leaves, with all
     -- that spends it ("Haskoin.Store.Fleet.Pool.Write")
     spent :: ![ByteString],
-    -- | whether the way abandons blocks: the cache of extended public keys
-    -- starts again then, for what the abandoned blocks did at its
-    -- addresses is not read
+    -- | whether the way abandons blocks: what spends from their
+    -- transactions leaves the pool, unless the new blocks confirm it
     abandons :: !Bool
   }
   deriving (Eq, Show)

@@ -37,7 +37,6 @@ import Haskoin.Store
     defaultClocks,
     WebConfig (..),
     WebLimits (..),
-    defaultXPubConfig,
     laggingBlocks,
     runWebSocket,
     withStore,
@@ -125,7 +124,7 @@ data Config = Config
     debug :: !Bool,
     webLimits :: !WebLimits,
     redisURL :: !(Maybe String),
-    redisMaxXPubMB :: !Int,
+    redisMaxXPubs :: !Int,
     -- | where to send metrics, if anywhere: none are sent without it
     statsdHost :: !(Maybe String),
     statsdPort :: !Int,
@@ -195,8 +194,8 @@ defConfig = do
     getWebLimits
   redisURL <-
     lookupEnv "REDIS_URL"
-  redisMaxXPubMB <-
-    env "REDIS_MAX_XPUB_MB" 2048 readMaybe
+  redisMaxXPubs <-
+    env "REDIS_MAX_XPUBS" 10000 readMaybe
   statsdHost <-
     env "STATSD_HOST" Nothing (Just . Just)
   statsdPort <-
@@ -385,13 +384,13 @@ config c = do
                 "port 6379 of this machine; with none there, the store does not start"
               ]
           )
-  redisMaxXPubMB <-
+  redisMaxXPubs <-
     option auto $
-      metavar "MB"
-        <> long "redis-max-xpub-mb"
-        <> helpEnv "REDIS_MAX_XPUB_MB" "Memory of Redis that the xpub cache may take, in megabytes, at least 1"
+      metavar "COUNT"
+        <> long "redis-max-xpubs"
+        <> helpEnv "REDIS_MAX_XPUBS" "Most xpubs that the xpub cache keeps, 0 or more: with 0 it keeps none"
         <> showDefault
-        <> value c.redisMaxXPubMB
+        <> value c.redisMaxXPubs
   statsdHost <-
     fmap (maybe c.statsdHost Just) . optional . strOption $
       metavar "HOSTNAME"
@@ -546,10 +545,8 @@ main = handle startupError $ do
   when c.version $ do
     putStrLn haskoinStoreVersion
     exitSuccess
-  -- the cache of xpubs cannot be turned off: the memory that it may take
-  -- is all that is set
-  when (c.redisMaxXPubMB < 1) $
-    misconfigured "--redis-max-xpub-mb (or REDIS_MAX_XPUB_MB) must be at least 1"
+  when (c.redisMaxXPubs < 0) $
+    misconfigured "--redis-max-xpubs (or REDIS_MAX_XPUBS) must be 0 or more"
   case (c.tlsCert, c.tlsKey) of
     ("", "") -> return ()
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
@@ -586,9 +583,9 @@ main = handle startupError $ do
       | "OOM command not allowed" `isInfixOf` show e =
           Just . unwords $
             [ "Redis is full: it refused a write of the store, being at its maxmemory.",
-              "Raise its maxmemory, or lower --redis-max-xpub-mb (REDIS_MAX_XPUB_MB) so that the xpub cache",
-              "takes less of it. In an emergency, delete the keys hs3:<network>:fx:* and hs3:<network>:areas:fx:,",
-              "the xpub cache, which the stores build again. Redis said:",
+              "Raise its maxmemory, or lower --redis-max-xpubs (REDIS_MAX_XPUBS) so that the xpub cache",
+              "takes less of it. In an emergency, delete the keys xb:*, xbi, xbc and xbl under the prefix of the",
+              "fleet in Redis, the xpub cache, which the stores build again. Redis said:",
               show e
             ]
       | otherwise = Nothing
@@ -722,8 +719,7 @@ run cfg =
             net = started.network,
             redis = Just started.redis,
             gap = cfg.webLimits.xpubGap,
-            redisMaxXPubBytes = toInteger cfg.redisMaxXPubMB * 1048576,
-            xpubs = defaultXPubConfig,
+            redisMaxXPubs = cfg.redisMaxXPubs,
             follow = Just started.follow,
             clocks = defaultClocks,
             stats = stats,

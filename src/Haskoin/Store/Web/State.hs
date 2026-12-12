@@ -55,22 +55,14 @@ module Haskoin.Store.Web.State
     checkNamed,
     bestBlock,
     validateLimit,
-    Unindexed (..),
-    xpubQuery,
-    xpubHad,
-    askXPubs,
-    unindexedResponseOf,
-    unindexed,
     saturate,
   )
 where
 
 import Control.Concurrent (getNumCapabilities)
-import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.STM (TVar)
-import Control.Exception (Exception, throwIO)
-import Control.Monad (filterM, forM, forM_, join, when)
-import Data.Aeson qualified as A
+import Control.Exception (throwIO)
+import Control.Monad (filterM, forM_, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as Builder
@@ -82,7 +74,6 @@ import Data.Bytes.Serial (Serial (..))
 import Data.Default (Default (..))
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
-import Data.HashMap.Strict qualified as HashMap
 import Data.Int (Int64)
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
@@ -105,30 +96,24 @@ import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Log (Logger (..))
-import Haskoin.Store.Web.Admission (Admission, Aside (..), aside)
+import Haskoin.Store.Web.Admission (Admission)
 import Haskoin.Store.Web.Paging (pageLimit, pageOffset)
 import Haskoin.Store.Web.Pieces (pieced)
 import Haskoin.Store.Web.Pinned
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.WebCommon
 -- the endpoints of the API as values of warpy, and their server
-import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
-import Haskoin.Store.XPub.Service (Answer (..), XPubs, retryAfter, xpubAsk)
-import Haskoin.Store.XPub.Service qualified as Door
 import Haskoin.Transaction
 import Haskoin.Util
 import Network.HTTP.Types
   ( Status (..),
-    hContentType,
     status400,
     status404,
     status409,
     status413,
-    status429,
     status500,
     status503,
   )
-import Network.Wai (Response, responseLBS)
 import Network.Wreq.Session as Wreq (Session)
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
@@ -375,8 +360,8 @@ data WebMetrics = WebMetrics
     -- Errors
     serverErrors :: StatCounter,
     clientErrors :: StatCounter,
-    -- | requests answered again because an entry of a cache that they read
-    -- changed meanwhile (@web.reruns@, 'Haskoin.Store.Fleet.Member.fleetSession')
+    -- | requests answered again because the fleet tip moved meanwhile
+    -- (@web.reruns@)
     reruns :: StatCounter,
     -- Admission
     refused :: StatCounter,
@@ -642,8 +627,8 @@ pieceSize :: Int
 pieceSize = 100
 
 -- | Answer with 400 if the store cannot derive the addresses of an extended
--- public key, at depth 254 or 255 ('xPubDerivable'), before anything asks
--- the cache or the indexer for it. Every request that reads the balances
+-- public key, at depth 254 or 255 ('xPubDerivable'), before anything reads
+-- its balances. Every request that reads the balances
 -- of an xpub checks it: those of @\/xpub@ (@xPubBalsChecked@ of
 -- "Haskoin.Store.Web.XPubs"), those of Blockchain.info (@getXBals@ and
 -- @binfoBalances@ of "Haskoin.Store.Web.Binfo"), and the filters of
@@ -668,8 +653,7 @@ derivableOr400 st xs = either (raise st . UserError) return (xPubDerivable xs.ke
 -- empty answer. Networks without SegWit have one kind only, and no check.
 --
 -- It takes whether an address that a scan of the key reads has a
--- transaction: from its balances, or from 'xpubHad' for a page of its
--- lists, which reads no balances.
+-- transaction.
 checkDerive :: WebState -> Pinned -> XPubSpec -> Bool -> IO ()
 checkDerive st p xs had =
   when (net.segWit && not had) $ do
@@ -762,145 +746,6 @@ validateLimit wl full limitM = pageLimit most wl.defItemCount ((.get) <$> limitM
     most
       | full = wl.maxFullItemCount
       | otherwise = wl.maxItemCount
-
--- | Why a request about xpubs cannot be answered yet: the indexer refused
--- it, saying in how many microseconds to come back (429), or the job of
--- one of its xpubs failed (503). Thrown by the queries of 'xpubQuery', and
--- answered by @unindexedResponse@.
-data Unindexed
-  = NotYet !Int
-  | JobBroke
-  deriving (Eq, Show)
-
-instance Exception Unindexed
-
--- | The queries that the web server answers with: those of the database,
--- with the door to the fleet's cache of xpubs in front of the queries about
--- xpubs and of the bodies of transactions (@docs\/xpub-indexing.md@).
---
--- * __The balances of an xpub__ come from the cache. On a miss the indexer
---   is asked for the xpub ('xpubAsk'), and the request waits for it, up to
---   the wait of the indexer: once it is indexed, the cache answers;
---   refused, the request is, with 429 and @Retry-After@; if its job failed,
---   with 503. An xpub evicted before the request read it is asked for once
---   more, and then the request has 503.
--- * __Its transactions, outputs and count__ come from the cache too, of
---   the version of the balances, or of 'xpubHad' for a page, which reads
---   no balances. One that is not there, because the entry was evicted
---   since, has the request answered again: v'EntryMoved'.
--- * __Bodies of transactions__ come from Redis when it has them, and from
---   the database otherwise.
---
--- The database never answers a query about an xpub: every answer is of
--- one version of an entry. There is no
--- setting that turns the cache off. A store without Redis has no door
--- ('Nothing'), and answers 503 to every query about an xpub.
-xpubQuery :: Maybe XPubs -> Aside -> Door.Session -> StoreRead -> StoreRead
-xpubQuery gate out sess base =
-  (base :: StoreRead)
-    { getTxData = fmap listToMaybe' . txData . pure,
-      getManyTxData = txData,
-      xPubBals = balances,
-      xPubUnspents = \x _ l -> cached (r.unspents x l),
-      xPubTxs = \x _ l -> cached (r.transactions x l),
-      xPubTxCount = \x _ -> cached (r.count x)
-    }
-  where
-    r = sess.reads
-    cached :: IO (Maybe a) -> IO a
-    cached ask = ask >>= maybe (throwIO EntryMoved) return
-    balances = cacheOrAsk gate out r.balances
-    txData [] = return []
-    txData ths = do
-      fromCache <- r.bodies ths
-      let missing = [h | (h, Nothing) <- zip ths fromCache]
-      fromDB <- HashMap.fromList . zip missing <$> base.getManyTxData missing
-      -- deleted ones are left out, wherever they come from, and the wallets
-      -- that the request read say what their entries say of each
-      r.wallet . map notDeleted $
-        zipWith
-          (\h m -> maybe (fromMaybe Nothing (HashMap.lookup h fromDB)) Just m)
-          ths
-          fromCache
-
--- | A read of the cache about an xpub, with the indexer asked for it on a
--- miss as 'xpubQuery' says; once indexed, the cache, read at one version
--- as every read of the request ('Haskoin.Store.Fleet.Member.fleetSession').
--- An xpub evicted at once is asked for again.
-cacheOrAsk :: Maybe XPubs -> Aside -> (XPubSpec -> IO (Maybe a)) -> XPubSpec -> IO a
-cacheOrAsk gate out read' x = read' x >>= maybe (asked (2 :: Int)) return
-  where
-    asked tries = case gate of
-      Nothing -> throwIO JobBroke
-      Just xs -> do
-        a <- aside out (xpubAsk xs x)
-        unindexed [a]
-        read' x >>= \case
-          Just found -> return found
-          Nothing
-            | tries > 1 -> asked (tries - 1)
-            | otherwise -> throwIO JobBroke
-
--- | Whether an address of an xpub up to the gap has a transaction, from the
--- cache as 'xpubQuery' reads its balances, but without reading them: what
--- a page of its transactions or unspent outputs checks first, and the
--- page is then of the same version of the entry.
-xpubHad :: Maybe XPubs -> Aside -> XPubReads -> XPubSpec -> IO Bool
-xpubHad gate out r = cacheOrAsk gate out r.had
-
--- | Throw what the answers of the indexer about the xpubs of a request say,
--- if they do not all say that the cache has them now: that this server
--- does not serve one of them, as a limit of the server that asking again
--- does not lift (400, with the words of the indexer, as the other limits
--- of a request); else the latest @Retry-After@ of those refused (429); or
--- that a job failed (503).
-unindexed :: [Answer] -> IO ()
-unindexed answers
-  | why : _ <- [w | Unserved w <- answers] = throwIO (UserError (T.unpack why))
-  | not (null waits) = throwIO (NotYet (maximum waits))
-  | Failed `elem` answers = throwIO JobBroke
-  | otherwise = return ()
-  where
-    waits = [t | Refused _ t <- answers]
-
--- | The balances of some xpubs from the cache, with their misses all asked
--- for at once, concurrently, and read from the cache once indexed; with
--- 'Nothing' for a miss evicted at once, which the request reads through
--- its queries. If the indexer refused any, this throws, with the latest
--- @Retry-After@ of them (@unindexed@); a store without Redis throws that
--- the job failed (503).
-askXPubs :: Maybe XPubs -> Aside -> XPubReads -> [XPubSpec] -> IO [(XPubSpec, Maybe [XPubBal])]
-askXPubs gate out r specs = do
-  found <- forM specs $ \x -> (x,) <$> r.balances x
-  let misses = [x | (x, Nothing) <- found]
-  answers <- case (misses, gate) of
-    ([], _) -> return []
-    (_, Nothing) -> throwIO JobBroke
-    (_, Just xs) -> aside out (mapConcurrently (xpubAsk xs) misses)
-  unindexed answers
-  -- the misses that were indexed, read at one version, as every read of
-  -- the request
-  indexed <- HashMap.fromList <$> forM misses (\x -> (x,) <$> r.balances x)
-  return [(x, maybe (join (HashMap.lookup x indexed)) Just b) | (x, b) <- found]
-
--- | The response of @unindexedResponse@.
-unindexedResponseOf :: Unindexed -> Response
-unindexedResponseOf = \case
-  NotYet t ->
-    responseLBS
-      status429
-      [(hContentType, "application/json"), ("Retry-After", C.pack (show (retryAfter t)))]
-      "{\"error\":\"server-busy\"}"
-  JobBroke ->
-    responseLBS
-      status503
-      [(hContentType, "application/json"), ("Retry-After", "1")]
-      (A.encode ServerError)
-
--- | The only element of a list of one optional value.
-listToMaybe' :: [Maybe a] -> Maybe a
-listToMaybe' [x] = x
-listToMaybe' _ = Nothing
 
 -- | A natural number in a type with bounds: the largest of the type if the
 -- number is larger. A plain 'fromIntegral' would keep the low bits only, and

@@ -57,7 +57,6 @@ import Conduit
     dropC,
     dropWhileC,
     headC,
-    lengthC,
     lift,
     mapC,
     runConduit,
@@ -118,7 +117,6 @@ import Haskoin.Store.Exception (handleAny)
 import Haskoin.Store.Log (Logger (..), logError, logWarn)
 import Haskoin.Store.Web.Paging (countLimit)
 import Haskoin.Store.Web.State
-import Haskoin.Store.XPub.Service qualified as Door
 import Haskoin.Transaction
 import Haskoin.Util
 import Network.Wreq qualified as Wreq
@@ -320,7 +318,7 @@ getBinfoUnspents q numtxid height xbals xspecs addrs = do
     binfo u xp =
       let conf = case u.block of
             MemRef _ -> 0
-            -- the cache of xpubs and the view are both of the block of
+            -- the balances of xpubs and the view are both of the block of
             -- the request: an output above it is a fault of the store
             BlockRef h _
               | h > height ->
@@ -357,10 +355,7 @@ getBinfoUnspents q numtxid height xbals xspecs addrs = do
           g a = streamThings (h a) Nothing l .| mapC f
        in map g (HashSet.toList addrs)
 
--- | Balances of the used addresses of each xpub of a request: those that
--- the cache has, and those that it does not have once the indexer has read
--- them, all asked for at once ('askXPubs'). If any is refused, the request
--- is, with the latest @Retry-After@ of them.
+-- | Balances of the used addresses of each xpub of a request.
 getXBals ::
   WebState ->
   Pinned ->
@@ -368,8 +363,7 @@ getXBals ::
   IO (HashMap XPubSpec [XPubBal])
 getXBals st p xspecs = do
   mapM_ (derivableOr400 st) xspecs
-  found <- askXPubs p.door p.aside p.reading.reads (HashSet.toList xspecs)
-  bals <- forM found $ \(x, cached) -> (x,) <$> maybe (p.query.xPubBals x) return cached
+  bals <- forM (HashSet.toList xspecs) $ \x -> (x,) <$> p.query.xPubBals x
   return (HashMap.fromList [(x, filter (not . nullBalance . (.balance)) b) | (x, b) <- bals])
 
 -- | Balances of an xpub, or none if missing.
@@ -618,7 +612,7 @@ binfoMultiAddr st p r =
     offset <- fromIntegral <$> checkOffset st r.offset
     let n = binfoCount st r.count
     xbals <- getXBals st p xspecs
-    xtxns <- get_xpub_tx_count xbals xspecs
+    let xtxns = get_xpub_tx_count xbals xspecs
     let sxbals = only_show_xbals sxpubs xbals
         xabals = compute_xabals xbals
         addrs = addrs' `HashSet.difference` HashMap.keysSet xabals
@@ -700,13 +694,8 @@ binfoMultiAddr st p r =
     return multiaddr
   where
     get_xpub_tx_count xbals =
-      fmap HashMap.fromList
-        . mapM
-          ( \x ->
-              (x,)
-                . fromIntegral
-                <$> p.query.xPubTxCount x (xBals x xbals)
-          )
+      HashMap.fromList
+        . map (\x -> (x, fromIntegral (xPubTxCount (xBals x xbals))))
         . HashSet.toList
     get_best_block =
       p.query.getBestBlock >>= \case
@@ -812,12 +801,12 @@ binfoRawAddr st p r =
       -- n_tx is the sum of the counts of the xpub's addresses, not the
       -- number on this page: a transaction counts once for each of the
       -- xpub's addresses that it touches
-      ntx <- p.query.xPubTxCount xspec (xBals xspec xbals)
+      let ntx = xPubTxCount (xBals xspec xbals)
       let ra =
             BinfoRawAddr
               { address = BinfoXpub xpub,
                 balance = amnt,
-                ntx = fromIntegral ntx,
+                ntx = ntx,
                 utxo = summary.utxo,
                 received = summary.received,
                 sent = fromIntegral summary.received - fromIntegral amnt,
@@ -939,8 +928,7 @@ binfoBalances st p r =
     let net = st.net
     abals <- catMaybes <$> mapM (getabal net cashaddr) (HashSet.toList addrs)
     mapM_ (derivableOr400 st) xspecs
-    found <- askXPubs p.door p.aside p.reading.reads (HashSet.toList xspecs)
-    xbals <- mapM (getxbal net) found
+    xbals <- mapM (getxbal net) (HashSet.toList xspecs)
     return (HashMap.fromList (abals <> xbals))
   where
     shorten bal =
@@ -956,10 +944,10 @@ binfoBalances st p r =
           p.query.getBalance a >>= \case
             Nothing -> return $ Just (a', shorten (zeroBalance a))
             Just b -> return $ Just (a', shorten b)
-    getxbal net (xpub, cached) = do
-      xbals <- maybe (p.query.xPubBals xpub) return cached
-      ntx <- fromIntegral <$> p.query.xPubTxCount xpub xbals
-      let val = sum $ map (.balance.confirmed) xbals
+    getxbal net xpub = do
+      xbals <- p.query.xPubBals xpub
+      let ntx = xPubTxCount xbals
+          val = sum $ map (.balance.confirmed) xbals
           zro = sum $ map (.balance.unconfirmed) xbals
           exs = [x | x@XPubBal {path = 0 : _} <- xbals]
           final = val + zro

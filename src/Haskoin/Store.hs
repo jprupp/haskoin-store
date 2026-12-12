@@ -120,11 +120,6 @@ module Haskoin.Store
     module Haskoin.Store.Data,
     cachePrefix,
 
-    -- * Caches of extended public keys
-    XPubConfig (..),
-    defaultXPubConfig,
-    XPubs,
-
     -- * Store Reader
     StoreRead (..),
     chainRead,
@@ -148,4 +143,3 @@ import Haskoin.Store.Database.Types
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
 import Haskoin.Store.Web
-import Haskoin.Store.XPub.Service (XPubConfig (..), XPubs, defaultXPubConfig)

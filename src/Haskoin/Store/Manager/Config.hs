@@ -25,7 +25,6 @@ import Haskoin.Bitcoind.Endpoint (Endpoint)
 import Haskoin.Bitcoind.Rpc (RpcConfig)
 import Haskoin.Bitcoind.Zmq (Topic)
 import Haskoin.Store.Log (Logger)
-import Haskoin.Store.XPub.Service (XPubConfig)
 import System.Metrics.StatsD (Stats)
 
 -- | Configuration for a store ("Haskoin.Store.Manager").
@@ -41,14 +40,10 @@ data StoreConfig = StoreConfig
     redis :: !(Maybe String),
     -- | gap for extended public keys
     gap :: !Word32,
-    -- | most bytes of Redis that the entries of that cache take between
-    -- them, as "Haskoin.Store.Fleet.XPub.Decide".@entryBytes@ estimates
-    -- them, past which it evicts as past
-    -- 'Haskoin.Store.Manager.Fleet.maxCachedXPubs' entries
-    redisMaxXPubBytes :: !Integer,
-    -- | the indexers of xpubs ("Haskoin.Store.XPub.Service");
-    -- 'Haskoin.Store.XPub.Service.defaultXPubConfig' for one thread a core
-    xpubs :: !XPubConfig,
+    -- | most extended public keys that the fleet's cache of them keeps
+    -- ("Haskoin.Store.XPub.Layer"): 0 keeps none, and every key is made
+    -- for each request that asks about it
+    redisMaxXPubs :: !Int,
     -- | the node that the store follows, as its start found it or started
     -- it ("Haskoin.Store.Start"). 'Nothing' only for tests that build a
     -- store's parts without one: 'Haskoin.Store.withStore' refuses it

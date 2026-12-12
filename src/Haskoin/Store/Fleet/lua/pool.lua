@@ -1,6 +1,6 @@
 -- What every read of the shared mempool shares: the keys of the pool, and
--- the one rule of what a reader sees of it. Put before read.lua and
--- xpub.lua (Haskoin.Store.Fleet.Redis, Haskoin.Store.Fleet.XPub).
+-- the one rule of what a reader sees of it. Put before read.lua
+-- (Haskoin.Store.Fleet.Redis).
 -- Haskoin.Store.Fleet.Pool.Layout says how the pool lies in Redis and why.
 --
 -- A reader names a version of the pool, and sees each transaction whose

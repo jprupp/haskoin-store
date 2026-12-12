@@ -34,7 +34,7 @@
 --
 -- = Areas
 --
--- A key may be in an area ('inArea', 'cacheArea'): a set of
+-- A key may be in an area ('inArea'): a set of
 -- keys that 'wipe' deletes all at once, without a walk over the keys of
 -- the server ("Haskoin.Store.Fleet.Atomic", t'Area'). The area of a key is
 -- said where the key is named, and
@@ -61,7 +61,6 @@ module Haskoin.Store.Fleet.Atomic.Keys
     named,
     under,
     Area,
-    cacheArea,
     inArea,
     inAreaFamily,
     keyName,
@@ -128,7 +127,6 @@ import Haskoin.Store.Fleet.Atomic
     Op (..),
     Query (..),
     Score,
-    area,
     areaPrefix,
     clock,
     write,
@@ -165,12 +163,6 @@ data Family (kind :: Kind) = Family !ByteString !(Maybe Area)
 -- the field of a record of keys.
 named :: ByteString -> K kind
 named k = K k Nothing
-
--- | The keys of the cache of extended public keys, under a prefix: its
--- entries, its move and what it keeps beside them. The area of 'wipe' for
--- the cache.
-cacheArea :: ByteString -> Area
-cacheArea p = area (p <> "fx:") (p <> "areas:fx:")
 
 -- | A key of an area, by what follows the start of the area in its name.
 -- Its kind is that of the place that it is put in, as for 'named'.

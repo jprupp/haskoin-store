@@ -91,8 +91,6 @@ module Haskoin.Store.Fleet.Redis
     poolRead,
     poolIds,
     poolFolds,
-    markedWait,
-    micros,
     TipMoved (..),
 
     -- * The keeper
@@ -105,15 +103,6 @@ module Haskoin.Store.Fleet.Redis
     keeperSaid,
     keeperRestored,
 
-    -- * The end of a move
-    Cleared,
-    newCleared,
-    clearedChannel,
-    heardCleared,
-    announceCleared,
-    clearedCount,
-    awaitCleared,
-
     -- * Scripts
     Script,
     script,
@@ -122,7 +111,6 @@ module Haskoin.Store.Fleet.Redis
 where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
-import Control.Concurrent.STM (STM, TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (Exception, throwIO)
 import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
@@ -135,7 +123,6 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (Serialize, decode, encode)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
-import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin.Store.Fleet (Held (..), Time, ballotValue, nextBlock, nextValue, readBallot)
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transactTelling)
@@ -145,7 +132,6 @@ import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Fleet.Pool.Types
 import Haskoin.Store.Fleet.Pool.Write qualified as W
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
-import System.Timeout (timeout)
 
 -- | The keys of a fleet in Redis, and the size of its blocks in bytes.
 data FleetKeys = FleetKeys
@@ -166,7 +152,7 @@ data FleetKeys = FleetKeys
     size :: !Int
   }
 
--- | The keys of the fleet under a prefix, such as that of the cache of a
+-- | The keys of the fleet under a prefix, such as that of a
 -- network, for blocks of a size.
 fleetKeys :: ByteString -> Int -> FleetKeys
 fleetKeys prefix size =
@@ -204,9 +190,8 @@ poolWithdraw conn keys tsize t ts =
   fmap (\w -> [x | ("d", x) <- w.events])
     <$> W.writeAll conn (poolNames keys.prefix) tsize t W.noChange {W.withdraw = ts}
 
--- | Move the tip to a block and bring the pool and the cache of extended
--- public keys there, in one step: the commit of a move of the tip. Given
--- the tip that the caller saw, the block, which must be the keeper's own
+-- | Move the tip to a block and bring the pool there, in one step: the
+-- commit of a move of the tip. Given the tip that the caller saw, the block, which must be the keeper's own
 -- newest, and what the blocks in between did.
 --
 -- What the blocks take out of the pool is written first, ahead of the
@@ -228,16 +213,6 @@ poolWithdraw conn keys tsize t ts =
 -- first and the new tip last, for the events of the fleet ('FleetEvent'):
 -- with none given, the new tip is the one block told.
 --
--- The last is the token of the move of the cache that the store began
--- ('Haskoin.Store.Fleet.XPub.cacheBegin'), whose pieces marked the
--- entries that it wrote, or none. The cache is emptied here with the
--- pool, by a keeper that does not know the way, and alone, on a way that
--- abandons blocks ('abandons'). The pool, the tip and the cache change
--- together: every marked entry gets
--- a new version and the cache is at the new tip, in the same script. The
--- answer is 'Raced' if another move of the cache is under way, or if the
--- store's was aborted.
---
 -- The first argument is told of each time that the move was decided what
 -- that cost and, if it was not carried out, which question had another
 -- answer by then ('transactTelling'): what a store says of a tip that
@@ -253,13 +228,12 @@ fleetCommitTelling ::
   ByteString ->
   Maybe PoolChange ->
   [ByteString] ->
-  ByteString ->
   IO (Moved, Int)
-fleetCommitTelling tell conn keys tsize clock t seen target known path token = do
+fleetCommitTelling tell conn keys tsize clock t seen target known path = do
   moved <-
     ahead >>= \case
       Nothing -> return NotKeeping
-      Just how -> advance tell conn keys clock t seen target how (path, token)
+      Just how -> advance tell conn keys clock t seen target how path
   case moved of
     MovedTo _ -> (moved,) <$> W.cleanUp conn n t
     _ -> (moved, 0) <$ W.discardAhead conn n t
@@ -294,7 +268,7 @@ fleetCommitTelling tell conn keys tsize clock t seen target known path token = d
 -- of its node again.
 fleetRestart :: Connection -> FleetKeys -> Maybe Time -> Tenure -> Maybe ByteString -> ByteString -> IO Moved
 fleetRestart conn keys clock t seen target =
-  advance (\_ -> return ()) conn keys clock t seen target D.TooLong ([], "")
+  advance (\_ -> return ()) conn keys clock t seen target D.TooLong []
 
 -- | The keeper says how its mirror stands, under its tenure
 -- ('Haskoin.Store.Fleet.Pool.Decide.say'): whether it still keeps.
@@ -343,7 +317,7 @@ fleetRestarts :: Connection -> FleetKeys -> IO Integer
 fleetRestarts conn keys =
   maybe 0 (maybe 0 fst . C.readInteger) <$> run conn (R.get (keys.prefix <> "fleet:restarts"))
 
--- | A move of the tip with the pool and the cache, as one decision
+-- | A move of the tip with the pool, as one decision
 -- ('Haskoin.Store.Fleet.Pool.Decide.advance'), by the keeper. Another
 -- store that changes what the decision asked about, as by a report, makes
 -- it be decided again, three times at most: then the move is 'Raced', and
@@ -357,69 +331,13 @@ advance ::
   Maybe ByteString ->
   ByteString ->
   D.How ->
-  ([ByteString], ByteString) ->
+  [ByteString] ->
   IO Moved
-advance tell conn keys clock t seen target how (path, token) = do
-  moved <- fromMaybe Raced <$> transactTelling conn 3 tell decision
-  -- carried out or not, the move of this store is over, or never held the
-  -- floor ('announceCleared')
-  announceCleared conn keys
-  return moved
+advance tell conn keys clock t seen target how path =
+  fromMaybe Raced <$> transactTelling conn 3 tell decision
   where
     decision :: (Monad m) => Atomic m Moved
-    decision = D.advance (D.poolKeys keys.prefix) t seen target (fromIntegral <$> clock) keys.size how path token
-
--- | How many times a store heard that a move of the tip ended: what holds
--- back a build of the cache (@Busy@) and a read of an entry that a move
--- is writing (@marked@ of @xpub.lua@).
---
--- = Why an announcement
---
--- What ends either is a write to Redis by any store of the fleet, and
--- Redis says nothing of a write to whoever waits for it. A builder or a
--- reader polled every 25 or 5 ms instead, for up to five or two seconds.
--- Each store that ends a move (@advance@, which carries out a commit and
--- a start of the pool again, and 'Haskoin.Store.Fleet.XPub.cacheAbort')
--- publishes on 'clearedChannel'. It costs one @PUBLISH@ to the end of a
--- move, against two hundred tries of a build that each read the whole
--- xpub from the database. The member hears it on the connection on which
--- it hears builds ('heardCleared').
---
--- = What it does not promise
---
--- An announcement is not made when a move ends because its store stopped
--- (its floor is free ten seconds after its last beat). So whoever waits
--- for one waits for at most the time that it polled for before, and looks
--- again then: an announcement makes it look sooner, never later.
-newtype Cleared = Cleared (TVar Int)
-
--- | Nothing heard yet.
-newCleared :: IO Cleared
-newCleared = Cleared <$> newTVarIO 0
-
--- | The channel of Redis on which the end of a move is announced.
-clearedChannel :: FleetKeys -> ByteString
-clearedChannel keys = keys.prefix <> "fleet:cleared"
-
--- | An announcement was heard.
-heardCleared :: Cleared -> STM ()
-heardCleared (Cleared v) = modifyTVar' v (+ 1)
-
--- | Announce that a move ended.
-announceCleared :: Connection -> FleetKeys -> IO ()
-announceCleared conn keys = void (R.runRedis conn (R.publish (clearedChannel keys) ""))
-
--- | The announcements heard so far: read before the look that may find the
--- move under way, and given to 'awaitCleared' after it.
-clearedCount :: Cleared -> IO Int
-clearedCount (Cleared v) = readTVarIO v
-
--- | Wait, up to so many microseconds, for an announcement after the count
--- read before the look; whether one came. One that came between the look
--- and this wait is counted already, and ends it at once: none is lost.
-awaitCleared :: Cleared -> Int -> Int -> IO Bool
-awaitCleared (Cleared v) n us =
-  maybe False (const True) <$> timeout (max 0 us) (atomically (readTVar v >>= check . (> n)))
+    decision = D.advance (D.poolKeys keys.prefix) t seen target (fromIntegral <$> clock) keys.size how path
 
 -- | What a read of the pool throws when the fleet tip is no longer the
 -- block that the read answers from ('poolRead' gave 'Nothing').
@@ -588,17 +506,6 @@ poolFolds conn keys tsize p above kind fold f ks = do
     each _ _ = throwIO (userError "Not an answer of the folds of the pool")
     posting m = either (throwIO . userError) return (readPosting tsize m)
     readPosting = if kind == "c" then L.readCategoryPosting else L.readAddressPosting
-
--- | Microseconds that a read that meets an entry of the cache that a move
--- of the tip is writing waits for the move to be done: two seconds, as
--- long as a read polled for before an announcement woke it. A read that waits longer has its request
--- answered again, from the start.
-markedWait :: Int
-markedWait = 2000000
-
--- | Microseconds of the monotonic clock.
-micros :: IO Int
-micros = (`div` 1000) . fromIntegral <$> getMonotonicTimeNSec
 
 -- | Something that happened to the fleet, as every store of it tells its
 -- clients.

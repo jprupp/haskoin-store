@@ -83,9 +83,9 @@
 --   warpy-server, and returns the output of the endpoint in 'IO' (a long
 --   one as a t'Stream' of pages, read as it is written). The @Pinned@ is made for each request in one
 --   place (@withPinned@): the view of the database at the fleet tip, the
---   pool in Redis at the version that the request pins, and the fleet's
---   cache of xpubs at the same pin in front of the queries about them
---   ('xpubQuery'), so that everything a request reads is of one state
+--   pool in Redis at the version that the request pins, and the balances
+--   of an xpub read once for the request ('fleetQuery'), so that
+--   everything a request reads is of one state
 --   ("Haskoin.Store.Fleet.Member"). It is the only way a handler has to
 --   read: @WebState@ holds no database, no Redis, no fleet and no node,
 --   and the modules of the handlers import none of the modules that could
@@ -143,12 +143,6 @@ module Haskoin.Store.Web
     -- * Logging
     logIt,
     ailments,
-
-    -- * Xpubs
-    Unindexed (..),
-    xpubQuery,
-    askXPubs,
-    unindexedResponseOf,
   )
 where
 
@@ -223,13 +217,14 @@ import Haskoin.Store.Common hiding
     getTransactions,
   )
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Query.Pooled (chainRead, pooledRead)
+import Haskoin.Store.Database.Query.Pooled (chainRead)
 import Haskoin.Store.Exception (bracket, bracket_, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     TipMoved (..),
     answeringWith,
-    fleetSession,
+    fleetQuery,
+    forgetXPub,
     memberAwaitTip,
     memberEvents,
     memberPoolBody,
@@ -254,12 +249,11 @@ import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
 import Haskoin.Store.Web.Addresses
 import Haskoin.Store.Web.Admission
   ( Admission,
-    Aside (..),
     Load (..),
     Refusal (..),
     Report (..),
     Settings (..),
-    admittedAside,
+    admitted,
     loadNow,
     newAdmission,
     regulate,
@@ -276,9 +270,6 @@ import Haskoin.Store.Web.State
 import Haskoin.Store.Web.ToNode (sendNode)
 import Haskoin.Store.Web.Transactions
 import Haskoin.Store.Web.XPubs
-import Haskoin.Store.XPub (EntryMoved (..))
-import Haskoin.Store.XPub.Service (retryAfter)
-import Haskoin.Store.XPub.Service qualified as Door
 import Haskoin.Transaction
 import Haskoin.Util
 import NQE
@@ -302,7 +293,6 @@ import Network.Wai
     ResponseReceived,
     mapResponseHeaders,
     modifyResponse,
-    responseHeaders,
     responseLBS,
     responseStatus,
   )
@@ -523,7 +513,7 @@ withWebApplication config serve = do
           Light -> do
             handled <- newIORef False
             next (Ctx st Nothing (return ()) handled req)
-          Short -> scopedW (Aside id)
+          Short -> scopedW
           Long -> case (metrics, HashMap.lookup info.name capStats) of
             (Just w, Just m) -> do
               asked <- millis
@@ -531,16 +521,16 @@ withWebApplication config serve = do
                     incrementCounter m.refused 1
                     incrementCounter (refusedBy w why) 1
                     respond fullW
-              admittedAside admission refused $ \out -> do
+              admitted admission refused $ do
                 entered <- millis
                 addTiming m.waited (entered - asked)
                 addTiming w.capSojourn (entered - asked)
                 bracket_
                   (atomically (modifyTVar' m.inSlot (+ 1)))
                   (atomically (modifyTVar' m.inSlot (subtract 1)))
-                  (scopedW out)
+                  scopedW
                   `finally` (millis >>= \left -> addTiming m.held (left - entered))
-            _ -> admittedAside admission (const (respond fullW)) scopedW
+            _ -> admitted admission (const (respond fullW)) scopedW
         where
           -- the handler, timed until its answer is sent, for an answer in
           -- pieces, and counted among the streams of events for one
@@ -557,20 +547,19 @@ withWebApplication config serve = do
           -- the effect of a write is done once in the request, however
           -- many times it is answered: its t'Once' is made here, outside
           -- of the answers (t'Once')
-          scopedW out = case config.store.fleet of
+          scopedW = case config.store.fleet of
             Nothing -> behindW
-            Just member -> newOnce >>= \o -> sharedW member out o (3 :: Int) False
+            Just member -> newOnce >>= \o -> sharedW member o (3 :: Int) False
           -- as a member of a fleet: from the view at the fleet tip, with the
           -- pool that the fleet shares on top. The tip is taken to be the
           -- one that the member read at its last turn, which saves asking
-          -- Redis for it first: the first read of the pool or of the cache
-          -- checks it, and a request that reads neither asks Redis for it
+          -- Redis for it first: the first read of the pool checks it, and a
+          -- request that reads none asks Redis for it
           -- when its handler is done ('answeringAt'). So no request is
           -- answered at a tip older than the one that Redis had when it
           -- began. If it is not the tip any more, the request is
-          -- answered again, from the tip that Redis has; so is one that read
-          -- an entry of the cache of xpubs that changed or was evicted.
-          sharedW member out o tries fresh = do
+          -- answered again, from the tip that Redis has.
+          sharedW member o tries fresh = do
             known <- if fresh then return Nothing else fmap encode <$> readTVarIO member.tip
             asked <- case known of
               Just tip -> return (Just (Just tip))
@@ -589,24 +578,18 @@ withWebApplication config serve = do
                         Replay -> again
                         Abort -> throwIO e
                         GiveUp -> giveUp
-                try (try (withPinned config member tip out o inFleet)) >>= \case
-                  Left EntryMoved ->
-                    moved
-                      EntryMoved
-                      (forM_ metrics (\x -> incrementCounter x.reruns 1) >> sharedW member out o (tries - 1) False)
-                      (respond (W.errorResponse webErrors Api.WalletFailed))
-                  Right r -> case r of
-                    Right (Just sent) -> return sent
-                    Right Nothing
-                      | not fresh && tries > 0 -> sharedW member out o (tries - 1) True
-                      -- the tip is a block that the store has not imported
-                      -- yet: the request waits for it, and the others wait
-                      -- in line meanwhile ('memberAwaitTip')
-                      | otherwise ->
-                          memberAwaitTip member tip >>= \case
-                            True -> sharedW member out o tries True
-                            False -> behindW
-                    Left TipMoved -> moved TipMoved (sharedW member out o (tries - 1) True) behindW
+                try (withPinned config member tip o inFleet) >>= \case
+                  Right (Just sent) -> return sent
+                  Right Nothing
+                    | not fresh && tries > 0 -> sharedW member o (tries - 1) True
+                    -- the tip is a block that the store has not imported
+                    -- yet: the request waits for it, and the others wait
+                    -- in line meanwhile ('memberAwaitTip')
+                    | otherwise ->
+                        memberAwaitTip member tip >>= \case
+                          True -> sharedW member o tries True
+                          False -> behindW
+                  Left TipMoved -> moved TipMoved (sharedW member o (tries - 1) True) behindW
       fullW = W.errorResponse webErrors (Api.ServerBusy (Just 1))
       warpyApp =
         either (error . T.unpack . T.unlines) id $
@@ -961,10 +944,9 @@ serveEventsSocket ::
   PendingConnection ->
   IO ()
 serveEventsSocket config feeds s req open pending =
-  try open >>= \case
-    Left u -> turnBusy u
-    Right (Left e) -> turnAway pending e
-    Right (Right (start, watch)) -> do
+  (either Left id <$> try open) >>= \case
+    Left e -> turnAway pending e
+    Right (start, watch) -> do
       conn <- acceptRequest pending
       Warp.pauseTimeout req
       -- websockets only sees pongs while reading, which the
@@ -987,32 +969,12 @@ serveEventsSocket config feeds s req open pending =
       case read' of
         Nothing -> refuse c "Could not read the command"
         Just cmd ->
-          try (try (command net gap (watching config) watch cmd)) >>= \case
-            Right (Right (Right ())) -> hear c watch
-            Right (Right (Left why)) -> refuse c why
-            Right (Left (_ :: Except)) -> refuse c "Could not do the command"
-            Left u -> busy c u
+          try (command net gap (watching config) watch cmd) >>= \case
+            Right (Right ()) -> hear c watch
+            Right (Left why) -> refuse c why
+            Left (_ :: Except) -> refuse c "Could not do the command"
     -- 1008: the message is against what the server allows
     refuse c why = WebSockets.sendCloseCode c 1008 (T.pack why)
-    -- 1013: try again later, as 429 or 503 says to a request, for an xpub
-    -- that the indexer refused or could not read
-    busy c u = WebSockets.sendCloseCode c 1013 (T.pack ("Busy: try again in " <> show (secondsOf u) <> " s"))
-    secondsOf = \case
-      NotYet t -> retryAfter t
-      JobBroke -> 1
-    -- the 429 or 503 of @unindexedResponse@, before the websocket opens
-    turnBusy u =
-      let r = unindexedResponseOf u
-       in rejectRequestWith
-            pending
-            WebSockets.defaultRejectRequest
-              { WebSockets.rejectBody = case u of
-                  NotYet _ -> "{\"error\":\"server-busy\"}"
-                  JobBroke -> L.toStrict (A.encode ServerError),
-                WebSockets.rejectCode = statusCode (responseStatus r),
-                WebSockets.rejectMessage = statusMessage (responseStatus r),
-                WebSockets.rejectHeaders = responseHeaders r
-              }
     -- the events from a place in the log on, those that the client chose
     tell c watch from =
       atomically (readEvents feeds.eventLog from) >>= \case
@@ -1203,36 +1165,34 @@ data Cost
     Long
   deriving stock (Eq, Show)
 
--- | The balances of an xpub for the filters of @\/events@, which ask the
--- indexer for an xpub that the cache does not have, as every query does.
--- A filter is not made inside a request, so it reads the cache with a
--- pinned state of its own, at the fleet tip ('withPinned'), taken again if
--- the tip moves. A refusal turns the HTTP stream away with 429, as any
--- request, and the websocket with 1013, try again later; so does a store
--- that has no view of the fleet tip, or no Redis.
+-- | The balances of an xpub for the filters of @\/events@. A filter is not
+-- made inside a request, so it reads them with a pinned state of its own,
+-- at the fleet tip ('withPinned'), taken again if the tip moves. A store
+-- that has no view of the fleet tip, or no Redis, or whose tip keeps
+-- moving, fails the filter with a 'ServerError'.
 watching :: WebConfig -> XPubSpec -> IO [XPubBal]
 watching config x = go (3 :: Int)
   where
     go n = case config.store.fleet of
-      Nothing -> throwIO JobBroke
+      Nothing -> throwIO ServerError
       Just m ->
         memberTip m >>= \case
-          Nothing -> throwIO JobBroke
+          Nothing -> throwIO ServerError
           Just tip -> do
             o <- newOnce
-            try (withPinned config m tip (Aside id) o (\p _ -> p.query.xPubBals x <* p.reading.settle)) >>= \case
+            try (withPinned config m tip o (\p _ -> p.query.xPubBals x)) >>= \case
               Right (Just bals) -> return bals
               Right Nothing | n > 1 -> go (n - 1)
               Left TipMoved | n > 1 -> go (n - 1)
-              _ -> throwIO JobBroke
+              _ -> throwIO ServerError
 
 -- | Make the state that a request answers from, and answer it: the one
 -- place where a t'Pinned' is made.
 --
 -- It takes the fleet tip that the request took ('answeringWith'): the view
 -- of the store's database at that block, the pool at the version that the
--- first read of the pool pins, and the cache of extended keys at that pin
--- ('fleetSession'), with the indexer, the double-spend proofs and the
+-- first read of the pool pins, and the balances of extended keys read
+-- once ('fleetQuery'), with the double-spend proofs and the
 -- t'Once' of the request, which it keeps when it is answered again. The
 -- handler gets nothing else to read with: no database, no Redis, no
 -- member of the fleet ("Haskoin.Store.Web.Pinned"). 'Nothing' if the
@@ -1241,32 +1201,27 @@ watching config x = go (3 :: Int)
 -- The configuration may wrap the reads that it is made of ('wrapReads'):
 -- 'return' in a store, and in a test a wrapper that moves the state
 -- between two reads.
-withPinned :: WebConfig -> Member -> C.ByteString -> Aside -> Once -> (Pinned -> IO () -> IO a) -> IO (Maybe a)
-withPinned config m tip out o action = case decode tip of
+withPinned :: WebConfig -> Member -> C.ByteString -> Once -> (Pinned -> IO () -> IO a) -> IO (Maybe a)
+withPinned config m tip o action = case decode tip of
   Left _ -> return Nothing
   Right block ->
-    answeringWith m tip $ \pin r pool found confirm -> do
-      sess <- fleetSession m pin r pool found
+    answeringWith m tip $ \pin r pool confirm -> do
       given <-
         config.wrapReads
           Reads
             { pool,
-              session = sess,
               proofs =
                 ProofReads
                   { ids = memberProofIds m,
                     proof = fmap (fmap proofValue) . memberProof m
                   }
             }
-      let plain = pooledRead r given.pool
+      query <- fleetQuery m pin r given.pool
       action
         Pinned
           { block,
-            query = xpubQuery (Just m.door) out given.session plain,
-            direct = plain,
-            reading = given.session,
-            door = Just m.door,
-            aside = out,
+            query,
+            forget = forgetXPub m,
             proofs = given.proofs,
             effect = o
           }
@@ -1336,8 +1291,7 @@ untilBodyEnds respond = \case
         atomically (readTVar state >>= check . (== BodyEnded))
 
 -- | What a request does when a read found that the state it answers from
--- moved: the fleet tip (@TipMoved@), or an entry of the cache of xpubs
--- (@EntryMoved@).
+-- moved: the fleet tip (@TipMoved@).
 data AfterMove
   = -- | answer it again from the start, from the new state
     Replay
@@ -1389,8 +1343,7 @@ data Ctx = Ctx
   }
 
 -- | The errors of the API ('Api.storeErrors'), with those of the handlers
--- of the store beside 'Except': a wallet that is not in the cache yet or
--- whose reading failed ('Unindexed'). A tip that moved under a request is thrown on, to
+-- of the store beside 'Except'. A tip that moved under a request is thrown on, to
 -- 'W.around', which answers the request again.
 webErrors :: Warpy.Errors Api.ApiError
 webErrors =
@@ -1404,15 +1357,12 @@ webErrors =
 caughtError :: SomeException -> Maybe Api.ApiError
 caughtError e
   | Just x <- fromException e = Just (Api.ApiExcept x)
-  | Just (NotYet t) <- fromException e = Just (Api.ServerBusy (Just (fromIntegral (retryAfter t))))
-  | Just JobBroke <- fromException e = Just Api.WalletFailed
   | otherwise = Nothing
 
 -- | Whether an exception says that the tip moved under a request, which is
 -- then answered again (@sharedW@ of @withWebApplication@).
 movedError :: SomeException -> Bool
-movedError e =
-  isJust (fromException e :: Maybe TipMoved) || isJust (fromException e :: Maybe EntryMoved)
+movedError e = isJust (fromException e :: Maybe TipMoved)
 
 -- | Count the errors that the routes of warpy answer, as the router of the
 -- store counted them: a 429 is refused, another 4xx a client error, a 5xx
@@ -1430,13 +1380,12 @@ counted (Just m) app req respond = app req $ \res -> do
   respond res
 
 -- | Run the handler of a route of warpy as the router of the store ran its
--- handlers: the reads
--- settled after it, an error of the store thrown on to be answered, any
+-- handlers: an error of the store thrown on to be answered, any
 -- other logged with the request and answered as a 'ServerError'; and once
 -- it has answered, the tip confirmed and the request marked as answered.
 guardW :: Ctx -> IO a -> IO a
 guardW ctx act =
-  tryAny (act <* mapM_ (\p -> p.reading.settle) ctx.pinned) >>= \case
+  tryAny act >>= \case
     Right x -> answered >> return x
     Left e
       | movedError e -> throwIO e
@@ -1491,8 +1440,7 @@ withAction a r = r {W.action = a}
 --
 -- * __a read__ (@short@, @long@, @streamed@, @listed@): it answers from its
 --   t'Pinned', and is answered again from the start, from a new one, when
---   a read finds the tip moved or an entry of the cache of xpubs changed
---   (@computed@: a read that reads nothing, a sum of its input);
+--   a read finds the tip moved (@computed@: a read that reads nothing, a sum of its input);
 -- * __a write__ (@write@: @POST \/transactions@, @DELETE \/xpub@): it may
 --   read the view for its check, and does its effect once in the request
 --   (t'Once'), however many times the request is answered;

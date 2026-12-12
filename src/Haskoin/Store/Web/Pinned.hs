@@ -12,7 +12,7 @@
 --
 -- A store answers a request from the fleet tip: its view of its database
 -- at that block, the shared pool in Redis at the version published with
--- that tip, and the cache of extended keys at the same version
+-- that tip, and the balances of extended keys at the same block
 -- (@docs\/one-fleet.md@, "One state for a request"). An answer that read
 -- one thing of that state and another of the store as it is now would mix
 -- two moments, and differ from store to store: heights from the node,
@@ -49,10 +49,7 @@ import Data.Text (Text)
 import Data.Typeable (Typeable)
 import Haskoin (BlockHash, blockHashToHex)
 import Haskoin.Store.Common (StoreRead (..))
-import Haskoin.Store.Data (BlockData)
-import Haskoin.Store.Web.Admission (Aside)
-import Haskoin.Store.XPub.Service (XPubs)
-import Haskoin.Store.XPub.Service qualified as Door
+import Haskoin.Store.Data (BlockData, XPubSpec)
 
 -- | The state that one request answers from, and the ways it has to do
 -- what it does once.
@@ -61,21 +58,12 @@ data Pinned = Pinned
     -- database is at this block
     block :: !BlockHash,
     -- | the queries of the request: its view of the database, with the
-    -- pool at the version of its pin on top, and the cache of extended
-    -- keys in front ('Haskoin.Store.Web.State.xpubQuery')
+    -- pool at the version of its pin on top, and the balances of its
+    -- extended public keys read once ('Haskoin.Store.Fleet.Member.fleetQuery')
     query :: !StoreRead,
-    -- | the same queries without the cache of extended keys
-    direct :: !StoreRead,
-    -- | the reads of the cache of extended keys at the pin, each key of one
-    -- version of its entry, and the check that ends them
-    reading :: !Door.Session,
-    -- | the indexer of extended keys, to ask for a key that the cache does
-    -- not have, or to delete one: what it builds is read through
-    -- 'reading', at the pin. 'Nothing' for a store without a fleet
-    door :: !(Maybe XPubs),
-    -- | how the request steps aside from its slot while it waits for the
-    -- indexer ("Haskoin.Store.Web.Admission")
-    aside :: !Aside,
+    -- | take an extended public key out of the cache of them, if it is
+    -- there: whether it was
+    forget :: !(XPubSpec -> IO Bool),
     -- | the double-spend proofs of the pool
     proofs :: !ProofReads,
     -- | the effect of a write, done once in the request however many times
@@ -112,8 +100,8 @@ requestBlock p =
 -- | The side effect of a write, done at most once in a request, however
 -- many times the request is answered.
 --
--- A request whose read found the fleet tip moved, or an entry of the
--- cache of xpubs changed, is answered again from the start
+-- A request whose read found the fleet tip moved is answered again from
+-- the start
 -- (@sharedW@ of "Haskoin.Store.Web"). That is right for a read, which
 -- reads the same state again, and wrong for a write, whose effect is not
 -- in any state: a transaction given to the node twice. So a route that
