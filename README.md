@@ -1809,7 +1809,7 @@ compacted.
 
 ### Measurements for moving the fleet tip
 
-`haskoin-store-bench decide [TXS [POOL [INPUTS [OUTPUTS [RIVALS [WATCHED]]]]]]`
+`haskoin-store-bench decide [TXS [POOL [INPUTS [OUTPUTS [RIVALS]]]]]`
 (`bench/Decide.hs`) times what the move of the fleet tip over a block
 costs to decide, without Redis: transactions that are offered wait for as
 long as a move takes (`docs/concurrency.md`, "The floor"). It fills the
@@ -1825,8 +1825,7 @@ which a store does not have in its memory: the move then takes nearly
 three times as long, and most of what is timed is the collector. With
 RIVALS, the block
 is also in conflict with so many transactions of the pool, which leave
-with what spends from them. With WATCHED, so many transactions in a
-hundred have their addresses watched by a cached extended public key.
+with what spends from them.
 
 It times the move twice: taking everything out of the pool in one step,
 as a move that undoes a block does, and marking what leaves, as every

@@ -208,7 +208,6 @@ storeConfig net dir redis blocks mock logger cache buffer =
       gap = 32,
       initGap = 20,
       redisMaxXPubs = 10000,
-      xpubs = defaultXPubConfig,
       blockWindow = 64,
       mempoolTimeout = 14,
       peerTimeout = 60,
