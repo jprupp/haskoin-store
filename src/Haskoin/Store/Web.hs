@@ -104,7 +104,6 @@ import Conduit
     dropC,
     dropWhileC,
     headC,
-    lengthC,
     mapC,
     runConduit,
     sinkList,
@@ -3129,30 +3128,13 @@ handleMultiAddr st req =
           prune
           ibal
           .| (dropC offset >> takeC n .| sinkList)
-    -- counted without reading the transactions, which takes seconds for
-    -- xpubs with tens of thousands of them: one xpub has its own count, from
-    -- the cache when it is cached; for several xpubs and addresses, the
-    -- database counts the distinct transactions of all their addresses
-    ntx <- case (HashSet.toList sxspecs, HashSet.null saddrs) of
-      ([x], True) -> return (HashMap.findWithDefault 0 x xtxns)
-      _ -> fromIntegral <$> st.direct.getAddressesTxCount (HashSet.toList salladdrs)
-    nfiltered <- case fltr of
-      BinfoFilterAll -> return ntx
-      _ ->
-        runConduit $
-          getBinfoTxs
-            st.query
-            1000
-            xbals
-            abook
-            sxspecs
-            saddrs
-            salladdrs
-            fltr
-            numtxid
-            prune
-            ibal
-            .| lengthC
+    -- n_tx and n_tx_filtered of the wallet are the number of transactions
+    -- in this answer, not of the wallet. The transactions of a wallet are
+    -- counted only by reading the whole history of every address of it,
+    -- since one transaction may be at several of them, and those that pass
+    -- a filter only by reading every transaction as well
+    let ntx = fromIntegral (length ftxs)
+        nfiltered = ntx
     let net = st.config.store.net
     best <- get_best_block
     peers <- get_peers

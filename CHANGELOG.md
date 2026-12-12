@@ -12,6 +12,16 @@ Building the cache entry of a large wallet no longer fails with a 503
 when other builds, or transactions offered to the shared mempool, run at
 the same time.
 
+### Changed
+- **`n_tx` and `n_tx_filtered` in `wallet` of `/blockchain/multiaddr` are the
+  number of transactions in the answer**, not of the wallet. This is a
+  visible change of the API in a patch release. Counting the transactions
+  of a wallet read the whole history of every address of it on each
+  request, and counting those that pass a filter read every transaction
+  too. A client that wants the next page asks for it until one comes back
+  short. `n_tx` of each entry of `addresses`, and of `/blockchain/rawaddr`,
+  is still the count of that address or xpub.
+
 ### Fixed
 - **Cache entries are versioned without a shared counter.** Every build
   step, every move of the tip and every change of the pool at an address
