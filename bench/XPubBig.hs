@@ -69,7 +69,7 @@ import Haskoin.Store.Database.Query.Pooled (PoolReads (..), getHeldBalances, poo
 import Haskoin.Store.Database.Types (heldBalance)
 import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), PutResult (..), answeringAt, forgetXPub, memberPut, memberTip, setHealthy)
 import Haskoin.Store.Fleet.Pool.Types (Tenure)
-import Haskoin.Store.Fleet.Redis (FleetKeys (..))
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), newPin, poolRead)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import Haskoin.Store.Startup (connectRedis)
@@ -535,6 +535,8 @@ oneRep env kind = do
   sumT <- newIORef (0 :: Double)
   beyT <- newIORef (0 :: Double)
   beyN <- newIORef (0 :: Int)
+  encT <- newIORef (0 :: Double)
+  rawT <- newIORef (0 :: Double)
   let m = env.member
       spec = env.spec
       net = env.store.db.net
@@ -551,7 +553,11 @@ oneRep env kind = do
       Right l -> evaluate (force (l.external, l.change)) >> return l
     r <-
       answeringAt m tip $ \db pool _ -> do
-        let sums as = timedAdd sumT (pool.summaries as >>= \x -> evaluate (length x) >> return x)
+        let sums as = do
+              -- the parts of the call, each for itself (the call is then made as a whole)
+              ks <- timedAdd encT (evaluate (force (map encode as)))
+              timedAdd rawT (newPin tip >>= \p -> poolRead m.redis m.keys 32 p "sums" ("a" : "s" : ks) >>= evaluate . length)
+              timedAdd sumT (pool.summaries as >>= \x -> evaluate (length x) >> return x)
             beyond as = modifyIORef' beyN (+ 1) >> timedAdd beyT (getHeldBalances db pool as >>= evaluate . force)
             from c known = maybe [] (\k -> deriveAddresses (deriveFunction db.net spec.deriv) k (fromIntegral (length known))) (childKey spec.key c)
         (bs, ms) <- timed (layered sums beyond l (from 0 l.external) (from 1 l.change) >>= evaluate . force)
@@ -604,6 +610,8 @@ oneRep env kind = do
   b <- readIORef beyT
   c <- readIORef beyN
   modifyIORef' ref ((52, b) :)
+  readIORef encT >>= \e -> modifyIORef' ref ((41, e) :)
+  readIORef rawT >>= \e -> modifyIORef' ref ((42, e) :)
   modifyIORef' ref ((53, fromIntegral c) :)
   rs <- readIORef ref
   return (rs, wall)
@@ -635,6 +643,9 @@ splitBench env port = do
     printf "  %-58s %9.2f %5.1f%%\n" ("8 anything left (HTTP total - sum of steps)" :: String) (http - stepsSum) (100 * (http - stepsSum) / http)
     printf "  %-58s %9.2f\n" ("total, a real HTTP request" :: String) http
     printf "  %-58s %9.2f\n" ("(in process: all steps with answeringAt, without HTTP)" :: String) wall
+    printf "  %-58s %9.2f\n" ("(of step 4: encoding the addresses)" :: String) (get 41)
+    printf "  %-58s %9.2f\n" ("(of step 4: the call of the script alone, to the reply as strings)" :: String) (get 42)
+    printf "  %-58s %9.2f\n" ("(of step 4: so parsing and folding, the rest)" :: String) (get 4 - get 41 - get 42)
     printf "  %-58s %9.2f\n" ("(of step 3: beyond-layer reads of the database)" :: String) (get 52)
     printf "  %-58s %9.0f\n" ("(calls of the beyond-layer read)" :: String) (get 53)
     printf "  %-58s %9.2f\n" ("(of step 5: the same merge with limit=1, a proxy for its setup)" :: String) (get 51)
