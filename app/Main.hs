@@ -6,7 +6,7 @@ module Main (main) where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
-import Database.Redis qualified as Redis
+import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
 import Control.Exception
   ( AsyncException (UserInterrupt),
     SomeException,
@@ -20,45 +20,46 @@ import Control.Monad (when)
 import Data.Char (toLower)
 import Data.Default (Default (..))
 import Data.List (intercalate, isInfixOf)
+import Data.Streaming.Network (bindPortTCP)
+import Data.String (fromString)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Word (Word32)
+import Database.Redis qualified as Redis
 import Haskoin
   ( Network (..),
     allNets,
     netByName,
   )
-import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
+import Haskoin.Bitcoind.Local (currentEnvironment)
 import Haskoin.Store
   ( FollowNode (..),
     Store (..),
     StoreClocks (..),
     StoreConfig (..),
-    defaultClocks,
     WebConfig (..),
     WebLimits (..),
+    defaultClocks,
     laggingBlocks,
     runWebSocket,
     withStore,
   )
 import Haskoin.Store.Common (loopForever)
-import Haskoin.Bitcoind.Local (currentEnvironment)
-import Haskoin.Store.Node.Rpc (parseRpcUrl)
-import Haskoin.Store.RedisChoice (redisPort)
-import Haskoin.Store.Resolve (Given (..), nodeNetworkFor)
-import Haskoin.Store.Start (StartConfig (..), Started (..), StoreLocked, withStart)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
+import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
+import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Prepare (PrepareConfig (..), PrepareFailed, askAgain, newAsk, prepare)
-import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
-import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
-import Data.Streaming.Network (bindPortTCP)
-import Data.String (fromString)
-import Network.Socket (close)
+import Haskoin.Store.RedisChoice (redisPort)
+import Haskoin.Store.Resolve (Given (..), fasterBlocksTimeOf, nodeNetworkFor, withFasterBlocksTime)
 import Haskoin.Store.Runtime (runtimeMetrics)
 import Haskoin.Store.Settled.Build.Machine (raiseOpenFiles)
+import Haskoin.Store.Start (StartConfig (..), Started (..), StoreLocked, withStart)
 import Haskoin.Store.Startup (StartupError (..), checkReadable, explainListen, stopOnTerminate)
 import Haskoin.Store.Web.Listen (systemdSocket, withUnixSocket)
+import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
 import NQE (receive, withSubscription)
+import Network.Socket (close)
 import Options.Applicative
   ( Mod,
     Parser,
@@ -66,7 +67,6 @@ import Options.Applicative
     execParser,
     flag,
     fullDesc,
-    optional,
     header,
     help,
     helper,
@@ -74,6 +74,7 @@ import Options.Applicative
     long,
     metavar,
     option,
+    optional,
     progDesc,
     short,
     showDefault,
@@ -137,6 +138,9 @@ data Config = Config
     nodeRpc :: !String,
     nodeRpcSocket :: !String,
     nodeBlocks :: !String,
+    -- | the time of the one-minute blocks of a Bitcoin Cash regtest, in
+    -- seconds since the epoch, as given
+    activationTime :: !(Maybe Integer),
     tlsCert :: !String,
     tlsKey :: !String,
     noWeb :: !Bool,
@@ -220,6 +224,8 @@ defConfig = do
     env "NODE_RPC_SOCKET" "" pure
   nodeBlocks <-
     env "NODE_BLOCKS" "" pure
+  activationTime <-
+    env "UPGRADE2027_ACTIVATION_TIME" Nothing (fmap Just . readMaybe)
   noWeb <-
     env "NO_WEB" False parseBool
   tlsCert <-
@@ -487,6 +493,18 @@ config c = do
               ]
           )
         <> value c.nodeBlocks
+  activationTime <-
+    fmap (maybe c.activationTime Just) . optional . option auto $
+      metavar "SECONDS"
+        <> long "upgrade2027-activation-time"
+        <> helpEnv
+          "UPGRADE2027_ACTIVATION_TIME"
+          ( unwords
+              [ "Bitcoin Cash regtest only: the time, in seconds since the epoch, when the one-minute blocks of the",
+                "May 2027 upgrade begin, the same as the -upgrade2027activationtime that the node is started with.",
+                "Any other network refuses it. Without it, the time of the network"
+              ]
+          )
   tlsCert <-
     strOption $
       metavar "FILE"
@@ -638,6 +656,19 @@ givenOf c = do
       else Just <$> parseRpcUrl c.nodeRpc (if null c.nodeRpcSocket then Nothing else Just c.nodeRpcSocket)
   Right Given {network, node}
 
+-- | The time of the one-minute blocks that the user gave, checked: a time
+-- that is not one, or a network given that is not Bitcoin Cash regtest,
+-- is refused here, before the store looks for its node.
+activationOf :: Config -> Either Text (Maybe Word32)
+activationOf c = do
+  time <- traverse fasterBlocksTimeOf c.activationTime
+  case c.net of
+    Nothing -> Right ()
+    Just name -> do
+      net <- either (Left . T.pack) Right (networkReader name)
+      () <$ withFasterBlocksTime time net
+  Right time
+
 -- | Run the store with the web server, or without it if disabled, until
 -- killed, on what its start found. Its data goes in a folder of
 -- the data directory named after the network.
@@ -645,6 +676,7 @@ run :: Config -> IO ()
 run cfg =
   withLogger level $ \logger -> do
     given <- either (throwIO . StartupError) return (givenOf cfg)
+    fasterBlocksTime <- either (throwIO . StartupError) return (activationOf cfg)
     environment <- currentEnvironment
     let start =
           StartConfig
@@ -654,6 +686,7 @@ run cfg =
               environment,
               dir = cfg.dir,
               nodeBlocks = if null cfg.nodeBlocks then Nothing else Just cfg.nodeBlocks,
+              fasterBlocksTime,
               rpcWait = defaultClocks.rpcWait,
               logger
             }

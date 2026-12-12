@@ -217,10 +217,10 @@ unmask (XorKey key) offset bytes
 
 -- | The magic that frames the records of the files of the node of the
 -- network: the network magic on Bitcoin; on Bitcoin Cash the disk magic of
--- @chainparams.cpp@ of Bitcoin Cash Node, known for its four networks by
--- their 'name' (@f9beb4d9@ main, @0b110907@ testnet3, @cd22a792@ testnet4,
--- @fabfb5da@ regtest). 'Nothing' for a network of Bitcoin Cash made by
--- hand.
+-- @chainparams.cpp@ of Bitcoin Cash Node, known for its five networks by
+-- their 'name' (@f9beb4d9@ main, @0b110907@ testnet3, @cd22a792@ testnet4
+-- and chipnet, which began as a fork of testnet4, @fabfb5da@ regtest).
+-- 'Nothing' for a network of Bitcoin Cash made by hand.
 diskMagic :: Network -> Maybe Word32
 diskMagic net = case net.chain of
   Bitcoin -> Just net.magic
@@ -228,6 +228,7 @@ diskMagic net = case net.chain of
     "bch" -> Just 0xf9beb4d9
     "bchtest3" -> Just 0x0b110907
     "bchtest4" -> Just 0xcd22a792
+    "bchchip" -> Just 0xcd22a792
     "bchreg" -> Just 0xfabfb5da
     _ -> Nothing
 

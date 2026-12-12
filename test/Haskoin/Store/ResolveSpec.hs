@@ -14,10 +14,11 @@
 module Haskoin.Store.ResolveSpec (spec) where
 
 import Data.Aeson (Value, object, (.=))
+import Data.Either (isLeft)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (Network (..), allNets)
+import Haskoin (Network (..), allNets, bchChip, bchRegTest, bchTest4)
 import Haskoin.Bitcoind.Config
   ( Chain (..),
     ConfigError (..),
@@ -49,10 +50,14 @@ spec = do
   describe "The networks of the store and of the nodes" $ do
     it "match one to one, both ways, for every network of the store" $
       mapM_ (\net -> ((.name) <$> (networkOfNode =<< nodeNetworkFor net)) `shouldBe` Just net.name) allNets
-    it "leave out signet, scalenet and chipnet, which the store does not index" $
+    it "leave out signet and scalenet, which the store does not index" $
       mapM_
         (\n -> networkOfNode n `shouldBe` Nothing)
-        [NodeNetwork BitcoinCore Signet, NodeNetwork BitcoinCashNode Scalenet, NodeNetwork BitcoinCashNode Chipnet]
+        [NodeNetwork BitcoinCore Signet, NodeNetwork BitcoinCashNode Scalenet]
+    it "give chipnet its own network, which testnet4 shares the genesis block and the magic with" $ do
+      ((.name) <$> networkOfNode (NodeNetwork BitcoinCashNode Chipnet)) `shouldBe` Just "bchchip"
+      ((.name) <$> networkOfNode (NodeNetwork BitcoinCashNode Testnet4)) `shouldBe` Just "bchtest4"
+      nodeNetworkFor bchChip `shouldBe` Just (NodeNetwork BitcoinCashNode Chipnet)
     it "are named by a node's chain as getblockchaininfo names it" $
       mapM_
         (\n -> (chainName n >>= chainOfName n.kind) `shouldBe` Just n.chain)
@@ -130,6 +135,26 @@ spec = do
     it "is refused when what is on the default port cannot be used" $
       redisPlan 6379 (Left (DefaultSilent "127.0.0.1" 6379))
         `shouldBe` Left (RedisRefused (DefaultSilent "127.0.0.1" 6379))
+  describe "The time of the one-minute blocks" $ do
+    it "is read as seconds from 0 to 2^32 - 1, and any other number is refused" $ do
+      fasterBlocksTimeOf 1794744000 `shouldBe` Right 1794744000
+      fasterBlocksTimeOf 0 `shouldBe` Right 0
+      fasterBlocksTimeOf 4294967295 `shouldBe` Right 4294967295
+      mapM_ (\t -> fasterBlocksTimeOf t `shouldSatisfy` isLeft) [-1, 4294967296]
+    it "is taken by Bitcoin Cash regtest, which then has it" $ do
+      (.fasterBlocksTime) <$> withFasterBlocksTime (Just 1234) bchRegTest `shouldBe` Right (Just 1234)
+      withFasterBlocksTime (Just 1234) bchRegTest `shouldBe` Right bchRegTest {fasterBlocksTime = Just 1234}
+    it "is refused by every other network, in words that name the option and the network" $
+      mapM_
+        ( \net -> case withFasterBlocksTime (Just 1234) net of
+            Left why -> do
+              why `shouldSatisfy` T.isInfixOf "--upgrade2027-activation-time"
+              why `shouldSatisfy` T.isInfixOf (T.pack net.name)
+            Right _ -> expectationFailure (net.name <> " took a time")
+        )
+        [n | n <- allNets, n.name /= "bchreg"]
+    it "leaves the network as it is when none is given" $
+      mapM_ (\net -> withFasterBlocksTime Nothing net `shouldBe` Right net) allNets
   describe "Each refusal" $ do
     it "names the ways out" $
       mapM_

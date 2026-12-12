@@ -28,58 +28,25 @@
 -- "Haskoin.Store.ResolveSpec".
 module Haskoin.Store.StartSpec (spec) where
 
-
 import Control.Concurrent.Async (link, withAsync)
-import Data.Aeson.KeyMap qualified as KeyMap
-import Data.Time.Clock (UTCTime)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryReadMVar)
-import Control.Concurrent.STM (atomically, check, newTVarIO, readTVarIO, readTVar, writeTVar)
-import Data.Aeson qualified as A
-import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.Text (Text)
-import Haskoin.Store.Data
-  ( BlockData (..),
-    Check (..),
-    Detail (..),
-    Except (BehindFleet),
-    Health (..),
-    PreparationHealth (..),
-    PreparePhase (..),
-  )
-import Haskoin.Store.Prepare
-  ( DatabaseState (..),
-    Ask (..),
-    PrepareConfig (..),
-    PrepareFailed (..),
-    askAgain,
-    bootstrapMarker,
-    databaseState,
-    newAsk,
-    prepare,
-    replacedFolder,
-  )
-import Database.RocksDB (get, put)
-import Database.RocksDB.Query (insert)
-import Haskoin.Store.Common (StoreRead (..))
-import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Types (VersionKey (..))
-import Haskoin.Store.Database.Version (currentVersion, storedVersion, versionRefusal)
-import Haskoin.Store.Histories (allFamilies)
-import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
-import Network.HTTP.Client (defaultManagerSettings, httpLbs, newManager, parseRequest, responseBody, responseStatus)
-import Network.HTTP.Types (status200, statusCode)
-import Network.Wai (responseLBS)
-import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
+import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (bracket, finally, try)
 import Control.Monad (forM, forM_, forever, unless, void)
-import Data.Either (isRight)
 import Data.Aeson (Value (..))
+import Data.Aeson qualified as A
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as C
+import Data.Either (isRight)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (fromJust)
+import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time.Clock (UTCTime)
 import Data.Vector qualified as V
+import Database.RocksDB (get, put)
+import Database.RocksDB.Query (insert)
 import Haskoin
   ( Address (..),
     BlockHash,
@@ -93,22 +60,52 @@ import Haskoin
 import Haskoin.Bitcoind.Local (Environment (..), Platform (..))
 import Haskoin.Bitcoind.Rpc (NodeKind (..), RpcConfig, call, describeRpcError, rawMethod)
 import Haskoin.Store (Store (..), StoreConfig (..), withStore)
+import Haskoin.Store.Common (StoreRead (..))
+import Haskoin.Store.Data
+  ( BlockData (..),
+    Check (..),
+    Detail (..),
+    Except (BehindFleet),
+    Health (..),
+    PreparationHealth (..),
+    PreparePhase (..),
+  )
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Query.Pooled (chainRead)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Types (VersionKey (..))
+import Haskoin.Store.Database.Version (currentVersion, storedVersion, versionRefusal)
+import Haskoin.Store.Histories (allFamilies)
 import Haskoin.Store.Integration.Image (bchnImage, coreImage, podmanReady)
 import Haskoin.Store.Integration.Node (quietNetwork)
 import Haskoin.Store.Integration.Node qualified as Node
-import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Integration.Temp (withSocketDirectory)
+import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Integration.Wait (holdsWithin)
 import Haskoin.Store.IntegrationSpec (Server (..), baseConfig, getJSON, listening, webConfig, withTestLog)
-import Haskoin.Store.Web (runWebSocket)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Manager.Config qualified as Manager
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
+import Haskoin.Store.Prepare
+  ( Ask (..),
+    DatabaseState (..),
+    PrepareConfig (..),
+    PrepareFailed (..),
+    askAgain,
+    bootstrapMarker,
+    databaseState,
+    newAsk,
+    prepare,
+    replacedFolder,
+  )
 import Haskoin.Store.Resolve (Given (..), podSection)
 import Haskoin.Store.Start (StartConfig (..), Started (..), StoreLocked (..), withStart)
 import Haskoin.Store.Startup (StartupError (..))
+import Haskoin.Store.Web (runWebSocket)
+import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
+import Network.HTTP.Client (defaultManagerSettings, httpLbs, newManager, parseRequest, responseBody, responseStatus)
+import Network.HTTP.Types (status200, statusCode)
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -124,6 +121,8 @@ import Network.Socket
     tupleToHostAddress,
   )
 import Network.Socket.ByteString (recv, sendAll)
+import Network.Wai (responseLBS)
+import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
 import System.Directory
   ( createDirectoryIfMissing,
     doesDirectoryExist,
@@ -134,7 +133,6 @@ import System.Directory
   )
 import System.FilePath (takeFileName, (</>))
 import Test.Hspec
-import Test.Podman qualified as Podman (Address (..))
 import Test.Podman
   ( ContainerSpec (..),
     Endpoint (..),
@@ -145,6 +143,7 @@ import Test.Podman
     withContainer,
     withPod,
   )
+import Test.Podman qualified as Podman (Address (..))
 
 spec :: Spec
 spec = do
@@ -269,66 +268,66 @@ waitsForDownload :: IO ()
 waitsForDownload = withDir $ \dir -> withTestLog $ \logger _ ->
   withUserNodeWith dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \_ ->
     withValkey $ \url -> withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started -> do
-    let folder = dir </> "store" </> btcRegTest.name
-    state <-
-      newTVarIO
-        PreparationHealth
-          { phase = PrepareStarting,
-            rpc = False,
-            synced = False,
-            headers = Nothing,
-            blocks = Nothing,
-            index = Nothing,
-            step = Nothing,
-            problem = Nothing,
-            rebuild = Nothing
-          }
-    done <- newEmptyMVar
-    bracket loopback close $ \sock -> do
-      port <- portOf sock
-      manager <- newManager defaultManagerSettings
-      ask <- newAsk
-      let web = PreparingWeb {net = btcRegTest, version = "test", tls = Nothing, refresh = askAgain ask state}
-          get path = do
-            req <- parseRequest ("http://127.0.0.1:" <> show port <> path)
-            r <- httpLbs req manager
-            return (statusCode (responseStatus r), responseBody r)
-      withAsync (servePreparing web sock state) $ \_ -> do
-        let preparation = do
-              c <- prepareConfig logger started (atomically . writeTVar state)
-              prepare c {ask}
-              putMVar done ()
-        withAsync preparation $ \_ -> do
-          -- the store says that it waits for the download
-          atomically $
-            readTVar state >>= \s' -> check (s'.phase == PrepareWaitingForDownload)
-          -- the node says nothing when its download ends, only when it takes
-          -- a block: each request asks it again, and is answered with what
-          -- it said then
-          calls <- readTVarIO ask.started
-          (code, body) <- get "/health"
-          calls' <- readTVarIO ask.started
-          -- (the new subscription to the node's blocks may ask once more)
-          calls' `shouldSatisfy` (>= calls + 1)
-          readTVarIO ask.done >>= (`shouldSatisfy` (>= calls + 1))
-          code `shouldBe` 503
-          health :: Health <- either fail return (A.eitherDecode body)
-          health.ok `shouldBe` False
-          [(d.phase, d.synced) | Check {detail = PreparationDetail d} <- health.checks]
-            `shouldBe` [(PrepareWaitingForDownload, False)]
-          health.text `shouldSatisfy` T.isInfixOf "initial block download"
-          (code', body') <- get "/block/best"
-          (code', A.decode body') `shouldBe` (503, Just (A.toJSON BehindFleet))
-          -- nothing done until a block ends the download
-          tryReadMVar done `shouldReturn` Nothing
-          _ <- mine started.follow.rpc btcRegTest
-          takeMVar done
-      databaseState btcRegTest folder `shouldReturn` HasData
-      -- the socket listens still, for the store's web server
-      let ok _ respond = respond (responseLBS status200 [] "ok")
-      withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
-        get "/" `shouldReturn` (200, "ok")
-    follows logger btcRegTest started
+      let folder = dir </> "store" </> btcRegTest.name
+      state <-
+        newTVarIO
+          PreparationHealth
+            { phase = PrepareStarting,
+              rpc = False,
+              synced = False,
+              headers = Nothing,
+              blocks = Nothing,
+              index = Nothing,
+              step = Nothing,
+              problem = Nothing,
+              rebuild = Nothing
+            }
+      done <- newEmptyMVar
+      bracket loopback close $ \sock -> do
+        port <- portOf sock
+        manager <- newManager defaultManagerSettings
+        ask <- newAsk
+        let web = PreparingWeb {net = btcRegTest, version = "test", tls = Nothing, refresh = askAgain ask state}
+            get path = do
+              req <- parseRequest ("http://127.0.0.1:" <> show port <> path)
+              r <- httpLbs req manager
+              return (statusCode (responseStatus r), responseBody r)
+        withAsync (servePreparing web sock state) $ \_ -> do
+          let preparation = do
+                c <- prepareConfig logger started (atomically . writeTVar state)
+                prepare c {ask}
+                putMVar done ()
+          withAsync preparation $ \_ -> do
+            -- the store says that it waits for the download
+            atomically $
+              readTVar state >>= \s' -> check (s'.phase == PrepareWaitingForDownload)
+            -- the node says nothing when its download ends, only when it takes
+            -- a block: each request asks it again, and is answered with what
+            -- it said then
+            calls <- readTVarIO ask.started
+            (code, body) <- get "/health"
+            calls' <- readTVarIO ask.started
+            -- (the new subscription to the node's blocks may ask once more)
+            calls' `shouldSatisfy` (>= calls + 1)
+            readTVarIO ask.done >>= (`shouldSatisfy` (>= calls + 1))
+            code `shouldBe` 503
+            health :: Health <- either fail return (A.eitherDecode body)
+            health.ok `shouldBe` False
+            [(d.phase, d.synced) | Check {detail = PreparationDetail d} <- health.checks]
+              `shouldBe` [(PrepareWaitingForDownload, False)]
+            health.text `shouldSatisfy` T.isInfixOf "initial block download"
+            (code', body') <- get "/block/best"
+            (code', A.decode body') `shouldBe` (503, Just (A.toJSON BehindFleet))
+            -- nothing done until a block ends the download
+            tryReadMVar done `shouldReturn` Nothing
+            _ <- mine started.follow.rpc btcRegTest
+            takeMVar done
+        databaseState btcRegTest folder `shouldReturn` HasData
+        -- the socket listens still, for the store's web server
+        let ok _ respond = respond (responseLBS status200 [] "ok")
+        withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
+          get "/" `shouldReturn` (200, "ok")
+      follows logger btcRegTest started
   where
     loopback = do
       s <- socket AF_INET Stream defaultProtocol
@@ -643,6 +642,7 @@ startConfigIn logger dir folder redisPort =
       environment = Environment {home = Just (dir </> "home"), workingDirectory = dir, platform = Unix},
       dir = dir </> folder,
       nodeBlocks = Nothing,
+      fasterBlocksTime = Nothing,
       rpcWait = 1000000,
       logger
     }

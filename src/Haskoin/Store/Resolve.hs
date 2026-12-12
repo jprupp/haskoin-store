@@ -96,6 +96,8 @@
 module Haskoin.Store.Resolve
   ( -- * What the user gave
     Given (..),
+    fasterBlocksTimeOf,
+    withFasterBlocksTime,
 
     -- * The node
     FirstStep (..),
@@ -126,6 +128,7 @@ import Data.Foldable (toList)
 import Data.List (find, nubBy)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Word (Word32)
 import Haskoin (Network (..), netByName)
 import Haskoin.Bitcoind.Config
   ( Chain (..),
@@ -150,6 +153,40 @@ data Given = Given
     node :: !(Maybe RpcConfig)
   }
   deriving (Eq, Show)
+
+-- | The time that the user gave with @--upgrade2027-activation-time@, in
+-- seconds since the epoch, as the field of the network holds it: one that
+-- does not fit in 32 bits (a negative one, or one past the year 2106) is
+-- refused, not cut.
+fasterBlocksTimeOf :: Integer -> Either Text Word32
+fasterBlocksTimeOf t
+  | t < 0 || t > fromIntegral (maxBound :: Word32) =
+      Left . T.unwords $
+        [ "--upgrade2027-activation-time (UPGRADE2027_ACTIVATION_TIME):",
+          T.pack (show t),
+          "is not a time in seconds since the epoch, from 0 to",
+          T.pack (show (maxBound :: Word32)) <> "."
+        ]
+  | otherwise = Right (fromIntegral t)
+
+-- | The network with the time of its one-minute blocks that the user gave.
+-- Bitcoin Cash regtest is the one network that takes it, as the one network
+-- whose node is given a time (@-upgrade2027activationtime@ of Bitcoin Cash
+-- Node), for a test that must reach the switch of the blocks. Any other
+-- network is refused: a store that took another time than its node's
+-- would price blocks wrongly without a word. With no time given, the
+-- network as it is.
+withFasterBlocksTime :: Maybe Word32 -> Network -> Either Text Network
+withFasterBlocksTime Nothing net = Right net
+withFasterBlocksTime (Just t) net
+  | net.name == "bchreg" = Right net {fasterBlocksTime = Just t}
+  | otherwise =
+      Left . T.unwords $
+        [ "--upgrade2027-activation-time (UPGRADE2027_ACTIVATION_TIME) is for Bitcoin Cash regtest (bchreg) only,",
+          "and the network is",
+          T.pack net.name <> ".",
+          "Leave it out: the network has the time that its node has."
+        ]
 
 -- | What the store does first.
 data FirstStep
@@ -303,7 +340,7 @@ nodeNetworkSaid facts = do
   NodeNetwork kind <$> chainOfName kind facts.chain
 
 -- | The network of haskoin-core of a node's network, if the store indexes
--- it: signet, scalenet and chipnet it does not.
+-- it: signet and scalenet it does not.
 networkOfNode :: NodeNetwork -> Maybe Network
 networkOfNode (NodeNetwork kind chain) = netByName =<< name
   where
@@ -315,6 +352,7 @@ networkOfNode (NodeNetwork kind chain) = netByName =<< name
       (BitcoinCashNode, Main) -> Just "bch"
       (BitcoinCashNode, Testnet3) -> Just "bchtest3"
       (BitcoinCashNode, Testnet4) -> Just "bchtest4"
+      (BitcoinCashNode, Chipnet) -> Just "bchchip"
       (BitcoinCashNode, Regtest) -> Just "bchreg"
       _ -> Nothing
 
@@ -437,7 +475,7 @@ describeRefusal = \case
         "on",
         facts.chain <> ":",
         "the store follows Bitcoin Core on main, test, testnet4 and regtest,",
-        "and Bitcoin Cash Node on main, test, test4 and regtest.",
+        "and Bitcoin Cash Node on main, test, test4, chip and regtest.",
         wayOut
       ]
   Pruned l _ ->

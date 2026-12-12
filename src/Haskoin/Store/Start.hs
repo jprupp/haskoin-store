@@ -45,6 +45,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Word (Word32)
 import GHC.IO.Handle.Lock (LockMode (..), hTryLock, hUnlock)
 import Haskoin (Network (..))
 import Haskoin.Bitcoind.Config (NodeNetwork (..), nodeName)
@@ -95,6 +96,7 @@ import Haskoin.Store.Resolve
     networkOfNode,
     redisPlan,
     unvalidatedSnapshot,
+    withFasterBlocksTime,
   )
 import Haskoin.Store.Startup (StartupError (..), makeDataDirectory)
 import System.FilePath ((</>))
@@ -120,6 +122,10 @@ data StartConfig = StartConfig
     dir :: !FilePath,
     -- | the blocks folder of the node given or found (@--node-blocks@)
     nodeBlocks :: !(Maybe FilePath),
+    -- | the time of the one-minute blocks of a Bitcoin Cash regtest
+    -- (@--upgrade2027-activation-time@), or none: then the network's own.
+    -- Any other network refuses it ('withFasterBlocksTime')
+    fasterBlocksTime :: !(Maybe Word32),
     -- | how long to wait before asking again a node that does not answer
     -- or is starting: one second, as @bitcoin-cli -rpcwait@
     -- ('Haskoin.Store.Manager.Config.StoreClocks')
@@ -159,7 +165,8 @@ instance Exception StoreLocked where
 withStart :: StartConfig -> (Started -> IO a) -> IO a
 withStart cfg action = do
   (nodeNet, plan) <- findNode (searchOf cfg)
-  net <- maybe (refuse "The network of the node is not one that the store indexes") return (networkOfNode nodeNet)
+  found <- maybe (refuse "The network of the node is not one that the store indexes") return (networkOfNode nodeNet)
+  net <- either refuse return (withFasterBlocksTime cfg.fasterBlocksTime found)
   logAt LevelInfo logger (describePlan (searchOf cfg) net plan)
   let folder = cfg.dir </> net.name
   makeDataDirectory folder

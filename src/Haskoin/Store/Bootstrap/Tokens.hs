@@ -94,6 +94,8 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
+import Haskoin.Store.BlockFiles (BlockReader (..), readBlockBytes, readUndoData)
+import Haskoin.Store.Bootstrap.Survey (pooled)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..), scriptTokens)
 import Haskoin.Store.Database.Reader (catOutCF, catTxCF, holderCF, tokBalCF)
 import Haskoin.Store.Database.Types
@@ -105,12 +107,10 @@ import Haskoin.Store.Database.Types
     TokBalVal (..),
     addTokBalVal,
   )
+import Haskoin.Store.NodeFiles (decodeUndo)
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt)
-import Haskoin.Store.BlockFiles (BlockReader (..), readBlockBytes, readUndoData)
-import Haskoin.Store.Bootstrap.Survey (pooled)
-import Haskoin.Store.NodeFiles.Coin (Utxo (..))
-import Haskoin.Store.NodeFiles (decodeUndo)
 
 -- | What the tokens of some transactions leave in the four indexes.
 data Tokens = Tokens
@@ -244,5 +244,6 @@ firstTokenHeight net = case net.name of
   "bch" -> 792773
   "bchtest3" -> 1552788
   "bchtest4" -> 148044
+  "bchchip" -> 121957
   "bchreg" -> 1
   _ -> 0

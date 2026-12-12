@@ -16,16 +16,16 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
-import Data.Either (isLeft)
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
+import Data.Either (isLeft)
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHash)
-import Haskoin.Network.Constants (bch, bchRegTest, btcRegTest)
+import Haskoin.Network.Constants (bch, bchChip, bchRegTest, bchTest4, btcRegTest)
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Transaction.Common (TxOut (..))
 import Haskoin.Store.Integration.NodeFilesWriter (bytesFile, diskVarIntBytes, putCoin)
 import Haskoin.Store.NodeFiles
+import Haskoin.Transaction.Common (TxOut (..))
 import Test.Hspec
 
 spec :: Spec
@@ -51,6 +51,8 @@ maskSpec = describe "the mask of xor.dat" $ do
     diskMagic btcRegTest `shouldBe` Just 0xfabfb5da
     diskMagic bchRegTest `shouldBe` Just 0xfabfb5da
     diskMagic bch `shouldBe` Just 0xf9beb4d9
+    diskMagic bchTest4 `shouldBe` Just 0xcd22a792
+    diskMagic bchChip `shouldBe` Just 0xcd22a792
     diskMagic bch {name = "mine"} `shouldBe` Nothing
 
 -- | A record: the magic, the length, the content, and a tail.

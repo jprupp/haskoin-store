@@ -37,6 +37,7 @@ import Haskoin
     addrToText,
     allNets,
     bch,
+    bchChip,
     bchRegTest,
     bchTest3,
     bchTest4,
@@ -527,7 +528,7 @@ spec = do
   describe "shortBalNetwork" $ do
     -- each network of Bitcoin Cash, with a network of Bitcoin that has its
     -- legacy prefixes: every test network has the same
-    let pairs = [(bch, btc), (bchTest3, btcTest4), (bchTest4, btcTest4), (bchRegTest, btcRegTest)]
+    let pairs = [(bch, btc), (bchTest3, btcTest4), (bchTest4, btcTest4), (bchChip, btcTest4), (bchRegTest, btcRegTest)]
         a = PubKeyAddress (ripemd160 ("shortBalNetwork" :: ByteString))
         written cashaddr net = addrToText (shortBalNetwork cashaddr net) a
     it "names every network of Bitcoin Cash" $
