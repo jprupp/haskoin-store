@@ -48,7 +48,7 @@ something else now** (see "API change" below).
   works as well.
 - **Delete the old keys afterwards.** Once no older store runs, nothing
   reads the keys under `hs3:`: flush that Redis, or delete them with
-  `redis-cli --scan --pattern 'hs3:*' | xargs -r -n 500 redis-cli unlink`.
+  `redis-cli eval "local c='0' local n=0 repeat local r=redis.call('SCAN',c,'MATCH','hs3:*','COUNT',1000) c=r[1] for _,k in ipairs(r[2]) do redis.call('UNLINK',k) n=n+1 end until c=='0' return n" 0`. It prints the number of keys deleted. (A pipe of `redis-cli --scan` into `xargs`, which this entry gave when 2.2.2 was released, does not work: the key names hold binary bytes.)
   Until then they only take memory.
 - **Take the retired settings out** of unit files and containers. They are
   still accepted and ignored, and the store writes one line to its log at
