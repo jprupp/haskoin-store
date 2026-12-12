@@ -488,9 +488,14 @@ poolFolds conn keys tsize p above kind fold f ks = do
   answers <- each rows
   let empty = f []
       results = fill 0 ks answers
-      fill _ [] _ = []
-      fill n (_ : more) ((m, r) : rest) | m == n = r : fill (n + 1) more rest
+      -- an answer out of its place is a fault of the script, never a gap
+      fill _ [] [] = []
+      fill _ [] _ = misplaced
+      fill n (_ : more) ((m, r) : rest)
+        | m == n = r : fill (n + 1) more rest
+        | m < n = misplaced
       fill n (_ : more) rest = Right ("", 0, empty) : fill (n + 1) more rest
+      misplaced = error "An answer of the folds of the pool that is out of its place"
   let kept =
         concat
           [ [kind <> key, last', fold <> kind <> key, encode r]
