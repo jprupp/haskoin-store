@@ -572,6 +572,9 @@ data WebMetrics = WebMetrics
     -- Errors
     serverErrors :: StatCounter,
     clientErrors :: StatCounter,
+    -- | requests answered again because the fleet tip moved while they read
+    -- (@web.reruns@)
+    reruns :: StatCounter,
     -- Admission
     refused :: StatCounter,
     running :: !StatGauge,
@@ -657,6 +660,7 @@ createMetrics s = do
   -- Errors
   serverErrors <- c "server_errors"
   clientErrors <- c "client_errors"
+  reruns <- c "reruns"
   refused <- newStatCounter s "web.requests_refused" 1
   running <- g "requests_running"
   waiting <- g "requests_waiting"
@@ -847,7 +851,9 @@ serveWeb config serve = do
                 readIORef handled >>= \case
                   True -> throwIO TipMoved
                   False
-                    | tries > 0 -> shared member (tries - 1) True answer
+                    | tries > 0 -> do
+                        forM_ metrics (\x -> incrementCounter x.reruns 1)
+                        shared member (tries - 1) True answer
                     | otherwise -> behind answer
       behind answer = answer [r {handler = behindResponse st} :: Route | r <- routes]
       routes = routesOf st
