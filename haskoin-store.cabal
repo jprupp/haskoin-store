@@ -699,6 +699,7 @@ benchmark haskoin-store-bench
       Catchup
       Import
       Merge
+      NtxCount
       Offsets
       PoolBlock
       PoolReads

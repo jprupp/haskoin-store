@@ -3326,8 +3326,9 @@ retry and give up after 10 seconds. It prints a row for each phase
 and errors) and a row for every ten seconds of the overload. Every
 setting, among them the number of entries that the cache keeps
 (`--cache`, 0 for none) and the gap, is an option or an environment
-variable `XPUB_LOAD_NAME`, and is printed at the start; `--csv FILE` keeps
-the figures; `--quick` runs in one minute. Build it as the release build
+variable `XPUB_LOAD_NAME`, and is printed at the start; `--accurate-ntx 1`
+and `--accurate-filtered-ntx 1` run the store with those options;
+`--csv FILE` keeps the figures; `--quick` runs in one minute. Build it as the release build
 and run it as `haskoin-store-bench xpub-load +RTS -N8 -A64m`.
 
 `haskoin-store-bench xpub-depth [--wallets N] [--reps N] [--background N]
@@ -3347,16 +3348,19 @@ a block each. C: the cost of opening and seeking N iterators. The database
 is small and in memory, so every figure is a best case. Build it as the
 release build and run it as `haskoin-store-bench xpub-depth +RTS -N8 -A64m`.
 
-`haskoin-store-bench ntx-count --db DIR --net NET ADDRESS... [--xpub XPUB ...]`
-(`bench/NTxCount.hs`) measures what `--accurate-ntx` and
+`haskoin-store-bench ntx-count --db DIR --net NET ADDRESS... [--xpub XPUB ...]
+[--blocks DIR]` (`bench/NtxCount.hs`) measures what `--accurate-ntx` and
 `--accurate-filtered-ntx` cost on a real database: a copy of a production
-one, which the mode opens as the store does and writes nothing to. For each
+one, which the mode opens as the store does and writes no record to. For each
 address and xpub alone, and then for all of them as one wallet, with an
-empty pool, it prints the sum of the counts of the addresses (what the
-store answers with both off), the distinct count and the milliseconds it
-took, twice, the number that passes a "sent" filter and its milliseconds,
-and the milliseconds to read the first page of 50 transactions. A database
-of a version that it does not know is refused, never migrated.
+empty pool, it prints a row in milliseconds: the sum of the counts of the
+addresses (what the store answers with both options off), the distinct
+count and the time it took, twice, the number that passes a "sent" filter
+and its time, and the time to read the first page of 50 transactions. The
+last two read the bodies of transactions, which the store takes from the
+node's block files, so they need `--blocks`, the folder of those files.
+A database of a version that the mode does not know is refused, never
+migrated, and an xpub is shown by its first 8 characters.
 
 ### Measurements of the web server
 

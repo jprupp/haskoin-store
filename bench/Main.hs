@@ -21,7 +21,7 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Eleven other things are measured without a server: @haskoin-store-bench
+-- Twelve other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
 -- @haskoin-store-bench bootstrap@ the bootstrap of an empty database, step
 -- by step ("Bootstrap"),
@@ -35,7 +35,11 @@
 -- ("RawBlock"), and @haskoin-store-bench pool-reads@ what the shared mempool costs to fill,
 -- to move over a block and to read ("PoolReads"), and @haskoin-store-bench
 -- pool-block@ how long a store's shared mempool takes to be in step with
--- its node again after each block, against a real node ("PoolBlock"). The
+-- its node again after each block, against a real node ("PoolBlock"),
+-- and @haskoin-store-bench ntx-count@ what the exact counts of
+-- @--accurate-ntx@ and @--accurate-filtered-ntx@ cost on an existing
+-- database, with addresses and xpubs given on the command line
+-- ("NtxCount"). The
 -- last, @haskoin-store-bench xpub-load@, drives a store with
 -- requests for many wallets, most of which its cache does not have, in four phases
 -- that end in an overload, and drives itself ("XPubLoad").
@@ -98,6 +102,7 @@ import Haskoin.Store.Log (LogLevel (..), withLogger)
 import Import (importBench)
 import Merge (mergeBench)
 import Network.Socket (close)
+import NtxCount (ntxCountBench)
 import Offsets (offsetsBench)
 import PoolBlock (poolBlockBench)
 import PoolReads (poolReadsBench)
@@ -122,6 +127,7 @@ main = do
     "xpub-load" : more -> xpubLoadBench more
     "xpub-depth" : more -> xpubDepthBench more
     "offsets" : more -> offsetsBench more
+    "ntx-count" : more -> ntxCountBench more
     "pool-reads" : more -> poolReadsBench more
     "pool-block" : more -> poolBlockBench more
     _ -> server args
