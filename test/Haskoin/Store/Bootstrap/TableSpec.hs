@@ -13,7 +13,6 @@ import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (encode, putWord32be, putWord32le, putWord64be, runPut)
 import Data.Vector.Storable qualified as VS
-import Data.Bits (shiftL, (.|.))
 import Data.Word (Word32, Word64)
 import Database.RocksDB (ColumnFamily, DB, ingestFilesCF, iterFirst, iterKey, iterNext, iterValue, withIterCF)
 import Foreign.Ptr (castPtr)
@@ -232,28 +231,19 @@ expectedAddresses chain part fundings =
         [(a, [fst (outputs !! n)] <> maybe [] pure (spenderOf n)) | (n, a, _) <- fundings]
     balances =
       Map.fromListWith add
-        [ (a, BalVal {confirmed = unspent v, unconfirmed = 0, utxo = unspent 1, txs = 0, received = v, newest = 0, second = 0})
+        [ (a, BalVal {confirmed = unspent v, unconfirmed = 0, utxo = unspent 1, txs = 0, received = v})
         | (n, a, v) <- fundings,
           let unspent x = maybe x (const 0) (spenderOf n)
         ]
-        & Map.mapWithKey (\a b -> withTxs (Map.findWithDefault [] a txs) b)
+        & Map.mapWithKey (\a b -> b {txs = fromIntegral (length (Map.findWithDefault [] a txs))})
     add x y =
       BalVal
         { confirmed = x.confirmed + y.confirmed,
           unconfirmed = 0,
           utxo = x.utxo + y.utxo,
           txs = 0,
-          received = x.received + y.received,
-          newest = 0,
-          second = 0
+          received = x.received + y.received
         }
-    -- the number of transactions of an address, and its head: the places of
-    -- its two newest, which are the last two of its places, oldest first
-    withTxs refs b = case reverse (map number refs) of
-      [] -> b
-      [n] -> b {txs = 1, newest = n}
-      n : s : more -> b {txs = fromIntegral (length more) + 2, newest = n, second = s}
-    number BlockRef {height, position} = shiftL (fromIntegral height) 32 .|. fromIntegral position :: Word64
 
 addressRows :: Chain -> [Maybe (Word32, Word32)] -> [Funding] -> IO [(ByteString, ByteString)]
 addressRows chain part fundings =

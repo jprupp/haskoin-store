@@ -105,7 +105,6 @@ module Haskoin.Store.Database.Writer
     getTxRef,
     getUnspent,
     getBalance,
-    getHeadBelow,
 
     -- * Writes
     setBest,
@@ -242,12 +241,8 @@ type TxTable = Table TxHash (Maybe BlockRef)
 -- | Changed unspent outputs: 'Nothing' for a deletion.
 type UnspentTable = Table OutPoint (Maybe Unspent)
 
--- | Changed balances, as stored with their heads: 'Nothing' for a deletion.
-type BalanceTable = Table Address (Maybe BalVal)
-
--- | The two newest transactions of an address below a height, newest first,
--- read from the index of the address.
-type HeadTable = Table (Address, BlockHeight) [BlockRef]
+-- | Changed balances: 'Nothing' for a deletion.
+type BalanceTable = Table Address (Maybe Balance)
 
 -- | Differences to balances that the batch has not read, each the sum of
 -- what the batch does to its address: what a merge record will hold.
@@ -285,10 +280,7 @@ data ReadCache = ReadCache
     -- | unspent outputs
     unspents :: !UnspentTable,
     -- | address balances
-    balances :: !BalanceTable,
-    -- | the newest transactions of an address below a height, as the index
-    -- of the address has them ('getHeadBelow')
-    heads :: !HeadTable
+    balances :: !BalanceTable
   }
 
 -- | Changes made in a batch, not yet written to the database, and what the
@@ -376,10 +368,10 @@ deleteAddrUnspent w a u =
 -- the batch had for it. Differences that the batch held for the address
 -- ('mergeBalance') are dropped: a caller that worked the balance out from
 -- 'getBalance' has them in it.
-setBalance :: Writer -> Address -> BalVal -> IO ()
-setBalance w a b = do
-  T.insert w.memory.balanceTable a (Just b)
-  T.delete w.memory.balanceMerges a
+setBalance :: Writer -> Balance -> IO ()
+setBalance w b = do
+  T.insert w.memory.balanceTable b.address (Just b)
+  T.delete w.memory.balanceMerges b.address
 
 -- | Add differences to the balance of an address without reading it: to
 -- each of its five numbers, modulo 2^64, so that a number goes down by the
@@ -400,7 +392,8 @@ mergeBalance :: Writer -> Address -> BalVal -> IO ()
 mergeBalance w a d =
   T.lookup w.memory.balanceTable a >>= \case
     Just whole ->
-      T.insert w.memory.balanceTable a (Just (addBalVal (fromMaybe def whole) d))
+      let sum' = addBalVal (maybe def balanceToVal whole) d
+       in T.insert w.memory.balanceTable a (Just (valToBalance a sum'))
     Nothing -> do
       pending <- T.lookup w.memory.balanceMerges a
       T.insert w.memory.balanceMerges a (maybe d (`addBalVal` d) pending)
@@ -1033,7 +1026,7 @@ txOps db t = map (uncurry f) <$> (T.toList t)
 balOps :: DB -> BalanceTable -> IO [Change]
 balOps db t = map (uncurry f) <$> (T.toList t)
   where
-    f a (Just b) = setOpCF (balanceCF db) (BalKey a) b
+    f a (Just b) = setOpCF (balanceCF db) (BalKey a) (balanceToVal b)
     f a Nothing = dropOpCF (balanceCF db) (BalKey a)
 
 -- | A merge record for each address whose balance the batch changes
@@ -1128,24 +1121,15 @@ getTxRef w th = getCached w (.txTable) (.txs) th (`Q.getTxRef` th)
 -- whole value if the batch has one, and otherwise what the database has
 -- with the differences that the batch holds for the address added to it
 -- ('mergeBalance').
-getBalance :: Writer -> Address -> IO (Maybe BalVal)
+getBalance :: Writer -> Address -> IO (Maybe Balance)
 getBalance w a =
   T.lookup w.memory.balanceTable a >>= \case
     Just whole -> return whole
     Nothing -> do
-      stored <- remembered w (.balances) a (Q.getBalVal w.reader a)
+      stored <- remembered w (.balances) a (Q.getBalance w.reader a)
       T.lookup w.memory.balanceMerges a <&> \case
         Nothing -> stored
-        Just d -> Just (addBalVal (fromMaybe def stored) d)
-
--- | The two newest transactions of an address below a height, newest first,
--- from the index of the address in the database. For a revert, which makes
--- them the head of the balance once the transactions of that height are
--- out: it reads the database, not the changes of the batch, which holds
--- one block and so changes no row below the height. One read for each
--- address and height in a batch.
-getHeadBelow :: Writer -> Address -> BlockHeight -> IO [BlockRef]
-getHeadBelow w a h = remembered w (.heads) (a, h) (Q.getHeadBelow w.reader a h)
+        Just d -> Just (valToBalance a (addBalVal (maybe def balanceToVal stored) d))
 
 -- | Unspent output, with the changes of the batch applied.
 getUnspent :: Writer -> OutPoint -> IO (Maybe Unspent)
@@ -1204,7 +1188,6 @@ newReadCache = do
   txs <- T.new
   unspents <- T.new
   balances <- T.new
-  heads <- T.new
   return ReadCache {..}
 
 -- | Read the best block from the changes of the batch: 'Nothing' if unchanged, @Just Nothing@ if deleted.
