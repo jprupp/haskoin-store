@@ -42,7 +42,9 @@
 -- ("NtxCount"). The
 -- last, @haskoin-store-bench xpub-load@, drives a store with
 -- requests for many wallets, most of which its cache does not have, in four phases
--- that end in an overload, and drives itself ("XPubLoad").
+-- that end in an overload, and drives itself ("XPubLoad"). And
+-- @haskoin-store-bench xpub-big@ measures one wallet with a long chain
+-- of used addresses ("XPubBig").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store.
 --
@@ -110,6 +112,7 @@ import RawBlock (rawBlockBench)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
 import System.IO (hFlush, isEOF, stdout)
+import XPubBig (xpubBigBench)
 import XPubDepth (xpubDepthBench)
 import XPubLoad (xpubLoadBench)
 
@@ -126,6 +129,7 @@ main = do
     "rawblock" : more -> rawBlockBench more
     "xpub-load" : more -> xpubLoadBench more
     "xpub-depth" : more -> xpubDepthBench more
+    "xpub-big" : more -> xpubBigBench more
     "offsets" : more -> offsetsBench more
     "ntx-count" : more -> ntxCountBench more
     "pool-reads" : more -> poolReadsBench more

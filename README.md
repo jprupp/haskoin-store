@@ -3348,6 +3348,17 @@ a block each. C: the cost of opening and seeking N iterators. The database
 is small and in memory, so every figure is a best case. Build it as the
 release build and run it as `haskoin-store-bench xpub-depth +RTS -N8 -A64m`.
 
+`haskoin-store-bench xpub-big [--addresses N] [--txs-per-address K] [--outputs N]
+[--reps N] [--first balances|multiaddr] [--seed N] [--valkey-mb N]`
+(`bench/XPubBig.hs`) measures one wallet whose external chain has N used
+addresses in a row (65,536), funded by transactions of about 1,000 outputs.
+It times the first request ever, the same request with the record in Valkey,
+after one new block, with the cache off, with 0, 100 and 1,000 unconfirmed
+transactions, and the transactions and unspent requests, and splits the time
+of the first request into deriving, reading, encoding and writing. The
+database is small and in memory, so every figure is a best case. Run it as
+the release build: `haskoin-store-bench xpub-big +RTS -N8 -A64m`.
+
 `haskoin-store-bench ntx-count --db DIR --net NET ADDRESS... [--xpub XPUB ...]
 [--blocks DIR]` (`bench/NtxCount.hs`) measures what `--accurate-ntx` and
 `--accurate-filtered-ntx` cost on a real database: a copy of a production

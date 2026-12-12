@@ -704,6 +704,7 @@ benchmark haskoin-store-bench
       PoolBlock
       PoolReads
       RawBlock
+      XPubBig
       XPubDepth
       XPubLoad
       Paths_haskoin_store
