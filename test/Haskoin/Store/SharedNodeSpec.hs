@@ -479,7 +479,7 @@ commandLine kind = do
               "--node-rpc",
               node.url,
               "--node-rpc-socket",
-              node.rpcSocket,
+              rpcSocketOf node,
               "--redis-url",
               valkeyURL p "redis",
               "--noweb"

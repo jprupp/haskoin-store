@@ -29,12 +29,12 @@ module Haskoin.Store.MempoolSpec
 
     -- * For the specs of what a node does
     Bed (..),
+    Control (..),
     withBed,
     withBedOf,
     withMember,
     withMemberIn,
     withMemberOf,
-    durable,
     chainOf,
     converges,
     settles,
@@ -120,7 +120,6 @@ import Haskoin.Store.Fleet.CacheSpec (Standing (..), answering)
 import Haskoin.Store.Fleet.Member (Member (..), farthest, memberShortfall, memberTip)
 import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..), shortByReorganisation)
 import Haskoin.Store.Fleet.Redis (TipMoved (..))
-import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Valkey (redisContainer)
@@ -141,106 +140,106 @@ import Haskoin.Store.IntegrationSpec
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
+import Haskoin.Store.Services (Backend (..), Valkey (..), backend, nodeOfRunning, nodeService, withValkey)
 import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
 import System.Mem (performMajorGC)
+import System.Posix.Signals (sigCONT, sigSTOP)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Podman (ContainerSpec (..), Pod, containerName, podman, withPod)
+import Test.Service (restartService, signalService, withService)
 import Text.Printf (printf)
 
 spec :: Spec
 spec = do
   describe "A store given no node to follow" $
     it "does not start, and says why" refusesRpcAlone
-  usable <- runIO podmanReady
-  case usable of
-    Left why -> describe "The mempool of a store and that of its node" $ it "are the same" (pendingWith why)
-    Right () -> do
-      -- A scenario runs on Bitcoin Core alone, unless what it checks is
-      -- something that the nodes do differently and the store has code
-      -- for: Bitcoin Cash Node publishes @hashtx@ and no @sequence@, so the
-      -- mirror hears no removal, reads the mempool again at every block,
-      -- and is told of the transactions of a block connected or taken
-      -- back, its coinbase too ("Haskoin.Store.Mirror"). Following the node
-      -- from nothing, through a block and a reorganisation, is that path
-      -- end to end: 'alone' on Bitcoin Cash Node, and 'noPeerEver' on
-      -- Bitcoin Core, which goes through the same steps from a longer
-      -- chain. The sign of a block taken back, which differs too, is
-      -- @forgets@ of "Haskoin.Store.NodeAxiomsSpec", with a store that
-      -- follows the node; the rest of a reorganisation, which the fleet tip
-      -- carries out, does not differ.
-      describe "A store that follows its node, on Bitcoin Cash Node" $
-        it "has its blocks, its mempool, what the node takes next, its next block and its new chain" $
-          withBed BitcoinCashNode alone
-      -- Bitcoin Cash Node announces a block's transactions on @hashtx@, which
-      -- may reach the store while it is a block behind; Bitcoin Core says
-      -- nothing of them on @sequence@, and its races of transactions and
-      -- blocks are those of 'hears', 'underTraffic' and 'unceasing'
-      describe "A store whose node takes chains while it finds blocks, on Bitcoin Cash Node" $
-        it "has every transaction that no block confirmed" (withBed BitcoinCashNode busy)
-      -- Bitcoin Cash Node announces the coinbase of a block taken back;
-      -- Bitcoin Core announces nothing of it on @sequence@
-      describe "A store that hears of the coinbase of a block that its node took back, on Bitcoin Cash Node" $
-        it "does not show it as an unconfirmed transaction" $
-          withBed BitcoinCashNode staleCoinbase
-      let onCore what = describe (what <> ", on Bitcoin Core")
-      onCore "A store that follows its node through a reorganisation" $
-        it "answers every request meanwhile, each from one state, and has its node's mempool again" $
-          withBed BitcoinCore reorganisesInView
-      onCore "A store whose node reorganises deeper than the lag that its check of blocks allows" $
-        it "stays healthy throughout" (withBed BitcoinCore deeperThanLag)
-      onCore "A store whose node reorganises while its mempool holds 6,000 transactions" $
-        it "has its node's mempool again within a minute" (withBed BitcoinCore refills)
-      onCore "A store that starts at the tip with an empty pool" $
-        it "takes the whole mempool of its node, and stays healthy and connected" (withBed BitcoinCore atTheTip)
-      -- the one loss of the pool against a real node: the others, a loss
-      -- of some transactions behind the keeper and a pool let go while
-      -- the store was away, are worlds of the checker of the mirror
-      -- ("Haskoin.Store.MirrorSpec": @Dropped@, @PoolRestarts@ and
-      -- @StoreRestarts@ of "Haskoin.Store.Mirror.Model")
-      onCore "A store whose Redis loses its data while it keeps the pool" $
-        it "says that the pool fills again until it has its node's mempool, and stays healthy" $
-          withBed BitcoinCore refillsAfterLoss
-      onCore "A store that follows its node, started again" $
-        it "says that its mempool is in sync within seconds, and syncing at once after a long move" $
-          withBed BitcoinCore readyAtOnce
-      onCore "A store that follows its node, when the node freezes" $
-        it "says within the bound of a call that its RPC is down, and follows the node again when it goes on" $
-          withBed BitcoinCore nodeStops
-      onCore "A store that follows its node, when the node is stopped and started again" $
-        it "follows it again, with nothing asking for its health" $
-          withBedOf (durable BitcoinCore) BitcoinCore nodeRestarts
-      onCore "A store that follows its node, from no chain at all"
-        $ it
-          "has more than 2,500 blocks, then the mempool, said in sync, what the node finds and takes next, \
-          \and its new chain"
-        $ withBed BitcoinCore noPeerEver
-      onCore "A store that starts while its node takes transactions without a pause" $
-        it "says that its mempool is in sync while they still come" (withBed BitcoinCore underTraffic)
-      onCore "A store whose node never stops taking transactions" $
-        it "answers from each new block within seconds of it" (withBedNaming 1000 BitcoinCore unceasing)
-      -- the first start of a store on testnet4: the fleet's rules are the
-      -- same on both chains, and the test is of them. One node for both:
-      -- with an empty Redis first, then beside a store at the node's tip,
-      -- which the first leaves behind it, more blocks ahead
-      onCore "A store that starts far behind its node"
-        $ it
-          "takes no turn before it has caught up, neither restarts the pool nor lets it go, in a fleet with an \
-          \empty Redis, and the fleet tip never moves back beside a store at the node's tip"
-        $ withBed BitcoinCore (\bed -> farBehind False bed >> farBehind True bed)
-      onCore "A store that has not heard its node's best block" $
-        it "fails its check of blocks with no height of the node, and takes no turn, until it hears it" $
-          withBed BitcoinCore unheard
-      onCore "A store that follows its node through bursts of transactions" $
-        it "has what the node takes as fast as the node takes it, with no reading of its mempool" $
-          withBed BitcoinCore hears
-      -- what the store does with its Redis does not depend on the node
-      onCore "A store that keeps the pool, stopped while its Redis is frozen" $
-        it "stops within its lease" (withBed BitcoinCore redisFrozen)
-      describe "A store that follows its node through 2,000 blocks, on Bitcoin Cash Node" $
-        it "keeps its heap flat" (withBed BitcoinCashNode heapFlat)
+  do
+    -- A scenario runs on Bitcoin Core alone, unless what it checks is
+    -- something that the nodes do differently and the store has code
+    -- for: Bitcoin Cash Node publishes @hashtx@ and no @sequence@, so the
+    -- mirror hears no removal, reads the mempool again at every block,
+    -- and is told of the transactions of a block connected or taken
+    -- back, its coinbase too ("Haskoin.Store.Mirror"). Following the node
+    -- from nothing, through a block and a reorganisation, is that path
+    -- end to end: 'alone' on Bitcoin Cash Node, and 'noPeerEver' on
+    -- Bitcoin Core, which goes through the same steps from a longer
+    -- chain. The sign of a block taken back, which differs too, is
+    -- @forgets@ of "Haskoin.Store.NodeAxiomsSpec", with a store that
+    -- follows the node; the rest of a reorganisation, which the fleet tip
+    -- carries out, does not differ.
+    describe "A store that follows its node, on Bitcoin Cash Node" $
+      it "has its blocks, its mempool, what the node takes next, its next block and its new chain" $
+        withNodeBed BitcoinCashNode alone
+    -- Bitcoin Cash Node announces a block's transactions on @hashtx@, which
+    -- may reach the store while it is a block behind; Bitcoin Core says
+    -- nothing of them on @sequence@, and its races of transactions and
+    -- blocks are those of 'hears', 'underTraffic' and 'unceasing'
+    describe "A store whose node takes chains while it finds blocks, on Bitcoin Cash Node" $
+      it "has every transaction that no block confirmed" (withNodeBed BitcoinCashNode busy)
+    -- Bitcoin Cash Node announces the coinbase of a block taken back;
+    -- Bitcoin Core announces nothing of it on @sequence@
+    describe "A store that hears of the coinbase of a block that its node took back, on Bitcoin Cash Node" $
+      it "does not show it as an unconfirmed transaction" $
+        withNodeBed BitcoinCashNode staleCoinbase
+    let onCore what = describe (what <> ", on Bitcoin Core")
+    onCore "A store that follows its node through a reorganisation" $
+      it "answers every request meanwhile, each from one state, and has its node's mempool again" $
+        withNodeBed BitcoinCore reorganisesInView
+    onCore "A store whose node reorganises deeper than the lag that its check of blocks allows" $
+      it "stays healthy throughout" (withNodeBed BitcoinCore deeperThanLag)
+    onCore "A store whose node reorganises while its mempool holds 6,000 transactions" $
+      it "has its node's mempool again within a minute" (withNodeBed BitcoinCore refills)
+    onCore "A store that starts at the tip with an empty pool" $
+      it "takes the whole mempool of its node, and stays healthy and connected" (withNodeBed BitcoinCore atTheTip)
+    -- the one loss of the pool against a real node: the others, a loss
+    -- of some transactions behind the keeper and a pool let go while
+    -- the store was away, are worlds of the checker of the mirror
+    -- ("Haskoin.Store.MirrorSpec": @Dropped@, @PoolRestarts@ and
+    -- @StoreRestarts@ of "Haskoin.Store.Mirror.Model")
+    onCore "A store whose Redis loses its data while it keeps the pool" $
+      it "says that the pool fills again until it has its node's mempool, and stays healthy" $
+        withNodeBed BitcoinCore refillsAfterLoss
+    onCore "A store that follows its node, started again" $
+      it "says that its mempool is in sync within seconds, and syncing at once after a long move" $
+        withNodeBed BitcoinCore readyAtOnce
+    onCore "A store that follows its node, when the node freezes" $
+      it "says within the bound of a call that its RPC is down, and follows the node again when it goes on" $
+        withNodeBed BitcoinCore nodeStops
+    onCore "A store that follows its node, when the node is stopped and started again" $
+      it "follows it again, with nothing asking for its health" $
+        withNodeBedDurable BitcoinCore nodeRestarts
+    onCore "A store that follows its node, from no chain at all"
+      $ it
+        "has more than 2,500 blocks, then the mempool, said in sync, what the node finds and takes next, \
+        \and its new chain"
+      $ withNodeBed BitcoinCore noPeerEver
+    onCore "A store that starts while its node takes transactions without a pause" $
+      it "says that its mempool is in sync while they still come" (withNodeBed BitcoinCore underTraffic)
+    onCore "A store whose node never stops taking transactions" $
+      it "answers from each new block within seconds of it" (withNodeBedNaming 1000 BitcoinCore unceasing)
+    -- the first start of a store on testnet4: the fleet's rules are the
+    -- same on both chains, and the test is of them. One node for both:
+    -- with an empty Redis first, then beside a store at the node's tip,
+    -- which the first leaves behind it, more blocks ahead
+    onCore "A store that starts far behind its node"
+      $ it
+        "takes no turn before it has caught up, neither restarts the pool nor lets it go, in a fleet with an \
+        \empty Redis, and the fleet tip never moves back beside a store at the node's tip"
+      $ withNodeBed BitcoinCore (\bed -> farBehind False bed >> farBehind True bed)
+    onCore "A store that has not heard its node's best block" $
+      it "fails its check of blocks with no height of the node, and takes no turn, until it hears it" $
+        withNodeBed BitcoinCore unheard
+    onCore "A store that follows its node through bursts of transactions" $
+      it "has what the node takes as fast as the node takes it, with no reading of its mempool" $
+        withNodeBed BitcoinCore hears
+    -- what the store does with its Redis does not depend on the node
+    onCore "A store that keeps the pool, stopped while its Redis is frozen" $
+      it "stops within its lease" (withNodeBed BitcoinCore redisFrozen)
+    describe "A store that follows its node through 2,000 blocks, on Bitcoin Cash Node" $
+      it "keeps its heap flat" (withNodeBed BitcoinCashNode heapFlat)
 
 -------------------------------------------------------------------------------
 -- The tests
@@ -323,7 +322,7 @@ farBehind occupied bed = withRamDir $ \dir -> do
           strict w = w {maxLaggingBlocks = allowed}
           watched =
             Bed
-              { pod = bed.pod,
+              { control = bed.control,
                 node = bed.node,
                 net = bed.net,
                 miner = bed.miner,
@@ -556,7 +555,7 @@ deeperThanLag bed = withRamDir $ \dir -> do
       strict w = w {maxLaggingBlocks = 3}
       watched =
         Bed
-          { pod = bed.pod,
+          { control = bed.control,
             node = bed.node,
             net = bed.net,
             miner = bed.miner,
@@ -1028,8 +1027,8 @@ nodeStops bed = withRamDir $ \dir -> do
   withMemberWeb quick id bed dir $ \_ server -> do
     submit bed (map (chainOf 4) earlier)
     converges bed server 120
-    freezeNode bed.pod 0 bed.node.kind
-    flip finally (thawNode bed.pod 0 bed.node.kind) $ do
+    bed.control.freezesNode
+    flip finally (bed.control.thawsNode) $ do
       frozen <- getPOSIXTime
       rpcIs server False (2 * bound + 2)
       down <- getPOSIXTime
@@ -1063,15 +1062,14 @@ nodeStops bed = withRamDir $ \dir -> do
 redisFrozen :: Bed -> IO ()
 redisFrozen bed = withRamDir $ \dir -> do
   frozen <- newEmptyTMVarIO
-  let valkey sig = void (podman ["kill", "--signal", sig, containerName bed.pod redisContainer.name])
-      member = withMemberIn bed dir $ \store _ -> do
+  let member = withMemberIn bed dir $ \store _ -> do
         runner <- maybe (fail "The store has no mirror") return store.mirror
         keeps <- timeout 120000000 (atomically (runnerKeeps runner >>= check))
         when (isNothing keeps) $ expectationFailure "The store did not take the keeping of the pool"
-        valkey "STOP"
+        bed.control.freezesRedis
         atomically (putTMVar frozen ())
   withAsync member $ \stopping ->
-    flip finally (valkey "CONT") $ do
+    flip finally (bed.control.thawsRedis) $ do
       -- the store froze its Redis, or ended before it could
       atomically ((Left <$> waitCatchSTM stopping) `orElse` (Right <$> readTMVar frozen)) >>= \case
         Left (Left e) -> throwIO e
@@ -1117,7 +1115,7 @@ nodeRestarts bed = withRamDir $ \dir -> do
           Logger
       watched =
         Bed
-          { pod = bed.pod,
+          { control = bed.control,
             node = bed.node,
             net = bed.net,
             miner = bed.miner,
@@ -1136,7 +1134,7 @@ nodeRestarts bed = withRamDir $ \dir -> do
     unchecked <- newTVarIO []
     withAsync (watch store checked unchecked False Nothing) $ \watcher -> do
       link watcher
-      void (podman ["restart", "--time", "30", containerName bed.pod (nodeContainer bed.node.kind).name])
+      bed.control.restartsNode
       -- no wallet is needed from here: the transactions are signed by none,
       -- and the blocks are paid to an address of before
       waitRpc bed.node
@@ -1619,8 +1617,8 @@ submit bed chains = forConcurrently_ (transpose (groups chains)) (mapM_ (mapM_ (
 -- and its ZeroMQ socket, but in the tests of the peer-to-peer mode, which
 -- go with it.
 data Bed = Bed
-  { -- | the pod, to stop and start its containers
-    pod :: !Pod,
+  { -- | what the tests do to the node and the Redis of the bed
+    control :: !Control,
     node :: !Node,
     net :: !Network,
     -- | address of the wallet of the node, to mine to
@@ -1634,10 +1632,37 @@ data Bed = Bed
     mirrors :: !(IORef [(Unique, Runner)])
   }
 
+-- | What the tests do to the node and the Redis of a bed, whichever way
+-- they run (in the containers of a pod, or as plain processes).
+data Control = Control
+  { -- | stop the node where it is, so that it answers nothing (@SIGSTOP@)
+    freezesNode :: IO (),
+    -- | let it go on (@SIGCONT@)
+    thawsNode :: IO (),
+    -- | stop the node and start it again with its data, and wait until it
+    -- is ready
+    restartsNode :: IO (),
+    freezesRedis :: IO (),
+    thawsRedis :: IO ()
+  }
+
 withBed :: NodeKind -> (Bed -> IO ()) -> IO ()
 withBed kind = withBedOf (nodeContainer kind) kind
 
--- | 'withBed' on a node that, if it is Bitcoin Core, names to its peers
+-- | A bed on the services of the suite, in whichever way they run
+-- ("Haskoin.Store.Services"): a node and a Valkey, each a plain process of
+-- the flake's program or a container of a pod.
+withNodeBed :: NodeKind -> (Bed -> IO ()) -> IO ()
+withNodeBed = withNodeBedOf False []
+
+-- | 'withNodeBed' on a node whose chain, wallet and mempool are kept
+-- when it is stopped and started again, as a node of a server does: a plain
+-- process always keeps them, in its folder, and a container of a pod does
+-- not, unless it is asked to ('durable').
+withNodeBedDurable :: NodeKind -> (Bed -> IO ()) -> IO ()
+withNodeBedDurable = withNodeBedOf True []
+
+-- | 'withNodeBed' on a node that, if it is Bitcoin Core, names to its peers
 -- so many of the transactions that it takes a second, and thirty times
 -- as many at once (@-txsendrate@), and not fourteen: at fourteen, a test
 -- that gives the node thousands of transactions waits minutes for the
@@ -1645,23 +1670,62 @@ withBed kind = withBedOf (nodeContainer kind) kind
 -- names them as fast as it takes them. The tests of what a store does
 -- while Bitcoin Core is slower than the transactions that come keep its
 -- own pace ('hears'), or a pace still slower than they come ('burst').
-withBedNaming :: Int -> NodeKind -> (Bed -> IO ()) -> IO ()
-withBedNaming rate kind = withBedOf naming kind
+withNodeBedNaming :: Int -> NodeKind -> (Bed -> IO ()) -> IO ()
+withNodeBedNaming rate kind = withNodeBedOf False naming kind
   where
-    c = nodeContainer kind
     naming = case kind of
-      BitcoinCore -> c {command = c.command <> ["-txsendrate=" <> show rate]}
-      BitcoinCashNode -> c
+      BitcoinCore -> ["-txsendrate=" <> show rate]
+      BitcoinCashNode -> []
+
+-- | The bed with its node given more options, and kept in a container or not.
+withNodeBedOf :: Bool -> [String] -> NodeKind -> (Bed -> IO ()) -> IO ()
+withNodeBedOf kept extra kind go =
+  backend >>= \case
+    Processes -> withProcesses extra kind go
+    Containers -> withBedOf (withOptions (if kept then durable kind else nodeContainer kind)) kind go
+  where
+    withOptions c = c {command = c.command <> extra}
 
 -- | The container of a node whose chain is kept in the container, and not
--- in a tmpfs, which is lost when the container stops: a node that is
--- stopped and started again has its chain, its wallet and its mempool
--- again, as a node of a server does.
+-- in a tmpfs, which is lost when the container stops.
 durable :: NodeKind -> ContainerSpec
 durable kind = c {tmpfs = [], command = map kept c.command}
   where
     c = nodeContainer kind
     kept a = if a == "-datadir=/chain" then "-datadir=/tmp" else a
+
+-- | A bed on plain processes: a Valkey on a Unix socket and a node on a
+-- port of the loopback interface, each in a folder of its own that is
+-- removed afterwards ("Haskoin.Store.Services").
+withProcesses :: [String] -> NodeKind -> (Bed -> IO ()) -> IO ()
+withProcesses extra kind go =
+  withValkey $ \redis ->
+    withService (nodeService kind extra) $ \running -> do
+      let node = nodeOfRunning kind running
+      waitRpc node
+      ensureWallet node
+      miner <- getNewAddress node
+      void $ generateTo node 150 miner
+      mirrors <- newIORef []
+      withTestLog $ \logger logTail ->
+        go
+          Bed
+            { control =
+                Control
+                  { freezesNode = signalService running sigSTOP,
+                    thawsNode = signalService running sigCONT,
+                    restartsNode = restartService running,
+                    freezesRedis = redis.freeze,
+                    thawsRedis = redis.thaw
+                  },
+              node,
+              net = nodeNetwork kind,
+              miner,
+              redisURL = redis.url,
+              logger,
+              logTail,
+              mirrors
+            }
 
 -- | 'withBed' with the container of the node given, for a node that is
 -- started with other options.
@@ -1677,7 +1741,14 @@ withBedOf nodeSpec kind go =
     withTestLog $ \logger logTail ->
       go
         Bed
-          { pod = p,
+          { control =
+              Control
+                { freezesNode = freezeNode p 0 kind,
+                  thawsNode = thawNode p 0 kind,
+                  restartsNode = void (podman ["restart", "--time", "30", containerName p (nodeContainer kind).name]),
+                  freezesRedis = signalRedis p "STOP",
+                  thawsRedis = signalRedis p "CONT"
+                },
             node,
             net = nodeNetwork kind,
             miner,
@@ -1686,6 +1757,10 @@ withBedOf nodeSpec kind go =
             logTail,
             mirrors
           }
+
+-- | Send a signal to the Valkey container of a pod.
+signalRedis :: Pod -> String -> IO ()
+signalRedis p sig = void (podman ["kill", "--signal", sig, containerName p redisContainer.name])
 
 -- | Empty the Valkey of the bed, between two runs of a store: a store
 -- that starts with an empty Redis.

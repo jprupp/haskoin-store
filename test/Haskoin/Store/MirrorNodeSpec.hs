@@ -504,7 +504,7 @@ storeMempool server = do
 -- | The bed with a log that keeps nothing: neither the store nor its web
 -- server.
 silenced :: Bed -> Bed
-silenced Bed {pod = inPod, ..} = Bed {pod = inPod, logger = nothing, ..}
+silenced Bed {control = inControl, ..} = Bed {control = inControl, logger = nothing, ..}
   where
     nothing = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 

@@ -570,6 +570,7 @@ test-suite spec
       Haskoin.Store.Records
       Haskoin.Store.RedisChoiceSpec
       Haskoin.Store.ResolveSpec
+      Haskoin.Store.Services
       Haskoin.Store.Settled.Build.BlocksFileSpec
       Haskoin.Store.Settled.Build.BucketFilesSpec
       Haskoin.Store.Settled.Build.DoubtSpec
@@ -621,6 +622,7 @@ test-suite spec
       Haskoin.Store.XPub.HeadsSpec
       Haskoin.Store.XPub.LayerSpec
       Spec
+      Test.Service
       NodeFilesTool
       Paths_haskoin_store
   autogen-modules:

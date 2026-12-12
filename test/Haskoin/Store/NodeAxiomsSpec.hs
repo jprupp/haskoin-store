@@ -319,7 +319,7 @@ overRpc kind bed = do
         BitcoinCore -> Mirror.BitcoinCore
         BitcoinCashNode -> Mirror.BitcoinCashNode
   submit bed chains
-  link <- linkTo "store" "store" bed.node.rpcSocket
+  link <- linkTo "store" "store" (rpcSocketOf bed.node)
   got <- readPool link chain
   let named = got.ids
       sequenced = got.sequence
@@ -350,12 +350,12 @@ overRpc kind bed = do
   readPool deaf chain `shouldThrow` anyException
   fetchTxs deaf asked `shouldThrow` anyException
   -- the node does not know the account
-  stranger <- linkTo "store" "other" bed.node.rpcSocket
+  stranger <- linkTo "store" "other" (rpcSocketOf bed.node)
   readPool stranger chain `shouldThrow` \(RpcFailure why) -> "HTTP 401" `T.isInfixOf` why
   fetchTxs stranger asked `shouldThrow` \(RpcFailure _) -> True
   -- the node lets the account call some methods only: the failure names
   -- what was asked, and what to do
-  narrow <- linkTo "narrow" "store" bed.node.rpcSocket
+  narrow <- linkTo "narrow" "store" (rpcSocketOf bed.node)
   fetchTxs narrow asked >>= \answers -> length answers `shouldBe` length asked
   readPool narrow chain `shouldThrow` \(RpcFailure why) ->
     all (`T.isInfixOf` why) ["getrawmempool", "HTTP 403", "-rpcwhitelist", "README"]
@@ -383,7 +383,7 @@ overRpc kind bed = do
 -- reach the node. Asked first for transactions of the mempool, it counts
 -- one call for the bytes of each.
 overtaken :: Bed -> (FilePath -> IO NodeLink) -> [TxHash] -> IO ()
-overtaken bed linkTo asked = withRelay bed.node.rpcSocket $ \relay -> do
+overtaken bed linkTo asked = withRelay (rpcSocketOf bed.node) $ \relay -> do
   link <- linkTo relay.path
   map (isJust . snd) <$> fetchTxs link asked `shouldReturn` map (const True) asked
   readTVarIO relay.raws `shouldReturn` length asked

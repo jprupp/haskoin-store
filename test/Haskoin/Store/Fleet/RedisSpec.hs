@@ -59,14 +59,12 @@ import Haskoin.Store.Fleet.Pool.Write qualified as W
 import Haskoin.Store.Fleet.PoolSums qualified as P
 import Haskoin.Store.Fleet.Proofs (writeProofSet)
 import Haskoin.Store.Fleet.Redis
-import Haskoin.Store.Integration.Image (podmanReady)
-import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Integration.Wait (holdsWithin)
+import Haskoin.Store.Services (Valkey (..), withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
 import System.Random (randomIO)
 import System.Timeout (timeout)
 import Test.Hspec
-import Test.Podman (ContainerSpec (..), containerName, podman, withContainer)
 import Test.QuickCheck
 
 -- | The tenure of the keeper of the pool under these keys, taken for a
@@ -283,13 +281,11 @@ waiting conn reader = do
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanReady
   -- what a keeper wrote ahead of the readers and never published shows to
   -- no reader, whatever the order of its write, the loss of its tenure,
   -- and the next keeper's discard and first published batch
-  describe "a change of keeper with writes ahead" $ case usable of
-    Left why -> it "never shows what the old keeper wrote ahead" (pendingWith why)
-    Right () -> aroundAll withRedis $
+  describe "a change of keeper with writes ahead" $
+    aroundAll withRedis $
       it "never shows what the old keeper wrote ahead, in every order of the steps of both keepers" $
         \(conn, fresh) -> forM_ (permutations [minBound .. maxBound]) $ \order -> do
           keys <- fresh
@@ -297,531 +293,523 @@ spec = do
   -- a fold kept under the version of the last change of its address or
   -- category is the fold that the postings give, at every version that a
   -- request may hold, whatever the keeper did since
-  describe "the folds of the pool kept for each change" $ case usable of
-    Left why -> it "are the folds of the postings" (pendingWith why)
-    Right () -> aroundAll withRedis $ do
-      -- every order of three of a put, a withdrawal, a confirmation, a
-      -- publication and a clean-up
-      it "are the folds of the postings, for a new request and for one that began before, in every order" $
-        \(conn, fresh) ->
-          once . conjoin $
-            map
-              ( \steps -> ioProperty $ do
-                  keys <- fresh
-                  wipedAfter conn [keys] (keptFolds conn keys steps)
-              )
-              (upTo 3 foldSteps)
-      it "are the folds of the postings, for a new request and for one that began before" $ \(conn, fresh) ->
-        property $ \steps -> ioProperty $ do
-          keys <- fresh
-          wipedAfter conn [keys] (keptFolds conn keys steps)
+  describe "the folds of the pool kept for each change" $ aroundAll withRedis $ do
+    -- every order of three of a put, a withdrawal, a confirmation, a
+    -- publication and a clean-up
+    it "are the folds of the postings, for a new request and for one that began before, in every order" $
+      \(conn, fresh) ->
+        once . conjoin $
+          map
+            ( \steps -> ioProperty $ do
+                keys <- fresh
+                wipedAfter conn [keys] (keptFolds conn keys steps)
+            )
+            (upTo 3 foldSteps)
+    it "are the folds of the postings, for a new request and for one that began before" $ \(conn, fresh) ->
+      property $ \steps -> ioProperty $ do
+        keys <- fresh
+        wipedAfter conn [keys] (keptFolds conn keys steps)
   -- the read of the events of the fleet waits in Redis without a period:
   -- an event ends it, and so does the death of its Redis, in the thread
   -- that waits ('fleetEventsAfter')
-  describe "a read of the events that waits without end" $ case usable of
-    Left why -> it "ends at an event, and when its Redis dies" (pendingWith why)
-    Right () -> do
-      it "returns at the next event, and not before" $ withRedis $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys Nothing 60000 "a" [block 1]
-        fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
-        end <- fleetEventsEnd conn keys
-        reader <- async (fleetEventsAfter conn keys end 0)
-        waiting conn reader
-        early <- poll reader
-        keeperPut conn keys 4 (txOf 7 [out 0 0]) `shouldReturn` True
-        told <- timeout 5000000 (wait reader)
-        (isNothing early, map snd <$> told) `shouldBe` (True, Just [FleetEntered (block 7)])
-      it "throws in the thread that waits when its Redis is killed" $ withContainer redisContainer $ \p -> do
-        conn <- Redis.checkedConnect (either error id (redisConnectInfo (redisURL p)))
-        let keys = fleetKeys "killed:" 4
-        end <- fleetEventsEnd conn keys
-        reader <- async (fleetEventsAfter conn keys end 0)
-        waiting conn reader
-        early <- poll reader
-        void (podman ["kill", "--signal", "KILL", containerName p redisContainer.name])
-        ended <- timeout 5000000 (waitCatch reader)
-        (isNothing early, isLeft <$> ended) `shouldBe` (True, Just True)
+  describe "a read of the events that waits without end" $ do
+    it "returns at the next event, and not before" $ withRedis $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys Nothing 60000 "a" [block 1]
+      fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
+      end <- fleetEventsEnd conn keys
+      reader <- async (fleetEventsAfter conn keys end 0)
+      waiting conn reader
+      early <- poll reader
+      keeperPut conn keys 4 (txOf 7 [out 0 0]) `shouldReturn` True
+      told <- timeout 5000000 (wait reader)
+      (isNothing early, map snd <$> told) `shouldBe` (True, Just [FleetEntered (block 7)])
+    it "throws in the thread that waits when its Redis is killed" $ withValkey $ \valkey -> do
+      conn <- Redis.checkedConnect (either error id (redisConnectInfo valkey.url))
+      let keys = fleetKeys "killed:" 4
+      end <- fleetEventsEnd conn keys
+      reader <- async (fleetEventsAfter conn keys end 0)
+      waiting conn reader
+      early <- poll reader
+      valkey.kill
+      ended <- timeout 5000000 (waitCatch reader)
+      (isNothing early, isLeft <$> ended) `shouldBe` (True, Just True)
   -- a move over a reorganisation leaves no transaction in the pool that
   -- spends what is nowhere, that the new blocks confirm, or that conflicts
   -- with them, from the step that publishes it until the mirror has put
   -- back what the node took back ('changeOfWay')
-  describe "a move of the tip over a reorganisation" $ case usable of
-    Left why -> it "leaves only what the chain at the new tip lets be" (pendingWith why)
-    Right () -> aroundAll withRedis $ do
-      it "leaves only what the chain at the new tip lets be, in each small reorganisation of 'smallReorgs'" $
-        \(conn, fresh) ->
-          once . conjoin $
-            map
-              ( \r -> ioProperty $ do
-                  keys <- fresh
-                  wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))
-              )
-              smallReorgs
-      it "leaves only what the chain at the new tip lets be, from its step until the mirror puts back the rest" $
-        \(conn, fresh) -> property $ \r -> ioProperty $ do
-          keys <- fresh
-          wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))
-  describe "fleet tip in Redis" $ case usable of
-    Left why -> it "does what the rules say" (pendingWith why)
-    Right () -> aroundAll withRedis $ do
-      -- every order of four of two reports, a move from the tip and from
-      -- another block, and a wait: two waits make a lease run out, at the
-      -- millisecond that it ends
-      it "does what the rules say, step by step, in every order of four steps" $ \(conn, fresh) ->
-        forM_ (upTo 4 [Reports 0 [1], Reports 1 [2, 1], Shift Nothing, Shift (Just 1), Wait 5]) $ \steps -> do
-          keys <- fresh
-          wipedAfter conn [keys] $
-            foldM_ (check conn keys) (empty :: Fleet ByteString ByteString, 1000) steps
-      it "does what the rules say, step by step" $ \(conn, fresh) ->
-        property $ \steps -> ioProperty $ do
-          keys <- fresh
-          wipedAfter conn [keys] $
-            foldM_ (check conn keys) (empty :: Fleet ByteString ByteString, 1000) (steps :: [Step])
-      it "gives the keeping up only for the store that has it" $ \(conn, fresh) -> do
+  describe "a move of the tip over a reorganisation" $ aroundAll withRedis $ do
+    it "leaves only what the chain at the new tip lets be, in each small reorganisation of 'smallReorgs'" $
+      \(conn, fresh) ->
+        once . conjoin $
+          map
+            ( \r -> ioProperty $ do
+                keys <- fresh
+                wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))
+            )
+            smallReorgs
+    it "leaves only what the chain at the new tip lets be, from its step until the mirror puts back the rest" $
+      \(conn, fresh) -> property $ \r -> ioProperty $ do
         keys <- fresh
+        wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))
+  describe "fleet tip in Redis" $ aroundAll withRedis $ do
+    -- every order of four of two reports, a move from the tip and from
+    -- another block, and a wait: two waits make a lease run out, at the
+    -- millisecond that it ends
+    it "does what the rules say, step by step, in every order of four steps" $ \(conn, fresh) ->
+      forM_ (upTo 4 [Reports 0 [1], Reports 1 [2, 1], Shift Nothing, Shift (Just 1), Wait 5]) $ \steps -> do
+        keys <- fresh
+        wipedAfter conn [keys] $
+          foldM_ (check conn keys) (empty :: Fleet ByteString ByteString, 1000) steps
+    it "does what the rules say, step by step" $ \(conn, fresh) ->
+      property $ \steps -> ioProperty $ do
+        keys <- fresh
+        wipedAfter conn [keys] $
+          foldM_ (check conn keys) (empty :: Fleet ByteString ByteString, 1000) (steps :: [Step])
+    it "gives the keeping up only for the store that has it" $ \(conn, fresh) -> do
+      keys <- fresh
+      a <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
+      holdLease conn keys "b" Nothing 60000 Nothing `shouldReturn` NotHeld
+      -- a store that does not keep gives up nothing
+      releaseLease conn keys (Tenure "b:1") 60000
+      holdLease conn keys "b" Nothing 60000 Nothing `shouldReturn` NotHeld
+      holdLease conn keys "a" (Just a) 60000 Nothing `shouldReturn` Renewed
+      -- the keeper does, and the next store to ask takes it at once
+      releaseLease conn keys a 60000
+      void (holdLease conn keys "b" Nothing 60000 Nothing >>= taken)
+    it "carries out the writes of the keeper's tenure only" $ \(conn, fresh) -> do
+      keys <- fresh
+      let k = D.poolKeys keys.prefix
+          status =
+            KeeperStatus {synced = True, primed = True, dirty = False, known = 0, held = 1, refilling = False}
+      a <- insist conn (D.hold k "a" Nothing "1" 10000 (Just 1000) 32 Nothing) >>= taken
+      fleetReport conn keys Nothing 60000 "a" [block 1]
+      fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
+      putAt conn keys 4 a [(txOf 7 [out 0 0])] `shouldReturn` True
+      -- a renews, then stalls past its lease, and b takes the keeping
+      insist conn (D.hold k "a" (Just a) "2" 10000 (Just 5000) 32 Nothing) `shouldReturn` Renewed
+      insist conn (D.hold k "b" Nothing "3" 10000 (Just 40000) 32 Nothing) >>= \case
+        TakenAnew b -> do
+          -- a wakes: none of its writes is carried out
+          putAt conn keys 4 a [(txOf 8 [out 0 1])] `shouldReturn` False
+          poolWithdraw conn keys 4 a [block 7] `shouldReturn` Nothing
+          keeperSay conn keys a status `shouldReturn` False
+          writeProofSet conn keys a [] `shouldReturn` False
+          poolSpends conn keys `shouldReturn` [(block 7, out 0 0)]
+          -- b writes
+          putAt conn keys 4 b [(txOf 8 [out 0 1])] `shouldReturn` True
+          poolWithdraw conn keys 4 b [block 7] `shouldReturn` Just [block 7]
+          keeperSay conn keys b status `shouldReturn` True
+        other -> expectationFailure ("b did not take the keeping: " <> show other)
+    it "draws a new tenure at each taking, so that an old one writes nothing" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys Nothing 60000 "a" [block 1]
+      old <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
+      releaseLease conn keys old 60000
+      new <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
+      new `shouldNotBe` old
+      fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
+      -- as when a Redis that lost its last writes gives the old one back
+      -- to a store that took a new one: the old one is not the keeper's
+      putAt conn keys 4 old [(txOf 7 [out 0 0])] `shouldReturn` False
+      putAt conn keys 4 new [(txOf 7 [out 0 0])] `shouldReturn` True
+    it "takes the keeping anew once Redis is emptied under it, and its old tenure writes nothing" $
+      \(conn, fresh) -> do
+        keys <- fresh
+        fleetReport conn keys Nothing 60000 "a" [block 1]
         a <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
-        holdLease conn keys "b" Nothing 60000 Nothing `shouldReturn` NotHeld
-        -- a store that does not keep gives up nothing
-        releaseLease conn keys (Tenure "b:1") 60000
-        holdLease conn keys "b" Nothing 60000 Nothing `shouldReturn` NotHeld
-        holdLease conn keys "a" (Just a) 60000 Nothing `shouldReturn` Renewed
-        -- the keeper does, and the next store to ask takes it at once
+        fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
+        let leaseKeys = keys.prefix <> "fleet:tenure" NonEmpty.:| [keys.prefix <> "fleet:tenure-ends"]
+        void (Redis.runRedis conn (Redis.del leaseKeys))
+        putAt conn keys 4 a [(txOf 7 [out 0 0])] `shouldReturn` False
+        anew <- holdLease conn keys "a" (Just a) 60000 Nothing >>= taken
+        anew `shouldNotBe` a
+    it "says the keeper's next block under its tenure only, keeps it when the keeping ends, until a new keeper" $
+      \(conn, fresh) -> do
+        keys <- fresh
+        let held n = Held {height = n, work = 1000 * toInteger n + 7}
+        fleetNext conn keys `shouldReturn` Nothing
+        a <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
+        -- a store that does not keep says nothing
+        fleetPropose conn keys (Tenure "b:1") (block 1) (held 1) `shouldReturn` False
+        fleetNext conn keys `shouldReturn` Nothing
+        fleetPropose conn keys a (block 1) (held 1) `shouldReturn` True
+        fleetNext conn keys `shouldReturn` Just (block 1, held 1)
+        fleetPropose conn keys a (block 2) (held 2) `shouldReturn` True
+        fleetNext conn keys `shouldReturn` Just (block 2, held 2)
+        -- the keeper's block stays when it gives the keeping up, so that
+        -- the stores go on voting on it while nobody keeps
         releaseLease conn keys a 60000
-        void (holdLease conn keys "b" Nothing 60000 Nothing >>= taken)
-      it "carries out the writes of the keeper's tenure only" $ \(conn, fresh) -> do
+        fleetNext conn keys `shouldReturn` Just (block 2, held 2)
+        -- a new keeper says its own: the old one's is gone with its tenure
+        b <- holdLease conn keys "b" Nothing 60000 Nothing >>= taken
+        fleetPropose conn keys a (block 3) (held 3) `shouldReturn` False
+        fleetNext conn keys `shouldReturn` Nothing
+        fleetPropose conn keys b (block 3) (held 3) `shouldReturn` True
+        fleetNext conn keys `shouldReturn` Just (block 3, held 3)
+    it "steps the keeper down when outnumbered, keeps its block, and lets only a store that may keep take" $
+      \(conn, fresh) -> do
         keys <- fresh
-        let k = D.poolKeys keys.prefix
-            status =
-              KeeperStatus {synced = True, primed = True, dirty = False, known = 0, held = 1, refilling = False}
-        a <- insist conn (D.hold k "a" Nothing "1" 10000 (Just 1000) 32 Nothing) >>= taken
+        let -- a block at a height, of so much work
+            at n w = Held {height = n, work = w}
+            says name recent b on = fleetVote conn keys Nothing 60000 name recent (Just (ballotValue on b))
+            ours = at 1 1007
+            theirs = at 1 1007
+        a <- holdLease conn keys "a" Nothing 60000 (Just (block 1, ours)) >>= taken
+        fleetPropose conn keys a (block 1) ours `shouldReturn` True
+        void (says "a" [block 1] ours (Just (block 1, F.Agrees)))
+        -- one store in conflict, as many as agree with the keeper: a tie
+        void (says "b" [block 9] theirs (Just (block 1, F.Conflicts)))
+        holdLease conn keys "a" (Just a) 60000 (Just (block 1, ours)) `shouldReturn` Renewed
+        -- two: the keeper is outnumbered, and its block stays
+        void (says "c" [block 9] theirs (Just (block 1, F.Conflicts)))
+        holdLease conn keys "a" (Just a) 60000 (Just (block 1, ours)) `shouldReturn` SteppedDown F.Outnumbered
+        fleetNext conn keys `shouldReturn` Just (block 1, ours)
+        -- it may not take the keeping back, which it would give up at once
+        holdLease conn keys "a" Nothing 60000 (Just (block 1, ours)) `shouldReturn` Declined
+        -- a store on the other branch may; its first block is its own
+        void (holdLease conn keys "b" Nothing 60000 (Just (block 9, theirs)) >>= taken)
+        fleetNext conn keys `shouldReturn` Nothing
+    it "steps the keeper down when every other store is two blocks past its block, and never one store alone" $
+      \(conn, fresh) -> do
+        keys <- fresh
+        let at n = Held {height = n, work = 1000 * toInteger n}
+            -- on the keeper's chain, which their recent blocks show, and
+            -- without a vote on its block yet
+            says name n =
+              let recent = map block [n, n - 1 .. 1]
+               in fleetVote conn keys Nothing 60000 name recent (Just (ballotValue Nothing (at n)))
+        a <- holdLease conn keys "a" Nothing 60000 (Just (block 1, at 1)) >>= taken
+        void (says "b" 3)
+        void (says "c" 2)
+        -- c is one block ahead: not enough
+        holdLease conn keys "a" (Just a) 60000 (Just (block 1, at 1)) `shouldReturn` Renewed
+        void (says "c" 3)
+        holdLease conn keys "a" (Just a) 60000 (Just (block 1, at 1)) `shouldReturn` SteppedDown F.Outpaced
+        -- nor may it take the keeping back while they are
+        holdLease conn keys "a" Nothing 60000 (Just (block 1, at 1)) `shouldReturn` Declined
+        void (holdLease conn keys "b" Nothing 60000 (Just (block 3, at 3)) >>= taken)
+    it "keeps each store's ballot and recent blocks until the ballot runs out" $
+      \(conn, fresh) -> do
+        keys <- fresh
+        let said = do
+              ballots <- ballotsIn conn keys
+              return [(s, b.on, b.best.height, b.expires, r) | (s, (b, r)) <- Map.toList ballots]
+            ballot on h = Just (ballotValue on (Held h (toInteger h)))
+        fleetVote conn keys (Just 0) 10 "a" [block 1] (ballot (Just (block 1, F.Agrees)) 1)
+        fleetVote conn keys (Just 0) 10 "b" [block 1] (ballot Nothing 1)
+        fleetCommit conn keys 4 (Just 0) Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
+        -- c lacks the tip's block, and is live all the same
+        fleetVote conn keys (Just 1) 10 "c" [block 2] (ballot (Just (block 1, F.Conflicts)) 1)
+        said
+          `shouldReturn` [ ("a", Just (block 1, F.Agrees), 1, 10, [block 1]),
+                           ("b", Nothing, 1, 10, [block 1]),
+                           ("c", Just (block 1, F.Conflicts), 1, 11, [block 2])
+                         ]
+        map fst <$> fleetLive conn keys `shouldReturn` ["a", "b", "c"]
+        -- where the store's newest block stands reads back whole
+        (fmap ((.best) . fst) . Map.lookup "c" <$> ballotsIn conn keys) `shouldReturn` Just (Held 1 1)
+        -- a store that gives no ballot has its old one taken away
+        fleetVote conn keys (Just 5) 10 "b" [block 1] Nothing
+        map (\(s, _, _, _, _) -> s) <$> said `shouldReturn` ["a", "c"]
+        -- at 11, the ballots of a (to 10) and of c (to 11) ran out, and a's
+        -- lease: their blocks go too; b has no ballot, and a lease to 15
+        fleetVote conn keys (Just 11) 10 "d" [block 1] (ballot Nothing 1)
+        said `shouldReturn` [("d", Nothing, 1, 21, [block 1])]
+        (fmap sort <$> Redis.runRedis conn (Redis.hkeys keys.recent)) `shouldReturn` Right ["b", "d"]
+    it "counts leases on the clock of Redis when given no other" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys Nothing 60000 "a" [block 2, block 1]
+      fleetCommit conn keys 4 Nothing Nothing (block 2) (Just nothing) [] `shouldReturn` MovedTo (block 2)
+      fleetTip conn keys `shouldReturn` Just (block 2)
+      -- a store without the tip's block is live too
+      fleetReport conn keys Nothing 60000 "b" [block 1]
+      map fst <$> fleetLive conn keys `shouldReturn` ["a", "b"]
+    it "keeps the body of a transaction that the keeper put, and moves the tip only where the stores agree" $
+      \(conn, fresh) -> do
+        keys <- fresh
         fleetReport conn keys Nothing 60000 "a" [block 1]
         fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
-        putAt conn keys 4 a [(txOf 7 [out 0 0])] `shouldReturn` True
-        -- a renews, then stalls past its lease, and b takes the keeping
-        insist conn (D.hold k "a" (Just a) "2" 10000 (Just 5000) 32 Nothing) `shouldReturn` Renewed
-        insist conn (D.hold k "b" Nothing "3" 10000 (Just 40000) 32 Nothing) >>= \case
-          TakenAnew b -> do
-            -- a wakes: none of its writes is carried out
-            putAt conn keys 4 a [(txOf 8 [out 0 1])] `shouldReturn` False
-            poolWithdraw conn keys 4 a [block 7] `shouldReturn` Nothing
-            keeperSay conn keys a status `shouldReturn` False
-            writeProofSet conn keys a [] `shouldReturn` False
-            poolSpends conn keys `shouldReturn` [(block 7, out 0 0)]
-            -- b writes
-            putAt conn keys 4 b [(txOf 8 [out 0 1])] `shouldReturn` True
-            poolWithdraw conn keys 4 b [block 7] `shouldReturn` Just [block 7]
-            keeperSay conn keys b status `shouldReturn` True
-          other -> expectationFailure ("b did not take the keeping: " <> show other)
-      it "draws a new tenure at each taking, so that an old one writes nothing" $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys Nothing 60000 "a" [block 1]
-        old <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
-        releaseLease conn keys old 60000
-        new <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
-        new `shouldNotBe` old
-        fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
-        -- as when a Redis that lost its last writes gives the old one back
-        -- to a store that took a new one: the old one is not the keeper's
-        putAt conn keys 4 old [(txOf 7 [out 0 0])] `shouldReturn` False
-        putAt conn keys 4 new [(txOf 7 [out 0 0])] `shouldReturn` True
-      it "takes the keeping anew once Redis is emptied under it, and its old tenure writes nothing" $
-        \(conn, fresh) -> do
-          keys <- fresh
-          fleetReport conn keys Nothing 60000 "a" [block 1]
-          a <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
-          fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
-          let leaseKeys = keys.prefix <> "fleet:tenure" NonEmpty.:| [keys.prefix <> "fleet:tenure-ends"]
-          void (Redis.runRedis conn (Redis.del leaseKeys))
-          putAt conn keys 4 a [(txOf 7 [out 0 0])] `shouldReturn` False
-          anew <- holdLease conn keys "a" (Just a) 60000 Nothing >>= taken
-          anew `shouldNotBe` a
-      it "says the keeper's next block under its tenure only, keeps it when the keeping ends, until a new keeper" $
-        \(conn, fresh) -> do
-          keys <- fresh
-          let held n = Held {height = n, work = 1000 * toInteger n + 7}
-          fleetNext conn keys `shouldReturn` Nothing
-          a <- holdLease conn keys "a" Nothing 60000 Nothing >>= taken
-          -- a store that does not keep says nothing
-          fleetPropose conn keys (Tenure "b:1") (block 1) (held 1) `shouldReturn` False
-          fleetNext conn keys `shouldReturn` Nothing
-          fleetPropose conn keys a (block 1) (held 1) `shouldReturn` True
-          fleetNext conn keys `shouldReturn` Just (block 1, held 1)
-          fleetPropose conn keys a (block 2) (held 2) `shouldReturn` True
-          fleetNext conn keys `shouldReturn` Just (block 2, held 2)
-          -- the keeper's block stays when it gives the keeping up, so that
-          -- the stores go on voting on it while nobody keeps
-          releaseLease conn keys a 60000
-          fleetNext conn keys `shouldReturn` Just (block 2, held 2)
-          -- a new keeper says its own: the old one's is gone with its tenure
-          b <- holdLease conn keys "b" Nothing 60000 Nothing >>= taken
-          fleetPropose conn keys a (block 3) (held 3) `shouldReturn` False
-          fleetNext conn keys `shouldReturn` Nothing
-          fleetPropose conn keys b (block 3) (held 3) `shouldReturn` True
-          fleetNext conn keys `shouldReturn` Just (block 3, held 3)
-      it "steps the keeper down when outnumbered, keeps its block, and lets only a store that may keep take" $
-        \(conn, fresh) -> do
-          keys <- fresh
-          let -- a block at a height, of so much work
-              at n w = Held {height = n, work = w}
-              says name recent b on = fleetVote conn keys Nothing 60000 name recent (Just (ballotValue on b))
-              ours = at 1 1007
-              theirs = at 1 1007
-          a <- holdLease conn keys "a" Nothing 60000 (Just (block 1, ours)) >>= taken
-          fleetPropose conn keys a (block 1) ours `shouldReturn` True
-          void (says "a" [block 1] ours (Just (block 1, F.Agrees)))
-          -- one store in conflict, as many as agree with the keeper: a tie
-          void (says "b" [block 9] theirs (Just (block 1, F.Conflicts)))
-          holdLease conn keys "a" (Just a) 60000 (Just (block 1, ours)) `shouldReturn` Renewed
-          -- two: the keeper is outnumbered, and its block stays
-          void (says "c" [block 9] theirs (Just (block 1, F.Conflicts)))
-          holdLease conn keys "a" (Just a) 60000 (Just (block 1, ours)) `shouldReturn` SteppedDown F.Outnumbered
-          fleetNext conn keys `shouldReturn` Just (block 1, ours)
-          -- it may not take the keeping back, which it would give up at once
-          holdLease conn keys "a" Nothing 60000 (Just (block 1, ours)) `shouldReturn` Declined
-          -- a store on the other branch may; its first block is its own
-          void (holdLease conn keys "b" Nothing 60000 (Just (block 9, theirs)) >>= taken)
-          fleetNext conn keys `shouldReturn` Nothing
-      it "steps the keeper down when every other store is two blocks past its block, and never one store alone" $
-        \(conn, fresh) -> do
-          keys <- fresh
-          let at n = Held {height = n, work = 1000 * toInteger n}
-              -- on the keeper's chain, which their recent blocks show, and
-              -- without a vote on its block yet
-              says name n =
-                let recent = map block [n, n - 1 .. 1]
-                 in fleetVote conn keys Nothing 60000 name recent (Just (ballotValue Nothing (at n)))
-          a <- holdLease conn keys "a" Nothing 60000 (Just (block 1, at 1)) >>= taken
-          void (says "b" 3)
-          void (says "c" 2)
-          -- c is one block ahead: not enough
-          holdLease conn keys "a" (Just a) 60000 (Just (block 1, at 1)) `shouldReturn` Renewed
-          void (says "c" 3)
-          holdLease conn keys "a" (Just a) 60000 (Just (block 1, at 1)) `shouldReturn` SteppedDown F.Outpaced
-          -- nor may it take the keeping back while they are
-          holdLease conn keys "a" Nothing 60000 (Just (block 1, at 1)) `shouldReturn` Declined
-          void (holdLease conn keys "b" Nothing 60000 (Just (block 3, at 3)) >>= taken)
-      it "keeps each store's ballot and recent blocks until the ballot runs out" $
-        \(conn, fresh) -> do
-          keys <- fresh
-          let said = do
-                ballots <- ballotsIn conn keys
-                return [(s, b.on, b.best.height, b.expires, r) | (s, (b, r)) <- Map.toList ballots]
-              ballot on h = Just (ballotValue on (Held h (toInteger h)))
-          fleetVote conn keys (Just 0) 10 "a" [block 1] (ballot (Just (block 1, F.Agrees)) 1)
-          fleetVote conn keys (Just 0) 10 "b" [block 1] (ballot Nothing 1)
-          fleetCommit conn keys 4 (Just 0) Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
-          -- c lacks the tip's block, and is live all the same
-          fleetVote conn keys (Just 1) 10 "c" [block 2] (ballot (Just (block 1, F.Conflicts)) 1)
-          said
-            `shouldReturn` [ ("a", Just (block 1, F.Agrees), 1, 10, [block 1]),
-                             ("b", Nothing, 1, 10, [block 1]),
-                             ("c", Just (block 1, F.Conflicts), 1, 11, [block 2])
-                           ]
-          map fst <$> fleetLive conn keys `shouldReturn` ["a", "b", "c"]
-          -- where the store's newest block stands reads back whole
-          (fmap ((.best) . fst) . Map.lookup "c" <$> ballotsIn conn keys) `shouldReturn` Just (Held 1 1)
-          -- a store that gives no ballot has its old one taken away
-          fleetVote conn keys (Just 5) 10 "b" [block 1] Nothing
-          map (\(s, _, _, _, _) -> s) <$> said `shouldReturn` ["a", "c"]
-          -- at 11, the ballots of a (to 10) and of c (to 11) ran out, and a's
-          -- lease: their blocks go too; b has no ballot, and a lease to 15
-          fleetVote conn keys (Just 11) 10 "d" [block 1] (ballot Nothing 1)
-          said `shouldReturn` [("d", Nothing, 1, 21, [block 1])]
-          (fmap sort <$> Redis.runRedis conn (Redis.hkeys keys.recent)) `shouldReturn` Right ["b", "d"]
-      it "counts leases on the clock of Redis when given no other" $ \(conn, fresh) -> do
-        keys <- fresh
+        let seven = (txOf 7 [out 0 0]) {body = "seven"}
+        keeperPut conn keys 4 seven `shouldReturn` True
+        poolBody conn keys (block 7) `shouldReturn` Just "seven"
+        -- the tip does not move to a block that the stores do not agree on
+        fleetCommit conn keys 4 Nothing (Just (block 1)) (block 2) (Just nothing) [] `shouldReturn` Raced
         fleetReport conn keys Nothing 60000 "a" [block 2, block 1]
-        fleetCommit conn keys 4 Nothing Nothing (block 2) (Just nothing) [] `shouldReturn` MovedTo (block 2)
-        fleetTip conn keys `shouldReturn` Just (block 2)
-        -- a store without the tip's block is live too
-        fleetReport conn keys Nothing 60000 "b" [block 1]
-        map fst <$> fleetLive conn keys `shouldReturn` ["a", "b"]
-      it "keeps the body of a transaction that the keeper put, and moves the tip only where the stores agree" $
-        \(conn, fresh) -> do
-          keys <- fresh
-          fleetReport conn keys Nothing 60000 "a" [block 1]
-          fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
-          let seven = (txOf 7 [out 0 0]) {body = "seven"}
-          keeperPut conn keys 4 seven `shouldReturn` True
-          poolBody conn keys (block 7) `shouldReturn` Just "seven"
-          -- the tip does not move to a block that the stores do not agree on
-          fleetCommit conn keys 4 Nothing (Just (block 1)) (block 2) (Just nothing) [] `shouldReturn` Raced
-          fleetReport conn keys Nothing 60000 "a" [block 2, block 1]
-          let confirms = nothing {confirmed = [block 7], spent = [out 0 0]}
-          fleetCommit conn keys 4 Nothing (Just (block 1)) (block 2) (Just confirms) []
-            `shouldReturn` MovedTo (block 2)
-          poolSpends conn keys `shouldReturn` []
-          poolBody conn keys (block 7) `shouldReturn` Nothing
-      it "takes out a transaction that pays an output of value 0, as an anchor does" $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys Nothing 60000 "a" [block 1]
-        fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
-        let anchor = (txOf 7 [out 0 0]) {entries = [PoolTouches "anchor", PoolPays "anchor" (out 7 0) 0 "script"]}
-        keeperPut conn keys 4 anchor `shouldReturn` True
-        keeperWithdraw conn keys 4 [block 7] `shouldReturn` Just [block 7]
+        let confirms = nothing {confirmed = [block 7], spent = [out 0 0]}
+        fleetCommit conn keys 4 Nothing (Just (block 1)) (block 2) (Just confirms) []
+          `shouldReturn` MovedTo (block 2)
+        poolSpends conn keys `shouldReturn` []
         poolBody conn keys (block 7) `shouldReturn` Nothing
-      it "tells what happens to the pool and to the tip, in the order in which it happens" $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys Nothing 60000 "a" [block 1]
-        fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
-        -- a store that starts to listen hears what comes after
-        start <- fleetEventsEnd conn keys
-        let seven = txOf 7 [out 0 0]
-            eight = txOf 8 [out 7 0]
-            nine = txOf 9 [out 0 1]
-        forM_ [seven, eight, nine] $ \t ->
-          keeperPut conn keys 4 t `shouldReturn` True
-        -- what spends a transaction that is withdrawn leaves with it
-        _ <- keeperWithdraw conn keys 4 [block 7]
-        -- a block confirms the third, which is not an event of the mempool,
-        -- and the tip moves through two blocks
-        fleetReport conn keys Nothing 60000 "a" [block 3, block 2, block 1]
-        let confirms = nothing {confirmed = [block 9], spent = [out 0 1]}
-        fleetCommit conn keys 4 Nothing (Just (block 1)) (block 3) (Just confirms) [block 2, block 3]
-          `shouldReturn` MovedTo (block 3)
-        heard <- map snd <$> fleetEventsAfter conn keys start 10
-        take 3 heard `shouldBe` map FleetEntered [block 7, block 8, block 9]
-        sort (take 2 (drop 3 heard)) `shouldBe` map FleetLeft [block 7, block 8]
-        drop 5 heard `shouldBe` map FleetBlock [block 2, block 3]
-        -- and nothing twice: from the last event on there is nothing
-        end <- fleetEventsEnd conn keys
-        fleetEventsAfter conn keys end 10 `shouldReturn` []
-      it "moves the tip for the keeper alone, which empties the pool when it does not know the way" $
-        \(conn, fresh) -> do
-          keys <- fresh
-          fleetReport conn keys (Just 0) 10 "a" [block 1]
-          fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
-          keeperPut conn keys 4 (txOf 7 [out 0 0]) `shouldReturn` True
-          fleetReport conn keys (Just 0) 10 "a" [block 2, block 1]
-          fleetReport conn keys (Just 0) 10 "b" [block 2, block 1]
-          -- a store that does not keep moves nothing, whatever it knows
-          let other = Tenure "b:1"
-              nothing' = PoolChange {confirmed = [], spent = [], abandons = False}
-          let commit t k p =
-                fst <$> fleetCommitTelling (\_ -> return ()) conn keys 4 (Just 0) t (Just (block 1)) (block 2) k p
-          commit other (Just nothing') [] `shouldReturn` NotKeeping
-          commit other (Just nothing' {abandons = True}) [] `shouldReturn` NotKeeping
-          fleetRestart conn keys (Just 0) other (Just (block 1)) (block 2) `shouldReturn` NotKeeping
-          fleetTip conn keys `shouldReturn` Just (block 1)
-          map fst <$> poolSpends conn keys `shouldReturn` [block 7]
-          -- the keeper that does not know the way empties the pool, with
-          -- another store live: no other store would say the way instead
-          fleetCommit conn keys 4 (Just 0) (Just (block 1)) (block 2) Nothing [] `shouldReturn` MovedTo (block 2)
-          poolSpends conn keys `shouldReturn` []
-          poolKeysLeft conn keys `shouldReturn` []
-          fleetRestarts conn keys `shouldReturn` 1
-      it "empties the pool when the way is too long, with other stores live" $ \(conn, fresh) -> do
+    it "takes out a transaction that pays an output of value 0, as an anchor does" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys Nothing 60000 "a" [block 1]
+      fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
+      let anchor = (txOf 7 [out 0 0]) {entries = [PoolTouches "anchor", PoolPays "anchor" (out 7 0) 0 "script"]}
+      keeperPut conn keys 4 anchor `shouldReturn` True
+      keeperWithdraw conn keys 4 [block 7] `shouldReturn` Just [block 7]
+      poolBody conn keys (block 7) `shouldReturn` Nothing
+    it "tells what happens to the pool and to the tip, in the order in which it happens" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys Nothing 60000 "a" [block 1]
+      fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
+      -- a store that starts to listen hears what comes after
+      start <- fleetEventsEnd conn keys
+      let seven = txOf 7 [out 0 0]
+          eight = txOf 8 [out 7 0]
+          nine = txOf 9 [out 0 1]
+      forM_ [seven, eight, nine] $ \t ->
+        keeperPut conn keys 4 t `shouldReturn` True
+      -- what spends a transaction that is withdrawn leaves with it
+      _ <- keeperWithdraw conn keys 4 [block 7]
+      -- a block confirms the third, which is not an event of the mempool,
+      -- and the tip moves through two blocks
+      fleetReport conn keys Nothing 60000 "a" [block 3, block 2, block 1]
+      let confirms = nothing {confirmed = [block 9], spent = [out 0 1]}
+      fleetCommit conn keys 4 Nothing (Just (block 1)) (block 3) (Just confirms) [block 2, block 3]
+        `shouldReturn` MovedTo (block 3)
+      heard <- map snd <$> fleetEventsAfter conn keys start 10
+      take 3 heard `shouldBe` map FleetEntered [block 7, block 8, block 9]
+      sort (take 2 (drop 3 heard)) `shouldBe` map FleetLeft [block 7, block 8]
+      drop 5 heard `shouldBe` map FleetBlock [block 2, block 3]
+      -- and nothing twice: from the last event on there is nothing
+      end <- fleetEventsEnd conn keys
+      fleetEventsAfter conn keys end 10 `shouldReturn` []
+    it "moves the tip for the keeper alone, which empties the pool when it does not know the way" $
+      \(conn, fresh) -> do
         keys <- fresh
         fleetReport conn keys (Just 0) 10 "a" [block 1]
         fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
         keeperPut conn keys 4 (txOf 7 [out 0 0]) `shouldReturn` True
-        fleetSettled conn keys [block 7] `shouldReturn` [True]
-        fleetRestarts conn keys `shouldReturn` 0
-        -- two stores that both have a view of the tip, so both are live,
-        -- at a block that neither will say the way to
-        fleetReport conn keys (Just 0) 10 "a" [block 2]
-        fleetReport conn keys (Just 0) 10 "b" [block 2]
-        -- the keeper finds the way too long, and empties the pool, or the
-        -- tip would never move again
-        t <- keeperTenure conn keys
-        fleetRestart conn keys (Just 0) t (Just (block 1)) (block 2) `shouldReturn` MovedTo (block 2)
-        fleetTip conn keys `shouldReturn` Just (block 2)
+        fleetReport conn keys (Just 0) 10 "a" [block 2, block 1]
+        fleetReport conn keys (Just 0) 10 "b" [block 2, block 1]
+        -- a store that does not keep moves nothing, whatever it knows
+        let other = Tenure "b:1"
+            nothing' = PoolChange {confirmed = [], spent = [], abandons = False}
+        let commit t k p =
+              fst <$> fleetCommitTelling (\_ -> return ()) conn keys 4 (Just 0) t (Just (block 1)) (block 2) k p
+        commit other (Just nothing') [] `shouldReturn` NotKeeping
+        commit other (Just nothing' {abandons = True}) [] `shouldReturn` NotKeeping
+        fleetRestart conn keys (Just 0) other (Just (block 1)) (block 2) `shouldReturn` NotKeeping
+        fleetTip conn keys `shouldReturn` Just (block 1)
+        map fst <$> poolSpends conn keys `shouldReturn` [block 7]
+        -- the keeper that does not know the way empties the pool, with
+        -- another store live: no other store would say the way instead
+        fleetCommit conn keys 4 (Just 0) (Just (block 1)) (block 2) Nothing [] `shouldReturn` MovedTo (block 2)
         poolSpends conn keys `shouldReturn` []
         poolKeysLeft conn keys `shouldReturn` []
-        -- the stores fetch its transactions again, and fill it again
-        fleetSettled conn keys [block 7] `shouldReturn` [False]
         fleetRestarts conn keys `shouldReturn` 1
-        -- still only to the block that the live stores agree on, and only
-        -- from the tip that the store saw
-        fleetRestart conn keys (Just 0) t (Just (block 2)) (block 3) `shouldReturn` Raced
-        fleetRestart conn keys (Just 0) t (Just (block 1)) (block 2) `shouldReturn` Raced
-      -- A request names the state that it reads by the version of the pool,
-      -- not by the block alone: the tip can leave a block and come back to
-      -- it with another pool, and a request that began before must then be
-      -- answered again, not from a pool of two moments.
-      it "refuses the reads of a request whose tip left and came back to its block" $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys (Just 0) 10 "a" [block 1]
-        fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
-        keeperPut conn keys 4 (txOf 7 [out 0 0]) `shouldReturn` True
-        pin <- newPin (block 1)
-        poolRead conn keys 4 pin "ids" [block 7] `shouldReturn` [block 7]
-        t <- keeperTenure conn keys
-        fleetReport conn keys (Just 0) 10 "a" [block 2]
-        fleetRestart conn keys (Just 0) t (Just (block 1)) (block 2) `shouldReturn` MovedTo (block 2)
-        fleetReport conn keys (Just 0) 10 "a" [block 1]
-        fleetRestart conn keys (Just 0) t (Just (block 2)) (block 1) `shouldReturn` MovedTo (block 1)
-        keeperPut conn keys 4 (txOf 8 [out 0 1]) `shouldReturn` True
-        fleetTip conn keys `shouldReturn` Just (block 1)
-        (poolRead conn keys 4 pin "ids" [block 8] >> return False) `catch` (\TipMoved -> return True)
-          `shouldReturn` True
-        -- a request that begins now reads the pool of now
-        readPool conn keys 4 (Just (block 1)) "ids" [block 8] `shouldReturn` Just [block 8]
-      it "reads what the pool does to tokens, by address and by category" $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys (Just 0) 10 "a" [block 1]
-        fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
-        -- ten transactions: the fifth spends the first output of the first
-        -- two, and the tenth an output of the chain that holds tokens
-        let tip = Just (block 1)
-            postingsOf = postingsAt conn keys tip
-            spendsOf t = case t of
-              4 -> [out 0 0, out 1 0]
-              9 -> [out 21 0]
-              _ -> []
-            members = [(block t, timeOf t, entriesOf t (spendsOf t)) | t <- [0 .. 9]]
-            byToken = P.tokenTotals (B.take 4) members
-            byCategory = P.categories (B.take 4) members
-            spentInPool = Set.fromList (concatMap spendsOf [0 .. 9 :: Word32])
-        forM_ [0 .. 9] $ \t ->
-          keeperPut conn keys 4 (txOf t (spendsOf t)) `shouldReturn` True
-        [p.spent | p <- Map.elems byCategory] `shouldSatisfy` any (> 0)
-        forM_ (map address [0 .. 3]) $ \a -> do
-          Just [ps] <- postingsOf "a" [a]
-          Map.fromList (map (fmap tokenTotalsOf) (L.tokenTotals (Just . (.category)) ps))
-            `shouldBe` Map.fromList [(c, p) | ((c, a'), p) <- Map.toList byToken, a' == a]
-        forM_ (map category [0, 1]) $ \c -> do
-          let p = byCategory Map.! c
-          Just [ps] <- postingsOf "c" [c]
-          Map.fromList (map (fmap tokenTotalsOf) (L.tokenTotals (.address) ps))
-            `shouldBe` Map.fromList [(a, t) | ((c', a), t) <- Map.toList byToken, c' == c]
-          fmap (\x -> (x.txs, x.free, x.spent)) (L.categoryTotals ps)
-            `shouldBe` Just (fromIntegral (length p.txs), p.free, p.spent)
-          Just txs <- readPool conn keys 4 tip "range" ["c", c, "", "100"]
-          [(x.txid, x.time) | Right x <- map (L.readCategoryPosting 4) txs] `shouldBe` [(t, time) | (time, t) <- p.txs]
-          [(o, time) | (time, o, _, _, _) <- L.categoryOutputs ps] `shouldBe` [(o, time) | (time, o) <- p.outs]
-          -- what spends an output that a category makes, at the version
-          Just spenders <- readPool conn keys 4 tip "spenders" [B.concat [o | (_, o) <- p.outs]]
-          [not (B.null x) | [x, _] <- chunks 2 spenders] `shouldBe` [Set.member o spentInPool | (_, o) <- p.outs]
-        postingsOf "c" ["no category"] `shouldReturn` Just [[]]
-      it "reads the pool by the page, as it is at the tip that is asked for" $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys (Just 0) 10 "a" [block 1]
-        fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
-        let tip = Just (block 1)
-            postingsOf = postingsAt conn keys tip
-            a = address 1
-        -- nine transactions, of which the fifth spends the first output of
-        -- the first two
-        forM_ [0 .. 8] $ \t ->
-          keeperPut conn keys 4 (txOf t [out m 0 | t == 4, m <- [0, 1]]) `shouldReturn` True
-        readPool conn keys 4 Nothing "page" ["0", "0"] `shouldReturn` Nothing
-        -- the list of the pool: newest first, and by id downwards in a second
-        Just listed <- readPool conn keys 4 tip "page" ["0", "0"]
-        pairs listed `shouldBe` [(block t, time) | (time, t) <- sortOn Down [(timeOf t, t) | t <- [0 .. 8]]]
-        Just some <- readPool conn keys 4 tip "page" ["2", "3"]
-        pairs some `shouldBe` take 3 (drop 2 (pairs listed))
-        -- an address: its sums, and its transactions from the top and from
-        -- one of them
-        let expected = P.addresses [(block t, timeOf t, entriesOf t [out m 0 | t == 4, m <- [0, 1]]) | t <- [0 .. 8]]
-            mine = expected Map.! a
-            totalled = P.totals mine
-        Just [ps, none] <- postingsOf "a" [a, "nobody"]
-        fmap (\x -> [x.txs, x.paid, x.paidCount, x.spent, x.spentCount, x.both, x.bothCount]) (L.summarise ps)
-          `shouldBe` Just
-            [ totalled.txs,
-              totalled.paid,
-              totalled.paidCount,
-              totalled.spent,
-              totalled.spentCount,
-              totalled.both,
-              totalled.bothCount
-            ]
-        none `shouldBe` []
-        totalled.bothCount `shouldSatisfy` (> 0)
-        let listed' = map (\x -> (x.txid, x.time)) . postingsIn
-            stamp time t = runPut (putWord64be (complement time)) <> t
-        Just txs <- readPool conn keys 4 tip "range" ["a", a, "", "100"]
-        listed' txs `shouldBe` [(t, time) | (time, t) <- mine.txs]
-        forM_ (zip [0 ..] mine.txs) $ \(i, (time, t)) -> do
-          Just from <- readPool conn keys 4 tip "range" ["a", a, stamp time t, "2"]
-          listed' from `shouldBe` take 2 (drop i [(t', time') | (time', t') <- mine.txs])
-        -- a transaction that is not there: from where it would be
-        let (time0, t0) = (fst (last mine.txs), block 99)
-        Just later <- readPool conn keys 4 tip "range" ["a", a, stamp time0 t0, "100"]
-        listed' later `shouldBe` [(t, time) | (time, t) <- mine.txs, (Down time, t) >= (Down time0, t0)]
-        -- its outputs, each with whether the pool spends it
-        [(o, time, flag) | (time, o, _, _, flag) <- L.paidOutputs ps]
-          `shouldBe` [(o, time, Map.member o mine.spent) | (time, o, _) <- mine.paid]
-        -- bodies, spenders with the number of the input, and ids by prefix
-        -- bodies come with what spends their outputs: nothing spends from
-        -- the fifth, and the second input of the fifth spends the first
-        -- output of the second
-        readPool conn keys 4 tip "bodies" [block 4 <> block 99 <> block 1]
-          `shouldReturn` Just
-            [L.record (txOf 4 [out 0 0, out 1 0]), "0", "", "0", L.record (txOf 1 []), "1", out 1 0, block 4, "1"]
-        readPool conn keys 4 tip "spenders" [out 1 0 <> out 0 0 <> out 5 0]
-          `shouldReturn` Just [block 4, "1", block 4, "0", "", ""]
-        readPool conn keys 4 tip "ids" [B.take 3 (block 4)] `shouldReturn` Just (map block [0 .. 8])
-        readPool conn keys 4 tip "ids" [block 4] `shouldReturn` Just [block 4]
-      -- An address that no posting was put for is answered without a read
-      -- of its change or its postings (pool:addrs, "read.lua"): the answer
-      -- is the one the full read gives. An address of a transaction that
-      -- died and is not cleaned up yet is still read; one put after the
-      -- pin of the request has no change at the version of the request.
-      it "answers the sums of an address that has no posting as a full read does" $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys (Just 0) 10 "a" [block 1]
-        fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
-        let pays t a =
-              (txOf t [B.replicate 8 (fromIntegral t)])
-                { entries = [PoolTouches a, PoolPays a (block t <> encode (0 :: Word32)) 700 "s"]
-                }
-            addrs = ["living", "dying", "late", "nobody"]
-            sumsAt pin = poolRead conn keys 4 pin "sums" ("a" : "" : addrs)
-            -- the reading of the answer: for each address that it answers, its
-            -- place, whether it has a change, the number of postings
-            summary = \case
-              i : l : n : rest ->
-                let (c, more) = splitAt (read (C.unpack n)) rest
-                 in (read (C.unpack i) :: Int, l /= "", length c) : summary more
-              _ -> []
-        keeperPut conn keys 4 (pays 1 "living") `shouldReturn` True
-        keeperPut conn keys 4 (pays 2 "dying") `shouldReturn` True
-        -- a request pins the version at its first read
-        pinned <- newPin (block 1)
-        void (sumsAt pinned)
-        keeperPut conn keys 4 (pays 3 "late") `shouldReturn` True
-        -- the request pinned before the put of the third does not see it,
-        -- nor the address that nothing was put for
-        before <- sumsAt pinned
-        summary before `shouldBe` [(0, True, 1), (1, True, 1), (2, False, 0)]
-        -- a request of now sees the three
-        now <- newPin (block 1) >>= sumsAt
-        summary now `shouldBe` [(0, True, 1), (1, True, 1), (2, True, 1)]
-        -- an address with no posting is not answered
-        readPool conn keys 4 (Just (block 1)) "sums" ["a", "", "nobody"] `shouldReturn` Just []
-        -- and the fold of the store is the one of no postings, in its place
-        newPin (block 1) >>= \p -> poolFolds conn keys 4 p 1000 "a" "" length addrs `shouldReturn` [1, 1, 1, 0]
-        -- the only transaction of an address dies, and is not cleaned up: the
-        -- address has a change and no posting
-        keeperWithdraw conn keys 4 [block 2] >>= (`shouldSatisfy` isJust)
-        after <- newPin (block 1) >>= sumsAt
-        summary after `shouldBe` [(0, True, 1), (1, True, 0), (2, True, 1)]
-      -- what the mirror of the keeper reads of its pool at a reading
-      -- ("Haskoin.Store.Mirror.Run"): the ids, in short calls, each piece
-      -- of the version that the first took, and no record
-      it "lists the ids of the pool in pieces of one version, and reads no record" $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys (Just 0) 10 "a" [block 1]
-        fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
-        forM_ [0 .. 8] $ \t -> keeperPut conn keys 4 (txOf t []) `shouldReturn` True
-        pin <- newPin (block 1)
-        poolRead conn keys 4 pin "after" ["", "3"] `shouldReturn` map block [0, 1, 2]
-        -- the keeper writes between two pieces: the next is of the version
-        -- of the first all the same
-        keeperPut conn keys 4 (txOf 9 []) `shouldReturn` True
-        keeperWithdraw conn keys 4 [block 5] `shouldReturn` Just [block 5]
-        poolRead conn keys 4 pin "after" [block 2, "3"] `shouldReturn` map block [3, 4, 5]
-        poolRead conn keys 4 pin "after" [block 8, "3"] `shouldReturn` []
-        -- the whole pool of now, in pieces of two: five calls of the script,
-        -- and not one read of a record (@HGET@ of @pool:tx@)
-        Redis.runRedis conn (Redis.sendRequest ["CONFIG", "RESETSTAT"]) `shouldReturn` Right Redis.Ok
-        now <- newPin (block 1)
-        poolIds conn keys 4 now 2 `shouldReturn` map block [0, 1, 2, 3, 4, 6, 7, 8, 9]
-        calls <- commandCalls conn
-        (lookup "evalsha" calls, lookup "hget" calls) `shouldBe` (Just 5, Nothing)
+    it "empties the pool when the way is too long, with other stores live" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys (Just 0) 10 "a" [block 1]
+      fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
+      keeperPut conn keys 4 (txOf 7 [out 0 0]) `shouldReturn` True
+      fleetSettled conn keys [block 7] `shouldReturn` [True]
+      fleetRestarts conn keys `shouldReturn` 0
+      -- two stores that both have a view of the tip, so both are live,
+      -- at a block that neither will say the way to
+      fleetReport conn keys (Just 0) 10 "a" [block 2]
+      fleetReport conn keys (Just 0) 10 "b" [block 2]
+      -- the keeper finds the way too long, and empties the pool, or the
+      -- tip would never move again
+      t <- keeperTenure conn keys
+      fleetRestart conn keys (Just 0) t (Just (block 1)) (block 2) `shouldReturn` MovedTo (block 2)
+      fleetTip conn keys `shouldReturn` Just (block 2)
+      poolSpends conn keys `shouldReturn` []
+      poolKeysLeft conn keys `shouldReturn` []
+      -- the stores fetch its transactions again, and fill it again
+      fleetSettled conn keys [block 7] `shouldReturn` [False]
+      fleetRestarts conn keys `shouldReturn` 1
+      -- still only to the block that the live stores agree on, and only
+      -- from the tip that the store saw
+      fleetRestart conn keys (Just 0) t (Just (block 2)) (block 3) `shouldReturn` Raced
+      fleetRestart conn keys (Just 0) t (Just (block 1)) (block 2) `shouldReturn` Raced
+    -- A request names the state that it reads by the version of the pool,
+    -- not by the block alone: the tip can leave a block and come back to
+    -- it with another pool, and a request that began before must then be
+    -- answered again, not from a pool of two moments.
+    it "refuses the reads of a request whose tip left and came back to its block" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys (Just 0) 10 "a" [block 1]
+      fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
+      keeperPut conn keys 4 (txOf 7 [out 0 0]) `shouldReturn` True
+      pin <- newPin (block 1)
+      poolRead conn keys 4 pin "ids" [block 7] `shouldReturn` [block 7]
+      t <- keeperTenure conn keys
+      fleetReport conn keys (Just 0) 10 "a" [block 2]
+      fleetRestart conn keys (Just 0) t (Just (block 1)) (block 2) `shouldReturn` MovedTo (block 2)
+      fleetReport conn keys (Just 0) 10 "a" [block 1]
+      fleetRestart conn keys (Just 0) t (Just (block 2)) (block 1) `shouldReturn` MovedTo (block 1)
+      keeperPut conn keys 4 (txOf 8 [out 0 1]) `shouldReturn` True
+      fleetTip conn keys `shouldReturn` Just (block 1)
+      (poolRead conn keys 4 pin "ids" [block 8] >> return False) `catch` (\TipMoved -> return True)
+        `shouldReturn` True
+      -- a request that begins now reads the pool of now
+      readPool conn keys 4 (Just (block 1)) "ids" [block 8] `shouldReturn` Just [block 8]
+    it "reads what the pool does to tokens, by address and by category" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys (Just 0) 10 "a" [block 1]
+      fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
+      -- ten transactions: the fifth spends the first output of the first
+      -- two, and the tenth an output of the chain that holds tokens
+      let tip = Just (block 1)
+          postingsOf = postingsAt conn keys tip
+          spendsOf t = case t of
+            4 -> [out 0 0, out 1 0]
+            9 -> [out 21 0]
+            _ -> []
+          members = [(block t, timeOf t, entriesOf t (spendsOf t)) | t <- [0 .. 9]]
+          byToken = P.tokenTotals (B.take 4) members
+          byCategory = P.categories (B.take 4) members
+          spentInPool = Set.fromList (concatMap spendsOf [0 .. 9 :: Word32])
+      forM_ [0 .. 9] $ \t ->
+        keeperPut conn keys 4 (txOf t (spendsOf t)) `shouldReturn` True
+      [p.spent | p <- Map.elems byCategory] `shouldSatisfy` any (> 0)
+      forM_ (map address [0 .. 3]) $ \a -> do
+        Just [ps] <- postingsOf "a" [a]
+        Map.fromList (map (fmap tokenTotalsOf) (L.tokenTotals (Just . (.category)) ps))
+          `shouldBe` Map.fromList [(c, p) | ((c, a'), p) <- Map.toList byToken, a' == a]
+      forM_ (map category [0, 1]) $ \c -> do
+        let p = byCategory Map.! c
+        Just [ps] <- postingsOf "c" [c]
+        Map.fromList (map (fmap tokenTotalsOf) (L.tokenTotals (.address) ps))
+          `shouldBe` Map.fromList [(a, t) | ((c', a), t) <- Map.toList byToken, c' == c]
+        fmap (\x -> (x.txs, x.free, x.spent)) (L.categoryTotals ps)
+          `shouldBe` Just (fromIntegral (length p.txs), p.free, p.spent)
+        Just txs <- readPool conn keys 4 tip "range" ["c", c, "", "100"]
+        [(x.txid, x.time) | Right x <- map (L.readCategoryPosting 4) txs] `shouldBe` [(t, time) | (time, t) <- p.txs]
+        [(o, time) | (time, o, _, _, _) <- L.categoryOutputs ps] `shouldBe` [(o, time) | (time, o) <- p.outs]
+        -- what spends an output that a category makes, at the version
+        Just spenders <- readPool conn keys 4 tip "spenders" [B.concat [o | (_, o) <- p.outs]]
+        [not (B.null x) | [x, _] <- chunks 2 spenders] `shouldBe` [Set.member o spentInPool | (_, o) <- p.outs]
+      postingsOf "c" ["no category"] `shouldReturn` Just [[]]
+    it "reads the pool by the page, as it is at the tip that is asked for" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys (Just 0) 10 "a" [block 1]
+      fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
+      let tip = Just (block 1)
+          postingsOf = postingsAt conn keys tip
+          a = address 1
+      -- nine transactions, of which the fifth spends the first output of
+      -- the first two
+      forM_ [0 .. 8] $ \t ->
+        keeperPut conn keys 4 (txOf t [out m 0 | t == 4, m <- [0, 1]]) `shouldReturn` True
+      readPool conn keys 4 Nothing "page" ["0", "0"] `shouldReturn` Nothing
+      -- the list of the pool: newest first, and by id downwards in a second
+      Just listed <- readPool conn keys 4 tip "page" ["0", "0"]
+      pairs listed `shouldBe` [(block t, time) | (time, t) <- sortOn Down [(timeOf t, t) | t <- [0 .. 8]]]
+      Just some <- readPool conn keys 4 tip "page" ["2", "3"]
+      pairs some `shouldBe` take 3 (drop 2 (pairs listed))
+      -- an address: its sums, and its transactions from the top and from
+      -- one of them
+      let expected = P.addresses [(block t, timeOf t, entriesOf t [out m 0 | t == 4, m <- [0, 1]]) | t <- [0 .. 8]]
+          mine = expected Map.! a
+          totalled = P.totals mine
+      Just [ps, none] <- postingsOf "a" [a, "nobody"]
+      fmap (\x -> [x.txs, x.paid, x.paidCount, x.spent, x.spentCount, x.both, x.bothCount]) (L.summarise ps)
+        `shouldBe` Just
+          [ totalled.txs,
+            totalled.paid,
+            totalled.paidCount,
+            totalled.spent,
+            totalled.spentCount,
+            totalled.both,
+            totalled.bothCount
+          ]
+      none `shouldBe` []
+      totalled.bothCount `shouldSatisfy` (> 0)
+      let listed' = map (\x -> (x.txid, x.time)) . postingsIn
+          stamp time t = runPut (putWord64be (complement time)) <> t
+      Just txs <- readPool conn keys 4 tip "range" ["a", a, "", "100"]
+      listed' txs `shouldBe` [(t, time) | (time, t) <- mine.txs]
+      forM_ (zip [0 ..] mine.txs) $ \(i, (time, t)) -> do
+        Just from <- readPool conn keys 4 tip "range" ["a", a, stamp time t, "2"]
+        listed' from `shouldBe` take 2 (drop i [(t', time') | (time', t') <- mine.txs])
+      -- a transaction that is not there: from where it would be
+      let (time0, t0) = (fst (last mine.txs), block 99)
+      Just later <- readPool conn keys 4 tip "range" ["a", a, stamp time0 t0, "100"]
+      listed' later `shouldBe` [(t, time) | (time, t) <- mine.txs, (Down time, t) >= (Down time0, t0)]
+      -- its outputs, each with whether the pool spends it
+      [(o, time, flag) | (time, o, _, _, flag) <- L.paidOutputs ps]
+        `shouldBe` [(o, time, Map.member o mine.spent) | (time, o, _) <- mine.paid]
+      -- bodies, spenders with the number of the input, and ids by prefix
+      -- bodies come with what spends their outputs: nothing spends from
+      -- the fifth, and the second input of the fifth spends the first
+      -- output of the second
+      readPool conn keys 4 tip "bodies" [block 4 <> block 99 <> block 1]
+        `shouldReturn` Just
+          [L.record (txOf 4 [out 0 0, out 1 0]), "0", "", "0", L.record (txOf 1 []), "1", out 1 0, block 4, "1"]
+      readPool conn keys 4 tip "spenders" [out 1 0 <> out 0 0 <> out 5 0]
+        `shouldReturn` Just [block 4, "1", block 4, "0", "", ""]
+      readPool conn keys 4 tip "ids" [B.take 3 (block 4)] `shouldReturn` Just (map block [0 .. 8])
+      readPool conn keys 4 tip "ids" [block 4] `shouldReturn` Just [block 4]
+    -- An address that no posting was put for is answered without a read
+    -- of its change or its postings (pool:addrs, "read.lua"): the answer
+    -- is the one the full read gives. An address of a transaction that
+    -- died and is not cleaned up yet is still read; one put after the
+    -- pin of the request has no change at the version of the request.
+    it "answers the sums of an address that has no posting as a full read does" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys (Just 0) 10 "a" [block 1]
+      fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
+      let pays t a =
+            (txOf t [B.replicate 8 (fromIntegral t)])
+              { entries = [PoolTouches a, PoolPays a (block t <> encode (0 :: Word32)) 700 "s"]
+              }
+          addrs = ["living", "dying", "late", "nobody"]
+          sumsAt pin = poolRead conn keys 4 pin "sums" ("a" : "" : addrs)
+          -- the reading of the answer: for each address that it answers, its
+          -- place, whether it has a change, the number of postings
+          summary = \case
+            i : l : n : rest ->
+              let (c, more) = splitAt (read (C.unpack n)) rest
+               in (read (C.unpack i) :: Int, l /= "", length c) : summary more
+            _ -> []
+      keeperPut conn keys 4 (pays 1 "living") `shouldReturn` True
+      keeperPut conn keys 4 (pays 2 "dying") `shouldReturn` True
+      -- a request pins the version at its first read
+      pinned <- newPin (block 1)
+      void (sumsAt pinned)
+      keeperPut conn keys 4 (pays 3 "late") `shouldReturn` True
+      -- the request pinned before the put of the third does not see it,
+      -- nor the address that nothing was put for
+      before <- sumsAt pinned
+      summary before `shouldBe` [(0, True, 1), (1, True, 1), (2, False, 0)]
+      -- a request of now sees the three
+      now <- newPin (block 1) >>= sumsAt
+      summary now `shouldBe` [(0, True, 1), (1, True, 1), (2, True, 1)]
+      -- an address with no posting is not answered
+      readPool conn keys 4 (Just (block 1)) "sums" ["a", "", "nobody"] `shouldReturn` Just []
+      -- and the fold of the store is the one of no postings, in its place
+      newPin (block 1) >>= \p -> poolFolds conn keys 4 p 1000 "a" "" length addrs `shouldReturn` [1, 1, 1, 0]
+      -- the only transaction of an address dies, and is not cleaned up: the
+      -- address has a change and no posting
+      keeperWithdraw conn keys 4 [block 2] >>= (`shouldSatisfy` isJust)
+      after <- newPin (block 1) >>= sumsAt
+      summary after `shouldBe` [(0, True, 1), (1, True, 0), (2, True, 1)]
+    -- what the mirror of the keeper reads of its pool at a reading
+    -- ("Haskoin.Store.Mirror.Run"): the ids, in short calls, each piece
+    -- of the version that the first took, and no record
+    it "lists the ids of the pool in pieces of one version, and reads no record" $ \(conn, fresh) -> do
+      keys <- fresh
+      fleetReport conn keys (Just 0) 10 "a" [block 1]
+      fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
+      forM_ [0 .. 8] $ \t -> keeperPut conn keys 4 (txOf t []) `shouldReturn` True
+      pin <- newPin (block 1)
+      poolRead conn keys 4 pin "after" ["", "3"] `shouldReturn` map block [0, 1, 2]
+      -- the keeper writes between two pieces: the next is of the version
+      -- of the first all the same
+      keeperPut conn keys 4 (txOf 9 []) `shouldReturn` True
+      keeperWithdraw conn keys 4 [block 5] `shouldReturn` Just [block 5]
+      poolRead conn keys 4 pin "after" [block 2, "3"] `shouldReturn` map block [3, 4, 5]
+      poolRead conn keys 4 pin "after" [block 8, "3"] `shouldReturn` []
+      -- the whole pool of now, in pieces of two: five calls of the script,
+      -- and not one read of a record (@HGET@ of @pool:tx@)
+      Redis.runRedis conn (Redis.sendRequest ["CONFIG", "RESETSTAT"]) `shouldReturn` Right Redis.Ok
+      now <- newPin (block 1)
+      poolIds conn keys 4 now 2 `shouldReturn` map block [0, 1, 2, 3, 4, 6, 7, 8, 9]
+      calls <- commandCalls conn
+      (lookup "evalsha" calls, lookup "hget" calls) `shouldBe` (Just 5, Nothing)
   where
     postingsIn = map (either error id . L.readAddressPosting 4)
     -- carry a step out in Redis and in the model, and compare
@@ -1478,11 +1466,11 @@ parts n = [(k, "part " <> show k <> " of " <> show n) | k <- [1 .. n]]
 inPart :: (Arbitrary a, Show a, Testable p) => Int -> (a -> p) -> Property
 inPart k = forAllShrink (variant k arbitrary) shrink
 
--- | A Redis in a container, reached through a socket of its pod, and a way
+-- | A Valkey, reached through its Unix socket,, and a way
 -- to get the keys of a fleet that no test has used.
 withRedis :: ((Redis.Connection, IO FleetKeys) -> IO ()) -> IO ()
 withRedis go =
-  withContainer redisContainer $ \p -> do
-    conn <- Redis.checkedConnect (either error id (redisConnectInfo (redisURL p)))
+  withValkey $ \valkey -> do
+    conn <- Redis.checkedConnect (either error id (redisConnectInfo valkey.url))
     counter <- newIORef (0 :: Int)
     go (conn, (\n -> fleetKeys (C.pack ("t" <> show n <> ":")) 4) <$> atomicModifyIORef' counter (\n -> (n + 1, n)))

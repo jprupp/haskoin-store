@@ -223,7 +223,19 @@
       # The test suite, built here and run on the machine, with its Podman
       # (nix/tests.nix; docs/nix.md, "Running the tests")
       # and the outputs of haskell-dev's Nix mode (nix/haskell-dev.nix)
-      tests = pkgs.callPackage ./nix/tests.nix { inherit hsO2 storeSource; };
+      tests = pkgs.callPackage ./nix/tests.nix { inherit hsO2 storeSource testPrograms; };
+
+      # The programs that the tests start as plain processes
+      # (Test.Service, Haskoin.Store.Plain): one environment variable for
+      # each, holding its full path in the store. The tests read the
+      # variables, ask the program its version, and use no program that
+      # the machine has on its PATH. The check phase and the development
+      # shell set them (the devShell below, and the `sandbox-slice` check).
+      testPrograms = {
+        HASKOIN_TEST_BITCOIND = "${bitcoind}/bin/bitcoind";
+        HASKOIN_TEST_BCHN = "${bitcoin-cash-node}/bin/bitcoind";
+        HASKOIN_TEST_VALKEY = "${pkgs.valkey}/bin/valkey-server";
+      };
 
       # The image of each network's pod (nix/pod.nix): the store, Valkey,
       # the network's node and their files, for containers/pod/install.
@@ -265,6 +277,10 @@
       # for the NixOS modules
       inherit mkPods haskoin-store bitcoind bitcoin-cash-node native settings;
       inherit (pkgs) valkey;
+      # for Stack and Cabal runs of the tests: `nix develop` sets the
+      # variables of testPrograms
+      devShells.default = pkgs.mkShell testPrograms;
+      checks.sandbox-slice = tests.sandbox-slice;
       packages = {
         inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node haskoin-services;
         inherit (pkgs) valkey;
@@ -328,6 +344,8 @@
     in {
       packages = lib.mapAttrs (_: s: s.packages) perSystem;
       apps = lib.mapAttrs (_: s: s.apps) perSystem;
+      devShells = lib.mapAttrs (_: s: s.devShells) perSystem;
+      checks = lib.mapAttrs (_: s: s.checks) perSystem;
       nixosModules = {
         default = nativeModule;
         haskoin-store = nativeModule;

@@ -1,4 +1,4 @@
--- | Two members on one chain in RocksDB and a Redis in Podman: extended
+-- | Two members on one chain in RocksDB and a Redis as a plain process: extended
 -- public keys answered alike by both, and after a move of the tip; exact
 -- reads across a change of the pool and a move of the tip, a start of the
 -- pool again, and random histories after which every answer for a key is
@@ -119,7 +119,6 @@ import Haskoin.Store.Fleet.Pool.Types (Lease (..))
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys, nextValue)
 import Haskoin.Store.Fleet.RedisSpec (keeperTenure, withRedis)
 import Haskoin.Store.Histories (importWritten, openLayered, revert, startChain)
-import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.IntegrationSpec (Server (..), getJSON, listening, webConfig, withTestLog)
@@ -153,12 +152,9 @@ import Test.QuickCheck.Random (mkQCGen)
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanReady
   -- in groups, each with a Redis of its own, which run apart
   -- (@slow-specs@): one alone was the longest share of a whole run
-  let cache what tests = describe ("xpubs of a fleet, " <> what) $ case usable of
-        Left why -> it "answers keys as the chain and the pool give them" (pendingWith why)
-        Right () -> aroundAll withRedis tests
+  let cache what tests = describe ("xpubs of a fleet, " <> what) $ aroundAll withRedis tests
   cache "on two members, and at a tip that moves" $ do
     it "answers a key alike on two members, as the chain and the pool give it" (`withBed` alikeTest)
     it "reads a key at the version of the pool that the request took, whatever the pool does meanwhile" $
@@ -199,13 +195,11 @@ spec = do
   -- A request reads the pool at the version that its first read took
   -- (v'Haskoin.Store.Fleet.Redis.Pin'): what the keeper writes meanwhile
   -- is not part of its answer, however many reads it makes.
-  describe "a request of a member of a fleet" $ case usable of
-    Left why -> it "reads one state of the pool" (pendingWith why)
-    Right () -> aroundAll withRedis $ do
-      it "reads a balance, the transactions and the unspent outputs of an address of one state" $
-        (`withBed` oneStateTest)
-      it "reads every body of the list of the pool that it read, whatever leaves the pool meanwhile" $
-        (`withBed` bodiesTest)
+  describe "a request of a member of a fleet" $ aroundAll withRedis $ do
+    it "reads a balance, the transactions and the unspent outputs of an address of one state" $
+      (`withBed` oneStateTest)
+    it "reads every body of the list of the pool that it read, whatever leaves the pool meanwhile" $
+      (`withBed` bodiesTest)
 
 -------------------------------------------------------------------------------
 -- The tests

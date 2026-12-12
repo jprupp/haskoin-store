@@ -25,7 +25,7 @@
 #
 # Each has a source of its own, so that a change of a test builds the
 # test program again and nothing else, and the shipped store never.
-{ lib, haskell, hsO2, storeSource, writeShellApplication, python3 }:
+{ lib, haskell, hsO2, storeSource, writeShellApplication, python3, runCommand, testPrograms }:
 
 let
   fs = lib.fileset;
@@ -88,15 +88,33 @@ let
 
   app = writeShellApplication {
     name = "haskoin-store-test";
-    runtimeEnv = {
+    runtimeEnv = testPrograms // {
       HASKOIN_TEST_PROGRAM = "${spec}/libexec/spec/spec";
       HASKOIN_TEST_DATA = "${data}";
     };
     # -I: Python reads no module from the folder where it runs
     text = ''exec ${python3}/bin/python3 -I ${./run-tests.py} "$@"'';
   };
+
+  # The specs that run on plain processes (Test.Service), run inside the
+  # sandbox of `nix build`, which has no network and no Podman: the first
+  # slice of the store's move to tests that Nix runs itself. The three
+  # programs that they start are named by the variables of testPrograms,
+  # each the full path of a program of this flake, which the derivation
+  # therefore depends on; nothing is looked up on a PATH.
+  sandbox-slice = runCommand "haskoin-store-sandbox-slice" testPrograms ''
+    cp -r ${data} work
+    chmod -R u+w work
+    cd work
+    ${built.dev-tests}/bin/spec \
+      --match "/Haskoin.Store.Fleet.Redis/" \
+      --match "/Haskoin.Store.Fleet.Atomic/" \
+      --match "/Haskoin.Store.Fleet.Cache/" \
+      --match "/Haskoin.Store.Mempool/" \
+      --seed 1 | tee "$out"
+  '';
 in
 {
   inherit (built) dev-tests release-tests docs;
-  inherit app;
+  inherit app sandbox-slice;
 }
