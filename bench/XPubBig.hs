@@ -47,16 +47,12 @@ import Control.DeepSeq (force)
 import Control.Exception (evaluate, try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson qualified as Aeson
+import Data.Aeson.Encoding (encodingToLazyByteString, list)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Aeson.Encoding (encodingToLazyByteString, list)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
-import System.Exit (exitSuccess)
-import Haskoin.Store.Database.Query.Pooled (PoolReads (..), getHeldBalances, pooledRead, xPubHeldTxs, xPubHeldUnspents)
-import Haskoin.Store.Common (getTransactions, xPubTxCount)
-import Haskoin.Store.XPub.Layer (Layer (..), decodeLayer, layerGet, layered)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
@@ -67,8 +63,9 @@ import Database.Redis qualified as R
 import GHC.Conc (getNumCapabilities, getNumProcessors)
 import Haskoin
 import Haskoin.Store
-import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, scanXPubWith)
+import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, getTransactions, scanXPubWith, xPubTxCount)
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..), getHeldBalances, pooledRead, xPubHeldTxs, xPubHeldUnspents)
 import Haskoin.Store.Database.Types (heldBalance)
 import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), PutResult (..), answeringAt, forgetXPub, memberPut, memberTip, setHealthy)
 import Haskoin.Store.Fleet.Pool.Types (Tenure)
@@ -76,10 +73,11 @@ import Haskoin.Store.Fleet.Redis (FleetKeys (..))
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import Haskoin.Store.Startup (connectRedis)
-import Haskoin.Store.XPub.Layer (encodeLayer, layerId, layerOf, layerPut)
+import Haskoin.Store.XPub.Layer (Layer (..), decodeLayer, encodeLayer, layerGet, layerId, layerOf, layerPut, layered)
 import Network.HTTP.Client qualified as H
 import Network.HTTP.Types (statusCode)
 import System.Environment (getArgs, getProgName)
+import System.Exit (exitSuccess)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hSetBuffering, stdout)
 import System.Timeout (timeout)
@@ -103,11 +101,13 @@ data Config = Config
     seed :: !Int,
     valkeyMB :: !Int,
     -- | only the step-by-step timing of a cached page request
-    split :: !Bool
+    split :: !Bool,
+    -- | with --split: transactions put in the pool first, each paying the wallet
+    pooled :: !Int
   }
 
 configOf :: [String] -> IO Config
-configOf = go Config {usedExternal = 65536, perAddress = 1, outputsPerTx = 1000, reps = 5, first = FirstBalances, seed = 1, valkeyMB = 1024, split = False}
+configOf = go Config {usedExternal = 65536, perAddress = 1, outputsPerTx = 1000, reps = 5, first = FirstBalances, seed = 1, valkeyMB = 1024, split = False, pooled = 0}
   where
     go c = \case
       [] -> return c
@@ -118,6 +118,7 @@ configOf = go Config {usedExternal = 65536, perAddress = 1, outputsPerTx = 1000,
       "--seed" : v : rest -> number v >>= \n -> go c {seed = n} rest
       "--valkey-mb" : v : rest -> number v >>= \n -> go c {valkeyMB = n} rest
       "--split" : rest -> go c {split = True} rest
+      "--pooled" : n : rest -> go c {pooled = read n} rest
       "--first" : "balances" : rest -> go c {first = FirstBalances} rest
       "--first" : "multiaddr" : rest -> go c {first = FirstMultiaddr} rest
       a : _ -> fail ("xpub-big: no such option or no value: " <> a)
@@ -428,7 +429,22 @@ xpubBigBench args = do
                 coldAll = forgetXPub m spec >> evictDerived store
                 valkeyOnly = void (forgetXPub m spec)
                 both f = forM_ [balancesReq, multiReq] f
-            when cfg.split (splitBench env port >> exitSuccess)
+            when cfg.split $ do
+              when (cfg.pooled > 0) $ do
+                _ <- fetch manager port (balancesReq.path env.xpub)
+                tenure <- awaitKeeping m
+                let fundId = txHash chain.funding
+                    payTx j =
+                      Tx
+                        1
+                        [TxIn (OutPoint fundId (fromIntegral j)) "" maxBound]
+                        [TxOut (fundValue - 10000) (scriptOf (addressOf chain.key 0 ((j * 61) `mod` cfg.usedExternal)))]
+                        []
+                        0
+                rs <- putAll m tenure [(1800000000 + fromIntegral j, payTx j) | j <- [0 .. cfg.pooled - 1]]
+                unless (all (== Pooled) rs) $ fail "xpub-big: the pool did not take the transactions"
+                printf "  (%d transactions in the pool, each paying the wallet)\n" cfg.pooled
+              splitBench env port >> exitSuccess
             printf "\nms of one request, with the answer read (median and worst of %d; the size is the answer's)\n" cfg.reps
             printf "  %-60s %-34s %9s %9s\n" ("case" :: String) ("request" :: String) ("median" :: String) ("worst" :: String)
             -- 1. the first request ever
@@ -610,7 +626,7 @@ splitBench env port = do
     _ <- fetch env.manager port (c.url env.xpub)
     reps <- forM [1 .. env.cfg.reps] $ \_ -> oneRep env c.kind
     https <- forM [1 .. env.cfg.reps] $ \_ -> fst <$> fetch env.manager port (c.url env.xpub)
-    let get n = case [ms | (rs, _) <- reps, (k, ms) <- rs, k == n] of { [] -> 0; xs -> median xs }
+    let get n = case [ms | (rs, _) <- reps, (k, ms) <- rs, k == n] of [] -> 0; xs -> median xs
         http = median https
         wall = median (map snd reps)
         stepsSum = sum (map (get . fst) stepNames)
