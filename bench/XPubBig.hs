@@ -60,8 +60,9 @@ import Database.Redis qualified as R
 import GHC.Conc (getNumCapabilities, getNumProcessors)
 import Haskoin
 import Haskoin.Store
-import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, scanXPubBals)
+import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, scanXPubWith)
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Types (heldBalance)
 import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), PutResult (..), forgetXPub, memberPut, memberTip, setHealthy)
 import Haskoin.Store.Fleet.Pool.Types (Tenure)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -319,7 +320,7 @@ components env = do
     return ms
   row "derive the addresses (external + gap, change + gap)" d
   (ext, chg) <- evaluate (force derived)
-  let scan = timed (scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg)
+  let scan = timed (scanXPubWith heldBalance (Q.getHeld r) r.initGap r.maxGap ext chg)
   (bals, firstScan) <- scan
   scans <- forM [2 .. env.cfg.reps] (const (snd <$> scan))
   row "read the balances and scan (derived addresses given)" (firstScan : scans)

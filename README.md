@@ -1191,8 +1191,8 @@ Set `maxmemory` to the sum of:
   node's own limit (`maxmempool`, 300 MB by default): about 300 MB of
   Redis for each 100,000 transactions, measured on regtest;
 - **the xpub cache**, at most `--redis-max-xpubs` entries (10,000 by
-  default), each about 22 bytes for an address never used and 62 for a
-  used one: some 8 KB for a wallet of 100 used addresses
+  default), each about 22 bytes for an address never used and 78 for a
+  used one: some 9 KB for a wallet of 100 used addresses
   ([docs/xpub-indexing.md](docs/xpub-indexing.md), "What it costs Redis");
 - **a margin** for the rest of the fleet (the tip, the leases, the stream
   of events, the double-spend proofs) and for what Redis needs to work,

@@ -37,6 +37,9 @@ module Haskoin.Store.Database.Query.Pooled
     pageStart,
     From (..),
     applySummary,
+    getHeldBalances,
+    xPubHeldTxs,
+    xPubHeldUnspents,
     holdersPage,
     holdsTokens,
     tokenBalance,
@@ -53,6 +56,7 @@ import Conduit
     awaitForever,
     concatMapC,
     lift,
+    liftIO,
     mapC,
     runConduit,
     sinkList,
@@ -62,7 +66,7 @@ import Conduit
   )
 import Control.Applicative ((<|>))
 import Control.Exception (throwIO)
-import Control.Monad (forM, unless)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -103,7 +107,8 @@ import Haskoin.Store.Common
     blockBytePieces,
     blockTxPieces,
     deOffset,
-    mergeDescGroups,
+    joinDescBounded,
+    mergeDescBounded,
     scanXPubBals,
     txRefKey,
     unspentKey,
@@ -140,9 +145,11 @@ import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Types
   ( AddrOutKey (..),
     AddrTxKey (..),
+    BalVal (..),
     CatOutKey (..),
     CatTxKey (..),
     CategorySummary (..),
+    Held (..),
     MemSummary (..),
     OutVal (..),
     PoolTokens (..),
@@ -150,6 +157,11 @@ import Haskoin.Store.Database.Types
     TxKey (..),
     addReceived,
     decodeTxKey,
+    headPlaces,
+    headSize,
+    heldBalance,
+    placeOf,
+    placeRef,
     toUnspent,
   )
 import Haskoin.Store.Web.Pieces (pageSpans)
@@ -513,6 +525,16 @@ getBalance r pool a = summaryBalance a <$> Q.getBalance r a <*> (only <$> pool.s
       [s] -> s
       _ -> Nothing
 
+-- | For each address, in the same order, its balance with the pool
+-- applied and its balance in the chain as stored, head included.
+getHeldBalances :: DatabaseReader -> PoolReads -> [Address] -> IO [(Balance, Held)]
+getHeldBalances _ _ [] = return []
+getHeldBalances r pool as = zipWith apply <$> Q.getHeld r as <*> pool.summaries as
+  where
+    apply h s = (maybe c (applySummary c) s, h)
+      where
+        c = heldBalance h
+
 -- | Balances of addresses, in the same order, with the pool applied.
 getBalances :: DatabaseReader -> PoolReads -> [Address] -> IO [Balance]
 getBalances _ _ [] = return []
@@ -714,44 +736,144 @@ touchedBy pool from as = case (from, as) of
   (_, [_]) -> return [True]
   _ -> map isJust <$> pool.summaries as
 
--- | Transactions of any of the addresses, newest first, each once.
-getAddressesTxs :: DatabaseReader -> PoolReads -> [Address] -> Limits -> IO [TxRef]
-getAddressesTxs _ _ [] _ = return []
-getAddressesTxs r pool as limits = paged r pool limits $ \from -> do
-  touched <- touchedBy pool from as
+-- | Transactions of an address in the chain, newest first, from where a
+-- page starts, given its balance as stored: the places of its head first,
+-- which cost nothing, and then the rest from the index of the address,
+-- below the head, with an iterator that is opened only when the consumer
+-- asks past the head. An address with no more transactions than its head
+-- holds is never read.
+headTxsC :: From -> (AddrTxKey -> IO Iterator) -> Held -> ConduitT i Row IO ()
+headTxsC from open h = do
+  yieldMany [Chained b | b <- headPlaces h.val, inPage b]
+  when (h.val.txs > fromIntegral headSize) $ forM_ below $ \start -> do
+    it <- liftIO (open (AddrTxKeyA h.address))
+    Q.scanFrom it (AddrTxKeyA h.address) (AddrTxKey h.address start) .| concatMapC row
+  where
+    inPage b = case from of
+      InChain p -> b <= p
+      _ -> True
+    -- where the index is read from: the start of the page if that is
+    -- below the head, and otherwise just below the last place of the head
+    below = case from of
+      InChain p | placeOf p < h.val.second -> Just p
+      _
+        | h.val.second == 0 -> Nothing
+        | otherwise -> Just (placeRef (h.val.second - 1))
+    row :: (AddrTxKey, ()) -> Maybe Row
+    row (AddrTxKey _ b, ()) = Just (Chained b)
+    row _ = Nothing
+
+-- | The newest place that an address can have in a page that starts
+-- somewhere: that of its newest transaction of the chain, or the start of
+-- the page if that is lower.
+chainBound :: From -> BalVal -> BlockRef
+chainBound from v = case from of
+  InChain p -> min p newest
+  _ -> newest
+  where
+    newest = placeRef v.newest
+
+-- | Transactions of any of the addresses, newest first, each once, given
+-- the balance in the chain of each as stored and whether the pool may have
+-- transactions of it.
+--
+-- The lists of the addresses are merged from the newest down
+-- ('joinDescBounded'). The head of each balance says where the list of its
+-- address starts, so the merge takes up an address only when the page has
+-- come down to its newest transaction, and reads the index of an address
+-- only for what is below its head ('headTxsC'). A page of the newest
+-- transactions of a key with many addresses reads the index of few of
+-- them, or of none.
+heldTxs :: DatabaseReader -> PoolReads -> (From -> IO [(Held, Bool)]) -> Limits -> IO [TxRef]
+heldTxs r pool addresses limits = paged r pool limits $ \from -> do
+  held <- addresses from
   rows <-
-    Q.withManyIters r (addrTxCF r.db) (map AddrTxKeyA as) $ \its ->
-      Q.joinConduits rowKey (zipWith3 (stream from) as touched its) limits
+    Q.withLazyIters r (addrTxCF r.db) $ \open ->
+      runConduit $
+        joinDescBounded rowKey [stream from open h t | (h, t) <- held, t || h.val.txs > 0]
+          .| applyLimitsC limits
+          .| sinkList
   rowTxs r rows
   where
-    stream from a t it = (poolTxsC pool from (firstPage limits) a t .| mapC Pooled) >> chainTxsC from a it
+    stream from open h t =
+      ( case (from, t) of
+          (InChain _, _) -> bounded
+          (_, True) -> Nothing
+          (_, False) -> bounded,
+        (poolTxsC pool from (firstPage limits) h.address t .| mapC Pooled) >> headTxsC from open h
+      )
+      where
+        bounded = Just (rowKey (Chained (chainBound from h.val)))
+
+-- | Transactions of any of the addresses, newest first, each once. For
+-- several addresses their balances are read first, in one read, for their
+-- heads ('heldTxs').
+getAddressesTxs :: DatabaseReader -> PoolReads -> [Address] -> Limits -> IO [TxRef]
+getAddressesTxs _ _ [] _ = return []
+getAddressesTxs r pool [a] limits = paged r pool limits $ \from -> do
+  rows <-
+    Q.withIterCFStat r (addrTxCF r.db) (AddrTxKeyA a) $ \it ->
+      Q.joinConduits rowKey [(poolTxsC pool from (firstPage limits) a True .| mapC Pooled) >> chainTxsC from a it] limits
+  rowTxs r rows
+getAddressesTxs r pool as limits = heldTxs r pool addresses limits
+  where
+    addresses from = zip <$> Q.getHeld r as <*> touchedBy pool from as
+
+-- | Transactions of an extended public key, newest first, given the
+-- balance of each of its addresses with the pool applied and its balance
+-- in the chain as stored: the pool has transactions of an address where
+-- the two differ in their number of transactions.
+xPubHeldTxs :: DatabaseReader -> PoolReads -> [(XPubBal, Held)] -> Limits -> IO [TxRef]
+xPubHeldTxs r pool xbals =
+  heldTxs r pool (\_ -> return [(h, b.balance.txs /= h.val.txs) | (b, h) <- xbals])
 
 -- | The stream of unspent outputs of each address, from where a page
 -- starts, given the iterators on the chain's index: the outputs that the
 -- pool pays and does not spend, then those of the chain that the pool does
 -- not spend ('unspentStream'). One read of the pool gives the summaries of
 -- all the addresses, which say which of them have anything in the pool.
+--
+-- Each stream comes with its bound for a merge ('joinDescBounded'), or
+-- none if the pool makes outputs of the address that belong in the page:
+-- the place of the newest transaction of the address in the chain, which
+-- made its newest unspent output or a newer one that is spent. The index
+-- of an address is opened when its stream is first asked, and an address
+-- with no unspent output in the chain has none to open.
 unspentStreams ::
   DatabaseReader ->
   PoolReads ->
   From ->
   Limits ->
-  [Address] ->
-  IO ([Iterator] -> [ConduitT () Unspent IO ()])
-unspentStreams r pool from limits as = do
-  sums <- pool.summaries as
-  return $ \its -> zipWith3 stream as sums its
+  (AddrOutKey -> IO Iterator) ->
+  [(Held, Maybe MemSummary)] ->
+  [(Maybe BlockRef, ConduitT () Unspent IO ())]
+unspentStreams r pool from limits open held =
+  [stream h summary | (h, summary) <- held, makes summary || h.val.utxo > 0]
   where
-    stream a summary it =
-      unspentStream
-        from
-        limits
-        (maybe False (\s -> s.paidCount > s.bothCount) summary)
-        (pool.addressOuts a)
-        (pool.spentOutputs a)
-        (maybe 0 (\s -> less (spending a) s.spentCount s.bothCount) summary)
-        (chainUnspentsC r from a it)
+    makes = maybe False (\s -> s.paidCount > s.bothCount)
+    stream h summary =
+      ( case from of
+          InChain _ -> bounded
+          _ | makes summary -> Nothing
+          _ -> bounded,
+        unspentStream
+          from
+          limits
+          (makes summary)
+          (pool.addressOuts a)
+          (pool.spentOutputs a)
+          (maybe 0 (\s -> less (spending a) s.spentCount s.bothCount) summary)
+          (when (h.val.utxo > 0) (liftIO (open (AddrOutKeyA a)) >>= chainUnspentsC r from a))
+      )
+      where
+        a = h.address
+        bounded = Just (chainBound from h.val)
     spending a = "The outputs of " <> show a <> " that the pool spends"
+
+-- | The bound of a stream of unspent outputs as a key of their order
+-- ('unspentKey'): the first key that an output at that place can have.
+unspentBound :: BlockRef -> (BlockRef, Down ByteString)
+unspentBound b = (b, Down BS.empty)
 
 -- | A stream of unspent outputs, newest first, from where a page starts:
 -- the outputs that the pool makes and does not spend, if it has any, then
@@ -810,30 +932,63 @@ unspentStream from limits made outs spentBy hidden chain = fresh >> (chain .| hi
 getAddressesUnspents :: DatabaseReader -> PoolReads -> [Address] -> Limits -> IO [Unspent]
 getAddressesUnspents _ _ [] _ = return []
 getAddressesUnspents r pool as limits = paged r pool limits $ \from -> do
-  streams <- unspentStreams r pool from limits as
-  Q.withManyIters r (addrOutCF r.db) (map AddrOutKeyA as) $ \its ->
-    Q.joinConduits unspentKey (streams its) limits
+  held <- Q.getHeld r as
+  sums <- pool.summaries as
+  Q.withLazyIters r (addrOutCF r.db) $ \open ->
+    runConduit $
+      joinDescBounded
+        unspentKey
+        [(unspentBound <$> b, s) | (b, s) <- unspentStreams r pool from limits open (zip held sums)]
+        .| applyLimitsC limits
+        .| sinkList
 
 -- | Unspent outputs of an extended public key, newest first, given its
 -- balances.
 xPubUnspents :: DatabaseReader -> PoolReads -> [XPubBal] -> Limits -> IO [XPubUnspent]
-xPubUnspents r pool xbals limits = paged r pool limits $ \from -> do
+xPubUnspents r pool xbals limits = do
+  held <- Q.getHeld r (map (.balance.address) funded)
+  sums <- if null funded then return [] else pool.summaries (map (.balance.address) funded)
+  heldUnspents r pool (zip3 funded held sums) limits
+  where
+    funded = filter ((> 0) . (.balance.utxo)) xbals
+
+-- | Unspent outputs of an extended public key, newest first, given the
+-- balance of each of its addresses with the pool applied and its balance
+-- in the chain as stored. The pool is asked what it does only at the
+-- addresses where the two differ in their number of transactions.
+xPubHeldUnspents :: DatabaseReader -> PoolReads -> [(XPubBal, Held)] -> Limits -> IO [XPubUnspent]
+xPubHeldUnspents r pool xbals limits = do
+  sums <- if null touched then return [] else pool.summaries touched
+  let found = HashMap.fromList (zip touched sums)
+  heldUnspents r pool [(b, h, HashMap.lookup h.address found >>= id) | (b, h) <- funded] limits
+  where
+    funded = filter ((> 0) . (.balance.utxo) . fst) xbals
+    touched = [h.address | (b, h) <- funded, b.balance.txs /= h.val.txs]
+
+-- | Unspent outputs of addresses of an extended public key, newest first:
+-- for each, its balance with the pool applied, its balance in the chain
+-- as stored, and what the pool does at it. The lists of the addresses are
+-- merged from the newest down, each taken up when the page has come down
+-- to the newest transaction of its address ('unspentStreams').
+heldUnspents ::
+  DatabaseReader -> PoolReads -> [(XPubBal, Held, Maybe MemSummary)] -> Limits -> IO [XPubUnspent]
+heldUnspents r pool funded limits = paged r pool limits $ \from -> do
   let quota = case (deOffset limits).limit of
         0 -> Nothing
         l -> Just l
       tag b = mapC (\u -> XPubUnspent {path = b.path, unspent = u})
-  streams <- unspentStreams r pool from limits (map (.balance.address) funded)
-  Q.withManyIters r (addrOutCF r.db) (map (AddrOutKeyA . (.balance.address)) funded) $ \its ->
+  Q.withLazyIters r (addrOutCF r.db) $ \open ->
     runConduit $
-      mergeDescGroups
+      mergeDescBounded
         (.unspent.block)
         (unspentKey . (.unspent))
         quota
-        (zipWith (\b s -> s .| tag b) funded (streams its))
+        [ (bound, s .| tag b)
+        | (b, h, summary) <- funded,
+          (bound, s) <- unspentStreams r pool from limits open [(h, summary)]
+        ]
         .| applyLimitsC limits
         .| sinkList
-  where
-    funded = filter ((> 0) . (.balance.utxo)) xbals
 
 -- | Number of distinct transactions of a set of addresses: those of the
 -- chain, and those of the pool, read only when more than one of the

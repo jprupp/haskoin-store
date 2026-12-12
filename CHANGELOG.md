@@ -731,6 +731,18 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Changed
 
+- **Pages of several addresses read only the addresses that the page
+  reaches.** A list of the transactions or unspent outputs of an xpub, or
+  of several addresses, used to open the index of every address to find
+  the newest entries. Now the balance of each address says where its list
+  starts (its two newest transactions, below), so the lists are merged
+  from the newest down and an address is taken up only when the page has
+  come down to its newest transaction. Its index is read only for what is
+  below those two, and an address with one or two transactions is never
+  read. The cache record of an xpub holds these balance records, so a
+  cached xpub pays no extra read for it (the record's format is now 2; a
+  store ignores records of format 1 and writes them again).
+
 - **A balance names its two newest transactions (database version 33).**
   The record of an address's balance grows from five numbers (40 bytes) to
   seven (56 bytes): `newest` and `second` are the places (height times
@@ -739,7 +751,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   the two largest distinct places of its operands; the import writes the
   place of its block in the record it already writes, and a revert reads
   the two newest rows below the block, once for each address of a batch.
-  The bootstrap writes the head too. Nothing reads it yet. There is no
+  The bootstrap writes the head too. There is no
   migration: a database of version 32 is built again, and the token
   balances keep their forty bytes and their operator
   ([docs/block-import.md](docs/block-import.md)).

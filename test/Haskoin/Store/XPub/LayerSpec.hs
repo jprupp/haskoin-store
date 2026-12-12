@@ -6,6 +6,7 @@ module Haskoin.Store.XPub.LayerSpec (spec) where
 import Control.Monad (forM_)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
+import Data.Default (def)
 import Data.Functor.Identity (Identity (..))
 import Data.HashSet qualified as HashSet
 import Data.IntSet qualified as IntSet
@@ -14,10 +15,10 @@ import Data.Maybe (isJust)
 import Data.Word (Word32)
 import Database.Redis qualified as Redis
 import Haskoin (Address (..), ripemd160)
-import Haskoin.Store.Common (scanXPubBals)
-import Haskoin.Store.Data (Balance (..), XPubBal (..), zeroBalance)
+import Haskoin.Store.Common (scanXPubBals, scanXPubWith)
+import Haskoin.Store.Data (Balance (..), XPubBal (..))
 import Haskoin.Store.Database.Query.Pooled (applySummary)
-import Haskoin.Store.Database.Types (MemSummary (..))
+import Haskoin.Store.Database.Types (BalVal (..), Held (..), MemSummary (..), heldBalance)
 import Haskoin.Store.Fleet.Redis (FleetKeys (..))
 import Haskoin.Store.Fleet.RedisSpec (withRedis)
 import Haskoin.Store.Integration.Image (podmanReady)
@@ -31,8 +32,13 @@ spec = do
     it "gives the balances that a scan of the chain with the pool gives" $
       property $ \w ->
         let l = layerAt w
-         in runIdentity (layered (Identity . sums w) (Identity . both w) l (rest 0 l.external) (rest 1 l.change))
-              === runIdentity (scanXPubBals (Identity . both w) w.igap w.gap (chain 0) (chain 1))
+         in map fst (runIdentity (layered (Identity . sums w) (Identity . both w) l (rest 0 l.external) (rest 1 l.change)))
+              === runIdentity (scanXPubBals (Identity . map fst . both w) w.igap w.gap (chain 0) (chain 1))
+    it "gives with each balance what the chain has stored for its address" $
+      property $ \w ->
+        let l = layerAt w
+            given = runIdentity (layered (Identity . sums w) (Identity . both w) l (rest 0 l.external) (rest 1 l.change))
+         in map snd given === inChain w (map ((.address) . (.balance) . fst) given)
     it "reads from the database only addresses that the layer has not" $
       property $ \w ->
         let l = layerAt w
@@ -60,9 +66,9 @@ spec = do
     it "is no layer in another format" $
       property $ \w ->
         let e = encodeLayer (layerAt w)
-         in either (const True) (const False) (decodeLayer (B.cons 2 (B.tail e)))
+         in either (const True) (const False) (decodeLayer (B.cons 1 (B.tail e)))
     it "is not made of a scan whose indices have a hole, nor of a hash that is not one" $ do
-      let bal m n = XPubBal {path = [m, n], balance = zeroBalance (fakeAddr m n)}
+      let bal m n = let h = unused (fakeAddr m n) in (XPubBal {path = [m, n], balance = heldBalance h}, h)
       layerOf block 20 20 [bal 0 0, bal 0 1, bal 1 0] `shouldSatisfy` isJust
       layerOf block 20 20 [bal 0 0, bal 0 2] `shouldBe` Nothing
       layerOf block 20 20 [bal 1 1] `shouldBe` Nothing
@@ -131,7 +137,7 @@ spec = do
         layerGet conn keys.prefix "a" `shouldReturn` Nothing
   where
     block = B.replicate 32 7
-    ofSize n = Layer {block, initGap = 20, gap = 20, external = [zeroBalance (fakeAddr 0 i) | i <- [0 .. n - 1]], change = []}
+    ofSize n = Layer {block, initGap = 20, gap = 20, external = [unused (fakeAddr 0 i) | i <- [0 .. n - 1]], change = []}
     kept conn prefix = sort . either (error . show) id <$> Redis.runRedis conn (Redis.zrange (prefix <> "xbi") 0 (-1))
 
 -- | A wallet: its gaps, the indices that the chain uses in its external and
@@ -161,20 +167,26 @@ chain :: Word32 -> [(Word32, Address)]
 chain m = [(n, fakeAddr m n) | n <- [0 ..]]
 
 -- | The addresses of a chain after those that a layer has.
-rest :: Word32 -> [Balance] -> [(Word32, Address)]
+rest :: Word32 -> [Held] -> [(Word32, Address)]
 rest m known = drop (length known) (chain m)
 
 members :: [Int] -> [Int] -> HashSet.HashSet Address
 members ext chg = HashSet.fromList ([fakeAddr 0 (fromIntegral n) | n <- ext] <> [fakeAddr 1 (fromIntegral n) | n <- chg])
 
--- | The balances of the chain: a used address has one transaction.
-inChain :: Wallet -> [Address] -> [Balance]
+-- | What the chain has stored for an address never used.
+unused :: Address -> Held
+unused a = Held {address = a, val = def}
+
+-- | The balances of the chain as stored: a used address has one
+-- transaction, which is its head.
+inChain :: Wallet -> [Address] -> [Held]
 inChain w = map f
   where
     used = members w.ext w.chg
     f a
-      | a `HashSet.member` used = (zeroBalance a) {confirmed = 9, utxo = 1, txs = 1, received = 9}
-      | otherwise = zeroBalance a
+      | a `HashSet.member` used =
+          Held {address = a, val = def {confirmed = 9, utxo = 1, txs = 1, received = 9, newest = 0x500000003}}
+      | otherwise = unused a
 
 -- | What the pool does at each address: it pays those of its indices.
 sums :: Wallet -> [Address] -> [Maybe MemSummary]
@@ -185,13 +197,14 @@ sums w = map f
       | a `HashSet.member` paid = Just MemSummary {txs = 1, paid = 4, paidCount = 1, spent = 0, spentCount = 0, both = 0, bothCount = 0}
       | otherwise = Nothing
 
--- | The balances of the chain with the pool applied.
-both :: Wallet -> [Address] -> [Balance]
-both w as = zipWith (\c -> maybe c (applySummary c)) (inChain w as) (sums w as)
+-- | The balances of the chain with the pool applied, each with what the
+-- chain has stored.
+both :: Wallet -> [Address] -> [(Balance, Held)]
+both w as = zipWith (\h s -> let c = heldBalance h in (maybe c (applySummary c) s, h)) (inChain w as) (sums w as)
 
 -- | The chain layer of a wallet: what a scan of the chain alone finds.
 layerAt :: Wallet -> Layer
 layerAt w =
-  case layerOf (B.replicate 32 1) w.igap w.gap (runIdentity (scanXPubBals (Identity . inChain w) w.igap w.gap (chain 0) (chain 1))) of
+  case layerOf (B.replicate 32 1) w.igap w.gap (runIdentity (scanXPubWith heldBalance (Identity . inChain w) w.igap w.gap (chain 0) (chain 1))) of
     Just l -> l
     Nothing -> error "a scan that makes no layer"

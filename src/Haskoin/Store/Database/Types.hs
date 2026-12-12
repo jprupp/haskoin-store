@@ -137,6 +137,8 @@ module Haskoin.Store.Database.Types
     txPlaces,
     txPlace,
     BalVal (..),
+    Held (..),
+    heldBalance,
     headSize,
     placeOf,
     placeRef,
@@ -1046,6 +1048,20 @@ data BalVal = BalVal
     second :: !Word64
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
+
+-- | An address with its balance in the chain as stored, head included:
+-- what a read of several addresses gives for each, and what the cache of
+-- an xpub keeps for each of its addresses. An address never used has the
+-- default value, all zeros.
+data Held = Held
+  { address :: !Address,
+    val :: !BalVal
+  }
+  deriving (Show, Eq, Generic, NFData)
+
+-- | The balance in the chain of an address, without the head.
+heldBalance :: Held -> Balance
+heldBalance h = valToBalance h.address h.val
 
 -- | Build a t'Balance' from an address and its stored value, without the
 -- head.

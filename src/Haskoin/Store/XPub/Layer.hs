@@ -72,6 +72,7 @@ import Control.Monad (replicateM, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Default (def)
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Maybe (isJust)
@@ -83,10 +84,10 @@ import Data.Word (Word32)
 import Database.Redis (Connection)
 import Database.Redis qualified as R
 import Haskoin (Address, encodeHex, sha256)
-import Haskoin.Store.Common (scanXPubBals)
-import Haskoin.Store.Data (Balance (..), XPubBal (..), XPubSpec, nullBalance, zeroBalance)
+import Haskoin.Store.Common (scanXPubWith)
+import Haskoin.Store.Data (Balance (..), XPubBal (..), XPubSpec)
 import Haskoin.Store.Database.Query.Pooled (applySummary)
-import Haskoin.Store.Database.Types (MemSummary)
+import Haskoin.Store.Database.Types (BalVal (..), Held (..), MemSummary, heldBalance)
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
 
 -- | The balances in the chain of the addresses of an xpub, as of a block.
@@ -98,9 +99,10 @@ data Layer = Layer
     gap :: !Word32,
     -- | the external addresses that the scan read, from index 0 with none
     -- missing, each with its balance in the chain
-    external :: ![Balance],
+    -- as stored, with its head
+    external :: ![Held],
     -- | the change addresses, likewise
-    change :: ![Balance]
+    change :: ![Held]
   }
   deriving (Eq, Show)
 
@@ -108,7 +110,7 @@ data Layer = Layer
 -- hash is not of 32 bytes, or if the indices of a chain do not run from 0
 -- with none missing, which an entry cannot say: a key with an index that
 -- has no address, which no known key has, is then not cached.
-layerOf :: ByteString -> Word32 -> Word32 -> [XPubBal] -> Maybe Layer
+layerOf :: ByteString -> Word32 -> Word32 -> [(XPubBal, Held)] -> Maybe Layer
 layerOf block initGap gap xbals = do
   unless (B.length block == 32) Nothing
   external <- chain 0
@@ -117,7 +119,7 @@ layerOf block initGap gap xbals = do
   return Layer {block, initGap, gap, external, change}
   where
     chain m =
-      let own = [(i, b.balance) | b <- xbals, [c, i] <- [b.path], c == (m :: Word32)]
+      let own = [(i, h) | (b, h) <- xbals, [c, i] <- [b.path], c == (m :: Word32)]
        in if map fst own == take (length own) [0 ..] then Just (map snd own) else Nothing
 
 -- | What a layer costs to make again, by which the cache ranks it: its
@@ -127,7 +129,7 @@ layerCost l = length l.external + length l.change
 
 -- | The first byte of an entry: the way it is written.
 layerFormat :: (Num a) => a
-layerFormat = 1
+layerFormat = 2
 
 -- | A layer as an entry of the cache.
 encodeLayer :: Layer -> ByteString
@@ -141,28 +143,33 @@ encodeLayer l = runPut $ do
   mapM_ putBalance l.external
   mapM_ putBalance l.change
 
--- | An address, then 0 for one never used, or 1 and its five numbers.
-putBalance :: Balance -> Put
-putBalance b = do
-  put b.address
-  if nullBalance b
+-- | An address, then 0 for one never used, or 1 and the seven numbers of
+-- its balance as stored: the five, and the two places of its head.
+putBalance :: Held -> Put
+putBalance h = do
+  put h.address
+  if h.val == def
     then putWord8 0
     else do
       putWord8 1
-      mapM_ putWord64be [b.confirmed, b.unconfirmed, b.utxo, b.txs, b.received]
+      mapM_ putWord64be [v.confirmed, v.unconfirmed, v.utxo, v.txs, v.received, v.newest, v.second]
+  where
+    v = h.val
 
-getBalance :: Get Balance
+getBalance :: Get Held
 getBalance = do
   address <- get
   getWord8 >>= \case
-    0 -> return (zeroBalance address)
+    0 -> return Held {address, val = def}
     1 -> do
       confirmed <- getWord64be
       unconfirmed <- getWord64be
       utxo <- getWord64be
       txs <- getWord64be
       received <- getWord64be
-      return Balance {address, confirmed, unconfirmed, utxo, txs, received}
+      newest <- getWord64be
+      second <- getWord64be
+      return Held {address, val = BalVal {confirmed, unconfirmed, utxo, txs, received, newest, second}}
     n -> fail ("a balance of an unknown kind: " <> show n)
 
 -- | The layer of an entry, or why it is none: an entry written another
@@ -194,19 +201,21 @@ layered ::
   (Monad m) =>
   -- | what the pool does at each address, in their order
   ([Address] -> m [Maybe MemSummary]) ->
-  -- | the balances, pool applied, of addresses that the layer has not
-  ([Address] -> m [Balance]) ->
+  -- | the balances, pool applied, of addresses that the layer has not,
+  -- each with its balance in the chain as stored
+  ([Address] -> m [(Balance, Held)]) ->
   Layer ->
   -- | the external addresses after those of the layer, with their indices
   [(Word32, Address)] ->
   -- | the change addresses after those of the layer
   [(Word32, Address)] ->
-  m [XPubBal]
+  m [(XPubBal, Held)]
 layered summaries beyond l moreExt moreChg = do
   let chain = l.external <> l.change
       addrs = map (.address) chain
   sums <- if null chain then return [] else summaries addrs
-  let known = HashMap.fromList (zip addrs (zipWith (\c -> maybe c (applySummary c)) chain sums))
+  let applied h s = let c = heldBalance h in (maybe c (applySummary c) s, h)
+      known = HashMap.fromList (zip addrs (zipWith applied chain sums))
       fill (a : as) more = case HashMap.lookup a known of
         Just b -> b : fill as more
         Nothing -> case more of
@@ -215,7 +224,7 @@ layered summaries beyond l moreExt moreChg = do
       fill [] _ = []
       balances as = fill as <$> beyond [a | a <- as, not (HashMap.member a known)]
       indexed bals more = zip [0 ..] (map (.address) bals) <> more
-  scanXPubBals balances l.initGap l.gap (indexed l.external moreExt) (indexed l.change moreChg)
+  map (fmap snd) <$> scanXPubWith fst balances l.initGap l.gap (indexed l.external moreExt) (indexed l.change moreChg)
 
 -- | The name of an xpub in the cache: 16 bytes of the hash of the key and
 -- the kind of its addresses, in hexadecimal.

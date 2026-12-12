@@ -14,7 +14,8 @@ is slow for a large wallet, and a cache saves most of it.
 - **The cache keeps one thing per xpub:** the balance of each of its
   addresses at one block. Nothing else about the xpub is kept.
 - **The pool goes on top for each request.** The transactions and the unspent
-  outputs are read from the database.
+  outputs are read from the database, and only at the addresses that the
+  page asked for reaches.
 - **A missing or stale entry is made on the spot** by the store that got the
   request, and offered to the cache.
 
@@ -39,7 +40,8 @@ Redis is updated when a block or a transaction of the pool comes.
 
 Each entry holds the hash of its block, the two gaps, and, for each branch,
 the addresses that a scan read, in order, each with its balance in the
-chain. It is one string under `<prefix>xb:ID`, where `ID` is a hash of the
+chain as the database stores it: five numbers and its **head**, the places
+in the chain of its two newest transactions. It is one string under `<prefix>xb:ID`, where `ID` is a hash of the
 key and the kind of its addresses. Three more keys rank the entries: `xbi`
 (a sorted set of the entries by priority), `xbc` (the number of addresses
 of each) and `xbl` (the level).
@@ -80,7 +82,13 @@ flowchart TD
    database. The result is what a scan of the database with the pool on top
    gives, address for address.
 5. The transactions and the unspent outputs of the xpub are read from the
-   database, with the pool on top, at the used addresses of its balances.
+   database, with the pool on top, newest first. The head of each balance
+   says where the list of its address starts, so the lists are merged from
+   the newest down and an address is taken up only when the page has come
+   down to its newest transaction. The index of an address is read only
+   for what is below its head, and an address with one or two transactions
+   is not read at all. A page of the newest 50 transactions of a wallet
+   with thousands of used addresses reads the index of a few of them.
 
 Each new block makes every entry stale, since an entry is of one block. The
 first request for a key after a block reads its balances again, and the
@@ -121,11 +129,11 @@ it again.
 
 ## What it costs Redis
 
-An entry takes about 22 bytes for each address that was never used and 62
+An entry takes about 22 bytes for each address that was never used and 78
 for each used one, plus its keys: its own string and its place in the three
 that rank the entries. A wallet of 100 used addresses with a gap of 32 in
-each branch has some 164 addresses and takes about 8 KB. A cache of 10,000
-such wallets takes about 80 MB.
+each branch has some 164 addresses and takes about 9 KB. A cache of 10,000
+such wallets takes about 90 MB.
 
 The limit is a count, not a size, so a few very large wallets take more.
 When Redis is at its `maxmemory`, the write of an entry fails and the store

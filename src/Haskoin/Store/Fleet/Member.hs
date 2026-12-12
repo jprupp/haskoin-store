@@ -166,10 +166,9 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
-import Haskoin.Store.Common (StoreRead (..), childKey, deriveAddresses, deriveFunction, scanXPubBals)
+import Haskoin.Store.Common (StoreRead (..), childKey, deriveAddresses, deriveFunction, scanXPubWith)
 import Haskoin.Store.Data
-  ( Balance (..),
-    BlockData (..),
+  ( BlockData (..),
     BlockRef (..),
     Prev (..),
     Spender (..),
@@ -182,9 +181,9 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (PoolReads (..), pooledRead)
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..), getHeldBalances, pooledRead, xPubHeldTxs, xPubHeldUnspents)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withSnapshotReader)
-import Haskoin.Store.Database.Types (TxKey (..))
+import Haskoin.Store.Database.Types (Held (..), TxKey (..), heldBalance)
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Fleet (farthest)
@@ -1384,9 +1383,9 @@ fleetQuery m pin r pool = do
             return bs
   return
     plain
-      { xPubBals = balancesOf,
-        xPubTxs = \x _ limits -> balancesOf x >>= \bs -> plain.xPubTxs x bs limits,
-        xPubUnspents = \x _ limits -> balancesOf x >>= \bs -> plain.xPubUnspents x bs limits
+      { xPubBals = fmap (map fst) . balancesOf,
+        xPubTxs = \x _ limits -> balancesOf x >>= \bs -> xPubHeldTxs r pool bs limits,
+        xPubUnspents = \x _ limits -> balancesOf x >>= \bs -> xPubHeldUnspents r pool bs limits
       }
 
 -- | Take an extended public key out of the cache, if it is there: whether
@@ -1403,7 +1402,7 @@ forgetXPub m x = layerDrop m.redis m.keys.prefix (layerId x)
 -- is there (one of another block), or deriving them, and offers it to the
 -- cache. A key whose layer cannot be one ('layerOf') is scanned in
 -- the database with the pool, and not cached.
-xpubBalances :: Member -> Pin -> DatabaseReader -> PoolReads -> XPubSpec -> IO [XPubBal]
+xpubBalances :: Member -> Pin -> DatabaseReader -> PoolReads -> XPubSpec -> IO [(XPubBal, Held)]
 xpubBalances m pin r pool x = do
   entry <- layerGet m.redis m.keys.prefix name
   case entry >>= either (const Nothing) Just . decodeLayer of
@@ -1420,20 +1419,19 @@ xpubBalances m pin r pool x = do
         Nothing -> do
           Derived ext chg <- derivedAddrs r x
           return (ext, chg)
-      chain <- scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg
+      chain <- scanXPubWith heldBalance (Q.getHeld r) r.initGap r.maxGap ext chg
       case layerOf pin.tip r.initGap r.maxGap chain of
         Just l -> do
           void (layerPut m.redis m.keys.prefix m.config.cacheMax name l)
           over l
-        Nothing -> scanXPubBals plain.getBalances r.initGap r.maxGap ext chg
+        Nothing -> map (fmap snd) <$> scanXPubWith fst (getHeldBalances r pool) r.initGap r.maxGap ext chg
   where
     name = layerId x
-    plain = pooledRead r pool
-    over l = layered pool.summaries plain.getBalances l (from 0 l.external) (from 1 l.change)
+    over l = layered pool.summaries (getHeldBalances r pool) l (from 0 l.external) (from 1 l.change)
     -- the addresses of a chain: those that a layer has, which need no
     -- deriving, and the rest
     after c known = zip [0 ..] (map (.address) known) <> from c known
-    from :: Word32 -> [Balance] -> [(Word32, Address)]
+    from :: Word32 -> [Held] -> [(Word32, Address)]
     from c known =
       maybe [] (\k -> deriveAddresses (deriveFunction r.net x.deriv) k (fromIntegral (length known))) $
         childKey x.key c

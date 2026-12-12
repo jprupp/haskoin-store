@@ -48,6 +48,8 @@ module Haskoin.Store.Database.Query
     -- * Addresses
     getBalance,
     getBalVal,
+    getHeld,
+    withLazyIters,
     getHeadBelow,
     getTokBal,
     getAddressTokens,
@@ -65,6 +67,7 @@ module Haskoin.Store.Database.Query
     -- families for the part of their answers that is in the chain.
     count,
     withManyIters,
+    withIterCFStat,
     retrieveManyCF,
     retrieveManyBytesCF,
     scan,
@@ -92,7 +95,7 @@ import Data.Default (def)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Serialize (Serialize, decode, encode)
 import Data.Set qualified as Set
 import Data.Word (Word32)
@@ -423,6 +426,16 @@ getBalances r as = do
     f a Nothing = zeroBalance a
     f a (Just v) = valToBalance a v
 
+-- | The balances of addresses as stored, heads included, in the same
+-- order, read with one multi-get. Addresses never used get the default
+-- value.
+getHeld :: DatabaseReader -> [Address] -> IO [Held]
+getHeld _ [] = return []
+getHeld r as = do
+  count r $ \s -> incrementCounter s.dataBalanceCount (length as)
+  vals <- retrieveManyCF r (balanceCF r.db) (map BalKey as)
+  return (zipWith (\a v -> Held {address = a, val = fromMaybe def v}) as vals)
+
 -- | The places in the chain of the two newest transactions of an address
 -- below a height, newest first, read from its index (under t'AddrTxKey'):
 -- the head that its balance has once the transactions of that height and
@@ -572,6 +585,25 @@ withManyIters r cf prefixes f =
       f its
   where
     i = length prefixes
+
+-- | Run an action that opens iterators on a column family as it comes to
+-- need them, each bounded to the keys of the prefix that it is asked for
+-- (@scanOf@): for a merge of the lists of many addresses that reads only
+-- those that its page reaches. They are closed together when the action
+-- ends, in one bracket, for the reason that 'withManyIters' gives.
+withLazyIters :: (Serialize k) => DatabaseReader -> ColumnFamily -> ((k -> IO Iterator) -> IO a) -> IO a
+withLazyIters r cf f =
+  bracket (newIORef []) close $ \ref ->
+    f $ \prefix -> mask_ $ do
+      (it, destroy) <- createIteratorConfig r.db (Just cf) (scanOf prefix)
+      modifyIORef' ref (destroy :)
+      gauge r 1
+      return it
+  where
+    close ref = do
+      destroyers <- readIORef ref
+      sequence_ destroyers
+      gauge r (negate (length destroyers))
 
 -- | Change the gauge of open iterators.
 gauge :: DatabaseReader -> Int -> IO ()
