@@ -153,7 +153,6 @@ import Haskoin.Store
     apiLimits,
     cachePrefix,
     defaultClocks,
-    defaultXPubConfig,
     runWebSocket,
     withStore,
     xpubGapInit,
@@ -210,9 +209,7 @@ import Haskoin.Store.Web.ToNode (sendNode)
 import Haskoin.Store.WebClient qualified as Client
 import Haskoin.Store.WebCommon (LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
 import Haskoin.Store.Wire
-import Haskoin.Store.XPub.Indexer (Settings (..))
 import Haskoin.Store.XPub.Layer (layerGet, layerId)
-import Haskoin.Store.XPub.Service (XPubConfig (..))
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
@@ -564,10 +561,7 @@ baseConfig net logger dir redisURL =
       net = net,
       redis = Just redisURL,
       gap = gap,
-      redisMaxXPubBytes = 2048 * 1048576,
-      -- requests wait three seconds for an xpub, not ten, so that the tests
-      -- of the wait run fast
-      xpubs = defaultXPubConfig {indexer = defaultXPubConfig.indexer {wait = 3000000}},
+      redisMaxXPubs = 10000,
       follow = Nothing,
       -- the clocks of a store whose node holds a handful of transactions:
       -- a lease of five seconds (the member renews it every two). A store

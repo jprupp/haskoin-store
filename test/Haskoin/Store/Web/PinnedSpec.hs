@@ -57,8 +57,6 @@ allowed =
     "Haskoin.Store.Exception",
     "Haskoin.Store.Log",
     "Haskoin.Store.WebCommon",
-    "Haskoin.Store.XPub",
-    "Haskoin.Store.XPub.Service",
     "Haskoin.Store.Web.Admission"
   ]
     <> map ("Haskoin.Store.Web." <>) handlers

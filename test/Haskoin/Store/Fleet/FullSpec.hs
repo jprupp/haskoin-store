@@ -17,14 +17,12 @@
 -- put back after each step.
 module Haskoin.Store.Fleet.FullSpec (spec) where
 
-import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
-import Data.ByteString.Char8 qualified as C
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (listToMaybe)
+import Data.Maybe (isJust, listToMaybe)
 import Data.Serialize (encode)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Database.Redis qualified as Redis
@@ -34,13 +32,11 @@ import Haskoin.Store.Fleet.CacheSpec hiding (spec)
 import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Pool.Layout (Names (..), memoAbove, poolNames)
 import Haskoin.Store.Fleet.Pool.Write qualified as W
-import Haskoin.Store.Fleet.Redis (fleetKeys)
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys)
 import Haskoin.Store.Fleet.RedisSpec (keeperTenure, withRedis)
-import Haskoin.Store.Fleet.XPub (cacheEvict, cacheSize)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.TestBlocks (script)
-import Haskoin.Store.XPub.Indexer (Answer (..))
-import Haskoin.Store.XPub.Service (xpubAsk)
+import Haskoin.Store.XPub.Layer (layerGet, layerId)
 import Test.Hspec
 
 spec :: Spec
@@ -52,8 +48,7 @@ spec = do
       it "refuses a put and a withdrawal whole, and takes them once there is room" (`withBed` poolTest)
       it "refuses a turn and a move of the tip, and moves the tip once there is room" (`withBed` moveTest)
       it "cleans up what left the pool, but for a transaction put again since" (`withBed` cleanUpTest)
-      it "fails a read of a cached key and a build, and changes no entry" (`withBed` cacheTest)
-      it "evicts an entry, which frees room for a build" (`withBed` evictionTest)
+      it "answers a read of a key, and caches nothing, until there is room" (`withBed` cacheTest)
       it "fails a read of a busy address whose fold it cannot keep" (`withBed` foldTest)
 
 -- | A put and a withdrawal throw, with the words of Redis, and leave the
@@ -124,59 +119,18 @@ cleanUpTest bed = do
       inPool bed back `shouldReturn` True
     _ -> expectationFailure "Not two coins"
 
--- | A read of a cached key throws, since it notes the use of the entry;
--- so does a request for a key that is not cached, at the lock of its
--- build. The entry answers as before once there is room.
+-- | A read of a key is answered as the chain and the pool give it, from a
+-- scan, while Redis is full: the cache refuses the layer of the key, and
+-- nothing of it is left. Once there is room, the next read leaves it.
 cacheTest :: Bed -> IO ()
 cacheTest bed = do
   let x = xpub 41
+      cached = layerGet bed.conn bed.a.keys.prefix (layerId x)
   payKey bed x [0, 2] True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
-  whileFull bed.conn (try (cachedSeenBy bed bed.a x)) >>= refused
-  whileFull bed.conn (try (xpubAsk bed.a.door (xpub 42))) >>= refused
+  whileFull bed.conn (seenBy bed bed.a x) >>= \seen -> expected bed x >>= (seen `shouldBe`)
+  cached `shouldReturn` Nothing
   sameAsChain bed bed.a x
-
--- | An eviction deletes before it writes, so a Redis over its limit
--- carries it out: the memory of the entry is freed, and a build that was
--- refused for want of it is then taken, with Redis at the same limit.
---
--- The limit is half the big entry below the memory in use with it. The
--- memory in use moves by itself, by what Valkey frees in a thread of its
--- own and by the buffers of its clients: a limit of one byte below it, as
--- this test had, was under it at the measure and over it a moment later
--- now and then, and the small build was taken before any eviction. Half
--- the entry is far more than that drift, and far more than the small
--- build needs once the entry is gone.
-evictionTest :: Bed -> IO ()
-evictionTest bed = do
-  let keys = fleetKeys bed.prefix 32
-      big = xpub 43
-      small = xpub 44
-  payKey bed big [0 .. 99] True
-  mapM_ (\_ -> payKey bed big [0 .. 99] True) [1 .. 9 :: Int]
-  without <- usedMemory bed.conn
-  xpubAsk bed.a.door big `shouldReturn` Indexed
-  with <- usedMemory bed.conn
-  -- an entry of a thousand transactions, about 700 kB: a drift does not
-  -- approach half of it
-  (with - without) `shouldSatisfy` (> entryAtLeast)
-  let limit = with - (with - without) `div` 2
-  flip finally (setLimit bed.conn "128mb") $ do
-    setLimit bed.conn (C.pack (show limit))
-    usedMemory bed.conn >>= (`shouldSatisfy` (> limit))
-    -- the lock of the build is refused, or it passes and the build is
-    -- refused after
-    try (xpubAsk bed.a.door small) >>= \case
-      Right Failed -> return ()
-      other -> refused other
-    cacheEvict bed.conn keys 0 (2 ^ (62 :: Int)) `shouldReturn` 1
-    cacheSize bed.conn keys `shouldReturn` (0, 0)
-    -- Valkey frees a large value in a thread of its own after its deletion
-    -- (lazyfree-lazy-user-del): the room comes a moment after the eviction
-    freed bed.conn limit
-    xpubAsk bed.a.door small `shouldReturn` Indexed
-  where
-    entryAtLeast = 256 * 1024
+  cached >>= (`shouldSatisfy` isJust)
 
 -- | A read of an address with more postings in the pool than a fold must
 -- read to be kept throws while Redis is full: it keeps the fold after its
@@ -205,32 +159,9 @@ foldTest bed = do
 whileFull :: Redis.Connection -> IO a -> IO a
 whileFull conn act = (setLimit conn "1" >> act) `finally` setLimit conn "128mb"
 
--- | Wait, two seconds at most, until Redis uses less memory than so much.
-freed :: Redis.Connection -> Integer -> IO ()
-freed conn limit = go (40 :: Int)
-  where
-    go n = do
-      used <- usedMemory conn
-      if used < limit
-        then return ()
-        else
-          if n == 0
-            then expectationFailure ("Redis still uses " <> show used <> " bytes")
-            else threadDelay 50000 >> go (n - 1)
-
 -- | Set the @maxmemory@ of Redis.
 setLimit :: Redis.Connection -> ByteString -> IO ()
 setLimit conn v = Redis.runRedis conn (Redis.configSet "maxmemory" v) >>= either (fail . show) (const (return ()))
-
--- | The memory that Redis uses now, as it weighs it against its limit.
-usedMemory :: Redis.Connection -> IO Integer
-usedMemory conn =
-  Redis.runRedis conn (Redis.sendRequest ["INFO", "memory"]) >>= \case
-    Right info
-      | (v : _) <- [C.takeWhile (/= '\r') rest | l <- C.lines info, Just rest <- [C.stripPrefix "used_memory:" l]],
-        Just (n, _) <- C.readInteger v ->
-          return n
-    other -> fail ("No used_memory in INFO memory: " <> show (other :: Either Redis.Reply ByteString))
 
 -- | That a step threw for a write that a full Redis refused, with the
 -- words of Redis.

@@ -313,7 +313,7 @@ act w0 s =
             (Just t, Just r)
               | Just (enc r) /= seen,
                 r `elem` chain w st.imported ->
-                  snd (decide w (D.advance keys t seen (enc r) (Just w.now) 1 (how w seen r) [] ""))
+                  snd (decide w (D.advance keys t seen (enc r) (Just w.now) 1 (how w seen r) []))
             _ -> w
     -- the kind of the move, as @moveTip@ has it: over a way that abandons
     -- blocks, or one that does not, each with what the keeper wrote ahead,
