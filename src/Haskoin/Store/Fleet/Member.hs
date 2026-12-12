@@ -1281,7 +1281,7 @@ answeringWith m tip action = case decode tip of
 -- store or for a job.
 --
 -- * __The balances of a key__ are its chain layer with the pool on top
---   ('xpubBalances'), read once in a request and kept for its other reads
+--   (@xpubBalances@), read once in a request and kept for its other reads
 --   of the key: the balances that a caller gives to a read of its
 --   transactions or its unspent outputs are those, so they are not used.
 -- * __Its transactions and unspent outputs__ are read from the view of the
