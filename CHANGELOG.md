@@ -20,7 +20,13 @@ the same time.
   request, and counting those that pass a filter read every transaction
   too. A client that wants the next page asks for it until one comes back
   short. `n_tx` of each entry of `addresses`, and of `/blockchain/rawaddr`,
-  is still the count of that address or xpub.
+  is still the count of that address.
+- **`n_tx` of an xpub is the sum of the counts of its addresses**, in
+  `addresses` of `/blockchain/multiaddr`, in `/blockchain/rawaddr` and in
+  `/blockchain/balance`. A transaction that touches three addresses of the
+  xpub counts three times, so the number is never less than the number of
+  transactions and is often more. The exact number needs the whole history
+  of the xpub, which the store no longer keeps in Redis.
 
 ### Fixed
 - **Cache entries are versioned without a shared counter.** Every build

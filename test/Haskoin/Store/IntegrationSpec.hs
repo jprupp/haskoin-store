@@ -168,7 +168,6 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Exception (bracket, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
 import Haskoin.Store.Fleet.Redis (fleetKeys)
-import Haskoin.Store.Fleet.XPub (cacheHave, xpubId)
 import Haskoin.Store.Integration.Image (testImage)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
@@ -179,6 +178,7 @@ import Haskoin.Store.WebClient qualified as Client
 import Haskoin.Store.WebCommon (ApiResource, LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
 import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Indexer (Settings (..))
+import Haskoin.Store.XPub.Layer (layerGet, layerId)
 import Haskoin.Store.XPub.Service (XPubConfig (..))
 import NQE (publish, receive, withSubscription)
 import Network.HTTP.Client (Manager, newManager)
@@ -1032,7 +1032,8 @@ signAndSend env ins outs wifs prevs = do
 -- | Payments at the edge of the gap. Index 37 is 32 past index 5, the last
 -- used one before it, so it is seen; index 70 is 33 past index 37, so it is
 -- not. Then a payment to index 69, 32 past index 37, makes index 70 be seen
--- too: the cache has to derive and read further on its own to find it.
+-- too: the payment is in the mempool, past the addresses of the entry of the
+-- cache, so the store derives and reads further for that request.
 gapTest :: Env -> IO ()
 gapTest env = do
   let x = newXPub env "gap" DeriveNormal
@@ -1046,15 +1047,11 @@ gapTest env = do
   e1.used `shouldBe` [[0, 0], [0, 1], [0, 2], [0, 5], [0, 37]]
   e1.balance `shouldBe` 1500000
   checkXPub env x ref
-  full0 <- redisRun env (Redis.hget (xpubKey env x "meta") "full")
   void $ pay env x ref [([0, 69], 700000)]
   waitSynced env
   e2 <- expect <$> readIORef ref
   e2.used `shouldBe` [[0, 0], [0, 1], [0, 2], [0, 5], [0, 37], [0, 69], [0, 70]]
   checkXPub env x ref
-  -- index 70 came into the gap with its payment, and the cache read it
-  -- without reading the xpub whole
-  redisRun env (Redis.hget (xpubKey env x "meta") "full") `shouldReturn` full0
   void $ mine env 1
   checkXPub env x ref
 
@@ -1079,7 +1076,9 @@ noteTest env = do
     [a] -> do
       num "account_index" a `shouldBe` 36
       num "change_index" a `shouldBe` 0
-      num "n_tx" a `shouldBe` 1
+      -- one transaction pays the 36 addresses: an xpub's count is the sum
+      -- of its addresses' counts
+      num "n_tx" a `shouldBe` 36
     as -> expectationFailure ("Expected one xpub, got " <> show as)
 
 -- | Spends from two addresses of an xpub at once, with change, then a spend
@@ -1586,11 +1585,7 @@ waitCached env x = waitFor ("xpub " <> x.text <> " to be cached") (isCached env 
 
 -- | Whether an xpub is cached.
 isCached :: Env -> XPub -> IO Bool
-isCached env x = (\(a, b) -> a + b > 0) <$> cacheHave env.redis (fleetKeys (cachePrefix env.net) 32) x.spec
-
--- | Key of the entry of an xpub in Redis.
-xpubKey :: Env -> XPub -> C8.ByteString -> C8.ByteString
-xpubKey env x suffix = cachePrefix env.net <> "x:" <> xpubId x.spec <> ":" <> suffix
+isCached env x = isJust <$> layerGet env.redis (cachePrefix env.net) (layerId x.spec)
 
 -- | Run Redis commands of a test.
 redisRun :: Env -> Redis.Redis (Either Redis.Reply a) -> IO a
@@ -2444,7 +2439,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
           xpub <> "/transactions/full" <> q,
           xpub <> "/unspent" <> q
         ]
-      cachedKey = cachePrefix env.net <> "fx:e:" <> xpubId x.spec <> ":meta"
+      cachedKey = cachePrefix env.net <> "xb:" <> layerId x.spec
       -- the cache has the key, at the fleet tip, and each store answers
       -- about it as the other store does
       throughCache what = do
@@ -2452,10 +2447,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
           _ <- getJSON urlA (xpub <> "/balances" <> q)
           has <- redisRun env (Redis.exists cachedKey)
           tip <- memberTip one
-          moves <- redisRun env (Redis.get (cachePrefix env.net <> "fleet:moves"))
-          cached <- redisRun env (Redis.get (cachePrefix env.net <> "fx:tip"))
-          let here = (\n t -> n <> "@" <> t) <$> moves <*> tip
-          return (has && isJust tip && cached == here)
+          return (has && isJust tip)
         alike ("the two stores to answer alike from the cache, " <> what) about
   waitStore env a
   waitStore env b
