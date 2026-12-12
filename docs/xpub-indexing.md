@@ -91,7 +91,9 @@ A key whose entry cannot be written (an index with no address, which no
 known key has) is scanned each time and not cached.
 
 An xpub's own `n_tx` is the sum of the counts of its addresses: the exact
-count needs the whole history, which the store no longer keeps.
+count needs the whole history, which the store does not keep. With
+`--accurate-ntx` the request reads the transaction references of the
+xpub's addresses and counts the distinct ones, on each request.
 
 ## What the cache keeps
 

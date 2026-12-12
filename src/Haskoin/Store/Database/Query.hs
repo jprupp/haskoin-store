@@ -54,6 +54,7 @@ module Haskoin.Store.Database.Query
     getUnspent,
 
     -- * Extended public keys
+    getAddressesTxCount,
 
     -- * Building blocks
 
@@ -450,9 +451,61 @@ withCategoryHolders r c f =
 -- Extended public keys
 -------------------------------------------------------------------------------
 
+-- | Number of distinct transactions of a set of addresses: each transaction
+-- is counted once even when it touches several of them. It reads only the
+-- keys of the index, once each, so it costs about as much as reading the
+-- references of the transactions once, and much less than paging through
+-- them.
+getAddressesTxCount :: DatabaseReader -> [Address] -> IO Word32
+getAddressesTxCount _ [] = return 0
+getAddressesTxCount r as =
+  withManyIters r (addrTxCF r.db) (map AddrTxKeyA as) $ \its ->
+    fromIntegral <$> countDistinctSuffixes (zip (map (encode . AddrTxKeyA) as) its)
+
 -- | Addresses of the balances that were ever used.
 usedAddresses :: [XPubBal] -> [Address]
 usedAddresses = map (.address) . filter (not . nullBalance) . map (.balance)
+
+-- | The keys of one prefix that an iterator walks, with those already read
+-- from it: 'countDistinctSuffixes' takes them one at a time, and the
+-- iterator gives them a few hundred at a time.
+data Suffixes = Suffixes
+  { prefix :: !BS.ByteString,
+    iterator :: !Iterator,
+    -- | keys read and not yet taken, without their prefix
+    ahead :: ![BS.ByteString],
+    -- | whether the iterator has more of them
+    more :: !Bool
+  }
+
+-- | Number of distinct keys, after their prefix, in a set of iterators that
+-- each walk the keys with one prefix, in order.
+--
+-- The keys are read in chunks, one foreign call for a few hundred of them.
+-- Read one at a time, each key cost the thread its core for the call and a
+-- wait to get one back, which on a busy server was most of the time of
+-- counting the transactions of a large wallet.
+countDistinctSuffixes :: [(BS.ByteString, Iterator)] -> IO Int
+countDistinctSuffixes streams = do
+  heads <- mapM start streams
+  go 0 (Map.fromListWith (<>) [(k, [x]) | (k, x) <- catMaybes heads])
+  where
+    start (pfx, it) = iterSeek it pfx >> next (Suffixes pfx it [] True)
+    -- the next key of a stream, and the stream after it
+    next s = case s.ahead of
+      k : ks -> return (Just (k, s {ahead = ks} :: Suffixes))
+      []
+        | s.more -> do
+            (rows, more) <- iterChunk s.iterator def {chunkPrefix = s.prefix}
+            case map (BS.drop (BS.length s.prefix) . fst) rows of
+              [] -> return Nothing
+              k : ks -> return (Just (k, s {ahead = ks, more = more} :: Suffixes))
+        | otherwise -> return Nothing
+    go !n m = case Map.minViewWithKey m of
+      Nothing -> return n
+      Just ((_, xs), m') -> do
+        nexts <- catMaybes <$> mapM next xs
+        go (n + 1) (foldr (\(k, x) -> Map.insertWith (<>) k [x]) m' nexts)
 
 -------------------------------------------------------------------------------
 -- Iterators and multi-gets

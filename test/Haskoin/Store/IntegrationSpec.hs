@@ -301,6 +301,7 @@ chainSpec kind = do
     it "follows spends and change, confirmed and in the mempool" spendTest
     it "pages mempool transactions of the same second without duplicates" tiesTest
     it "counts every transaction of a multiaddr wallet" multiaddrTest
+    it "counts distinct transactions of wallets and xpubs when asked to" exactCountsTest
   it "answers the address, block and transaction endpoints like the node" endpointsTest
   when (kind == BitcoinCore) $ do
     it "derives native and nested SegWit addresses and Taproot addresses" segwitTest
@@ -382,6 +383,9 @@ data Env = Env
     -- | the second web server of the same store, which answers xpubs from
     -- the same cache
     plain :: !Server,
+    -- | a third web server of the same store, with @accurate-ntx@ and
+    -- @accurate-filtered-ntx@ on ('exactWebConfig')
+    exact :: !Server,
     -- | address of the wallet of the node, to mine to
     miner :: !Text,
     -- | connection to Redis, to look at the keys
@@ -436,34 +440,38 @@ withEnvAt ago kind go = do
       let net = nodeNetwork kind
           cfg = storeConfig net logger dir redisURL node
       withStore cfg $ \store -> do
-        listening $ \(cachedSock, cachedServer) -> listening $ \(plainSock, plainServer) -> do
-          wire <- newWire
-          let web s = runWebRecorded wire (nodeWeb node (webConfig logger s))
-          conn <- Redis.checkedConnect (either error id (redisConnectInfo redisURL))
-          withAsync (web store cachedSock) $ \a1 ->
-            -- a second server of the same store: the cache cannot be
-            -- turned off, so both answer xpubs from it
-            withAsync (web store plainSock) $ \a2 -> do
-              link a1
-              link a2
-              let env =
-                    Env
-                      { kind = kind,
-                        node = node,
-                        net = net,
-                        store = store,
-                        cached = cachedServer,
-                        plain = plainServer,
-                        miner = miner,
-                        redis = conn,
-                        configIn = \d -> storeConfig net logger d redisURL node,
-                        memberIn = \d -> storeConfig net logger d redisURL node,
-                        logTail,
-                        envPod = p,
-                        wire
-                      }
-              waitSynced env
-              go env
+        listening $ \(cachedSock, cachedServer) -> listening $ \(plainSock, plainServer) ->
+          listening $ \(exactSock, exactServer) -> do
+            wire <- newWire
+            let web s = runWebRecorded wire (nodeWeb node (webConfig logger s))
+                exactWeb s = runWebRecorded wire (nodeWeb node (exactWebConfig logger s))
+            conn <- Redis.checkedConnect (either error id (redisConnectInfo redisURL))
+            withAsync (web store cachedSock) $ \a1 ->
+              -- a second server of the same store: the cache cannot be
+              -- turned off, so both answer xpubs from it
+              withAsync (web store plainSock) $ \a2 -> withAsync (exactWeb store exactSock) $ \a3 -> do
+                link a1
+                link a2
+                link a3
+                let env =
+                      Env
+                        { kind = kind,
+                          node = node,
+                          net = net,
+                          store = store,
+                          cached = cachedServer,
+                          plain = plainServer,
+                          exact = exactServer,
+                          miner = miner,
+                          redis = conn,
+                          configIn = \d -> storeConfig net logger d redisURL node,
+                          memberIn = \d -> storeConfig net logger d redisURL node,
+                          logTail,
+                          envPod = p,
+                          wire
+                        }
+                waitSynced env
+                go env
 
 -- | Print what the node and the store say of their sync, and the last lines
 -- of the log of the store, to the standard error: for a store that did not
@@ -595,12 +603,20 @@ webConfig logger store =
       priceHistoryURL = "http://ticker.invalid/",
       noBlockchainInfo = False,
       accessLog = False,
+      accurateNtx = False,
+      accurateFilteredNtx = False,
       nodeRpc = Nothing,
       tls = Nothing,
       idleTimeout = 30,
       logger = logger,
       wrapReads = return
     }
+
+-- | The configuration of a web server with the exact counts: @accurate-ntx@
+-- and @accurate-filtered-ntx@ on.
+exactWebConfig :: Logger -> Store -> WebConfig
+exactWebConfig logger store =
+  (webConfig logger store) {accurateNtx = True, accurateFilteredNtx = True}
 
 -- | A web server that publishes through the RPC of the node of the tests,
 -- as the program's does with @--node-rpc@.
@@ -684,6 +700,14 @@ askEncoded server path offered = do
 plainJSON :: Env -> String -> IO Value
 plainJSON env path = do
   (code, v) <- getJSON env.plain path
+  unless (code == 200) $
+    expectationFailure ("GET " <> path <> " answered " <> show code <> ": " <> show v)
+  return v
+
+-- | Body of a successful request to the web server with the exact counts.
+exactJSON :: Env -> String -> IO Value
+exactJSON env path = do
+  (code, v) <- getJSON env.exact path
   unless (code == 200) $
     expectationFailure ("GET " <> path <> " answered " <> show code <> ": " <> show v)
   return v
@@ -1181,6 +1205,20 @@ noteTest env = do
       -- of its addresses' counts
       num "n_tx" a `shouldBe` 36
     as -> expectationFailure ("Expected one xpub, got " <> show as)
+  -- with accurate-ntx the same transaction counts once, in the wallet, in
+  -- the xpub of the wallet, in its raw address and in its balance
+  me <- exactJSON env ("/blockchain/multiaddr?active=" <> x.text)
+  num "n_tx" (me ! "wallet") `shouldBe` 1
+  num "n_tx_filtered" (me ! "wallet") `shouldBe` 1
+  map (num "n_tx") (arr (me ! "addresses")) `shouldBe` [1]
+  re <- exactJSON env ("/blockchain/rawaddr/" <> x.text)
+  num "n_tx" re `shouldBe` 1
+  be <- exactJSON env ("/blockchain/balance?active=" <> x.text)
+  case be of
+    Object o -> map (num "n_tx") (KeyMap.elems o) `shouldBe` [1]
+    v -> expectationFailure ("Expected an object, got " <> take 500 (show v))
+  rp <- plainJSON env ("/blockchain/rawaddr/" <> x.text)
+  num "n_tx" rp `shouldBe` 36
 
 -- | Spends from two addresses of an xpub at once, with change, then a spend
 -- of the change while it is still in the mempool.
@@ -1208,6 +1246,54 @@ spendTest env = do
   checkXPub env x ref
   void $ mine env 1
   checkXPub env x ref
+
+-- | The exact counts of the web server that has @accurate-ntx@ and
+-- @accurate-filtered-ntx@ on, against those of the one that has them off,
+-- on a wallet of an xpub and an address with more transactions than a
+-- page: one payment to two addresses of the xpub, one to an address of the
+-- xpub and the loose address, and a spend of the first, with change.
+exactCountsTest :: Env -> IO ()
+exactCountsTest env = do
+  let x = newXPub env "exact counts" DeriveNormal
+      xq = newXPub env "exact loose address" DeriveNormal
+      q = at env xq [0, 0]
+  ref <- newLedger
+  void $ pay env x ref [([0, 0], 100000), ([0, 1], 110000)]
+  void $ mine env 1
+  t2 <- sendMany env.node [(at env x [0, 2], 120000), (q, 130000)]
+  record env x ref t2
+  void $ mine env 1
+  l <- readIORef ref
+  out <- getNewAddress env.node
+  void $ spend env x ref [coinAt l [0, 0], coinAt l [0, 1]] [(out, 150000), (at env x [1, 0], 50000)]
+  waitSynced env
+  let active = x.text <> "|" <> cs q
+      m = "/blockchain/multiaddr?active=" <> active
+      -- three transactions: two received, one sent; the sent one in the mempool
+      wallet path = (! "wallet") <$> exactJSON env path
+  -- off: the number of transactions in the answer, and the sum of the
+  -- counts of the addresses of an xpub: t1 and t3 each touch two of them
+  w0 <- (! "wallet") <$> plainJSON env (m <> "&n=1")
+  num "n_tx" w0 `shouldBe` 1
+  num "n_tx_filtered" w0 `shouldBe` 1
+  a0 <- plainJSON env (m <> "&n=1")
+  sort (map (num "n_tx") (arr (a0 ! "addresses"))) `shouldBe` [1, 6]
+  -- on: the distinct transactions of the wallet, above the length of the page
+  w1 <- wallet (m <> "&n=1")
+  num "n_tx" w1 `shouldBe` 3
+  num "n_tx_filtered" w1 `shouldBe` 3
+  a1 <- exactJSON env (m <> "&n=1")
+  length (arr (a1 ! "txs")) `shouldBe` 1
+  sort (map (num "n_tx") (arr (a1 ! "addresses"))) `shouldBe` [1, 3]
+  -- the filter gives the count of the transactions that pass it
+  forM_ [("1", 1), ("2", 2), ("3", 0), ("5", 2), ("7", 1)] $ \(f, n) -> do
+    wf <- wallet (m <> "&n=1&filter=" <> f)
+    (f, num "n_tx_filtered" wf) `shouldBe` (f, n)
+    num "n_tx" wf `shouldBe` 3
+  -- only the filtered count
+  p3 <- plainJSON env (m <> "&n=1&filter=2")
+  num "n_tx_filtered" (p3 ! "wallet") `shouldBe` 1
+  num "n_tx" (p3 ! "wallet") `shouldBe` 1
 
 -- | Mempool transactions sent one after the other, most of them in the same
 -- second, touching the same addresses several times, one of them paying

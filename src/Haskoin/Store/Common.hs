@@ -50,6 +50,8 @@ module Haskoin.Store.Common
     nextSubsidy,
     xPubSummary,
     xPubTxCount,
+    distinctTxCount,
+    xPubDistinctTxCount,
     deriveAddresses,
     deriveFunction,
     networkDerive,
@@ -272,6 +274,9 @@ data StoreRead = StoreRead
     -- | transactions of an extended public key, newest first, given its
     -- balances from 'xPubBals'
     xPubTxs :: XPubSpec -> [XPubBal] -> Limits -> IO [TxRef],
+    -- | number of distinct transactions of a set of addresses, counted
+    -- without reading them: the chain's and the pool's
+    getAddressesTxCount :: [Address] -> IO Word32,
     -- | the token balances of an address, one per category (CashTokens)
     getAddressTokens :: Address -> IO [TokenBalance],
     -- | the holders of a category now, one token balance per address, in
@@ -497,6 +502,21 @@ xPubSummary _xspec xbals =
 -- history of a key to count it.
 xPubTxCount :: [XPubBal] -> Word64
 xPubTxCount = sum . map (.balance.txs)
+
+-- | Number of distinct transactions of a set of addresses, the chain's and
+-- the pool's: each transaction counts once however many of the addresses it
+-- touches. This is what @accurate-ntx@ asks for, and the cost is that it
+-- reads every transaction reference of every address (the key of the
+-- index, once each), on each call.
+distinctTxCount :: StoreRead -> [Address] -> IO Word64
+distinctTxCount q addrs = fromIntegral <$> q.getAddressesTxCount addrs
+
+-- | Number of distinct transactions of an extended public key, from its
+-- balances: the transactions of its used addresses, each counted once.
+-- The exact form of 'xPubTxCount', at the cost of 'distinctTxCount'.
+xPubDistinctTxCount :: StoreRead -> [XPubBal] -> IO Word64
+xPubDistinctTxCount q xbals =
+  distinctTxCount q (map (.balance.address) (filter (not . nullBalance . (.balance)) xbals))
 
 -- | Transaction with its metadata, or 'Nothing' if it is unknown.
 getTransaction :: StoreRead -> TxHash -> IO (Maybe Transaction)

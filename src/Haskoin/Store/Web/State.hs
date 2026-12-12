@@ -277,6 +277,10 @@ data WebState = WebState
     -- ('priceOutcome', 'priceAges'); 'Nothing' on a store that serves no
     -- endpoint of Blockchain.info, and so asks for no price
     prices :: !(Maybe (TVar PriceHealth)),
+    -- | @accurate-ntx@ ('Haskoin.Store.Web.Config.accurateNtx')
+    accurateNtx :: !Bool,
+    -- | @accurate-filtered-ntx@ ('Haskoin.Store.Web.Config.accurateFilteredNtx')
+    accurateFilteredNtx :: !Bool,
     -- | the limit on the long requests answered at once
     admission :: !Admission
   }

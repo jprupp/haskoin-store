@@ -61,6 +61,17 @@ data WebConfig = WebConfig
     noBlockchainInfo :: !Bool,
     -- | log every request, at the level of information ('Haskoin.Store.Web.logIt')
     accessLog :: !Bool,
+    -- | @accurate-ntx@: every @n_tx@ of the Blockchain.info endpoints is the
+    -- number of distinct transactions, read from the database, and not the
+    -- sum of those of the addresses nor the length of the answer. It reads
+    -- every transaction reference of the wallet on each request
+    accurateNtx :: !Bool,
+    -- | @accurate-filtered-ntx@: @n_tx_filtered@ of the wallet of
+    -- @\/blockchain\/multiaddr@ is the number of its transactions that
+    -- pass the filter of the request, and not the length of the answer. It
+    -- reads every transaction reference of the wallet, and every
+    -- transaction that passes the filter, on each request
+    accurateFilteredNtx :: !Bool,
     -- | the JSON-RPC of the node that the store follows, with its
     -- credentials, to publish transactions through (@sendNode@). The store
     -- has it too ('Haskoin.Store.FollowNode'); 'Nothing' only in a test of
