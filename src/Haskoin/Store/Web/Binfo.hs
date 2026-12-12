@@ -682,14 +682,11 @@ binfoMultiAddr st p r =
     -- no filter the two are the same number.
     let inAnswer = fromIntegral (length ftxs)
         counted = fromIntegral <$> distinctTxCount p.query (HashSet.toList salladdrs)
-    ntx <-
-      if st.accurateNtx || (st.accurateFilteredNtx && fltr == BinfoFilterAll)
-        then counted
-        else return inAnswer
+    ntx <- if st.accurateNtx then counted else return inAnswer
     nfiltered <-
       if
         | not st.accurateFilteredNtx -> return inAnswer
-        | fltr == BinfoFilterAll -> return ntx
+        | fltr == BinfoFilterAll -> if st.accurateNtx then return ntx else counted
         | otherwise ->
             fromIntegral
               <$> filteredTxCount p.query xbals abook sxspecs saddrs salladdrs fltr numtxid prune ibal
