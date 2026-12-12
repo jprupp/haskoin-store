@@ -17,7 +17,7 @@
     # The owner's libraries at the commits that stack.yaml pins: haskoin-core,
     # warpy and warpy-server.
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/eb8c45040a53c6c190d9bcae2ba460766ff9281f";
+      url = "github:jprupp/haskoin-core/03a1353be77c7708e773ccd36d3e12ed5d0d116c";
       flake = false;
     };
     warpy = {

@@ -62,15 +62,15 @@ packages:
     commit: fb2e08a993a87b3949bdbdbe780bb10b69246984
     git: https://github.com/jprupp/podman-test.git
 - completed:
-    commit: eb8c45040a53c6c190d9bcae2ba460766ff9281f
+    commit: 03a1353be77c7708e773ccd36d3e12ed5d0d116c
     git: https://github.com/jprupp/haskoin-core.git
     name: haskoin-core
     pantry-tree:
-      sha256: 7150d4c9605f2d8080e28de8a42c910374a946e6904ea249957b5cc1e07c01fa
-      size: 18298
+      sha256: 2ff5620714d9bbea14494d32c7960e48cd0ead11bbb08446ca2a49776ad92c4d
+      size: 18300
     version: 4.0.0
   original:
-    commit: eb8c45040a53c6c190d9bcae2ba460766ff9281f
+    commit: 03a1353be77c7708e773ccd36d3e12ed5d0d116c
     git: https://github.com/jprupp/haskoin-core.git
 - completed:
     commit: a48276c34a756c407033685fddf6e9e5395f4b8f
