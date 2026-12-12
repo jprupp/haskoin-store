@@ -27,7 +27,7 @@ Read these three, in this order. Together they are the whole design.
 | [node-peer.md](node-peer.md) | How can a store take everything from my own node, through its RPC and its ZeroMQ socket, with no peer-to-peer connection? |
 | [the-19-worlds.md](the-19-worlds.md) | How is that path checked for every order in which things can happen? (`scripts/check-ingest.sh`) |
 | [concurrency.md](concurrency.md) | What runs at the same time, who may change what, and why does nothing break? |
-| [xpub-indexing.md](xpub-indexing.md) | How are the questions about an extended public key answered fast? |
+| [xpub-indexing.md](xpub-indexing.md) | How are the questions about an extended public key answered at once? |
 | [block-import.md](block-import.md) | How is a block written to the database, and what does it cost? |
 | [publishing.md](publishing.md) | What does `POST /transactions` do with a transaction? |
 | [congestion-control.md](congestion-control.md) | How many heavy requests does a store answer at once? |
@@ -51,7 +51,7 @@ A page lists the words of its own subject. These are the ones they share.
 | **the tip** | The block that requests are answered from. It is kept in Redis, so every store of a fleet answers from the same block. It is also called the fleet tip. |
 | **view** | A store's database as it was at one block. A request reads the view at the tip, and lays the pool on top. |
 | **xpub** | An extended public key: one key from which a wallet derives all its addresses. |
-| **the cache** | The answers about xpubs that the fleet keeps in Redis. Each cached xpub has an **entry**. |
+| **the cache** | The balances of the addresses of xpubs, at one block, that the fleet keeps in Redis. Each cached xpub has an **entry**. |
 | **decision** | One change to what Redis holds, worked out in Haskell and then applied in one step, only if nothing it depended on has changed meanwhile. |
 | **script** | A small Lua program that Redis runs in one go, without doing anything else meanwhile. |
 | **turn** | One round of a store's upkeep, every two seconds or so: it reports its newest blocks, moves the tip if it should, and cleans up. |

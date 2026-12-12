@@ -495,7 +495,7 @@ moves farther than the tip goes, whether the pool starts again or not.
 That the runner tells the emptying first is by construction: it reads
 both in one pass, the emptying first. That the member counts the
 emptying before it notes the tip is tested against a Valkey (`farTest`
-in `Haskoin.Store.Fleet.CacheSpec`). That a store whose options name its
+in `Haskoin.Store.Fleet.MembersSpec`). That a store whose options name its
 node says `syncing` while the node is away is checked too, in a world
 where the RPC of that node goes and comes back.
 
@@ -907,7 +907,7 @@ never does (U1).
   (`memberSettled`, `memberOffer`). What an offer finds of a
   transaction that is not vouched for is tested against a real pool,
   with real signatures (`strangerTest` in
-  `Haskoin.Store.Fleet.CacheSpec`): a forged one and one that spends by
+  `Haskoin.Store.Fleet.MembersSpec`): a forged one and one that spends by
   a script are not taken, one signed by the key of its coin is, and
   all three are taken when vouched for.
 - What haskoin-core says of a signature (`judgeInputs`, tested there),

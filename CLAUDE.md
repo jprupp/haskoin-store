@@ -75,15 +75,14 @@ write, is not done until that passes. Its bytes are a type of any kind:
 Liquid Haskell does not load `ByteString` here.
 
 The shared mempool in Redis is changed only by the decisions of
-`Haskoin.Store.Fleet.Pool.Decide`, and the cache of extended public keys
-by those of `Haskoin.Store.Fleet.XPub.Decide`: Haskell that asks Redis
+`Haskoin.Store.Fleet.Pool.Decide`: Haskell that asks Redis
 questions and lists writes, which `lua/atomic.lua` carries out only if
 every answer is still the same. Do not write a rule of the fleet in Lua: a script that
 fails after its first write leaves Redis half changed. A decision imports
 `Haskoin.Store.Fleet.Atomic.Keys`, where a key has its kind in its type
 and a write of another kind does not compile, and never the writes of
 `Haskoin.Store.Fleet.Atomic`; a new key is named, with its kind, in the
-record of keys of its module. A key of the pool or of the cache is named
+record of keys of its module. A key of the pool is named
 with the key of the marks (`guarded`, as `poolKeys` does): every write
 to it then asks whether a move left transactions to take out, and stops
 the decision if so. A decision still asks for itself (`leavingHeld`),
@@ -92,13 +91,10 @@ emptying of the pool are `unguarded`: do not add a third.
 
 A decision is carried out only if nothing that it read has changed, which
 makes it right and does not make it happen: one that reads much loses
-every race to those that read little. The move of the tip has the floor
-for that (`docs/concurrency.md`, "The floor"). A new decision that writes
-to the pool or to the cache gives way to it (`floorHeld`), and to what a
-move marked as leaving and has not taken out yet (`leavingHeld`,
-"After the move"); a new read of the pool or of the cache has to name
-the marked transactions in its way, in `read.lua` or `xpub.lua`, and the
-test of that in `DecideSpec` (`reading`) has to read it. A change to
+every race to those that read little. A new decision that writes to the
+pool gives way to what a move marked as leaving and has not taken out
+yet (`leavingHeld`, "After the move"); a new read of the pool has to name
+the marked transactions in its way, in `read.lua`, and the test of that in `DecideSpec` (`reading`) has to read it. A change to
 any of this is not done until `scripts/check-pool.sh` passes: it goes
 through every pool, block and order of taking out of its small worlds,
 in half a minute, without building the store. A new writer is added to
@@ -110,11 +106,9 @@ the traffic of a full block: `crowded` in `Haskoin.Store.Fleet.DecideSpec`
 and `unceasing` in `Haskoin.Store.MempoolSpec` are the examples. A test
 that lets the node go quiet before it looks does not see a store that
 cannot keep up. Test it too at the time that it takes on a slow machine,
-with leases of ten seconds as stores have them: `longMove` carries a move
-out twelve seconds after it was decided. A test whose move takes under a
-second sees no limit of ten. `Haskoin.Store.Fleet.DecideSpec`
-and `Haskoin.Store.Fleet.XPubDecideSpec` hold the decisions to the
-scripts that they replaced (`pool.lua` and `xpub.lua` in
+with leases of ten seconds as stores have them. `Haskoin.Store.Fleet.DecideSpec`
+holds the decisions to the
+script that they replaced (`pool.lua` in
 `test/Haskoin/Store/Fleet`); a change to a decision makes one fail, and
 has to say there what differs and why.
 

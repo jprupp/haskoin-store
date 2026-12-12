@@ -27,8 +27,7 @@ Taking one transaction out of the pool is more than deleting it. It is
 taking it out of everything that mentions it:
 
 - the list and the sums of each address it pays or spends from;
-- the entry of every cached extended public key that has one of those
-  addresses.
+- the same for each category of tokens that it moves.
 
 For a full block that is tens of thousands of questions to Redis and more
 than a hundred thousand writes.
@@ -38,8 +37,7 @@ or not at all. That is simple and safe. But the tip waited for it:
 
 - several seconds on a server at every full block;
 - nearly one of them inside Redis, which answers nobody else while it
-  carries one step out;
-- more with every cached key.
+  carries one step out.
 
 ## The idea
 
@@ -86,11 +84,9 @@ still in the pool. Nobody may see it.
 
 **1. Writers wait.** While any mark exists, nothing else changes the pool:
 a new transaction is told "late" and offered again, nothing is withdrawn
-or expired, no cached key is built or dropped, and the next block's move
-does not begin.
+or expired, and the next block's move does not begin.
 
-This is not left to each writer. Every key of the pool and of the cache
-is named together with the key that holds the marks. Every write to such
+This is not left to each writer. Every key of the pool is named together with the key that holds the marks. Every write to such
 a key first asks Redis whether anything is marked:
 
 - if something is, the decision stops before it writes anything;
@@ -126,8 +122,7 @@ at that address. A read looks at the transactions of its own address,
 finds the marked ones among them, has them taken out, and is then exact.
 It does not need to wait for the rest of the block.
 
-The same holds for a category of tokens, and for a cached key, whose entry
-lists every transaction at its addresses.
+The same holds for a category of tokens.
 
 ## What does not use marks
 
@@ -143,7 +138,6 @@ In a benchmark, for a block of 4,000 transactions out of a pool of 70,000:
 | | One step | Mark, then take out |
 | --- | --- | --- |
 | Moving the tip | 0.8 s | 0.12 s |
-| The same with a cached key at every address | 2.7 s | 0.12 s |
 | Largest single call to Redis | about 130,000 writes | about 7,000 |
 
 The taking out that follows takes about a second, in twenty steps of 65
@@ -169,7 +163,7 @@ transactions are taken out. Before, they waited for the whole move.
 | Taking out | `takeOut`, same module |
 | "Is anything marked?", which every writer asks | `leavingHeld`, same module |
 | The loop that takes out after a move | `clearLeaving` in `Haskoin.Store.Fleet.Member` |
-| The check that a read makes | `lua/read.lua` and `lua/xpub.lua` in `src/Haskoin/Store/Fleet` |
+| The check that a read makes | `lua/read.lua` in `src/Haskoin/Store/Fleet` |
 | The benchmark | `haskoin-store-bench decide` (`bench/Decide.hs`) |
 
 ## How it is known to be right
@@ -179,22 +173,19 @@ pure value, which is what the pool in Redis is held to. For the pool in
 Redis itself, rules 2 and 3 are **checked in small worlds, sampled and
 tested** ([README.md](README.md), "How sure we are").
 
-**By construction.** A write to a key of the pool or of the cache asks
+**By construction.** A write to a key of the pool asks
 first whether anything is marked (`guarded` in
 `Haskoin.Store.Fleet.Atomic.Keys`, `guarding` in
-`Haskoin.Store.Fleet.Atomic`). Three limits:
+`Haskoin.Store.Fleet.Atomic`). Two limits:
 
-- It covers the writes of decisions. The script that reads a cached key
-  also notes that the key was used, to rank it for eviction. That one
-  write is outside it, and changes nothing that a request reads.
 - A new key has to be named with the mark, in the one place where the
   keys of the pool are named (`poolKeys`). A key named without it is not
   guarded.
 - A decision can say that it writes among marks (`unguarded`). Two do.
 
-The checker below was run for each of seven writers with its own asking
-taken away: everything still holds, because the write underneath asks.
-With that taken away too, the checker fails for every one of them.
+The checker below was run for each writer with its own asking taken
+away: everything still holds, because the write underneath asks. With that
+taken away too, the checker fails for every one of them.
 
 **Proved.** The pool has a pure description
 (`Haskoin.Store.Fleet.Pool`): three maps, with no Redis. Taking one
@@ -222,30 +213,27 @@ the same pool. Two things to know about it:
 **Checked.** A program goes through small worlds with the store's own
 code (`scripts/check-pool.sh`, half a minute). A world is five or six
 transactions that could be in a pool: some spend from others, two spend
-the same coin, some move tokens, and cached keys may have their
-addresses. In each world it tries:
+the same coin, some move tokens. In each world it tries:
 
 - every pool: each set of those transactions, offered;
 - every block: each set of them, confirmed;
 - every order of taking out, one transaction at a time, and all at once.
 
-That is 7,168 pools and blocks and 22,866 states in between. In every
-one of them:
+The worlds are of coins, of tokens, and of both together. In every
+state that the checker reaches:
 
 1. the move marks exactly what the old single step took out;
 2. no writer changes anything while a transaction is marked: an offer, a
-   withdrawal, an expiry, a build, a drop and an eviction of a cached
-   key, the start of the next move's work on the cache, and the next
-   move itself;
-3. for each address, category, transaction, output and cached key: if
+   withdrawal, an expiry, and the next move itself;
+3. for each address, category, transaction and output: if
    no marked transaction is among those that its read goes by, what the
    read reads is already final; and taking out those that are makes it
    so;
 4. with nothing marked, everything is as after the old single step, and
    the pool takes a new transaction again.
 
-One limit: the checker says in Haskell what the two reading scripts read
-and which transactions they name. That the scripts do the same is
+One limit: the checker says in Haskell what the reading script reads
+and which transactions it names. That the script does the same is
 sampled against a real Redis, below, not checked.
 
 **Sampled and tested.**
@@ -255,14 +243,14 @@ sampled against a real Redis, below, not checked.
 | Mark and take out, in a random order and in random pieces, against the old single step, in a model of Redis. Others try to write in between, and must change nothing. (`marking` in `DecideSpec`) | 10,000 random histories once, 3,000 at every run |
 | The same against a real Redis, held to the old script (`both` in `DecideSpec`) | 300 histories |
 | Every kind of read from a pool that is only marked, against the same pool with everything out (`reading` in `DecideSpec`) | 300 histories |
-| A cached key read right after a store moved the tip and stopped: once with a confirmed transaction, once with one made invalid (`leavingTest`, `conflictTest` in `CacheSpec`) | 2 cases |
-| Planted faults: a read that does not look for marks, a cache that does not, a move that does not mark conflicts, and three writers that do not wait | all caught |
+| A key answered right after a store moved the tip and stopped: once with a confirmed transaction, once with one made invalid (`leavingTest`, `conflictTest` in `MembersSpec`) | 2 cases |
+| Planted faults: a read that does not look for marks, a move that does not mark conflicts, and writers that do not wait | all caught |
 
 Every new rule comes with a broken version that its test must catch. A
 check that has never failed is not known to work. The checker was run
-with ten faults put in, one at a time: each of seven writers made not to
-wait, and a read by address, by category and of a cached key made not
-to look for marks. It failed on each. It also runs, every time, one
+with faults put in, one at a time: each writer made not to wait, and a
+read by address and by category made not to look for marks. It failed on
+each. It also runs, every time, one
 world in which what a block made invalid is left unmarked, and that
 world must fail.
 

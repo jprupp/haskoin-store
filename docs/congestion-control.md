@@ -128,18 +128,6 @@ store, with sixteen clients that each sent one request after another. It
 answered a fifth to a third fewer requests than no limit. Each cut left
 the cores idle, and one slot a step took seconds to fill them again.
 
-## Requests that wait for the xpub indexer
-
-A request for an xpub that is not in the cache waits for the indexer, up
-to `--xpub-wait`. It gives its slot back while it waits. When the xpub is
-in the cache it takes a slot again, past the limit if need be, without
-the line.
-
-The indexer's own threads bound that work. Holding the slot would leave a
-core idle, and a few such waits of seconds would fill every slot. That
-happened on a production store: plain requests waited about a second in
-the line.
-
 ## The line, and CoDel
 
 A good queue absorbs a burst and empties again. A bad one stands, and
@@ -166,10 +154,9 @@ for nothing.
 `Retry-After: 1`. It costs the store almost nothing, and a load balancer
 learns at once that this store is full. It is 429 because clients and
 proxies take a 429 with `Retry-After` to mean "come back later". It is
-the answer for an xpub that is not ready too, and that of nginx with
-`limit_conn_status 429`. A load generator on a production store retried
-each 503 at once, and the refusals became a storm of six thousand a
-second.
+the answer of nginx with `limit_conn_status 429` too. A load generator on
+a production store retried each 503 at once, and the refusals became a
+storm of six thousand a second.
 
 **A request in line sets no timer.** GHC's timer manager was seen blocked
 for seconds under load. So a sweep enforces the waits, ten times a

@@ -314,8 +314,8 @@ def build():
                 "of the longest of each second.", "ms", query(longest(web_uppers), "$measurement"),
                 legend="table", transformations=[renamed(web_upper_name)]), 12, 9)
     b.add(graph("Errors and reruns", "Requests that failed, a second: server errors (web.server_errors) and client "
-                "errors (web.client_errors). Reruns (web.reruns) are requests answered again because a cached xpub "
-                "that they read changed meanwhile.", "reqps",
+                "errors (web.client_errors). Reruns (web.reruns) are requests answered again because the fleet tip "
+                "moved meanwhile.", "reqps",
                 query(rate(counter("web_server_errors")), "Server errors"),
                 query(rate(counter("web_client_errors")), "Client errors"),
                 query(rate(counter("web_reruns")), "Reruns")), 12, 8)
@@ -444,28 +444,12 @@ def build():
     b.start_row("Fleet cache of xpubs", collapsed=True)
     hits, misses = counter("fleet_cache_hits"), counter("fleet_cache_misses")
     b.add(graph("Hits and misses", "Requests about an xpub whose balances the cache gave (fleet.cache.hits) and that "
-                "the cache did not have (fleet.cache.misses), a second. Misses include xpubs being built.", "reqps",
+                "the cache did not have (fleet.cache.misses), a second. A store that gets a miss makes the entry on "
+                "the spot.", "reqps",
                 query(rate(hits), "Hits"), query(rate(misses), "Misses"), stack=True), 8, 8)
     b.add(graph("Share of hits", "Hits over hits and misses: how much of the load the cache takes. Exact: a ratio "
                 "of two counts.", "percentunit", part(total(hits)), part(total(misses)),
                 math("$A / ($A + $B)"), names={"C": "Hits"}), 8, 8)
-    b.add(graph("Cache size", "Xpubs in the cache, whichever store cached them (fleet.cache.xpubs), and the "
-                "addresses that they have between them (fleet.cache.addresses).", "none",
-                query(last(gauge("fleet_cache_xpubs")), "Xpubs $tag_host"),
-                query(last(gauge("fleet_cache_addresses")), "Addresses $tag_host"), decimals=0), 8, 8)
-    b.add(graph("Cache builds and evictions", "A second: entries that this store built or added addresses to "
-                "(fleet.cache.builds), builds given up (fleet.cache.abandoned), entries evicted "
-                "(fleet.cache.evictions) and times that this store emptied the cache (fleet.cache.emptied).", "ops",
-                query(rate(counter("fleet_cache_builds")), "Builds"),
-                query(rate(counter("fleet_cache_abandoned")), "Abandoned"),
-                query(rate(counter("fleet_cache_evictions")), "Evictions"),
-                query(rate(counter("fleet_cache_emptied")), "Emptied")), 12, 8)
-    b.add(graph("Time to build an entry", "The time to build an entry (fleet.cache.build). The mean is exact: the "
-                "sum of the times over the count of the builds. The longest is exact. Builds are few, so no "
-                "percentile is shown.", "ms",
-                part(total(timer("fleet_cache_build", "sum"), "sum")),
-                part(total(timer("fleet_cache_build", "count"))), math("$A / $B"),
-                query(longest(timer("fleet_cache_build", "upper")), "Longest"), names={"C": "Mean"}), 12, 8)
 
     # ---- Runtime
     b.start_row("Runtime: GHC's garbage collector", collapsed=True)

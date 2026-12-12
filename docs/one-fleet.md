@@ -7,7 +7,7 @@ part of the package.
 
 Stores behind one load balancer must give the same answer to the same
 question. So everything that changes between blocks is kept once, in Redis,
-where every store reads it: the mempool, the answers about xpubs, and the
+where every store reads it: the mempool, the cache of xpub balances, and the
 block to answer from. Each store keeps only the chain, in its own database.
 A store alone is a fleet of one. The cost is a Redis on every install, and
 a store that is behind the others does not answer.
@@ -23,8 +23,6 @@ others) are in [README.md](README.md). This page adds:
 | **report** | At each turn, a store tells Redis which recent blocks it has. |
 | **offer** | A store hands a transaction to the pool ([fleet-mempool.md](fleet-mempool.md)). |
 | **intake** | The path of a transaction from a peer to an offer. |
-| **door** | Where a request about an xpub arrives. It answers from the entry (a hit), or asks for one to be built (a miss). |
-| **indexer** | The background threads of a store that build entries. |
 
 ## The design in five rules
 
@@ -36,8 +34,9 @@ others) are in [README.md](README.md). This page adds:
    No store keeps a mempool of its own, in RocksDB or in memory.
 4. **The chain lives only in RocksDB.** Each store imports blocks into its
    own database, which holds confirmed data and nothing else.
-5. **Xpubs live only in Redis.** Each xpub is indexed once, by one store,
-   into an entry that every store answers from.
+5. **The balances of xpubs are cached only in Redis.** Any store answers a
+   request about an xpub at once, from an entry that every store shares, or
+   makes one on the spot.
 
 ## Why
 
@@ -57,11 +56,10 @@ exactly the code that a fleet of ten runs.
 ## How a request is answered
 
 ```
-peers ──tx──▶ intake ──checks at tip + pool──▶ offer ──▶ pool, xpub entries, events
+peers ──tx──▶ intake ──checks at tip + pool──▶ offer ──▶ pool, events
 peers ──block──▶ block store ──▶ RocksDB (chain only) ──▶ report ──▶ tip move
 request ──▶ RocksDB view at the fleet tip + pool (Query.Pooled) ──▶ answer
-xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
-                     └─miss──▶ indexer (one store, in the background) ──▶ entry
+xpub request ──▶ entry in Redis (or made on the spot) + RocksDB view + pool ──▶ answer
 ```
 
 - **Transactions** come from peers. A store checks each input against its
@@ -71,7 +69,7 @@ xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
   is missing). See [fleet-mempool.md](fleet-mempool.md).
 - **Blocks** go into RocksDB only ([block-import.md](block-import.md)).
   Each store reports the blocks it has. When all live stores have a newer
-  block, one of them moves the tip: the pool, the tip and the xpub entries
+  block, one of them moves the tip: the pool and the tip
   change in one step ([tip-first.md](tip-first.md)).
 - **A reorganisation** gives back the transactions of the abandoned blocks
   in that same step, and not before. Until the tip moves, they are
@@ -85,9 +83,10 @@ xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
 - **Requests** take the tip when they start. A read that finds the tip
   moved has the request answered again from the new tip. No answer mixes
   two blocks.
-- **Xpubs** are answered only from their entries in Redis. A miss asks the
-  indexer, which runs in background threads. One store builds the entry
-  while the others wait for it. See [xpub-indexing.md](xpub-indexing.md).
+- **Xpubs** are answered at once by the store that gets the request. It
+  reads the balances of the addresses of the key from their entry in Redis,
+  or makes the entry when it is missing, and lays the pool over them. No
+  request waits for another store. See [xpub-indexing.md](xpub-indexing.md).
 
 ## Health
 
@@ -104,16 +103,16 @@ Redis keeps a random epoch key. A store that finds it gone or changed
 forgets its tip, and is unhealthy until the fleet has a tip again. Its next
 turn sets one. The pool then fills again from what the peers announce, and
 from the node's own mempool over RPC where the store has `--node-rpc`. Xpub
-entries are built again on demand.
+entries are made again on demand.
 
 ## What this design gives up
 
 - **A Redis on every install**, even for one store on a laptop.
 - **Redis must never evict** the pool or the fleet's keys. Run it with
-  `maxmemory-policy noeviction`. Xpub entries are evicted by the store
+  `maxmemory-policy noeviction`. Xpub entries are dropped by the store
   itself, not by Redis.
 - **A store behind the fleet does not answer** until it catches up, even
   where its own database could.
 - **A request is one block, but not one moment of the pool.** A transaction
-  can enter between two reads of the same request. Reads of one xpub are
-  exact: they see one version of its entry.
+  can enter between two reads of the same request. The balances of one xpub
+  are exact: its entry is of one block and never changes.

@@ -37,7 +37,6 @@ others) are in [README.md](README.md).
 | **take out** | Remove a marked transaction from the pool and from all that mentions it (`takeOut`). |
 | **settled** | The pool has the transaction, or a block at the tip confirms it. No store fetches it again. |
 | **live** | A store whose report of its blocks was accepted in the last ten seconds. |
-| **the floor** | The right of one store to change the pool alone while it moves the tip ([concurrency.md](concurrency.md), "The floor"). |
 | **abandoned block** | A block that a reorganisation dropped from the chain. |
 | **source** | A way to read a node's whole mempool: its RPC, or a peer whose node answers when asked. |
 | **restart** | The pool is emptied and the tip moved, when no store can say what the blocks did. |
@@ -70,9 +69,8 @@ others) are in [README.md](README.md).
 
 Only the decisions of the pool (`Haskoin.Store.Fleet.Pool.Decide`) write
 the pool and the tip. Each is applied in one step: the two change together
-or not at all, and a decision that fails has written nothing. While a store
-moves the tip it has the floor: the offers of the others are late, and are
-made again a moment after.
+or not at all, and a decision that fails has written nothing. An offer that
+is decided after the tip moved is late, and is made again a moment after.
 
 ## Getting in: the offer
 
@@ -94,8 +92,7 @@ The offer, in order:
 3. It sends one flag for each input: whether the output is unspent at the
    tip, in that view.
 4. The decision (`offer`) answers **late** if the tip is no longer the one
-   that the store read, if a store has the floor, or if a transaction is
-   marked.
+   that the store read, or if a transaction is marked.
 5. It answers **known** if the pool has the transaction.
 6. It answers **conflict** if an input spends an output that a transaction
    of the pool already spends, unless the store names that rival as
@@ -162,8 +159,7 @@ moves the tip there (`moveTip`).
      read from the view at the old tip. They come back into the pool.
      Coinbases cannot, and what spends from those leaves. A store without a
      view of the old tip does not move the tip: another store may have it.
-2. **It hands all of it to one decision** (`advance`), in one call, with
-   the xpub entries ([xpub-indexing.md](xpub-indexing.md)).
+2. **It hands all of it to one decision** (`advance`), in one call.
 3. **The decision checks** that the tip is still the one that the store
    read, and that the new block is still the one that the live stores agree
    on. Then it changes the pool, moves the tip, counts the move, and tells
@@ -195,15 +191,13 @@ costs and the tests. In summary:
   wait: the tip of a server was five to fifteen seconds behind its node at
   every full block, and once, on a machine short of memory, Redis answered
   nobody for twenty-three seconds. Marking is one write for each
-  transaction, decided in a tenth of the time whatever the number of cached
-  xpubs, and no step of the taking out is long.
+  transaction, decided in a tenth of the time, and no step of the taking out
+  is long.
 
 What makes it right is that nobody sees a marked transaction:
 
 1. **Writers wait** (`leavingHeld`). While a transaction is marked, an
-   offer is late, a withdrawal takes nothing, no entry of the cache is
-   built, dropped or evicted, and the next move waits. The same things wait
-   while a store has the floor.
+   offer is late, a withdrawal takes nothing, and the next move waits.
 2. **Readers help.** A read that would go by a marked transaction takes it
    out first ([Reading](#reading)). So every answer is that of a pool that
    has let go of everything.
@@ -252,8 +246,7 @@ A store goes through 50 blocks at most. Two cases are past that:
 - **The way is longer than 50 blocks.** That is true for every store, so
   any of them may restart the pool and move the tip.
 
-Either way the decision also empties the xpub cache, whose pool layer is
-gone, and counts the restart (`fleet:restarts`). Each store sees the count
+Either way the decision also counts the restart (`fleet:restarts`). Each store sees the count
 change at its turn (`noteRestarts`), and fills the pool again as after a
 loss of Redis, below.
 
@@ -362,20 +355,19 @@ mixes a block with a pool that belongs to another block.
 
 **One block, but not one moment of the pool.** A transaction can enter
 between two reads of the same request, and a balance and a list can differ
-by it. Reads of an xpub are exact: they see one version of its entry, and
-the request is answered again if the entry changes.
+by it. The balances of an xpub are exact: its entry is of one block and never
+changes, and the request is answered again if the fleet tip moves meanwhile.
 
 **Marked transactions are never read.** After a move, the chain at the tip
 has the transactions that the blocks confirmed, and the pool still has
 those that are marked. A read that would go by one of them says so, names
 them, and reads nothing. The store takes those out and reads again
-(`poolRead`, and the reads of the cache).
+(`poolRead`).
 
 Which those are is known without reading every marked transaction:
 
 - What the pool keeps for an address is written by the transactions at that
   address and by no other. The same holds for a category of tokens.
-- An entry of the cache lists every transaction at its addresses.
 - A transaction and an output are read with what spends them.
 
 A read that goes by no marked transaction reads the pool as it will be once
@@ -430,7 +422,7 @@ refuses the offer if the tip is no longer that block.
 
 **1. Redis losing data.** The epoch tells the stores (see above). Until the
 peers and the node have sent the transactions again, the pool lacks them,
-and xpub entries are built again on demand.
+and xpub entries are made again on demand.
 
 **2. Redis eviction would corrupt the pool.** With a memory limit and a
 policy that evicts keys, Redis can drop one key of the pool and keep the
@@ -469,8 +461,7 @@ and cannot be better without knowing what miners will do.
 - The pool's part of a move of the tip that undoes a block is one long
   call, which holds Redis while it runs: such a move takes everything
   out in its own step. A move over new blocks only marks, and is short
-  ([tip-first.md](tip-first.md)). The cache's part is written in pieces
-  before it.
+  ([tip-first.md](tip-first.md)).
 - Pool times are the clocks of the offering stores. Skewed clocks skew the
   order of the mempool list by as much.
 
@@ -483,17 +474,17 @@ row is **checked**: every case of its small worlds, and one is
 | Where | What is held to what | How sure |
 | --- | --- | --- |
 | `Haskoin.Store.Fleet.Pool.Order`, in `proofs/` | The pool as a pure value: taking one transaction out and then another leaves the same pool as the other way round, so any order does. From five stated facts about the library's maps. | proved, for every pool and every two transactions |
-| `Haskoin.Store.Fleet.LeavingSpec`, and `scripts/check-pool.sh` | The pool after a move of the tip: every pool, block and order of taking out of four small worlds, with the decisions themselves. Writers wait, every read is exact, and any order ends as the move in one step ([tip-first.md](tip-first.md)). | checked: 7,168 pools and blocks, 22,866 states |
+| `Haskoin.Store.Fleet.LeavingSpec`, and `scripts/check-pool.sh` | The pool after a move of the tip: every pool, block and order of taking out of three small worlds, with the decisions themselves. Writers wait, every read is exact, and any order ends as the move in one step ([tip-first.md](tip-first.md)). | checked |
 | `Haskoin.Store.Fleet.PoolSpec` | The rules as a pure model. The pool stays valid on top of the chain, whatever is offered, mined and unwound. | sampled: 3,000 histories |
 | `Haskoin.Store.Fleet.RedisSpec` | The pool in a real Redis, step by step against the model, the tokens included. | sampled: 300 histories |
 | The same | The rules for emptying the pool, the events, and what counts as settled. | tested |
 | `Haskoin.Store.Fleet.DecideSpec` | The decisions against the script that they replaced, in a real Redis. A move that marks, with the marked taken out afterwards in an order and in pieces that change from step to step, leaves Redis as the script that took everything out in one step did. Nothing is offered or withdrawn meanwhile. | sampled: 300 histories |
-| The same | The same in the model of Redis. Offers, withdrawals, expiries and changes to the cache are tried between two takings out, and change nothing. | sampled: 3,000 histories at each run, 10,000 when it was written |
+| The same | The same in the model of Redis. Offers, withdrawals and expiries are tried between two takings out, and change nothing. | sampled: 3,000 histories at each run, 10,000 when it was written |
 | The same | Every kind of read, of every address, transaction and output of a history, from a pool that has only been marked: it is the read of the same pool with everything out. It fails with the guard of one kind of read taken away. | sampled: 300 histories |
-| `Haskoin.Store.Fleet.CacheSpec`: two stores on one chain, and a real Redis | Histories of payments, blocks, reorganisations and builds, with each cached entry held to the queries at the tip and the pool. | sampled: ten histories |
-| The same | A reorganisation that keeps the cache. The pool filling again after Redis lost its data. A transaction that one store received, fetched by the other until it is offered, and not after. The queries of the token endpoints on Bitcoin Cash, with tokens moved twice in the pool and then confirmed. | tested |
-| The same | A store that stops right after it moved the tip. Its cached xpub is then read without what the block confirmed: the read takes it out. It fails when the cache is made not to look for marks. | tested |
-| The same | The same with a transaction that the block made invalid, by confirming another that spends the same coin and that the pool never had. The chain says nothing of that one; only the mark does. The xpub is read without what it paid. It fails when the cache is made not to look for marks, and when the move is made not to mark the rivals of a block. | tested |
+| `Haskoin.Store.Fleet.MembersSpec`: two stores on one chain, and a real Redis | Histories of payments, blocks and reorganisations, with every answer for a key, through its chain layer, held to the queries at the tip and the pool. | sampled: ten histories |
+| The same | A reorganisation. The pool filling again after Redis lost its data. A transaction that one store received, fetched by the other until it is offered, and not after. The queries of the token endpoints on Bitcoin Cash, with tokens moved twice in the pool and then confirmed. | tested |
+| The same | A store that stops right after it moved the tip. A key is then answered without what the block confirmed: the read takes it out. | tested (`leavingTest`) |
+| The same | The same with a transaction that the block made invalid, by confirming another that spends the same coin and that the pool never had. The chain says nothing of that one; only the mark does. The key is answered without what it paid. | tested (`conflictTest`) |
 | `IntegrationSpec`, the fleet test | Two stores against a real node and Redis answer alike, with a payment in the pool and after its block. | tested |
 
 The two ends of a move that marks differ in one thing, which nobody reads.

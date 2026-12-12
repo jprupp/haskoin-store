@@ -12,21 +12,73 @@ Building the cache entry of a large wallet no longer fails with a 503
 when other builds, or transactions offered to the shared mempool, run at
 the same time.
 
+That failure came from the machinery that built the entry in the
+background, so the machinery is gone, and with it every wait on an xpub.
+The one thing to know: **the counts of `/blockchain/multiaddr` mean
+something else now** (see "API change" below).
+
 ### Changed
+- **An xpub is answered at once, by the store that gets the request.** No
+  request waits for a job, for a queue or for another store, and none is
+  refused for the wallet's sake: the answer 429 "being indexed" and the
+  wait of `--xpub-wait` are gone. The balances of the derived addresses at
+  the fleet tip are kept in Redis, one entry for each xpub, and an entry
+  that is missing or of an older block is made on the spot by the store
+  that was asked, and offered to the cache. The mempool is laid over the
+  balances for each request, and the transactions and unspent outputs of
+  the xpub are read from the database. An entry is a function of the key,
+  the gaps and one block, so it is never updated: a new block has new
+  entries. `docs/xpub-indexing.md` has the design.
+- **`--redis-max-xpubs` (`REDIS_MAX_XPUBS`)** keeps its name and its
+  default, 10,000, and now counts the xpubs whose balances the cache
+  keeps. With 0 the cache keeps none, and every request makes its entry.
+  A full cache drops the entry that is cheapest to make again and least
+  recently used.
+- **A request answered again** (`web.reruns`) now means that the fleet tip
+  moved while it read.
+
+### What operators do
+Nothing is needed: update the store and start it. Then, if you like:
+
+- **Delete the keys of the old cache.** The new version does not read
+  them, and they are not removed by the store. They are under
+  `hs3:<network>:` (`hs3:btc:`, `hs3:bch:` and so on): `fx:*` (the old
+  entries and their ranking: `fx:e:*`, `fx:of:*`, `fx:prio`, `fx:level`,
+  `fx:addrs`, `fx:tip`, `fx:marked`, `fx:moving`, `fx:beat`), the locks
+  `idx:*` (they expire by themselves), and `fleet:xver`, which 2.2.2
+  already leaves unused. To see them: `redis-cli --scan --pattern
+  'hs3:btc:fx:*' | head`. To delete them, on a Redis that no store of the
+  old version uses any more:
+  `redis-cli --scan --pattern 'hs3:btc:fx:*' | xargs -r -n 500 redis-cli unlink`
+  and the same for `idx:*` and `fleet:xver`. Keep `hs3:btc:pool:*` and
+  `hs3:btc:fleet:*` other than `fleet:xver`: they are the mempool and the
+  fleet's tip. Until you delete them, the old keys only take memory.
+- **Take the retired settings out** of unit files and containers. They are
+  still accepted and ignored, and the store writes one line to its log at
+  start that names each one that is set: `--xpub-workers`
+  (`XPUB_WORKERS`), `--xpub-wait` (`XPUB_WAIT`), `--xpub-horizon`
+  (`XPUB_HORIZON`) and `--xpub-queue` (`XPUB_QUEUE`).
+- **Check your dashboards.** The metrics `fleet.indexer.*` and
+  `fleet.cache.builds`, `build`, `abandoned`, `evictions`, `emptied`,
+  `xpubs` and `addresses` are not sent any more. `fleet.cache.hits` and
+  `fleet.cache.misses` remain.
+
+### API change: what the counts mean
+This is a visible change of the API in a patch release.
+
 - **`n_tx` and `n_tx_filtered` in `wallet` of `/blockchain/multiaddr` are the
-  number of transactions in the answer**, not of the wallet. This is a
-  visible change of the API in a patch release. Counting the transactions
-  of a wallet read the whole history of every address of it on each
-  request, and counting those that pass a filter read every transaction
-  too. A client that wants the next page asks for it until one comes back
-  short. `n_tx` of each entry of `addresses`, and of `/blockchain/rawaddr`,
-  is still the count of that address.
+  number of transactions in the answer**, not of the wallet. Counting the
+  transactions of a wallet read the whole history of every address of it
+  on each request, and counting those that pass a filter read every
+  transaction too. A client that wants the next page asks for it until one
+  comes back short. `n_tx` of each entry of `addresses`, and of
+  `/blockchain/rawaddr`, is still the count of that address.
 - **`n_tx` of an xpub is the sum of the counts of its addresses**, in
   `addresses` of `/blockchain/multiaddr`, in `/blockchain/rawaddr` and in
   `/blockchain/balance`. A transaction that touches three addresses of the
   xpub counts three times, so the number is never less than the number of
   transactions and is often more. The exact number needs the whole history
-  of the xpub, which the store no longer keeps in Redis.
+  of the xpub, which the store does not keep.
 
 ### Fixed
 - **Cache entries are versioned without a shared counter.** Every build

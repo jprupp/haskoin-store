@@ -132,10 +132,8 @@ info:
     | 409 | `multiple-tx-index` | A short transaction number matches several transactions. |
     | 410 | `replaced` | A transaction asked for by its id was replaced by one that a block confirmed; `replaced-by` and `height` say which and where. |
     | 413 | `request-too-large` | The body of `POST /transactions` is longer than a transaction can be. |
-    | 429 | `server-busy` | A wallet asked for is not in the cache yet, and the server cannot have it there soon. Try again after the seconds of its `Retry-After` header. Any endpoint of wallets may answer it; `/events` only for an `xpub` to watch. |
     | 429 | `server-busy` | The server has more long requests (lists, whole blocks, wallets) than it can answer now. Try again after a second, or ask another server. |
     | 500 | `server-error` | Something went wrong on the server; it is logged there. |
-    | 503 | `server-error` | Reading a wallet into the cache failed; ask again after a second. |
     | 503 | | From `/health`: the server is not ready. |
     | 503 | `behind-fleet` | The server is not synchronized with the network: it does not have the block to answer from yet, or cannot reach its Redis. Another server of the fleet may have it. |
 
@@ -217,21 +215,15 @@ info:
     of any kind is new, and gets an empty answer. The check only runs for
     wallets that look empty, so it costs nothing for wallets in use.
 
-    Servers keep wallets ready in a cache, in the Redis that the servers of
-    a fleet share. A wallet that is not in the cache is read
-    into it first, once, by one server: the queries that come meanwhile, to
-    this server or to another that shares the Redis, wait for that one
-    reading, ten seconds at most by default, and are then answered with it.
-    When the wallet is not expected to be ready within that time, because
-    many wallets are waiting or this one is large, or when the wait runs out,
-    the server answers 429 with `Retry-After`: the seconds after which the
-    server that reads it expects to have it. Every server that shares the
-    Redis gives the same number, from that one estimate. The reading goes on
-    meanwhile, so ask again then. A cached answer is always the same as the
-    database's at some moment, never parts of two. The caches keep the wallets used most recently and those that take
-    longest to read. The servers of a fleet share one cache in Redis, and each
-    answers from it what it would answer from its database at the block that
-    the fleet answers from.
+    Any server answers about a wallet at once: no query waits for another or
+    is refused for the wallet's sake, however large it is or many are asked
+    for. Servers keep the balances of the addresses of a wallet in a cache,
+    in the Redis that the servers of a fleet share, and make them on the spot
+    when they are not there. The mempool is laid over them for each query, and
+    the transactions and unspent outputs are read from the database. An answer
+    is always what the database gives at the block that the fleet answers
+    from, with the mempool, never parts of two. The cache keeps the wallets
+    used most recently and those that take longest to read.
 
     ## Live updates
 
@@ -301,12 +293,8 @@ info:
     - **`Vary: Accept-Encoding`** is on every answer, so that a cache keeps
       compressed and plain answers apart.
     - **`Retry-After`** is on a 503: one second from a server that is behind
-      its fleet or failed to read a wallet into its cache, and five from a
-      health check that fails. It is on a 429 too: one second from a server
-      that is too busy; for a wallet that is not in the cache yet, it is when
-      the server expects to have it there, from the wallets ahead of it and
-      how long a wallet takes to read; from a server that another one is
-      reading it for, when that one expects to be done.
+      its fleet, and five from a health check that fails. It is on a 429
+      too: one second from a server that is too busy.
     - **A busy server makes long requests wait** for a moment, and refuses
       with 429 those that it cannot start soon. A request that it started
       is answered in full.
@@ -2650,13 +2638,6 @@ paths:
         - **No answers.** As between a node and an SPV client, nothing is sent
           back. A message that the server cannot read or will not do closes
           the connection with code 1008 and the reason.
-        - **Wallets come from the cache.** An `xpub` to watch that the server
-          does not have in its cache yet is read into it first, as for
-          `/xpub/{xpub}`. If that cannot be done soon, the stream, or the
-          opening of the websocket, is answered 429 with `Retry-After`, or
-          503 if reading the wallet failed; a message to watch a key on an open
-          websocket closes it with code 1013, to try again later, with the
-          seconds to wait in the reason.
         - When the server does not know the transaction of an event, which
           happens when one leaves the mempool long after it entered, the event
           goes to every client.
@@ -2682,10 +2663,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/peers':
     get:
@@ -2926,10 +2903,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
     delete:
       tags:
         - Address
@@ -2939,10 +2912,12 @@ paths:
         Remove a wallet from the cache of the fleet, in Redis.
         The answer says whether the cache had it.
 
-        There is rarely a reason to call this: cached wallets are kept up to date
-        with every block and transaction, and when a cache is full it evicts the
-        wallets that were used least recently and are quickest to read again. It is
-        there to free memory, or to rule out the cache when looking into a problem.
+        There is rarely a reason to call this: what the cache keeps for a wallet
+        is the balances of its addresses at one block, which never change, and
+        when the cache is full it drops the wallets that were used least
+        recently and are quickest to make again. The next query makes the entry
+        again. It is there to free memory, or to rule out the cache when looking
+        into a problem.
       parameters:
         - $ref: '#/components/parameters/xpubParam'
         - $ref: '#/components/parameters/xpubDerive'
@@ -3220,10 +3195,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/xpub/{xpub}/transactions':
     get:
@@ -3283,10 +3254,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/xpub/{xpub}/balances':
     get:
@@ -3362,10 +3329,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/xpub/{xpub}/unspent':
     get:
@@ -3448,10 +3411,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/blockchain/balance':
     get:
@@ -3490,10 +3449,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
     post:
       tags:
         - Blockchain
@@ -3529,10 +3484,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/blockchain/rawaddr/{address}':
     get:
@@ -3696,10 +3647,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/blockchain/unconfirmed-transactions':
     get:
@@ -3868,10 +3815,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
     post:
       tags:
         - Blockchain
@@ -4171,10 +4114,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/blockchain/rawblock/{block}':
     get:
@@ -5443,10 +5382,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
     post:
       tags:
         - Blockchain
@@ -5508,10 +5443,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/blockchain/export-history':
     get:
@@ -5568,10 +5499,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
     post:
       tags:
         - Blockchain
@@ -5618,10 +5545,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '429':
-          $ref: '#/components/responses/walletNotReady'
-        '503':
-          $ref: '#/components/responses/walletFailed'
 
   '/blockchain/q/addresstohash/{address}':
     get:
@@ -7168,14 +7091,15 @@ components:
         n_tx:
           type: integer
           description: |
-            Number of transactions of the addresses and extended public keys
-            shown (`onlyShow`, or all the active ones), each counted once, not
-            only those on this page.
+            Number of transactions in this answer: those of the addresses and
+            extended public keys shown (`onlyShow`, or all the active ones),
+            each counted once, on this page. A client that wants more asks for
+            the next page until one comes back short.
         n_tx_filtered:
           type: integer
           description: |
-            Number of those transactions that pass the `filter`, not only
-            those on this page.
+            Number of the transactions of this answer, which are those that pass
+            the `filter`. It is the same as `n_tx`.
         total_received:
           type: integer
         total_sent:
@@ -7262,6 +7186,11 @@ components:
           format: int64
         n_tx:
           type: integer
+          description: |
+            The sum of the counts of the transactions of the addresses of the
+            extended public key. A transaction that touches three of them
+            counts three times, so it is never less than the number of
+            transactions and is often more.
         total_received:
           type: integer
           format: int64
@@ -7785,43 +7714,6 @@ components:
           example: true
 
   responses:
-
-    walletNotReady:
-      description: |
-        A wallet asked for is not in the cache yet, and cannot be there soon: many
-        wallets are waiting to be read, or this one is large; another server that
-        shares the cache may be reading it, which this one waits for as long as it
-        would for its own. Unless its queue is full, or it is not in sync with the
-        network, the server goes on reading it. Ask again after `Retry-After`
-        seconds, when the server expects to have it, or ask another server. A
-        request for several wallets is refused if one of them is not ready, with
-        the longest wait of those that are not.
-      headers:
-        Retry-After:
-          description: Seconds after which to ask again.
-          schema:
-            type: integer
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            error: server-busy
-
-    walletFailed:
-      description: Reading a wallet into the cache failed. Ask again after a second.
-      headers:
-        Retry-After:
-          description: Always one second.
-          schema:
-            type: integer
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            error: server-error
-            message: Server error
 
   parameters:
 

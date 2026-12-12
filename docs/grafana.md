@@ -8,7 +8,7 @@ what a store says of itself through its metrics, read from InfluxDB.
 A store can send figures about itself as it runs: how many requests it
 answers, how long they take, how far it is behind its node, what its
 database and its memory do. The README lists them under "StatsD". This
-dashboard draws them: nine rows, 46 panels.
+dashboard draws them: nine rows, 43 panels.
 
 The figures go from the store to Telegraf, and from Telegraf to
 InfluxDB. On the way they are summed up twice: once by the store, every
@@ -90,7 +90,7 @@ dashboard:
 | Blocks and peers | Heights, the import time of the latest block by stage, peers |
 | Database | Reads by kind, open iterators, pending compaction, whether writes are delayed or stopped |
 | Mempool ingestion | Transactions settled, given up by reason, and on their way ([mempool-ingestion.md](mempool-ingestion.md)) |
-| Fleet cache of xpubs | Hits and misses, the size of the cache, builds and evictions, the time to build an entry |
+| Fleet cache of xpubs | Hits and misses, and the share of hits |
 | Runtime | GHC's garbage collector: pauses, collections, CPU, allocation, heap |
 
 Every panel has a description, under the "i" beside its title. It names
@@ -201,7 +201,7 @@ kind, look at the longest and at the mean.
   kind of request, adding them up, a division of two queries, a band of
   states, and the two choices of percentile.
 - **Not tested**: against a store in production; on InfluxDB 2.x or
-  3.x; and the other 38 panels were not looked at, though their queries
+  3.x; and the other 35 panels were not looked at, though their queries
   ran. Figures that look wrong are worth an issue.
 
 ## Changing it

@@ -964,7 +964,7 @@
       },
       "type": "timeseries",
       "title": "Errors and reruns",
-      "description": "Requests that failed, a second: server errors (web.server_errors) and client errors (web.client_errors). Reruns (web.reruns) are requests answered again because a cached xpub that they read changed meanwhile.",
+      "description": "Requests that failed, a second: server errors (web.server_errors) and client errors (web.client_errors). Reruns (web.reruns) are requests answered again because the fleet tip moved meanwhile.",
       "fieldConfig": {
         "defaults": {
           "unit": "reqps",
@@ -3119,7 +3119,7 @@
           },
           "type": "timeseries",
           "title": "Hits and misses",
-          "description": "Requests about an xpub whose balances the cache gave (fleet.cache.hits) and that the cache did not have (fleet.cache.misses), a second. Misses include xpubs being built.",
+          "description": "Requests about an xpub whose balances the cache gave (fleet.cache.hits) and that the cache did not have (fleet.cache.misses), a second. A store that gets a miss makes the entry on the spot.",
           "fieldConfig": {
             "defaults": {
               "unit": "reqps",
@@ -3281,85 +3281,21 @@
               "hide": false
             }
           ]
-        },
-        {
-          "id": 46,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 8,
-            "x": 16,
-            "y": 93
-          },
-          "type": "timeseries",
-          "title": "Cache size",
-          "description": "Xpubs in the cache, whichever store cached them (fleet.cache.xpubs), and the addresses that they have between them (fleet.cache.addresses).",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0,
-              "decimals": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_fleet_cache_xpubs\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "Xpubs $tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_fleet_cache_addresses\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "Addresses $tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        },
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "id": 46,
+      "title": "Runtime: GHC's garbage collector",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 101
+      },
+      "panels": [
         {
           "id": 47,
           "datasource": {
@@ -3368,236 +3304,9 @@
           },
           "gridPos": {
             "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 101
-          },
-          "type": "timeseries",
-          "title": "Cache builds and evictions",
-          "description": "A second: entries that this store built or added addresses to (fleet.cache.builds), builds given up (fleet.cache.abandoned), entries evicted (fleet.cache.evictions) and times that this store emptied the cache (fleet.cache.emptied).",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT derivative(cumulative_sum(sum(\"value\")), 1s) FROM \"${prefix}_stats_counters_fleet_cache_builds_count\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "Builds",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT derivative(cumulative_sum(sum(\"value\")), 1s) FROM \"${prefix}_stats_counters_fleet_cache_abandoned_count\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "Abandoned",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "C",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT derivative(cumulative_sum(sum(\"value\")), 1s) FROM \"${prefix}_stats_counters_fleet_cache_evictions_count\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "Evictions",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "D",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT derivative(cumulative_sum(sum(\"value\")), 1s) FROM \"${prefix}_stats_counters_fleet_cache_emptied_count\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "Emptied",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        },
-        {
-          "id": 48,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 101
-          },
-          "type": "timeseries",
-          "title": "Time to build an entry",
-          "description": "The time to build an entry (fleet.cache.build). The mean is exact: the sum of the times over the count of the builds. The longest is exact. Builds are few, so no percentile is shown.",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ms",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byFrameRefID",
-                  "options": "C"
-                },
-                "properties": [
-                  {
-                    "id": "displayName",
-                    "value": "Mean"
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT sum(\"sum\") FROM \"${prefix}_stats_timers_fleet_cache_build_sum\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "part",
-              "resultFormat": "time_series",
-              "hide": true
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT sum(\"value\") FROM \"${prefix}_stats_timers_fleet_cache_build_count\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "part",
-              "resultFormat": "time_series",
-              "hide": true
-            },
-            {
-              "refId": "C",
-              "datasource": {
-                "type": "__expr__",
-                "uid": "__expr__"
-              },
-              "type": "math",
-              "expression": "$A / $B",
-              "hide": false
-            },
-            {
-              "refId": "D",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT max(\"upper\") FROM \"${prefix}_stats_timers_fleet_cache_build_upper\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "Longest",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "type": "row",
-      "id": 49,
-      "title": "Runtime: GHC's garbage collector",
-      "collapsed": true,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 109
-      },
-      "panels": [
-        {
-          "id": 50,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
             "w": 6,
             "x": 0,
-            "y": 110
+            "y": 102
           },
           "type": "timeseries",
           "title": "Time stopped for the collector",
@@ -3653,7 +3362,7 @@
           ]
         },
         {
-          "id": 51,
+          "id": 48,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3662,7 +3371,7 @@
             "h": 8,
             "w": 6,
             "x": 6,
-            "y": 110
+            "y": 102
           },
           "type": "timeseries",
           "title": "Mean pause",
@@ -3718,7 +3427,7 @@
           ]
         },
         {
-          "id": 52,
+          "id": 49,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3727,7 +3436,7 @@
             "h": 8,
             "w": 6,
             "x": 12,
-            "y": 110
+            "y": 102
           },
           "type": "timeseries",
           "title": "Collections",
@@ -3795,7 +3504,7 @@
           ]
         },
         {
-          "id": 53,
+          "id": 50,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3804,7 +3513,7 @@
             "h": 8,
             "w": 6,
             "x": 18,
-            "y": 110
+            "y": 102
           },
           "type": "timeseries",
           "title": "CPU of the collector",
@@ -3861,7 +3570,7 @@
           ]
         },
         {
-          "id": 54,
+          "id": 51,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3870,7 +3579,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 118
+            "y": 110
           },
           "type": "timeseries",
           "title": "Allocation",
@@ -3926,7 +3635,7 @@
           ]
         },
         {
-          "id": 55,
+          "id": 52,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3935,7 +3644,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 118
+            "y": 110
           },
           "type": "timeseries",
           "title": "Heap",
