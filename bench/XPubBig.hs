@@ -47,15 +47,11 @@ import Control.DeepSeq (force)
 import Control.Exception (evaluate, try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson qualified as Aeson
-import Data.Aeson.Encoding (encodingToLazyByteString, list)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
-import Data.HashMap.Strict qualified as HashMap
-import Data.HashSet qualified as HashSet
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.Maybe (fromMaybe)
-import Conduit (dropC, runConduit, sinkList, takeC, (.|))
 import Data.Serialize (encode)
 import Data.Streaming.Network (bindRandomPortTCP)
 import Data.Text qualified as T
@@ -64,22 +60,17 @@ import Database.Redis qualified as R
 import GHC.Conc (getNumCapabilities, getNumProcessors)
 import Haskoin
 import Haskoin.Store
-import Haskoin.Store.Web.Binfo (getBinfoTxs)
-import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, getTransactions, scanXPubWith, xPubTxCount)
+import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, scanXPubBals)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (PoolReads (..), getHeldBalances, pooledRead, xPubHeldTxs, xPubHeldUnspents)
-import Haskoin.Store.Database.Types (heldBalance)
-import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), PutResult (..), answeringAt, answeringWith, fleetQuery, forgetXPub, memberPut, memberTip, setHealthy)
+import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), PutResult (..), forgetXPub, memberPut, memberTip, setHealthy)
 import Haskoin.Store.Fleet.Pool.Types (Tenure)
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), newPin, poolRead)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import Haskoin.Store.Startup (connectRedis)
-import Haskoin.Store.XPub.Layer (Layer (..), decodeLayer, encodeLayer, layerGet, layerId, layerOf, layerPut, layered)
+import Haskoin.Store.XPub.Layer (encodeLayer, layerId, layerOf, layerPut)
 import Network.HTTP.Client qualified as H
 import Network.HTTP.Types (statusCode)
 import System.Environment (getArgs, getProgName)
-import System.Exit (exitSuccess)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hSetBuffering, stdout)
 import System.Timeout (timeout)
@@ -101,17 +92,11 @@ data Config = Config
     reps :: !Int,
     first :: !First,
     seed :: !Int,
-    valkeyMB :: !Int,
-    -- | only the step-by-step timing of a cached page request
-    split :: !Bool,
-    -- | only the step-by-step timing of the real multiaddr handler
-    real :: !Bool,
-    -- | with --split: transactions put in the pool first, each paying the wallet
-    pooled :: !Int
+    valkeyMB :: !Int
   }
 
 configOf :: [String] -> IO Config
-configOf = go Config {usedExternal = 65536, perAddress = 1, outputsPerTx = 1000, reps = 5, first = FirstBalances, seed = 1, valkeyMB = 1024, split = False, real = False, pooled = 0}
+configOf = go Config {usedExternal = 65536, perAddress = 1, outputsPerTx = 1000, reps = 5, first = FirstBalances, seed = 1, valkeyMB = 1024}
   where
     go c = \case
       [] -> return c
@@ -121,9 +106,6 @@ configOf = go Config {usedExternal = 65536, perAddress = 1, outputsPerTx = 1000,
       "--reps" : v : rest -> number v >>= \n -> go c {reps = n} rest
       "--seed" : v : rest -> number v >>= \n -> go c {seed = n} rest
       "--valkey-mb" : v : rest -> number v >>= \n -> go c {valkeyMB = n} rest
-      "--split" : rest -> go c {split = True} rest
-      "--real" : rest -> go c {real = True} rest
-      "--pooled" : n : rest -> go c {pooled = read n} rest
       "--first" : "balances" : rest -> go c {first = FirstBalances} rest
       "--first" : "multiaddr" : rest -> go c {first = FirstMultiaddr} rest
       a : _ -> fail ("xpub-big: no such option or no value: " <> a)
@@ -337,7 +319,7 @@ components env = do
     return ms
   row "derive the addresses (external + gap, change + gap)" d
   (ext, chg) <- evaluate (force derived)
-  let scan = timed (scanXPubWith heldBalance (Q.getHeld r) r.initGap r.maxGap ext chg)
+  let scan = timed (scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg)
   (bals, firstScan) <- scan
   scans <- forM [2 .. env.cfg.reps] (const (snd <$> scan))
   row "read the balances and scan (derived addresses given)" (firstScan : scans)
@@ -434,23 +416,6 @@ xpubBigBench args = do
                 coldAll = forgetXPub m spec >> evictDerived store
                 valkeyOnly = void (forgetXPub m spec)
                 both f = forM_ [balancesReq, multiReq] f
-            when cfg.real $ realBench env port >> exitSuccess
-            when cfg.split $ do
-              when (cfg.pooled > 0) $ do
-                _ <- fetch manager port (balancesReq.path env.xpub)
-                tenure <- awaitKeeping m
-                let fundId = txHash chain.funding
-                    payTx j =
-                      Tx
-                        1
-                        [TxIn (OutPoint fundId (fromIntegral j)) "" maxBound]
-                        [TxOut (fundValue - 10000) (scriptOf (addressOf chain.key 0 ((j * 61) `mod` cfg.usedExternal)))]
-                        []
-                        0
-                rs <- putAll m tenure [(1800000000 + fromIntegral j, payTx j) | j <- [0 .. cfg.pooled - 1]]
-                unless (all (== Pooled) rs) $ fail "xpub-big: the pool did not take the transactions"
-                printf "  (%d transactions in the pool, each paying the wallet)\n" cfg.pooled
-              splitBench env port >> exitSuccess
             printf "\nms of one request, with the answer read (median and worst of %d; the size is the answer's)\n" cfg.reps
             printf "  %-60s %-34s %9s %9s\n" ("case" :: String) ("request" :: String) ("median" :: String) ("worst" :: String)
             -- 1. the first request ever
@@ -507,155 +472,6 @@ xpubBigBench args = do
               both $ \req -> series env port (printf "5. %d in the mempool, record in Valkey" (count :: Int)) req (return ())
               both $ \req -> series env portOff (printf "5. %d in the mempool, cache off, addresses derived" (count :: Int)) req (return ())
 
--------------------------------------------------------------------------------
--- A cached page request, step by step (--split)
--------------------------------------------------------------------------------
-
--- | What a request asks of the library.
-data Kind
-  = KTxs Word32 Word32
-  | KUnspent Word32
-  | KMulti Int
-
-data Case = Case
-  { title :: String,
-    url :: String -> String,
-    kind :: Kind
-  }
-
-stepNames :: [(Int, String)]
-stepNames =
-  [ (1, "1 fetch of the entry from Valkey (GET + use mark)"),
-    (2, "2 decode of the entry"),
-    (3, "3 scan/derive (scan over the layer, per-address records)"),
-    (4, "4 mempool overlay (summaries of every address)"),
-    (5, "5 merge across addresses (setup + pulling items)"),
-    (6, "6 transaction bodies / outputs for the items"),
-    (7, "7 encoding of the answer")
-  ]
-
--- | Milliseconds of each step of one request, run in the process.
-oneRep :: Env -> Kind -> IO ([(Int, Double)], Double)
-oneRep env kind = do
-  ref <- newIORef []
-  sumT <- newIORef (0 :: Double)
-  beyT <- newIORef (0 :: Double)
-  beyN <- newIORef (0 :: Int)
-  encT <- newIORef (0 :: Double)
-  rawT <- newIORef (0 :: Double)
-  let m = env.member
-      spec = env.spec
-      net = env.store.db.net
-      add n ms = modifyIORef' ref ((n, ms) :)
-      step :: Int -> IO a -> IO a
-      step n act = timed act >>= \(x, ms) -> add n ms >> return x
-      timedAdd :: IORef Double -> IO a -> IO a
-      timedAdd v act = timed act >>= \(x, ms) -> modifyIORef' v (+ ms) >> return x
-  tip <- memberTip m >>= maybe (fail "xpub-big: no tip") return
-  ((), wall) <- timed $ do
-    entry <- step 1 (layerGet m.redis m.keys.prefix (layerId spec) >>= \e -> evaluate (maybe 0 C.length e) >> return e)
-    l <- step 2 $ case maybe (Left "no entry") decodeLayer entry of
-      Left e -> fail ("xpub-big: " <> e)
-      Right l -> evaluate (force (l.external, l.change)) >> return l
-    r <-
-      answeringAt m tip $ \db pool _ -> do
-        let sums as = do
-              -- the parts of the call, each for itself (the call is then made as a whole)
-              ks <- timedAdd encT (evaluate (force (map encode as)))
-              timedAdd rawT (newPin tip >>= \p -> poolRead m.redis m.keys 32 p "sums" ("a" : "s" : ks) >>= evaluate . length)
-              timedAdd sumT (pool.summaries as >>= \x -> evaluate (length x) >> return x)
-            beyond as = modifyIORef' beyN (+ 1) >> timedAdd beyT (getHeldBalances db pool as >>= evaluate . force)
-            from c known = maybe [] (\k -> deriveAddresses (deriveFunction db.net spec.deriv) k (fromIntegral (length known))) (childKey spec.key c)
-        (bs, ms) <- timed (layered sums beyond l (from 0 l.external) (from 1 l.change) >>= evaluate . force)
-        s <- readIORef sumT
-        add 4 s
-        add 3 (ms - s)
-        let q = pooledRead db pool
-            lim n o = Limits {limit = n, offset = o, start = Nothing}
-        case kind of
-          KTxs n o -> do
-            _ <- timed (xPubHeldTxs db pool bs (lim 1 0) >>= evaluate . force) >>= \(_, t) -> add 51 t
-            refs <- step 5 (xPubHeldTxs db pool bs (lim n o) >>= evaluate . force)
-            add 6 0
-            _ <- step 7 (evaluate (L.length (encodingToLazyByteString (list Aeson.toEncoding refs))))
-            return ()
-          KUnspent n -> do
-            _ <- timed (xPubHeldUnspents db pool bs (lim 1 0) >>= evaluate . force) >>= \(_, t) -> add 51 t
-            us <- step 5 (xPubHeldUnspents db pool bs (lim n 0) >>= evaluate . force)
-            add 6 0
-            _ <- step 7 (evaluate (L.length (encodingToLazyByteString (list (marshalEncoding net) us))))
-            return ()
-          KMulti n -> do
-            -- what handleMultiAddr builds from the balances of the wallet
-            let nonNull = filter (not . nullBalance . (.balance)) (map fst bs)
-                xbals = HashMap.singleton spec nonNull
-                xabals = HashMap.fromList (map (\b -> (b.balance.address, b.balance)) nonNull)
-                abook =
-                  HashMap.fromList
-                    [ (b.balance.address, Just (BinfoXPubPath spec.key (fromMaybe (error "path") (toSoft (listToPath b.path)))))
-                    | b <- nonNull
-                    ]
-                xaddrs = HashSet.fromList (map (.balance.address) nonNull)
-            ((), t3) <-
-              timed $ do
-                _ <- evaluate (HashMap.size xabals)
-                _ <- evaluate (HashMap.size (HashMap.fromList (map (\b -> (b.balance.address, b.balance)) nonNull)))
-                _ <- evaluate (sum (map (\b -> b.confirmed + b.unconfirmed) (HashMap.elems xabals)))
-                _ <- evaluate (HashMap.size abook)
-                _ <- evaluate (HashSet.size xaddrs)
-                _ <- evaluate (force (toBinfoAddrs HashMap.empty xbals (HashMap.singleton spec (xPubTxCount nonNull))))
-                return ()
-            add 3 t3
-            refs <- step 5 (xPubHeldTxs db pool bs (lim (fromIntegral n) 0) >>= evaluate . force)
-            txs <- step 6 (getTransactions q (map (.txid) refs) >>= evaluate . force)
-            _ <- step 7 $ do
-              let btxs = [toBinfoTx True abook True 0 t | Just t <- txs]
-              evaluate (L.length (encodingToLazyByteString (list (marshalEncoding net) btxs)))
-            return ()
-    maybe (fail "xpub-big: the store was not at the tip") return r
-  b <- readIORef beyT
-  c <- readIORef beyN
-  modifyIORef' ref ((52, b) :)
-  readIORef encT >>= \e -> modifyIORef' ref ((41, e) :)
-  readIORef rawT >>= \e -> modifyIORef' ref ((42, e) :)
-  modifyIORef' ref ((53, fromIntegral c) :)
-  rs <- readIORef ref
-  return (rs, wall)
-
-splitBench :: Env -> Int -> IO ()
-splitBench env port = do
-  let cases =
-        [ Case "(a) txs limit=50 offset=0" (\x -> "/xpub/" <> x <> "/transactions?limit=50") (KTxs 50 0),
-          Case "(a) txs limit=100 offset=0" (\x -> "/xpub/" <> x <> "/transactions?limit=100") (KTxs 100 0),
-          Case "(b) txs limit=100 offset=1500" (\x -> "/xpub/" <> x <> "/transactions?limit=100&offset=1500") (KTxs 100 1500),
-          Case "(c) unspent limit=50" (\x -> "/xpub/" <> x <> "/unspent?limit=50") (KUnspent 50),
-          Case "(d) multiaddr n=50" (\x -> "/blockchain/multiaddr?active=" <> x <> "&n=50") (KMulti 50)
-        ]
-  -- the record is written by the first request, at the current block
-  _ <- fetch env.manager port (balancesReq.path env.xpub)
-  recordSize env
-  printf "\nsplit: median of %d, ms; step times are of the library called in the process, HTTP is a real request\n" env.cfg.reps
-  forM_ cases $ \c -> do
-    _ <- oneRep env c.kind
-    _ <- fetch env.manager port (c.url env.xpub)
-    reps <- forM [1 .. env.cfg.reps] $ \_ -> oneRep env c.kind
-    https <- forM [1 .. env.cfg.reps] $ \_ -> fst <$> fetch env.manager port (c.url env.xpub)
-    let get n = case [ms | (rs, _) <- reps, (k, ms) <- rs, k == n] of [] -> 0; xs -> median xs
-        http = median https
-        wall = median (map snd reps)
-        stepsSum = sum (map (get . fst) stepNames)
-    printf "\n%s\n  %-58s %9s %6s\n" c.title ("step" :: String) ("ms" :: String) ("%" :: String)
-    forM_ stepNames $ \(n, nm) -> printf "  %-58s %9.2f %5.1f%%\n" nm (get n) (100 * get n / http)
-    printf "  %-58s %9.2f %5.1f%%\n" ("8 anything left (HTTP total - sum of steps)" :: String) (http - stepsSum) (100 * (http - stepsSum) / http)
-    printf "  %-58s %9.2f\n" ("total, a real HTTP request" :: String) http
-    printf "  %-58s %9.2f\n" ("(in process: all steps with answeringAt, without HTTP)" :: String) wall
-    printf "  %-58s %9.2f\n" ("(of step 4: encoding the addresses)" :: String) (get 41)
-    printf "  %-58s %9.2f\n" ("(of step 4: the call of the script alone, to the reply as strings)" :: String) (get 42)
-    printf "  %-58s %9.2f\n" ("(of step 4: so parsing and folding, the rest)" :: String) (get 4 - get 41 - get 42)
-    printf "  %-58s %9.2f\n" ("(of step 3: beyond-layer reads of the database)" :: String) (get 52)
-    printf "  %-58s %9.0f\n" ("(calls of the beyond-layer read)" :: String) (get 53)
-    printf "  %-58s %9.2f\n" ("(of step 5: the same merge with limit=1, a proxy for its setup)" :: String) (get 51)
-
 -- | Wait for the member to keep the pool, and give its tenure.
 awaitKeeping :: Member -> IO Tenure
 awaitKeeping m = do
@@ -672,91 +488,3 @@ putAll m t txs = go (50 :: Int)
     go n = do
       rs <- memberPut m t txs
       if all (== Again) rs && n > 0 then threadDelay 200000 >> go (n - 1) else return rs
-
--------------------------------------------------------------------------------
--- The real multiaddr handler, step by step (--real)
--------------------------------------------------------------------------------
-
--- | The steps of @binfoMultiAddr@ for one xpub, @n=50@, no filter, with the
--- store's own functions (the real query of the pinned state, @fleetQuery@),
--- each step forced and timed. The steps are in the order of the handler.
-realRep :: Env -> IO [(String, Double)]
-realRep env = do
-  ref <- newIORef []
-  let m = env.member
-      spec = env.spec
-      net = env.store.db.net
-      step :: String -> IO a -> IO a
-      step n act = timed act >>= \(x, ms) -> modifyIORef' ref ((n, ms) :) >> return x
-      n = 50 :: Int
-  tip <- memberTip m >>= maybe (fail "xpub-big: no tip") return
-  (sizes, wall) <- timed $ answeringWith m tip $ \pin r pool _ -> do
-    q <- fleetQuery m pin r pool
-    xbals0 <- step "1 balances of every address (xPubBals: Valkey GET, decode, pool overlay)" (q.xPubBals spec >>= evaluate . force)
-    xbals <- step "2 drop the empty balances (getXBals)" (evaluate (force (HashMap.fromList [(spec, filter (not . nullBalance . (.balance)) xbals0)])))
-    let xb = HashMap.findWithDefault [] spec xbals
-    xtxns <- step "3 n_tx of the wallet from the balances" (evaluate (HashMap.fromList [(spec, fromIntegral (xPubTxCount xb) :: Word64)]))
-    (xabals, bal, abook, salladdrs) <- step "4 wallet totals: balance map, sum, address book, address set" $ do
-      let f b = (b.balance.address, b.balance)
-          xabals = HashMap.fromList (map f xb)
-          bal = sum (map (\b -> b.confirmed + b.unconfirmed) (HashMap.elems xabals))
-          g b = (b.balance.address, Just (BinfoXPubPath spec.key (fromMaybe (error "path") (toSoft (listToPath b.path)))))
-          abook = HashMap.fromList (map g xb)
-          salladdrs = HashSet.fromList (map (.balance.address) xb)
-      _ <- evaluate (HashMap.size xabals + HashMap.size abook + HashSet.size salladdrs)
-      _ <- evaluate bal
-      return (xabals, bal, abook, salladdrs)
-    -- the references, the bodies, and the whole conduit, each apart
-    refs <- step "5a the 50 transaction references (merge across addresses)" $ do
-      let l = Limits {limit = fromIntegral n, offset = 0, start = Nothing}
-      q.xPubTxs spec xb l >>= evaluate . force
-    _ <- step "5b the bodies of the 50 transactions (getTransactions)" (getTransactions q (map (.txid) refs) >>= evaluate . force)
-    ftxs <- step "5 all of it: getBinfoTxs, drop 0, take 50 (refs + bodies + conversion + balances)" $ do
-      xs <-
-        runConduit $
-          getBinfoTxs q (fromIntegral n) xbals abook (HashSet.singleton spec) HashSet.empty salladdrs BinfoFilterAll True True (fromIntegral bal)
-            .| (dropC 0 >> takeC n .| sinkList)
-      evaluate (length xs) >> return xs
-    -- the encoding of the transactions forces their conversion
-    txsEnc <- step "6 JSON of the 50 transactions" (evaluate (L.length (encodingToLazyByteString (list (marshalEncoding net) ftxs))))
-    baddrs <- step "7a addresses of the answer: toBinfoAddrs (shown)" (evaluate (force (toBinfoAddrs HashMap.empty xbals xtxns)))
-    abaddrs <- step "7b addresses again: toBinfoAddrs (for the totals)" (evaluate (force (toBinfoAddrs HashMap.empty xbals xtxns)))
-    (recv, sent') <- step "7c received and sent sums" (let a = sum (map (.received) abaddrs); b = sum (map (.sent) abaddrs) in evaluate (a + b) >> return (a, b))
-    best <- step "8 best block (two reads)" $
-      q.getBestBlock >>= maybe (fail "xpub-big: no best") (\bh -> q.getBlock bh >>= maybe (fail "xpub-big: no block") return)
-    let multi =
-          BinfoMultiAddr
-            { addresses = baddrs,
-              wallet = BinfoWallet {balance = bal, txs = fromIntegral (length ftxs), filtered = fromIntegral (length ftxs), received = recv, sent = sent'},
-              txs = ftxs,
-              info = BinfoInfo {connected = 0, conversion = 100000000, fiat = BinfoSymbol {code = "USD", symbol = "$", name = "US Dollar", conversion = 1, after = False, local = True}, crypto = BinfoSymbol {code = "BCH", symbol = "BCH", name = "Bitcoin Cash", conversion = 100000000, after = True, local = False}, head = BinfoBlockInfo {hash = headerHash best.header, height = best.height, timestamp = best.header.timestamp, index = best.height}},
-              recommendFee = True,
-              cashAddr = False
-            }
-    addrsEnc <- step "9a JSON of the addresses part" (evaluate (L.length (encodingToLazyByteString (list (marshalEncoding net) baddrs))))
-    whole <- step "9 JSON of the whole answer (addresses + wallet + txs + info)" (evaluate (L.length (encodingToLazyByteString (marshalEncoding net multi))))
-    _ <- evaluate (HashMap.size xabals)
-    return (fromIntegral addrsEnc :: Int, fromIntegral txsEnc :: Int, fromIntegral whole :: Int, length baddrs)
-  rs <- readIORef ref
-  case sizes of
-    Just (a, t, w, c) ->
-      return (("wall in process (all steps, one pin)", wall) : rs ++ [("size:whole", fromIntegral w), ("size:addresses", fromIntegral a), ("size:txs", fromIntegral t), ("count:addresses", fromIntegral c)])
-    Nothing -> fail "xpub-big: the store was not at the tip"
-
-realBench :: Env -> Int -> IO ()
-realBench env port = do
-  _ <- fetch env.manager port (balancesReq.path env.xpub)
-  recordSize env
-  let url = multiReq.path env.xpub
-  _ <- fetch env.manager port url
-  _ <- realRep env
-  reps <- forM [1 .. env.cfg.reps] $ \_ -> realRep env
-  (https, bodies) <- unzip <$> forM [1 .. env.cfg.reps] (\_ -> fetch env.manager port url)
-  let names = map fst (head reps)
-      get k = median [v | rs <- reps, (k', v) <- rs, k' == k]
-      http = median https
-  printf "\nREAL multiaddr n=50, steps of binfoMultiAddr, median of %d, ms (percent of the HTTP total)\n" env.cfg.reps
-  forM_ names $ \k -> unless (take 5 k `elem` ["size:", "count"]) $ printf "  %-84s %9.2f %5.1f%%\n" k (get k) (100 * get k / http)
-  printf "  %-84s %9.2f\n" ("HTTP total, a real request" :: String) http
-  printf "  size of the HTTP answer: %d bytes\n" (L.length (head bodies))
-  printf "  size by the encoder: whole %.0f, addresses part %.0f, transactions part %.0f; addresses %.0f\n" (get "size:whole") (get "size:addresses") (get "size:txs") (get "count:addresses")
