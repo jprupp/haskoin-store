@@ -163,8 +163,8 @@ data Option = Option
 options :: [Option]
 options =
   [ Option "gap" "20" "20" "the store's xpub gap",
-    Option "accurate-ntx" "0" "0" "1 to run the store with --accurate-ntx, the distinct count of n_tx of wallets",
-    Option "accurate-filtered-ntx" "0" "0" "1 to run the store with --accurate-filtered-ntx, n_tx_filtered by the request's filter",
+    Option "accurate-ntx" "0" "0" "1 to run the store with --accurate-ntx",
+    Option "accurate-filtered-ntx" "0" "0" "1 to run the store with --accurate-filtered-ntx",
     Option "cache" "10000" "10000" "the most xpubs that the store's cache keeps, 0 for none (the store's redisMaxXPubs)",
     Option "warmup" "100" "10" "wallets asked for before the phases, not reported",
     Option "cold1" "1500" "200" "wallets, and requests, of phase 1",

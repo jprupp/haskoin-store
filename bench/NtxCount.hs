@@ -110,7 +110,16 @@ configOf args = do
     case xPubImport network (T.pack k) of
       Nothing -> fail ("ntx-count: not an extended public key of " <> network.name <> ": " <> take 8 k)
       Just key -> return (take 8 k, key)
-  return Config {db = dir, net = Just network, addresses = nub as, xpubs = ks, blocks = files, gap = gap, cacheMB = cacheMB}
+  return
+    Config
+      { db = dir,
+        net = Just network,
+        addresses = nub as,
+        xpubs = ks,
+        blocks = files,
+        gap = gap,
+        cacheMB = cacheMB
+      }
   where
     go dir f n c g as ks = \case
       [] -> return (dir, f, n, c, g, reverse as, reverse ks)
@@ -163,54 +172,58 @@ ntxCountBench args = do
       | otherwise -> fail ("ntx-count: " <> versionRefusal False v)
   printf "database %s, version %d, network %s, xpub gap %d\n" dir currentVersion network.name cfg.gap
   let blockCache = if cfg.cacheMB > 0 then Just (cfg.cacheMB * 1024 * 1024) else Nothing
-  withLayeredReader network cfg.gap dir blockCache Nothing $ \opened -> withBodies network cfg.blocks opened $ \reader -> do
-    let q = pooledRead reader emptyPool
-        specOf key = XPubSpec {key = key, deriv = DeriveNormal}
-    addressParts <- forM cfg.addresses $ \a -> do
-      b <- getDefaultBalance q a
-      return
-        Part
-          { label = "address " <> T.unpack (fromMaybe "?" (addrToText network a)),
-            members = [a],
-            summed = b.txs,
-            count = distinctTxCount q [a],
-            xbals = HashMap.empty,
-            specs = [],
-            loose = [a]
-          }
-    xpubParts <- forM cfg.xpubs $ \(short, key) -> do
-      let spec = specOf key
-      (bals, ms) <- timed (q.xPubBals spec >>= \bs -> evaluate (length bs) >> return bs)
-      let used = filter (not . nullBalance . (.balance)) bals
-      printf "scanned xpub %s: %d addresses, %d with a history, %.1f ms\n" short (length bals) (length used) ms
-      return
-        Part
-          { label = "xpub " <> short,
-            members = map (.balance.address) used,
-            summed = xPubTxCount bals,
-            count = xPubDistinctTxCount q bals,
-            xbals = HashMap.singleton spec bals,
-            specs = [spec],
-            loose = []
-          }
-    let parts = addressParts <> xpubParts
-        whole
-          | length parts < 2 = []
-          | otherwise =
-              [ Part
-                  { label = "wallet of all " <> show (length parts),
-                    members = nub (concatMap (.members) parts),
-                    summed = sum (map (.summed) parts),
-                    count = distinctTxCount q (nub (concatMap (.members) parts)),
-                    xbals = HashMap.unions (map (.xbals) parts),
-                    specs = concatMap (.specs) parts,
-                    loose = concatMap (.loose) parts
-                  }
-              ]
-    putStrLn . unwords $
-      zipWith pad [28, 7, 12, 12, 9, 9, 12, 9, 9] ["wallet", "addrs", "sum", "distinct", "ms1", "ms2", "sent", "ms", "page50" :: String]
-    mapM_ (row q (isJust cfg.blocks)) (parts <> whole)
-    hFlush stdout
+  withLayeredReader network cfg.gap dir blockCache Nothing $ \opened ->
+    withBodies network cfg.blocks opened $ \reader -> do
+      let q = pooledRead reader emptyPool
+          specOf key = XPubSpec {key = key, deriv = DeriveNormal}
+      addressParts <- forM cfg.addresses $ \a -> do
+        b <- getDefaultBalance q a
+        return
+          Part
+            { label = "address " <> T.unpack (fromMaybe "?" (addrToText network a)),
+              members = [a],
+              summed = b.txs,
+              count = distinctTxCount q [a],
+              xbals = HashMap.empty,
+              specs = [],
+              loose = [a]
+            }
+      xpubParts <- forM cfg.xpubs $ \(short, key) -> do
+        let spec = specOf key
+        (bals, ms) <- timed (q.xPubBals spec >>= \bs -> evaluate (length bs) >> return bs)
+        let used = filter (not . nullBalance . (.balance)) bals
+        printf "scanned xpub %s: %d addresses, %d with a history, %.1f ms\n" short (length bals) (length used) ms
+        return
+          Part
+            { label = "xpub " <> short,
+              members = map (.balance.address) used,
+              summed = xPubTxCount bals,
+              count = xPubDistinctTxCount q bals,
+              xbals = HashMap.singleton spec bals,
+              specs = [spec],
+              loose = []
+            }
+      let parts = addressParts <> xpubParts
+          whole
+            | length parts < 2 = []
+            | otherwise =
+                [ Part
+                    { label = "wallet of all " <> show (length parts),
+                      members = nub (concatMap (.members) parts),
+                      summed = sum (map (.summed) parts),
+                      count = distinctTxCount q (nub (concatMap (.members) parts)),
+                      xbals = HashMap.unions (map (.xbals) parts),
+                      specs = concatMap (.specs) parts,
+                      loose = concatMap (.loose) parts
+                    }
+                ]
+      putStrLn . unwords $
+        zipWith
+          pad
+          [28, 7, 12, 12, 9, 9, 12, 9, 9]
+          ["wallet", "addrs", "sum", "distinct", "ms1", "ms2", "sent", "ms", "page50" :: String]
+      mapM_ (row q (isJust cfg.blocks)) (parts <> whole)
+      hFlush stdout
 
 -- | Measure one wallet and print its row.
 row :: StoreRead -> Bool -> Part -> IO ()
@@ -218,7 +231,8 @@ row q bodies p = do
   (d1, ms1) <- timed (p.count >>= evaluate)
   (d2, ms2) <- timed (p.count >>= evaluate)
   unless (d1 == d2) $ fail ("ntx-count: two reads of " <> p.label <> " differ: " <> show d1 <> " and " <> show d2)
-  let sxspecs = HashSet.fromList p.specs
+  let page = getBinfoTxs q 50 p.xbals abook sxspecs saddrs baddrs BinfoFilterAll False True 0
+      sxspecs = HashSet.fromList p.specs
       saddrs = HashSet.fromList p.loose
       baddrs = HashSet.fromList p.members
       abook = bookOf p
@@ -231,8 +245,7 @@ row q bodies p = do
             filteredTxCount q p.xbals abook sxspecs saddrs baddrs BinfoFilterSent False True 0 >>= evaluate
         (_, b) <-
           timed $
-            runConduit (getBinfoTxs q 50 p.xbals abook sxspecs saddrs baddrs BinfoFilterAll False True 0 .| takeC 50 .| sinkList)
-              >>= evaluate . length
+            runConduit (page .| takeC 50 .| sinkList) >>= evaluate . length
         return (Just n, Just a, Just b)
   putStrLn $
     printf
