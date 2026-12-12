@@ -466,6 +466,10 @@ poolIds conn keys tsize p piece
 -- here, and a fold of many postings, read at or above the version of the
 -- last change, is kept for the next readers, after the answer is made:
 -- one write for each change, which the readers of a busy address share.
+--
+-- The script answers only for the addresses that have a posting, each
+-- with its place among those asked; the fold of no postings, worked out
+-- once, is the answer for the others, and is never kept.
 poolFolds ::
   (Serialize r) =>
   Connection ->
@@ -481,7 +485,12 @@ poolFolds ::
 poolFolds _ _ _ _ _ _ _ _ [] = return []
 poolFolds conn keys tsize p above kind fold f ks = do
   rows <- poolRead conn keys tsize p "sums" (kind : fold : ks)
-  results <- each ks rows
+  answers <- each rows
+  let empty = f []
+      results = fill 0 ks answers
+      fill _ [] _ = []
+      fill n (_ : more) ((m, r) : rest) | m == n = r : fill (n + 1) more rest
+      fill n (_ : more) rest = Right ("", 0, empty) : fill (n + 1) more rest
   let kept =
         concat
           [ [kind <> key, last', fold <> kind <> key, encode r]
@@ -494,16 +503,18 @@ poolFolds conn keys tsize p above kind fold f ks = do
     void (run conn (evalScript readScript [] ("remember" : keys.prefix : num tsize : kept)) :: IO [ByteString])
   return (map (either id (\(_, _, r) -> r)) results)
   where
-    each (_ : more) ("=" : bytes : rest) = case decode bytes of
-      Right r -> (Left r :) <$> each more rest
-      Left e -> throwIO (userError ("A kept fold of the pool that does not read: " <> e))
-    each (_ : more) (last' : count : rest)
-      | Just (n, "") <- C.readInt count = do
+    each (place : "=" : bytes : rest)
+      | Just (m, "") <- C.readInt place = case decode bytes of
+          Right r -> ((m, Left r) :) <$> each rest
+          Left e -> throwIO (userError ("A kept fold of the pool that does not read: " <> e))
+    each (place : last' : count : rest)
+      | Just (m, "") <- C.readInt place,
+        Just (n, "") <- C.readInt count = do
           let (these, after) = splitAt n rest
           ps <- mapM posting these
-          (Right (last', n, f ps) :) <$> each more after
-    each [] [] = return []
-    each _ _ = throwIO (userError "Not an answer of the folds of the pool")
+          ((m, Right (last', n, f ps)) :) <$> each after
+    each [] = return []
+    each _ = throwIO (userError "Not an answer of the folds of the pool")
     posting m = either (throwIO . userError) return (readPosting tsize m)
     readPosting = if kind == "c" then L.readCategoryPosting else L.readAddressPosting
 

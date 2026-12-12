@@ -145,7 +145,7 @@ poolReadsBench args = do
         postings rows = map (fromRight (error "posting") . readAddressPosting 32) rows
         summary a = do
           rows <- read' "sums" ["a", "", a]
-          evaluate (force (summarise (postings (drop 2 rows))))
+          evaluate (force (summarise (postings (drop 3 rows))))
     timed conn rounds "summary of an ordinary address" $ \i -> void (summary (ordinary !! (i `mod` length ordinary)))
     timed conn (max 10 (rounds `div` 10)) "summary of the hot address" $ \_ -> void (summary hot)
     -- the summary as a store reads it ('poolFolds'): folded by the first
@@ -177,18 +177,18 @@ poolReadsBench args = do
         holder0 = holderOf 0
     timed conn rounds "summary of the category of 5,000 transactions" $ \_ -> do
       rows <- read' "sums" ["c", "", category]
-      void (evaluate (force (show (categoryTotals (catPostings (drop 2 rows))))))
+      void (evaluate (force (show (categoryTotals (catPostings (drop 3 rows))))))
     let keptCategory = newPin "tip" >>= \pin -> poolFolds conn keys 32 pin memoAbove "c" "c" categoryTotals [category]
     timed conn rounds "summary of that category, as kept" $ \_ -> void (evaluate . force . show =<< keptCategory)
     timed conn rounds "holders of that category (500)" $ \_ -> do
       rows <- read' "sums" ["c", "", category]
-      void (evaluate (force (map fst (tokenTotals (.address) (catPostings (drop 2 rows))))))
+      void (evaluate (force (map fst (tokenTotals (.address) (catPostings (drop 3 rows))))))
     timed conn rounds "newest 100 of that category" $ \_ -> do
       rows <- read' "range" ["c", category, "", "100"]
       void (evaluate (force (map (.time) (catPostings rows))))
     timed conn rounds "tokens of one of its holders" $ \_ -> do
       rows <- read' "sums" ["a", "", holder0]
-      void (evaluate (force (map fst (tokenTotals (Just . (.category)) (postings (drop 2 rows))))))
+      void (evaluate (force (map fst (tokenTotals (Just . (.category)) (postings (drop 3 rows))))))
   where
     written = \case
       Just _ -> return ()

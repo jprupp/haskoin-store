@@ -22,10 +22,11 @@
 -- version of the read, and the version at which the tip of the read began
 -- (pool:tips); or those two versions, separated by a space ('' if there is
 -- no change at or below the read), how many postings it has, and the
--- postings. Addresses are asked first of pool:addrs, the set of those with
--- a posting at any version, many at a time: one that is not in it has no
--- change and no posting, and is answered '' and '0' without a read of
--- either.
+-- postings. Each of those is preceded by the place of its key among the
+-- keys, from 0, in decimal. Addresses are asked first of pool:addrs, the
+-- set of those with a posting at any version, many at a time: one that is
+-- not in it has no change and no posting, and is not answered at all (the
+-- store knows what it would have been). Categories are all answered.
 --
 -- 'remember', which takes no state: for each four arguments, a field of
 -- pool:changed, the two versions that 'sums' gave, a field of pool:memo
@@ -123,10 +124,8 @@ if what == 'sums' then
   end
   for i = 9, #ARGV do
     local key = ARGV[i]
-    if absent[i] then
-      answer[#answer + 1] = ''
-      answer[#answer + 1] = '0'
-    else
+    if not absent[i] then
+      answer[#answer + 1] = tostring(i - 9)
       -- the fold is the same at every version of one tip from the last
       -- change on: a transaction dies unmarked only where a tip begins
       local last = redis.call('HGET', k.changed, kind .. key)

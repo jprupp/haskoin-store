@@ -770,10 +770,12 @@ spec = do
                 }
             addrs = ["living", "dying", "late", "nobody"]
             sumsAt pin = poolRead conn keys 4 pin "sums" ("a" : "" : addrs)
-            -- the reading of the answer: the version of the last change, the
-            -- number of postings
+            -- the reading of the answer: for each address that it answers, its
+            -- place, whether it has a change, the number of postings
             summary = \case
-              l : n : rest -> let (c, more) = splitAt (read (C.unpack n)) rest in (l /= "", length c) : summary more
+              i : l : n : rest ->
+                let (c, more) = splitAt (read (C.unpack n)) rest
+                 in (read (C.unpack i) :: Int, l /= "", length c) : summary more
               _ -> []
         keeperPut conn keys 4 (pays 1 "living") `shouldReturn` True
         keeperPut conn keys 4 (pays 2 "dying") `shouldReturn` True
@@ -784,17 +786,19 @@ spec = do
         -- the request pinned before the put of the third does not see it,
         -- nor the address that nothing was put for
         before <- sumsAt pinned
-        summary before `shouldBe` [(True, 1), (True, 1), (False, 0), (False, 0)]
+        summary before `shouldBe` [(0, True, 1), (1, True, 1), (2, False, 0)]
         -- a request of now sees the three
         now <- newPin (block 1) >>= sumsAt
-        summary now `shouldBe` [(True, 1), (True, 1), (True, 1), (False, 0)]
-        -- an address with no posting is answered '' and '0', as the loop does
-        readPool conn keys 4 (Just (block 1)) "sums" ["a", "", "nobody"] `shouldReturn` Just ["", "0"]
+        summary now `shouldBe` [(0, True, 1), (1, True, 1), (2, True, 1)]
+        -- an address with no posting is not answered
+        readPool conn keys 4 (Just (block 1)) "sums" ["a", "", "nobody"] `shouldReturn` Just []
+        -- and the fold of the store is the one of no postings, in its place
+        newPin (block 1) >>= \p -> poolFolds conn keys 4 p 1000 "a" "" length addrs `shouldReturn` [1, 1, 1, 0]
         -- the only transaction of an address dies, and is not cleaned up: the
         -- address has a change and no posting
         keeperWithdraw conn keys 4 [block 2] >>= (`shouldSatisfy` isJust)
         after <- newPin (block 1) >>= sumsAt
-        summary after `shouldBe` [(True, 1), (True, 0), (True, 1), (False, 0)]
+        summary after `shouldBe` [(0, True, 1), (1, True, 0), (2, True, 1)]
       -- what the mirror of the keeper reads of its pool at a reading
       -- ("Haskoin.Store.Mirror.Run"): the ids, in short calls, each piece
       -- of the version that the first took, and no record
@@ -1093,16 +1097,20 @@ keptFolds conn keys steps = do
 -- another.
 postingsAt ::
   Redis.Connection -> FleetKeys -> Maybe ByteString -> ByteString -> [ByteString] -> IO (Maybe [[L.Posting]])
-postingsAt conn keys tip kind ks = fmap each <$> readPool conn keys 4 tip "sums" (kind : "" : ks)
+postingsAt conn keys tip kind ks = fmap (fill 0 ks . each) <$> readPool conn keys 4 tip "sums" (kind : "" : ks)
   where
-    -- with no fold to keep: the version of the last change, how many
-    -- postings, and the postings
+    -- with no fold to keep: the place, the version of the last change, how
+    -- many postings, and the postings
     each = \case
-      _ : n : rest ->
+      i : _ : n : rest ->
         let (these, more) = splitAt (read (C.unpack n)) rest
-         in map (either error id . readOne) these : each more
+         in (read (C.unpack i) :: Int, map (either error id . readOne) these) : each more
       [] -> []
       other -> error ("Not an answer of the sums of the pool: " <> show other)
+    -- an address or category that is not answered has no postings
+    fill _ [] _ = []
+    fill n (_ : more) ((m, ps) : rest) | m == n = ps : fill (n + 1) more rest
+    fill n (_ : more) rest = [] : fill (n + 1) more rest
     readOne = if kind == "a" then L.readAddressPosting 4 else L.readCategoryPosting 4
 
 -- | The transactions of the pool at the published version, each with the
