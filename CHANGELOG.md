@@ -1031,6 +1031,15 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Fixed
 
+- **Publishing reads the code of the node's error, not its words.** The
+  store looked for the word "already" in the error of `sendrawtransaction`
+  and took the rest as a refusal of the transaction. An error that is not
+  about the transaction, such as -100 of a Bitcoin Cash Node past its
+  expiry date, was answered 400 as if the node had refused the transaction;
+  it is now answered 500, as a node that does not answer. Only -22, -25 and
+  -26 are refusals, -27 is a transaction in the chain, and
+  `txn-already-known` is read as in the chain, which it means, not as in
+  the mempool.
 - **A store starts on a database whose write-ahead log holds merge
   records.** The read-only open that reads the version of the database
   gave its column families no merge operator. A store that stops leaves the

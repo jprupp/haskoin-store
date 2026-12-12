@@ -71,16 +71,36 @@ spec =
     it "answers what the node has in a block as confirmed, not as refused" $
       desk InChain $ \p _ ->
         publish p tx `shouldReturn` InBlock
-    it "reads the words of both nodes for what they have already" $ do
+    it "reads the error of the node by its code, not by its words" $ do
       map
-        nodeSaid
-        [ "Transaction outputs already in utxo set",
-          "transaction already in block chain",
-          "txn-already-in-mempool",
-          "txn-already-known",
-          "min relay fee not met"
+        (uncurry nodeSaid)
+        [ (-27, "Transaction outputs already in utxo set"),
+          (-27, "Transaction already in block chain"),
+          (-26, "txn-already-in-mempool"),
+          (-26, "txn-already-known (code 18)"),
+          (-26, "min relay fee not met"),
+          (-25, "bad-txns-inputs-missingorspent"),
+          (-22, "TX decode failed"),
+          -- a reason to come that has the word in it is a refusal
+          (-26, "bad-txns-already-something"),
+          -- a Bitcoin Cash Node past its expiry date, a node without
+          -- peers, an error inside the node: nothing was refused
+          (-100, "RPC disabled: this node software has expired"),
+          (-9, "Error: Peer-to-peer functionality missing or disabled"),
+          (-32603, "already broken")
         ]
-        `shouldBe` [InChain, InChain, Sent, Sent, Declined "min relay fee not met"]
+        `shouldBe` [ InChain,
+                     InChain,
+                     Sent,
+                     InChain,
+                     Declined "min relay fee not met",
+                     Declined "bad-txns-inputs-missingorspent",
+                     Declined "TX decode failed",
+                     Declined "bad-txns-already-something",
+                     Unavailable,
+                     Unavailable,
+                     Unavailable
+                   ]
     -- a request whose read finds the fleet tip moved is answered again from
     -- the start, with the same t'Once'
     it "gives the node a transaction once in a request, however many times it is answered" $

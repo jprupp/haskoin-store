@@ -36,10 +36,12 @@ import System.Timeout (timeout)
 -- takes comes back to the store as any other, in the mirror of the node's
 -- mempool. A node that does not answer, or answers what cannot be read,
 -- is 'Haskoin.Store.Web.Publish.Unavailable'. A transaction that the node
--- has already in its mempool was sent; one that it has in its chain
--- (\"already in block chain\", \"outputs already in utxo set\") is
+-- has already in its mempool was sent; one that it has in its chain is
 -- confirmed ('Haskoin.Store.Web.Publish.InChain'), whether or not the
--- fleet tip has reached its block ('nodeSaid').
+-- fleet tip has reached its block. An error of the node that is not about
+-- the transaction, such as that of a Bitcoin Cash Node past its expiry
+-- date, is 'Haskoin.Store.Web.Publish.Unavailable' too: the node refused
+-- nothing ('nodeSaid', which reads the code of the error).
 --
 -- The call is given the time that the node gives a request of its own
 -- ('Haskoin.Store.Node.Rpc.rpcServerTimeout'). A node that is starting
@@ -54,7 +56,10 @@ sendNode logger rpc tx =
     Nothing ->
       unheard ("no answer to sendrawtransaction within " <> cs (show (rpcServerTimeout `div` 1000000)) <> " s")
     Just (Right _) -> return Publish.Sent
-    Just (Left (RpcNodeError _ why)) -> return (nodeSaid why)
+    Just (Left (RpcNodeError code why)) -> case nodeSaid code why of
+      Publish.Unavailable ->
+        unheard ("sendrawtransaction failed with error " <> cs (show code) <> ", which is not about the transaction: " <> why)
+      said -> return said
     Just (Left e) -> unheard (describeCallFailure ["sendrawtransaction"] e)
   where
     unheard why = do
@@ -63,16 +68,34 @@ sendNode logger rpc tx =
         ("The node did not answer for a transaction posted to the store: " <> why)
       return Publish.Unavailable
 
--- | What the error of the node to @sendrawtransaction@ says, in its words:
--- a transaction that it has already, in its mempool (\"txn-already-known\",
--- \"txn-already-in-mempool\") was sent; one that it has in its chain
--- (\"Transaction already in block chain\" of Bitcoin Cash Node,
--- \"Transaction outputs already in utxo set\" of Bitcoin Core) is
--- confirmed; anything else is a refusal.
-nodeSaid :: Text -> Publish.Direct
-nodeSaid why
-  | not ("already" `T.isInfixOf` w) = Publish.Declined why
-  | any (`T.isInfixOf` w) ["chain", "utxo"] = Publish.InChain
-  | otherwise = Publish.Sent
-  where
-    w = T.toLower why
+-- | What the error of the node to @sendrawtransaction@ says, by its code,
+-- which is the same in Bitcoin Core and Bitcoin Cash Node:
+--
+-- * -27 (@RPC_TRANSACTION_ALREADY_IN_CHAIN@, \"Transaction already in
+--   block chain\" of Bitcoin Cash Node, \"Transaction outputs already in
+--   utxo set\" of Bitcoin Core): it is confirmed.
+-- * -26 (@RPC_TRANSACTION_REJECTED@): the node's rules refused it, and the
+--   first word of the message is the reason. Two reasons are no refusal:
+--   @txn-already-in-mempool@, which is a transaction that was sent, and
+--   @txn-already-known@, which is one whose outputs the node's chain has,
+--   so it is confirmed.
+-- * -25 (@RPC_TRANSACTION_ERROR@, as inputs that are missing or spent, or
+--   a fee above the node's limit) and -22 (@RPC_DESERIALIZATION_ERROR@):
+--   a refusal.
+-- * any other code is not about the transaction, as -100 of a Bitcoin
+--   Cash Node past its expiry date, -9 of a node without peer-to-peer
+--   networking or -32603 of an error inside the node: the node refused
+--   nothing, and the client is not told that it did.
+--
+-- The words of the message are not searched: an error of a node to come
+-- that has the word \"already\" in it is not a success.
+nodeSaid :: Int -> Text -> Publish.Direct
+nodeSaid code why = case code of
+  -27 -> Publish.InChain
+  -26 -> case T.words why of
+    "txn-already-in-mempool" : _ -> Publish.Sent
+    "txn-already-known" : _ -> Publish.InChain
+    _ -> Publish.Declined why
+  -25 -> Publish.Declined why
+  -22 -> Publish.Declined why
+  _ -> Publish.Unavailable
