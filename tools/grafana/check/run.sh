@@ -24,7 +24,7 @@
 # `--statsd-host 127.0.0.1 --statsd-port CHECK_STATSD_PORT`, then run
 # check.py as this script prints.
 #
-# It needs podman, python3, and stack with the store built (haskell-dev
+# It needs podman, python3, and stack with the store built (haskell-dev --stack
 # build): the sender is compiled against it. Telegraf listens on
 # 127.0.0.1:CHECK_STATSD_PORT (18125) and Grafana on
 # 127.0.0.1:CHECK_GRAFANA_PORT (13000).

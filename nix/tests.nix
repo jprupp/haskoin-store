@@ -18,7 +18,8 @@
 #           the check, which builds faster than `spec`
 #   data    the files that the tests read by a relative path, at run
 #           time: test/data, containers/ (the pod's installer), the
-#           README, and src/ and app/, which two tests read
+#           README, src/ and app/ (which two tests read), packaging/targets
+#           and its key, docs/installing.md and haskell-dev.toml
 #   app     nix/run-tests.py, which runs the test program in several
 #           processes, as haskell-dev does
 #   check   the whole suite run by that script inside the sandbox

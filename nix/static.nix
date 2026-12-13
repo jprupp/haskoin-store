@@ -11,7 +11,7 @@
 # pkgsMusl with static C libraries, rebuilds the whole toolchain for musl
 # and needs a musl GHC to start from; neither GHC is in the public cache.
 #
-# The optimisation is that of haskoin-store-O2 in flake.nix: the same
+# The optimisation is that of `haskoin-store` in flake.nix: the same
 # overlay and the same `optimise` (-O2 on the packages the overlay builds,
 # the specialisation flags on the store and nqe). Its malloc is mimalloc,
 # not musl's (below).

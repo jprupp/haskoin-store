@@ -15,7 +15,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # The owner's libraries at the commits that stack.yaml pins: haskoin-core,
-    # warpy and warpy-server.
+    # warpy, warpy-server, podman-test and secp256k1-haskell.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
       url = "github:jprupp/haskoin-core/b9296b99a38f172ae0468e064cceeb2432408143";
@@ -29,13 +29,13 @@
       url = "github:jprupp/warpy-server/b8ecab1ccf80ff9f6f09134130bd103f9ac6928a";
       flake = false;
     };
-    # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must
-    # replace this input by `hackage "secp256k1-haskell" "3.1.2"` below
     # podman-test 0.3.0 is not on Hackage yet: this commit stands in for it
     podman-test = {
       url = "github:jprupp/podman-test/e1047c41d2023daf542b007b739a8754cf3601c1";
       flake = false;
     };
+    # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must
+    # replace this input by `hackage "secp256k1-haskell" "3.1.2"` below
     secp256k1-haskell = {
       url = "github:jprupp/secp256k1-haskell/4a8910257e40e1b371964a7c82ce0c4e7bfe8da4";
       flake = false;
@@ -71,9 +71,7 @@
           # marks broken: name the C library.
           c = { secp256k1 = pkgs.secp256k1; };
         in {
-        # Tests off: haskoin-core runs its own in its CI, and a property of
-        # them that gave up on its random cases (3241 examples, one
-        # "Gave up after 9 tests") failed a first install of the pod
+        # Tests off: haskoin-core runs its own in its CI
         haskoin-core = hl.dontCheck (final.callCabal2nix "haskoin-core" haskoin-core { });
         warpy = final.callCabal2nix "warpy" warpy { };
         warpy-server = final.callCabal2nix "warpy-server" warpy-server { };
