@@ -277,13 +277,6 @@ api_port() {
   esac
 }
 
-chain_of() {
-  case $1 in
-    btc*) say btc ;;
-    bch*) say bch ;;
-  esac
-}
-
 # room_of NETWORK node|store: GB, from the table above.
 room_of() {
   local col=2

@@ -32,8 +32,8 @@ let
     ln -s ${bitcoind}/bin/bitcoind ${bitcoind}/bin/bitcoin-cli $out/bin/
   '';
 
-  # nginx in front of the stores (examples/fleet-pod/README.md, "The
-  # balancer", says why each line is there). The image is read only:
+  # nginx in front of the stores (examples/fleet-pod/README.md, "How a
+  # request is spread", says why each line is there). The image is read only:
   # Podman gives the container a /tmp of its own in memory, where the
   # nginx of nixpkgs keeps its temporary files by default, and the pid
   # file goes there too. The log goes to the container's output, which
@@ -145,7 +145,6 @@ let
       StopSignal = "SIGINT";
       Labels = {
         "org.haskoin.fleet" = n.name;
-        "org.haskoin.fleet.version" = haskoin-store.version;
         "org.haskoin.fleet.ports" = lib.concatMapStringsSep " " toString stores;
         "org.haskoin.fleet.listen" = toString listen;
       };

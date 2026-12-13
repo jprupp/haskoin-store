@@ -80,10 +80,10 @@ done
 ((${#targets[@]})) || die "name a target of packaging/targets, or all"
 
 # the table of targets
-declare -A family image release suffix
+declare -A family image suffix
 order=()
-while read -r t f i r _ s; do
-  family[$t]=$f image[$t]=$i release[$t]=$r suffix[$t]=$s
+while read -r t f i _ _ s; do
+  family[$t]=$f image[$t]=$i suffix[$t]=$s
   order+=("$t")
 done < <(grep -v '^#' "$here/targets" | grep .)
 if [[ ${targets[*]} == all ]]; then

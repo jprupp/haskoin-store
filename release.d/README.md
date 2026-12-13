@@ -101,11 +101,12 @@ for a missing one.
 
 ## The packages and the deep tests
 
-Everything that `docs/packaging.md` and `docs/containers.md` once asked
-the maintainer to type at a release is done by plain scripts of
-`packages/`, one for each hook, whose headers say the steps:
+Everything that a maintainer would otherwise type at a release (the by-hand
+steps of `docs/packaging.md` and `docs/containers.md`) is done by plain
+scripts of `packages/`, one for each hook, whose headers say the steps:
 
-1. **`ready`** runs the `--check` of each of the others, and reports every
+1. **`ready`** runs the `--check` of `build`, `tests`, `sign`, `upload` and
+   `install-script`, and reports every
    one that fails with what to set: in seconds, before the hours of
    builds and tests.
    It compares the public half of each secret key with the key that the

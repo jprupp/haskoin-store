@@ -221,7 +221,7 @@ store2_found() {
   local -a candidates=()
   f=$(command -v haskoin-store 2> /dev/null) && candidates+=("$f")
   for f in /usr/local/bin /usr/bin /usr/local/sbin /opt/haskoin-store/bin "$HOME/.local/bin" \
-    "$HOME/.cabal/bin" "$HOME/.local/bin" ${HASKOIN_STORE2_DIRS:-}; do
+    "$HOME/.cabal/bin" ${HASKOIN_STORE2_DIRS:-}; do
     candidates+=("$f/haskoin-store")
   done
   if command -v pgrep > /dev/null; then

@@ -89,23 +89,8 @@ mounts the node's data folder read only, where it finds the node's
 cookie, its RPC and its block files, and reads the blocks in place. Each
 store builds its own database from them, at the same time.
 
-### What a start on testnet4 looks like
-
-Seen on 9 December 2026, on the workstation, with the image already
-built: the install took 15 s. Four minutes later the node had 6 peers,
-all of them its own connections out and none in, had 51,493 of the
-165,633 blocks of its headers, and 474 MB on disk; it had asked no
-router for a port. Each store answered 503, "it waits for its node's
-initial block download to end", and so did nginx, after trying all
-three (`X-Haskoin-Store: 127.0.0.1:3001, 127.0.0.1:3002,
-127.0.0.1:3003`). It was removed there, long before the end of the
-download.
-
-The figures of that text, "at block 0 of 0 headers", stayed at 0: a
-store that waits for its node's download asks the node again at each of
-its ZeroMQ messages of a block, and Bitcoin Core sends none during its
-initial download. The node's own figures are in `bitcoin-cli
-getblockchaininfo`, above.
+Each store answers 503 until its node has downloaded the chain, and so does
+nginx, after trying all three stores.
 
 ## The choices
 

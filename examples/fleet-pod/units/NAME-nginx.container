@@ -1,5 +1,5 @@
 # nginx, the balancer in front of the three stores, with the file that Nix
-# wrote (examples/fleet-pod/image.nix; README, "The balancer"). It needs
+# wrote (examples/fleet-pod/image.nix; README, "How a request is spread"). It needs
 # no store to start: a store that is not up is passed over.
 
 [Unit]
