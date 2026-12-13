@@ -27,6 +27,11 @@ far as you need:
 | Page | The question it answers |
 | --- | --- |
 | [installing.md](installing.md) | How do I install a store with one command, what does the script do and ask, and how do I install by hand, from a pod package, on NixOS, from a checkout or on the host? |
+| [pod.md](pod.md) | How do I run, watch and adjust the Podman pod of a network: its ports, logs, a Redis of my own, a Unix socket, its node's settings, where the data is? |
+| [configuration.md](configuration.md) | Which options and environment variables does a store take, and which values are fixed? |
+| [api.md](api.md) | How is the HTTP API served (HTTP, HTTPS, Unix sockets), where is its reference, and how are CashTokens answered? |
+| [monitoring.md](monitoring.md) | What does `/health` say, check by check, and what do the metrics, `/dbstats`, the memory and the logs tell an operator? |
+| [development.md](development.md) | How do I build, test and change the store, and where do I look for a leak? |
 | [architecture.md](architecture.md) | What are the parts of a store, how does data flow between them, and how is every key of the database laid out? |
 | [one-fleet.md](one-fleet.md) | Why does every store need Redis, and what do the stores of a fleet share? |
 | [fleet.md](fleet.md) | How do I install several stores of one network on Ubuntu 26.04, each with its own node or sharing one, so that they answer as one service? |
@@ -80,8 +85,12 @@ section of the home.
 | The packages of Debian, Ubuntu and Fedora, their repositories and their key | [packaging.md](packaging.md) |
 | The packages of Nix, the static build, `nix run .#test`, the pins of Nix and Stack | [nix.md](nix.md) |
 | The NixOS modules, `nix/services`, `install --host-nix`, `default.nix` | [nixos.md](nixos.md) |
-| Every way the repository is tested, the gate, CI, the tests before a release, and their times | [testing.md](testing.md) |
-| Settings, endpoints, the checks of `/health`, metrics, troubleshooting | the [README](../README.md) |
+| Every way the repository is tested, the gate, CI, the tests before a release | [testing.md](testing.md) |
+| Running and adjusting a pod | [pod.md](pod.md) |
+| Options and environment variables | [configuration.md](configuration.md) |
+| How the API is served, the endpoints in full | [api.md](api.md) |
+| The checks of `/health`, metrics, `/dbstats`, memory, logs | [monitoring.md](monitoring.md) |
+| Troubleshooting an install | [installing.md](installing.md#troubleshooting) |
 
 ## Notes for Claude
 

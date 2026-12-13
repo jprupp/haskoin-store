@@ -28,7 +28,6 @@ Redis that run, and starts neither ([Quick start](#quick-start)).
 ## Contents
 
 - [Why Haskoin Store](#why-haskoin-store)
-- [Design principles](#design-principles)
 - [Features](#features)
 - [Installing](#installing)
 - [Quick start](#quick-start)
