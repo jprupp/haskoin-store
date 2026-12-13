@@ -18,8 +18,7 @@
     # warpy and warpy-server.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      # LOCAL: the commit is in the local clone (branch openapi), not pushed; re-pin to GitHub
-      url = "git+file:///home/jprupp/Source/haskoin-core?ref=openapi&rev=371a9f5ca3c77d7c055c437d92aae68fe5402410";
+      url = "github:jprupp/haskoin-core/b9296b99a38f172ae0468e064cceeb2432408143";
       flake = false;
     };
     warpy = {
@@ -34,8 +33,7 @@
     # replace this input by `hackage "secp256k1-haskell" "3.1.2"` below
     # podman-test 0.3.0 is not on Hackage yet: this commit stands in for it
     podman-test = {
-      # LOCAL: the commit is in the local clone (branch tool), not pushed; re-pin to GitHub
-      url = "git+file:///home/jprupp/Source/podman-test?ref=tool&rev=e1047c41d2023daf542b007b739a8754cf3601c1";
+      url = "github:jprupp/podman-test/e1047c41d2023daf542b007b739a8754cf3601c1";
       flake = false;
     };
     secp256k1-haskell = {

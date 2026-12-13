@@ -52,7 +52,7 @@ packages:
     hackage: nqe-0.7.0
 - completed:
     commit: e1047c41d2023daf542b007b739a8754cf3601c1
-    git: /home/jprupp/Source/podman-test
+    git: https://github.com/jprupp/podman-test.git
     name: podman-test
     pantry-tree:
       sha256: a01cd184b52f0ca206f2247bf100d6650ba408e75017fee76f3c9dbb74cb3239
@@ -60,18 +60,18 @@ packages:
     version: 0.3.1
   original:
     commit: e1047c41d2023daf542b007b739a8754cf3601c1
-    git: /home/jprupp/Source/podman-test
+    git: https://github.com/jprupp/podman-test.git
 - completed:
-    commit: 371a9f5ca3c77d7c055c437d92aae68fe5402410
-    git: /home/jprupp/Source/haskoin-core
+    commit: b9296b99a38f172ae0468e064cceeb2432408143
+    git: https://github.com/jprupp/haskoin-core.git
     name: haskoin-core
     pantry-tree:
-      sha256: a7b2396d6aed77ca50245e2d0196cc44b3911ea9887ca0cb2387e1db52c3d4d8
+      sha256: 23b858bee28ccc4882458691b38d00af861326f2f12b6cbecba59f7d101f94fd
       size: 18475
     version: 4.0.0
   original:
-    commit: 371a9f5ca3c77d7c055c437d92aae68fe5402410
-    git: /home/jprupp/Source/haskoin-core
+    commit: b9296b99a38f172ae0468e064cceeb2432408143
+    git: https://github.com/jprupp/haskoin-core.git
 - completed:
     commit: a48276c34a756c407033685fddf6e9e5395f4b8f
     git: https://github.com/jprupp/warpy.git

@@ -3,19 +3,18 @@
     "haskoin-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1797158101,
-        "narHash": "sha256-xdx9V/8Ix6nre7GimMrrye3nRx7hjP4m5ylzGnl9ATI=",
-        "ref": "openapi",
-        "rev": "371a9f5ca3c77d7c055c437d92aae68fe5402410",
-        "revCount": 1934,
-        "type": "git",
-        "url": "file:///home/jprupp/Source/haskoin-core"
+        "lastModified": 1797161016,
+        "narHash": "sha256-0gKdKrKvkMIrmt9VTeS1zAl9QpFyLiionAzZbO5ooRE=",
+        "owner": "jprupp",
+        "repo": "haskoin-core",
+        "rev": "b9296b99a38f172ae0468e064cceeb2432408143",
+        "type": "github"
       },
       "original": {
-        "ref": "openapi",
-        "rev": "371a9f5ca3c77d7c055c437d92aae68fe5402410",
-        "type": "git",
-        "url": "file:///home/jprupp/Source/haskoin-core"
+        "owner": "jprupp",
+        "repo": "haskoin-core",
+        "rev": "b9296b99a38f172ae0468e064cceeb2432408143",
+        "type": "github"
       }
     },
     "nixpkgs": {
@@ -39,17 +38,16 @@
       "locked": {
         "lastModified": 1797157684,
         "narHash": "sha256-OHV8kKc8JmnQ+3WOhVyjucFsfNPojrJLzimykIcABSQ=",
-        "ref": "tool",
+        "owner": "jprupp",
+        "repo": "podman-test",
         "rev": "e1047c41d2023daf542b007b739a8754cf3601c1",
-        "revCount": 20,
-        "type": "git",
-        "url": "file:///home/jprupp/Source/podman-test"
+        "type": "github"
       },
       "original": {
-        "ref": "tool",
+        "owner": "jprupp",
+        "repo": "podman-test",
         "rev": "e1047c41d2023daf542b007b739a8754cf3601c1",
-        "type": "git",
-        "url": "file:///home/jprupp/Source/podman-test"
+        "type": "github"
       }
     },
     "root": {
