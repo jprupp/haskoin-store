@@ -626,7 +626,7 @@ spec = do
       -- a stop is still an alarm
       ailments (withNode (stoppedBy "its files moved.")) `shouldSatisfy` T.isInfixOf alarm
   describe "the body of /health" $ do
-    it "has ok, degraded, text and the checks of the store in order, and nothing of peers or warnings" $ do
+    it "has ok, degraded, text and the checks of the store in order" $ do
       let body = toJSON (reportHealth well)
       case body of
         Object o -> L.sort (KeyMap.keys o) `shouldBe` ["checks", "degraded", "ok", "text"]
@@ -675,8 +675,6 @@ spec = do
       (node >>= dataField "stop") `shouldBe` Just Null
       mapM (\k -> node >>= dataField k) ["rpc", "zmq", "synced"]
         `shouldBe` Just (map Bool [True, True, True])
-      -- the store always reads its node's block files: no field says so
-      (node >>= dataField "shared") `shouldBe` Nothing
       let why = "the node's chain left block 100 of the store's chain."
           off = checkOf "node" (withNode (stoppedBy why))
       (off >>= dataField "following") `shouldBe` Just (Bool False)
@@ -691,11 +689,10 @@ spec = do
       case field "text" body of
         Just (String t) -> t `shouldSatisfy` T.isInfixOf "does not answer its RPC"
         other -> expectationFailure ("No text: " <> show other)
-    it "says how the mempool stands, without its sources, and never fails for it" $ do
+    it "says how the mempool stands, and never fails for it" $ do
       let HealthReport {mempool = _, ..} = well
           unsynced = reportHealth HealthReport {mempool = poolOf False, ..}
           pool = checkOf "mempool" unsynced
-      (pool >>= dataField "sources") `shouldBe` Nothing
       mapM (\k -> pool >>= dataField k) ["dirty", "known", "held", "synced", "primed"]
         `shouldBe` Just [Bool False, toJSON (2 :: Int), toJSON (1 :: Int), Bool False, Bool True]
       unsynced.ok `shouldBe` True

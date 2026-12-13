@@ -250,7 +250,7 @@ spec = do
 -- bootstrap: in a fleet whose Redis is empty, or beside another store
 -- that holds the fleet tip at the node's best block. It takes no turn
 -- before it has caught up, to within the lag that its health allows
--- (@--max-lagging-blocks@, at its default); the fleet tip never moves
+-- (the lag that its health allows); the fleet tip never moves
 -- back; and the store neither starts the shared mempool again ('TooFar')
 -- nor lets the keeping of the pool go ('LeaseOver').
 --
@@ -492,7 +492,7 @@ atTheTip bed = withRamDir $ \dir -> do
       _ -> Nothing
 
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
--- (t'Haskoin.Store.FollowNode'): the node is its one source
+-- (t'Haskoin.Store.Manager.FollowNode'): the node is its one source
 -- ("Haskoin.Store.Follower"), and there is no connection of the
 -- peer-to-peer protocol.
 --
@@ -514,7 +514,6 @@ alone bed = withRamDir $ \dir -> do
   withMemberIn bed dir $ \_ server -> do
     converges bed server 120
     (_, health) <- getJSON server "/health"
-    field "peers" health `shouldBe` Nothing
     nodeLinksOf health `shouldBe` [("json-rpc", True), ("zmq", True)]
     mapM (\k -> checkData "node" k health) ["synced", "following"] `shouldBe` Just (map Bool [True, True])
     (checkOf "node" health >>= field "ok") `shouldBe` Just (Bool True)
@@ -531,7 +530,7 @@ alone bed = withRamDir $ \dir -> do
     settles bed server 60
 
 -- | A reorganisation of six blocks out and seven in, at a store that
--- allows a lag of three blocks (@--max-lagging-blocks@): while it takes
+-- allows a lag of three blocks: while it takes
 -- the six back, its database is up to seven blocks below the node's best.
 -- Measured by its database, its check of blocks would fail for that
 -- moment, with @\/health@, and its member would take no turns
@@ -899,11 +898,8 @@ readyAtOnce bed = withRamDir $ \dir -> do
 -- coinbase goes nowhere: only its block had it. And the node still gives
 -- it when asked, since it keeps the block.
 --
--- A store that had the node as a peer through its RPC and its ZeroMQ
--- socket, before it followed its node, took such a coinbase on the word of its node, and showed it as
--- an unconfirmed transaction that would never confirm: two of them, on
--- every store of a testnet of a server, for as long as nothing emptied
--- the pool.
+-- A store must not keep such a coinbase in its pool as an unconfirmed
+-- transaction that would never confirm.
 --
 -- The node here is told to take its last block back, and finds two
 -- others in its place. The store must end with the mempool of its node,
@@ -982,7 +978,6 @@ noPeerEver bed = withRamDir $ \dir -> do
       Just (Number n) -> n > 2500
       _ -> False
     field "ok" health `shouldBe` Just (Bool True)
-    field "peers" health `shouldBe` Nothing
     nodeLinksOf health `shouldBe` [("json-rpc", True), ("zmq", True)]
     mapM (\k -> checkData "node" k health) ["synced", "following"] `shouldBe` Just (map Bool [True, True])
     (checkOf "node" health >>= field "ok") `shouldBe` Just (Bool True)
@@ -993,7 +988,6 @@ noPeerEver bed = withRamDir $ \dir -> do
     standing server True 120
     (_, synced) <- getJSON server "/health"
     checkData "mempool" "primed" synced `shouldBe` Just (Bool True)
-    checkData "mempool" "sync" synced `shouldBe` Nothing
     -- 'settles': the check of the proof of 'converges', after each kind
     -- of event
     void (generateTo bed.node 1 bed.miner)
@@ -1198,7 +1192,7 @@ nodeRestarts bed = withRamDir $ \dir -> do
       watch store checked unchecked lost' (Just (n, done))
 
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
--- (t'Haskoin.Store.FollowNode'), while the node takes hundreds of
+-- (t'Haskoin.Store.Manager.FollowNode'), while the node takes hundreds of
 -- transactions in a few seconds, twice.
 --
 -- Bitcoin Core names to a peer about five hundred at once and then
@@ -1653,8 +1647,7 @@ submit bed chains = forConcurrently_ (transpose (groups chains)) (mapM_ (mapM_ (
 
 -- | A node with 150 blocks, and a Valkey, in a pod: what a store needs,
 -- without the store. The stores of the bed follow the node, by its RPC
--- and its ZeroMQ socket, but in the tests of the peer-to-peer mode, which
--- go with it.
+-- and its ZeroMQ socket.
 data Bed = Bed
   { -- | what the tests do to the node and the Redis of the bed
     control :: !Control,
