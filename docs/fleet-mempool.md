@@ -282,7 +282,7 @@ The keeper reads the whole mempool of its node when it has a reason to, and on n
 A reading asks the node for its ids, and the pool for its ids, and fetches only what the pool lacks. So reading a
 mempool that the pool already has costs the two lists of ids and no more. The keeper reads the pool's ids in short
 calls of ten thousand, all at one version of the pool, and no record: Redis serves the other stores between two calls
-([mempool-mirror.md](mempool-mirror.md), "What a reading costs"). A store that does not keep the pool does none of
+([mempool-mirror.md](mempool-mirror.md#the-stores-pool-as-the-machine-sees-it)). A store that does not keep the pool does none of
 this: it reads the pool in Redis when it answers, and takes the keeper's word for how the mirror stands (`/health`,
 `mempool`).
 
