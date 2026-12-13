@@ -65,6 +65,8 @@ module Haskoin.Store.Common
     streamThings,
     joinDescStreams,
     mergeDescGroups,
+    mergeDescBounded,
+    joinDescBounded,
     loopForever,
   )
 where
@@ -79,6 +81,7 @@ import Conduit
     yield,
     ($$++),
   )
+import Control.Monad (foldM, unless)
 import Control.Monad.Trans (lift)
 import Data.ByteString (ByteString)
 import Data.Default (Default (..))
@@ -89,7 +92,7 @@ import Data.HashSet qualified as H
 import Data.Hashable (Hashable)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.Serialize (Serialize (..), encode)
 import Data.Time.Clock.System
@@ -663,24 +666,44 @@ joinDescStreams ::
   (a -> k) ->
   [ConduitT () a m ()] ->
   ConduitT () a m ()
-joinDescStreams key xs = do
-  let ss = map sealConduitT xs
-  go Nothing =<< g ss
+joinDescStreams key xs = joinDescBounded key [(Nothing, x) | x <- xs]
+
+-- | 'joinDescStreams' over streams of which some are known not to hold
+-- anything above a key, their bound: such a stream is not asked for its
+-- first item until the merge has come down to its bound. So a merge of
+-- many streams that stops after a few items runs only the streams that
+-- have the newest items, and a stream that costs a read to start, such as
+-- a scan of the index of an address, costs nothing if the page ends above
+-- it. A stream without a bound is asked at once.
+--
+-- A bound must be true: at least the key of every item of its stream. An
+-- item above its bound can come out late, out of order.
+joinDescBounded ::
+  (Monad m, Ord k) =>
+  (a -> k) ->
+  [(Maybe k, ConduitT () a m ())] ->
+  ConduitT () a m ()
+joinDescBounded key xs = do
+  open <- lift (foldM pull Map.empty [sealConduitT s | (Nothing, s) <- xs])
+  go Nothing open (sortOn (Down . fst) [(b, sealConduitT s) | (Just b, s) <- xs])
   where
-    j (x, y) = (\v -> (key v, [(v, x)])) <$> y
-    g ss =
-      let l = mapMaybe j <$> lift (traverse ($$++ await) ss)
-       in Map.fromListWith (++) <$> l
-    go m mp = case Map.lookupMax mp of
-      Nothing -> return ()
-      Just (k, vss) -> do
-        case m of
-          Just k' | k == k' -> return ()
-          _ -> yield (fst (last vss))
-        mp1 <- g (map snd vss)
-        let mp2 = Map.deleteMax mp
-            mp' = Map.unionWith (++) mp1 mp2
-        go (Just k) mp'
+    -- the next item of a stream, among the streams that have one waiting
+    pull mp s = do
+      (s', mx) <- s $$++ await
+      return (maybe mp (\x -> Map.insertWith (++) (key x) [(x, s')] mp) mx)
+    -- seen: the key last given; open: the streams that were asked, by the
+    -- key of the item that each has waiting; waiting: those that were not,
+    -- highest bound first
+    go seen open waiting = case (Map.lookupMax open, waiting) of
+      (top, (b, s) : rest)
+        | maybe True (\(k, _) -> b >= k) top -> do
+            open' <- lift (pull open s)
+            go seen open' rest
+      (Nothing, _) -> return ()
+      (Just (k, vss), _) -> do
+        unless (seen == Just k) (yield (fst (last vss)))
+        open' <- lift (foldM pull (Map.deleteMax open) (map snd vss))
+        go (Just k) open' waiting
 
 -- | Order of transaction references, newest first when sorted in decreasing
 -- order: by block position, and between mempool transactions that arrived in
@@ -717,9 +740,25 @@ mergeDescGroups ::
   Maybe Word32 ->
   [ConduitT () a m ()] ->
   ConduitT () a m ()
-mergeDescGroups key order quota streams = do
-  heads <- lift $ mapM (next quota . sealConduitT) streams
-  go (insertAll (catMaybes heads) Map.empty)
+mergeDescGroups key order quota streams =
+  mergeDescBounded key order quota [(Nothing, s) | s <- streams]
+
+-- | 'mergeDescGroups' over streams of which some have a bound, as in
+-- 'joinDescBounded': a stream is not asked for its first item until the
+-- merge has come down to its bound, which must be at least the key of
+-- every item of the stream.
+mergeDescBounded ::
+  (Monad m, Ord o, Ord k) =>
+  (a -> k) ->
+  (a -> o) ->
+  Maybe Word32 ->
+  [(Maybe k, ConduitT () a m ())] ->
+  ConduitT () a m ()
+mergeDescBounded key order quota streams = do
+  heads <- lift $ mapM (next quota . sealConduitT) [s | (Nothing, s) <- streams]
+  go
+    (insertAll (catMaybes heads) Map.empty)
+    (sortOn (Down . fst) [(b, sealConduitT s) | (Just b, s) <- streams])
   where
     insertAll hs mp =
       foldr (\h@(x, _, _) -> Map.insertWith (<>) (Down (key x)) [h]) mp hs
@@ -737,9 +776,15 @@ mergeDescGroups key order quota streams = do
               (ys, rest) <- group k h
               return (x : ys, rest)
         _ -> return ([x], n)
-    go mp = case Map.minViewWithKey mp of
-      Nothing -> return ()
-      Just ((Down k, hs), mp') -> do
+    -- mp: the streams that were asked, by the key of the item that each
+    -- has waiting; waiting: those that were not, highest bound first
+    go mp waiting = case (Map.lookupMin mp, waiting) of
+      (top, (b, s) : rest)
+        | maybe True (\(Down k, _) -> b >= k) top -> do
+            h <- lift (next quota s)
+            go (insertAll (maybeToList h) mp) rest
+      (Nothing, _) -> return ()
+      (Just (Down k, hs), _) -> do
         gs <- lift $ mapM (group k) hs
         mapM_ yield (sortOn (Down . order) (concatMap fst gs))
-        go (insertAll (mapMaybe snd gs) mp')
+        go (insertAll (mapMaybe snd gs) (Map.deleteMin mp)) waiting

@@ -18,13 +18,25 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   xpubs, each with its entries of the last two blocks
   ([docs/xpub-indexing.md](docs/xpub-indexing.md)). Nothing in RocksDB
   changed.
+- **Pages of a cached xpub open only the addresses that reach them.** A
+  request for a page of transactions or unspent outputs of an xpub whose
+  entry is in the cache also leaves, beside the entry, the **heads** of
+  its addresses at that block: the two newest transactions in the chain of
+  each. The page then opens only the addresses that can reach it, so a
+  deep wallet pages in time that does not grow with its number of
+  addresses. Heads are a second field of the same hash, made from the
+  heads of the block before by reading the index again only for the
+  addresses that the blocks between touched, and they go with the entry of
+  their block. Nothing in RocksDB changed, a request for balances never
+  reads them, and an xpub that is not in the cache is paged as before.
 
 ### What operators do
 - **The keys of the cache changed.** They are `hs4:<network>:xl:*`, `xli`,
   `xlc` and `xll`, where 2.2.2 used `xb:*`, `xbi`, `xbc` and `xbl`. Stores
   of 2.2.2 and 2.2.3 share the rest of the fleet (tip, pool) on one Redis
   and can be upgraded one after another; while both run, each keeps its own
-  cache, so the cache may take up to twice its usual memory.
+  cache, so the cache may take up to twice its usual memory. The heads add
+  up to about 80 bytes for each used address of an xpub that was paged.
 - **Delete the old keys afterwards.** Once no store of 2.2.2 runs, nothing
   reads them:
   `redis-cli eval "local c='0' local n=0 repeat local r=redis.call('SCAN',c,'MATCH',ARGV[1],'COUNT',1000) c=r[1] for _,k in ipairs(r[2]) do redis.call('UNLINK',k) n=n+1 end until c=='0' for _,k in ipairs({'xbi','xbc','xbl'}) do n=n+redis.call('UNLINK',ARGV[2]..k) end return n" 0 'hs4:btc:xb:*' 'hs4:btc:'`,

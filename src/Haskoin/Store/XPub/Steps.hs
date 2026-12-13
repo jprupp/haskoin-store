@@ -70,6 +70,7 @@ data Steps = Steps
 stepsKept :: Int
 stepsKept = 16
 
+-- | Steps that remember those of at most so many blocks, none yet.
 newSteps :: Int -> IO Steps
 newSteps most = Steps most <$> newMVar (HashMap.empty, Seq.empty)
 

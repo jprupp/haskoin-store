@@ -93,6 +93,7 @@ library
       Haskoin.Store.Web.Pieces
       Haskoin.Store.Web.Publish
       Haskoin.Store.Web.Router
+      Haskoin.Store.XPub.Heads
       Haskoin.Store.XPub.Layer
       Haskoin.Store.XPub.Steps
   other-modules:
@@ -343,6 +344,7 @@ test-suite spec
       Haskoin.Store.Web.PublishSpec
       Haskoin.Store.Web.RouterSpec
       Haskoin.Store.WebSpec
+      Haskoin.Store.XPub.HeadsSpec
       Haskoin.Store.XPub.LayerSpec
       Paths_haskoin_store
   autogen-modules:

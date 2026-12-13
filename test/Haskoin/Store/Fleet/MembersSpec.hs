@@ -75,7 +75,8 @@ import Haskoin.Store.Ingest (Verdict (..))
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Logic (importBlock)
 import Haskoin.Store.TestBlocks (script)
-import Haskoin.Store.XPub.Layer (Written (..), layerFetch, layerId)
+import Haskoin.Store.XPub.Heads (decodeHeads, headSize, headsFit, readHeads)
+import Haskoin.Store.XPub.Layer (Written (..), decodeLayer, headsFetch, layerFetch, layerId)
 import Haskoin.Store.XPub.Steps (Base (..), baseOf)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -97,6 +98,7 @@ spec = do
         (`withBed` conflictTest)
       it "answer a key as the chain and the pool give it across a reorganisation" (`withBed` reorgTest)
       it "make the layer of a block from that of a block before it, the same as a scan makes it" (`withBed` advanceTest)
+      it "keep the heads of the addresses of a key beside its layers, made by page requests only" (`withBed` headsTest)
       it "fills the pool again after Redis lost its data" (`withBed` refillTest)
       it "fills the pool again after it started again, once after Redis lost its data" (`withBed` restartTest)
       it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
@@ -202,6 +204,51 @@ advanceTest bed = do
   cachedAt bed x old `shouldReturn` Nothing
   sameAsChain bed bed.b x
   cachedNow bed x `shouldReturn` advanced
+
+-- | The heads of the addresses of a key ("Haskoin.Store.XPub.Heads") are in
+-- the cache beside its layer, and only a request for a page puts them
+-- there: a request for balances alone leaves the layer and no heads. They
+-- are written once for a block, fit the layer, are what the index gives
+-- (for the newest block, whether made by a read or from the heads of the
+-- block before), and go with the layer of their block when the cache keeps
+-- no more of them, or when the key is dropped.
+headsTest :: Bed -> IO ()
+headsTest bed = do
+  let x = xpub 81
+  payKey bed x [0, 2] True
+  payKey bed x [1] True
+  first <- fleetTipOf bed
+  _ <-
+    answeringAt bed.a first (\r pool _ -> fleetQuery bed.a first r pool >>= \q -> q.xPubBals x)
+      >>= maybe (fail "No view of the tip") return
+  cachedAt bed x first >>= (`shouldSatisfy` isJust)
+  headsAt bed x first `shouldReturn` Nothing
+  sameAsChain bed bed.a x
+  made <- headsAt bed x first
+  made `shouldSatisfy` isJust
+  sameAsChain bed bed.b x
+  headsAt bed x first `shouldReturn` made
+  fits x first
+  -- a block, and a request for pages: the layer and heads of the new block,
+  -- the heads made from the old ones
+  let next = payKey bed x [3] True >> sameAsChain bed bed.a x >> fleetTipOf bed
+  second <- next
+  third <- next
+  forM_ [second, third] $ \t -> headsAt bed x t >>= (`shouldSatisfy` isJust) >> fits x t
+  -- of the heads of the first block, none: its layer went, and they with it
+  cachedAt bed x first `shouldReturn` Nothing
+  headsAt bed x first `shouldReturn` Nothing
+  indexed <- do
+    layer <- cachedAt bed x third >>= maybe (fail "No layer") (either fail return . decodeLayer)
+    readHeads (Q.getTxHeads bed.db headSize) layer
+  (headsAt bed x third >>= maybe (fail "No heads") (either fail return . decodeHeads)) `shouldReturn` indexed
+  forgetXPub bed.a x `shouldReturn` True
+  forM_ [second, third] $ \t -> headsAt bed x t `shouldReturn` Nothing
+  where
+    fits x t = do
+      layer <- cachedAt bed x t >>= maybe (fail "No layer") (either fail return . decodeLayer)
+      heads <- headsAt bed x t >>= maybe (fail "No heads") (either fail return . decodeHeads)
+      headsFit layer heads `shouldBe` True
 
 -- | What the pool has decided on is settled for every store of the fleet,
 -- which then does not fetch it when a peer names it: both ask the same
@@ -830,6 +877,10 @@ layered bed x = isJust <$> cachedNow bed x
 -- | The layer of a key that the cache has for a block, as bytes.
 cachedAt :: Bed -> XPubSpec -> ByteString -> IO (Maybe ByteString)
 cachedAt bed x = layerFetch bed.conn bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap x)
+
+-- | The heads of a key that the cache has for a block, as bytes.
+headsAt :: Bed -> XPubSpec -> ByteString -> IO (Maybe ByteString)
+headsAt bed x = headsFetch bed.conn bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap x)
 
 -- | The layer of a key that the cache has for the fleet tip.
 cachedNow :: Bed -> XPubSpec -> IO (Maybe ByteString)

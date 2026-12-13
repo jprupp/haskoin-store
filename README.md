@@ -1128,8 +1128,11 @@ changes; what the pool has for them is laid over it at each read. A
 request that finds no entry of the block it answers from makes one, from
 the entry of the block before and the addresses that the new block
 touched when it can, and offers it to the cache. So an answer is always
-exact, and every store answers at once. [docs/xpub-indexing.md](docs/xpub-indexing.md)
-has the design.
+exact, and every store answers at once. A request for a page of its
+transactions or unspent outputs also leaves the newest two transactions in
+the chain of each address beside the entry (`Haskoin.Store.XPub.Heads`),
+so that later pages open only the addresses that reach them.
+[docs/xpub-indexing.md](docs/xpub-indexing.md) has the design.
 
 ### Where the code is
 
@@ -1149,6 +1152,7 @@ has the design.
 | `Haskoin.Store.Database.Slices` | Stored blocks and transactions read in part, for what an answer needs |
 | `Haskoin.Store.Database.Migrate` | The migrations from versions 20, 21 and 22 |
 | `Haskoin.Store.Database.Stalls` | The default number of RocksDB background jobs, and the watch on write stalls |
+| `Haskoin.Store.XPub.Heads` | The heads of a cached key: the newest transactions in the chain of each of its addresses, which let a page open only the addresses that reach it |
 | `Haskoin.Store.XPub.Layer` | The cache of xpubs: the balances of the addresses of a key at one block, kept in Redis |
 | `Haskoin.Store.XPub.Steps` | What each block touched: the addresses whose balances a block changed, remembered for the last blocks, and the search for an earlier block whose cache entry a new one can be made from |
 | `Haskoin.Store.Fleet.Member` | A fleet: its tip, its pool, and the answers of a member, the cache's balances with the pool laid over them |
