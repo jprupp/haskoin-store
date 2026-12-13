@@ -233,6 +233,10 @@ names (README, "Using it from Haskell").
   absent, and one that is no whole number stops the decision with an error,
   instead of both counting as 0. A best block without its header stops the
   start with an error when StatsD is on.
+- **A misconfigured ZeroMQ endpoint is reported while the store prepares.**
+  When the socket did not speak as a node, the store retried every second
+  without a word. It now logs a warning naming the endpoint and the error
+  once, and a line when the error ends.
 - **Searches by time and the heights of the Blockchain.info endpoints** read
   the fleet tip, so two stores of a fleet answer alike.
 - **A quiet WebSocket of `/events`** is no longer closed after 30 seconds.

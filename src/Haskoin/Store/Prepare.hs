@@ -134,7 +134,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (Exception (..), throwIO, try)
-import Control.Monad (forever, void, when)
+import Control.Monad (void, when)
 import Data.Foldable (find)
 import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
@@ -142,10 +142,10 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import GHC.Conc (getNumProcessors)
 import Haskoin (BlockHeight, Network (..))
-import Haskoin.Bitcoind.Endpoint (Endpoint)
+import Haskoin.Bitcoind.Endpoint (Endpoint, describeEndpoint)
 import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), call, getBlockchainInfo, rpcServerTimeout)
 import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
-import Haskoin.Bitcoind.Zmq (Topic (..), zmqConnect)
+import Haskoin.Bitcoind.Zmq (Topic (..), ZmqEnd (..), describeZmqEnd, zmqConnect)
 import Haskoin.Bitcoind.Zmq.Discover (ZmqDiscovery (..))
 import Haskoin.Store.Bootstrap (BootstrapFailed (..), Bootstrapped (..), Settings (..), bootstrap)
 import Haskoin.Store.Bootstrap.Node (nodeFolder)
@@ -419,9 +419,25 @@ prepare cfg = do
   where
     -- every block that the node takes, and every new subscription, makes
     -- the store ask again
-    hear endpoint = forever $ do
-      void (zmqConnect cfg.net endpoint [HashBlock] (\_ -> atomically (writeTVar cfg.ask.wanted True)))
-      threadDelay cfg.rpcWait
+    -- a socket that does not speak as a node (a misconfigured endpoint) is
+    -- warned of once when it starts, and its end said once more
+    hear endpoint = go False
+      where
+        go failing = do
+          end <- zmqConnect cfg.net endpoint [HashBlock] (\_ -> atomically (writeTVar cfg.ask.wanted True))
+          let protocol = case end of ProtocolError _ -> True; _ -> False
+          case end of
+            ProtocolError _
+              | not failing ->
+                  logWarn cfg.logger . T.pack $
+                    "ZeroMQ endpoint " <> describeEndpoint endpoint <> ": " <> T.unpack (describeZmqEnd end)
+            _
+              | failing ->
+                  logInfo cfg.logger . T.pack $
+                    "ZeroMQ endpoint " <> describeEndpoint endpoint <> ": no longer a protocol error"
+            _ -> pure ()
+          threadDelay cfg.rpcWait
+          go protocol
     regtest = cfg.net.name `elem` ["btcreg", "bchreg"]
     decide rebuild = do
       awaitAsk cfg.ask
