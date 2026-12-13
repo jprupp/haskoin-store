@@ -360,8 +360,8 @@ spec = do
     it "fails the check past it, and not at it or before" $
       forM_ cases $ \c -> do
         let limit = maybe 0 fromIntegral (limitIn def c)
-            passes age = (blocksCheck (blocksAged age limit)).status == Passing
-            failing age = fmap (.ok) (checkOf "blocks" (withBlocks (blocksAged age limit)))
+            passes age = (blocksCheck (blocksAged age (fromIntegral limit))).status == Passing
+            failing age = fmap (.ok) (checkOf "blocks" (withBlocks (blocksAged age (fromIntegral limit))))
         map passes [0, limit - 1, limit, limit + 1] `shouldBe` [True, True, True, False]
         map failing [limit, limit + 1] `shouldBe` [Just True, Just False]
   describe "where the chain switched, for that limit" $ do
