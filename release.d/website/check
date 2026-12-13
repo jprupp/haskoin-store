@@ -7,10 +7,9 @@ not change, whatever its instructions made of them: the design and the script
 (nothing but itself), its sections, its title and address, its contact links.
 It then fetches every link of the new page, so that none is published dead.
 
-    check --old FILE --new FILE --url URL [--offline]
+    check --old FILE --new FILE --url URL
 
-It prints each fault and exits 1, or one line and exits 0. --offline fetches
-no link (for trying the check itself).
+It prints each fault and exits 1, or one line and exits 0.
 """
 
 import argparse
@@ -120,7 +119,7 @@ def answers(url):
         return str(error)
 
 
-def compare(old, new, url, offline):
+def compare(old, new, url):
     faults = list(new.faults)
     if not new.doctype:
         faults.append("the page does not start with <!doctype html>")
@@ -155,7 +154,7 @@ def compare(old, new, url, offline):
             host = urllib.parse.urlsplit(target).hostname
             if link not in old.links and host not in known | HOSTS:
                 faults.append(f"a new link to another site: {link}")
-            elif not offline:
+            else:
                 fetched += 1
                 failure = answers(target)
                 if failure:
@@ -168,13 +167,12 @@ def main():
     parser.add_argument("--old", required=True)
     parser.add_argument("--new", required=True)
     parser.add_argument("--url", required=True)
-    parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
     with open(args.old, encoding="utf-8") as file:
         was = file.read()
     with open(args.new, encoding="utf-8") as file:
         now = file.read()
-    faults, fetched = compare(Page(was), Page(now), args.url, args.offline)
+    faults, fetched = compare(Page(was), Page(now), args.url)
     if not 0.5 <= len(now) / len(was) <= 2:
         faults.append(f"the page went from {len(was)} to {len(now)} characters: more than twice or less than half")
     for fault in faults:
