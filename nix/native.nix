@@ -181,5 +181,5 @@ let
   } sections;
 in
 {
-  inherit title root user home datadir zmqSocket valkeySocket apiSocket nodeConf valkeyConf units tmpfiles unitFile;
+  inherit title root user nodeConf valkeyConf units tmpfiles unitFile;
 }
