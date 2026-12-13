@@ -1,33 +1,34 @@
 # One fleet
 
-What the store is built around, and why. It describes the code; it is not
-part of the package.
+What the store is built around, and why. For anyone who runs several stores behind one load balancer or changes
+how they agree. It describes the code; it is not part of the package.
 
 ## In short
 
-Stores behind one load balancer must give the same answer to the same
-question. So everything that changes between blocks is kept once, in Redis,
-where every store reads it: the mempool, the balances of the addresses of xpubs, and the
-block to answer from. Each store keeps only the chain, in its own database.
-A store alone is a fleet of one. The cost is a Redis on every install, and
-a store that is behind the others does not answer.
+Stores behind one load balancer must give the same answer to the same question. So everything that changes
+between blocks is kept once, in Redis, where every store reads it: the mempool, the balances of the addresses of
+xpubs, and the block to answer from. Each store keeps only the chain, in its own database. A store alone is a
+fleet of one. The cost is a Redis on every install, and a store that is behind the others does not answer.
 
 ## Words used here
 
 The shared words (store, fleet, the pool, the tip, view, entry, turn and
-others) are in [README.md](README.md). This page adds:
+others, entry included) are in [README.md](README.md). This page adds:
 
-| Word | What it means here |
-| --- | --- |
-| **live** | A store whose report was accepted in the last ten seconds. |
-| **report** | At each turn, a store tells Redis which recent blocks it has, and its ballot. |
-| **ballot** | What a store says of itself with each report, accepted or not: its vote, and the height and work of its own newest block. It counts for ten seconds (`fleet:votes`). |
-| **keeper** | The one store of the fleet that holds the keeping (its **tenure**, in Redis), and writes the pool. It changes only by the rules of "When the keeper changes" below. |
-| **close** | A store is close to a block when its newest block is fewer than `closeBlocks` (two) below it ("Close to the keeper's block"). |
-| **next block** | The block that the keeper says it holds next, at each of its turns: its node's best block, with its height and the work of its chain as the node gives them (`fleet:next`). |
-| **vote** | What a store says of the next block, with each report: it agrees (the block is on its chain), it is behind (its node has not given it the block yet), or it is in conflict (its node follows another branch). |
-| **put** | The keeper writes a transaction of its node's mempool into the pool, with nothing judged ([fleet-mempool.md](fleet-mempool.md)). |
-| **entry** | What Redis keeps for one xpub: the balances of its addresses at one block. See [xpub-indexing.md](xpub-indexing.md). |
+- **live**: a store whose report was accepted in the last ten seconds.
+- **report**: at each turn, a store tells Redis which recent blocks it has, and its ballot.
+- **ballot**: what a store says of itself with each report, accepted or not: its vote, and the height and work of
+  its own newest block. It counts for ten seconds (`fleet:votes`).
+- **keeper**: the one store that holds the keeping (its **tenure**, in Redis) and writes the pool. It changes only
+  by the rules of "When the keeper changes".
+- **close**: a store is close to a block when its newest block is fewer than `closeBlocks` (two) below it
+  ("Close to the keeper's block").
+- **next block**: the block that the keeper says it holds next, at each of its turns: its node's best block, with
+  its height and the work of its chain as the node gives them (`fleet:next`).
+- **vote**: what a store says of the next block, with each report: it agrees (the block is on its chain), it is
+  behind (its node has not given it the block yet), or it is in conflict (its node follows another branch).
+- **put**: the keeper writes a transaction of its node's mempool into the pool, with nothing judged
+  ([fleet-mempool.md](fleet-mempool.md)).
 
 ## The design in five rules
 
@@ -46,22 +47,17 @@ others) are in [README.md](README.md). This page adds:
 
 ## Why
 
-Two stores that each kept their own mempool and their own copy of the xpubs could
-disagree. One has heard of a payment and the other has not: a wallet that
-asks twice sees the payment come and go. Or one has a balance from the
-last block, and the other from the block before.
+Two stores that each kept their own mempool and copy of the xpubs could disagree: one has heard of a payment and
+the other has not, so a wallet that asks twice sees the payment come and go; or one has a balance from the last
+block, and the other from the block before.
 
-So the fleet agrees on one block to answer from, the tip: the keeper's
-newest block. A request reads the chain from its store's own database at
-the tip, and the pool on top of it. A store that has not imported the
-tip's block yet holds the request until it has (see "At each block"
-below), and no store answers a request from a state older than the one
-that the fleet had agreed on when the request began (see "The fleet only
-moves forward" below).
+So the fleet agrees on one block to answer from, the tip: the keeper's newest block. A request reads the chain
+from its store's own database at the tip, and the pool on top of it. A store that has not imported the tip's
+block yet holds the request until it has ("At each block"), and no store answers from a state older than the one
+the fleet had agreed on when the request began ("The fleet only moves forward").
 
-A single store follows the same path. That costs a Redis on every install,
-but it leaves one design to build and test, not two. A store alone runs
-exactly the code that a fleet of ten runs.
+A single store follows the same path. That costs a Redis on every install, but leaves one design to build and
+test, not two: a store alone runs exactly the code that a fleet of ten runs.
 
 ## How a request is answered
 
@@ -72,98 +68,57 @@ request ──▶ RocksDB view at the fleet tip + pool (Query.Pooled) ──▶ 
 xpub request ──▶ entry in Redis (made at once if missing) + pool ──▶ answer
 ```
 
-- **Transactions** come from the node, through the keeper, which puts
-  them in the pool with nothing judged: the node took them. The keeper is
-  the only writer of the pool, and makes one write at a time. See
-  [fleet-mempool.md, "Getting in: the put"](fleet-mempool.md#getting-in-the-put).
-- **Blocks** come from the node too, and go into RocksDB only
-  ([block-import.md](block-import.md)). Each store reports the blocks it
-  has. The keeper moves the tip to its own newest block: only the keeper
-  does, and the pool and the tip change in one step
-  ([fleet-mempool.md](fleet-mempool.md), "In one step").
-- **A reorganisation** is a move like any other, in that same step. No
-  answer has a transaction both confirmed and unconfirmed, and requests go
-  on throughout ([fleet-mempool.md, "When the tip moves"](fleet-mempool.md#when-the-tip-moves)).
-- **A store that is reverting blocks** may find that its chain moved
-  between its report and its move of the tip. It leaves the tip for its
-  next turn, once its chain is settled (`Unsettled` in `moveTip` of
+- **Transactions** come from the node, through the keeper, which puts them in the pool with nothing judged: the
+  node took them. The keeper is the only writer of the pool, and makes one write at a time
+  ([fleet-mempool.md, "Getting in: the put"](fleet-mempool.md#getting-in-the-put)).
+- **Blocks** come from the node too, and go into RocksDB only ([block-import.md](block-import.md)). Each store
+  reports the blocks it has. Only the keeper moves the tip, to its own newest block, and the pool and the tip
+  change in one step ([fleet-mempool.md](fleet-mempool.md), "In one step").
+- **A reorganisation** is a move like any other, in that same step. No answer has a transaction both confirmed
+  and unconfirmed, and requests go on throughout
+  ([fleet-mempool.md, "When the tip moves"](fleet-mempool.md#when-the-tip-moves)).
+- **A store that is reverting blocks** may find that its chain moved between its report and its move of the tip.
+  It leaves the tip for its next turn, once its chain is settled (`Unsettled` in `moveTip` of
   `Haskoin.Store.Fleet.Member`).
-- **Requests** take the tip when they start. A read that finds the tip
-  moved has the request answered again from the new tip. No answer mixes
-  two blocks. A height or a newest block that an answer gives is the
-  tip's too (`requestBlock` of `Haskoin.Store.Web.Pinned`), and so is the
-  block that a search by time finds (`chainOf` of
-  `Haskoin.Store.Common`): never the newest block of the store or of its
-  node, which run ahead of the tip at every block. An answer in pieces
-  holds the view until its last piece is written, over HTTP/2 too, where
-  the body is sent from another thread (`untilBodyEnds` of
-  `Haskoin.Store.Web`). A request that writes
-  (a post of a transaction, a delete of an xpub) does it once, however
-  many times it is answered (`Once` of `Haskoin.Store.Web.Pinned`). A
-  request that finds the tip at a block that its store has not imported
-  yet waits until the store has it (`memberAwaitTip` of
-  `Haskoin.Store.Fleet.Member`, and "At each block" below).
-- **Xpubs** are answered at once by any store, from the entry in Redis,
-  with the pool laid over it. A miss makes the entry in the request. See
-  [xpub-indexing.md](xpub-indexing.md).
+- **Requests** take the tip when they start. A read that finds the tip moved has the request answered again from
+  the new tip. No answer mixes two blocks. A height or newest block that an answer gives is the tip's too
+  (`requestBlock` of `Haskoin.Store.Web.Pinned`), and so is the block that a search by time finds (`chainOf` of
+  `Haskoin.Store.Common`): never the newest block of the store or of its node, which run ahead of the tip at
+  every block. An answer in pieces holds the view until its last piece is written, over HTTP/2 too
+  (`untilBodyEnds` of `Haskoin.Store.Web`). A request that writes (a post of a transaction, a delete of an xpub)
+  does it once, however many times it is answered (`Once`). A request that finds the tip at a block that its
+  store has not imported yet waits for it (`memberAwaitTip`, "At each block").
+- **Xpubs** are answered at once by any store, from the entry in Redis, with the pool laid over it. A miss makes
+  the entry in the request ([xpub-indexing.md](xpub-indexing.md)).
 
 ## One state for a request
 
-**What is guaranteed.** Every answer of a route that reads (all but the
-reports: `/health`, `/dbstats`, the events) is the answer of one state
-of the fleet, whole: the chain at the fleet tip that the request took,
-the pool at the version that its first read of Redis pinned, and the
-entries of the xpubs, which are of the fleet tip. Never a mixture of two
-states, and never an answer cut short. A request whose state is gone
-before it ends (the tip moved before its first read of Redis, or is no
-longer one of the three that stay readable) is answered again from the start, from a new state,
-whole; once its first byte is sent, it fails loudly instead. A write (a
-post of a transaction, a delete of an xpub) does its effect once however
-many times it is answered (`Once`).
+**What is guaranteed.** Every answer of a route that reads (all but the reports: `/health`, `/dbstats`, the
+events) is the answer of one state of the fleet, whole: the chain at the fleet tip that the request took, the pool
+at the version that its first read of Redis pinned, and the entries of the xpubs, which are of the fleet tip.
+Never a mixture of two states, and never an answer cut short. A request whose state is gone before it ends (the
+tip moved before its first read of Redis, or is no longer one of the three that stay readable) is answered again
+from the start, from a new state; once its first byte is sent, it fails loudly instead.
 
-**How it is kept.** A handler gets two values, and has no other way to
-read anything:
+**How it is kept.** A handler gets two values, and has no other way to read anything:
 
-- `WebState` (`Haskoin.Store.Web.State`): the settings, limits and
-  metrics of the server, the prices of Blockchain.info, and one function
-  to give the node a transaction (`toNode`). No database, no Redis, no
-  member of the fleet, no node to ask.
-- `Pinned` (`Haskoin.Store.Web.Pinned`): the state of the request. Its
-  view of the database is a snapshot of RocksDB at the block of the tip;
-  its pool reads Redis at the pin. It is made in
-  one place, `withPinned` of `Haskoin.Store.Web`, from `answeringWith`
-  of `Haskoin.Store.Fleet.Member`.
+- `WebState` (`Haskoin.Store.Web.State`): the settings, limits and metrics of the server, the prices of
+  Blockchain.info, and one function to give the node a transaction (`toNode`). No database, no Redis, no member of
+  the fleet, no node to ask.
+- `Pinned` (`Haskoin.Store.Web.Pinned`): the state of the request. Its view of the database is a snapshot of
+  RocksDB at the block of the tip; its pool reads Redis at the pin. It is made in one place, `withPinned` of
+  `Haskoin.Store.Web`, from `answeringWith` of `Haskoin.Store.Fleet.Member`.
 
-The configuration of the server, which holds the running store
-(`WebConfig`, `Haskoin.Store.Web.Config`), reaches only the server and
-the reports. The modules of the handlers import no module that could
-read the store: the compiler refuses a handler that names one, and a
-test (`Haskoin.Store.Web.PinnedSpec`) fails if a module of the handlers
-imports a module of the store outside a short list of modules of types
-and pure functions, a new module of the store included.
+The configuration of the server, which holds the running store (`WebConfig`, `Haskoin.Store.Web.Config`),
+reaches only the server and the reports. The modules of the handlers import no module that could read the store:
+the compiler refuses a handler that names one, and `Haskoin.Store.Web.PinnedSpec` fails if a module of the
+handlers imports a module of the store outside a short list of modules of types and pure functions.
+`Haskoin.Store.Fleet.CacheSpec` asks every route while the pool and the tip move between reads, and holds each
+answer to the one of a single state.
 
-```mermaid
-flowchart LR
-  req[request] --> wp["withPinned: one per answer"]
-  wp --> view["view: snapshot of RocksDB at the tip"]
-  wp --> pin["pool in Redis, at the pin"]
-  wp --> once["Once: the write, done once"]
-  view --> p[Pinned]
-  pin --> p
-  once --> p
-  p --> h[handler]
-  st["WebState: settings, metrics, toNode"] --> h
-  h --> ans[answer]
-  store["Store, Redis, node"] -. "not importable by handlers" .-x h
-```
-**Tests.** `Haskoin.Store.Fleet.CacheSpec` ("answers every route from one state whole, whatever moves between two of its
-reads") asks every route of the corpus while the pool and the tip move between reads, and holds each answer to the
-one of a single state.
-
-**Not yet pinned.** The double-spend proofs are read as the keeper wrote
-them last ([fleet-mempool.md, "Weak points"](fleet-mempool.md#weak-points)); no answer combines
-them with the pool. The prices of Blockchain.info are each store's own,
-from the price service, and are no state of the fleet.
+**Not pinned.** The double-spend proofs are read as the keeper wrote them last
+([fleet-mempool.md, "Weak points"](fleet-mempool.md#weak-points)); no answer combines them with the pool. The
+prices of Blockchain.info are each store's own, and are no state of the fleet.
 
 ## The fleet only moves forward
 

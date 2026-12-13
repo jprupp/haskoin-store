@@ -344,7 +344,8 @@ A store is **fit for turns** when (`Haskoin.Store.Fleet.memberWell`):
    the tip would make the fleet start its pool again.
 
 Being fit is not being well: a store that fails the check `fleet` (unwell) still takes its turns. `FleetSpec`
-replays any sequence of blocks, health changes and timers through `turn`. A turn puts no transaction. The mirror does, in batches (`memberPut`).
+replays any sequence of blocks, health changes and timers through `turn`. A turn puts no transaction. The mirror
+does, in batches (`memberPut`).
 
 ### The keeper of the pool
 
