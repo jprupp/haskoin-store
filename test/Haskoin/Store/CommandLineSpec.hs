@@ -12,16 +12,16 @@
 -- ends: an option that its variable does not set, or a value that is not
 -- refused, shows there.
 --
--- The program is beside the test suite, in the build folder of Stack and
--- of Cabal (@build\/haskoin-store\/haskoin-store@ next to
--- @build\/spec\/spec@). A suite run without it fails these tests.
+-- The program is where the builder of the test suite put it ('programPath'):
+-- beside it for Stack, in the folder of the package's programs for Cabal.
+-- A suite run without it fails these tests.
 module Haskoin.Store.CommandLineSpec (spec, programPath) where
 
 import Data.List (isInfixOf)
 import System.Directory (doesFileExist)
 import System.Environment (getEnvironment, getExecutablePath)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Test.Hspec
 
@@ -108,8 +108,24 @@ withProgram action = do
       action $ \vars args ->
         readCreateProcessWithExitCode (proc program args) {env = Just (vars <> outer)} ""
 
--- | Where the program is, beside the test suite: it may not be built.
+-- | Where the program is, from where the test suite is: it may not be
+-- built. Stack puts the two side by side, @...\/build\/spec\/spec@ and
+-- @...\/build\/haskoin-store\/haskoin-store@. Cabal puts each component
+-- of the package in a folder of its own, the tests in @t\/spec@ and the
+-- programs in @x\/NAME@, under the same folders below them:
+-- @...\/haskoin-store-VERSION\/t\/spec\/noopt\/build\/spec\/spec@ and
+-- @...\/haskoin-store-VERSION\/x\/haskoin-store\/noopt\/build\/haskoin-store\/haskoin-store@.
 programPath :: IO FilePath
-programPath = do
-  here <- getExecutablePath
-  return (takeDirectory (takeDirectory here) </> "haskoin-store" </> "haskoin-store")
+programPath = programBeside <$> getExecutablePath
+
+-- | The program's path for a test suite at this path ('programPath').
+programBeside :: FilePath -> FilePath
+programBeside here = go [] (reverse folders)
+  where
+    -- the folders of the path, less the suite's own folder and file
+    folders = splitDirectories (takeDirectory (takeDirectory here))
+    -- from the deepest folder up, to the last @t\/spec@ of the path
+    go below ("spec" : "t" : above) = joinPath (reverse above <> ["x", "haskoin-store"] <> below) </> program
+    go below (f : above) = go (f : below) above
+    go _ [] = joinPath folders </> program
+    program = "haskoin-store" </> "haskoin-store"
