@@ -47,13 +47,9 @@
 --
 -- = What this does not give: a turn
 --
--- A decision that loses the race is made again, and may lose again. One
--- that asks a few questions wins soon. One that asks tens of thousands,
--- over a second or more, while others write several times a second,
--- loses every time: it is right whenever it is carried out, and it never
--- is. Nothing here prevents that. A decision that reads much has to be
--- tested while others write, and at the time that it takes on a slow
--- machine.
+-- A decision that loses the race is made again, and may lose every time
+-- while others write faster than it reads, so a decision that reads much
+-- has to be tested while others write.
 --
 -- = A decision sees what it wrote
 --
@@ -466,16 +462,9 @@ data Session = Session
 -- = Why a pass does not run in @m@
 --
 -- @m@ is the monad of what runs the decision (@Backend@): Redis, or the
--- model of Redis. A pass never needs it: what Redis was not asked, the
--- pass goes on without, and so does a clock that is not known yet
--- ('clock'); 'runAtomic' asks between two passes. So @m@ is only in the
--- type, where it says that a decision written for any monad can do
--- nothing but ask and write.
---
--- A step of a pass in @m@ would go through the bind of @m@, which a
--- decision, written for any monad, knows only at run time: a call to an
--- unknown function, and closures for it, at each step. A step of a pure
--- state is known where the decision is compiled.
+-- model of Redis. A pass never needs it, since 'runAtomic' asks Redis
+-- between two passes, so @m@ is only in the type, where it says that a
+-- decision written for any monad can do nothing but ask and write.
 newtype Atomic m a = Atomic (Session -> (Either Stop a, Session))
 
 -- 'fmap' through the monad, which needs @Monad m@: every decision states
