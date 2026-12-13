@@ -116,7 +116,7 @@ import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Layout (memoAbove)
 import Haskoin.Store.Fleet.Pool.Types (Lease (..))
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys, nextValue)
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys)
 import Haskoin.Store.Fleet.RedisSpec (keeperTenure, withRedis)
 import Haskoin.Store.Histories (importWritten, openLayered, revert, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -1113,7 +1113,7 @@ voteTest bed = do
   standing bed.b `shouldReturn` (Just (F.Agrees, True), Nothing)
   let unknown = B.replicate 32 0xab
       says block h = do
-        void (Redis.runRedis bed.conn (Redis.set (bed.prefix <> "fleet:next") (nextValue block h)))
+        void (Redis.runRedis bed.conn (Redis.set (bed.prefix <> "fleet:next") (F.nextValue block h)))
         turnOf bed.b
       above n = F.Held (top.height + n) (top.work + toInteger n)
   -- a block that the store does not have yet, of more work: one above its

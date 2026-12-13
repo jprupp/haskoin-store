@@ -9,7 +9,7 @@
 -- Portability : POSIX
 --
 -- The rules of "Haskoin.Store.Fleet" carried out against Redis: the state
--- of a fleet in three keys, and each change that has to be one step made
+-- of a fleet in its keys, and each change that has to be one step made
 -- one.
 --
 -- = Why one step
@@ -61,9 +61,7 @@ module Haskoin.Store.Fleet.Redis
   ( FleetKeys (..),
     fleetKeys,
     Moved (..),
-    ballotValue,
     fleetNext,
-    nextValue,
     fleetTip,
 
     -- * The shared mempool

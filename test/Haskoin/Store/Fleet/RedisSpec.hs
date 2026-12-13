@@ -35,7 +35,7 @@ import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
 import Haskoin (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..))
-import Haskoin.Store.Fleet (Held (..), Time)
+import Haskoin.Store.Fleet (Held (..), Time, ballotValue, nextValue)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
 import Haskoin.Store.Fleet.Lease (releaseLease)
