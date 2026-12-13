@@ -94,7 +94,6 @@ module Haskoin.Store.Fleet.Member
     memberWithdraw,
     memberWriting,
     memberPoolBody,
-    poolTx,
 
     -- * The timing of the pool after a block
     BlockStart (..),

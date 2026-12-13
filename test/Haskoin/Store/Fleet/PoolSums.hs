@@ -34,7 +34,7 @@ import Data.Word (Word64)
 -- | What a transaction does at an address, for addresses of type @a@, and
 -- to tokens of categories of type @c@, which a store works out from the
 -- transaction alone and gives to the pool with it
--- ('Haskoin.Store.Fleet.Member.poolTx').
+-- (@poolTx@ of "Haskoin.Store.Fleet.Member").
 data Entry a o c
   = -- | it spends from the address or pays to it
     Touches !a

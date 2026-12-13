@@ -34,7 +34,7 @@ import Haskoin.Store.Fleet (StepDown)
 
 -- | One store's time as the keeper of the pool: the name of the store and
 -- a random word that it drew when it took the keeping, as the field of
--- @fleet:keeping@ holds it ('Haskoin.Store.Fleet.Pool.Decide.hold').
+-- @fleet:tenure@ holds it ('Haskoin.Store.Fleet.Pool.Decide.hold').
 --
 -- Every write of the keeper names it, and is carried out only if it is
 -- still the keeping that Redis has, in the same step
@@ -85,7 +85,7 @@ data Moved
 
 -- | What a transaction does at an address, or to tokens, which a store
 -- works out from the transaction alone and gives to the pool with it
--- ('Haskoin.Store.Fleet.Member.poolTx'). Addresses, outputs and scripts
+-- (@poolTx@ of "Haskoin.Store.Fleet.Member"). Addresses, outputs and scripts
 -- are whatever bytes the stores of a fleet agree on.
 data PoolEntry
   = -- | it spends from the address or pays to it
