@@ -277,8 +277,8 @@ requests run at once, and the limit follows what the cores keep up with.
   collector, while long requests run and never while none does, so an idle store costs nothing. When the slowest
   tenth of those delays is over the target (25 ms) and the cores are busy, the limit comes down by a quarter; when
   it is under, every slot is in use and the cores have room, the limit grows, as TCP CUBIC's window does. It stays
-  between two a core and `--max-requests` (sixteen a core; 0 turns the limit off). Requests that wait for the disk give their
-  cores back, so the limit grows for them.
+  between two a core and `--max-requests` (sixteen a core; 0 turns the limit off). Requests that wait for the disk give
+  their cores back, so the limit grows for them.
 - **The line** in front of the slots holds up to 64 requests for up to a second, and is managed by CoDel: when
   the line is overloaded, a request that finds no slot free is refused at once. While the cores have room and the
   limit is under its ceiling, the line waits for the limit to grow instead.
