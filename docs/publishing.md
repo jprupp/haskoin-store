@@ -30,7 +30,7 @@ The shared words, such as store, node and the pool, are in
 | Word | What it means here |
 | --- | --- |
 | **give** | Hand the transaction to the node over its RPC (`sendrawtransaction`). |
-| **the RPC** | The interface of a node for its operator, with a password. The store has it with `--node-rpc`, which it requires. |
+| **the RPC** | The interface of a node for its operator, with a password. The store reaches it with `--node-rpc`, or finds the node that `bitcoin-cli` would reach. |
 | **relay** | A node passes a transaction on to its own peers. A *rule of relay* is a node's own rule for what it passes on. |
 
 ## The problem
@@ -122,20 +122,7 @@ asked again, and says that it has it. One request asks it once.
 - **There is no breaker.** A node that does not answer makes that request
   a 500, and the next request asks again.
 
-## What was not chosen
-
-| Not chosen | Why |
-| --- | --- |
-| Running scripts in the store | That takes an interpreter of every script of both chains, held to the nodes rule for rule. The node has one, and the store requires a node. |
-| Sending to peers | The store is no peer of the network. It would need connections of its own, and a rule for what it may send, which the node already has. |
-| Waiting for the transaction to come back into the pool | A request would wait for a ZeroMQ message, and say no more than the node's answer does. |
-| Answering 202 before asking the node | The client would not hear why a transaction was refused. |
-
 ## How it is tested
 
-| Where | What |
-| --- | --- |
-| `Haskoin.Store.Web.PublishSpec` | The rules of `publish`, with a node that does as it is told: every transaction is given to it, and its answer is the store's; one that the store has unconfirmed is given again; one in a block is `InBlock` and sends nothing; one that the node has in a block is `InBlock` too, in the words of both nodes (`nodeSaid`); a node that does not answer is `NodeDown`; a request answered twice gives the node the transaction once, and a write that threw is not done again. |
-| `IntegrationSpec`, "gives what it is posted to its node, and answers what the node said" | Against Bitcoin Core and Bitcoin Cash Node, whose words for what they have already differ (`nodeSaid`), as the longest body of each chain does. A good transaction is answered 202, is in the node's mempool, and comes to the store; posted again, it is answered 202 again. An output that nothing has or that a block spent, a signature that does not verify and a transaction that pays no fee are refused with the node's reason, and never show. A body that is too long is refused with 413. One in a block is answered 200; given to the node all the same, it is `InChain` in the node's own words. |
-| `IntegrationSpec`, "publishes over the RPC of its node, refuses what the node refuses, and answers 500 without it" | On Bitcoin Core. A good spend of a coin that a script locks is published. A spend that shows another script than the coin's and a push in a longer form than it needs are refused with the node's reason; on Bitcoin Cash Node, more tokens out than in is refused so in "publishes transactions that make and spend tokens". A store whose node does not answer answers 500. A transaction in a block of the node is `InChain` in the node's own words. |
-| `IntegrationSpec`, three more tests | "publishes spends of a multisig, signed the old way and with Schnorr signatures", "publishes transactions that make and spend tokens" and "lets go of a payment that its node forgot, and has it again once it is posted again". |
+`Haskoin.Store.Web.PublishSpec` holds the rules of `publish` against a node that does as it is told, and the
+integration tests publish to Bitcoin Core and Bitcoin Cash Node. The list of tests is in [coverage.md](coverage.md).
