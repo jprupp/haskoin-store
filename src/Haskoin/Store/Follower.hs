@@ -82,7 +82,7 @@
 --   the node's files no longer hold ('Haskoin.Store.Follow.Gone'). This
 --   one is for good: only a new database mends it;
 -- * the node gives bytes that do not hash to the block asked for, or its
---   files do not give a block that it has (a store that shares them);
+--   files do not give a block that it has;
 -- * a block of the store's chain that the node has is not in its files;
 -- * the node's files cannot be read (until a walk can read them), or
 --   were replaced or cut under the store: a durable block moved, a file
@@ -138,10 +138,10 @@ import Control.Concurrent.STM
 import Control.Exception (Exception (..), SomeException, finally, fromException, onException, throwIO)
 import Control.Monad (forM_, forever, unless, when)
 import Data.Functor ((<&>))
+import Data.Int (Int64)
 import Data.Maybe (listToMaybe)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
-import Data.Int (Int64)
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32)
@@ -152,6 +152,7 @@ import Haskoin
     blockHashToHex,
     headerHash,
   )
+import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.BlockNode (BlockNode (..), headerWork)
 import Haskoin.Store.BlockStore.Import
   ( Importer (..),
@@ -167,12 +168,10 @@ import Haskoin.Store.BlockStore.Import
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal, getLeftForGood, leftForGoodOps)
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Database.Writer (writeRaw)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Follow
@@ -190,23 +189,24 @@ import Haskoin.Store.Logic (ImportException (..), importBlockAt, revertBlock)
 import Haskoin.Store.Node.Link (NodeLink, bestSeen, hashesAt, headerAt, seenOf)
 import Haskoin.Store.Node.Shared
   ( Fetched (..),
+    FilesWitness,
     Recorded (..),
     Shared (..),
     SharedFailed (..),
     checkBytes,
+    checkRecorded,
     describeFetched,
     describePlaces,
     fetchBlock,
-    FilesWitness,
     filesWitness,
-    refresh,
-    leftForGoodNow,
-    checkRecorded,
     isChecked,
+    leftForGoodNow,
     markChecked,
+    refresh,
     startsSeen,
   )
 import Haskoin.Store.Node.Watch (Located (..), StampChange (..), WatchFailure (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import NQE (publish)
 
 -- | What the follower needs.
@@ -352,8 +352,8 @@ followerWakeSTM :: Follower -> STM ()
 followerWakeSTM self = writeTVar self.wake True
 
 -- | Wake the follower for a new session of the link: the node may have
--- started again, and a store that shares its files checks the places of
--- its chain at the walk (@checkChain@).
+-- started again, and the store checks the places of its chain at the walk
+-- (@checkChain@).
 followerRelinkedSTM :: Follower -> STM ()
 followerRelinkedSTM self = followerUnlinkedSTM self >> writeTVar self.relinked True >> followerWakeSTM self
 
@@ -425,20 +425,21 @@ follow self = do
   where
     walkFrom now =
       tryAny (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch . walking self)
-        >>= \r -> reopen >> case r of
-        Right (Followed back on) -> do
-          clear
-          when (back > 0 || on > 1) . say self LevelInfo . cs . unwords $
-            ["Following the node: took", show back, "blocks back and", show on, "in"]
-          setStoreHeight self.importer
-        Right (Refused p) -> refuse now p
-        Left e
-          | Just (ImportFailed why) <- fromException e -> lasting why
-          | Just (SharedFailed failure) <- fromException e -> filesFailed now failure
-          | Just (FilesBroken h height why) <- fromException e -> stopWith self Walked (Just now) h height why
-          | otherwise ->
-              say self LevelWarn $
-                "Could not follow the node, and will at the next event: " <> cs (show (e :: SomeException))
+        >>= \r ->
+          reopen >> case r of
+            Right (Followed back on) -> do
+              clear
+              when (back > 0 || on > 1) . say self LevelInfo . cs . unwords $
+                ["Following the node: took", show back, "blocks back and", show on, "in"]
+              setStoreHeight self.importer
+            Right (Refused p) -> refuse now p
+            Left e
+              | Just (ImportFailed why) <- fromException e -> lasting why
+              | Just (SharedFailed failure) <- fromException e -> filesFailed now failure
+              | Just (FilesBroken h height why) <- fromException e -> stopWith self Walked (Just now) h height why
+              | otherwise ->
+                  say self LevelWarn $
+                    "Could not follow the node, and will at the next event: " <> cs (show (e :: SomeException))
     -- the end of a reorganisation
     reopen =
       readTVarIO self.reorganising >>= \shut -> when shut $ do
@@ -818,10 +819,11 @@ walking self since =
       seen = seenOf lk,
       hashesAt = hashesAt lk,
       block = \h ->
-        getBlockFileVal db h >>= \recorded -> fetchBlock self.config.shared since recorded h >>= \case
-          Fetched blk located ->
-            return (Right (Just (blk, BlockFileVal {block = located.block, undo = located.undo})))
-          other -> return (Left (describeFetched h other)),
+        getBlockFileVal db h >>= \recorded ->
+          fetchBlock self.config.shared since recorded h >>= \case
+            Fetched blk located ->
+              return (Right (Just (blk, BlockFileVal {block = located.block, undo = located.undo})))
+            other -> return (Left (describeFetched h other)),
       headerOf = (.header) . fst,
       revert = \h -> do
         -- a reorganisation: @\/health@ says so until it ends, and the

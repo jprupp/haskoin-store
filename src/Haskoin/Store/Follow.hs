@@ -245,7 +245,7 @@ data Problem
     -- hash to another block
     WrongBytes !BlockHash !BlockHeight !BlockHash
   | -- | the node's files do not give the block asked for at this height,
-    -- which the node has: why (a store that shares them,
+    -- which the node has: why (the node's files are read by the store,
     -- @docs\/shared-files.md@)
     FilesWrong !BlockHash !BlockHeight !Text
   deriving (Eq, Show)
@@ -318,7 +318,7 @@ data Walk m block = Walk
     -- | the hashes of the best chain at heights, in order, up to the first
     -- height that the node does not have (@getblockhash@)
     hashesAt :: !([BlockHeight] -> m [BlockHash]),
-    -- | a block (@getblock HASH 0@, or the node's files): 'Nothing' if the
+    -- | a block, from the node's files: 'Nothing' if the
     -- node does not have it, an error if its files do not give a block
     -- that it has
     block :: !(BlockHash -> m (Either Text (Maybe block))),
