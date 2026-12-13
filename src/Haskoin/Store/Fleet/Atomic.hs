@@ -232,9 +232,9 @@ data Op
 --
 -- = The problem
 --
--- A decision that empties the pool, or the cache of extended public keys,
--- has to delete every key of it, and it does not know them: they are one
--- for each address, each transaction, each entry. Asking Redis for the
+-- A decision that empties a large set of keys has to delete every key of
+-- it, and it does not know them: they are one for each address, each
+-- transaction, each entry. Asking Redis for the
 -- keys that start with some bytes (@KEYS@) walks every key of the server,
 -- inside the script, and no client of that Redis is served meanwhile. The
 -- server may be one that other programs use too.
@@ -543,9 +543,7 @@ data Session = Session
 -- A step of a pass in @m@ would go through the bind of @m@, which a
 -- decision, written for any monad, knows only at run time: a call to an
 -- unknown function, and closures for it, at each step. A step of a pure
--- state is known where the decision is compiled. A decision of a hundred
--- transactions took a third less time so, measured in the model of
--- Redis.
+-- state is known where the decision is compiled.
 newtype Atomic m a = Atomic (Session -> (Either Stop a, Session))
 
 -- 'fmap' through the monad, which needs @Monad m@: every decision states
@@ -646,9 +644,9 @@ query q = do
 -- nothing for it (a property of @Haskoin.Store.Fleet.Atomic.CellsSpec@). A
 -- decision that takes thousands of transactions out of the pool writes to
 -- thousands of fields of one hash, and asks about each: going through all
--- the writes to the key for each question took time that grew with the
--- square of the block. For any other question they are all the writes to
--- its key.
+-- the writes to the key for each question would take time that grows with
+-- the square of the block. For any other question they are all the writes
+-- to its key.
 writesTo :: Query -> Session -> [Op]
 writesTo q s = map snd (merge (toList own) wiped)
   where
@@ -799,8 +797,7 @@ misplaced = "a key written to in two areas, or in one and in none: a key has one
 -- transaction that leaves the pool takes five counts off the summary of
 -- an address, and then the summary is deleted, since nothing is left of
 -- it. For a block that confirms thousands of transactions, most of what
--- was written was undone a few writes later, and all of it was sent to
--- Redis.
+-- is written is undone a few writes later.
 tidy :: [Op] -> [Op]
 tidy written = snd (foldl' keep ((Set.empty, []), []) (reverse written))
   where

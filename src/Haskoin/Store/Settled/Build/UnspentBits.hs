@@ -30,13 +30,7 @@
 -- first, and the caller lets one task at a time do that. The bits start
 -- as zeros, so a bit that no task sets says "spent".
 --
--- Rejected: a change of the shared bytes by an instruction of the
--- processor that no other thread can cut in two. It needs no lock, but
--- C has such an instruction for a byte only with a library on some
--- processors, and the lock is taken once for each range.
---
--- The loop is in Haskell: on the whole of mainnet it took under 2% of
--- the time of the tasks of step 3.
+-- The loop is in Haskell.
 module Haskoin.Store.Settled.Build.UnspentBits
   ( wholeBytes,
     packUnspent,

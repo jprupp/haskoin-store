@@ -50,12 +50,11 @@
 --
 -- 4. __Write__: the batch.
 --
--- The balances of the addresses of a block and
--- the spenders of the outputs that it spends are not read at all: the
--- block writes how the balances change, as merge records, and RocksDB
--- works out the values when they are read (@addChainTx@,
--- "Haskoin.Store.Database.Merge"); each spender is a key of its own,
--- put as it is.
+-- The balances of the addresses of a block and the spenders of the outputs
+-- that it spends are not read at all: the block writes how the balances
+-- change, as merge records, and RocksDB works out the values when they are
+-- read (@addChainTx@, "Haskoin.Store.Database.Merge"); each spender is a
+-- key of its own, put as it is.
 --
 -- = The node is the judge
 --
@@ -492,13 +491,11 @@ importTxs wr bn ordered coinOf = mapM (uncurry action) ordered
 --
 -- What the chain's column families hold is to follow from the chain and
 -- from nothing else: the same bytes on every store that has the same
--- blocks, whatever each of them saw before. The time of a transaction was
--- the one thing in them that did not. A store kept the time at which it
--- first saw a transaction in its mempool when a block confirmed it, so two
--- stores had two times for it, a store that synced later had the time of
--- the block, and the stores of a fleet gave different answers about the
--- same confirmed transaction. The time of first sight is what a
--- transaction has while it is in the pool.
+-- blocks, whatever each of them saw before. The time of a confirmed
+-- transaction is therefore the time of its block, and not the time at
+-- which a store first saw it in its mempool, which differs from store to
+-- store. The time of first sight is what a transaction has while it is in
+-- the pool.
 importChainTx ::
   Writer -> BlockRef -> Word64 -> PreparedTx -> (OutPoint -> IO (Maybe Unspent)) -> IO TxData
 importChainTx wr br time p coinOf = do
@@ -516,9 +513,8 @@ importChainTx wr br time p coinOf = do
 -- transaction that is already confirmed, at the place given. Only two
 -- coinbases of 2010 are, on Bitcoin; the later one takes the place of the
 -- earlier, with the outputs that are still unspent, and the time of the
--- later block. A coinbase spends nothing,
--- and one of the same id is the same transaction, so the one of the block
--- is the one moved.
+-- later block. A coinbase spends nothing, and one of the same id is the
+-- same transaction, so the one of the block is the one moved.
 moveChainTx :: Writer -> PreparedTx -> BlockRef -> BlockRef -> Word64 -> IO TxData
 moveChainTx wr p old new time = do
   forM_ (nub' (catMaybes p.paid)) $ \a -> do
@@ -721,9 +717,7 @@ lessReceived x y = x - min x y
 -- few comparisons that a transaction needs. Each output is asked for
 -- again as it is spent, which the batch answers from memory: it is how a
 -- transaction that spends an output twice is stopped in an import
--- without validation ('importBlock'). It stays because it costs nothing
--- that could be measured: the benchmark took as long without it
--- (@docs\/block-import.md@).
+-- without validation ('importBlock').
 --
 -- = Nothing is read to be changed
 --
@@ -731,9 +725,7 @@ lessReceived x y = x - min x y
 -- it: the batch writes them as merge records, and RocksDB works out the
 -- values when they are read ("Haskoin.Store.Database.Merge"). A spender is
 -- a key of its own for each spent output ('insertSpender'), put without
--- reading anything. Reading the balances and the groups of spenders was
--- most of the read ahead of a block on a store of mainnet, and the import
--- only read them to write them back.
+-- reading anything.
 --
 -- Two things follow. A count or an amount of a balance is not checked
 -- against going below zero here, as it is in 'removeChainTx', since that

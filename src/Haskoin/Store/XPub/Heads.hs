@@ -33,10 +33,9 @@
 -- layer.
 --
 -- Like the layer, they are made from those of an earlier block of the same
--- chain ('Haskoin.Store.XPub.Layer.advanced'): the head of an address that no block
--- between them
--- touched is the same, and only the addresses that the blocks touched are
--- read from the index.
+-- chain ('Haskoin.Store.XPub.Layer.advanced'): the head of an address that
+-- no block between them touched is the same, and only the addresses that
+-- the blocks touched are read from the index.
 module Haskoin.Store.XPub.Heads
   ( -- * Heads
     Heads (..),

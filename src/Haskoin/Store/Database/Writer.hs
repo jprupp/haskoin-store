@@ -16,8 +16,8 @@
 -- atomic batch. A block is thus either fully imported or not at all.
 --
 -- The writer is a plain handle passed to plain functions in 'IO' ('getTxRef',
--- 'insertTxRef', ...), rather than a monad transformer with class instances: the
--- import logic says which writer it uses, and needs nothing but 'IO' to run.
+-- 'insertTxRef', ...): the import logic says which writer it uses, and needs
+-- nothing but 'IO' to run.
 --
 -- = Why buffer writes
 --
@@ -521,12 +521,10 @@ remembered w cache k stored =
 -- Haskell runtime, and it reads its keys one after another. On a database
 -- that is not in memory most of its time is spent waiting for the disk,
 -- so how many reads the disk is given at once is how many multi-gets run
--- at once. The disk of the store that this was made for gave 5,800 random
--- reads a second one at a time and 31,000 a second 32 at a time.
+-- at once.
 --
 -- When the files are in memory the reads are work for the cores, and more
--- multi-gets than cores only take turns: the benchmark took as long with
--- two for each core as with eight.
+-- multi-gets than cores only take turns.
 readsPerCore :: Int
 readsPerCore = 8
 
@@ -563,9 +561,7 @@ readMany db cf key value items = concat <$> onAllCores readsPerCore smallestRead
 -- Each piece is given to a thread that is bound to a core, the pieces in
 -- turn. Left to the scheduler, new threads start on the core of the thread
 -- that made them and move to idle cores only as it gets to them, which for
--- work of a few milliseconds was most of the time: sixteen pieces of
--- serialising took 35 ms that way and 26 ms this way, against 80 ms in one
--- thread.
+-- work of a few milliseconds was most of the time.
 onAllCores :: Int -> Int -> ([a] -> IO b) -> [a] -> IO [b]
 onAllCores perCore least work items = do
   cores <- getNumCapabilities
@@ -643,8 +639,8 @@ data Encoded
 -- and each value, writes into it and copies the result out: a gigabyte of
 -- buffers for a block. And every byte string that it returns is memory
 -- that the collector may not move, which GHC hands out under a lock that
--- all cores share, so that doing it on four cores was barely faster than
--- on one: 82 ms against 127 for the batch of a block.
+-- all cores share, so that doing it on four cores is barely faster than
+-- on one.
 --
 -- Here each core serialises its share of the changes into a few large
 -- buffers, one after another ('arenaSize'). Nothing is taken for a single

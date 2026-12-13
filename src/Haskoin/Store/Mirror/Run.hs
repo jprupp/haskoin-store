@@ -20,9 +20,10 @@
 -- The lease is taken or renewed at each turn of the store's member
 -- ('Haskoin.Store.Fleet.Member.memberTurn'), the clock that the reports
 -- of the fleet already have, and the keeper moves the fleet tip in the
--- same turn; the mirror hears after each turn whether its store keeps. A lease cannot exist without a clock: this one
--- reads nothing of the node, and bounds how long a pool goes without a
--- keeper once its keeper stops, by the length of a lease and a turn.
+-- same turn; the mirror hears after each turn whether its store keeps. A
+-- lease cannot exist without a clock: this one reads nothing of the node,
+-- and bounds how long a pool goes without a keeper once its keeper stops,
+-- by the length of a lease and a turn.
 --
 -- A store that stops gives the keeping up once its mirror's threads have
 -- stopped ('Haskoin.Store.Fleet.Lease.releaseLease'), so that the next
@@ -73,10 +74,9 @@
 --
 -- A reading lists what the store keeps: the ids of the pool at the fleet
 -- tip, and nothing else of it, read in pieces at one version
--- ('Haskoin.Store.Fleet.Redis.poolIds'). The
--- fleet tip can be behind the keeper's own best
--- block, while another store of the fleet has not taken a block yet. A
--- transaction that the keeper's database has in a block, and the fleet
+-- ('Haskoin.Store.Fleet.Redis.poolIds'). The fleet tip can be behind the
+-- keeper's own best block, while another store of the fleet has not taken a
+-- block yet. A transaction that the keeper's database has in a block, and the fleet
 -- tip does not, is then left out of what the store keeps: the node no
 -- longer has it in its mempool, but the pool must keep it until the fleet
 -- tip moves to that block, which takes it out.

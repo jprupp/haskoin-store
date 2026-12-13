@@ -176,8 +176,7 @@ import Text.Printf (printf)
 data Scanned = Scanned
   { -- | what the step leaves for the steps after it
     marker :: !Marker,
-    -- | What the step cost. 'Nothing' when the files of this chain were
-    -- there, complete, and nothing was done.
+    -- | What the step cost.
     cost :: !(Maybe ScanCost)
   }
   deriving (Eq, Show)

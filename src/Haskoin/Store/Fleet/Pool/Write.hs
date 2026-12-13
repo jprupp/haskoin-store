@@ -142,12 +142,9 @@ data Fence
 noChange :: Change
 noChange = Change {put = [], withdraw = [], confirm = [], spent = [], publish = True, at = Unfenced}
 
--- | How many transactions one batch names at most, of each kind: so that
--- a batch of puts holds Redis for about 5 ms on the bench of the pool
--- (@haskoin-store-bench pool-reads@), against 24 ms for 1,000, and the
--- reads of the stores wait no longer than that behind it. A small batch
--- costs little more: the import of 100,000 transactions takes 6.6 s in
--- batches of 200 and 6.5 s in batches of 1,000.
+-- | How many transactions one batch names at most, of each kind: small,
+-- so that the reads of the stores wait only briefly behind a batch of
+-- puts, which costs little more than a large one.
 batchSize :: Int
 batchSize = 200
 
@@ -465,9 +462,8 @@ data State = State
 -- | The commands of a batch of a version, by a tenure, given the fields of
 -- @pool:changed@ that its deaths and its births of transactions that were
 -- in the pool before change (those of the new ones are read from their
--- postings, here): one variadic command
--- for each key that it writes, in pieces of two thousand arguments at most,
--- then the counter and, if it publishes, the version that readers read
+-- postings, here): one variadic command for each key that it writes, in
+-- pieces of two thousand arguments at most, then the counter and, if it publishes, the version that readers read
 -- and the events. The first batch ever names the counter after the tenure
 -- that made it (@pool:epoch@).
 writes :: Names -> Tenure -> Version -> Known -> Plan -> [ByteString] -> Bool -> [[ByteString]]

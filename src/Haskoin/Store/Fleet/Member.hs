@@ -74,10 +74,8 @@ module Haskoin.Store.Fleet.Member
     answeringAt,
     answeringWith,
     TipMoved (..),
-    redisPool,
 
     -- * Extended public keys
-    CacheMetrics (..),
     fleetQuery,
     forgetXPub,
 
@@ -324,11 +322,9 @@ data Member = Member
     refills :: !(TVar Int),
     -- | the transactions of the pool that the keeper's puts spent from,
     -- as the pool keeps them: a transaction's content never changes, so a
-    -- put asks Redis only whether the pool still has them. A mempool in
-    -- which each of a few hundred parents of four hundred outputs has
-    -- most of a hundred thousand children read every parent again for
-    -- each thousand children that it put (@memberPut@). With the bytes
-    -- that they take, and emptied past @parentRoom@.
+    -- put asks Redis only whether the pool still has them
+    -- (@memberPut@). With the bytes that they take, and emptied past
+    -- @parentRoom@.
     parents :: !(IORef (Int, HashMap TxHash Tx)),
     -- | what each recent block did to addresses, for the cache of extended
     -- public keys ("Haskoin.Store.XPub.Steps")
@@ -444,11 +440,10 @@ noteBest m block = do
 --
 -- A member starts unwell, and takes no turn until this first says that it
 -- is well: the web server of the store says so after each of its checks
--- ('Haskoin.Store.Fleet.memberWell'), the first of them as it starts. A
--- member that started well took a turn as soon as its store had noted its
--- best block, before the web server had checked anything: a store far
--- behind its node reported its old blocks to its fleet. A program that
--- runs a store with a fleet and no web server must call this itself.
+-- ('Haskoin.Store.Fleet.memberWell'), the first of them as it starts, so
+-- that a store far behind its node does not report its old blocks to its
+-- fleet. A program that runs a store with a fleet and no web server must
+-- call this itself.
 setHealthy :: Member -> Bool -> STM ()
 setHealthy m well = do
   writeTVar m.healthy well
@@ -700,7 +695,8 @@ memberAilment m = (>>= uncurry F.ailment) <$> readTVar m.standing
 -- | The block that the keeper moves the fleet tip to: its own newest
 -- block, the first of its last report taken, if it has one. A store that
 -- has not imported that block yet holds its requests until it has
--- ('memberAwaitTip'). This is the choice of the block alone; 'moveTip' writes it, and the check in the same step
+-- ('memberAwaitTip'). This is the choice of the block alone; 'moveTip'
+-- writes it, and the check in the same step
 -- ('Haskoin.Store.Fleet.Pool.Decide.advance') asks Redis for the same.
 keeperTarget :: Member -> IO (Maybe ByteString)
 keeperTarget m = fmap encode . listToMaybe <$> readTVarIO m.reported
@@ -1126,8 +1122,7 @@ memberWithdraw m t hs = memberWriting m (poolWithdraw m.redis m.keys 32 t (map e
 -- comes between the reads of the view and of the pool and the put, so
 -- what it read still holds when it puts. The transactions go to the pool
 -- in batches ('poolPut', 'Haskoin.Store.Fleet.Pool.Write.batchSize'), each
--- a transaction of Redis: one at a time, a transaction would cost about a
--- millisecond, nearly all of it round trips to Redis.
+-- a transaction of Redis.
 memberPut :: Member -> Tenure -> [(UnixTime, Tx)] -> IO [PutResult]
 memberPut _ _ [] = return []
 memberPut m tenure txs =
@@ -1274,10 +1269,8 @@ memberPoolBody m h =
 -- vote. The request keeps its slot of the web server meanwhile, as a slow
 -- request does, and the requests after it wait for the same block, or in
 -- the line of the web server, by its usual rules. The wait is that of the
--- store's own import of one block (about 150 ms for a block of 3,500
--- transactions in the benchmark of @docs\/block-import.md@, with its files
--- in memory; not measured on a disk), or as long as its node
--- takes to hear the block: a store one block below the keeper's next
+-- store's own import of one block, or as long as its node takes to hear
+-- the block: a store one block below the keeper's next
 -- block is well ('Haskoin.Store.Fleet.close'), and one whose node does not
 -- hear the block holds its requests until the next block makes it two
 -- below, and unwell. The web server's admission stays open meanwhile:

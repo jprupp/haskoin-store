@@ -11,20 +11,19 @@
 -- Haskoin Store follows a full node, Bitcoin Core or Bitcoin Cash Node,
 -- through its RPC and its ZeroMQ messages: it takes the node's best chain
 -- and mirrors the node's mempool, and indexes them in RocksDB. The node
--- validates; the store does not. The
--- mempool is one pool in Redis, shared by every store of a fleet, even a
--- fleet of one, and so are the entries of extended public keys
--- (@docs\/one-fleet.md@). The indices answer questions about blocks,
--- transactions, address balances, unspent outputs and extended public keys.
--- A REST API built on them is in "Haskoin.Store.Web".
+-- validates; the store does not. The mempool is one pool in Redis, shared
+-- by every store of a fleet, even a fleet of one, and so are the entries
+-- of extended public keys (@docs\/one-fleet.md@). The indices answer
+-- questions about blocks, transactions, address balances, unspent outputs
+-- and extended public keys. A REST API built on them is in
+-- "Haskoin.Store.Web".
 --
 -- = Running a store
 --
 -- 'withStore' starts everything from a t'StoreConfig': the connection to
 -- Redis, the database, the link to the node, the follower that imports its
 -- blocks, the mirror of its mempool, and the store's membership of its
--- fleet. The t'Store' it returns has a
--- t'DatabaseReader'; query it with the functions of
+-- fleet. The t'Store' it returns has a t'DatabaseReader'; query it with the functions of
 -- "Haskoin.Store.Database.Query", which take the reader and run in 'IO'.
 --
 -- @
@@ -54,8 +53,8 @@
 -- * "Haskoin.Store.Fleet": how stores that share a Redis agree on the block
 --   that they all answer from, as pure decisions, and
 --   "Haskoin.Store.Fleet.Redis", which carries them out.
---   "Haskoin.Store.Fleet.Pool.Decide" has the rules of the mempool that they share,
---   and "Haskoin.Store.Fleet.Member" is a store as a member of the fleet.
+--   "Haskoin.Store.Fleet.Pool.Decide" has the rules of the mempool that
+--   they share, and "Haskoin.Store.Fleet.Member" is a store as a member of the fleet.
 -- * "Haskoin.Store.Database.Views": the database as it was at each recent
 --   block, for a store that answers from the block its fleet agrees on.
 -- * "Haskoin.Store.Follower": the process that takes the node's best
@@ -92,9 +91,9 @@
 --
 -- * __Plain functions in 'IO'.__ Queries take the database reader, or a
 --   t'StoreRead' record of them, which the web server builds with the
---   fleet's entries of xpubs in Redis in front of the queries about them. Nothing runs in a stack of
---   monad transformers, except the conduits that merge sorted streams. The
---   web server runs on warpy-server, WAI and Warp.
+--   fleet's entries of xpubs in Redis in front of the queries about them.
+--   Nothing runs in a stack of monad transformers, except the conduits that
+--   merge sorted streams. The web server runs on warpy-server, WAI and Warp.
 --
 -- * __The mempool is a first-class citizen.__ Unconfirmed transactions are indexed
 --   like confirmed ones, in the pool in Redis, ordered before them, because

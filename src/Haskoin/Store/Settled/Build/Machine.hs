@@ -55,7 +55,7 @@
 -- "Haskoin.Store.Bootstrap"). In a process with the arenas of glibc, such
 -- as the server or the tests, it gives back less: what a thread freed at
 -- the end of an arena other than the main one stays, below 32 MiB an
--- arena. The C header says what was measured and rejected.
+-- arena. The C header says why.
 module Haskoin.Store.Settled.Build.Machine
   ( readMachine,
     budgetOf,

@@ -191,8 +191,8 @@ release (Arena live) memory = mask_ $ do
 -- bootstrap of Bitcoin reads 1.6 TB of block files this way, each byte
 -- once in a pass: pages that the system would keep, count against the
 -- memory limit of the unit, and have to free later for the pages that
--- the same steps write and read again. Both are advice: a file system that takes none answers an error, which is
--- ignored.
+-- the same steps write and read again. Both are advice: a file system
+-- that takes none answers an error, which is ignored.
 --
 -- The action runs on each piece of the file as soon as it is read: its
 -- memory, its offset in the file and its count of bytes.

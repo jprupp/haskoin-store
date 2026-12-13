@@ -63,7 +63,7 @@
 -- store needs ('checkNode'). Bytes that do not hash to the block asked for
 -- are refused where the block is read ("Haskoin.Store.Follow").
 --
--- = The clients of haskoin-core
+-- = The client of haskoin-core
 --
 -- The calls are those of the client of the JSON-RPC of haskoin-core
 -- ("Haskoin.Bitcoind.Rpc"), each a typed method, sent in batches

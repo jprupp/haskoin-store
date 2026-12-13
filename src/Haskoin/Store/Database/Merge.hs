@@ -16,9 +16,6 @@
 -- Read, changed and written back, each would be most of the reads of a
 -- block, and read only to be changed.
 --
--- A spender is a key of its own for each spent output, put without
--- reading anything, and needs no operator.
---
 -- = Merge records
 --
 -- RocksDB has a third kind of write besides a put and a delete: a merge
@@ -54,9 +51,7 @@
 --   ('Haskoin.Store.Database.Reader.columnFamilyConfig'), so nothing in
 --   this package can open it without. RocksDB itself does not refuse to:
 --   it then drops the merge records that are still in its write-ahead log,
---   and cannot read the others. That is why a database that this version
---   has opened has a column family that older versions do not know of, and
---   why they can no longer open it
+--   and cannot read the others
 --   ('Haskoin.Store.Database.Reader.layeredFamilyConfig').
 --
 -- * __Readers pay for the merge.__ A read of a key with merge records
@@ -115,8 +110,7 @@ balanceOperator =
 --
 -- Its numbers for the amount received are never below zero (no record
 -- takes from it), so the sum is the same in any grouping and order: the
--- smaller of the true sum and the ceiling. A store of an older version
--- that opens the database gives the same values until the ceiling.
+-- smaller of the true sum and the ceiling.
 tokenOperator :: MergeOperator
 tokenOperator =
   MergeFunctions

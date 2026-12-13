@@ -56,7 +56,6 @@ module Haskoin.Store.NodeFiles.Compress
     parseWord32le,
     parseWord32be,
     parseCompactSize,
-    maxSize,
 
     -- * Coins
     RawCoin (..),

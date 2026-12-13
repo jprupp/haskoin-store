@@ -15,8 +15,8 @@
 -- = Why one step
 --
 -- The block that the tip moves to depends on every report and on the leases
--- of the others. Read
--- and written in separate commands, each could change in between: two
+-- of the others. Read and written in separate commands, each could change
+-- in between: two
 -- stores would both find themselves alone, or the tip would move to a block
 -- that a store had just stopped reporting. Redis runs a script without
 -- letting anything else in, so a rule that is a script sees one state and
@@ -43,15 +43,15 @@
 --
 -- The pool is in keys next to those of the tip. The keeper writes it in
 -- batches ("Haskoin.Store.Fleet.Pool.Write"), and a move of the tip is a
--- decision of "Haskoin.Store.Fleet.Pool.Decide". A transaction is its id, of one
--- fixed size, and an output is the id of the transaction that made it and
+-- decision of "Haskoin.Store.Fleet.Pool.Decide". A transaction is its id,
+-- of one fixed size, and an output is the id of the transaction that made it and
 -- four more bytes. Only the keeper writes the pool, one write at a time,
 -- each under its tenure ('poolPut', 'poolWithdraw'). Moving the tip and
 -- changing the pool for the blocks in between is one step ('fleetCommitTelling'),
 -- so that no request finds a block without what it did to the pool.
 --
--- A transaction comes with what it does at each address, a t'PoolEntry'
--- for each, and with each output that holds tokens of Bitcoin Cash that
+-- A transaction comes with what it does at each address, a
+-- t'Haskoin.Store.Fleet.Pool.Types.PoolEntry' for each, and with each output that holds tokens of Bitcoin Cash that
 -- it makes or uses up, a t'PoolTokenOut'. The pool keeps them as
 -- postings, and a balance is worked out when it is asked, at the version
 -- that the request reads ("Haskoin.Store.Fleet.Pool.Layout").
@@ -62,9 +62,7 @@ module Haskoin.Store.Fleet.Redis
     fleetKeys,
     Moved (..),
     ballotValue,
-    readBallot,
     fleetNext,
-    nextBlock,
     nextValue,
     fleetTip,
 
@@ -95,7 +93,6 @@ module Haskoin.Store.Fleet.Redis
     Lease (..),
     KeeperStatus (..),
     keeperStatus,
-    readKeeperStatus,
     keeperSay,
     keeperSaid,
     keeperRestored,
@@ -115,7 +112,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (Serialize, decode, encode)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
-import Haskoin.Store.Fleet (Held (..), Time, ballotValue, nextBlock, nextValue, readBallot)
+import Haskoin.Store.Fleet (Held (..), Time, ballotValue, nextBlock, nextValue)
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transactTelling)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
@@ -138,7 +135,7 @@ data FleetKeys = FleetKeys
     -- t'Haskoin.Store.Fleet.Ballot':
     -- its vote on the block that the keeper holds next, and where its own
     -- newest block stands, written with each of its reports, taken or not,
-    -- and the time it runs out ('readBallot')
+    -- and the time it runs out ('Haskoin.Store.Fleet.readBallot')
     votes :: !ByteString,
     -- | bytes in a block
     size :: !Int
@@ -183,8 +180,9 @@ poolWithdraw conn keys tsize t ts =
     <$> W.writeAll conn (poolNames keys.prefix) tsize t W.noChange {W.withdraw = ts}
 
 -- | Move the tip to a block and bring the pool there, in one step: the
--- commit of a move of the tip. Given the tip that the caller saw, the block, which must be the keeper's own
--- newest, and what the blocks in between did.
+-- commit of a move of the tip. Given the tip that the caller saw, the
+-- block, which must be the keeper's own newest, and what the blocks in
+-- between did.
 --
 -- What the blocks take out of the pool is written first, ahead of the
 -- readers, in native transactions of Redis that a reader does not see
@@ -251,8 +249,8 @@ fleetCommitTelling tell conn keys tsize clock t seen target known path = do
 -- goes through.
 --
 -- The length of the way is the same for every store, so none would ever
--- say what the blocks did, and the tip would stay where it is for good, waiting for a store that
--- knew the way. Emptying the pool costs the
+-- say what the blocks did, and the tip would stay where it is for good,
+-- waiting for a store that knew the way. Emptying the pool costs the
 -- transactions that were in it until the stores fill it again: the
 -- count of 'fleetRestarts' goes up, so that the keeper reads the mempool
 -- of its node again.
@@ -301,8 +299,9 @@ fleetShortfall conn keys =
 
 -- | How many times the pool was emptied, by 'fleetRestart' or by a keeper
 -- that did not have the old tip. A store that sees another number
--- than at its last turn fills the pool again: the emptied pool is shared, so every store sees the same count
--- and any of them that can read a mempool helps.
+-- than at its last turn fills the pool again: the emptied pool is shared,
+-- so every store sees the same count and any of them that can read a
+-- mempool helps.
 fleetRestarts :: Connection -> FleetKeys -> IO Integer
 fleetRestarts conn keys =
   maybe 0 (maybe 0 fst . C.readInteger) <$> run conn (R.get (keys.prefix <> "fleet:restarts"))

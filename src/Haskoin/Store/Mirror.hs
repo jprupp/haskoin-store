@@ -72,10 +72,11 @@
 --   subscription, a lost message, a block taken back by the store, or a
 --   loss of the pool, the mirror reads the node's mempool, takes out of
 --   the store what the node lacks, and wants what the store lacks. So it
---   does after the first message of a subscription, unless a reading that comes after it is owed already,
---   since no counter shows what was lost before that message
---   (@firstHeard@). The node is the only memory of the mempool: what it
---   lost in a crash, the store's pool loses too, at the next reading.
+--   does after the first message of a subscription, unless a reading that
+--   comes after it is owed already, since no counter shows what was lost
+--   before that message (@firstHeard@). The node is the only memory of the
+--   mempool: what it lost in a crash, the store's pool loses too, at the
+--   next reading.
 --
 -- * __A sweep at each block of Bitcoin Cash Node__ (@sweep@ of @Owed@).
 --   That node says nothing of what leaves its mempool, so each block that
@@ -89,8 +90,8 @@
 --   and owes a whole reading.
 --
 -- * __One request of a kind at a time.__ One reading, one fetch. What
---   comes meanwhile waits in the machine, and goes in
---   the next request of its kind, so that a busy node gets larger requests
+--   comes meanwhile waits in the machine, and goes in the next request of
+--   its kind, so that a busy node gets larger requests
 --   and never more of them: batching without a timer.
 --
 -- * __Ids only, each list ended by an event.__ The machine sees the
@@ -108,7 +109,7 @@
 --
 -- * __The store may be behind the node.__ The node's mempool and the
 --   store's pool are only comparable at the same tip, and the store takes
---   a block a moment after the node. Two things follow, each handled
+--   a block a moment after the node. Three things follow, each handled
 --   where it happens, with no wait for a block:
 --
 --     * a reading may not list what the node confirmed in a block that

@@ -26,8 +26,8 @@
 -- = A decision of any size
 --
 -- A move of the tip over a full block asks tens of thousands of questions
--- and writes hundreds of thousands of words. Redis takes 1,048,576
--- arguments in a command and closes the connection of one with more, so
+-- and writes hundreds of thousands of words. Redis takes at most 1,048,576
+-- arguments in a command, so
 -- questions and writes go a thousand to an argument, each argument a
 -- list in MessagePack that the script unpacks when it comes to it
 -- (@packed@). The writes are sent without those that a later delete
@@ -45,12 +45,6 @@ module Haskoin.Store.Fleet.Atomic.Redis
     Planned (..),
     plan,
     carry,
-
-    -- * How questions, answers and writes are put
-    asked,
-    command,
-    Told (..),
-    told,
   )
 where
 
@@ -100,14 +94,8 @@ transact :: Connection -> Int -> (forall m. (Monad m) => Atomic m a) -> IO (Mayb
 transact conn tries = transactTelling conn tries (\_ -> return ())
 
 -- | 'transact', telling of each try what it cost and how it ended, as
--- an t'Attempt'.
---
--- A decision that is refused says nothing of why, and one that is refused
--- time after time has a cause: a move of the tip was refused for hours on
--- a server, and which of its sixty thousand answers had changed had to be
--- guessed. And a decision that is slow says nothing of where its time
--- goes: the same move took ten seconds on that server, of which Redis had
--- less than one.
+-- an t'Attempt': which answer had changed if it was refused, and where
+-- the time went if it was slow.
 transactTelling ::
   Connection ->
   Int ->
@@ -240,10 +228,9 @@ carry conn planned
 -- | Ask the script questions: the clock of Redis and the answers, each as
 -- the script writes it.
 --
--- The questions go as a few arguments, a thousand to each ('packed'). As
--- an argument each, with their words, the move of the tip over one block
--- of Bitcoin came to 1,008,352 arguments, and Redis closes the connection
--- of a command with more than 1,048,576.
+-- The questions go as a few arguments, a thousand to each ('packed'): as
+-- an argument each, a large block would come near the limit of arguments
+-- of a command of Redis.
 reading :: Connection -> [Query] -> IO (Integer, [ByteString])
 reading conn qs =
   run conn (evalScript atomicScript [] ("read" : map packed (pieces 1000 asking))) >>= \case
@@ -258,9 +245,8 @@ reading conn qs =
 -- the first answer that is another now.
 --
 -- They go a thousand to an argument, the answers first, and the script
--- unpacks one argument at a time: unpacked all at once, the two million
--- words of a large block were more than a Redis of the tests had memory
--- for. The writes are those that are not undone by a later one ('tidy'),
+-- unpacks one argument at a time, so that it never holds all the words of
+-- a large block at once. The writes are those that are not undone by a later one ('tidy'),
 -- as few commands as say them ('commands').
 applying :: Connection -> [(Query, ByteString)] -> Map.Map Key Area -> [Op] -> IO (Maybe Int)
 applying conn guards areas writes =

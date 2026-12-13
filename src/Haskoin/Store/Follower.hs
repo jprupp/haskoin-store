@@ -7,9 +7,9 @@
 -- Portability : POSIX
 --
 -- The block store of a store that follows a node, by its RPC and its
--- ZeroMQ sockets ("Haskoin.Store.Start"): it takes the blocks of the node's best chain into the
--- database, and takes back those that the node left, when an event says
--- that the node may have moved.
+-- ZeroMQ sockets ("Haskoin.Store.Start"): it takes the blocks of the
+-- node's best chain into the database, and takes back those that the node
+-- left, when an event says that the node may have moved.
 --
 -- = What wakes it
 --
@@ -46,14 +46,13 @@
 -- it reads each block where the node wrote it ("Haskoin.Store.Node.Shared"),
 -- and the import records its places, block and undo record, in the same
 -- batch ('Haskoin.Store.Logic.importBlockAt'): nothing is copied, and
--- nothing is written to the node's files. Before each walk
--- it updates its watch of the node's files, and at the first walk, after
--- each new session of the link, after the node started again, and when
--- the update found an answer that no longer holds, it checks the place
--- recorded of each block of its chain that may be above the first file
--- that is not left for good (@checkChain@): a block that
--- moved is read at its new place and its places are mended, logged as a
--- warning; a block that the node no longer has is taken back by the walk;
+-- nothing is written to the node's files. Before each walk it updates its
+-- watch of the node's files, and at the first walk, after each new
+-- session of the link, after the node started again, and when the update
+-- found an answer that no longer holds, it checks the place recorded of
+-- each block of its chain that may be above the first file that is not
+-- left for good (@checkChain@): a block that moved is read at its new
+-- place and its places are mended, logged as a warning; a block that the node no longer has is taken back by the walk;
 -- a block that the node has and its files do not stops the store.
 --
 -- A block is not validated: the node is its judge. A block taken back is
@@ -98,8 +97,7 @@
 -- A node that cannot be followed is not walked at all until the next
 -- session of the link finds it right ('followerAccept'). A problem of the
 -- walk is looked at again at the first event after the node or its files
--- changed, or a new session of the link ('walkDue'), and
--- clears when the node is right again: a walk that would see the same
+-- changed, or a new session of the link ('walkDue'), and clears when the node is right again: a walk that would see the same
 -- would only do the same work again.
 module Haskoin.Store.Follower
   ( FollowerConfig (..),
@@ -779,9 +777,9 @@ followerWalkedFrom self = readTVar self.walkedFrom
 -- from the end of each session of the link ('followerUnlinkedSTM') until
 -- the walk after the next session has checked. A node that started again
 -- may hold the store's blocks at other places, and the store does not
--- follow it until it knows; it no longer says that it does while its
--- mirror has already read the new mempool and the walk has not yet begun
--- the check.
+-- follow it until it knows, and @\/health@ does not say that it does
+-- while its mirror has already read the new mempool and the walk has not
+-- yet begun the check.
 followerChecking :: Follower -> STM (Maybe (Int, Int))
 followerChecking self = do
   running <- readTVar self.checking

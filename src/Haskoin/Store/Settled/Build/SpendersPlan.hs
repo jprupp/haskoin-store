@@ -17,9 +17,8 @@
 -- Step 2 chose the ranges of heights before it had read a block, from
 -- an estimate of the counts ("Haskoin.Store.Settled.Build.ScanPlan"), and for
 -- the memory that the build had then. Step 3 can run with another
--- budget, and the true counts differ from the estimate: on mainnet, the
--- files of the 284 ranges hold from 156 to 446 MB of spend records. So
--- step 3 does not plan again. It takes the ranges as they are, with
+-- budget, and the true counts differ from the estimate. So step 3 does
+-- not plan again. It takes the ranges as they are, with
 -- their true counts, and decides only how many of them it works on at
 -- once.
 --

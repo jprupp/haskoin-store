@@ -6,10 +6,10 @@
 --
 -- ARGV[1] is what to do. Everything else comes as lists, a thousand
 -- items to an argument, each argument one string in MessagePack: Redis
--- closes the connection of a command with more than 1,048,576 arguments,
--- and the move of the tip over one block has that many words. An argument
--- is unpacked when its turn comes and let go after it, so that the script
--- never holds more than a thousand items unpacked.
+-- takes at most 1,048,576 arguments in a command, and the move of the tip
+-- over one block has about that many words. An argument is unpacked when
+-- its turn comes and let go after it, so that the script never holds more
+-- than a thousand items unpacked.
 --
 -- 'read': lists of questions. Returns the clock of Redis in milliseconds,
 -- as a string, and then the answer to each question.
@@ -37,9 +37,9 @@
 -- A write is the words of one command, the same with two words in front
 -- of it, or two words, '!WIPE' and an index.
 --
--- The index of an area. A decision that empties the pool has to delete keys
--- that it does not know, one for each address or transaction, and KEYS would walk every key of the
--- server for them, with every client of that Redis waiting: the server may
+-- The index of an area. A decision that empties a set of keys has to delete
+-- keys that it does not know, one for each address or transaction, and KEYS
+-- would walk every key of the server for them, with every client of that Redis waiting: the server may
 -- be one that other programs use. So each area has an index, a set in a
 -- key of its own that no key of the model of Redis has, of the names of
 -- the keys of the area that exist. A command to a key of an area comes

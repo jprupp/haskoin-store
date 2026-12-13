@@ -49,9 +49,8 @@
 --
 -- 'records': transactions, of the pool or not. For each: its record or
 -- '', and nothing of what spends it: for a put, which needs only the
--- outputs of the parents that it spends from. A parent of four hundred
--- outputs, each spent in the pool, made 'bodies' read four hundred
--- members of pool:spent for each put that named it.
+-- outputs of the parents that it spends from; 'bodies' would read the
+-- members of pool:spent for every output of each parent.
 --
 -- 'living': transactions. For each, '1' if the pool has it, or ''.
 --

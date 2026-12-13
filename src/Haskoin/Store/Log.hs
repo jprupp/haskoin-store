@@ -9,13 +9,11 @@
 -- Logging to standard error. A t'Logger' is a plain value carried in the
 -- configuration records of the store, so code that logs only needs 'IO'.
 --
--- = Why a plain value
+-- = A plain value
 --
--- A logging monad transformer would force every function that logs into
--- that monad, and polymorphic loops in such a monad leak memory when GHC
--- does not specialise them. A record of three fields avoids both, and a
--- test or a program that logs elsewhere gives its own @push@ function
--- (the tests keep the lines in memory, the benchmarks drop them).
+-- Every function that logs stays in 'IO'. A test or a program that logs
+-- elsewhere gives its own @push@ function (the tests keep the lines in
+-- memory, the benchmarks drop them).
 --
 -- The lines look like @[Info#BlockStore] message@.
 --
@@ -26,8 +24,8 @@
 -- Podman runs, line by line, and gives each a priority: that of the unit
 -- (@info@) when the line has no mark, and for the container, @err@ for
 -- everything on standard error. Without marks, @journalctl -p warning@
--- shows every line of the store, and a real error stands among them. The convention
--- of @sd-daemon@ marks a line with its priority, @\<6\>@ for information,
+-- shows every line of the store, and a real error stands among them. The
+-- convention of @sd-daemon@ marks a line with its priority, @\<6\>@ for information,
 -- which both strip and use (the unit's @SyslogLevelPrefix@, on by
 -- default; Podman's @conmon@, with the journal as its log driver). The
 -- store writes it when it runs where the journal reads its output

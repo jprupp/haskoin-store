@@ -46,7 +46,6 @@ module Haskoin.Store.Database.Reader
     DatabaseReader (..),
     DataMetrics (..),
     Derived (..),
-    DerivedCache,
     derivedAddrs,
     createDataMetrics,
     withLayeredReader,
@@ -224,11 +223,9 @@ createDataMetrics s = do
 --
 -- Opening a database this way adds the column families of the layout to
 -- it. RocksDB only opens a database when given all its column families, so
--- a store that does not know them can no longer open the database
--- afterwards: not one older than database
--- version 23, which does not know the empty one and could not read the
--- merge records of the balances and the spenders. That is the point of no
--- return of an upgrade.
+-- a store that does not know them cannot open the database afterwards:
+-- not one older than database version 23, which does not know the empty
+-- one and could not read the merge records of the balances.
 withLayeredReader ::
   Network ->
   Word32 ->
@@ -246,9 +243,8 @@ withLayeredReader = withReader layeredFamilyConfig (\_ -> return ())
 --
 -- The store opens its database with 'withLayeredReader'. This is for the
 -- tests and the benchmarks, which open one with the column families of
--- 'layeredFamilyConfig' changed: without the one that older versions do
--- not have, as such a version left a database, or with RocksDB kept from
--- compacting. The families must be those of 'columnFamilyConfig' or of
+-- 'layeredFamilyConfig' changed: without the empty one, or with RocksDB
+-- kept from compacting. The families must be those of 'columnFamilyConfig' or of
 -- 'layeredFamilyConfig' in their order, since the column families are
 -- found by their place ('balanceCF' and the others).
 withReader ::
@@ -491,20 +487,13 @@ columnFamilyConfig cached =
 -- the layout has a column family that those versions do not know of,
 -- 'mergeGuardFamily', with nothing in it. They fail to open the database,
 -- with an error that names it, and leave the database as it was.
---
--- Its name is not the one that 2.2.0 knows: a store of database version
--- 23 or 24 would otherwise open the database, create the two column
--- families of the old mempool again, and leave a database that this
--- store does not open, since it has families that it does not know of.
--- Under the new name the database stays closed to them.
 layeredFamilyConfig :: Bool -> [(String, Config)]
 layeredFamilyConfig cached =
   columnFamilyConfig cached
     <> [(mergeGuardFamily, def)]
     <> tokenFamilyConfig cached
 
--- | The column families of the tokens of Bitcoin Cash, since database
--- version 24 (@docs\/cashtokens.md@): token balances by address and by
+-- | The column families of the tokens of Bitcoin Cash (@docs\/cashtokens.md@): token balances by address and by
 -- category, with a merge operator of the format of the balances, since their
 -- values are five numbers too, whose amount received stops at 2^64 - 1
 -- ('tokenOperator'); and the transactions and the unspent outputs of each
@@ -531,7 +520,7 @@ tokenFamilyConfig cached =
     scanned p = (c p) {bloomFilter = False}
 
 -- | The name of the column family that has nothing in it, and is there so
--- that an older store, such as one of 2.2.0, cannot open the database:
+-- that an older store cannot open the database:
 -- see 'layeredFamilyConfig'. The name is what the error of such a store
 -- says is missing.
 mergeGuardFamily :: String

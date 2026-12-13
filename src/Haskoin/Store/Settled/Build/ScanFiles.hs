@@ -149,7 +149,6 @@ txIdsFile folders = scanFolder folders </> "txids.dat"
 totalsFile :: ScanFolders -> FilePath
 totalsFile folders = scanFolder folders </> "totals.dat"
 
-
 -- | The undo record that step 2 chose for a block of a doubt
 -- ('Haskoin.Store.NodeFiles.ChainMap.Doubt'), which is not always the one
 -- that the map of the chain gives the block.
@@ -158,8 +157,7 @@ totalsFile folders = scanFolder folders </> "totals.dat"
 -- block, and only a scan of the block can
 -- ("Haskoin.Store.Settled.Build.Doubt"). The table of blocks of the index
 -- names the undo record of each block, and step 3 writes it from the
--- map, so step 2 leaves it what it found. Rejected: a second scan of
--- these blocks by step 3, which would be the code of step 2 again.
+-- map, so step 2 leaves it what it found.
 data SettledUndo = SettledUndo
   { -- | the height of the block
     height :: !BlockHeight,

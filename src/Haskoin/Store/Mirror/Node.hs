@@ -111,7 +111,7 @@ data NodeTx = NodeTx
 -- client of haskoin-core opens one for each request). A part is two
 -- batches, one after the other: @getmempoolentry ID@ of each of its ids,
 -- then @getrawtransaction ID@, the bytes alone, of each that the first
--- found. For the mirror this is still one fetch: the worker sends nothing
+-- found. For the mirror this is one fetch: the worker sends nothing
 -- else to the node until the whole answer is back
 -- ("Haskoin.Store.Mirror.Run").
 --
@@ -121,10 +121,10 @@ data NodeTx = NodeTx
 -- from its disk, under its main lock (@GetTransaction@ of
 -- @src\/validation.cpp@). A block announces each of its transactions on
 -- @hashtx@, so the mirror fetches each of them after every block, and a
--- batch of both calls paid a read of the block for each, which this fetch
--- avoids by asking the bytes of none of them. @getmempoolentry@ looks in the mempool alone, in both nodes, and
--- answers -5 for the rest, so the bytes are asked only of what the
--- mempool has. A block that the node connects
+-- batch of both calls would cost a read of the block for each. This fetch
+-- asks the bytes of none of them: @getmempoolentry@ looks in the mempool
+-- alone, in both nodes, and answers -5 for the rest, so the bytes are
+-- asked only of what the mempool has. A block that the node connects
 -- between the two batches of a part still costs a read for each of its
 -- transactions that the first batch found: a window of milliseconds.
 -- Bitcoin Core looks in its mempool, then in @-txindex@ if it keeps one,

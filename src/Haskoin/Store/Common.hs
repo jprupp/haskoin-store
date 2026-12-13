@@ -175,8 +175,10 @@ instance Default Limits where
 
 -- | The queries that the web server answers with, as plain functions in
 -- 'IO'. "Haskoin.Store.Database.Query.Pooled" gives them for the chain
--- with the fleet's pool on top ('Haskoin.Store.Database.Query.Pooled.pooledRead');
--- the fleet's member puts the balances of xpubs, read once, in front of some of them ('Haskoin.Store.Fleet.Member.fleetQuery').
+-- with the fleet's pool on top
+-- ('Haskoin.Store.Database.Query.Pooled.pooledRead'); the fleet's member
+-- puts the balances of xpubs, read once, in front of some of them
+-- ('Haskoin.Store.Fleet.Member.fleetQuery').
 --
 -- A record of functions rather than a class: a class needs a monad to pick
 -- its instance, and the store has no monads of its own to pick it with, only
@@ -348,9 +350,8 @@ xPubDerivable key = mapM_ chain [idx 0, idx 1]
 -- = Bitcoin Cash: the type is ignored
 --
 -- A network without SegWit has no SegWit address, nested, native or
--- Taproot, so on it every type derives the legacy addresses: the parameter
--- @derive@ is
--- taken and does nothing there.
+-- Taproot, so on it every type derives the legacy addresses: the type
+-- given does nothing there.
 --
 -- Only a Taproot key can lack an address ('DeriveAddr'). The nested form
 -- has one on every network with SegWit, the only networks on which
@@ -523,8 +524,8 @@ byIds r size b fetch = zip (map snd (pageSpans size b.count)) (map (>>= fetch) (
 -- shares up to its fork, has a coinbase whose id is the id of the
 -- coinbase of another (BIP 30): blocks 91,722 and 91,880, and 91,812 and
 -- 91,842. The database keeps one transaction of such an id, of the later
--- block; a block read whole has its own. So the queries of the transactions of these four blocks read
--- them by key, as for every block before, and answer as before.
+-- block; a block read whole has its own. So the queries of the
+-- transactions of these four blocks read them by key.
 sharesCoinbaseId :: Network -> BlockHeight -> Bool
 sharesCoinbaseId net height = net.name `elem` ["btc", "bch"] && height `elem` [91722, 91812, 91842, 91880]
 
@@ -655,9 +656,8 @@ sortTxs = sortTxsWith txHash id
 -- get the hash and the transaction of each. The order is the one that
 -- 'sortTxs' gives the same transactions.
 --
--- It is for a caller that has the hashes already. A hash is two rounds of
--- SHA-256 over the whole transaction, and working out those of a block
--- again here cost more than the sort itself.
+-- It is for a caller that has the hashes already: a hash is two rounds of
+-- SHA-256 over the whole transaction, dearer than the sort itself.
 sortTxsWith :: forall a. (a -> TxHash) -> (a -> Tx) -> [a] -> [(Word32, a)]
 sortTxsWith hashOf txOf xs = ts
   where

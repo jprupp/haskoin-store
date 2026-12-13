@@ -171,7 +171,7 @@ addressRoute (AddressKinds kinds) (CompactAddress bytes) = unsafePerformIO $
     c_addressRoute out kinds
 
 -- | A block to scan with its undo record. All of it comes from the map of
--- the chain: 'Haskoin.Store.Settled.Scan.Plan.blockJob' makes one.
+-- the chain ('Haskoin.Store.Settled.Scan.Plan.fileJobs').
 data BlockJob = BlockJob
   { -- | where the block is in the bytes of the block file, and the count
     -- of its transactions

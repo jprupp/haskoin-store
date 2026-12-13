@@ -21,12 +21,8 @@
 -- top. A search by time then finds a block that the request can read, and
 -- the same block on every store of the fleet.
 --
--- Nothing but a reader makes a chain view. A chain view of the store's
--- own, from its node's best header and its current database, would run
--- ahead of the fleet tip at every block: a search would find a block that
--- the request's view does not have (a 404 for @\/block\/time@ of now, an
--- empty list of the blocks of a day), or a block of the other branch
--- during a reorganisation.
+-- Nothing but a reader makes a chain view: one made from the store's own
+-- best header would run ahead of the fleet tip.
 module Haskoin.Store.ChainView
   ( ChainView (..),
     ChainHeader (..),

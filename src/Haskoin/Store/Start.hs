@@ -33,7 +33,6 @@ module Haskoin.Store.Start
     Started (..),
     withStart,
     StoreLocked (..),
-    Search (..),
   )
 where
 

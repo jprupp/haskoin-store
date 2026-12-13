@@ -46,7 +46,7 @@
 -- = What the nodes do after an unclean stop
 --
 -- Seen with both nodes in the tests (Bitcoin Core 32.1 and Bitcoin Cash
--- Node 29.2.0, killed with @SIGKILL@; the test is now on Bitcoin Core, in
+-- Node 29.2.0, killed with @SIGKILL@; the test is in
 -- @Haskoin.Store.SharedNodeSpec@, which crosses files), and read in
 -- their sources (@FindNextBlockPos@ and @LoadBlockIndexDB@ of
 -- @node\/blockstorage.cpp@; @FindBlockPos@ of Bitcoin Cash Node):

@@ -19,8 +19,8 @@
 -- records of 68 bytes by their first 56 (the route and the compact
 -- address, then the height and the position of the transaction). A bucket holds
 -- from tens to hundreds of MB. A sort of Haskell values would allocate a
--- value for each record, and @qsort@ of the C library is 5 to 9 times
--- slower than the kernel on these keys.
+-- value for each record, and @qsort@ of the C library is slower than the
+-- kernel on these keys.
 --
 -- == The contract
 --
@@ -38,14 +38,14 @@
 --
 -- The kernel is a radix sort from the first bits of the key where the
 -- records differ: in place while a group is large, and out of place with
--- a spare of a few MiB once it fits (@spareSize@). Its time grows with
+-- a spare of 1 MiB at most once it fits (@spareSize@). Its time grows with
 -- the count of records times the size of the key, whatever the keys: it
--- is never quadratic. The C header says why, and what it rejected.
+-- is never quadratic. The C header says why.
 --
 -- == The foreign call
 --
--- The call is @safe@. A sort of 170 MB takes about 0.4 seconds, and an
--- @unsafe@ call keeps its capability for all that time: with one sort on
+-- The call is @safe@. A sort of a bucket takes a fraction of a second,
+-- and an @unsafe@ call keeps its capability for all that time: with one sort on
 -- each core, every thread of the program would wait at each collection of
 -- the garbage collector for the longest sort to end. A @safe@ call gives
 -- the capability back first, for about a tenth of a microsecond more.
@@ -125,8 +125,7 @@ sortRecords layout records =
 --
 -- The call takes a spare of @spareSize@ bytes of the C heap for its
 -- time, and the kernel sorts a group of records that fits in it out of
--- place, which is faster than in place (@cbits\/haskoin_store_sort.c@
--- has the measures). The spare is at most half of the array, so a
+-- place, which is faster than in place. The spare is at most half of the array, so a
 -- caller that counts its memory and keeps room as large as half of what
 -- it sorts, as the address records of step 4, holds no more at once.
 sortBuffer :: Layout -> Ptr Word8 -> Int -> IO (Either SortError ())

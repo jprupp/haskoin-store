@@ -165,8 +165,7 @@ data Vote
 -- stores would outvote a keeper that reorganised first, and hand the
 -- keeping back and forth as their nodes went over. Only a chain of equal
 -- or more work is a real disagreement, which no node resolves by itself:
--- two blocks at one height, or a keeper on the weaker branch. No clock
--- and no position of the fleet tip enter the rule.
+-- two blocks at one height, or a keeper on the weaker branch.
 vote :: Held -> Bool -> Held -> Vote
 vote next onMain best
   | onMain = Agrees
@@ -191,11 +190,10 @@ close at best = toInteger at.height - toInteger best.height < toInteger closeBlo
 -- brings in a moment, and a store two blocks below it lacks the tip's
 -- block and more. Such a store is better unwell at
 -- once, its requests sent elsewhere, than well and holding them. The same
--- figure serves the keeping too, rather than a rule of its own, since a
--- change of keeper costs a repair of the pool, not a wipe. A burst of two
--- blocks that a node hears a few seconds late makes its store unwell for
--- those seconds, and the keeper step down if it is the keeper's
--- (@docs\/one-fleet.md@, "Close to the keeper's block").
+-- figure serves the keeping too. A burst of two blocks that a node hears
+-- a few seconds late makes its store unwell for those seconds, and the
+-- keeper step down if it is the keeper's (@docs\/one-fleet.md@, "Close to
+-- the keeper's block").
 closeBlocks :: Word32
 closeBlocks = 2
 
@@ -275,10 +273,9 @@ data StepDown
 -- it would ('Haskoin.Store.Fleet.Pool.Decide.hold'), and a store takes
 -- the keeping, when nobody keeps, only when it would not: the same rule
 -- on both sides, so that the keeping never changes while nothing changes.
--- The owner's rule: "Only if most of the fleet breaks off to a different
--- head that doesn't build on top of the keeper's chain, or all of the
--- members move significantly ahead of the keeper, does the keeper lose
--- its place."
+-- The keeper loses its place only if most of the fleet breaks off to a
+-- head that does not build on the keeper's chain, or all of the members
+-- move well ahead of it.
 --
 -- * __Outnumbered__: more live stores in conflict with the block than
 --   agreeing with it, the keeper counting as agreeing. A tie keeps the
@@ -288,20 +285,17 @@ data StepDown
 -- * __Outpaced__: every other live store's newest block is past the block
 --   by two blocks or more (not 'close'), with at least as much work,
 --   whether on the keeper's chain or on another. A store a block ahead is
---   not enough. A fleet of one never steps down. The owner said "all of
---   the members move significantly ahead of the keeper", not on the
---   keeper's chain: so a keeper whose node rightly refuses a heavier chain
---   that every other node took steps down too. The store leaves validity
---   to its node, and a fleet follows what all its other nodes follow.
+--   not enough. A fleet of one never steps down. The chain need not be the
+--   keeper's: a keeper whose node refuses a heavier chain that every
+--   other node took steps down too. The store leaves validity to its
+--   node, and a fleet follows what all its other nodes follow.
 --
 -- Each store's vote on the block is the one it cast on it, if it voted on
 -- this very block; otherwise it is the 'vote' that the store would cast,
 -- read from what it said: whether the block is among its recent blocks,
 -- which are of its main chain, and where its newest block stands. Without
--- that reading, a store would take the keeping on votes cast on another
--- block, and give it up as soon as the stores voted on its own: during a
--- reorganisation, the keeping would go round the fleet for as long as the
--- nodes disagree. A store so far past the block that its recent blocks no
+-- that reading, the keeping would go round the fleet during a
+-- reorganisation, for as long as the nodes disagree. A store so far past the block that its recent blocks no
 -- longer reach it is read as in conflict, and outpaces the block anyway.
 --
 -- When the stores are split three ways, as two, two and one, every store
@@ -422,8 +416,8 @@ nextStep step keeps = case step of
 -- vote on it, and whether the store is 'close' to it. Given whether the
 -- store keeps, its newest block, and the next block, where it stands, and
 -- whether it is on the store's main chain. The keeper agrees with its own
--- block, whatever its store has imported: the owner's rule is that the
--- keeper counts as agreeing, and a keeper that its own block made unwell,
+-- block, whatever its store has imported: the keeper
+-- counts as agreeing, and a keeper that its own block made unwell,
 -- as when its store walks back over a reorganisation, would leave the
 -- fleet with nobody well to answer.
 castBallot :: Bool -> Held -> (b, Held, Bool) -> (b, Vote, Bool)
@@ -437,18 +431,14 @@ castBallot keeps mine (block, next, onMain)
 -- 'farthest' blocks behind it, whatever lag is allowed of it
 -- (@laggingBlocks@ of "Haskoin.Store.Web.Config"). Until the store has
 -- heard that block it cannot tell how far behind it is, and the check of
--- its blocks measures it against its own best block, and passes. A store
--- that started far behind its node and took a turn then could take the
--- keeping of the pool and, with an empty Redis, set the fleet tip at its
--- old best block, too far below for its catch-up to follow
--- ('Haskoin.Store.Fleet.Member.TooFar'): the shared mempool would start
--- again.
+-- its blocks measures it against its own best block, and passes.
 --
 -- The lag allowed is the operator's threshold for traffic: a store within
 -- it answers requests, and @\/health@ passes. The turns have a bound of
--- their own, the distance at which the fleet starts its pool again: a
--- store that took a turn further behind than that, with nobody else at
--- the tip, would set the tip where a move to the head is a restart.
+-- their own, the distance at which the fleet starts its pool again
+-- ('Haskoin.Store.Fleet.Member.TooFar'): a store that took a turn further
+-- behind than that, with nobody else at the tip, would set the tip where
+-- a move to the head is a restart.
 memberWell ::
   -- | how many blocks the store is behind its node's best block,
   -- negative when ahead; 'Nothing' until it has heard that block since

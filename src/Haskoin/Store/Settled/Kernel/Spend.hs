@@ -26,12 +26,11 @@
 -- == Why it is in C
 --
 -- A loop in Haskell over the same memory, with the same table, waits for
--- the memory at each step: the index and the join were three quarters of
--- the time of the tasks of the step. The kernel works on 16 records at a
+-- the memory at each step. The kernel works on 16 records at a
 -- time and asks for the memory of all of them before it uses it, which
 -- Haskell has no good way to say. With many tasks the memory of the
 -- machine is the limit, not the loop. The C header has the layout of the
--- table, and what it rejected.
+-- table.
 --
 -- == The design
 --

@@ -60,10 +60,9 @@
 --
 -- A mainnet node has a million blocks, and the map is the first thing a
 -- program builds from its files, on a machine that may have 8 GB of
--- memory. haskoin-indexer measured a value on the heap for each block, in
--- maps by hash, at 3.3 GB and 19 seconds of linking for 913,000 blocks:
--- the garbage collector copies such values at each major collection, and
--- needs their size twice.
+-- memory. A value on the heap for each block, in maps by hash, takes
+-- gigabytes and seconds of linking: the garbage collector copies such
+-- values at each major collection, and needs their size twice.
 --
 -- So a tree has no value for a block. A block is a /row/: its rank among
 -- the blocks of the files, by place, from 0. What the tree knows of the

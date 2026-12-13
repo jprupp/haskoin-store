@@ -8,8 +8,8 @@
 --
 -- The half of the wiring of a store that stays whatever the store takes
 -- its blocks from: the RocksDB database, with the places of its blocks in
--- the node's files, the watch on its write stalls, and the store as a member of its
--- fleet in Redis, with the events that the fleet tells the clients.
+-- the node's files, the watch on its write stalls, and the store as a
+-- member of its fleet in Redis, with the events that the fleet tells the clients.
 --
 -- "Haskoin.Store.Manager" starts these around the other half,
 -- "Haskoin.Store.Manager.Node", which follows the node. Nothing here knows
@@ -69,10 +69,10 @@ import System.Random (randomIO)
 -- | What every key of the fleet in Redis starts with. The number is that of
 -- the way the fleet keeps its state: stores that keep it in another way
 -- have another, and so are a fleet of their own on the same Redis, where
--- sharing keys would have each misread what the other wrote. It is 3 since
--- the rules of the shared mempool are decided in Haskell
+-- sharing keys would have each misread what the other wrote. The rules of
+-- the shared mempool are decided in Haskell
 -- ("Haskoin.Store.Fleet.Pool.Decide"), which keeps what a transaction does
--- at addresses in a form that the script before it does not read.
+-- at addresses in the form that the number 3 stands for.
 cachePrefix :: Network -> ByteString
 cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 

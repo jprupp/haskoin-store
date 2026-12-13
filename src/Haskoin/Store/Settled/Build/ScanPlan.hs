@@ -61,12 +61,6 @@
 -- count of the scans, a file is read only when a scan has ended, which
 -- is the plan of a machine with little memory.
 --
--- The alternative is more scans than processors, each with its file
--- and its buffers and no file read ahead. A file read ahead gives what a
--- scan more gives (measured on 150 block files of mainnet), and costs its
--- two files only, where a scan more also has the arrays of the scanner
--- and a buffer for each bucket.
---
 -- == What the plan cannot do
 --
 -- The buckets of addresses hold about the same count of addresses, and
@@ -174,11 +168,7 @@ data Estimate = Estimate
 --
 -- Mainnet at height 978,165 has 3.58 billion inputs and 4.04 billion
 -- outputs in 787 GB of blocks: 4,550 and 5,130 for each million bytes.
--- Its block files of 2026 have 4,470 to 4,820 inputs and 5,320 to 6,580
--- outputs for each million bytes, so the ratio of the whole chain rises
--- by about one part in a hundred each year, and three quarters of
--- their outputs have an address. See the head of the module for what a
--- wrong estimate costs.
+-- See the head of the module for what a wrong estimate costs.
 estimateRecords :: ChainSize -> Estimate
 estimateRecords size = Estimate {outputs, spends, addresses = outputs}
   where
@@ -260,11 +250,10 @@ bucketFiles plan = plan.idBuckets + VU.length plan.heightRanges
 -- the tasks of a later step, one for each processor, end at about the
 -- same time. The bucket files of the scan, those of the transactions and
 -- of the ranges, are open all at once, as those of the addresses are in
--- the spread, so their count is
--- then cut down to what the process may open, less 4 files for each
--- processor and 64 for the rest of the program. The files that are scanned and read at once
--- and the buffers then come from the memory: see the head of the
--- module.
+-- the spread, so their count is then cut down to what the process may
+-- open, less 4 files for each processor and 64 for the rest of the
+-- program. The files that are scanned and read at once and the buffers
+-- then come from the memory: see the head of the module.
 planScan :: Machine -> ChainSize -> VU.Vector Int -> Plan
 planScan machine size firstTxs =
   Plan
@@ -307,7 +296,6 @@ planScan machine size firstTxs =
         [] -> (1, 1)
     spare = machine.memory - needs scanners filesInMemory + scanners * files * smallestBuffer
 
-
 -- | The open files that the program keeps for its other work, with this
 -- many processors: those of the database, the logs and the sockets. The
 -- plan leaves them out of what a step may open, and a store that follows
@@ -335,9 +323,7 @@ fixedMemory size = 56 * size.blocks + collectorMemory
 -- | What the collector of the runtime holds during step 2 beside the
 -- map, in bytes: 256 MiB. The large arrays of the step are memory of the
 -- C heap, which the collector does not manage, and the rest is small
--- values that wait for a collection. Measured on the whole of mainnet,
--- the collector held at most 150 MB more during the step than after the
--- map, with 4 processors or with 24.
+-- values that wait for a collection.
 collectorMemory :: Int
 collectorMemory = 256 * 1024 * 1024
 

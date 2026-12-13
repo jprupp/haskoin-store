@@ -665,8 +665,7 @@ instance KeyValue LeftForGoodKey Word32
 -- store cannot change it without building its database again
 -- (@docs\/shared-files.md@).
 --
--- The first byte of the value is 1: a 0 marked block files of the store's
--- own, which no version that was released wrote and this one refuses.
+-- The first byte of the value is 1.
 data BlockMode
   = SharedFilesMode !FilePath !FilePath
   deriving stock (Show, Eq, Generic)

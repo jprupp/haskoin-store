@@ -8,8 +8,8 @@
 --
 -- The half of the wiring of a store that takes its blocks and its
 -- transactions from the node that it follows, as "Haskoin.Store.Start"
--- gives it in a t'FollowNode': the link to the node ("Haskoin.Store.Node.Link"), the
--- follower that takes the node's best chain into the database
+-- gives it in a t'FollowNode': the link to the node
+-- ("Haskoin.Store.Node.Link"), the follower that takes the node's best chain into the database
 -- ("Haskoin.Store.Follower"), the watch of the node's block files when the
 -- store shares them ("Haskoin.Store.Manager.Files"), and the mirror of the
 -- node's mempool in the pool ("Haskoin.Store.Mirror.Run"). No peer, no
@@ -47,7 +47,7 @@ import Data.List.NonEmpty qualified as NE
 import Data.Maybe (isJust)
 import Data.Text qualified as T
 import Database.Redis qualified as Redis
-import Haskoin (Network (..), TxHash, headerHash)
+import Haskoin (Network (..), headerHash)
 import Haskoin.Store.BlockStore.Import (ImporterConfig (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (StoreEvent)
@@ -197,9 +197,10 @@ nodeMode cfg = case cfg.follow of
                 refuse ("The store cannot ask its node where it publishes over ZeroMQ: " <> describeDiscovery e)
       go
 
--- | Follow a node: the watch of its files, the member of the fleet, the follower, the mirror of the node's mempool
--- and the link, in that order ("Haskoin.Store.Follower",
--- "Haskoin.Store.Manager.Files", "Haskoin.Store.Mirror.Run").
+-- | Follow a node: the watch of its files, the member of the fleet, the
+-- follower, the mirror of the node's mempool and the link, in that order
+-- ("Haskoin.Store.Follower", "Haskoin.Store.Manager.Files",
+-- "Haskoin.Store.Mirror.Run").
 --
 -- The link keeps a session up for as long as it can
 -- ('Haskoin.Store.Node.Link.keepLinked'). In a session, the node is
@@ -225,7 +226,6 @@ withStoreNode cfg lc files redis db pub action = do
   lk <- newNodeLink lc
   -- the node's files, watched from the start
   shared <- startShared cfg.net files db
-  -- nothing is judged: the node is the judge of what it takes
   member <- storeMember cfg lk redis db
   withFollower (followerCfg lk member shared) $ \follower -> relocating follower shared $
     withMirror bounds lk member (followerSynced follower) $ \mirror ->
@@ -317,7 +317,8 @@ withStoreNode cfg lc files redis db pub action = do
           HeardSequence evs ->
             when (any blockEvent evs) (atomically (followerWakeSTM follower))
         forM_ mirror (`runnerHeard` h)
-    confirmedIn = confirmedIn' db
+    -- whether a transaction is in a block of the store's chain
+    confirmedIn h = maybe False confirmed <$> Q.getTxRef db h
     blockEvent = \case
       BlockConnected _ -> True
       BlockDisconnected _ -> True
@@ -331,10 +332,6 @@ withStoreNode cfg lc files redis db pub action = do
       known <- readTVarIO follower.nodeBest
       unless (fmap (headerHash . (.header)) known == Just info.bestBlockHash) $
         atomically (followerWakeSTM follower)
-
--- | Whether a transaction is in a block of the store's chain.
-confirmedIn' :: DatabaseReader -> TxHash -> IO Bool
-confirmedIn' db h = maybe False confirmed <$> Q.getTxRef db h
 
 -- | Whether any of the elements does.
 anyM :: (a -> IO Bool) -> [a] -> IO Bool
@@ -356,10 +353,10 @@ anyM f = \case
 -- store's chain is not a stop: its progress goes into @checking@
 -- ('followerChecking'), and so does a check that is due, from the end of
 -- a session of the link until the walk after the next has checked, so
--- that @following@ is false and haskoin-core's
--- 'Haskoin.Store.Data.nodeCheck' says it in the words of a step of the start. The rule of the keeper's
--- next block that makes a member of a fleet unwell fails the check of the
--- fleet instead ("Haskoin.Store.Web.Health").
+-- that @following@ is false and 'Haskoin.Store.Data.nodeCheck' says it in
+-- the words of a step of the start. The rule of the keeper's next block
+-- that makes a member of a fleet unwell fails the check of the fleet
+-- instead ("Haskoin.Store.Web.Health").
 followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
 followHealth lk mirror follower =
   HealthReads

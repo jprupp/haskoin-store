@@ -10,8 +10,8 @@
 -- mempool of a fleet: who keeps it (the tenure: 'hold', 'release',
 -- 'fenced'), what the keeper says of its mirror and of its next block
 -- ('say', 'propose'), what the pool took back after a reorganisation
--- or a restart ('sayRestored', t'Shortfall'), the double-spend proofs ('prove'), the
--- move of the tip with the pool ('advance').
+-- or a restart ('sayRestored', t'Shortfall'), the double-spend proofs
+-- ('prove'), the move of the tip with the pool ('advance').
 --
 -- = What is not here
 --
@@ -26,9 +26,7 @@
 -- A decision is made in Haskell from what Redis says, and carried out
 -- only if Redis still says the same, by a script that decides nothing
 -- ("Haskoin.Store.Fleet.Atomic"): the rules are written once, and tested
--- state by state against a Redis that runs the script. One Lua script
--- that held the rules was rejected: a script that fails after its first
--- write leaves the pool half changed.
+-- state by state against a Redis that runs the script.
 module Haskoin.Store.Fleet.Pool.Decide
   ( Keys (..),
     poolKeys,
@@ -199,12 +197,7 @@ emit k kind what = xadd k.events 10000 [("k", kind), ("h", what)]
 -- the tip's block holds its requests until it has it
 -- ('Haskoin.Store.Fleet.Member.memberAwaitTip'), and a keeper that lacks
 -- it can still move the tip, over a way that it does not know
--- ('Haskoin.Store.Fleet.Member.wayBetween'). A rule that refused such a
--- report, and with it the keeping, was rejected: in a fleet of three, a keeper
--- on the old branch of a reorganisation that its node never leaves is
--- outnumbered, and the two stores on the new branch, refused, could never
--- take the keeping, so nothing moved again (the checker of @docs\/keeper.md@
--- found it). A ballot is kept as the time it runs out, a colon, and what
+-- ('Haskoin.Store.Fleet.Member.wayBetween'). A ballot is kept as the time it runs out, a colon, and what
 -- the store gave; a store that gives none has its old one taken away.
 -- Leases and ballots that ran out are forgotten, and so are the recent
 -- blocks of a store that has neither.
@@ -269,10 +262,8 @@ data Turned = Turned
 -- whether its main chain has it.
 --
 -- One step and not four, because each of the four reads what the others
--- write, and every order of them with the steps of other stores in
--- between was a race: a store took the keeping after another keeper had
--- moved the tip past what its report said, and a ballot
--- was cast on a block that had changed. In one step, the keeping is taken
+-- write, and the steps of other stores could come between them. In one
+-- step, the keeping is taken
 -- on the tip of the moment, the keeper's block is said in the step that
 -- gives it the keeping, and the ballot is on the next block of the moment.
 -- The machine of the keeping and its checker are in @docs\/keeper.md@.
@@ -612,9 +603,9 @@ keeperBlock k keeper given bsize = do
 -- The tip moves only to the keeper's own newest block: the first of its
 -- last report, while its lease runs (@docs\/one-fleet.md@). A store that
 -- has not imported the block by then holds its requests until it has
--- ('Haskoin.Store.Fleet.Member.memberAwaitTip'). It says 'Raced' when the tip is not the one that the
--- keeper saw, when the keeper's lease ran out, and when the block is not its
--- newest; and it has changed nothing then.
+-- ('Haskoin.Store.Fleet.Member.memberAwaitTip'). It says 'Raced' when the
+-- tip is not the one that the keeper saw, when the keeper's lease ran out,
+-- and when the block is not its newest; and it has changed nothing then.
 --
 -- With one store alone moving the tip, two moves never race. 'Raced' is
 -- what a keeper sees when its view of the tip is stale, or when its own

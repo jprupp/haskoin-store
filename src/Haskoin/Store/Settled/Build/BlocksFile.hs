@@ -30,8 +30,7 @@
 -- earlier: the counts of the outputs are known when step 2 is complete.
 -- And step 3 is the first step that needs it: the number of an output
 -- is the number of the first output of its block, plus its position in
--- the block. Step 2 could write it at its end, from the same two
--- sources. It does not, so that the file belongs to one step whole.
+-- the block.
 --
 -- == The undo record of a block of a doubt
 --

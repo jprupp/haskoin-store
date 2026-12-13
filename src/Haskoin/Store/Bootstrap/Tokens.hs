@@ -16,7 +16,7 @@
 --
 -- The routes of the tokens already read these four indexes, and the tip
 -- layer goes on writing them block after block: a bootstrap that fills
--- them gives the routes their answer today, and the import of the next
+-- them gives the routes their answer, and the import of the next
 -- block finds what it adds to. And they are small: the tokens are a few
 -- million outputs, where the addresses are billions, so they need neither
 -- the buckets nor the kernels in C of the settled files.

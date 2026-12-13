@@ -21,7 +21,7 @@
 -- = What is done instead
 --
 -- A key has its kind in its type, t'K', given once, where the key is
--- named: in the record of the keys of the pool or of the cache. Each
+-- named: in the record of the keys of the pool. Each
 -- question and each write here takes keys of one kind, so that a write of
 -- another kind to a key does not compile. A key that holds a number, or a
 -- hash that holds numbers, is a kind of its own ('Number', 'Counts'): it
@@ -33,25 +33,21 @@
 --
 -- = Areas
 --
--- A key may be in an area ('inArea'): a set of
--- keys that 'wipe' deletes all at once, without a walk over the keys of
--- the server ("Haskoin.Store.Fleet.Atomic", t'Area'). The area of a key is
--- said where the key is named, and
--- every write of this module to the key carries it, so that a decision
--- cannot write a key of an area without its area. 'wipe' takes an area and
--- nothing else, and there is one, so a decision cannot wipe what is not
--- one. The pool has no area: its keys are a few, of fixed names, which an
--- emptying deletes one by one
--- ('Haskoin.Store.Fleet.Pool.Decide.advance'). The name of a key of an area is made from the start of its area, so
--- that it cannot be outside it.
+-- A key may be in an area ('inArea'): a set of keys that 'wipe' deletes
+-- all at once, without a walk over the keys of the server
+-- ("Haskoin.Store.Fleet.Atomic", t'Area'). The area of a key is said where
+-- the key is named, and every write of this module to the key carries it,
+-- so that a decision cannot write a key of an area without its area.
+-- 'wipe' takes an area and nothing else, so a decision cannot wipe what is
+-- not one. The name of a key of an area is made from the start of its
+-- area, so that it cannot be outside it. The pool has no area: its keys
+-- are a few, of fixed names, which an emptying deletes one by one
+-- ('Haskoin.Store.Fleet.Pool.Decide.advance').
 --
 -- = What it does not do
 --
 -- It does not know what a key holds in Redis: two records that name the
--- same key with two kinds would compile. So a key is named once. The pool
--- and the cache write some of the same keys, the version of the entries
--- and the lists of an entry among them, and the cache takes those from
--- the record of the pool.
+-- same key with two kinds would compile. So a key is named once.
 module Haskoin.Store.Fleet.Atomic.Keys
   ( -- * Keys
     Kind (..),
@@ -64,8 +60,6 @@ module Haskoin.Store.Fleet.Atomic.Keys
     -- * Decisions
     Atomic,
     clock,
-    Query,
-    Score,
 
     -- * Any key
     del,
@@ -84,7 +78,6 @@ module Haskoin.Store.Fleet.Atomic.Keys
     -- * A hash
     hget,
     hgetall,
-    hkeys,
     hset,
     hdel,
 
@@ -109,8 +102,6 @@ import Haskoin.Store.Fleet.Atomic
   ( Area,
     Atomic,
     Op (..),
-    Query (..),
-    Score,
     areaPrefix,
     clock,
     write,
@@ -206,10 +197,6 @@ hget (K k _) = A.hget k
 -- | @HGETALL@.
 hgetall :: (Monad m) => K 'Hash -> Atomic m (Map ByteString ByteString)
 hgetall (K k _) = A.hgetall k
-
--- | @HKEYS@.
-hkeys :: (Monad m) => K 'Hash -> Atomic m (Set ByteString)
-hkeys (K k _) = A.hkeys k
 
 -- | @HSET@.
 hset :: (Monad m) => K 'Hash -> ByteString -> ByteString -> Atomic m ()

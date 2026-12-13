@@ -23,9 +23,7 @@
 -- a place, a header and a count of transactions. As a list of
 -- t'BlockRecord', each block is several values on the heap, about 200
 -- bytes that the garbage collector copies at each major collection, so the
--- program needs twice that or more: haskoin-indexer measured 1.0 GB after
--- the walks of a node of 913,000 blocks, half of it lost between small
--- buffers.
+-- program needs twice that or more.
 --
 -- = The design
 --

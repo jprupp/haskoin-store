@@ -22,8 +22,7 @@
 -- it looks a million hashes up. A 'Data.Map.Map' or a
 -- 'Data.HashMap.Strict.HashMap' of the hashes takes about 110 bytes for
 -- each on the heap, which the garbage collector copies at each major
--- collection; haskoin-indexer measured its build at most of the 19 seconds
--- that the linking of a mainnet chain took.
+-- collection, which makes the build slow.
 --
 -- = The design
 --

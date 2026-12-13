@@ -42,7 +42,7 @@
 -- = Folds kept once for each change
 --
 -- A fold of an address or a category with thousands of postings, as an
--- exchange's, takes about 20 ms: each posting is read, with the life of
+-- exchange's, is slow to work out: each posting is read, with the life of
 -- its transaction. But what the pool has there changes only when a
 -- transaction that touches it is born or dies. A batch that readers see at
 -- once writes the version at which that last happened, in the same step
@@ -54,9 +54,7 @@
 -- others of the same tip read it there ('memoAbove'). A memo is right for
 -- as long as its versions are those of a reader, and is never used after:
 -- nothing has to take it back. It is the one key of the pool that the
--- readers write. Marking the deaths of a move would read back the records
--- of every transaction of a block, bodies included; a fold for each block
--- costs nothing to speak of.
+-- readers write.
 module Haskoin.Store.Fleet.Pool.Layout
   ( -- * Keys
     Names (..),
@@ -452,9 +450,8 @@ categoryPostings tx =
 
 -- | The bytes of something short, such as a posting or a member of
 -- @pool:spent@: in one piece of 256 bytes, taken whole when it fits.
--- 'runPut' starts every piece with 4 kB and copies it into one that fits:
--- the import of 100,000 transactions on the bench of the pool allocated
--- 9.5 GB that way, and 7.0 GB this way, in the same time.
+-- 'runPut' starts every piece with 4 kB and copies it into one that fits,
+-- which allocates more.
 small :: Put -> ByteString
 small = BL.toStrict . BB.toLazyByteStringWith (BB.untrimmedStrategy 256 BB.smallChunkSize) BL.empty . execPut
 

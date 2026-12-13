@@ -16,14 +16,14 @@
 -- The coins step of a bootstrap ("Haskoin.Store.Bootstrap.Coins") walks
 -- every transaction of the chain, 1.5 billion on a main network, to find
 -- the one in ten that has an unspent output, and needs the id of that
--- one. The kernel tests the bits of a transaction and steps over it, and hashes the ids
--- of those it keeps together: eight at once on a processor without the
+-- one. The kernel tests the bits of a transaction and steps over it, and
+-- hashes the ids of those it keeps together: eight at once on a processor without the
 -- SHA instructions.
 --
 -- == What it gives
 --
 -- 'unspentOutputs' gives the unspent outputs of a block as one byte
--- string of records of 'recordSize' bytes, and 'outputAt' reads one. The
+-- string of records of 56 bytes, and 'outputAt' reads one. The
 -- kernel decides nothing about an output: whether it is a coin, its
 -- digest and its hash are the caller's.
 --
@@ -34,7 +34,6 @@ module Haskoin.Store.Settled.Kernel.Coins
   ( UnspentOutput (..),
     CoinsRefusal (..),
     unspentOutputs,
-    recordSize,
     recordCount,
     outputAt,
   )

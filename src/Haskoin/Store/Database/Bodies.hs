@@ -29,8 +29,7 @@
 --    block file, and the coins that it spends one more in the undo file.
 --
 -- That is a few reads of the database and two of the files, of a few
--- hundred bytes each, where the record of the transaction was one read of
--- the database. A block read whole is two reads of the files
+-- hundred bytes each. A block read whole is two reads of the files
 -- ('blockTxData').
 --
 -- = Never other bytes

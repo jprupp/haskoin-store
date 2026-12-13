@@ -13,10 +13,9 @@
 -- 'txIdChunk' ids ("Haskoin.Store.Database.Types", t'Haskoin.Store.Database.Types.BlockTxsKey').
 --
 -- Most reads of a block want its height, its header or its time, and a
--- block of 20,000 transactions has 640 KB of ids. Since version 32 of the
--- database the row of a block is a hundred bytes or so whatever the size
--- of the block, and an answer that lists the ids of a block reads them a
--- page at a time.
+-- block of 20,000 transactions has 640 KB of ids. The row of a block is a
+-- hundred bytes or so whatever the size of the block, and an answer that
+-- lists the ids of a block reads them a page at a time.
 module Haskoin.Store.BlockHead
   ( BlockHead (..),
     headOf,

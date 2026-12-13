@@ -12,13 +12,10 @@
 --
 -- = Why in C
 --
--- A bootstrap of Bitcoin writes about 12 billion rows: 6.5 billion of
--- @addr-tx@, 3.8 billion of @spender@, 1.3 billion of @tx@, 1.1 billion
--- of @balance@. Written one by one through the binding's @sstPut@, each
--- costs a foreign call and two pinned strings: the coins, 160 million
--- rows, went in at 2.3 million a second on four cores, which for these
--- rows would be an hour and a half. The C writer makes each row where its
--- record is, and Haskell works once for each file.
+-- A bootstrap of Bitcoin writes billions of rows. Written one by one
+-- through the binding's @sstPut@, each costs a foreign call and two pinned
+-- strings, which at that count takes hours. The C writer makes each row
+-- where its record is, and Haskell works once for each file.
 --
 -- = The contract
 --

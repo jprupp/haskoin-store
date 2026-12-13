@@ -9,8 +9,8 @@
 -- What goes to the shared mempool in Redis and comes back from it, as the
 -- stores of a fleet agree on it: transactions with what they do at
 -- addresses and to tokens, what blocks did to the pool, and what became of
--- a move of the tip, and what the keeper says of its mirror. In a module of its own
--- so that the decisions ("Haskoin.Store.Fleet.Pool.Decide") and what
+-- a move of the tip, and what the keeper says of its mirror. In a module
+-- of its own so that the decisions ("Haskoin.Store.Fleet.Pool.Decide") and what
 -- carries them out ("Haskoin.Store.Fleet.Redis") share it.
 module Haskoin.Store.Fleet.Pool.Types
   ( Moved (..),

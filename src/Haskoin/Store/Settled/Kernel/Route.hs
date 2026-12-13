@@ -37,12 +37,7 @@
 -- which names its bucket: the records of the scanner start so
 -- ("Haskoin.Store.Settled.Scan.BuildRecord"). A t'Selector' says how: by
 -- ranges of the same width, for the start of a hash, or by a table, for
--- the height of a block. The C header says why, and what it rejected.
---
--- One core routes 190 to 350 million records of 28 bytes a second, 5 to 9
--- GB, to 64 to 4,096 buckets with buffers of 16 to 256 kB (an Intel Core
--- Ultra 9 275HX, GCC 15 at @-O2@): the 11 billion records of the chain
--- take under a minute of one core.
+-- the height of a block. The C header says why.
 --
 -- == The foreign call
 --

@@ -14,8 +14,8 @@
 -- = Why it is simple
 --
 -- A layer is what a scan of the key finds in the chain at a block
--- ('Haskoin.Store.Common.scanXPubBals' over the balances of the database as it was at that
--- block): the addresses of each chain of the key (external and change) up
+-- ('Haskoin.Store.Common.scanXPubBals' over the balances of the database as
+-- it was at that block): the addresses of each chain of the key (external and change) up
 -- to the gap, and the balance of each. It is a function of the key, the
 -- gaps and the block, and of nothing else. So:
 --
@@ -66,8 +66,8 @@
 -- database with the pool on top gives, address for address.
 --
 -- A layer of a block that is too far back, or of another chain, still has
--- the addresses of the key, which cost ten times more to derive than their
--- balances cost to read: the store reads the balances again and derives
+-- the addresses of the key, which cost more to derive than their balances
+-- cost to read: the store reads the balances again and derives
 -- nothing.
 --
 -- = What the cache keeps
