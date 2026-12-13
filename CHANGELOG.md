@@ -81,7 +81,8 @@ Three words used below:
   `--max-peers`, `--peer-timeout`, `--block-stall`, `--block-ping`,
   `--max-peer-life`, `--block-window`, `--mempool-timeout`,
   `--mempool-wait`; and `--node-zmq` (`NODE_ZMQ`): the store asks the node.
-- **Gone, now constants at their old defaults** (README, "Configuration"):
+- **Gone, now constants at their old defaults**
+  ([docs/configuration.md](docs/configuration.md)):
   `--write-buffer-mb`, `--max-wal-mb`, `--background-jobs`,
   `--max-open-files`, `--no-bloom`, `--bloom`, `--xpub-gap-init`,
   `--statsd`, `--statsd-prefix`, `--statsd-no-events`,
@@ -93,6 +94,9 @@ Three words used below:
   `--health-check-interval`.
 - **Gone with the xpub indexer:** `--xpub-workers`, `--xpub-queue`,
   `--xpub-horizon`, `--xpub-wait`, `--redis-max-xpub-mb`.
+- **Gone with exact wallet counts:** `--accurate-ntx` and
+  `--accurate-filtered-ntx` (`ACCURATE_NTX`, `ACCURATE_FILTERED_NTX`); see
+  `n_tx` below.
 - **Changed:** `--node-rpc` names the node to follow (it was an extra peer).
   `--net` defaults to the node's network (it was `bch`). `--redis-url`
   defaults to the Redis on port 6379 of the machine. Metrics go to StatsD
@@ -100,9 +104,8 @@ Three words used below:
   `haskoin_store.<network>`. `--block-timeout`, when not given, follows the
   chain: 4 hours on Bitcoin, 8 on Bitcoin Cash, 90 minutes once Bitcoin Cash
   has one-minute blocks ([docs/block-gaps.md](docs/block-gaps.md)).
-- **New:** `--node-blocks`, `--replace-old-database`, `--accurate-ntx`,
-  `--accurate-filtered-ntx` (below), and, for a Bitcoin Cash regtest,
-  `--upgrade2027-activation-time`.
+- **New:** `--node-blocks`, `--replace-old-database`, and, for a Bitcoin
+  Cash regtest, `--upgrade2027-activation-time`.
 
 ### HTTP API: for clients
 
@@ -110,7 +113,7 @@ Three words used below:
   then `checks`, a list of checks that each have `type`, `ok`, `degraded`,
   `text` and `data`. Only a failing check makes the answer 503. `peers`,
   `warnings` and the `redis` check are gone. A client ignores the types and
-  fields it does not know (README, "Monitoring").
+  fields it does not know ([docs/monitoring.md](docs/monitoring.md)).
 - **`GET /peers` is gone**; `connected` in `info` of
   `/blockchain/multiaddr` is always 0.
 - **No more 410.** A transaction that left the mempool unconfirmed is 404,
@@ -121,8 +124,7 @@ Three words used below:
 - **`n_tx` and `n_tx_filtered` in `wallet` of `/blockchain/multiaddr` count
   the transactions of the answer**, not of the wallet: page until a page
   comes back short. `n_tx` of an xpub's entry is the sum of its addresses'
-  counts. `--accurate-ntx` and `--accurate-filtered-ntx` give the exact
-  counts, at the cost of reading the wallet's whole history on each request.
+  counts. There is no option for exact counts of the wallet any more.
 - **The time of an unconfirmed transaction** is when the node took it, the
   same on every store that follows that node.
 - **Bounded requests**: more than 5,000 items in one list is 400; an
@@ -215,19 +217,14 @@ names (README, "Using it from Haskell").
 - **The xpub indexer**: its queue, workers, locks and per-xpub history in
   Redis, the module `Haskoin.Store.Alarm`, and its metrics
   (`fleet.indexer.*`, the cache's build and eviction metrics).
-- **The pods of the layout before 3.0.0**: the rootless Podman of `haskoin-store`
-  that a pre-release installed. `containers/pod/install --system` no longer
-  refuses a machine that has it, and `uninstall --system` no longer removes it
-  (`old_layout`, `refuse_old_layout`, `remove_old_layout`); the section of
-  docs/containers.md and the step of `scripts/pod-test` that tested it go too.
-  Remove such a pod with the uninstaller of the pre-release.
+- **Support for the pod of a 3.0.0 pre-release** (the rootless Podman of
+  the user `haskoin-store`): the installer no longer refuses a machine that
+  has it, and the uninstaller no longer removes it. Remove it with the
+  pre-release's uninstaller.
 - **The conversion of older databases.**
 - **The Dockerfile** and the hand-written `swagger.yaml`.
-- **`--accurate-ntx` and `--accurate-filtered-ntx`** (`ACCURATE_NTX`,
-  `ACCURATE_FILTERED_NTX`), and the benchmark `ntx-count`: `n_tx` and
-  `n_tx_filtered` of the Blockchain.info endpoints stay what they are
-  without the switches (the transactions of the answer; for an xpub or an
-  address, the sum of its addresses' counts). Library: `distinctTxCount`,
+- **`--accurate-ntx` and `--accurate-filtered-ntx`** (Options, above).
+  Library: `distinctTxCount`,
   `xPubDistinctTxCount`, `filteredTxCount`, `getAddressesTxCount` (of
   `StoreRead` and the database), and the fields `accurateNtx` and
   `accurateFilteredNtx` of `WebConfig` are gone.
