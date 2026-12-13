@@ -762,7 +762,7 @@ validateLimit wl full limitM = pageLimit most wl.defItemCount ((.get) <$> limitM
       | full = wl.maxFullItemCount
       | otherwise = wl.maxItemCount
 
--- | The blocks at a height. A height that a 'BlockHeight' cannot hold has
+-- | The blocks at a height. A height that a block height cannot hold has
 -- no block, as any height above the tip: a plain 'fromIntegral' would
 -- keep the low bits, and answer for block 0 at @4294967296@.
 blocksAtHeight :: StoreRead -> Natural -> IO [H.BlockHash]
