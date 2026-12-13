@@ -112,7 +112,6 @@ main = do
             addTiming t 50
           when (every 2) (incrementCounter web.serverErrors 1)
           when (every 4) (incrementCounter web.clientErrors 1)
-          when (every 1) (incrementCounter web.reruns 1)
           when (every 4) (incrementCounter web.refused 1)
           -- web.cap.sojourn: ten a second, every one sent, going 1 to 100
           when (every 10) $ do

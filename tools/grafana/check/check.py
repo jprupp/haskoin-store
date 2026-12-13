@@ -45,7 +45,7 @@ EXPECTED = [
     ("Requests", "Response time by kind, percentile $pct", "A", "address_balance", 96),
     ("Requests", "Mean response time by kind", "A", "address_balance", 50.5),
     ("Requests", "Mean response time by kind", "A", "xpub_balances", 50),
-    ("Requests", "Errors and reruns", "B", None, 4),
+    ("Requests", "Errors", "B", None, 4),
     ("Requests", "Event stream clients", "A", None, 3),
     ("One kind of request: $route", "Requests", "A", None, 100),
     ("One kind of request: $route", "Response time", "A", None, 50.5),

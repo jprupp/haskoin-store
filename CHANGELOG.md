@@ -217,6 +217,8 @@ names (README, "Using it from Haskell").
   (`fleet.indexer.*`, the cache's build and eviction metrics).
 - **The conversion of older databases.**
 - **The Dockerfile** and the hand-written `swagger.yaml`.
+- **The StatsD metric `web.reruns`**, which nothing counted any more, and
+  its panel line in the Grafana dashboard (the panel is now "Errors").
 - **Unused library code**: the key-area machinery of `Fleet.Atomic` and its
   helpers, `ReadTimes`, `retrieveManyBytesCF`, `pageStart`, `maxOpenFiles`,
   `poolTx`, `margin`, `Failure` (`FailedBlock.failure` is a `ScanError`) and

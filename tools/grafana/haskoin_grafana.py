@@ -291,12 +291,10 @@ def build():
                 "times over their count, so that every request counts once.", "ms",
                 query(mean(kinds, kind="timing"), "$measurement"), legend="table",
                 transformations=[renamed(kind_name)]), 12, 9)
-    b.add(graph("Errors and reruns", "Requests that failed, a second: server errors (web.server_errors) and client "
-                "errors (web.client_errors). Reruns (web.reruns) are requests answered again because a cached xpub "
-                "that they read changed meanwhile." + SCALED, "reqps",
+    b.add(graph("Errors", "Requests that failed, a second: server errors (web.server_errors) and client "
+                "errors (web.client_errors)." + SCALED, "reqps",
                 query(rate(counter("web_server_errors")), "Server errors"),
-                query(rate(counter("web_client_errors")), "Client errors"),
-                query(rate(counter("web_reruns")), "Reruns")), 12, 8)
+                query(rate(counter("web_client_errors")), "Client errors")), 12, 8)
     b.add(graph("Event stream clients", "Clients connected to the stream of events (web.events_connected). The "
                 "store sends each connection as +1 and each end as -1, and Telegraf adds them up: a datagram "
                 "lost, or a store started again while clients were connected, leaves this off until Telegraf "

@@ -796,8 +796,8 @@
       },
       "interval": "10s",
       "type": "timeseries",
-      "title": "Errors and reruns",
-      "description": "Requests that failed, a second: server errors (web.server_errors) and client errors (web.client_errors). Reruns (web.reruns) are requests answered again because a cached xpub that they read changed meanwhile. The store sends one in ten of these samples, and Telegraf counts each of them ten times: a close estimate, not an exact count.",
+      "title": "Errors",
+      "description": "Requests that failed, a second: server errors (web.server_errors) and client errors (web.client_errors). The store sends one in ten of these samples, and Telegraf counts each of them ten times: a close estimate, not an exact count.",
       "fieldConfig": {
         "defaults": {
           "unit": "reqps",
@@ -855,18 +855,6 @@
           "rawQuery": true,
           "query": "SELECT sum(\"value\") * 1000 / $__interval_ms FROM \"${prefix}_web_client_errors\" WHERE \"host\" =~ /^$host$/ AND $timeFilter AND time < now() - 20s GROUP BY time($__interval) fill(0)",
           "alias": "Client errors",
-          "resultFormat": "time_series",
-          "hide": false
-        },
-        {
-          "refId": "C",
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "rawQuery": true,
-          "query": "SELECT sum(\"value\") * 1000 / $__interval_ms FROM \"${prefix}_web_reruns\" WHERE \"host\" =~ /^$host$/ AND $timeFilter AND time < now() - 20s GROUP BY time($__interval) fill(0)",
-          "alias": "Reruns",
           "resultFormat": "time_series",
           "hide": false
         }

@@ -355,9 +355,6 @@ data WebMetrics = WebMetrics
     -- Errors
     serverErrors :: StatCounter,
     clientErrors :: StatCounter,
-    -- | requests answered again because the fleet tip moved meanwhile
-    -- (@web.reruns@)
-    reruns :: StatCounter,
     -- Admission
     refused :: StatCounter,
     running :: !StatGauge,
@@ -442,7 +439,6 @@ createMetrics s = do
   -- Errors
   serverErrors <- c "server_errors"
   clientErrors <- c "client_errors"
-  reruns <- c "reruns"
   refused <- newStatCounter s "web.requests_refused" 1
   running <- g "requests_running"
   waiting <- g "requests_waiting"
