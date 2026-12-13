@@ -102,7 +102,7 @@ benchStore folder cfg action = do
               atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
               forM_ member (`noteBest` h)
               publish (StoreBestBlock h) pub
-        withStoreFleet member . withFleetEvents cfg pub member $ \events ->
+        withStoreFleet member . withFleetEvents pub member $ \events ->
           action
             Store
               { db,

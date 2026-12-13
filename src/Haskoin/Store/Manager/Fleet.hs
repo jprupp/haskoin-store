@@ -134,13 +134,12 @@ withStoreFleet (Just member) action =
 -- of the fleet, which a thread reads from Redis for as long as the action
 -- runs. Without a fleet, in tests, those that the follower publishes.
 withFleetEvents ::
-  StoreConfig ->
   Publisher StoreEvent ->
   Maybe Member ->
   (Publisher StoreEvent -> IO a) ->
   IO a
-withFleetEvents _ pub Nothing action = action pub
-withFleetEvents _ _ (Just member) action =
+withFleetEvents pub Nothing action = action pub
+withFleetEvents _ (Just member) action =
   withPublisher $ \shared ->
     withAsync (memberEvents member False (tell shared)) $ \a -> link a >> action shared
   where

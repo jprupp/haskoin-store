@@ -111,7 +111,7 @@ withStore cfg action = do
       withPublisher $ \pub ->
         withStoreNode cfg lc files redis db pub $ \started ->
           withStoreFleet started.member $
-            withFleetEvents cfg pub started.member $ \events ->
+            withFleetEvents pub started.member $ \events ->
               action $
                 Store
                   { db = db,
