@@ -28,8 +28,8 @@ is not a way to install it.
 3. `nix build .#checks.x86_64-linux.tests` runs the whole suite inside
    Nix's sandbox, and `nix run .#test` on the machine, the nodes and
    Valkey as plain processes in both ("Running the tests");
-   `haskell-dev test --nix` and `haskell-dev docs --nix` are the loop of
-   work with Nix instead of Stack ("haskell-dev with Nix").
+   `nix develop -c cabal test` and `haskell-dev test --nix` are the loop
+   of work with Nix instead of Stack ("haskell-dev with Nix").
 4. `haskoin-store-static` is the store as one file, linked statically
    with musl ("The static build").
 5. `scripts/check-nix-pins` checks that the flake and `stack.yaml` pin
@@ -85,10 +85,9 @@ a supported way to install: the pod and the builds of the README are.
 | `nixosModules.haskoin-store` (`default`) | The store, its node and Valkey as services of NixOS, from the units of `nix/native.nix` ([nixos.md](nixos.md)) |
 | `nixosModules.haskoin-store-pod` (`pod`) | The pod as a NixOS module: the images above, built by `nixos-rebuild`, and the installer's units ([nixos.md](nixos.md), "The pod, as an option") |
 | `apps.haskoin-store` (`default`) | `nix run .#haskoin-store -- --help` |
-| `packages.release-tests` (`tests`), `apps.test` | The test program, built and not run, and `nix run .#test`, which runs the whole suite on the machine ("Running the tests") |
+| `apps.test` | `nix run .#test`, which runs the whole suite on the machine ("Running the tests") |
 | `checks.tests` | The whole suite, run inside Nix's sandbox ("Running the tests") |
-| `packages.dev-tests` | The test program at `-O0`, the fastest to build, for `haskell-dev test --nix` ("haskell-dev with Nix") |
-| `packages.docs` | The Haddock pages of the library and what Haddock printed, for `haskell-dev docs --nix` |
+| `devShells.default` | GHC with the dependencies of the store and its tests, `cabal-install`, `hpack`, and the three programs of the tests ("haskell-dev with Nix") |
 
 Both nodes name their programs `bitcoind` and `bitcoin-cli`, and the
 flake keeps those names. Its package of Bitcoin Cash Node renamed them
@@ -177,7 +176,7 @@ as under `haskell-dev test` with Stack; with only some set, they stop at
 once, saying which are missing. The app sets all three to the programs
 of this flake, so the machine needs only Nix with flakes on
 ([nixos.org/download](https://nixos.org/download/)). `nix develop` sets
-them too, for a Stack run of the tests on plain processes. One test
+them too, for a Cabal or Stack run of the tests on plain processes. One test
 needs Podman itself (`Haskoin.Store.Node.LocateSpec`) and is pending
 without it.
 
@@ -189,11 +188,10 @@ files that only the user can read, never on a command line.
 
 What it builds (`nix/tests.nix`):
 
-- `packages.release-tests` (once `packages.tests`, a name kept): the
-  store's package built again with its test suite compiled and not run,
+- The test program: the store's package built again with its test suite compiled and not run,
   from the same package set and flags as the shipped store (`-O2` and
   the specialisation flags), with no documentation and no profiling
-  libraries (`nix/haskell-dev.nix`). Its source is what the store
+  libraries. Its source is what the store
   compiles and the Haskell modules of `test/`, so that a change of a test
   builds the test program again and never the shipped store. It keeps
   the test program and the store's program in `libexec/` in the layout
@@ -266,26 +264,30 @@ collector.
 
 ### haskell-dev with Nix
 
-`haskell-dev` (jprupp/tools) builds with Nix instead of Stack when given
-`--nix`, or with `builder = "nix"` in `haskell-dev.toml`. It then builds
-three outputs of the flake, which `nix/haskell-dev.nix` makes from the
-store's package, the same in each package of the project:
+`nix develop` opens a shell with GHC and the dependencies of the store and
+of its tests, from the flake's own package set (the one of the shipped
+store, so a machine that trusts the binary cache compiles only the
+store), `cabal-install`, `hpack`, and `HASKOIN_TEST_BITCOIND`,
+`HASKOIN_TEST_BCHN` and `HASKOIN_TEST_VALKEY` set to the programs of
+the tests ("Running the tests"). Cabal there downloads nothing: its
+configuration (`CABAL_CONFIG`) has no Hackage, only a folder of the
+Nix store with the source of `hspec-discover`, which Cabal builds
+itself, and `allow-newer`, since the tests use nixpkgs' hspec and
+QuickCheck, below the bounds of `package.yaml`. So
 
-| Output | What it is | Used by |
-| --- | --- | --- |
-| `dev-tests` | The test program and the store's program, the store compiled at `-O0` against the libraries of the shipped store | `haskell-dev build`, `haskell-dev test` |
-| `release-tests` | The test program of `nix run .#test`, at the release's `-O2` | `haskell-dev test --release` |
-| `docs` | The Haddock pages of the library, what Haddock printed, and the modules of every package of the build | `haskell-dev docs` |
+    nix develop -c cabal test
+    nix develop -c cabal test --test-options='--match "/Haskoin.Store.Wire/"'
 
-`haskell-dev` builds them with `nix build .#OUTPUT --out-link
-.haskell-dev/OUTPUT` and runs the test program from that link in the
-root of the checkout, in several processes, as under Stack; `docs`
-checks the pages there. Since the libraries are those of the shipped
-store, the binary cache of a release serves them all ("The binary
-cache"): a machine that trusts it compiles the store and nothing else.
-As with `nix run .#test`, Nix sees only what git tracks (`haskell-dev`
-stops on a Haskell source that git does not know), and builds the whole
-package again after any change.
+builds and runs the specs on plain processes, compiling only what
+changed.
+
+`haskell-dev` (jprupp/tools) does the same when given `--nix`, or with
+`builder = "nix"` in `haskell-dev.toml`: its build, test and docs
+commands are those of Cabal, run through `nix develop --command` in
+build folders of their own (`dist-haskell-dev-nix`), the tests in
+several processes as under Stack; `docs` checks the pages. As with
+`nix run .#test`, Nix sees only what git tracks (`haskell-dev` stops on
+a Haskell source that git does not know: `git add -N` it).
 
 Measured on 11 December 2026 on the owner's workstation (12 cores, 24
 threads), on the same commit, each library already in the Nix store or
@@ -375,8 +377,8 @@ cache from a flake only from a user that it trusts, and asks first:
 Otherwise Nix prints "ignoring untrusted flake configuration setting"
 and builds without the cache: the build is the same, only longer.
 
-A release's cache holds the libraries of `dev-tests`, `release-tests`
-and `docs` too (`scripts/publish-nix-cache`, step 2): the inputs of
+A release's cache holds the libraries of the test program and of the
+development shell too (`scripts/publish-nix-cache`, step 2): the inputs of
 their derivations, not the outputs, which are the store itself. All of
 them are inputs of the shipped store already, so they add nothing to
 the cache today: the one library of the tests that the flake builds

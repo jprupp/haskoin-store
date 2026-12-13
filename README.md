@@ -139,6 +139,27 @@ It asks a few questions, each with an answer ready for Enter.
 options, how to check it before it runs, and every way to install by
 hand.
 
+### Building and testing
+
+The tests start Bitcoin Core, Bitcoin Cash Node and Valkey as plain
+processes (or in Podman, if no program is named: see
+[docs/nix.md](docs/nix.md)).
+
+- **Nix:** `nix develop -c cabal test` builds and runs the specs offline in
+  a shell with GHC, every dependency, `cabal-install`, `hpack` and the three
+  test programs. `nix build` builds the store, `nix build
+  .#checks.x86_64-linux.tests` runs the whole suite in Nix's sandbox, and
+  `nix run .#test` runs it on your machine. Nix sees only the files git knows:
+  `git add -N` a new file first.
+- **Stack:** `stack build` and `stack test`; the tests use your Podman unless
+  the three variables `HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN` and
+  `HASKOIN_TEST_VALKEY` name programs (`nix develop` sets them).
+- **Cabal:** `cabal build` and `cabal test` (the `.cabal` file is in the
+  repository, from `package.yaml` by hpack), likewise.
+- `haskell-dev build`, `test` and `docs` ([jprupp/tools](https://github.com/jprupp/tools))
+  run the project's checks, with Cabal in the Nix shell as `haskell-dev.toml`
+  says; `--stack` or `--cabal` uses those instead.
+
 ## Quick start
 
 Install it ([Installing](#installing)), then ask the store how it is:

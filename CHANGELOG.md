@@ -406,14 +406,13 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   the node takes it with `-upgrade2027activationtime`. Give both the same
   time. Any other network, and a number that is not a time, is refused at
   the start.
-- **The development loop with Nix.** The flake has the outputs of
-  `haskell-dev`'s Nix mode (jprupp/tools): `dev-tests`, the test program
-  with the store at `-O0`; `release-tests`, the one of `nix run .#test`
-  (once `tests`, a name kept); and `docs`, the Haddock pages and what
-  Haddock printed. `haskell-dev test --nix` and `haskell-dev docs --nix`
-  build them with `nix build` instead of Stack. The flake names the
+- **The development loop with Nix.** The flake has a development shell
+  (`nix develop`): GHC with the dependencies of the store and its tests,
+  `cabal-install`, `hpack`, and the three programs of the tests, so that
+  `nix develop -c cabal test` runs the specs on plain processes, offline.
+  `haskell-dev --nix` (jprupp/tools) runs Cabal in it. The flake names the
   project's binary cache, and the cache of a release holds the libraries
-  of these outputs too ([docs/nix.md](docs/nix.md), "haskell-dev with
+  of the shell too ([docs/nix.md](docs/nix.md), "haskell-dev with
   Nix").
 
 - **The installer pulls the published pod images on x86-64.** At a

@@ -12,8 +12,9 @@
 # changing it: the count that is best depends on what the tests cost, not
 # on the machine alone.
 # The project's own checks build with Nix: every `haskell-dev build`, `test`
-# and `docs` uses the outputs of this repository's flake. `--stack` runs one
-# of them with Stack instead, which is what the release tests do.
+# and `docs` runs Cabal in the development shell of this repository's flake
+# (`nix develop`). `--stack` runs one of them with Stack instead, which is
+# what the release tests do.
 builder = "nix"
 
 test-jobs = 12

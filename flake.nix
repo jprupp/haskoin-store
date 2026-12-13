@@ -169,6 +169,41 @@
       haskoin-store = hl.justStaticExecutables hsO2.haskoin-store;
       haskoin-store-O1 = hl.justStaticExecutables hs.haskoin-store;
 
+      # The development shell, for Cabal and `haskell-dev --nix`: GHC with
+      # the dependencies of the package and of its tests from the package
+      # set above, cabal-install and hpack, and the three programs of the
+      # tests (testPrograms below), so that `nix develop -c cabal test`
+      # runs every spec on plain processes. Cabal's configuration there
+      # names no Hackage, so Cabal downloads nothing: its one repository
+      # is a folder of the Nix store with the source of each tool of
+      # build-tool-depends, which Cabal builds itself. allow-older and
+      # allow-newer: the tests are built with nixpkgs' hspec and QuickCheck,
+      # below the bounds of package.yaml (nix/tests.nix, jailbreak).
+      cabalTools = [ hs.hspec-discover ];
+      cabalRepository = pkgs.runCommand "cabal-repository" { nativeBuildInputs = [ pkgs.cabal-install ]; } ''
+        mkdir "$out"
+        ${lib.concatMapStrings (tool: ''
+          cp ${tool.src} "$out/${tool.pname}-${tool.version}.tar.gz"
+        '') cabalTools}
+        # Cabal writes the cache of the folder at its first use: here, while it can
+        export HOME="$TMPDIR"
+        printf 'repository nix-store\n  url: file+noindex://%s\n' "$out" > "$HOME/config"
+        cabal --config-file="$HOME/config" list --simple-output > /dev/null
+        test -e "$out/noindex.cache"
+      '';
+      shell = (hs.shellFor {
+        packages = p: [ (hl.doCheck p.haskoin-store) ];
+        nativeBuildInputs = [ pkgs.cabal-install pkgs.hpack ];
+        shellHook = ''
+          export CABAL_CONFIG=${pkgs.writeText "cabal.config" ''
+            allow-newer: *:*
+            allow-older: *:*
+            repository nix-store
+              url: file+noindex://${cabalRepository}
+          ''}
+        '';
+      }).overrideAttrs (old: testPrograms);
+
       # Bitcoin Core: nixpkgs' package, built from source with only what
       # the store needs compiled in (docs/nix.md lists it): bitcoind with
       # its RPC server and ZeroMQ, and bitcoin-cli, which the pod's health
@@ -229,7 +264,6 @@
 
       # The test suite, built here and run in the sandbox (checks.tests)
       # or on the machine (nix/tests.nix; docs/nix.md, "Running the tests")
-      # and the outputs of haskell-dev's Nix mode (nix/haskell-dev.nix)
       tests = pkgs.callPackage ./nix/tests.nix { inherit hsO2 storeSource testPrograms; };
 
       # The programs that the tests start as plain processes
@@ -284,18 +318,13 @@
       # for the NixOS modules
       inherit mkPods haskoin-store bitcoind bitcoin-cash-node native settings;
       inherit (pkgs) valkey;
-      # for Stack and Cabal runs of the tests: `nix develop` sets the
-      # variables of testPrograms
-      devShells.default = pkgs.mkShell testPrograms;
+      # for Cabal and Stack runs of the tests, and `haskell-dev --nix`:
+      # `nix develop -c cabal test` (the shell, above)
+      devShells.default = shell;
       checks.tests = tests.check;
       packages = {
         inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node haskoin-services;
         inherit (pkgs) valkey;
-        # the outputs that haskell-dev (jprupp/tools) builds with
-        # builder = "nix" (nix/haskell-dev.nix); tests is the name of
-        # release-tests from before them
-        inherit (tests) dev-tests release-tests docs;
-        tests = tests.release-tests;
         default = haskoin-store;
         # one file linked statically with musl, at -O2 as above (docs/nix.md)
         haskoin-store-static = import ./nix/static.nix { inherit pkgs overlay optimise; };

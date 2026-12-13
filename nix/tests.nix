@@ -8,16 +8,14 @@
 # them, in the check and in the app; `haskell-dev test` with Stack, which
 # sets none, uses the machine's Podman.
 #
-# Derivations (nix/haskell-dev.nix makes the first three, the outputs of
-# the same names of every package of jprupp, for haskell-dev's Nix mode):
+# Derivations:
 #
-#   release-tests  the store's package built again with its tests
-#           compiled and not run, from the same package set and flags as
-#           the store that ships (hsO2); the test program and the store's
-#           program are kept, in the layout that the tests expect (below)
-#   dev-tests  the same without optimisation, on the same dependencies,
-#           for `haskell-dev test` in its Nix mode
-#   docs    the Haddock pages of the library, for `haskell-dev docs`
+#   spec    the store's package built again with its tests compiled and
+#           not run, from the same package set and flags as the store that
+#           ships (hsO2); the test program and the store's program are
+#           kept, in the layout that the tests expect (below)
+#   spec-O0 the same without optimisation, on the same dependencies, for
+#           the check, which builds faster than `spec`
 #   data    the files that the tests read by a relative path, at run
 #           time: test/data, containers/ (the pod's installer), the
 #           README, and src/ and app/, which two tests read
@@ -64,13 +62,47 @@ let
   # layout, under libexec. The programs refer to C libraries only, where
   # the package's library refers to GHC, 5.8 GB with it: the app keeps
   # 0.2 GB from the garbage collector.
-  built = import ./haskell-dev.nix { inherit lib haskell; } {
-    package = hsO2.haskoin-store;
-    source = specSource;
-    programs = [ "haskoin-store" ];
-    jailbreak = true;
+  hl = haskell.lib.compose;
+  names = "spec haskoin-store";
+  # Nix runs no test, builds no documentation and no profiling library,
+  # and keeps only the programs, which refer to C libraries and not to GHC.
+  withTests = suffix: extra:
+    (hl.overrideCabal (
+      old:
+      {
+        src = specSource;
+        doCheck = true;
+        checkPhase = ":";
+        jailbreak = true;
+        doHaddock = false;
+        doBenchmark = false;
+        enableLibraryProfiling = false;
+        installPhase = ''
+          runHook preInstall
+          for name in ${names}; do
+            install -D "dist/build/$name/$name" "$out/libexec/$name/$name"
+          done
+          mkdir -p "$out/bin"
+          ln -s ../libexec/spec/spec "$out/bin/spec"
+          runHook postInstall
+        '';
+      }
+      // extra old
+    ) hsO2.haskoin-store).overrideAttrs (old: { pname = "${old.pname}-${suffix}"; });
+
+  # Without optimisation, whatever flags the package of the release has:
+  # GHC takes the last -O that it is given. One kind of object only, and
+  # no sections to drop at the link: both cost compile time that a test
+  # run never gets back.
+  unoptimised = old: {
+    configureFlags = (old.configureFlags or [ ]) ++ [ "--disable-optimization" "--ghc-option=-O0" ];
+    enableSharedLibraries = false;
+    enableDeadCodeElimination = false;
+    dontStrip = true;
   };
-  spec = built.release-tests;
+
+  spec = withTests "tests" (_: { });
+  specO0 = withTests "tests-O0" unoptimised;
 
   data = fs.toSource {
     root = ./..;
@@ -114,7 +146,7 @@ let
   check = runCommand "haskoin-store-check"
     (testPrograms // {
       nativeBuildInputs = [ python3 openssl curl bash ];
-      HASKOIN_TEST_PROGRAM = "${built.dev-tests}/libexec/spec/spec";
+      HASKOIN_TEST_PROGRAM = "${specO0}/libexec/spec/spec";
       HASKOIN_TEST_DATA = "${data}";
     })
     ''
@@ -142,6 +174,5 @@ let
     '';
 in
 {
-  inherit (built) dev-tests release-tests docs;
   inherit app check;
 }
