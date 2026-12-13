@@ -765,7 +765,7 @@ validateLimit wl full limitM = pageLimit most wl.defItemCount ((.get) <$> limitM
 -- | The blocks at a height. A height that a 'BlockHeight' cannot hold has
 -- no block, as any height above the tip: a plain 'fromIntegral' would
 -- keep the low bits, and answer for block 0 at @4294967296@.
-blocksAtHeight :: StoreRead -> Natural -> IO [BlockHash]
+blocksAtHeight :: StoreRead -> Natural -> IO [H.BlockHash]
 blocksAtHeight q h = maybe (return []) q.getBlocksAtHeight (toIntegralSized h)
 
 -- | The most bytes of a POST form: two lists of the most items that a

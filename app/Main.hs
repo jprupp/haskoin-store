@@ -65,6 +65,7 @@ import Options.Applicative
   ( Mod,
     Parser,
     auto,
+    eitherReader,
     execParser,
     flag,
     fullDesc,

@@ -2090,11 +2090,10 @@ clientTest env = do
   [b.blocks | Check {detail = BlocksDetail b} <- health.checks] `shouldSatisfy` \case
     [b] -> b > 0
     _ -> False
-  -- the limit of the age of the best block is that of the chain, the
-  -- operator having given none: 4 hours on Bitcoin, 8 on Bitcoin Cash,
-  -- whose regtest chain has not switched to one-minute blocks
-  [b.maxAge | Check {detail = BlocksDetail b} <- health.checks]
-    `shouldBe` [if env.kind == BitcoinCashNode then 8 * 3600 else 4 * 3600]
+  -- the operator having given no limit of the age of the best block, a
+  -- regtest chain has none (TODO(s3d-pin): Nothing, -1 on the wire, once
+  -- the pin of haskoin-core moves; until then a limit that no age reaches)
+  [b.maxAge | Check {detail = BlocksDetail b} <- health.checks] `shouldBe` [maxBound]
   -- the store follows its node, linked by its RPC and its socket
   [(n.rpc, n.zmq, following n) | Check {detail = NodeDetail n} <- health.checks]
     `shouldBe` [(True, True, True)]

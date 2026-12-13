@@ -375,14 +375,14 @@ spec = do
       let (m1, _) = step Linked (start core)
           (m2, _) = step (Offered 1 InBlock) m1
       counts m2 `shouldBe` (0, 0)
-    it "are 1 and 1 for a refused id, then 0 and 0 once it is taken in" $ do
+    it "are 1 and 1 for a refused id, then 1 and 0 once it is taken in" $ do
       let m0 = following core [1] 1
           r0 = maybe (Req 99) fst (fetching m0)
           (m1, _) = step (Fetched r0 [(1, Just 1)]) m0
           (m2, _) = step (Offered 1 NotTaken) m1
           (m3, _) = step (Offered 1 Taken) m2
       counts m2 `shouldBe` (1, 1)
-      counts m3 `shouldBe` (0, 0)
+      counts m3 `shouldBe` (1, 0)
   describe "a refusal of the pool that the next try settles" $
     forM_ [core, cash] $ \c ->
       it
