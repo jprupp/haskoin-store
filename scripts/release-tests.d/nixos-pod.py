@@ -10,13 +10,8 @@ CLI = "bitcoin-cli -conf=/etc/haskoin/bitcoin.conf -datadir=/data"
 DATA = "/var/lib/containers/storage/volumes"
 
 
-def as_pods(command):
-    """A command of the pods: root's, whose Podman runs them."""
-    return command
-
-
 def pods(command):
-    return machine.succeed(as_pods(command))
+    return machine.succeed(command)
 
 
 def node(command):
@@ -81,7 +76,7 @@ with subtest("the binary cache reaches nix.conf only with binaryCache.enable"):
 with subtest("the module gives a running pod"):
     machine.wait_for_unit("haskoin-btcreg-image.service")
     machine.wait_for_unit("haskoin-btcreg.service")
-    machine.wait_until_succeeds(as_pods(f"podman exec haskoin-btcreg-node {CLI} getblockcount"), timeout=300)
+    machine.wait_until_succeeds(f"podman exec haskoin-btcreg-node {CLI} getblockcount", timeout=300)
     node(f"generatetoaddress 101 {ADDRESS}")
     healthy_at(101)
     node(f"generatetoaddress 1 {ADDRESS}")
@@ -131,11 +126,11 @@ with subtest("a rebuild with another store swaps the image and keeps the data"):
     before, _ = store_image()
     mark = cursor()
     machine.succeed("/run/booted-system/specialisation/changed/bin/switch-to-configuration test")
-    machine.wait_until_succeeds(as_pods("podman inspect haskoin-btcreg-store"), timeout=300)
+    machine.wait_until_succeeds("podman inspect haskoin-btcreg-store", timeout=300)
 
     def swapped(_):
         # the store's container is gone for a moment while the pod restarts
-        status, running = machine.execute(as_pods("podman inspect --format '{{.Image}}' haskoin-btcreg-store"))
+        status, running = machine.execute("podman inspect --format '{{.Image}}' haskoin-btcreg-store")
         latest = pods("podman image inspect --format '{{.Id}}' localhost/haskoin-pod-btcreg:latest").strip()
         return status == 0 and running.strip() == latest != before
 
