@@ -46,7 +46,8 @@ import Database.RocksDB
     withIterCF,
   )
 import Haskoin (Block (..), BlockHash, Network, Tx, genesisBlock, headerHash)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.BlockFiles (BlockReader (..), closeBlockReader, openNodeReader)
+import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
@@ -58,8 +59,6 @@ import Haskoin.Store.Database.Reader
     withReader,
   )
 import Haskoin.Store.Database.Writer (Writer, runWriterReport)
-import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
-import Haskoin.Store.BlockFiles (BlockReader (..), closeBlockReader, openNodeReader)
 import Haskoin.Store.Integration.BlockWriter
   ( ChainWriter,
     maxBlockFileSize,
@@ -67,6 +66,7 @@ import Haskoin.Store.Integration.BlockWriter
     writeChainBlock,
     writeRecords,
   )
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Logic (ImportException, importBlock, importBlockAt, initBest, revertBlock)
 import Haskoin.Store.TestBlocks (nextBlock)
 import System.Directory (removePathForcibly)
@@ -128,9 +128,7 @@ openOlder net dir =
 -- | Run a batch of writes, and give what it returned, or the reason why it
 -- wrote nothing.
 run :: DatabaseReader -> (Writer -> IO a) -> IO (Either ImportException a)
-run db = try . fmap fst . runWriterReport db.net db quiet
-  where
-    quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
+run db = runAs db.net db
 
 -- | Give a new database its genesis block.
 startChain :: DatabaseReader -> IO ()

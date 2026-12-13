@@ -33,7 +33,7 @@ import Data.Word (Word32, Word64)
 import Haskoin
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Wait (holdsWithin)
-import Haskoin.Store.MempoolSpec (Bed (..))
+import Haskoin.Store.MempoolSpec (Bed (..), payOnce)
 import Test.Hspec
 
 -- | The key of the tests.
@@ -52,23 +52,9 @@ coin = 100000000
 -- the coins, and the block.
 fund :: Bed -> Int -> IO ([OutPoint], BlockHash)
 fund bed n = do
-  let lock = payScript testKey
-      address = fromMaybe (error "no address") (eitherToMaybe (scriptToAddressBS bed.net lock) >>= addrToText bed.net)
-  coins <- forM [1 .. n] $ \_ -> do
-    h <- sendTo bed.node address coin
-    tx <- getRawTx bed.node h
-    let outs = case field "vout" tx of
-          Just (Array a) -> toList a
-          _ -> []
-        index = [round i :: Word32 | o <- outs, isLock lock o, Just (Number i) <- [field "n" o]]
-    hash <- maybe (fail "not a transaction id") return (hexToTxHash h)
-    case index of
-      [i] -> return (OutPoint hash i)
-      _ -> fail "the wallet did not pay the key once"
+  coins <- forM [1 .. n] $ \_ -> payOnce bed (payScript testKey) coin
   block <- generateTo bed.node 1 bed.miner >>= \hs -> maybe (fail "no block") return (hexToBlockHash (last hs))
   return (coins, block)
-  where
-    isLock lock o = (field "scriptPubKey" o >>= textField "hex") == Just (encodeHex lock)
 
 -- | A transaction that spends outputs of the key of the tests, each of so
 -- much, and pays outputs to that key.

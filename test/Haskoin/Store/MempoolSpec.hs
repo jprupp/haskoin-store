@@ -35,6 +35,7 @@ module Haskoin.Store.MempoolSpec
     converges,
     atRest,
     fund,
+    payOnce,
     send,
     spend,
     submit,
@@ -1544,26 +1545,33 @@ fund :: Bed -> Int -> IO [(OutPoint, Word64)]
 fund bed count = do
   let each = 1000000
       total = fromIntegral count * each + 100000
-  address <- case scriptToAddressBS bed.net lock >>= maybe (Left "no text") Right . addrToText bed.net of
+  from <- payOnce bed lock total
+  let split = spend from (replicate count (TxOut each lock))
+  send bed split
+  void $ generateTo bed.node 1 bed.miner
+  return [(OutPoint (txHash split) i, each) | i <- [0 .. fromIntegral count - 1]]
+
+-- | Have the wallet of the node pay so many satoshis to a script, and give
+-- the output that pays it: the wallet must pay the script exactly once.
+payOnce :: Bed -> ByteString -> Word64 -> IO OutPoint
+payOnce bed script value = do
+  address <- case scriptToAddressBS bed.net script >>= maybe (Left "no text") Right . addrToText bed.net of
     Right a -> return a
     Left e -> fail ("No address for the script: " <> e)
-  txid <- sendTo bed.node address total
+  txid <- sendTo bed.node address value
   paid <- getRawTx bed.node txid
   let outs = maybe [] arr (field "vout" paid)
       mine =
         [ n
         | o <- outs,
-          (field "scriptPubKey" o >>= textField "hex") == Just (encodeHex lock),
+          (field "scriptPubKey" o >>= textField "hex") == Just (encodeHex script),
           Just (Number n) <- [field "n" o]
         ]
   index <- case mine of
     [n] -> return (round n)
     _ -> fail "The wallet did not pay the script once"
   hash <- maybe (fail "Not a transaction id") return (hexToTxHash txid)
-  let split = spend (OutPoint hash index) (replicate count (TxOut each lock))
-  send bed split
-  void $ generateTo bed.node 1 bed.miner
-  return [(OutPoint (txHash split) i, each) | i <- [0 .. fromIntegral count - 1]]
+  return (OutPoint hash index)
 
 -- | Give the node a transaction (a full socket of its RPC: 'rpc').
 send :: Bed -> Tx -> IO ()
