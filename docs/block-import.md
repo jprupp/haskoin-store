@@ -50,17 +50,7 @@ The shared words (store, node, the chain, the pool, the tip) are in
 
 ## The problem
 
-Measured on a store of Bitcoin mainnet that imported a block the simple
-way (version 1.15):
-
-| What | Figure |
-| --- | --- |
-| Importing a full block of 4,000 transactions | 13 to 18 s, with the disk and half the cores idle |
-| Reads of the database for that block | some 30,000, one at a time from one thread, many of a key read already |
-| Times each hash was worked out | five or six |
-| Times the block was serialised to get its size | three |
-| Random reads on that disk, one at a time | 5,800 a second |
-| Random reads on that disk, 32 at a time | 31,000 a second |
+A block that is imported one read at a time is slow: many reads of one thread, many of a key read already, and a disk that serves many random reads at once much faster than one at a time.
 
 So the design reads less, reads each key once, and reads many keys at
 once.
@@ -136,8 +126,7 @@ busy. Only a batch of fewer than 256 keys is handed over key by key.
 A block changes the balance of every address that it pays or spends
 from. It also notes the spender of every output that it spends. Reading
 the balances and the spenders only to write them back was most of the
-reads of a block on a store of mainnet: 370 to 1,150 ms of a block, when
-the spenders of sixteen outputs shared a key (as in 2.2.0).
+reads of a block on a store of mainnet.
 
 So the block writes how they change, and reads neither.
 
@@ -146,8 +135,7 @@ So the block writes how they change, and reads neither.
   more unspent output, one more transaction. All that a block does to an
   address is summed into that record.
 - **A spender** is a put of the key of its output, which no other spend
-  touches: there is nothing to read and nothing to merge. (In 2.2.0 a
-  group of sixteen got a merge record with the spenders to add.)
+  touches: there is nothing to read and nothing to merge.
 - **RocksDB works out the balances** when they are read, and when a
   compaction brings the records and the value together. It uses a merge
   operator written in C (`Haskoin.Store.Database.Merge`).
@@ -260,18 +248,3 @@ done 32 at a time went five times faster than one at a time.
   Work of a few milliseconds split over threads gains little if the
   threads are left to find a core.
 
-## What was not done
-
-- **Reading ahead for the next blocks** while one is written. A value
-  read for a block not imported yet can be changed by the block before
-  it. So it cannot go into the read cache of its batch. Only warming
-  RocksDB's own cache would be safe.
-- **Serialising faster.** Writing a transaction hash through the
-  serialisers of haskoin-core allocates 680 bytes. That is half of the
-  prepare stage and half of the serialising. The fix belongs in
-  haskoin-core.
-- **The write itself.** RocksDB writes a batch in one thread. A batch
-  cannot be split without losing that a block is all or nothing.
-- **A faster key for an address.** Serialising the key of an address
-  summary takes four times what a key with a transaction hash takes. The
-  serialiser of an address is in haskoin-core.

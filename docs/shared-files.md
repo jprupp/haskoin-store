@@ -754,18 +754,3 @@ recorded are of another folder. A request that reads an undo record of
 the node's files checks its checksum too, and fails if it does not fit.
 The other reasons that stop the store, and how a stop ends, are in
 [node.md, "What stops the store"](node.md#what-stops-the-store).
-
-## Designs that were rejected
-
-- **Trying every undo record of the block's count of entries, in order,
-  in the check at a start**, with the coins from the database: on a chain
-  of small blocks, most records have one count (a coinbase alone), so
-  each block read again every record below it. On the testnet4 of
-  Bitcoin Cash (550,000 records in its first undo file) the first check
-  would take hours; on the main network of Bitcoin, the coins cost
-  thousands of reads of the database a block.
-- **A lazy layer added to each record of the watch at every update**:
-  a watch that kept every record held 1.2 GB of the heap on the testnet4
-  of Bitcoin Cash after a catch-up of 100 blocks.
-- **A copy of the newest blocks in the store**: see "A block that the
-  files lost".

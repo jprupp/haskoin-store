@@ -209,9 +209,6 @@ changes there:
 | `requestQueue` | 64 | Most requests that may wait |
 | `requestWait` | 1 s | Longest wait while the line moves |
 
-Version 2.2.0 had an option for each (`--min-requests`, `--target-delay`,
-`--request-queue`, `--request-wait`); 3.0.0 has none of them.
-
 Two more sets of figures are fixed in the code: the step of the controller
 (half a second, a quarter down, CUBIC's curve up, 90% of the cores) and
 CoDel's (5 ms over 100 ms). They are the usual values of these
@@ -279,20 +276,6 @@ waits while the limit may rise. Without them, the disk-bound closed loop
 answered 33–42/s, with the cores at 63%. The limit was under the number
 of clients a third of the time. The line refused about two requests a
 second, and each refusal kept its client away for a second.
-
-## Designs that were rejected
-
-- **One slot more a step, and a cut whenever the delay is over the
-  target.** On two cores of a production store, with sixteen clients that
-  each sent one request after another, it answered a fifth to a third
-  fewer requests than no limit. Each cut left the cores idle, and one slot
-  a step took seconds to fill them again.
-- **A bell that rings while the store is idle**, even four times a
-  second: GHC collects the memory of an idle program only after 0.3 s of
-  quiet, so the store kept for good the heap of its start.
-- **Holding back every long request while the store or its fleet
-  reorganises**: a reorganisation does not empty the pool, so there is
-  nothing to wait for.
 
 ## Further reading
 

@@ -212,7 +212,7 @@ goes on: the request is answered, and nothing is cached.
 
 `haskoin-store-bench xpub-load` and `xpub-depth` measure it (README,
 "Measurements of the cache of xpubs"). The metrics are `fleet.cache.hits`,
-`fleet.cache.misses` and `fleet.cache.advanced` (README, "Metrics"):
+`fleet.cache.misses` and `fleet.cache.advanced` (README, "Metrics and logging"):
 requests about a key that the cache answered, requests that it did not,
 which the store made on the spot, and, among those, the ones made from the
 entry of an earlier block.

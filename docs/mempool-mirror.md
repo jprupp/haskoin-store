@@ -1565,28 +1565,3 @@ commandstats`).
   differ in their witness. The pool keys by id.
 - What another store's node has. Only the keeper's node is mirrored; a
   store that is not the keeper may follow a node whose mempool differs.
-
-## Designs that were rejected
-
-- **Emptying the pool at a reorganisation**, and filling it again from the
-  node: every store would hold its requests for the whole refill, about
-  14 seconds for 100,000 transactions, where the move takes out only what
-  spends from the abandoned blocks and the reading puts it back.
-- **Putting the transactions of abandoned blocks back from the store's
-  own data**, so that none is missing while the node is asked: it needs
-  a read of the abandoned blocks at the old tip, a second way into the
-  pool, and a decision that undoes blocks, while the node does all of it
-  and the pool lacks those transactions only for one reading.
-- **Filling the gap between the keeper's block and the fleet tip from the
-  keeper's database**: on Bitcoin Cash Node, which announces every
-  transaction of a block, it put in the pool transactions that the node
-  never had in its mempool.
-- **The store's own clock for the time of a transaction**: two fleets
-  that follow one node gave it times a second apart. The node's time is
-  the same for all.
-- **Fetching while a reading is out**: on Bitcoin Cash Node an id
-  announced during the reading was fetched ahead of the parents that the
-  list then named, the pool refused it, and the mirror stayed out of sync
-  until the next block.
-- **A short wait to gather the messages of a burst**: the link takes all
-  that is queued at once instead, with no timer.

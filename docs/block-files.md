@@ -83,23 +83,6 @@ the node no longer has, or a chain that it cannot start from. So the
 store only reads, and the type of the reader says so: there is nothing
 in `Haskoin.Store.BlockFiles` that a writer could call.
 
-**Why not a copy of the store's own.** A store could take each block over
-the node's RPC and keep it in files of its own, so that it would not
-need the node's. That was rejected:
-
-- it keeps the chain twice on one machine: hundreds of gigabytes, for
-  bytes that the node already has;
-- it has to sync its files to the disk before the database names them,
-  two syncs for each block, and to repair at its start what a crash left
-  half written;
-- the node's files hold all that the store needs, in the format that the
-  bootstrap reads anyway ([bootstrap.md](bootstrap.md)).
-
-**Why not the blocks in RocksDB.** A database that held the blocks, or
-their transactions, would hold the chain twice, as a copy would: the
-transactions alone were 895 GiB of a database of 2.2.0 for Bitcoin of
-1,521 GiB (5 December 2026). The database holds none now.
-
 **What it costs.** The node must run on the store's machine, or its
 `blocks` folder be mounted there ([fleet.md](fleet.md), over NFS), and
 the folder must be readable by the store's user. Otherwise the store
@@ -221,7 +204,7 @@ the need and `LimitNOFILE`.
 
 ## A database of another version
 
-No release converts a database of another version yet. What each
+No release converts a database of another version. What each
 version changed is in the header of `Haskoin.Store.Database.Version`.
 
 **The decision.** When the store starts, before anything else opens the
@@ -243,12 +226,11 @@ replace if the setting is on, else refuse.
 
 **Reading the version without opening the database.** The store opens
 its database with the column families of its own layout. RocksDB refuses
-a database that has families it is not given, such as the `mempool` of
-2.2.0, and an open adds the families that are missing. So the version is
+a database that has families it is not given, and an open adds the families that are missing. So the version is
 read with a read-only open of every family that RocksDB lists, whatever
 they are: nothing of the data is written. A read-only open of only some
-families deleted the table files of the others when it closed, in a test
-with RocksDB 11.1, which is why every family is opened.
+families would delete the table files of the others when it closed, which
+is why every family is opened.
 
 **The replacement.** It runs in `settleVersion` of
 `Haskoin.Store.Prepare`, after the marker of a bootstrap cut short has
@@ -285,8 +267,8 @@ with a prefix that names the way the fleet keeps its state
 | --- | --- |
 | `Haskoin.Store.BlockFilesSpec` | On both chains, in a folder written as a node writes it, over several files: every block and its undo data come back. The rest runs on Bitcoin alone, whose files are masked, as the reader differs between the chains in the key alone: eight threads read at once and share the descriptors. A folder that the test made read-only is read, and nothing in it changes: its names, and the sizes, the bytes and the times of its files. A folder that is gone is refused, and on Bitcoin one without its key; on Bitcoin a key of 5 bytes is refused and a key of its own is taken off; on Bitcoin Cash an `xor.dat` of any size is ignored and the files are read unmasked. A block that its file does not hold whole, a place a terabyte long and a negative offset give nothing, and the blocks before still read. An undo record with a byte changed, read against another parent, or cut inside its checksum is refused. A file that is not there throws. A walk reads the bytes of the disk, and a file made again under the same name, even when a read of a record kept the old one open; the files of each kind are listed in order. In a store, every block that it imports is served from its places, the same after a reorganisation, whose reverted block keeps its places. |
 | `Haskoin.Store.IntegrationSpec` (`blockFilesTest`) | Against a real node of each chain, after blocks that spend coins and a reorganisation of the tip: every block of the main chain has the place of the record that the node wrote for it, every one but the genesis block that of its undo record, which reads back with its checksum; the reverted block keeps its places; and the raw-block routes give what `getblock HASH 0` gives. |
-| `Haskoin.Store.Database.VersionSpec` | A database of another version is refused and left as it was; the decision for each case of version and setting, and what the refusal says; the version is read from a database of this layout with data in table files, which stay, and from one with the column families of 2.2.0, whose files do not change; the folder is recorded for a new database, and a change of it is refused, untouched. |
-| `Haskoin.Store.PrepareSpec` (`settleVersion`) | An older database is deleted with the setting and the lock of the folder stays; an older one without it, and a newer one with it or without, are refused and every file stays as it was, for the column families of 2.2.0 too; what a replacement killed in the middle left is deleted, and the old database left whole by a kill before the rename is decided again. |
+| `Haskoin.Store.Database.VersionSpec` | A database of another version is refused and left as it was; the decision for each case of version and setting, and what the refusal says; the version is read from a database of this layout with data in table files, which stay, and from one with older column families, whose files do not change; the folder is recorded for a new database, and a change of it is refused, untouched. |
+| `Haskoin.Store.PrepareSpec` (`settleVersion`) | An older database is deleted with the setting and the lock of the folder stays; an older one without it, and a newer one with it or without, are refused and every file stays as it was, for older column families too; what a replacement killed in the middle left is deleted, and the old database left whole by a kill before the rename is decided again. |
 | `Haskoin.Store.StartSpec` (a database of an older version) | Against a real node: a database of an older version is refused without the setting, every file as it was; with it, the store bootstraps a new one, of the current version, to the node's best block, and every report of the preparation says why. |
 
 ## The benchmark
@@ -296,12 +278,3 @@ writes a block of TXS transactions (7,000 by default, about 1.6 MB) to
 block files as a node would, imports it with the places of its records,
 and answers its raw block READS times (100) as the route does, from the
 files.
-
-Measured on 7 December 2026, on the development machine (AMD Ryzen 9
-3900X), release build, `+RTS -N4`, load average about 11, a block of
-7,000 transactions and 1,582,177 bytes, 300 answers: the raw block took
-3.9 ms at the median and 6.4 ms at the 90th percentile. The answer is
-3.2 MB of hexadecimal. The reader takes the mask off in C, in the buffer
-that it read into. Taking it off in Haskell, with a copy of the mask as
-long as the block, took 14.0 ms at the median, run back to back. On 6
-December the import of the same block took 396 ms.

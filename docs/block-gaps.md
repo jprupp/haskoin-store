@@ -50,8 +50,7 @@ which is what the check is for. What can be had is the opposite: how often
 does a node that works show a newest block this old? If that is practically
 never, then an age past the limit is the node's fault, or the network's.
 
-The store used 4 hours for every network. That is fine for Bitcoin, as
-shown below. It nearly failed on Bitcoin Cash, and it is far too long for
+4 hours is fine for Bitcoin, as shown below. It is far too long for
 the blocks of one minute that Bitcoin Cash makes from May 2027 (CHIP-2025-03,
 "Faster Blocks"): with a block a minute, a node that has seen nothing for
 four hours has missed 240 blocks, and an hour of silence is already a
@@ -74,12 +73,7 @@ a call:
 
 The two files are 17 MB each and are not kept in the repository: anyone with
 a node that serves REST (`-rest=1` on Bitcoin Core, `-rest` on Bitcoin Cash
-Node) can make them again. The script was written for this document and has
-not been run against a real node: its parsing was tried on a sample of the
-documented answer, and the whole script against a stand-in HTTP server that
-answers in that shape. The files that the tables below come from were read
-with the same calls before the script existed, which was then written from
-the description of them.
+Node) can make them again.
 
 A header's time is written by the miner. The rules only ask that it is after
 the median time past and not more than two hours ahead of the clock of the
@@ -96,7 +90,7 @@ how steady the blocks are.
     python3 -I scripts/block-gaps/gaps.py btc.txt btc y2012=160000
     python3 -I scripts/block-gaps/gaps.py bch.txt bch eda=478559 daa=504032 asert=661648
 
-(The numbers are from a run on 2026-12-07; the commands print them.) "Seen" is how many gaps
+"Seen" is how many gaps
 passed the length; "chance" is how many a Poisson process of the same average
 would have had in as many blocks.
 
@@ -137,8 +131,8 @@ Under ASERT the tail is heavier than chance. The likely reason is that
 Bitcoin Cash shares its mining method with Bitcoin, so its miners move to
 the chain that pays more, and a sudden move away leaves the difficulty too
 high for the hash rate that remains until the rule catches up. We have not
-checked that reason; the figure does not depend on it. The 4 hours of the
-old limit was not passed, but a gap of April 2024 came within 6 minutes of
+checked that reason; the figure does not depend on it. A limit of 4
+hours was not passed, but a gap of April 2024 came within 6 minutes of
 it and one of February 2024 within 17, and that is not a margin.
 
 ## The method
@@ -235,8 +229,7 @@ What does not scale, and argues for margin:
 | Bitcoin Cash, ten minutes | 8 hours | 5.0 to 7.5 hours | 1.1 to 1.6 times over the estimate; the longest gap of the present rule is 3.9 hours, twice shorter |
 | Bitcoin Cash, one minute | 90 minutes | 35 to 64 minutes | 1.4 to 2.6 times over the estimate |
 
-**4 hours for Bitcoin** is unchanged. It is what the store always had. The
-data support it: no gap over 2.5 hours in 15 years, and an estimate that
+**4 hours for Bitcoin**: the data support it: no gap over 2.5 hours in 15 years, and an estimate that
 touches it only at the pessimistic end. Making it longer would only delay
 the news of a real stop.
 

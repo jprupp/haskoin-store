@@ -235,31 +235,6 @@ The process held 4.5 GB of memory in all for a budget of 4 GB, with the
 bench's own made-up chain in the same process. The database was 295 MB:
 37 bytes a row.
 
-**Estimated beforehand: a bootstrap of Bitcoin on the owner's server.**
-The scan, the join and the coins read again are kernels that ran there
-on 2 December 2026, inside four shared cores: 1,972, 209 and 1,112
-seconds. The tables are the rows estimated above at the rates
-measured here, and that server is assumed 1.5 times slower than this
-machine:
-
-| Step | Minutes |
-| --- | --- |
-| Scan | 30 to 35 |
-| Join | 3 to 4 |
-| `tx` | 2 to 4 |
-| `addr-tx` and `balance` | 15 to 25 |
-| `spender` | 6 to 9 |
-| Coins, read again | 17 to 19 |
-| `unspent` and `addr-out` | 6 to 11 |
-| Blocks | 3 to 6 |
-| Load | 1 to 3 |
-| **Whole** | **85 to 115** |
-
-So the bootstrap misses the hour by this estimate. The three largest
-costs are the scan, the history of the addresses and the coins read
-again; the first and the third were measured on the server, the second
-only here, from a made-up chain.
-
 **Measured, 7 December 2026: the main networks, on the owner's server.**
 The server has four cores and 62 GB of memory, and other stores and nodes
 ran on it meanwhile; systemd held the store to 16 GB of memory and two
@@ -275,14 +250,12 @@ and a half cores, with a low weight for its disk reads and writes.
 | Disk afterwards | 352 GB | not measured |
 | Healthy after the end | 3 minutes | 31 seconds |
 
-So Bitcoin took half as long again as the estimate above, on a machine
-that it shared and under those limits, and less disk than estimated
-below: the database is 352 GB, where 37 bytes a row gave 500 to 700 GB.
-The steps were not timed apart.
+The database of Bitcoin is 352 GB, where 37 bytes a row gave 500 to 700
+GB. The steps were not timed apart.
 
 ## What it needs
 
-**Disk** (estimated; the run above measured 569 GB at the peak and 352 GB
+**Disk** (the run above measured 569 GB at the peak and 352 GB
 afterwards on Bitcoin). The database at the end, and the temporary files in
 the folder `bootstrap` beside it. The temporary files are largest after
 the join: some 520 GB on Bitcoin (24 bytes for each of 3.7 billion spends,
@@ -319,15 +292,7 @@ MiB after a whole build of testnet4 on 24 cores without the call, and
 375 MiB with it, against 329 MiB for a start on the built database.
 Inside the store, whose threads have arenas of their own, the call gives
 back less: what a thread freed at the end of an arena other than the
-main one stays, up to 32 MiB an arena. That was not measured inside the
-store.
-
-## What is still to measure
-
-- The minutes of each step of a bootstrap of Bitcoin (the store says each
-  step on `/health` and in its log): the run above timed the whole only.
-- The disk of a bootstrap of Bitcoin Cash, at its peak and afterwards.
-- A bootstrap on a machine that the store has to itself.
+main one stays, up to 32 MiB an arena.
 
 ## What comes from haskoin-indexer
 

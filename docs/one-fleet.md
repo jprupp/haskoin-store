@@ -378,9 +378,3 @@ Xpub entries are built again on demand.
 - **A request is one block, but not one moment of the pool.** A transaction
   can enter between two reads of the same request. Reads of one xpub are
   exact: they see one entry, of one block, and one version of the pool.
-
-## Designs that were rejected
-
-- **Taking the tip without asking Redis when another request had just
-  read it**: a request that began just after a move could be answered at
-  the tip before it.

@@ -154,9 +154,7 @@ does not say what its inputs spend (their amounts and scripts), and every
 index needs that. The undo record says it, and the node has written it
 already. Over RPC the block would cross a socket as text, and a copy of
 it would have to be kept. Why the store keeps no copy of the transactions:
-the node keeps them already, and they are most of the size. A Bitcoin
-store of 2.2.0, which kept a copy, had a database of 1,521 GiB, of which
-895 GiB were transaction bytes (measured on 5 December 2026). More in
+the node keeps them already, and they are most of the size. More in
 [shared-files.md](shared-files.md), [block-files.md](block-files.md) and
 [block-import.md](block-import.md).
 
@@ -346,10 +344,6 @@ forgets the store's newest blocks, writes other blocks over their places,
 and then makes a chain without them. Then the store cannot take its block
 back, and stops for good, saying that only a new database mends it
 ([shared-files.md](shared-files.md), "A block that the files lost").
-
-The alternative is the design of 2.2.0: a copy of every transaction in
-RocksDB. It needed one RocksDB read; this one needs a few, and two reads of
-the node's files. In return the database is less than half the size.
 
 ## Starting up
 
@@ -553,12 +547,6 @@ progress, and so has no path of recovery to test.
 | A store that loses Redis stops | A restart, by systemd or whatever runs it | No code that keeps a store half alive; the node refills the pool |
 | No copy of any block | A node that crashed, forgot the store's newest blocks, wrote over them and left them stops the store for good | A reorganisation of any depth from the node's files, and an import that writes nothing for it |
 | No resumption of a bootstrap | A bootstrap killed at 90 % starts again | No progress records, no recovery paths to test |
-
-## Designs that were rejected
-
-- **The pool giving back the transactions of abandoned blocks itself**:
-  it needed a view of the database at the old tip and code of its own,
-  for what the node does anyway.
 
 ## Where to go next
 

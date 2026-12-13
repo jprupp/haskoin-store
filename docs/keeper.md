@@ -670,25 +670,3 @@ And the parts of the rules that read as details:
   the rule, whether a keeper whose lease ran out still moves the tip
   would depend on when the other stores happen to report: the same fleet
   could move the tip or not by luck, and no test could pin it down.
-
-## Designs that were rejected
-
-- **A turn in four steps** (report, take the keeping, vote again, say the
-  next block). Each step read what the others wrote. The checker found a
-  store that took the keeping on a report a moment old, after another
-  keeper had moved the tip.
-- **Refusing the report of a store that lacks the tip's block.** The
-  checker found the fleet stuck for ever, with two of three nodes on a new
-  branch. The keeper on the old branch is outnumbered and steps down. The
-  store left there may not take the keeping. The two on the new branch
-  are refused, as neither has the old tip's block. So every report is
-  taken: a store that lacks the tip's block holds its requests until it
-  has it.
-- **A span of time for "behind"** (thirty minutes of blocks). Two blocks
-  is a fact of the protocol, and a change of keeper costs only a repair of
-  the pool, so nothing needs the longer wait.
-- **The times in the blocks' headers** (a store is behind only when its
-  newest block is also older than the block above it). It fails in an
-  honest world: a long gap, then two blocks a few seconds apart, make a
-  node a few seconds late look behind. Its repair needed header times in
-  three places.

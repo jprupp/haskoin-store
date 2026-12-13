@@ -344,7 +344,7 @@ Redis is told anything.
 | Part | How it is known |
 | --- | --- |
 | A decision does nothing but ask and write | by its type: it is run as `forall m. Monad m => Atomic m a` |
-| The script compares before it writes, and decides nothing | by reading it: a hundred lines, with no rule of the fleet in them |
+| The script compares before it writes, and decides nothing | by reading it: two hundred lines, with no rule of the fleet in them |
 | A decision sees its own writes as the model of Redis says them (`replay`) | by construction and sampled (1) |
 | The rest of what a decision sees of its own writes | checked against the model after every two of 26 writes, on an empty and a full Redis, and against a Valkey after each write; sampled on ten random cases of each (2) |
 | The model of Redis says what Redis says | tested against a Valkey: any writes, then every question |
@@ -824,9 +824,7 @@ table explains each row whose rule needs more than a phrase.
      The recent blocks (`fleet:recent`) are deleted only when their store
      has neither a lease nor a ballot.
    - *Every report is taken*, whatever the store has imported, so every
-     live store is counted. Refusing the reports of stores that lack the
-     tip's block left a fleet stuck for ever
-     ([keeper.md, "Designs that were rejected"](keeper.md#designs-that-were-rejected)).
+     live store is counted.
    - *How the vote is worked out.* Whether the store's own chain has the
      next block takes a read of its database, which cannot happen inside
      a step of Redis. So the store reads it just before the step, for the
@@ -988,20 +986,7 @@ it to come back.
   emptying deletes it, and in the clean-up (`cleanUp` of
   `Haskoin.Store.Fleet.Pool.Write`). A write of it adds and overwrites
   nothing that a published version can see.
-- **A new key of the pool** is named in its record of
+- **A new key** is named in its record of
   keys, with its kind. A decision imports
   `Haskoin.Store.Fleet.Atomic.Keys`, never the writes of
   `Haskoin.Store.Fleet.Atomic`.
-
-## Designs that were rejected
-
-- **One Lua script for each change of the pool**: Redis undoes nothing of
-  a script that fails half way, and the rules had to be written a second
-  time in Haskell for the tests.
-- **Finding the keys of an area with `KEYS`**, as 2.2.0 did: it walks
-  every key of the server, with every client of that Redis waiting.
-- **Reading the clock again at each call of a decision**: a move that
-  took ten seconds judged its own lease ten seconds late, and gave up.
-- **A move sent to Redis as one command**: a full block came to a
-  million arguments, near the most that Redis takes. Questions and writes
-  go a thousand to an argument.

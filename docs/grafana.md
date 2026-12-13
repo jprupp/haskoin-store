@@ -8,7 +8,7 @@ what a store says of itself through its metrics, read from InfluxDB.
 A store can send figures about itself as it runs: how many requests it
 answers, how long they take, how long it takes to import a block, what its
 database, its cache of xpubs and its memory do. The README lists them under
-"StatsD". This dashboard draws them: eight rows, 42 panels.
+"StatsD". This dashboard draws them: eight rows, 41 panels.
 
 The store sends each figure as it happens, one small message for each:
 a request took 12 ms, a block is at height 978,000. Of the commonest it

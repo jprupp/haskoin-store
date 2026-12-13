@@ -7,10 +7,9 @@ or neither. It also says how to measure which lines the tests run.
 
 ## In short
 
-- Nothing is proved by a tool. Liquid Haskell, which proved a few
-  statements in 2.2.0, cost more than it gave. Each of those statements
-  is held by a **type** (by construction), or stated as a **property** of
-  QuickCheck that the test suite samples, or both.
+- Nothing is proved by a tool. Each statement is held by a **type** (by
+  construction), or stated as a **property** of QuickCheck that the test
+  suite samples, or both.
 - Most rules of the fleet are **sampled**, **checked** in small worlds or
   **tested**: against a real Redis and against real nodes.
 - A few things are held by **neither**, or by a type that no test

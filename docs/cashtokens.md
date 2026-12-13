@@ -7,7 +7,7 @@ How the store reads, indexes and serves the tokens of Bitcoin Cash
 
 Since May 2023 (block 792,772), an output on Bitcoin Cash can hold
 tokens as well as coins. A store that does not know tokens gives such an
-output no address, so its coins are missing from every balance. Now the
+output no address, so its coins are missing from every balance. The
 store reads the tokens of every output, files the output under the
 address of its script, keeps a token balance for each address, and
 indexes each kind of token. Four endpoints serve this, and they count
@@ -36,19 +36,11 @@ The shared words (store, fleet, the chain, the pool) are in
 | **column family** | A table of its own inside RocksDB. |
 | **free**, **spent** | The two ways in which the pool counts an output that holds tokens ("The shared mempool" below). |
 
-## What the store did before
-
-haskoin-core 2.0 did not know the token prefix. An output with tokens
-starts with the byte `0xef`, which matches no script template. So it had
-no address, and the store kept it as an output without one. It was in no
-address's history, balance or unspent outputs. For example, transaction
-e3abdbdc…f5a809 of block 978,089 had no address for four of its five
-outputs.
-
 ## What changes
 
-haskoin-core 3.0 takes the prefix off before it matches the templates,
-on the Bitcoin Cash networks only. An output with tokens now has the
+An output with tokens starts with the byte `0xef`, which matches no
+script template. haskoin-core takes the prefix off before it matches the
+templates, on the Bitcoin Cash networks only. An output with tokens has the
 address of its locking script, in the plain CashAddr form (type 0 or 1),
 as Bitcoin Cash Node shows it. So the coins of one script stay under one
 address, with or without tokens.
@@ -173,14 +165,13 @@ How it is known:
 ## Database
 
 Four column families hold the tokens. They came with version 24 of the
-layout, which the store has left behind (it runs on version 30) with the
-families unchanged:
+layout and are unchanged in the current one:
 
 | Column family | Key | Value |
 | --- | --- | --- |
 | `tok-bal` | address, category | token balance, with a merge operator of its own (below) |
 | `holder` | category, address | the same token balance, written with the same merge records; kept, as the one of `tok-bal`, when it falls to nothing |
-| `cat-tx` | category, block position, transaction | nothing; `addr-tx` has no transaction id since version 30 |
+| `cat-tx` | category, block position, transaction | nothing; `addr-tx` has no transaction id |
 | `cat-out` | category, block position, outpoint | the output, as `addr-out` |
 
 **Each token balance is written twice.** The holders of a category are
@@ -252,9 +243,7 @@ the request took (`tokenTotals` and `categoryTotals` of
 its postings, the holders and the summary of a category from those of
 the category. The store sends the tokens of every output that a
 transaction makes or uses up, with the transaction's other entries. So
-nothing in Redis ever reads a prefix. Until 3.0.0 the pool kept seven
-keys for each category and each address that held one, with sums that
-each put and each move edited.
+nothing in Redis ever reads a prefix.
 
 On the bench of the pool (`haskoin-store-bench pool-reads`, README), a
 category moved by 5,000 transactions of the pool among 500 holders has
@@ -293,9 +282,7 @@ received" above).
 ### Amounts are added in Haskell
 
 The sums are made by the store, with numbers of 64 bits, and no
-script adds an amount. Until 3.0.0 the pool kept each amount in two
-parts, the digits above the last nine and the last nine, added apart,
-because the numbers of Lua are exact only up to 2^53.
+script adds an amount.
 
 ### What a request gets
 
@@ -307,9 +294,7 @@ because the numbers of Lua are exact only up to 2^53.
 
 ## Where it stands
 
-All of it ships in **haskoin-store 2.0.0** and later. The types and the
-client were then in a package of their own; they are in haskoin-core from
-its version 4.0.0:
+The types and the client are in haskoin-core:
 
 - **The JSON and the types**: the `token` field, `TokenBalance` and the
   requests of the new endpoints, in `Haskoin.Store.Data` and
