@@ -75,7 +75,6 @@ import Haskoin.Store.Attempt (Attempt, attempt, io, mapFailure, orFail, runAttem
 import Haskoin.Store.BlockFiles
   ( BlockReader (..),
     Kind (..),
-    checksumSize,
     fileName,
     fileNumbers,
     withNodeFile,

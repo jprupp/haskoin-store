@@ -234,7 +234,7 @@ bucketFiles plan = plan.idBuckets + VU.length plan.heightRanges
 -- The buckets come first, from what a later task may hold: the memory,
 -- less what a later step holds once (a bit for each output, and 256
 -- bytes for each block), shared by as many tasks as processors. One
--- part in 'margin' of that share is the size of:
+-- part in @margin@ of that share is the size of:
 --
 -- * a bucket of addresses of the spread: 68 bytes for each address
 --   record;
