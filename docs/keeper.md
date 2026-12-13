@@ -167,8 +167,8 @@ example of T and T'. With the fence, A's late write does nothing.
 
 ## The steps, and what each reads and writes
 
-- **look**: code `memberTick` and the start of `memberTurn`, before its step; reads the node's best block; the store's recent blocks and newest
-  block; `fleet:next`; writes nothing.
+- **look**: code `memberTick` and the start of `memberTurn`, before its step; reads the node's best
+  block; the store's recent blocks and newest block; `fleet:next`; writes nothing.
 - **turn step**: code `turn` of `Decide`; reads `fleet:lease`, `fleet:votes`, `fleet:recent`, `fleet:tenure`,
   `fleet:tenure-ends`, `fleet:next`; writes the store's recent blocks, ballot and lease; the tenure; `fleet:next` if
   it keeps.
