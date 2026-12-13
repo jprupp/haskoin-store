@@ -215,6 +215,12 @@ names (README, "Using it from Haskell").
 - **The xpub indexer**: its queue, workers, locks and per-xpub history in
   Redis, the module `Haskoin.Store.Alarm`, and its metrics
   (`fleet.indexer.*`, the cache's build and eviction metrics).
+- **The pods of the layout before 3.0.0**: the rootless Podman of `haskoin-store`
+  that a pre-release installed. `containers/pod/install --system` no longer
+  refuses a machine that has it, and `uninstall --system` no longer removes it
+  (`old_layout`, `refuse_old_layout`, `remove_old_layout`); the section of
+  docs/containers.md and the step of `scripts/pod-test` that tested it go too.
+  Remove such a pod with the uninstaller of the pre-release.
 - **The conversion of older databases.**
 - **The Dockerfile** and the hand-written `swagger.yaml`.
 - **`--accurate-ntx` and `--accurate-filtered-ntx`** (`ACCURATE_NTX`,

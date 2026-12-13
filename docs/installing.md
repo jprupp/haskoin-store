@@ -250,7 +250,7 @@ Before it installs, the script looks for haskoin-store on the machine:
 | What it finds | How it knows |
 | --- | --- |
 | A pod package | the package `haskoin-store-pod-NETWORK`, by `dpkg-query` or `rpm` |
-| A pod of the machine built here | its unit `/etc/containers/systemd/haskoin-NETWORK.pod`, or the layout before 3.0.0 |
+| A pod of the machine built here | its unit `/etc/containers/systemd/haskoin-NETWORK.pod` |
 | Your own pod built here | its unit `~/.config/containers/systemd/haskoin-NETWORK.pod` |
 | Nix's services | their target `/etc/systemd/system/haskoin-NETWORK.target` |
 | A store installed by hand | `/usr/local/bin/haskoin-store`, as in [On the host](#on-the-host-ubuntu-2604-or-fedora-45) |
@@ -585,9 +585,7 @@ Name several networks to install several pods at once, such as
 
 1. With `--system`, it makes the system user `haskoin-store`, with no
    login and no home (`useradd --system`), as whom the programs of the
-   containers run. It refuses to go on if it finds the layout of a
-   pre-release before 3.0.0, and says how to remove it
-   (docs/containers.md, "The layout before 3.0.0").
+   containers run.
 2. On x86-64 it pulls the image of each network from ghcr.io, by the
    digest that the table `containers/pod/images` gives for this release:
    no Nix and no build. It does so only when the table is of this release
@@ -1163,9 +1161,7 @@ sudo containers/pod/uninstall --system btc       # for the machine
 It stops the pod, removes its units, what Podman may have left of it,
 and its image. It keeps the data, since a synced chain is days of work,
 and prints the command that deletes it. With `--data` it deletes the
-two volumes and your drop-ins of that network too. For the machine, it
-also removes an install of the layout of a pre-release before 3.0.0
-(docs/containers.md, "The layout before 3.0.0"). It works from any
+two volumes and your drop-ins of that network too. It works from any
 checkout, such as a new clone after the old one was deleted, and on a
 pod that is half installed or already gone.
 

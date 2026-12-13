@@ -55,15 +55,6 @@ network_gateway=10.89.88.1
 # a comment that starts with this, and the uninstaller removes those only.
 ufw_comment=haskoin-store-pod
 
-# The layout of the machine's pods before 3.0.0's release, which a
-# pre-release installed: the pods in the rootless Podman of haskoin-store,
-# with its home in old_home, lingering on, its units in its user manager,
-# and a system unit around each pod (old_wrapper_dirs: a checkout's, then
-# a package's). The installers refuse to install over it; the uninstaller
-# removes it (docs/containers.md, "The layout before 3.0.0").
-old_home=/var/lib/haskoin-store
-old_wrapper_dirs="/etc/systemd/system /usr/lib/systemd/system"
-
 # The first line of every unit that the installer writes. The uninstaller
 # removes only files that start with it, never a drop-in of the user's.
 marker="# Written by containers/pod/install of haskoin-store."
@@ -168,46 +159,6 @@ make_system_user() {
   echo "Making the system user $system_user, as whom the pods' programs run"
   useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin \
     --comment "$system_comment" "$system_user"
-}
-
-# What is left on the machine of the layout before 3.0.0 (old_home), a
-# line each: its system units, lingering, its units and its volumes.
-# Empty when there is none.
-old_layout() {
-  local d f
-  for d in $old_wrapper_dirs; do
-    for f in "$d"/haskoin-*.service; do
-      if [ -f "$f" ] && [ "$(head -n 1 "$f")" = "$marker" ] && grep -q 'systemctl --user' "$f"; then
-        echo "the system unit $f"
-      fi
-    done
-  done
-  if [ -e "/var/lib/systemd/linger/$system_user" ]; then
-    echo "lingering of $system_user"
-  fi
-  for f in "$old_home"/.config/containers/systemd/haskoin-*.pod; do
-    [ -f "$f" ] && echo "the pod $f"
-  done
-  for f in "$old_home"/.local/share/containers/storage/volumes/haskoin-*; do
-    [ -d "$f" ] && echo "the volume $(basename "$f") in $old_home"
-  done
-  return 0
-}
-
-# Stops with what to do if the layout before 3.0.0 is on the machine.
-refuse_old_layout() {
-  local left
-  left=$(old_layout)
-  [ -z "$left" ] && return 0
-  echo "$prog: this machine has pods of the layout before 3.0.0, in the rootless Podman of" >&2
-  echo "the user $system_user:" >&2
-  # shellcheck disable=SC2001 # one line a thing
-  echo "$left" | sed 's/^/  /' >&2
-  echo "Remove them first, with containers/pod/uninstall --system NETWORK... of this release or of" >&2
-  echo "the old one (/usr/lib/haskoin-store-pod/uninstall for a pod package), which keeps their data," >&2
-  echo "or with --data, which deletes it: docs/containers.md, \"The layout before 3.0.0\". Nothing was" >&2
-  echo "changed." >&2
-  exit 1
 }
 
 # What is on the machine of Store 2, a line each: a haskoin-store program

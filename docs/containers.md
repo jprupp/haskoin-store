@@ -510,26 +510,6 @@ To keep the store's port to the machine whatever the firewall, publish it on `12
 pod (`PublishPort=` empty, then the list). A user install is simpler: pasta holds a socket, and the machine's
 firewall decides as for any program.
 
-### The layout before 3.0.0
-
-A pre-release of 3.0.0 installed the machine's pods another way: in the rootless Podman of `haskoin-store`,
-with a home in `/var/lib/haskoin-store`, sub-ids, lingering, and a system unit
-`/etc/systemd/system/haskoin-NETWORK.service` that called that user's systemd (with `SELinuxContext=` on
-Fedora). The installer of this release looks for it (that system unit, the lingering of `haskoin-store`, its
-units in `~/.config/containers/systemd/`, its volumes) and stops, with one message, rather than install beside
-it. The uninstaller of this release still removes it:
-
-```sh
-sudo containers/pod/uninstall --system btc
-```
-
-Without `--data` it keeps the old volumes, and with them the user and its home. Nothing carries them over to
-the new layout: remove the rest with `sudo containers/pod/uninstall --system --data btc`, and an install
-starts from nothing. The node downloads and checks the chain again (days on Bitcoin's main network, less on
-Bitcoin Cash), and the store builds its database from the node's files once it has them ([Where the data
-is](pod.md#where-the-data-is)). The uninstaller also kills what that user still runs first, since
-`userdel` refuses a user whose rootless Podman keeps a pause process outside its user manager.
-
 ### Store 2
 
 The installers stop when they find a Store 2 on the machine (it has to be removed by hand):

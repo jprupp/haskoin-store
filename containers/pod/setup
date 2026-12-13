@@ -363,8 +363,7 @@ has_package() {
 
 # Fills the lists of what is installed here, of every network:
 #   found_packages   pods of a pod package
-#   found_system     pods of the machine from a checkout (also the layout
-#                    before 3.0.0, in the home of haskoin-store)
+#   found_system     pods of the machine from a checkout
 #   found_user       pods of this user from a checkout (not when root)
 #   found_nix        Nix's services (nix/services: haskoin-NET.target in
 #                    /etc/systemd/system), whose settings are in
@@ -382,8 +381,7 @@ detect_installed() {
   found_by_hand=false
   for net in $networks_known; do
     if has_package "haskoin-store-pod-$net"; then found_packages+=("$net"); fi
-    if [ -f "/etc/containers/systemd/haskoin-$net.pod" ] ||
-      [ -f "/var/lib/haskoin-store/.config/containers/systemd/haskoin-$net.pod" ]; then
+    if [ -f "/etc/containers/systemd/haskoin-$net.pod" ]; then
       found_system+=("$net")
     fi
     if [ "$(id -u)" -ne 0 ] && [ -f "$HOME/.config/containers/systemd/haskoin-$net.pod" ]; then

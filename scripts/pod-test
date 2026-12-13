@@ -33,11 +33,6 @@
 # under test, and the test depends on no server of the project
 # (scripts/release-tests pod-cache tests the cache); not with --pulled.
 #
-# Before the install, with --system: a fake install of the layout before
-# 3.0.0 (its user, home, lingering, a pod's unit, a system unit and a
-# volume with a file) is refused by the installer; the uninstaller
-# removes it, and its user and home with it. Nothing is carried over.
-#
 # What it checks, after the install (which builds the images with Nix):
 #
 #   1. Each node's RPC answers on its port of 127.0.0.1, with the cookie.
@@ -55,7 +50,7 @@
 #   5. A user install: the pod stops and starts with systemctl --user.
 #      --system: the programs run as haskoin-store, Podman's own
 #      processes as root (the list of who runs what is printed); no
-#      lingering, no system unit of the old layout, the units are the
+#      lingering, the units are the
 #      system's, from /etc/containers/systemd, and start at boot; each pod
 #      stops, starts and restarts with systemctl haskoin-NETWORK; a killed
 #      node or store is started again by its service; the logs are read
@@ -275,51 +270,6 @@ trap "exit 130" INT TERM
 releases=$(mktemp -d "$cache/pod-test-releases.XXXXXX")
 checkout=$(mktemp -d "$cache/pod-test-checkout.XXXXXX")
 
-# --system: the layout before 3.0.0, made up, refused, then removed
-# (docs/containers.md, "The layout before 3.0.0"); nothing is carried over:
-# the user haskoin-store with its home, sub-ids and lingering, the
-# unit of a pod, a system unit, and the node's volume of btcreg in its
-# rootless Podman, with a file in it.
-old_home=/var/lib/haskoin-store
-marker="# Written by containers/pod/install of haskoin-store."
-if [ "$system" = true ] && [ "$after_reboot" = false ]; then
-  step "The layout before 3.0.0: refused, removed"
-  sudo useradd --system --add-subids-for-system --user-group --create-home --home-dir "$old_home" \
-    --shell /usr/sbin/nologin --comment "haskoin-store pods (containers/pod/install)" haskoin-store
-  sudo loginctl enable-linger haskoin-store
-  old_uid=$(id -u haskoin-store)
-  until_within 60 "the user manager of haskoin-store" sudo test -d "/run/user/$old_uid"
-  old_as() {
-    sudo runuser -u haskoin-store -- env XDG_RUNTIME_DIR="/run/user/$old_uid" HOME="$old_home" \
-      sh -c 'cd / && exec "$@"' sh "$@"
-  }
-  old_as mkdir -p "$old_home/.config/containers/systemd"
-  printf '%s\n' "$marker" '[Pod]' 'PodName=haskoin-btcreg' \
-    | old_as tee "$old_home/.config/containers/systemd/haskoin-btcreg.pod" > /dev/null
-  printf '%s\n' "$marker" '[Service]' 'ExecStart=/usr/bin/systemctl --user start --wait haskoin-btcreg-pod.service' \
-    | sudo tee /etc/systemd/system/haskoin-btcreg.service > /dev/null
-  old_as podman volume create haskoin-btcreg-node > /dev/null
-  old_data=$(old_as podman volume inspect --format '{{.Mountpoint}}' haskoin-btcreg-node)
-  echo "left behind" | old_as tee "$old_data/pod-test-left" > /dev/null
-  if out=$(sudo "$pod/install" --system "${extra[@]}" "${networks[@]}" 2>&1); then
-    fail "the install over the layout before 3.0.0 was not refused: $out"
-  fi
-  echo "$out"
-  grep -q "layout before 3.0.0" <<< "$out" || fail "the refusal does not name the layout before 3.0.0"
-  sudo "$pod/uninstall" --system "${networks[@]}"
-  [ ! -e /etc/systemd/system/haskoin-btcreg.service ] || fail "the old system unit is left"
-  [ ! -e /var/lib/systemd/linger/haskoin-store ] || fail "lingering is left on"
-  [ ! -e "$old_home/.config/containers/systemd/haskoin-btcreg.pod" ] || fail "the old pod's unit is left"
-  sudo test -f "$old_data/pod-test-left" || fail "the old volume was not kept"
-  sudo loginctl terminate-user haskoin-store 2> /dev/null || true
-  no_process() { ! pgrep -u haskoin-store > /dev/null; }
-  until_within 60 "no process of haskoin-store" no_process
-  sudo userdel --remove haskoin-store
-  [ -z "$(sudo find /var/lib/haskoin-store -maxdepth 0 2> /dev/null)" ] || fail "the old home is left"
-  ! grep -q '^haskoin-store:' /etc/subuid /etc/subgid || fail "the old sub-ids are left"
-  echo "the old layout: refused, removed, nothing carried over"
-fi
-
 if [ "$after_reboot" = false ]; then
   step "Install ${mode[*]} ${networks[*]}"
   start=$SECONDS
@@ -524,7 +474,7 @@ if [ "$system" = true ]; then
   done
   ! pgrep -x pasta > /dev/null || fail "pasta runs: a system install is on Podman's bridge"
 
-  step "A system install: the system's units, no lingering, nothing of the old layout"
+  step "A system install: the system's units, no lingering, no home"
   [ ! -e /var/lib/systemd/linger/haskoin-store ] || fail "lingering is on for haskoin-store"
   [ ! -e /var/lib/haskoin-store ] || fail "there is a /var/lib/haskoin-store"
   ! grep -q '^haskoin-store:' /etc/subuid /etc/subgid || fail "haskoin-store has sub-ids"

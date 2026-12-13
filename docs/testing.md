@@ -508,12 +508,9 @@ the same two users (`scripts/release-tests.d/pod_vm.py`). In order:
    since the cache holds the releases and not the commit under test); the
    pods of both regtests are used, stopped and started, installed again,
    upgraded to a newer release (pod-test's header lists every check), and
-   kept. For the machine it also makes up an install of the layout before
-   3.0.0 first, which the installer must refuse and the uninstaller
-   remove, its volume carried over by the commands of
-   [containers.md](containers.md); and it prints who runs which process,
-   checks that the programs run as `haskoin-store`, that nothing of the
-   old layout (lingering, sub-ids, a system unit) is there, kills the
+   kept. For the machine it prints who runs which process,
+   checks that the programs run as `haskoin-store`, that no lingering,
+   home or sub-ids of that user are there, kills the
    node and then the store to see their services start them again, and
    on Fedora checks that SELinux is enforcing with no denial.
 4. **A reboot**, with nobody logged in: both pods active again, seen by
