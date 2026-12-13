@@ -85,7 +85,7 @@ let
   # paths of the programs and of the files:
   #
   #   bin.store, bin.valkey, bin.node   the programs
-  #   conf.node, conf.valkey            the two files above
+  #   conf.valkey                       the file of Valkey's settings
   #   env                               more of the store's environment,
   #                                     NAME=value, after its defaults
   #   envFile                           a file of the store's environment,
