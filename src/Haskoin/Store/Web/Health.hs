@@ -133,9 +133,8 @@ data HealthReport = HealthReport
 -- best block it walked from, until its own newest block is higher
 -- ('Haskoin.Store.Follower.followerWalkedFrom'). Its database goes down
 -- to the block where the branches meet and back up, and the store is not
--- behind by the depth of the walk: measured by its database, a
--- reorganisation deeper than the lag allowed failed the check, @\/health@
--- and the member's turns for that moment, though nothing was wrong. The
+-- behind by the depth of the walk, and a reorganisation deeper than the
+-- lag allowed does not fail the check. The
 -- check still fails for what it is there for: a store that syncs, or
 -- cannot import fast enough, is no walk over a reorganisation, and one
 -- whose node's best block it cannot reach stops its walk, which ends it.

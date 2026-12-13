@@ -46,8 +46,6 @@ import Haskoin.Store.Common hiding
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.WebCommon
--- the endpoints of the API as values of warpy, and their server
-
 import Haskoin.Store.Web.State
 
 -- | Handler for @GET \/address\/:address\/transactions@: transactions of an address.

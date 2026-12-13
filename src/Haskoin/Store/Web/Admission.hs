@@ -22,10 +22,9 @@
 -- every thread a turn, with no priorities. A server that is asked for more
 -- than its cores can do therefore slows down for everyone at once: each
 -- request takes longer, so more of them are in flight, so each gets fewer
--- turns. Measured on a store of mainnet with 56 connections asking for long
--- lists, on a machine with no core to spare, @\/health@, which only reads
--- memory, took over a second, as did a path that does not exist. Nothing was
--- wrong with either: they waited for their turn behind everything else.
+-- turns. Then @\/health@, which only reads memory, takes as long as a path
+-- that does not exist. Nothing is wrong with either: they wait for their
+-- turn behind everything else.
 --
 -- Here only so many long requests are answered at once: those for a list,
 -- for all of a block, for an extended public key. Each holds a slot, and
@@ -46,15 +45,6 @@
 -- a balance, are answered at once: they are what tells an operator, or a
 -- load balancer, how the server is, and what most clients ask for most.
 --
--- The first version of this capped everything but the routes that answer
--- from memory, with two slots a core. Measured on stores of mainnet and
--- testnet under the load above, the health check went from 1.65 seconds
--- to 0.03 at the 95th percentile, and the server answered a third of the
--- requests that it had: a transaction asked for by its id waited in the
--- same line as a block of twenty seconds, and eight requests in flight
--- left the machine idle, since most of the time of a request goes in
--- RocksDB, on a thread of its own, often waiting for the disk.
---
 -- = The line: CoDel
 --
 -- A line is good when it absorbs a burst and empties again, and bad when it
@@ -74,10 +64,8 @@
 -- with the cores under 90% and the limit under its ceiling ('rising'). A
 -- line that stands then waits for the limit to catch up with the load, as
 -- it does after a quiet spell, and is not a sign that the store is behind.
--- Refused, its clients would wait a second each (@Retry-After@): with the
--- database on a slow disk, sixteen clients that asked one after the other
--- were refused about twice a second, each time losing a second of a
--- client, while the limit climbed.
+-- Refused, its clients would wait a second each (@Retry-After@) while the
+-- limit climbed.
 --
 -- While the line is not overloaded, a request waits until it is given a
 -- slot, or for at most a limit ('patience'), and a line already holding so
@@ -89,10 +77,9 @@
 -- request, and ten times a second while long requests run or wait
 -- ('regulate'). Every timer of the program,
 -- @threadDelay@ and @registerDelay@ included, goes through one thread of
--- GHC, its timer manager, and with a timer for each request in line, on
--- four cores kept busy, that thread was found blocked for seconds on a
--- thunk that a request had begun to evaluate when it lost its core: no
--- timer of the program fired meanwhile, the health check's included.
+-- GHC, its timer manager, which a busy program can leave blocked for
+-- seconds: no timer of the program fires meanwhile, the health check's
+-- included.
 --
 -- An interval ends at the first request, or sweep, after its end, and one
 -- in which nobody was let in counts the wait of the first in line so far:
@@ -100,40 +87,18 @@
 -- slots are all held by requests of many seconds stands as surely as one
 -- that moves slowly.
 --
--- = Alternatives
---
--- * /Priorities/ would let the short requests pass the long ones. GHC's
---   scheduler has none, and a queue of our own in front of it would be this
---   module with more than one line.
---
--- * __A limit in the proxy__, on connections or on the rate of requests,
---   protects the server from one client and belongs there too. It does not
---   know what a request costs, nor how many cores the server has.
---
--- * __Refusing at once__, with no line, turns every burst into errors that a
---   wait of a few milliseconds would have absorbed. __A fixed wait__, the
---   five seconds of the first version, keeps every request of a line that
---   stands waiting for its whole length before refusing it.
---
 -- = A slot goes from hand to hand
 --
 -- A request that ends gives its slot to the first in line, who alone is
--- woken, and the slot counts as taken from then on. The first version let
--- the slot come free and had every request in line watch for it: each
--- change woke them all, to find that all but one had to wait again, and a
--- slot that had come free stayed empty until the first in line was given a
--- core. Measured with four slots and sixty requests in line on four cores
--- that forty other threads kept busy, the slots were 0.2 full on average
--- and answered 1,345 requests a second; handing them over, they are always
--- taken and answer 1,457. The gain is small because what a waiting request
+-- woken, and the slot counts as taken from then on. No slot stays empty
+-- until the first in line is given a core, and no change wakes the whole
+-- line to find that all but one have to wait again. What a waiting request
 -- waits for, once it has its slot, is still its turn on a core, which GHC
 -- gives to every thread alike.
 --
--- That turn is the price of a limit. With requests that compute for 10 ms,
--- on four cores (@bench\/Admission.hs@), a fixed limit of sixteen answered
--- 2% fewer than no limit, and the limit that adapts, at about six slots,
--- 8% fewer: a slot handed to a thread that has yet to run is idle until it
--- does, and fewer slots leave less to fill the gap.
+-- That turn is the price of a limit: a slot handed to a thread that has
+-- yet to run is idle until it does, and fewer slots leave less to fill the
+-- gap.
 --
 -- When the controller cuts the limit, the requests in flight run to their
 -- end, and the slots that they leave are not handed on until fewer run than
@@ -159,7 +124,6 @@ module Haskoin.Store.Web.Admission
 
     -- * The controller
     regulate,
-    awaitLong,
     Report (..),
     setLimit,
     setClimbing,
@@ -527,6 +491,7 @@ resize a n t = do
   where
     m = max a.settings.floor (min a.settings.ceiling n)
     fill = fillLine a t
+
 -- | Give the free slots to those in line, in order.
 fillLine :: Admission -> Int -> STM ()
 fillLine a t = do
@@ -564,14 +529,11 @@ data Report = Report
 -- __Nothing while no long request runs or waits.__ After a step in which
 -- none ran, waited or ended, the probes stop, and the controller waits for
 -- the event of the next one: a slot taken or a request in the line
--- ('awaitLong'), which every request makes in 'admitted'. Then the
+-- (@awaitLong@), which every request makes in 'admitted'. Then the
 -- probes start again, and the steps with them. Nothing is decided from
 -- the probes while no request is admitted, and nothing waits to be swept.
--- Probes on an idle store were rejected: GHC collects an idle program only
--- after 0.3 s with nothing to run (@-I@), so a store woken every 250 ms
--- never ran that collection, and kept for good the heap of its start
--- (638 MB resident for a live heap of 5 MB, on a regtest chain of 301,000
--- blocks). The
+-- Probes on an idle store would keep GHC from collecting an idle program,
+-- which it does only after 0.3 s with nothing to run (@-I@). The
 -- limit, its window and the round trip are kept from one busy spell to
 -- the next; the use of the cores starts from zero, which is what its
 -- smoothing would have decayed to while the store was idle. While idle

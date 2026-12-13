@@ -107,7 +107,6 @@ module Haskoin.Store.Web
     ProofReads (..),
     Except (..),
     WebLimits (..),
-    minRequestsPerCore,
     targetDelay,
     requestQueue,
     requestWait,
@@ -170,8 +169,6 @@ import Control.Exception qualified as E
 import Control.Monad (forM, forM_, forever, unless, when)
 import Data.Aeson qualified as A
 import Data.Aeson.Types (parseMaybe)
--- the endpoints of the API as values of warpy, and their server
-
 import Data.Bifunctor (bimap)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
@@ -370,19 +367,16 @@ serveWeb = withWebApplication
 -- Warp forks a thread for each connection, and stopping Warp stops its
 -- loop that accepts them and nothing else: a connection goes on until its
 -- client closes it or a request of it fails. A stream of events, which
--- never ends, then waited for events of a server that was gone. Its log of
--- events had nobody left to write it, and GHC killed the thread with
--- @thread blocked indefinitely in an STM transaction@, which Warp printed.
--- Any other request still served would read a store that was closing.
+-- never ends, would wait for events of a server that is gone, and any
+-- other request still served would read a store that is closing.
 --
 -- So each thread of a connection is forked here ('setFork'), and kept in
 -- a set while it runs. The parent adds it, under a mask, before the
 -- thread may start, so a thread is never running unseen; the thread takes
 -- itself out as it ends. Killing a thread returns once the thread has the
 -- exception, which is out of any call that it was in, so nothing of the
--- server is used after this returns. Warp's graceful shutdown was
--- rejected: it waits for the connections, and a stream of events does not
--- end.
+-- server is used after this returns. Warp's graceful shutdown waits for
+-- the connections, and a stream of events does not end.
 ownedConnections :: (Warp.Settings -> IO a) -> IO a
 ownedConnections run = do
   live <- newTVarIO (Set.empty :: Set ThreadId)
@@ -458,8 +452,8 @@ withWebApplication config serve = do
   first <- gatherHealth config feeds prices
   -- A member of a fleet takes no turn before its store is known to be
   -- well: its blocks within the lag allowed of its node's best block,
-  -- which it must have heard, and no more than 'F.farthest' behind it
-  -- ('F.memberWell'). It starts unwell, and the
+  -- which it must have heard, and no more than 'Haskoin.Store.Fleet.farthest' behind it
+  -- ('Haskoin.Store.Fleet.memberWell'). It starts unwell, and the
   -- web server is what says when it is well ('setHealthy').
   let firstWell = memberWellBy first.blocks
   forM_ config.store.fleet $ \member -> atomically (setHealthy member firstWell)
@@ -623,8 +617,7 @@ withWebApplication config serve = do
   newBlock <- newTVarIO (0 :: Int)
   date <- newDated
   -- every loop runs under 'supervised', which logs a failure and starts the
-  -- loop again: one that died once did so in silence, and the store went on
-  -- without its health checks, its prices or its line of requests
+  -- loop again
   let supervise = supervised config.logger
   withAsync (supervise "Prices" (priceUpdater session prices ticker)) $ \_a1 ->
     withAsync (supervise "Health" (healthCheckLoop feeds prices saidWell newBlock)) $ \_a2 ->
@@ -752,14 +745,10 @@ withWebApplication config serve = do
 -- does not compute until a response needs it: the first response of the
 -- second computes it, and the others wait for it. When that thread is
 -- stopped in the middle, at the end of its time slice on a busy core,
--- every response waits until it runs again: an eventlog of an overload
--- showed 58 responses wait up to 70 ms at once on it. This date is made
--- whole by the first response of each second, which then keeps it for the
--- others ('dateNow'): no response waits for another thread.
---
--- A thread of its own that made it twice a second was rejected: it would
--- wake an idle store twice a second for no response, and keep GHC from
--- ever collecting the store as an idle program.
+-- every response waits until it runs again. This date is made whole by the
+-- first response of each second, which then keeps it for the others
+-- ('dateNow'): no response waits for another thread. A thread of its own
+-- that made it would wake an idle store twice a second for no response.
 dated :: IORef Dated -> Middleware
 dated ref app req respond =
   app req $ \res -> dateNow ref >>= \d -> respond (mapResponseHeaders (("Date", d) :) res)
@@ -933,10 +922,9 @@ supervised logger name loop =
 -- it ('Warp.pauseTimeout' of the request), and the pings of the server
 -- alone find a client that is gone (@pongTimeout@). Warp closes a
 -- connection that sends and receives nothing for its timeout
--- (@idleTimeout@, 30 seconds in the program), and the server pinged every
--- 30 seconds: a client that heard no event for that long, such as one of
--- blocks alone, was cut off with no reason given, as the timeout came
--- before the ping.
+-- (@idleTimeout@, 30 seconds in the program), which would cut off a client
+-- that hears no event for that long, such as one of blocks alone, with no
+-- reason given.
 serveEventsSocket ::
   WebConfig ->
   Feeds ->

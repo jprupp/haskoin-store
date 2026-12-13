@@ -16,12 +16,12 @@
 -- reader new to congestion control.
 --
 -- No fixed number is right. A request that waits for RocksDB on the disk
--- gives its core back while it waits, in a safe foreign call, and the disk
--- of a production store answered 31,000 reads a second with 32 of them in
--- flight: such requests want many slots. A request that computes wants
--- about one a core, and more of them only make every thread, the health
--- check's included, wait longer for its turn. A cap of four a core was
--- wrong for both, and nobody retunes it as the requests change.
+-- gives its core back while it waits, in a safe foreign call, and a disk
+-- answers more reads a second with many of them in flight: such requests
+-- want many slots. A request that computes wants about one a core, and
+-- more of them only make every thread, the health check's included, wait
+-- longer for its turn. A fixed cap is wrong for one or the other, and
+-- nobody retunes it as the requests change.
 --
 -- = The signal: how late a thread that the network woke runs
 --
@@ -87,30 +87,23 @@
 -- A floor equal to the ceiling is a fixed cap.
 --
 -- The use of the cores is what keeps the limit from costing throughput, and
--- from growing when it is no use. An earlier controller added one slot a
--- step while the probes were under the target, and cut whenever they were
--- over it and the last cut had taken effect. On two cores of a production
--- store it answered a third fewer requests than no limit to sixteen
--- clients that asked one after the other: each cut left cores idle, and
--- one slot a step took seconds to fill them again. A server whose cores
--- are used at 90% gains nothing from more slots, and one whose cores have
--- room loses requests it could have answered while the limit climbs back.
+-- from growing when it is no use. A server whose cores are used at 90%
+-- gains nothing from more slots, and one whose cores have room loses
+-- requests it could have answered while the limit climbs back after a cut
+-- that left cores idle.
 --
 -- For the same reason the delay alone does not cut. Requests that wait for
 -- the disk come back to the cores in bursts, and the probes then read over
 -- the target for a moment while the cores are idle the rest of the time.
--- With the database on a slow disk and two cores used at 63%, cutting on
--- such bursts held the limit under the number of clients, and the line
--- refused requests: sixteen clients that asked one after the other got up
--- to a sixth fewer answers than with no limit. A store that is really behind uses its
--- cores to the full, so the controller asks for both signals.
+-- Cutting on such bursts would hold the limit under the number of clients,
+-- and the line would refuse requests. A store that is really behind uses
+-- its cores to the full, so the controller asks for both signals.
 --
 -- The target cannot be much lower than GHC's timeslice: a thread that
 -- wakes behind one other that computes waits up to 20 ms, which is normal
--- scheduling and not congestion. Measured with requests that compute, on
--- four cores (@bench\/Admission.hs@), a target of 10 ms held the limit at
--- the floor, where the probes still read 17 ms; 50 ms let a light request
--- wait 83 ms at the 99th percentile, where 25 ms had it at 53.
+-- scheduling and not congestion. A much lower target would hold the limit
+-- at the floor, and a much higher one would let light requests wait too
+-- long (@bench\/Admission.hs@ measures it).
 --
 -- = Not done here
 --
@@ -351,25 +344,16 @@ foreign import ccall unsafe "close"
 -- turn, when it is not already waiting in epoll but in the queue itself,
 -- and the probe's own turn after it.
 --
--- An earlier probe slept in a safe foreign call and woke a second thread
--- through an 'Control.Concurrent.MVar'. GHC lets a thread that returns
--- from a foreign call run first, so it counted the second thread's turn
--- and not the manager's: at overload it read what a connection waits once
--- the manager has woken it (40 ms at the 90th percentile, against 38 for
--- the connections), where this probe reads 86 ms with the manager's turn.
--- At moderate load the two read alike. The bell is outside GHC, as the
--- sleep was: every timer of a program goes through one thread of GHC, its
--- timer manager, which a busy capability can hold back, and a probe that
--- used one would measure that.
+-- The bell is outside GHC: every timer of a program goes through one
+-- thread of GHC, its timer manager, which a busy capability can hold back,
+-- and a probe that used one would measure that.
 --
 -- The bell rings every 'nap', only while the action runs: the bell is gone
--- after. A probe that wakes a hundred times a second was thought to cost
--- nothing to notice. It costs a wake of GHC's manager of input and output,
--- a turn of the probe and a read of the collector's statistics, on each
--- capability: a store on regtest with no request and no transaction, with
--- 24 capabilities, used 11 % of a core, and 1.4 % with the probes off
--- (@--max-requests 0@). So the controller runs them only while long
--- requests run ('Haskoin.Store.Web.Admission.regulate').
+-- after. A probe that wakes a hundred times a second costs a wake of GHC's
+-- manager of input and output, a turn of the probe and a read of the
+-- collector's statistics, on each capability, even with no request. So the
+-- controller runs them only while long requests run
+-- ('Haskoin.Store.Web.Admission.regulate').
 withProbes :: ([Probe] -> IO a) -> IO a
 withProbes act = do
   n <- getNumCapabilities

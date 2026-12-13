@@ -8,7 +8,7 @@
 --
 -- How many items a page of the API has, and how far into a list it
 -- starts, from what a request asks and the limits of the server
--- ('Haskoin.Store.Web.WebLimits'). The web server
+-- ('Haskoin.Store.Web.State.WebLimits'). The web server
 -- ("Haskoin.Store.Web") calls these, and nothing else decides a page.
 --
 -- = The problem
@@ -17,10 +17,10 @@
 -- @n@ are read as natural numbers, of any size. The database takes a
 -- page as two numbers of 32 bits ('Haskoin.Store.Common.Limits'). A
 -- number of 32 bits holds up to 4,294,967,295; a larger one, converted,
--- loses its high bits. So @offset=4294967296@ became an offset of 0, and
--- @limit=4294967297@ a limit of 1: the client got another page than it
--- asked for, and an offset past the maximum of the server passed its
--- check. The server once did exactly that.
+-- loses its high bits. So @offset=4294967296@ would become an offset of 0,
+-- and @limit=4294967297@ a limit of 1: the client would get another page
+-- than it asked for, and an offset past the maximum of the server would
+-- pass its check.
 --
 -- = What is done here
 --
@@ -31,7 +31,7 @@
 -- cannot be written here: the type of 'fits' makes every caller say what
 -- a number too large becomes. An offset that is past the maximum, or that
 -- cannot be held, is refused, and the client is told the largest one it
--- may ask for. A limit is cut down to the maximum, as it always was.
+-- may ask for. A limit is cut down to the maximum.
 --
 -- = What holds, and how it is known
 --
@@ -45,8 +45,7 @@
 --   every limit and past 2^32.
 --
 -- Every maximum is above 0: the store's are constants
--- ('Haskoin.Store.Web.State.maxListItems' and the others). In 2.2.0 they
--- were settings, and a maximum of 0 meant no maximum.
+-- (@maxListItems@ and the others of "Haskoin.Store.Web.State").
 module Haskoin.Store.Web.Paging
   ( pageLimit,
     countLimit,

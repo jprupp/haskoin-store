@@ -25,10 +25,6 @@ module Haskoin.Store.Web.State
   ( WebLimits (..),
     blockTimeoutAt,
     blockTimeoutBy,
-    maxListItems,
-    maxFullListItems,
-    maxListOffset,
-    defaultListItems,
     WebState (..),
     module Haskoin.Store.Web.Pinned,
     WebMetrics (..),
@@ -102,7 +98,6 @@ import Haskoin.Store.Web.Pieces (pieced)
 import Haskoin.Store.Web.Pinned
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.WebCommon
--- the endpoints of the API as values of warpy, and their server
 import Haskoin.Transaction
 import Haskoin.Util
 import Network.HTTP.Types
@@ -123,25 +118,25 @@ import Warpy (Encoded (..))
 --
 -- The four limits of a page ('maxItemCount', 'maxFullItemCount',
 -- 'maxOffset', 'defItemCount') are not settings of the store: a store
--- has those of 'maxListItems', 'maxFullListItems', 'maxListOffset' and
--- 'defaultListItems', which 'def' gives, and a builder who wants others
+-- has those of @maxListItems@, @maxFullListItems@, @maxListOffset@ and
+-- @defaultListItems@, which 'def' gives, and a builder who wants others
 -- changes those constants. They are fields only so that a test can make a
 -- page small ("the caps on what one request names" of
 -- @Haskoin.Store.IntegrationSpec@): a request that names 5,001 items does
 -- not fit in the head of a request. Each is above 0.
 data WebLimits = WebLimits
-  { -- | maximum number of items in a list response: 'maxListItems'
+  { -- | maximum number of items in a list response: @maxListItems@
     maxItemCount :: !Word32,
     -- | maximum number of full transactions in a list response; also the
     -- most items that one request may name in a list (addresses,
     -- extended keys, transaction ids, blocks, heights), and the most
     -- transactions of a history of Blockchain.info: more are refused
-    -- ('checkNamed'), where a longer page is cut down: 'maxFullListItems'
+    -- ('checkNamed'), where a longer page is cut down: @maxFullListItems@
     maxFullItemCount :: !Word32,
-    -- | maximum offset of a paged query: 'maxListOffset'
+    -- | maximum offset of a paged query: @maxListOffset@
     maxOffset :: !Word32,
     -- | number of items in a list response when no limit is given:
-    -- 'defaultListItems'
+    -- @defaultListItems@
     defItemCount :: !Word32,
     -- | consecutive unused addresses after which xpub derivation stops
     xpubGap :: !Word32,
@@ -186,7 +181,7 @@ maxListOffset = 50000
 defaultListItems :: Word32
 defaultListItems = 100
 
--- | The limits of a page of 'maxListItems' and the others, xpub gap of
+-- | The limits of a page of @maxListItems@ and the others, xpub gap of
 -- 32, transaction timeout of 30 minutes, and no block timeout of the
 -- operator's, so that the limit follows the chain ('blockTimeoutBy'). No
 -- admission control, which the executable turns on with a ceiling from
@@ -218,7 +213,7 @@ instance Default WebLimits where
 -- waited for (@interval@, in seconds: 'Haskoin.Network.blockInterval' at
 -- the height of the next block):
 --
--- * ten minutes on Bitcoin and its test networks: 4 hours, as before; the
+-- * ten minutes on Bitcoin and its test networks: 4 hours; the
 --   longest gap since 2012 is 2.32 hours;
 -- * ten minutes on Bitcoin Cash and its test networks: 8 hours; its
 --   difficulty rule lets miners move between chains, and two gaps of
@@ -511,7 +506,7 @@ withMetrics st df go =
 -- | The @Date@ header of a second, and that second, in seconds since 1970.
 data Dated = Dated !Int !C.ByteString
 
--- | Stop handling the request, and answer with an error (@guarded@).
+-- | Stop handling the request, and answer with an error.
 raise :: WebState -> Except -> IO a
 raise _ = throwIO
 
@@ -624,9 +619,7 @@ transactionPieces q = pieced pieceSize every
           throwIO . userError $
             unwords ["A list names the transaction", T.unpack (txHashToHex missing), "that its view lacks"]
 
--- | Transactions in a piece of a list answered piece by piece. With 20 the
--- first byte leaves a millisecond or two sooner and with 500 some ten
--- later; the time of the whole response is the same with all three.
+-- | Transactions in a piece of a list answered piece by piece.
 pieceSize :: Int
 pieceSize = 100
 
@@ -730,7 +723,7 @@ checkOffset st o = case pageOffset st.limits.maxOffset o of
 -- answer about some of its items only would be wrong without saying so, so
 -- it is refused whole. The items are counted as named, repeats included.
 -- One cap for every list, the one of full transactions
--- ('maxFullListItems' says why).
+-- (@maxFullListItems@ says why).
 checkNamed :: WebState -> String -> Int -> IO ()
 checkNamed st what n
   | toInteger n <= toInteger most = return ()

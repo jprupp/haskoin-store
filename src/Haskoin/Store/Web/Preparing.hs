@@ -29,7 +29,6 @@
 module Haskoin.Store.Web.Preparing
   ( PreparingWeb (..),
     preparingHealth,
-    preparingApp,
     servePreparing,
   )
 where
@@ -99,7 +98,7 @@ preparingApp web state req respond = case pathInfo req of
           (hConnection, "close")
         ]
 
--- | Serve 'preparingApp' on a socket that listens, with TLS when the
+-- | Serve @preparingApp@ on a socket that listens, with TLS when the
 -- store's web server has it, until killed. The socket stays open, for the
 -- store's web server to take over.
 servePreparing :: PreparingWeb -> Socket -> TVar PreparationHealth -> IO ()

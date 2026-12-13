@@ -100,7 +100,6 @@ import Haskoin.Crypto.Hash (Hash160)
 import Haskoin.Crypto.Keys
 import Haskoin.Network
 import Haskoin.Script
--- the endpoints of the API as values of warpy, and their server
 import Haskoin.Store.Api.Binfo qualified as Api
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
@@ -189,8 +188,7 @@ price logger net session seen url v = forM_ purl $ \u -> loopForever $ do
           | otherwise = Nothing
 
 -- | The microseconds between two requests for the current prices
--- ('Haskoin.Store.Web.Binfo.price'),
--- 90 seconds.
+-- ('Haskoin.Store.Web.Binfo.price'), 90 seconds.
 tickerRefresh :: Int
 tickerRefresh = 90 * 1000 * 1000
 
@@ -530,8 +528,7 @@ binfoHistory st p r =
             .| capped
             .| sinkList
       -- a range that ends before the first block or begins after the
-      -- last has no transaction; the walk once ran from the newest
-      -- transaction or down to the oldest, and listed every one
+      -- last has no transaction
       _ -> return []
     checkNamed st "transactions" (length refs)
     txs <- catMaybes <$> mapM get_transaction refs
@@ -1002,11 +999,10 @@ binfoBalances st p r =
 -- Base58 with the prefixes of the network, as Blockchain.info writes them;
 -- else the network itself.
 --
--- The chain of the network decides, and not a comparison with one network:
--- such a comparison with mainnet, and then with the prefix of the test
--- networks, left regtest of Bitcoin Cash in CashAddr whatever was asked.
+-- The chain of the network decides, and not a comparison with one network,
+-- so that regtest of Bitcoin Cash follows the request too.
 -- An address with no Base58 form (a P2SH32 or a token-aware address) is
--- left out of the answer, as it was. The encoder of @\/blockchain\/multiaddr@
+-- left out of the answer. The encoder of @\/blockchain\/multiaddr@
 -- in haskoin-core makes the same choice.
 shortBalNetwork :: Bool -> Network -> Network
 shortBalNetwork cashaddr net

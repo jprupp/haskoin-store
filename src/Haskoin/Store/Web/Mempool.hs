@@ -36,7 +36,6 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Data
 import Haskoin.Store.WebCommon
--- the endpoints of the API as values of warpy, and their server
 import Haskoin.Store.Api.Mempool qualified as Api
 import Haskoin.Transaction
 
@@ -47,7 +46,7 @@ import Haskoin.Store.Web.State
 -- above 'maxItemCount', is cut down to that maximum, and @offset@ stops
 -- at 'maxOffset'. The pool has no @start@ to page from, so paging reaches
 -- the first @maxItemCount + maxOffset@ transactions of it, 250,000
--- ('maxListItems' and 'maxListOffset'); a store whose pool is larger is
+-- (@maxListItems@ and @maxListOffset@ of "Haskoin.Store.Web.State"); a store whose pool is larger is
 -- built with larger constants.
 handleMempool ::
   WebState ->

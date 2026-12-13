@@ -20,10 +20,9 @@
 --
 -- = What it gives and what it does not
 --
--- Measured on 5,000 transactions of one address, 15 MB of JSON: the first
--- byte left after 11 ms where it took 96 ms, and sixteen such requests at
--- once took 197 MB of memory where they took 1,014 MB. The whole response
--- took as long as before: most of that time goes into encoding JSON, which
+-- The first byte leaves long before the last item is read, and a response
+-- holds a few pages of memory, not the whole list. The whole response takes
+-- as long as without pages: most of that time goes into encoding JSON, which
 -- reading in pages does not change, but encoding them on several cores
 -- does (see below). A short answer gains nothing, and is answered with its
 -- items in hand.
@@ -62,20 +61,9 @@
 -- order. A response holds at most that many pages, and one more being
 -- written.
 --
--- Measured with @scripts\/bench-web.sh@ on 5,000 transactions of one
--- address, eight cores, eight pages at once: one request at a time took
--- 77 ms where it took 176 ms, for 16% more CPU time. With eight requests at
--- once, enough to keep every core busy without it, as many were answered,
--- 5% fewer. So it is for a server with cores to spare, which is the usual
--- case: it shortens the wait, and does not make more answers out of the
--- same cores.
---
--- = The alternative
---
--- Lazy input and output, a lazy 'Data.ByteString.Lazy.ByteString' whose
--- chunks read the database when the server asks for them, would do the same
--- with less code. It was rejected: an error would come out of pure code,
--- and nothing would say when a read happens or ends.
+-- It costs some CPU time more, so it is for a server with cores to spare,
+-- which is the usual case: it shortens the wait, and does not make more
+-- answers out of the same cores.
 module Haskoin.Store.Web.Pieces
   ( pieced,
     pageSpans,

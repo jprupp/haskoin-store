@@ -26,11 +26,8 @@
 -- send to the node, and no database, no Redis, no fleet. The
 -- modules of the handlers import none of the modules that could read one,
 -- which a test checks (@Haskoin.Store.Web.PinnedSpec@). A new handler
--- reads the pinned state because nothing else is in reach.
---
--- A type class over a monad of the request would do the same with more
--- machinery, and a reader monad would hide what a handler reads; a record
--- passed as an argument says it in the type of every handler.
+-- reads the pinned state because nothing else is in reach. A record passed
+-- as an argument says it in the type of every handler.
 module Haskoin.Store.Web.Pinned
   ( Pinned (..),
     ProofReads (..),

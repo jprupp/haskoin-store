@@ -12,20 +12,17 @@
 -- every client reads at its own pace, and the choice that a client makes of
 -- the transactions it wants to hear about.
 --
--- = One log instead of a queue for each client
+-- = One log for all clients
 --
--- Every client used to have a queue of its own, filled as events came. A
--- queue knows nothing of what came before it was made, so a client that
--- lost its connection for a second had no way to ask for what it missed,
--- and had to read everything again.
---
--- Here the events are kept once, numbered, in an t'EventLog' of the last
--- 'logLength'. A client is a number, the next event that it has not read
+-- A queue for each client would know nothing of what came before it was
+-- made, so a client that lost its connection for a second could not ask for
+-- what it missed. So the events are kept once, numbered, in an
+-- t'EventLog' of the last 'logLength'. A client is a number, the next event that it has not read
 -- ('readEvents'). A client that connects starts at the end
 -- ('eventsEnd'), or after an event that it names by its hash
 -- ('eventsAfter'), which is how it takes up where it left. A client that
 -- is slower than the events come falls off the start of the log and is
--- told so, as it was when its queue filled.
+-- told so.
 --
 -- An event is named by its hash and not by its number, because the number
 -- is that of one server since it started. In a fleet every server reads

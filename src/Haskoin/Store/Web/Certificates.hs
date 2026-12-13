@@ -39,7 +39,7 @@
 -- program.) A build with the flag fails if either is missing or the file
 -- holds no certificate. Without the flag,
 -- as every other build, nothing is compiled in and the session is the
--- default one of wreq, as before.
+-- default one of wreq.
 module Haskoin.Store.Web.Certificates
   ( Bundle (..),
     readBundle,
@@ -138,7 +138,7 @@ chooseCertificates system = \case
 
 -- | The session of HTTP for the prices of Blockchain.info. Without a
 -- bundle compiled in it is wreq's default, which trusts the system's
--- certificates, as it always was. With one, the program looks at the
+-- certificates. With one, the program looks at the
 -- system's certificates first, and takes the bundle only if there are
 -- none ('chooseCertificates'), and then logs it at the level of
 -- information.

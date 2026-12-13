@@ -33,7 +33,6 @@ import Data.List (nub)
 import Data.Maybe (catMaybes)
 import Data.Text qualified as T
 import Haskoin.Block qualified as H
--- the endpoints of the API as values of warpy, and their server
 import Haskoin.Store.Api.Transactions qualified as Api
 import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.Common hiding
