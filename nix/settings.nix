@@ -43,9 +43,8 @@ let
   networks = lib.listToAttrs (map row rows);
 
   # What differs between the two nodes, whatever the network. Each option
-  # as bitcoind -help -help-debug of the pinned node names it (Bitcoin Core
-  # 32.1, Bitcoin Cash Node 29.2.0): an option that a node does not know
-  # stops it.
+  # as bitcoind -help -help-debug of the pinned versions of the nodes names
+  # it: an option that a node does not know stops it.
   chains = {
     btc = {
       node = "Bitcoin Core";

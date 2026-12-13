@@ -154,9 +154,9 @@
       # The programs alone, without the library and with no reference to
       # GHC: what the image holds. The store of a release is the build with
       # the flags of stack.yaml on the flake's own packages (optimise):
-      # it answers the heaviest request a tenth faster than nixpkgs' -O1
-      # (docs/nix.md). The -O1 build costs nothing unless it is asked for,
-      # and builds in a fraction of the time, for a change tried out.
+      # it answers requests faster than nixpkgs' -O1 (docs/nix.md). The -O1
+      # build costs nothing unless it is asked for, and builds in a fraction
+      # of the time, for a change tried out.
       # Each is a derivation of its own: building the plain package as
       # well compiles the whole store once more.
       haskoin-store = hl.justStaticExecutables hsO2.haskoin-store;

@@ -9,8 +9,7 @@
 # Without it: the command runs in a rootless Podman container of the image
 # nixos/nix, whose store, /nix, lives in the Podman volume haskoin-nix,
 # which keeps every download and every build between runs. On the first
-# run Podman fills the empty volume with the /nix of the image (about
-# 20 s). NIX_RUN_CONTAINER=1 takes the container even where the machine
+# run Podman fills the empty volume with the /nix of the image. NIX_RUN_CONTAINER=1 takes the container even where the machine
 # has Nix. A result stays inside the volume: name it with --out-link
 # /nix/var/result-x, which also keeps it from Nix's garbage collector.
 #
@@ -26,10 +25,10 @@
 # up; JOBS overrides max-jobs. In the container, by default a build has
 # the whole machine: no limit of processors, cores = 0 (each build may use
 # every processor) and max-jobs = 4 (four derivations at once: with GHC's
-# parallel compilation that keeps 24 threads busy, and four GHCs of 1 to
-# 3 GB each stay inside the memory limit); CPUS=N also limits the
-# container to N processors, and MEMORY caps it (default 24g, which
-# leaves the desktop about 7 GB of a 31 GB machine).
+# parallel compilation that keeps the processors busy, and four GHCs stay
+# inside the memory limit); CPUS=N also limits the container to N
+# processors, and MEMORY caps it (default 24g, which leaves the rest of the
+# machine its memory).
 set -eu
 
 repo=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)

@@ -47,11 +47,11 @@ let
   # test suite cannot be built apart from the package without a different
   # cabal file.
   #
-  # nixpkgs 26.11 has hspec 2.11.17 and QuickCheck 2.16, below the bounds
-  # of package.yaml, which name the versions of Stack's snapshot (2.11.18
-  # and 2.17.1). The tests are built with nixpkgs' (jailbreak drops the
-  # upper bounds): haskoin-core, whose library has generators of
-  # QuickCheck, is built with 2.16 in the shipped store too, and newer
+  # nixpkgs has an hspec and a QuickCheck below the bounds of package.yaml,
+  # which name the versions of Stack's snapshot. The tests are built with
+  # nixpkgs' (jailbreak drops the upper bounds): haskoin-core, whose
+  # library has generators of QuickCheck, is built with nixpkgs' in the
+  # shipped store too, and newer
   # versions here would build it, and the store, a second time. The random
   # cases of a seed are so not those that the same seed gives under
   # haskell-dev with Stack.
@@ -61,8 +61,8 @@ let
   # the test program, where Cabal's build folder has it
   # (Haskoin.Store.CommandLineSpec, programPath). Both are kept in that
   # layout, under libexec. The programs refer to C libraries only, where
-  # the package's library refers to GHC, 5.8 GB with it: the app keeps
-  # 0.2 GB from the garbage collector.
+  # the package's library refers to GHC, which is most of the size of the
+  # closure.
   hl = haskell.lib.compose;
   names = "spec haskoin-store";
   # Nix runs no test, builds no documentation and no profiling library,
