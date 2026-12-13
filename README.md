@@ -574,8 +574,7 @@ busy Valkey, the pod for one user answered up to 39% fewer requests. So
 for most users no way costs anything they would notice. If your machine
 is kept busy, run the store natively or as the machine's pod, or have the
 clients ask for compressed answers (`Accept-Encoding: zstd`), which
-pasta carries for less. The figures come from a virtual machine. The method and every figure are in
-[docs/containers.md](docs/containers.md#native-or-pod-the-measure).
+pasta carries for less.
 
 ### The networks and their ports
 

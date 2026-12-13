@@ -622,9 +622,8 @@ checkout of the commit of the table).
 `scripts/pod-test` alone runs the same on the developer's machine, for
 the developer (it installs pods there: regtest only, and it removes
 them), or with `--system` in the machine of `ci-local --vm --job
-script`, as [containers.md](containers.md), "What was run", tells: 3
-minutes there once the volume `haskoin-nix` holds a build, most of an
-hour cold.
+script`: 3 minutes there once the volume `haskoin-nix` holds a build,
+most of an hour cold.
 
 ### fleet-pod: the toy fleet
 

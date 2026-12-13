@@ -4,13 +4,13 @@ A store needs two programs beside it: a full node, which it follows, and
 a Redis, where it keeps the data of its fleet. It starts neither. This
 page says what the repository gives to run them and the store itself:
 the Podman pod that `containers/pod/install` installs to run all three
-under systemd, from one image a network that Nix builds; how the tests
-run the nodes and Valkey in containers; and which
-Redis a store uses when it is told of none. The units of the pod are tested by
+under systemd, from one image for each network, which Nix builds; how the tests run
+the nodes and Valkey in containers; and which Redis a store uses when it
+is told of none. The units of the pod are tested by
 `Haskoin.Store.QuadletSpec`, the pod for real (its image, its
 installer and its uninstaller) by `scripts/pod-test`, run by hand
 before a release (not in CI: a first build of its image takes most of an
-hour), and both by the runs of [What was run](#what-was-run); the choice
+hour); the choice
 of a Redis by `Haskoin.Store.RedisChoiceSpec` and
 `Haskoin.Store.StartSpec`. How the flake builds the programs is
 [nix.md](nix.md).
@@ -76,6 +76,7 @@ of a Redis by `Haskoin.Store.RedisChoiceSpec` and
 containers/
   README.md                       what the files are
   pod/install, pod/uninstall      install and remove the pods of networks
+  pod/setup                       the one-command installer, published as install.sh
   pod/archive                     writes the image of a network as a file, for the pod packages
   pod/images                      the pod images on ghcr.io: release, digest, content ID, written by publish-images pod
   pod/networks                    the table of the networks: their ports
@@ -144,11 +145,6 @@ that Nix gives them, by how many packages need each).
 | --- | --- | --- |
 | Bitcoin (`btc`, `btctest4`, `btcreg`) | 51 | 216 MB |
 | Bitcoin Cash (`bch`, `bchtest4`, `bchreg`) | 55 | 270 MB |
-
-The images of the pod of the earlier form, on Ubuntu 26.04, were
-200 MB for the store, 328 MB for Bitcoin Core, 204 MB for Bitcoin Cash
-Node and 144 MB for Valkey, about 0.8 GB for one chain with the layers
-of Ubuntu shared, and their builds kept about 6 GB of layers more.
 
 The image is built by Nix and not from a Containerfile, so that the pod
 runs the programs of the flake, the same that `nix build` gives, built
@@ -256,10 +252,7 @@ Haskell package of the flake as Nix reads the flake. Those must be there,
 or a first install downloads cabal2nix and GHC to write them. Their
 recipe asks to be built where it is used (`allowSubstitutes = false`), so
 the builder sets `always-allow-substitutes = true`, which lets Nix take
-them from a cache. For the tree of 3.0.0 before its release (9 December
-2026): 57 paths, 26 MB, of a closure of 122 paths; the store is 6.9 MB of
-it, Bitcoin Core 7.1 MB, Bitcoin Cash Node 4.4 MB, and the sources that
-the cabal2nix files name 6.5 MB.
+them from a cache. 
 
 **Trust.** Nix checks the signature of every narinfo against the pinned
 key, and the content of every nar against the hash of its narinfo. The
@@ -269,7 +262,7 @@ make Nix take a package. `scripts/publish-nix-cache` takes the path of the
 key file and gives the path to Nix; the key never leaves that file.
 
 **When the cache fails.** No answer, or a missing package, never stops
-an install: Nix builds that package. Checked on 9 December 2026 against
+an install: Nix builds that package. Checked against
 the builder's Nix, 2.36.0, with a small package and caches made for the
 check:
 
@@ -293,7 +286,7 @@ the cache must be written from the same flake, evaluated the same way.
 `scripts/publish-nix-cache` builds in the installer's own builder: the
 same copy of the checkout's files, the same image of Nix, the same
 settings (with `--no-cache`). It was also checked against another Nix:
-on 9 December 2026, Nix 2.35.6 on the workstation, from the git checkout
+Nix 2.35.6 on the workstation, from the git checkout
 (`nix eval .#pod-btcreg.outPath`), and the builder's 2.36.0, from the copy
 (`path:/src`), gave the same six paths. The store's own source is a
 fixed list of files (`storeSource` of `flake.nix`), so a change of
@@ -345,20 +338,12 @@ the name of the key of `containers/pod/nix-cache`. A run
 against the cache served while it held the paths of this run wrote none,
 and a run into a folder that held them added none.
 
-Checked on 9 December 2026 against `https://packages.haskoin.com/nix`,
-live and empty (a placeholder `nix-cache-info` and 404 for every
-narinfo): the installer's default settings in a fresh builder built a
-small package in 1 s, and a dry run of `pod-btcreg` asked the cache for
-every path and planned to build the 64 that it lacks, with no wait.
-
 **The proof.** `scripts/release-tests pod-cache ubuntu`
 ([testing.md](testing.md#pod-cache-the-binary-cache)) writes a cache with a key of its
 own, serves it from the host, and installs both regtest pods in a fresh
 machine from it, then again with the address pointing at nothing.
-Run on 9 December 2026 in Ubuntu 26.04 (8 processors, 8 GB): the cache,
-57 paths and 26 MB, was written in 25 s; the first install of both
-regtest pods took 110 s, took 44 paths from it and built nothing; with
-the address of a port where nothing listens, Nix warned that the cache
+In Ubuntu 26.04 the install of both regtest pods takes its paths from
+the cache and builds nothing; with the address of a port where nothing listens, Nix warned that the cache
 did not answer and built from source a path that the cache holds.
 
 ## Users
@@ -543,10 +528,7 @@ mode 600, the layout kept and taken away, the refusals); `quadlet
 ### Why it is made this way
 
 - **Installed, not linked.** The units and the images are on the machine,
-  and nothing refers to the checkout: it can be deleted. An earlier form
-  linked a folder of the checkout into systemd's folder and built the
-  images from the checkout at the first start after each boot; deleting
-  the checkout then broke the pod. Plain files that the installer writes
+  and nothing refers to the checkout: it can be deleted. Plain files that the installer writes
   work on every Podman from 5.4. Template units of systemd (`name@.pod`)
   were left out: they are not needed, and were not checked for pods,
   volumes and their names on 5.4.
@@ -580,9 +562,8 @@ mode 600, the layout kept and taken away, the refusals); `quadlet
   every program built from source, pinned by the flake, its
   configuration written by Nix, more of each image shared between
   builds, and only what changed built again. Nix runs in a container,
-  so that the machine needs no Nix ([The builder](#the-builder)). The
-  images of the earlier form, on Ubuntu, brought their packages up to
-  date at each install (`apt-get upgrade`); the Nix image changes only
+  so that the machine needs no Nix ([The builder](#the-builder)).
+  The Nix image changes only
   with the flake's pins, so a fix of a library reaches the pods with a
   release of the store.
 - **Images and their labels.** Each image carries the label
@@ -591,9 +572,7 @@ mode 600, the layout kept and taken away, the refusals); `quadlet
   builds that no container uses, after it has restarted the pods.
 - **Every network is a pod of its own,** with its own image, volumes and
   ports on the machine, so that all six run at once. `QuadletSpec` checks
-  that no two networks share a port or a name. An earlier form
-  moved a chain's pod to a test network with drop-ins, in its volumes, at
-  the main network's port of the store.
+  that no two networks share a port or a name.
 - **The store is given no setting but its network.** It looks where it
   looks on any machine ([node.md](node.md)), so the pod puts things there.
   The node's data folder is mounted at the store's `~/.bitcoin`, read
@@ -1016,374 +995,6 @@ must be removed by hand: stop its service, delete its program, and its
 data if it is not wanted. Then run the installer again. A pod of Store 3
 runs its store inside a container, and a program of Store 3 (the static
 build of Nix, say) says 3.x, so neither is taken for Store 2. `--uninstall` is not stopped.
-
-### What was run
-
-Measured on 9 December 2026, with Podman 6.2.1 on Fedora 45 (SELinux
-enforcing), on this form of the pod, the image built by Nix:
-
-| What | Time |
-| --- | --- |
-| A first build from an empty volume `haskoin-nix`, on 8 threads (the trial of [nix.md](nix.md)) | about 50 minutes, half of it downloads |
-| A first system install, both regtest pods, from an empty volume, in the Ubuntu 26.04 VM of `ci-local` (8 processors, 12 GB; Nix's defaults of the installer) | 22 to 25 minutes, in four runs |
-| An install of both regtest pods, the store compiled again after a change of its source | 109 seconds |
-| An install of both regtest pods with nothing to build | 23 to 30 seconds, of which loading the two images into Podman is most |
-| An install again of the same checkout, both pods running | 16 to 20 seconds; no pod restarted |
-| The image of a second network of a chain already built (`pod-btc` after `pod-btcreg`) | 5 seconds to build, 11 to load into Podman |
-| An upgrade of both pods to a release made up by the test (its version changed): the store compiled again at `-O2` | 102 to 132 seconds, with `max-jobs 3` and `cores 8` |
-| `scripts/pod-test`, from nothing to nothing, with the volume holding a build | 3 minutes |
-
-`scripts/pod-test` passed on the workstation, as an ordinary user, for
-both regtest pods (Bitcoin Core and Bitcoin Cash Node) at once: the
-install; the node's RPC on `127.0.0.1` with the cookie; 101 blocks
-mined to a fixed address and one more, followed by the store, whose
-`/health` answered 200 within 3 seconds; the node's files asked of the
-nodes themselves (`getindexinfo`, `getzmqnotifications`, `listwallets`
-refused, no `BLOOM`) and their logs without an option refused or
-ignored, Tor or a mapping; the node and the store running as the user;
-the three ports of each pod on `127.0.0.1` and nothing on the machine's
-other address; the pod stopped and started with `systemctl --user`,
-each of its services `inactive` after the stop; the store on a Valkey
-of the user's own, with the pod's masked, and back; the install again,
-which restarted no container; the upgrade; the install of the older
-release refused; and the uninstaller with `--data`, after which no unit,
-container, pod, volume or image of the pods was left, and the volume
-`haskoin-nix`, there before, stayed. It passed again on the last commit,
-after the rebase.
-
-Of the machine's pod as rootful Quadlet, on 9 and 10 December 2026,
-each in a fresh machine of `scripts/release-tests` (6 processors, 8 GB),
-its first install compiling from an empty Nix store:
-
-| Test | Machine | Result | Time |
-| --- | --- | --- | --- |
-| `pod-system ubuntu` | Ubuntu 26.04, Podman 5.7 | passed | 24 min 45 s |
-| `pod-system fedora` | Fedora 45, Podman 6.2, SELinux enforcing | passed | 28 min 17 s |
-| `pod-user debian`, for one user, unchanged | Debian 13, Podman 5.4.2 | passed (after the test started tester's bus of the user, which Debian's `dbus-user-session` gives only at the next login) | 23 min 46 s |
-
-`scripts/pod-test --system` there: the made-up install of the layout
-before 3.0.0 refused with one message and removed (see
-[The layout before 3.0.0](#the-layout-before-300)) and
-its file found in the new pod, owned by `haskoin-store`; both regtest
-pods healthy; the node, Valkey and the store running as
-`haskoin-store` by name, `conmon` and `catatonit` as root, no pasta; no
-lingering, no sub-ids, no `/var/lib/haskoin-store`, no system unit of the
-old layout; each pod's service generated by Quadlet from
-`/etc/containers/systemd/haskoin-NETWORK.pod` and wanted at boot; a stop
-of one pod stopping its three containers and leaving the other, a start,
-and a restart that started the node again; the node killed (`kill
--KILL`) and started again by its service after 6 to 7 seconds, the store
-restarted with it (its unit `Requires=` the node), then the store killed
-and started again after 7 seconds, the chain followed through both; the
-install again, the upgrade and the refused older release, as for one
-user; after a reboot with nobody logged in, both pods back and healthy
-at block 102; then the uninstall, with nothing left. On Fedora, SELinux
-was enforcing with no denial (`ausearch -m avc,user_avc,selinux_err -ts
-boot`) after the install, the upgrade and the reboot; `/usr/bin/podman`
-is labelled `container_runtime_exec_t` and `/usr/bin/conmon`
-`conmon_exec_t`; `conmon` runs as `container_runtime_t`, and the pod's
-processes, `catatonit` (as root) and the three programs (as
-`haskoin-store`), as `container_t` with categories of their pod, the
-usual confinement of a container. On both, netavark used its nftables driver (the table
-`inet netavark`), and firewalld (Fedora) and ufw (Ubuntu) were not
-running, as their cloud images ship them; with them on, the machine's pods
-and the installer's rules for ufw were run by hand, see
-"The firewall of a system install" above.
-
-Not run on this form: `pod-system` on Debian 13 (its pod packages were,
-below in testing.md), the pods of the main networks and of testnet4, a
-store on a Unix socket in either way, a Valkey or Redis of one's own for
-the machine, and anything reaching a published port from another
-machine.
-
-Of the form that came before, on Ubuntu (root's Podman for `--system`,
-then an update at boot, then the rootless pods of this form built from
-Containerfiles), measured on 8 December 2026 with Podman 6.2.1 on Fedora
-45 and 5.7.0 in the Ubuntu 26.04 VM of `ci-local`: a first install of one
-chain's pod took 25 to 32 minutes, a build again 48 to 92 seconds, and
-`scripts/pod-test` 39 minutes in the VM. What an earlier measure of the
-pod's cost used, from that form (since replaced by the measure below):
-
-One install of that form for the user, `containers/pod/install btcreg`
-on the workstation (Podman 6.2.1, Fedora 45), took 53 minutes, while
-the store was also compiled natively beside it. The store's image took
-45 minutes of it: 10 for the base and the tools, 27 for the store's
-dependencies (GHC included), 3 for the store itself, 5 for the final
-stage and 2 to bring its packages up to date. Valkey's and the node's
-images came from the cache in seconds, then took 2 to 3 minutes each to
-bring their packages up to date. Writing the units and starting the pod
-took 3 seconds. The pod then showed:
-
-- its node reached by its RPC on `127.0.0.1:18443` with the cookie of
-  its data folder, and not at all on the machine's other address;
-- `podman port` listing three ports and no other: 18444 and 3004 on
-  every address, 18443 on `127.0.0.1`, as pasta's own command line did;
-- its node taking 232 blocks from a node outside the pod through the
-  published peer port, and the store's `/health` saying it had every
-  block of its node;
-- no line of the node's log about Tor, a mapping of its port, or an
-  option refused or unknown.
-
-After that measure, `containers/pod/uninstall --data btcreg` left
-no unit, pod, container, volume or image of the installer, and no cache
-of its builds. It also removed a container started by hand on the pod's
-image of the store: it removes its images with `--force`,
-which takes with them any container that uses them.
-
-### Native or pod: the measure
-
-The README's part "Native or pod?" sums this up. The question: what does
-each way of running the store cost the clients of its web API? Four
-stores answered the same requests:
-
-- **N**, native: the store compiled with Stack and run outside any
-  container, as in "On the host" of [installing.md](installing.md).
-- **U**, the pod for one user, as `containers/pod/install btcreg` leaves
-  it. Rootless Podman: every connection from the machine to the store
-  passes through **pasta**, a program that copies the traffic between the
-  machine's network and the pod's.
-- **M**, the pod for the whole machine, as `containers/pod/install
-  --system btcreg` leaves it. Root's Podman: no pasta, but Podman's
-  **bridge**, a virtual network inside the kernel; the kernel rewrites the
-  address of each packet sent to a published port (netavark's nftables
-  rules) and passes it to the pod through a virtual network card.
-- **H**, the pod's image of the store, run by hand with `podman run
-  --network host`: the same program as in the pods, with no pasta and no
-  bridge. U against H is the cost of pasta, M against H the cost of the
-  bridge, and H against N the cost of the image (its libraries) and of the
-  container itself.
-
-**The machine.** A virtual machine, since the pod for the whole machine
-needs root and the workstation gives none: QEMU with KVM on an AMD Ryzen
-9 3900X (12 cores, Fedora 45, Linux 7.3.8), made by the machinery of
-`scripts/release-tests` (`vm.py`) from Fedora 45's cloud image. 6
-virtual processors, each held to a core of its own on the host (cores 6
-to 11; their second threads and the other cores ran the rest of the
-workstation), and 8 GB. Linux 7.2.11 in the machine, SELinux enforcing.
-All four stores, their nodes and Valkeys, and the client ran in that one
-machine, on 10 December 2026. Figures on hardware without a virtual
-machine may differ: see "What it shows".
-
-**The versions.** Every store from commit 0e4f5db4. The image: `nix
-build .#pod-btcreg` on the workstation, written to a file and installed
-in the machine with `containers/pod/install --image` (for U, and with
-`--system` for M); the store built by Nix with GHC 9.12.4 and the flags
-of `stack.yaml`, RocksDB 10.10.1, Valkey 9.2.0, Bitcoin Core 32.1. N:
-`stack build --copy-bins` on the workstation, GHC 9.12.4, and Fedora
-45's libraries in the machine (RocksDB 11.1.1), with Fedora's Valkey
-9.1.4. Podman 6.1.3, pasta of 28 July 2026 (`passt-0^20260728`),
-netavark 2.1.0 with its nftables driver, crun 1.29.1. wrk 4.2.0.
-
-**The chain.** One chain of regtest, Bitcoin Core's private test
-network, made by a node outside the pods
-(Bitcoin Core 32.1, the release's binaries, with a wallet): 232 blocks;
-an address paid by 3,000 transactions; an xpub of 300 addresses holding
-6,000 coins; a block of 5,001 transactions (1.1 MB on disk; 5.4 MB as
-JSON, 2.2 MB in hex). Each pod's node took the chain from that node
-through the pod's published peer port; N and H followed that node
-itself. Before the measure, the four stores were at the same tip and
-gave the same bytes, plain and compressed, to every request measured.
-
-**How each ran.**
-
-- N: the binary, run by the machine's user `tester` (`systemd-run
-  --user`), with `NET=btcreg`, `PORT=3010` and the machine's Valkey; its
-  node's files in `~/.bitcoin`.
-- U: installed by `tester`, units untouched, API on `127.0.0.1:3004`.
-- M: installed with `sudo`, then its three `PublishPort=` lines in
-  `/etc/containers/systemd/haskoin-btcreg.pod` moved to other ports of the
-  machine (API on `127.0.0.1:3104`), so that it ran beside U; nothing
-  else changed.
-- H: `podman run --network host --userns keep-id:uid=1001,gid=1001` by
-  `tester`, with `PORT=3011`, the node's folder mounted read-only, and
-  the image's Valkey in a second container on the host's network, port
-  6380.
-
-**The method.** The processors were shared out with `taskset`, once all
-was running: the four stores on processors 0 to 2; Valkey, the nodes,
-Podman's helpers and everything else on 3; pasta alone on 4; wrk on 5.
-Each store's runtime (GHC's `-N`) had started with as many worker threads
-as the machine has processors, 6, before it was held to 3: the same for
-all four. For each request, the four stores in turn,
-in an order that turned by one at each round: 2 seconds of wrk not
-counted, then 10 seconds counted. Four rounds with 8 clients at once
-(`wrk -t2 -c8`), then four with 64. Each figure is the median of the four
-rounds; the spread is half the distance from the lowest round to the
-highest, as a share of the median. The CPU time of a request is the CPU
-time (user and system) of the store, or of pasta, in the 10 seconds,
-divided by the requests answered. The machine's CPU time is that of
-every processor of the virtual machine but idle time, divided the same
-way: it counts wrk, Valkey and the kernel's work too, and so the work of
-the bridge, which belongs to no program. MB/s is wrk's figure, in units
-of 2^20 bytes.
-
-In the table, Store, Pasta and Machine are milliseconds of CPU time a
-request, as above; Pasta is U's alone. p50 and p99 are the times within
-which half, and 99 in 100, of the requests were answered. "vs N" and
-"vs H" compare the
-requests a second with those of N and of H. All answers were 200.
-
-| Clients | Request | Run | Req/s (spread) | p50 ms | p99 ms | MB/s | Store | Pasta | Machine | vs N | vs H |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 8 | health | U | 17,163 (±1%) | 0.36 | 5.31 | 39.2 | 0.155 | 0.012 | 0.211 | +1% | +2% |
-| 8 | health | M | 18,456 (±1%) | 0.31 | 5.44 | 42.2 | 0.141 | - | 0.180 | +9% | +9% |
-| 8 | health | H | 16,859 (±0%) | 0.37 | 5.49 | 38.6 | 0.159 | - | 0.197 | -1% | +0% |
-| 8 | health | N | 16,949 (±1%) | 0.37 | 5.47 | 38.7 | 0.159 | - | 0.196 | +0% | +1% |
-| 8 | addr-balance | U | 24,150 (±0%) | 0.30 | 1.65 | 8.0 | 0.093 | 0.011 | 0.165 | +2% | +3% |
-| 8 | addr-balance | M | 24,895 (±0%) | 0.29 | 1.59 | 8.2 | 0.089 | - | 0.146 | +5% | +6% |
-| 8 | addr-balance | H | 23,453 (±0%) | 0.31 | 1.57 | 7.8 | 0.097 | - | 0.153 | -1% | +0% |
-| 8 | addr-balance | N | 23,716 (±0%) | 0.30 | 1.57 | 7.8 | 0.096 | - | 0.151 | +0% | +1% |
-| 8 | addr-txs | U | 7,277 (±0%) | 1.01 | 2.96 | 80.3 | 0.358 | 0.013 | 0.452 | +6% | +4% |
-| 8 | addr-txs | M | 7,365 (±0%) | 1.00 | 2.89 | 81.2 | 0.353 | - | 0.429 | +8% | +5% |
-| 8 | addr-txs | H | 7,026 (±0%) | 1.05 | 3.08 | 77.5 | 0.373 | - | 0.444 | +3% | +0% |
-| 8 | addr-txs | N | 6,837 (±0%) | 1.08 | 3.13 | 75.4 | 0.385 | - | 0.457 | +0% | -3% |
-| 8 | xpub-summary | U | 1,188 (±1%) | 6.29 | 13.56 | 0.4 | 0.697 | 0.016 | 1.634 | -2% | -1% |
-| 8 | xpub-summary | M | 1,182 (±0%) | 6.33 | 16.93 | 0.4 | 0.694 | - | 1.650 | -3% | -1% |
-| 8 | xpub-summary | H | 1,195 (±0%) | 6.25 | 17.02 | 0.4 | 0.700 | - | 1.639 | -2% | +0% |
-| 8 | xpub-summary | N | 1,215 (±0%) | 6.19 | 11.46 | 0.4 | 0.675 | - | 1.556 | +0% | +2% |
-| 8 | block-txs-small | U | 340 (±0%) | 22.91 | 41.03 | 104.5 | 8.277 | 0.120 | 10.138 | -1% | +2% |
-| 8 | block-txs-small | M | 337 (±0%) | 23.05 | 41.58 | 103.6 | 8.203 | - | 9.969 | -1% | +1% |
-| 8 | block-txs-small | H | 334 (±0%) | 23.24 | 42.80 | 102.7 | 8.268 | - | 9.966 | -2% | +0% |
-| 8 | block-txs-small | N | 342 (±0%) | 22.90 | 40.22 | 105.1 | 8.229 | - | 9.858 | +0% | +2% |
-| 8 | block-txs-large | U | 17 (±0%) | 454.12 | 667.06 | 87.7 | 161.623 | 1.829 | 193.835 | -1% | +0% |
-| 8 | block-txs-large | M | 17 (±0%) | 456.22 | 655.42 | 87.7 | 160.059 | - | 190.882 | -1% | +0% |
-| 8 | block-txs-large | H | 17 (±0%) | 454.56 | 664.91 | 87.3 | 160.916 | - | 191.269 | -1% | +0% |
-| 8 | block-txs-large | N | 17 (±1%) | 451.73 | 643.88 | 88.3 | 159.825 | - | 188.947 | +0% | +1% |
-| 8 | block-raw-large | U | 1,156 (±0%) | 6.58 | 14.50 | 2447.4 | 2.267 | 0.428 | 3.810 | +4% | +5% |
-| 8 | block-raw-large | M | 1,067 (±0%) | 7.08 | 16.05 | 2263.0 | 2.246 | - | 3.440 | -4% | -3% |
-| 8 | block-raw-large | H | 1,103 (±0%) | 6.86 | 15.48 | 2339.8 | 2.333 | - | 3.356 | -1% | +0% |
-| 8 | block-raw-large | N | 1,113 (±0%) | 6.79 | 15.52 | 2355.2 | 2.312 | - | 3.335 | +0% | +1% |
-| 8 | block-raw-large-zstd | U | 497 (±0%) | 15.03 | 34.80 | 230.3 | 5.697 | 0.220 | 6.750 | -1% | +1% |
-| 8 | block-raw-large-zstd | M | 489 (±0%) | 15.17 | 36.54 | 226.6 | 5.693 | - | 6.463 | -3% | +0% |
-| 8 | block-raw-large-zstd | H | 491 (±0%) | 15.20 | 36.58 | 227.4 | 5.745 | - | 6.459 | -2% | +0% |
-| 8 | block-raw-large-zstd | N | 502 (±0%) | 14.86 | 34.58 | 232.6 | 5.629 | - | 6.323 | +0% | +2% |
-| 64 | health | U | 25,926 (±2%) | 1.51 | 18.16 | 59.2 | 0.108 | 0.011 | 0.148 | +9% | +9% |
-| 64 | health | M | 23,783 (±1%) | 1.77 | 18.48 | 54.3 | 0.112 | - | 0.141 | +0% | +0% |
-| 64 | health | H | 23,812 (±0%) | 1.55 | 19.26 | 54.4 | 0.117 | - | 0.141 | +0% | +0% |
-| 64 | health | N | 23,848 (±1%) | 1.67 | 18.70 | 54.5 | 0.117 | - | 0.141 | +0% | +0% |
-| 64 | addr-balance | U | 36,271 (±1%) | 1.40 | 7.83 | 12.0 | 0.070 | 0.010 | 0.128 | -2% | +2% |
-| 64 | addr-balance | M | 36,315 (±1%) | 1.13 | 9.58 | 12.0 | 0.067 | - | 0.114 | -2% | +2% |
-| 64 | addr-balance | H | 35,456 (±1%) | 1.06 | 10.59 | 11.7 | 0.071 | - | 0.116 | -4% | +0% |
-| 64 | addr-balance | N | 37,000 (±0%) | 1.14 | 10.28 | 12.2 | 0.071 | - | 0.115 | +0% | +4% |
-| 64 | addr-txs | U | 8,552 (±0%) | 6.89 | 25.29 | 94.3 | 0.333 | 0.015 | 0.435 | +9% | +5% |
-| 64 | addr-txs | M | 8,480 (±0%) | 6.97 | 25.77 | 93.5 | 0.332 | - | 0.411 | +8% | +4% |
-| 64 | addr-txs | H | 8,165 (±0%) | 7.20 | 27.83 | 90.0 | 0.348 | - | 0.424 | +4% | +0% |
-| 64 | addr-txs | N | 7,836 (±0%) | 7.52 | 28.41 | 86.4 | 0.363 | - | 0.439 | +0% | -4% |
-| 64 | xpub-summary | U | 1,191 (±0%) | 52.77 | 96.56 | 0.4 | 0.706 | 0.019 | 1.632 | -2% | +0% |
-| 64 | xpub-summary | M | 1,183 (±0%) | 52.38 | 100.97 | 0.4 | 0.704 | - | 1.607 | -3% | -1% |
-| 64 | xpub-summary | H | 1,194 (±0%) | 52.34 | 99.16 | 0.4 | 0.711 | - | 1.599 | -2% | +0% |
-| 64 | xpub-summary | N | 1,220 (±0%) | 51.61 | 90.35 | 0.4 | 0.685 | - | 1.552 | +0% | +2% |
-| 64 | block-txs-small | U | 301 (±1%) | 166.81 | 1125.00 | 92.8 | 9.418 | 0.152 | 11.460 | -1% | +0% |
-| 64 | block-txs-small | M | 302 (±0%) | 167.89 | 1175.00 | 93.1 | 9.317 | - | 11.177 | +0% | +0% |
-| 64 | block-txs-small | H | 301 (±0%) | 163.29 | 1065.00 | 92.9 | 9.390 | - | 11.168 | -1% | +0% |
-| 64 | block-txs-small | N | 303 (±0%) | 166.06 | 970.36 | 93.5 | 9.327 | - | 11.072 | +0% | +1% |
-| 64 | block-txs-large | U | 12 (±3%) | 1800.00 | 1960.00 | 73.3 | 225.834 | 3.210 | 275.145 | +0% | -2% |
-| 64 | block-txs-large | M | 12 (±9%) | 1810.00 | 1930.00 | 73.2 | 218.253 | - | 262.820 | +2% | +0% |
-| 64 | block-txs-large | H | 12 (±3%) | 1835.00 | 1975.00 | 73.3 | 220.402 | - | 263.377 | +2% | +0% |
-| 64 | block-txs-large | N | 12 (±3%) | 1845.00 | 1985.00 | 73.3 | 224.672 | - | 268.238 | +0% | -2% |
-| 64 | block-raw-large | U | 972 (±1%) | 61.29 | 199.56 | 2058.2 | 2.626 | 0.508 | 4.368 | +3% | +3% |
-| 64 | block-raw-large | M | 905 (±1%) | 61.53 | 351.76 | 1920.0 | 2.610 | - | 3.848 | -4% | -4% |
-| 64 | block-raw-large | H | 944 (±1%) | 56.20 | 290.35 | 2001.9 | 2.679 | - | 3.737 | +0% | +0% |
-| 64 | block-raw-large | N | 942 (±1%) | 56.38 | 326.31 | 1996.8 | 2.680 | - | 3.727 | +0% | +0% |
-| 64 | block-raw-large-zstd | U | 455 (±1%) | 110.43 | 695.11 | 211.4 | 6.123 | 0.277 | 7.344 | +0% | +2% |
-| 64 | block-raw-large-zstd | M | 447 (±1%) | 110.19 | 776.65 | 207.6 | 6.145 | - | 6.974 | -2% | +0% |
-| 64 | block-raw-large-zstd | H | 448 (±1%) | 114.73 | 952.89 | 207.9 | 6.209 | - | 6.978 | -1% | +0% |
-| 64 | block-raw-large-zstd | N | 454 (±1%) | 115.30 | 800.24 | 210.8 | 6.122 | - | 6.844 | +0% | +1% |
-
-Requests: `health` is `/health`; `addr-balance` is
-`/address/A/balance`; `addr-txs` is `/address/A/transactions?limit=100`
-(11 kB); `xpub-summary` is `/xpub/X?derive=segwit`; `block-txs-small`
-and `block-txs-large` are `/transactions/block/H` of a block of 301
-transactions (0.3 MB) and of the large one (5.4 MB);
-`block-raw-large` is `/block/H/raw` of the large block (2.2 MB), and
-`block-raw-large-zstd` the same with `Accept-Encoding: zstd, gzip`
-(0.5 MB). With 64 clients, the large block as JSON took about 1.8
-seconds to answer, near wrk's limit of 2 seconds: in every store and
-round, wrk counted about 100 requests as timed out beside some 120
-answered, and that row compares nothing.
-
-**What it shows.**
-
-- **No way loses clients' requests.** Neither pod was ever more than 4%
-  slower than the native store. The largest losses, 3% to 4%, were the
-  machine's pod's, on the summary of the xpub and on the large raw block,
-  plain or compressed. The spreads were 2% or less, but for the row
-  above.
-- **The image costs nothing measurable.** H, the pod's store on the
-  host's network, was within 4% of N everywhere, both ways: Nix's
-  libraries and RocksDB 10.10 serve as Fedora's and RocksDB 11.1 do.
-- **Pasta costs CPU, on a processor of its own.** For a request whose
-  answer is at most 11 kB it spent 0.010 to 0.019 ms, 2% to 14% of what
-  the store spent; for the 2.2 MB block, 0.43 to 0.51 ms, a fifth of the
-  store's. Counted over the whole machine, U used up to 17% more CPU
-  time a request than N (the large raw block with 64 clients).
-  Since pasta ran on a processor that nothing else used, that cost did
-  not slow the store.
-- **The bridge costs almost nothing.** Counted over the whole machine,
-  the machine's pod used between 8% less and 6% more CPU time a request
-  than the native store, and 3% more for the large raw block: the
-  kernel's work of rewriting and passing the packets is too small to tell
-  from the differences between the stores themselves.
-- **Pasta needs a processor that is not busy.** In a first run of the
-  whole measure, pasta shared processor 5 with Valkey, which the store
-  asks at every request, and wrk had processors 3 and 4. U then answered
-  24% fewer requests a second than N for the balance of an address with
-  8 clients, 39% fewer with 64, and 7% fewer for `/health` with 8
-  clients, while M, H and N answered as in the run of the table. Pasta is one
-  thread on the path of every request, both ways: when it waits for a
-  processor, every request waits. A machine whose processors are all busy
-  will see the per-user pod slow down first.
-- **Not explained.** The machine's pod answered `/health` 9% faster than
-  the native store with 8 clients, in both runs, and both pods answered
-  the transactions of an address 6% to 9% faster than N (H 3% to 4%).
-  These are no cost, but no gain to count on either.
-
-An earlier measure of this kind, on the workstation itself without a
-virtual machine and with the pod's images then built on Ubuntu, found
-the per-user pod 23% slower on the large raw block with 64 clients
-(1.8 GB a second against 2.3 GB), and no loss elsewhere. This one did
-not see that loss: in the virtual machine every store carried at most
-2.4 GB a second, and pasta kept up. Whether the loss comes back on
-hardware that carries more, it did not measure.
-
-**For a reader choosing.** For most users none of the three ways costs
-anything they would notice. The pod for the whole machine adds nothing
-measurable to the native store. The pod for one user spends some CPU
-time in pasta, on top of the store's, and needs a processor with time to
-spare for it: on a machine kept busy, run natively or as the machine's
-pod, or have clients ask for compressed answers, which pasta carries for
-less.
-
-**What was not measured.** Clients on another machine, whose requests
-cross the machine's real network card as well (the pods of regtest
-publish their ports on `127.0.0.1` alone); TLS; a store on a Unix
-socket, which uses neither pasta nor the bridge; the pods of Debian or
-Ubuntu; hardware without a virtual machine; a mainnet database, whose
-cost is the disk, the same in every way. The store following its node,
-its Valkey and its node's RPC and ZeroMQ stay inside the pod, on its own
-loopback, and never pass through pasta or the bridge; the node's peer
-traffic does, at tens of MB a second at most, far under what either
-carried here. Memory: pasta took 14 MB and each container's `conmon`
-3 MB, beside 0.9 GB for each store.
-
-**To measure again.** Boot a machine with `vm.py` of
-`scripts/release-tests.d` (6 processors, 8 GB); in it, start a Bitcoin
-Core node with a wallet on other ports than the pods' and make the
-chain; install the pod both ways from one image file and move M's
-published ports; start N and H against the node, each with a Valkey of
-its own; have the source node `addnode` each pod's peer port. Check
-that every store gives the same bytes, pin the processes, then run, for
-each request, in turn on each store:
-
-```sh
-taskset -apc 3 PID              # every process
-taskset -apc 0-2 STORE_PID      # each of the four stores
-taskset -apc 4 PASTA_PID        # the pasta of U
-taskset -c 5 wrk -t2 -c8 -d2s URL > /dev/null
-taskset -c 5 wrk -t2 -c8 -d10s --latency URL
-awk '{ print $14 + $15 }' /proc/STORE_PID/stat   # before and after: CPU ticks
-getconf CLK_TCK                                    # ticks a second
-```
 
 ## Which Redis: the user's or the machine's
 
