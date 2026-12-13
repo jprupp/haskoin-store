@@ -825,6 +825,16 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   level that rises as xpubs are dropped), and refuses a newcomer only if
   every xpub there is worth more ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
   `web.reruns` counts requests answered again because the fleet tip moved.
+  A request for a page of transactions or unspent outputs of a cached xpub
+  also leaves, beside the entry, the **heads** of its addresses at that
+  block: the two newest transactions in the chain of each. The page then
+  opens only the addresses that can reach it, and so a deep wallet pages
+  in time that does not grow with its number of addresses. They are a
+  second field of the same hash, made from the heads of the block before
+  by reading the index again only for the addresses that the blocks between
+  touched, and go with the entry of their block. Nothing in RocksDB
+  changed, a request for balances never reads them, and an xpub that is
+  not in the cache is paged as before.
 - **`/token/{category}/holders` lists the addresses that hold some of the
   category now**, confirmed or unconfirmed, fungible or not; past holders
   are skipped. A page that would read more than 250,000 balances is refused

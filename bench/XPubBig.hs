@@ -22,7 +22,10 @@
 --    has a cache of 0 entries, as @REDIS_MAX_XPUBS=0@ makes it);
 -- 5. 0, 100 and 1,000 unconfirmed transactions that pay the wallet in the
 --    mempool;
--- 6. the newest 50 transactions and the newest 50 unspent outputs.
+-- 6. the newest 50 transactions and the newest 50 unspent outputs, with
+--    the record and the heads in Valkey at the block, after one new block
+--    (the record and heads are made from those of the old block), with the
+--    record dropped, and with the cache off.
 --
 -- Also the size of the record in Valkey and where the time of a request
 -- with nothing derived and no record goes: deriving the addresses, reading
@@ -446,6 +449,9 @@ xpubBigBench args = do
             both $ \req -> series env portOff "4b. cache off, addresses derived" req valkeyOnly
             -- 6. depth
             forM_ [txsReq, unspentReq] $ \req -> do
+              series env port "6d. one new block, record and heads of the old block" req $ do
+                _ <- fetch manager port (req.path env.xpub)
+                newBlock
               series env port "6a. record in Valkey, same block" req (void (fetch manager port (req.path env.xpub)))
               series env port "6b. nothing derived, no record" req coldAll
               series env portOff "6c. cache off, addresses derived" req (return ())

@@ -57,6 +57,18 @@ written, each with its height. The cache keeps the entries of the last two
 blocks written for each xpub and drops the older ones: two, so that a
 request that still answers from the block before the tip finds its entry.
 
+Beside the entry of a block, a second field of the same hash holds the
+**heads** of that block: for each address of the entry, its newest
+transactions in the chain at that block, at most two, each as the place
+(height and position in the block) that the index of the database gives
+it. Heads are a function of the key, the gaps and the block, like the
+entry, so they are written once too. They are named by the block's hash
+and one more byte. Only a request for a page of transactions or of unspent
+outputs reads or makes them; a request for balances does not touch them.
+They go when their entry goes (trimmed, evicted or deleted). They are not
+counted in what an xpub costs (below): they are a small part of an entry
+(about 10 bytes for each used address).
+
 Three more keys rank the xpubs: `xli` (a sorted set of the xpubs by
 priority), `xlc` (the number of addresses of each) and `xll` (the level).
 
@@ -110,6 +122,27 @@ flowchart TD
    gives, address for address.
 5. The transactions and the unspent outputs of the xpub are read from the
    database, with the pool on top, at the used addresses of its balances.
+   - **With heads**, when the xpub's entry is in the cache. A page merges
+     the transactions of all the addresses, newest first, and the heads
+     say where the newest transaction of each address is: the merge does
+     not open an address until it reaches that place, so a page of 50
+     opens the few addresses that hold the newest transactions and not all
+     of them. The store reads the heads of the request's block from the
+     cache; if they are not there it makes them and offers them. It makes
+     them from the heads of an earlier block (the same walk as for the
+     entry), reading the index again only for the addresses that the
+     blocks between touched, or, with none to start from, for every used
+     address, in one pass through the index. The result is the same
+     either way.
+   - **The pool is never in the heads.** An address that the pool pays or
+     spends is read without a bound, as before, unless the page starts at
+     a transaction in the chain. The same goes for an address that the
+     entry does not have.
+   - **Unspent outputs** are still read from the database. The heads only
+     tell the merge where to start opening addresses: the newest
+     transaction of an address is at or after its newest unspent output.
+   - **Without the cache** (`--redis-max-xpubs 0`, or an xpub the cache
+     refused) there are no heads, and a page is read as it always was.
 
 Each new block needs a new entry, since an entry is of one block. The
 first request for a key after a block makes it from the entry of the
@@ -153,7 +186,8 @@ it again.
 ## What it costs Redis
 
 An entry takes about 22 bytes for each address that was never used and 62
-for each used one, plus its keys: its field in the hash of the xpub and
+for each used one (heads add up to about 10 more for each used address, when a
+page has asked for them), plus its keys: its field in the hash of the xpub and
 the xpub's place in the three keys that rank them. A wallet of 100 used
 addresses with a gap of 32 in each branch has some 164 addresses, and an
 entry of it takes about 8 KB. With two entries kept for each xpub, a cache

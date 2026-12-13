@@ -606,6 +606,40 @@ same rule ([xpub-indexing.md](xpub-indexing.md)).
   reorganisation the entry of the abandoned block is not used, and the
   store scans in full.
 
+The heads of an xpub (the newest transactions in the chain of each of its
+addresses, at most two, used only to decide where a page of transactions
+starts to read) follow the same rules, and one more.
+
+- **X1 for heads.** The heads at a block are a function of the key, the
+  gaps and the block: for each address of the entry, its newest chain
+  transactions at that block, as the index of the database gives them. The
+  pool is not in them.
+- **X2 for heads.** They are a field of the same hash, named by the block
+  and one more byte, written with `HSETNX` in a script that first checks
+  that the entry of the block is there. A second writer changes nothing,
+  by X1.
+- **X3 for heads.** A page request reads the heads of its own block. They
+  are there or not, with one value if there. If they are not, the request
+  makes them. The trimming and eviction of entries remove the heads of the
+  same block in the same script, so no heads are left without their entry.
+  A request for balances never reads them.
+- **X4 for heads.** The heads of B made from those of an earlier block A
+  equal the heads of B made by reading the index. An address that the
+  blocks after A, up to B, did not touch has the same transactions in the
+  chain at B as at A, so the same newest two (a transaction of an address
+  is in a block after A only if that block pays it or spends from it, and
+  that is what touching is). The touched addresses, and any address that
+  the heads of A do not have, are read again. Heads of A that do not fit
+  the entry of B (another block, other lengths, a count that is not the
+  least of two and the number of transactions, an order that is not newest
+  first) are not used, and the store reads the index.
+- **X7: a bound is a fact about the chain.** A page may skip an address
+  until its head is reached only if no transaction of the address could be
+  newer than its head. In the chain that is so by X1. An address that
+  the pool pays or spends has pool transactions, which are newer than the
+  chain, and so it has no bound (unless the page begins in the chain,
+  where pool transactions are before the start of the page and not in it).
+
 Two things are per xpub and not per entry, and neither is seen by a
 reader: the priority of the xpub and the list of the blocks that have an
 entry, which the script keeps in the order they were written and trims to

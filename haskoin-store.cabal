@@ -213,6 +213,7 @@ library
       Haskoin.Store.Web.ToNode
       Haskoin.Store.Web.Transactions
       Haskoin.Store.Web.XPubs
+      Haskoin.Store.XPub.Heads
       Haskoin.Store.XPub.Layer
       Haskoin.Store.XPub.Steps
   other-modules:
@@ -617,6 +618,7 @@ test-suite spec
       Haskoin.Store.Web.PublishSpec
       Haskoin.Store.WebSpec
       Haskoin.Store.Wire
+      Haskoin.Store.XPub.HeadsSpec
       Haskoin.Store.XPub.LayerSpec
       Spec
       NodeFilesTool

@@ -182,9 +182,9 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (PoolReads (..), pooledRead)
+import Haskoin.Store.Database.Query.Pooled (Known, PoolReads (..), pooledRead, xPubKnownTxs, xPubKnownUnspents)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withSnapshotReader)
-import Haskoin.Store.Database.Types (TxKey (..))
+import Haskoin.Store.Database.Types (MemSummary, TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Fleet (farthest)
@@ -195,7 +195,8 @@ import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Log (LogLevel (..))
-import Haskoin.Store.XPub.Layer (Layer (..), Written (..), advanced, decodeLayer, layerDrop, layerFetch, layerGet, layerId, layerOf, layerPut, layered)
+import Haskoin.Store.XPub.Heads (advancedHeads, decodeHeads, encodeHeads, headSize, headsFit, knownOf, readHeads)
+import Haskoin.Store.XPub.Layer (Layer (..), Written (..), advanced, decodeLayer, headsFetch, headsPut, layerDrop, layerFetch, layerGet, layerId, layerOf, layerPut, layered)
 import Haskoin.Store.XPub.Steps (Base (..), Steps, baseOf, newSteps, stepsKept)
 import System.Metrics.StatsD
   ( StatCounter,
@@ -1380,28 +1381,77 @@ answeringWith m tip action = case decode tip of
 --   transactions or its unspent outputs are those, so they are not used.
 -- * __Its transactions and unspent outputs__ are read from the view of the
 --   database with the pool on top, at the used addresses of the balances.
+--   For a key whose layer the cache has, a page is read with the heads of
+--   its addresses (@xpubKnown@), so that the index of an address is opened
+--   only if the page reaches it. For a key that the cache does not have,
+--   the page is read as the database alone gives it. Requests for balances
+--   never read the heads.
 fleetQuery :: Member -> Pin -> DatabaseReader -> PoolReads -> IO StoreRead
 fleetQuery m pin r pool = do
   seen <- newIORef HashMap.empty
+  known <- newIORef HashMap.empty
   let plain = pooledRead r pool
-      balancesOf x =
+      seenOf x =
         HashMap.lookup x <$> readIORef seen >>= \case
-          Just bs -> return bs
+          Just s -> return s
           Nothing -> do
-            bs <- xpubBalances m pin r pool x
-            modifyIORef' seen (HashMap.insert x bs)
-            return bs
+            s <- xpubBalances m pin r pool x
+            modifyIORef' seen (HashMap.insert x s)
+            return s
+      -- what the page of a key knows of its addresses, read once in a
+      -- request: nothing if the cache does not have the layer of the key
+      parts x s = case s.cached of
+        Nothing -> return Nothing
+        Just c ->
+          HashMap.lookup x <$> readIORef known >>= \case
+            Just k -> return (Just (with k s))
+            Nothing -> do
+              k <- xpubKnown m pin r x c
+              modifyIORef' known (HashMap.insert x k)
+              return (Just (with k s))
+      with k s = [(b, HashMap.lookup b.balance.address k) | b <- s.balances]
   return
     plain
-      { xPubBals = balancesOf,
-        xPubTxs = \x _ limits -> balancesOf x >>= \bs -> plain.xPubTxs x bs limits,
-        xPubUnspents = \x _ limits -> balancesOf x >>= \bs -> plain.xPubUnspents x bs limits
+      { xPubBals = \x -> (.balances) <$> seenOf x,
+        xPubTxs = \x _ limits -> do
+          s <- seenOf x
+          parts x s >>= \case
+            Just ps -> xPubKnownTxs r pool ps limits
+            Nothing -> plain.xPubTxs x s.balances limits,
+        xPubUnspents = \x _ limits -> do
+          s <- seenOf x
+          parts x s >>= \case
+            Just ps -> xPubKnownUnspents r pool ps limits
+            Nothing -> plain.xPubUnspents x s.balances limits
       }
 
 -- | Take an extended public key out of the cache, if it is there: whether
 -- it was.
 forgetXPub :: Member -> XPubSpec -> IO Bool
 forgetXPub m x = layerDrop m.redis m.keys.prefix (layerId m.db.initGap m.db.maxGap x)
+
+-- | What a request has read of the balances of a key.
+data Seen = Seen
+  { -- | the balances of its addresses with the pool on top
+    balances :: ![XPubBal],
+    -- | the layer that they were made from, if the cache has it
+    cached :: !(Maybe Cached)
+  }
+
+-- | The layer of a key at the block of a request, which the cache has, and
+-- what a read of its heads may need.
+data Cached = Cached
+  { layer :: !Layer,
+    -- | the blocks whose layers of the key the cache had
+    written :: ![Written],
+    -- | the block that the layer was advanced from and what the blocks since
+    -- touched, if this request made the layer that way ('Nothing': it was
+    -- there, or was not made from one, and a base is looked for if it is
+    -- needed)
+    base :: !(Maybe (Maybe Base)),
+    -- | what the pool does at the addresses of the layer, in their order
+    summaries :: ![Maybe MemSummary]
+  }
 
 -- | The balances of the addresses of an xpub at the state that a request
 -- answers from: its chain layer at the block of the request
@@ -1419,20 +1469,24 @@ forgetXPub m x = layerDrop m.redis m.keys.prefix (layerId m.db.initGap m.db.maxG
 -- the key, the gaps and the block, whoever makes it and whichever way, and
 -- the cache writes it once. The view of the database is the one at the
 -- block of the request, and says which blocks are before it.
-xpubBalances :: Member -> Pin -> DatabaseReader -> PoolReads -> XPubSpec -> IO [XPubBal]
+--
+-- It also says whether the cache has the layer (so that a page may be
+-- read with the heads of the key) and keeps what the pool did at its
+-- addresses, which the balances were made from.
+xpubBalances :: Member -> Pin -> DatabaseReader -> PoolReads -> XPubSpec -> IO Seen
 xpubBalances m pin r pool x = do
   (entry, written) <- layerGet m.redis m.keys.prefix name pin.tip
   case entry >>= layerIn of
     Just l -> do
       tally m (.hits) 1
-      over l
+      over written Nothing l
     Nothing -> do
       tally m (.misses) 1
-      block <- pinnedBlock
-      base <-
-        baseOf m.steps r (headerHash block.header) block.height written >>= \case
-          Nothing -> return Nothing
-          Just b -> fmap (,b.touched) . (>>= layerIn) <$> layerFetch m.redis m.keys.prefix name b.block
+      block <- pinnedBlock r pin
+      mbase <- baseOf m.steps r (headerHash block.header) block.height written
+      base <- case mbase of
+        Nothing -> return Nothing
+        Just b -> fmap (,b.touched) . (>>= layerIn) <$> layerFetch m.redis m.keys.prefix name b.block
       chain <- case base of
         Just (old, touched) -> do
           tally m (.advanced) 1
@@ -1451,25 +1505,29 @@ xpubBalances m pin r pool x = do
           scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg
       case layerOf pin.tip r.initGap r.maxGap chain of
         Just l -> do
-          void (layerPut m.redis m.keys.prefix m.config.cacheMax name block.height l)
-          over l
+          has <- layerPut m.redis m.keys.prefix m.config.cacheMax name block.height l
+          over written (Just mbase) l <&> \s -> if has then s else s {cached = Nothing}
         Nothing -> do
           Derived ext chg <- derivedAddrs r x
-          scanXPubBals plain.getBalances r.initGap r.maxGap ext chg
+          bs <- scanXPubBals plain.getBalances r.initGap r.maxGap ext chg
+          return Seen {balances = bs, cached = Nothing}
   where
     name = layerId r.initGap r.maxGap x
     plain = pooledRead r pool
     -- an entry that does not read, as one that a later version of the
     -- store wrote, is as none
     layerIn = either (const Nothing) Just . decodeLayer
-    over l = layered pool.summaries plain.getBalances l (from 0 l.external) (from 1 l.change)
-    -- the block that the request answers from, in its view of the database
-    pinnedBlock = case decode pin.tip of
-      Left e -> fail ("A pinned block that is not a hash: " <> e)
-      Right hash ->
-        Q.getBlock r hash >>= \case
-          Just b -> return b
-          Nothing -> fail ("A pinned block that the database does not have: " <> show (hash :: BlockHash))
+    over written base l = do
+      sums <- newIORef []
+      bs <-
+        layered
+          (\as -> pool.summaries as >>= \ss -> writeIORef sums ss >> return ss)
+          plain.getBalances
+          l
+          (from 0 l.external)
+          (from 1 l.change)
+      ss <- readIORef sums
+      return Seen {balances = bs, cached = Just Cached {layer = l, written, base, summaries = ss}}
     -- the addresses of a chain: those that a layer has, which need no
     -- deriving, and the rest
     after c known = zip [0 ..] (map (.address) known) <> from c known
@@ -1477,6 +1535,56 @@ xpubBalances m pin r pool x = do
     from c known =
       maybe [] (\k -> deriveAddresses (deriveFunction r.net x.deriv) k (fromIntegral (length known))) $
         childKey x.key c
+
+-- | The block that a request answers from, in its view of the database.
+pinnedBlock :: DatabaseReader -> Pin -> IO BlockData
+pinnedBlock r pin = case decode pin.tip of
+  Left e -> fail ("A pinned block that is not a hash: " <> e)
+  Right hash ->
+    Q.getBlock r hash >>= \case
+      Just b -> return b
+      Nothing -> fail ("A pinned block that the database does not have: " <> show (hash :: BlockHash))
+
+-- | What a page of a key knows of each of its addresses in the chain
+-- without reading the index ('Known'): the heads of the key at the block
+-- of the request, from the cache, or else made here and offered to it.
+--
+-- Heads are a function of the key, the gaps and the block, written once
+-- next to the layer ("Haskoin.Store.XPub.Heads"). Heads that do not fit
+-- the layer, or that cannot be read, are as none. If there are none, they
+-- are made from those of the block that the layer was made from, if the
+-- cache has them, reading the index only for the addresses that the blocks
+-- since touched, and else from the index of every address with
+-- transactions, in one pass.
+xpubKnown :: Member -> Pin -> DatabaseReader -> XPubSpec -> Cached -> IO (HashMap Address Known)
+xpubKnown m pin r x c = do
+  got <- headsFetch m.redis m.keys.prefix name pin.tip
+  heads <- case got >>= headsIn of
+    Just h | headsFit c.layer h -> return h
+    _ -> do
+      h <- made
+      void (headsPut m.redis m.keys.prefix name pin.tip (encodeHeads h))
+      return h
+  return (knownOf c.layer heads c.summaries)
+  where
+    name = layerId r.initGap r.maxGap x
+    headsIn = either (const Nothing) Just . decodeHeads
+    index = Q.getTxHeads r headSize
+    made = do
+      base <- case c.base of
+        Just b -> return b
+        Nothing -> do
+          block <- pinnedBlock r pin
+          baseOf m.steps r (headerHash block.header) block.height c.written
+      old <- case base of
+        Nothing -> return Nothing
+        Just b -> fmap (b.touched,) . (>>= headsIn) <$> headsFetch m.redis m.keys.prefix name b.block
+      delta <- case old of
+        Just (touched, h) -> Just <$> advancedHeads (`HashSet.member` touched) index h c.layer
+        Nothing -> return Nothing
+      case delta of
+        Just h | headsFit c.layer h -> return h
+        _ -> readHeads index c.layer
 
 -- | A block as a log names it.
 blockName :: ByteString -> Text

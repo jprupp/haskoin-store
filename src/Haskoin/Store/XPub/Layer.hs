@@ -44,6 +44,17 @@
 -- key gives, byte for byte. "Haskoin.Store.XPub.Steps" says what each
 -- block touched.
 --
+-- = Heads
+--
+-- Beside the layer of a block, the same hash can hold the heads of that
+-- block ("Haskoin.Store.XPub.Heads"): the newest transactions in the chain
+-- of each address of the layer, which a request for a page of transactions
+-- uses to open only the addresses that the page reaches. They are a second
+-- field, named by the block's hash and one more byte, written once by
+-- 'headsPut' only if the layer of the block is there, and removed with
+-- that layer when it is trimmed, evicted or dropped. They add nothing to
+-- the cost of the key. A request for balances never reads or writes them.
+--
 -- = The mempool
 --
 -- The mempool is laid over the layer for each request ('layered'): what
@@ -92,6 +103,8 @@ module Haskoin.Store.XPub.Layer
     layerFetch,
     layerPut,
     layerDrop,
+    headsFetch,
+    headsPut,
   )
 where
 
@@ -361,3 +374,23 @@ layerDrop conn prefix name =
   R.runRedis conn (evalScript layerScript [] ["drop", prefix, name]) >>= \case
     Right (n :: Integer) -> return (n == 1)
     Left e -> fail ("Redis error: " <> show e)
+
+-- | The heads of the addresses of an xpub at a block, as an entry
+-- ("Haskoin.Store.XPub.Heads"), if the cache has them. They are read by
+-- the requests for pages only, and do not count as a use.
+headsFetch :: Connection -> ByteString -> ByteString -> ByteString -> IO (Maybe ByteString)
+headsFetch conn prefix name block =
+  R.runRedis conn (R.hget (prefix <> "xl:" <> name) (block <> "h")) >>= \case
+    Right e -> return e
+    Left e -> fail ("Redis error: " <> show e)
+
+-- | Offer the heads of an xpub at a block to the cache: whether it has
+-- them now. They are kept only while the cache has the layer of the same
+-- block, so a layer that went meanwhile refuses them. Heads that are there
+-- are not written again: they are the same. A Redis that has no memory
+-- left refuses them too.
+headsPut :: Connection -> ByteString -> ByteString -> ByteString -> ByteString -> IO Bool
+headsPut conn prefix name block heads =
+  R.runRedis conn (evalScript layerScript [] ["heads", prefix, name, block, heads]) >>= \case
+    Right (n :: Integer) -> return (n == 1)
+    Left _ -> return False

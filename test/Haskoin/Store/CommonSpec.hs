@@ -15,7 +15,9 @@ import Haskoin.Store.Common
     Limits (..),
     applyLimitsC,
     deOffset,
+    joinDescBounded,
     joinDescStreams,
+    mergeDescBounded,
     mergeDescGroups,
     scanXPubBals,
     streamThings,
@@ -57,16 +59,40 @@ spec = do
     it "pages like sorting, with no stream, empty streams, ties across streams and a limit of none" $
       sequence_
         [ merged limits ss `shouldBe` reference limits ss
-          | ss <- [[], [[]], [[], [(9, 1)]], [[(9, 1), (8, 2)], [(9, 3), (7, 4)]], [[(5, 1), (5, 2)], [(5, 3)], []]],
-            l <- [0 .. 3],
-            o <- [0 .. 3],
-            let limits = Limits l o Nothing
+        | ss <- [[], [[]], [[], [(9, 1)]], [[(9, 1), (8, 2)], [(9, 3), (7, 4)]], [[(5, 1), (5, 2)], [(5, 3)], []]],
+          l <- [0 .. 3],
+          o <- [0 .. 3],
+          let limits = Limits l o Nothing
         ]
     it "stops reading once the page is full" $
       -- an undefined item after the first key of each stream would throw
       let ss = [[(9, 1), (8, 2)] <> undefined, [(9, 3), (7, 4)] <> undefined]
           limits = Limits 2 0 Nothing
        in merged limits ss `shouldBe` [(9, 3), (9, 1)]
+  describe "mergeDescBounded" $ do
+    it "gives what the merge without bounds gives, whatever true bounds some streams have" $
+      property $ \(Streams ss) ->
+        forAll (bounds (map (map fst) ss)) $ \bs ->
+          forAll (choose (0, 8)) $ \l ->
+            forAll (choose (0, 8)) $ \o ->
+              let limits = Limits l o Nothing
+                  quota = case (deOffset limits).limit of
+                    0 -> Nothing
+                    q -> Just (q :: Word32)
+                  got = runConduitPure $ mergeDescBounded fst id quota (zip bs (map yieldMany ss)) .| applyLimitsC limits .| sinkList
+               in got === merged limits ss
+    it "does not open a stream whose bound is below the end of the page" $
+      let streams = [(Nothing, yieldMany [(9, 1), (8, 2), (7, 3)]), (Just 6, error "a stream below the page was opened")]
+       in runConduitPure (mergeDescBounded fst id (Just (2 :: Word32)) streams .| takeC 2 .| sinkList) `shouldBe` [(9, 1 :: Int), (8 :: Int, 2)]
+  describe "joinDescBounded" $ do
+    it "gives what the merge without bounds gives, whatever true bounds some streams have" $
+      property $ \(Descending ss) ->
+        forAll (bounds ss) $ \bs ->
+          runConduitPure (joinDescBounded id (zip bs (map yieldMany ss)) .| sinkList)
+            === runConduitPure (joinDescStreams id (map yieldMany ss) .| sinkList)
+    it "does not open a stream whose bound is below the end of the page" $
+      let streams = [(Just 9, yieldMany [9, 8, 7]), (Just 6, error "a stream below the page was opened"), (Nothing, yieldMany [8, 5])]
+       in runConduitPure (joinDescBounded id streams .| takeC 3 .| sinkList) `shouldBe` [9, 8, 7 :: Int]
 
   describe "scanXPubBals" $ do
     it "keeps exactly the gap after the last used address of each chain, and the initial block" $
@@ -84,10 +110,10 @@ spec = do
     it "keeps exactly the gap after the last used address of each chain, in every small wallet" $
       sequence_
         [ map (.path) (scan igap gap ext chg) `shouldBe` modelPaths igap gap ext chg
-          | igap <- [0 .. 3],
-            gap <- [0 .. 3],
-            ext <- small,
-            chg <- small
+        | igap <- [0 .. 3],
+          gap <- [0 .. 3],
+          ext <- small,
+          chg <- small
         ]
     it "reads only the initial block of an unused xpub" $
       property $ \(NonNegative igap) (Positive gap) ->
@@ -126,6 +152,21 @@ spec = do
         let merged' = runConduitPure $ joinDescStreams txRefKey (map yieldMany ss) .| sinkList
             want = sortOn (Down . txRefKey) (nub (concat ss))
          in counterexample (show (length all')) (merged' === want)
+
+-- | Streams of numbers that never increase, with repeats within a stream
+-- and across streams.
+newtype Descending = Descending [[Int]]
+  deriving (Show)
+
+instance Arbitrary Descending where
+  arbitrary = Descending <$> resize 6 (listOf (sortOn Down <$> resize 12 (listOf (choose (0, 20)))))
+
+-- | A bound for each of some streams, given the keys of each in order:
+-- none, or a key that is not below its first one; any for an empty stream.
+bounds :: [[Int]] -> Gen [Maybe Int]
+bounds = mapM bound
+  where
+    bound ks = oneof [return Nothing, Just . (+ maybe 0 id (lookup 0 (zip [0 :: Int ..] ks))) <$> frequency [(3, return 0), (1, choose (0, 5))]]
 
 -- | Addresses used on each chain, with the initial gap and the gap.
 data Wallet = Wallet Word32 Word32 [Int] [Int]

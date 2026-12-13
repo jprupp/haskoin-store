@@ -37,6 +37,9 @@ module Haskoin.Store.Database.Query.Pooled
     pageStart,
     From (..),
     applySummary,
+    Known (..),
+    xPubKnownTxs,
+    xPubKnownUnspents,
     holdersPage,
     holdsTokens,
     tokenBalance,
@@ -53,6 +56,7 @@ import Conduit
     awaitForever,
     concatMapC,
     lift,
+    liftIO,
     mapC,
     runConduit,
     sinkList,
@@ -62,7 +66,7 @@ import Conduit
   )
 import Control.Applicative ((<|>))
 import Control.Exception (throwIO)
-import Control.Monad (forM, unless)
+import Control.Monad (forM, unless, when)
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -103,6 +107,8 @@ import Haskoin.Store.Common
     blockBytePieces,
     blockTxPieces,
     deOffset,
+    joinDescBounded,
+    mergeDescBounded,
     mergeDescGroups,
     scanXPubBals,
     txRefKey,
@@ -120,6 +126,7 @@ import Haskoin.Store.Data
     Unspent (..),
     XPubBal (..),
     XPubUnspent (..),
+    nullBalance,
     toTransactionWithId,
     zeroBalance,
   )
@@ -834,6 +841,166 @@ xPubUnspents r pool xbals limits = paged r pool limits $ \from -> do
         .| sinkList
   where
     funded = filter ((> 0) . (.balance.utxo)) xbals
+
+-- | What a page of an extended public key knows of the chain part of one of
+-- its addresses without reading the index: its numbers of transactions and
+-- unspent outputs in the chain, the places of its newest transactions in
+-- the chain (its head: up to two, newest first, as many as it has
+-- transactions), and what the pool does at it. They come from the chain
+-- layer and the heads that the cache keeps for the key at the block of the
+-- request, and from the pool of the request.
+data Known = Known
+  { -- | its transactions in the chain
+    txs :: !Word64,
+    -- | its unspent outputs in the chain
+    utxo :: !Word64,
+    -- | the places of its newest transactions in the chain, newest first
+    places :: ![BlockRef],
+    -- | what the pool does at it, if anything
+    summary :: !(Maybe MemSummary)
+  }
+
+-- | Where the list of an address in the chain is bounded: the place of its
+-- newest transaction, or where the page starts if that is lower. Nothing
+-- of the address in the chain is above it. 'Nothing' if the address has no
+-- transaction in the chain.
+knownBound :: From -> Known -> Maybe BlockRef
+knownBound from k = case (k.places, from) of
+  (newest : _, InChain p) -> Just (min p newest)
+  (newest : _, _) -> Just newest
+  ([], _) -> Nothing
+
+-- | Transactions of an address in the chain, newest first, from where a
+-- page starts, given its head: the places of the head cost nothing, and the
+-- rest are read from the index of the address, below the head, with an
+-- iterator that is opened only when the consumer asks past the head. An
+-- address with no more transactions than its head holds is never read.
+headTxsC :: From -> (AddrTxKey -> IO Iterator) -> Address -> Known -> ConduitT i Row IO ()
+headTxsC from open a k = do
+  yieldMany [Chained b | b <- k.places, inPage b]
+  case reverse k.places of
+    oldest : _
+      | k.txs > fromIntegral (length k.places) -> do
+          it <- liftIO (open (AddrTxKeyA a))
+          Q.scanFrom it (AddrTxKeyA a) (AddrTxKey a (start oldest)) .| concatMapC (row oldest)
+    [] | k.txs > 0 -> error ("No head for the transactions of " <> show a)
+    _ -> return ()
+  where
+    inPage b = case from of
+      InChain p -> b <= p
+      _ -> True
+    -- the index is read from the start of the page if that is below the
+    -- head, and from the last place of the head otherwise, which is then
+    -- skipped
+    start oldest = case from of
+      InChain p -> min p oldest
+      _ -> oldest
+    row :: BlockRef -> (AddrTxKey, ()) -> Maybe Row
+    row oldest (AddrTxKey _ b, ()) | b < oldest = Just (Chained b)
+    row _ _ = Nothing
+
+-- | Transactions of an extended public key, newest first, given the
+-- balance of each of its addresses with the pool applied, and for those
+-- that the cache knows (see 'Haskoin.Store.Database.Query.Pooled.Known') of them.
+--
+-- The lists of the addresses are merged from the newest down
+-- ('joinDescBounded'). An address that is known is bounded by its head, so
+-- the merge takes it up only when the page has come down to its newest
+-- transaction, and reads its index only for what is below its head
+-- (@headTxsC@). The list of an address that the pool has transactions of
+-- starts with those, which are above any in the chain, so it has no bound
+-- unless the page starts in the chain. An address that is not known has no
+-- bound and is read from the index at once, as it is without heads.
+xPubKnownTxs :: DatabaseReader -> PoolReads -> [(XPubBal, Maybe Known)] -> Limits -> IO [TxRef]
+xPubKnownTxs r pool parts limits = paged r pool limits $ \from -> do
+  rows <-
+    Q.withLazyIters r (addrTxCF r.db) $ \open ->
+      runConduit $
+        joinDescBounded rowKey [stream from open b k | (b, k) <- used]
+          .| applyLimitsC limits
+          .| sinkList
+  rowTxs r rows
+  where
+    used = [(b, k) | (b, k) <- parts, not (nullBalance b.balance)]
+    stream from open b = \case
+      Just k ->
+        let pooled = isJust k.summary
+         in ( case (from, pooled) of
+                (InChain _, _) -> rowKey . Chained <$> knownBound from k
+                (_, True) -> Nothing
+                _ -> rowKey . Chained <$> knownBound from k,
+              (poolTxsC pool from (firstPage limits) b.balance.address pooled .| mapC Pooled)
+                >> headTxsC from open b.balance.address k
+            )
+      Nothing ->
+        ( Nothing,
+          (poolTxsC pool from (firstPage limits) b.balance.address True .| mapC Pooled)
+            >> (liftIO (open (AddrTxKeyA b.balance.address)) >>= chainTxsC from b.balance.address)
+        )
+
+-- | Unspent outputs of an extended public key, newest first, given the
+-- balance of each of its addresses with the pool applied, and for those
+-- that the cache knows (see 'Haskoin.Store.Database.Query.Pooled.Known') of them.
+--
+-- The lists of the addresses are merged from the newest down, as
+-- 'xPubKnownTxs' does, each address bounded by the place of its newest
+-- transaction in the chain, which made its newest unspent output or a newer
+-- output that is spent. An address that has no unspent output in the
+-- chain has no index to open. As for transactions, an address of which
+-- the pool makes outputs that belong in the page has no bound, and an
+-- address that is not known is read at once.
+xPubKnownUnspents :: DatabaseReader -> PoolReads -> [(XPubBal, Maybe Known)] -> Limits -> IO [XPubUnspent]
+xPubKnownUnspents r pool parts limits = paged r pool limits $ \from -> do
+  let quota = case (deOffset limits).limit of
+        0 -> Nothing
+        l -> Just l
+      tag b = mapC (\u -> XPubUnspent {path = b.path, unspent = u})
+      unknown = [b.balance.address | (b, Nothing) <- parts, b.balance.utxo > 0]
+  sums <- if null unknown then return [] else pool.summaries unknown
+  let others = HashMap.fromList (zip unknown sums)
+      funded =
+        [ (b, k, chain, summary)
+        | (b, entry) <- parts,
+          (k, chain, summary) <- case entry of
+            Just k
+              | makes k.summary || k.utxo > 0 -> [(Just k, k.utxo > 0, k.summary)]
+            Just _ -> []
+            Nothing
+              | b.balance.utxo > 0 -> [(Nothing, True, HashMap.lookup b.balance.address others >>= id)]
+            Nothing -> []
+        ]
+  Q.withLazyIters r (addrOutCF r.db) $ \open ->
+    runConduit $
+      mergeDescBounded
+        (.unspent.block)
+        (unspentKey . (.unspent))
+        quota
+        [ ( bound from k summary,
+            unspentStream
+              from
+              limits
+              (makes summary)
+              (pool.addressOuts a)
+              (pool.spentOutputs a)
+              (maybe 0 (\s -> less (spending a) s.spentCount s.bothCount) summary)
+              (when chain (liftIO (open (AddrOutKeyA a)) >>= chainUnspentsC r from a))
+              .| tag b
+          )
+        | (b, k, chain, summary) <- funded,
+          let a = b.balance.address
+        ]
+        .| applyLimitsC limits
+        .| sinkList
+  where
+    makes = maybe False (\s -> s.paidCount > s.bothCount)
+    spending a = "The outputs of " <> show a <> " that the pool spends"
+    -- no bound where the pool makes outputs that belong in the page, or for
+    -- an address that is not known
+    bound from entry summary = case (from, entry) of
+      (_, Nothing) -> Nothing
+      (InChain _, Just cached) -> knownBound from cached
+      (_, Just _) | makes summary -> Nothing
+      (_, Just cached) -> knownBound from cached
 
 -- | Number of distinct transactions of a set of addresses: those of the
 -- chain, and those of the pool, read only when more than one of the

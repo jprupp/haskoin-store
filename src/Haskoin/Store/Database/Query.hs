@@ -63,6 +63,8 @@ module Haskoin.Store.Database.Query
     -- families for the part of their answers that is in the chain.
     count,
     withManyIters,
+    withLazyIters,
+    getTxHeads,
     retrieveManyCF,
     retrieveManyBytesCF,
     scan,
@@ -88,6 +90,7 @@ import Data.ByteString qualified as BS
 import Data.Default (def)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
+import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Serialize (Serialize, decode, encode)
@@ -551,6 +554,46 @@ withManyIters r cf prefixes f =
       f its
   where
     i = length prefixes
+
+-- | Run an action that opens iterators on a column family as it comes to
+-- need them, each bounded to the keys of the prefix that it is asked for
+-- (@scanOf@): for a merge of the lists of many addresses that reads only
+-- those that its page reaches. They are closed together when the action
+-- ends, in one bracket, for the reason that 'withManyIters' gives.
+withLazyIters :: (Serialize k) => DatabaseReader -> ColumnFamily -> ((k -> IO Iterator) -> IO a) -> IO a
+withLazyIters r cf f =
+  bracket (newIORef []) close $ \ref ->
+    f $ \prefix -> mask_ $ do
+      (it, destroy) <- createIteratorConfig r.db (Just cf) (scanOf prefix)
+      modifyIORef' ref (destroy :)
+      gauge r 1
+      return it
+  where
+    close ref = do
+      destroyers <- readIORef ref
+      sequence_ destroyers
+      gauge r (negate (length destroyers))
+
+-- | The places in the chain of the newest transactions of each of some
+-- addresses, at most so many of each, newest first, in the order of the
+-- addresses (a place is where the index under t'AddrTxKey' has the
+-- transaction).
+--
+-- One iterator serves all the addresses, which are visited in the order of
+-- their keys so that it only moves forward: opening one iterator for each
+-- address costs far more than a seek, for a key of tens of thousands of
+-- addresses.
+getTxHeads :: DatabaseReader -> Int -> [Address] -> IO [[BlockRef]]
+getTxHeads _ _ [] = return []
+getTxHeads r n as =
+  withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
+    found <- forM keyed $ \(i, key, a) -> do
+      iterSeek it key
+      (entries, _) <- iterChunk it def {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
+      return (i, [b | (k, _) <- entries, AddrTxKey _ b <- [either error id (decode k)]])
+    return (map snd (sortOn fst found))
+  where
+    keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
 
 -- | Change the gauge of open iterators.
 gauge :: DatabaseReader -> Int -> IO ()
