@@ -471,8 +471,6 @@ withWebApplication config serve = do
             limits = config.limits,
             logger = config.logger,
             priceHistoryURL = config.priceHistoryURL,
-            accurateNtx = config.accurateNtx,
-            accurateFilteredNtx = config.accurateFilteredNtx,
             ..
           }
   readAhead <- encoders

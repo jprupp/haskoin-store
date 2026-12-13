@@ -80,8 +80,6 @@ store again. Where they are:
 | `--xpub-gap` | `XPUB_GAP` | `32` | Unused addresses kept after the last used one of each chain of an xpub; payments further away are not seen |
 | `--ticker-url` | `TICKER_URL` | Blockchain.info ticker | Source of current prices |
 | `--price-history-url` | `PRICE_HISTORY_URL` | Blockchain.info price index | Source of historical prices |
-| `--accurate-ntx` | `ACCURATE_NTX` | off | Every `n_tx` of the `/blockchain/` endpoints is the number of distinct transactions, also that of a wallet in `multiaddr` and that of an xpub, instead of the length of the answer and the sum of the counts of the addresses. It reads every transaction reference of the wallet on each request |
-| `--accurate-filtered-ntx` | `ACCURATE_FILTERED_NTX` | off | `n_tx_filtered` of the wallet in `/blockchain/multiaddr` is the number of its transactions that pass the filter of the request, instead of the length of the answer. It reads every transaction reference of the wallet on each request, and with a filter the body of each transaction too |
 
 ## Redis: the fleet
 

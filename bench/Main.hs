@@ -39,9 +39,6 @@
 --   and to read ("PoolReads");
 -- * @pool-block@: how long a store's shared mempool takes to be in step with
 --   its node again after each block, against a real node ("PoolBlock");
--- * @ntx-count@: what the exact counts of @--accurate-ntx@ and
---   @--accurate-filtered-ntx@ cost on an existing database, with addresses
---   and xpubs given on the command line ("NtxCount");
 -- * @offsets@: what a request with an offset costs ("Offsets");
 -- * @xpub-depth@: what a wallet costs as its chain grows ("XPubDepth");
 -- * @xpub-load@: a store driven with requests for many wallets, most of which
@@ -107,7 +104,6 @@ import Haskoin.Store.Log (LogLevel (..), withLogger)
 import Import (importBench)
 import Merge (mergeBench)
 import Network.Socket (close)
-import NtxCount (ntxCountBench)
 import Offsets (offsetsBench)
 import PoolBlock (poolBlockBench)
 import PoolReads (poolReadsBench)
@@ -134,7 +130,6 @@ main = do
     "xpub-depth" : more -> xpubDepthBench more
     "xpub-big" : more -> xpubBigBench more
     "offsets" : more -> offsetsBench more
-    "ntx-count" : more -> ntxCountBench more
     "pool-reads" : more -> poolReadsBench more
     "pool-block" : more -> poolBlockBench more
     _ -> server args

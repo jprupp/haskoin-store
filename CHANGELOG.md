@@ -217,6 +217,14 @@ names (README, "Using it from Haskell").
   (`fleet.indexer.*`, the cache's build and eviction metrics).
 - **The conversion of older databases.**
 - **The Dockerfile** and the hand-written `swagger.yaml`.
+- **`--accurate-ntx` and `--accurate-filtered-ntx`** (`ACCURATE_NTX`,
+  `ACCURATE_FILTERED_NTX`), and the benchmark `ntx-count`: `n_tx` and
+  `n_tx_filtered` of the Blockchain.info endpoints stay what they are
+  without the switches (the transactions of the answer; for an xpub or an
+  address, the sum of its addresses' counts). Library: `distinctTxCount`,
+  `xPubDistinctTxCount`, `filteredTxCount`, `getAddressesTxCount` (of
+  `StoreRead` and the database), and the fields `accurateNtx` and
+  `accurateFilteredNtx` of `WebConfig` are gone.
 - **The StatsD metric `web.reruns`**, which nothing counted any more, and
   its panel line in the Grafana dashboard (the panel is now "Errors").
 - **Unused library code**: the key-area machinery of `Fleet.Atomic` and its
