@@ -106,7 +106,6 @@ dependencies:
   - time-manager >= 0.4.2 && < 0.5
   - warp-tls ^>= 3.4.14
   - websockets ^>= 0.13.0.0
-  - http-client ^>= 0.7.19
   - wreq ^>= 0.5.4.5
   - lens ^>= 5.3.6
   # the records that the scanner kernel fills, read where they are, and the
@@ -182,7 +181,6 @@ internal-libraries:
     dependencies:
       - haskoin-store
       - podman-test ^>= 0.3.0
-      - directory ^>= 1.3.10.1
       - temporary ^>= 1.3
 executables:
   haskoin-store:
@@ -191,27 +189,23 @@ executables:
     # --disable-delayed-os-memory-return: give memory that the heap no longer
     # needs back to the system at once (MADV_DONTNEED), rather than marking it
     # free for the kernel to take when it runs short (MADV_FREE), which keeps
-    # it counted as resident. With the default, the heap of a busy store looked
-    # like it grew without end under load, from 45 to 260 MiB in six
-    # minutes with 10 MiB live, most of it given back already; with the flag
-    # it stayed between 50 and 90 MiB, and memory figures mean what they say.
+    # it counted as resident. With the default, the heap of a busy store looks
+    # like it grows without end under load; with the flag, memory figures mean
+    # what they say.
     # -T: keep the statistics of the garbage collector, for the rts.* metrics
     # of StatsD (Haskoin.Store.Runtime); it costs a few counters per collection.
     # -A64m: 64 MiB of new objects for each core between collections, where
     # GHC's default is 4. Every collection stops every thread, and a busy
-    # store made 50 to 110 of them a second: with this, 2 to 4, which halved
-    # the time that it spent stopped and let a testnet store answer 19% more
-    # requests (README, Memory). The price is 60 MiB more memory for each core.
-    # The collector itself is GHC's default, which is not chosen here: the
-    # non-moving one of 1.15.1 gained nothing in the same measurements.
+    # store makes far fewer of them with this, so it spends less time stopped
+    # and answers more requests (README, Memory). The price is 60 MiB more
+    # memory for each core. The collector itself is GHC's default, which is
+    # not chosen here.
     ghc-options:
       - -threaded
       - -rtsopts
       - '"-with-rtsopts=-N -T -A64m --disable-delayed-os-memory-return"'
     dependencies:
       - haskoin-store
-      - directory ^>= 1.3.10.1
-      - filepath ^>= 1.5.5.0
       - optparse-applicative ^>= 0.19.0.0
       # the listening socket of the web server (Main.hs)
       - streaming-commons ^>= 0.2.3
@@ -244,20 +238,17 @@ tests:
       - -rtsopts
       # -T lets the memory test read the heap size; -M4g makes a runaway
       # test fail with heap overflow instead of exhausting the machine.
-      # -qg collects garbage on one thread: haskell-dev runs sixteen of
-      # these processes at once on twelve cores, where the threads of a
-      # parallel collection only wait for each other (a gate took a tenth
-      # less processor time with it, and as long)
+      # -qg collects garbage on one thread: haskell-dev runs more test
+      # processes at once than there are cores, and there the threads of a
+      # parallel collection only wait for each other.
       - '"-with-rtsopts=-N4 -T -M4g -qg"'
     dependencies:
       - haskoin-store
       - hspec ^>= 2.11.18
       - QuickCheck ^>= 2.17.1.0
-      - directory ^>= 1.3.10.1
-      - fast-logger >= 3.2.9 && < 3.4
-      - filepath ^>= 1.5.5.0
+      - http-client ^>= 0.7.19
       - integration
-      - podman-test
+      - podman-test ^>= 0.3.0
       - process ^>= 1.6.26.1
       # the recorder of the refusals of the web server reads answers
       # compressed with gzip, and their headers (Haskoin.Store.Wire); the
@@ -265,7 +256,6 @@ tests:
       - zlib ^>= 0.7.1
       - zstd ^>= 0.1.4.0
       - case-insensitive ^>= 1.2.1.0
-      - vector ^>= 0.13.2.0
 benchmarks:
   # Load-test server: syncs a synthetic chain and serves the web API on it.
   # Build with `stack build --bench --no-run-benchmarks` and run it with
@@ -279,9 +269,7 @@ benchmarks:
       - -with-rtsopts=-N
     dependencies:
       - haskoin-store
-      - directory ^>= 1.3.10.1
-      - filepath ^>= 1.5.5.0
+      - http-client ^>= 0.7.19
       - integration
       - podman-test ^>= 0.3.0
       - streaming-commons ^>= 0.2.3
-      - vector ^>= 0.13.2.0

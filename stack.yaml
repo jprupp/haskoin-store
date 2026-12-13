@@ -58,7 +58,7 @@ extra-deps:
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every
   # fragment of a streaming answer: under load the edits queue up behind each
-  # other, and a simple request waited some 40 ms. 0.4 and later renew a
+  # other, and a simple request waits for them. 0.4 and later renew a
   # timeout at most every quarter of it and pause without the queue; http2
   # takes it below 0.5.
   - time-manager-0.4.2
