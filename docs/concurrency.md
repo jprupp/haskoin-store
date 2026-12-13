@@ -562,11 +562,12 @@ timing, with its values, or the bound of something that sends no signal.
 | Wait | Where | Period | Why a clock |
 | --- | --- | --- | --- |
 | A call of the node's RPC | `rpcBatch`, `sendNode` | 30 s at most | Bitcoin Core's `-rpcservertimeout` |
-| A node that is starting | `keepLinked`, `Start`, `Manager.Files`, `Manager.Node` | 1 s between tries | as `bitcoin-cli -rpcwait` |
+| A node that is starting or down | `keepLinked`, `Start`, `Prepare`, `Manager.Files`, `Manager.Node` | 1 s between tries | as `bitcoin-cli -rpcwait`; a refused connection or a node in its warm-up says nothing when it ends |
 | The member's turn | `memberLoop` | 2 s, and at each new block | the lease: a store that stops reporting is left behind |
 | The keeping of the pool, as the store sees it | `leaseTurn` | at each turn; ends after a lease | the same lease |
-| RocksDB's stalls | `Database.Stalls` | 5 s | RocksDB has no signal for them |
+| RocksDB's stalls | `Database.Stalls` | 5 s | the bytes of compaction pending, a gauge, change with no event; RocksDB's listener of stalls, which rocksdb-haskell does not bind, would leave this poll for the gauge |
 | GHC's figures for StatsD | `Runtime` | 1 s, only with StatsD | the period at which the client flushes |
+| The web server's gauges | `admissionLoop` | at most one report a second, and only on a change | the period at which the client flushes |
 | Prices | `price` | 90 s (`tickerRefresh`) | the ticker sends nothing |
 | A loop of the web server that failed | `supervised` | 1 s after a failure | how soon to try again |
 | One call of Redis | `memberTip`, startup | 2 to 6 s | a bound on one call, never a period |

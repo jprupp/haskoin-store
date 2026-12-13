@@ -44,9 +44,11 @@ import Control.Monad (forever, unless)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin.Store.Log (Logger, logInfo)
 import System.Metrics.StatsD
-  ( StatCounter,
+  ( StatConfig (..),
+    StatCounter,
     StatGauge,
     Stats,
+    defStatConfig,
     incrementCounter,
     newStatCounter,
     newStatGauge,
@@ -71,6 +73,10 @@ data Metrics = Metrics
 -- | Send the statistics of the collector to StatsD once a second, forever:
 -- run it in a thread of its own. If the program does not keep them, it
 -- says so in the log and returns.
+--
+-- The second is a clock, as nothing in GHC says that a collection
+-- happened: it is the period at which the StatsD client flushes what it
+-- aggregates (@sampleGap@), so that each flush has one reading.
 runtimeMetrics :: Logger -> Stats -> IO ()
 runtimeMetrics logger stats = do
   enabled <- getRTSStatsEnabled
@@ -80,7 +86,7 @@ runtimeMetrics logger stats = do
       m <- metrics
       start <- getRTSStats
       let loop before = do
-            threadDelay 1000000
+            threadDelay sampleGap
             now <- getRTSStats
             report m before now
             loop now
@@ -102,6 +108,12 @@ runtimeMetrics logger stats = do
         <*> counter "allocated_bytes"
         <*> gauge "live_bytes"
         <*> gauge "heap_bytes"
+
+-- | Microseconds between two readings of the statistics: the period at
+-- which the StatsD client flushes (@flushInterval@ of statsd-rupp, which
+-- the store does not change), one second.
+sampleGap :: Int
+sampleGap = (defStatConfig :: StatConfig).flushInterval * 1000
 
 -- | Send what changed between two readings of the statistics.
 report :: Metrics -> RTSStats -> RTSStats -> IO ()
