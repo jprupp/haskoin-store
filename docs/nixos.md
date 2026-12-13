@@ -133,7 +133,7 @@ optional:
 | `node.settings` | `{ }` | More lines of the node's `bitcoin.conf`, such as `{ dbcache = 4000; }` |
 | `node.rpc` | `null` | The JSON-RPC URL of a node elsewhere (`NODE_RPC`); no node runs here |
 | `node.blocks` | `null` | That node's blocks folder, as this machine sees it (`NODE_BLOCKS`) |
-| `environment` | `{ }` | More of the store's variables (README, "Configuration") |
+| `environment` | `{ }` | More of the store's variables ([configuration.md](configuration.md)) |
 | `environmentFile` | `null` | A file of `NAME=value` lines read last, kept out of the Nix store |
 | `replaceOldDatabase` | `false` | The store may delete a database of an older version and build it again ([installing.md](installing.md), "Upgrading") |
 

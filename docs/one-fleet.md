@@ -243,7 +243,7 @@ The rules, the steps that apply them and what a checker found of them are in [ke
 A store is unhealthy, and answers 503 to `/health` and to every request that needs the pool or an xpub, when it has
 no view of the tip, is in conflict with the keeper's next block, or is two blocks or more behind it, so that the load
 balancer sends the request elsewhere; any answer of its own could differ from the others. A store one block behind is
-not unhealthy. The checks and their texts are in [README.md](../README.md#health).
+not unhealthy. The checks and their texts are in [monitoring.md](monitoring.md#health).
 
 ## When Redis goes away
 

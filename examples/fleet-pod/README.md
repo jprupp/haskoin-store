@@ -115,7 +115,7 @@ only. As in the pod, no node asks a gateway for a port (`natpmp=0`,
 store serves, and the test can see that they answer alike. nginx keeps
 up to 16 connections to the stores open between requests, closed after
 20 seconds, before the store's own idle limit of 30 closes them
-([README, "Overload"](../../README.md#overload)). With many long-lived
+([Monitoring, "Overload"](../../docs/monitoring.md#overload)). With many long-lived
 streams, `least_conn` (each request to the store with the fewest open
 connections) spreads them more evenly.
 
@@ -131,8 +131,8 @@ enough here, because a store says itself when it must not answer:
   the client sees nothing of it.
 - **A store that is not ready, or that is behind the fleet**, answers
   503 to the requests that it cannot answer as the fleet would
-  (`behind-fleet`, [README, "Health"](../../README.md#health)), and a
-  busy one 429 ([Overload](../../README.md#overload)). nginx sends the
+  (`behind-fleet`, [Monitoring, "Health"](../../docs/monitoring.md#health)), and a
+  busy one 429 ([Overload](../../docs/monitoring.md#overload)). nginx sends the
   request to the next store on a 502, 503, 504 or 429. Every answer of 200
   that a store gives is one of the fleet's state, so a store that nginx
   still uses while its `/health` fails gives right answers: no answer
@@ -185,11 +185,11 @@ build their databases three times over for nothing. A real fleet:
 - puts the **balancer** on a machine of its own, or two, with **TLS**
   for its clients (`listen 443 ssl` with a certificate), and limits per
   client (`limit_req`, `limit_conn`): the store does not tell clients
-  apart ([README, "Overload"](../../README.md#overload));
+  apart ([Monitoring, "Overload"](../../docs/monitoring.md#overload));
 - **publishes the node's peer port** with `listen=1`, so that the node
   serves the network as well as taking from it;
-- gives Valkey a **password** and room ([README, "Redis: the
-  fleet"](../../README.md#redis-the-fleet));
+- gives Valkey a **password** and room ([Configuration, "Redis: the
+  fleet"](../../docs/configuration.md#redis-the-fleet));
 - would rather send no traffic to a store whose `/health` fails, with a
   balancer that checks it on a timer: HAProxy, Envoy, or a cloud's load
   balancer, each of which can ask `/health` and wait for 200.

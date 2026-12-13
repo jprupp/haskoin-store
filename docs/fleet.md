@@ -31,7 +31,7 @@ the same on one machine, in one pod. The design of a fleet is in
 
 - **fleet**: stores of one network that share one Valkey (or Redis), and
   so agree on the block that they answer from and on the mempool
-  ([README, "Redis: the fleet"](../README.md#redis-the-fleet)).
+  ([Configuration, "Redis: the fleet"](configuration.md#redis-the-fleet)).
 - **node**: Bitcoin Core (or Bitcoin Cash Node), which downloads and
   checks the chain. A store follows one node.
 - **RPC**: the node's JSON-RPC, requests over plain HTTP, by which the
@@ -142,8 +142,8 @@ machine alone would. Only the Valkey is shared:
 
 **On the machine of the Valkey** (`node` in the table, or one of its
 own), Valkey listens on its private address too, with a password, never
-evicts the store's keys and keeps nothing on disk ([README, "Redis: the
-fleet"](../README.md#redis-the-fleet) says why, and how much memory to
+evicts the store's keys and keeps nothing on disk ([Configuration, "Redis: the
+fleet"](configuration.md#redis-the-fleet) says why, and how much memory to
 give it):
 
 <!-- fleet-vm: node -->
@@ -370,7 +370,7 @@ Each store listens on every address of its machine, at port 3000
 reach it. On the internet, nginx serves HTTPS (`listen 443 ssl`, with a
 certificate, for example from Let's Encrypt with Ubuntu's `certbot`),
 and limits each client (`limit_req`, `limit_conn`): the store does not
-tell clients apart ([README, "Overload"](../README.md#overload)).
+tell clients apart ([Monitoring, "Overload"](monitoring.md#overload)).
 Open-source nginx does not ask `/health` on a timer; it learns from the
 answers, which is enough because a store answers 503 where it must not
 answer for the fleet (the toy's README, "A store that is unhealthy or

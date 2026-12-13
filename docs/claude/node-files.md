@@ -72,4 +72,4 @@ Moved from CLAUDE.md. Read it when you touch `Haskoin.Store.NodeFiles`, the watc
 - A loop of the store that wakes more often than every 0.3 s while it is
   idle keeps GHC from collecting it as an idle program, and the garbage
   of the start stays resident: count the `Gen:  1` lines of `+RTS -S`
-  on an idle store (README, Memory).
+  on an idle store (monitoring.md, "Memory").

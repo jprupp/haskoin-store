@@ -422,7 +422,7 @@ whole machine](../README.md#for-the-whole-machine-what-differs)).
 upgrade`. The package's script loads the new image while the pod runs;
 then a running pod is restarted on it. A stopped pod stays stopped on
 Fedora; on Debian and Ubuntu it is started, unless you took it out of the
-boot ([Logs and health](../README.md#logs-and-health)). If the new image
+boot ([Logs](monitoring.md#logs)). If the new image
 cannot be loaded, or its store cannot open the database that the pod has,
 the script stops before it touches the pod: the old pod runs on, and the
 package manager reports the failure. A package upgrade never deletes a
@@ -870,7 +870,7 @@ The node's options are those that the store needs ([The node](../README.md#the-n
 its ZeroMQ messages, and the index of coin statistics, which the
 store's first build of its database checks its coins with. The RPC is
 on by default, on `127.0.0.1`, behind the cookie. The store's settings
-are variables of its environment ([Configuration](../README.md#configuration)). On
+are variables of its environment ([Configuration](configuration.md)). On
 a test network, put the option of the network first (`testnet4=1`,
 `regtest=1`), and its section in place of `[main]`: `[testnet4]` for
 Bitcoin Core, `[test4]` for Bitcoin Cash Node, `[regtest]`.
@@ -1100,7 +1100,7 @@ pins.
    sudo containers/pod/install --system btc
    ```
 
-4. Check that the stores are healthy again ([Logs and health](../README.md#logs-and-health)).
+4. Check that the stores are healthy again ([Logs](monitoring.md#logs)).
    The installer prints the release that it installed; `haskoin-store
    --version` in the container says it too.
 5. Delete the checkout if you want: nothing installed refers to it.
