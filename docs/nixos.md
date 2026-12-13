@@ -302,8 +302,9 @@ the cache against the key, as on any system
 ([containers.md](containers.md), "The binary cache"). The cache holds
 the packages of x86-64 only: on ARM it has nothing to give.
 
-A flake can also name a cache itself, in `nixConfig`; the store's flake
-does not. Nix reads that only from the flake that it is told to build,
+A flake can also name a cache itself, in `nixConfig`, and the store's
+flake does ([nix.md](nix.md), "The binary cache for development"). Nix
+reads that only from the flake that it is told to build,
 never from the inputs of a system's flake, so it would not reach a
 rebuild; and where it is read, Nix asks before it uses it, unless
 `accept-flake-config` is set.
@@ -600,8 +601,8 @@ nix.settings = {
 ```
 
 Then, as that user, `containers/pod/install --host-nix btc`. This was
-tried once in a machine of NixOS 26.11 with exactly these lines (below,
-"What was run"); a reboot of that machine, and the installer's own
+tried once in a machine of NixOS 26.11 with exactly these lines (see
+"What is not tested" below); a reboot of that machine, and the installer's own
 container of Nix on NixOS (without `--host-nix`), were not. `--system`
 is refused on NixOS: the module is the pod for the machine.
 
@@ -621,24 +622,9 @@ nix-build -A packages.x86_64-linux.pod-btcreg
 It reads `flake.nix` and `flake.lock`, so it builds the same paths:
 checked for `pod-btcreg` with flakes turned off.
 
-## What was run
+## What is not tested
 
-On 9 December 2026, on a workstation of 24 processors with KVM and Nix
-2.35, the binary caches in reach:
-
-| What | How | Time |
-| --- | --- | --- |
-| The services' module, on regtest | `scripts/release-tests nixos-native` ([testing.md](testing.md#nixos-native-the-services-on-nixos)), on 11 December | 1 min 6 s in all, the store built: the three services healthy as `haskoin-store`, TCP on the loopback alone; a reboot; a Redis elsewhere; the store alone with a node of the test; the lines removed, the data kept |
-| `nix/services` | `nix build` of `haskoin-services`, its units and settings read; `shellcheck` | built; the units name the profile's programs |
-| The pod's module, on regtest, rootful | `scripts/release-tests nixos-pod` ([testing.md](testing.md#nixos-pod-the-pod-on-nixos)) | 1 min 23 s in all, the store built: a pod with a good `/health`, its programs as `haskoin-store` (391), `conmon` and `catatonit` as root, no pasta; its three ports on `127.0.0.1` (`podman port`); the node's RPC through its published port with the cookie; a reboot; the swap of the image while the pod ran; the removal, then the data deleted as above |
-| A pod for yourself on NixOS | a machine of NixOS 26.11 with the lines of "A pod for yourself", then `install --host-nix btcreg` as `alice`, until `/health` was good | 5 min 4 s, most of it the build of `cabal2nix`'s output, which no cache holds |
-| `--host-nix` elsewhere | `scripts/pod-test --host-nix`, on Fedora 45 | 383 s, against 356 s with the container of Nix |
-| The same images | the store paths of the six images, from the machine's Nix 2.35.6 and from the container's Nix 2.36.0 | identical |
-| `default.nix` | `nix-build -A packages.x86_64-linux.pod-btcreg` with flakes turned off | the path of the flake's `pod-btcreg` |
-| `binaryCache.enable` | the module evaluated with the option on and off; and step 0 of `nixos-pod`, on the built system's `nix.conf` | on: the address and key of `containers/pod/nix-cache` beside `cache.nixos.org`; off: `cache.nixos.org` alone |
-| ARM | `nix eval` of every output for `aarch64-linux`, and the module's assertions on `aarch64-linux` | the nodes and Valkey evaluate, the store's outputs need an ARM build to evaluate ([nix.md](nix.md), "Processors"); the module accepts `aarch64-linux` and refuses `riscv64-linux` |
-
-Not run: `nix/services` on a machine (no test installs it on another
+`nix/services` on a machine (no test installs it on another
 Linux yet); the services' module on the main networks and the testnets,
 and its options `port`, `socket`, `node.settings`, `environmentFile`
 and `openFirewall` in a machine; for the pod's module, the main networks

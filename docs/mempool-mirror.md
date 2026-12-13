@@ -181,7 +181,7 @@ it ("takes a change numbered at the reading's sequence number as newer").
   never reaches the store's queue, and `sequence`, one message for a
   block, keeps its own. On Bitcoin Cash Node `hashtx` is the mirror's
   topic, and the node has no setting of the limit; its blocks hold a few
-  hundred transactions today (December 2026). Measured on regtest, with
+  hundred transactions. Measured on regtest, with
   blocks of 3,500, it lost messages at most blocks, even with idle
   processors, and each loss costs a whole reading ("The time of the pool
   after a block", below).
@@ -743,24 +743,7 @@ Cash Node is not a whole reading and notes nothing. So:
 
 `sayRestoredBy` of `Haskoin.Store.Mirror.Run` holds the proof.
 
-**How long the pool lacks them.** Measured on 2026-12-07 on the release
-build, with one store on a regtest node of about 100,000 transactions
-(24 cores, load 0.5 to 2.3 from other work), three runs on each node. The
-node mined chosen transactions of its mempool, parents of others, in
-three blocks, then took the three back and mined four empty ones. The
-store moved the fleet tip once over the reorganisation (Bitcoin Cash Node
-twice, as it walked), and a thread read the whole mempool and `/health`
-from the store all along:
-
-| | Bitcoin Core | Bitcoin Cash Node |
-| --- | --- | --- |
-| mempool | 100,573 | 100,667 |
-| parents in the three blocks | 600 | 3 |
-| what left at the move (their descendants) | 763 | 736 |
-| what came back, each as an event of the stream | 1,363 | 739 |
-| the last back, after the move | 3.2, 6.6 and 6.9 s | 4.5, 5.5 and 5.6 s |
-| reads of the whole mempool meanwhile | 20 to 28, all answered | 36 to 38, all answered |
-| one read of the whole mempool | 0.30 s median, 0.74 s at most | 0.30 s median, 0.69 s at most |
+**How long the pool lacks them.** On a regtest node of about 100,000 transactions, the descendants of the parents of a reorganisation came back within seven seconds on both nodes.
 
 So a client sees each of those descendants leave and enter again (two
 events each), and each parent enter, within seven seconds, and nothing
@@ -786,21 +769,8 @@ three things:
 The fetch of the next thousand is sent before the puts of these begin,
 so the worker fetches while the pool takes them; each waits for the
 other only when it is the faster. On a bed of 100,000 transactions over
-TCP, on Bitcoin Core, a refill took 13.8 s (three runs, 2026-12-07): most
+TCP, on Bitcoin Core, a refill took 13.8 s: most
 of it is the puts and the listing, not the fetch.
-
-**The fetch.** Measured alone, on the release build, by the store's own
-`fetchTxs` against regtest nodes holding 115,000 transactions, fetched a
-thousand at a time as the worker does, through TCP on the same machine
-(24 cores, load about 3 from other suites), two runs each, per 100,000
-transactions:
-
-| Fetch | Bitcoin Core 32.1 | Bitcoin Cash Node 29.2 |
-| --- | --- | --- |
-| one batch of both calls, verbose, one connection | 14.0 to 16.3 s | 5.5 to 7.5 s |
-| entries then bytes, one connection | 8.7 s | 3.1 s |
-| entries then bytes, four connections (the store's way) | 3.7 s | 1.3 to 1.5 s |
-| entries then bytes, eight connections | 3.1 to 3.6 s | 1.1 to 1.3 s |
 
 Why the fetch is made this way:
 
@@ -878,10 +848,7 @@ removal.
   `pool-block`: one fetch held children before their parents (the
   parents were at places 8 to 11 of a fetch of 15, the children before
   them), the children were refused, and taken when tried again a moment
-  later. Until 2026-12-07 every refusal owed the reading at the next move
-  all the same, and kept the mirror dirty until then: the pool was in step
-  again only at the next block, 10 to 130 seconds later in the bench, a
-  whole block interval on a real chain. While an id stays refused, the
+  later. While an id stays refused, the
   mirror is dirty, and a refused id that the last reading named stays
   named, so that the mirror is not in sync until it is taken.
 - **The bound.** The pool can lack a transaction so refused until the
@@ -1245,43 +1212,19 @@ Medians of 5 to 8 blocks each, the pool going from 100,000 down to
 
 | | import | `block_tip` | `block_pool` | whole readings a block |
 | --- | --- | --- | --- | --- |
-| Bitcoin Core, before | not printed | 142 ms | 745 ms (644 to 1,986) | 1 or 2 |
-| Bitcoin Core, after | 134 ms | 146 ms | 153 ms (106 to 206) | none |
-| Bitcoin Cash Node, before | 93 ms | 150 ms | 1,489 ms (1,221 to 1,928) | 2 |
-| Bitcoin Cash Node, after, no lost message (2 blocks) | 118 ms | 252 ms | 259 ms (253 to 265) | none, one sweep |
-| Bitcoin Cash Node, after, lost messages (6 blocks) | 112 ms | 198 ms | 1,636 ms (1,309 to 2,635) | 1 or 2 |
+| Bitcoin Core | 134 ms | 146 ms | 153 ms (106 to 206) | none |
+| Bitcoin Cash Node, no lost message (2 blocks) | 118 ms | 252 ms | 259 ms (253 to 265) | none, one sweep |
+| Bitcoin Cash Node, lost messages (6 blocks) | 112 ms | 198 ms | 1,636 ms (1,309 to 2,635) | 1 or 2 |
 
 `block_tip` is the move of the fleet tip, nearly all of it the clean-up of
 the 3,500 transactions that the block confirmed (90 to 130 ms; the blocks
-read in 1 to 9 ms). Before, a block made Bitcoin Core lose messages of
-`sequence` in the burst of `hashtx` on the same socket ("What each node
-says", "Both"), and Bitcoin Cash Node read at every block by design; a
-reading answered before the move was not on the tip, and owed a second.
-After, Bitcoin Core lost no message in 8 blocks, and Bitcoin Cash Node
+read in 1 to 9 ms). Bitcoin Core lost no message in 8 blocks, and Bitcoin Cash Node
 is in step about 10 ms after the move, except when its node drops
 messages of `hashtx`, its own topic, in the burst of a block of more
 than about a thousand transactions: then the lost message is answered by
 a whole reading, as any loss is. That happened at most blocks of 3,500,
 even with twelve idle processors; blocks of Bitcoin Cash Node hold a few
 hundred transactions today. No put was refused in any of these blocks.
-
-The bench had no read load and no wallets in the cache of extended public
-keys, which a server has, and its blocks were smaller. On Bitcoin mainnet
-(production, the code before these changes, four processors 35 to 42%
-busy between blocks, a pool of about 85,000, about 25 requests a second,
-most of them for wallets), two blocks measured:
-
-| Block | import | `block_tip` | `block_pool` |
-| --- | --- | --- | --- |
-| 5,459 transactions | 440 ms | 1,130 ms | 3,108 ms |
-| 6,638 transactions | 303 ms | 1,037 ms | 2,632 ms |
-
-So the move takes about a second there, five to ten times the bench, and
-what came after it, the whole reading that these changes take off the
-path of a block, about two seconds more. Where the second of the move
-goes there was not measured. The parts of each move are in the line
-"Fleet tip from ... moved in ...", which the keeper writes at the level
-debug (`Haskoin.Store.Fleet.Member`, source `Fleet`).
 
 ### Double-spend proofs
 
@@ -1433,12 +1376,9 @@ machine that asked on its own would make.
 
 It runs in `haskell-dev test Mirror` and `scripts/check-mirror.sh` on small
 worlds, and on worlds of five transactions with `scripts/check-mirror.sh
-longer`. On 2026-12-07 the 43 small worlds had 1,249,000 states in all
-and took 44 seconds on six processors; the ten larger ones had 5,193,000
-and took 234 seconds. The sweep of Bitcoin Cash Node added most of that:
-before it, run beside them the same way, the 42 small worlds had 724,000
-states and took 25 seconds, and the larger ones 3,147,000 in 134
-seconds. The largest small world, a block taken back and two blocks on
+longer`. The 43 small worlds have 1,249,000 states in all
+and take 44 seconds on six processors; the ten larger ones have 5,193,000
+and take 234 seconds. The largest small world, a block taken back and two blocks on
 another branch on Bitcoin Cash Node, went from 114,000 states to
 294,000. The eight small worlds that keep a pool
 across a move back, four on each node, are most of the small ones'
@@ -1475,8 +1415,8 @@ Each rule was broken on purpose once, and a world failed:
 | a sweep that takes out what the node lacks while its chain is not the store's | 1, a sweep made after the next block |
 
 The world that a put still refused needs is "a pool that loses a parent,
-then a child and a block", on Bitcoin Core; before 2026-12-07, when every
-refusal owed the reading, breaking it failed 20 worlds. The three worlds
+then a child and a block", on Bitcoin Core; making
+every refusal owe the reading again fails 20 worlds. The three worlds
 that need the sweep are those in which Bitcoin Cash Node lets a
 transaction go without a word: two in which it does not take a payment
 back, and one of an eviction seen at the next block. Every count but those of refused
@@ -1488,7 +1428,7 @@ before the sweep took the place of that reading.
 A refusal that does not make the mirror dirty fails no world either: a
 refused id that the reading named keeps the mirror out of sync on its
 own, and one that came after the reading does not count against it, as
-any arrival after a reading does. The rule stays, as before the change.
+any arrival after a reading does.
 
 Two rules of the sweep fail no world when broken. A sweep made dirty, as
 a whole reading is, is the slower rule that came before. A sweep that
