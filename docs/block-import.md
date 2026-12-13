@@ -17,8 +17,9 @@ many keys at a time, apply the rules in memory, and write every change
 at once. Balances and spenders are changed without being read. The
 store checks no rule of the network: the node that gave the block judged
 it, so the indexes read nothing to check a block. The cost: a balance
-that recent blocks changed takes a few microseconds more to read, and a block that breaks what the
-node promises is promised only that it is written whole or not at all.
+that recent blocks changed takes a few microseconds more to read, and a
+block that breaks what the node promises is promised only that it is
+written whole or not at all.
 
 The database holds the chain and nothing else. The mempool is the pool in
 Redis ([fleet-mempool.md](fleet-mempool.md)), so the import never meets an
@@ -50,7 +51,9 @@ The shared words (store, node, the chain, the pool, the tip) are in
 
 ## The problem
 
-A block that is imported one read at a time is slow: many reads of one thread, many of a key read already, and a disk that serves many random reads at once much faster than one at a time.
+A block that is imported one read at a time is slow: many reads of one
+thread, many of a key read already, and a disk that serves many random
+reads at once much faster than one at a time.
 
 So the design reads less, reads each key once, and reads many keys at
 once.
@@ -144,8 +147,7 @@ So the block writes how they change, and reads neither.
 
 The cost: a reader pays a few microseconds for a key whose merge records
 are not compacted yet (`haskoin-store-bench merge` measures it). The
-formats are in the Haddock of
-`Haskoin.Store.Database.Merge`.
+formats are in the Haddock of `Haskoin.Store.Database.Merge`.
 
 ## What the indexes do not check
 
@@ -160,9 +162,8 @@ transactions of a block are valid:
 - no output is spent twice.
 
 An import that checked that itself would read the database for every
-input. The worst were blocks of mainnet whose inputs mostly spend outputs
-of the same block. Those outputs are not in the database, and looking
-for them took up to ten seconds of one block. So:
+input, and blocks whose inputs mostly spend outputs of the same block would
+look in the database for outputs that are not there. So:
 
 - **No spender of the chain is read.** A spender is a put of a key of
   its own.
@@ -182,8 +183,7 @@ what it needs:
   store's coins are not the node's chain: it stops, and only a new
   bootstrap mends them ([node.md](node.md), "What stops the store").
 - A transaction that spends one output twice stops the batch when it
-  comes to spend what it just spent. That look is in memory, and the
-  benchmark took as long without it.
+  comes to spend what it just spent. That look is in memory.
 
 ## What stays
 
@@ -191,7 +191,7 @@ Everything that keeps the store's own data right:
 
 - **The unspent outputs that the block spends** are read. Their values,
   scripts and positions make the balances and the address indexes.
-- **The order of the transactions**, as in stage 1. The sort takes 3 ms.
+- **The order of the transactions**, as in stage 1.
 - **Reverts** check all that they did. A reverted block's transactions
   leave the database. The move of the fleet tip that abandons the block
   takes out of the pool what spends its outputs, and the keeper reads
@@ -200,51 +200,32 @@ Everything that keeps the store's own data right:
 - **That the block builds on the best block.** This is about the store's
   own chain, not about the block.
 
-## How it is tested
+## How it is checked
 
-| Test | What it holds |
-| --- | --- |
-| `Haskoin.Store.LogicSpec` | A revert takes out exactly what the import of a block put in, key for key, on random chains. And `prepareBlock` gives the hashes, addresses and sizes that the block gives. |
-| `Haskoin.Store.Database.WriterSpec` | The read cache of a batch never hides a change. |
-| `Haskoin.Store.Database.MergeSpec` | Merge records add up to the whole values. |
+`Haskoin.Store.LogicSpec` (a revert takes out exactly what the import put
+in, key for key, on random chains; `prepareBlock` gives the hashes,
+addresses and sizes that the block gives), `Haskoin.Store.Database.WriterSpec`
+(the read cache never hides a change) and `Haskoin.Store.Database.MergeSpec`
+(merge records add up to the whole values). [testing.md](testing.md) says
+how to run them.
 
 ## The benchmark
 
-`haskoin-store-bench import` works like this:
-
-1. It builds a database with a million unspent outputs at half a million
-   addresses.
-2. It closes the database, so that RocksDB writes it to table files.
-3. It imports blocks into it, as the store does.
-
-A block has 3,500 transactions, 7,000 inputs and 7,000 outputs. Blocks
-are of two kinds. Some spend outputs spread over the set. Others are
-chains, where three inputs in four spend an output of the same block, as
-on mainnet.
-
-On four cores, with the files in memory, a block of the first kind takes
-about 150 ms:
-
-| Stage | Time | What the time goes into |
-| --- | --- | --- |
-| Write | about 85 ms | About 60 ms is RocksDB adding the keys to its memtables, in one thread. The rest is serialising, on all cores. |
-| Apply | about 30 ms | The rules and the hash tables of the batch. |
-| Read ahead | about 20 ms | The 7,000 outputs that the block spends. |
-| Prepare | about 10 ms | Serialising and hashing each transaction. |
-
-The benchmark shows the least that the design is worth. Its reads cost
-30 microseconds each, all of it CPU. On a store with a SATA disk, reads
-done 32 at a time went five times faster than one at a time.
+`haskoin-store-bench import` builds a database with a million unspent
+outputs at half a million addresses, closes it so that RocksDB writes it to
+table files, and imports blocks into it as the store does. A block has
+3,500 transactions, 7,000 inputs and 7,000 outputs. Blocks are of two kinds:
+some spend outputs spread over the set, others are chains, where three
+inputs in four spend an output of the same block, as on mainnet. It shows
+the least that the design is worth, and the time of each stage.
 
 ## Choices made on the way
 
-- **Hash tables.** The tables of a batch are keyed by outputs and
-  addresses. `Haskoin.Store.Database.Table` hashes the bytes that these
-  keys already hold. The generic hash took up to 0.8 microseconds a key.
-- **Serialising the batch.** `encode` takes a buffer of four kilobytes
-  for each key and each value. So each core serialises its share into a
-  few large buffers instead.
-- **Threads bound to cores.** Each thread starts on a core of its own.
-  Work of a few milliseconds split over threads gains little if the
-  threads are left to find a core.
-
+- **Hash tables.** `Haskoin.Store.Database.Table` hashes the bytes that the
+  keys of a batch already hold, instead of using a generic hash.
+- **Serialising the batch.** `encode` takes a buffer of four kilobytes for
+  each key and each value, so each core serialises its share into a few
+  large buffers instead.
+- **Threads bound to cores.** Each thread starts on a core of its own: work
+  of a few milliseconds split over threads gains little if the threads are
+  left to find a core.
