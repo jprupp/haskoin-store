@@ -159,15 +159,16 @@ in place of the option.
 
 ## The three layouts
 
+The layouts are those of the pod ([installing.md](installing.md), "The three layouts of a pod"): all three
+here, the node and the store here with a Redis or Valkey elsewhere, or the store alone with its node
+elsewhere. In the module:
+
 ```nix
 services.haskoin-store.networks = {
-  # 1. all three here
-  btc = { };
-  # 2. the node and the store here, a Valkey or Redis elsewhere
-  bch.redis = "redis://10.0.0.5:6379";
-  # 3. the store alone; its node on another machine
-  btctest4 = {
-    redis = "redis://10.0.0.5:6379";        # or leave it out for a Valkey here
+  btc = { };                                   # 1. all three here
+  bch.redis = "redis://10.0.0.5:6379";         # 2. a Valkey or Redis elsewhere
+  btctest4 = {                                 # 3. the store alone; its node on another machine
+    redis = "redis://10.0.0.5:6379";           # or leave it out for a Valkey here
     node.enable = false;
     node.blocks = "/mnt/node/testnet4/blocks";
     environmentFile = "/run/secrets/haskoin-btctest4.env";   # NODE_RPC=http://user:password@10.0.0.2:48332/
@@ -175,11 +176,8 @@ services.haskoin-store.networks = {
 };
 ```
 
-In the third, the node elsewhere must have the indexes and the ZeroMQ
-messages that the store needs, published where this machine reaches
-them, and its blocks folder must be readable here, by the user
-`haskoin-store` (a network file system, read only). [fleet.md](fleet.md),
-"2. Several stores sharing one node", says how.
+In the third, the blocks folder must be readable here by the user `haskoin-store` (a network file system, read
+only); [fleet.md](fleet.md), "2. Several stores sharing one node", says how.
 
 ## What the rebuild makes
 
@@ -221,20 +219,8 @@ sudo rm -rf /var/lib/haskoin-store/btc
 On a Linux that is not NixOS, with Nix installed with its daemon (on
 Ubuntu by the installer of nixos.org, on Fedora by its packages `nix` and
 `nix-daemon`; [installing.md](installing.md), "With Nix") and systemd, `nix/services` in a checkout
-of the release installs the same services:
-
-```sh
-sudo nix/services install btc                    # all three
-sudo nix/services install --redis-url redis://10.0.0.5:6379 --redis-auth redis.pw bch
-sudo nix/services install --redis-url redis://10.0.0.5:6379 --node-rpc http://10.0.0.2:48332/ \
-  --node-rpc-auth rpc.pw --node-blocks /mnt/node/testnet4/blocks btctest4
-sudo nix/services install --full bch              # back to all three
-sudo nix/services status
-sudo nix/services upgrade --flake github:jprupp/haskoin-store/v3.0.1
-sudo nix/services uninstall btc                  # --data deletes /var/lib/haskoin-store/btc, even later
-```
-
-What it does:
+of the release installs the same services. The commands (`install`, `upgrade`, `uninstall`, and the layout
+options `--redis-url`, `--node-rpc`, `--full`) are in [installing.md](installing.md), "With Nix". What it does:
 
 - **The programs.** It builds the flake's package `haskoin-services` (the
   store, the nodes, Valkey, and the units and settings of every network)
@@ -273,52 +259,24 @@ pod is installed: the two have the same ports and unit names.
 
 ## The binary cache
 
-Without the project's binary cache, a build compiles what
-`cache.nixos.org` lacks: the store, its Haskell libraries and the nodes,
-most of an hour. With it, the build downloads them. On NixOS one line
-adds it:
+Without the project's binary cache, a build compiles what `cache.nixos.org` lacks: the store, its Haskell
+libraries and the nodes, most of an hour. What the cache holds and how Nix trusts it are in
+[containers.md](containers.md), "The binary cache". On NixOS one line adds it:
 
 ```nix
 services.haskoin-store.binaryCache.enable = true;   # services.haskoin-store-pod for the pod's module
 ```
 
-It adds the address and the public key of `containers/pod/nix-cache`,
-the file that the installers read too, to `nix.settings.substituters`
-and `nix.settings.trusted-public-keys`; `cache.nixos.org` stays. Off,
-which is the default, the module does not touch the settings of the
-machine's Nix. The same, written by hand, is the alternative:
-
-```nix
-nix.settings = {
-  extra-substituters = [ "https://packages.haskoin.com/nix" ];
-  extra-trusted-public-keys = [ "packages.haskoin.com-1:CAHD+6SfMfX9ecXXerqQDPUqBn/xLzjcTqecq9eI/eg=" ];
-};
-```
-
-Either way, Nix reads its settings at the start of a build, so the
-cache serves the rebuilds after the one that adds it: turn it on in one
-rebuild, and add the networks in the next. Nix checks every file from
-the cache against the key, as on any system
-([containers.md](containers.md), "The binary cache"). The cache holds
-the packages of x86-64 only: on ARM it has nothing to give.
-
-A flake can also name a cache itself, in `nixConfig`, and the store's
-flake does ([nix.md](nix.md), "The binary cache for development"). Nix
-reads that only from the flake that it is told to build,
-never from the inputs of a system's flake, so it would not reach a
-rebuild; and where it is read, Nix asks before it uses it, unless
-`accept-flake-config` is set.
+It adds the address and the public key of `containers/pod/nix-cache` to `nix.settings.substituters` and
+`nix.settings.trusted-public-keys`; `cache.nixos.org` stays. Off, the default, the module does not touch the
+machine's Nix settings. Nix reads its settings at the start of a build, so the cache serves the rebuilds after
+the one that adds it: turn it on in one rebuild, and add the networks in the next. A `nixConfig` in a flake
+does not reach a system's rebuild ([nix.md](nix.md), "The binary cache for development").
 
 ## ARM
 
-The modules and the flake's outputs exist for `aarch64-linux` as well as
-`x86_64-linux`. **ARM is allowed and untested**: nothing of the store
-was built or run on it, and the binary cache holds x86-64 only, so the
-first rebuild compiles everything that `cache.nixos.org` lacks, the
-store, its Haskell libraries and the nodes, for an hour or more on a
-small machine. Hashing is slower there: haskoin-core's SHA-256 has fast
-paths for x86-64 only. [nix.md](nix.md), "Processors", says what was
-checked.
+The modules exist for `aarch64-linux` as well as `x86_64-linux`, and ARM is allowed and untested; the cache
+holds x86-64 only. [nix.md](nix.md), "Processors", has the details.
 
 ## The pod, as an option
 
@@ -345,58 +303,20 @@ machine's Nix (below, "The installer with the machine's Nix").
 
 ### The lines of the pod
 
-In a configuration that is a flake (`/etc/nixos/flake.nix`), the store's
-flake is an input, and its module is imported:
-
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    haskoin-store.url = "github:jprupp/haskoin-store/v3.0.0";
-  };
-  outputs = { nixpkgs, haskoin-store, ... }: {
-    nixosConfigurations.mymachine = nixpkgs.lib.nixosSystem {
-      system = "x86_64-linux";   # or "aarch64-linux", allowed and untested (below)
-      modules = [
-        ./configuration.nix
-        haskoin-store.nixosModules.pod
-        { services.haskoin-store-pod.networks.btc = { }; }
-      ];
-    };
-  };
-}
-```
-
-Then `sudo nixos-rebuild switch`. Several networks are several lines:
-`networks.bch = { };` beside it. The store's flake keeps its own nixpkgs:
-the image is built with the nixpkgs that the store's release pins, not
-the system's, so its packages are those of the binary cache. Do not
-write `inputs.nixpkgs.follows` for it.
-
-Without flakes, the repository's `default.nix` gives the same outputs,
-with the same pins, through flake-compat:
-
-```nix
-{
-  imports = [
-    (import (fetchTarball "https://github.com/jprupp/haskoin-store/archive/v3.0.0.tar.gz")).nixosModules.pod
-  ];
-  services.haskoin-store-pod.networks.btc = { };
-}
-```
-
-The commands, once the rebuild is done:
+They are those of the services above ("The lines"), with `haskoin-store.nixosModules.pod` imported and
+`services.haskoin-store-pod.networks.btc = { };` as the network; `default.nix` serves the same module
+without flakes. Then `sudo nixos-rebuild switch`. As there, do not write `inputs.nixpkgs.follows` for the
+store's flake: the image is built with the nixpkgs that the release pins, so its packages are those of the
+binary cache. The commands, once the rebuild is done:
 
 ```sh
-sudo systemctl status haskoin-btc                # the pod
-sudo systemctl restart haskoin-btc               # stop, start; stop and start alone too
+sudo systemctl status haskoin-btc                # the pod; restart, stop and start too
 sudo journalctl -f -u haskoin-btc-store          # the store's log; -u haskoin-btc-node for the node
 sudo podman ps --pod
 curl -s http://localhost:3000/health | jq
 ```
 
-The uid and gid of `haskoin-store` on NixOS are 391, unless the option
-`uid` changes them.
+The uid and gid of `haskoin-store` on NixOS are 391, unless the option `uid` changes them.
 
 ### The options of the pod
 
@@ -429,22 +349,8 @@ its own in the kernel's firewall; NixOS's firewall filters the machine's
 own ports, and whether it still stops a forwarded one was not tested
 (docs/containers.md, "The firewall of a system install").
 
-For example, Bitcoin with its API on a socket, and Bitcoin Cash with a
-Redis of the machine and an option of the node's:
-
-```nix
-services.haskoin-store-pod = {
-  openFirewall = true;
-  networks.btc.socket = true;
-  networks.bch = {
-    redis = "redis://10.0.0.5:6379";
-    dropIns."haskoin-bch-node.container.d/maxconnections.conf" = ''
-      [Container]
-      Exec=bitcoind -conf=/etc/haskoin/bitcoin.conf -datadir=/data -maxconnections=40
-    '';
-  };
-};
-```
+For example, a network with its API on a socket, and one with a Redis of the machine and a drop-in
+(`networks.bch.dropIns."haskoin-bch-node.container.d/x.conf" = ''[Container] Exec=...'';`).
 
 ### What the rebuild makes of the pod
 
@@ -494,35 +400,16 @@ network stops that unit, and the pod with it.
 
 #### Why it is made this way
 
-- **The image, not the host's store.** The containers could mount the
-  machine's `/nix/store` read only and run the programs from it, with
-  no image at all. That would save the load of an image (about ten
-  seconds) and a copy of the closure in Podman's storage (about 220 MB a
-  chain). It would cost a second shape of the pod to keep and to test,
-  every package of the machine visible in the containers, and roots of
-  Nix's garbage collector for what the containers run. An upgrade would
-  still restart the pod. The image is kept: one shape of the pod, on
-  NixOS as elsewhere.
-- **Quadlet, not `virtualisation.oci-containers`.** NixOS's own way to
-  declare containers can load an image from a stream. But it has no pod,
-  and each container is declared again in Nix: a second description of
-  the pod, beside the templates. NixOS 26.11 runs Podman's Quadlet
-  generator for the system (`virtualisation.podman` puts Podman's
-  package in `systemd.packages`), and nixpkgs has no Quadlet module of
-  its own.
-- **`/etc/containers/systemd/haskoin-store/`.** Quadlet reads root's
-  units in `/etc/containers/systemd/` and the folders in it. The rebuild
-  writes that folder like any file of `/etc`; a folder of its own keeps
-  the module's files apart from an administrator's.
-- **A fixed uid.** The drop-in that gives the containers the ids of
-  `haskoin-store` is a file of the build, written before the system is
-  switched to, and NixOS gives a system user its uid only then, so the
-  module fixes it. NixOS never gives an id below 400 to a user that has
-  none (its own services have fixed ids up to about 330), so 391 meets
-  only a user that names it, and NixOS refuses two users of one id.
-- **Reloaded, not restarted.** NixOS stops a changed unit before it
-  switches, and starts it after; a pod stopped so would be down while its
-  new image loads. A reload runs while everything stays up.
+- **Quadlet.** NixOS 26.11 runs Podman's Quadlet generator for the system, and the pod's templates are one
+  description of the pod for every system. `virtualisation.oci-containers` has no pod and would describe it
+  a second time.
+- **`/etc/containers/systemd/haskoin-store/`.** Quadlet reads root's units in `/etc/containers/systemd/` and
+  the folders in it; a folder of its own keeps the module's files apart from an administrator's.
+- **A fixed uid.** The drop-in that gives the containers the ids of `haskoin-store` is written before the
+  system is switched to, and NixOS gives a system user its uid only then, so the module fixes it. NixOS never
+  gives an id below 400 to a user that has none, so 391 meets only a user that names it.
+- **Reloaded, not restarted.** NixOS stops a changed unit before it switches, and starts it after; a pod
+  stopped so would be down while its new image loads. A reload runs while everything stays up.
 
 ### Removing the pod, and its data
 
@@ -547,13 +434,9 @@ and drop the line in a later rebuild if nothing else uses Podman.
 
 ## The installer with the machine's Nix
 
-`containers/pod/install --host-nix` builds the images with the Nix of
-the machine, in its store, rather than in the container of Nix. Nothing
-else changes: the same copy of the checkout, built as the flake
-`path:` of that copy, the same images, loaded into the same Podman. The
-store paths of the six images were the same from the machine's Nix 2.35
-and from the container's 2.36, so the images are those that the binary
-cache serves.
+`containers/pod/install --host-nix` builds the images with the Nix of the machine, in its store, rather than
+in the container of Nix. Nothing else changes: the same images, loaded into the same Podman, with the same
+store paths, so they are those that the binary cache serves.
 
 - **Which settings.** Those of the container's build (`nix_config` of
   `common.sh`), given in `NIX_CONFIG`. The daemon of a machine's Nix
@@ -569,12 +452,9 @@ cache serves.
   daemon trusts, so the cache always works. `nix` is looked for on the
   PATH, then in `/nix/var/nix/profiles/default/bin`, where the
   installers of Nix put it and where `sudo` does not look.
-- **What it keeps.** A link to each image in
-  `~/.local/share/haskoin-pod/image-NETWORK` (for `--system`, in
-  `/var/lib/haskoin-pod/`): an indirect root, which keeps the image's
-  packages from Nix's garbage collector. The uninstaller removes the
-  link of each network that it removes; the packages stay in the store
-  until its next garbage collection, as any build of Nix.
+- **What it keeps.** A link to each image in `~/.local/share/haskoin-pod/image-NETWORK` (for `--system`, in
+  `/var/lib/haskoin-pod/`), which keeps the image's packages from Nix's garbage collector; the uninstaller
+  removes the link, and the packages stay until the next garbage collection.
 - **When.** Only when asked, on every system. The container's Nix can
   take the project's binary cache with no one's leave; the machine's
   only if it trusts you or an administrator added the cache, so an
@@ -600,11 +480,8 @@ nix.settings = {
 };
 ```
 
-Then, as that user, `containers/pod/install --host-nix btc`. This was
-tried once in a machine of NixOS 26.11 with exactly these lines (see
-"What is not tested" below); a reboot of that machine, and the installer's own
-container of Nix on NixOS (without `--host-nix`), were not. `--system`
-is refused on NixOS: the module is the pod for the machine.
+Then, as that user, `containers/pod/install --host-nix btc`. `--system` is refused on NixOS: the module is
+the pod for the machine.
 
 ## Without flakes
 
@@ -621,17 +498,3 @@ nix-build -A packages.x86_64-linux.pod-btcreg
 
 It reads `flake.nix` and `flake.lock`, so it builds the same paths:
 checked for `pod-btcreg` with flakes turned off.
-
-## What is not tested
-
-`nix/services` on a machine (no test installs it on another
-Linux yet); the services' module on the main networks and the testnets,
-and its options `port`, `socket`, `node.settings`, `environmentFile`
-and `openFirewall` in a machine; for the pod's module, the main networks
-and the testnets, and its options `port`, `socket`, `redis`,
-`replaceOldDatabase`, `dropIns` and `openFirewall` in a machine; a reboot
-of the pod for yourself; the container of Nix on NixOS; `--system
---host-nix` on another system; a daemon of Nix that lets only a group
-such as Debian's `nix-users` in; anything on ARM (aarch64), where not
-even the store's outputs could be evaluated without an ARM builder
-([nix.md](nix.md), "Processors").
