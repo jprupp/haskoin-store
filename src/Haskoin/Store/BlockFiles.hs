@@ -135,6 +135,7 @@ import Haskoin.Store.NodeFiles
     Place (..),
     XorKey,
     checkUndo,
+    checksumSize,
     diskMagic,
     noXorKey,
     xorKey,
@@ -299,10 +300,6 @@ readUndoData r place parent =
 -- what it reads.
 readUndoBytes :: BlockReader -> Place -> IO (Maybe ByteString)
 readUndoBytes r = readRecord r UndoFile 0
-
--- | Bytes of the checksum that follows the undo data of a record.
-checksumSize :: Int
-checksumSize = 32
 
 -- | The bytes at a place of a file, and some more after them, unmasked,
 -- or 'Nothing' if the file does not hold them all. The size of the file

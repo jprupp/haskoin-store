@@ -129,6 +129,7 @@ module Haskoin.Store.NodeFiles
     undoRecords,
     undoRecordsSummed,
     checksumHead,
+    checksumSize,
     bufferedFile,
     upTo,
     recordsUpTo,
@@ -410,7 +411,7 @@ blockRecords = walkRecords (80 + 9) 0 blockStart
 -- | The undo records of an undo file from an offset, in the order the node
 -- first connected their blocks. At most 17 bytes are read for each.
 undoRecords :: (Monad m) => Word32 -> XorKey -> Int -> Int -> File m -> m (Either FileError (Walk UndoRecord))
-undoRecords = walkRecords 9 32 undoStart
+undoRecords = walkRecords 9 checksumSize undoStart
   where
     undoStart place bytes = case runParse parseCompactSize bytes 0 of
       Done n _ -> Just (UndoRecord place (fromIntegral n))
@@ -426,7 +427,7 @@ undoRecords = walkRecords 9 32 undoStart
 -- than 9 bytes.
 undoRecordsSummed ::
   (Monad m) => Word32 -> XorKey -> Int -> Int -> File m -> m (Either FileError (Walk (UndoRecord, Word64)))
-undoRecordsSummed = walkTailed 41 32 True undoStart
+undoRecordsSummed = walkTailed 41 checksumSize True undoStart
   where
     undoStart place bytes checksum = case runParse parseCompactSize bytes 0 of
       Done n _ -> Just (UndoRecord place (fromIntegral n), checksumHead checksum)
@@ -538,15 +539,19 @@ readBlock key file place expected = do
 -- the parent of its block ('checkUndo').
 readUndo :: (Monad m) => XorKey -> File m -> Place -> BlockHash -> m (Either String ByteString)
 readUndo key file place parent = do
-  bytes <- unmask key place.offset <$> file.range place.offset (place.size + 32)
+  bytes <- unmask key place.offset <$> file.range place.offset (place.size + checksumSize)
   return $
-    if B.length bytes /= place.size + 32
+    if B.length bytes /= place.size + checksumSize
       then Left "the undo record is not whole in the file"
       else checkUndo parent bytes
 
 -------------------------------------------------------------------------------
 -- Undo data
 -------------------------------------------------------------------------------
+
+-- | Bytes of the checksum that follows the undo data of a record.
+checksumSize :: Int
+checksumSize = 32
 
 -- | The checksum of undo data: double SHA-256 of the hash of the parent of
 -- its block, in the order of a header, followed by the undo data.
@@ -559,11 +564,11 @@ undoChecksum parent undo = doubleSHA256 (runPutS (serialize parent) <> undo)
 -- another parent, or damaged, or not yet written whole.
 checkUndo :: BlockHash -> ByteString -> Either String ByteString
 checkUndo parent record
-  | B.length record <= 32 = Left "the undo record is shorter than its checksum"
+  | B.length record <= checksumSize = Left "the undo record is shorter than its checksum"
   | runPutS (serialize (undoChecksum parent undo)) == checksum = Right undo
   | otherwise = Left "the checksum of the undo record is wrong"
   where
-    (undo, checksum) = B.splitAt (B.length record - 32) record
+    (undo, checksum) = B.splitAt (B.length record - checksumSize) record
 
 -- | Why undo data cannot be read.
 data UndoError

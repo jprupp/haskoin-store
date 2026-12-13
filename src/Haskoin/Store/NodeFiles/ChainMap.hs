@@ -287,7 +287,7 @@ import Data.Vector.Unboxed.Mutable qualified as VUM
 import Data.Word (Word32)
 import Haskoin.Block.Common (decodeCompact, BlockHash, BlockHeader (..), BlockHeight, blockHashToHex, headerHash)
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Store.NodeFiles (BlockRecord (..), Place (..), UndoRecord (..), checkUndo, undoChecksum)
+import Haskoin.Store.NodeFiles (BlockRecord (..), Place (..), UndoRecord (..), checkUndo, checksumSize, undoChecksum)
 import Haskoin.Store.NodeFiles.BlockTable
 import Haskoin.Store.NodeFiles.HashIndex
 
@@ -886,10 +886,6 @@ pairByChecksum blocks records =
               }
           _ -> taken
         above = Set.fromList (concatMap (\member -> Map.findWithDefault [] member.hash onTopOf) family.members)
-
--- | Bytes of the checksum of an undo record.
-checksumSize :: Int
-checksumSize = 32
 
 -- | The undo data of a block with a coinbase only: no entry.
 emptyUndo :: ByteString
