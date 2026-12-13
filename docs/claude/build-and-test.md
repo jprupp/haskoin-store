@@ -12,23 +12,14 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   be on the `PATH`. Its settings for this package are in `haskell-dev.toml`.
   A change to the script itself is a change to jprupp/tools.
 - `stack build`, `stack test`, `stack haddock` and `stack bench` are the
-  release build. Do not mix them with `haskell-dev` in one session. With
-  no source changed, Stack keeps the objects of the other flags, so a
-  `stack build` or `stack test` right after `haskell-dev build` runs code
-  without optimisation; the next change to a source compiles everything
-  again, and `stack bench` compiles with optimisation.
+  release build. Do not mix them with `haskell-dev` in one checkout
+  ([testing.md](../testing.md), tier 3).
 - `haskell-dev` builds without optimisation. Never time the store with it:
   the benchmarks run with `stack bench`, as the README says.
-- `haskell-dev test --release` takes 62 to 77 seconds with 12 processes
-  on a quiet machine of 12 cores, 77 to 92 with 8; the sum of
-  its shares is 600 to 900 s, and its longest shares 20 to 25 s each
-  (`Integration` "the web server and the files", the worlds of
-  `Fleet.Keeping`, `MirrorNodeSpec` "rounds of many transactions"). With
-  another agent's work beside, the same run took 135 s. The run doubles
-  when another suite runs at once, and the virtual machines of the local
-  CI add half: compare two runs only back to back, the old binary beside.
-  `taskset` does not pin the tests' containers: Podman gives them every
-  processor, so a run on 8 processors cannot be had that way.
+- Compare the timings of two test runs only back to back, the old binary
+  beside, on a quiet machine: another suite at once doubles the run, and
+  the virtual machines of the local CI add half. `taskset` does not pin the
+  tests' containers: Podman gives them every processor.
 - A property runs 10 cases: the default of the suite is in `test/Main.hs`,
   and `--qc-max-success N` of the binary `spec` (not of `haskell-dev`)
   raises it for one run. A count above it needs a comment that says what
@@ -55,11 +46,9 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   kind of event. A test that reads it registers its store in `bed.mirrors`.
 - A pod with a node: `nodePod` of `Integration.Node`, ready when the node's
   RPC answers. podman-test's own readiness runs a `podman exec` per bridged
-  socket at each poll, and Podman serialises the calls of the whole run
-  (about 0.35 s for a pod's life). Tried and no help: `events_logger =
-  "none"`, `--log-driver none`, cgroupfs, `--cgroups disabled`.
+  socket at each poll, and Podman serialises the calls of the whole run.
 - A test of Podman that passes here and in `ci-local --vm` but fails on
-  GitHub: the runner has Podman 5.7 with slirp4netns and pasta, and sets
+  GitHub: the runner has slirp4netns and pasta, and sets
   `XDG_CONFIG_HOME` (Podman then makes a missing HOME); the VM has no
   slirp4netns. The image of `ci-local` without `--vm` has both programs.
   A child of the test program runs `podman info` while it builds the specs
@@ -68,7 +57,7 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   (`containers/pod/networks`): `QuadletSpec` runs `install --units DIR` in
   both modes and holds what the README promises; check the services Quadlet
   writes with `QUADLET_UNIT_DIRS=DIR /usr/libexec/podman/quadlet --dryrun
-  --user` (both ways are rootless), for Podman 5.7 in the VM of `ci-local`.
+  --user` (both ways are rootless).
   A run for real: `scripts/pod-test` (it installs, upgrades and uninstalls), and `--system`
   in `ci-local --vm --job script`, not in CI; Quadlet's traps are in
   docs/containers.md.
@@ -149,8 +138,7 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
 - "Ambiguous record update" (`-Wambiguous-fields`): two records of the
   scope share the field, as `blocks` of `FollowNode` and `Node`. Qualify
   it (`f {Follow.blocks = ...}`), or build the record whole.
-- A store that does not sync with its node in time, which happened a
-  few times on Bitcoin Cash Node without being understood yet, prints what
+- A store that does not sync with its node in time prints what
   the node and the store say of their sync and the last 400 lines of the
   log of the store, whatever `HASKOIN_TEST_LOG` says (`syncDiagnostics`).
   Read them before running such a failure again.

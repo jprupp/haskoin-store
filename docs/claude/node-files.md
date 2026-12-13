@@ -56,9 +56,6 @@ Moved from CLAUDE.md. Read it when you touch `Haskoin.Store.NodeFiles`, the watc
   that the other specs of the files use.
 - The tool `haskoin-node-files` has its logic in `tools/node-files/lib`,
   a source folder of the test suite too (`Haskoin.Store.NodeFiles.ToolSpec`).
-- The map costs about 260 bytes a block, a peak of 472 MB for a million
-  blocks, measured on the release build with `+RTS -s` (with `-T` too,
-  the report is silent).
 - In `test/data/regtest`, the main block 210 and a stale sibling have
   undo records of the same bytes, and the watch may give either: compare
   undo records by their bytes (`undoBytesAt` of `WatchSpec`), not places.
