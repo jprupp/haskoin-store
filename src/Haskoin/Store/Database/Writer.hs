@@ -91,7 +91,6 @@ module Haskoin.Store.Database.Writer
 
     -- * Timing the import of a block
     BlockTimes (..),
-    ReadTimes (..),
     noteBlockTimes,
     stopwatch,
 
@@ -228,8 +227,8 @@ writerLogger w = w.logger
 -- | Change to the best block: 'Nothing' if unchanged, @Just Nothing@ if deleted.
 type BestRef = IORef (Maybe (Maybe BlockHash))
 
--- | Changed blocks: 'Nothing' for a deletion.
-type BlockTable = Table BlockHash (Maybe BlockData)
+-- | Changed blocks.
+type BlockTable = Table BlockHash BlockData
 
 -- | Changed lists of blocks at a height.
 type HeightTable = Table BlockHeight [BlockHash]
@@ -332,7 +331,7 @@ setBest w h = writeIORef w.memory.best (Just (Just h))
 
 -- | Add or replace the data of a block.
 insertBlock :: Writer -> BlockData -> IO ()
-insertBlock w b = T.insert w.memory.blockTable (headerHash b.header) (Just b)
+insertBlock w b = T.insert w.memory.blockTable (headerHash b.header) b
 
 -- | Set the hashes of the blocks at a height.
 setBlocksAtHeight :: Writer -> [BlockHash] -> BlockHeight -> IO ()
@@ -866,8 +865,9 @@ data BlockTimes = BlockTimes
     prepare :: !Double,
     -- | reading ahead what the import reads from the database
     prefetch :: !Double,
-    -- | how much of that each kind of key took
-    reads :: !ReadTimes,
+    -- | how much of that the unspent outputs took: those that the block
+    -- spends, read with multi-gets on all cores
+    unspentReads :: !Double,
     -- | the rules: every change of the block, made in memory
     apply :: !Double,
     -- | encoding the changes and writing them to RocksDB in one batch
@@ -875,31 +875,19 @@ data BlockTimes = BlockTimes
   }
   deriving (Eq, Show)
 
--- | How long the read ahead of a block took for each kind of key, in
--- seconds. Only the unspent outputs are read, with multi-gets on all
--- cores.
-data ReadTimes = ReadTimes
-  { -- | the outputs that the block spends, as unspent outputs of the chain
-    unspentReads :: !Double
-  }
-  deriving (Eq, Show)
-
 -- | Note how long the first three stages of the import of a block took,
--- and each kind of key of the read ahead. 'runWriterReport' adds how long
+-- and the unspent outputs of the read ahead. 'runWriterReport' adds how long
 -- the batch took to write.
-noteBlockTimes :: Writer -> Double -> Double -> ReadTimes -> Double -> IO ()
-noteBlockTimes w prepare prefetch kinds apply =
+noteBlockTimes :: Writer -> Double -> Double -> Double -> Double -> IO ()
+noteBlockTimes w prepare prefetch unspentReads apply =
   modifyIORef' w.memory.times $ \case
-    Nothing -> Just BlockTimes {prepare, prefetch, reads = kinds, apply, write = 0}
+    Nothing -> Just BlockTimes {prepare, prefetch, unspentReads, apply, write = 0}
     Just t ->
       Just
         (t :: BlockTimes)
           { prepare = t.prepare + prepare,
             prefetch = t.prefetch + prefetch,
-            reads =
-              ReadTimes
-                { unspentReads = t.reads.unspentReads + kinds.unspentReads
-                },
+            unspentReads = t.unspentReads + unspentReads,
             apply = t.apply + apply
           }
 
@@ -992,16 +980,14 @@ bestBlockOp r =
 -- when a block is written again. A block that leaves the main chain
 -- ('Haskoin.Store.Logic.revertBlock') is written again with @main@ false:
 -- it keeps its head and its chunks, for @\/block\/:block@ answers for a
--- block of a side chain with its ids, and the block may come back. Nothing
--- drops a block; one dropped would lose its head and leave its chunks,
--- which no one reads.
+-- block of a side chain with its ids, and the block may come back. A block
+-- is never dropped.
 blockHashOps :: DB -> BlockTable -> IO [Change]
 blockHashOps db t = concatMap (uncurry f) <$> T.toList t
   where
-    f k (Just d) =
+    f k d =
       setOpCF (blockCF db) (BlockKey k) (headOf d)
         : [setOpCF (blockCF db) (BlockTxsKey k n) c | (n, c) <- txIdChunks d.txs]
-    f k Nothing = [dropOpCF (blockCF db) (BlockKey k)]
 
 -- | Operations for changed block heights.
 blockHeightOps :: DB -> HeightTable -> IO [Change]
@@ -1104,7 +1090,10 @@ getBlocksAtHeight w bh = getLayered w (getBlocksAtHeightH bh) (`Q.getBlocksAtHei
 
 -- | Data of a block, with the changes of the batch applied.
 getBlock :: Writer -> BlockHash -> IO (Maybe BlockData)
-getBlock w bh = getLayered w (getBlockH bh) (`Q.getBlock` bh)
+getBlock w bh =
+  getBlockH bh w.memory >>= \case
+    Just d -> return (Just d)
+    Nothing -> Q.getBlock w.reader bh
 
 -- | Where a confirmed transaction is in the chain, with the changes of the
 -- batch applied.
@@ -1192,6 +1181,6 @@ getBestBlockH = readIORef . (.best)
 getBlocksAtHeightH :: BlockHeight -> Memory -> IO (Maybe [BlockHash])
 getBlocksAtHeightH h s = T.lookup s.heightTable h
 
--- | Read a block from the changes of the batch: 'Nothing' if unchanged, @Just Nothing@ if deleted.
-getBlockH :: BlockHash -> Memory -> IO (Maybe (Maybe BlockData))
+-- | Read a block from the changes of the batch: 'Nothing' if unchanged.
+getBlockH :: BlockHash -> Memory -> IO (Maybe BlockData)
 getBlockH h s = T.lookup s.blockTable h

@@ -61,12 +61,11 @@ import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Writer (BatchReport (..), BlockTimes (..), ReadTimes (..), Writer, runWriterReport)
-import Haskoin.Store.Logic (ImportException (..), initBest)
+import Haskoin.Store.Database.Writer (BatchReport (..), BlockTimes (..), Writer, runWriterReport)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
+import Haskoin.Store.Logic (ImportException (..), initBest)
 import NQE (Publisher, publish)
 import System.Metrics.StatsD
-
 
 -- | What the importer needs of the store.
 data ImporterConfig = ImporterConfig
@@ -128,9 +127,8 @@ data StoreMetrics = StoreMetrics
     blockPrepare :: !StatTiming,
     -- | reading ahead what the rules will read (@store.block_prefetch@)
     blockPrefetch :: !StatTiming,
-    -- | of the read ahead, each kind of key
-    -- ('Haskoin.Store.Database.Writer.ReadTimes'): the unspent outputs
-    -- that the block spends (@store.block_read_unspents@)
+    -- | of the read ahead, the unspent outputs that the block spends
+    -- (@store.block_read_unspents@)
     blockReadUnspents :: !StatTiming,
     -- | the rules, in memory (@store.block_apply@)
     blockApply :: !StatTiming,
@@ -209,7 +207,7 @@ runImport self net f = do
           forM_ report.block $ \t -> do
             addTiming m.blockPrepare (milliseconds t.prepare)
             addTiming m.blockPrefetch (milliseconds t.prefetch)
-            addTiming m.blockReadUnspents (milliseconds t.reads.unspentReads)
+            addTiming m.blockReadUnspents (milliseconds t.unspentReads)
             addTiming m.blockApply (milliseconds t.apply)
             addTiming m.blockWrite (milliseconds t.write)
             setGauge m.lastPrepare (milliseconds t.prepare)

@@ -13,10 +13,10 @@
 -- Rules to import and revert blocks. The database holds the chain and
 -- nothing else: the mempool is the pool that the fleet shares in Redis
 -- ("Haskoin.Store.Fleet.Pool.Decide"), so these rules never meet an unconfirmed
--- transaction. 'importBlock' and 'revertBlock' are the only functions that
--- write to the column families of the chain, and what they write depends
--- on the block and on those column families alone: the same bytes on every
--- store that has the same blocks.
+-- transaction. 'importBlock', 'importBlockAt' and 'revertBlock' are the only
+-- functions that write to the column families of the chain, and what they
+-- write depends on the block and on those column families alone: the same
+-- bytes on every store that has the same blocks.
 --
 -- A reverted block takes its transactions out of the chain. They are not
 -- kept anywhere in the database: the move of the fleet tip that abandons
@@ -117,6 +117,7 @@ import Data.List (nub, zip4)
 import Data.Maybe (catMaybes, fromMaybe, isNothing, mapMaybe)
 import Data.Serialize (encode)
 import Data.Set qualified as S
+import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
 import GHC.Generics (Generic)
@@ -145,16 +146,13 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, isGenesis)
-import Haskoin.Store.Log (LogLevel (..), logAt)
-import Data.String.Conversions (cs)
-import Haskoin.Store.Common (mainBlockTime, nub', sortTxs, sortTxsWith)
 import Haskoin.Store.BlockFiles (readUndoData)
-import Haskoin.Store.Database.Bodies (blockTxPlaces, blockTxData)
-import Haskoin.Store.Database.BlockIndex (blockFileOps, txPlacesOps)
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.NodeFiles.Coin (isCoin)
+import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, isGenesis)
+import Haskoin.Store.Common (mainBlockTime, nub', sortTxs, sortTxsWith)
 import Haskoin.Store.Data
+import Haskoin.Store.Database.BlockIndex (blockFileOps, txPlacesOps)
+import Haskoin.Store.Database.Bodies (blockTxData, blockTxPlaces)
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types
   ( BalVal (..),
     BlockFileVal (..),
@@ -163,6 +161,8 @@ import Haskoin.Store.Database.Types
     addTokBalVal,
   )
 import Haskoin.Store.Database.Writer
+import Haskoin.Store.Log (LogLevel (..), logAt)
+import Haskoin.Store.NodeFiles.Coin (isCoin)
 
 -- | Reasons why an import can fail.
 data ImportException
@@ -277,9 +277,9 @@ importPrepared :: Writer -> Block -> BlockNode -> IO (PreparedBlock, (BlockData,
 importPrepared wr b n = do
   checkNewBlock wr b n
   (pb, preparing) <- stopwatch (prepareBlock (writerNet wr) b)
-  (kinds, reading) <- stopwatch (readAheadBlock wr pb)
+  (unspentReads, reading) <- stopwatch (readAheadBlock wr pb)
   (done, applying) <- stopwatch (applyBlock wr b n pb (getUnspent wr))
-  noteBlockTimes wr preparing reading kinds applying
+  noteBlockTimes wr preparing reading unspentReads applying
   return (pb, done)
 
 -- | 'importBlock', with where the node's files hold the block and its undo
@@ -412,12 +412,10 @@ prepareTx net tx =
 --
 -- The balances of the addresses of the block, and the groups of spenders
 -- of the outputs that it spends, are not read: they are changed without
--- being read (@addChainTx@). It says how long the read took, as
--- t'ReadTimes'.
-readAheadBlock :: Writer -> PreparedBlock -> IO ReadTimes
-readAheadBlock wr pb = do
-  (_, unspentReads) <- stopwatch (readAheadUnspents wr outside)
-  return ReadTimes {unspentReads}
+-- being read (@addChainTx@). It gives how long the read of the unspent
+-- outputs took, in seconds.
+readAheadBlock :: Writer -> PreparedBlock -> IO Double
+readAheadBlock wr pb = snd <$> stopwatch (readAheadUnspents wr outside)
   where
     made = H.fromList (map (.txid) pb.txs)
     -- the outputs that the block spends and that no transaction of the
@@ -560,12 +558,7 @@ moveChainTx wr p old new time = do
 -- keeper fills it again from its node's mempool, which holds them again
 -- ("Haskoin.Store.Fleet.Member").
 revertBlock :: Writer -> BlockHash -> IO ()
-revertBlock wr bh = void (revertBlock' wr bh)
-
--- | 'revertBlock', with the unspent outputs of earlier blocks that it made
--- unspent again: the coins that the block had spent.
-revertBlock' :: Writer -> BlockHash -> IO [Unspent]
-revertBlock' wr bh = do
+revertBlock wr bh = do
   bd <-
     bestBlockData wr >>= \b ->
       if headerHash b.header == bh
@@ -582,9 +575,7 @@ revertBlock' wr bh = do
   setBest wr bd.header.prev
   insertBlock wr bd {main = False}
   -- out of the chain, each after the transactions that spend it
-  let made = H.fromList bd.txs
-  restored <- forM (reverse (sortTxs (map (.tx) (HM.elems tds)))) (leave tds . txHash . snd)
-  return [u | u <- concat restored, not (H.member u.outpoint.hash made)]
+  forM_ (reverse (sortTxs (map (.tx) (HM.elems tds)))) (leave tds . txHash . snd)
   where
     -- take a transaction that nothing in the chain spends out of the chain
     leave tds h = do
@@ -783,10 +774,10 @@ addChainTx wr p td us = do
 -- every index of the chain, and make the outputs that it spent unspent
 -- again.
 --
--- Gives the outputs that it made unspent again. A count or an amount that
+-- A count or an amount that
 -- would go below zero stops the store (@less@), but for the amount of
 -- tokens received, which stops at zero ('lessReceived').
-removeChainTx :: Writer -> TxData -> IO [Unspent]
+removeChainTx :: Writer -> TxData -> IO ()
 removeChainTx wr td = do
   forM_ (txDataAddresses wr td) $ \a -> do
     deleteAddrTx wr a td.block
@@ -816,7 +807,7 @@ removeChainTx wr td = do
   -- an output that the transaction spent comes back from the undo record
   -- of its block, which has its amount and its script, and from the record
   -- of the transaction that made it, which says where that one is
-  restored <- forM (zip [0 ..] (prevOuts td.tx)) $ \(i, p) -> do
+  forM_ (zip [0 ..] (prevOuts td.tx)) $ \(i, p) -> do
     prev <-
       maybe (logError wr ("No previous output: " <> cs (show p)) >> throwIO TxNotFound) return (I.lookup i td.prevs)
     place <-
@@ -831,9 +822,7 @@ removeChainTx wr td = do
     forM_ (unspentTokens wr u) $ \t -> do
       insertCatUnspent wr t.category u
       forM_ u.address $ \a -> modifyTokBal wr a t.category (addTokBalVal (tokensIn t))
-    return u
   deleteTxRef wr h
-  return restored
   where
     h = txHash td.tx
 
@@ -855,4 +844,3 @@ txDataAddresses wr t =
 -- | Outputs spent by a transaction, without the null outpoint of a coinbase.
 prevOuts :: Tx -> [OutPoint]
 prevOuts tx = filter (/= nullOutPoint) (map (.outpoint) tx.inputs)
-

@@ -54,8 +54,6 @@ import Data.Serialize (encode)
 import Data.Word (Word64)
 import Haskoin
 import Haskoin.Store.BlockNode qualified as Store
-import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
@@ -65,12 +63,13 @@ import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Writer
   ( BatchReport (..),
     BlockTimes (..),
-    ReadTimes (..),
     Writer,
     runWriterReport,
     stopwatch,
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
+import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Logic (importBlock, initBest)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
@@ -166,7 +165,7 @@ report title results = do
   printf "  one batch a block: %d keys set or deleted, %d bytes\n" (average (.operations)) (average (.bytes))
   line "prepare" (.prepare)
   line "read ahead" (.prefetch)
-  line "  unspent outputs" (.reads.unspentReads)
+  line "  unspent outputs" (.unspentReads)
   line "apply the rules" (.apply)
   line "write the batch" (.write)
   line "whole block" total
@@ -202,7 +201,7 @@ measure db rules (block, node) = do
       BlockTimes
         { prepare = 0,
           prefetch = 0,
-          reads = ReadTimes {unspentReads = 0},
+          unspentReads = 0,
           apply = applied,
           write = whole - applied
         }
