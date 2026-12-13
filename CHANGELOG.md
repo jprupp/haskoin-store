@@ -59,7 +59,7 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   Podman and systemd. For the machine, `--system` installs them as
   Podman documents system services: rootful Quadlet units of the
   machine's systemd in `/etc/containers/systemd` (`sudo systemctl start
-  haskoin-btc`, `journalctl -u haskoin-btc-store`), on Podman's bridge,
+  haskoin-btc`, `journalctl -u haskoin-btc-store`), on a Podman network of their own,
   with the node, Valkey and the store running as the system user
   `haskoin-store` (Quadlet's `User=` and `Group=`), never as root.
   `containers/pod/uninstall` removes them, and the data only with
@@ -300,7 +300,7 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
     README's Docker quick start are gone. In their place,
     `containers/pod/install` installs a pod of the store, its node and
     Valkey under systemd (README, "Running in a Podman pod"); or build the store
-    yourself (README, "Building from source").
+    yourself (README, "Building and testing").
     Use the `hsq` of this release with it: its summary reads the new
     `/health`.
 11. **Tell whoever reads `/health`.** Its body has a new format (below), and
@@ -551,9 +551,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   Bitcoin Cash Node, Valkey and the test tools are the flake's
   `legacyPackages.SYSTEM.test-programs`, fetched into podman-test's Nix
   volume and run in containers of `docker.io/nixos/nix`; the tests build
-  nothing. They replace the Containerfiles that the tests built before, the
-  Ubuntu and apt snapshot pins with them, and the test images that were
-  published on ghcr.io for a while. The nodes come from haskoin-core's
+  nothing. The nodes come from haskoin-core's
   `nix/bitcoind.nix` and `nix/bitcoin-cash-node.nix`: one copy for the
   pod, the packages and the tests ([docs/containers.md](docs/containers.md)).
 - **An installer and an uninstaller of Podman pods** (`containers/pod/`):
@@ -818,9 +816,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   database. A request that finds no entry of its block makes it: after a
   new block, from the entry of the block before, reading again only the
   addresses that the block touched (`fleet.cache.advanced` counts these).
-  The keys of the cache are `xl:*`, `xli`, `xlc` and `xll`; keys `xb:*`,
-  `xbi`, `xbc` and `xbl` of an earlier build of 3.0.0 are no longer read
-  and can be deleted. There is no indexer, no queue, no wait, and no answer
+  The keys of the cache are `xl:*`, `xli`, `xlc` and `xll`. There is no indexer, no queue, no wait, and no answer
   429, 503 or 400 for an xpub that is not ready or too large. The cache
   holds at most `--redis-max-xpubs` xpubs (10,000 by default); a full
   cache drops the xpub of lowest priority (its number of addresses, plus a
@@ -1015,46 +1011,10 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   `.xpubs` and `.addresses`. The benchmark `xpub-page`, and the indexer rows
   and `cacheBuild` part of `xpub-load` and `xpub-depth`.
 - **The Dockerfile.**
-- **The packages of `haskoin-store` itself for Debian, Ubuntu and Fedora**,
-  linked to the C libraries of each system, which were published as
-  pre-releases only, and everything that made them: `packaging/debian`,
-  `packaging/rpm` and `packaging/stack-build`, their tests (`package-install`,
-  `package-vm` and `package-suite` of `scripts/release-tests`), and the option
-  `--native` of `install.sh`. The store comes in the pod
-  packages, as the static file that Nix builds
-  ([docs/nix.md](docs/nix.md), "The static build"), and as Nix's services.
-  The pod packages stay.
-- **The packages of the nodes**, `haskoin-bitcoin-core` and
-  `haskoin-bitcoin-cash-node` for Debian, Ubuntu and Fedora, and
-  `packaging/nodes`, their builders, their pins and their tests. With the
-  static store, bring your own `bitcoind`. We provide the nodes only in the
-  pod packages and in the Nix flake. The fleet guide
-  ([docs/fleet.md](docs/fleet.md)) takes Bitcoin Core from the project's
-  release, with the unit `bitcoin.service` of `examples/fleet-units`.
-  (The owner, 11 December 2026.)
 - **The hand-written `swagger.yaml`** of the repository: the server
   generates it.
 - **Liquid Haskell** and the `proofs/` folder: what it proved is held by
   types or by property tests ([docs/coverage.md](docs/coverage.md)).
-- **Unused exports of the fleet and the settled build:** `hincrBy`, `sadd`,
-  `srem`, `smembers`, `inAreaFamily`, `under`, `Family` and the key kind
-  `Group` of `Haskoin.Store.Fleet.Atomic.Keys`; `keeperTarget`,
-  `poolRecords`, `keeperBlock`, `filesOpen`, `tasksApart`,
-  `smallestBuffer`, `largestBuffer` and `spareSize`; also `zcard`,
-  `zrangeByScore`, `zadd` and `zrem` of `Atomic.Keys`, `zcard` and
-  `zrangeByScore` of `Atomic`, `keepingBegins`, `pinned`, `Script`,
-  `script` and `evalScript` of `Fleet.Redis`, and `allocate` and
-  `pieceSize` of `Settled.Build.Drive`.
-- **Exports that nothing used**, from the library: `sliceSize`, `BodyMissing`,
-  `TxIdsMissing`, `PlaceUnknown`, `writeBufferBytes`, `maxWalBytes`,
-  `rpcCall`, `hearNode`, `ZmqEnded`, `heldOfCount`, `describePlaceProblem`,
-  `followHealth`, `defaultBatch`, `journalOutput`, `probeWait`, `findNode`,
-  `minRequestsPerCore`, `awaitLong`, `preparingApp`, `maxListItems`,
-  `maxFullListItems`, `maxListOffset`, `defaultListItems`,
-  `specialScriptSize`, `failParse`, `parseByte`, `parseSkip`,
-  `parseDiskVarInt`, `undoPlaces`, `blockTokens`, `coinsFolder`,
-  `CoinsError`, `coinPlaces`, `layerCost` and `touchedAddresses`; and the
-  function `notDeleted` of `Haskoin.Store.Common`, which is gone.
 
 ### Fixed
 
@@ -1182,8 +1142,6 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   two hours ahead: a node that stopped finding blocks went unseen for that
   much longer. They count from that time or from when the store heard of the
   block, whichever is earlier.
-- **`swagger.yaml`** wrote `n` bare, which a reader of YAML 1.1 takes for
-  the Boolean `false`. It is quoted.
 - **`/health` of a store that waits for its node's download showed the
   node's first answer for hours.** A node that downloads the chain
   publishes no block until it has it, and the store asked it again only
