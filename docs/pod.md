@@ -149,7 +149,7 @@ For yourself:
 systemctl --user status haskoin-btc-pod haskoin-btc-node haskoin-btc-valkey haskoin-btc-store
 journalctl --user -f -u haskoin-btc-store        # the store's log; -u haskoin-btc-node for the node
 podman ps --pod                                  # the containers, and the node's health
-curl -s http://localhost:3000/health | jq        # the store's checks (Health)
+curl -s http://localhost:3000/health | jq        # the store's health checks
 curl -s http://localhost:3000/block/best | jq
 podman exec haskoin-btc-node bitcoin-cli -conf=/etc/haskoin/bitcoin.conf -datadir=/data getblockchaininfo
 ```
@@ -222,7 +222,7 @@ machine.
 Valkey is the one part of the pod that can be left out: no other unit
 requires it, and the same image serves with it or without it, so the
 change needs no build. The installer does it, as the layout of the pod
-([docs/installing.md](installing.md#the-three-layouts-of-a-pod)):
+([installing.md](installing.md#the-three-layouts-of-a-pod)):
 
 ```sh
 containers/pod/install --redis redis://redis.example.com:6379 btc
@@ -344,7 +344,8 @@ podman cp haskoin-btc-node:/etc/haskoin/bitcoin.conf - | tar -xO
 
 The node reads that file alone: a `bitcoin.conf` in its data folder would
 stop Bitcoin Core. An option of your own goes on the node's command line,
-in a drop-in, after the two that the unit gives (below).
+in a drop-in, after the two that the unit gives
+(see [The node's RPC](#the-nodes-rpc-from-this-machine)).
 
 ## The node's RPC, from this machine
 
@@ -377,16 +378,19 @@ and adds it:
 Exec=bitcoind -conf=/etc/haskoin/bitcoin.conf -datadir=/data -rpcauth=alice:…
 ```
 
-then `systemctl --user daemon-reload` and `systemctl --user restart
-haskoin-btc-node.service`. The store goes on using the cookie, which
-the node still writes. Bitcoin Cash Node takes the same option.
+For the whole machine, the line also keeps the two options that the unit
+adds there, `-rpcbind=0.0.0.0 -rpcallowip=10.89.88.1`, or the store loses
+the node. Then `systemctl --user daemon-reload` and `systemctl --user
+restart haskoin-btc-node.service` (with `sudo` and without `--user`, for the
+machine). The store goes on using the cookie, which the node still writes.
+Bitcoin Cash Node takes the same option.
 
 ## Where the data is
 
 | Volume | What it holds | If you delete it |
 | --- | --- | --- |
 | `haskoin-btc-node` | The node's data folder: its block and undo files, the index of its blocks, its coins, its index of coin statistics, its cookie | The node downloads and checks the whole chain again, and the store's database, which names places in those files, must be built again too |
-| `haskoin-btc-store` | The store's database (RocksDB), and the temporary files of a bootstrap while one runs | The store builds its database again from the node's files: hours on Bitcoin, about one on Bitcoin Cash |
+| `haskoin-btc-store` | The store's database (RocksDB), and the temporary files of a bootstrap while one runs | The store builds its database again from the node's files: hours on Bitcoin, about an hour on Bitcoin Cash |
 | `haskoin-nix` | Only where the image was built (not pulled): Nix's store, every package that the builds downloaded or compiled, of every release installed, for the next build | The next build compiles everything again |
 
 Each network has its two volumes, named after its pod; `haskoin-nix`, if

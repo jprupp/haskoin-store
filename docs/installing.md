@@ -106,7 +106,7 @@ install.sh --uninstall [--data] [--remove-repository] [NETWORK...]
 ```
 
 With no network it installs `btc`; with several, a pod for each.
-`install.sh --help` prints this table.
+`install.sh --help` prints these options.
 
 | Option | What it does |
 | --- | --- |
@@ -167,7 +167,7 @@ it with the free space of the file system where the data goes:
 | --- | --- |
 | Pod package; pod built here for the machine | root's Podman: `/var/lib/containers/storage`, or the `graphroot` of `/etc/containers/storage.conf` |
 | Your own pod built here | your Podman's storage, as `podman info` names it |
-| A pod built here, not pulled | also Nix's store, the volume `haskoin-nix`, of the person who builds: 12 GB |
+| A pod built here on a processor other than x86-64 | also Nix's store, the volume `haskoin-nix`, of the person who builds: 12 GB |
 
 The room that it asks for, in GB (10^9 bytes), with a third more than the
 chain needs, for its growth (the table is in `containers/pod/setup`). The
@@ -326,13 +326,10 @@ upgrade touches ([For the whole
 machine](pod.md#for-the-whole-machine-what-differs)).
 
 **Upgrading** is the system's own: `sudo apt-get upgrade` or `sudo dnf
-upgrade`. The package's script loads the new image while the pod runs, then
-restarts a running pod on it. A stopped pod stays stopped on Fedora; on
-Debian and Ubuntu it is started, unless you took it out of the boot
-([Logs](monitoring.md#logs)). If the image cannot be loaded, or its store
-cannot open the pod's database, the script stops before it touches the pod:
-the old pod runs on, and the package manager reports the failure. A package
-upgrade never deletes a database ([packaging.md](packaging.md), "The
+upgrade`. A running pod restarts on the new image; if the image cannot be
+loaded or its store cannot open the pod's database, the old pod runs on and
+the package manager reports the failure. No upgrade deletes a database
+([packaging.md](packaging.md), "What the package's scripts do" and "The
 database at an upgrade").
 
 **Removing** the package stops the pod and removes it, its units and its
@@ -351,8 +348,7 @@ data deleted on Fedora), nothing of the pods is left, not the user
 `haskoin-store`.
 
 A pod of a checkout and a pod package of the same network do not install
-together: each refuses the other's, and says to uninstall it first, which
-keeps the data.
+together: each refuses the other's; uninstall it first, which keeps the data.
 
 ## On NixOS
 
@@ -403,16 +399,15 @@ The passwords come from files: `redis.pw` holds the password (or
 `USER:PASSWORD`), `rpc.pw` holds `USER:PASSWORD` of the node's RPC. Run
 again without a layout option, it keeps a network's layout.
 
-It builds the store, the nodes and Valkey from the flake into the Nix
-profile `/nix/var/nix/profiles/haskoin-store`, downloading them from the
-project's binary cache, and writes the units, the user `haskoin-store` and
-its folders. The URLs, which may hold passwords, go into
-`/etc/haskoin-store/NETWORK/store.env`, readable by root alone. An upgrade
-sets the profile to the new release and restarts the services; the old
-release stays for a rollback. [nixos.md](nixos.md), "Other Linux with Nix",
-says more. The pod built here stays available on such a machine
-([With the machine's Nix](#with-the-machines-nix)); take one or the other
-for a network.
+It builds the programs from the flake into the Nix profile
+`/nix/var/nix/profiles/haskoin-store`, writes the units, the user
+`haskoin-store` and its folders, and puts the URLs, which may hold
+passwords, into `/etc/haskoin-store/NETWORK/store.env`, readable by root
+alone. An upgrade sets the profile to the new release and restarts the
+services; the old release stays for a rollback. [nixos.md](nixos.md),
+"Other Linux with Nix", says more. The pod built here stays available on
+such a machine ([With the machine's Nix](#with-the-machines-nix)); take one
+or the other for a network.
 
 ## The pod from a checkout
 
@@ -463,28 +458,23 @@ the options. The installer:
 1. With `--system`, makes the system user `haskoin-store` (no login, no
    home), as whom the containers' programs run.
 2. On x86-64, pulls each network's image from ghcr.io by the digest in the
-   table `containers/pod/images`, when the table is of this release and, in
-   a git checkout, nothing else has changed since its commit: no Nix, no
-   build. Otherwise (other processors, `--build`, `--no-cache`,
-   `--host-nix`, `--nix-option`) it builds each image with Nix in a
-   container of the official Nix image, whose store is the Podman volume
-   `haskoin-nix` ([containers.md](containers.md#pulled-not-built) has the
-   details). With `--system`, the build runs in your rootless Podman and the
-   images are loaded into root's. If a build fails, the installer stops and
-   changes nothing.
+   table `containers/pod/images`: no Nix, no build. Otherwise (other
+   processors, `--build`, `--no-cache`, `--host-nix`, `--nix-option`, or a
+   checkout changed since the table's commit) it builds each image with Nix
+   in a container whose store is the Podman volume `haskoin-nix`
+   ([containers.md](containers.md#pulled-not-built)). With `--system`, the
+   build runs in your rootless Podman and the images are loaded into root's.
+   If a pull or build fails, the installer stops and changes nothing.
 3. Writes the units into the folder that [pod.md](pod.md#what-the-pod-holds)
    gives, and reloads systemd. With `--system`, it also writes the drop-in
    that gives the containers the ids of `haskoin-store`.
 4. Starts each pod, and restarts a running pod whose image or units changed.
 
-The node then downloads the chain; the store waits for it, builds its
-database (the [bootstrap](bootstrap.md)), then follows the node. Until then
-`/health` answers 503 and says what the store is doing.
+Then the node downloads the chain and the store builds its database, as in
+step 6 of [The one command](#the-one-command).
 
 The installer takes along the pods of the same mode that are already
-installed, so that all of them run the same release. It refuses to install
-a release older than the one installed: an older store may not read the
-newer one's database.
+installed, so that all of them run the same release.
 
 **On a small machine,** let Nix build less at once: `--nix-option max-jobs 1`
 builds one package at a time (two by default), `--nix-option cores 4` gives
@@ -493,11 +483,10 @@ a build four processors. Any setting of Nix's `nix.conf` can be given so.
 #### The binary cache
 
 The installer takes the compiled programs from the project's binary cache,
-`https://packages.haskoin.com/nix`, whose address and public key are pinned
-in [containers/pod/nix-cache](../containers/pod/nix-cache). Nix checks every
-file against that key; if the cache does not answer or lacks the release,
-Nix compiles what is missing. `--no-cache` compiles everything yourself.
-How the cache is made, and a cache of your own, are in
+`https://packages.haskoin.com/nix` (address and key pinned in
+[containers/pod/nix-cache](../containers/pod/nix-cache)), and compiles what
+it lacks; `--no-cache` compiles everything yourself. How the cache is made,
+and a cache of your own, are in
 [containers.md](containers.md#the-binary-cache).
 
 #### With the machine's Nix
@@ -564,13 +553,11 @@ ZeroMQ on an address that the pod reaches. The user that reads the blocks
 folder is `haskoin-store` for the machine's pods, you for yours.
 
 The installer writes the layout as drop-ins named `layout.conf` beside the
-pod's units (`/etc/containers/systemd/` for the machine's pods and the
-packages', `~/.config/containers/systemd/` for yours), and the addresses
-with their passwords to `haskoin-NETWORK-store.container.d/secrets.env`,
-readable by root (or you) alone. A part left out keeps its unit but never
-starts. Every install and upgrade keeps the layout that it finds; a layout
-option changes it and restarts the pod; `--full` takes the drop-ins away;
-the uninstaller removes them ([containers.md](containers.md#the-layouts)).
+pod's units, and the addresses with their passwords to `secrets.env`,
+readable by root (or you) alone ([containers.md](containers.md#the-layouts)).
+A part left out keeps its unit but never starts. Every install and upgrade
+keeps the layout that it finds; a layout option changes it and restarts the
+pod; `--full` takes the drop-ins away.
 
 The store's `/health` is on its usual port in every layout, and checks the
 node and the Redis wherever they are. The store alone publishes the store's
@@ -948,9 +935,7 @@ stops before that point and the pods keep running on the old images and
 units. Run again from the same release, the installer builds nothing and
 restarts nothing.
 
-**The data.** The volumes are never touched, and your drop-ins stay. The
-libraries of the image are those of the nixpkgs that the release's
-`flake.lock` pins.
+**The data.** The volumes are never touched, and your drop-ins stay.
 
 **A database of an older form.** A new release may store its data in a form
 that the store cannot convert. Each image says which forms its store opens,
@@ -1004,7 +989,7 @@ is left, the user `haskoin-store` and its group.
   converts its database. The installer (`install.sh` and
   `containers/pod/install`) looks for a `haskoin-store` program whose
   `--version` says 2.x (on the `PATH`, in `/usr/local/bin`, `/usr/bin`,
-  `/opt/haskoin-store/bin`, `~/.local/bin` and `~/.cabal/bin`, and the
+  `/usr/local/sbin`, `/opt/haskoin-store/bin`, `~/.local/bin` and `~/.cabal/bin`, and the
   program of a running `haskoin-store`) and stops, with `--yes` and
   `--dry-run` too. Stop its service, delete its program, and its data if
   it is not wanted, then run the installer again. A pod of Store 3 runs its
