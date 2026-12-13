@@ -331,7 +331,7 @@ it only for transactions of its mempool, and for blocks.
 
 **An image of the node.** The store starts no node, and runs with one
 installed in any way. The flake builds each node from source, with the
-files of haskoin-core (`nix/bitcoind.nix`, `nix/bitcoin-cash-node.nix`);
+files `nix/bitcoind.nix` and `nix/bitcoin-cash-node.nix` of haskoin-core;
 the tests run these builds, and so does the pod of
 [Running in a Podman pod](#running-in-a-podman-pod)
 ([docs/containers.md](docs/containers.md)).
@@ -574,10 +574,7 @@ busy Valkey, the pod for one user answered up to 39% fewer requests. So
 for most users no way costs anything they would notice. If your machine
 is kept busy, run the store natively or as the machine's pod, or have the
 clients ask for compressed answers (`Accept-Encoding: zstd`), which
-pasta carries for less. The figures come from a virtual machine; an
-earlier measure on hardware, with an older pod, found the pod for one
-user 23% slower on megabytes sent uncompressed to 64 clients, which
-this one did not see. The method and every figure are in
+pasta carries for less. The figures come from a virtual machine. The method and every figure are in
 [docs/containers.md](docs/containers.md#native-or-pod-the-measure).
 
 ### The networks and their ports
@@ -1132,8 +1129,7 @@ values.
 
 What has no option here is fixed, by a constant of the module that uses
 it. A builder who wants another value changes the constant and builds the
-store again. Store 2 had an option for 29 of them; the CHANGELOG
-(3.0.0, Removed) lists them with their values. Where they are:
+store again. Where they are:
 
 - **RocksDB:** `Haskoin.Store.Database.Reader`: 256 MiB of memtables
   (`writeBufferBytes`), 1 GiB of write-ahead log (`maxWalBytes`), every
@@ -1383,9 +1379,7 @@ Every table file stays open by default, and keeps its index and its
 filter in memory while it is open.
 
 - **Why all files open:** a lookup in a file that is not open opens it
-  first, which reads its footer and properties again. A store of Bitcoin
-  Cash with 8,357 files and the old limit of 2,000 opened some 70,000 files
-  to send one block of 166,739 transactions. An open file costs a file
+  first, which reads its footer and properties again. An open file costs a file
   descriptor and a few kilobytes. The store raises its limit of open
   files to the most that the system allows at its start, and the reader
   of the node's files keeps each block and undo file of the node open too
@@ -1399,11 +1393,8 @@ filter in memory while it is open.
 - **Indexes and filters stay in memory**, with their open files and
   outside the block cache, so that data blocks cannot push them out: when
   they were in the cache and a busy store evicted them, nearly every
-  lookup read megabytes back, 0.8 ms of processor time each and 18 seconds
-  to import a block of Bitcoin. They come to about 0.9% of the database:
-  16 GB for Bitcoin (a database of 1.7 TB) and 4 GB for Bitcoin Cash
-  (461 GB) on api.haskoin.com, on Thu 19 Nov 2026 (`/dbstats`,
-  `total.table-reader-bytes`). Keep all files open
+  lookup read megabytes back. They come to about 0.9% of the database
+  (`/dbstats`, `total.table-reader-bytes`). Keep all files open
   (above) so that they are read once, when the store starts, which takes
   longer on a large database. The block cache (`--block-cache-mb`) holds
   data blocks only.
@@ -1416,16 +1407,13 @@ option sets another number).
 - **Why not RocksDB's two:** a fresh sync writes faster than one
   compaction thread keeps up with. RocksDB then delays writes once 64 GiB
   of compaction is pending in a column family, and stops them at 256 GiB.
-  A sync of Bitcoin Cash on 24 cores froze at height 436,814 that way, with
-  209 GB pending, and moved again at once with 12 jobs. The store logs
+  The store logs
   when RocksDB delays or stops writes, and `/health` reports it (see
   [Health](#health)).
 - **Why not more than 16:** past that the disk is the limit, and more
-  threads only make reads wait longer for it. On a store of Bitcoin on a
-  SATA SSD, the one compaction thread was on a core a third of the time
-  and waiting for the disk the rest.
+  threads only make reads wait longer for it.
 - **Subcompactions** would let one large compaction use several threads,
-  but `rocksdb-haskell-jprupp` 2.8.0 cannot set `max_subcompactions`, so
+  but `rocksdb-haskell-jprupp` 2.8.1 cannot set `max_subcompactions`, so
   each compaction has one thread.
 
 Bloom filters are on by default. They let RocksDB skip the table files that
@@ -1438,8 +1426,7 @@ output or a balance would otherwise read.
 - **What they cost:** about 1.25 bytes for each key, held in memory with
   the indexes, outside the block cache (above). On a chain with billions
   of keys that is gigabytes: plan memory for it. They cannot be turned
-  off: 3.0.0 refuses `--bloom` and `--no-bloom` of 2.2.0 as unknown
-  options.
+  off.
 
 ## API
 
@@ -1487,8 +1474,6 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   an answer about some of the items named would be wrong without saying
   so. The refusal says which list and the cap:
   `{"error":"user-error","message":"addresses exceeded: 5001 > 5000"}`.
-  The longest lists that clients sent the production servers in a day of
-  December 2026 had 210 addresses, 100 transaction ids and 144 heights.
 - Parameters are checked: a parameter that an endpoint does not accept, or
   a value it cannot read, gives 400 with a message that names it, instead of
   being ignored. The Blockchain.info endpoints accept `format=json`, which
@@ -1889,15 +1874,14 @@ what is trusted.
 ### A database of another version
 
 This is version 32 of the database. **No release converts a database of
-another version yet.** Later releases of Store 3 will convert the
-databases of earlier ones; a database of Store 2 is never converted.
+another version.**
 When the store starts, it reads the version of its database before
 anything else opens it, and then:
 
 | The database | Without `--replace-old-database` | With it |
 | --- | --- | --- |
 | none, or of this version | used | used |
-| of an older version (2.2.0 wrote 24) | refused | deleted, and built again |
+| of an older version | refused | deleted, and built again |
 | of a newer version | refused | refused |
 
 - **Refused:** the store stops, says the version that it found and what
@@ -2458,8 +2442,7 @@ change of health and to tell its fleet whether it may take its turns:
 as it starts, at each new block, at each change of its node's state or
 best block, of the state of its mirror of the mempool or of whether its
 database takes writes, and when the best block becomes older than its limit
-(`max-age`); never on a clock. `--health-check-interval` of 2.2.0,
-which set a period for that check, is gone.
+(`max-age`); never on a clock.
 
 **A reorganisation passes.** `reorganising` of the check `node` says that
 the store is taking the node's reorganisation in, and requests go on
@@ -2676,9 +2659,7 @@ The metrics of the block store:
   `store.block_read_*` timings say which kind of key it waited for. The
   other three stages are mostly CPU: the write too, which serialises the
   batch and has RocksDB add it to its tables in memory.
-- **Every sample of these timings is sent**: there is one a block. Until
-  version 1.15.1 `store.block` was made with a sampling rate of zero and
-  never reached the StatsD server.
+- **Every sample of these timings is sent**: there is one a block.
 
 The metrics of the fleet's cache:
 
@@ -2795,7 +2776,7 @@ files in memory, with no read of a file: about 0.3 microseconds a file,
 0.9 ms for a column family of 3,000 files. The endpoint is cheap enough
 to poll. It leaves out RocksDB's own report (`rocksdb.stats`),
 which is text with tables and histograms whose format changes with
-RocksDB. Before 3.0.0, `/dbstats` was that report in text.
+RocksDB.
 
 A store of Bitcoin answers this, with two of its column families shown.
 The texts are each on one line, as JSON has no way to continue a string:
@@ -2874,15 +2855,13 @@ The resident memory of the store is its GHC heap plus RocksDB.
   core between collections (`-A64m`), where GHC's default is 4. Every
   collection stops every thread. Measured under load on a store of mainnet
   and one of testnet, collections fell from 50 to 110 a second to 2 to 4,
-  the time that the stores spent stopped fell by half (11% to 6%, and 24%
-  to 14%), and the testnet store answered 19% more requests.
+  and the time that the stores spent stopped fell by half.
 - **The price** is about 60 MiB more memory for each core, and pauses of
   about 30 ms where they were 2 to 4 ms. To change it, set for example
   `GHCRTS=-A16m` in the environment of the store.
 - **The collector is GHC's default**, which the executable does not
-  choose: in GHC 9.12 it copies. Version 1.15.1 chose the non-moving
-  collector; in the same measurements it gained nothing, and with `-A64m`
-  the copying one did a little better. `GHCRTS=--nonmoving-gc` selects it.
+  choose: in GHC 9.12 it copies. `GHCRTS=--nonmoving-gc` selects the
+  non-moving one.
 - If you build the store some other way, pass
   `+RTS -A64m --disable-delayed-os-memory-return -RTS` yourself.
 - **The watch of the node's files** holds the records of the node's
@@ -2891,14 +2870,10 @@ The resident memory of the store is its GHC heap plus RocksDB.
   first that may not be left for good, which a bootstrap writes: a few
   files on a main network. A database that followed from the genesis
   block has every file walked, which on a chain of small blocks is
-  hundreds of thousands of records: 95 MB at the start for 301,000
-  records, given back at the next major collection. Each undo record that
-  it holds is found by the checksum of the record that the database
-  recorded, as well as by its count of entries, which keeps the first
-  check of the store's chain linear: 208 bytes a held undo record, 80 more
-  than without that index (measured on the release build, 301,000
-  records, live bytes after a major collection), so about 24 MB more for
-  those 301,000 records.
+  hundreds of thousands of records, given back at the next major
+  collection. Each undo record that it holds is found by the checksum of
+  the record that the database recorded, as well as by its count of
+  entries, which keeps the first check of the store's chain linear.
 - **`rts.live_bytes`** is the live heap after the major collections of
   the second, and `rts.heap_bytes` what the heap holds from the system.
 - **A quiet store collects as an idle program.** GHC collects the whole
@@ -2908,15 +2883,12 @@ The resident memory of the store is its GHC heap plus RocksDB.
   and its controller run only while long requests do, and the `Date` of
   the responses is made by the responses. So the garbage of the start,
   such as that of the first walk of the node's files, goes at the first
-  quiet moment: on a regtest chain of 301,000 blocks a store is at
-  357 MB resident ten minutes after its start, for a live heap of 5 MB
-  (349 MB with `--noweb`). What remains is mostly the space for new
+  quiet moment. What remains is mostly the space for new
   objects (`-A64m` for each core, above) and RocksDB.
 - **What still wakes an idle store.** Each wake that follows 0.3 s of
   quiet runs that collection again, on every core, and that is most of
-  what an idle store costs: one on regtest, on 24 cores, switched
-  threads about 185 times a second (71 times with `+RTS -I0`, which
-  turns the idle collection off). What wakes it: the
+  what an idle store costs (`+RTS -I0` turns the idle collection off).
+  What wakes it: the
   member's turn every two seconds and the renewal of the lease of the
   mirror, which keep its place in the fleet; the poll of RocksDB's
   stalls, every five seconds. Nothing else wakes on a
@@ -3069,9 +3041,7 @@ Haskoin Store is two Haskell packages, each in its own repository:
   (`Haskoin.Store.Data`), the client of the API
   (`Haskoin.Store.WebClient`), and the clients of a node's JSON-RPC and
   ZeroMQ (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`). Use it to talk
-  to a Haskoin Store server from Haskell: it has no database. From its
-  version 4.0.0 it holds the types and the client of the API, with the
-  same module names, which were a package of their own before.
+  to a Haskoin Store server from Haskell: it has no database.
 
 A change to the wire format is made in haskoin-core, released, and then
 picked up here. haskoin-core also holds every endpoint of the API as a
@@ -3428,25 +3398,6 @@ median and worst time of ROUNDS (200) of each read. Build it as the
 release build (`stack build --bench --no-run-benchmarks`), and run it
 with `+RTS -A64m`, as a store runs; with `+RTS -A64m -T` it also prints
 what the import allocated.
-
-On a desktop of 2026: the import takes 6.6 to 7.3 seconds, with a batch
-holding Redis for 5.4 to 5.8 ms on average and 27 to 34 ms at most (6.5 s
-and 24 ms on average in batches of 1,000), and allocates 6.2 to 7.0 GB;
-the marks of what changed where, for the folds that the readers keep, add
-8 to 9% to the import, about 0.6 s, and 0.6 GB. The move over the block
-writes ahead in 20 to 29 ms, publishes in 0.1 ms, and cleans up in 0.42 to
-0.48 seconds; Redis holds 298 MB. The summary of
-an ordinary address is read in 0.05 to 0.09 ms, the newest 100
-transactions of the hot address in 0.24 to 0.34 ms, its whole summary, of
-10,000 transactions, in 22 to 30 ms when it is folded (34 ms for the first
-reader after a change, which keeps the fold) and in 0.05 ms as kept
-(`docs/fleet-mempool.md`, "Folds kept for each change"). Which addresses
-of a cached key the pool touches takes 0.04 ms for a key of 100
-addresses and 0.45 ms for one of 10,000. For a
-category of tokens moved by 5,000 transactions of the pool among 500
-holders, its summary and its holders are folded in 17 to 21 ms each and
-its summary read as kept in 0.06 ms, its newest 100 transactions in
-0.3 ms, and the tokens of one holder in 0.12 to 0.15 ms.
 
 ### Contributing
 
