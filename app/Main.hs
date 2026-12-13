@@ -664,7 +664,7 @@ run cfg =
   where
     -- The socket of the web server, which listens from before the
     -- preparation to the end: passed by systemd, a Unix socket, or the
-    -- host and port. Nothing with --no-web.
+    -- host and port. Nothing with --noweb.
     listening logger go
       | cfg.noWeb = go Nothing
       | otherwise =
