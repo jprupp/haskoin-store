@@ -8,13 +8,13 @@
 #   haskoin-pod-image restart NETWORK            after the load, at a reload
 #
 # All run as root. load puts the image of the network in the Podman of
-# root: STREAM is the
-# script of nix/pod.nix that writes the image, TAG the tag that Nix gave
-# it, a hash of the image. An image that Podman has under that tag is not
-# loaded again, so a boot loads nothing. The units name the tag :latest,
-# which is moved to it. A running pod goes on with the image that it
-# started with until it is restarted. The names of older builds are taken
-# off, so that Podman removes their images once no container uses them.
+# root: STREAM is the script of nix/pod.nix that writes the image, TAG the
+# tag that Nix gave it, a hash of the image. An image that Podman has under
+# that tag is not loaded again, so a boot loads nothing. The units name the
+# tag :latest, which is moved to it. A running pod goes on with the image
+# that it started with until it is restarted. The tags of the images of
+# older builds are removed, so that Podman deletes those images once no
+# container uses them.
 #
 # start starts the pod, whose service is Quadlet's: at boot, where its
 # [Install] would start it anyway, and when the network is new, where

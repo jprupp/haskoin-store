@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Installs the Podman pod of haskoin-store for one or more networks: builds
-# each network's image with Nix, in a container, writes the Quadlet units
-# where systemd finds them, and starts each pod. Nothing installed refers
+# Installs the Podman pod of haskoin-store for one or more networks: gets
+# each network's image (pulled, or built with Nix in a container), writes
+# the Quadlet units where systemd finds them, and starts each pod. Nothing installed refers
 # to this checkout, which can be deleted afterwards. Run again, from the
 # same checkout or a newer one, it is the upgrade (docs/installing.md,
 # "Upgrading").
 #
-#   containers/pod/install [--system] [--replace-old-database] [--no-cache] [--host-nix]
-#                          [--nix-option NAME VALUE]... NETWORK...
+#   containers/pod/install [--system] [--replace-old-database] [--build] [--no-cache]
+#                          [--host-nix] [--nix-option NAME VALUE]... NETWORK...
 #   containers/pod/install [--system] [--replace-old-database] [--packaged] --image FILE NETWORK
 #   containers/pod/install [--system [--packaged [--no-boot]]] [--replace-old-database] --units DIR NETWORK...
 #
@@ -51,10 +51,10 @@
 #   --host-nix        build with the Nix of this machine, in its store,
 #                     rather than in a container of Nix; the images are
 #                     the same. With --system, Nix runs as root, and no
-#                     user need run sudo. A user
-#                     whom the machine's Nix does not trust cannot add the
-#                     binary cache: unless an administrator added it, what
-#                     cache.nixos.org lacks is compiled (docs/nixos.md)
+#                     user need run sudo. A user whom the machine's Nix
+#                     does not trust cannot add the binary cache: unless an
+#                     administrator added it, what cache.nixos.org lacks is
+#                     compiled (docs/nixos.md)
 #   --nix-option NAME VALUE
 #                     a setting of Nix for the build (nix.conf), such as
 #                     max-jobs 1 or cores 4 on a small machine, or
@@ -118,22 +118,22 @@
 #   1. --system: makes the system user haskoin-store, a system account
 #      with no login and no home, as whom the programs of the containers
 #      run; no sub-ids, no lingering: the pods are the machine's units.
-#   2. On x86_64, pulls the image of every network from ghcr.io, by the
-#      digest that containers/pod/images gives for this release
-#      (scripts/publish-images published them, from this commit): no Nix
-#      and no build. A checkout with changes since, another processor, or
-#      --build, --no-cache, --host-nix or --nix-option builds them instead:
-#      builds the image of every network with Nix, from a copy of this
-#      checkout's files (those that git tracks), in a rootless container
-#      of the image docker.io/nixos/nix, whose store, /nix, is the Podman
-#      volume haskoin-nix: Nix need not be on the machine. For --system,
-#      the container is the rootless Podman's of the user who ran sudo,
-#      and each image is then loaded into the Podman of root. Nix downloads
-#      the packages of a release from its binary cache, minutes; what the
-#      cache lacks, or everything with --no-cache, it compiles: the store,
-#      its Haskell libraries and the node, 20 to 50 minutes. A build of the
-#      same release takes seconds. The pods run on while it builds. Then each image is
-#      loaded into Podman. If a build or a load fails, it stops there:
+#   2. Gets the image of every network. On x86_64 it pulls it from
+#      ghcr.io, by the digest that containers/pod/images gives for this
+#      release (scripts/publish-images published them, from this commit):
+#      no Nix and no build. A checkout with changes since, another
+#      processor, or --build, --no-cache, --host-nix or --nix-option builds
+#      the images instead, with Nix, from a copy of this checkout's files
+#      (those that git tracks), in a rootless container of the image
+#      docker.io/nixos/nix, whose store, /nix, is the Podman volume
+#      haskoin-nix: Nix need not be on the machine. For --system, the
+#      container is the rootless Podman's of the user who ran sudo. Each
+#      image is then loaded into Podman (for --system, the Podman of root).
+#      Nix downloads the packages of a release from its binary cache,
+#      minutes; what the cache lacks, or everything with --no-cache, it
+#      compiles: the store, its Haskell libraries and the node, 20 to 50
+#      minutes. A build of the same release takes seconds. The pods run on
+#      while it builds. If a pull, a build or a load fails, it stops there:
 #      the images and the units already installed are left as they were.
 #   3. Puts the new images in place of the old, and writes the units of
 #      each network into the unit folder, over those of an earlier
