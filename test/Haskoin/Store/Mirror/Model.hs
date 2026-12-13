@@ -399,7 +399,8 @@ removeN sc roots w0 =
 
 -- | Take a transaction into the mempool. On Bitcoin Core a conflict is
 -- replaced if the node may replace; on Bitcoin Cash Node, or when taken
--- back from a block or from @mempool.dat@, a conflict is refused. Whether it is in the mempool after.
+-- back from a block or from @mempool.dat@, a conflict is refused. Gives the
+-- world after, and whether the transaction is in the mempool.
 acceptN :: Scenario -> Bool -> H -> World -> (World, Bool)
 acceptN sc mayReplace h w0
   | h `elem` w0.node.pool = (w0, True)

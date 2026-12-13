@@ -6,6 +6,10 @@
 -- member, which answers from the fleet tip whatever its store imported
 -- after it ('aheadTest'), and from one state whole whatever moves between
 -- two reads of a request ('everyRouteTest').
+--
+-- The module is also the test bed of the specs of a fleet:
+-- "Haskoin.Store.Fleet.FullSpec" and "Haskoin.Store.MempoolSpec" use what
+-- it exports under "The test bed".
 module Haskoin.Store.Fleet.CacheSpec
   ( spec,
 

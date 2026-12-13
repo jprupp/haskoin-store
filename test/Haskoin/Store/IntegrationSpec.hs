@@ -14,7 +14,7 @@
 -- The unit tests check pieces against models; these check that the pieces
 -- fit: that the store syncs from a real node, that the xpub endpoints find
 -- the payments a wallet following the gap would find and no others, and that
--- two web servers of one store answer alike. Each chain gets one node, one
+-- the web servers of one store answer alike. Each chain gets one node, one
 -- Redis and one store. The store is served more than once: the cache of
 -- xpubs cannot be turned off, so all answer xpubs from it, and all read
 -- the same database and the same pool.
@@ -22,7 +22,7 @@
 -- Every test makes its own xpubs from a fixed seed, sends transactions to
 -- chosen derivation paths, mines them, and checks the answers against a
 -- ledger that it keeps itself: balance, transactions, unspent outputs, used
--- paths and indices. Then it compares the two web servers on every xpub and
+-- paths and indices. Then it compares the cached and the plain web server on every xpub and
 -- Blockchain.info endpoint, with pages, starting points and filters. The cache
 -- is filled in the background, so the comparison is retried for up to 30
 -- seconds before it fails.
@@ -38,9 +38,9 @@
 -- tests reach them there.
 --
 -- No test is skipped: when the services cannot run, the suite fails
--- ("Haskoin.Store.Services"). Data is kept in tmpfs mounts and in a
--- temporary directory under @\/dev\/shm@ (or @$XDG_RUNTIME_DIR@). Set
--- @HASKOIN_TEST_LOG@ to see the log of the store.
+-- ("Haskoin.Store.Services"). Data is kept in a temporary directory under
+-- @\/dev\/shm@ (or @$XDG_RUNTIME_DIR@). Set @HASKOIN_TEST_LOG@ to see the
+-- log of the store.
 module Haskoin.Store.IntegrationSpec
   ( spec,
 
@@ -248,8 +248,8 @@ import Warpy.OpenApi (Trial (..), TrialRequest (..), document, trialRequests, tr
 -- | Each environment, a node, a Redis and a store of its own, is a group at
 -- the top of the module, so that haskell-dev (of jprupp/tools) runs each in
 -- a process of its own, at the same time as the others (@haskell-dev.toml@).
--- Their containers have names and ports of their own, and each process a
--- temporary folder of its own, so nothing is shared between them.
+-- Their services, processes or containers, have names, ports and a temporary
+-- folder of their own, so nothing is shared between them.
 spec :: Spec
 spec = do
   aroundAll (withEnvAt (Just (30 * 24 * 3600)) BitcoinCore) $
@@ -356,8 +356,8 @@ serverSpec kind = do
 -- Environment
 -------------------------------------------------------------------------------
 
--- | A node, a store syncing from it with a Redis cache, and the two web
--- servers of the store.
+-- | A node, a store syncing from it with a Redis cache, and three web
+-- servers of the store: cached, plain and exact.
 data Env = Env
   { kind :: !NodeKind,
     node :: !Node,
@@ -700,7 +700,7 @@ sameAnswers env paths = forM_ paths $ \p -> do
       unless (alike (a, b)) . expectationFailure $
         "GET "
           <> p
-          <> "\nstatus of the two web servers: "
+          <> "\nstatus of the cached and the plain web server: "
           <> show (fst a, fst b)
           <> "\nfirst difference: "
           <> difference "" (snd a) (snd b)
@@ -1821,15 +1821,14 @@ reorgTest env = do
 
 -- | A deep reorganisation of so many blocks: the node leaves its last
 -- blocks for one more of others (@invalidateblock@, then blocks found).
--- The store takes
--- every one back from the node's files, and as soon as it answers the
--- node's best block, its @\/health@ passes, it answers each block of the
--- new chain as on the main chain and those of the old one as off it, and
--- the coinbases of the old ones are gone. Its walk ends a moment later,
--- once its member reported the block: an answer of the node's best block
--- does not wait for it. The move of the fleet
--- tip goes through the blocks on both sides up to 50 of them (@farthest@
--- of "Haskoin.Store.Fleet"), and starts the shared mempool again beyond.
+-- The store takes every one back from the node's files. As soon as it
+-- answers the node's best block, its @\/health@ passes, it answers each
+-- block of the new chain as on the main chain and those of the old one as
+-- off it, and the coinbases of the old ones are gone. Its walk ends a
+-- moment later, once its member reported the block: an answer of the
+-- node's best block does not wait for it. The move of the fleet tip goes
+-- through the blocks on both sides up to 50 of them (@farthest@ of
+-- "Haskoin.Store.Fleet"), and starts the shared mempool again beyond.
 deepReorgTest :: Env -> Int -> IO ()
 deepReorgTest env depth = do
   old <- mine env depth
@@ -2862,8 +2861,8 @@ eventsTest env = do
         hearing "/events" [json (EventWatchXPub x.spec)] key,
         hearing "/events" [json (EventWatch [addrOf y [0, 0]])] addressLog,
         hearing "/events" [json (EventFilterLoad bloom)] filtered,
-        -- chosen in the URL, before the first event: blocks alone, a key
-        -- under a type of addressLog, an addressLog
+        -- chosen in the URL, before the first event: blocks alone, the
+        -- key of an xpub, an address
         hearing "/events?quiet=true" [] quiet,
         hearing ("/events?derive=legacy&xpub=" <> x.text) [] keyFirst,
         hearing ("/events?addresses=" <> T.unpack (at env y [0, 0])) [] addressFirst
@@ -3348,10 +3347,10 @@ wireTest env = do
   seen <- Map.fromList <$> readIORef env.wire.refusals
   fmap (T.take 33) (Map.lookup "DELETE /block/best" seen) `shouldBe` Just "405 Allow: GET, HEAD, OPTIONS Con"
 
--- | The price service of the tests does not answer (@ticker.invalid@):
--- @\/health@ says so of the history once a request needs it (one may
--- have, before this test), and the store stays healthy. The ticker is not asked on a test network, which has no
--- price.
+-- | The price service of the tests does not answer (@ticker.invalid@). The
+-- ticker is not asked on a test network, which has no price. Once a request
+-- needs the history, @\/health@ says that the history check is degraded,
+-- and the store stays healthy.
 pricesTest :: Env -> IO ()
 pricesTest env = do
   let part k = do
