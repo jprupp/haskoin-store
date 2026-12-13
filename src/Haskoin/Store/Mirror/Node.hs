@@ -121,10 +121,8 @@ data NodeTx = NodeTx
 -- from its disk, under its main lock (@GetTransaction@ of
 -- @src\/validation.cpp@). A block announces each of its transactions on
 -- @hashtx@, so the mirror fetches each of them after every block, and a
--- batch of both calls paid a read of the block for each: 17.8 s for a
--- thousand transactions of a block of 4.7 MB, against 0.013 s for this
--- fetch, which asks the bytes of none of them (release build, regtest).
--- @getmempoolentry@ looks in the mempool alone, in both nodes, and
+-- batch of both calls paid a read of the block for each, which this fetch
+-- avoids by asking the bytes of none of them. @getmempoolentry@ looks in the mempool alone, in both nodes, and
 -- answers -5 for the rest, so the bytes are asked only of what the
 -- mempool has. A block that the node connects
 -- between the two batches of a part still costs a read for each of its
@@ -133,14 +131,13 @@ data NodeTx = NodeTx
 -- and never in a block that it is not named (@GetTransaction@ of
 -- @src\/node\/transaction.cpp@).
 --
--- __The bytes alone.__ The verbose answer was read for its @blockhash@
--- alone, which a node with @-txindex@ gives for a transaction of a block;
--- the entry now says that the transaction is in the mempool. One that a
--- block confirms between the two batches, on a node with @-txindex@,
--- comes back as if the fetch had reached the node a moment earlier, when
--- its entry was read (A4 of @docs\/mempool-mirror.md@). The bytes alone
--- cost Bitcoin Core 63 microseconds a call, against 111 for the verbose
--- answer, which it writes out as JSON.
+-- __The bytes alone.__ The entry says that the transaction is in the
+-- mempool, so the answer of @getrawtransaction@ is asked as bytes, without
+-- the verbose form that a node with @-txindex@ fills with the block of a
+-- confirmed transaction. One that a block confirms between the two
+-- batches, on a node with @-txindex@, comes back as if the fetch had
+-- reached the node a moment earlier, when its entry was read (A4 of
+-- @docs\/mempool-mirror.md@).
 --
 -- The time is the node's, so that every store that follows a node, and
 -- every fleet, shows the same time for a transaction of the pool, and
@@ -169,16 +166,9 @@ fetchTxs link ids = concat <$> mapConcurrently (fetchPart link) (parts ids)
 -- | How many connections to the node a fetch is split over, at once
 -- ('fetchTxs'). Both nodes run the calls of one batch one after the
 -- other, on one of their threads of the RPC, so a fetch on one connection
--- kept a single thread of the node busy. Measured on the release build,
--- with regtest nodes of 115,000 transactions fetched a thousand at a
--- time, per 100,000 transactions: on Bitcoin Core 32.1, 8.7 s on one
--- connection, 5.2 on two, 3.8 to 4.2 on four, 3.0 to 3.5 on eight, 4.0
--- on sixteen; on Bitcoin Cash Node 29.2, 3.1, 2.3, 1.2 to 2.1, 1.0 to 1.7
--- and 1.4. Four take most of the gain.
---
--- Eight would take a little more: on a bed of 100,000 transactions eight
--- refilled the pool in 13.5 s against 13.8 s with four. Four never failed,
--- and leave room for another call of the store at the same moment.
+-- keeps a single thread of the node busy. Four connections take most of
+-- the gain of more, and leave room for another call of the store at the
+-- same moment.
 --
 -- Both nodes have 16 threads of the RPC by default (@-rpcthreads@), and
 -- queue up to 64 requests while all are busy (@-rpcworkqueue@), refusing

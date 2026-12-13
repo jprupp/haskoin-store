@@ -115,8 +115,7 @@ decideFiles net logger blocksFolder lc = do
 -- writes it, and the follower moves it up as the node flushes. The watch
 -- walks and keeps the records of the files from it only: a few files on a
 -- main network, whatever the length of the chain. A database without it,
--- one that followed from the genesis block, has every file walked: on the
--- testnet4 of Bitcoin Cash, 335,000 blocks, that was 1.2 GB of the heap.
+-- one that followed from the genesis block, has every file walked.
 -- A folder that was reindexed, replaced or cut, or of another network, is
 -- a t'StartupError' that says to build the store again.
 --

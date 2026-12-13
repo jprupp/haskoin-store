@@ -87,11 +87,10 @@
 -- between its announcement and its fetch is not offered, even while the
 -- fleet tip is behind that block: the pool lacks it until the fleet tip
 -- moves to the block, which confirms it, as it would lack a transaction
--- that the node took and confirmed while the stores were apart. The pool
--- once took such a transaction from the keeper's database, with the
--- store's clock for its time; on Bitcoin Cash Node, which announces every
--- transaction of a block, that put into the pool transactions of a block
--- that the node never had in its mempool.
+-- that the node took and confirmed while the stores were apart. Nothing is
+-- taken from the keeper's database: on Bitcoin Cash Node, which announces
+-- every transaction of a block, that would put into the pool transactions
+-- of a block that the node never had in its mempool.
 --
 -- = Double-spend proofs
 --
@@ -1014,8 +1013,9 @@ carry r st = \case
         _ -> return st
       atomically (writeTQueue r.jobs job)
       carry r st' rest
-    -- with the time at which the node took it, which every store and
-    -- every fleet that follows the node shows alike.
+    -- An add puts the transaction in the pool with the time at which the
+    -- node took it, which every store and every fleet that follows the
+    -- node shows alike.
     --
     -- The adds that follow one another, the answer to a fetch, are
     -- put in one write of the keeper ('memberPut'), as if one after

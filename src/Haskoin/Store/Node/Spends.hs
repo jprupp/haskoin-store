@@ -49,15 +49,9 @@
 --
 -- = The cost
 --
--- Measured on the release build, on a block of 5,000 inputs that each
--- spend an output of another transaction (425 kB), on a loaded machine:
--- the look of the block, its coins given at no cost, took 95 to 128 ms;
--- with this read when the block is taken in, 24 to 29 ms more; in the
--- check of the store's chain, 70 to 170 ms more. The import of the block
--- itself took 140 to 255 ms. The import reads the same unspent coins
--- again, with its own read-ahead into the batch: the two are not shared,
--- since the watch's interface is also fed from block files by the tests,
--- and the second read is a tenth of the take-in of a block at most.
+-- The import of the block reads the same unspent coins again, with its own
+-- read-ahead into the batch: the two are not shared, since the watch's
+-- interface is also fed from block files by the tests.
 module Haskoin.Store.Node.Spends
   ( storeSpends,
   )

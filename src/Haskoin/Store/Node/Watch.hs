@@ -136,7 +136,7 @@
 -- wrote and never connected. The memory and the work of a block do not
 -- grow with the blocks before it. An undo record is looked up by its count
 -- of entries, or, when the store recorded one for the block, by the first
--- 8 bytes of that record's checksum, which each walk reads (@HeldUndo@):
+-- 8 bytes of that record's checksum, which each walk reads:
 -- on a chain of small blocks nearly every record has the same count, and
 -- trying them all for each block made the check of the store's chain
 -- grow with the square of the records of a file.
@@ -217,10 +217,9 @@ module Haskoin.Store.Node.Watch
     -- * The watch
     Watch (..),
     Copies (..),
-    UndoKey (..),
     HeldUndo (..),
+    UndoKey (..),
     Held (..),
-    heldOfCount,
     WatchFailure (..),
     describeWatchFailure,
     startWatch,
@@ -247,7 +246,6 @@ module Haskoin.Store.Node.Watch
 
     -- * Checking a recorded place
     PlaceProblem (..),
-    describePlaceProblem,
     checkBlockAt,
     checkUndoAt,
     checkPlaces,
@@ -404,9 +402,7 @@ data Copies = Copies
     -- | its transactions, the coinbase included
     txCount :: !Int,
     -- | Its places, in the order of the files. A set, built whole at each
-    -- change: a list filtered at each update kept a lazy layer of
-    -- @filter@ for every held block at every update, 11 MB a block for
-    -- 300,000 held blocks, without end.
+    -- change.
     places :: !(Set Place)
   }
   deriving (Eq, Show)
@@ -432,21 +428,18 @@ data Held = Held
   deriving (Eq, Show)
 
 -- | The undo records of one file that the watch holds, found two ways:
--- by their count of entries in the order of the file ('heldOfCount'), and
+-- by their count of entries in the order of the file (@heldOfCount@), and
 -- by the first 8 bytes of their checksum (@heldCopies@).
 --
 -- The second is what keeps the check of the store's chain linear. A block
--- is checked against the records of its count of entries in the order of
--- the file, until one has a checksum that fits its parent, and each try
--- reads the record. On a chain of small blocks most blocks have a coinbase
--- only, so every record of a file has the same count: the testnet4 of
--- Bitcoin Cash holds half a million of them in its first undo file. The
--- records of the blocks below those that a check looks at are never given,
--- and each look read them all again, about 180,000 for each block, 17,000
--- a second: hours for the 2,100 blocks of a check, where the bytes to read
--- take a second. A block whose database recorded its undo record is now
--- found by the checksum of that record, among the copies that the watch
--- holds, with no other read ('locate').
+-- is tried against the records of its count of entries in the order of the
+-- file, until one has a checksum that fits its parent, and each try reads
+-- the record. On a chain of small blocks most blocks have a coinbase only,
+-- so a file holds very many records of the same count, and trying them all
+-- for each block would grow with the square of the records of a file. A
+-- block whose database recorded its undo record is found by the checksum of
+-- that record, among the copies that the watch holds, with no other read
+-- ('locate').
 data HeldUndo = HeldUndo
   { byKey :: !(Map UndoKey Held),
     -- | the offsets of the records of each checksum, by its first 8 bytes
@@ -935,9 +928,7 @@ data RecordedPlaces = RecordedPlaces
 -- once more after the walk, which may have found an earlier copy. The
 -- second answer does not read again what the first one read (@Memo@): a
 -- block at the same place, the coins that the block spends, and whether
--- an undo record at the same place fits. Each was a whole pass over a
--- block of mainnet: about half of the time of a look, measured on blocks
--- of 3,000 transactions.
+-- an undo record at the same place fits.
 locate ::
   WatchFolder ->
   Spends ->

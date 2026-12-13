@@ -22,21 +22,18 @@
 -- not know where the blocks come from. Everything that the rest of the
 -- store reads of this half goes through one plain record, built here and
 -- nowhere else: t'HealthReads', what @\/health@ reports of the link to the
--- node, the follower and the mirror of the mempool ('followHealth'). The
+-- node, the follower and the mirror of the mempool (@followHealth@). The
 -- requests read the chain from their view of the database alone
 -- ("Haskoin.Store.ChainView").
 --
 -- A store without a node to follow is refused at start ('nodeMode'): its
--- start ("Haskoin.Store.Start") finds the user's node, or runs one of its
--- own.
+-- start ("Haskoin.Store.Start") finds the user's node, or stops with an
+-- error.
 module Haskoin.Store.Manager.Node
   ( -- * The parts
     Started (..),
     nodeMode,
     withStoreNode,
-
-    -- * The seams
-    followHealth,
   )
 where
 
@@ -122,7 +119,7 @@ data Started = Started
   { -- | the mirror of the mempool of the node that the store follows
     -- ("Haskoin.Store.Mirror.Run"): 'Nothing' for a store without Redis
     mirror :: !(Maybe Runner),
-    -- | the health of these parts as @\/health@ reads it ('followHealth')
+    -- | the health of these parts as @\/health@ reads it (@followHealth@)
     health :: !HealthReads,
     -- | the store as a member of its fleet ('storeMember')
     member :: !(Maybe Member)

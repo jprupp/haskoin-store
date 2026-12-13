@@ -283,8 +283,7 @@ data Fetched
 -- t'SharedFailed'.
 --
 -- A block that the watch had to look for is the one that the look read and
--- checked (@placeRead@): until December 2026 it was read and decoded here a
--- second time, some 18 ms for a block of 1.4 MB.
+-- checked (@placeRead@): it is not read again.
 fetchBlock :: Shared -> Int -> Maybe BlockFileVal -> BlockHash -> IO Fetched
 fetchBlock self since recorded hash =
   atRecorded >>= \case

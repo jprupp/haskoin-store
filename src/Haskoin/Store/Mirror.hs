@@ -68,7 +68,7 @@
 --   so the machine cannot ask on one: every request is the answer to an
 --   input.
 --
--- * __A reading when the mirror cannot know__ (the type t'Owed'). After a
+-- * __A reading when the mirror cannot know__ (the type @Owed@). After a
 --   subscription, a lost message, a block taken back by the store, or a
 --   loss of the pool, the mirror reads the node's mempool, takes out of
 --   the store what the node lacks, and wants what the store lacks. So it
@@ -77,18 +77,16 @@
 --   (@firstHeard@). The node is the only memory of the mempool: what it
 --   lost in a crash, the store's pool loses too, at the next reading.
 --
--- * __A sweep at each block of Bitcoin Cash Node__ (@sweep@ of t'Owed').
+-- * __A sweep at each block of Bitcoin Cash Node__ (@sweep@ of @Owed@).
 --   That node says nothing of what leaves its mempool, so each block that
 --   the store takes owes a sweep: a reading whose answer only takes out
 --   of the store what the node let go silently. A sweep makes nothing
 --   dirty and holds back no fetch, so the pool is in step with the node
 --   once the move of the tip is done, and the sweep comes after. A whole
---   reading at each block, as before, held back for its length (0.3 to
---   0.6 s at 90,000 transactions, and a second one when the first was
---   made while the node was a block ahead) everything that the node took
---   meanwhile, and held Redis for 0.3 to 0.5 s while it read the pool's
---   ids. A sweep that finds what the machine never heard of cannot say
---   what else is missing, and owes a whole reading.
+--   reading at each block would hold back everything that the node took
+--   meanwhile, and hold Redis while it read the pool's ids. A sweep that
+--   finds what the machine never heard of cannot say what else is missing,
+--   and owes a whole reading.
 --
 -- * __One request of a kind at a time.__ One reading, one fetch. What
 --   comes meanwhile waits in the machine, and goes in
@@ -106,7 +104,7 @@
 --   what the last reading named by being taken in or by the next reading.
 --   None grows past the node's mempool and what it takes meanwhile, which
 --   the node bounds (@maxmempool@); only a fetch has a bound of its own
---   ('defaultBatch'), so that one answer of the node stays small.
+--   (@defaultBatch@), so that one answer of the node stays small.
 --
 -- * __The store may be behind the node.__ The node's mempool and the
 --   store's pool are only comparable at the same tip, and the store takes
@@ -187,7 +185,6 @@ module Haskoin.Store.Mirror
     Config,
     config,
     defaultConfig,
-    defaultBatch,
     chainOf,
 
     -- * The machine
@@ -277,7 +274,7 @@ config c b
   | otherwise = Right Config {chain = c, batch = b}
 
 -- | The configuration of a store: fetches of a thousand ids
--- ('defaultBatch').
+-- (@defaultBatch@).
 defaultConfig :: Chain -> Config
 defaultConfig c = Config {chain = c, batch = defaultBatch}
 
@@ -384,7 +381,7 @@ data Verdict
   | -- | the pool did not take it: it spends what neither the pool nor
     -- the store's view at the tip has, or the store no longer keeps.
     -- Tried again at the next move of the tip, which also owes a reading
-    -- ('atMove')
+    -- (@atMove@)
     NotTaken
   deriving (Eq, Ord, Show)
 
@@ -429,7 +426,7 @@ data Input i t
     -- what it keeps to set against it, because its tip moved while it
     -- read its pool. Nothing is wrong with the node or the
     -- subscription: the reading is made again at the next move of the
-    -- store's tip ('atMove'), which the moving tip brings.
+    -- store's tip (@atMove@), which the moving tip brings.
     Unread !Req
   | -- | what the store's pool did with an 'Add'
     Offered !i !Verdict
@@ -528,7 +525,7 @@ data FirstHeard
 -- | A reading out.
 data Reading i = Reading
   { request :: !Req,
-    -- | a whole reading, or a sweep (@sweep@ of t'Owed')
+    -- | a whole reading, or a sweep (@sweep@ of @Owed@)
     full :: !Bool,
     -- | the first message of the subscription, if it came while this
     -- reading was out
@@ -1065,7 +1062,7 @@ owed :: Mirror i -> Owed
 owed m = m.owed
 
 -- | Whether the next move of the store's tip owes a reading: one is owed
--- for it ('atMove'), or the pool refused an id that is still refused.
+-- for it (@atMove@), or the pool refused an id that is still refused.
 owesAtMove :: Mirror i -> Bool
 owesAtMove m = m.owed.atMove || idCount m.refused > 0
 
@@ -1073,7 +1070,7 @@ owesAtMove m = m.owed.atMove || idCount m.refused > 0
 wholeOut :: Mirror i -> Bool
 wholeOut m = maybe False (.full) m.out
 
--- | Whether the reading out is a sweep (@sweep@ of t'Owed').
+-- | Whether the reading out is a sweep (@sweep@ of @Owed@).
 sweeping :: Mirror i -> Bool
 sweeping m = maybe False (not . (.full)) m.out
 

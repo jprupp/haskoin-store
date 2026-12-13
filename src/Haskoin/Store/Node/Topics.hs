@@ -39,7 +39,7 @@
 -- A node may publish its topics on several addresses, a port each, as the
 -- owner's own configurations do. The store makes one connection to each
 -- address that carries a topic that it hears, for those topics only
--- ('Haskoin.Store.Node.Link.hearNode'). Of an address listed for a topic
+-- ('Haskoin.Store.Node.Link.subscribe'). Of an address listed for a topic
 -- more than once (Bitcoin Core publishes a topic on every address given
 -- for it), the first that the node lists is taken.
 module Haskoin.Store.Node.Topics

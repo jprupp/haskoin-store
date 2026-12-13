@@ -23,7 +23,7 @@
 -- 'Method' of haskoin-core or of this module, so the list is a fact of the
 -- code: 'followMethods' names the methods by their
 -- values, and a test reads the code for the methods that it can call and
--- compares them with these lists and with the README
+-- compares them with this list and with the README
 -- (@Haskoin.Store.Node.RpcSpec@), so that neither can drift.
 --
 -- = Errors
