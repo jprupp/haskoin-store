@@ -12,11 +12,10 @@ Which behaviour is tested by which spec is another question, answered by
 1. While editing, run the specs of the code you change:
    `haskell-dev test WORD`. Seconds, once the build is there.
 2. Before a commit, run the whole suite: `haskell-dev test`, about a
-   minute and a half warm; `haskell-dev test --release`, about one
-   minute.
-3. Before every push, the maintainer runs the gate: the whole suite once
-   on the release build, the build of the documentation, and four checks
-   of seconds each. About three minutes warm.
+   minute and a half warm.
+3. Before every push, the maintainer runs one pass of `haskell-dev test`
+   and `haskell-dev docs` (section 4). The deep suite with Stack, Cabal and
+   every way of installing runs only at the code freeze of a release.
 4. GitHub's CI runs one job: the whole suite on Ubuntu 26.04, with the C
    libraries that Ubuntu packages. Nothing else runs there.
    `ci-local` runs the same job in a virtual machine on your own
@@ -370,10 +369,9 @@ unless `--keep`. The virtual machines run one at a time.
 | `pod-package-vm ubuntu`, `debian`, `fedora` | The pod packages for real, through `containers/pod/setup`: install, reboot, upgrade, removal, a failed upgrade, uninstall ([below](#pod-package-vm-the-pod-packages)) |
 | `pod-package-vm forky`, `sid`, `stonking` | The short test of the pod packages: install, `/health`, uninstall |
 | `pod-package-vm fedora44` | `setup`'s direct way, on a release that no package is built for |
-| `static` | Pending: the place of the test of the static binary |
 | `bench-web`, `bench-import` | Measures, read by a person ([below](#the-benchmarks)) |
 
-`all` runs every test of kind "run" (all but `static` and the
+`all` runs every test of kind "run" (all but the
 benchmarks); `scripts/release-tests list` says how long each takes.
 
 ### Options
@@ -387,9 +385,7 @@ benchmarks); `scripts/release-tests list` says how long each takes.
 - `--cpus N` and `--memory G`: the machine's processors (default 8) and
   memory (default 10 GB; GHC needs several GB for the store at `-O2`).
 - `--max-jobs N`, for the pod tests: the packages that Nix builds at
-  once in the machine (default 2, as the installer). In 8 GB the pod's
-  first build ran out of memory while it compiled both nodes at once:
-  give `--max-jobs 1` there.
+  once in the machine (default 2, as the installer). Give `--max-jobs 1` in a machine of 8 GB.
 
 `nix-services-vm` takes `--keep`, `--cache`, `--cpus` (default 4) and
 `--memory` (default 6 GB); nothing is compiled in its machine.
@@ -475,8 +471,7 @@ hash, URL of the cloud image, URL of its checksums): `fedora`, `ubuntu`
 
 #### The bases follow the distributions
 
-The table must not stay behind: after April 2027, when new versions of
-Fedora and Ubuntu are released, the tests move to them. The check
+The table must not stay behind: when new versions of Fedora and Ubuntu are released, the tests move to them. The check
 `scripts/check-bases`, the hook `before-tag/12-bases-current`, runs first
 among the hooks, in seconds, so that a release stops before any machine
 is run. It asks Ubuntu's `meta-release` for the latest LTS and the latest
