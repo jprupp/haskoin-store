@@ -575,6 +575,15 @@ data Written = Written
   }
   deriving (Eq, Show)
 
+-- | The counter of the pool's writes (@pool:ver@): 0 before the first
+-- write, which is what the writes of the pool read there too
+-- ("Haskoin.Store.Fleet.Pool.Write", @versionOf@), so a keeper that wrote
+-- nothing ahead of a move has written at version 0, and the move is no
+-- race. Not a count that is missing: the counter starts at 0, and its
+-- first write makes it 1.
+poolVersion :: (Monad m) => Keys -> Atomic m Integer
+poolVersion k = fromMaybe 0 <$> getNumber k.ver
+
 -- | Pieces of so many bytes.
 pieces :: Int -> ByteString -> [ByteString]
 pieces n s
@@ -671,7 +680,7 @@ advance k keeper saw target given bsize how path = do
       get k.epoch >>= \case
         Nothing -> set k.epoch keeper.word
         Just _ -> return ()
-      v <- getNumber k.ver >>= maybe (error "The version of the pool is gone after it was raised") return
+      v <- poolVersion k
       setNumber k.published v
       setNumber k.floor v
       set k.tips (num v)
@@ -681,8 +690,8 @@ advance k keeper saw target given bsize how path = do
       emit k "b" target
       return (MovedTo target)
     changed restart written = do
-      ver <- getNumber k.ver
-      if ver /= Just written.version then return Raced else publish written >> moved restart
+      ver <- poolVersion k
+      if ver /= written.version then return Raced else publish written >> moved restart
     -- what the keeper wrote ahead becomes what readers read, and the
     -- floor rises to where the oldest of the last 'readableTips' tips
     -- began: what died below it may go
