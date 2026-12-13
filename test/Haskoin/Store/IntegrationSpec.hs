@@ -9,15 +9,15 @@
 -- Portability : POSIX
 --
 -- Tests of the whole store against regtest chains of Bitcoin Core and Bitcoin
--- Cash Node, with Redis, all in Podman containers.
+-- Cash Node, with Redis, on the services of "Haskoin.Store.Services".
 --
 -- The unit tests check pieces against models; these check that the pieces
 -- fit: that the store syncs from a real node, that the xpub endpoints find
 -- the payments a wallet following the gap would find and no others, and that
 -- two web servers of one store answer alike. Each chain gets one node, one
--- Redis and one store. The store is served twice: the cache of xpubs cannot
--- be turned off, so both answer xpubs from it, and both read the same
--- database and the same pool.
+-- Redis and one store. The store is served more than once: the cache of
+-- xpubs cannot be turned off, so all answer xpubs from it, and all read
+-- the same database and the same pool.
 --
 -- Every test makes its own xpubs from a fixed seed, sends transactions to
 -- chosen derivation paths, mines them, and checks the answers against a
@@ -27,21 +27,19 @@
 -- is filled in the background, so the comparison is retried for up to 30
 -- seconds before it fails.
 --
--- Each environment is a pod of podman-test ("Test.Podman"): Valkey on a Unix
--- socket of its own, and the node with its RPC bridged to a socket and its
--- ZeroMQ publisher on another. The store follows the node through them,
--- with @--redis-url unix:PATH@, the node's RPC on its socket, and its
--- socket of ZeroMQ given ("Haskoin.Store.Integration.Node.followOf"), and reads the node's block files where they
--- are: the node's data directory is in the folder of the pod
--- ("Haskoin.Store.Integration.Node.blocks"). The pod has no network, and
--- environments that run at once never meet. The web servers of the store
--- listen on Unix sockets of their own too ('listening'), and the tests
--- reach them there: no test names an address or a port of the machine.
+-- Each environment is a Valkey on a Unix socket of its own, and a node
+-- with its RPC on a loopback port and its ZeroMQ publisher on a Unix
+-- socket. The store follows the node through them, with @--redis-url
+-- unix:PATH@, the node's RPC, and its socket of ZeroMQ given
+-- ("Haskoin.Store.Integration.Node.followOf"), and reads the node's block
+-- files where they are: the node's data directory is in the folder of the
+-- environment ("Haskoin.Store.Integration.Node.blocks"). The web servers of
+-- the store listen on Unix sockets of their own ('listening'), and the
+-- tests reach them there.
 --
--- The tests are skipped when Podman cannot run containers, or when
--- @PODMAN_TEST_SKIP@ is set. Pods are removed when the tests end, data is
--- kept in tmpfs mounts and in a temporary directory under @\/dev\/shm@ (or
--- @$XDG_RUNTIME_DIR@), and every container has a memory limit. Set
+-- No test is skipped: when the services cannot run, the suite fails
+-- ("Haskoin.Store.Services"). Data is kept in tmpfs mounts and in a
+-- temporary directory under @\/dev\/shm@ (or @$XDG_RUNTIME_DIR@). Set
 -- @HASKOIN_TEST_LOG@ to see the log of the store.
 module Haskoin.Store.IntegrationSpec
   ( spec,
@@ -259,9 +257,7 @@ spec = do
     describe "Regtest Bitcoin Core with blocks of a month ago" $
       it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
   -- Bitcoin Core in two environments, so that its examples run in two
-  -- processes: the examples of one environment take 20 s, and the
-  -- start of an environment 10 s; Bitcoin Cash Node, with a third of
-  -- the examples, in one
+  -- processes; Bitcoin Cash Node, with a third of the examples, in one
   aroundAll (withEnv BitcoinCore) $
     describe "Regtest Bitcoin Core" (chainSpec BitcoinCore)
   aroundAll (withEnv BitcoinCore) $
@@ -380,15 +376,12 @@ data Env = Env
     miner :: !Text,
     -- | connection to Redis, to look at the keys
     redis :: !Redis.Connection,
-    -- | configuration of a store like this one with its database in a
-    -- directory, to start another one
-    configIn :: FilePath -> StoreConfig,
     -- | the same for a store that is a member of a fleet
     memberIn :: FilePath -> StoreConfig,
     -- | the last lines of the log of the store ('withTestLog')
     logTail :: IO [String],
-    -- | the comparison of the router of the web servers and the routes of
-    -- warpy ("Haskoin.Store.Wire")
+    -- | the refusals of the web servers, recorded and compared with
+    -- @test\/data\/wire@ ("Haskoin.Store.Wire")
     wire :: !Wire
   }
 
@@ -409,7 +402,6 @@ withEnvAt ago kind go = do
   -- ("Haskoin.Store.Services"): tests that run at once each have their own
   withValkey $ \valkey -> withNode kind [] $ \node -> do
     let redisURL = valkey.url
-    writeOldKeys redisURL
     waitRpc node
     -- before the wallet is made: a wallet does not look at blocks older
     -- than itself
@@ -449,7 +441,6 @@ withEnvAt ago kind go = do
                           exact = exactServer,
                           miner = miner,
                           redis = conn,
-                          configIn = \d -> storeConfig net logger d redisURL node,
                           memberIn = \d -> storeConfig net logger d redisURL node,
                           logTail,
                           wire
@@ -544,8 +535,8 @@ storeConfig net logger dir redisURL node =
     { follow = Just (followOf node)
     }
 
--- | What 'storeConfig' and 'peerConfig' share: a store with neither a node
--- nor a peer.
+-- | What a store's configuration has in common in every test: a store with
+-- no node to follow.
 baseConfig :: Network -> Logger -> FilePath -> String -> StoreConfig
 baseConfig net logger dir redisURL =
   StoreConfig
@@ -2000,24 +1991,6 @@ isCached env x = (== Right True) <$> Redis.runRedis env.redis (Redis.exists (cac
 -- | Run Redis commands of a test.
 redisRun :: Env -> Redis.Redis (Either Redis.Reply a) -> IO a
 redisRun env f = Redis.runRedis env.redis f >>= either (fail . show) return
-
--- | Keys of the cache of older versions of the store, which the new cache
--- must not touch.
-oldKeys :: [(C8.ByteString, C8.ByteString)]
-oldKeys =
-  [ ("head", "old head"),
-    ("lock", "old lock"),
-    ("mempool", "old mempool"),
-    ("b\x01xpub", "old balances"),
-    ("t\x01xpub", "old transactions"),
-    ("a\x02address", "old address")
-  ]
-
-writeOldKeys :: String -> IO ()
-writeOldKeys url = do
-  conn <- Redis.checkedConnect (either error id (redisConnectInfo url))
-  void . Redis.runRedis conn $ mapM_ (uncurry Redis.set) oldKeys
-  Redis.disconnect conn
 
 -- | The page of the reference (Swagger UI, at @\/@) sends the example or
 -- the default of each parameter when a reader presses "Try it out" and

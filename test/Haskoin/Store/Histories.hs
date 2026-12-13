@@ -18,7 +18,6 @@ module Haskoin.Store.Histories
     -- * Blocks
     run,
     startChain,
-    startChainAs,
     mine,
     importWritten,
     revert,
@@ -111,10 +110,9 @@ importWritten net db block node = do
           Left (_ :: SomeException) -> writeRecords w block Nothing
       runAs net db (\wr -> void (importBlockAt wr block node places))
 
--- | Open a database as a store of database version 22 did: without merge
--- operators, without the column family that is there since version 23 to
--- keep such a store out, and without those of the tokens, since version
--- 24. It is how the tests make a database that such a store left, and how
+-- | Open a database as an older store did: without merge operators, without
+-- the column family that keeps such a store out, and without those of the
+-- tokens. It is how the tests make a database that such a store left, and how
 -- they try what such a store would do to a newer one.
 openOlder :: Network -> FilePath -> (DatabaseReader -> IO a) -> IO a
 openOlder net dir =
@@ -145,8 +143,7 @@ startChainAs net db = runAs net db initBest >>= either (fail . show) return
 -- | 'run' with the rules of the chain run as on another network: the
 -- blocks are those of the network of the database, and the scripts are
 -- read as on the other. With Bitcoin Cash without its CashAddr prefix, an
--- output that holds tokens has no address and no tokens, as in a store of
--- database version 23, which read scripts with haskoin-core 2.0.
+-- output that holds tokens has no address and no tokens.
 runAs :: Network -> DatabaseReader -> (Writer -> IO a) -> IO (Either ImportException a)
 runAs net db = try . fmap fst . runWriterReport net (db :: DatabaseReader) {net = net} quiet
   where
