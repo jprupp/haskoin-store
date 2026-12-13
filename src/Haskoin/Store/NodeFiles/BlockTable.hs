@@ -12,6 +12,8 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
+-- Ported from haskoin-indexer (MIT licence), (c) Haskoin Developers.
+--
 -- The block records of many block files in a few arrays, and the rows of
 -- such a table grouped by a number: the storage under the map of the chain
 -- ("Haskoin.Store.NodeFiles.ChainMap").
@@ -21,9 +23,9 @@
 -- A mainnet node has a million blocks, and the map of the chain holds
 -- what the walks of "Haskoin.Store.NodeFiles" found for each of them:
 -- a place, a header and a count of transactions. As a list of
--- t'BlockRecord', each block is several values on the heap, about 200
--- bytes that the garbage collector copies at each major collection, so the
--- program needs twice that or more.
+-- t'BlockRecord', each block is several values on the heap that the
+-- garbage collector copies at each major collection, so the program needs
+-- twice that memory or more.
 --
 -- = The design
 --
@@ -31,8 +33,8 @@
 -- for the place (file, offset, size), one for the count of transactions,
 -- the 80 bytes of each header one after the other in one string, and the
 -- hash of each header in another. A block is a /row/, a number from 0.
--- The table takes 144 bytes a row, in seven objects that the collector
--- never copies, whatever the count of blocks. A t'BlockRecord' is built
+-- The table is six objects that the collector never copies, whatever
+-- the count of blocks. A t'BlockRecord' is built
 -- again from its row when someone asks for it ('recordAt').
 --
 -- The hash of each header is computed once, when the table is made from
@@ -49,12 +51,6 @@
 --
 -- Everything here is pure. Every accessor takes any row: a row out of the
 -- table gives 'Nothing', or an empty slice for the bytes.
---
--- = Credit
---
--- Ported from the module @Haskoin.Indexer.Node.BlockTable@ of
--- haskoin-indexer (MIT, Haskoin Developers), with the hashes in the table
--- and decoded headers in the records.
 module Haskoin.Store.NodeFiles.BlockTable
   ( -- * The table
     BlockTable,
