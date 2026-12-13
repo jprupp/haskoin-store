@@ -197,15 +197,13 @@ The limit is a count, not a size, so a few very large wallets take more.
 When Redis is at its `maxmemory`, the write of an entry fails and the store
 goes on: the request is answered, and nothing is cached.
 
-## What is not done
+## What it does not do
 
-- **Nothing stops many stores from making the same entry at once.** There is
-  no lock, lease or queue. When a block comes and a popular wallet is
-  asked for on every store, each store that misses makes the entry and
-  offers it. They make the same bytes, and the cache takes the first and
-  leaves it, so the result is right; the work is done more than once. The price is some work of the database and Redis, and
-  it is the choice that keeps the design this small.
-- **No store waits for another**, and none is told that another has the job.
+- **Many stores may make the same entry at once.** There is no lock, lease
+  or queue. When a block comes and a popular wallet is asked for on every
+  store, each store that misses makes the entry and offers it. They make the
+  same bytes, and the cache keeps the first, so the result is right and only
+  the work is repeated.
 - **No pre-building.** A key is made when it is asked for, and not before.
 
 ## Measuring it
