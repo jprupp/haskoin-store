@@ -1,56 +1,42 @@
 # A fleet on Ubuntu 26.04
 
-How to install several stores of one network that answer as one service
-behind a load balancer, on servers of Ubuntu 26.04, in two ways:
+For an operator who wants several stores of one network to answer as one service behind a load balancer, on servers
+of Ubuntu 26.04. Two ways:
 
-1. **[Each store with its own node](#1-each-store-with-its-own-node)**, on
-   a machine of its own, all of them sharing one Valkey.
-2. **[Several stores sharing one node](#2-several-stores-sharing-one-node)**
-   and its block files, over NFS: the chain is downloaded, checked and
-   kept once.
+1. **[Each store with its own node](#1-each-store-with-its-own-node)**, on a machine of its own, all sharing one
+   Valkey.
+2. **[Several stores sharing one node](#2-several-stores-sharing-one-node)** and its block files, over NFS: the
+   chain is downloaded, checked and kept once.
 
-The toy of [examples/fleet-pod](../examples/fleet-pod/README.md) shows
-the same on one machine, in one pod. The design of a fleet is in
-[one-fleet.md](one-fleet.md).
+The toy of [examples/fleet-pod](../examples/fleet-pod/README.md) shows the same on one machine, in one pod. The
+design of a fleet is in [one-fleet.md](one-fleet.md).
 
 ## In short
 
-- Every store of a fleet is given the same Valkey (`REDIS_URL`). That is
-  all that makes them a fleet.
-- A store needs three things of its node: its RPC, its ZeroMQ messages
-  and its block files. On the node's machine it finds them by itself. On
-  another machine it is told where they are: `NODE_RPC` with a user and
-  a password, ZeroMQ on an address of the node that it reaches, and the
-  node's `blocks` folder mounted read only over NFS (`NODE_BLOCKS`).
-- RPC, ZeroMQ, Valkey and NFS are not encrypted here: they go over a
-  private network or a tunnel, open only to the machines that need them.
-- **Checked** by `scripts/release-tests fleet-vm` ([How it is
-  checked](#how-it-is-checked)): case 2, in two virtual machines of Ubuntu 26.04.
+- Every store of a fleet is given the same Valkey (`REDIS_URL`). That is all that makes them a fleet.
+- A store needs three things of its node: its RPC, its ZeroMQ messages and its block files. On the node's machine
+  it finds them by itself. On another machine it is told: `NODE_RPC` with a user and a password, ZeroMQ on an
+  address of the node that it reaches, and the node's `blocks` folder mounted read only over NFS (`NODE_BLOCKS`).
+- RPC, ZeroMQ, Valkey and NFS are not encrypted here: they go over a private network or a tunnel, open only to the
+  machines that need them.
+- `scripts/release-tests fleet-vm` runs case 2 in two virtual machines ([How it is checked](#how-it-is-checked)).
 
 ## Words used here
 
-- **fleet**: stores of one network that share one Valkey (or Redis), and
-  so agree on the block that they answer from and on the mempool
-  ([Configuration, "Redis: the fleet"](configuration.md#redis-the-fleet)).
-- **node**: Bitcoin Core (or Bitcoin Cash Node), which downloads and
-  checks the chain. A store follows one node.
-- **RPC**: the node's JSON-RPC, requests over plain HTTP, by which the
-  store asks the node for its chain and its mempool, and sends
+- **fleet**: stores of one network that share one Valkey (or Redis), and so agree on the block that they answer
+  from and on the mempool ([Configuration, "Redis: the fleet"](configuration.md#redis-the-fleet)).
+- **node**: Bitcoin Core (or Bitcoin Cash Node), which downloads and checks the chain. A store follows one node.
+- **RPC**: the node's JSON-RPC over plain HTTP, by which the store asks for the chain and the mempool and sends
   transactions.
-- **ZeroMQ**: the messages that the node publishes when it takes a block
-  or a transaction, on a TCP port; the store subscribes to them.
-- **NFS**: the Network File System of Linux, a folder of one machine (the
-  server) mounted on others (the clients) as if it were theirs.
-  **Exported** is what the server offers, **mounted** what a client
-  attaches.
-- **load balancer**: the server in front of the stores that sends each
-  request to one of them: nginx below.
+- **ZeroMQ**: the messages that the node publishes on a TCP port when it takes a block or a transaction.
+- **NFS**: a folder of one machine (the server) mounted on others (the clients) as if it were theirs. **Exported**
+  is what the server offers, **mounted** what a client attaches.
+- **load balancer**: the server in front of the stores that sends each request to one of them: nginx below.
 
 ## The machines
 
-The addresses are those of the examples, `192.0.2.0/24`: put yours in
-their place. They are the addresses of a private network between the
-machines, never addresses on the internet.
+The addresses are those of the examples, `192.0.2.0/24`: put yours in their place. They are the addresses of a
+private network between the machines, never addresses on the internet.
 
 | Machine | Address | Runs |
 | --- | --- | --- |
@@ -72,38 +58,27 @@ What is open, and to whom (TCP; the ports of Bitcoin on its main network):
 
 ### Security, in plain words
 
-- **The RPC is plain HTTP, and its password is sent with every
-  request.** Whoever reads it on the network can call the node as the
-  store does. The node below lets the store's user call only the
-  methods that the store needs (`rpcwhitelist`, [README, "The node's
-  RPC methods"](../README.md#the-nodes-rpc-methods)); among them is
-  `sendrawtransaction`, so the password still sends transactions. Any
-  other user of the RPC can do anything to the node.
-- **ZeroMQ has no password at all**, and **Valkey's password, like the
-  RPC's, crosses the network in clear**; whoever writes to Valkey can
-  make every store answer wrongly.
-- **NFS, as set up here, trusts the address of the client**: it checks
-  no user, and serves the node's files to the stores' addresses only,
-  read only.
+- **The RPC is plain HTTP, and its password is sent with every request.** Whoever reads it on the network can call
+  the node as the store does. The node below lets the store's user call only the methods that the store needs
+  (`rpcwhitelist`, [README, "The node's RPC methods"](../README.md#the-nodes-rpc-methods)); among them is
+  `sendrawtransaction`, so the password still sends transactions.
+- **ZeroMQ has no password**, and **Valkey's password, like the RPC's, crosses the network in clear**; whoever
+  writes to Valkey can make every store answer wrongly.
+- **NFS, as set up here, trusts the address of the client**: it checks no user, and serves the node's files to the
+  stores' addresses only, read only.
 
-So these four go over a network that only your machines are on: a
-private network of your provider, a VLAN, or a tunnel such as WireGuard
-(in Ubuntu's kernel; `wireguard-tools` in its archive) when the machines
-are apart. Each port is opened, by the firewall, to the addresses of the
-table and to no other. Only the node's peer port and the balancer face
-the internet.
+So these four go over a network that only your machines are on: a private network of your provider, a VLAN, or a
+tunnel such as WireGuard (`wireguard-tools` in Ubuntu's archive) when the machines are apart. The firewall opens
+each port to the addresses of the table and to no other. Only the node's peer port and the balancer face the
+internet.
 
 ## The stores
 
-Each machine of a store gets the store from Nix, `haskoin-store-static`, one
-file with no libraries to match
-([nix.md, "The static build"](nix.md#the-static-build)), linked as
-`/usr/bin/haskoin-store`, and the files of
-[examples/fleet-units](../examples/fleet-units): the unit
-`haskoin-store@NET`, run by the user `bitcoin`, which reads the store's
-settings in `/etc/haskoin-store/NET/store.env`; its data is in
-`/var/lib/haskoin/NET/`. The two other files, `sysusers.d` and
-`tmpfiles.d`, make the user and the folders:
+Each machine of a store gets the store from Nix, `haskoin-store-static`, one file with no libraries to match
+([nix.md, "The static build"](nix.md#the-static-build)), linked as `/usr/bin/haskoin-store`, and the files of
+[examples/fleet-units](../examples/fleet-units): the unit `haskoin-store@NET`, run by the user `bitcoin`, which
+reads the store's settings in `/etc/haskoin-store/NET/store.env`; its data is in `/var/lib/haskoin/NET/`. The two
+other files, `sysusers.d` and `tmpfiles.d`, make the user and the folders:
 
 ```sh
 sudo install -D -m 0644 examples/fleet-units/haskoin-store.sysusers /usr/lib/sysusers.d/haskoin-store.conf
@@ -113,14 +88,12 @@ sudo systemd-sysusers haskoin-store.conf
 sudo systemd-tmpfiles --create haskoin-store.conf
 ```
 
-The node's machine needs Bitcoin Core, which you procure yourself: we
-build no package of it. Ubuntu 26.04 has none of its own, so take the
-project's release from bitcoincore.org, checked against its SHA-256 and
-signatures as [installing.md](installing.md) does ("5. The node", on the host), with
-`bitcoind` and `bitcoin-cli` in `/usr/bin`. The node is yours; the same
-folder of examples has a unit for it, `bitcoin.service`, and the folder
-of its data, `/var/lib/bitcoin` (the user `bitcoin` is the store's), and
-the guide puts the settings in `/etc/bitcoin/bitcoin.conf` below:
+The node's machine needs Bitcoin Core, which you procure yourself: we build no package of it. Ubuntu 26.04 has none
+of its own, so take the project's release from bitcoincore.org, checked against its SHA-256 and signatures as
+[installing.md](installing.md) does ("5. The node", on the host), with `bitcoind` and `bitcoin-cli` in `/usr/bin`.
+The node is yours; the same folder of examples has a unit for it, `bitcoin.service`, and the folder of its data,
+`/var/lib/bitcoin` (the user `bitcoin` is the store's), and the guide puts the settings in
+`/etc/bitcoin/bitcoin.conf` below:
 
 ```sh
 sudo install -D -m 0644 examples/fleet-units/bitcoin.tmpfiles /usr/lib/tmpfiles.d/bitcoin.conf
@@ -129,22 +102,17 @@ sudo systemd-tmpfiles --create bitcoin.conf
 sudo install -d /etc/bitcoin
 ```
 
-A machine of a store alone runs no node.
-
-Below, the network is Bitcoin, `btc`. For a test network, put the option
-of the network first in the node's configuration (installing.md, "On the
-host", step 5).
+A machine of a store alone runs no node. Below, the network is Bitcoin, `btc`. For a test network, put the option of the network first in the node's
+configuration (installing.md, "On the host", step 5).
 
 ## 1. Each store with its own node
 
-Each machine of a store gets the node and the store as above, as one
-machine alone would. Only the Valkey is shared:
+Each machine of a store gets the node and the store as above, as one machine alone would. Only the Valkey is
+shared:
 
-**On the machine of the Valkey** (`node` in the table, or one of its
-own), Valkey listens on its private address too, with a password, never
-evicts the store's keys and keeps nothing on disk ([Configuration, "Redis: the
-fleet"](configuration.md#redis-the-fleet) says why, and how much memory to
-give it):
+**On the machine of the Valkey** (`node` in the table, or one of its own), Valkey listens on its private address
+too, with a password, never evicts the store's keys and keeps nothing on disk ([Configuration, "Redis: the
+fleet"](configuration.md#redis-the-fleet) says why, and how much memory to give it):
 
 <!-- fleet-vm: node -->
 ```sh
@@ -161,9 +129,8 @@ EOF
 sudo systemctl restart valkey-server
 ```
 
-The password is in `/etc/haskoin-store/valkey.secret`, readable by root
-alone. Copy that file to the same place on each machine of a store
-(with `scp`, through a root shell).
+The password is in `/etc/haskoin-store/valkey.secret`, readable by root alone. Copy that file to the same place on
+each machine of a store (with `scp`, through a root shell).
 
 **On each machine of a store**, the store is given that Valkey:
 
@@ -174,28 +141,22 @@ printf 'REDIS_URL=redis://:%s@192.0.2.10:6379\n' "$(sudo cat /etc/haskoin-store/
 sudo chmod 600 /etc/haskoin-store/btc/store.env
 ```
 
-On the machine of the Valkey, a store of its own reaches it at
-`redis://:PASSWORD@127.0.0.1:6379` the same way. Then the balancer
-([below](#the-balancer)), and the fleet is done.
+On the machine of the Valkey, a store of its own reaches it at `redis://:PASSWORD@127.0.0.1:6379` the same way.
+Then the balancer ([below](#the-balancer)), and the fleet is done.
 
 ## 2. Several stores sharing one node
 
-One machine runs the node; the stores of the others read its block files
-over NFS and talk to it over the network. A store may run on the node's
-machine too, as the README installs it: it finds the node by itself.
+One machine runs the node; the stores of the others read its block files over NFS and talk to it over the network.
+A store may run on the node's machine too, as the README installs it: it finds the node by itself.
 
-### Why NFS 4.2
-
-NFS is in Ubuntu's archive (`nfs-kernel-server`, `nfs-common`) and in its kernel, and version 4.2 needs one TCP port,
-2049, for everything. Its read-only export and its mapping of every client to one user (`all_squash`) give the stores
-exactly what they need: read the node's files, write nothing.
+NFS 4.2 (`nfs-kernel-server`, `nfs-common`, in Ubuntu's archive) needs one TCP port, 2049. Its read-only export and
+its mapping of every client to one user (`all_squash`) let the stores read the node's files and write nothing.
 
 ### On the node's machine
 
-**The node** listens for the RPC and publishes ZeroMQ on its private
-address as well as on its loopback, lets the stores' user of the RPC
-call the store's methods alone, and keeps the cookie for the store and
-`bitcoin-cli` of its own machine:
+**The node** listens for the RPC and publishes ZeroMQ on its private address as well as on its loopback, lets the
+stores' user of the RPC call the store's methods alone, and keeps the cookie for the store and `bitcoin-cli` of its
+own machine:
 
 <!-- fleet-vm: node -->
 ```sh
@@ -225,27 +186,19 @@ EOF
 sudo systemctl restart bitcoin.service
 ```
 
-- **ZeroMQ on the private address, not on `0.0.0.0`.** The store
-  connects to the address that the node names, and takes one on every
-  interface for its own loopback ([README, "The
-  node"](../README.md#the-node)): a store of another machine would never
-  hear the node. A store on the node's machine reaches the private
-  address too.
-- **`rpcwhitelist`** is the line of the README for Bitcoin Core; it
-  cannot be split. With `rpcwhitelistdefault=0`, the cookie of the
-  node's own machine may still call everything.
-- **The password** is in `/etc/haskoin-store/node-rpc.secret`, readable
-  by root alone: copy it, as the Valkey's, to each machine of a store.
-  The node keeps only its hash (`rpcauth`).
+- **ZeroMQ on the private address, not on `0.0.0.0`.** The store connects to the address that the node names, and
+  takes one on every interface for its own loopback ([README, "The node"](../README.md#the-node)): a store of
+  another machine would never hear the node. A store on the node's machine reaches the private address too.
+- **`rpcwhitelist`** is the line of the README for Bitcoin Core; it cannot be split. With `rpcwhitelistdefault=0`,
+  the cookie of the node's own machine may still call everything.
+- **The password** is in `/etc/haskoin-store/node-rpc.secret`, readable by root alone: copy it, as the Valkey's, to
+  each machine of a store. The node keeps only its hash (`rpcauth`).
 
-**Valkey** as in case 1, [above](#1-each-store-with-its-own-node), on
-this machine.
+**Valkey** as in case 1, [above](#1-each-store-with-its-own-node), on this machine.
 
-**The NFS export.** The node's `blocks` folder, read only, to the
-stores' addresses alone, every client user mapped to the user of the
-node, `bitcoin`, which alone may read the files (Bitcoin Core makes them
-readable by their owner only). Version 4.2 alone, which needs no other
-port:
+**The NFS export.** The node's `blocks` folder, read only, to the stores' addresses alone, every client user mapped
+to the user of the node, `bitcoin`, which alone may read the files (Bitcoin Core makes them readable by their owner
+only). Version 4.2 alone, which needs no other port:
 
 <!-- fleet-vm: node -->
 ```sh
@@ -261,19 +214,15 @@ sudo systemctl restart nfs-server
 sudo exportfs -v
 ```
 
-The folder must exist, so the node must have started once. Each store's
-address is named with its options; a range (`192.0.2.0/24(...)`) is
-shorter, and lets any machine of the range read the chain.
+The folder must exist, so the node must have started once. Each store's address is named with its options; a range
+(`192.0.2.0/24(...)`) is shorter, and lets any machine of the range read the chain.
 
-Every user of a store's machine is the node's user to this export: any
-of them may read the node's `blocks` folder through the mount, its block
-index included, and none may write. The chain is public, but a store's
-machine is better kept to the store.
+Every user of a store's machine is the node's user to this export: any of them may read the node's `blocks`
+folder, block index included, and none may write. Keep the store's machine to the store.
 
 ### On each machine of a store
 
-The store's machine runs no node. It mounts the node's `blocks`
-folder, read only:
+The store's machine runs no node. It mounts the node's `blocks` folder, read only:
 
 <!-- fleet-vm: store -->
 ```sh
@@ -286,9 +235,8 @@ sudo mount /srv/haskoin/btc-blocks
 ls /srv/haskoin/btc-blocks
 ```
 
-The store is told where the node and its files are, with the password
-copied from the node's machine. The unit waits for the mount, so that
-the store never starts on an empty folder:
+The store is told where the node and its files are, with the password copied from the node's machine. The unit
+waits for the mount, so that the store never starts on an empty folder:
 
 <!-- fleet-vm: store -->
 ```sh
@@ -302,27 +250,24 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now haskoin-store@btc
 ```
 
-The store reads the node's files where they are: it never writes there,
-and keeps no copy. Its database records the folder at its first start,
-and a later start on another folder is refused.
+The store reads the node's files where they are: it never writes there, and keeps no copy. Its database records the
+folder at its first start, and a later start on another folder is refused.
 
 ### What a store of another machine sees
 
 The store of the other machine answers at a new block as fast as the store of the node's own machine, and takes the
 next block after a restart of the node. Keep the default mount options (`hard`, attributes cached for 3 to 60
-seconds, checked again at each open) and add none of `nocto`, `actimeo`, `acregmin`, `acdirmin` or `lookupcache`: with
-a longer cache the store stops at the first block that its cached view of a file does not hold ("The node's files do
-not hold block ... yet", `/health` failing) until the cache runs out. With `hard`, a read of the mount waits for a lost
-NFS server to come back instead of failing.
+seconds, checked again at each open) and add none of `nocto`, `actimeo`, `acregmin`, `acdirmin` or `lookupcache`:
+with a longer cache the store stops at the first block that its cached view of a file does not hold ("The node's
+files do not hold block ... yet", `/health` failing) until the cache runs out. With `hard`, a read of the mount
+waits for a lost NFS server to come back instead of failing.
 
 ## The balancer
 
-nginx from Ubuntu's archive, on a machine of its own, sends each request
-to one of the stores. It is set up as in the toy, whose README says why
-each line is there ([examples/fleet-pod, "The
-choices"](../examples/fleet-pod/README.md#the-choices)): round robin, a
-store that refuses or fails passed over, the stream of events and the
-WebSocket passed through and kept open:
+nginx from Ubuntu's archive, on a machine of its own, sends each request to one of the stores. It is set up as in
+the toy, whose README says why each line is there ([examples/fleet-pod, "The
+choices"](../examples/fleet-pod/README.md#the-choices)): round robin, a store that refuses or fails passed over,
+the stream of events and the WebSocket passed through and kept open:
 
 <!-- fleet-vm: node -->
 ```sh
@@ -365,24 +310,20 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-Each store listens on every address of its machine, at port 3000
-(`HOST`, `PORT` in `store.env`): its firewall lets the balancer alone
-reach it. On the internet, nginx serves HTTPS (`listen 443 ssl`, with a
-certificate, for example from Let's Encrypt with Ubuntu's `certbot`),
-and limits each client (`limit_req`, `limit_conn`): the store does not
-tell clients apart ([Monitoring, "Overload"](monitoring.md#overload)).
-Open-source nginx does not ask `/health` on a timer; it learns from the
-answers, which is enough because a store answers 503 where it must not
-answer for the fleet (the toy's README, "A store that is unhealthy or
-stopped"). A balancer that checks `/health` (HAProxy, a cloud's) sends
-nothing to a store before it is ready.
+Each store listens on every address of its machine, at port 3000 (`HOST`, `PORT` in `store.env`): its firewall lets
+the balancer alone reach it. On the internet, nginx serves HTTPS (`listen 443 ssl`, with a certificate, for example
+from Let's Encrypt with Ubuntu's `certbot`), and limits each client (`limit_req`, `limit_conn`): the store does not
+tell clients apart ([Monitoring, "Overload"](monitoring.md#overload)). Open-source nginx does not ask `/health` on
+a timer; it learns from the answers, which is enough because a store answers 503 where it must not answer for the
+fleet (the toy's README, "A store that is unhealthy or stopped"). A balancer that checks `/health` (HAProxy, a
+cloud's) sends nothing to a store before it is ready.
 
 ## How it is checked
 
-`scripts/release-tests fleet-vm` ([testing.md](testing.md#fleet-vm-one-node-shared-by-two-machines)) types every block
-of this guide marked for it (the HTML comments `fleet-vm: node`, `store`, `both`) in two fresh virtual machines of
-Ubuntu 26.04, on regtest: `node` (192.0.2.10) runs Bitcoin Core, Valkey, the NFS server, nginx and a store; `store`
-(192.0.2.21) runs a store alone, which reaches the node only over a private link. It checks that both stores are
-healthy at the node's height with one keeper between them, that nginx serves every request with either store stopped,
-and that both take new blocks, through a new block file and after a restart of the node. Case 1 is the README's install
-on each machine with the Valkey block above; it is not run as such.
+`scripts/release-tests fleet-vm` ([testing.md](testing.md#fleet-vm-one-node-shared-by-two-machines)) types every
+block of this guide marked for it (the HTML comments `fleet-vm: node`, `store`, `both`) in two fresh virtual
+machines of Ubuntu 26.04, on regtest: `node` (192.0.2.10) runs Bitcoin Core, Valkey, the NFS server, nginx and a
+store; `store` (192.0.2.21) runs a store alone. It checks that both stores are healthy at the node's height with
+one keeper between them, that nginx serves every request with either store stopped, and that both take new blocks,
+through a new block file and after a restart of the node. Case 1 is the README's install on each machine with the
+Valkey block above; it is not run as such.
