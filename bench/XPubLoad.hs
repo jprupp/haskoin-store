@@ -86,7 +86,6 @@ module XPubLoad
     Wallet (..),
     walletOf,
     mix64,
-    blocksOf,
     perBlock,
     blocksOfBy,
     chunksOf,

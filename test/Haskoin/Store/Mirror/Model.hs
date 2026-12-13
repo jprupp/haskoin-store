@@ -83,9 +83,6 @@
 module Haskoin.Store.Mirror.Model
   ( Scenario (..),
     Act (..),
-    Disturbance (..),
-    H,
-    Coin,
     Result (..),
     explore,
     wander,
@@ -93,7 +90,6 @@ module Haskoin.Store.Mirror.Model
     scenarios,
     longer,
     apart,
-    Traffic (..),
     unceasing,
   )
 where

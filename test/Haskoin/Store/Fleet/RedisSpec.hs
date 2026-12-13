@@ -1,14 +1,7 @@
 module Haskoin.Store.Fleet.RedisSpec
   ( spec,
     withRedis,
-    txOf,
-    block,
-    out,
-    number,
-    address,
-    timeOf,
     keeperTenure,
-    readPool,
   )
 where
 

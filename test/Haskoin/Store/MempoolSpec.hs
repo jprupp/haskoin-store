@@ -26,7 +26,6 @@ module Haskoin.Store.MempoolSpec
 
     -- * For the specs of what a node does
     Bed (..),
-    Control (..),
     withNodeBed,
     withNodeBedOf,
     withMember,
@@ -34,10 +33,8 @@ module Haskoin.Store.MempoolSpec
     withMemberOf,
     chainOf,
     converges,
-    settles,
     atRest,
     fund,
-    flush,
     send,
     spend,
     submit,
