@@ -1,55 +1,41 @@
 # A Grafana dashboard for the store
 
-`tools/grafana/haskoin-store.json` is a dashboard for Grafana. It shows
-what a store says of itself through its metrics, read from InfluxDB.
+`tools/grafana/haskoin-store.json` is a Grafana dashboard for what a store says of itself through its metrics,
+read from InfluxDB: how many requests it answers and how long they take, how long it takes to import a block, and
+what its database, its cache of xpubs and its memory do. It has eight rows and 41 panels. This page is for the
+operator who installs it; [monitoring.md](monitoring.md#statsd) lists the metrics.
 
-## In short
-
-A store can send figures about itself as it runs: how many requests it
-answers, how long they take, how long it takes to import a block, what its
-database, its cache of xpubs and its memory do. The README lists them under
-"StatsD". This dashboard draws them: eight rows, 41 panels.
-
-The store sends each figure as it happens, one small message for each:
-a request took 12 ms, a block is at height 978,000. Of the commonest it
-sends one in ten. Telegraf takes these messages in, sums them up every
-ten seconds (how many, their total, their percentiles, the last value),
-and writes the sums to InfluxDB. The dashboard reads those sums.
-
-It works with a store as it is built, pointed at a Telegraf set up as
-shown below.
+The store sends each figure as it happens, one small message each: a request took 12 ms, a block is at height
+978,000. Of the commonest it sends one in ten. Telegraf takes the messages in, sums them up every ten seconds
+(how many, their total, their percentiles, the last value) and writes the sums to InfluxDB. The dashboard reads
+those sums. It works with a store as built, pointed at a Telegraf set up as shown below.
 
 ## Words used here
 
-The shared words (store, node, the pool, xpub, the cache) are in
-[README.md](README.md). This page adds these.
+The shared words are in [README.md](README.md). This page adds these.
 
 | Word | What it means here |
 | --- | --- |
 | **StatsD** | A simple way for a program to send figures out, one small message over UDP for each. The store speaks it with `--statsd-host`. |
 | **Telegraf** | A program that takes in figures, StatsD messages among them, sums them up, and writes the sums to a database every so often. |
-| **InfluxDB** | A database of figures over time. Grafana reads it. |
-| **InfluxQL** | The language in which InfluxDB is asked, like SQL. The dashboard's queries are written in it. |
+| **InfluxDB**, **InfluxQL** | A database of figures over time, which Grafana reads, and the SQL-like language in which the dashboard's queries ask it. |
 | **measurement** | InfluxDB's word for one named series of figures, like a table. Each metric of the store is one. |
 | **field** | One column of a measurement: `value` of a counter, `count` or `95_percentile` of a timing. |
-| **metric** | One figure that the store measures, with a name, such as `store.blocks`. |
-| **counter**, **gauge**, **timing** | The three kinds of metric: a count of things that happened, a value now, and how long something took. The store sends no other kind. |
-| **sample** | One message of the store: one increment of a counter, one timing, one value of a gauge. |
-| **sampling rate** | For some counters and timings, the store sends one sample in ten, marked as such (`@0.1`), and Telegraf counts each of those ten times. |
+| **metric** | One figure that the store measures, with a name such as `store.blocks`. |
+| **counter**, **gauge**, **timing** | The three kinds of metric: a count of things that happened, a value now, how long something took. |
+| **sample**, **sampling rate** | A sample is one message of the store. For some counters and timings the store sends one sample in ten, marked `@0.1`, and Telegraf counts each ten times. |
 | **interval** | Telegraf's ten seconds: it writes the sums of each interval as one point of each measurement. |
-| **bucket** | The time that one point of a graph stands for. Grafana chooses it from the time shown: ten seconds at least, a minute or more over hours. |
+| **bucket** | The time that one point of a graph stands for: ten seconds at least, a minute or more over hours. |
 | **percentile** | Of many timings, the one below which a share of them fall: at 95, nineteen in twenty were faster. |
-| **prefix** | What the name of every metric of a store starts with: `haskoin_store`, then the network, as `haskoin_store.btc` (`statsdPrefix` of `app/Main.hs`). |
-| **kind of request** | One endpoint of the API, as the metrics name it: `address_balance`, `xpub_balances`, `transaction`. |
+| **prefix** | What every metric name starts with: `haskoin_store`, then the network, as `haskoin_store.btc`. |
+| **kind of request** | One endpoint of the API, as the metrics name it: `address_balance`, `transaction`. |
 
 ## What it needs
 
-1. **A store with `--statsd-host` and `--statsd-port`** pointed at
-   Telegraf. Nothing else: a store as built sends each sample, and no
-   statistics of its own (`statsdSamples` and `statsdAggregates` of
-   `app/Main.hs`).
-2. **Telegraf with its `statsd` input, set up as this**
-   (`tools/grafana/check/telegraf.conf`, which the check runs):
+1. **A store with `--statsd-host` and `--statsd-port`** pointed at Telegraf. Nothing else: the store sends each
+   sample and no statistics of its own (`statsdSamples` and `statsdAggregates` of `app/Main.hs`).
+2. **Telegraf with its `statsd` input, set up as this** (`tools/grafana/check/telegraf.conf`, which the check
+   runs):
 
    ```toml
    [agent]
@@ -85,17 +71,13 @@ The shared words (store, node, the pool, xpub, the cache) are in
    | `delete_counters`, `delete_timings` | `true` | `true` | Each point is of one interval, not a running total |
    | `delete_gauges` | `false` | `true` | **Must be changed.** The store sends a gauge when it changes, not every interval, and two gauges as `+1` and `-1` that Telegraf adds up: with the default, Telegraf forgets the value at each interval |
 
-3. **InfluxDB that answers InfluxQL**, and Grafana's InfluxDB data
-   source set to InfluxQL. InfluxDB 1.x does; 2.x and 3.x do when set up
-   for it.
-4. **One Telegraf for each machine that runs a store** (see
-   [A fleet](#a-fleet)).
+3. **InfluxDB that answers InfluxQL**, and Grafana's InfluxDB data source set to InfluxQL. InfluxDB 1.x does; 2.x
+   and 3.x do when set up for it (not tried).
+4. **One Telegraf for each machine that runs a store** ([A fleet](#a-fleet)).
 
 ## Installing it
 
-In Grafana: Dashboards, New, Import, and upload
-`tools/grafana/haskoin-store.json`. Then choose, at the top of the
-dashboard:
+In Grafana: Dashboards, New, Import, and upload `tools/grafana/haskoin-store.json`. Then choose, at the top:
 
 | Variable | What to choose |
 | --- | --- |
@@ -118,15 +100,13 @@ dashboard:
 | Fleet cache of xpubs | Hits and misses, and the share of hits |
 | Runtime | GHC's garbage collector: time stopped, pauses, collections, CPU, allocation, heap |
 
-Every panel has a description, under the "i" beside its title. It names
-the metrics that the panel reads, and says whether what it shows is an
-estimate. The last three rows start closed.
+Every panel has a description, under the "i" beside its title: it names the metrics that the panel reads and
+says whether the figure is an estimate. The last three rows start closed.
 
 ## From the store to the panel
 
-Each metric of the store, what it puts on the wire, what Telegraf
-writes of it for each interval, and what a panel reads. `N` is the name
-of the metric with its prefix; the store sends no StatsD sets.
+Each metric of the store, what it puts on the wire, what Telegraf writes of it for each interval, and what a
+panel reads. `N` is the name of the metric with its prefix; the store sends no StatsD sets.
 
 | Metrics of the store | What the store sends | What Telegraf writes | What the panel reads |
 | --- | --- | --- | --- |
@@ -137,105 +117,75 @@ of the metric with its prefix; the store sends no StatsD sets.
 | Gauges set: `store.blocks`, `store.last_block_*`, `web.cap.limit`, `web.cap.delay_us`, `web.cap.lateness_us`, `web.cap.used`, `web.cap.round_trip_us`, `web.cap.overloaded`, `web.requests_running`, `web.requests_waiting`, `web.cap.<route>.running`, `db.pending_compaction_bytes`, `db.write_delayed`, `rts.gc_pause_mean_us`, `rts.gc_pause_percent`, `rts.live_bytes`, `rts.heap_bytes` | `N:42\|g` when it changes | `value`: the last one, written again at each interval until another comes | The last value of each bucket, for each host |
 | Gauges moved: `web.events_connected`, `db.iterators` | `N:+1\|g` and `N:-1\|g` at each change | `value`: all the changes added up since Telegraf started | The same |
 
-**Left out**: `rts.nonmoving_sync_us` and `rts.nonmoving_mark_us`, which
-are zero with GHC's default collector, and a counter at zero is not sent.
+**Left out**: `rts.nonmoving_sync_us` and `rts.nonmoving_mark_us`, which are zero with GHC's default collector
+(a counter at zero is not sent).
 
 ## What the figures are
 
-- **Counts and rates.** A rate is the total of a bucket over its width:
-  so many a second. For a metric sampled one in ten it is an estimate:
-  Telegraf counts each sample ten times. Over a minute of a busy store
-  it is close; for something that happens a few times an hour it is
-  rough. The store sends the tenth sample of a metric, the twentieth,
-  and so on: a kind of request asked fewer than ten times since the
+- **Counts and rates.** A rate is the total of a bucket over its width: so many a second. For a metric sampled one
+  in ten it is an estimate, since Telegraf counts each sample ten times: close over a minute of a busy store,
+  rough for something that happens a few times an hour. A kind of request asked fewer than ten times since the
   store started shows nothing.
-- **Means** are the sum of the times over their count, over the whole
-  bucket, so that each request counts once. The mean of Telegraf's
-  means would count a quiet interval as much as a busy one.
-- **Percentiles** are Telegraf's, of each interval of ten seconds, from
-  the timings sent: one request in ten of a kind of request, every one
-  of a long route's wait. Over a bucket of several intervals the panel
-  shows the highest of them: no percentile of a longer time can be made
-  of percentiles, and the highest is the cautious choice. Telegraf takes
-  the percentile p of n timings as the one at place n × p / 100 counted
-  from zero, so of the timings 1 to 100 ms its 95th is 96 ms. A kind
-  asked less than once a second has few timings in an interval, and a
-  rough percentile.
-- **The longest** of a kind of request is the longest of the timings
-  sent, one in ten: a longer request may have been missed. Look at the
-  99th percentile with it. The longest of the waits of long routes and
-  of blocks is exact: every one is sent.
-- **Gauges** are the last value of each bucket. The two gauges that the
-  store moves up and down, `web.events_connected` and `db.iterators`,
-  are what Telegraf added up: a datagram lost, or a store started again
-  while clients or iterators were open, leaves them off until Telegraf
-  starts again.
-- **The last twenty seconds** are left out of the rates, since Telegraf
-  may not have written them yet. On a long time range the last bucket
-  is still only partly in, and its rate low.
+- **Means** are the sum of the times over their count, over the whole bucket, so each request counts once. The
+  mean of Telegraf's means would count a quiet interval as much as a busy one.
+- **Percentiles** are Telegraf's, of each interval of ten seconds, from the timings sent: one request in ten of a
+  kind of request, every wait of a long route. Over a bucket of several intervals the panel shows the highest:
+  no percentile of a longer time can be made of percentiles, and the highest is the cautious choice. Telegraf
+  takes the percentile p of n timings as the one at place n × p / 100 counted from zero, so of the timings 1 to
+  100 ms its 95th is 96 ms. A kind asked less than once a second has few timings in an interval, and a rough
+  percentile.
+- **The longest** of a kind of request is the longest of the timings sent, one in ten: a longer request may have
+  been missed, so read it with the 99th percentile. The longest of the waits of long routes and of blocks is
+  exact: every one is sent.
+- **Gauges** are the last value of each bucket. The two that the store moves up and down, `web.events_connected`
+  and `db.iterators`, are what Telegraf added up: a datagram lost, or a store started again while clients or
+  iterators were open, leaves them off until Telegraf starts again.
+- **The last twenty seconds** are left out of the rates, since Telegraf may not have written them yet. On a long
+  time range the last bucket is only partly in, and its rate low.
 
 ## A fleet
 
 Telegraf marks every point with the name of its machine (`host`).
 
-- **Each store on its own machine, with a Telegraf of its own**, all
-  writing to one InfluxDB, as the dashboard expects. Gauges are drawn
-  one line for each host. Rates are added up over the hosts chosen: the
-  fleet's requests a second. Means are of every request of those hosts
-  together. A percentile is the highest of those of each host: that of
-  the slowest store. Choose one host at the top to see one store.
-- **Several stores behind one Telegraf**, or on one machine, cannot be
-  told apart: they have the same prefix (`statsdPrefix` is a constant)
-  and the same `host`. Their counts add up, and their timings are taken
-  together, which still makes sense for the fleet; but each gauge is
-  whichever store sent last, and the two gauges moved up and down add
-  up. Telling them apart would need a tag or a prefix for each store,
-  which the store does not have: run a Telegraf on each machine, and one
-  store on each.
-- A store that stops keeps its last gauges on the dashboard until
-  Telegraf starts again (`delete_gauges = false`), while its rates fall
-  to zero.
+- **Each store on its own machine, with a Telegraf of its own**, all writing to one InfluxDB, as the dashboard
+  expects. Gauges are drawn one line for each host. Rates are added up over the hosts chosen: the fleet's requests
+  a second. Means are of every request of those hosts together. A percentile is the highest of those of each
+  host: that of the slowest store. Choose one host at the top to see one store.
+- **Several stores behind one Telegraf**, or on one machine, cannot be told apart: they have the same prefix
+  (`statsdPrefix` is a constant) and the same `host`. Their counts add up and their timings are taken together,
+  which still makes sense for the fleet; but each gauge is whichever store sent last, and the two gauges moved up
+  and down add up. Run a Telegraf on each machine, and one store on each.
+- A store that stops keeps its last gauges on the dashboard until Telegraf starts again (`delete_gauges = false`),
+  while its rates fall to zero.
 
 ## Good to know
 
-- **Times are in milliseconds**, as the store sends them. Those that
-  the store measures in microseconds say so in their name (`_us`).
-- **A metric that the store has not sent** shows "No data": no
-  refusals, no errors and no long requests at rest, no hits or misses of
-  the cache without xpub requests.
-- **If Telegraf has templates, or another separator**, the measurements
-  have other names than the dashboard asks for, and every panel is
-  empty.
+Times are in milliseconds, as the store sends them; those in microseconds say so in their name (`_us`). A metric
+that the store has not sent shows "No data": no refusals, no errors, no long requests at rest, no cache hits or
+misses without xpub requests.
 
 ## How it is checked
 
-`tools/grafana/check/run.sh` starts a real Telegraf, InfluxDB and Grafana in
-Podman and sends a known load with `tools/grafana/check/Sender.hs`, which
-uses the store's own StatsD configuration and code for its metrics. It
-asserts that every query of the dashboard runs, that none comes back empty,
-that the dashboard reads every measurement that Telegraf wrote, and that
-the figures are within 3% of what was sent. It fails with Telegraf keeping
-running totals of counters. It has not been tried on InfluxDB 2.x or 3.x.
+`tools/grafana/check/run.sh` starts a real Telegraf, InfluxDB and Grafana in Podman and sends a known load with
+`tools/grafana/check/Sender.hs`, which uses the store's own StatsD configuration and code for its metrics. It
+asserts that every query of the dashboard runs, that none comes back empty, that the dashboard reads every
+measurement that Telegraf wrote, and that the figures are within 3% of what was sent. It fails with Telegraf
+keeping running totals of counters.
 
 ## Changing it
 
-The file is generated. Change `tools/grafana/haskoin_grafana.py` and
-run it; never edit the JSON by hand.
+The file is generated. Change `tools/grafana/haskoin_grafana.py` and run it; never edit the JSON by hand.
 
 ```sh
 python3 tools/grafana/haskoin_grafana.py
 python3 tools/grafana/haskoin_grafana.py --metrics
 ```
 
-It needs Python 3 and nothing else. The first writes
-`tools/grafana/haskoin-store.json`, or the file named on its command
-line. The second lists the metrics that the dashboard reads, a kind and
-the pattern of a measurement on each line. The JSON has lines longer
-than the 120 columns of this repository, since each query is on one
-line.
+It needs Python 3 only. The first writes `tools/grafana/haskoin-store.json`, or the file named on its command line.
+The second lists the metrics that the dashboard reads, a kind and a measurement pattern on each line.
 
-A new metric of the store gets a panel there, and its line in the
-README's tables and in the table above. After a change, run the check:
+A new metric of the store gets a panel there, and its line in [monitoring.md](monitoring.md#statsd) and in the
+table above. After a change, run the check:
 
 ```sh
 tools/grafana/check/run.sh          # every query, and the figures
@@ -243,11 +193,8 @@ tools/grafana/check/run.sh keep     # the same, and leave it running to look at
 tools/grafana/check/run.sh listen   # no sender: for a store of one's own
 ```
 
-It needs Podman, and the store built (`haskell-dev build`): the sender
-is compiled against it. A new panel whose figure can be known gets a
-line in `EXPECTED` of `tools/grafana/check/check.py`, and the load for
-it in `Sender.hs`. With `listen`, start a store with `--statsd-host
-127.0.0.1 --statsd-port 18125`, make it work, and run
-`check.py --store` as the script prints, with the store's prefix: it
-lists the queries that came back empty, and fails on a measurement that
-no panel reads.
+It needs Podman, and the store built (`haskell-dev build`): the sender is compiled against it. A new panel whose
+figure can be known gets a line in `EXPECTED` of `tools/grafana/check/check.py`, and the load for it in
+`Sender.hs`. With `listen`, start a store with `--statsd-host 127.0.0.1 --statsd-port 18125`, make it work, and
+run `check.py --store` as the script prints, with the store's prefix: it lists the queries that came back empty,
+and fails on a measurement that no panel reads.
