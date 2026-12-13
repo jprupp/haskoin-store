@@ -327,11 +327,9 @@ ancestors sc h = go Set.empty (parentsOf sc h)
 descendants :: Scenario -> [H] -> [H] -> [H]
 descendants sc roots hs = filter (`Set.member` closure (Set.fromList roots)) hs
   where
-    -- whatever the order of the list: after a block is taken back, a
-    -- parent comes back into the mempool after a child that stayed, and
-    -- one pass in the order of the list missed that child, which then
-    -- stayed in the node's mempool without its parent, as no node keeps
-    -- one
+    -- the closure holds whatever the order of the list: after a block is
+    -- taken back, a parent comes back into the mempool after a child that
+    -- stayed, and no node keeps a child without its parent
     closure out =
       let more = Set.union out (Set.fromList [x | x <- hs, any (`Set.member` out) (parentsOf sc x)])
        in if Set.size more == Set.size out then out else closure more

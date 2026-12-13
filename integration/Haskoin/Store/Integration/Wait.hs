@@ -20,8 +20,6 @@
 --
 -- The deadline bounds a failure, never a success: a condition that holds
 -- is seen within a few tens of milliseconds, however generous the deadline.
--- The tests looked four times a second before, and each wait cost an
--- eighth of a second on average for nothing, hundreds of times in a run.
 -- The pause between two looks is 25 ms, or twice as long as the last look
 -- took if that is longer, so that a look that is costly, such as reading
 -- the answers of a web server, takes at most a third of the time of a

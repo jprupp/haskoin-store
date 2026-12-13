@@ -69,7 +69,7 @@ spec = describe "the version of the database" $ do
         displayException (VersionRefused v) `shouldSatisfy` \said ->
           all (`isInfixOf` said) ["Nothing was changed", "remove the database folder", "--dir"]
 
-  it "refuses a database of version 31, whose blocks hold the ids of their transactions, and says to resync" $ do
+  it "refuses a database of the version before the current one, and says to resync" $ do
     currentVersion `shouldBe` 32
     versionStep False (Just 31) `shouldBe` RefuseDatabase 31
     versionRefusal False 31 `shouldSatisfy` \said ->
@@ -138,10 +138,10 @@ spec = describe "the version of the database" $ do
         now <- filesOf dir
         withoutLog now `shouldBe` withoutLog was
         openLayered net dir contents `shouldReturn` written
-    it "reads the version of a database of 2.2.0's column families, which the store cannot open" $
+    it "reads the version of a database with column families of an older layout, which the store cannot open" $
       withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
-        -- the families that 2.2.0 had and this layout has not, with a
-        -- record in one, and the version that 2.2.0 wrote
+        -- families that this layout has not, with a record in one, and an
+        -- older version
         let old = [(n, def) | n <- ["mempool", "mempool-addr", "merge-operators"]]
         withDBCF dir def {createIfMissing = True, createMissingColumnFamilies = True} old $ \db -> do
           put db (encode VersionKey) (encode (24 :: Word32))
@@ -200,23 +200,23 @@ spec = describe "the version of the database" $ do
         mergeGuardFamily `isInfixOf` ioeGetErrorString e
       openLayered net dir contents `shouldReturn` written
 
-  it "cannot be opened by a store of version 26, which would add back the families of the old mempool" $
+  it "cannot be opened by a store of an older layout, which adds back the families of the old mempool" $
     withSystemTempDirectory "haskoin-store-layout-" $ \dir -> do
       written <- openLayered net dir $ \db -> do
         checkVersion (\_ -> return ()) db
         startChain db
         contents db
-      openVersion26 dir `shouldThrow` \e -> mergeGuardFamily `isInfixOf` ioeGetErrorString e
+      openOlderLayout dir `shouldThrow` \e -> mergeGuardFamily `isInfixOf` ioeGetErrorString e
       openLayered net dir contents `shouldReturn` written
   where
     older = [1, 18, 24, 30, currentVersion - 1]
     newer = [currentVersion + 1, currentVersion + 7, maxBound]
     withoutLog = filter (not . ("LOG" `isPrefixOf`) . fst)
-    -- the column families as a store of version 26 opened them
-    openVersion26 dir =
-      withReader v26 (\_ -> return ()) net 32 dir Nothing Nothing $ \_ ->
+    -- the column families of an older layout, with those of the old mempool
+    openOlderLayout dir =
+      withReader olderLayout (\_ -> return ()) net 32 dir Nothing Nothing $ \_ ->
         return ()
-    v26 cached =
+    olderLayout cached =
       columnFamilyConfig cached
         <> [("mempool", def), ("mempool-addr", def), ("merge-operators", def)]
         <> tokenFamilyConfig cached

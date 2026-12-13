@@ -110,7 +110,7 @@ spec = do
     -- "Haskoin.Store.MempoolSpec" on that node. A store that takes the
     -- node's mempool into an empty pool, and has what a block taken back
     -- gives back, is 'Haskoin.Store.MempoolSpec.alone' on Bitcoin Cash
-    -- Node, and @noPeerEver@ and @atTheTip@ there on Bitcoin Core.
+    -- Node, and @fromNoChain@ and @atTheTip@ there on Bitcoin Core.
     forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
       let on what = describe ("The mirror of the mempool of " <> name kind <> ", " <> what)
       -- Bitcoin Cash Node says nothing of what expired
@@ -163,12 +163,10 @@ spec = do
 -- which is not a whole reading.
 --
 -- A whole reading costs a call of the node and a read of every id of the
--- pool, and holds back what the node takes meanwhile: with 100,000
--- transactions on regtest it took the pool from 0.1 s after the import to
--- 0.6 to 2 s (@docs\/mempool-mirror.md@, "The time of the pool after a
--- block"). 'neededTopics' is checked in
--- "Haskoin.Store.Node.TopicsSpec". So the test counts the readings,
--- rather than timing them.
+-- pool, and holds back what the node takes meanwhile
+-- (@docs\/mempool-mirror.md@, "The time of the pool after a block").
+-- 'neededTopics' is checked in "Haskoin.Store.Node.TopicsSpec". So the
+-- test counts the readings, rather than timing them.
 --
 -- Bitcoin Cash Node publishes the block's transactions on @hashtx@, the
 -- topic that its mirror hears, and has no setting of the limit: a block
@@ -300,11 +298,10 @@ restarted bed = withRamDir $ \dir -> do
 -- holds, as @\/health@ says (@held@), is nothing once the store has them:
 -- each of its lists is emptied by an event of its own. The live heap of
 -- the whole store after the last two rounds is that after the first two,
--- within 16 MB: between quiet samples it was measured to vary by up to
--- 8 MB either way, which hides a leak of less than some kilobytes a
--- transaction at this scale. The store logs nothing: the log of the tests
--- keeps its last lines, megabytes of them, which a second round would
--- fill.
+-- within a bound that is wider than the variation between quiet samples,
+-- and still shows a leak of some kilobytes a transaction at this scale.
+-- The store logs nothing: the log of the tests keeps its last lines,
+-- which a second round would fill.
 flatHeap :: Bed -> IO ()
 flatHeap bed = do
   requireHeapStats

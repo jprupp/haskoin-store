@@ -110,9 +110,9 @@ spec = do
     prop "stops at a block that the node's files cannot give, and takes nothing of it" $
       checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n -> ioProperty $
         stopsAtBadRead <$> run w Nothing (Just n)
-    -- seed 1701210587: the sixth read is of a block that the node forgot
-    -- between its getblockhash and its getblock; a property that counted
-    -- that read would never give the bad one
+    -- the sixth read is of a block that the node forgot between its
+    -- getblockhash and its getblock, a read that the properties above do
+    -- not give
     it "stops at the bad read after one of a block that the node forgot meanwhile" . once . ioProperty $ do
       let forgot =
             World

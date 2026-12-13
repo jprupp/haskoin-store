@@ -10,10 +10,9 @@
 --
 -- __With no flush.__ In files of 64 KiB as with @-fastprune@, a block
 -- costs the same whatever the blocks before it since the last flush, so
--- the whole costs time linear in their count. A watch that walked again
--- every record since the last flush at each update, and read again every
--- block that it had given, would not follow the 3,000 blocks here within
--- the limit of 15 s.
+-- the whole costs time linear in their count: at each update the watch
+-- walks only the records that are new, and reads each block once, so that
+-- it follows the blocks here within the time limit.
 --
 -- __From the first file not left for good.__ A watch started from a file
 -- walks and holds the records of the files from it only, however many

@@ -1394,10 +1394,10 @@ poolKeysLeft conn keys =
 
 -- | One case of a property against a Redis, on keys of its own, which are
 -- deleted after it. A case reads only under its own keys, but Redis finds
--- them ('Redis.keys') by going through all the keys it has, and those
--- that the cases before left made every reading slower than the one
--- before. Deleting them
--- changes nothing that a case sees: no other case writes under its keys.
+-- them ('Redis.keys') by going through all the keys it has, so the keys of
+-- a case are deleted after it, which keeps every reading as fast as the
+-- one before. It changes nothing that a case sees: no other case writes
+-- under its keys.
 wipedAfter :: Redis.Connection -> [FleetKeys] -> IO a -> IO a
 wipedAfter conn keys act = act `finally` forM_ keys wipe
   where

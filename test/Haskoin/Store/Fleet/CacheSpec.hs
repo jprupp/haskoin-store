@@ -415,9 +415,9 @@ headsTest bed = do
 headsAt :: Bed -> XPubSpec -> ByteString -> IO (Maybe ByteString)
 headsAt bed x = headsFetch bed.conn bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap x)
 
--- | A transaction that a replacement pushed out of the pool, and that a
--- peer sends again, takes its place back: a member that kept a set of what
--- it had offered refused it as offered already.
+-- | A transaction that a replacement pushed out of the pool, and that the
+-- node offers again, takes its place back: a member does not refuse it as
+-- offered already.
 resendTest :: Bed -> IO ()
 resendTest bed = do
   coin : _ <- coins bed
@@ -461,10 +461,9 @@ orphanTest bed = do
 -- put: the child of an orphan of the same put is an orphan too, and the
 -- pool has neither, as it has no transaction without what it spends from.
 -- A child listed before its parent is an orphan: the mirror lists parents
--- first. A store that looked for parents in every transaction of the put
--- would put the child of an orphan without its parent, as can happen after
--- a reorganisation, when a parent of an abandoned block is not back in the
--- pool yet.
+-- first. Parents are looked for among the transactions that are put, not
+-- among all of them: after a reorganisation a parent of an abandoned block
+-- is not back in the pool yet, and its child is not put without it.
 orphanChildTest :: Bed -> IO ()
 orphanChildTest bed = do
   coin : _ <- coins bed
@@ -832,9 +831,9 @@ conflictTest bed = do
 -- | The mirror puts a transaction right after the keeper moved the tip,
 -- before the rest of the keeper's turn: a rival of what the new block
 -- spent, whose coin the view of the old tip has unspent. It must not get
--- in: a keeper that noted the new tip only at the end of its turn would
--- let a put between read the view of the old tip, find the coin there,
--- read nothing of the pool, and put the rival at the new tip.
+-- in: the keeper notes the new tip at once, not at the end of its turn, so
+-- that a put between does not read the view of the old tip, find the coin
+-- there, read nothing of the pool, and put the rival at the new tip.
 lateForwardTest :: Bed -> IO ()
 lateForwardTest bed = do
   c : _ <- filter ((> 101000) . (.value)) <$> coins bed
@@ -1205,12 +1204,10 @@ awaitTipTest bed = do
 -- | A store that confirmed the fleet tip in Redis a moment ago, by a read
 -- of the pool, and then a move of the tip: a request that begins after
 -- the move and reads nothing of Redis, the store's view of the tip before
--- in hand, is not answered there ('answeringAt'). A check that took a tip
--- that a request had found in Redis less than five milliseconds before for
--- the tip, without asking, would answer it at the tip before. The move is
--- written straight into Redis, as the step of a
--- move writes the tip, so that the request comes within those five
--- milliseconds; nothing else here is timed.
+-- in hand, is not answered there ('answeringAt'): a tip found in Redis a
+-- moment ago is not taken for the tip without asking. The move is written
+-- straight into Redis, as the step of a move writes the tip, so that the
+-- request comes within that moment; nothing else here is timed.
 freshTipTest :: Bed -> IO ()
 freshTipTest bed = do
   settle bed

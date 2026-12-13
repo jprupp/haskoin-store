@@ -482,11 +482,9 @@ withTestLogger f = withTestLog (\logger _ -> f logger)
 -- the log on ('syncDiagnostics').
 --
 -- It keeps as many lines again of those above the level of debugging, and
--- gives them first. A store that is stuck goes on answering the test and
--- waiting for events, a line of debugging for each, and what made it
--- stuck is soon out of the last lines: a test of the mempool failed with
--- four hundred lines of a store that did nothing, and nothing of the
--- half minute before, in which it lost four transactions.
+-- gives them first: a store that is stuck goes on writing a line of
+-- debugging for each answer and each wait for events, which pushes what
+-- made it stuck out of the last lines.
 withTestLog :: (Logger -> IO [String] -> IO a) -> IO a
 withTestLog f = do
   kept <- newIORef Seq.empty
@@ -1492,8 +1490,8 @@ endpointsTest env = do
   num "n_tx" ra `shouldBe` 2
   num "final_balance" ra `shouldBe` 450000
   -- keyed in the legacy form unless cashaddr is true, on regtest of
-  -- Bitcoin Cash too: only mainnet and the test networks once were. The
-  -- legacy prefixes of regtest are those of Bitcoin's regtest.
+  -- Bitcoin Cash too. The legacy prefixes of regtest are those of
+  -- Bitcoin's regtest.
   let legacy = fromMaybe (error "No legacy form") (addrToText H.btcRegTest (addrOf x [0, 0]))
       keys = \case
         Object o -> map Key.toText (KeyMap.keys o)
@@ -1631,7 +1629,7 @@ strictTest env = do
   forM_
     [ "/block/best?notx=true",
       "/blockchain/latestblock?format=json&txidindex=true",
-      -- taken from older clients, and ignored
+      -- parameters of older clients are ignored
       "/xpub/" <> x.text <> "?derive=normal&nocache=true"
     ]
     $ \p -> do
@@ -1668,7 +1666,7 @@ deriveTest env = do
       (p, code) `shouldBe` (p, 400)
       textField "error" v `shouldBe` Just "user-error"
       fmap (T.isInfixOf named) (textField "message" v) `shouldBe` Just True
-  -- legacy is the default, and normal its old name
+  -- legacy is the default, and normal is accepted as a name for it
   forM_ ["", "?derive=legacy", "?derive=normal"] $ \q -> do
     (code, v) <- getJSON env.plain ("/xpub/" <> fresh.text <> q)
     code `shouldBe` 200
@@ -1943,11 +1941,10 @@ resendTest env = do
 -- | A payment confirmed in a block of a month ago that a reorganisation
 -- reverts goes back to the mempool, and stays there while the node has
 -- it. It goes back with the time of its block, older than the timeout of
--- 14 days of the store; a store that deleted old mempool transactions by
--- its own clock had it gone in under a second. The node decides what
--- expires, and the pool mirrors it. The node's clock is a month
--- back when the test starts ('withEnvAt'); the new blocks are made with
--- @generateblock@ and no transactions, so that the node keeps the payment.
+-- 14 days of the store. The node decides what expires, and the pool
+-- mirrors it. The node's clock is a month back when the test starts
+-- ('withEnvAt'); the new blocks are made with @generateblock@ and no
+-- transactions, so that the node keeps the payment.
 oldBlockTest :: Env -> IO ()
 oldBlockTest env = do
   to <- getNewAddress env.node
@@ -2849,11 +2846,10 @@ eventsTest env = do
       bloom = bloomInsert (bloomCreate 10 0.0000001 0 BloomUpdateNone) (element (addrOf y [0, 1]))
   [all', key, addressLog, filtered, quiet, keyFirst, addressFirst] <- mapM (const (newIORef [])) [1 .. 7 :: Int]
   -- The key is indexed before a client names it. Named first, the server
-  -- indexes it then, and a server that cannot within its patience, as on
-  -- a slow machine, ends the connection (1013, busy) or refuses to open
-  -- it, as it should. A client closed with no reason read
-  -- (@ConnectionClosed@), on GitHub's slow machines, was Warp's timeout of
-  -- a silent connection: 'quietTest'.
+  -- indexes it then, and ends the connection (1013, busy) or refuses to
+  -- open it if it cannot within its patience. A client closed with no
+  -- reason read (@ConnectionClosed@) is Warp's timeout of a silent
+  -- connection: 'quietTest'.
   waitFor "the key to be indexed" ((== 200) . fst <$> getJSON env.plain ("/xpub/" <> x.text))
   listeners <-
     sequence
@@ -2948,11 +2944,10 @@ eventLines server path n = do
 
 -- | A web server that stops ends the requests that it still serves: a
 -- stream of events, which never ends by itself, is closed with it. Warp
--- stops accepting connections when it is stopped, and that alone: left to
--- itself, the thread of such a stream would go on waiting for events of a
--- server that is gone, until GHC finds that nothing will write them and
--- kills it with @thread blocked indefinitely in an STM transaction@, which
--- Warp prints, after a test of the fleet that ends with streams open.
+-- stops only the accepting of connections, so the web server ends the
+-- thread of each stream itself: none waits for events of a server that is
+-- gone (GHC would kill it with @thread blocked indefinitely in an STM
+-- transaction@, which Warp prints).
 --
 -- The client reads the headers, sent at once, so that the stream is being
 -- served, and then reads until the connection is closed, within a bound
@@ -2984,11 +2979,9 @@ stopTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
 -- connection may last (@idleTimeout@) stays open, over a WebSocket and as
 -- a stream of lines, and tells the next block. Warp closes a connection
 -- that sends and receives nothing for that long, a WebSocket as any
--- other unless the server pauses that for it: a client of blocks alone
--- was cut off with no reason read, by a timeout of 30 seconds that came
--- just before the server's ping, 30 seconds apart, on a machine slow
--- enough that 'eventsTest' lasted longer. The timeout here is a second,
--- and the streams wait two and a half: the wait is that of a timer.
+-- other unless the server pauses that for it. The timeout here is a
+-- second, and the streams wait two and a half: the wait is that of a
+-- timer.
 quietTest :: Env -> IO ()
 quietTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
   lineClient <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
@@ -3186,10 +3179,8 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   forM_ [urlA, urlB] $ \url -> fst <$> getJSON url ("/transaction/" <> T.unpack txA) `shouldReturn` 404
   where
     -- Both members and their web servers log through the logger of the
-    -- tests, each with its name in front of its lines. A logger of their
-    -- own would keep its lines in a buffer of its own, and they would be
-    -- printed out of step with the rest: when the fleet test failed, that
-    -- made a health check that was prompt look seconds late.
+    -- tests, each with its name in front of its lines, so that all lines
+    -- are in order in one buffer.
     member who f = withRamDir $ \dir -> do
       let config = env.memberIn dir
           shared = config.logger
@@ -3287,7 +3278,7 @@ capsTest env = withTestLogger $ \logger -> do
         withAsync (runWebSocket (webConfig logger env.store) {limits} sock) $ \web -> link web >> go server
 
 -- | A history of Blockchain.info for days before the first block, or after
--- the last, is empty: it was the whole history of the address.
+-- the last, is empty; only the days of the chain list its transactions.
 historyRangeTest :: Env -> IO ()
 historyRangeTest env = do
   today <- utctDay <$> getCurrentTime
@@ -3298,11 +3289,10 @@ historyRangeTest env = do
   -- the days of the chain still list its transactions
   (not . null . arr <$> plainJSON env (history (day (-1)) (day 1))) `shouldReturn` True
 
--- | The largest lists and pages that clients sent the production servers
--- in a day (4 to 5 December 2026: 210 addresses, 100 transaction ids, 144
--- heights, 20 addresses of a wallet with a filter, a limit of 10,000 and
--- an offset of 50,000) are answered with the limits of a server that sets
--- none.
+-- | The largest lists and pages that clients send (many addresses,
+-- transaction ids and heights, the addresses of a wallet with a filter, a
+-- large limit and offset) are answered with the limits of a server that
+-- sets none.
 productionTest :: Env -> IO ()
 productionTest env = do
   let a = env.miner
