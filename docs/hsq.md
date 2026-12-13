@@ -68,7 +68,7 @@ checks of the types that it knows, by their `type`, and ignores the
 others, as every client of `/health` must. The store has no peers, and
 the summary shows none.
 
-**An unknown is shown as unknown.** The node's best block is not known to
+**An unknown is shown as unknown.** `hsq` does not read `/dbstats`. The node's best block is not known to
 a store just started: `headers` of the check `blocks` is `null`, and the
 summary says the sync is unknown, with no bar. Each number of the check `database` may be
 `null` when RocksDB did not give it, and `hsq` writes "unknown" for it,
@@ -83,7 +83,7 @@ checks.
 answers of `/health`, with nulls, failing and degraded checks, a check of
 a type that it does not know and a store that is preparing, and needs no
 server:
-`python3 tools/hsq/test_summary.py`. `hsq` does not read `/dbstats`.
+`python3 tools/hsq/test_summary.py`.
 
 **The speed of a sync.** For a store syncing on this machine, the summary
 also shows blocks and megabytes a second over the last two minutes, and a

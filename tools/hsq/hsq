@@ -439,7 +439,7 @@ HELP = [
           "(`hsq --init` does so too)."),
     ("p", "One network is the default; each network can have a url, a socket, or both (the socket is "
           "used when both are set, unless -u is given), and the systemd unit of a local store (`unit`, "
-          "by default haskoin-store-<net>), whose log gives the speed of a sync. Networks not in the "
+          "by default haskoin-<net>-store), whose log gives the speed of a sync. Networks not in the "
           "file use " + PUBLIC.format(net="<net>") + "."),
     ("pre", 'network = "btc"\n'
             '\n'
