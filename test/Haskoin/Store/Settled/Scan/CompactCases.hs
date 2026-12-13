@@ -2,9 +2,9 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Which scripts have an address, and the compact address of each,
--- whoever answers: the reference in Haskell, which serializes the address
--- of haskoin-core, and the kernel in C each run these cases.
+-- | Which scripts have an address, and the compact address of each, for
+-- whichever function answers: the cases take the function as an argument
+-- (the kernel in C runs them in "Haskoin.Store.Settled.Kernel.ScanRecordsSpec").
 --
 -- Every compact address is written out here from the bytes of its
 -- script, and the regtest node says which of its outputs have an
@@ -37,8 +37,7 @@ compactsOfExamples compactOn = do
   it
     "gives no address on Bitcoin to a hash of 32 bytes between OP_HASH256 and OP_EQUAL, and tag 05 and the hash on \
     \Bitcoin Cash"
-    $
-    (compactOn btc scriptHash32, compactOn bch scriptHash32) `shouldBe` (Nothing, Just (fromText ("05" <> aa 32)))
+    $ (compactOn btc scriptHash32, compactOn bch scriptHash32) `shouldBe` (Nothing, Just (fromText ("05" <> aa 32)))
   it "gives no address on Bitcoin Cash to a witness program, which has an address on Bitcoin only" $
     compactOn bch (hex ("0014" <> aa 20)) `shouldBe` Nothing
   it "gives the same addresses on Bitcoin Cash as on Bitcoin to a key hash script and to a script hash script" $
@@ -52,14 +51,14 @@ compactsOfExamples compactOn = do
     "gives each output of the regtest node the compact form of the address that the node gives it, and no address to \
     \the others"
     $ do
-    described <- loadChainAndStale
-    [ output.script
-      | node <- described,
-        tx <- node.transactions,
-        output <- tx.outputs,
-        compactOn btcRegTest (hex output.script) /= fmap compactNamed output.address
-      ]
-      `shouldBe` []
+      described <- loadChainAndStale
+      [ output.script
+        | node <- described,
+          tx <- node.transactions,
+          output <- tx.outputs,
+          compactOn btcRegTest (hex output.script) /= fmap compactNamed output.address
+        ]
+        `shouldBe` []
   where
     keyHashScript = "76a914" <> aa 20 <> "88ac"
 
