@@ -11,8 +11,8 @@
 -- A store as a member of a fleet: what it does, with its own database and
 -- the Redis that the fleet shares, so that every store of the fleet gives
 -- the same answer to the same request. The rules are in
--- "Haskoin.Store.Fleet" and "Haskoin.Store.Fleet.Pool.Decide", Redis carries them
--- out through "Haskoin.Store.Fleet.Redis", and the reasons are in
+-- "Haskoin.Store.Fleet" and "Haskoin.Store.Fleet.Pool.Decide", Redis
+-- carries them out through "Haskoin.Store.Fleet.Redis", and the reasons are in
 -- @docs\/one-fleet.md@ and @docs\/fleet-mempool.md@.
 --
 -- = What a member does
@@ -533,8 +533,9 @@ memberProof :: Member -> Text -> IO (Maybe ProofEntry)
 memberProof m = readProof m.redis m.keys
 
 -- | Find out whether the pool was emptied since this store's last turn
--- ('fleetRestarts'), and if so count a refill. The pool is empty then, and the keeper's mirror reads its
--- node's mempool again; the refill brings back what the pool held before.
+-- ('fleetRestarts'), and if so count a refill. The pool is empty then, and
+-- the keeper's mirror reads its node's mempool again; the refill brings
+-- back what the pool held before.
 -- The first turn only notes the count.
 noteRestarts :: Member -> IO ()
 noteRestarts m = do
@@ -688,8 +689,8 @@ keepingBegins m t =
   m.config.note LevelInfo ("This store takes the keeping of the pool, in tenure " <> decodeUtf8 t.word)
 
 -- | Which rule of the keeper's next block makes the store unwell, if one
--- does ('Haskoin.Store.Fleet.ailment'), as its last report found it: nothing while no keeper
--- says a block.
+-- does ('Haskoin.Store.Fleet.ailment'), as its last report found it:
+-- nothing while no keeper says a block.
 memberAilment :: Member -> STM (Maybe F.Ailment)
 memberAilment m = (>>= uncurry F.ailment) <$> readTVar m.standing
 
@@ -1104,7 +1105,8 @@ memberWithdraw m t hs = memberWriting m (poolWithdraw m.redis m.keys 32 t (map e
 -- the pool, for the mirror of that mempool ("Haskoin.Store.Mirror.Run"),
 -- each with the time at which the store has it, and say what became of
 -- each, in their order. Nothing is judged: the node took them, and the
--- pool takes what the keeper gives it ('Haskoin.Store.Fleet.Pool.Write.writeAll').
+-- pool takes what the keeper gives it
+-- ('Haskoin.Store.Fleet.Pool.Write.writeAll').
 --
 -- What the store must find is data: the output that each input spends,
 -- for what the transaction does at addresses and to tokens. It looks in
@@ -1438,8 +1440,8 @@ data Cached = Cached
 -- The layer comes from the cache if it has that of this block. If not,
 -- this store makes it and offers it to the cache: from the layer of an
 -- earlier block of the chain, if the cache has one near enough, reading
--- only the addresses that the blocks since touched ('baseOf', 'Haskoin.Store.XPub.Layer.advanced');
--- or else reading every address, those of another layer of the key if
+-- only the addresses that the blocks since touched ('baseOf',
+-- 'Haskoin.Store.XPub.Layer.advanced'); or else reading every address, those of another layer of the key if
 -- there is one, and derived if not. A key whose layer cannot be one
 -- ('layerOf') is scanned in the database with the pool, and not cached.
 --

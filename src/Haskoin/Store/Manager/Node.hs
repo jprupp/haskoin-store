@@ -9,8 +9,8 @@
 -- The half of the wiring of a store that takes its blocks and its
 -- transactions from the node that it follows, as "Haskoin.Store.Start"
 -- gives it in a t'FollowNode': the link to the node
--- ("Haskoin.Store.Node.Link"), the follower that takes the node's best chain into the database
--- ("Haskoin.Store.Follower"), the watch of the node's block files when the
+-- ("Haskoin.Store.Node.Link"), the follower that takes the node's best
+-- chain into the database ("Haskoin.Store.Follower"), the watch of the node's block files when the
 -- store shares them ("Haskoin.Store.Manager.Files"), and the mirror of the
 -- node's mempool in the pool ("Haskoin.Store.Mirror.Run"). No peer, no
 -- validation: the node is the judge of what it takes, and the store

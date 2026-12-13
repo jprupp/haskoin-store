@@ -15,8 +15,8 @@
 --
 -- A layer is what a scan of the key finds in the chain at a block
 -- ('Haskoin.Store.Common.scanXPubBals' over the balances of the database as
--- it was at that block): the addresses of each chain of the key (external and change) up
--- to the gap, and the balance of each. It is a function of the key, the
+-- it was at that block): the addresses of each chain of the key (external
+-- and change) up to the gap, and the balance of each. It is a function of the key, the
 -- gaps and the block, and of nothing else. So:
 --
 -- * __It never changes.__ An entry is named by the key, the gaps and the
@@ -223,8 +223,8 @@ decodeLayer = runGet $ do
   return Layer {block, initGap, gap, external, change}
 
 -- | The balances of an xpub with the pool on top of its layer: what
--- 'Haskoin.Store.Common.scanXPubBals' gives over the balances of the chain with the pool
--- applied, read from the layer for its addresses.
+-- 'Haskoin.Store.Common.scanXPubBals' gives over the balances of the chain
+-- with the pool applied, read from the layer for its addresses.
 --
 -- The pool only adds use to an address (a transaction of the pool at an
 -- address makes it used, and none makes a used address unused), so this

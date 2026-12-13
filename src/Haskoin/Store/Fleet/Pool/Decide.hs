@@ -197,8 +197,9 @@ emit k kind what = xadd k.events 10000 [("k", kind), ("h", what)]
 -- the tip's block holds its requests until it has it
 -- ('Haskoin.Store.Fleet.Member.memberAwaitTip'), and a keeper that lacks
 -- it can still move the tip, over a way that it does not know
--- ('Haskoin.Store.Fleet.Member.wayBetween'). A ballot is kept as the time it runs out, a colon, and what
--- the store gave; a store that gives none has its old one taken away.
+-- ('Haskoin.Store.Fleet.Member.wayBetween'). A ballot is kept as the time
+-- it runs out, a colon, and what the store gave; a store that gives none
+-- has its old one taken away.
 -- Leases and ballots that ran out are forgotten, and so are the recent
 -- blocks of a store that has neither.
 report ::

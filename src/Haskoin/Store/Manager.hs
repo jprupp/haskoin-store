@@ -16,7 +16,8 @@
 -- * "Haskoin.Store.Manager.Node", what takes the blocks and the
 --   transactions from the node that the store follows, as its start found
 --   or started it ("Haskoin.Store.Start", t'FollowNode'): the link, the
---   follower ("Haskoin.Store.Follower") and the mirror of the node's mempool ("Haskoin.Store.Mirror.Run").
+--   follower ("Haskoin.Store.Follower") and the mirror of the node's
+--   mempool ("Haskoin.Store.Mirror.Run").
 --
 -- The readers of the store, the web server above all, see the second half
 -- through one record only: t'HealthReads', what @\/health@ says of the

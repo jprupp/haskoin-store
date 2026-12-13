@@ -9,7 +9,8 @@
 -- The half of the wiring of a store that stays whatever the store takes
 -- its blocks from: the RocksDB database, with the places of its blocks in
 -- the node's files, the watch on its write stalls, and the store as a
--- member of its fleet in Redis, with the events that the fleet tells the clients.
+-- member of its fleet in Redis, with the events that the fleet tells the
+-- clients.
 --
 -- "Haskoin.Store.Manager" starts these around the other half,
 -- "Haskoin.Store.Manager.Node", which follows the node. Nothing here knows

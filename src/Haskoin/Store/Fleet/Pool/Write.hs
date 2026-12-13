@@ -463,8 +463,8 @@ data State = State
 -- @pool:changed@ that its deaths and its births of transactions that were
 -- in the pool before change (those of the new ones are read from their
 -- postings, here): one variadic command for each key that it writes, in
--- pieces of two thousand arguments at most, then the counter and, if it publishes, the version that readers read
--- and the events. The first batch ever names the counter after the tenure
+-- pieces of two thousand arguments at most, then the counter and, if it
+-- publishes, the version that readers read and the events. The first batch ever names the counter after the tenure
 -- that made it (@pool:epoch@).
 writes :: Names -> Tenure -> Version -> Known -> Plan -> [ByteString] -> Bool -> [[ByteString]]
 writes n t v known p others publish =

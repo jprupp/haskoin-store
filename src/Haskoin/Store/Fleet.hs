@@ -240,11 +240,11 @@ readVote = \case
 type Time = Word64
 
 -- | What a store last said of itself to the keeper's rules, with each of
--- its reports: its vote on the keeper's next block, if a
--- keeper said one, with that block, so that a vote on a block that the
--- keeper no longer holds next is told from one on the block it holds now;
--- where its own newest block stands; and until when this counts. It runs
--- for a lease of its own.
+-- its reports: its vote on the keeper's next block, if the keeper had
+-- named one, together with that block (so that a vote on a block that the
+-- keeper no longer holds next is told from one on the block it holds
+-- now); where its own newest block stands; and until when this counts. It
+-- runs for a lease of its own.
 data Ballot b = Ballot
   { -- | the block that the keeper held next when the store voted, and the
     -- store's vote on it
@@ -295,8 +295,9 @@ data StepDown
 -- read from what it said: whether the block is among its recent blocks,
 -- which are of its main chain, and where its newest block stands. Without
 -- that reading, the keeping would go round the fleet during a
--- reorganisation, for as long as the nodes disagree. A store so far past the block that its recent blocks no
--- longer reach it is read as in conflict, and outpaces the block anyway.
+-- reorganisation, for as long as the nodes disagree. A store so far past
+-- the block that its recent blocks no longer reach it is read as in
+-- conflict, and outpaces the block anyway.
 --
 -- When the stores are split three ways, as two, two and one, every store
 -- would be outnumbered: the fleet has no keeper until the next block
