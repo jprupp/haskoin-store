@@ -133,6 +133,9 @@ spec = do
     -- Redis closes the connection of a command of more than 1,048,576
     -- arguments, which a decision reached as an argument for each word:
     -- the move of the tip over one block had 1,008,352.
+    -- Tested because the limit is undocumented: the protocol spec limits only the
+    -- bulk string (proto-max-bulk-len), not the arguments of a command
+    -- (https://redis.io/docs/latest/develop/reference/protocol-spec/).
     it "is carried out with more words than Redis takes arguments" $ \(conn, fresh) -> do
       p <- fresh
       let n = 280000 :: Int

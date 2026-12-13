@@ -8,6 +8,9 @@
 -- (@EXECABORT@), and carries out one of deletions alone. A script refuses
 -- at its first command that needs memory, before anything is written; once
 -- it has written anything, a deletion included, it is let go to its end.
+-- Tested because the docs leave the script's case open: they cover the @MULTI@ that
+-- an out-of-memory command fails to queue, not a script that runs out of memory
+-- half way (https://redis.io/docs/latest/develop/using-commands/transactions/).
 -- So nothing of the store is half written: a batch of the pool is one
 -- @MULTI@, and a decision ("Haskoin.Store.Fleet.Atomic") one script. Each
 -- writer throws, with the words of Redis, and the store stops: the threads
