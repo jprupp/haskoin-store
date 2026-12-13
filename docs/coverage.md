@@ -88,9 +88,7 @@ that goes through every order of events of small worlds.
 
 A test that starts a real node in Podman runs on both nodes only where
 what it checks is something that the nodes do differently and that the
-store has code for. Everything else runs on Bitcoin Core: the owner
-accepts the risk of a path that is the same in the code but not tried on
-Bitcoin Cash Node (decision of 2026-12-08). Each difference keeps at
+store has code for. Everything else runs on Bitcoin Core. Each difference keeps at
 least one test against the node that it concerns:
 
 | What differs | The test against a real node that keeps it | Node |
@@ -118,8 +116,8 @@ least one test against the node that it concerns:
 ## Coverage of the tests
 
 `scripts/coverage.sh` gives the share of the expressions of each module
-that the whole test suite runs. No measurement of the current code is
-recorded here: run the script.
+that the whole test suite runs. It is a Stack run, for releases only: it
+is not part of the gate before a push. No measurement is recorded here.
 
 ## What remains
 
