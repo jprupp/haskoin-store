@@ -63,7 +63,7 @@ METRICS = set()
 
 
 def metric(kind, key):
-    """The measurement of one metric of the store: its name with underscores, as web_reruns."""
+    """The measurement of one metric of the store: its name with underscores, as web_server_errors."""
     METRICS.add((kind, key))
     return f'"{P}_{key}"'
 
