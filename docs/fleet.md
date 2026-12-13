@@ -24,11 +24,8 @@ the same on one machine, in one pod. The design of a fleet is in
   node's `blocks` folder mounted read only over NFS (`NODE_BLOCKS`).
 - RPC, ZeroMQ, Valkey and NFS are not encrypted here: they go over a
   private network or a tunnel, open only to the machines that need them.
-- **Proved** in two virtual machines of Ubuntu 26.04 joined by a private
-  link, by `scripts/release-tests fleet-vm` ([What was
-  proved](#what-was-proved)): case 2, with a store on the node's machine
-  and one on the other over NFS, both of one fleet behind nginx. Case 1 is the README's install on each machine, with
-  the same Valkey block; it was not run as such.
+- **Checked** by `scripts/release-tests fleet-vm` ([How it is
+  checked](#how-it-is-checked)): case 2, in two virtual machines of Ubuntu 26.04.
 
 ## Words used here
 
@@ -189,18 +186,9 @@ machine too, as the README installs it: it finds the node by itself.
 
 ### Why NFS 4.2
 
-NFS is in Ubuntu's archive (`nfs-kernel-server`, `nfs-common`) and in
-its kernel, and version 4.2 needs one TCP port, 2049, for everything.
-Its read-only export and its mapping of every client to one user
-(`all_squash`) give the stores exactly what they need: read the node's
-files, write nothing. The others looked at: **SMB** (Samba) maps users
-and caches files in ways made for desktops, and Linux reads it through a
-client that is less used on servers; **sshfs** encrypts, but runs in
-user space, one process a mount, and its cache of attributes is the same
-problem as NFS's, with fewer controls; **CephFS** and **GlusterFS** are
-clusters of storage, many daemons to run for one folder; a **block
-device** shared by iSCSI or NBD cannot be mounted by a second machine
-while the node writes it; **object storage** has no files that grow.
+NFS is in Ubuntu's archive (`nfs-kernel-server`, `nfs-common`) and in its kernel, and version 4.2 needs one TCP port,
+2049, for everything. Its read-only export and its mapping of every client to one user (`all_squash`) give the stores
+exactly what they need: read the node's files, write nothing.
 
 ### On the node's machine
 
@@ -320,32 +308,12 @@ and a later start on another folder is refused.
 
 ### What a store of another machine sees
 
-Measured in the two machines of [What was proved](#what-was-proved), on
-regtest, with the mount above (Ubuntu's options for NFS 4.2: `hard`,
-attributes cached for 3 to 60 seconds, checked again at each open):
-
-- **A new block.** The store of the other machine answers at the new
-  height within a tenth of a second of the node, as fast as the store of
-  the node's own machine (the figures are in [What was
-  proved](#what-was-proved)). The node's files were made small
-  (`fastprune`, 64 kB), so that blocks went into a file that grows and
-  then into a new file: the store read both through the mount at once.
-- **Mount options that break it.** With `nocto,actimeo=60,lookupcache=all`
-  (no check at each open, attributes kept for a minute), the store of
-  the other machine stopped at the first block that its cached view of
-  the file did not hold: "The node's files do not hold block ... yet",
-  `/health` failing, and took the block a minute later, when the cache
-  ran out. Add none of `nocto`, `actimeo`, `acregmin`, `acdirmin` or
-  `lookupcache` to the mount: the defaults are the ones that were
-  measured.
-- **A restart of the node.** Both stores said "The node started again",
-  checked where the node's files hold every block of their chain (792
-  blocks, a quarter of a second through the mount), were healthy again,
-  and took the next block.
-- **Not tried:** a loss of the NFS server, or of the network between the
-  machines. With `hard` (the default, nfs(5)), a read of the mount waits
-  for the server to come back instead of failing; what the store says
-  meanwhile was not measured.
+The store of the other machine answers at a new block as fast as the store of the node's own machine, and takes the
+next block after a restart of the node. Keep the default mount options (`hard`, attributes cached for 3 to 60
+seconds, checked again at each open) and add none of `nocto`, `actimeo`, `acregmin`, `acdirmin` or `lookupcache`: with
+a longer cache the store stops at the first block that its cached view of a file does not hold ("The node's files do
+not hold block ... yet", `/health` failing) until the cache runs out. With `hard`, a read of the mount waits for a lost
+NFS server to come back instead of failing.
 
 ## The balancer
 
@@ -409,31 +377,12 @@ answer for the fleet (the toy's README, "A store that is unhealthy or
 stopped"). A balancer that checks `/health` (HAProxy, a cloud's) sends
 nothing to a store before it is ready.
 
-## What was proved
+## How it is checked
 
-`scripts/release-tests fleet-vm` ([testing.md](testing.md#fleet-vm-one-node-shared-by-two-machines))
-types every block of this guide marked for it (the HTML comments
-`fleet-vm: node`, `store`, `both` before them) in two fresh virtual
-machines of Ubuntu 26.04, on regtest:
-
-- **`node`**, 192.0.2.10: Bitcoin Core, Valkey, the NFS server, nginx,
-  and store A, which finds the node by itself.
-- **`store`**, 192.0.2.21: store B alone, which reaches the node only
-  over a link between the two machines (a network card of each, joined
-  by QEMU, apart from the network that QEMU gives each machine): RPC with
-  the password, ZeroMQ, Valkey and NFS on the node's private address,
-  never on a loopback. The store's machine has no node and no node's
-  folder; root there cannot write into the mount.
-
-A script of the test (`scripts/release-tests.d/fleet-package.sh`) puts in
-place what the guide starts from: the store built by the flake, the files
-of `examples/fleet-units`, and Bitcoin Core 32.1 from the project's
-archive, as the guide says to procure it. The guide's blocks then run as
-written, with the changes for regtest that the test's header lists.
-
-It checks that both stores are at the node's height and healthy after
-101 blocks, with one keeper between them; that nginx gives every request
-to both, and with store B stopped answers all of them; that blocks mined
-one at a time, through the first block file into a new one, are answered
-by both stores; and that after a restart of the node both take the next
-block.
+`scripts/release-tests fleet-vm` ([testing.md](testing.md#fleet-vm-one-node-shared-by-two-machines)) types every block
+of this guide marked for it (the HTML comments `fleet-vm: node`, `store`, `both`) in two fresh virtual machines of
+Ubuntu 26.04, on regtest: `node` (192.0.2.10) runs Bitcoin Core, Valkey, the NFS server, nginx and a store; `store`
+(192.0.2.21) runs a store alone, which reaches the node only over a private link. It checks that both stores are
+healthy at the node's height with one keeper between them, that nginx serves every request with either store stopped,
+and that both take new blocks, through a new block file and after a restart of the node. Case 1 is the README's install
+on each machine with the Valkey block above; it is not run as such.
