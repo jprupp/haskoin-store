@@ -527,7 +527,7 @@ Without `--data` it keeps the old volumes, and with them the user and its home. 
 the new layout: remove the rest with `sudo containers/pod/uninstall --system --data btc`, and an install
 starts from nothing. The node downloads and checks the chain again (days on Bitcoin's main network, less on
 Bitcoin Cash), and the store builds its database from the node's files once it has them ([Where the data
-is](../README.md#where-the-data-is)). The uninstaller also kills what that user still runs first, since
+is](pod.md#where-the-data-is)). The uninstaller also kills what that user still runs first, since
 `userdel` refuses a user whose rootless Podman keeps a pause process outside its user manager.
 
 ### Store 2

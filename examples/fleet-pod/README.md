@@ -17,7 +17,7 @@ mempool, so that the same request gets the same answer from any of them
 
 ## Running it
 
-What it needs is what [the pod](../../README.md#running-in-a-podman-pod)
+What it needs is what [the pod](../../docs/pod.md)
 needs: Podman 5.4 or later, sub-ids for your user, and `systemctl
 --user`. From the checkout:
 
@@ -157,7 +157,7 @@ it is healthy.
 
 The store serves its events at `/events` in two ways, both of which pass
 through nginx ([README, "6. Stay up to date without
-polling"](../../README.md#6-stay-up-to-date-without-polling)):
+polling"](../../README.md#tutorial-following-a-wallet)):
 
 - **As JSON lines over HTTP**, a stream that sends nothing between two
   events. nginx would close it after 60 seconds of silence

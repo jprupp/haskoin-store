@@ -241,8 +241,7 @@ earlier install that was removed without `--data` is still on the disk
 too, and needs less.
 
 The [bootstrap](bootstrap.md) needs memory too: half of what the system
-has available when it starts, and 4 GB or more ([README,
-Running](../README.md#running), "What a bootstrap needs").
+has available when it starts, and 4 GB or more ([bootstrap.md](bootstrap.md#what-it-needs)).
 
 ### An installation already there
 
@@ -409,14 +408,14 @@ start at boot. On Debian and Ubuntu, a drop-in `boot.conf` with an empty
 `--no-start` does that. ([docs/packaging.md](packaging.md), "What the
 package's scripts do", says why.)
 
-It is the pod of [Running in a Podman pod](../README.md#running-in-a-podman-pod),
+It is the pod of [Running in a Podman pod](pod.md),
 installed for the whole machine: a pod of root's Podman, run by the
 machine's systemd as the service `haskoin-btc.service`, which `sudo
 systemctl status|stop|start|restart haskoin-btc` controls, its programs
 running as the system user `haskoin-store`. Its networks, ports, logs
 and settings are those of that section; settings are drop-ins of its
 units in `/etc/containers/systemd/`, which no upgrade touches ([For the
-whole machine](../README.md#for-the-whole-machine-what-differs)).
+whole machine](pod.md#for-the-whole-machine-what-differs)).
 
 **Upgrading** is the system's own: `sudo apt-get upgrade` or `sudo dnf
 upgrade`. The package's script loads the new image while the pod runs;
@@ -525,7 +524,7 @@ package is built, from the source of its release, and with `--direct`
 anywhere; the script's options after `--` go to this installer.
 
 The pod is described in the README ([Running in a Podman
-pod](../README.md#running-in-a-podman-pod)): its containers, the two ways
+pod](pod.md)): its containers, the two ways
 of installing it (for yourself, or for the whole machine), its networks
 and ports, its logs, a Redis of your own, and where the data is. A pod
 from a checkout is upgraded by hand, from a newer checkout, or by the
@@ -551,7 +550,7 @@ script ([Upgrading](#upgrading)).
   which takes hours or days; the store builds its database once the node
   is done ([Room on the disk](#room-on-the-disk) has every network).
   Podman keeps all of it in the folder that the README's table gives
-  ([Running in a Podman pod](../README.md#running-in-a-podman-pod)).
+  ([Running in a Podman pod](pod.md)).
 - **For yourself, and for the build of a pod for the whole machine:**
   the image is built in the rootless Podman of the person who runs
   `sudo`, then loaded into root's, so that person needs both of these
@@ -703,7 +702,7 @@ sudo /usr/lib/haskoin-store-pod/install --system --packaged \
 The addresses are as the pod reaches them. A program on this machine
 that listens on its loopback alone is out of reach of a pod of your own
 until a drop-in forwards its port ([Your own Valkey or
-Redis](../README.md#your-own-valkey-or-redis)); a pod of the machine
+Redis](pod.md#your-own-valkey-or-redis)); a pod of the machine
 reaches the machine at `10.89.88.1`. The node must let the store's RPC
 user call the methods of the README's whitelist, and publish ZeroMQ on
 an address that the pod reaches. The store's user reads the blocks
@@ -796,7 +795,7 @@ sudo install -m 755 ~/.local/bin/haskoin-store /usr/local/bin/
 kept on disk. A Valkey that came back from a snapshot of an older state
 could make the store answer from behind what it already showed, while
 an empty one is rebuilt by the store ([Where the data
-is](../README.md#where-the-data-is) says why).
+is](pod.md#where-the-data-is) says why).
 
 <!-- host-vm: ubuntu -->
 ```sh
@@ -936,8 +935,8 @@ curl -s http://localhost:3000/health
 ```
 
 The node then downloads the chain, and the store waits for it, then
-builds its database from the node's files ([Running](../README.md#running), "What a
-bootstrap needs"). Until then `/health` answers 503 and says what the
+builds its database from the node's files ([bootstrap.md](bootstrap.md#what-it-needs)).
+Until then `/health` answers 503 and says what the
 store is doing; then 200, with `"ok":true`. To follow them:
 
 ```sh
@@ -952,7 +951,7 @@ restart haskoin-store@btc`. If the release pins a new node, do step 5
 again after `sudo rm -r /opt/bitcoin-core`, and restart the node's unit.
 If the notes say that the store's database must be built again, add
 `REPLACE_OLD_DATABASE=true` to `store.env` for that start ([A database
-of another version](../README.md#a-database-of-another-version)).
+of another version](block-files.md#a-database-of-another-version)).
 
 ### A fleet
 
