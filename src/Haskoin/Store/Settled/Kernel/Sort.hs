@@ -38,7 +38,7 @@
 --
 -- The kernel is a radix sort from the first bits of the key where the
 -- records differ: in place while a group is large, and out of place with
--- a spare of a few MiB once it fits ('spareSize'). Its time grows with
+-- a spare of a few MiB once it fits (@spareSize@). Its time grows with
 -- the count of records times the size of the key, whatever the keys: it
 -- is never quadratic. The C header says why, and what it rejected.
 --
@@ -123,7 +123,7 @@ sortRecords layout records =
 -- negative count of bytes is never a whole number of records, so it is
 -- refused as a 'PartialRecord'.
 --
--- The call takes a spare of 'spareSize' bytes of the C heap for its
+-- The call takes a spare of @spareSize@ bytes of the C heap for its
 -- time, and the kernel sorts a group of records that fits in it out of
 -- place, which is faster than in place (@cbits\/haskoin_store_sort.c@
 -- has the measures). The spare is at most half of the array, so a

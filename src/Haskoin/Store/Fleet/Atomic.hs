@@ -548,7 +548,7 @@ data Session = Session
 -- unknown function, and closures for it, at each step. A step of a pure
 -- state is known where the decision is compiled. A decision of a hundred
 -- transactions took a third less time so, measured in the model of
--- Redis: 0.09 ms a transaction against 0.13.
+-- Redis.
 newtype Atomic m a = Atomic (Session -> (Either Stop a, Session))
 
 -- 'fmap' through the monad, which needs @Monad m@: every decision states

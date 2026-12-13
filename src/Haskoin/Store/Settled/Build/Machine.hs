@@ -49,18 +49,13 @@
 -- them at the end of each task. By default, the C library of GNU gives
 -- each thread an arena of its own, and keeps what a thread frees at the
 -- end of its arena; @malloc_trim@ shrinks the end of the main arena
--- only. The program serves after the build, and held that memory as long
--- as it ran: 1,414 MiB after a whole build of testnet4 on 24 cores, where
--- a start on the built index holds 329 MiB. So the program of the
--- bootstrap, the only one that built, had one arena, which a constructor
--- in C set when the program loaded, before the runtime started its
--- threads (that program and its constructor are deleted), and the build
--- gives back what @malloc@ holds free at its end ('giveBackFreeMemory',
--- called again at the end of @bootstrap@ of "Haskoin.Store.Bootstrap"):
--- the program then held 375 MiB. In a process with the arenas of glibc, such as the
--- server or the tests, it gives back less: what a thread freed at the
--- end of an arena other than the main one stays, below 32 MiB an arena.
--- The C header says what was measured and rejected.
+-- only. The store serves after the build, and would hold that memory as
+-- long as it ran. So the build gives back what @malloc@ holds free at its
+-- end ('giveBackFreeMemory', called at the end of @bootstrap@ of
+-- "Haskoin.Store.Bootstrap"). In a process with the arenas of glibc, such
+-- as the server or the tests, it gives back less: what a thread freed at
+-- the end of an arena other than the main one stays, below 32 MiB an
+-- arena. The C header says what was measured and rejected.
 module Haskoin.Store.Settled.Build.Machine
   ( readMachine,
     budgetOf,

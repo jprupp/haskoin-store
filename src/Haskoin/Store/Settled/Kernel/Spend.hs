@@ -25,19 +25,13 @@
 --
 -- == Why it is in C
 --
--- The join was first written in Haskell, as a loop over the same
--- memory, with the same table. On the whole of mainnet it took 142 ns
--- for a record and 99 ns for a transaction of the index with 24 tasks,
--- and 57 and 48 ns with 4: the loop waits for the memory at each step.
--- The index and the join were three quarters of the time of the tasks
--- of the step, on both machines. The kernel works on 16 records at a
+-- A loop in Haskell over the same memory, with the same table, waits for
+-- the memory at each step: the index and the join were three quarters of
+-- the time of the tasks of the step. The kernel works on 16 records at a
 -- time and asks for the memory of all of them before it uses it, which
--- Haskell has no good way to say. With 4 tasks it takes 25 ns for a
--- record and 27 ns for a transaction, and the step 59 seconds where it
--- took 99. With 24 tasks the memory of the machine is the limit, not
--- the loop: 100 ns for a record, and the step takes 42 seconds where it
--- took 49. The C header has the layout of the table, and what it
--- rejected.
+-- Haskell has no good way to say. With many tasks the memory of the
+-- machine is the limit, not the loop. The C header has the layout of the
+-- table, and what it rejected.
 --
 -- == The design
 --

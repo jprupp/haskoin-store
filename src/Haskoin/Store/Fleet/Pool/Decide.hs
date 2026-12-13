@@ -629,7 +629,7 @@ keeperBlock k keeper given bsize = do
 -- pool.
 --
 -- The check of the target block is apart from the writes of the move:
--- 'keeperBlock' says which block the keeper may move the tip to, and the
+-- @keeperBlock@ says which block the keeper may move the tip to, and the
 -- rest of the move says what the pool does there.
 advance ::
   (Monad m) =>

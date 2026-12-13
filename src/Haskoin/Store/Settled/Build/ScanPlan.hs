@@ -47,9 +47,9 @@
 -- of the scanner, and one buffer for each bucket. A file that is read
 -- ahead holds its two files. 'planScan' gives each processor a scan,
 -- then as many files read ahead as scans, then the largest buffers that
--- fit, up to 'largestBuffer'. With less memory it gives up the reads
+-- fit, up to @largestBuffer@. With less memory it gives up the reads
 -- ahead first, then scans, and it never plans buffers below
--- 'smallestBuffer'. 'planMemory' is what a plan holds: on the smallest
+-- @smallestBuffer@. 'planMemory' is what a plan holds: on the smallest
 -- memory, with one scan, it can be above the budget.
 --
 -- == Reading ahead
@@ -62,27 +62,18 @@
 -- is the plan of a machine with little memory.
 --
 -- The alternative is more scans than processors, each with its file
--- and its buffers and no file read ahead. Measured on 150 block files of
--- mainnet, 23 GB with their undo files, with 4 processors and 8 GB,
--- before the last writes to the drive:
---
--- * 4 scans and 4 files in memory: 1.67 GB a second, and 1.7 GB held;
--- * 4 scans and 4 more files read ahead: 2.14 GB a second, 2.2 GB held;
--- * 8 scans and 8 files in memory: 2.06 GB a second, 3.2 GB held.
---
--- A file read ahead gives what a scan more gives, and costs its two
--- files only, where a scan more also has the arrays of the scanner and
--- a buffer for each bucket. With the last writes to the drive, the
--- three took 14 to 16 seconds, and differ less than two runs do: the
--- drive then writes what a faster scan left it.
+-- and its buffers and no file read ahead. A file read ahead gives what a
+-- scan more gives (measured on 150 block files of mainnet), and costs its
+-- two files only, where a scan more also has the arrays of the scanner
+-- and a buffer for each bucket.
 --
 -- == What the plan cannot do
 --
 -- The buckets of addresses hold about the same count of addresses, and
 -- not the same count of records: all the records of one address are in
--- one bucket. In 300 block files of mainnet of 2026, one address had 6
--- million of the 192 million outputs that pay to an address, and 6 of
--- 449 buckets were 14 to 22 times the median one. More buckets do not make such a bucket smaller. The
+-- one bucket. On mainnet one address has millions of outputs, and a few
+-- buckets are more than ten times the median one. More buckets do not
+-- make such a bucket smaller. The
 -- marker of step 2 has the count of the records of each file: step 4
 -- must take its tasks from these, and not from the plan.
 --
@@ -265,7 +256,7 @@ bucketFiles plan = plan.idBuckets + VU.length plan.heightRanges
 --   (its spender and its input) and 24 for each spend record;
 -- * a bucket of transactions: 40 bytes for each transaction.
 --
--- Each count is also at least 'tasksApart' times the processors, so that
+-- Each count is also at least @tasksApart@ times the processors, so that
 -- the tasks of a later step, one for each processor, end at about the
 -- same time. The bucket files of the scan, those of the transactions and
 -- of the ranges, are open all at once, as those of the addresses are in
@@ -345,10 +336,8 @@ fixedMemory size = 56 * size.blocks + collectorMemory
 -- map, in bytes: 256 MiB. The large arrays of the step are memory of the
 -- C heap, which the collector does not manage, and the rest is small
 -- values that wait for a collection. Measured on the whole of mainnet,
--- the collector held at most 120 MB more during the step than after the
--- map with 4 processors, and 150 MB more with 24. With 4 processors and
--- a budget of 5 GB, the step held 86 MB more than the rest of its plan
--- and the map.
+-- the collector held at most 150 MB more during the step than after the
+-- map, with 4 processors or with 24.
 collectorMemory :: Int
 collectorMemory = 256 * 1024 * 1024
 

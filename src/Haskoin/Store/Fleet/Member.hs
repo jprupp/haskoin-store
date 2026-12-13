@@ -712,7 +712,7 @@ memberAilment m = (>>= uncurry F.ailment) <$> readTVar m.standing
 keeperTarget :: Member -> IO (Maybe ByteString)
 keeperTarget m = fmap encode . listToMaybe <$> readTVarIO m.reported
 
--- | Move the fleet tip to the keeper's block ('keeperTarget'), if it is
+-- | Move the fleet tip to the keeper's block (@keeperTarget@), if it is
 -- another one, with what the blocks in between did to the pool, in one
 -- commit ('fleetCommitTelling'), as the keeper of the pool under this
 -- tenure: only the keeper moves the tip. Says whether it moved.
