@@ -13,170 +13,53 @@
 -- assumes of each node, and how each claim is known;
 -- @Haskoin.Store.MirrorSpec@ and @Haskoin.Store.Mirror.Model@ check it.
 --
--- = The problem
+-- = What it takes
 --
--- The node judges every transaction; the store judges none. So the store's
--- pool should hold what the node's mempool holds, no more and no less.
--- The node says what changes over ZeroMQ, and answers questions over its
--- RPC. Neither is enough alone: ZeroMQ says nothing of what came before a
--- subscription and drops messages that a slow reader leaves, and the RPC
--- says nothing unless asked. Asking on a clock is ruled out: the store
--- reads the node only when something happened.
+-- The node judges every transaction; the store judges none. So the pool
+-- should hold what the node's mempool holds, no more and no less. The
+-- machine takes events ('Input'): a subscription made or lost, a message
+-- with whether others were lost before it, a block of the store, a loss
+-- of the store's pool, and the answers to its own requests. There is no
+-- clock among them, so every request is the answer to an input.
 --
--- = What each node says
+-- = What it gives
 --
--- * __Bitcoin Core__ publishes the topic @sequence@: @A@ when a
---   transaction enters the mempool and @R@ when it leaves for any reason
---   but a block, each with the mempool's sequence number, and @C@ and @D@
---   for blocks, without one (@CTxMemPool::removeUnchecked@, v32.1). A
---   transaction that a block confirms leaves silently, though it takes a
---   sequence number. @getrawmempool false true@ gives the ids with the
---   sequence number of the next change, under one lock: a change numbered
---   below it is in the list, one numbered at it or above is not. The
---   boundary is easy to get wrong by one: a change takes its number with
---   @GetAndIncrementSequence@, which returns @m_sequence_number++@
---   (@txmempool.h@), and the reading returns @mempool_sequence@ from
---   @pool.GetSequence()@, which is @m_sequence_number@, in the same lock
---   as the ids (@MempoolToJSON@ in @rpc\/mempool.cpp@). So a change
---   numbered as the reading came after it, and is kept. The mirror is
---   exact: it keeps what it hears during a reading, and lays the changes
---   numbered at or above the reading's number on top of it.
+-- Requests to the node ('Request': read the mempool, fetch transactions)
+-- and changes to the pool ('Add', 'Remove' with a 'Reason'). One request
+-- of a kind is out at a time; what comes meanwhile waits and goes in the
+-- next one, which batches without a timer.
 --
--- * __Bitcoin Cash Node__ publishes @hashtx@ when a transaction enters the
---   mempool and again for every transaction of a block connected or
---   disconnected, with no way to tell which (@CZMQNotificationInterface@,
---   v29.2.0). Nothing says that a transaction left: an eviction or an
---   expiry is silent. So the mirror fetches what it hears, which shows
---   whether the node still has it, and reads the whole mempool again each
---   time that the store takes a block. Between two blocks the store's pool
---   may hold transactions that the node let go silently, and no other
---   difference: 'reading' and the document say exactly how far. In
---   practice that never happens: the node replaces nothing (no
---   replace-by-fee), and lets a transaction go between blocks only when it
---   expires after 336 hours or when the mempool passes ten times the block
---   size (@CTxMemPool::LimitSize@).
+-- = What it promises
 --
--- = The shape of it
+-- * __A reading when it cannot know__ (@Owed@): after a subscription, a
+--   lost message, a block taken back by the store or a loss of the pool,
+--   it reads the node's mempool, takes out of the pool what the node
+--   lacks and wants what the pool lacks. The node is the only memory of
+--   the mempool.
 --
--- * __Events in, requests and changes out.__ The inputs are what happened
---   ('Input'): a subscription made or lost, a message with whether others
---   were lost before it, a block of the store, a loss of the store's pool,
---   and the answers to the machine's own requests. The outputs
---   ('Output') are requests to the node ('Request': read the mempool,
---   fetch transactions) and changes to the store's pool
---   ('Add', 'Remove' with a 'Reason'). There is no clock among the inputs,
---   so the machine cannot ask on one: every request is the answer to an
---   input.
+-- * __Bitcoin Core__ numbers its changes, so a lost message shows as a
+--   jump and the mirror is exact: it lays the changes numbered at or
+--   above the reading's number on top of the reading.
 --
--- * __A reading when the mirror cannot know__ (the type @Owed@). After a
---   subscription, a lost message, a block taken back by the store, or a
---   loss of the pool, the mirror reads the node's mempool, takes out of
---   the store what the node lacks, and wants what the store lacks. So it
---   does after the first message of a subscription, unless a reading that
---   comes after it is owed already, since no counter shows what was lost
---   before that message (@firstHeard@). The node is the only memory of the
---   mempool: what it lost in a crash, the store's pool loses too, at the
---   next reading.
+-- * __Bitcoin Cash Node__ says nothing of what leaves its mempool. So
+--   each block that the store takes owes a sweep: a reading whose answer
+--   only takes out what the node let go silently. Between two blocks the
+--   pool may hold transactions that the node dropped, and no other
+--   difference ('reading').
 --
--- * __A sweep at each block of Bitcoin Cash Node__ (@sweep@ of @Owed@).
---   That node says nothing of what leaves its mempool, so each block that
---   the store takes owes a sweep: a reading whose answer only takes out
---   of the store what the node let go silently. A sweep makes nothing
---   dirty and holds back no fetch, so the pool is in step with the node
---   once the move of the tip is done, and the sweep comes after. A whole
---   reading at each block would hold back everything that the node took
---   meanwhile, and hold Redis while it read the pool's ids. A sweep that
---   finds what the machine never heard of cannot say what else is missing,
---   and owes a whole reading.
+-- * __A store behind its node__ never takes out what the node confirmed
+--   in a block that the store has not taken: a reading takes something
+--   out only if the node's best block was the pool's tip before and after
+--   the list. What the pool refuses, because it lacks what a transaction
+--   spends from, is kept and wanted again at the next event that can make
+--   room for it.
 --
--- * __One request of a kind at a time.__ One reading, one fetch. What
---   comes meanwhile waits in the machine, and goes in the next request of
---   its kind, so that a busy node gets larger requests
---   and never more of them: batching without a timer.
+-- * __In sync__ ('isSynced') once every id that the last reading named is
+--   taken in, fetched and offered to the pool or found gone. It does not
+--   wait for a moment with nothing on its way: a busy node never has one.
 --
--- * __Ids only, each list ended by an event.__ The machine sees the
---   store's pool as a list of ids, and holds no copy of it: a reading
---   lists both sides. What it holds are ids, in plain sets and lists,
---   and each is emptied by an event of the mirror's own: the ids to fetch
---   by the fetch, the fetch out by its answer, the ids that the pool
---   refused by the next reading or the next transaction that the pool
---   takes, the ids that a block of the store's view holds by the next
---   move of the tip, what is heard during a reading by its answer, and
---   what the last reading named by being taken in or by the next reading.
---   None grows past the node's mempool and what it takes meanwhile, which
---   the node bounds (@maxmempool@); only a fetch has a bound of its own
---   (@defaultBatch@), so that one answer of the node stays small.
---
--- * __The store may be behind the node.__ The node's mempool and the
---   store's pool are only comparable at the same tip, and the store takes
---   a block a moment after the node. Three things follow, each handled
---   where it happens, with no wait for a block:
---
---     * a reading may not list what the node confirmed in a block that
---       the store has not taken. So a transaction that a reading lacks is
---       dropped only if the node's best block, read just before and just
---       after the list, was both times the tip of the store's pool
---       (@onTip@ of t'Listing'). Otherwise the reading takes nothing out,
---       and is made again at the next move of the tip: taken out, a
---       transaction that the next block confirms would be told to the
---       clients of the events as one that left the mempool, and answered
---       as unknown meanwhile. The cost is a reading more at that move;
---
---     * what leaves takes with it what spends from it, which the node may
---       still have. The withdrawal says what left with it, and the runner
---       tells the machine ('Dragged'): those are wanted again, and the
---       fetch says which the node still has;
---
---     * the pool does not take what spends from a transaction that
---       neither it nor the store's view has, for the store cannot say
---       what such a transaction does at addresses. The refused ids are
---       kept, and wanted again when the pool takes another
---       transaction or the store's tip moves, the two events that can
---       make room for them. While one stays refused the mirror is dirty,
---       and the next move owes a reading, once however many refusals,
---       unless a reading made on the tip comes first, which is that
---       reading: what the machine could not apply it reads again then.
---       Tried again alone, an offer that spends from what the pool lost,
---       as when its keys were deleted from Redis, would be refused at
---       every block for ever; the reading lists what the pool lacks, and
---       takes it. A refused id that the pool takes when it is tried
---       again owes nothing: a parent that came after its child in one
---       fetch, as after a lost message, is taken, the child is tried
---       again at once and taken too, and the mirror is in step without
---       waiting for a block.
---
--- * __The keeper writes one thing at a time.__ A move of the fleet's tip
---   and the mirror's puts and removals are writes of the keeper, made one
---   after the other ('Haskoin.Store.Fleet.Member.memberWriting'): a put
---   or a removal waits for a move under way, and nothing refuses it. A
---   reading whose other side, what the store keeps, cannot be read
---   because the tip moved meanwhile comes back as 'Unread', and is made
---   again at the next move: only a failure of the node starts the
---   subscription over. A move back takes out of the pool what spent
---   from the blocks that it left, and owes a reading of its own
---   ('StoreMoved'): the reading puts into the pool what the node took
---   back at the reorganisation.
---
--- * __In sync once the reading is taken in__ ('isSynced'). The mirror is
---   in sync once every id that the last reading named, what the node
---   listed and the store lacked, is taken in: fetched, and offered to the
---   pool or found gone from the node. Not at an instant when nothing is on
---   its way: a node that never stops taking transactions has a fetch out
---   at almost every instant, and a store that waited for such an instant
---   could wait for ever. What the node takes after the reading is fetched
---   as it comes, and leaves the mirror in sync; anything that makes it
---   dirty ('isDirty') ends it until the next reading is taken in. A fetch
---   waits while a reading is out or owed at once, and the ids that the
---   reading names are wanted in its order, ahead of what came during it:
---   the node lists each transaction after those that it spends from, so
---   the pool is offered parents first, and refuses none for a parent that
---   is on its way.
---
--- * __A failed request ends the subscription__ ('Resubscribe'). What the
---   node did while its RPC failed is unknown, and so is whether it will
---   answer again; the runner makes the subscription again when it does,
---   and the next 'Linked' reads the mempool again. That is an event, and no
---   request is tried again on a clock.
+-- * __A failed request ends the subscription__ ('Resubscribe'): what the
+--   node did meanwhile is unknown, and the next 'Linked' reads again.
 --
 -- The ids and the bodies of transactions can be of any type, so that the
 -- specs run the machine on small numbers.
@@ -282,9 +165,9 @@ defaultConfig c = Config {chain = c, batch = defaultBatch}
 -- | The most ids in one fetch of a store ('defaultConfig'). This is the
 -- one bound of the machine, and it is not for its memory: a fetch is one
 -- request to the node, and its answer, the transactions themselves, is
--- read whole before any of it is put. A thousand keeps that answer small,
--- and holds the node's threads of the RPC for tens of milliseconds at a
--- time (@docs\/mempool-mirror.md@, "The fetch").
+-- read whole before any of it is put. A thousand keeps that answer small
+-- and does not hold the node's threads of the RPC for long
+-- (@docs\/mempool-mirror.md@, "The fetch").
 defaultBatch :: Int
 defaultBatch = 1000
 
@@ -949,10 +832,9 @@ listed rd l m =
         (Just _, _) -> True
       -- a reading on the tip is the reading that a move would owe:
       -- what the pool refused before it, it lists again, and wants
-      -- or takes out. Kept owed, the debt
-      -- waited for a move that may not come, as after a
-      -- reorganisation of Bitcoin Cash Node, which finds no block,
-      -- and the mirror stayed dirty until the next block
+      -- or takes out. Kept owed, the debt would wait for a move that
+      -- may not come (a reorganisation of Bitcoin Cash Node finds no
+      -- block), and the mirror would stay dirty until the next block
       owed0
         | l.onTip = m.owed {atMove = False}
         | null lacking0 = m.owed

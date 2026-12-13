@@ -1061,10 +1061,9 @@ carry r st = \case
     -- The removals that follow one another, as a reading says them, are
     -- taken out in writes of the keeper of a thousand each, as a fetch
     -- brings the adds ('memberWithdraw'), so that a move of the tip waits
-    -- for no more than one of them. Each goes to the pool in batches of
-    -- its size, each one version, as the adds do: one write for each
-    -- removal would make a change of keeper over a whole mempool take a
-    -- minute, and show the readers each of a hundred thousand states.
+    -- for no more than one of them. Each batch is one version, as with the
+    -- adds: one write for each removal would make a change of keeper over
+    -- a whole mempool slow, and show the readers every state between.
     --
     -- The withdrawals say what left, which is more than the ids removed
     -- when something of the pool spent from them: that is told to the
@@ -1180,53 +1179,45 @@ restoredBy q st = case st.readAfter of
 
 -- | Say in Redis that the pool has taken back what the reorganisations and
 -- the restarts up to the counts of the last whole reading took out of it,
--- once the machine is in sync (the second argument): @restoring@ of the check @mempool@ and
--- @rebuilding@ of the check @fleet@ of @\/health@ of every store of the
--- fleet, which reads the counts when it answers
+-- once the machine is in sync (the second argument): @restoring@ of the
+-- check @mempool@ and @rebuilding@ of the check @fleet@ of @\/health@ of
+-- every store of the fleet, which reads the counts when it answers
 -- ('Haskoin.Store.Fleet.Member.memberShortfall'). Said once in each lease,
 -- under the keeper's tenure, as its status is.
 --
--- __Why it is said only when it is true.__ Let a move of the fleet tip
--- abandon blocks: in the step that moves the tip, it takes out of the
--- pool what spent from them and counts the reorganisation, as number @n@
+-- __Why it is said only when it is true.__ A move of the fleet tip that
+-- abandons blocks takes out of the pool what spent from them and counts
+-- the reorganisation, as number @n@
 -- ('Haskoin.Store.Fleet.Pool.Decide.advance'). A count of @n@ or more is
 -- said here only for a reading whose count, read before the reading went
--- to the worker, was @n@ or more ('askRead'), and so for a reading that
--- the node made after the move, and after its own reorganisation, which
--- came before the block that its store imported and that the keeper moved
--- to. It is said only while the machine is in sync, with that reading as
--- the last whole one that it took ('restoredBy'): a whole reading out
--- makes the machine dirty, and in sync means that it took in every id
--- that the last reading named, and has not been dirty since
--- ('Haskoin.Store.Mirror.isSynced'). So the pool holds then all that the
--- node took back of the abandoned blocks and still had at the reading. A
--- restart, which empties the pool and counts itself in one step, is the
--- same with the count of restarts: the pool holds then all that the node
--- had at a reading made after it.
+-- to the worker, was @n@ or more ('askRead'): a reading that the node made
+-- after the move. It is said only while the machine is in sync, with that
+-- reading as the last whole one that it took ('restoredBy'): in sync means
+-- that every id that the last reading named was taken in, and the machine
+-- has not been dirty since ('Haskoin.Store.Mirror.isSynced'). So the pool
+-- holds then all that the node took back of the abandoned blocks and
+-- still had at the reading. A restart, which empties the pool and counts
+-- itself in one step, is the same with the count of restarts.
 --
 -- * __Another reorganisation during the reading__ counts @n + 1@, above
 --   the reading's count, and is not said; the move back owes a reading of
---   its own, asked after the move (@readIfOwed@ asks no reading while one
---   is out, and the debt stays owed until it asks).
--- * __A reading that takes nothing out__, as when the node's chain was
---   not the store's (@onTip@), leaves the machine dirty if it found
---   anything to take out, until the reading of the next move; one that
---   cannot read the pool ('M.Unread') is taken by no listing, and owes a
---   reading at the next move.
+--   its own.
+-- * __A reading that takes nothing out__ (the node's chain was not the
+--   store's, @onTip@) leaves the machine dirty if it found anything to
+--   take out, until the reading of the next move; one that cannot read
+--   the pool ('M.Unread') owes a reading at the next move.
 -- * __A sweep__ of Bitcoin Cash Node is no whole reading: it notes no
---   count, and leaves the last.
--- * __A pool that is lost__ during it owes a reading at once
---   ('M.PoolLost'), which makes the machine dirty until it is taken in.
+--   count.
+-- * __A pool that is lost__ owes a reading at once ('M.PoolLost'), which
+--   makes the machine dirty until it is taken in.
 -- * __A keeper that changes or restarts__ starts its machine afresh, and
 --   says nothing until its own first reading is taken in. The counts are
---   in Redis, not in the store, so a restart loses nothing: a fleet whose
---   keeper stopped stays short until another keeper's first reading is
---   in.
--- * __A Redis that lost its data__ lost its counts too, and the tenure: no
---   keeper can write until one takes the keeping anew, which drops the
---   counts that it noted before ('leaseTurn'), so no count of the Redis
---   before is written into the new one. Until a keeper says the count of
---   refills there, the pool is short by restart.
+--   in Redis, so a fleet whose keeper stopped stays short until another
+--   keeper's first reading is in.
+-- * __A Redis that lost its data__ lost its counts and the tenure: a
+--   keeper that takes the keeping anew drops the counts that it noted
+--   before ('leaseTurn'), so no count of the old Redis is written into
+--   the new one.
 -- * __A count said by a keeper whose tenure ended__ is refused by the
 --   fence, and a lower count never replaces a higher one.
 sayRestoredBy :: Runner -> Bool -> Loop -> IO Loop

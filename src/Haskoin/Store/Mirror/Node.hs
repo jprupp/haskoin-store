@@ -126,7 +126,7 @@ data NodeTx = NodeTx
 -- alone, in both nodes, and answers -5 for the rest, so the bytes are
 -- asked only of what the mempool has. A block that the node connects
 -- between the two batches of a part still costs a read for each of its
--- transactions that the first batch found: a window of milliseconds.
+-- transactions that the first batch found: a short window.
 -- Bitcoin Core looks in its mempool, then in @-txindex@ if it keeps one,
 -- and never in a block that it is not named (@GetTransaction@ of
 -- @src\/node\/transaction.cpp@).
@@ -174,8 +174,8 @@ fetchTxs link ids = concat <$> mapConcurrently (fetchPart link) (parts ids)
 -- queue up to 64 requests while all are busy (@-rpcworkqueue@), refusing
 -- more with HTTP 503 (@DEFAULT_HTTP_THREADS@ and @DEFAULT_HTTP_WORKQUEUE@
 -- of @src\/httpserver.h@). Only the keeper fetches, one fetch at a time,
--- so the mirror holds at most four threads, for the time of a part (tens
--- of milliseconds), and twelve serve the store's other calls, the follower
+-- so the mirror holds at most four threads, for the time of a part, and
+-- twelve serve the store's other calls, the follower
 -- of the chain, @\/health@ and the publication of transactions, and
 -- whatever else uses the node. A call that finds every thread busy waits
 -- in the queue for a part to end, not for the fetch.
