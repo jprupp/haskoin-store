@@ -18,7 +18,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import Data.Text qualified as T
 import Database.Redis qualified as R
-import Haskoin.Store.Integration.Image (valkeyImage)
+import Haskoin.Store.Integration.Image (valkeyProgram)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.RedisChoice
 import Haskoin.Store.Services (Backend (..), backend, programPath)
@@ -52,7 +52,8 @@ import System.Process
 import Test.Hspec
 import Test.Podman (podmanPath)
 import Test.Podman.Command (podmanStatus)
-import Test.Podman.Image (ensureImage)
+import Test.Podman.Flake (nixVolume, realise)
+import Test.Podman.Image (Image (..), ensureImage, flakeBase)
 
 spec :: Spec
 spec = do
@@ -112,9 +113,11 @@ data Launcher = Launcher
 
 -- | The 'Launcher' of the services of the suite: the program of the flake
 -- ('programPath'), which reads the file of its configuration where it is
--- and is stopped with @SIGTERM@; or the podman of the tests and the image of
--- Valkey of the repository, whose entry point is @valkey-server@, given the
--- file of the configuration by a mount, and removed at the end.
+-- and is stopped with @SIGTERM@; or the podman of the tests and the same
+-- program of the package's flake, fetched into the volume of Nix of
+-- podman-test ("Test.Podman.Flake"), run from there on podman-test's small
+-- base image, given the file of the configuration by a mount, and removed
+-- at the end.
 withLauncher :: (Launcher -> IO ()) -> IO ()
 withLauncher act =
   backend >>= \case
@@ -127,7 +130,8 @@ withLauncher act =
           }
     Containers -> do
       p <- podmanPath >>= maybe (fail "The services run in Podman, and podmanPath found none") return
-      image <- ensureImage valkeyImage
+      _ <- ensureImage (Registry flakeBase)
+      valkey <- realise valkeyProgram
       let inside = "/secret/valkey.conf"
       act
         Launcher
@@ -135,7 +139,7 @@ withLauncher act =
               ( p,
                 ["run", "--rm", "--name", name, "--network", "host", "--cap-drop", "all", "--read-only"]
                   <> maybe [] (\s -> ["--user", "0:0", "--volume", s.valkeyConf <> ":" <> inside <> ":ro,z"]) secret
-                  <> [image]
+                  <> ["--volume", nixVolume <> ":/nix:ro", "--entrypoint", valkey, flakeBase]
                   <> maybe [] (const [inside]) secret
                   <> args
               ),

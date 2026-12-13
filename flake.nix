@@ -16,8 +16,9 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # The owner's libraries at the commits that stack.yaml pins: haskoin-core,
     # warpy and warpy-server.
+    # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/03a1353be77c7708e773ccd36d3e12ed5d0d116c";
+      url = "github:jprupp/haskoin-core/833e117801db02d7eed0b040a825b3c1bc27d3ca";
       flake = false;
     };
     warpy = {
@@ -126,10 +127,6 @@
           ./src
           ./cbits
           ./integration
-          # the table of the tests' images, which the library of the tests
-          # embeds; not the pod's installer, whose change then builds no
-          # store
-          ./containers/test-images
           ./tools
         ];
       };
@@ -202,59 +199,13 @@
         '';
       }).overrideAttrs (old: testPrograms);
 
-      # Bitcoin Core: nixpkgs' package, built from source with only what
-      # the store needs compiled in (docs/nix.md lists it): bitcoind with
-      # its RPC server and ZeroMQ, and bitcoin-cli, which the pod's health
-      # checks call. The options are those of CMakeLists.txt at 32.1.
-      # Another version than nixpkgs' comes from the source archive of
-      # bitcoincore.org, pinned by its SHA-256 as SHA256SUMS of that release
-      # gives it; nixpkgs' own check of SHA256SUMS against the builders'
-      # signatures names its one release, so it is dropped for another.
-      # The wallet stays: the store's tests call wallet RPCs of the node.
-      # At 32.1 it needs SQLite alone (no Berkeley DB), which nixpkgs adds.
-      bitcoindBuild = { version, sha256 }:
-        let
-          base = pkgs.bitcoind.override { enableTracing = false; };
-          pinned = if version == base.version then base else base.overrideAttrs {
-            inherit version;
-            src = pkgs.fetchurl {
-              url = "https://bitcoincore.org/bin/bitcoin-core-${version}/bitcoin-${version}.tar.gz";
-              inherit sha256;
-            };
-            preUnpack = "";
-          };
-        in pinned.overrideAttrs (old: {
-          # capnproto serves the multiprocess build only, turned off below
-          buildInputs = builtins.filter (p: (p.pname or "") != "capnproto") old.buildInputs;
-          # nixpkgs runs the unit tests, which need the test binaries
-          doCheck = false;
-          cmakeFlags = old.cmakeFlags ++ map (f: pkgs.lib.cmakeBool f false) ([
-            "BUILD_TESTS" "BUILD_BENCH" "BUILD_FUZZ_BINARY" "BUILD_GUI" "BUILD_GUI_TESTS"
-            # the tools: transactions, util, the wallet's, the kernel's, and
-            # the `bitcoin` wrapper that starts the others
-            # (no test, unit or script of the store calls any of them)
-            "BUILD_TX" "BUILD_UTIL" "BUILD_WALLET_TOOL" "BUILD_UTIL_CHAINSTATE" "BUILD_BITCOIN_BIN"
-            # the multiprocess executables (bitcoin-node) and their IPC
-            "ENABLE_IPC"
-            # signing through an outside program, a wallet feature
-            "ENABLE_EXTERNAL_SIGNER"
-            # tracepoints (USDT) for eBPF
-            "WITH_USDT"
-            # the map of addresses to networks, used only with -asmap
-            "WITH_EMBEDDED_ASMAP"
-            "WITH_CCACHE"
-          ]) ++ [
-            # the store reads the node's ZeroMQ messages
-            (pkgs.lib.cmakeBool "WITH_ZMQ" true)
-          ];
-        });
-      bitcoindPin = {
-        version = "32.1";
-        sha256 = "a5f2f61e32cf7f790641c9ec306a3c88ca7b5a556946956b1f35ffd7e27813f9";
-      };
-      bitcoind = bitcoindBuild bitcoindPin;
-
-      bitcoin-cash-node = pkgs.callPackage ./nix/bitcoin-cash-node.nix { };
+      # The nodes, Bitcoin Core and Bitcoin Cash Node, from their one
+      # definition in haskoin-core (nix/bitcoind.nix and
+      # nix/bitcoin-cash-node.nix there): the pinned copy of haskoin-core,
+      # with this flake's nixpkgs, gives the same paths in the store as
+      # haskoin-core's own flake. docs/nix.md lists what is compiled in.
+      bitcoind = pkgs.callPackage "${haskoin-core}/nix/bitcoind.nix" { };
+      bitcoin-cash-node = pkgs.callPackage "${haskoin-core}/nix/bitcoin-cash-node.nix" { };
 
       # The configuration files of the pods, from their table of networks
       # (nix/settings.nix), for the images of nix/pod.nix.
@@ -292,10 +243,6 @@
         inherit (pkgs) valkey nginx;
       };
 
-      # The images of the test suite's containers (nix/test-images.nix),
-      # published on ghcr.io, where the tests pull them by digest.
-      testImages = pkgs.callPackage ./nix/test-images.nix { inherit bitcoind bitcoin-cash-node; };
-
       # The store, its node and Valkey as services of the machine, with no
       # pod (nix/native.nix): read by the NixOS module (nix/nixos-native.nix)
       # and, as one package, installed by nix/services on other systems.
@@ -319,6 +266,22 @@
       # for Cabal and Stack runs of the tests, and `haskell-dev --nix`:
       # `nix develop -c cabal test` (the shell, above)
       devShells.default = shell;
+      # The programs that the tests start in Podman when they run without
+      # Nix (Stack, Cabal): Haskoin.Store.Integration.Flake names them,
+      # and podman-test's Test.Podman.Flake fetches them into a volume of
+      # Podman from the binary caches, with no Nix on the machine and no
+      # compiling. Apart from `packages`, whose images would make the
+      # evaluation read nix/pod.nix and the store's source: the tests copy
+      # only flake.nix and flake.lock to a folder of their own, and these
+      # need nothing else. The same derivations as the plain processes of
+      # testPrograms, so both ways run the same binaries.
+      legacyPackages.test-programs = {
+        inherit bitcoind bitcoin-cash-node;
+        inherit (pkgs) valkey;
+        # the test of HTTPS: openssl makes a certificate, curl asks, and
+        # coreutils' sleep keeps their container up meanwhile
+        inherit (pkgs) openssl curl coreutils;
+      };
       checks.tests = tests.check;
       packages = {
         inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node haskoin-services;
@@ -335,10 +298,7 @@
       # and of the toy fleet: pod-fleet-btctest4, pod-fleet-btcreg, so that
       # the pod's builder (nix_build of containers/pod/common.sh) builds it
       // pkgs.lib.mapAttrs' (net: image: pkgs.lib.nameValuePair "pod-fleet-${net}" image)
-        (pkgs.lib.filterAttrs (_: pkgs.lib.isDerivation) fleetPods)
-      # and of the tests: test-image-bitcoin-core, test-image-valkey...
-      // pkgs.lib.mapAttrs' (n: image: pkgs.lib.nameValuePair "test-image-${n}" image)
-        (pkgs.lib.filterAttrs (_: pkgs.lib.isDerivation) testImages);
+        (pkgs.lib.filterAttrs (_: pkgs.lib.isDerivation) fleetPods);
       apps = {
         default = app "${haskoin-store}/bin/haskoin-store" "The store";
         haskoin-store = app "${haskoin-store}/bin/haskoin-store" "The store";
@@ -380,6 +340,7 @@
       apps = lib.mapAttrs (_: s: s.apps) perSystem;
       devShells = lib.mapAttrs (_: s: s.devShells) perSystem;
       checks = lib.mapAttrs (_: s: s.checks) perSystem;
+      legacyPackages = lib.mapAttrs (_: s: s.legacyPackages) perSystem;
       nixosModules = {
         default = nativeModule;
         haskoin-store = nativeModule;

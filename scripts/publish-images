@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Publishes images built by Nix on ghcr.io, where they are pulled by
-# digest, and writes their names and digests to a table. The maintainer
-# runs it on his own machine: nothing builds or pushes images in CI.
+# Publishes the images of the pods, built by Nix, on ghcr.io, where they
+# are pulled by digest, and writes their names and digests to a table. The
+# maintainer runs it on his own machine: nothing builds or pushes images in
+# CI. (The tests take their programs from the flake and have no images.)
 #
-#   scripts/publish-images test
-#       the images of the test suite's containers (nix/test-images.nix),
-#       when a pinned version changes; the table is containers/test-images
 #   scripts/publish-images pod [--tag TAG] [--out DIR]
 #       the image of each network's pod (nix/pod.nix), before a release,
 #       from a checkout with no change; the table is containers/pod/images,
@@ -30,8 +28,7 @@
 #       The digests do not change, so neither does the table.
 #
 # Each image is built by Nix from this checkout, then copied to
-# ghcr.io/jprupp/haskoin-test-NAME:TAG or haskoin-pod-NETWORK:TAG with
-# skopeo, its layers compressed
+# ghcr.io/jprupp/haskoin-pod-NETWORK:TAG with skopeo, its layers compressed
 # with zstd at level 19: smaller than gzip and faster to unpack, which
 # Podman reads since 4.0 and Docker since 23.
 #
@@ -47,9 +44,8 @@
 #
 # An image whose tag is already published is not pushed again: if the
 # published one has the same content ID, its digest is kept; if not, the
-# script stops, since a tag once published never changes. Raise the tag in
-# nix/test-images.nix for a new test image; a pod image's tag is its
-# release.
+# script stops, since a tag once published never changes. A pod image's
+# tag is its release.
 #
 # The push needs a GitHub token allowed to write packages, the one of gh
 # (gh auth refresh -s write:packages). It goes to skopeo in a file of
@@ -71,13 +67,12 @@ content() {
   jq -S -c . <<< "$config" | sha256sum | cut -d' ' -f1
 }
 
-usage="usage: scripts/publish-images test | pod [--tag TAG] [--out DIR] | pod-check [--out DIR] | pod-release"
+usage="usage: scripts/publish-images pod [--tag TAG] [--out DIR] | pod-check [--out DIR] | pod-release"
 mode=${1:-}
 shift || true
 tag=""
 out_dir=""
 case $mode in
-  test) [ $# -eq 0 ] || die "$usage" ;;
   pod | pod-check)
     while [ $# -gt 0 ]; do
       case $1 in
@@ -104,7 +99,7 @@ pins_agree() {
       die "flake.nix takes $input at $commit, which stack.yaml does not pin: make them agree"
   done < <(sed -n 's|.*url = "github:jprupp/\([^/]*\)/\([0-9a-f]\{40\}\)".*|\1 \2|p' "$here/flake.nix")
 }
-case $mode in pod | test) pins_agree ;; esac
+case $mode in pod) pins_agree ;; esac
 
 # login: the token of gh in the file $auth, for skopeo, removed at the end
 login() {
@@ -243,37 +238,3 @@ if [ "$mode" = pod ]; then
   echo "wrote ${table#"$here"/}" >&2
   exit 0
 fi
-
-names=(bitcoin-core bitcoin-cash-node valkey tools)
-installables=()
-for n in "${names[@]}"; do
-  installables+=("$here#test-image-$n")
-done
-echo "building ${names[*]}" >&2
-mapfile -t outs < <(nix build --no-link --print-out-paths --no-write-lock-file "${installables[@]}")
-[ "${#outs[@]}" -eq "${#names[@]}" ] || die "nix built ${#outs[@]} images, not ${#names[@]}"
-
-lines=()
-for i in "${!names[@]}"; do
-  n=${names[$i]} out=${outs[$i]}
-  # the name and tag that Nix gave the image
-  repotag=$(tar -xzOf "$out" manifest.json | jq -r '.[0].RepoTags[0]')
-  case $repotag in
-    "$registry/$owner/haskoin-test-$n:"*) ;;
-    *) die "the image $n is named $repotag" ;;
-  esac
-  digest=$(push "$repotag" "$out")
-  id=sha256:$(content "docker-archive:$out")
-  lines+=("$(printf '%-18s %-7s %s@%s %s' "$n" "${repotag##*:}" "${repotag%:*}" "$digest" "$id")")
-done
-
-table=$here/containers/test-images
-{
-  echo "# The images of the test suite's containers, as published on ghcr.io by"
-  echo "# scripts/publish-images, which writes this file: name, tag, the"
-  echo "# reference that the tests pull (by digest alone: Podman and skopeo"
-  echo "# take no tag beside a digest), and the content ID of the image"
-  echo "# (scripts/publish-images says how to check it)."
-  printf '%s\n' "${lines[@]}"
-} > "$table"
-echo "wrote ${table#"$here"/}" >&2

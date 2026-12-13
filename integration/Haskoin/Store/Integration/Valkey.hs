@@ -7,8 +7,9 @@
 -- Portability : POSIX
 --
 -- A Redis server for the integration tests: Valkey, the Redis-compatible
--- server that Ubuntu ships, from the image of the repository
--- (@containers\/valkey@), in a container of podman-test ("Test.Podman").
+-- server, the program of the package's flake
+-- ("Haskoin.Store.Integration.Image"), in a container of podman-test
+-- ("Test.Podman").
 --
 -- It listens on a Unix socket of its pod and on no port, so tests that run
 -- at once each reach their own, and the store reaches it as @unix:PATH@
@@ -24,7 +25,7 @@ import Haskoin.Store.Integration.Image (valkeyImage)
 import Haskoin.Store.Integration.Secret (Secret (..))
 import Test.Podman (Address (..), ContainerSpec (..), Endpoint (..), Pod, address, container, socketInside)
 
--- | Valkey, from its image, on the socket @redis@ of its pod (whose folder
+-- | Valkey, from the flake, on the socket @redis@ of its pod (whose folder
 -- is open to every user), open to every user so that the tests can reach
 -- it from outside the container, but only with the password of the
 -- t'Secret' given, with nothing saved to disk and at most 128 MiB of data.

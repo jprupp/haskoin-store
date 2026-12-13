@@ -3,17 +3,17 @@
     "haskoin-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1797106563,
-        "narHash": "sha256-qhG+0Hi8NjIlxXjSh7yOUmWKKck71T2DdbQHiUuEZz8=",
+        "lastModified": 1797155626,
+        "narHash": "sha256-S0BFobruzBdpfVhAFsDI9nG6Vf07TqdLf0XeUK6qD/w=",
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "03a1353be77c7708e773ccd36d3e12ed5d0d116c",
+        "rev": "833e117801db02d7eed0b040a825b3c1bc27d3ca",
         "type": "github"
       },
       "original": {
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "03a1353be77c7708e773ccd36d3e12ed5d0d116c",
+        "rev": "833e117801db02d7eed0b040a825b3c1bc27d3ca",
         "type": "github"
       }
     },

@@ -236,19 +236,17 @@ nodeNetwork BitcoinCashNode = bchRegTest
 dataFolder :: Int -> FilePath
 dataFolder i = "chain" <> suffix i
 
--- | Container of a regtest node, from the node's image of the repository
--- ("Haskoin.Store.Integration.Image"): its data directory is in the folder
--- of its pod, where the tests read its block files (@blocks@), it may use
--- 1 GiB of memory, and its caches and mempool are kept small. A shell
--- makes the data directory, which the nodes do not make themselves, and
--- gives way to the image's @bitcoind@, which is then the first process of
--- the container and takes the signals sent to it.
+-- | Container of a regtest node, the node's @bitcoind@ from the package's
+-- flake ("Haskoin.Store.Integration.Image"): its data directory is in the
+-- folder of its pod, where the tests read its block files (@blocks@), it
+-- may use 1 GiB of memory, and its caches and mempool are kept small.
+-- Podman makes the data directory, the container's working folder, which
+-- the nodes do not make themselves; @bitcoind@ is the entry point, the
+-- first process of the container, which takes the signals sent to it.
 --
--- It runs as root of its container, not as the image's user @bitcoin@:
--- rootless, that root is the user of the tests on the machine, who must
--- read the block files, which the node writes readable by their owner
--- alone. A container of a pod cannot be given @--userns=keep-id@, which
--- would map the image's user to the tests' user.
+-- It runs as root of its container: rootless, that root is the user of the
+-- tests on the machine, who must read the block files, which the node
+-- writes readable by their owner alone.
 -- Its RPC port is published on a port of 127.0.0.1 (the endpoint @rpc@ of its
 -- pod): neither node listens on a Unix socket for it. It reads its RPC
 -- users and their password from the file of the t'Secret' given. It publishes over ZeroMQ on the socket
@@ -275,14 +273,12 @@ nodeContainerAt i secret kind =
           BitcoinCashNode -> bchnImage
       )
   )
-    { entrypoint = Just "/bin/sh",
-      memory = Just "1g",
-      options = ["--user", "0:0", "--volume", secret.nodeConf <> ":" <> confInside <> ":ro,z"],
+    { memory = Just "1g",
+      -- Podman makes the working folder, here the data directory, which
+      -- the nodes do not make themselves
+      options = ["--user", "0:0", "--workdir", dataDir, "--volume", secret.nodeConf <> ":" <> confInside <> ":ro,z"],
       command =
-        [ "-c",
-          "mkdir -p " <> dataDir <> " && exec bitcoind \"$@\"",
-          "node",
-          "-regtest",
+        [ "-regtest",
           "-datadir=" <> dataDir,
           "-printtoconsole",
           "-server",

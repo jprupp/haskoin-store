@@ -1,5 +1,3 @@
-{-# LANGUAGE TemplateHaskell #-}
-
 -- |
 -- Module      : Haskoin.Store.Integration.Image
 -- Copyright   : (c) Haskoin Developers
@@ -8,34 +6,51 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The container images of the integration tests: small images built by
--- Nix (@nix\/test-images.nix@) and published on ghcr.io by
--- @scripts\/publish-images@, which writes their references, by digest, to
--- @containers\/test-images@ (@docs\/containers.md@).
+-- What the containers of the integration tests run, when the tests run in
+-- Podman (Stack or Cabal without Nix): programs of this package's own
+-- flake, @legacyPackages.SYSTEM.test-programs@ in @flake.nix@. Nix, in a
+-- container of podman-test ("Test.Podman.Flake"), fetches each once into a
+-- volume of Podman from the binary caches that the flake names, and every
+-- container of the program runs it from there. Nix may not compile
+-- anything ('BuildsRefused'): a program that no cache holds fails at once,
+-- and never turns a test run into hours of compiling Bitcoin Core.
 --
--- That file is read into the test program when it is compiled
--- ('embedFile'), so the tests, which may run from any folder, need no file
--- to find. podman-test ("Test.Podman.Image") pulls an image the first time
--- a test needs it and keeps it; the digest makes it the same image on
--- every machine. The images share their layers of common packages, which
--- Podman downloads once.
+-- They are the same derivations that the tests run as plain processes
+-- under Nix (@testPrograms@ of @flake.nix@), so both ways run the same
+-- binaries. The nodes come from haskoin-core's Nix files, which the flake
+-- imports.
+--
+-- The flake is that of the folder where the tests run, the package's own:
+-- its @flake.nix@ and @flake.lock@, and nothing else, are copied to a
+-- folder of the cache of the user named by their hash ('flakeFolder'),
+-- since podman-test mounts the folder that it is given, and the package's
+-- would be the whole repository with its builds.
 module Haskoin.Store.Integration.Image
   ( coreImage,
     bchnImage,
     valkeyImage,
+    valkeyProgram,
     toolsImage,
-    testImages,
+    toolsAttribute,
+    testProgram,
+    flakeFolder,
     podmanReady,
   )
 where
 
 import Control.Exception (evaluate)
-import Data.ByteString (ByteString)
+import Control.Monad (forM, forM_, unless)
+import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
-import Data.FileEmbed (embedFile, makeRelativeToProject)
-import Data.List (isPrefixOf)
+import Data.Text qualified as T
+import Haskoin.Crypto.Hash.Kernel (sha256)
+import Haskoin.Util.Helpers (encodeHex)
+import System.Directory (XdgDirectory (XdgCache), createDirectoryIfMissing, doesFileExist, getXdgDirectory, renameFile)
+import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
-import Test.Podman (Image (..), podmanUsable)
+import System.Info (arch)
+import System.Posix.Process (getProcessID)
+import Test.Podman (Builds (..), FlakeProgram (..), Image (..), flakeProgram, podmanUsable)
 
 -- | Whether this machine can run the containers of the tests, and why not
 -- ('Test.Podman.podmanUsable'), asked once in a process.
@@ -54,47 +69,83 @@ podmanAnswer :: Either String ()
 podmanAnswer = unsafePerformIO podmanUsable
 {-# NOINLINE podmanAnswer #-}
 
--- | @containers\/test-images@: a line for each image, its name, tag,
--- reference by digest and content ID, after comments of @#@.
-testImagesFile :: ByteString
-testImagesFile = $(makeRelativeToProject "containers/test-images" >>= embedFile)
+-- | A program of the attribute of @test-programs@ given, by its path in
+-- the attribute's output, which Nix may not compile. The attribute path
+-- starts with a dot, which tells Nix to take it as it is: without it, Nix
+-- first looks for @packages.SYSTEM.legacyPackages@, which evaluates the
+-- flake's @packages@, and those read files that the folder of the flake
+-- does not hold.
+testProgram :: String -> FilePath -> FlakeProgram
+testProgram attribute path =
+  (flakeProgram flakeFolderOnce (".legacyPackages." <> system <> ".test-programs." <> attribute) path)
+    { builds = BuildsRefused
+    }
+  where
+    system = arch <> "-linux"
 
--- | The images of @containers\/test-images@: name, tag, reference by
--- digest and content ID.
-testImages :: [(String, String, String, String)]
-testImages =
-  [ (name, tag, ref, content)
-  | l <- lines (C8.unpack testImagesFile),
-    not ("#" `isPrefixOf` l),
-    [name, tag, ref, content] <- [words l]
-  ]
-
--- | The image of that name in @containers\/test-images@, pulled by its
--- digest. A name that the file does not list once fails loudly.
-published :: String -> Image
-published name = case [ref | (n, _, ref, _) <- testImages, n == name] of
-  [ref] -> Registry ref
-  refs -> error ("containers/test-images lists " <> show (length refs) <> " images named " <> name)
-
--- | The image of Bitcoin Core: its daemon is @bitcoind@ on the @PATH@,
--- with busybox's @\/bin\/sh@ and @mkdir@, and it runs as the user 1001
--- in @\/data@.
+-- | Bitcoin Core's @bitcoind@, the entry point of its containers.
 coreImage :: Image
-coreImage = published "bitcoin-core"
+coreImage = Flake (testProgram "bitcoind" "bin/bitcoind")
 
--- | The image of Bitcoin Cash Node, as 'coreImage'.
+-- | Bitcoin Cash Node's @bitcoind@, as 'coreImage'.
 bchnImage :: Image
-bchnImage = published "bitcoin-cash-node"
+bchnImage = Flake (testProgram "bitcoin-cash-node" "bin/bitcoind")
 
--- | The image of Valkey: its entry point is @valkey-server@, and it runs
--- as the user 1001 in @\/var\/lib\/valkey@.
+-- | @valkey-server@, the entry point of its containers.
 valkeyImage :: Image
-valkeyImage = published "valkey"
+valkeyImage = Flake valkeyProgram
 
--- | The programs that a test runs in a container rather than from the
--- machine: @openssl@ and @curl@ (the test of HTTPS of
--- "Haskoin.Store.IntegrationSpec"), and busybox's @sleep@, its entry
--- point, run as root of its container, which is the user of the tests on
--- the machine.
+-- | The program of 'valkeyImage', for a test that runs it its own way.
+valkeyProgram :: FlakeProgram
+valkeyProgram = testProgram "valkey" "bin/valkey-server"
+
+-- | The container in which a test runs programs of its own rather than
+-- the machine's: coreutils' @sleep@, its entry point, which keeps it up.
+-- The programs that the test runs there (@openssl@ and @curl@, the test of
+-- HTTPS of "Haskoin.Store.IntegrationSpec") are other attributes
+-- ('toolsAttribute'), fetched into the same volume, which the container
+-- sees whole.
 toolsImage :: Image
-toolsImage = published "tools"
+toolsImage = Flake (testProgram "coreutils" "bin/sleep")
+
+-- | The attribute of @test-programs@ that holds a tool of 'toolsImage', by
+-- the tool's name.
+toolsAttribute :: String -> Maybe (String, FilePath)
+toolsAttribute = \case
+  "openssl" -> Just ("openssl", "bin/openssl")
+  "curl" -> Just ("curl", "bin/curl")
+  _ -> Nothing
+
+-- | The folder of the flake, made on the first ask and kept for the
+-- process. A missing @flake.nix@ or @flake.lock@ in the folder where the
+-- tests run fails loudly when a program is first fetched.
+flakeFolderOnce :: FilePath
+flakeFolderOnce = unsafePerformIO flakeFolder
+{-# NOINLINE flakeFolderOnce #-}
+
+-- | A copy of @flake.nix@ and @flake.lock@ of the folder where the tests
+-- run, in a folder of the user's cache named by the hash of both, which
+-- runs of the tests share as long as the files do not change. Each file is
+-- written whole under a name of this process, then renamed: test
+-- processes that start together may write the same one.
+flakeFolder :: IO FilePath
+flakeFolder = do
+  contents <- forM flakeFiles $ \f -> (,) f <$> B.readFile f
+  let tag = take 16 (T.unpack (encodeHex (sha256 (B.concat (concat [[C8.pack f, "\0", b, "\0"] | (f, b) <- contents])))))
+  cache <- getXdgDirectory XdgCache "haskoin-store-tests"
+  let dir = cache </> ("flake-" <> tag)
+  createDirectoryIfMissing True dir
+  pid <- getProcessID
+  forM_ contents $ \(f, bytes) -> do
+    let target = dir </> f
+    there <- doesFileExist target
+    unless there $ do
+      let partial = target <> ".partial-" <> show pid
+      B.writeFile partial bytes
+      renameFile partial target
+  return dir
+
+-- | The files of the flake that the programs of the tests need: the
+-- flake's outputs read no other file to give them.
+flakeFiles :: [FilePath]
+flakeFiles = ["flake.nix", "flake.lock"]

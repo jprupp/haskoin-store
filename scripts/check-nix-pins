@@ -19,8 +19,10 @@ check keeps them in step. It compares:
      builds: flake.nix's, or nixpkgs' own when flake.nix names none;
   4. each Hackage revision that flake.nix applies (`revised "N" "HASH"`)
      with the hash of the .cabal that stack.yaml.lock records;
-  5. the version of each node that the flake builds with the tag of its
-     test image (containers/test-images).
+  5. the version of each program of the tests that the flake builds (the
+     nodes from haskoin-core's nix/ files, Valkey from nixpkgs) with the
+     release that the tests expect of it (`release` of
+     test/Haskoin/Store/Services.hs).
 
 It needs stack and nix on the PATH, and the network the first time Nix
 reads nixpkgs. It exits 0 when everything agrees, 1 with a line for each
@@ -165,22 +167,22 @@ def main():
             problems.append(f"{name}: revision {revision} of flake.nix is .cabal {digest}, "
                             f"stack.yaml.lock records {hashes[name]}")
 
-    # 5. the nodes, against the tags of their test images
-    def column(path, node, col):
-        for line in read(path).splitlines():
-            f = line.split()
-            if f and f[0] == node and len(f) > col:
-                return f[col]
-        return None
-
-    m = re.search(r'bitcoindPin = \{\s*version = "([^"]+)"', flake)
-    core = m.group(1) if m else None
-    m = re.search(r'version = "([^"]+)"', read("nix/bitcoin-cash-node.nix"))
-    bchn = m.group(1) if m else None
-    for node, built in [("bitcoin-core", core), ("bitcoin-cash-node", bchn)]:
-        pinned = column("containers/test-images", node, 1)
-        if built != pinned:
-            problems.append(f"{node}: the flake builds {built}, containers/test-images has {pinned}")
+    # 5. the programs of the tests, against the releases that the tests expect
+    services = read("test/Haskoin/Store/Services.hs")
+    expected = dict(re.findall(r'(\w+Program) -> "([^"]+)"', services))
+    programs = {"bitcoind": "BitcoindProgram", "bitcoin-cash-node": "BchnProgram", "valkey": "ValkeyProgram"}
+    out = subprocess.run(
+        ["nix", "eval", "--json", f"{REPO}#legacyPackages.x86_64-linux.test-programs",
+         "--apply", "ps: builtins.mapAttrs (_: p: p.version) ps"],
+        capture_output=True, text=True,
+    )
+    if out.returncode != 0:
+        cannot("nix eval of the flake's test-programs failed:\n" + out.stderr)
+    versions = json.loads(out.stdout)
+    for attribute, constructor in programs.items():
+        built = versions.get(attribute)
+        if built != expected.get(constructor):
+            problems.append(f"{attribute}: the flake builds {built}, Services.hs expects {expected.get(constructor)}")
 
     for note in notes:
         print(f"note: {note}")

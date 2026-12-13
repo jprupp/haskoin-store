@@ -193,7 +193,7 @@ import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (bracket, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
-import Haskoin.Store.Integration.Image (toolsImage)
+import Haskoin.Store.Integration.Image (testProgram, toolsAttribute, toolsImage)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
 import Haskoin.Store.Integration.Wait (holdsWithin, pollWithin)
@@ -242,6 +242,7 @@ import Test.Podman
     withPod,
   )
 import Test.Podman qualified as Podman (Address (..))
+import Test.Podman.Flake (realise)
 import Test.QuickCheck (suchThat)
 import Test.QuickCheck.Gen (unGen)
 import Test.QuickCheck.Random (mkQCGen)
@@ -2212,8 +2213,11 @@ data Tools = Tools
 
 -- | The tools of 'tlsTest', the way that the services of the suite run
 -- ("Haskoin.Store.Services"): the programs of the machine in a temporary
--- folder, with plain processes (a Nix build gives the check both), or the
--- tools image in a pod, with the folder of the pod, with Podman.
+-- folder, with plain processes (a Nix build gives the check both), or, with
+-- Podman, the programs of the package's flake in the container of
+-- 'toolsImage', with the folder of the pod. Each tool is fetched into the
+-- volume of Nix that the container mounts whole, and run there by its path
+-- in the store.
 withTools :: (Tools -> IO a) -> IO a
 withTools act =
   backend >>= \case
@@ -2230,7 +2234,14 @@ withTools act =
       path <- case address p "web" of
         Podman.UnixSocket sock -> return sock
         a -> fail ("The endpoint of the server is not a socket: " <> show a)
-      act Tools {here = takeDirectory path, there = socketFolder, run = execWithin 60 p "tools"}
+      let run = \case
+            name : args -> case toolsAttribute name of
+              Just (attribute, inside) -> do
+                tool <- realise (testProgram attribute inside)
+                execWithin 60 p "tools" (tool : args)
+              Nothing -> fail ("No tool of the flake is named " <> name)
+            [] -> fail "No program to run"
+      act Tools {here = takeDirectory path, there = socketFolder, run}
   where
     -- the tools image, idle until the test runs its programs; the socket
     -- of the server is in the folder of the pod, as a socket of the
@@ -2240,8 +2251,7 @@ withTools act =
     -- socket, runs without its label.
     tools =
       (container "tools" toolsImage)
-        { entrypoint = Just "sleep",
-          command = ["infinity"],
+        { command = ["infinity"],
           memory = Just "256m",
           endpoints = [Native "web"],
           options = ["--security-opt", "label=disable"]

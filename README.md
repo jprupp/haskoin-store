@@ -330,11 +330,11 @@ node that fails, saying why in the check `node` of `/health` (`checkNode` of
 it only for transactions of its mempool, and for blocks.
 
 **An image of the node.** The store starts no node, and runs with one
-installed in any way. [containers/](containers/) lists the tests' images of each node, built
-by Nix and published on ghcr.io, run as an ordinary user
-([docs/containers.md](docs/containers.md)). The tests run their nodes
-from these files, and so does the pod of
-[Running in a Podman pod](#running-in-a-podman-pod).
+installed in any way. The flake builds each node from source, with the
+files of haskoin-core (`nix/bitcoind.nix`, `nix/bitcoin-cash-node.nix`);
+the tests run these builds, and so does the pod of
+[Running in a Podman pod](#running-in-a-podman-pod)
+([docs/containers.md](docs/containers.md)).
 
 **ZeroMQ.** The store asks the node where it publishes each topic
 (`getzmqnotifications`, `Haskoin.Store.Node.Topics`), and makes one
@@ -3256,11 +3256,13 @@ and that the cache answers exactly like the database on every xpub endpoint.
   its RPC published on a port of `127.0.0.1`.
 - They are skipped if Podman cannot run containers, or if
   `PODMAN_TEST_SKIP` is set.
-- The first run pulls four images from ghcr.io (59 MB: Bitcoin Core,
-  Bitcoin Cash Node, Valkey and the test tools), which needs network
-  access. Each is named by its digest in `containers/test-images`
-  ([docs/containers.md](docs/containers.md)). Nix built them, and anyone
-  can check one against the source. No third-party image is used.
+- The first run pulls the base image `docker.io/nixos/nix` and fetches
+  the programs of the flake (`legacyPackages.SYSTEM.test-programs`:
+  Bitcoin Core, Bitcoin Cash Node, Valkey, openssl, curl and coreutils)
+  into the Podman volume of podman-test, which needs network access. The
+  tests build nothing: a program missing from the binary caches fails
+  its test with the command that builds it
+  ([docs/containers.md](docs/containers.md)).
 - Pods are removed when the tests end, and those of a run that was killed
   by the next run. Data lives in tmpfs mounts and under `/dev/shm`, and every
   container has a memory limit.

@@ -59,7 +59,6 @@ extra-source-files:
     src/Haskoin/Store/Fleet/lua/read.lua
     src/Haskoin/Store/Fleet/lua/spent.lua
     containers/README.md
-    containers/test-images
     containers/pod/install
     containers/pod/uninstall
     containers/pod/common.sh
@@ -520,7 +519,6 @@ test-suite spec
       Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.CommandLineSpec
       Haskoin.Store.CommonSpec
-      Haskoin.Store.ContainersSpec
       Haskoin.Store.Database.DbStatsSpec
       Haskoin.Store.Database.KeysSpec
       Haskoin.Store.Database.MergeSpec

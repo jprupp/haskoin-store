@@ -12,8 +12,9 @@
 --   ("Test.Process"). This is the way inside @nix build@, whose sandbox has
 --   no network and no Podman, and in @nix develop@.
 -- * 'Containers': none of the variables is set; each service is a
---   container of Podman, from the pinned images of @containers\/test-images@
---   ("Test.Podman"). This is the way under Stack or Cabal without Nix.
+--   container of Podman that runs the same program of the package's flake,
+--   fetched by Nix in a container ("Haskoin.Store.Integration.Image",
+--   "Test.Podman.Flake"). This is the way under Stack or Cabal without Nix.
 --
 -- If some of the variables are set and some are not, the suite fails and
 -- says which: a mix by accident would run some tests on the flake's
@@ -25,9 +26,10 @@
 -- configuration, open to the user of the tests alone, and never on a
 -- command line ("Haskoin.Store.Integration.Secret").
 --
--- The versions that the tests expect of the programs are those of the table
--- of the images, so that one change of a pin moves both ways. A test
--- is written once, against this module; none of them asks which way it runs.
+-- The versions that the tests expect of the plain processes are those of
+-- 'release', which @scripts\/check-nix-pins@ compares with what the flake
+-- builds. A test is written once, against this module; none of them asks
+-- which way it runs.
 module Haskoin.Store.Services
   ( Backend (..),
     backend,
@@ -47,12 +49,11 @@ where
 
 import Control.Exception (evaluate)
 import Control.Monad (void)
-import Data.List (find, isInfixOf)
+import Data.List (isInfixOf)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
-import Haskoin.Store.Integration.Image (testImages)
 import Haskoin.Store.Integration.Node (Node (..), NodeKind (..), nodeContainer, nodeFlags, nodeOf, nodePod)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
@@ -155,12 +156,17 @@ programVariables =
     ("HASKOIN_TEST_VALKEY", "valkey-server")
   ]
 
--- | The version that @containers\/test-images@ pins for an image; a name
--- that the table lacks fails loudly.
-pinned :: String -> String
-pinned name = case find (\(n, _, _, _) -> n == name) testImages of
-  Just (_, tag, _, _) -> tag
-  Nothing -> error ("containers/test-images has no image named " <> name)
+-- | The release of each program that the tests expect, by the name of its
+-- attribute in the flake: what the flake builds, which
+-- @scripts\/check-nix-pins@ checks.
+release :: TestProgram -> String
+release = \case
+  BitcoindProgram -> "32.1"
+  BchnProgram -> "29.2.0"
+  ValkeyProgram -> "9.2.0"
+
+-- | The programs of the tests.
+data TestProgram = BitcoindProgram | BchnProgram | ValkeyProgram
 
 -- | Valkey on a Unix socket of its folder, and on no port, with nothing
 -- saved to disk and at most 128 MiB of data, and the password of its file
@@ -168,7 +174,7 @@ pinned name = case find (\(n, _, _, _) -> n == name) testImages of
 -- own output once it listens on the socket.
 valkeyProgram :: Secret -> FilePath -> Program
 valkeyProgram secret path =
-  (program "valkey" path (AskVersion ["--version"] ("v=" <> pinned "valkey")))
+  (program "valkey" path (AskVersion ["--version"] ("v=" <> release ValkeyProgram)))
     { listen = ListenOnSocket "redis",
       arguments = \place ->
         [ secret.valkeyConf,
@@ -262,15 +268,15 @@ nodeVariable = \case
   BitcoinCore -> "HASKOIN_TEST_BITCOIND"
   BitcoinCashNode -> "HASKOIN_TEST_BCHN"
 
--- | The version that a node of the tests must say, that of its image's pin:
--- Bitcoin Core says v32.1.0 of the pin 32.1, and Bitcoin Cash Node
--- v29.2.0-g07576013c9 of the pin 29.2.0.
+-- | The version that a node of the tests must say, that of its 'release':
+-- Bitcoin Core says v32.1.0 of the release 32.1, and Bitcoin Cash Node
+-- v29.2.0-g07576013c9 of the release 29.2.0.
 nodeVersion :: NodeKind -> VersionCheck
-nodeVersion kind = AskVersion ["--version"] ("v" <> threeParts (pinned image))
+nodeVersion kind = AskVersion ["--version"] ("v" <> threeParts (release p))
   where
-    image = case kind of
-      BitcoinCore -> "bitcoin-core"
-      BitcoinCashNode -> "bitcoin-cash-node"
+    p = case kind of
+      BitcoinCore -> BitcoindProgram
+      BitcoinCashNode -> BchnProgram
     threeParts v = if length (filter (== '.') v) == 1 then v <> ".0" else v
 
 -- | The node of a running 'withNodeProcess', as the tests and the store

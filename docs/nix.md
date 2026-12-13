@@ -473,8 +473,7 @@ Details that took a failed build each:
   randomised tests of TLS 1.3 session resumption in one run of two (the
   cold run): it is built without its tests too. Every other library that
   the overlay builds or rebuilds runs its tests, as nixpkgs does.
-- The store's source is the files the build reads, `containers/`
-  included (the library of the tests embeds `containers/test-images`), so a
+- The store's source is the files the build reads, so a
   change of `docs/` or `scripts/` builds nothing; `README.md` and
   `CHANGELOG.md` are in it, since Cabal installs them.
 - The store is built once, with `justStaticExecutables` (the programs,
@@ -510,13 +509,15 @@ need compiled in. The store needs of a node:
 No test, unit or script of the store calls a left-out program. Bitcoin
 Cash Node still accepts `-upnp=0` and `-natpmp=0`, which the tests and
 the pod pass, as hidden options. The reasons for each flag are comments in
-`flake.nix` and `nix/bitcoin-cash-node.nix`.
+haskoin-core's `nix/bitcoind.nix` and `nix/bitcoin-cash-node.nix`, which
+the flake imports from the pinned haskoin-core: one copy of the nodes for
+the pod, the packages, the NixOS module and the tests.
 
 Bitcoin Core is nixpkgs' package with other flags, which nixpkgs checks
 against the builders' signatures of `SHA256SUMS`; its SHA-256 is in the
 same `SHA256SUMS` as the binary archive that the present image pins.
-`bitcoindBuild` in `flake.nix` takes another version and its SHA-256, for
-a release that nixpkgs does not have yet.
+haskoin-core's `nix/bitcoind.nix` can take another version and its
+SHA-256, for a release that nixpkgs does not have yet.
 
 Bitcoin Cash Node is built from the commit of its tag v29.2.0, the same on
 GitHub and on GitLab. The tag and the commit are not signed, and the
@@ -1035,8 +1036,9 @@ malloc on `/health` and `addr-txs`.
 The commits of haskoin-core, warpy, warpy-server and secp256k1-haskell
 are in `stack.yaml` and in `flake.nix` (and `flake.lock`); the versions
 and revisions of the
-extra-deps in `stack.yaml` and `flake.nix`; the versions of the nodes in
-`containers/test-images` and in the flake.
+extra-deps in `stack.yaml` and `flake.nix`; the versions of the
+programs of the tests in the flake and in `release` of
+`test/Haskoin/Store/Services.hs`.
 `scripts/check-nix-pins` compares them, and exits 1 with a line for each
 difference:
 
@@ -1050,8 +1052,8 @@ difference:
    (hashtables 1.4.2, which nixpkgs has);
 4. each revision of Hackage that `flake.nix` applies, against the hash
    of the `.cabal` in `stack.yaml.lock`;
-5. Bitcoin Core and Bitcoin Cash Node, against the tags of their test
-   images (`containers/test-images`).
+5. the versions of the flake's `test-programs` (Bitcoin Core, Bitcoin
+   Cash Node, Valkey), against `release` of `Haskoin.Store.Services`.
 
 It needs `stack` and `nix`, and takes about 15 s. Run it after any change
 of a pin on either side: a new commit of haskoin-core, warpy,

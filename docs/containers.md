@@ -4,13 +4,9 @@ A store needs two programs beside it: a full node, which it follows, and
 a Redis, where it keeps the data of its fleet. It starts neither. This
 page says what the repository gives to run them and the store itself:
 the Podman pod that `containers/pod/install` installs to run all three
-under systemd, from one image a network that Nix builds; the images of
-the nodes and of Valkey that the tests run, built by Nix and published on
-ghcr.io; and which
-Redis a store uses when it is told of none. The images of the tests are
-tested by every test of a node or of Valkey, which runs them
-(`Haskoin.Store.Integration.Image`), and their files by
-`Haskoin.Store.ContainersSpec`; the units of the pod by
+under systemd, from one image a network that Nix builds; how the tests
+run the nodes and Valkey in containers; and which
+Redis a store uses when it is told of none. The units of the pod are tested by
 `Haskoin.Store.QuadletSpec`, the pod for real (its image, its
 installer and its uninstaller) by `scripts/pod-test`, run by hand
 before a release (not in CI: a first build of its image takes most of an
@@ -48,10 +44,9 @@ of a Redis by `Haskoin.Store.RedisChoiceSpec` and
 4. Each program is given the path of its file and its data folder, and
    nothing more. The store is given no setting but its network, and
    finds the node and Valkey where it looks on any machine.
-5. The tests run four small images, built by Nix and published on
-   ghcr.io: Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools.
-   `containers/test-images` names each by its digest. The pod does not
-   use them.
+5. The tests have no images of their own: on Podman, they run the
+   programs of the flake (`legacyPackages.SYSTEM.test-programs`), built
+   by Nix in a container, in the base image `docker.io/nixos/nix`.
 6. No program runs as root of its container.
 
 ## Words used here
@@ -59,9 +54,9 @@ of a Redis by `Haskoin.Store.RedisChoiceSpec` and
 | Word | What it means here |
 | --- | --- |
 | **container** | A program run by Podman in a filesystem of its own, from an image. |
-| **image** | The filesystem that a container starts from: built by Nix, for the tests and for the pod. |
+| **image** | The filesystem that a container starts from: built by Nix, for the pod. |
 | **layer** | One package of the Nix store in an image. A layer is a file that a registry stores once. Podman keeps each layer once, and reuses it in every image whose layers below it are the same. |
-| **pin** | A value that the repository fixes for good: the node's version and the SHA-256 of its archive, the digest of a published image, the commit of nixpkgs in `flake.lock`. |
+| **pin** | A value that the repository fixes for good: the node's version and the SHA-256 of its source, the digest of a published image, the commit of nixpkgs in `flake.lock`. |
 | **pod** | A group of containers that share one network, so that each reaches the others on `127.0.0.1`. |
 | **volume** | A folder that Podman keeps apart from any container, and mounts into those that name it: where state lives. |
 | **unit** | A file that tells systemd how to run a service. A **Quadlet unit** (`.pod`, `.container`, `.volume`, `.network`) is one that Podman's Quadlet turns into a systemd service when systemd reloads. |
@@ -79,8 +74,7 @@ of a Redis by `Haskoin.Store.RedisChoiceSpec` and
 
 ```
 containers/
-  README.md                       what the files are, and how to run a test image
-  test-images                     the tests' images on ghcr.io: tag, digest, content ID
+  README.md                       what the files are
   pod/install, pod/uninstall      install and remove the pods of networks
   pod/archive                     writes the image of a network as a file, for the pod packages
   pod/images                      the pod images on ghcr.io: release, digest, content ID, written by publish-images pod
@@ -90,24 +84,11 @@ containers/
   pod/nix-cache                   the address and the key of the binary cache
   pod/database                    the versions of the database that the release opens
 nix/pod.nix                       the image of each network's pod
-nix/test-images.nix               the four images of the tests
-scripts/publish-images            builds the tests' images and the pod's, and publishes them on ghcr.io
+scripts/publish-images            builds the pod's images and publishes them on ghcr.io
 nix/settings.nix                  the files of the node and of Valkey, from the table
 scripts/pod-test                  the test of the pods, for real
 scripts/publish-nix-cache         writes the binary cache of a release
 ```
-
-A node's test image runs `bitcoind` with its data directory at `/data`:
-
-```sh
-podman run --volume bitcoin-data:/data "$(awk '$1 == "bitcoin-core" {print $3}' containers/test-images)"
-```
-
-Arguments after the image replace the default ones (`-datadir=/data
--printtoconsole=1`). The store needs more of the node than its defaults:
-its ZeroMQ topics, and `-coinstatsindex=1` for a bootstrap (the README,
-"The node"). Valkey's image runs `valkey-server`, which keeps its
-snapshot in `/var/lib/valkey`.
 
 ## What is pinned, and what is trusted
 
@@ -116,39 +97,10 @@ libraries by their commits in `flake.lock`, each Hackage package by the
 hash of its archive, and each node by the hash of its source
 ([nix.md](nix.md), "The flake" and "The nodes"). The builder's image is
 pinned by the digest of its index of architectures in
-`containers/pod/common.sh`. What follows is of the images of the tests.
-
-| What | How it is fixed | Who vouches for it |
-| --- | --- | --- |
-| A test image | Its digest on ghcr.io, in `containers/test-images` | The digest itself |
-| What is in it | Its content ID, which anyone can compute from the source (below) | The build by Nix, which is the same bit for bit anywhere |
-
-The tests' images hold the nodes that the flake builds from source, the
-same as the pod's, so no archive is downloaded for them.
-
-## The tests' images
-
-`nix/test-images.nix` builds four images, each a program and what it
-links to, and nothing else: `bitcoin-core`, `bitcoin-cash-node`, `valkey`
-and `tools` (`openssl`, `curl` and `sleep`, for the test of HTTPS). Each
-package is a layer of its own, so the images share the layers of common
-packages, and a machine downloads each once. Every file has the same date
-and the layers come in the same order, so a build gives the same image,
-bit for bit, anywhere. No program runs as root of its container.
-
-`scripts/publish-images test` builds them on the maintainer's machine and
-publishes them as `ghcr.io/jprupp/haskoin-test-NAME`, with layers
-compressed with zstd at level 19: 59 MB to download for all four.
-Nothing builds or pushes images in CI. A tag, once published, never
-changes: a new version of a program is a new tag in `nix/test-images.nix`.
-The script writes `containers/test-images`: for each image its name, tag,
-reference by digest, and content ID.
-
-The content ID is the SHA-256 of the image's configuration, which names
-the SHA-256 of every uncompressed layer, written as canonical JSON. It is
-the same for the image that Nix built and for the one on ghcr.io. To check
-a published image against the source, run the commands in the header of
-`scripts/publish-images`.
+`containers/pod/common.sh`. The nodes are those of haskoin-core's
+`nix/bitcoind.nix` and `nix/bitcoin-cash-node.nix`, at the commit of
+haskoin-core that `flake.lock` pins: the same for the pod, the packages
+and the tests.
 
 ## The pod's image
 
@@ -427,14 +379,10 @@ did not answer and built from source a path that the cache holds.
   the U option"). The image was checked to run under an id given from
   outside: nothing in it needs 1001 but the ownership of folders that the
   volumes cover.
-- **The images of the tests.** The node runs as the user `bitcoin`,
-  with the fixed ids 1001 and 1001, which owns `/data`; Valkey as the
-  user `valkey` of its package. None runs as root of its container
-  (set in `nix/test-images.nix`). The tests run
-  their nodes as root of their containers instead: rootless, that root
-  is the user of the tests on the machine, who reads the node's block
-  files from the folder of the pod, and a container of a pod cannot be
-  given `--userns=keep-id`, which would map `bitcoin` to that user.
+- **The containers of the tests.** The tests run their nodes as root of
+  their containers: rootless, that root is the user of the tests on the
+  machine, who reads the node's block files from the folder of the pod,
+  and a container of a pod cannot be given `--userns=keep-id`.
 
 ## What a build needs
 
@@ -447,18 +395,22 @@ them; `packages.haskoin.com` for the packages of the release, unless
 flake takes in other versions than nixpkgs'; `bitcoincore.org` for the
 source of Bitcoin Core, and GitHub for that of Bitcoin Cash Node.
 
-The images of the tests: `ghcr.io`, for the four images, 59 MB the
-first time. Nothing is built.
+The programs of the tests: the same as the pod's nodes and Valkey, from
+the same caches; the tests build nothing (podman-test's `BuildsRefused`),
+so a missing program fails its test with the command that builds it.
 
 ## The tests
 
-`Haskoin.Store.Integration.Image` reads `containers/test-images` into the
-test program when it is compiled, and podman-test pulls each image by its
-digest the first time a test needs it. Podman keeps it for the next run.
-The nodes of the tests run the image's `bitcoind` with their own
-arguments, and their Valkeys the image's `valkey-server`. The test of
-HTTPS runs `openssl` and `curl` in the `tools` image.
-`Haskoin.Store.ContainersSpec` checks the table.
+`Haskoin.Store.Integration.Image` names the programs of the tests: the
+attributes `bitcoind`, `bitcoin-cash-node`, `valkey`, `coreutils`,
+`openssl` and `curl` of `legacyPackages.SYSTEM.test-programs` of the
+store's flake. On Podman, podman-test realises each in its Nix volume
+and runs it in a container of `docker.io/nixos/nix`, with the volume's
+store mounted at `/nix`. The flake is the checkout's `flake.nix` and
+`flake.lock`, copied to a folder of the cache named by their hash. The
+test of HTTPS runs `openssl` and `curl` in a container that runs
+`sleep`. `Haskoin.Store.Services` checks the version of each program
+against the release that the tests expect.
 
 ## Upgrading the pinned node
 
@@ -467,18 +419,15 @@ HTTPS runs `openssl` and `curl` in the `tools` image.
    `bitcoin-core/guix.sigs`; for Bitcoin Cash Node, the signed
    `SHA256SUMS` of its announcements against
    `contrib/gitian-signing/pubkeys.txt`.
-2. Move the pod's node with it: `bitcoindPin` in `flake.nix`, or the
-   version and hash of the source in `nix/bitcoin-cash-node.nix`
-   ([nix.md](nix.md), "The nodes").
-3. Raise the tag of the node's test image in `nix/test-images.nix`, then
-   run `scripts/publish-images test`. It publishes the new image and
-   rewrites `containers/test-images`.
-   `scripts/check-nix-pins` fails while the flake and that file differ.
-4. Move the archive that `docs/installing.md` downloads (its version and
+2. Move the node in haskoin-core (`nix/bitcoind.nix` or
+   `nix/bitcoin-cash-node.nix`), then pin that commit of haskoin-core in
+   the store's `flake.nix` and `stack.yaml` ([nix.md](nix.md), "The
+   nodes"), and raise `release` in `test/Haskoin/Store/Services.hs`.
+   `scripts/check-nix-pins` fails while the flake and that table differ.
+3. Move the archive that `docs/installing.md` downloads (its version and
    SHA-256, from the same checked checksums) and the one of
    `scripts/release-tests.d/fleet-package.sh`.
-5. Run `haskell-dev test Containers`, then the whole suite: the tests pull
-   the new image and run every node test on it. Then `scripts/pod-test`,
+4. Run the whole suite: every node test runs the new node. Then `scripts/pod-test`,
    for the pod's node.
 
 ## The pod

@@ -39,7 +39,7 @@ Which behaviour is tested by which spec is another question, answered by
 | **the pod**, **the fleet** | The pod is the Podman pod that runs a store, its node and Valkey under systemd ([containers.md](containers.md)). A fleet is several stores sharing one Redis ([fleet.md](fleet.md)). |
 | **the development build** | The build of `haskell-dev build` and `haskell-dev test`: without optimisation, so it compiles fast, in `.stack-work`. |
 | **the release build** | The build that is released, with optimisation: `stack build`, and `haskell-dev test --release` in `.stack-work-release`. Slower to compile, faster to run. |
-| **the test images** | The container images of Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools (openssl and curl), built by Nix and published on ghcr.io (`containers/test-images`); the tests pull them by digest the first time they need them, and Podman keeps them. |
+| **the test programs** | Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools (openssl, curl and coreutils): the flake's `legacyPackages.SYSTEM.test-programs`. On Podman the tests run them in containers of `docker.io/nixos/nix`, fetched into podman-test's Nix volume the first time; they build nothing. |
 | **the gate** | What the maintainer runs before each push to the branch `haskoin-lite` ([below](#4-the-gate-before-a-push)). That branch is the work towards 3.0.0, with a pull request open to `master`, so each push to it also runs GitHub's CI. |
 | **virtual machine** | A whole computer that QEMU runs inside this one, with KVM. The release tests start each from the **cloud image** that the distribution publishes for servers: a disk with the system installed and nothing else. |
 | **cloud-init** | The program of a cloud image that sets it up at its first boot, from a small disk that a script writes: here, the users and their ssh key. |
@@ -191,13 +191,11 @@ The suite takes longer here than on the release build: the longest share
 was the model checker of the keeper (`Fleet.Keeping`), 58 s without
 optimisation, against 20 to 27 s with it in the gate's runs.
 
-The first run on a machine also pulls the test images from ghcr.io (59 MB
-for the four). Podman built them from Containerfiles before 10 December
-2026, which took 297 s for the three nodes' images one after another
-(measured on 9 December 2026), and a warm run of the release build with
-the images to build took 154 s, against 57 to 103 s with them built
-(tier 3). It pulls an image again only when its digest in
-`containers/test-images` changes.
+The first run of the Podman back end on a machine also fetches the
+programs of the flake (the nodes, Valkey, openssl, curl and coreutils)
+into podman-test's Nix volume, and pulls its base image
+`docker.io/nixos/nix`; the tests build nothing. The test images on
+ghcr.io that it pulled before 13 December 2026 are no longer used.
 
 ## 3. The whole suite on the release build
 
@@ -239,7 +237,7 @@ this order:
 | The suite | `haskell-dev test --release` | tier 3 | 59 to 79 s, the build of the changed modules with it |
 | The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing that `known-doc-problems.txt` does not list | 72 to 76 s |
 | Long lines | `check-long-lines BASE 120` (jprupp/tools) | no added line of 120 columns or more | under 1 s |
-| The pins | `scripts/check-nix-pins` | the flake pins the same libraries, Hackage versions and nodes as Stack, `containers/test-images` ([nix.md](nix.md), "Pins in two places") | 1 to 2 s |
+| The pins | `scripts/check-nix-pins` | the flake pins the same libraries, Hackage versions and nodes as Stack, and the versions that the tests expect (`release` of `Haskoin.Store.Services`) ([nix.md](nix.md), "Pins in two places") | 1 to 2 s |
 | The flake | `nix flake check --no-build` | every output of the flake evaluates | 4 s |
 | The website hook | `release.d/website/test` | the hook of a release that updates the public page works end to end, against a repository, a web server and an agent of its own ([release.d](../release.d/README.md)) | 13 to 14 s |
 
@@ -465,7 +463,7 @@ the column says otherwise.
 
 | Test | What it proves | How long |
 | --- | --- | --- |
-| `pins` | The flake pins the same libraries, Hackage versions and nodes as `stack.yaml`, `containers/test-images` (`scripts/check-nix-pins`) | 1 to 2 s |
+| `pins` | The flake pins the same libraries and Hackage versions as `stack.yaml`, and the programs of the tests at the versions that the tests expect (`scripts/check-nix-pins`) | 1 to 2 s |
 | `mirror-model` | The larger worlds of the model checker of the mirror, which the suite leaves out (`scripts/check-mirror.sh longer`) | 281 s |
 | `host-vm ubuntu`, `fedora` | The README's installation on the host of that system ([below](#host-vm-the-installation-on-the-host)) | 21 min 46 s, 19 min 16 s |
 | `suite-vm fedora`, `ubuntu`, `ubuntu-latest` | The whole suite with Stack (`haskell-dev test --release`), in a fresh machine of the latest Fedora, the latest Ubuntu LTS and the latest regular Ubuntu ([below](#suite-vm-the-suite-with-stack-on-the-latest-systems)) | 25 min 3 s on Ubuntu 26.04 LTS, 20 min 37 s on Fedora 45, 24 min 12 s on Ubuntu 26.10 |

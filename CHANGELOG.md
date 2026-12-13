@@ -546,13 +546,15 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   the one on port 6379. It starts neither: what is missing, or what it
   finds that it cannot use, is an error that says what it is and what to
   set (README, "Running").
-- **Images of Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools,
-  for the tests**, built by Nix (`nix/test-images.nix`) and published on
-  ghcr.io by `scripts/publish-images`, with layers compressed with zstd
-  (59 MB to download for all four). `containers/test-images` names each by
-  its digest and gives its content ID, which anyone can check against the
-  source. They replace the Containerfiles that the tests built before, and
-  the Ubuntu and apt snapshot pins with them. ([docs/containers.md](docs/containers.md)).
+- **The tests run the programs of the flake**: on Podman, Bitcoin Core,
+  Bitcoin Cash Node, Valkey and the test tools are the flake's
+  `legacyPackages.SYSTEM.test-programs`, fetched into podman-test's Nix
+  volume and run in containers of `docker.io/nixos/nix`; the tests build
+  nothing. They replace the Containerfiles that the tests built before, the
+  Ubuntu and apt snapshot pins with them, and the test images that were
+  published on ghcr.io for a while. The nodes come from haskoin-core's
+  `nix/bitcoind.nix` and `nix/bitcoin-cash-node.nix`: one copy for the
+  pod, the packages and the tests ([docs/containers.md](docs/containers.md)).
 - **An installer and an uninstaller of Podman pods** (`containers/pod/`):
   the node, Valkey and the store, each in its container, with a read-only
   filesystem, no privileges and an ordinary user; the pod publishes the

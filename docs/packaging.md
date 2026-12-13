@@ -119,8 +119,10 @@ package or the Nix flake, which include theirs. A node comes from:
   index ([SELinux on Fedora](#selinux-on-fedora)): on Fedora, use the
   project's release.
 
-The versions of the pods' nodes are pinned in the flake and in
-`containers/test-images`, which `scripts/check-nix-pins` compares.
+The versions of the pods' nodes are pinned by haskoin-core's `nix/`
+files, at the commit of haskoin-core that the flake pins;
+`scripts/check-nix-pins` compares them with the versions that the tests
+expect.
 
 ### The node beside a store
 

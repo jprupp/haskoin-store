@@ -1,35 +1,15 @@
 # Containers
 
-The images of the programs that haskoin-store needs beside it, for its
-tests: a full node, which the store follows, and Valkey, the Redis where
-it keeps the data of its fleet; and the Podman pod that runs a node,
-Valkey and the store, built by Nix. The store itself starts none of
-them: run them from the pod, or in any other way, and the store finds
-them where it looks on its machine, or is told where they are (the
-README, "Running").
+The Podman pod that runs a node, Valkey and the store, built by Nix: a
+full node, which the store follows, and Valkey, the Redis where it keeps
+the data of its fleet. The store itself starts none of them: run them
+from the pod, or in any other way, and the store finds them where it
+looks on its machine, or is told where they are (the README, "Running").
 
-The tests' images are built by Nix ([`nix/test-images.nix`](../nix/test-images.nix))
-and published on ghcr.io. [`test-images`](test-images) lists them: name,
-tag, reference by digest (what the tests pull), and content ID.
-
-| Image | What it runs |
-| --- | --- |
-| `bitcoin-core` | `bitcoind` of Bitcoin Core, for Bitcoin |
-| `bitcoin-cash-node` | `bitcoind` of Bitcoin Cash Node, for Bitcoin Cash |
-| `valkey` | `valkey-server` |
-| `tools` | `openssl`, `curl` and `sleep`, for the test of HTTPS |
-
-Each is at `ghcr.io/jprupp/haskoin-test-NAME`. They hold the same builds
-of the nodes as the pod, no program runs as root of its container, and
-all four are a 59 MB download. To run one by hand:
-
-```sh
-podman run --volume bitcoin-data:/data "$(awk '$1 == "bitcoin-core" {print $3}' containers/test-images)"
-```
-
-The maintainer publishes new images with `scripts/publish-images test`
-when a node's version changes. Its header says how to check a published
-image against the source with its content ID.
+The tests have no images here: on Podman they run the programs of the
+store's flake (`legacyPackages.SYSTEM.test-programs`: the nodes of
+haskoin-core's `nix/` files, Valkey, `openssl`, `curl` and `coreutils`)
+in containers of the base image `docker.io/nixos/nix`.
 
 What is pinned and why, and how to move to a new release of a node:
 [docs/containers.md](../docs/containers.md).

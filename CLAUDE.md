@@ -75,8 +75,8 @@ the model or in `Haskoin.Store.MempoolSpec` first.
 
 "Always pin the latest node version whenever we release haskoin-store."
 (the owner, 2026-12-07). Before a release: find the newest stable Bitcoin
-Core and Bitcoin Cash Node, pin them in `containers/` (as
-`docs/containers.md` says), move every other mention of the version, and run
+Core and Bitcoin Cash Node, pin them in haskoin-core's `nix/` files and pin
+that commit of haskoin-core here (as `docs/containers.md` says), move every other mention of the version, and run
 the whole suite. Steps: `docs/claude/release-and-style.md`.
 
 ## Database migrations
