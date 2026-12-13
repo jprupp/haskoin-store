@@ -124,8 +124,8 @@ missing. The app sets all three to the programs of this flake, so the machine ne
 
 `nix build .#checks.x86_64-linux.tests` runs the same suite inside Nix's sandbox, which has no network and no
 Podman, in as many processes as `test-jobs` of `haskell-dev.toml`, with seed 1. It is a build for the release
-gate: between releases, `haskell-dev test` is the check. The passwords of the nodes and of Valkey are in files that only the user can read, never on a
-command line.
+gate: between releases, `haskell-dev test` is the check. The passwords of the nodes and of Valkey are in files
+that only the user can read, never on a command line.
 
 What it builds (`nix/tests.nix`):
 
@@ -243,8 +243,8 @@ the machine's Nix ([nixos.md](nixos.md), "The installer with the machine's Nix")
 ### What rootless Podman needs
 
 `nix/run` gives the container the image `docker.io/nixos/nix`, the volume
-at `/nix` (Podman copies the image's own `/nix` into it the first time), the checkout and its git folder at their own paths (Nix reads
-which files git tracks, and adds a new `flake.lock` to the index), and
+at `/nix` (Podman copies the image's own `/nix` into it the first time), the checkout and its git folder at
+their own paths (Nix reads which files git tracks, and adds a new `flake.lock` to the index), and
 four options, without which Nix's build sandbox cannot start:
 `--security-opt seccomp=unconfined`, `--security-opt label=disable`,
 `--security-opt systempaths=unconfined` and `--cap-add SYS_ADMIN`. Each
