@@ -32,6 +32,8 @@ spec = do
         let l = layerAt w
          in runIdentity (layered (Identity . sums w) (Identity . both w) l (rest 0 l.external) (rest 1 l.change))
               === runIdentity (scanXPubBals (Identity . both w) w.igap w.gap (chain 0) (chain 1))
+    -- the tests that end in @`seq` True@ force the list that the layer gives:
+    -- a read that the layer should not make raises an error
     it "reads from the database only addresses that the layer has not" $
       property $ \w ->
         let l = layerAt w
@@ -39,14 +41,14 @@ spec = do
             checked as
               | any (`HashSet.member` known) as = error "an address of the layer was read again"
               | otherwise = Identity (both w as)
-         in length (runIdentity (layered (Identity . sums w) checked l (rest 0 l.external) (rest 1 l.change))) >= 0
+         in length (runIdentity (layered (Identity . sums w) checked l (rest 0 l.external) (rest 1 l.change))) `seq` True
     it "asks the pool once, about the addresses of the layer" $
       property $ \w ->
         let l = layerAt w
             asked as
               | as == map (.address) (l.external <> l.change) = Identity (sums w as)
               | otherwise = error "the pool was asked about other addresses"
-         in length (runIdentity (layered asked (Identity . both w) l (rest 0 l.external) (rest 1 l.change))) >= 0
+         in length (runIdentity (layered asked (Identity . both w) l (rest 0 l.external) (rest 1 l.change))) `seq` True
   describe "the chain layer of an xpub at a later block, from that of an earlier one" $ do
     it "is the layer that a scan of the chain at the later block gives" $
       property $ \w extra ->
@@ -61,7 +63,7 @@ spec = do
             checked as
               | any (\a -> HashSet.member a known && not (HashSet.member a (later w))) as = error "an address that no block touched was read again"
               | otherwise = Identity (inChain (withBlocks w) as)
-         in length (runIdentity (advanced (`HashSet.member` later w) checked l (rest 0 l.external) (rest 1 l.change))) >= 0
+         in length (runIdentity (advanced (`HashSet.member` later w) checked l (rest 0 l.external) (rest 1 l.change))) `seq` True
   describe "an entry of the cache of xpubs" $ do
     it "reads back as the layer that was written" $
       property $
