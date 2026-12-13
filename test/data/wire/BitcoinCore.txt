@@ -2972,26 +2972,6 @@ GET /xpub/*/balances?foo=&bar=2
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
 GET /xpub/*/balances?foo=1
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
-GET /xpub/*/balances?nocache=
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: "}
-GET /xpub/*/balances?nocache=%201
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache:  1"}
-GET /xpub/*/balances?nocache=%25
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: %"}
-GET /xpub/*/balances?nocache=*
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: *"}
-GET /xpub/*/balances?nocache=-1
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: -1"}
-GET /xpub/*/balances?nocache=0x10
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 0x10"}
-GET /xpub/*/balances?nocache=1%2C2
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1,2"}
-GET /xpub/*/balances?nocache=1.5
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1.5"}
-GET /xpub/*/balances?nocache=18446744073709551616
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 18446744073709551616"}
-GET /xpub/*/balances?nocache=zz
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: zz"}
 GET /xpub/*/transactions/full?limit=%201&offset=1
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter limit:  1"}
 GET /xpub/*/transactions/full?limit=%25&offset=1
@@ -3064,26 +3044,6 @@ GET /xpub/*/transactions/full?limit=2&offset=1&height=true
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter height: true"}
 GET /xpub/*/transactions/full?limit=2&offset=1&height=zz
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter height: zz"}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: "}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=%201
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache:  1"}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=%25
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: %"}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=*
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: *"}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=-1
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: -1"}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=0x10
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 0x10"}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=1%2C2
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1,2"}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=1.5
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1.5"}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=18446744073709551616
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 18446744073709551616"}
-GET /xpub/*/transactions/full?limit=2&offset=1&nocache=zz
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: zz"}
 GET /xpub/*/transactions/full?limit=2&offset=1.5
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter offset: 1.5"}
 GET /xpub/*/transactions/full?limit=2&offset=18446744073709551616
@@ -3172,26 +3132,6 @@ GET /xpub/*/transactions?limit=2&offset=1&height=true
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter height: true"}
 GET /xpub/*/transactions?limit=2&offset=1&height=zz
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter height: zz"}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: "}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=%201
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache:  1"}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=%25
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: %"}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=*
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: *"}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=-1
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: -1"}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=0x10
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 0x10"}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=1%2C2
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1,2"}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=1.5
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1.5"}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=18446744073709551616
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 18446744073709551616"}
-GET /xpub/*/transactions?limit=2&offset=1&nocache=zz
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: zz"}
 GET /xpub/*/transactions?limit=2&offset=1.5
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter offset: 1.5"}
 GET /xpub/*/transactions?limit=2&offset=18446744073709551616
@@ -3280,26 +3220,6 @@ GET /xpub/*/unspent?limit=2&offset=1&height=true
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter height: true"}
 GET /xpub/*/unspent?limit=2&offset=1&height=zz
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter height: zz"}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: "}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=%201
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache:  1"}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=%25
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: %"}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=*
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: *"}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=-1
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: -1"}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=0x10
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 0x10"}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=1%2C2
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1,2"}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=1.5
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1.5"}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=18446744073709551616
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 18446744073709551616"}
-GET /xpub/*/unspent?limit=2&offset=1&nocache=zz
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: zz"}
 GET /xpub/*/unspent?limit=2&offset=1.5
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter offset: 1.5"}
 GET /xpub/*/unspent?limit=2&offset=18446744073709551616
@@ -3342,26 +3262,6 @@ GET /xpub/*?foo=&bar=2
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
 GET /xpub/*?foo=1
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
-GET /xpub/*?nocache=
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: "}
-GET /xpub/*?nocache=%201
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache:  1"}
-GET /xpub/*?nocache=%25
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: %"}
-GET /xpub/*?nocache=*
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: *"}
-GET /xpub/*?nocache=-1
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: -1"}
-GET /xpub/*?nocache=0x10
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 0x10"}
-GET /xpub/*?nocache=1%2C2
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1,2"}
-GET /xpub/*?nocache=1.5
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 1.5"}
-GET /xpub/*?nocache=18446744073709551616
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: 18446744073709551616"}
-GET /xpub/*?nocache=zz
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter nocache: zz"}
 GET /xpub/-1
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /xpub/-1/balances
