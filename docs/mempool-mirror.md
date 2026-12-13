@@ -476,7 +476,9 @@ mempool, by either call, is not put. The time is the node's entry time in second
 `mempool.dat`, so every store that follows a node gives the same time. It orders the pool's lists and is
 `block.mempool` of the answers. Only the mirror puts a transaction into the pool: a move of the tip that
 abandons blocks takes out, and puts nothing back. A transaction that a reorganisation gives back to the node's
-mempool comes in through the reading that the move owes, with the time the node gave it. The store's clock is
+mempool comes in through the reading that the move owes. One that leaves the pool and returns before the clean-up
+of its old record keeps that record: its first time and its place in the lists. Otherwise it has the node's time
+of its return. The store's clock is
 used only for `/health`: the age of the newest transaction of the pool and of the best block.
 
 ### What the stores tell `/health`
