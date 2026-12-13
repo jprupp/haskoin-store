@@ -660,7 +660,7 @@ set_builder() {
   builder_user=${SUDO_USER:-}
   if [ -z "$builder_user" ] || [ "$builder_user" = root ]; then
     die "--system builds the image in the rootless Podman of the user who runs sudo, and root ran" \
-      "it: run it with sudo from an account with sub-ids, or give --host-nix (README, \"For the machine\")"
+      "it: run it with sudo from an account with sub-ids, or give --host-nix (docs/pod.md, \"For the whole machine\")"
   fi
   builder_pm=(as_builder podman)
 }

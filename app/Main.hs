@@ -252,7 +252,7 @@ defConfig = do
         env "TX_TIMEOUT" d.txTimeout readMaybe
       -- the limit on long requests moves between two a core
       -- (@Haskoin.Store.Web.minRequestsPerCore@) and sixteen a core, for
-      -- requests that wait for the disk (README, Overload)
+      -- requests that wait for the disk (docs/monitoring.md, Overload)
       cores <- getNumCapabilities
       maxRequests <-
         env "MAX_REQUESTS" (fromIntegral (16 * cores)) readMaybe

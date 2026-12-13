@@ -10,7 +10,7 @@
 # package's units at each daemon-reload: deb-systemd-helper cannot enable
 # it; the [Install] of its unit makes it start at boot, and a drop-in with
 # an empty WantedBy= is how an administrator disables it
-# (docs/containers.md, "Traps"): a pod not wanted at boot is not started.
+# (docs/installing.md, "Troubleshooting"): a pod not wanted at boot is not started.
 set -e
 
 #DEBHELPER#

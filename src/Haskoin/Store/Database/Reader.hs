@@ -299,13 +299,13 @@ withReader families check net gap dir blockCache stats m = do
 -- RocksDB's own default. A lookup in a file that is not open opens it
 -- first, which reads its footer and properties again. An open file costs a file
 -- descriptor and a few kilobytes, and keeps its index and filter in
--- memory, outside the block cache (README, RocksDB).
+-- memory, outside the block cache (docs\/configuration.md, RocksDB).
 maxOpenFiles :: Maybe Int
 maxOpenFiles = Nothing
 
 -- | The bytes of the memtables of all the column families together, 256
 -- MiB: with the block cache, what the memory of RocksDB fills up to and
--- then stays at (README, Memory).
+-- then stays at (docs\/monitoring.md, Memory).
 writeBufferBytes :: Int
 writeBufferBytes = 256 * 1024 * 1024
 
@@ -317,7 +317,7 @@ maxWalBytes = 1024 * 1024 * 1024
 
 -- | The addresses of each chain of an xpub looked at when it has no
 -- transactions, 20: an xpub with none used among them counts as unused
--- (README, Extended public keys).
+-- (docs\/architecture.md, Extended public keys).
 xpubGapInit :: Word32
 xpubGapInit = 20
 
@@ -419,7 +419,7 @@ readDbStats r = do
 -- or not. Those that are read by key have Bloom filters, always: they let
 -- RocksDB skip the table files that cannot have a key, which is most of
 -- what a lookup of a transaction, an output or a balance would otherwise
--- read, for about 1.25 bytes of memory a key (README, RocksDB).
+-- read, for about 1.25 bytes of memory a key (docs\/configuration.md, RocksDB).
 --
 -- = Why the indices by address never have filters
 --

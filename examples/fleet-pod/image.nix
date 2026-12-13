@@ -65,7 +65,7 @@ let
         # it out, a stopped store costs three refused connections.
     ${lib.concatMapStrings (p: "    server 127.0.0.1:${toString p} max_fails=3 fail_timeout=5s;\n") stores}
         # connections kept open to the stores, closed before Warp's idle
-        # timeout of 30 seconds would close them (README, "Overload")
+        # timeout of 30 seconds would close them (docs/monitoring.md, "Overload")
         keepalive 16;
         keepalive_timeout 20s;
       }

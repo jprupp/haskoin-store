@@ -682,7 +682,7 @@ check_room() {
 
 # A pod starts at boot by the [Install] of its unit. The script's drop-in
 # boot.conf, which systemctl cannot replace for a unit that Quadlet writes
-# (README, "Logs and health"), turns it off (--no-start) or, for the
+# (docs/pod.md, "Logs and health"), turns it off (--no-start) or, for the
 # packages of Fedora, which leave it out, on (--start).
 boot_marker="# Written by haskoin-store's install.sh (docs/installing.md)."
 

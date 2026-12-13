@@ -197,7 +197,7 @@ executables:
     # -A64m: 64 MiB of new objects for each core between collections, where
     # GHC's default is 4. Every collection stops every thread, and a busy
     # store makes far fewer of them with this, so it spends less time stopped
-    # and answers more requests (README, Memory). The price is 60 MiB more
+    # and answers more requests (docs/monitoring.md, Memory). The price is 60 MiB more
     # memory for each core. The collector itself is GHC's default, which is
     # not chosen here.
     ghc-options:

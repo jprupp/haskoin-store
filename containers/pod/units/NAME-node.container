@@ -20,7 +20,7 @@ NoNewPrivileges=true
 DropCapability=all
 # The node reads every option from the file that Nix wrote: what the
 # store needs of it, what a plain full node of the network has, and
-# nothing else (README, "What the pod's node has on, and off"). Only the
+# nothing else (docs/pod.md, "What the pod's node has on, and off"). Only the
 # file and the data folder are given here. On Podman's bridge (a system
 # install), a connection to the published RPC port reaches the node at the
 # pod's address on the bridge, from the bridge's gateway, @GATEWAY@, not
