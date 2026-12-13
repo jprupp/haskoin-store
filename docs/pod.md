@@ -1,18 +1,18 @@
 # Running in a Podman pod
 
 How to run and look after the pod that [installing.md](installing.md)
-installs: its containers, its ports, its logs, its data, and the few things
-you may change. How the images and the units are made is in
-[containers.md](containers.md).
+installs: its containers, ports, logs and data, and the few things you may
+change. Read it once the pod is installed. How the images and units are made
+is in [containers.md](containers.md).
 
 ## In short
 
 The simplest way to run a store is a pod that holds all it needs: the node,
 Valkey and the store, run by systemd. One pod serves one network, with its
-own image, volumes and ports, so all six networks can run at once. You may
-install it for yourself (rootless Podman) or for the whole machine
-(`--system`). The store is meant to be run that way: when it loses its node
-or its Redis, it stops, and systemd starts it again.
+own image, volumes and ports, so all six networks can run at once. Install it
+for yourself (rootless Podman) or for the whole machine (`--system`). When
+the store loses its node or its Redis, it stops, and systemd starts it
+again.
 
 ## Words used here
 
@@ -28,10 +28,9 @@ or its Redis, it stops, and systemd starts it again.
 
 ## What the pod holds
 
-The one command of the README installs a pod for each network that you
-name: from a pod package on Debian, Ubuntu and Fedora, built on the machine
-by `containers/pod/install` elsewhere ([installing.md](installing.md)). For
-Bitcoin, the pod `haskoin-btc` has three containers:
+[The one command](installing.md#the-one-command) installs a pod for each
+network that you name. For Bitcoin, the pod `haskoin-btc` has three
+containers:
 
 | Container | What runs in it |
 | --- | --- |
@@ -41,32 +40,28 @@ Bitcoin, the pod `haskoin-btc` has three containers:
 
 All three run one image, `localhost/haskoin-pod-btc`, which holds the store,
 Valkey and the node and nothing else: no Linux distribution, no shell, no
-package manager. The pod package holds it; the installer pulls it from
-ghcr.io, or builds it with Nix ([containers.md](containers.md)).
+package manager ([containers.md](containers.md)).
 
 The installer writes **Quadlet units**, which Podman turns into systemd
-services. From then on systemd starts the pod at boot, and starts again any
-container that stops. Nothing is fetched or built at boot, and nothing that
-is installed refers to the checkout, so you may delete it. The package
-manager upgrades a pod package; a pod built on the machine is upgraded by
-the one command again ([Upgrading](installing.md#upgrading)).
+services. From then on systemd starts the pod at boot and restarts any
+container that stops. Nothing is fetched or built at boot, and nothing
+installed refers to the checkout, so you may delete it. To upgrade, see
+[Upgrading](installing.md#upgrading).
 
 ![The pod: its containers, its volumes, its ports, and who talks to whom](figures/pod.svg)
 
-Each program is given only the path of its configuration file and its
-data folder: the node `-conf=/etc/haskoin/bitcoin.conf -datadir=/data`,
-Valkey `/etc/haskoin/valkey.conf`. The store is given no setting but its
-network, which the image names. It looks where it looks on any machine
-([the README](../README.md#running)), and the pod puts things there: the node's data
-folder is mounted, read only, at the store's `~/.bitcoin`, where
-`bitcoin-cli` would look, and Valkey answers on port 6379 of the pod.
-The store proves itself to the node with the node's cookie, the password
-that the node writes in its data folder at each start, so no password is
-written in any file. Every program runs as an ordinary user of its
-container, on a read-only filesystem, with no privileges.
+Each program is given only the path of its configuration file and data
+folder: the node `-conf=/etc/haskoin/bitcoin.conf -datadir=/data`, Valkey
+`/etc/haskoin/valkey.conf`. The store is given only its network, which the
+image names, and looks where it looks on any machine
+([the README](../README.md#running)): the node's data folder is mounted,
+read only, at the store's `~/.bitcoin`, and Valkey answers on port 6379 of
+the pod. The store proves itself to the node with the node's cookie, so no
+password is written in any file. Every program runs as an ordinary user of
+its container, on a read-only filesystem, with no privileges.
 
-There are two ways to install the pods, each the one that Podman
-documents for its case, from the same templates of units:
+The pods install in two ways, each the one that Podman documents for its
+case, from the same templates of units:
 
 | | For yourself | For the whole machine (`--system`) |
 | --- | --- | --- |
@@ -79,27 +74,23 @@ documents for its case, from the same templates of units:
 | Data and images in | `~/.local/share/containers/storage/` | `/var/lib/containers/storage/` |
 | Starts at boot | when lingering is on (below) | yes, as the installer leaves it |
 
-**What differs in security.** For yourself, nothing of the pod runs as
-root: a program that broke out of its container would be you, an
-ordinary account. For the whole machine, Podman itself runs as root, as
-for any container of root, but the node, Valkey and the store do not:
-they run as `haskoin-store`, with no privileges, so a program that broke
-out would be that account, unless it also broke Podman or the kernel.
-The second is the usual shape of a system service in containers; the
-first gives away a little less ([For the whole
-machine](#for-the-whole-machine-what-differs)).
+**In security.** For yourself, nothing of the pod runs as root: a program
+that broke out of its container would be you. For the whole machine,
+Podman runs as root, but the node, Valkey and the store run as
+`haskoin-store`, so a program that broke out would be that account, unless
+it also broke Podman or the kernel. The first gives away a little less
+([For the whole machine](#for-the-whole-machine-what-differs)).
 
 ## Native or pod?
 
-You may run the store without a pod, compiled on your machine beside your
-own node and Redis ([On the host](installing.md#on-the-host-ubuntu-2604-or-fedora-45)).
-A pod is easier to install and to remove, keeps each program in its own
-container, and needs nothing on the machine but Podman. Its cost is its
-network: a rootless pod is reached through pasta, a pod of the machine
-through the bridge. Measure your own load with `scripts/bench-web.sh` before
-you choose: pasta spends CPU time of its own, most on large answers (clients
-that send `Accept-Encoding: zstd` cost it less), and a busy machine is better
-served by the machine's pod or a native store.
+You may run the store without a pod, compiled on your machine beside your own
+node and Redis ([On the host](installing.md#on-the-host-ubuntu-2604-or-fedora-45)).
+A pod is easier to install and to remove, and needs only Podman. Its cost is
+its network: a rootless pod goes through pasta, which spends CPU time of its
+own, most on large answers (clients that send `Accept-Encoding: zstd` cost
+it less); a pod of the machine goes through the bridge. A busy machine is
+better served by the machine's pod or a native store: measure your load
+with `scripts/bench-web.sh`.
 
 ## The networks and their ports
 
@@ -115,15 +106,14 @@ on the machine, so that all six can run at once:
 | Bitcoin regtest | `haskoin-btcreg` | 127.0.0.1:18444 | 127.0.0.1:18443 | 127.0.0.1:3004 |
 | Bitcoin Cash regtest | `haskoin-bchreg` | 127.0.0.1:18544 | 127.0.0.1:18543 | 127.0.0.1:3005 |
 
-A port without an address is published on every interface. Regtest is a
-chain of your machine alone, so its pods publish all three ports on
-`127.0.0.1` only. The names are the store's own names of the networks
-(`--net`). The table of the installer, which Nix reads too for the
-node's file, is [containers/pod/networks](../containers/pod/networks).
-Nothing else is published: Valkey and the node's ZeroMQ are reached from
-inside the pod only. A node whose peer port differs from its network's
-default listens on that port itself (`port=` in its file), since it
-tells its peers where to reach it.
+A port without an address is published on every interface. Regtest pods
+publish all three ports on `127.0.0.1` only. The names are the store's own
+names of the networks (`--net`); the table is
+[containers/pod/networks](../containers/pod/networks). Nothing else is
+published: Valkey and the node's ZeroMQ are reached from inside the pod
+only. A node whose peer port differs from its network's default listens on
+that port itself (`port=` in its file), since it tells its peers where to
+reach it.
 
 On regtest you mine the blocks when you like; a store waits for the
 first one:
@@ -133,29 +123,23 @@ podman exec haskoin-btcreg-node bitcoin-cli -conf=/etc/haskoin/bitcoin.conf -dat
   generatetoaddress 101 mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn
 ```
 
-**A firewall.** The node's RPC is never reached from another machine,
-firewall or not. The peer port and the store's port are reached from
-everywhere unless something stops them, and what can differs between the
-two ways:
+**A firewall.** The node's RPC is never reached from another machine. The
+peer port and the store's port are reached from everywhere unless something
+stops them:
 
-- **For yourself**, the ports are held by pasta, a program of yours on
-  the machine, so a firewall treats them as any port of the machine:
-  with `ufw`, `sudo ufw allow 8333/tcp` lets peers in.
-- **For the whole machine**, no program of the machine listens on them:
-  Podman's network helper, netavark, forwards each published port to the
-  pod, and the machine's firewall sees forwarded traffic, not a port of
-  the machine. On **Fedora**, firewalld lets it through: netavark puts the
-  pods' network in the zone `trusted`, so the ports are open to everyone
-  whatever zone you set, and `firewall-cmd --add-port` changes nothing. To
-  keep the store to this machine, publish it on `127.0.0.1` in a drop-in
-  of the pod (as in [A Unix socket](#a-unix-socket); regtest does so). On
-  **Ubuntu** with `ufw` on, `ufw allow PORT/tcp` does nothing for the
-  pods, and the node could not reach its peers either: so the installer
-  adds the rules itself when `ufw` is on, each with a comment that starts
-  with `haskoin-store-pod`, tells you in one line, and the uninstaller
-  removes them. If you turn `ufw` on later, run the installer again, or
-  give the rules yourself (containers.md, "The firewall of a system
-  install").
+- **For yourself**, pasta holds the ports, so a firewall treats them as any
+  port of the machine: with `ufw`, `sudo ufw allow 8333/tcp` lets peers in.
+- **For the whole machine**, Podman's network helper, netavark, forwards
+  each published port, and the firewall sees forwarded traffic, not a port
+  of the machine. On **Fedora**, netavark puts the pods' network in the zone
+  `trusted`, so the ports are open to everyone and `firewall-cmd --add-port`
+  changes nothing. To keep the store to this machine, publish it on
+  `127.0.0.1` in a drop-in of the pod (as in [A Unix socket](#a-unix-socket)).
+  On **Ubuntu** with `ufw` on, `ufw allow PORT/tcp` does nothing for the
+  pods, so the installer adds the rules itself, each with a comment that
+  starts with `haskoin-store-pod`, and the uninstaller removes them. If you
+  turn `ufw` on later, run the installer again, or give the rules yourself
+  ([containers.md](containers.md#the-firewall-of-a-system-install)).
 
 ## Logs and health
 
@@ -183,14 +167,13 @@ sudo podman exec haskoin-btc-node bitcoin-cli -conf=/etc/haskoin/bitcoin.conf -d
 
 The image has no shell and no tools beside the three programs and their
 clients (`bitcoin-cli`, `valkey-cli`): `podman exec` runs those, and
-`podman volume inspect` names the folder of a volume on the machine, to
-read its files there.
+`podman volume inspect` names the folder of a volume, to read its files
+there.
 
-A pod starts at boot because its unit says so (`WantedBy=` in
-`[Install]`). `systemctl enable` and `disable` refuse the services that
-Quadlet, Podman's generator of units, writes ("transient or
-generated"). To keep a pod from starting at boot, write a drop-in with
-an empty `WantedBy=` (below), and `daemon-reload`:
+A pod starts at boot because its unit says so (`WantedBy=` in `[Install]`).
+`systemctl enable` and `disable` refuse the services that Quadlet writes
+("transient or generated"). To keep a pod from starting at boot, write a
+drop-in with an empty `WantedBy=` and run `daemon-reload`:
 
 ```ini
 # ~/.config/containers/systemd/haskoin-btc.pod.d/boot.conf
@@ -203,11 +186,9 @@ Remove the file and `daemon-reload` to have it start at boot again.
 
 ## For the whole machine: what differs
 
-The units are written from the same templates in both ways; a few
-lines differ. This is the way that Podman's manual,
-`podman-systemd.unit(5)`, gives for services of the machine: units of
-root in `/etc/containers/systemd/`, run by the machine's systemd, and
-nothing between them and systemd.
+The units come from the same templates in both ways; a few lines differ.
+This is the way that `podman-systemd.unit(5)` gives for services of the
+machine.
 
 - **Whose pods.** Root's Podman runs them; the programs inside run as
   the system user `haskoin-store`, whose ids the installer gives every
@@ -223,13 +204,12 @@ nothing between them and systemd.
   which stops with the pod. Stopping the pod waits for the node, which
   may take up to ten minutes to write its data. A container that stops
   is started again by its service five seconds later.
-- **What runs as root:** the installer and the uninstaller, which you
-  run with `sudo`, and Podman's own processes: Podman as it starts the
-  pod, `conmon`, which watches each container, `catatonit`, the pod's
-  first process, and the network helpers. The node, Valkey and the
-  store run as `haskoin-store`. The image is built in your own rootless
-  Podman, not root's, so that Nix's builder, which needs loosened
-  settings of its container, never runs as root.
+- **What runs as root:** the installer and the uninstaller (you run them
+  with `sudo`), and Podman's own processes: Podman as it starts the pod,
+  `conmon`, `catatonit`, the pod's first process, and the network helpers.
+  The node, Valkey and the store run as `haskoin-store`. The image is built
+  in your own rootless Podman, so that Nix's builder, which needs loosened
+  container settings, never runs as root.
 - **The network.** The pods are on a bridge of their own, `haskoin-store`
   (10.89.88.0/24; the unit `haskoin-store.network`), not pasta. The node's
   RPC, published on `127.0.0.1`, arrives from the bridge's gateway, which
@@ -280,17 +260,15 @@ bridge's gateway, `10.89.88.1`, where the Redis must listen too:
 exists only while a pod runs, so without it Valkey fails at boot, when it
 starts before the pods.
 
-Drop-ins are yours: a new install never touches them, and the
-uninstaller removes them only with `--data`. The installer's own,
-`layout.conf` and `secrets.env`, are the exception: they hold the
-layout, and go with the pod.
+A new install never touches your drop-ins, and the uninstaller removes them
+only with `--data`. The installer's own, `layout.conf` and `secrets.env`,
+hold the layout and go with the pod.
 
 ## A Unix socket
 
-The store can serve its API on a Unix socket in a folder of the machine
-rather than on a port: two drop-ins, one for the store's `--socket`
-option (Unix sockets of the API) and a folder that systemd makes
-for the service, one to publish only the node's ports:
+The store can serve its API on a Unix socket rather than on a port: one
+drop-in sets the store's `--socket` option and a folder that systemd makes
+for the service, another publishes only the node's ports:
 
 ```ini
 # ~/.config/containers/systemd/haskoin-btc-store.container.d/socket.conf
@@ -310,15 +288,14 @@ PublishPort=8333:8333
 PublishPort=127.0.0.1:8332:8332
 ```
 
-The empty `PublishPort=` clears the pod's list of ports, so the second
-file publishes the node's two ports again and no longer the store's. On
-another network, list that network's two ports (the table above, with
-the node's own RPC port inside the pod, as in its `.pod` unit). The `z`
-of the volume gives the folder the SELinux label of a container's
-files, without which a machine where SELinux is on, such as Fedora,
-keeps the store from making the socket. After `daemon-reload` and a
-restart of the pod, the socket is
-`/run/user/$(id -u)/haskoin-btc/api.sock`, owned by you:
+The empty `PublishPort=` clears the pod's list of ports, so the second file
+publishes the node's two ports again and no longer the store's. On another
+network, list that network's two ports (the table above, with the node's
+own RPC port inside the pod, as in its `.pod` unit). The `z` gives the
+folder the SELinux label of a container's files; without it, SELinux (on
+Fedora, say) keeps the store from making the socket. After `daemon-reload`
+and a restart of the pod, the socket is `/run/user/$(id -u)/haskoin-btc/api.sock`,
+owned by you:
 
 ```sh
 curl --unix-socket "/run/user/$(id -u)/haskoin-btc/api.sock" http://localhost/health
@@ -334,12 +311,11 @@ another user is better served by the store's port on `127.0.0.1`.
 
 ## What the pod's node has on, and off
 
-The node in the pod has on what the store needs, and what a plain full
-node of the network has, and nothing more. Each option is in its
-configuration file, `/etc/haskoin/bitcoin.conf` in the image, which Nix
-writes from [nix/settings.nix](../nix/settings.nix). Each is named even
-where the node's default is the same, so that a new default of a new
-node changes nothing. To read the file of a running pod:
+The node in the pod has on what the store needs, and what a plain full node
+has, and nothing more. The options are in `/etc/haskoin/bitcoin.conf` in
+the image, which Nix writes from [nix/settings.nix](../nix/settings.nix);
+each is named even where the node's default is the same, so that a new
+default of a new node changes nothing. To read the file of a running pod:
 
 ```sh
 podman cp haskoin-btc-node:/etc/haskoin/bitcoin.conf - | tar -xO
@@ -366,10 +342,9 @@ podman cp haskoin-btc-node:/etc/haskoin/bitcoin.conf - | tar -xO
   filters and block filters served to peers, which only light wallets
   ask for.
 
-The node reads that file alone: a `bitcoin.conf` in its data folder
-would stop Bitcoin Core, which refuses a file there that it is told to
-ignore. An option of your own goes on the node's command line, in a
-drop-in, after the two that the unit gives (below).
+The node reads that file alone: a `bitcoin.conf` in its data folder would
+stop Bitcoin Core. An option of your own goes on the node's command line,
+in a drop-in, after the two that the unit gives (below).
 
 ## The node's RPC, from this machine
 
@@ -414,53 +389,47 @@ the node still writes. Bitcoin Cash Node takes the same option.
 | `haskoin-btc-store` | The store's database (RocksDB), and the temporary files of a bootstrap while one runs | The store builds its database again from the node's files: hours on Bitcoin, about one on Bitcoin Cash |
 | `haskoin-nix` | Only where the image was built (not pulled): Nix's store, every package that the builds downloaded or compiled, of every release installed, for the next build | The next build compiles everything again |
 
-Each network has its two volumes, named after its pod; `haskoin-nix`,
-if there is one, serves them all (it is the volume of `nix/run` too, for those who work
-on the store). They are folders under the folder of the first table
-(`podman volume inspect` names it), owned by you in your pods, and by
-`haskoin-store` in the machine's: the programs run as the user whose pod
-it is. For the whole machine, `haskoin-nix` is the volume of the person
-who ran the install, in that person's own Podman.
+Each network has its two volumes, named after its pod; `haskoin-nix`, if
+there is one, serves them all (it is the volume of `nix/run` too). They are
+folders under the storage folder of the first table (`podman volume inspect`
+names it), owned by the user whose pod it is: you, or `haskoin-store` for
+the machine's. For the whole machine, `haskoin-nix` is the volume of the
+person who ran the install, in that person's own Podman.
 
-`haskoin-nix` grows by a store and its libraries with each release that
-you install (about 1 GB when the libraries change), and is never
-cleaned by itself. Nix's garbage collector, run in its container,
-removes what the installed images do not need (the installer keeps a
-link to each in `/nix/var/haskoin-pod/`), at the cost of a longer next
-build:
+`haskoin-nix` grows with each release that you install and is never cleaned
+by itself. Nix's garbage collector, run in its container, removes what the
+installed images do not need (the installer keeps a link to each in
+`/nix/var/haskoin-pod/`), at the cost of a longer next build:
 
 ```sh
 podman run --rm -v haskoin-nix:/nix docker.io/nixos/nix nix-collect-garbage
 ```
 
-Valkey has no volume, on purpose. It holds the tip of the store's fleet,
-the mirror of the node's mempool and the cache of extended public keys,
-and a store rebuilds all of it when Valkey starts empty: the tip from
-its database, the mempool from the node, the cache as requests ask. A
-Valkey that came back from a snapshot of an older state would be worse
-than an empty one: it could make the store answer from behind what it
-already showed ([one-fleet.md](one-fleet.md)).
+Valkey has no volume, on purpose. It holds the tip of the store's fleet, the
+mirror of the node's mempool and the cache of extended public keys, and a
+store rebuilds all of it when Valkey starts empty: the tip from its
+database, the mempool from the node, the cache as requests ask. A Valkey
+restored from a snapshot of an older state would be worse than an empty
+one: the store could answer from behind what it already showed
+([one-fleet.md](one-fleet.md)).
 
 ## Checking the image
 
-The published images are only as good as the way to check them, and
-anyone can. Nix builds the same image bit for bit on any machine (every
-file dated 1970, every package at a fixed path, the layers in a fixed
-order), so the source of a release gives back the image that ghcr.io
+Anyone can check a published image. Nix builds the same image bit for bit on
+any machine, so the source of a release gives back the image that ghcr.io
 serves.
 
 What you run: the digest of the installed image is the one that the
-release's table `containers/pod/images` names (here btc; the table also
-lists the other networks):
+release's table `containers/pod/images` names (here btc):
 
 ```sh
 podman image inspect --format '{{.Digest}}' localhost/haskoin-pod-btc:latest
 ```
 
-That the image is the source's: build it from the release's tag and
-compare its *content ID*, the SHA-256 of its configuration, which names
-the SHA-256 of every layer, with the published one's (the last column
-of the table). Both commands must print the same:
+That the image is the source's: build it from the release's tag and compare
+its *content ID*, the SHA-256 of its configuration, which names the SHA-256
+of every layer, with the published one's (the last column of the table).
+Both commands must print the same:
 
 ```sh
 v=3.0.0 net=btc
@@ -472,8 +441,7 @@ skopeo inspect --config "docker://$ref" | jq -S -c . | sha256sum
 ```
 
 The image's own ID won't do: the push to ghcr.io writes the same
-configuration with other bytes. Nix compiles the store and the node
-from source, most of an hour, so the check trusts no build of ours;
-with the project's binary cache added to Nix's settings
-([The binary cache](installing.md#the-binary-cache)) it takes
-minutes.
+configuration with other bytes. Nix compiles the store and the node from
+source, so the check trusts no build of ours; with the project's binary
+cache added to Nix's settings ([The binary
+cache](installing.md#the-binary-cache)) it is much faster.
