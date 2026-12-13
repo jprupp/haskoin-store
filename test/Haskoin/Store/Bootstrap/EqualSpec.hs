@@ -38,25 +38,25 @@ import Haskoin
     genesisBlock,
     headerHash,
     nullOutPoint,
-    sha256,
     ripemd160,
+    sha256,
     txHash,
   )
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Bootstrap (Build (..), Bootstrapped (..), build)
-import Haskoin.Store.Data (BlockData (..))
+import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
 import Haskoin.Store.Common (nextSubsidy)
+import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (chainRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Writer (getBestBlock, runWriterReport)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Logic (importBlockAt, initBest, revertBlock)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
-import Haskoin.Store.Integration.Work (mineHeader)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -81,14 +81,6 @@ spec = do
           forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
             let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
              in ioProperty (sameDatabases bchRegTest {fasterBlocksTime = Just time} 7200 blocks end back)
-    it "gives the subsidy that a Bitcoin Cash Node paid, on a regtest chain that it switched" $
-      pendingWith . unwords $
-        [ "no release of Bitcoin Cash Node implements CHIP-2025-03 yet: 29.2.0 has its time and none of its rules.",
-          "With one that does, start it with -upgrade2027activationtime in the past, mine blocks across the",
-          "switch, and compare the subsidy of each block of the store with the subsidy of getblockstats, and",
-          "/blockchain/q/bcperblock with that of the block that the node mines next (a store of that network",
-          "with fasterBlocksTime set to the time given to the node)"
-        ]
   describe "The bootstrap of a category whose tokens received pass 2^64 - 1" $
     it "gives the amount of tokens received that the import gives when it passes 2^64 - 1, and after a revert" $
       once . ioProperty $
@@ -281,7 +273,8 @@ sameDatabases net branchStep txss end back =
     let filled = ["tx", "addr-tx", "addr-out", "balance", "unspent", "spender", "block", "height"]
     let (builtBefore, builtAfter) = built
     pure $
-      counterexample ("an empty family: " <> show [n | (n, rows) <- builtBefore, n `elem` filled, null rows])
+      counterexample
+        ("an empty family: " <> show [n | (n, rows) <- builtBefore, n `elem` filled, null rows])
         (all (\(n, rows) -> n `notElem` filled || not (null rows)) builtBefore)
         .&&. counterexample (firstDifference followed builtBefore) (followed == builtBefore)
         .&&. counterexample
