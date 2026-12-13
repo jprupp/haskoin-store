@@ -31,12 +31,9 @@
 -- without one. GHC's figure for the last collection
 -- (@gcdetails_live_bytes@) counts, after a minor collection, the whole
 -- old generation as live, its garbage too: a quiet store collects its
--- old generation seldom, and that figure then said 1.2 GB where 13 MB
--- were live.
--- The last collection's details would have given a pause time for each
--- collection; read once a second, they would have shown one collection in
--- hundreds, and not the longest. The mean pause of the second is sent
--- instead.
+-- old generation seldom, and that figure then says far more than is live.
+-- The mean pause of the second is sent, not the pause of the last
+-- collection, which would be one collection in hundreds.
 module Haskoin.Store.Runtime
   ( runtimeMetrics,
   )

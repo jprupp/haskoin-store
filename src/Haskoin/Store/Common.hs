@@ -34,7 +34,6 @@ module Haskoin.Store.Common
     Start (..),
     StoreRead (..),
     StoreEvent (..),
-    notDeleted,
     getDefaultBalance,
     getTransaction,
     getTransactions,
@@ -202,9 +201,7 @@ data StoreRead = StoreRead
     -- the size given: one action a page, which reads only the ids of its
     -- page. The actions are independent of each other
     getBlockTxIds :: Int -> BlockHead -> [IO [TxHash]],
-    -- | data of a transaction that is confirmed or in the mempool. One
-    -- that was deleted is not returned, here or by the two queries below;
-    -- see 'notDeleted'
+    -- | data of a transaction that is confirmed or in the mempool
     getTxData :: TxHash -> IO (Maybe TxData),
     -- | data of many transactions, in the order of their hashes, read
     -- together
@@ -294,23 +291,6 @@ data StoreRead = StoreRead
     getTokenUnspents :: TxHash -> Limits -> IO [Unspent]
   }
 
--- | Leave out a transaction that was deleted: replaced, dropped from the
--- mempool, or the coinbase of a block that left the main chain.
---
--- The store used to answer with such transactions, marked as deleted, so
--- that a wallet could say what became of a payment. Some clients do not
--- look at the mark, and took a payment that will never happen for one that
--- is pending. So every t'StoreRead' leaves them out, and to the API a
--- deleted transaction is one that the store does not know. Nothing in the
--- store writes the mark: every record that it makes says not
--- deleted, and a database of another version, which could hold marked
--- records, is refused ("Haskoin.Store.Database.Version"). The filter
--- stays as the rule of every reader, so that a record with the mark, which
--- the type of haskoin-core can still carry, is never answered.
-notDeleted :: Maybe TxData -> Maybe TxData
-notDeleted (Just td) | td.deleted = Nothing
-notDeleted found = found
-
 -- | Balance of an address, or a zero balance if the address was never used.
 getDefaultBalance :: StoreRead -> Address -> IO Balance
 getDefaultBalance r a = fromMaybe (zeroBalance a) <$> r.getBalance a
@@ -318,7 +298,7 @@ getDefaultBalance r a = fromMaybe (zeroBalance a) <$> r.getBalance a
 -- | The child of an extended public key at an index, or 'Nothing' where
 -- it has none: the index is 2^31 or more, which would be a hardened child,
 -- the key is at depth 255, or BIP 32 calls the child invalid, less than once
--- in 2^127 derivations. haskoin-core 3 threw an exception in each case.
+-- in 2^127 derivations.
 childKey :: XPubKey -> Word32 -> Maybe XPubKey
 childKey key i = pathIndex i >>= either (const Nothing) Just . pubSubKey key
 
@@ -327,8 +307,7 @@ childKey key i = pathIndex i >>= either (const Nothing) Just . pubSubKey key
 -- 2^31 - 1: a list that no query reads to the end.
 --
 -- An index whose child BIP 32 calls invalid is left out, and the list goes on
--- with the next one, as BIP 32 asks of a wallet; with haskoin-core 3 the
--- derivation threw an exception there. So is an index whose child has no
+-- with the next one, as BIP 32 asks of a wallet. So is an index whose child has no
 -- address of the kind ('DeriveAddr'). A key at depth 255 has no child, and
 -- so an empty list: the requests refuse such a key before they read it
 -- ('xPubDerivable'), and the test of the depth keeps the list from trying
@@ -350,9 +329,8 @@ deriveAddresses derive xpub start
 -- not; nor does one of the keys for which BIP 32 calls a chain invalid, too
 -- rare to meet.
 --
--- haskoin-core 3 threw an exception when the store first derived from such
--- a key, and the request failed with it. The requests that take an xpub
--- now refuse it as they refuse any key that they cannot read, with 400.
+-- The requests that take an xpub refuse such a key as they refuse any key
+-- that they cannot read, with 400.
 xPubDerivable :: XPubKey -> Either String ()
 xPubDerivable key = mapM_ chain [idx 0, idx 1]
   where
@@ -372,18 +350,11 @@ xPubDerivable key = mapM_ chain [idx 0, idx 1]
 -- A network without SegWit has no SegWit address, nested, native or
 -- Taproot, so on it every type derives the legacy addresses: the parameter
 -- @derive@ is
--- taken and does nothing there. Before 3.0.0 the store made the
--- nested address by hand on such a network, as the pay-to-script-hash
--- address of a witness program that the network does not know: an address
--- that no wallet of the network derives, and whose coins no rule of the
--- network protects as SegWit. haskoin-core 4 makes none, and the store
--- follows it.
+-- taken and does nothing there.
 --
 -- Only a Taproot key can lack an address ('DeriveAddr'). The nested form
 -- has one on every network with SegWit, the only networks on which
--- 'networkDerive' gives it. The function gave the legacy address in its
--- place where there was none, which could not happen, and would have been
--- an address of another kind: it now gives none.
+-- 'networkDerive' gives it.
 deriveFunction :: Network -> DeriveType -> DeriveAddr
 deriveFunction net d = case networkDerive net d of
   DeriveNormal -> Just . xPubAddr
@@ -428,12 +399,9 @@ networkXPubSpec net spec = spec {deriv = networkDerive net spec.deriv}
 -- Wallets follow BIP 44 and stop looking for payments after that many, so a
 -- store that looked further would show payments the wallet cannot see, and a
 -- store that sometimes looked further and sometimes not would make the answer
--- depend on how the reads happened to be batched. Earlier versions read 32
--- addresses at a time and checked the gap only between batches, so they
--- looked between 33 and 64 addresses past the last used one, and started
--- counting again at the end of the initial block. The Redis cache keeps
--- exactly @gap@ unused addresses, so cached and uncached answers differed
--- whenever a payment fell in the extra range.
+-- depend on how the reads happened to be batched. The Redis cache keeps
+-- exactly @gap@ unused addresses, so cached and uncached answers would
+-- differ whenever a payment fell in an extra range.
 --
 -- Reads are still batched: each read asks for as many addresses as are still
 -- needed to complete the gap if all of them turn out unused, so no address
@@ -712,11 +680,11 @@ nub' :: (Hashable a) => [a] -> [a]
 nub' = H.toList . H.fromList
 
 -- | A 'Control.Monad.forever' that stays a flat loop in any monad.
--- 'Control.Monad.forever' sequences with @*>@; monad-logger's @LoggingT@ leaves @*>@ at its default
--- @(id \<$ a) \<*> b@ and @ReaderT@ defines @>>@ as @*>@, so a loop that is
--- polymorphic in its monad and not specialised by GHC keeps an @\<*>@
--- continuation frame and two thunks per iteration for its whole lifetime.
--- Sequencing with @>>=@ only is a tail call in all these stacks.
+-- 'Control.Monad.forever' sequences with @*>@, which a monad may leave at
+-- its default @(id \<$ a) \<*> b@, so a loop that is polymorphic in its
+-- monad and not specialised by GHC keeps an @\<*>@ continuation frame and
+-- two thunks per iteration for its whole lifetime. Sequencing with @>>=@
+-- only is a tail call.
 loopForever :: (Monad m) => m a -> m b
 loopForever action = go
   where

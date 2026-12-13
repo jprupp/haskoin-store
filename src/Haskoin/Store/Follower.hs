@@ -760,9 +760,9 @@ followerReorganising self = readTVar self.reorganising
 -- has ended as 'followerReorganising' says. The store is not behind its
 -- node by the depth of its own walk: while it takes blocks back and puts
 -- others in, the check of blocks of @\/health@ measures it from where it
--- walked from ("Haskoin.Store.Web.Health"). A reorganisation deeper than
--- the lag allowed failed the check for that moment, a 503 to a load
--- balancer, though the store was only walking.
+-- walked from ("Haskoin.Store.Web.Health"), so that a reorganisation
+-- deeper than the lag allowed does not fail the check, a 503 to a load
+-- balancer, while the store is only walking.
 followerWalkedFrom :: Follower -> STM (Maybe Word32)
 followerWalkedFrom self = readTVar self.walkedFrom
 

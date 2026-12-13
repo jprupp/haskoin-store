@@ -14,11 +14,9 @@
 --
 -- = Why the store has its own
 --
--- haskoin-core had a record of this name in its chain of headers, which
--- the store's peer-to-peer node kept. That chain is gone with the node:
--- the node that the store follows keeps the headers. What the store needs
--- of it is three fields and the work of a header, plain arithmetic on its
--- @bits@ that checks nothing ('headerWork').
+-- The node that the store follows keeps the chain of headers. What the
+-- store needs of it is three fields and the work of a header, plain
+-- arithmetic on its @bits@ that checks nothing ('headerWork').
 module Haskoin.Store.BlockNode
   ( BlockNode (..),
     genesisNode,

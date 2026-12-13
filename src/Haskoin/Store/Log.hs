@@ -17,8 +17,7 @@
 -- test or a program that logs elsewhere gives its own @push@ function
 -- (the tests keep the lines in memory, the benchmarks drop them).
 --
--- The lines look like those of monad-logger, @[Info#BlockStore] message@,
--- so that the logs of a store read as they always have.
+-- The lines look like @[Info#BlockStore] message@.
 --
 -- = Levels in the journal
 --
@@ -26,20 +25,19 @@
 -- takes the standard error of a service, and that of a container that
 -- Podman runs, line by line, and gives each a priority: that of the unit
 -- (@info@) when the line has no mark, and for the container, @err@ for
--- everything on standard error. So @journalctl -p warning@ showed every
--- line of the store, and a real error stood among them. The convention
+-- everything on standard error. Without marks, @journalctl -p warning@
+-- shows every line of the store, and a real error stands among them. The convention
 -- of @sd-daemon@ marks a line with its priority, @\<6\>@ for information,
 -- which both strip and use (the unit's @SyslogLevelPrefix@, on by
 -- default; Podman's @conmon@, with the journal as its log driver). The
 -- store writes it when it runs where the journal reads its output
--- ('journalOutput') and nowhere else: a terminal or a file gets the plain
+-- (@journalOutput@) and nowhere else: a terminal or a file gets the plain
 -- line ('priorityMark').
 module Haskoin.Store.Log
   ( Logger (..),
     LogLevel (..),
     withLogger,
     withSource,
-    journalOutput,
     priorityMark,
     logAt,
     logDebug,
@@ -93,7 +91,7 @@ data Logger = Logger
   }
 
 -- | Log to standard error in the order messages are logged, with the
--- priority of each line when the journal reads it ('journalOutput').
+-- priority of each line when the journal reads it (@journalOutput@).
 -- Buffered lines are written out when the action returns or throws.
 withLogger :: LogLevel -> (Logger -> IO a) -> IO a
 withLogger level go = do

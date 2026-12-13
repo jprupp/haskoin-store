@@ -126,15 +126,14 @@ redisHint =
 
 -- | How to connect to the Redis of a URL: the default Redis,
 -- @redis:\/\/localhost:6379@, for an empty one; the Unix socket at PATH for
--- @unix:PATH@, as haskoin-node writes a peer on a socket; and what hedis
+-- @unix:PATH@; and what hedis
 -- reads of a @redis:\/\/@ URL otherwise, or why it cannot.
 --
 -- A password with no user, @redis:\/\/:PASSWORD\@HOST:PORT@, is the
 -- password of the default user. hedis 0.16 reads an empty user there and
 -- sends @AUTH \"\" PASSWORD@, which a server with users (Redis 6 and
 -- later, Valkey) refuses as a wrong password; so an empty user is no user,
--- and hedis sends @AUTH PASSWORD@, as @redis-cli -a@ does. Found with the
--- Valkey of Ubuntu 26.04 (docs\/fleet.md).
+-- and hedis sends @AUTH PASSWORD@, as @redis-cli -a@ does.
 --
 -- The user and the password may hold percent escapes, as in any URL: a
 -- password with characters that a URL cannot hold as they are (@\@@, @:@,
@@ -223,9 +222,8 @@ redisAnswerWait = 6000000
 --
 -- The check of the answer is the point: @checkedConnect@ of hedis only
 -- makes sure that a reply came, and a Redis that wants a password replies
--- to a ping with an error, so a store connected to it without one started
--- and then answered 503 to every request, with nothing in its logs but
--- \"Redis does not answer\".
+-- to a ping with an error, so without the check a store would start and
+-- then answer 503 to every request.
 connectRedis :: String -> IO R.Connection
 connectRedis url = do
   info <- either badURL return (redisConnectInfo url)

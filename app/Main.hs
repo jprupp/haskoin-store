@@ -153,7 +153,7 @@ data Config = Config
 -- is unset or empty. A value that the parser refuses stops the store with
 -- the name of the variable and the value: a mistyped port or size is the
 -- operator's mistake, and the default in its place would run a store that
--- they did not configure (@PORT=abc@ once served on 3000 without a word).
+-- they did not configure.
 -- The value of a variable that can hold a secret ('secretVariables') is
 -- not shown.
 env :: String -> a -> (String -> Maybe a) -> IO a
@@ -251,10 +251,8 @@ defConfig = do
       txTimeout <-
         env "TX_TIMEOUT" d.txTimeout readMaybe
       -- the limit on long requests moves between two a core
-      -- ('Haskoin.Store.Web.minRequestsPerCore') and sixteen a core, for
-      -- requests that wait for the disk: 64 on four cores, twice the 32
-      -- reads in flight at which the disk of a production store gave its
-      -- most (README, Overload)
+      -- (@Haskoin.Store.Web.minRequestsPerCore@) and sixteen a core, for
+      -- requests that wait for the disk (README, Overload)
       cores <- getNumCapabilities
       maxRequests <-
         env "MAX_REQUESTS" (fromIntegral (16 * cores)) readMaybe

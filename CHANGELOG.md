@@ -1045,6 +1045,16 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   `zrangeByScore` of `Atomic`, `keepingBegins`, `pinned`, `Script`,
   `script` and `evalScript` of `Fleet.Redis`, and `allocate` and
   `pieceSize` of `Settled.Build.Drive`.
+- **Exports that nothing used**, from the library: `sliceSize`, `BodyMissing`,
+  `TxIdsMissing`, `PlaceUnknown`, `writeBufferBytes`, `maxWalBytes`,
+  `rpcCall`, `hearNode`, `ZmqEnded`, `heldOfCount`, `describePlaceProblem`,
+  `followHealth`, `defaultBatch`, `journalOutput`, `probeWait`, `findNode`,
+  `minRequestsPerCore`, `awaitLong`, `preparingApp`, `maxListItems`,
+  `maxFullListItems`, `maxListOffset`, `defaultListItems`,
+  `specialScriptSize`, `failParse`, `parseByte`, `parseSkip`,
+  `parseDiskVarInt`, `undoPlaces`, `blockTokens`, `coinsFolder`,
+  `CoinsError`, `coinPlaces`, `layerCost` and `touchedAddresses`; and the
+  function `notDeleted` of `Haskoin.Store.Common`, which is gone.
 
 ### Fixed
 

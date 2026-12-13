@@ -36,7 +36,7 @@
 --
 -- = The bound on the wait
 --
--- The probe waits at most 'probeWait', five seconds: the default of the
+-- The probe waits at most @probeWait@, five seconds: the default of the
 -- server's @busy-reply-threshold@ (@lua-time-limit@ before Redis 7), after
 -- which even a server that runs a long script answers its other clients,
 -- with @BUSY@. A Redis on the loopback answers @PING@ in well under a
@@ -47,7 +47,6 @@ module Haskoin.Store.RedisChoice
     RedisProblem (..),
     chooseRedis,
     redisPort,
-    probeWait,
   )
 where
 
@@ -102,7 +101,7 @@ data RedisProblem
   | -- | the Redis on the default port answered @PING@ with an error: the
     -- address, and its answer
     DefaultRefusedPing !String !Int !Text
-  | -- | what is on the default port did not answer within 'probeWait': the
+  | -- | what is on the default port did not answer within @probeWait@: the
     -- address
     DefaultSilent !String !Int
   | -- | the connection to the default port failed otherwise than refused:

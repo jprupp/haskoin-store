@@ -17,7 +17,7 @@
 -- node ("Haskoin.Store.Node.Link"), the follower
 -- ("Haskoin.Store.Follower") and the mirror of the node's mempool
 -- ("Haskoin.Store.Mirror.Run"). A record lets the manager build it in one
--- place ('Haskoin.Store.Manager.Node.followHealth') without the web server
+-- place (@followHealth@ of the manager) without the web server
 -- knowing those parts, and lets a test of the web server give one of its
 -- own.
 --

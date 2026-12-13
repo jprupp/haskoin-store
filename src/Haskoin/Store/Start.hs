@@ -34,7 +34,6 @@ module Haskoin.Store.Start
     withStart,
     StoreLocked (..),
     Search (..),
-    findNode,
   )
 where
 
@@ -208,7 +207,7 @@ lockStore folder =
 unlockStore :: Handle -> IO ()
 unlockStore h = hUnlock h >> hClose h
 
--- | What the search for the node to follow needs ('findNode').
+-- | What the search for the node to follow needs (@findNode@).
 data Search = Search
   { given :: !Given,
     environment :: !Environment,

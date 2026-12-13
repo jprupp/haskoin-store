@@ -33,11 +33,9 @@
 --
 -- = Importing a block in stages
 --
--- 'importBlock' works in four stages, so that a full block takes a second
--- or two and not eighteen, as it did on a store of mainnet whose disk and
--- cores were mostly idle. What cost the time was thirty thousand reads of
--- the database, one after another from one thread, many of them of a key
--- that had been read already.
+-- 'importBlock' works in four stages, so that it does not read the
+-- database thousands of times, one after another from one thread, many of
+-- them of a key that was read already.
 --
 -- 1. __Prepare__ ('prepareBlock'), on all cores, from the block alone: the
 --    hash of each transaction, the address of each output, the sizes. They
@@ -52,7 +50,7 @@
 --
 -- 4. __Write__: the batch.
 --
--- Since database version 23 the balances of the addresses of a block and
+-- The balances of the addresses of a block and
 -- the spenders of the outputs that it spends are not read at all: the
 -- block writes how the balances change, as merge records, and RocksDB
 -- works out the values when they are read (@addChainTx@,
@@ -408,9 +406,7 @@ prepareTx net tx =
 --
 -- An output that a transaction of the block makes is not asked for. The
 -- database does not have it, and the rules find it in the changes of the
--- batch, since each transaction is applied after those that it spends. On
--- Bitcoin mainnet in November 2026 that was 3,000 to 6,500 of the inputs
--- of a block.
+-- batch, since each transaction is applied after those that it spends.
 --
 -- A key that is missing here costs a read when the rules ask for it, and
 -- nothing else.
@@ -419,7 +415,6 @@ prepareTx net tx =
 -- of the outputs that it spends, are not read: they are changed without
 -- being read (@addChainTx@). It says how long the read took, as
 -- t'ReadTimes'.
---
 readAheadBlock :: Writer -> PreparedBlock -> IO ReadTimes
 readAheadBlock wr pb = do
   (_, unspentReads) <- stopwatch (readAheadUnspents wr outside)
@@ -520,8 +515,8 @@ importChainTx wr br time p coinOf = do
 -- | Give a confirmed transaction a new position in the chain: a block has a
 -- transaction that is already confirmed, at the place given. Only two
 -- coinbases of 2010 are, on Bitcoin; the later one takes the place of the
--- earlier, with the outputs that are still unspent, as in the layout of
--- version 20, and the time of the later block. A coinbase spends nothing,
+-- earlier, with the outputs that are still unspent, and the time of the
+-- later block. A coinbase spends nothing,
 -- and one of the same id is the same transaction, so the one of the block
 -- is the one moved.
 moveChainTx :: Writer -> PreparedTx -> BlockRef -> BlockRef -> Word64 -> IO TxData
@@ -608,6 +603,7 @@ revertBlock' wr bh = do
         throwIO TxSpent
       removeChainTx wr td
 
+-------------------------------------------------------------------------------
 -- The chain's column families
 -------------------------------------------------------------------------------
 

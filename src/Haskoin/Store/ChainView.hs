@@ -27,10 +27,6 @@
 -- the request's view does not have (a 404 for @\/block\/time@ of now, an
 -- empty list of the blocks of a day), or a block of the other branch
 -- during a reorganisation.
---
--- A type class would do the same with an instance where the record has a
--- value, and would put the choice of the source in the types of every
--- reader. A record is passed like any other value.
 module Haskoin.Store.ChainView
   ( ChainView (..),
     ChainHeader (..),
@@ -81,11 +77,8 @@ data ChainView = ChainView
 -- read nothing but headers: each step of a search by median time past
 -- reads the eleven headers up to each of three heights.
 --
--- The searches halve on the heights of the chain, as those of
--- haskoin-core 3 halved on its header chain (@binSearch@ of
--- @Haskoin.Block.Headers@, gone since haskoin-core 4): the times of blocks
--- are not in order, so a search finds a block of the right time, not
--- always the first one.
+-- The times of blocks are not in order, so a search finds a block of the
+-- right time, not always the first one.
 headerChainView :: IO ChainHeader -> (BlockHeight -> IO (Maybe ChainHeader)) -> ChainView
 headerChainView top heightHeader =
   ChainView
