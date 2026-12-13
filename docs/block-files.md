@@ -97,8 +97,6 @@ permissions"). A node on another machine meets the same refusal.
 chain write them with a writer of their own, in the code of the tests
 (`Haskoin.Store.Integration.BlockWriter`), byte for byte as a node writes
 them, and read them through `BlockReader`, as the store reads a node's.
-That writer syncs nothing and repairs nothing: nothing there has to
-survive a crash.
 
 ## Opening the folder
 
@@ -113,15 +111,12 @@ checked to be the node's, and refuses:
   (`NoDiskMagic`).
 
 On Bitcoin Cash the key is always zeros, which masks nothing, and an
-`xor.dat` in the folder is ignored. The store reads the files as the node
-does, and Bitcoin Cash Node 29.2 does not know the file: it writes and
-reads its files unmasked whatever lies in the folder. If a later Bitcoin
-Cash Node adopts the key, every read fails its check of a hash or of a
-checksum, loudly, and `openNodeReader` is the place to change.
+`xor.dat` in the folder is ignored, as Bitcoin Cash Node 29.2 does. If a
+later Bitcoin Cash Node adopts the key, every read fails its check of a hash
+or of a checksum, loudly, and `openNodeReader` is the place to change.
 
-It opens no file then. A file is opened for reading the first time that
-a record of it is read, so the files that the node makes later are read
-as well as those that it had.
+It opens no file then. A file is opened for reading the first time that a
+record of it is read, so the files that the node makes later are read too.
 
 ## The places
 
@@ -190,17 +185,15 @@ Nothing in the store writes the files, so no read of the store waits for
 a write of the store. The node does write them, and what that means for a
 place that the database named is in [shared-files.md](shared-files.md).
 
-**The limit of open files.** A descriptor, once open, stays open until
-the store stops: about 11,000 on mainnet, beside the table files of the
+**The limit of open files.** A descriptor, once open, stays open until the
+store stops: about 11,000 on mainnet, beside the table files of the
 database. The store raises its limit of open files to the most that the
-system allows when it starts, before it opens anything
-(`raiseOpenFiles`). Once its database is open, a store that follows its
-node counts the node's block and undo files, adds 4 for each processor
-and 64 more for its other work, as the plan of the bootstrap keeps them,
-and refuses to start if that does not fit under the limit beside the
-files already open (`roomForFolder` of
-`Haskoin.Store.Settled.Build.Machine`). The message names the limit,
-the need and `LimitNOFILE`.
+system allows when it starts (`raiseOpenFiles`). Once its database is open,
+it counts the node's block and undo files, adds 4 for each processor and 64
+for its other work, and refuses to start if that does not fit under the
+limit beside the files already open (`roomForFolder` of
+`Haskoin.Store.Settled.Build.Machine`). The message names the limit, the
+need and `LimitNOFILE`.
 
 ## A database of another version
 
@@ -226,11 +219,11 @@ replace if the setting is on, else refuse.
 
 **Reading the version without opening the database.** The store opens
 its database with the column families of its own layout. RocksDB refuses
-a database that has families it is not given, and an open adds the families that are missing. So the version is
-read with a read-only open of every family that RocksDB lists, whatever
-they are: nothing of the data is written. A read-only open of only some
-families would delete the table files of the others when it closed, which
-is why every family is opened.
+a database that has families it is not given, and an open adds the
+families that are missing. So the version is read with a read-only open of
+every family that RocksDB lists, whatever they are: nothing of the data is
+written. A read-only open of only some families would delete the table
+files of the others when it closed.
 
 **The replacement.** It runs in `settleVersion` of
 `Haskoin.Store.Prepare`, after the marker of a bootstrap cut short has
@@ -249,27 +242,30 @@ A store killed during step 3 leaves part of `db-replaced`, which no store
 opens, and the next start deletes it first. Killed before step 2, it
 leaves the old database whole, and the next start decides again. Killed
 during the bootstrap, it leaves the marker of the bootstrap, as any
-bootstrap cut short does.
+bootstrap cut short does. Only `db` goes: not the folder of the network,
+which holds the store's lock, and not the node's files.
 
-Only `db` goes: not the folder of the network, which holds the store's
-lock, not the data directory, not the node's files. The temporary files
-of a bootstrap exist only with its marker, which the start deletes first.
+Nothing is to be done in Redis: a store that prepares is no member of its
+fleet yet, and joins once the bootstrap ends, as a store that started on an
+empty data directory does.
 
-**Nothing to do in Redis.** A store that prepares is no member of its
-fleet yet, and takes no turn. Once the bootstrap ends, it joins as a store
-that started on an empty data directory does. The keys of a fleet start
-with a prefix that names the way the fleet keeps its state
-(`cachePrefix`), not the version of a database.
+## How it is checked
 
-## How it is tested
+- `Haskoin.Store.BlockFilesSpec`: on both chains, in a folder written as a
+  node writes it, every block and its undo data come back; a read-only
+  folder is read and nothing in it changes; a place that its file does not
+  hold, or damaged bytes, give nothing or are refused; many threads read at
+  once. In a store, every block that it imports is served from its places,
+  also after a reorganisation.
+- `Haskoin.Store.IntegrationSpec` (`blockFilesTest`): against a real node of
+  each chain, every block of the main chain has the place of the record that
+  the node wrote, and the raw-block routes give what `getblock HASH 0` gives.
+- `Haskoin.Store.Database.VersionSpec`, `Haskoin.Store.PrepareSpec`
+  (`settleVersion`) and `Haskoin.Store.StartSpec`: the decision for each case
+  of version and setting, and the replacement, also when it is killed in the
+  middle.
 
-| Test | What it holds |
-| --- | --- |
-| `Haskoin.Store.BlockFilesSpec` | On both chains, in a folder written as a node writes it, over several files: every block and its undo data come back. The rest runs on Bitcoin alone, whose files are masked, as the reader differs between the chains in the key alone: eight threads read at once and share the descriptors. A folder that the test made read-only is read, and nothing in it changes: its names, and the sizes, the bytes and the times of its files. A folder that is gone is refused, and on Bitcoin one without its key; on Bitcoin a key of 5 bytes is refused and a key of its own is taken off; on Bitcoin Cash an `xor.dat` of any size is ignored and the files are read unmasked. A block that its file does not hold whole, a place a terabyte long and a negative offset give nothing, and the blocks before still read. An undo record with a byte changed, read against another parent, or cut inside its checksum is refused. A file that is not there throws. A walk reads the bytes of the disk, and a file made again under the same name, even when a read of a record kept the old one open; the files of each kind are listed in order. In a store, every block that it imports is served from its places, the same after a reorganisation, whose reverted block keeps its places. |
-| `Haskoin.Store.IntegrationSpec` (`blockFilesTest`) | Against a real node of each chain, after blocks that spend coins and a reorganisation of the tip: every block of the main chain has the place of the record that the node wrote for it, every one but the genesis block that of its undo record, which reads back with its checksum; the reverted block keeps its places; and the raw-block routes give what `getblock HASH 0` gives. |
-| `Haskoin.Store.Database.VersionSpec` | A database of another version is refused and left as it was; the decision for each case of version and setting, and what the refusal says; the version is read from a database of this layout with data in table files, which stay, and from one with older column families, whose files do not change; the folder is recorded for a new database, and a change of it is refused, untouched. |
-| `Haskoin.Store.PrepareSpec` (`settleVersion`) | An older database is deleted with the setting and the lock of the folder stays; an older one without it, and a newer one with it or without, are refused and every file stays as it was, for older column families too; what a replacement killed in the middle left is deleted, and the old database left whole by a kill before the rename is decided again. |
-| `Haskoin.Store.StartSpec` (a database of an older version) | Against a real node: a database of an older version is refused without the setting, every file as it was; with it, the store bootstraps a new one, of the current version, to the node's best block, and every report of the preparation says why. |
+[testing.md](testing.md) says how to run them.
 
 ## The benchmark
 
