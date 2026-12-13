@@ -30,9 +30,9 @@ far as you need:
 | [architecture.md](architecture.md) | What are the parts of a store, how does data flow between them, and how is every key of the database laid out? |
 | [one-fleet.md](one-fleet.md) | Why does every store need Redis, and what do the stores of a fleet share? |
 | [fleet.md](fleet.md) | How do I install several stores of one network on Ubuntu 26.04, each with its own node or sharing one, so that they answer as one service? |
-| [keeper.md](keeper.md) | How do the stores of a fleet choose the one that writes the pool, step by step, and what was checked of it? |
+| [keeper.md](keeper.md) | How do the stores of a fleet choose the one that writes the pool, step by step? |
 | [fleet-mempool.md](fleet-mempool.md) | How does a transaction get into the shared mempool, stay there, and leave? |
-| [mempool-mirror.md](mempool-mirror.md) | How does the keeper keep the pool equal to its node's mempool, with the double-spend proofs, after a crash of the node, and how do we know? (`scripts/check-mirror.sh`) |
+| [mempool-mirror.md](mempool-mirror.md) | How does the keeper keep the pool equal to its node's mempool, with the double-spend proofs, after a crash of the node. (`scripts/check-mirror.sh`) |
 | [node.md](node.md) | How does a store follow my own node, through its RPC and its ZeroMQ socket, and when does it ask the node? |
 | [concurrency.md](concurrency.md) | What runs at the same time, who may change what, and why does nothing break? |
 | [coverage.md](coverage.md) | What must never happen in each part of the store, and is it held by a type, by a property, or neither? (`scripts/coverage.sh`) |
@@ -45,7 +45,7 @@ far as you need:
 | [containers.md](containers.md) | How are the images of the node, of Valkey and of the store in `containers/` pinned and built, how is the Podman pod of `containers/pod/` made and why, and which Redis does a store use? |
 | [nixos.md](nixos.md) | How do the store, its node and Valkey run on NixOS from a module of the flake, and on another Linux with Nix from `nix/services`? The pod there, as an option (`scripts/release-tests nixos-native`, `nixos-pod`) |
 | [nix.md](nix.md) | How does the flake build the store, both nodes and Valkey, the static store and the test suite, for developers? (`scripts/check-nix-pins`) |
-| [packaging.md](packaging.md) | How are the packages of Debian, Ubuntu and Fedora built, signed and published, what is in them, which rules of each system they follow, and how was Debian 13 tried? (`packaging/`) |
+| [packaging.md](packaging.md) | How are the packages of Debian, Ubuntu and Fedora built, signed and published, what is in them, which rules of each system they follow, and how they are tried? (`packaging/`) |
 | [testing.md](testing.md) | Which tests are there, from one spec to the virtual machines of a release, what does each prove, and how long does it take cold and warm? (`haskell-dev test`, `scripts/release-tests`) |
 | [congestion-control.md](congestion-control.md) | How many heavy requests does a store answer at once? |
 | [cashtokens.md](cashtokens.md) | How does the store read, index and serve the tokens of Bitcoin Cash? |
@@ -67,7 +67,7 @@ section of the home.
 | The pool in Redis: its versions, the put, what a move of the tip does to it, filling it again, reading it | [fleet-mempool.md](fleet-mempool.md) |
 | The mirror of the node's mempool, its guarantees M1 to M6, the double-spend proofs | [mempool-mirror.md](mempool-mirror.md) |
 | Following the node: its RPC, its ZeroMQ messages, the walk of its chain, what stops the store | [node.md](node.md) |
-| Decisions in one step, the index of an area, who may change what at the same time | [concurrency.md](concurrency.md) |
+| Decisions in one step, who may change what at the same time | [concurrency.md](concurrency.md) |
 | Reading blocks in the node's files, their places in the database, a database of another version | [block-files.md](block-files.md) |
 | Finding the node's files, their permissions, which undo record, what a crash of the node does | [shared-files.md](shared-files.md) |
 | Building an empty database from the node's files | [bootstrap.md](bootstrap.md) |
