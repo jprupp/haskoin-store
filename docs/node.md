@@ -35,8 +35,7 @@ A node that lacks a topic that the store needs is refused at the start,
 with the lines to add to its configuration ([Setting it up](#setting-it-up)).
 
 The store does not take part in the peer-to-peer network: it serves no
-peer and asks none, and the options of that mode (`--discover`,
-`--listen` and the rest) do not exist. It publishes transactions through the node's
+peer and asks none. It publishes transactions through the node's
 RPC ([publishing.md](publishing.md)), and keeps its mempool as that of the
 node ([mempool-mirror.md](mempool-mirror.md)). The node runs on the
 store's machine, whose files the store reads in place.
@@ -223,8 +222,7 @@ that the tests can shorten them.
 
 The answer has a check of type `node` (`NodeHealth` of
 `Haskoin.Store.Data`, in haskoin-core; `followHealth` of
-`Haskoin.Store.Manager.Node` fills it), in place of the section of peers
-of 2.2.0.
+`Haskoin.Store.Manager.Node` fills it).
 Its `data` has these fields ([README](../README.md), "Health", has the
 whole format):
 
@@ -277,7 +275,6 @@ client, and failed the client's next request
 (`followerChecking` of `Haskoin.Store.Follower`; tested by `nodeRestarts`
 of `MempoolSpec`, which watches every change of the health while the node
 starts again).
-([shared-files.md](shared-files.md), "Checking the store's chain").
 
 A gap in the ZeroMQ messages, which the store sees by their counters,
 leaves `zmq` true: the mirror reads the node's mempool again, and the
@@ -422,7 +419,7 @@ Cash Node, and against Bitcoin Core alone where it does not.
 | `forgets` in `Haskoin.Store.NodeAxiomsSpec` (F3), both nodes | A node told to forget a block of a coinbase alone publishes no new tip, but the id of the coinbase, and Bitcoin Core the block disconnected on `sequence`, which the store's reader of it reads; a store that follows the node takes the block back at once, with no request of `/health` |
 | `staleCoinbase`, Bitcoin Cash Node | The coinbase of a block that the node took back is not shown as unconfirmed |
 | `hears`, Bitcoin Core | 800 transactions that the node took in seconds are in the store within five seconds of the last |
-| `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | A store given no node stops at once, with why; `--node-zmq`, `--own-node`, `--peer` and the options of the peer-to-peer mode are refused as unknown |
+| `refusesRpcAlone` in `Haskoin.Store.MempoolSpec` | A store given no node stops at once, with why |
 | `Haskoin.Store.ResolveSpec`, pure | The decision of the node and of the network, for every network given or none against every outcome of the look and every answer of a node; no node, no Redis; a node with an unchecked snapshot |
 | `Haskoin.Store.Node.TopicsSpec`, pure | Where to hear a node from its `getzmqnotifications`: one address or several, a needed topic missing, `hashds` missing |
 | `Haskoin.Store.StartSpec`, both nodes | No node and no Redis: the store does not start, and says what to set; the user's node found and followed on its network, without ZeroMQ, with its topics on two addresses; two stores on one folder; the Redis on the default port, and none there |

@@ -251,11 +251,9 @@ the block: the keeper times that apart, as `store.block_tip` to the move
 of the tip and `store.block_pool` until the pool is in step with its node
 again ([mempool-mirror.md](mempool-mirror.md), "The time of the pool after
 a block"). Measured on regtest, on four processors, with a pool of
-100,000 and blocks of 3,500 transactions, without read load or wallets, the move took 100 to 260 ms after the import (about a second
-on Bitcoin mainnet in production, before these changes), and
+100,000 and blocks of 3,500 transactions, without read load or wallets, the move took 100 to 260 ms after the import, and
 the pool was in step 10 ms after the move on both nodes: a block owes no
-reading of the node's whole mempool, which took the pool to 0.6 to 2
-seconds before and held Valkey for 0.3 to 0.5 s. Bitcoin Cash Node still
+reading of the node's whole mempool. Bitcoin Cash Node still
 reads it whole when its node drops a message in the burst of a block of
 more than about a thousand transactions.
 
@@ -375,6 +373,3 @@ Xpub entries are built again on demand.
   with its node's mempool (see "Close to the keeper's block").
 - **A fleet split three ways has no keeper** until the next block (see
   "When the keeper changes").
-- **A request is one block, but not one moment of the pool.** A transaction
-  can enter between two reads of the same request. Reads of one xpub are
-  exact: they see one entry, of one block, and one version of the pool.

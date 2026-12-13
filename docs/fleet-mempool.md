@@ -122,12 +122,6 @@ comes between the steps of another. A move of the tip is a decision
 (`advance` of `Haskoin.Store.Fleet.Pool.Decide`), which moves the tip and
 publishes the pool together.
 
-In 2.2.0 every write was such a decision, and kept a sum for each
-address and each category, up to date:
-thirty writes or more for each transaction, a move of a full block that
-held Redis for seconds, and reads that saw the pool of the moment of each
-read.
-
 ## Getting in: the put
 
 How a transaction gets from the node to the pool is a machine of its own,
@@ -185,12 +179,6 @@ the pool and spends output A:0. The node replaces X by Y, which also
 spends A:0. On Bitcoin Core the node says that X left, and the keeper
 withdraws it before it puts Y. On Bitcoin Cash Node the node says nothing
 of X, and the put of Y withdraws X, then puts Y in.
-
-In 2.2.0 each store offered each transaction with a flag for each input
-(is the output unspent at the tip?), and the pool answered taken, known,
-late, conflict or orphan, judging each against the tip. Under one keeper
-that writes one thing at a time and follows one node, those answers would
-only repeat what the node decided.
 
 ## Getting out
 
@@ -253,9 +241,7 @@ that it does not know, and the pool starts again there.
    (`cleanUp`). No request can read it any more, so the clean-up needs no
    version and publishes nothing.
 
-No two stores move the tip, so no two moves race. In 2.2.0 every live
-store moved it, the second of two at once found the tip changed, and a
-store that did not know the way waited for one that did.
+No two stores move the tip, so no two moves race.
 
 For example, P is in the pool and spends output A:0. A block confirms Q,
 which also spends A:0. P is a rival of Q and can never be confirmed. It
@@ -291,11 +277,7 @@ second, in pieces, after the move.
 The pool keeps nothing of a transaction that left it without a block
 confirming it: replaced by fee, in conflict with a transaction of a block,
 or let go by the node. A request for it is answered 404, as for a
-transaction that the store never had. 2.2.0 kept such a transaction for
-2,016 blocks with the transaction of the block that won, and answered 410
-with both; that took six keys of the pool, a bookkeeping in every move of
-the tip and every withdrawal, and its own tests, for an answer that no
-client needed.
+transaction that the store never had.
 
 ## When nobody can say what the blocks did
 
@@ -682,7 +664,7 @@ Random histories are **sampled**, and particular cases are **tested**
 | The same | The rule for reads, through the queries of both stores and naming no key: right after the move of the tip, and after the keeper's whole turn, no read returns what the block confirmed as unconfirmed, the loser of a coin and its child are found by no read, and the child of a confirmed transaction stays. | tested |
 | The same | A store that stops right after it moved the tip: an xpub is answered without what the block confirmed, and without what a transaction that the block made invalid paid it, a transaction that the pool had and the chain will never have. | tested |
 | The same, "answers every route from one state whole" | Every route of the API, on Bitcoin Cash, with a busy address and a busy category of tokens in the corpus, whose summaries the requests read as kept while the pool and the tip move between their reads. The test holds an answer to the one of the same state, so it does not see a kept fold that is wrong for every request alike: the line above does. | tested |
-| The same, "a request of a member of a fleet" | One request reads the balance, the transactions and the unspent outputs of an address, a transaction that spends one of its outputs and pays it another enters the pool, and the request reads them again: the same answers. The list of the pool and then the bodies, with one withdrawn between: every body. Both fail on 2.2.0. | tested |
+| The same, "a request of a member of a fleet" | One request reads the balance, the transactions and the unspent outputs of an address, a transaction that spends one of its outputs and pays it another enters the pool, and the request reads them again: the same answers. The list of the pool and then the bodies, with one withdrawn between: every body. | tested |
 | `IntegrationSpec`, the fleet test | Two stores against a real node and Redis answer alike, with a payment in the pool and after its block. | tested |
 | `RedisSpec`, "a move of the tip over a reorganisation" | Random pools of chains of transactions, some of them confirmed in blocks that a reorganisation takes back, and a new branch that confirms some of those again or spends their outputs: at the move, every transaction of the pool spends only what the chain at the new tip or the pool has, with no double spend and nothing that the new blocks confirm; after each put of the mirror that follows, the same. It fails when the transactions of the abandoned blocks are left out of the move. | tested: 30 small reorganisations of every kind (`smallReorgs`); sampled: ten pools |
 | `MempoolSpec`, "A store that follows its node through a reorganisation" | A store on Bitcoin Core, with chains of transactions in the pool whose parents were in the three blocks taken back: a reader asks the store all the while, and every answer is of one state that holds by the rule above, every request is answered, and the pool is the node's at the end. It fails when the transactions of the abandoned blocks are left out of the move. | tested, on Bitcoin Core: the move is the fleet's, the same on both nodes, and Bitcoin Cash Node's reorganisation is that of `alone` |

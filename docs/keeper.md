@@ -26,7 +26,7 @@ Choosing that one store is harder than it looks:
 Here is the kind of mistake this allows. Store A reads Redis and sees that
 the fleet is at block 100. A moment later, the keeper B moves the tip to
 block 101 and then hangs. A now takes the keeping on what it read, which
-is already out of date. An early design of the keeping did exactly this.
+is already out of date.
 
 So the whole of a store's decision about the keeping is one step that
 Redis carries out alone, on what Redis holds at that moment. Redis can do
@@ -107,7 +107,7 @@ The **tenure** is the keeping itself. It is the name of the store that
 keeps and a random word, kept in `fleet:tenure`, with the time it runs
 out in `fleet:tenure-ends`. The random word makes each tenure different,
 even when the same store takes the keeping a second time. The code calls
-the tenure the lease of the pool (`Haskoin.Store.Fleet.Lease`,
+the tenure the lease of the pool (`Haskoin.Store.Mirror.Run`,
 `leaseTurn`); these pages say tenure, and keep the word lease for a
 store's claim that it is running.
 
@@ -524,8 +524,8 @@ other world. Between them, the worlds have:
 | two nodes take two blocks of the same work | 6,573 | 1 | 3 s |
 | a store stops and starts again while a block comes | 23,379 | 1 | 13 s |
 
-The times are of one run of the worlds one after another (2026-12-07, on
-a machine shared with other builds). Each world is a group of its own
+The times are of one run of the worlds one after another (on a machine
+shared with other builds). Each world is a group of its own
 (`slow-specs`), so the suite runs them side by side, in about the time of
 the longest.
 

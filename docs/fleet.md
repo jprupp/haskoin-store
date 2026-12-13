@@ -27,9 +27,7 @@ the same on one machine, in one pod. The design of a fleet is in
 - **Proved** in two virtual machines of Ubuntu 26.04 joined by a private
   link, by `scripts/release-tests fleet-vm` ([What was
   proved](#what-was-proved)): case 2, with a store on the node's machine
-  and one on the other over NFS, both of one fleet behind nginx, with
-  settings alone once one fault of the store's was fixed (a password of
-  Valkey with no user). Case 1 is the README's install on each machine, with
+  and one on the other over NFS, both of one fleet behind nginx. Case 1 is the README's install on each machine, with
   the same Valkey block; it was not run as such.
 
 ## Words used here
@@ -121,7 +119,7 @@ sudo systemd-tmpfiles --create haskoin-store.conf
 The node's machine needs Bitcoin Core, which you procure yourself: we
 build no package of it. Ubuntu 26.04 has none of its own, so take the
 project's release from bitcoincore.org, checked against its SHA-256 and
-signatures as [installing.md](installing.md) does ("The node"), with
+signatures as [installing.md](installing.md) does ("5. The node", on the host), with
 `bitcoind` and `bitcoin-cli` in `/usr/bin`. The node is yours; the same
 folder of examples has a unit for it, `bitcoin.service`, and the folder
 of its data, `/var/lib/bitcoin` (the user `bitcoin` is the store's), and
@@ -136,8 +134,9 @@ sudo install -d /etc/bitcoin
 
 A machine of a store alone runs no node.
 
-Below, the network is Bitcoin, `btc`. For a test network, see "Another
-network" in [installing.md](installing.md).
+Below, the network is Bitcoin, `btc`. For a test network, put the option
+of the network first in the node's configuration (installing.md, "On the
+host", step 5).
 
 ## 1. Each store with its own node
 
@@ -432,18 +431,9 @@ of `examples/fleet-units`, and Bitcoin Core 32.1 from the project's
 archive, as the guide says to procure it. The guide's blocks then run as
 written, with the changes for regtest that the test's header lists.
 
-On 9 December 2026 it passed in 5 min 25 s: both stores at the node's
-height and healthy after 101 blocks, with one keeper between them; nginx
-gave every request to both, and with store B stopped answered 30 of 30,
-some of them after it found store B refused; 151 blocks mined one at a
-time, through the first block file into a new one, each answered by
-store B within 0.038 s and by store A within 0.058 s of the node; after
-a restart of the node, both took the next block.
-
-Found on the way, and fixed: a store could not join a Valkey with a
-password given as `redis://:PASSWORD@...`, the form of the README (the
-store's library of Redis sent an empty user name, which Valkey refuses;
-CHANGELOG, "Fixed"); and Ubuntu has no `/etc/exports.d` until something
-makes it. Tried by hand in the same machines, not by the test: the mount
-options that break the store, and the restart of the node with the
-figures [above](#what-a-store-of-another-machine-sees).
+It checks that both stores are at the node's height and healthy after
+101 blocks, with one keeper between them; that nginx gives every request
+to both, and with store B stopped answers all of them; that blocks mined
+one at a time, through the first block file into a new one, are answered
+by both stores; and that after a restart of the node both take the next
+block.

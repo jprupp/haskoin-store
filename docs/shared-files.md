@@ -188,11 +188,8 @@ three commands above cover. If the block index is elsewhere
 directory), the same command goes on that folder, and the first command
 on each of its parents.
 
-This was seen to work on Ubuntu 26.04 with both nodes, also on files
-that the node created afterwards: Bitcoin Core 32.1 rolled to a new
-`blk05901.dat` and `rev05901.dat`, and the store's user read both and
-could open neither for writing. `ls` shows such a file as `-rw-r-----+`,
-and `getfacl` gives `user::rw-`, `user:haskoin:r-x #effective:r--`,
+It works with both nodes, also on files that the node creates
+afterwards. `ls` shows such a file as `-rw-r-----+`, and `getfacl` gives `user::rw-`, `user:haskoin:r-x #effective:r--`,
 `group::---`, `mask::r--`, `other::---`. A plain group read on the data
 directory does not last for Bitcoin Core: each new file is created with
 mode 0600, whatever the directory allows; the default entry is what
@@ -342,17 +339,9 @@ The bootstrap does not need this look: it checks the coins of every undo
 record against the outputs made ([bootstrap.md](bootstrap.md), "What is
 checked, and what is trusted").
 
-What it costs, measured on the release build on a block of 5,000 inputs
-that each spend an output of another transaction (425 kB), on a loaded
-machine: the look of the block took 95 to 128 ms with its coins given at
-no cost; the read of the coins adds 24 to 29 ms when the block is taken
-in (one multi-get of the unspent coins), and 70 to 170 ms in the check
-at a start (the spenders and the transactions of the block). The import
-of such a block took 140 to 255 ms, and reads the same unspent coins
-again for its own writes: the two reads are not shared, since the second
-is a tenth of the take-in of a block at most, and sharing it would tie
-the watch, which the tests feed from block files, to the importer's
-batch.
+The import of a block reads the same unspent coins again for its own
+writes: the two reads are not shared, since sharing them would tie the
+watch, which the tests feed from block files, to the importer's batch.
 
 ### One look, one read of each thing
 
@@ -377,9 +366,7 @@ import. So a look keeps what it read whole (`locate` and its `Memo` in
 | whether the undo record at a place fits the block | the same place and the same coins |
 
 The look gives the block that it read to `fetchBlock`, which reads it no
-more. Measured on the release build (`haskoin-store-bench catchup`, 4
-cores): the look of such a block takes 72 ms, against 159 to 173 ms when
-everything is read anew. A test
+more. A test
 holds that a look on the tip asks for the coins once
 (`Haskoin.Store.Node.SharedSpec`).
 
@@ -398,9 +385,8 @@ Cash Node, whose undo data carries token prefixes. The readers of
 
 ## What a crash does
 
-Seen with both nodes, killed with `SIGKILL` in the test that is now
-"killed with SIGKILL" of `Haskoin.Store.SharedNodeSpec` (on Bitcoin Core
-since 2026-12-08), and read in their sources:
+Seen with both nodes, killed with `SIGKILL` ("killed with SIGKILL" of
+`Haskoin.Store.SharedNodeSpec`), and read in their sources:
 
 1. The node starts again at the best block of its last flush. It forgets
    every block that came after.
@@ -633,14 +619,6 @@ block is not known yet: the store asks for it only once the check is done
 (`followerChecking` of `Haskoin.Store.Follower`). A check after a new
 session of the link alone finds the places where they were, with two
 short reads a block, and says nothing.
-
-What the first check costs, measured on the release build of the tests
-(`SharedSpec`), on a machine loaded by other builds and tests:
-
-| Chain | Time |
-| --- | --- |
-| 2,124 blocks of a coinbase alone, 1,024 of them after about 4,000 records of their undo file | 0.37 s |
-| 400 blocks, half of them of 3,000 inputs in 300 transactions, about 140 blocks a block file | 1.26 s |
 
 Each block costs the read of the block and of its undo record, and a
 look in a map, whatever the records before it: linear in the bytes read,

@@ -138,9 +138,8 @@ warnings about broken markup. The command ends with a check of the comments:
 a change must add nothing to what that check reports. It has nothing to
 fix but three types that exported signatures name and their modules do
 not export (`Limit` and `DeriveAddr` of `Haskoin.Store.Common`,
-`DerivedCache` of `Haskoin.Store.Database.Reader`). What it reports
-wrongly is in `known-doc-problems.txt`, each with why; a real problem is
-fixed in the comment, never added there. CI builds the documentation
+`DerivedCache` of `Haskoin.Store.Database.Reader`). A real problem is
+fixed in the comment. CI builds the documentation
 too, with `stack haddock`, on Ubuntu 26.04 with its packaged libraries.
 
 List the lines of 120 columns or more with

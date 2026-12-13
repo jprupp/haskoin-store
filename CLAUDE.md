@@ -126,8 +126,8 @@ line, clear indentation, comments, no long `&&`/`;` chains.
 ## Checks
 
 Build the docs with `haskell-dev docs`: no warnings about broken markup, and
-nothing added to what the comment check reports (`known-doc-problems.txt`
-lists the wrong reports; a real problem is fixed, never added there). List
+nothing added to what the comment check reports (a real problem is fixed
+in the comment). List
 lines of 120 columns or more with
 `git ls-files '*.hs' '*.yaml' '*.cabal' '*.md' | xargs grep -n '.\{120,\}'`.
 

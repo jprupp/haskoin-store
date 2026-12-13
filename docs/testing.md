@@ -31,16 +31,16 @@ Which behaviour is tested by which spec is another question, answered by
 
 | Word | What it means here |
 | --- | --- |
-| **the suite** | The test program of the package, `spec`: about 1,540 examples of hspec, in `test/`. Most of them start Bitcoin Core, Bitcoin Cash Node or Valkey in containers. |
+| **the suite** | The test program of the package, `spec`: over 1,500 examples of hspec, in `test/`. Most of them start Bitcoin Core, Bitcoin Cash Node or Valkey in containers. |
 | **a spec** | One module of the suite, such as `Haskoin.Store.Fleet.RedisSpec`. Its tests are grouped by `describe`. |
 | **a share** | The part of the suite that one process runs: a spec module, or one group of a slow one. `haskell-dev` runs 12 processes at once (`test-jobs` in `haskell-dev.toml`, never more than the machine has processors), each taking the next share when it ends its last. |
 | **Valkey**, **Redis** | Redis is a database kept in memory, which the stores of a fleet share. Valkey is a free fork of it, the one that the tests and the pod run. |
 | **regtest** | A private test network of Bitcoin, where a test mines blocks at will. Every test against a node runs on regtest. |
 | **the pod**, **the fleet** | The pod is the Podman pod that runs a store, its node and Valkey under systemd ([containers.md](containers.md)). A fleet is several stores sharing one Redis ([fleet.md](fleet.md)). |
-| **the development build** | The build of `haskell-dev build` and `haskell-dev test`: without optimisation, so it compiles fast, in `.stack-work`. |
-| **the release build** | The build that is released, with optimisation: `stack build`, and `haskell-dev test --release` in `.stack-work-release`. Slower to compile, faster to run. |
+| **the development build** | The build of `haskell-dev build` and `haskell-dev test`: Cabal in the Nix development shell, without optimisation, so it compiles fast. |
+| **the release build** | The build that is released, with optimisation: `stack build`, and `haskell-dev test --stack --release` in `.stack-work-release`. Slower to compile, faster to run. |
 | **the test programs** | Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools (openssl, curl and coreutils): the flake's `legacyPackages.SYSTEM.test-programs`. On Podman the tests run them in containers of `docker.io/nixos/nix`, fetched into podman-test's Nix volume the first time; they build nothing. |
-| **the gate** | What the maintainer runs before each push to the branch `haskoin-lite` ([below](#4-the-gate-before-a-push)). That branch is the work towards 3.0.0, with a pull request open to `master`, so each push to it also runs GitHub's CI. |
+| **the gate** | What the maintainer runs before each push to `master` ([below](#4-the-gate-before-a-push)): one pass of the suite and the documentation. |
 | **virtual machine** | A whole computer that QEMU runs inside this one, with KVM. The release tests start each from the **cloud image** that the distribution publishes for servers: a disk with the system installed and nothing else. |
 | **cloud-init** | The program of a cloud image that sets it up at its first boot, from a small disk that a script writes: here, the users and their ssh key. |
 | **a block of the README** | One fenced block of shell commands, which a person types in a terminal. |
@@ -85,11 +85,11 @@ beside it: compare two runs only back to back.
 
 | Tier | Command | Needs | Cold | Warm | When |
 | --- | --- | --- | --- | --- | --- |
-| [1. One spec](#1-one-spec-or-a-few) | `haskell-dev test WORD` | Stack, jprupp/tools; Podman for the specs that run containers | fresh checkout: about 45 s of build, then the spec | 3 to 22 s | while editing |
-| [2. The suite, development build](#2-the-whole-suite-on-the-development-build) | `haskell-dev test` | the same, and rootless Podman | fresh checkout: 2 min 4 s | 84 s | before a commit |
-| [3. The suite, release build](#3-the-whole-suite-on-the-release-build) | `haskell-dev test --release` | the same | fresh checkout: 7 min 37 s | 56 to 65 s | before a push |
-| [4. The gate](#4-the-gate-before-a-push) | the suite of tier 3 and five checks | the same, and Nix | not measured as one run | about 3 min | before each push to `haskoin-lite` |
-| [5. GitHub CI](#5-github-ci) | runs by itself | nothing on your machine | not measured | 14 to 42 min when the images were built on CI (not yet measured with the pulled images) | each push to a pull request, and to `master` |
+| [1. One spec](#1-one-spec-or-a-few) | `haskell-dev test WORD` | Nix, jprupp/tools; Podman for the specs that run containers | not tracked | not tracked | while editing |
+| [2. The suite, development build](#2-the-whole-suite-on-the-development-build) | `haskell-dev test` | the same | not tracked | not tracked | before a commit |
+| [3. The suite, release build](#3-the-whole-suite-on-the-release-build) | `haskell-dev test --stack --release` | Stack, and the same | not tracked | not tracked | at the code freeze of a release |
+| [4. The gate](#4-the-gate-before-a-push) | `haskell-dev test` once, and `haskell-dev docs` | the same | not tracked | not tracked | before each push to `master` |
+| [5. GitHub CI](#5-github-ci) | runs by itself | nothing on your machine | not tracked | not tracked | each push to a pull request, and to `master` |
 | [6. `ci-local`](#6-the-ci-job-on-your-own-computer-ci-local) | `ci-local --vm --job os ...` | QEMU with KVM | 28 to 41 min: GHC and every library compiled | not measured; 18 min 30 s with some libraries to build | to see CI's verdict before a pull request |
 | [7. The suite built by Nix](#7-the-suite-built-by-nix) | `nix run .#test` | Nix with flakes, rootless Podman | not measured | 3 min 19 s to 3 min 30 s: the store's dependencies built | to test a commit without Stack |
 | [The model checker of the mirror](#the-model-checker-of-the-mirror) | `scripts/check-mirror.sh` | GHC 9.12.4 | 45 s, its compile with it | 41 s | after a change to the mirror |
@@ -103,11 +103,7 @@ were compiled, the store was not. A machine with nothing at all
 adds the download of GHC and the build of every library: 17 to 18
 minutes in a VM of the release tests with 8 processors (host-vm,
 [below](#what-was-run)), 16 to 17 minutes in a VM of `ci-local` with 4
-(tier 6). Building the test images took 297 s one after another, when
-Podman built them (now they are pulled); the suite built them while its
-other tests ran, and a warm run of tier 3 with them to build took 154 s
-instead of about one minute
-([tier 2](#2-the-whole-suite-on-the-development-build)).
+(tier 6).
 
 ## 1. One spec or a few
 
@@ -120,41 +116,25 @@ haskell-dev test --seed 12345        # the same random cases again
 ```
 
 `haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools),
-which the README's "Development" says how to put on the `PATH`. `test`
-builds the development build first, then runs each spec whose module
-name holds a word given, in processes of its own. `--match` takes a path
-of `describe` names between slashes, and runs it in one process with
-hspec's usual output.
+which the README's "Development" says how to put on the `PATH`. By the
+`builder = "nix"` of `haskell-dev.toml` it builds with Cabal in the
+development shell of the flake. `test` builds the development build
+first, then runs each spec whose module name holds a word given, in
+processes of its own. `--match` takes a path of `describe` names between
+slashes, and runs it in one process with hspec's usual output.
 
 **What it proves:** the tests you named pass on the development build.
 Nothing about the rest of the suite, nor about the code with
 optimisation, which is what users run.
 
-**Needs:** Stack and the C libraries of the build
-(`scripts/install-system-libraries.sh`), and jprupp/tools on the `PATH`.
-A spec that starts a node or Valkey needs rootless Podman; without it,
-its tests are pending and the others run.
+**Needs:** Nix with flakes, jprupp/tools on the `PATH`, and rootless
+Podman for the specs that start a node or Valkey; without Podman, those
+tests fail, never skip.
 
-**How long:** measured on the workstation on 9 December 2026,
-`haskell-dev test SPECS`, warm:
-
-| Specs | Examples | Time |
-| --- | --- | --- |
-| `Paging` (pure code) | 17 | 3 s |
-| `DbStats Node.Rpc Quadlet` (the specs that read the README) | 33 | 3 s |
-| `Fleet.Redis` (against a Valkey in a container) | 27 | 5 s |
-| `Integration` (five environments, each a pod with a node, a Valkey and a store) | 46 | 22 s |
-
-In a fresh checkout, the development build comes first: 44 s on the
-workstation (the first `haskell-dev test` of tier 2 took 124 s, of which
-the suite 80 s).
-
-To time the examples of one spec, run the built test program itself:
-`.stack-work/dist/x86_64-linux-tinfo6/ghc-9.12.4/build/spec/spec --match
-"/Haskoin.Store.Paging/" --times` (`stack path --dist-dir` names the
-folder). `--qc-max-success 1000` given to that program, not to
-`haskell-dev`, tries more random cases of each property once; the suite
-tries ten (the default, in `test/Main.hs`).
+To time the examples of one spec, run the built test program itself with
+`--match "/Haskoin.Store.Paging/" --times`. `--qc-max-success 1000` given
+to that program, not to `haskell-dev`, tries more random cases of each
+property once; the suite tries ten (the default, in `test/Main.hs`).
 
 ## 2. The whole suite on the development build
 
@@ -176,37 +156,26 @@ Unix sockets, never a node or a port of the machine. It does not prove
 that the code with optimisation passes (tier 3), nor that the store
 installs anywhere (tier 8).
 
-**Needs:** as tier 1, and rootless Podman for the tests of the nodes and
-of Valkey. Twelve processes with their containers use about 1.2 GB of
-memory more than a run in one process.
-
-**How long**, on the workstation, 9 December 2026:
-
-| State | Whole command | The suite alone |
-| --- | --- | --- |
-| Fresh checkout: every module of the store and the tests compiled, without optimisation | 124 s | 80 s |
-| Warm: nothing changed | 84 s | 82 s |
-
-The suite takes longer here than on the release build: the longest share
-was the model checker of the keeper (`Fleet.Keeping`), 58 s without
-optimisation, against 20 to 27 s with it in the gate's runs.
+**Needs:** as tier 1. Twelve processes with their containers use about
+1.2 GB of memory more than a run in one process.
 
 The first run of the Podman back end on a machine also fetches the
 programs of the flake (the nodes, Valkey, openssl, curl and coreutils)
 into podman-test's Nix volume, and pulls its base image
-`docker.io/nixos/nix`; the tests build nothing. The test images on
-ghcr.io that it pulled before 13 December 2026 are no longer used.
+`docker.io/nixos/nix`; the tests build nothing.
 
 ## 3. The whole suite on the release build
 
 ```sh
-haskell-dev test --release
+haskell-dev test --stack --release
 ```
 
 The same suite, the same processes, on the build that is released: with
-optimisation, in its own work folder, `.stack-work-release`, so the
-development build stays as it is. A fault can show only with
-optimisation, and timings in tests are those of real use.
+Stack and optimisation, in its own work folder, `.stack-work-release`,
+so the development build stays as it is. A fault can show only with
+optimisation, and timings in tests are those of real use. This is part
+of the deep suite that runs at the code freeze of a release (tier 8),
+not of the checks between releases.
 
 **What it proves:** the code as users run it passes the whole suite on
 this machine's libraries and Podman. Not Ubuntu's libraries (tier 5),
@@ -218,44 +187,30 @@ other flags (the README's "Development" says more). CI does not run
 `stack test`: it builds with `stack build --test --no-run-tests` and runs
 the built suite with `haskell-dev test --no-build` (tier 5).
 
-**How long**, on the workstation:
-
-| State | Whole command | The suite alone | Source |
-| --- | --- | --- | --- |
-| Fresh checkout: every module compiled with optimisation | 7 min 37 s | 104 s | measured for this page, 9 December 2026, with other work beside |
-| Warm: nothing changed | 64 s | 62 s | measured for this page, 9 December 2026 |
-| Warm: the changed modules compiled | 59 to 79 s | 56 to 65 s | the gate's runs 117 to 122, 9 December 2026 |
-| Warm, but the test images to fetch again (they had been built by Podman, then) | not measured | 154 s, against 57 to 103 s with them built | the gate's runs 123, 9 December 2026; 103 s with other work on the machine |
-
 ## 4. The gate before a push
 
-Before each push to the branch `haskoin-lite`, the maintainer runs, in
+Between releases, before each push to `master`, the maintainer runs, in
 this order:
 
-| Step | Command | What it proves | Warm |
-| --- | --- | --- | --- |
-| The suite | `haskell-dev test --release` | tier 3 | 59 to 79 s, the build of the changed modules with it |
-| The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing that `known-doc-problems.txt` does not list | 72 to 76 s |
-| Long lines | `check-long-lines BASE 120` (jprupp/tools) | no added line of 120 columns or more | under 1 s |
-| The pins | `scripts/check-nix-pins` | the flake pins the same libraries, Hackage versions and nodes as Stack, and the versions that the tests expect (`release` of `Haskoin.Store.Services`) ([nix.md](nix.md), "Pins in two places") | 1 to 2 s |
-| The flake | `nix flake check --no-build` | every output of the flake evaluates | 4 s |
-| The website hook | `release.d/website/test` | the hook of a release that updates the public page works end to end, against a repository, a web server and an agent of its own ([release.d](../release.d/README.md)) | 13 to 14 s |
+| Step | Command | What it proves |
+| --- | --- | --- |
+| The suite | `haskell-dev test`, once, in the Nix development shell | tier 2 |
+| The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing |
 
-The whole gate took about 3 minutes in its runs of 9 December 2026 on
-the workstation (gate runs 119 to 122). The suite runs once, with Stack:
-the owner decided so on 9 December 2026. The suite built by Nix (tier 7)
-is not part of it; when it was, the step took 199 to 203 s, the Nix
-build of the store and the tests with it.
+No Stack or Cabal tests and no `nix build` or `nix flake check` that
+builds (their `doCheck` runs the slow suite) are part of it. A change to
+the flake or to the pins may add:
 
-**What it proves:** that a push will pass GitHub's CI, nearly: CI uses
-Ubuntu's libraries and a 4-processor machine, where a test that depends
-on timing can behave otherwise. Nothing of an install.
+| Step | Command | What it proves |
+| --- | --- | --- |
+| Long lines | `check-long-lines BASE 120` (jprupp/tools) | no added line of 120 columns or more |
+| The pins | `scripts/check-nix-pins` | the flake pins the same libraries, Hackage versions and nodes as Stack, and the versions that the tests expect (`release` of `Haskoin.Store.Services`) ([nix.md](nix.md), "Pins in two places") |
+| The flake | `nix flake check --no-build` | every output of the flake evaluates |
+| The website hook | `release.d/website/test` | the hook of a release that updates the public page works end to end, against a repository, a web server and an agent of its own ([release.d](../release.d/README.md)) |
 
-Cold, not measured as one run: it is the fresh checkout of tier 3, the
-first build of `.stack-work-docs` by `haskell-dev docs`
-(213 s in a fresh checkout, measured for this page), and the first evaluation of the flake,
-which downloads GHC and runs cabal2nix (25 minutes once, on a slow line;
-[nix.md](nix.md)).
+**What it proves:** that a push is sound, nearly: CI uses Ubuntu's
+libraries and a 4-processor machine, where a test that depends on timing
+can behave otherwise. Nothing of an install.
 
 ## 5. GitHub CI
 
@@ -277,41 +232,18 @@ added to it. In order:
 6. `haskell-dev docs`: Haddock again, in a work folder of its own
    (`.stack-work-docs`), then the check of comments. It builds the
    store's documentation from nothing each time, since the cache does not
-   hold that folder: 170 to 240 s there, as a first build on the
-   workstation (213 s), where the gate's, with the folder kept, takes 72
-   to 76 s.
+   hold that folder.
 
 The cache holds `~/.stack` and `.stack-work`, by a key of the release of
 Ubuntu and the hashes of `stack.yaml`, `stack.yaml.lock` and
 `package.yaml`. When the key matches, the dependencies are built already
 and only the changed modules compile. When it does not, the nearest
 older cache of the same Ubuntu is restored, and what changed is built
-again. The test images are not cached: every run pulls all four, so a
-run is cold for them whatever the cache.
+again.
 
 **What it proves:** the whole suite passes on a fresh Ubuntu 26.04
 against the libraries that Ubuntu packages, on a small machine, and the
 documentation builds. Not another system, not an install, not the pod.
-
-**How long**, the passing runs of 8 and 9 December 2026 (from `gh run
-view`), each with the cache restored:
-
-| Commit | Whole job | Cache restored | Dependencies | Package | Documentation | Suite | Check of comments |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1b84ed8d | 14 min 19 s | 104 s | 2 s | 1 s | 98 s | 386 s | 239 s |
-| 711664a3 | 18 min 11 s | 156 s | 2 s | 124 s | 58 s | 509 s | 195 s |
-| 889afe8f | 18 min 17 s | 176 s | 13 s | 32 s | 77 s | 566 s | 211 s |
-| a360c081 | 20 min 10 s | 170 s | 151 s | 285 s | 60 s | 234 s | 170 s |
-| 9f743fda | 22 min 41 s | 193 s | 8 s | 113 s | 71 s | 751 s | 203 s |
-| ce12899a | 41 min 8 s | 173 s | 11 s | 37 s | 80 s | 1,909 s | 230 s |
-| e6a959a8 | 41 min 48 s | 96 s | 192 s | 130 s | 81 s | 1,632 s | 240 s |
-
-Until 10 December 2026 the suite's step held the build of the four test images, and so varied
-most: in the run of ce12899a the longest share took 1,878 of its 1,903
-seconds, the first test of a node waiting for its image. With no cache at
-all (a new Ubuntu, or the cache expired), not measured on GitHub: the
-nearest is a VM of `ci-local` with 4 processors (tier 6), 16 to 17
-minutes for the dependencies.
 
 ## 6. The CI job on your own computer: ci-local
 
@@ -1058,9 +990,7 @@ stack bench haskoin-store:bench:haskoin-store-bench \
 
 - `scripts/bench-web.sh` starts the benchmark server (`bench/Main.hs`) on
   a made-up regtest chain, then runs wrk against a list of endpoints. It
-  needs wrk and `REDIS_URL`. Its header has the figures to compare with,
-  and says to compare the processor time of a request, which varies less
-  than the requests a second. The README's "Development" and
+  needs wrk and `REDIS_URL`. The README's "Development" and
   "Benchmarks" say more.
 - `haskoin-store-bench` times the import of full blocks.
 

@@ -221,7 +221,7 @@ go:
 | Your own pod built here | your Podman's storage, as `podman info` names it, usually `~/.local/share/containers/storage` |
 | The pod built here, in both cases | also, for a build only (not a pull), Nix's store, the volume `haskoin-nix`, in the storage of the person who builds: 12 GB |
 
-The figures, measured on 10 December 2026 on the owner's server, in GB
+The figures, measured on the owner's server, in GB
 (10^9 bytes). The node's data is its blocks and undo data, its coins and
 its index of coin statistics, without `txindex`, as the pod's node
 runs. The store's database is largest at the peak of
@@ -362,8 +362,7 @@ one for each network: `haskoin-store-pod-btc`, `-bch`, `-btctest4` and
 `-bchtest4` (and `-btcreg`, `-bchreg`, regtest, for tests). The package
 holds the image of the pod, so the install builds nothing and downloads
 nothing else, and the repository's signature covers every byte that
-runs. **Until the release of 3.0.0, the repository holds pre-releases**,
-built from the development branch. The script takes this way on these
+runs. The script takes this way on these
 systems ([The one command](#the-one-command)). By hand, three steps, for
 Bitcoin:
 
@@ -599,7 +598,7 @@ script ([Upgrading](#upgrading)).
   version 2 (`podman info --format '{{.Host.CgroupsVersion}}'` says
   `v2`), and pasta, the network of rootless Podman (the package `passt`),
   which the build uses even for the whole machine.
-  Ubuntu 26.04 has Podman 5.7.0, Debian 13 has 5.4.2, Fedora 43 has 5.8.
+  Ubuntu 26.04 has Podman 5.7.0, Debian 13 has 5.4.2, Fedora 45 has 6.2.
   Nothing else: no Nix, no compiler, no node.
 - **Time and room for the first build.** From the binary cache, the first
   install downloads the programs and assembles the images: minutes. Without

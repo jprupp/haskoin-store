@@ -101,11 +101,9 @@ new target is a new line there ([When to build again](#when-to-build-again)).
 
 ## The nodes
 
-We build no package of Bitcoin Core or Bitcoin Cash Node. Until 11
-December 2026 there were two, repackaged from the projects' archives; the
-owner's decision of that day: whoever installs the static store procures
-his own `bitcoind`, and whoever wants us to provide it takes the pod
-package or the Nix flake, which include theirs. A node comes from:
+We build no package of Bitcoin Core or Bitcoin Cash Node. Whoever
+installs the static store brings his own `bitcoind`; the pod packages and
+the Nix flake include theirs. A node comes from:
 
 - **the pod packages** (and `containers/pod/install`): each pod holds its
   own node;
@@ -182,9 +180,7 @@ by root's Podman (`conmon` as `container_runtime_t`), and the containers
 run with Podman's usual label for containers (`container_t`, with
 categories of their own); `scripts/release-tests pod-package-vm fedora`
 finds no denial after the install, a reboot, an upgrade and the
-uninstall. A pre-release whose system unit called the user manager of
-`haskoin-store` was refused by SELinux, and needed `SELinuxContext=`; it
-is gone.
+uninstall.
 
 ## The pod packages
 
@@ -203,9 +199,7 @@ nothing else upgrades it.
 | `haskoin-store-pod-common` | all | `containers/pod/install`, `uninstall` and what they read (`common.sh`, `networks`, `database`, the templates of the units) in `/usr/lib/haskoin-store-pod/`; a `sysusers.d` file for the system user `haskoin-store` (no home, no shell) |
 | `haskoin-store-pod-NETWORK` (`btc`, `bch`, `btctest4`, `bchtest4`, `btcreg`, `bchreg`) | amd64 | the image archive of the network, `/usr/lib/haskoin-store-pod/images/haskoin-pod-NETWORK.tar.xz`, and its six Quadlet units in `/usr/share/containers/systemd/`, where Podman reads a distribution's units for root (podman-systemd.unit(5)) |
 
-Sizes, of a pre-release: 43 MB a network of Bitcoin, 56 MB a network of
-Bitcoin Cash, 103 kB (`.deb`) or 29 kB (`.rpm`) the common package. The
-regtest packages are for tests and developers. The image is inside the
+The regtest packages are for tests and developers. The image is inside the
 package, so the install needs no Nix, no build and no download but the
 package, and the signature of the repository covers every byte that
 runs.
@@ -586,5 +580,5 @@ tests are the ones published, built once.
 These are binary packages only. A Debian source package (`.dsc`) or a
 Fedora SRPM is built by the distributions' builders without the network,
 from the sources it lists: the pod packages hold an image that Nix
-built, not built from source. Until then, the packages are built from git with the network, as
+built, not built from source. The packages are built from git with the network, as
 above.

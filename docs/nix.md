@@ -366,8 +366,7 @@ cache from a flake only from a user that it trusts, and asks first:
 - **With the machine's settings (best):** the two lines above in
   `/etc/nix/nix.conf`, and a restart of `nix-daemon`. Every user and
   every flake of the machine then uses the cache, and the `nixConfig` of
-  the flake is not needed. CI does this (jprupp/tools,
-  `haskell-nix.yml`).
+  the flake is not needed.
 - **As a trusted user:** `trusted-users = root jprupp` in
   `/etc/nix/nix.conf`, and `accept-flake-config = true` in
   `~/.config/nix/nix.conf`, or `--accept-flake-config` on each command.
@@ -376,18 +375,6 @@ cache from a flake only from a user that it trusts, and asks first:
 
 Otherwise Nix prints "ignoring untrusted flake configuration setting"
 and builds without the cache: the build is the same, only longer.
-
-A release's cache holds the libraries of the test program and of the
-development shell too (`scripts/publish-nix-cache`, step 2): the inputs of
-their derivations, not the outputs, which are the store itself. All of
-them are inputs of the shipped store already, so they add nothing to
-the cache today: the one library of the tests that the flake builds
-itself, `podman-test`, is needed by the package's internal library
-`integration`, and hspec and QuickCheck come from cache.nixos.org. The
-step keeps it so when a test comes to need a library that the store
-does not. Measured on 11 December 2026: 74 of
-the paths that these outputs use are not on cache.nixos.org, 629 MB
-unpacked, every one of them already among the paths of the release.
 
 ## Running Nix: the machine's, or a container
 
