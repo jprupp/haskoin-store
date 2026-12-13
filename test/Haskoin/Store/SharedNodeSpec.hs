@@ -90,7 +90,7 @@ import Haskoin.Store.Node.Watch
 import Haskoin.Store.Node.Watch qualified as Watch
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeHealth (HealthReads (..))
-import Haskoin.Store.Services (Backend (..), Valkey (..), backend, newPassword, nodeOfRunning, nodeService, withValkey)
+import Haskoin.Store.Services (Backend (..), Secret (..), Valkey (..), backend, nodeOfRunning, withNodeProcess, withSecret, withValkey)
 import Haskoin.Store.Web (runWebSocket)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory)
 import System.Environment (getEnvironment)
@@ -110,7 +110,7 @@ import System.Process
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Podman
-import Test.Service (crashService, withService)
+import Test.Process (crashProgram)
 import Text.Read (readMaybe)
 
 spec :: Spec
@@ -375,7 +375,7 @@ crash chain = do
 -- the tests ('Haskoin.Store.Integration.Node.blocks'). Bitcoin Cash Node
 -- has no such option and starts a new file at 128 MiB, which a test does
 -- not reach.
-sharedNode :: String -> NodeKind -> ContainerSpec
+sharedNode :: Secret -> NodeKind -> ContainerSpec
 sharedNode secret kind = c {command = c.command <> fastprune kind}
   where
     c = nodeContainer secret kind
@@ -554,8 +554,7 @@ runUntil program args done = do
 -- and the node's blocks folder as an absolute path, as the program
 -- records it.
 withChain :: String -> NodeKind -> [String] -> (Chain -> FilePath -> FilePath -> IO a) -> IO a
-withChain named kind extra go = withRamDir $ \dir -> withValkey $ \redis -> do
-  secret <- newPassword
+withChain named kind extra go = withRamDir $ \dir -> withValkey $ \redis -> withSecret $ \secret -> do
   let enter chain = do
         waitRpc chain.node
         blocks <- canonicalizePath chain.node.blocks
@@ -564,7 +563,7 @@ withChain named kind extra go = withRamDir $ \dir -> withValkey $ \redis -> do
     Containers -> do
       let c = sharedNode secret kind
       withPod (nodePod named [c {command = c.command <> extra}]) $ \p -> do
-        node <- nodeOf kind secret p
+        node <- nodeOf kind secret.password p
         let container = containerName p c.name
         enter
           Chain
@@ -573,14 +572,14 @@ withChain named kind extra go = withRamDir $ \dir -> withValkey $ \redis -> do
               logPath = socketFolder </> "chain" </> "regtest" </> "debug.log",
               kill = void (podman ["kill", "--signal", "KILL", container]) >> void (podman ["start", container])
             }
-    Processes -> withService (nodeService kind secret (fastprune kind <> extra)) $ \running -> do
-      let node = nodeOfRunning kind secret running
+    Processes -> withNodeProcess kind secret (fastprune kind <> extra) $ \running -> do
+      let node = nodeOfRunning kind secret.password running
       enter
         Chain
           { node,
             redisUrl = redis.url,
             logPath = takeDirectory node.blocks </> "debug.log",
-            kill = crashService running
+            kill = crashProgram running
           }
 
 -- | What a test of the node's files is given: the node, the Valkey, where

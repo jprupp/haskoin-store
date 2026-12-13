@@ -33,10 +33,28 @@
         "type": "github"
       }
     },
+    "podman-test": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797124777,
+        "narHash": "sha256-eDiH9bJMRI2SJ2ODkgaQHOb4EZGgy0/ybcel/ohbbZQ=",
+        "ref": "master",
+        "rev": "22703330e90a3a3f746f78c8fef45d768569d8d3",
+        "revCount": 18,
+        "type": "git",
+        "url": "file:///home/jprupp/Source/podman-test"
+      },
+      "original": {
+        "ref": "master",
+        "type": "git",
+        "url": "file:///home/jprupp/Source/podman-test"
+      }
+    },
     "root": {
       "inputs": {
         "haskoin-core": "haskoin-core",
         "nixpkgs": "nixpkgs",
+        "podman-test": "podman-test",
         "secp256k1-haskell": "secp256k1-haskell",
         "warpy": "warpy",
         "warpy-server": "warpy-server"

@@ -72,7 +72,7 @@ import Haskoin.Store
 import Haskoin.Store.Common (childKey)
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..), emptyPool, pooledRead)
 import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
-import Haskoin.Store.Integration.Secret (newPassword)
+import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import Haskoin.Store.Web.Binfo (getBinfoTxs)
@@ -327,8 +327,8 @@ offsetsBench args = do
   printf "chain: %d blocks, %d transactions, made in %.1f s\n" (length made.blocks) made.ntx (fromIntegral (t1 - t0) / 1e9 :: Double)
   printf "  A %d payments (%d spent), B and C %d each, shallow wallet 1000 addresses, deep wallet 20 addresses x %d\n" sz.long (sz.long `div` 2) sz.mid sz.deepEach
   withSystemTempDirectory "haskoin-store-offsets-" $ \dir ->
-    newPassword >>= \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret pod)) quiet 1024
+    withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
+      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet 1024
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "offsets: the store has no fleet member") return store.fleet
         atomically (setHealthy m True)

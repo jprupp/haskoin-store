@@ -78,7 +78,7 @@ import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet.Member (Member (..), memberTip, setHealthy)
 import Haskoin.Store.Fleet.Redis (newPin, poolIds)
 import Haskoin.Store.Integration.Node
-import Haskoin.Store.Integration.Secret (newPassword)
+import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
@@ -117,10 +117,8 @@ poolBlockBench args = do
             }
     load <- maybe 0 read <$> lookupEnv "BENCH_LOAD"
     extra <- maybe [] words <$> lookupEnv "BENCH_NODE_ARGS"
-    secret <- newPassword
-    redisSecret <- newPassword
-    withPod (nodePod "poolblock" [bigValkey redisSecret, bigNode secret kind blockTxs extra]) $ \p -> do
-      node <- nodeOf kind secret p
+    withSecret $ \secret -> withSecret $ \redisSecret -> withPod (nodePod "poolblock" [bigValkey redisSecret, bigNode secret kind blockTxs extra]) $ \p -> do
+      node <- nodeOf kind secret.password p
       waitRpc node
       ensureWallet node
       miner <- getNewAddress node
@@ -136,7 +134,7 @@ poolBlockBench args = do
               StoreConfig
                 { db = dir,
                   net = nodeNetwork kind,
-                  redis = Just (redisURL redisSecret p),
+                  redis = Just (redisURL redisSecret.password p),
                   gap = 32,
                   redisMaxXPubs = 10000,
                   follow = Just (followOf node),
@@ -252,7 +250,7 @@ readers store kind miner load served = when (load > 0) $ do
 -- | The node of the bench: a mempool and a memory of production size, and
 -- blocks of so many transactions at most, and the options given in
 -- @BENCH_NODE_ARGS@ after them.
-bigNode :: String -> NodeKind -> Int -> [String] -> ContainerSpec
+bigNode :: Secret -> NodeKind -> Int -> [String] -> ContainerSpec
 bigNode secret kind blockTxs extra = c {memory = Just "6g", command = map widen c.command <> limit <> extra}
   where
     c = nodeContainer secret kind
@@ -267,7 +265,7 @@ bigNode secret kind blockTxs extra = c {memory = Just "6g", command = map widen 
 
 -- | The Valkey of the bench: room for a pool of 100,000 transactions,
 -- which the 128 MiB of the tests' do not hold.
-bigValkey :: String -> ContainerSpec
+bigValkey :: Secret -> ContainerSpec
 bigValkey secret = c {memory = Just "3g", command = map widen c.command}
   where
     c = redisContainer secret

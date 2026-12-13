@@ -25,8 +25,9 @@ is not a way to install it.
    writes from the table of the pods' networks with nixpkgs' formatters
    ("The settings, as data"; [containers.md](containers.md), "The pod's
    image").
-3. `nix run .#test` builds the test program and runs the whole suite on
-   the machine, with its rootless Podman ("Running the tests");
+3. `nix build .#checks.x86_64-linux.tests` runs the whole suite inside
+   Nix's sandbox, and `nix run .#test` on the machine, the nodes and
+   Valkey as plain processes in both ("Running the tests");
    `haskell-dev test --nix` and `haskell-dev docs --nix` are the loop of
    work with Nix instead of Stack ("haskell-dev with Nix").
 4. `haskoin-store-static` is the store as one file, linked statically
@@ -84,7 +85,8 @@ a supported way to install: the pod and the builds of the README are.
 | `nixosModules.haskoin-store` (`default`) | The store, its node and Valkey as services of NixOS, from the units of `nix/native.nix` ([nixos.md](nixos.md)) |
 | `nixosModules.haskoin-store-pod` (`pod`) | The pod as a NixOS module: the images above, built by `nixos-rebuild`, and the installer's units ([nixos.md](nixos.md), "The pod, as an option") |
 | `apps.haskoin-store` (`default`) | `nix run .#haskoin-store -- --help` |
-| `packages.release-tests` (`tests`), `apps.test` | The test program, built and not run, and `nix run .#test`, which runs the whole suite on the machine with its Podman ("Running the tests") |
+| `packages.release-tests` (`tests`), `apps.test` | The test program, built and not run, and `nix run .#test`, which runs the whole suite on the machine ("Running the tests") |
+| `checks.tests` | The whole suite, run inside Nix's sandbox ("Running the tests") |
 | `packages.dev-tests` | The test program at `-O0`, the fastest to build, for `haskell-dev test --nix` ("haskell-dev with Nix") |
 | `packages.docs` | The Haddock pages of the library and what Haddock printed, for `haskell-dev docs --nix` |
 
@@ -166,16 +168,24 @@ machine, with no checkout and no Stack:
     nix run github:jprupp/haskoin-store/COMMIT#test -- --match "/Haskoin.Store.Wire/"
     nix run github:jprupp/haskoin-store/COMMIT#test -- --seed 42
 
-From a checkout, `nix run .#test` is the same. Nix builds only the test
-program, in its sandbox, which has no Podman; the app then runs it as an
-ordinary program of the user's, outside the sandbox, where the tests
-start Bitcoin Core, Bitcoin Cash Node, Valkey and the rest in the
-machine's rootless Podman, as they do under `haskell-dev test`. So the
-machine needs Nix with flakes on
-([nixos.org/download](https://nixos.org/download/)) and a `podman` on
-the PATH that works rootless; the app stops at once, saying so, without one. The images of
-the tests are built by Podman the first time, as under `haskell-dev`,
-and kept (`localhost/haskoin-store-*`).
+From a checkout, `nix run .#test` is the same. The tests start Bitcoin
+Core, Bitcoin Cash Node and Valkey as plain processes when three
+variables name the programs, by their full paths:
+`HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN` and `HASKOIN_TEST_VALKEY`.
+With none of them set, they start them in the machine's rootless Podman,
+as under `haskell-dev test` with Stack; with only some set, they stop at
+once, saying which are missing. The app sets all three to the programs
+of this flake, so the machine needs only Nix with flakes on
+([nixos.org/download](https://nixos.org/download/)). `nix develop` sets
+them too, for a Stack run of the tests on plain processes. One test
+needs Podman itself (`Haskoin.Store.Node.LocateSpec`) and is pending
+without it.
+
+`nix build .#checks.x86_64-linux.tests` runs the whole suite inside
+Nix's sandbox, which has no network and no Podman, the same way, in as
+many processes as `test-jobs` of `haskell-dev.toml`, with seed 1; the output is
+what the tests printed. The passwords of the nodes and of Valkey are in
+files that only the user can read, never on a command line.
 
 What it builds (`nix/tests.nix`):
 
@@ -249,7 +259,7 @@ of the flake, the nearest to `github:` before the branch is pushed:
 
 On a machine with nothing built, the first run builds first what the
 shipped store needs, about 20 minutes above ("On the machine's Nix"),
-and Podman builds the images of the tests, as under `haskell-dev`. The
+and the nodes and Valkey of the tests. The
 test program and its C libraries are 234 MB in the store; the build of
 the package, with its library, refers to GHC and is left to the garbage
 collector.

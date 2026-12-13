@@ -140,7 +140,7 @@ import Haskoin.Store.IntegrationSpec
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
-import Haskoin.Store.Services (Backend (..), Valkey (..), backend, newPassword, nodeOfRunning, nodeService, withValkey)
+import Haskoin.Store.Services (Backend (..), Secret (..), Valkey (..), backend, nodeOfRunning, withNodeProcess, withSecret, withValkey)
 import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
@@ -149,7 +149,7 @@ import System.Posix.Signals (sigCONT, sigSTOP)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Podman (ContainerSpec (..), Pod, containerName, podman, withPod)
-import Test.Service (restartService, signalService, withService)
+import Test.Process (restartProgram, signalProgram)
 import Text.Printf (printf)
 
 spec :: Spec
@@ -1685,7 +1685,7 @@ withNodeBedOf kept extra kind go =
 
 -- | The container of a node whose chain is kept in the container, and not
 -- in a tmpfs, which is lost when the container stops.
-durable :: String -> NodeKind -> ContainerSpec
+durable :: Secret -> NodeKind -> ContainerSpec
 durable secret kind = c {tmpfs = [], command = map kept c.command}
   where
     c = nodeContainer secret kind
@@ -1696,10 +1696,9 @@ durable secret kind = c {tmpfs = [], command = map kept c.command}
 -- removed afterwards ("Haskoin.Store.Services").
 withProcesses :: [String] -> NodeKind -> (Bed -> IO ()) -> IO ()
 withProcesses extra kind go =
-  withValkey $ \redis -> do
-    secret <- newPassword
-    withService (nodeService kind secret extra) $ \running -> do
-      let node = nodeOfRunning kind secret running
+  withValkey $ \redis -> withSecret $ \secret ->
+    withNodeProcess kind secret extra $ \running -> do
+      let node = nodeOfRunning kind secret.password running
       waitRpc node
       ensureWallet node
       miner <- getNewAddress node
@@ -1710,9 +1709,9 @@ withProcesses extra kind go =
           Bed
             { control =
                 Control
-                  { freezesNode = signalService running sigSTOP,
-                    thawsNode = signalService running sigCONT,
-                    restartsNode = restartService running,
+                  { freezesNode = signalProgram running sigSTOP,
+                    thawsNode = signalProgram running sigCONT,
+                    restartsNode = restartProgram running,
                     freezesRedis = redis.freeze,
                     thawsRedis = redis.thaw
                   },
@@ -1728,12 +1727,10 @@ withProcesses extra kind go =
 -- | A bed with the container of the node given (from the password that
 -- the bed makes for the node), for a node that is started with other
 -- options.
-withBedOf :: (String -> ContainerSpec) -> NodeKind -> (Bed -> IO ()) -> IO ()
-withBedOf nodeSpecOf kind go = do
-  secret <- newPassword
-  redisSecret <- newPassword
+withBedOf :: (Secret -> ContainerSpec) -> NodeKind -> (Bed -> IO ()) -> IO ()
+withBedOf nodeSpecOf kind go = withSecret $ \secret -> withSecret $ \redisSecret ->
   withPod (nodePod "mempool" [redisContainer redisSecret, nodeSpecOf secret]) $ \p -> do
-    node <- nodeOf kind secret p
+    node <- nodeOf kind secret.password p
     waitRpc node
     ensureWallet node
     miner <- getNewAddress node
@@ -1753,14 +1750,14 @@ withBedOf nodeSpecOf kind go = do
             node,
             net = nodeNetwork kind,
             miner,
-            redisURL = Valkey.redisURL redisSecret p,
+            redisURL = Valkey.redisURL redisSecret.password p,
             logger,
             logTail,
             mirrors
           }
 
 -- | Send a signal to the Valkey container of a pod.
-signalRedis :: String -> Pod -> String -> IO ()
+signalRedis :: Secret -> Pod -> String -> IO ()
 signalRedis secret p sig = void (podman ["kill", "--signal", sig, containerName p (redisContainer secret).name])
 
 -- | Empty the Valkey of the bed, between two runs of a store: a store

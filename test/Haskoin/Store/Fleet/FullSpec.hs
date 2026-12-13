@@ -32,18 +32,15 @@ import Haskoin.Store.Fleet.CacheSpec hiding (spec)
 import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Pool.Layout (Names (..), memoAbove, poolNames)
 import Haskoin.Store.Fleet.Pool.Write qualified as W
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys)
+import Haskoin.Store.Fleet.Redis (fleetKeys)
 import Haskoin.Store.Fleet.RedisSpec (keeperTenure, withRedis)
-import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.TestBlocks (script)
 import Test.Hspec
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanReady
-  describe "a fleet whose Redis is full" $ case usable of
-    Left why -> it "refuses every write that needs memory" (pendingWith why)
-    Right () -> aroundAll withRedis $ do
+  describe "a fleet whose Redis is full" $
+    aroundAll withRedis $ do
       it "refuses a put and a withdrawal whole, and takes them once there is room" (`withBed` poolTest)
       it "refuses a turn and a move of the tip, and moves the tip once there is room" (`withBed` moveTest)
       it "cleans up what left the pool, but for a transaction put again since" (`withBed` cleanUpTest)

@@ -30,13 +30,19 @@
     };
     # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must
     # replace this input by `hackage "secp256k1-haskell" "3.1.2"` below
+    # -- LOCAL podman-test: pin 2270333 when pushed
+    # podman-test 0.3.0 is not pushed yet: the local clone's master
+    podman-test = {
+      url = "git+file:///home/jprupp/Source/podman-test?ref=master";
+      flake = false;
+    };
     secp256k1-haskell = {
       url = "github:jprupp/secp256k1-haskell/4a8910257e40e1b371964a7c82ce0c4e7bfe8da4";
       flake = false;
     };
   };
 
-  outputs = { self, nixpkgs, haskoin-core, warpy, warpy-server, secp256k1-haskell }:
+  outputs = { self, nixpkgs, haskoin-core, warpy, warpy-server, secp256k1-haskell, podman-test }:
     let
       inherit (nixpkgs) lib;
       # The systems of the outputs. x86_64-linux is the one built, tested
@@ -80,8 +86,9 @@
           "sha256-rpj6kg9BMrkBGeOdkTD75ziaW2QU+XVaoWrCF2xTn5M=";
         nqe = hackage "nqe" "0.7.0"
           "sha256-JiVBMRnRuRZhgzSuWm01O2dq+se01SpMZJf4mNMvl+k=";
-        podman-test = revised "1" "0075c74eb912f2a2b93a8bd7271f0cab39d2381108f1b8582e20acc7e9f343b0"
-          (hackage "podman-test" "0.1.0" "sha256-UNzVNvu2ZKYcMIIPhlsnADZHV4PdLmAkl3uxRxJJqg0=");
+        # -- LOCAL podman-test: pin 2270333 when pushed
+        # its own tests run in its own flake
+        podman-test = hl.dontCheck (final.callCabal2nix "podman-test" podman-test { });
         time-manager = hackage "time-manager" "0.4.2"
           "sha256-tbSqIQWrhEh6rYaKqyRugRNpaBlDkE5xq1/QRLEfIo8=";
         # three tests of warp call curl, which its build lacks
@@ -220,17 +227,17 @@
       # (nix/settings.nix), for the images of nix/pod.nix.
       settings = import ./nix/settings.nix { inherit (pkgs) lib formats; };
 
-      # The test suite, built here and run on the machine, with its Podman
-      # (nix/tests.nix; docs/nix.md, "Running the tests")
+      # The test suite, built here and run in the sandbox (checks.tests)
+      # or on the machine (nix/tests.nix; docs/nix.md, "Running the tests")
       # and the outputs of haskell-dev's Nix mode (nix/haskell-dev.nix)
       tests = pkgs.callPackage ./nix/tests.nix { inherit hsO2 storeSource testPrograms; };
 
       # The programs that the tests start as plain processes
-      # (Test.Service, Haskoin.Store.Plain): one environment variable for
+      # (Test.Process of podman-test, Haskoin.Store.Services): one environment variable for
       # each, holding its full path in the store. The tests read the
       # variables, ask the program its version, and use no program that
       # the machine has on its PATH. The check phase and the development
-      # shell set them (the devShell below, and the `sandbox-slice` check).
+      # shell set them (the devShell below, the `tests` check and the app).
       testPrograms = {
         HASKOIN_TEST_BITCOIND = "${bitcoind}/bin/bitcoind";
         HASKOIN_TEST_BCHN = "${bitcoin-cash-node}/bin/bitcoind";
@@ -280,7 +287,7 @@
       # for Stack and Cabal runs of the tests: `nix develop` sets the
       # variables of testPrograms
       devShells.default = pkgs.mkShell testPrograms;
-      checks.sandbox-slice = tests.sandbox-slice;
+      checks.tests = tests.check;
       packages = {
         inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node haskoin-services;
         inherit (pkgs) valkey;

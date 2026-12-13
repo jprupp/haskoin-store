@@ -27,7 +27,7 @@ import Data.Char (isDigit, isSpace)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub, sort, (\\))
 import Data.Maybe (fromMaybe)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import System.Directory (createDirectory, doesDirectoryExist, listDirectory)
+import System.Directory (createDirectory, doesDirectoryExist, findExecutable, listDirectory)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
@@ -446,11 +446,16 @@ allNetworks =
 -- the rule whatever its comment, and @--stub-state STATE@.
 withUfw :: String -> ((String -> IO (ExitCode, String, String)) -> IO a) -> IO a
 withUfw state act = withSystemTempDirectory "ufw" $ \tmp -> do
+  -- the bash of the PATH by its full path: a sandbox of Nix has no
+  -- /usr/bin/env
+  bash <-
+    findExecutable "bash"
+      >>= maybe (fail "The stand-in of ufw needs bash, and it is not on the PATH") return
   writeFile (tmp </> "state") state
   writeFile (tmp </> "rules") ""
   writeFile (tmp </> "ufw") $
     unlines
-      [ "#!/usr/bin/env bash",
+      [ "#!" <> bash,
         "dir=$(dirname \"$0\"); state=$dir/state; rules=$dir/rules",
         "case \"$1\" in",
         "  status) echo \"Status: $(cat \"$state\")\"; exit 0 ;;",

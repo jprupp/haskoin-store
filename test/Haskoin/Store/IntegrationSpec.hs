@@ -68,7 +68,7 @@ import Control.Concurrent.Async (async, cancel, link, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically)
 import Control.Concurrent.STM qualified as STM
-import Control.Exception (handle, throwIO, try)
+import Control.Exception (handle, throwIO)
 import Control.Lens ((&), (.~), (?~), (^.))
 import Control.Monad (forM, forM_, forever, replicateM, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), eitherDecode, object, toJSON, (.=))
@@ -193,16 +193,13 @@ import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (bracket, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
-import Haskoin.Store.Fleet.Redis (fleetKeys)
-import Haskoin.Store.Integration.Image (podmanReady, toolsImage)
+import Haskoin.Store.Integration.Image (toolsImage)
 import Haskoin.Store.Integration.Node
-import Haskoin.Store.Integration.Secret (newPassword)
-import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Integration.Valkey (redisContainer)
-import Haskoin.Store.Integration.Valkey qualified as Valkey
+import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
 import Haskoin.Store.Integration.Wait (holdsWithin, pollWithin)
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store.Records (anonymous, loggingTo)
+import Haskoin.Store.Services (Backend (..), Valkey (..), backend, withNode, withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.Web (rawAddrAt)
 import Haskoin.Store.Web.Publish qualified as Publish
@@ -230,20 +227,18 @@ import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
+import System.Process (readProcess)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Podman
   ( ContainerSpec (..),
     Endpoint (..),
-    Pod,
     PodSpec (..),
-    PodmanError,
     address,
     container,
     execWithin,
     pod,
     socketFolder,
-    socketInside,
     withPod,
   )
 import Test.Podman qualified as Podman (Address (..))
@@ -259,26 +254,19 @@ import Warpy.OpenApi (Trial (..), TrialRequest (..), document, trialRequests, tr
 -- temporary folder of its own, so nothing is shared between them.
 spec :: Spec
 spec = do
-  usable <- runIO podmanReady
-  case usable of
-    Left why ->
-      describe "Regtest chains in Podman" $
-        it "check the store against Bitcoin Core and Bitcoin Cash Node" $
-          pendingWith why
-    Right () -> do
-      aroundAll (withEnvAt (Just (30 * 24 * 3600)) BitcoinCore) $
-        describe "Regtest Bitcoin Core with blocks of a month ago" $
-          it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
-      -- Bitcoin Core in two environments, so that its examples run in two
-      -- processes: the examples of one environment take 20 s, and the
-      -- start of an environment 10 s; Bitcoin Cash Node, with a third of
-      -- the examples, in one
-      aroundAll (withEnv BitcoinCore) $
-        describe "Regtest Bitcoin Core" (chainSpec BitcoinCore)
-      aroundAll (withEnv BitcoinCore) $
-        describe "Regtest Bitcoin Core, the web server and the files" (serverSpec BitcoinCore)
-      aroundAll (withEnv BitcoinCashNode) $
-        describe "Regtest Bitcoin Cash Node" (chainSpec BitcoinCashNode >> serverSpec BitcoinCashNode)
+  aroundAll (withEnvAt (Just (30 * 24 * 3600)) BitcoinCore) $
+    describe "Regtest Bitcoin Core with blocks of a month ago" $
+      it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
+  -- Bitcoin Core in two environments, so that its examples run in two
+  -- processes: the examples of one environment take 20 s, and the
+  -- start of an environment 10 s; Bitcoin Cash Node, with a third of
+  -- the examples, in one
+  aroundAll (withEnv BitcoinCore) $
+    describe "Regtest Bitcoin Core" (chainSpec BitcoinCore)
+  aroundAll (withEnv BitcoinCore) $
+    describe "Regtest Bitcoin Core, the web server and the files" (serverSpec BitcoinCore)
+  aroundAll (withEnv BitcoinCashNode) $
+    describe "Regtest Bitcoin Cash Node" (chainSpec BitcoinCashNode >> serverSpec BitcoinCashNode)
 
 -- | What a store answers of addresses, wallets, transactions and errors,
 -- and what it publishes. Each example makes its own wallet and keys, and
@@ -398,8 +386,6 @@ data Env = Env
     memberIn :: FilePath -> StoreConfig,
     -- | the last lines of the log of the store ('withTestLog')
     logTail :: IO [String],
-    -- | the pod of the node and Valkey
-    envPod :: !Pod,
     -- | the comparison of the router of the web servers and the routes of
     -- warpy ("Haskoin.Store.Wire")
     wire :: !Wire
@@ -418,16 +404,11 @@ withEnv = withEnvAt Nothing
 -- the node's clock is set back for them with @setmocktime@, and left so.
 withEnvAt :: Maybe Int -> NodeKind -> (Env -> IO ()) -> IO ()
 withEnvAt ago kind go = do
-  -- Valkey and the node in one pod, reached through sockets of the pod:
-  -- tests that run at once each have their own, and no port of the
-  -- machine is taken
-  redisSecret <- newPassword
-  secret <- newPassword
-  let envPod = nodePod "env" [redisContainer redisSecret, nodeContainer secret kind]
-  withPod envPod $ \p -> do
-    let redisURL = Valkey.redisURL redisSecret p
+  -- Valkey and the node of the test, on the services of the suite
+  -- ("Haskoin.Store.Services"): tests that run at once each have their own
+  withValkey $ \valkey -> withNode kind [] $ \node -> do
+    let redisURL = valkey.url
     writeOldKeys redisURL
-    node <- nodeOf kind secret p
     waitRpc node
     -- before the wallet is made: a wallet does not look at blocks older
     -- than itself
@@ -470,7 +451,6 @@ withEnvAt ago kind go = do
                           configIn = \d -> storeConfig net logger d redisURL node,
                           memberIn = \d -> storeConfig net logger d redisURL node,
                           logTail,
-                          envPod = p,
                           wire
                         }
                 waitSynced env
@@ -2197,37 +2177,60 @@ clientTest env = do
 -- made for the occasion: it answers over HTTPS, and does not answer a
 -- request that is not encrypted.
 --
--- openssl makes the certificate and curl makes the requests, both in a
--- container of the tools image ("Haskoin.Store.Integration.Image"), not
--- from the machine: the server listens on a Unix socket of the folder of
--- the pod, where the container reaches it, and curl is told not to mind
--- who signed the certificate.
+-- openssl makes the certificate and curl makes the requests ('withTools'),
+-- and curl is told not to mind who signed the certificate. The server
+-- listens on a Unix socket where curl reaches it.
 tlsTest :: Env -> IO ()
-tlsTest env = withTestLogger $ \logger -> withPod (pod "tls" [tools]) {ready = []} $ \p -> do
-  path <- case address p "web" of
-    Podman.UnixSocket sock -> return sock
-    a -> fail ("The endpoint of the server is not a socket: " <> show a)
-  -- the folder of the pod, as the tests and as the container see it
-  let here = takeDirectory path
-      there = socketFolder
-      run = execWithin 60 p "tools"
-      subject = ["-subj", "/CN=localhost", "-days", "1"]
-      files = ["-keyout", there </> "key.pem", "-out", there </> "cert.pem"]
-  _ <- run (["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes"] <> files <> subject)
-  let config = (webConfig logger env.store) {tls = Just (here </> "cert.pem", here </> "key.pem")} :: WebConfig
+tlsTest env = withTestLogger $ \logger -> withTools $ \tools -> do
+  let subject = ["-subj", "/CN=localhost", "-days", "1"]
+      files = ["-keyout", tools.there </> "key.pem", "-out", tools.there </> "cert.pem"]
+  _ <- tools.run (["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes"] <> files <> subject)
+  let config = (webConfig logger env.store) {tls = Just (tools.here </> "cert.pem", tools.here </> "key.pem")} :: WebConfig
       status scheme = do
         let quietly = ["-sk", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}"]
             url = scheme <> "://localhost/health"
         -- curl prints the status, and 000 with no answer, and then fails
-        r <- try @PodmanError (run (["curl", "--unix-socket", socketInside "web"] <> quietly <> [url]))
+        r <- tryAny (tools.run (["curl", "--unix-socket", tools.there </> "web"] <> quietly <> [url]))
         return (either (const "000") id r)
   bracket (Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol) Socket.close $ \sock -> do
-    Socket.bind sock (Socket.SockAddrUnix path)
+    Socket.bind sock (Socket.SockAddrUnix (tools.here </> "web"))
     Socket.listen sock 128
     withAsync (runWebSocket config sock) $ \web -> do
       link web
       waitFor "the server to answer over HTTPS" ((== "200") <$> status "https")
       status "http" `shouldNotReturn` "200"
+
+-- | Where openssl and curl run for 'tlsTest': a folder that they and the
+-- tests share, as the tests see it ('here') and as the tools see it
+-- ('there'), and how to run a tool there, which gives what it prints and
+-- fails if the tool does.
+data Tools = Tools
+  { here :: FilePath,
+    there :: FilePath,
+    run :: [String] -> IO String
+  }
+
+-- | The tools of 'tlsTest', the way that the services of the suite run
+-- ("Haskoin.Store.Services"): the programs of the machine in a temporary
+-- folder, with plain processes (a Nix build gives the check both), or the
+-- tools image in a pod, with the folder of the pod, with Podman.
+withTools :: (Tools -> IO a) -> IO a
+withTools act =
+  backend >>= \case
+    Processes -> withSystemTempDirectory "tls" $ \dir ->
+      act
+        Tools
+          { here = dir,
+            there = dir,
+            run = \case
+              p : args -> readProcess p args ""
+              [] -> fail "No program to run"
+          }
+    Containers -> withPod (pod "tls" [tools]) {ready = []} $ \p -> do
+      path <- case address p "web" of
+        Podman.UnixSocket sock -> return sock
+        a -> fail ("The endpoint of the server is not a socket: " <> show a)
+      act Tools {here = takeDirectory path, there = socketFolder, run = execWithin 60 p "tools"}
   where
     -- the tools image, idle until the test runs its programs; the socket
     -- of the server is in the folder of the pod, as a socket of the

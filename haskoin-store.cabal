@@ -350,7 +350,7 @@ library integration
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
-    , podman-test >=0.1.0 && <0.2
+    , podman-test >=0.3.0 && <0.4
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
@@ -572,6 +572,7 @@ test-suite spec
       Haskoin.Store.RedisChoiceSpec
       Haskoin.Store.ResolveSpec
       Haskoin.Store.Services
+      Haskoin.Store.ServicesSpec
       Haskoin.Store.Settled.Build.BlocksFileSpec
       Haskoin.Store.Settled.Build.BucketFilesSpec
       Haskoin.Store.Settled.Build.DoubtSpec
@@ -623,7 +624,6 @@ test-suite spec
       Haskoin.Store.XPub.HeadsSpec
       Haskoin.Store.XPub.LayerSpec
       Spec
-      Test.Service
       NodeFilesTool
       Paths_haskoin_store
   autogen-modules:
@@ -750,7 +750,7 @@ benchmark haskoin-store-bench
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
-    , podman-test >=0.1.0 && <0.2
+    , podman-test >=0.3.0 && <0.4
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8

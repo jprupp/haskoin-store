@@ -124,7 +124,7 @@ import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey)
-import Haskoin.Store.Integration.Secret (newPassword)
+import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Network.HTTP.Client
@@ -706,7 +706,7 @@ csvRow env cells = forM_ env.csvOut $ \h -> hPutStrLn h (intercalate "," cells)
 
 -- | Valkey with the memory that so many wallets want: the container of the
 -- tests, with other limits.
-valkey :: String -> Int -> ContainerSpec
+valkey :: Secret -> Int -> ContainerSpec
 valkey secret mb =
   (redisContainer secret)
     { command = limit (redisContainer secret).command,
@@ -736,9 +736,9 @@ xpubLoadBench args = do
   t1 <- nanos
   describe chain (t1 - t0)
   withSystemTempDirectory "haskoin-store-xpub-load-" $ \dir ->
-    newPassword >>= \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
+    withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
       let scfg =
-            (storeConfig net (dir </> "db") (Just (redisURL secret pod)) quiet 1024)
+            (storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet 1024)
               { gap = fromIntegral cfg.gap,
                 redisMaxXPubs = cfg.cache
               } ::

@@ -1,21 +1,27 @@
 -- | Which Redis the store uses ("Haskoin.Store.RedisChoice"), against
 -- real servers: each outcome of the probe with a server of its own on a
 -- free port, never on 6379, which belongs to the machine. A Valkey runs
--- in a container of the repository's image that shares the network of
--- the machine; what is not Redis is a server of this process.
+-- on the services of the suite ("Haskoin.Store.Services"): a plain process
+-- of the flake's program, or a container of the repository's image that
+-- shares the network of the machine; what is not Redis is a server of
+-- this process. The password of a Valkey that wants one is in its file of
+-- configuration, and not on its command line
+-- ("Haskoin.Store.Integration.Secret").
 module Haskoin.Store.RedisChoiceSpec (spec) where
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (withAsync)
 import Control.Exception (IOException, bracket, evaluate, finally, onException, try)
 import Control.Monad (forever, unless, void, when)
+import Data.ByteString qualified as B
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
-import Data.ByteString qualified as B
 import Data.Text qualified as T
-import Haskoin.Store.Integration.Image (podmanReady, valkeyImage)
 import Database.Redis qualified as R
+import Haskoin.Store.Integration.Image (valkeyImage)
+import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.RedisChoice
+import Haskoin.Store.Services (Backend (..), backend, programPath)
 import Haskoin.Store.Startup (connectRedis)
 import Network.Socket
   ( Family (..),
@@ -35,10 +41,12 @@ import System.IO (hClose, hGetContents, hGetLine, hIsEOF)
 import System.Posix.Process (getProcessID)
 import System.Process
   ( CreateProcess (..),
+    ProcessHandle,
     StdStream (..),
     createPipe,
     createProcess,
     proc,
+    terminateProcess,
     waitForProcess,
   )
 import Test.Hspec
@@ -54,7 +62,8 @@ spec = do
   it "has no Redis when nothing listens on the port" $
     -- the port held on both addresses, bound and not listening: refused,
     -- and no other process can listen there meanwhile
-    holding [v4, v6] $ \port -> chooseRedis port Nothing `shouldReturn` Right NoRedis
+    holding [v4, v6] $
+      \port -> chooseRedis port Nothing `shouldReturn` Right NoRedis
   it "refuses what accepts and is not Redis" $
     -- the banner, and the connection kept: a server that closed at once
     -- would close on the unread PING, and the reset could take the
@@ -65,44 +74,73 @@ spec = do
   it "refuses what accepts and never answers, after the server's own busy threshold" $
     answering Nothing $ \port ->
       chooseRedis port Nothing `shouldReturn` Left (DefaultSilent "127.0.0.1" port)
-  usable <- runIO podmanReady
-  case usable of
-    Left why -> it "probes real servers" (pendingWith why)
-    Right () -> aroundAll withImage $ do
-      it "uses a Redis that answers on the loopback" $ \(p, image) ->
-        serving p image "valkey" [] (valkey ["--bind", "127.0.0.1"]) $ \port ->
-          chooseRedis port Nothing `shouldReturn` Right (FoundRedis "127.0.0.1" port)
-      it "uses a Redis that answers on ::1 only" $ \(p, image) ->
-        -- 127.0.0.1 held for the test, so that it is refused there
-        serving p image "valkey-v6" [v4] (valkey ["--bind", "::1"]) $ \port ->
-          chooseRedis port Nothing `shouldReturn` Right (FoundRedis "::1" port)
-      it "refuses a Redis that demands credentials, and says to set its address" $ \(p, image) -> do
-        let args = valkey ["--bind", "127.0.0.1", "--requirepass", "secret"]
-        serving p image "valkey-auth" [] args $ \port ->
-          chooseRedis port Nothing >>= \case
-            Left e@(DefaultNeedsCredentials "127.0.0.1" q said) -> do
-              q `shouldBe` port
-              T.unpack said `shouldSatisfy` ("NOAUTH" `isInfixOf`)
-              show e `shouldSatisfy` ("redis://USER:PASSWORD@127.0.0.1:" `isInfixOf`)
-            other -> expectationFailure ("found " <> show other)
-      it "connects to a Redis that demands a password, given in the URL with no user" $ \(p, image) -> do
-        -- the URL that README "Configuration" shows; hedis alone sent
-        -- AUTH "" secret, which Valkey refuses (Haskoin.Store.Startup)
-        let args = valkey ["--bind", "127.0.0.1", "--requirepass", "secret"]
-        serving p image "valkey-password" [] args $ \port -> do
-          conn <- connectRedis ("redis://:secret@127.0.0.1:" <> show port)
-          R.runRedis conn R.ping `shouldReturn` Right R.Pong
-          R.disconnect conn
+  aroundAll withLauncher $ do
+    it "uses a Redis that answers on the loopback" $ \l ->
+      serving l "valkey" [] Nothing (valkey ["--bind", "127.0.0.1"]) $ \port ->
+        chooseRedis port Nothing `shouldReturn` Right (FoundRedis "127.0.0.1" port)
+    it "uses a Redis that answers on ::1 only" $ \l ->
+      -- 127.0.0.1 held for the test, so that it is refused there
+      serving l "valkey-v6" [v4] Nothing (valkey ["--bind", "::1"]) $ \port ->
+        chooseRedis port Nothing `shouldReturn` Right (FoundRedis "::1" port)
+    it "refuses a Redis that demands credentials, and says to set its address" $ \l -> withSecret $ \secret ->
+      serving l "valkey-auth" [] (Just secret) (valkey ["--bind", "127.0.0.1"]) $ \port ->
+        chooseRedis port Nothing >>= \case
+          Left e@(DefaultNeedsCredentials "127.0.0.1" q said) -> do
+            q `shouldBe` port
+            T.unpack said `shouldSatisfy` ("NOAUTH" `isInfixOf`)
+            show e `shouldSatisfy` ("redis://USER:PASSWORD@127.0.0.1:" `isInfixOf`)
+          other -> expectationFailure ("found " <> show other)
+    it "connects to a Redis that demands a password, given in the URL with no user" $ \l -> withSecret $ \secret ->
+      -- the URL that README "Configuration" shows; hedis alone sent
+      -- AUTH "" secret, which Valkey refuses (Haskoin.Store.Startup)
+      serving l "valkey-password" [] (Just secret) (valkey ["--bind", "127.0.0.1"]) $ \port -> do
+        conn <- connectRedis ("redis://:" <> secret.password <> "@127.0.0.1:" <> show port)
+        R.runRedis conn R.ping `shouldReturn` Right R.Pong
+        R.disconnect conn
   where
     valkey more port = ["--port", show port, "--save", "", "--appendonly", "no"] <> more
 
--- | The podman of the tests, and the image of Valkey of the repository,
--- whose entry point is @valkey-server@.
-withImage :: ((FilePath, String) -> IO ()) -> IO ()
-withImage act = do
-  p <- podmanPath >>= maybe (fail "podmanReady found Podman, and podmanPath none") return
-  image <- ensureImage valkeyImage
-  act (p, image)
+-- | How 'serving' starts a Valkey in the foreground, and stops it.
+data Launcher = Launcher
+  { -- | the program and its arguments, for a Valkey of this name, with the
+    -- file of the configuration with its password, if it wants one, and
+    -- the arguments of Valkey after it
+    command :: String -> Maybe Secret -> [String] -> (FilePath, [String]),
+    -- | stop the Valkey of this name, started as this process
+    stop :: String -> ProcessHandle -> IO ()
+  }
+
+-- | The 'Launcher' of the services of the suite: the program of the flake
+-- ('programPath'), which reads the file of its configuration where it is
+-- and is stopped with @SIGTERM@; or the podman of the tests and the image of
+-- Valkey of the repository, whose entry point is @valkey-server@, given the
+-- file of the configuration by a mount, and removed at the end.
+withLauncher :: (Launcher -> IO ()) -> IO ()
+withLauncher act =
+  backend >>= \case
+    Processes -> do
+      valkey <- programPath "HASKOIN_TEST_VALKEY"
+      act
+        Launcher
+          { command = \_ secret args -> (valkey, maybe [] (\s -> [s.valkeyConf]) secret <> args),
+            stop = \_ ph -> terminateProcess ph
+          }
+    Containers -> do
+      p <- podmanPath >>= maybe (fail "The services run in Podman, and podmanPath found none") return
+      image <- ensureImage valkeyImage
+      let inside = "/secret/valkey.conf"
+      act
+        Launcher
+          { command = \name secret args ->
+              ( p,
+                ["run", "--rm", "--name", name, "--network", "host", "--cap-drop", "all", "--read-only"]
+                  <> maybe [] (\s -> ["--user", "0:0", "--volume", s.valkeyConf <> ":" <> inside <> ":ro,z"]) secret
+                  <> [image]
+                  <> maybe [] (const [inside]) secret
+                  <> args
+              ),
+            stop = \name _ -> void (podmanStatus 60 ["rm", "--force", "--time", "0", name])
+          }
 
 -- | A server of this process on a free port of 127.0.0.1, for an action:
 -- it sends each connection the bytes given, if any, and then keeps it
@@ -128,13 +166,13 @@ answering banner act = bracket (socket AF_INET Stream defaultProtocol) close $ \
         mapM_ (sendAll c) banner
   withAsync serve (\_ -> act port) `finally` (readIORef held >>= mapM_ close)
 
--- | Run an action with a port, while a container of the image serves on it
--- on the network of the machine: @podman run@ of Valkey with its
--- arguments for the port, in the foreground, its outputs on a pipe that
--- this reads. It is ready at the line that says that it accepts
+-- | Run an action with a port, while a Valkey serves on it on the network
+-- of the machine ('Launcher'): Valkey with its arguments for the port, and
+-- the file of the configuration of a 'Secret' given, in the foreground,
+-- its outputs on a pipe that this reads. It is ready at the line that says that it accepts
 -- connections. If the container ends first, the end of the
 -- pipe says so, with no deadline, and the failure gives what it printed
--- and how it exited. At the end the container is removed, also when the
+-- and how it exited. At the end the Valkey is stopped, also when the
 -- action fails.
 --
 -- The port is one that the kernel gave to a socket of this process, held
@@ -142,8 +180,8 @@ answering banner act = bracket (socket AF_INET Stream defaultProtocol) close $ \
 -- to bind. Another process can take it in between: the server then says
 -- @Address already in use@ and ends, and this tries again with another
 -- port, at most 'attempts' times.
-serving :: FilePath -> String -> String -> [Family] -> (Int -> [String]) -> (Int -> IO a) -> IO a
-serving path image role held mkArgs act = go attempts
+serving :: Launcher -> String -> [Family] -> Maybe Secret -> (Int -> [String]) -> (Int -> IO a) -> IO a
+serving launcher role held secret mkArgs act = go attempts
   where
     readyText = "Ready to accept connections tcp"
     go n = do
@@ -157,9 +195,7 @@ serving path image role held mkArgs act = go attempts
           | any ("Address already in use" `isInfixOf`) printed && n > 1 -> go (n - 1)
           | otherwise -> fail (unlines printed)
     container name args body = do
-      let runArgs =
-            ["run", "--rm", "--name", name, "--network", "host", "--cap-drop", "all", "--read-only", image]
-              <> args
+      let (path, runArgs) = launcher.command name secret args
       (out, write) <- createPipe
       (_, _, _, ph) <-
         createProcess
@@ -172,7 +208,7 @@ serving path image role held mkArgs act = go attempts
       -- the child has its own copy: the pipe ends when the container does
       hClose write
       let stop = do
-            void (podmanStatus 60 ["rm", "--force", "--time", "0", name])
+            launcher.stop name ph
             void (waitForProcess ph)
             hClose out
       flip finally stop $

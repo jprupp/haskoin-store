@@ -21,20 +21,23 @@ module Haskoin.Store.Integration.Valkey
 where
 
 import Haskoin.Store.Integration.Image (valkeyImage)
+import Haskoin.Store.Integration.Secret (Secret (..))
 import Test.Podman (Address (..), ContainerSpec (..), Endpoint (..), Pod, address, container, socketInside)
 
--- | Valkey, from its image and as its user, on the socket @redis@ of its
--- pod (whose folder is open to every user), open to every user so that
--- the tests can reach it from outside the container, but only with the
--- password given (the first argument, from
--- 'Haskoin.Store.Integration.Secret.newPassword'), with nothing saved
--- to disk, at most 128 MiB of data and 256 MiB of memory.
-redisContainer :: String -> ContainerSpec
+-- | Valkey, from its image, on the socket @redis@ of its pod (whose folder
+-- is open to every user), open to every user so that the tests can reach
+-- it from outside the container, but only with the password of the
+-- t'Secret' given, with nothing saved to disk and at most 128 MiB of data.
+--
+-- Its first argument is the file of the t'Secret' with the password, mounted
+-- read-only, so that the password is not on its command line. It runs as
+-- the root of its container, which is the user of the tests on this
+-- machine, the only one that may read that file.
+redisContainer :: Secret -> ContainerSpec
 redisContainer secret =
   (container "redis" valkeyImage)
     { command =
-        [ "--requirepass",
-          secret,
+        [ confInside,
           "--port",
           "0",
           "--unixsocket",
@@ -49,11 +52,14 @@ redisContainer secret =
           "128mb"
         ],
       memory = Just "256m",
+      options = ["--user", "0:0", "--volume", secret.valkeyConf <> ":" <> confInside <> ":ro,z"],
       endpoints = [Native "redis"]
     }
+  where
+    confInside = "/secret/valkey.conf"
 
--- | The URL of the Valkey of a pod that was given the password, as the store
--- reads it: @unix:\/\/:PASSWORD\@PATH@.
+-- | The URL of the Valkey of a pod, with its password, as the store reads
+-- it.
 redisURL :: String -> Pod -> String
 redisURL secret p = case address p "redis" of
   UnixSocket path -> "unix://:" <> secret <> "@" <> path

@@ -62,11 +62,6 @@ def main():
     args, hspec = arguments()
     program = os.environ["HASKOIN_TEST_PROGRAM"]
     data = os.environ["HASKOIN_TEST_DATA"]
-    if shutil.which("podman") is None:
-        sys.exit(
-            "haskoin-store-test: podman is not on the PATH. Most tests start Bitcoin Core, Bitcoin Cash Node\n"
-            "and Valkey in rootless Podman containers: install Podman (on Fedora: sudo dnf install podman)."
-        )
     with open(os.path.join(data, "haskell-dev.toml"), "rb") as handle:
         settings = tomllib.load(handle)
     cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "haskoin-store-test")
@@ -122,7 +117,8 @@ def copy_writable(source, target):
 def test(program, root, work, slow, jobs, seed, hspec, times_file):
     """Run every share in several processes, and report as one run. The exit code is 0 when every test passed
     and every test of the listing ran."""
-    listing = subprocess.run([program, "--dry-run"], capture_output=True, text=True, cwd=root).stdout
+    # with the arguments for hspec, so that a --skip leaves its tests out of the count too
+    listing = subprocess.run([program, "--dry-run"] + hspec, capture_output=True, text=True, cwd=root).stdout
     shares = longest_first(shares_of(listing, slow), last_times(times_file))
     if not shares:
         print("The test program lists no test")

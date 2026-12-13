@@ -70,15 +70,13 @@ import Control.Monad (void)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.ByteString.Char8 qualified as C8
 import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (listToMaybe)
-import Data.Serialize (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Haskoin (Network, bchRegTest, btcRegTest, encodeHex, hmac256)
+import Haskoin (Network, bchRegTest, btcRegTest)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Endpoint qualified as Bitcoind
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), call, describeRpcError, password, rawMethod)
@@ -86,6 +84,7 @@ import Haskoin.Bitcoind.Rpc qualified as Rpc
 import Haskoin.Bitcoind.Zmq (Topic (..))
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Integration.Image (bchnImage, coreImage)
+import Haskoin.Store.Integration.Secret (Secret (..))
 import Haskoin.Store.Integration.Wait (pollWithin)
 import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Manager.Config qualified as Follow
@@ -219,7 +218,7 @@ thawNode p i kind = signalNode p i kind "CONT"
 
 signalNode :: Pod -> Int -> NodeKind -> String -> IO ()
 signalNode p i kind sig =
-  void $ podman ["kill", "--signal", sig, containerName p (nodeContainerAt i "" kind).name]
+  void $ podman ["kill", "--signal", sig, containerName p (nodeName i kind)]
 
 -- | What sets the names of node number @i@ apart: nothing for the first, so
 -- that the names of a pod of one node stay as they were.
@@ -251,26 +250,26 @@ dataFolder i = "chain" <> suffix i
 -- alone. A container of a pod cannot be given @--userns=keep-id@, which
 -- would map the image's user to the tests' user.
 -- Its RPC port is published on a port of 127.0.0.1 (the endpoint @rpc@ of its
--- pod): neither node listens on a Unix socket for it. It is given the
--- password (the first argument). It publishes over ZeroMQ on the socket
+-- pod): neither node listens on a Unix socket for it. It reads its RPC
+-- users and their password from the file of the t'Secret' given. It publishes over ZeroMQ on the socket
 -- @zmq@ of its pod, which it makes itself. It has no peers and asks the
 -- router for no port ('quietNetwork').
-nodeContainer :: String -> NodeKind -> ContainerSpec
+nodeContainer :: Secret -> NodeKind -> ContainerSpec
 nodeContainer = nodeContainerAt 0
 
 -- | Node number @i@ of a pod of several nodes, as 'nodeContainer' is the
 -- first: the containers of a pod share its network, so each listens on an
 -- RPC port of its own, ten above that of the one before, with the
 -- endpoint @rpcI@ (no number for the first).
-nodeContainerAt :: Int -> String -> NodeKind -> ContainerSpec
+--
+-- Its RPC users and their password are in a file of configuration
+-- (the type t'Secret'), mounted read-only, and not on its command line: the node runs
+-- as the root of the container, which is the user of the tests on this
+-- machine, the only one that may read the file.
+nodeContainerAt :: Int -> Secret -> NodeKind -> ContainerSpec
 nodeContainerAt i secret kind =
   ( container
-      ( ( case kind of
-            BitcoinCore -> "bitcoin-core"
-            BitcoinCashNode -> "bitcoin-cash-node"
-        )
-          <> (if i == 0 then "" else "-" <> show i)
-      )
+      (nodeName i kind)
       ( case kind of
           BitcoinCore -> coreImage
           BitcoinCashNode -> bchnImage
@@ -278,7 +277,7 @@ nodeContainerAt i secret kind =
   )
     { entrypoint = Just "/bin/sh",
       memory = Just "1g",
-      options = ["--user", "0:0"],
+      options = ["--user", "0:0", "--volume", secret.nodeConf <> ":" <> confInside <> ":ro,z"],
       command =
         [ "-c",
           "mkdir -p " <> dataDir <> " && exec bitcoind \"$@\"",
@@ -289,9 +288,10 @@ nodeContainerAt i secret kind =
           "-server",
           "-rpcbind=0.0.0.0",
           "-rpcallowip=0.0.0.0/0",
-          "-rpcport=" <> show rpcPort
+          "-rpcport=" <> show rpcPort,
+          "-conf=" <> confInside
         ]
-          <> nodeFlags kind secret (socketInside ("zmq" <> suffix i)),
+          <> nodeFlags kind (socketInside ("zmq" <> suffix i)),
       endpoints =
         [ Published ("rpc" <> suffix i) rpcPort,
           Native ("zmq" <> suffix i)
@@ -300,18 +300,27 @@ nodeContainerAt i secret kind =
   where
     dataDir = socketFolder </> dataFolder i
     rpcPort = 18443 + 10 * i
+    confInside = "/secret/node.conf"
 
--- | The options of a regtest node that do not depend on how it is run: its
--- RPC user, the store's access, the sizes that keep it light, the topics
+-- | The name of the container of node number @i@ of a pod.
+nodeName :: Int -> NodeKind -> String
+nodeName i kind =
+  ( case kind of
+      BitcoinCore -> "bitcoin-core"
+      BitcoinCashNode -> "bitcoin-cash-node"
+  )
+    <> (if i == 0 then "" else "-" <> show i)
+
+-- | The options of a regtest node that do not depend on how it is run: the
+-- methods of the store's RPC users ('storeAccess'; the users and their
+-- password are in a file, the type t'Secret'), the sizes that keep it light, the topics
 -- that it publishes over ZeroMQ on the Unix socket given, and the settings
 -- that keep it off the networks of the machine ('quietNetwork'). A node of
 -- a container and a plain process are given the same ones, with their own
 -- @-datadir@, @-rpcbind@ and @-rpcport@.
-nodeFlags :: NodeKind -> String -> FilePath -> [String]
-nodeFlags kind secret zmqSocket =
-  [ "-rpcuser=test",
-    "-rpcpassword=" <> secret,
-    "-txindex=1",
+nodeFlags :: NodeKind -> FilePath -> [String]
+nodeFlags kind zmqSocket =
+  [ "-txindex=1",
     "-fallbackfee=0.0002",
     "-dbcache=16",
     "-maxmempool=16",
@@ -330,7 +339,7 @@ nodeFlags kind secret zmqSocket =
     "-zmqpubhashblock=" <> zmqAddress
   ]
     <> map ('-' :) (quietNetwork kind)
-    <> storeAccess kind secret
+    <> storeAccess kind
     <> case kind of
       -- releases of Bitcoin Cash Node stop serving RPC some months
       -- after they come out unless told not to; the transaction of
@@ -385,14 +394,11 @@ quietNetwork kind =
 --   test of what the store says of a method that the node refuses
 --   ("Haskoin.Store.NodeAxiomsSpec").
 --
--- Both have the password of the node, given as a salt and its HMAC-SHA256
--- (@-rpcauth@, as @share\/rpcauth\/rpcauth.py@ of Bitcoin Core makes it),
+-- Both have the password of the node, as the file of t'Secret' gives them,
 -- and @-rpcwhitelistdefault=0@ leaves @test@ unrestricted.
-storeAccess :: NodeKind -> String -> [String]
-storeAccess kind secret =
-  [ "-rpcauth=store:" <> storeAuth,
-    "-rpcauth=narrow:" <> storeAuth,
-    "-rpcwhitelist=store:" <> commas (followMethods chain),
+storeAccess :: NodeKind -> [String]
+storeAccess kind =
+  [ "-rpcwhitelist=store:" <> commas (followMethods chain),
     "-rpcwhitelist=narrow:" <> commas (filter (/= "getrawmempool") (followMethods chain)),
     "-rpcwhitelistdefault=0"
   ]
@@ -401,10 +407,6 @@ storeAccess kind secret =
     chain = case kind of
       BitcoinCore -> Rpc.BitcoinCore
       BitcoinCashNode -> Rpc.BitcoinCashNode
-    -- the salt, and the HMAC-SHA256 of the password under it; the salt
-    -- need not be secret
-    storeAuth = salt <> "$" <> T.unpack (encodeHex (encode (hmac256 (C8.pack salt) (C8.pack secret))))
-    salt = "5ce1e5a1c0ffee5a1d0ddba11ca5cade"
 
 -- | Error returned by a node.
 data RpcError = RpcError !Text !Value

@@ -51,17 +51,6 @@ packages:
   original:
     hackage: nqe-0.7.0
 - completed:
-    commit: fb2e08a993a87b3949bdbdbe780bb10b69246984
-    git: https://github.com/jprupp/podman-test.git
-    name: podman-test
-    pantry-tree:
-      sha256: 180dbcfa3c90ba8af9adabb7238dc93cf0470d8fbef79e6ee29095c4665e2d22
-      size: 960
-    version: 0.1.0
-  original:
-    commit: fb2e08a993a87b3949bdbdbe780bb10b69246984
-    git: https://github.com/jprupp/podman-test.git
-- completed:
     commit: 03a1353be77c7708e773ccd36d3e12ed5d0d116c
     git: https://github.com/jprupp/haskoin-core.git
     name: haskoin-core

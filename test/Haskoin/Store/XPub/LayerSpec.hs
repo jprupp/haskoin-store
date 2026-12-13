@@ -20,7 +20,6 @@ import Haskoin.Store.Database.Query.Pooled (applySummary)
 import Haskoin.Store.Database.Types (MemSummary (..))
 import Haskoin.Store.Fleet.Redis (FleetKeys (..))
 import Haskoin.Store.Fleet.RedisSpec (withRedis)
-import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.XPub.Layer
 import Test.Hspec
 import Test.QuickCheck
@@ -82,10 +81,8 @@ spec = do
       layerOf block 20 20 [bal 0 0, bal 0 2] `shouldBe` Nothing
       layerOf block 20 20 [bal 1 1] `shouldBe` Nothing
       layerOf (B.take 31 block) 20 20 [bal 0 0] `shouldBe` Nothing
-  usable <- runIO podmanReady
-  describe "the cache of xpubs, in a Valkey" $ case usable of
-    Left why -> it "keeps the largest and the freshest" (pendingWith why)
-    Right () -> aroundAll withRedis $ do
+  describe "the cache of xpubs, in a Valkey" $
+    aroundAll withRedis $ do
       it "gives back the entry that was put, and none for a key never put" $ \(conn, fresh) -> do
         keys <- fresh
         let l = ofSize 7
