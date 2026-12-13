@@ -985,7 +985,7 @@ binfoBlockPages p numtxid b = do
   txs <- p.query.getBlockTransactions pieceSize b
   let h x = H.headerHash x.header
       nxt = [h n | n <- nhs, n.header.prev == h b]
-      -- as 'toBinfoBlock' makes it, without its transactions
+      -- the block without its transactions
       bare =
         BinfoBlock
           { hash = h b,

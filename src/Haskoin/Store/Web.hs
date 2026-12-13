@@ -270,7 +270,6 @@ import NQE
 import Network.HTTP.Types
   ( Status (..),
     methodOptions,
-    status204,
     status429,
     status503,
     statusIsClientError,
@@ -283,8 +282,6 @@ import Network.Wai
     Request (..),
     ResponseReceived,
     mapResponseHeaders,
-    modifyResponse,
-    responseLBS,
     responseStatus,
   )
 import Network.Wai.Handler.Warp
@@ -315,8 +312,10 @@ import Numeric (showFFloat)
 import System.Metrics.StatsD
 import System.Timeout (timeout)
 import Warpy.Compression qualified as Compression
+import Warpy.Cors qualified as Cors
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error qualified as Warpy
+import Warpy.OpenApi qualified as OpenApi
 import Warpy.Request qualified as Warpy
 import Warpy.Server qualified as W
 import Warpy.Socket qualified as Warpy
@@ -582,7 +581,7 @@ withWebApplication config serve = do
       warpyApp =
         either (error . T.unpack . T.unlines) id $
           W.application
-            (W.defaultSettings Api.storeInfo webErrors)
+            (W.defaultSettings (Api.storeInfo {OpenApi.version = T.pack config.version}) webErrors)
               { W.around = aroundWeb,
                 -- the router of the store read forms whole, of any length
                 W.maxFormBytes = maxBound,
@@ -623,7 +622,7 @@ withWebApplication config serve = do
                   app req
                     | isWebSocketsReq req = warpyApp req
                     | otherwise =
-                        (logged . dated date . anyOrigin . preflight . autohead . compressed . counted metrics)
+                        (logged . dated date . Cors.anyOrigin . Cors.preflight allowed ["Accept", "Content-Type"] 86400 . autohead . compressed . counted metrics)
                           warpyApp
                           req
               ownedConnections (\settings -> serve (setTimeout config.idleTimeout settings) app)
@@ -697,22 +696,8 @@ withWebApplication config serve = do
         (Just False, True) -> logInfo health' "Healthy again"
         (Nothing, True) -> logInfo health' "Healthy"
         _ -> return ()
-    -- what a browser asks before a request from another site that is not
-    -- of the plainest kind: which methods and headers it may use. Without
-    -- an answer it does not send the request.
-    preflight inner req respond
-      | requestMethod req == "OPTIONS" =
-          respond $
-            responseLBS
-              status204
-              [ ("Allow", allowed),
-                ("Access-Control-Allow-Methods", allowed),
-                ("Access-Control-Allow-Headers", "Accept, Content-Type"),
-                ("Access-Control-Max-Age", "86400")
-              ]
-              ""
-      | otherwise = inner req respond
-    allowed = "GET, HEAD, POST, DELETE, OPTIONS"
+    -- what a browser may ask of any origin: its methods
+    allowed = ["GET", "HEAD", "POST", "DELETE", "OPTIONS"]
     -- answers are compressed with zstd for a client that says it reads
     -- it, and with gzip for one that reads only that: JSON shrinks several
     -- times over, and zstd takes a quarter of the time of gzip on a long
@@ -727,8 +712,6 @@ withWebApplication config serve = do
       either (error . T.unpack) id $
         Compression.compressing
           Compression.defaultCompression {Compression.exempt = \req -> pathInfo req == ["events"]}
-    -- any origin may ask
-    anyOrigin = modifyResponse (mapResponseHeaders (("Access-Control-Allow-Origin", "*") :))
 
 -- | Give every response the @Date@ header from the store's own clock
 -- ('dateNow'), so that Warp does not add its own.
