@@ -17,9 +17,8 @@
 -- Stores import the same blocks at slightly different times. Between the
 -- moment the first of them has a block and the moment the last has it, the
 -- same request gets different answers depending on which store a load
--- balancer picks. Making the stores commit a block together would need
--- every one of them to be there and on time, and one that stalls would hold
--- up all the others.
+-- balancer picks. A block committed by all stores together would wait for
+-- the slowest.
 --
 -- = The idea: one store leads
 --

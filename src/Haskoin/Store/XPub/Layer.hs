@@ -78,8 +78,8 @@
 -- a key is its number of addresses plus a level that rises to the priority
 -- of each key pushed out (GreedyDual), so both size and recent use count.
 -- A full cache takes a new key only if its priority is at least the lowest
--- one there, which it replaces. There is no smallest size, no limit in
--- bytes and no expiry. The script is
+-- one there, which it replaces. There is no limit in bytes and no expiry.
+-- The script is
 -- @src\/Haskoin\/Store\/XPub\/lua\/layer.lua@.
 module Haskoin.Store.XPub.Layer
   ( -- * A layer

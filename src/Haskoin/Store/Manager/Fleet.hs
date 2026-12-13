@@ -69,11 +69,8 @@ import System.Random (randomIO)
 
 -- | What every key of the fleet in Redis starts with. The number is that of
 -- the way the fleet keeps its state: stores that keep it in another way
--- have another, and so are a fleet of their own on the same Redis, where
--- sharing keys would have each misread what the other wrote. The rules of
--- the shared mempool are decided in Haskell
--- ("Haskoin.Store.Fleet.Pool.Decide"), which keeps what a transaction does
--- at addresses in the form that the number 3 stands for.
+-- have another number, and so are a fleet of their own on the same Redis,
+-- where sharing keys would have each misread what the other wrote.
 cachePrefix :: Network -> ByteString
 cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 

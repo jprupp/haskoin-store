@@ -44,13 +44,12 @@
 -- = Why a lease in Redis
 --
 -- The stores share nothing else that could elect one of them, and a lease
--- is the least that can: two keys, one decision that takes or renews it in
--- one step. Redis carries every decision out alone, so it is also where
--- the tenure is checked against each write: no protocol among the stores
--- could check it closer to the write.
--- A lease that runs out costs the fleet its keeper for as long as
--- the lease, during which the pool stands still; a shorter one would be
--- lost by a store that is only slow for a moment.
+-- is the least that can: one decision that takes or renews it in one step.
+-- Redis carries every decision out alone, so it is also where the tenure
+-- is checked against each write, as close to the write as it can be.
+-- A lease that runs out costs the fleet its keeper for as long as the
+-- lease, during which the pool stands still; a shorter one would be lost
+-- by a store that is only slow for a moment.
 module Haskoin.Store.Fleet.Lease
   ( Lease (..),
     Tenure (..),
