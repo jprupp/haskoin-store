@@ -50,7 +50,7 @@ class Server:
 def summarise(answer):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        hsq.summary("btc", Server(answer), "haskoin-store-btc")
+        hsq.summary("btc", Server(answer), "haskoin-btc-store")
     return out.getvalue()
 
 

@@ -533,7 +533,7 @@ def main():
         die(f"unknown network {net!r}; one of: {', '.join(NETWORKS)}")
     srv = Server(*server_for(cfg, net, url, sock))
     sec = cfg.get(net, {})
-    unit = sec.get("unit", f"haskoin-store-{net}") if isinstance(sec, dict) else f"haskoin-store-{net}"
+    unit = sec.get("unit", f"haskoin-{net}-store") if isinstance(sec, dict) else f"haskoin-{net}-store"
 
     if path is None:
         if watch:

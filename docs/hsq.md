@@ -26,7 +26,7 @@ The shared words, such as store, are in [README.md](README.md).
 
 `curl` and `jq` can do all of this. But an operator who asks "is it
 synced, and is anything wrong?" does not want to read the JSON of
-`/health` each time. Since 1.16.3 a store can also listen only on a Unix
+`/health` each time. A store can also listen only on a Unix
 socket. That needs `curl --unix-socket`, and a URL that `curl` then
 ignores. `hsq` remembers where each network's store is, over a socket,
 HTTP or HTTPS, and says what it sees in a few lines.
@@ -97,9 +97,7 @@ rough time left at that rate in blocks.
   But a URL to a remote store, with a store of the same unit syncing
   here, would show the local one's speed.
 - Take the time left as a rough guide. Block sizes vary more than a
-  hundredfold over a chain's history, so it can be far off either way. On
-  one Bitcoin Cash sync it said seven hours for what took an hour and a
-  quarter.
+  hundredfold over a chain's history, so it can be far off either way.
 
 ## Configuration
 
@@ -116,7 +114,7 @@ network = "btc"          # the network when -n is not given
 [btc]
 socket = "/run/user/1000/haskoin-store/btc.sock"
 url    = "https://api.haskoin.com/btc"
-unit   = "haskoin-store-btc"   # optional; this is the default
+unit   = "haskoin-btc-store"   # optional; this is the default
 
 [bch]
 url = "https://api.haskoin.com/bch"

@@ -11,7 +11,7 @@ network = "btc"
 socket = "/run/haskoin-store/btc.sock"
 url    = "https://api.haskoin.com/btc"
 # the systemd unit whose log gives the speed of a sync (this is the default)
-# unit = "haskoin-store-btc"
+# unit = "haskoin-btc-store"
 
 [bch]
 socket = "/run/haskoin-store/bch.sock"
