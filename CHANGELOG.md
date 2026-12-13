@@ -1171,6 +1171,10 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   standard of xpubs, gives no key) threw an exception; the list of addresses
   now skips that index, as BIP 32 asks. It happens less than once in 2^127
   derivations.
+- **The StatsD metric of `/q/addrpubkey`** was named
+  `blockckhain_q_addrpubkey`; it is now `blockchain_q_addrpubkey`, like the
+  other `/q` metrics. The Grafana dashboard finds the web metrics by pattern,
+  so it shows the new name without a change.
 - **The StatsD metric `rts.live_bytes`** reported the heap after any
   collection, garbage included; it is now the live heap of the major
   collections.

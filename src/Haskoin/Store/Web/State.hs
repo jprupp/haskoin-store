@@ -428,7 +428,7 @@ createMetrics s = do
   -- Blockchain /q endpoints
   binfoQaddresstohash <- d "blockchain_q_addresstohash"
   binfoQhashtoaddress <- d "blockchain_q_hashtoaddress"
-  binfoQaddrpubkey <- d "blockckhain_q_addrpubkey"
+  binfoQaddrpubkey <- d "blockchain_q_addrpubkey"
   binfoQpubkeyaddr <- d "blockchain_q_pubkeyaddr"
   binfoQhashpubkey <- d "blockchain_q_hashpubkey"
   binfoQgetblockcount <- d "blockchain_q_getblockcount"
