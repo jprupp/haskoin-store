@@ -1134,11 +1134,12 @@ settled r st = do
       primed = st.everSynced || synced
       refilling = st.filling && not synced
       inFetch = maybe 0 (length . snd) (M.fetching mach)
+      (nKnown, nHeld) = M.counts mach
       h =
         MirrorHealth
           { dirty,
-            known = fromIntegral (length (M.wanted mach) + inFetch),
-            held = fromIntegral (M.held mach),
+            known = fromIntegral nKnown,
+            held = fromIntegral nHeld,
             synced,
             primed,
             refilling

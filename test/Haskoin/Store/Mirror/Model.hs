@@ -917,6 +917,7 @@ disturbed sc w = concatMap one [minBound .. maxBound]
 safe :: Scenario -> World -> Maybe String
 safe _ w
   | Just why <- w.fault = Just why
+  | Just why <- countsOff w.store.mirror = Just why
   | M.isSynced w.store.mirror,
     not (null missing) =
       Just ("the machine says that it is in sync while the pool lacks " <> show missing <> " of the last reading")
@@ -929,6 +930,17 @@ safe _ w
         Set.notMember h w.dropped,
         Set.notMember h (confirmedS w.store)
       ]
+
+-- | @known@ of the health is the number of distinct ids to fetch, in the
+-- fetch out or refused, and @held@ is at most @known@.
+countsOff :: (Ord i, Show i) => M.Mirror i -> Maybe String
+countsOff m
+  | known /= Set.size distinct = Just ("known is " <> show known <> ", not " <> show (Set.toList distinct))
+  | held > known = Just ("held " <> show held <> " is more than known " <> show known)
+  | otherwise = Nothing
+  where
+    (known, held) = M.counts m
+    distinct = Set.fromList (M.wanted m <> maybe [] snd (M.fetching m) <> M.refusedIds m)
 
 -- | What must hold at rest.
 atRest :: Scenario -> World -> Maybe String

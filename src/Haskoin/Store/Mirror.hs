@@ -103,7 +103,9 @@ module Haskoin.Store.Mirror
     isSynced,
     isQuiet,
     isIdle,
-    held,
+    remembered,
+    counts,
+    refusedIds,
 
     -- * For the model checker
     outstanding,
@@ -1033,8 +1035,8 @@ isIdle m =
 -- | How many ids the machine holds, in all its lists: the ids to fetch,
 -- refused, in a block of the store's view, named by the last reading, in
 -- the fetch out, and the changes heard during the reading out.
-held :: Mirror i -> Int
-held m =
+remembered :: Mirror i -> Int
+remembered m =
   idCount m.want
     + idCount m.refused
     + Set.size m.inBlock
@@ -1048,6 +1050,22 @@ held m =
     inReading = case m.out of
       Just rd -> length rd.heard
       Nothing -> 0
+
+-- | The ids that the pool refused since the last reading, in order.
+refusedIds :: Mirror i -> [i]
+refusedIds m = idList m.refused
+
+-- | What @\/health@ says of the mempool, as @(known, held)@. @known@ is
+-- the distinct ids on their way to the pool: to fetch, in the fetch out,
+-- or refused for now; the lists overlap, and each id counts once. @held@
+-- is the refused ids that are not wanted again: the pool would not take
+-- them yet. So @held <= known@.
+counts :: (Ord i) => Mirror i -> (Int, Int)
+counts m = (Set.size onTheWay, Set.size (Set.difference refusedNow wantedAgain))
+  where
+    refusedNow = Set.fromList (idList m.refused)
+    wantedAgain = Set.fromList (idList m.want <> maybe [] (idList . (.ids)) m.asked)
+    onTheWay = Set.union refusedNow wantedAgain
 
 -- | The requests that the machine waits for.
 outstanding :: Mirror i -> [Req]

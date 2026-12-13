@@ -370,6 +370,19 @@ spec = do
         isJust (reading m5) `shouldBe` True
         [() | Resubscribe <- o4 <> o5] `shouldBe` []
         [() | Ask (ReadPool _) <- o5] `shouldBe` [()]
+  describe "the counts of /health, known and held" $ do
+    it "are 0 and 0 for an offer that a block of the store's view held" $ do
+      let (m1, _) = step Linked (start core)
+          (m2, _) = step (Offered 1 InBlock) m1
+      counts m2 `shouldBe` (0, 0)
+    it "are 1 and 1 for a refused id, then 0 and 0 once it is taken in" $ do
+      let m0 = following core [1] 1
+          r0 = maybe (Req 99) fst (fetching m0)
+          (m1, _) = step (Fetched r0 [(1, Just 1)]) m0
+          (m2, _) = step (Offered 1 NotTaken) m1
+          (m3, _) = step (Offered 1 Taken) m2
+      counts m2 `shouldBe` (1, 1)
+      counts m3 `shouldBe` (0, 0)
   describe "a refusal of the pool that the next try settles" $
     forM_ [core, cash] $ \c ->
       it
@@ -520,13 +533,13 @@ traffic :: Config -> Int -> (Int, Int)
 traffic c n = go (following c [] 0) 0 1
   where
     go m worst k
-      | k > n = (worst, held (drain m))
+      | k > n = (worst, remembered (drain m))
       | otherwise =
           let ks = [k .. min n (k + 4)]
               m1 = foldl' (\s i -> fst (step (Heard Unbroken (Added i (fromIntegral i))) s)) m ks
               m2 = drain m1
               m3 = foldl' (\s i -> fst (step (Heard Unbroken (Removed i (fromIntegral (n + i)))) s)) m2 ks
-           in go m3 (maximum [worst, held m1, held m2]) (k + 5)
+           in go m3 (maximum [worst, remembered m1, remembered m2]) (k + 5)
     drain m = case fetching m of
       Just (r, ids) -> drain (fst (step (Fetched r [(i, Just i) | i <- ids]) m))
       Nothing -> m
