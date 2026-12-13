@@ -159,13 +159,7 @@ let
       # a short folder: the Unix socket of a node's ZeroMQ lies five
       # folders below it, and such a path has at most 107 bytes
       export XDG_CACHE_HOME="$TMPDIR/c"
-      # one test fails here every time, alone too, and passes outside the
-      # sandbox: at a reorganisation of six blocks the store's walk ends
-      # while its database is five blocks behind, and /health fails for a
-      # moment. Skipped here until the store is fixed; haskell-dev runs it
-      if python3 -I ${./run-tests.py} --seed 1 \
-        --skip "/Haskoin.Store.Mempool/A store whose node reorganises deeper than the lag that its check of blocks allows, on Bitcoin Core/" \
-        > log 2>&1; then
+      if python3 -I ${./run-tests.py} --seed 1 > log 2>&1; then
         cp log "$out"
       else
         cat log

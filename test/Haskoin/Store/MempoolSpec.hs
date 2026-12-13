@@ -540,8 +540,22 @@ alone bed = withRamDir $ \dir -> do
 -- health check logs each change of the health ("No longer healthy"), and
 -- the test watches that log, so a failure that lasts a moment is seen,
 -- whatever the load of the machine.
+--
+-- The node moves from its old best block to the new branch in one step,
+-- as a node does that is given a longer branch ('branchAside'). A node
+-- told to forget its blocks and then to find new ones ('reorganise')
+-- climbs back one block at a time, at its own pace, and its pace is not
+-- the store's to keep: in Nix's sandbox, where each write of its wallet
+-- took 20 ms, Bitcoin Core found the first two new blocks, waited 180 ms
+-- for its queue of notifications to drain (it waits when more than ten
+-- are pending), then found the five others within a millisecond. The
+-- store's walk had ended, in step with the node at the second, and the
+-- node was then five blocks ahead of it: a store behind by more than its
+-- lag, which the check is there to say, and no walk. Outside the sandbox
+-- the same happens when the node's folder is on a disk (115 ms a write).
 deeperThanLag :: Bed -> IO ()
 deeperThanLag bed = withRamDir $ \dir -> do
+  switch <- branchAside bed 6
   warned <- newIORef []
   let base = bed.logger
       watching =
@@ -569,7 +583,7 @@ deeperThanLag bed = withRamDir $ \dir -> do
     healthy <- holdsWithin 60 ((== 200) . fst <$> getJSON server "/health")
     unless healthy $ expectationFailure "The store was not healthy before the reorganisation"
     readIORef warned `shouldReturn` []
-    reorganise bed 6 (return ())
+    switch
     converges bed server 120
     timeout 60000000 (atomically (store.nodeHealth.reorganising >>= check . not))
       >>= maybe (expectationFailure "The store did not end its walk") return
@@ -792,6 +806,31 @@ reorganise bed depth between = do
   between
   new <- generateTo bed.node (depth + 1) other
   length new `shouldBe` depth + 1
+
+-- | Make the node (Bitcoin Core: the blocks must hold their coinbases
+-- alone) find a branch that leaves its last so many blocks and is one
+-- block longer, and keep it aside, forgotten, on its old best block:
+-- the action given makes the node remember it, and the node then moves
+-- to its new best block in one step, as it does when a peer gives it a
+-- longer branch, with no best block in between. Run before the store
+-- starts: the node goes down and back up while it finds the branch.
+branchAside :: Bed -> Int -> IO (IO ())
+branchAside bed depth = do
+  old <- bestBlockHash bed.node
+  -- not to the address of the blocks taken back ('reorganiseKeeping')
+  other <- getNewAddress bed.node
+  first <- firstOfLast bed depth
+  void (rpc bed.node "invalidateblock" [String first])
+  new <- generateTo bed.node (depth + 1) other
+  (start, end) <- case (new, reverse new) of
+    (h : _, e : _) | length new == depth + 1 -> return (h, e)
+    _ -> fail ("The node found " <> show (length new) <> " blocks of the branch, not " <> show (depth + 1))
+  void (rpc bed.node "invalidateblock" [String start])
+  void (rpc bed.node "reconsiderblock" [String first])
+  bestBlockHash bed.node `shouldReturn` old
+  return $ do
+    void (rpc bed.node "reconsiderblock" [String start])
+    bestBlockHash bed.node `shouldReturn` end
 
 -- | The hash of the first of the last so many blocks of the node's chain:
 -- the block to forget to take them all back.
