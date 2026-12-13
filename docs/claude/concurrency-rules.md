@@ -42,8 +42,8 @@ makes it right and does not make it happen: one that reads much loses
 every race to those that read little. Only the keeper writes the pool,
 so the move of the tip has no rival. A decision that
 reads much needs a turn of its own. Test a decision at the size and under
-the traffic of a full block: `unceasing` in `Haskoin.Store.MempoolSpec`
-is an example. A test
+the traffic of a full block: the run of unceasing traffic in
+`Haskoin.Store.MirrorSpec` is an example. A test
 that lets the node go quiet before it looks does not see a store that
 cannot keep up. Test it too at the time that it takes on a slow machine,
 with leases of ten seconds as stores have them: a move carried out

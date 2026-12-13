@@ -69,15 +69,13 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   both modes and holds what the README promises; check the services Quadlet
   writes with `QUADLET_UNIT_DIRS=DIR /usr/libexec/podman/quadlet --dryrun
   --user` (both ways are rootless), for Podman 5.7 in the VM of `ci-local`.
-  A run for real: `scripts/pod-test` (5 minutes a mode once the volume
-  `haskoin-nix` holds a build, most of it the store's compile for the
-  upgrade; most of an hour cold; it installs, upgrades and uninstalls), and `--system`
+  A run for real: `scripts/pod-test` (it installs, upgrades and uninstalls), and `--system`
   in `ci-local --vm --job script`, not in CI; Quadlet's traps are in
   docs/containers.md.
 - The NixOS module (`nix/nixos-module.nix`) renders the same units with
   `install --units --system` in a Nix build: a new file that `install` reads
   must join `podFiles` in `flake.nix`, or the module's build fails. Prove it
-  with `scripts/release-tests nixos-pod` (2 minutes once the store is built).
+  with `scripts/release-tests nixos-pod`.
 - The services without a pod (`nix/native.nix`: the units of the NixOS
   module `nix/nixos-native.nix`, `nixosModules.default`, and of the
   package `haskoin-services` that `nix/services` installs elsewhere): prove

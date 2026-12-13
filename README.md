@@ -2138,7 +2138,7 @@ to be read. A healthy store, the keeper of its fleet:
       "ok": true,
       "degraded": false,
       "text": "The database has every block up to the best header, at height 152. The best header is new, within the 4 hours allowed.",
-      "data": {"headers": 152, "blocks": 152, "lag": 0, "max-lag": 100, "age": 0, "max-age": 14400}
+      "data": {"headers": 152, "blocks": 152, "lag": 0, "max-lag": 3, "age": 0, "max-age": 14400}
     },
     {
       "type": "database",
@@ -2234,7 +2234,7 @@ is degraded, and the store answers 200.
       "ok": true,
       "degraded": false,
       "text": "The database has every block up to the best header, at height 150. The best header is new, within the 4 hours allowed.",
-      "data": {"headers": 150, "blocks": 150, "lag": 0, "max-lag": 100, "age": 0, "max-age": 14400}
+      "data": {"headers": 150, "blocks": 150, "lag": 0, "max-lag": 3, "age": 0, "max-age": 14400}
     },
     {
       "type": "database",
@@ -2331,7 +2331,7 @@ below), and the mempool is not synced yet, which passes.
       "ok": false,
       "degraded": false,
       "text": "The best block of the node is not known yet: the store has not heard it from its node since it started. The best header is new, within the 4 hours allowed.",
-      "data": {"headers": null, "blocks": 150, "lag": null, "max-lag": 100, "age": 0, "max-age": 14400}
+      "data": {"headers": null, "blocks": 150, "lag": null, "max-lag": 3, "age": 0, "max-age": 14400}
     },
     {
       "type": "database",
@@ -3121,9 +3121,8 @@ modules, whose groups are shared out between the processes:
   store;
 - `Haskoin.Store.Start`: the start of a store on a node of the user's, a
   node shared by the examples of the same configuration;
-- `Haskoin.Store.Fleet.Decide` and `Haskoin.Store.Fleet.Redis`: the
-  decisions of the pool and of the cache, in the model of Redis and
-  against a Redis;
+- `Haskoin.Store.Fleet.Redis`: the pool and the cache, in the model of
+  Redis and against a Redis;
 - and the others that `slow-specs` of `haskell-dev.toml` lists.
 
 A test that starts a node runs on both nodes only where what it checks is

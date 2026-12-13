@@ -819,7 +819,7 @@ is left out, since the containers stop before the pod. For the same
 reason the network unit of a system install names its bridge with
 `Options=com.docker.network.bridge.name=haskoin-store`, not with
 `InterfaceName=`, which the Quadlet of Podman 5.4.2 refuses ("unsupported
-key"; the VM test of Debian 13 found it, 10 Dec 2026).
+key").
 
 ### Traps
 

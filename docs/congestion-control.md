@@ -249,33 +249,10 @@ percentile, against 940 ms with no limit. The price was a fifth fewer
 long requests that compute. With requests that wait for a disk, the limit
 grew, and answered within 2% of no limit.
 
-The controller against no limit, on a store of the benchmark
-(`haskoin-store-bench`, three alternated pairs). In memory, on four
-capabilities:
-
-| Load | Control on | Control off |
-| --- | --- | --- |
-| Overload, 64 heavy connections: simple p50 / p99 | 18–19 / 53–69 ms | 105–109 / 159–164 ms |
-| Overload: heavy answered | 54/s, plus 42–43 refusals (429) a second | 50–52/s |
-| Closed loop, 16 connections, mixed | 108–111/s | 107–111/s |
-| Moderate, 4 heavy connections: simple p50 / p99 | 4 / 15–16 ms | 4 / 15–16 ms |
-
-Bound by the disk, on two capabilities: a block cache of 1 MB, the
-database dropped from the page cache every 50 ms, and 3,500 reads a second:
-
-| Load | Control on | Control off |
-| --- | --- | --- |
-| Closed loop, 16 connections, mixed | 38–43/s | 40–43/s |
-| Overload: simple p50 / p99 | 30–32 / 144–152 ms | 85–88 / 318–487 ms |
-| Overload: heavy answered | 24–26/s, plus 6–7 refusals a second | 26–27/s |
-
-The heavy load waited `Retry-After` on each 429.
-
-Two rules above matter here: the delay alone does not cut, and CoDel
-waits while the limit may rise. Without them, the disk-bound closed loop
-answered 33–42/s, with the cores at 63%. The limit was under the number
-of clients a third of the time. The line refused about two requests a
-second, and each refusal kept its client away for a second.
+Two rules above matter on a store bound by the disk: the delay alone does
+not cut, and CoDel waits while the limit may rise. Without them the limit
+fell under the number of clients, and the line refused requests that each
+kept its client away for a second.
 
 ## Further reading
 
