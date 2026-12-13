@@ -15,7 +15,9 @@ which networks, whether to start the services. On Debian, Ubuntu and
 Fedora it installs a package of the system, which the package manager
 upgrades from then on. On any other Linux with Nix, Nix builds the three
 as services of the machine. Elsewhere it installs the pod from the
-source of its release. It says what it will do and how much disk the
+source of its release. A fourth way, by hand, builds the store
+with Stack and runs it on the machine beside a node and Valkey that you
+install ([On the host](#on-the-host-ubuntu-2604-or-fedora-45)). It says what it will do and how much disk the
 chain needs, and asks before it changes anything. Run again, it finds
 what it installed and offers to upgrade or remove it.
 
@@ -101,9 +103,11 @@ Valkey or Redis), **store alone** (the node and Redis elsewhere).
 | 2. [On NixOS](#on-nixos) | NixOS | Nix's services, from the flake's module, in the system's configuration (the script prints the lines) | all three, by the module's options |
 | 2. [With Nix](#with-nix) | any other Linux with Nix and systemd | The same services, installed by `nix/services`, which the script runs | all three, by the script's options |
 | 3. [The pod built here](#the-pod-from-a-checkout) | any Linux with Podman 5.4 | The pod, from the source of the release; the script upgrades it | all three, by the script's options |
+| 4. [On the host, with Stack](#on-the-host-ubuntu-2604-or-fedora-45) | Ubuntu 26.04, Fedora 45 | The `haskoin-store` program built from source with Stack, run by systemd beside the node and Valkey that you install; you upgrade it by building again | all three, by your own configuration |
 
-[On the host, with Stack](#on-the-host-ubuntu-2604-or-fedora-45) builds
-the store from source by hand; the script never takes it.
+The fourth way is done by hand: the script never takes it. It is how
+the public servers of haskoin.com run: the store built with Stack and
+installed as one program, with no containers and no Nix.
 
 The pod is the way for almost everyone:
 

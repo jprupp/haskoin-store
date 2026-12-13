@@ -130,9 +130,10 @@ the fleet" and [docs/README.md](docs/README.md) define the rest.
   same on one machine: one Podman pod of Bitcoin Core, Valkey, three
   stores and nginx, all built and configured by Nix, on testnet4 or
   regtest, which `scripts/release-tests fleet-pod` tests.
-- **Three ways to install** ([docs/installing.md](docs/installing.md)): the pod, the default
-  for nearly everyone; or on the host, on Ubuntu 26.04 or Fedora 45, the
-  store built with Stack beside the official releases of both nodes and
+- **Four ways to install** ([docs/installing.md](docs/installing.md)): the pod package,
+  the default for nearly everyone; Nix's services, on NixOS or any Linux
+  with Nix; the pod built from a checkout; or by hand on the host, on
+  Ubuntu 26.04 or Fedora 45, the `haskoin-store` binary built with Stack beside the official releases of both nodes and
   the distribution's Valkey, with a systemd unit for each. The page's
   commands for the host are typed as written in fresh virtual machines of
   both systems by `scripts/release-tests host-vm`. That script is the one
