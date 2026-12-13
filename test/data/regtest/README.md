@@ -74,7 +74,7 @@ is not all zeros. `files.json` holds it as `xor_key`.
     python3 test/data/regtest/generate.py
 
 The command takes `bitcoind` from the `PATH`, or from `--bitcoind FILE`. It
-needs Python 3 and nothing else, and takes a few seconds. It writes this
+needs Python 3 and nothing else. It writes this
 folder again (`--out DIR` for another folder), then checks it. The two nodes
 run in a temporary folder, or in an empty folder that `--workdir DIR` names,
 which is kept. It stops both nodes when it ends, also on an error.

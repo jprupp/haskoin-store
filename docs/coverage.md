@@ -1,13 +1,13 @@
 # What must never happen, and what holds it
 
-For each part of the store that holds a rule of its own, this page says
-what must never happen there, and what holds it: a type
-that cannot hold the bad value, a property that the tests sample, both,
-or neither. It also says how to measure which lines the tests run.
+This page is for a developer who changes a rule of the store and wants to know what keeps it from breaking.
+For each part of the store that holds a rule of its own, it says what must never happen there, and what holds
+it: a type that cannot hold the bad value, a property that the tests sample, both, or neither. It also says
+how to measure which lines the tests run. [testing.md](testing.md) says how to run the tests.
 
 ## In short
 
-- Nothing is proved by a tool. Each statement is held by a **type** (by
+- No tool checks these rules by itself. Each statement is held by a **type** (by
   construction), or stated as a **property** of QuickCheck that the test
   suite samples, or both.
 - Most rules of the fleet are **sampled**, **checked** in small worlds or
@@ -43,7 +43,7 @@ It builds the store with coverage in a work folder of its own,
 counts of its own, adds the counts, and prints the share of each module.
 The report for each line is in `.stack-work-cov/coverage/html`. It runs
 under a memory cap of 8 GB and runs every test against a node, so it is
-slow: a step of a release, not of the daily loop.
+slow: a step of a release, not part of the gate before a push ([testing.md](testing.md)).
 
 ## The map
 
@@ -113,12 +113,6 @@ least one test against the node that it concerns:
 | The user's node found, its network decided by its answers, its files and configuration read | `StartSpec`, "the user's BitcoinCore with its index of coin statistics", "the user's BitcoinCashNode with its index of coin statistics" | both |
 | The bootstrap from each node's files and index of coin statistics | `StartSpec`, "the user's ... with its index of coin statistics", "builds the database of an empty store by the bootstrap" | both |
 
-## Coverage of the tests
-
-`scripts/coverage.sh` gives the share of the expressions of each module
-that the whole test suite runs. It is a Stack run, for releases only: it
-is not part of the gate before a push. No measurement is recorded here.
-
 ## What remains
 
 - **The queue of `Mirror.Run`** is bounded by its type, and no test fills
@@ -126,6 +120,6 @@ is not part of the gate before a push. No measurement is recorded here.
   not built by a test.
 - **The move of the tip** (`advance` of `Haskoin.Store.Fleet.Pool.Decide`)
   is held to the model of the fleet tip in `Haskoin.Store.Fleet.RedisSpec`
-  by random steps against a Valkey: sampled, not proved.
+  by random steps against a Valkey: sampled only.
 - **Sums of fixed width** (`Word64` balances, the merge operators in C)
   are not held free of wrapping around by any type.
