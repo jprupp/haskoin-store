@@ -142,26 +142,6 @@ and a message that says so. It is never cut short, which a client would
 take for the end of the list. A page that fills within the bound is
 answered, however many balances follow it.
 
-**The cost.** The worst page reads 250,000 balances of the `holder`
-column family, as many as the deepest and largest page of a category
-without past holders. The pool's part is the fold of the category, which
-every request of the category reads whole and which the pool keeps once
-it is made ("The shared mempool" below). Neither is measured for this
-endpoint.
-
-How it is known:
-
-- **Tested**: each case of the table above, on a chain of the database
-  with a pool laid over it, and pages of two across the balances of past
-  holders, with the bound at the record that a page needs and one below
-  it ("the holders of a category" in `LogicSpec`). The holders with the
-  pool of a fleet in Valkey, an address whose every token the pool moves
-  away among them (`tokenTest` of `Fleet.CacheSpec`).
-- **Sampled**: the walk against a model of the chain and the pool, with
-  many past holders and pools that move all that an address holds, 1,000
-  random cases, a fifth of them past the bound (`holdersPage` in
-  `LogicSpec`).
-
 ## Database
 
 Four column families hold the tokens. They came with version 24 of the
@@ -203,27 +183,26 @@ a small number:
    the store.
 
 Neither the database nor the API changes: the number keeps its 64 bits.
-A flag or a wider number would change both, for amounts that no real
-category has moved.
 
 Every sum of it stops at the ceiling (`addReceived` of
 `Haskoin.Store.Database.Types`): the import of a block, the bootstrap,
-the pool, and the answer with the pool on top. The merge records of the
-token balances have the format of those of `balance`, and their own merge
-operator in C (`tokenOperator` of `Haskoin.Store.Database.Merge`), which
-adds as the one of `balance` does but for the amount received. RocksDB
-may add merge records in any grouping and order. No record takes from
-the amount received, as a revert reads the value and writes it whole, so
-every number added is zero or more, and then a sum that stops at a
-ceiling is the same in any grouping and order: the smaller of the true
-sum and the ceiling. It is tested by `Haskoin.Store.Database.MergeSpec`
-at the ceiling (2^64 - 1 reached from 2^64 - 2 and 1, passed from
-2^64 - 1 and 1, and 2^63 - 1 twice) and in every order of three writes
-of a key in a database, sampled by its properties, ten random cases
-each, some of them grouped at random, and tested with the whole supply
-received three times
-through the import, the bootstrap and the pool (`LogicSpec`,
-`Bootstrap.EqualSpec`).
+the pool, and the answer with the pool on top. Why the result does not
+depend on the order of the merges:
+
+1. The merge records of the token balances have the format of those of
+   `balance`, and their own merge operator in C (`tokenOperator` of
+   `Haskoin.Store.Database.Merge`), which adds as the one of `balance`
+   does but for the amount received.
+2. RocksDB may add merge records in any grouping and order.
+3. No record takes from the amount received: a revert reads the value and
+   writes it whole. So every number added is zero or more.
+4. A sum that stops at a ceiling, of numbers that are zero or more, is the
+   same in any grouping and order: the smaller of the true sum and the
+   ceiling.
+
+`Haskoin.Store.Database.MergeSpec` checks it at the ceiling and in every
+order of writes; `LogicSpec` and `Bootstrap.EqualSpec` check the whole
+supply received three times ([coverage.md](coverage.md)).
 
 ## The shared mempool
 
@@ -245,15 +224,11 @@ the category. The store sends the tokens of every output that a
 transaction makes or uses up, with the transaction's other entries. So
 nothing in Redis ever reads a prefix.
 
-On the bench of the pool (`haskoin-store-bench pool-reads`, README), a
-category moved by 5,000 transactions of the pool among 500 holders has
-its summary and its holders folded in 18 to 21 ms each: every posting of
-the category is read and folded, as for an address with as many
-transactions in the pool. A fold is made once for each change of the
-category in the pool and kept, and the other requests read it in 0.06 ms
-([fleet-mempool.md](fleet-mempool.md), "Folds kept for each change"); the
-token balances of a busy address are kept the same way. Its newest 100
-transactions take 0.3 ms, and the tokens of one of its holders 0.12 ms.
+A fold is made once for each change of the category in the pool and kept,
+and the other requests read it ([fleet-mempool.md](fleet-mempool.md),
+"Folds kept for each change"); the token balances of a busy address are
+kept the same way. The bench `haskoin-store-bench pool-reads` gives the
+timings.
 
 ### Free and spent, not paid and spent
 
@@ -292,25 +267,7 @@ script adds an amount.
 | Holders of a category | the chain's and the pool's together, in the order of their addresses, those whose token balance holds something |
 | Transactions, unspent outputs | the pool's first, as an address's do |
 
-## Where it stands
-
-The types and the client are in haskoin-core:
-
-- **The JSON and the types**: the `token` field, `TokenBalance` and the
-  requests of the new endpoints, in `Haskoin.Store.Data` and
-  `Haskoin.Store.WebClient`.
-- **The database**: the four column families. The import of a
-  block writes them and a revert takes them out
-  (`Haskoin.Store.Logic`). The four endpoints read them.
-- **The shared mempool**: the token entries of the pool, their reads,
-  and the endpoints with the pool on top. Two tests cover it. The test
-  of the pool holds the sums made from its postings to sums worked out
-  again from its transactions, over random histories (`RedisSpec`). An
-  integration test on a regtest chain of Bitcoin Cash Node asks the four
-  endpoints through the client of haskoin-core, with the
-  transactions in the mempool and then confirmed.
-
-## Not done
+## What it does not do
 
 - **Token metadata** (BCMR names, symbols, decimals and icons). It lives
   off the chain, and a client can fetch it by category.
