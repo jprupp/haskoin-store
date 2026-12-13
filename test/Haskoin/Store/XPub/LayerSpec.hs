@@ -48,6 +48,21 @@ spec = do
               | as == map (.address) (l.external <> l.change) = Identity (sums w as)
               | otherwise = error "the pool was asked about other addresses"
          in length (runIdentity (layered asked (Identity . both w) l (rest 0 l.external) (rest 1 l.change))) >= 0
+  describe "the chain layer of an xpub at a later block, from that of an earlier one" $ do
+    it "is the layer that a scan of the chain at the later block gives" $
+      property $ \w extra ->
+        let l = layerAt w
+            touched = HashSet.union (later w) (members extra [])
+         in layerOf (B.replicate 32 2) w.igap w.gap (runIdentity (advanced (`HashSet.member` touched) (Identity . inChain (withBlocks w)) l (rest 0 l.external) (rest 1 l.change)))
+              === Just (layerOn (B.replicate 32 2) (withBlocks w))
+    it "reads only the addresses that the blocks touched and those that the old layer has not" $
+      property $ \w ->
+        let l = layerAt w
+            known = HashSet.fromList (map (.address) (l.external <> l.change))
+            checked as
+              | any (\a -> HashSet.member a known && not (HashSet.member a (later w))) as = error "an address that no block touched was read again"
+              | otherwise = Identity (inChain (withBlocks w) as)
+         in length (runIdentity (advanced (`HashSet.member` later w) checked l (rest 0 l.external) (rest 1 l.change))) >= 0
   describe "an entry of the cache of xpubs" $ do
     it "reads back as the layer that was written" $
       property $
@@ -74,65 +89,85 @@ spec = do
       it "gives back the entry that was put, and none for a key never put" $ \(conn, fresh) -> do
         keys <- fresh
         let l = ofSize 7
-        layerPut conn keys.prefix 10 "a" l `shouldReturn` True
-        (fmap decodeLayer <$> layerGet conn keys.prefix "a") `shouldReturn` Just (Right l)
-        layerGet conn keys.prefix "b" `shouldReturn` Nothing
-      it "replaces the entry of a key with a later one, when full too" $ \(conn, fresh) -> do
+        put conn keys.prefix 10 "a" l `shouldReturn` True
+        (fmap decodeLayer <$> got conn keys.prefix "a") `shouldReturn` Just (Right l)
+        got conn keys.prefix "b" `shouldReturn` Nothing
+      it "never writes the layer of a block again" $ \(conn, fresh) -> do
         keys <- fresh
-        layerPut conn keys.prefix 1 "a" (ofSize 7) `shouldReturn` True
-        layerPut conn keys.prefix 1 "a" (ofSize 3) `shouldReturn` True
-        (fmap decodeLayer <$> layerGet conn keys.prefix "a") `shouldReturn` Just (Right (ofSize 3))
+        put conn keys.prefix 1 "a" (ofSize 7) `shouldReturn` True
+        -- what is offered for a block whose layer is there is not taken
+        put conn keys.prefix 1 "a" (ofSize 3) `shouldReturn` True
+        (fmap decodeLayer <$> got conn keys.prefix "a") `shouldReturn` Just (Right (ofSize 7))
+      it "keeps the layers of the last blocks written of a key, each under its block" $ \(conn, fresh) -> do
+        keys <- fresh
+        let at n = sized (B.replicate 32 n) (fromIntegral n)
+            blocks = [1 .. fromIntegral layersKept + 1]
+            written n = Written {height = 100 + fromIntegral n, block = B.replicate 32 n}
+        forM_ blocks $ \n -> layerPut conn keys.prefix 1 "a" (100 + fromIntegral n) (at n) `shouldReturn` True
+        -- the first one written went, and the others are as they were put
+        layerGet conn keys.prefix "a" (B.replicate 32 1) `shouldReturn` (Nothing, map written (drop 1 blocks))
+        forM_ (drop 1 blocks) $ \n -> do
+          (fmap decodeLayer . fst <$> layerGet conn keys.prefix "a" (B.replicate 32 n)) `shouldReturn` Just (Right (at n))
+          (fmap decodeLayer <$> layerFetch conn keys.prefix "a" (B.replicate 32 n)) `shouldReturn` Just (Right (at n))
+        -- they are one key of the cache, and go together
         kept conn keys.prefix `shouldReturn` ["a"]
+        layerDrop conn keys.prefix "a" `shouldReturn` True
+        forM_ blocks $ \n -> layerFetch conn keys.prefix "a" (B.replicate 32 n) `shouldReturn` Nothing
+        layerGet conn keys.prefix "a" (B.replicate 32 2) `shouldReturn` (Nothing, [])
+        kept conn keys.prefix `shouldReturn` []
       it "when full, refuses a smaller entry and takes one as large or larger" $ \(conn, fresh) -> do
         keys <- fresh
-        forM_ ["a", "b", "c"] $ \k -> layerPut conn keys.prefix 3 k (ofSize 5) `shouldReturn` True
+        forM_ ["a", "b", "c"] $ \k -> put conn keys.prefix 3 k (ofSize 5) `shouldReturn` True
         -- smaller than all that is there
-        layerPut conn keys.prefix 3 "d" (ofSize 2) `shouldReturn` False
-        layerGet conn keys.prefix "d" `shouldReturn` Nothing
+        put conn keys.prefix 3 "d" (ofSize 2) `shouldReturn` False
+        got conn keys.prefix "d" `shouldReturn` Nothing
         kept conn keys.prefix `shouldReturn` ["a", "b", "c"]
         -- as large: the newcomer is the fresher one
-        layerPut conn keys.prefix 3 "e" (ofSize 5) `shouldReturn` True
+        put conn keys.prefix 3 "e" (ofSize 5) `shouldReturn` True
         kept conn keys.prefix `shouldReturn` ["b", "c", "e"]
-        layerGet conn keys.prefix "a" `shouldReturn` Nothing
+        got conn keys.prefix "a" `shouldReturn` Nothing
         -- larger
-        layerPut conn keys.prefix 3 "f" (ofSize 9) `shouldReturn` True
+        put conn keys.prefix 3 "f" (ofSize 9) `shouldReturn` True
         kept conn keys.prefix `shouldReturn` ["c", "e", "f"]
       it "pushes out an entry that is not used before one of its size that is" $ \(conn, fresh) -> do
         keys <- fresh
-        forM_ ["a", "b", "c"] $ \k -> layerPut conn keys.prefix 3 k (ofSize 5) `shouldReturn` True
+        forM_ ["a", "b", "c"] $ \k -> put conn keys.prefix 3 k (ofSize 5) `shouldReturn` True
         -- "d" pushes "a" out, and the level rises to what "a" ranked
-        layerPut conn keys.prefix 3 "d" (ofSize 5) `shouldReturn` True
+        put conn keys.prefix 3 "d" (ofSize 5) `shouldReturn` True
         kept conn keys.prefix `shouldReturn` ["b", "c", "d"]
         -- "b" is read, "c" is not: the next one pushes "c" out
-        (isJust <$> layerGet conn keys.prefix "b") `shouldReturn` True
-        layerPut conn keys.prefix 3 "e" (ofSize 5) `shouldReturn` True
+        (isJust <$> got conn keys.prefix "b") `shouldReturn` True
+        put conn keys.prefix 3 "e" (ofSize 5) `shouldReturn` True
         kept conn keys.prefix `shouldReturn` ["b", "d", "e"]
       it "takes a smaller entry once the larger ones there have gone unused" $ \(conn, fresh) -> do
         keys <- fresh
-        forM_ ["a", "b"] $ \k -> layerPut conn keys.prefix 2 k (ofSize 6) `shouldReturn` True
-        layerPut conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` False
+        forM_ ["a", "b"] $ \k -> put conn keys.prefix 2 k (ofSize 6) `shouldReturn` True
+        put conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` False
         -- "c" pushes "a" out and the level rises: "b", unused since, now
         -- ranks below a new small entry
-        layerPut conn keys.prefix 2 "c" (ofSize 6) `shouldReturn` True
-        layerPut conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` True
+        put conn keys.prefix 2 "c" (ofSize 6) `shouldReturn` True
+        put conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` True
         kept conn keys.prefix `shouldReturn` ["c", "s"]
       it "forgets an entry that is dropped, and its place is free" $ \(conn, fresh) -> do
         keys <- fresh
-        forM_ ["a", "b"] $ \k -> layerPut conn keys.prefix 2 k (ofSize 5) `shouldReturn` True
+        forM_ ["a", "b"] $ \k -> put conn keys.prefix 2 k (ofSize 5) `shouldReturn` True
         layerDrop conn keys.prefix "a" `shouldReturn` True
         layerDrop conn keys.prefix "a" `shouldReturn` False
-        layerGet conn keys.prefix "a" `shouldReturn` Nothing
+        got conn keys.prefix "a" `shouldReturn` Nothing
         -- a smaller one fits where "a" was, with nothing pushed out
-        layerPut conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` True
+        put conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` True
         kept conn keys.prefix `shouldReturn` ["b", "s"]
       it "keeps nothing when it may keep none" $ \(conn, fresh) -> do
         keys <- fresh
-        layerPut conn keys.prefix 0 "a" (ofSize 5) `shouldReturn` False
-        layerGet conn keys.prefix "a" `shouldReturn` Nothing
+        put conn keys.prefix 0 "a" (ofSize 5) `shouldReturn` False
+        got conn keys.prefix "a" `shouldReturn` Nothing
   where
     block = B.replicate 32 7
-    ofSize n = Layer {block, initGap = 20, gap = 20, external = [zeroBalance (fakeAddr 0 i) | i <- [0 .. n - 1]], change = []}
-    kept conn prefix = sort . either (error . show) id <$> Redis.runRedis conn (Redis.zrange (prefix <> "xbi") 0 (-1))
+    ofSize = sized block
+    sized b n = Layer {block = b, initGap = 20, gap = 20, external = [zeroBalance (fakeAddr 0 i) | i <- [0 .. n - 1]], change = []}
+    kept conn prefix = sort . either (error . show) id <$> Redis.runRedis conn (Redis.zrange (prefix <> "xli") 0 (-1))
+    put conn prefix most k = layerPut conn prefix most k 100
+    got conn prefix k = fst <$> layerGet conn prefix k block
 
 -- | A wallet: its gaps, the indices that the chain uses in its external and
 -- change addresses, and those that the pool pays.
@@ -167,6 +202,15 @@ rest m known = drop (length known) (chain m)
 members :: [Int] -> [Int] -> HashSet.HashSet Address
 members ext chg = HashSet.fromList ([fakeAddr 0 (fromIntegral n) | n <- ext] <> [fakeAddr 1 (fromIntegral n) | n <- chg])
 
+-- | The addresses that later blocks pay: those of the indices of the pool,
+-- taken as blocks here.
+later :: Wallet -> HashSet.HashSet Address
+later w = members w.poolExt w.poolChg
+
+-- | A wallet once those blocks are in its chain.
+withBlocks :: Wallet -> Wallet
+withBlocks w = w {ext = w.ext <> w.poolExt, chg = w.chg <> w.poolChg}
+
 -- | The balances of the chain: a used address has one transaction.
 inChain :: Wallet -> [Address] -> [Balance]
 inChain w = map f
@@ -191,7 +235,11 @@ both w as = zipWith (\c -> maybe c (applySummary c)) (inChain w as) (sums w as)
 
 -- | The chain layer of a wallet: what a scan of the chain alone finds.
 layerAt :: Wallet -> Layer
-layerAt w =
-  case layerOf (B.replicate 32 1) w.igap w.gap (runIdentity (scanXPubBals (Identity . inChain w) w.igap w.gap (chain 0) (chain 1))) of
+layerAt = layerOn (B.replicate 32 1)
+
+-- | The chain layer of a wallet at a block.
+layerOn :: B.ByteString -> Wallet -> Layer
+layerOn b w =
+  case layerOf b w.igap w.gap (runIdentity (scanXPubBals (Identity . inChain w) w.igap w.gap (chain 0) (chain 1))) of
     Just l -> l
     Nothing -> error "a scan that makes no layer"

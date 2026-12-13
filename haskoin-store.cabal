@@ -94,6 +94,7 @@ library
       Haskoin.Store.Web.Publish
       Haskoin.Store.Web.Router
       Haskoin.Store.XPub.Layer
+      Haskoin.Store.XPub.Steps
   other-modules:
       Paths_haskoin_store
   autogen-modules:

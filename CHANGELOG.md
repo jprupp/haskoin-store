@@ -4,7 +4,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html)
 
-## [Unreleased]
+## [2.2.3] - Unreleased
+
+### Changed
+- **The cache entry of an xpub belongs to one block and is never
+  changed.** Redis keeps, for each xpub, the balances of its derived
+  addresses at one block: one entry for each of the last two blocks,
+  written once under the name of its block. A request that finds no entry
+  of its block makes it: after a new block, from the entry of the block
+  before, reading again only the addresses that the block touched, where
+  2.2.2 read the balances of every address again. The new metric
+  `fleet.cache.advanced` counts these. `--redis-max-xpubs` now counts
+  xpubs, each with its entries of the last two blocks
+  ([docs/xpub-indexing.md](docs/xpub-indexing.md)). Nothing in RocksDB
+  changed.
+
+### What operators do
+- **The keys of the cache changed.** They are `hs4:<network>:xl:*`, `xli`,
+  `xlc` and `xll`, where 2.2.2 used `xb:*`, `xbi`, `xbc` and `xbl`. Stores
+  of 2.2.2 and 2.2.3 share the rest of the fleet (tip, pool) on one Redis
+  and can be upgraded one after another; while both run, each keeps its own
+  cache, so the cache may take up to twice its usual memory.
+- **Delete the old keys afterwards.** Once no store of 2.2.2 runs, nothing
+  reads them:
+  `redis-cli eval "local c='0' local n=0 repeat local r=redis.call('SCAN',c,'MATCH',ARGV[1],'COUNT',1000) c=r[1] for _,k in ipairs(r[2]) do redis.call('UNLINK',k) n=n+1 end until c=='0' for _,k in ipairs({'xbi','xbc','xbl'}) do n=n+redis.call('UNLINK',ARGV[2]..k) end return n" 0 'hs4:btc:xb:*' 'hs4:btc:'`,
+  with the network of the fleet in place of `btc` in both places. It
+  prints the number of keys deleted. Until then they only take memory.
+- **Check your dashboards** for the new counter `fleet.cache.advanced`.
+
 
 ## [2.2.2] - 2026-12-12
 

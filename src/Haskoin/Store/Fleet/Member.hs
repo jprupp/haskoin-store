@@ -123,6 +123,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.Either (lefts, rights)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict qualified as HashMap
+import Data.HashSet qualified as HashSet
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub)
@@ -186,7 +187,8 @@ import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Outage (Outage, attempt, newOutage)
-import Haskoin.Store.XPub.Layer (Layer (..), decodeLayer, layerDrop, layerGet, layerId, layerOf, layerPut, layered)
+import Haskoin.Store.XPub.Layer (Layer (..), Written (..), advanced, decodeLayer, layerDrop, layerFetch, layerGet, layerId, layerOf, layerPut, layered)
+import Haskoin.Store.XPub.Steps (Base (..), Steps, baseOf, newSteps, stepsKept)
 import Haskoin.Transaction.Judge (judgeRelayed)
 import System.Metrics.StatsD
   ( StatCounter,
@@ -231,10 +233,13 @@ data CacheMetrics = CacheMetrics
   { -- | requests about a key whose balances the cache gave
     -- (@fleet.cache.hits@)
     hits :: !StatCounter,
-    -- | requests about a key that the database answered: the cache did
-    -- not have the key, had it with other addresses, or was not at the
-    -- fleet tip (@fleet.cache.misses@)
-    misses :: !StatCounter
+    -- | requests about a key whose balances at their block the cache did
+    -- not have (@fleet.cache.misses@)
+    misses :: !StatCounter,
+    -- | those of them that were made from the balances at an earlier
+    -- block, reading only the addresses that the blocks since touched
+    -- (@fleet.cache.advanced@)
+    advanced :: !StatCounter
   }
 
 -- | Register the metrics of the cache.
@@ -242,6 +247,7 @@ newCacheMetrics :: Stats -> IO CacheMetrics
 newCacheMetrics s = do
   hits <- c "hits"
   misses <- c "misses"
+  advanced <- c "advanced"
   return CacheMetrics {..}
   where
     c x = newStatCounter s ("fleet.cache." <> x) 10
@@ -290,6 +296,9 @@ data Member = Member
     -- | how many moves of the tip in a row this store tried and did not
     -- make: what it warns of ('moveTip')
     refused :: !(TVar Int),
+    -- | what each recent block did to addresses, for the cache of extended
+    -- public keys ("Haskoin.Store.XPub.Steps")
+    steps :: !Steps,
     -- | the last tip that Redis was seen to have, and when, by the clock of
     -- 'getMonotonicTimeNSec': a request that read nothing of the pool
     -- takes it for the tip for 'seenFor', instead of asking Redis
@@ -322,6 +331,7 @@ newMember config redis db = do
   refills <- newTVarIO 0
   refused <- newTVarIO 0
   seen <- newIORef ("", 0)
+  steps <- newSteps stepsKept
   return Member {keys = fleetKeys config.prefix 32, ..}
 
 -- | Take a view of the database for its best block. The block store calls
@@ -1307,44 +1317,76 @@ fleetQuery m tip r pool = do
 -- | Take an extended public key out of the cache, if it is there: whether
 -- it was.
 forgetXPub :: Member -> XPubSpec -> IO Bool
-forgetXPub m x = layerDrop m.redis m.keys.prefix (layerId x)
+forgetXPub m x = layerDrop m.redis m.keys.prefix (layerId m.db.initGap m.db.maxGap x)
 
 -- | The balances of the addresses of an xpub at the tip that a request
--- answers from: its chain layer ("Haskoin.Store.XPub.Layer") with the
--- pool on top.
+-- answers from: its chain layer at the block of the tip
+-- ("Haskoin.Store.XPub.Layer") with the pool on top.
 --
--- The layer comes from the cache if it has that of this block and these
--- gaps. If not, this store makes it, from the addresses of the layer that
--- is there (one of another block), or deriving them, and offers it to the
--- cache. A key whose layer cannot be an entry ('layerOf') is scanned in
--- the database with the pool, and not cached.
+-- The layer comes from the cache if it has that of this block. If not,
+-- this store makes it and offers it to the cache: from the layer of an
+-- earlier block of the chain, if the cache has one near enough, reading
+-- only the addresses that the blocks since touched ('baseOf',
+-- 'Haskoin.Store.XPub.Layer.advanced'); or else reading every address,
+-- those of another layer of the key if there is one, and derived if not.
+-- A key whose layer cannot be one ('layerOf') is scanned in the database
+-- with the pool, and not cached.
+--
+-- Nothing here is changed in place. The layer of a block is a function of
+-- the key, the gaps and the block, whoever makes it and whichever way, and
+-- the cache writes it once. The view of the database is the one at the
+-- block of the tip, and says which blocks are before it.
 xpubBalances :: Member -> ByteString -> DatabaseReader -> PoolReads -> XPubSpec -> IO [XPubBal]
 xpubBalances m tip r pool x = do
-  entry <- layerGet m.redis m.keys.prefix name
-  case entry >>= either (const Nothing) Just . decodeLayer of
-    Just l
-      | l.block == tip,
-        l.initGap == r.initGap,
-        l.gap == r.maxGap -> do
-          tally m (.hits) 1
-          over l
-    other -> do
+  (entry, written) <- layerGet m.redis m.keys.prefix name tip
+  case entry >>= layerIn of
+    Just l -> do
+      tally m (.hits) 1
+      over l
+    Nothing -> do
       tally m (.misses) 1
-      (ext, chg) <- case other of
-        Just l -> return (after 0 l.external, after 1 l.change)
+      block <- tipBlock
+      base <-
+        baseOf m.steps r (headerHash block.header) block.height written >>= \case
+          Nothing -> return Nothing
+          Just b -> fmap (,b.touched) . (>>= layerIn) <$> layerFetch m.redis m.keys.prefix name b.block
+      chain <- case base of
+        Just (old, touched) -> do
+          tally m (.advanced) 1
+          advanced (`HashSet.member` touched) (Q.getBalances r) old (from 0 old.external) (from 1 old.change)
         Nothing -> do
-          Derived ext chg <- derivedAddrs r x
-          return (ext, chg)
-      chain <- scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg
+          -- the addresses of a layer of the key, if there is one: the
+          -- last one written
+          other <- case reverse written of
+            w : _ -> (>>= layerIn) <$> layerFetch m.redis m.keys.prefix name w.block
+            [] -> return Nothing
+          (ext, chg) <- case other of
+            Just l -> return (after 0 l.external, after 1 l.change)
+            Nothing -> do
+              Derived ext chg <- derivedAddrs r x
+              return (ext, chg)
+          scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg
       case layerOf tip r.initGap r.maxGap chain of
         Just l -> do
-          void (layerPut m.redis m.keys.prefix m.config.cacheMax name l)
+          void (layerPut m.redis m.keys.prefix m.config.cacheMax name block.height l)
           over l
-        Nothing -> scanXPubBals plain.getBalances r.initGap r.maxGap ext chg
+        Nothing -> do
+          Derived ext chg <- derivedAddrs r x
+          scanXPubBals plain.getBalances r.initGap r.maxGap ext chg
   where
-    name = layerId x
+    name = layerId r.initGap r.maxGap x
     plain = pooledRead r pool
+    -- an entry that does not read, as one that a later version of the
+    -- store wrote, is as none
+    layerIn = either (const Nothing) Just . decodeLayer
     over l = layered pool.summaries plain.getBalances l (from 0 l.external) (from 1 l.change)
+    -- the block that the request answers from, in its view of the database
+    tipBlock = case decode tip of
+      Left e -> fail ("A tip that is not a hash: " <> e)
+      Right hash ->
+        Q.getBlock r hash >>= \case
+          Just b -> return b
+          Nothing -> fail ("A tip that the database does not have: " <> show (hash :: BlockHash))
     -- the addresses of a chain: those that a layer has, which need no
     -- deriving, and the rest
     after c known = zip [0 ..] (map (.address) known) <> from c known

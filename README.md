@@ -305,11 +305,13 @@ no refusal for the wallet's sake.
 
 - **The cache keeps the balances of the wallet's addresses** at one block,
   in Redis. The mempool is laid over them for each request, and the
-  transactions and unspent outputs are read from the database. A missing
-  or stale entry is made on the spot by the store that got the request,
-  and offered to the cache.
-- **The cache keeps at most `--redis-max-xpubs` entries** (10,000 by
-  default; with 0 it keeps none). It prefers the larger and the more
+  transactions and unspent outputs are read from the database. An entry
+  is of one block and never changes. A missing entry is made on the spot
+  by the store that got the request, from the entry of the block before
+  when it can, and offered to the cache.
+- **The cache keeps at most `--redis-max-xpubs` xpubs** (10,000 by
+  default; with 0 it keeps none), each with its entries of the last two
+  blocks. It prefers the larger and the more
   recently used. There is no limit in bytes. `nocache` is accepted and
   ignored: an answer is always exact.
 
@@ -389,7 +391,7 @@ them out when convenient.
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--redis-url` | `REDIS_URL` | `redis://localhost:6379` | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `unix:PATH` for a Redis on a Unix socket |
-| `--redis-max-xpubs` | `REDIS_MAX_XPUBS` | `10000` | Most entries that the xpub cache keeps, 0 or more; with 0 it keeps none. A full cache drops the entry of the lowest priority (its number of addresses plus a level that rises as entries are dropped), so the larger and the more recently used stay |
+| `--redis-max-xpubs` | `REDIS_MAX_XPUBS` | `10000` | Most xpubs that the xpub cache keeps, 0 or more; with 0 it keeps none. A full cache drops the xpub of the lowest priority (its number of addresses plus a level that rises as xpubs are dropped), so the larger and the more recently used stay |
 
 Redis is how stores agree, and every store is a member of a fleet, even a
 fleet of one. Every key starts with `hs4:<network>:`.
@@ -1121,10 +1123,12 @@ wallet derives, so a request names it with `derive`.
 
 The fleet keeps a cache of xpubs in Redis (`Haskoin.Store.XPub.Layer`).
 An entry holds the balances in the chain of the addresses of an xpub at
-one block, and never changes; what the pool has for them is laid over it
-at each read. A request that finds no entry of the block it answers from
-makes one and offers it to the cache, so an answer is always exact, and
-every store answers at once. [docs/xpub-indexing.md](docs/xpub-indexing.md)
+one block. It is written once, under the name of its block, and never
+changes; what the pool has for them is laid over it at each read. A
+request that finds no entry of the block it answers from makes one, from
+the entry of the block before and the addresses that the new block
+touched when it can, and offers it to the cache. So an answer is always
+exact, and every store answers at once. [docs/xpub-indexing.md](docs/xpub-indexing.md)
 has the design.
 
 ### Where the code is
@@ -1146,6 +1150,7 @@ has the design.
 | `Haskoin.Store.Database.Migrate` | The migrations from versions 20, 21 and 22 |
 | `Haskoin.Store.Database.Stalls` | The default number of RocksDB background jobs, and the watch on write stalls |
 | `Haskoin.Store.XPub.Layer` | The cache of xpubs: the balances of the addresses of a key at one block, kept in Redis |
+| `Haskoin.Store.XPub.Steps` | What each block touched: the addresses whose balances a block changed, remembered for the last blocks, and the search for an earlier block whose cache entry a new one can be made from |
 | `Haskoin.Store.Fleet.Member` | A fleet: its tip, its pool, and the answers of a member, the cache's balances with the pool laid over them |
 | `Haskoin.Store.Fleet`, `Haskoin.Store.Fleet.Pool` | The rules of the fleet tip and of the pool, as pure decisions |
 | `Haskoin.Store.Fleet.Redis` | Those rules carried out in Redis, each change in one step |
@@ -1394,6 +1399,7 @@ The metrics of the fleet's cache:
 | `ingest.held` | gauge | Transactions held: being offered, or waiting for one that they spend from |
 | `fleet.cache.hits` | counter | Requests about an xpub whose balances the cache gave |
 | `fleet.cache.misses` | counter | Requests about an xpub that the cache did not have for the fleet tip and the gaps, which the store made on the spot |
+| `fleet.cache.advanced` | counter | Of those, the ones that the store made from the entry of an earlier block and what the blocks between touched, without a full scan |
 
 - **Misses include entries of an earlier block**, and entries made for
   other gaps. Each new block makes every entry stale, so the first request

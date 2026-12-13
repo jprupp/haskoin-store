@@ -15,8 +15,12 @@ is slow for a large wallet, and a cache saves most of it.
   addresses at one block. Nothing else about the xpub is kept.
 - **The pool goes on top for each request.** The transactions and the unspent
   outputs are read from the database.
-- **A missing or stale entry is made on the spot** by the store that got the
-  request, and offered to the cache.
+- **An entry belongs to one block and never changes.** A new block has new
+  entries of its own; nothing in the cache is updated in place.
+- **A missing entry is made on the spot** by the store that got the
+  request, and offered to the cache. After a new block it is made from the
+  entry of the block before: only the addresses that the block touched are
+  read again.
 
 ## Words used here
 
@@ -27,22 +31,34 @@ cache) are in [README.md](README.md).
 | --- | --- |
 | **branch** | One of the two rows of addresses of an xpub: receiving (0) and change (1). The code says chain. |
 | **gap**, **scan** | The run of unused addresses that ends a branch, and reading a branch in order up to it. |
-| **the chain layer**, **entry** | The balances, as they are in the chain at one block, of the addresses that a scan reads. The entry of an xpub in the cache is its chain layer, kept as one string. |
+| **the chain layer**, **entry** | The balances, as they are in the chain at one block, of the addresses that a scan reads. An entry of the cache is the chain layer of one xpub at one block, kept as one field of a Redis hash. |
+| **touched** | An address is touched by a block when a transaction of the block pays it or spends a coin of it. Only those addresses have another balance after the block. |
 | **priority** | The number by which the cache ranks its entries. The lowest goes first when the cache is full. |
 | **level** | A number that the cache keeps, which rises as entries are dropped. It is what makes an entry that nobody asks for fall behind. |
 
 ## What is kept
 
 An entry is a function of the key, the gaps and one block, and of nothing
-else. So it never changes: a new block has new entries, and nothing in
-Redis is updated when a block or a transaction of the pool comes.
+else. So it never changes. It is written once, under the name of its
+block, and is never written again: a request that answers from a block
+reads the entry of that block, and no later block or transaction of the
+pool can change what it reads. This is the same rule as for the database
+and the pool: a request sees one state, which stays as it is.
 
 Each entry holds the hash of its block, the two gaps, and, for each branch,
 the addresses that a scan read, in order, each with its balance in the
-chain. It is one string under `<prefix>xb:ID`, where `ID` is a hash of the
-key and the kind of its addresses. Three more keys rank the entries: `xbi`
-(a sorted set of the entries by priority), `xbc` (the number of addresses
-of each) and `xbl` (the level).
+chain.
+
+The entries of one xpub are the fields of one Redis hash, `<prefix>xl:ID`,
+where `ID` is a hash of the key, the kind of its addresses and the gaps.
+The field named by a block's hash holds the entry of that block. One more
+field, `o`, lists the blocks that have an entry, in the order they were
+written, each with its height. The cache keeps the entries of the last two
+blocks written for each xpub and drops the older ones: two, so that a
+request that still answers from the block before the tip finds its entry.
+
+Three more keys rank the xpubs: `xli` (a sorted set of the xpubs by
+priority), `xlc` (the number of addresses of each) and `xll` (the level).
 
 The code is `Haskoin.Store.XPub.Layer`; one Redis script (`XPub/lua/layer.lua`)
 changes the keys in one step.
@@ -52,23 +68,36 @@ changes the keys in one step.
 ```mermaid
 flowchart TD
   req(["request about an xpub"]) --> get["read its entry in Redis"]
-  get --> ok{"entry of the block that this request answers from, with these gaps?"}
+  get --> ok{"is there an entry of the block that this request answers from?"}
   ok -- "yes: a hit" --> over
-  ok -- "no: a miss" --> scan["scan the key in the database at that block<br/>(from the addresses of an old entry, if there is one)"]
-  scan --> put["offer the new entry to the cache"]
+  ok -- "no: a miss" --> base{"is there an entry of a block shortly before it, on the same chain?"}
+  base -- "yes" --> delta["take that entry and read again only<br/>the addresses that the blocks between touched"]
+  base -- "no" --> scan["scan the key in the database at that block<br/>(from the addresses of another entry, if there is one)"]
+  delta --> put["offer the new entry to the cache"]
+  scan --> put
   put --> over["lay the pool over the balances"]
   over --> rest["transactions and unspent outputs: read from the database"]
   rest --> answer(["one answer, of one block"])
 ```
 
-1. The store reads the entry of the xpub. It is good if it is for the block
-   that the request answers from (the fleet tip) and for the gaps that the
-   store runs with.
-2. If it is not there, or not good, the store makes it. An old entry still
-   has the addresses of the key, which are the dear part (deriving an address
-   costs about ten times what reading its balance does), so the store
-   derives nothing and reads the balances again. With no entry at all it
-   derives the addresses.
+1. The store reads the entry of the xpub for the block that the request
+   answers from (the fleet tip), and the list of blocks that have one.
+2. If there is none, the store makes it.
+   - **From the entry of an earlier block**, when one of the listed blocks
+     is before the request's block on the same chain, at most 16 blocks
+     back. The store knows which addresses each block touched: it reads
+     the block once and remembers the answer for the last 16 blocks. It
+     takes the old entry, reads from the database only the balances of
+     the addresses that the blocks between touched, and scans again. If
+     a payment used an address in the gap, the scan goes on past the old
+     entry and reads the new addresses. The result is the entry that a
+     full scan makes, byte for byte.
+   - **By a full scan**, otherwise: after a restart of the chain of blocks
+     (a reorganisation), after a long silence, or the first time. An
+     entry of another block still has the addresses of the key, which are
+     the dear part (deriving an address costs about ten times what reading
+     its balance does), so the store derives nothing and reads the
+     balances. With no entry at all it derives the addresses.
 3. The store offers the new entry to the cache, which may keep it or not
    ("What the cache keeps"). The answer does not wait for that decision
    and does not depend on it.
@@ -82,10 +111,12 @@ flowchart TD
 5. The transactions and the unspent outputs of the xpub are read from the
    database, with the pool on top, at the used addresses of its balances.
 
-Each new block makes every entry stale, since an entry is of one block. The
-first request for a key after a block reads its balances again, and the
-entry is replaced. So a wallet that is asked for often is made again once a
-block, not once a request.
+Each new block needs a new entry, since an entry is of one block. The
+first request for a key after a block makes it from the entry of the
+block before, which costs one read of the old entry, a few reads of the
+database and one write. So a wallet that is asked for often is brought
+forward once a block, not once a request, and its balances are not read
+again in full.
 
 A key whose entry cannot be written (an index with no address, which no
 known key has) is scanned each time and not cached.
@@ -97,9 +128,10 @@ xpub's addresses and counts the distinct ones, on each request.
 
 ## What the cache keeps
 
-The setting is `--redis-max-xpubs` (`REDIS_MAX_XPUBS`): the most entries,
-10,000 by default. With 0 the cache keeps none, and every request makes its
-entry. There is no least size, no limit in bytes and no expiry.
+The setting is `--redis-max-xpubs` (`REDIS_MAX_XPUBS`): the most xpubs,
+10,000 by default, each with its entries of the last two blocks written.
+With 0 the cache keeps none, and every request makes its entry. There is
+no least size, no limit in bytes and no expiry.
 
 **Priority** of an entry is the level plus its number of addresses (what
 the entry costs to make again). It is set when the entry is put and again
@@ -116,16 +148,17 @@ each time a request uses it.
 So large and recently used entries stay, and small entries that nobody asks
 for again go first.
 
-`DELETE /xpub/:xpub` takes the entry of the key out. The next request makes
+`DELETE /xpub/:xpub` takes the entries of the key out. The next request makes
 it again.
 
 ## What it costs Redis
 
 An entry takes about 22 bytes for each address that was never used and 62
-for each used one, plus its keys: its own string and its place in the three
-that rank the entries. A wallet of 100 used addresses with a gap of 32 in
-each branch has some 164 addresses and takes about 8 KB. A cache of 10,000
-such wallets takes about 80 MB.
+for each used one, plus its keys: its field in the hash of the xpub and
+the xpub's place in the three keys that rank them. A wallet of 100 used
+addresses with a gap of 32 in each branch has some 164 addresses, and an
+entry of it takes about 8 KB. With two entries kept for each xpub, a cache
+of 10,000 such wallets takes up to about 160 MB.
 
 The limit is a count, not a size, so a few very large wallets take more.
 When Redis is at its `maxmemory`, the write of an entry fails and the store
@@ -136,17 +169,19 @@ goes on: the request is answered, and nothing is cached.
 - **Nothing stops many stores from making the same entry at once.** There is
   no lock, lease or queue. When a block comes and a popular wallet is
   asked for on every store, each store that misses makes the entry and
-  writes it. They write the same bytes, so the result is right; the work is
-  done more than once. The price is some work of the database and Redis, and
-  it is the choice that keeps the design this small.
+  offers it. They make the same bytes, and the cache takes the first and
+  leaves it, so the result is right; the work is done more than once.
+  The price is some work of the database and Redis, and it is the choice
+  that keeps the design this small.
 - **No store waits for another**, and none is told that another has the job.
 - **No pre-building.** A key is made when it is asked for, and not before.
 
 ## Measuring it
 
-The metrics are `fleet.cache.hits` and `fleet.cache.misses` (README,
-"Metrics"): requests about a key that the cache answered, and requests that
-it did not, which the store made on the spot.
+The metrics are `fleet.cache.hits`, `fleet.cache.misses` and
+`fleet.cache.advanced` (README, "Metrics"): requests about a key that the
+cache answered, requests that it did not, which the store made on the spot,
+and, among those, the ones made from the entry of an earlier block.
 
 ## Settings that are gone
 

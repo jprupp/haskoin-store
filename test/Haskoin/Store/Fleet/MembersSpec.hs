@@ -18,7 +18,7 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List (find, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (catMaybes, fromMaybe, isJust)
-import Data.Serialize (encode)
+import Data.Serialize (decode, encode)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64, Word8)
 import Database.Redis qualified as Redis
@@ -75,7 +75,8 @@ import Haskoin.Store.Ingest (Verdict (..))
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Logic (importBlock)
 import Haskoin.Store.TestBlocks (script)
-import Haskoin.Store.XPub.Layer (layerGet, layerId)
+import Haskoin.Store.XPub.Layer (Written (..), layerFetch, layerId)
+import Haskoin.Store.XPub.Steps (Base (..), baseOf)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.Podman (podmanUsable)
@@ -95,6 +96,7 @@ spec = do
       it "answer a key without what a block made invalid, before the pool has let go of it" $
         (`withBed` conflictTest)
       it "answer a key as the chain and the pool give it across a reorganisation" (`withBed` reorgTest)
+      it "make the layer of a block from that of a block before it, the same as a scan makes it" (`withBed` advanceTest)
       it "fills the pool again after Redis lost its data" (`withBed` refillTest)
       it "fills the pool again after it started again, once after Redis lost its data" (`withBed` restartTest)
       it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
@@ -162,6 +164,44 @@ reorgTest bed = do
   reorganise bed 2
   forM_ [bed.a, bed.b] $ \m -> sameAsChain bed m x
   layered bed x `shouldReturn` True
+
+-- | Blocks pay a key whose layer the cache has, one of them past the
+-- addresses that the layer had: the layer of the new tip is made from the
+-- old one and what the blocks between touched, and it is, byte for byte,
+-- the layer that a member with nothing of the key makes by a scan. A block
+-- that is not before the tip is not one to start from.
+advanceTest :: Bed -> IO ()
+advanceTest bed = do
+  let x = xpub 61
+  payKey bed x [0, 2] True
+  sameAsChain bed bed.a x
+  old <- fleetTipOf bed
+  cachedAt bed x old >>= (`shouldSatisfy` isJust)
+  payKey bed x [2, 7] True
+  payKey bed x [1] True
+  tip <- fleetTipOf bed
+  found <-
+    answeringAt
+      bed.a
+      tip
+      ( \r _ _ -> do
+          hash <- either fail return (decode tip)
+          height <- maybe (fail "No block of the tip") (return . (.height)) =<< Q.getBlock r hash
+          let at = Written {height = height - 2, block = old}
+              stranger = Written {height = height - 1, block = B.replicate 32 9}
+          here <- baseOf bed.a.steps r hash height [stranger, at]
+          none <- baseOf bed.a.steps r hash height [stranger]
+          return (fmap (.block) here, fmap (.block) none)
+      )
+  found `shouldBe` Just (Just old, Nothing)
+  sameAsChain bed bed.a x
+  advanced <- cachedNow bed x
+  advanced `shouldSatisfy` isJust
+  cachedAt bed x old >>= (`shouldSatisfy` isJust)
+  forgetXPub bed.a x `shouldReturn` True
+  cachedAt bed x old `shouldReturn` Nothing
+  sameAsChain bed bed.b x
+  cachedNow bed x `shouldReturn` advanced
 
 -- | What the pool has decided on is settled for every store of the fleet,
 -- which then does not fetch it when a peer names it: both ask the same
@@ -783,6 +823,14 @@ sameAsChain bed m x = do
   e <- expected bed x
   seen `shouldBe` e
 
--- | Whether Redis has the layer of a key.
+-- | Whether Redis has the layer of a key at the fleet tip.
 layered :: Bed -> XPubSpec -> IO Bool
-layered bed x = isJust <$> layerGet bed.conn bed.prefix (layerId x)
+layered bed x = isJust <$> cachedNow bed x
+
+-- | The layer of a key that the cache has for a block, as bytes.
+cachedAt :: Bed -> XPubSpec -> ByteString -> IO (Maybe ByteString)
+cachedAt bed x = layerFetch bed.conn bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap x)
+
+-- | The layer of a key that the cache has for the fleet tip.
+cachedNow :: Bed -> XPubSpec -> IO (Maybe ByteString)
+cachedNow bed x = fleetTipOf bed >>= cachedAt bed x

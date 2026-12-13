@@ -14,18 +14,35 @@
 -- = Why it is simple
 --
 -- A layer is what a scan of the key finds in the chain at a block
--- ('scanXPubBals' over the balances of the database as it was at that
+-- ('Haskoin.Store.Common.scanXPubBals' over the balances of the database as it was at that
 -- block): the addresses of each chain of the key (external and change) up
 -- to the gap, and the balance of each. It is a function of the key, the
 -- gaps and the block, and of nothing else. So:
 --
--- * __It never changes.__ A new block has new layers. Nothing in Redis is
---   updated when a block or a mempool transaction comes.
+-- * __It never changes.__ An entry is named by the key, the gaps and the
+--   block, is written once and is never written again. A new block has new
+--   layers. Nothing in Redis is updated when a block or a mempool
+--   transaction comes, and a request that answers from a block reads the
+--   layer of that block or none.
 -- * __Every store computes the same one.__ Two stores that write the layer
 --   of a key at once write the same bytes, so no lock, lease, version or
 --   queue stands between them, and no store waits for another.
 -- * __A store that finds none computes it.__ It answers its request from
 --   it and offers it to the cache.
+-- * __It can go at any time.__ The cache drops layers as it likes: every
+--   read is of one whole layer, so a missing one only costs the work of
+--   making it.
+--
+-- = From one block to the next
+--
+-- The balances at a block differ from those at a block before it only at
+-- the addresses that the blocks between them touched (the addresses of the
+-- outputs that their transactions spend and make). So the layer of a block
+-- is made from the layer of an earlier block of its chain: the scan runs
+-- again, reading from the database only those addresses, and any that the
+-- old layer has not ('advanced'). The result is what a scan of the whole
+-- key gives, byte for byte. "Haskoin.Store.XPub.Steps" says what each
+-- block touched.
 --
 -- = The mempool
 --
@@ -37,18 +54,22 @@
 -- read from the database. The answer is the one that a scan of the
 -- database with the pool on top gives, address for address.
 --
--- A layer of another block, or of other gaps, still has the addresses of
--- the key, which cost ten times more to derive than their balances cost to
--- read: the store reads the balances again and derives nothing.
+-- A layer of a block that is too far back, or of another chain, still has
+-- the addresses of the key, which cost ten times more to derive than their
+-- balances cost to read: the store reads the balances again and derives
+-- nothing.
 --
 -- = What the cache keeps
 --
--- At most a number of keys (the only setting). The priority of an entry is
--- its number of addresses plus a level that rises to the priority of each
--- entry pushed out (GreedyDual), so both size and recent use count. A full
--- cache takes a new entry only if its priority is at least the lowest one
--- there, which it replaces. There is no smallest size, no limit in bytes
--- and no expiry. The script is @src\/Haskoin\/Store\/XPub\/lua\/layer.lua@.
+-- At most a number of keys (the only setting), and of each key the layers
+-- of the last 'layersKept' blocks written: the newest, and the one before
+-- it for the requests that still answer from that block. The priority of
+-- a key is its number of addresses plus a level that rises to the priority
+-- of each key pushed out (GreedyDual), so both size and recent use count.
+-- A full cache takes a new key only if its priority is at least the lowest
+-- one there, which it replaces. There is no smallest size, no limit in
+-- bytes and no expiry. The script is
+-- @src\/Haskoin\/Store\/XPub\/lua\/layer.lua@.
 module Haskoin.Store.XPub.Layer
   ( -- * A layer
     Layer (..),
@@ -57,12 +78,18 @@ module Haskoin.Store.XPub.Layer
     encodeLayer,
     decodeLayer,
 
+    -- * From one block to the next
+    advanced,
+
     -- * The pool on top
     layered,
 
     -- * In Redis
     layerId,
+    layersKept,
+    Written (..),
     layerGet,
+    layerFetch,
     layerPut,
     layerDrop,
   )
@@ -74,6 +101,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.HashMap.Strict qualified as HashMap
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust)
 import Data.Serialize (Get, Put, encode, get, put, runGet, runPut)
 import Data.Serialize.Get (getByteString, getWord32be, getWord64be, getWord8, isEmpty)
@@ -183,7 +211,7 @@ decodeLayer = runGet $ do
   return Layer {block, initGap, gap, external, change}
 
 -- | The balances of an xpub with the pool on top of its layer: what
--- 'scanXPubBals' gives over the balances of the chain with the pool
+-- 'Haskoin.Store.Common.scanXPubBals' gives over the balances of the chain with the pool
 -- applied, read from the layer for its addresses.
 --
 -- The pool only adds use to an address (a transaction of the pool at an
@@ -207,7 +235,46 @@ layered summaries beyond l moreExt moreChg = do
       addrs = map (.address) chain
   sums <- if null chain then return [] else summaries addrs
   let known = HashMap.fromList (zip addrs (zipWith (\c -> maybe c (applySummary c)) chain sums))
-      fill (a : as) more = case HashMap.lookup a known of
+  scanKnown known beyond l moreExt moreChg
+
+-- | The balances of an xpub in the chain at a block, from its layer at an
+-- earlier block of the same chain: what 'Haskoin.Store.Common.scanXPubBals'
+-- gives over the balances of the chain at the later block. 'layerOf' makes
+-- the layer of the later block of them.
+--
+-- An address that no block between the two touched has the balance that
+-- the old layer says. The others are read. Blocks only add use to an
+-- address, so this scan reads every address that the old scan read, and
+-- past them only where the blocks paid into the gap.
+advanced ::
+  (Monad m) =>
+  -- | whether a block after that of the layer, up to the later block,
+  -- touched an address
+  (Address -> Bool) ->
+  -- | the balances in the chain at the later block
+  ([Address] -> m [Balance]) ->
+  Layer ->
+  -- | the external addresses after those of the layer, with their indices
+  [(Word32, Address)] ->
+  -- | the change addresses after those of the layer
+  [(Word32, Address)] ->
+  m [XPubBal]
+advanced touched chain l =
+  scanKnown (HashMap.fromList [(b.address, b) | b <- l.external <> l.change, not (touched b.address)]) chain l
+
+-- | Scan an xpub again with the gaps and the addresses of a layer: the
+-- balances that are known are taken as they are, and the others are asked
+-- for, those of the layer and those past it.
+scanKnown ::
+  (Monad m) =>
+  HashMap.HashMap Address Balance ->
+  ([Address] -> m [Balance]) ->
+  Layer ->
+  [(Word32, Address)] ->
+  [(Word32, Address)] ->
+  m [XPubBal]
+scanKnown known beyond l moreExt moreChg = do
+  let fill (a : as) more = case HashMap.lookup a known of
         Just b -> b : fill as more
         Nothing -> case more of
           b : bs -> b : fill as bs
@@ -217,41 +284,78 @@ layered summaries beyond l moreExt moreChg = do
       indexed bals more = zip [0 ..] (map (.address) bals) <> more
   scanXPubBals balances l.initGap l.gap (indexed l.external moreExt) (indexed l.change moreChg)
 
--- | The name of an xpub in the cache: 16 bytes of the hash of the key and
--- the kind of its addresses, in hexadecimal.
-layerId :: XPubSpec -> ByteString
-layerId = encodeUtf8 . encodeHex . B.take 16 . encode . sha256 . encode
+-- | The name of an xpub in the cache: 16 bytes of the hash of the key,
+-- the kind of its addresses and the gaps of the scan, in hexadecimal. With
+-- the block, it names a layer.
+layerId :: Word32 -> Word32 -> XPubSpec -> ByteString
+layerId initGap gap x = encodeUtf8 . encodeHex . B.take 16 . encode . sha256 $ encode x <> encode (initGap, gap)
+
+-- | Of how many blocks the cache keeps the layers of a key: the last ones
+-- written. Two, so that the layer of a new block does not take away the
+-- one that requests answering from the block before it still read.
+layersKept :: Int
+layersKept = 2
+
+-- | A block whose layer of a key the cache has, with its height.
+data Written = Written
+  { height :: !Word32,
+    -- | the hash of the block, as its 32 bytes
+    block :: !ByteString
+  }
+  deriving (Eq, Show)
+
+-- | The blocks of the list that the cache keeps with the layers of a key,
+-- oldest written first: 36 bytes each, the height and the hash.
+writtenOf :: ByteString -> [Written]
+writtenOf bytes
+  | B.length bytes < 36 = []
+  | otherwise =
+      let (one, rest) = B.splitAt 36 bytes
+          (h, block) = B.splitAt 4 one
+       in Written {height = B.foldl' (\n b -> n * 256 + fromIntegral b) 0 h, block} : writtenOf rest
 
 layerScript :: Script
 layerScript = script $(makeRelativeToProject "src/Haskoin/Store/XPub/lua/layer.lua" >>= embedFile)
 {-# NOINLINE layerScript #-}
 
--- | The entry of an xpub under a prefix, marked as used if it is there.
--- The mark is a second command, whose failure is not the reader's: a Redis
--- that has no memory left still reads.
-layerGet :: Connection -> ByteString -> ByteString -> IO (Maybe ByteString)
-layerGet conn prefix name = do
-  entry <-
-    R.runRedis conn (R.get (prefix <> "xb:" <> name)) >>= \case
-      Right e -> return e
-      Left e -> fail ("Redis error: " <> show e)
-  when (isJust entry) . void $
-    (R.runRedis conn (evalScript layerScript [] ["use", prefix, name]) :: IO (Either R.Reply Integer))
-  return entry
+-- | The layer of an xpub at a block under a prefix, marked as used if it is
+-- there, and the blocks whose layers of the xpub the cache has, oldest
+-- written first. The mark is a second command, whose failure is not the
+-- reader's: a Redis that has no memory left still reads.
+layerGet :: Connection -> ByteString -> ByteString -> ByteString -> IO (Maybe ByteString, [Written])
+layerGet conn prefix name block =
+  R.runRedis conn (R.hmget (prefix <> "xl:" <> name) (block :| ["o"])) >>= \case
+    Right [entry, order] -> do
+      when (isJust entry) . void $
+        (R.runRedis conn (evalScript layerScript [] ["use", prefix, name]) :: IO (Either R.Reply Integer))
+      return (entry, maybe [] writtenOf order)
+    Right other -> fail ("Redis answered a read of two fields with " <> show (length other))
+    Left e -> fail ("Redis error: " <> show e)
 
--- | Offer an entry to the cache, which keeps at most a number of them:
--- whether it was taken. A cache that is full of entries that rank above
--- it refuses it, and so does a Redis that has no memory left.
-layerPut :: Connection -> ByteString -> Int -> ByteString -> Layer -> IO Bool
-layerPut conn prefix most name l =
-  R.runRedis conn (evalScript layerScript [] ["put", prefix, name, num (layerCost l), num most, encodeLayer l]) >>= \case
+-- | The layer of an xpub at a block, if the cache has it: to make the layer
+-- of another block from. It does not count as a use.
+layerFetch :: Connection -> ByteString -> ByteString -> ByteString -> IO (Maybe ByteString)
+layerFetch conn prefix name block =
+  R.runRedis conn (R.hget (prefix <> "xl:" <> name) block) >>= \case
+    Right e -> return e
+    Left e -> fail ("Redis error: " <> show e)
+
+-- | Offer the layer of an xpub at a block of a height to the cache, which
+-- keeps at most a number of xpubs: whether it has the xpub now. A layer
+-- that is there is not written again: it is the same one. A cache that is
+-- full of xpubs that rank above this one refuses it, and so does a Redis
+-- that has no memory left.
+layerPut :: Connection -> ByteString -> Int -> ByteString -> Word32 -> Layer -> IO Bool
+layerPut conn prefix most name height l =
+  R.runRedis conn (evalScript layerScript [] ["put", prefix, name, num (layerCost l), num most, num layersKept, at, encodeLayer l]) >>= \case
     Right (n :: Integer) -> return (n == 1)
     Left _ -> return False
   where
     num = C.pack . show
+    at = runPut (putWord32be height >> putByteString l.block)
 
--- | Forget the entry of an xpub: whether there was one. The next request
--- for the key makes it again.
+-- | Forget an xpub, with its layers of every block: whether there was one.
+-- The next request for the key makes its layer again.
 layerDrop :: Connection -> ByteString -> ByteString -> IO Bool
 layerDrop conn prefix name =
   R.runRedis conn (evalScript layerScript [] ["drop", prefix, name]) >>= \case

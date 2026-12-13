@@ -175,7 +175,7 @@ import Haskoin.Store.Integration.Valkey qualified as Valkey
 import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.WebClient qualified as Client
 import Haskoin.Store.WebCommon (ApiResource, LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
-import Haskoin.Store.XPub.Layer (layerGet, layerId)
+import Haskoin.Store.XPub.Layer (layerId)
 import NQE (publish, receive, withSubscription)
 import Network.HTTP.Client (Manager, newManager)
 import Network.HTTP.Types (ResponseHeaders)
@@ -1666,7 +1666,7 @@ waitCached env x = waitFor ("xpub " <> x.text <> " to be cached") (isCached env 
 
 -- | Whether an xpub is cached.
 isCached :: Env -> XPub -> IO Bool
-isCached env x = isJust <$> layerGet env.redis (cachePrefix env.net) (layerId x.spec)
+isCached env x = (== Right True) <$> Redis.runRedis env.redis (Redis.exists (cachePrefix env.net <> "xl:" <> layerId initGap gap x.spec))
 
 -- | Run Redis commands of a test.
 redisRun :: Env -> Redis.Redis (Either Redis.Reply a) -> IO a
@@ -2520,7 +2520,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
           xpub <> "/transactions/full" <> q,
           xpub <> "/unspent" <> q
         ]
-      cachedKey = cachePrefix env.net <> "xb:" <> layerId x.spec
+      cachedKey = cachePrefix env.net <> "xl:" <> layerId initGap gap x.spec
       -- the cache has the key, at the fleet tip, and each store answers
       -- about it as the other store does
       throughCache what = do
