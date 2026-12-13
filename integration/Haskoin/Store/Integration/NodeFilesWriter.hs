@@ -53,9 +53,9 @@ import Data.Maybe (isJust)
 import Data.Word (Word32, Word64, Word8)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight)
 import Haskoin.Network.Common (VarInt (..))
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), nullOutPoint, txHash)
 import Haskoin.Store.NodeFiles (File (..), Utxo (..), undoChecksum)
 import Haskoin.Store.NodeFiles.Compress (specialScripts)
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), nullOutPoint, txHash)
 
 -- | A file whose bytes are in memory.
 bytesFile :: (Applicative m) => ByteString -> File m
@@ -133,8 +133,8 @@ isCoinBase tx = case tx.inputs of
   [i] -> i.outpoint == nullOutPoint
   _ -> False
 
--- | What a block does to the set of unspent outputs: enough to write its
--- undo record ('undoFromChanges') and to undo it.
+-- | What a block does to the set of unspent outputs that its undo record
+-- ('undoFromChanges') holds: the coins of earlier blocks that it spends.
 --
 -- Two coinbases of the main networks of both chains (blocks 91842 and
 -- 91880) repeat earlier ones, and their coins replaced the earlier coins,
@@ -142,11 +142,8 @@ isCoinBase tx = case tx.inputs of
 data CoinChanges = CoinChanges
   { -- | the coins of earlier blocks that the block spends, in the order of
     -- the inputs that spend them. A coin that the block makes and spends
-    -- itself is in neither list.
-    spent :: ![(OutPoint, Utxo)],
-    -- | the coins that the block makes and leaves unspent. An output that
-    -- no input can ever spend is no coin, as in the nodes.
-    created :: ![(OutPoint, Utxo)]
+    -- itself is not in it.
+    spent :: ![(OutPoint, Utxo)]
   }
   deriving (Eq, Show)
 
@@ -210,9 +207,12 @@ compressScript s
       Just (B.cons 0 (slice 3 20))
   | len == 23 && is 0 0xa9 && is 1 20 && is 22 0x87 =
       Just (B.cons 1 (slice 2 20))
-  | len == 35 && is 0 33 && is 34 0xac, Just p <- at 1, p == 2 || p == 3 =
+  | len == 35 && is 0 33 && is 34 0xac,
+    Just p <- at 1,
+    p == 2 || p == 3 =
       Just (B.cons p (slice 2 32))
-  | len == 67 && is 0 65 && is 66 0xac && is 1 4 && fullyValid, Just y <- at 65 =
+  | len == 67 && is 0 65 && is 66 0xac && is 1 4 && fullyValid,
+    Just y <- at 65 =
       Just (B.cons (4 .|. (y .&. 1)) (slice 2 32))
   | otherwise = Nothing
   where

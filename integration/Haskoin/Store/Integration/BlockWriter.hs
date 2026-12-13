@@ -121,13 +121,14 @@ newChainWriter :: Network -> FilePath -> Int -> IO ChainWriter
 newChainWriter net folder maxSize = do
   magic <- maybe (fail ("No disk magic for network " <> net.name)) return (diskMagic net)
   createDirectoryIfMissing True folder
-  key <- either fail return . xorKey =<< case net.chain of
-    -- no xor.dat: the key of zeros, which masks nothing
-    BitcoinCash -> return (B.replicate 8 0)
-    Bitcoin -> do
-      bytes <- B.pack <$> replicateM 8 randomIO
-      B.writeFile (folder </> "xor.dat") bytes
-      return bytes
+  key <-
+    either fail return . xorKey =<< case net.chain of
+      -- no xor.dat: the key of zeros, which masks nothing
+      BitcoinCash -> return (B.replicate 8 0)
+      Bitcoin -> do
+        bytes <- B.pack <$> replicateM 8 randomIO
+        B.writeFile (folder </> "xor.dat") bytes
+        return bytes
   state <- newIORef Written {current = 0, blockSize = 0, undoSize = 0, views = HashMap.empty}
   return ChainWriter {folder, net, magic, key, maxSize, state}
 
@@ -156,9 +157,10 @@ writeConnected w number height block =
       at <-
         if number == s.current
           then return s.undoSize
-          else doesFileExist path >>= \case
-            True -> fromIntegral <$> getFileSize path
-            False -> return 0
+          else
+            doesFileExist path >>= \case
+              True -> fromIntegral <$> getFileSize path
+              False -> return 0
       writeBytes w UndoFile number at bytes
       when (number == s.current) $ writeIORef w.state s {undoSize = at + B.length bytes}
       return Place {file = number, offset = at + 8, size = B.length bytes - 8 - 32}
@@ -180,7 +182,7 @@ connect w height block = do
   undo <-
     if height == 0
       then return Nothing
-      else case undoFromChanges height block (CoinChanges spent []) of
+      else case undoFromChanges height block (CoinChanges spent) of
         Left (k, j) -> fail ("No coin for input " <> show j <> " of transaction " <> show k <> " of the block")
         Right u -> return (Just u)
   let made =
