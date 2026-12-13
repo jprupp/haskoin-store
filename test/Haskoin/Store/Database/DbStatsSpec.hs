@@ -71,10 +71,10 @@ spec = do
         s <- readDbStats r
         A.eitherDecode (A.encode s) `shouldBe` Right s
         cs (A.encode s) `shouldSatisfy` T.isInfixOf "\"text\":\"The database keeps up"
-  describe "the README" $
+  describe "docs/monitoring.md" $
     it "has a sample of /dbstats that a client reads" $ do
-      readme <- T.readFile "README.md"
-      let (_, section) = T.breakOn "### Database statistics" readme
+      readme <- T.readFile "docs/monitoring.md"
+      let (_, section) = T.breakOn "## Database statistics" readme
           (_, fenced) = T.breakOn "```json\n" section
           sample = fst (T.breakOn "```" (T.drop (T.length "```json\n") fenced))
       sample `shouldSatisfy` (not . T.null)

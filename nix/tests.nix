@@ -19,7 +19,8 @@
 #   data    the files that the tests read by a relative path, at run
 #           time: test/data, containers/ (the pod's installer), the
 #           README, src/ and app/ (which two tests read), packaging/targets
-#           and its key, docs/installing.md and haskell-dev.toml
+#           and its key, docs/installing.md, docs/monitoring.md and
+#           haskell-dev.toml
 #   app     nix/run-tests.py, which runs the test program in several
 #           processes, as haskell-dev does
 #   check   the whole suite run by that script inside the sandbox
@@ -110,8 +111,10 @@ let
     fileset = fs.unions [
       ../test/data
       ../containers
-      # read by the tests of the README's tables (DbStatsSpec, RpcSpec)
+      # read by the tests of the docs' tables: RpcSpec (the README),
+      # DbStatsSpec (docs/monitoring.md)
       ../README.md
+      ../docs/monitoring.md
       # read by the tests that check the code itself: which RPC methods it
       # calls (RpcSpec), what the web handlers import (PinnedSpec)
       ../src

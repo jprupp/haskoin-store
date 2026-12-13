@@ -540,8 +540,64 @@ format changes with RocksDB.
 The answer holds `text`, `families` (one object for each column family, with
 the fields above), `total`, `block-cache`, `running-compactions`,
 `running-flushes`, `write-stopped`, `delayed-write-rate-bytes-per-second`,
-`background-errors` and `open-files-limit`. The API reference served by the
-store at `/` has an example of every part.
+`background-errors` and `open-files-limit`. An example of a large database
+(the test `DbStatsSpec` reads it back as a client would):
+
+```json
+{
+  "text": "The database keeps up with the writes of the store. Writes go through at full speed. Compaction has 1.1 GiB to rewrite. Running now: 1 compaction and 0 flushes.",
+  "families": [
+    {
+      "name": "tx",
+      "memtable-bytes": 67108864,
+      "table-reader-bytes": 5100000000,
+      "immutable-memtables": 0,
+      "pending-compaction-bytes": 0,
+      "live-data-bytes": 540000000000,
+      "sst-file-bytes": 552000000000,
+      "files-per-level": [1, 5, 52, 512, 7630],
+      "estimated-keys": 1180000000,
+      "text": "Column family tx: memtables 64.0 MiB, table readers (indexes and filters) 4.7 GiB. On disk, 514.0 GiB of table files in 8,200 files (1, 5, 52, 512, 7,630 by level), live data 502.9 GiB. About 1,180,000,000 keys. Nothing to compact. No full memtable waits to be flushed."
+    },
+    {
+      "name": "addr-tx",
+      "memtable-bytes": 33554432,
+      "table-reader-bytes": 2400000000,
+      "immutable-memtables": 1,
+      "pending-compaction-bytes": 1200000000,
+      "live-data-bytes": 300000000000,
+      "sst-file-bytes": 310000000000,
+      "files-per-level": [3, 6, 48, 470, 4100],
+      "estimated-keys": 2900000000,
+      "text": "Column family addr-tx: memtables 32.0 MiB, table readers (indexes and filters) 2.2 GiB. On disk, 288.7 GiB of table files in 4,627 files (3, 6, 48, 470, 4,100 by level), live data 279.3 GiB. About 2,900,000,000 keys. 1.1 GiB to compact. 1 full memtable waits to be flushed."
+    }
+  ],
+  "total": {
+    "memtable-bytes": 100663296,
+    "table-reader-bytes": 7500000000,
+    "immutable-memtables": 1,
+    "pending-compaction-bytes": 1200000000,
+    "live-data-bytes": 840000000000,
+    "sst-file-bytes": 862000000000,
+    "table-files": 12827,
+    "estimated-keys": 4080000000,
+    "memory-bytes": 8671663296,
+    "text": "Memory of RocksDB outside the GHC heap: 8.0 GiB, of which memtables 96.0 MiB, table readers 6.9 GiB and block cache 1,021.3 MiB. Table files: 802.8 GiB, live data 782.3 GiB. 12,827 table files, with no limit of open files: all stay open."
+  },
+  "block-cache": {
+    "capacity-bytes": 1073741824,
+    "usage-bytes": 1071000000,
+    "pinned-bytes": 2097152,
+    "text": "Block cache: used 1,021.3 MiB of 1.0 GiB (99.7%), pinned by reads in progress 2.0 MiB."
+  },
+  "running-compactions": 1,
+  "running-flushes": 0,
+  "write-stopped": false,
+  "delayed-write-rate-bytes-per-second": 0,
+  "background-errors": 0,
+  "open-files-limit": "unlimited"
+}
+```
 
 ## Memory
 
