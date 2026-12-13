@@ -36,18 +36,18 @@
     "podman-test": {
       "flake": false,
       "locked": {
-        "lastModified": 1797124777,
-        "narHash": "sha256-eDiH9bJMRI2SJ2ODkgaQHOb4EZGgy0/ybcel/ohbbZQ=",
-        "ref": "master",
-        "rev": "22703330e90a3a3f746f78c8fef45d768569d8d3",
-        "revCount": 18,
-        "type": "git",
-        "url": "file:///home/jprupp/Source/podman-test"
+        "lastModified": 1797126550,
+        "narHash": "sha256-5xXVgkjMi7ydrkGQFmLGWFa2S+sDq1owOSRxWxSO0tw=",
+        "owner": "jprupp",
+        "repo": "podman-test",
+        "rev": "abce7fbc754da8292962107a718cb4bbba473de3",
+        "type": "github"
       },
       "original": {
-        "ref": "master",
-        "type": "git",
-        "url": "file:///home/jprupp/Source/podman-test"
+        "owner": "jprupp",
+        "repo": "podman-test",
+        "rev": "abce7fbc754da8292962107a718cb4bbba473de3",
+        "type": "github"
       }
     },
     "root": {

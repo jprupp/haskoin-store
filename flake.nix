@@ -30,10 +30,9 @@
     };
     # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must
     # replace this input by `hackage "secp256k1-haskell" "3.1.2"` below
-    # -- LOCAL podman-test: pin 2270333 when pushed
-    # podman-test 0.3.0 is not pushed yet: the local clone's master
+    # podman-test 0.3.0 is not on Hackage yet: this commit stands in for it
     podman-test = {
-      url = "git+file:///home/jprupp/Source/podman-test?ref=master";
+      url = "github:jprupp/podman-test/abce7fbc754da8292962107a718cb4bbba473de3";
       flake = false;
     };
     secp256k1-haskell = {
@@ -86,7 +85,6 @@
           "sha256-rpj6kg9BMrkBGeOdkTD75ziaW2QU+XVaoWrCF2xTn5M=";
         nqe = hackage "nqe" "0.7.0"
           "sha256-JiVBMRnRuRZhgzSuWm01O2dq+se01SpMZJf4mNMvl+k=";
-        # -- LOCAL podman-test: pin 2270333 when pushed
         # its own tests run in its own flake
         podman-test = hl.dontCheck (final.callCabal2nix "podman-test" podman-test { });
         time-manager = hackage "time-manager" "0.4.2"
