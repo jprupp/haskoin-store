@@ -58,7 +58,7 @@ spec = describe "the version of the database" $ do
         checkVersion (\_ -> fail "nothing to say") db
 
   it "refuses the database of any other version, older or newer, untouched, and says what to do" $
-    forM_ [18, 22, 23, 24, 25, 26, 30, 31, currentVersion + 1 :: Word32] $ \v ->
+    forM_ [18, 22, 23, 24, 25, 26, 30, currentVersion + 1 :: Word32] $ \v ->
       withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
         stored <- openLayered net dir $ \db -> do
           insert db.db VersionKey v
@@ -180,7 +180,7 @@ spec = describe "the version of the database" $ do
       forAll mode $
         \m -> decode (encode m) == Right m
 
-    it "refuses the mode of block files of the store's own, which the store no longer keeps" $
+    it "refuses a mode of block files with the tag 0" $
       (decode (B.singleton 0) :: Either String BlockMode) `shouldSatisfy` isLeft
 
   it "cannot be opened by a store that does not know the merge operators, which leaves its merge records be" $

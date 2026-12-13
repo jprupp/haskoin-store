@@ -1303,7 +1303,7 @@ sameAsChain bed m x = do
 -- The requests are the corpus of the endpoint values of haskoin-core
 -- ('probesOf'), as it is, with a few beside it whose times are after the
 -- block that the store is ahead with ('afterTip'). The routes that the
--- server documents ('Haskoin.Store.Api', in @\/openapi.json@) must each
+-- server documents ('Haskoin.Store.Web', in @\/openapi.json@) must each
 -- have a request of the corpus, so that a new endpoint is covered without
 -- anybody remembering. The writes (@POST \/transactions@, @DELETE
 -- \/xpub@) and the reports (@\/health@, @\/dbstats@, the stream of events)

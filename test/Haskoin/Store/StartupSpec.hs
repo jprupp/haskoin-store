@@ -61,8 +61,7 @@ urlSpec :: Spec
 urlSpec =
   describe "The URL of a Redis" $ do
     it "takes a password with no user as the default user's, which hedis would send as user \"\"" $ do
-      -- AUTH "" PASSWORD is a wrong password to Valkey: a fleet whose
-      -- Valkey had requirepass did not start (docs/fleet.md)
+      -- AUTH "" PASSWORD is a wrong password to Valkey (docs/fleet.md)
       let info = either error id (redisConnectInfo "redis://:secret@valkey.example:6380/2")
       (info.connectAuth, info.connectUsername, info.connectDatabase) `shouldBe` (Just "secret", Nothing, 2)
       info.connectAddr `shouldBe` R.ConnectAddrHostPort "valkey.example" 6380

@@ -709,8 +709,7 @@ replacedSpec = describe "a folder reindexed or replaced" $ do
 -- | A first block file whose first record is a genesis block of each size
 -- class, alone or followed by a block, masked or not. Every network has a
 -- genesis block of its own size: 285 bytes on mainnet and regtest, 261 on
--- testnet4, which a check of a fixed number of bytes refused once it met
--- a part of the next record in them.
+-- testnet4.
 genesisSpec :: Spec
 genesisSpec = describe "the first record of the first block file" $ do
   -- 292 and 293 bytes with the frame of 8: the edges of a window of 300

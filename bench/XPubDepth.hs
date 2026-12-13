@@ -30,7 +30,7 @@
 -- Also timed, for the same sets of addresses: the scan split in two (deriving
 -- the addresses alone, with no database, and the balance reads alone), and
 -- one multi-get of the balances ('getBalances') against one 'getBalance' for
--- each address. C times what opening and seeking N iterators costs by
+-- each address, which shows what opening and seeking N iterators costs by
 -- itself.
 --
 -- = The chain

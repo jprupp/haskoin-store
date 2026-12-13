@@ -12,8 +12,7 @@
 -- spends, and a wait for a condition. The specs of the mirror against
 -- real nodes use them ("Haskoin.Store.MirrorNodeSpec").
 module Haskoin.Store.Paying
-  ( payScript,
-    coin,
+  ( coin,
     fund,
     spending,
     sendRaw,

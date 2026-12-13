@@ -140,10 +140,8 @@ publishes bed = do
     timeout 10000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
     -- A publisher takes a moment to act on a subscription, and a node
     -- publishes a block a moment after it finds it: the last block that
-    -- paid for this test may be published only now. On a Unix socket the
-    -- subscription is there at once, and it was heard, where behind a
-    -- bridge of TCP it never was. What came so far is not what the test
-    -- sends.
+    -- paid for this test may be published only now. What came so far is
+    -- not what the test sends.
     hearsNode bed heard
     writeIORef heard []
     case concatMap (chainOf 1) roots of
@@ -246,8 +244,7 @@ forgets kind bed = withRamDir $ \dir -> do
 -- subscription a moment after it is made, and drops what it publishes
 -- before; and what the node published before the block that is heard has
 -- all come by then, since one socket carries the messages of every topic,
--- in their order. A wait of a second stood for this before: on a machine
--- that runs twenty tests at once it is not a bound, and it is a second.
+-- in their order.
 hearsNode :: Bed -> IORef [Message] -> IO ()
 hearsNode bed heard =
   timeout 30000000 go >>= maybe (expectationFailure "The subscriber hears nothing of the node") return

@@ -11,11 +11,11 @@
 -- every network, in both targets: a user install, in the user's rootless
 -- Podman, and a system install (@--system@), in the Podman of root as units
 -- of the machine's systemd, its programs run as the system user
--- haskoin-store; and the units of the pod packages. Read as text, they are checked for what the README
--- promises of the pods, without running one. That they run, and what the
--- images that Nix builds hold (the files of the node and of Valkey, which
--- @nix\/settings.nix@ writes), is checked by @scripts\/pod-test@, by hand
--- before a release.
+-- haskoin-store; and the units of the pod packages. Read as text, they
+-- are checked for what the README promises of the pods, without running
+-- one. That they run, and what the images that Nix builds hold (the files
+-- of the node and of Valkey, which @nix\/settings.nix@ writes), is checked
+-- by @scripts\/pod-test@, by hand before a release.
 --
 -- The installer runs once for the whole spec, in a temporary folder: no
 -- Podman, no systemd, a few milliseconds.

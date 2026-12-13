@@ -134,11 +134,7 @@ run db = try . fmap fst . runWriterReport db.net db quiet
 
 -- | Give a new database its genesis block.
 startChain :: DatabaseReader -> IO ()
-startChain db = startChainAs db.net db
-
--- | 'startChain' with the rules of the chain run as on another network.
-startChainAs :: Network -> DatabaseReader -> IO ()
-startChainAs net db = runAs net db initBest >>= either (fail . show) return
+startChain db = run db initBest >>= either (fail . show) return
 
 -- | 'run' with the rules of the chain run as on another network: the
 -- blocks are those of the network of the database, and the scripts are

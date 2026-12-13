@@ -1279,7 +1279,7 @@ data Traffic = Traffic
     landed :: !(Maybe Int),
     -- | the machine said that it is in sync ('M.isSynced')
     synced :: !(Maybe Int),
-    -- | the machine said so no longer, after it had
+    -- | the machine said that it is no longer in sync, after it had
     fell :: !(Maybe Int),
     -- | an instant with nothing on its way ('M.isQuiet'), which a rule of
     -- sync that waited for it would need, and traffic may never give

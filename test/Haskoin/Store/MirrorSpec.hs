@@ -19,8 +19,7 @@
 --
 -- * __one run of unceasing traffic__ on each node, the busiest order of a
 --   world in which the node takes a transaction at every round: there to
---   show that the machine comes to be in sync and stays so, where the
---   rule that it replaced never did;
+--   show that the machine comes to be in sync and stays so;
 --
 -- * __examples__, which prove nothing and pin down what the rules mean,
 --   among them the boundary of a reading's sequence number, which is easy

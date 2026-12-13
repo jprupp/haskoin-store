@@ -1,8 +1,8 @@
 -- | The queries of the transactions of a block ('getBlockTransactions',
 -- 'getBlockTxBytes'), which read a block of the main chain from the
--- node's block files a page at a time, held to the queries by key that
--- the routes used before (@getManyTxData@ and @getManyTxBytes@, a hundred
--- hashes a piece): the JSON of each transaction, as
+-- node's block files a page at a time, held to the queries by key
+-- (@getManyTxData@ and @getManyTxBytes@, a hundred hashes a piece): the
+-- JSON of each transaction, as
 -- @\/transactions\/block\/:hash@ and the Blockchain.info blocks write it,
 -- its raw bytes, and the cut of the pieces must be the same bytes. So
 -- must the other readers of a block in pages, against the whole read: the
@@ -188,7 +188,7 @@ spec = aroundAll withWorld $ do
       void page
       void page `shouldThrow` \(PageFailure _ e) -> e == "a page was read twice"
 
--- | Whether the queries of a block give what the queries by key gave,
+-- | Whether the queries of a block give what the queries by key give,
 -- byte for byte: the JSON of the transactions as the store and as
 -- Blockchain.info write them, with ids as hashes and as numbers, their
 -- raw bytes, and the count of each piece.

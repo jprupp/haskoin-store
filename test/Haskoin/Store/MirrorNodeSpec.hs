@@ -165,11 +165,7 @@ spec = do
 -- pool, and holds back what the node takes meanwhile: with 100,000
 -- transactions on regtest it took the pool from 0.1 s after the import to
 -- 0.6 to 2 s (@docs\/mempool-mirror.md@, "The time of the pool after a
--- block"). Before, Bitcoin Cash Node read at every block, and Bitcoin
--- Core lost messages of @sequence@ in the burst of @hashtx@ that such a
--- block makes on the same socket, and read then. That loss depends on the
--- load of the machine: on an idle one the old subscription lost nothing
--- at a block of 1,500 here, and 'neededTopics' is checked in
+-- block"). 'neededTopics' is checked in
 -- "Haskoin.Store.Node.TopicsSpec". So the test counts the readings,
 -- rather than timing them.
 --

@@ -21,32 +21,33 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Thirteen other things are measured without a server: @haskoin-store-bench
--- micro@ times the pure functions that encode a response,
--- @haskoin-store-bench bootstrap@ the bootstrap of an empty database, step
--- by step ("Bootstrap"),
--- @haskoin-store-bench import@ the import of full blocks ("Import"),
--- @haskoin-store-bench catchup@ the import of a chain of heavy blocks from
--- a node's files, as the follower takes them in ("Catchup"),
--- @haskoin-store-bench merge@ what the merge records of those blocks cost
--- the readers of the database ("Merge"), @haskoin-store-bench
--- admission@ how the limit on long requests behaves under load
--- ("Admission"), @haskoin-store-bench rawblock@ a raw block from the node's block files
--- ("RawBlock"), and @haskoin-store-bench pool-reads@ what the shared mempool costs to fill,
--- to move over a block and to read ("PoolReads"), and @haskoin-store-bench
--- pool-block@ how long a store's shared mempool takes to be in step with
--- its node again after each block, against a real node ("PoolBlock"),
--- and @haskoin-store-bench ntx-count@ what the exact counts of
--- @--accurate-ntx@ and @--accurate-filtered-ntx@ cost on an existing
--- database, with addresses and xpubs given on the command line
--- ("NtxCount"), @haskoin-store-bench offsets@ what a request with an
--- offset costs ("Offsets"), and @haskoin-store-bench xpub-depth@ what a
--- wallet costs as its chain grows ("XPubDepth"). The
--- last, @haskoin-store-bench xpub-load@, drives a store with
--- requests for many wallets, most of which its cache does not have, in four phases
--- that end in an overload, and drives itself ("XPubLoad"). And
--- @haskoin-store-bench xpub-big@ measures one wallet with a long chain
--- of used addresses ("XPubBig").
+-- Fourteen other things are measured without a server, each by its own
+-- command, @haskoin-store-bench NAME@, and its own module:
+--
+-- * @micro@: the pure functions that encode a response;
+-- * @bootstrap@: the bootstrap of an empty database, step by step
+--   ("Bootstrap");
+-- * @import@: the import of full blocks ("Import");
+-- * @catchup@: the import of a chain of heavy blocks from a node's files, as
+--   the follower takes them in ("Catchup");
+-- * @merge@: what the merge records of those blocks cost the readers of the
+--   database ("Merge");
+-- * @admission@: how the limit on long requests behaves under load
+--   ("Admission");
+-- * @rawblock@: a raw block from the node's block files ("RawBlock");
+-- * @pool-reads@: what the shared mempool costs to fill, to move over a block
+--   and to read ("PoolReads");
+-- * @pool-block@: how long a store's shared mempool takes to be in step with
+--   its node again after each block, against a real node ("PoolBlock");
+-- * @ntx-count@: what the exact counts of @--accurate-ntx@ and
+--   @--accurate-filtered-ntx@ cost on an existing database, with addresses
+--   and xpubs given on the command line ("NtxCount");
+-- * @offsets@: what a request with an offset costs ("Offsets");
+-- * @xpub-depth@: what a wallet costs as its chain grows ("XPubDepth");
+-- * @xpub-load@: a store driven with requests for many wallets, most of which
+--   its cache does not have, in four phases that end in an overload; it
+--   drives itself ("XPubLoad");
+-- * @xpub-big@: one wallet with a long chain of used addresses ("XPubBig").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store.
 --
