@@ -41,7 +41,6 @@
 module Haskoin.Store.Web.Listen
   ( systemdSocket,
     withUnixSocket,
-    socketMode,
   )
 where
 
@@ -105,7 +104,7 @@ systemdSocket = do
 -- by mistake on the same path fails instead of taking the socket from the
 -- first. A file at the path that is not a socket is never removed.
 --
--- The mode, 'socketMode', is set after the socket is bound and before it
+-- The mode, @socketMode@, is set after the socket is bound and before it
 -- listens, so there is no moment in which a client could connect with the
 -- wrong permissions.
 --

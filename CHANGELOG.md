@@ -961,6 +961,17 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   generates it.
 - **Liquid Haskell** and the `proofs/` folder: what it proved is held by
   types or by property tests ([docs/coverage.md](docs/coverage.md)).
+- **Exports that nothing used**, from the library: `hkeys`, `Query`, `Score` (`Fleet.Atomic.Keys`);
+  `asked`, `command`, `Told`, `told` (`Fleet.Atomic.Redis`);
+  `ProofFailure` (`Fleet.Proofs`); `readBallot`, `nextBlock`,
+  `readKeeperStatus` (`Fleet.Redis`); `redisPool`
+  (`Fleet.Member`); `recordSize` (`Settled.Kernel.Coins`); `blockPlace`,
+  `blockJob` (`Settled.Scan.Plan`); `maxSize` (`NodeFiles.Compress`);
+  `Search` (`Start`); `targetDelay`, `requestQueue`, `requestWait`,
+  `slowRequest` (`Web`); `sojournTarget` (`Web.Admission`); `tickerRefresh`
+  (`Web.Binfo`); `getBlocks` (`Web.Blocks`); `nap` (`Web.Congestion`);
+  `maxPendingTxs` (`Web.Health`); `socketMode` (`Web.Listen`). The unused
+  first argument of `xPubSummary` (`Common`).
 
 ### Fixed
 

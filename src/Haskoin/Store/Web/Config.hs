@@ -74,7 +74,7 @@ data WebConfig = WebConfig
     accurateFilteredNtx :: !Bool,
     -- | the JSON-RPC of the node that the store follows, with its
     -- credentials, to publish transactions through (@sendNode@). The store
-    -- has it too ('Haskoin.Store.FollowNode'); 'Nothing' only in a test of
+    -- has it too (a t'Haskoin.Store.Manager.FollowNode'); 'Nothing' only in a test of
     -- the server, which then publishes nothing.
     nodeRpc :: !(Maybe RpcConfig),
     -- | a certificate and its private key, in files in PEM format, to

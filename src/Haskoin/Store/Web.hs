@@ -107,10 +107,6 @@ module Haskoin.Store.Web
     ProofReads (..),
     Except (..),
     WebLimits (..),
-    targetDelay,
-    requestQueue,
-    requestWait,
-    slowRequest,
     Cost (..),
     AfterMove (..),
     afterMove,
@@ -1076,7 +1072,7 @@ ageDeadline b
 -- hid the ones that are.
 --
 -- A request that took a number of seconds or more to answer gets a
--- warning, with how long it took: 'slowRequest' in a store, less in a
+-- warning, with how long it took: @slowRequest@ in a store, less in a
 -- test of it. That is the one thing
 -- about a single request that says something of the server: a query that
 -- reads far more than it should, or a database that has become slow. The
@@ -1354,9 +1350,8 @@ caughtError e
 movedError :: SomeException -> Bool
 movedError e = isJust (fromException e :: Maybe TipMoved)
 
--- | Count the errors that the routes of warpy answer, as the router of the
--- store counted them: a 429 is refused, another 4xx a client error, a 5xx
--- a server error. The 503 of @\/health@ is an answer, not an error.
+-- | Count the errors that the routes of warpy answer: a 429 is refused,
+-- another 4xx a client error, a 5xx a server error. The 503 of @\/health@ is an answer, not an error.
 counted :: Maybe WebMetrics -> Middleware
 counted Nothing app req respond = app req respond
 counted (Just m) app req respond = app req $ \res -> do
@@ -1369,10 +1364,10 @@ counted (Just m) app req respond = app req $ \res -> do
       | otherwise -> return ()
   respond res
 
--- | Run the handler of a route of warpy as the router of the store ran its
--- handlers: an error of the store thrown on to be answered, any
--- other logged with the request and answered as a 'ServerError'; and once
--- it has answered, the tip confirmed and the request marked as answered.
+-- | Run the handler of a route of warpy: an error of the store thrown on to
+-- be answered, any other logged with the request and answered as a
+-- 'ServerError'; and once it has answered, the tip confirmed and the
+-- request marked as answered.
 guardW :: Ctx -> IO a -> IO a
 guardW ctx act =
   tryAny act >>= \case
@@ -1580,8 +1575,8 @@ webRoutes config feeds st n =
     eventsRoute =
       let e = Api.getEvents net
        in W.withMeta (Meta Light Nothing True) (W.serveWith e (eventLines config feeds))
-    -- the events over a WebSocket, refused before it opens as the router
-    -- refused it ('serveEventsSocket')
+    -- the events over a WebSocket, refused before it opens
+    -- ('serveEventsSocket')
     eventsSocketRoute =
       let e = Api.eventsSocket net
        in W.withMeta (Meta Light Nothing True) $

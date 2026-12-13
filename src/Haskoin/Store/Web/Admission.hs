@@ -138,7 +138,6 @@ module Haskoin.Store.Web.Admission
     newAdmissionWith,
     sweep,
     interval,
-    sojournTarget,
   )
 where
 
@@ -247,7 +246,7 @@ data Refusal
   | -- | it waited as long as a request may
     WaitedTooLong
   | -- | the line is overloaded (CoDel): it found no free slot, or it had
-    -- waited more than twice 'sojournTarget'
+    -- waited more than twice @sojournTarget@
     Overloaded
   deriving stock (Eq, Show)
 

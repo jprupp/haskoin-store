@@ -28,7 +28,6 @@ module Haskoin.Store.Web.Health
     reportHealth,
     memberWellBy,
     switchedAt,
-    maxPendingTxs,
     dbStats,
     ailments,
   )

@@ -46,6 +46,7 @@ module Haskoin.Store.Database.Reader
     DatabaseReader (..),
     DataMetrics (..),
     Derived (..),
+    DerivedCache,
     derivedAddrs,
     createDataMetrics,
     withLayeredReader,

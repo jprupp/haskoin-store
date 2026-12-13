@@ -51,7 +51,7 @@ handleXPub ::
 handleXPub st p (GetXPub xpub deriv _) =
   withMetrics st (.xpub) $
     let xs = XPubSpec xpub deriv
-     in xPubSummary xs <$> xPubBalsChecked st p xs
+     in xPubSummary <$> xPubBalsChecked st p xs
 
 -- | Handler for @DELETE \/xpub\/:xpub@: remove an extended public key from
 -- the fleet's cache. Returns 'True' if it was there. A write: the key is

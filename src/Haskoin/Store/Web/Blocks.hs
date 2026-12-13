@@ -16,7 +16,6 @@
 -- which are read from the node's block files where the store recorded them.
 module Haskoin.Store.Web.Blocks
   ( handleBlock,
-    getBlocks,
     handleBlocks,
     handleBlockRaw,
     handleBlockBest,

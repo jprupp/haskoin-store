@@ -449,8 +449,8 @@ scanXPubBals getBals igap gap ext chg = do
 -- | Summary of the balances of an extended public key, from the balances of its
 -- addresses. The received total only counts external addresses, and the
 -- indices are those of the last used external and change addresses.
-xPubSummary :: XPubSpec -> [XPubBal] -> XPubSummary
-xPubSummary _xspec xbals =
+xPubSummary :: [XPubBal] -> XPubSummary
+xPubSummary xbals =
   XPubSummary
     { confirmed = sum (map (.balance.confirmed) bs),
       unconfirmed = sum (map (.balance.unconfirmed) bs),

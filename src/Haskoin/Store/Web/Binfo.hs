@@ -16,7 +16,6 @@
 -- some of them convert amounts with.
 module Haskoin.Store.Web.Binfo
   ( price,
-    tickerRefresh,
     binfoUnspents,
     binfoHistory,
     binfoBlocksDay,
@@ -156,7 +155,7 @@ getRates logger net session seen url currency times = do
         & Wreq.param "base" .~ [T.toUpper $ T.pack net.name]
     opts = base & Wreq.param "quote" .~ [currency]
 
--- | Update the prices of the coin of the network every 'tickerRefresh', for
+-- | Update the prices of the coin of the network every @tickerRefresh@, for
 -- BTC and BCH only, and record the outcome of each request in the ticker
 -- of @prices@ of t'WebState', for @\/health@.
 price ::
@@ -813,7 +812,7 @@ binfoRawAddr st p r =
       off <- fromIntegral <$> checkOffset st r.offset
       xbals <- getXBals st p (HashSet.singleton xspec)
       checkDerive st p xspec (any (\b -> b.balance.txs > 0) (xBals xspec xbals))
-      let summary = xPubSummary xspec (xBals xspec xbals)
+      let summary = xPubSummary (xBals xspec xbals)
           abook = compute_abook xpub (xBals xspec xbals)
           xspecs = HashSet.singleton xspec
           saddrs = HashSet.empty

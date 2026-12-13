@@ -36,7 +36,7 @@
 --   from the pool. Nothing is judged: the node took them.
 --
 -- * __It answers from the view at the fleet tip with the pool on top__
---   ('answeringWith', 'redisPool'), and holds a request until it has a view of
+--   ('answeringWith', @redisPool@), and holds a request until it has a view of
 --   the tip ('memberAwaitTip').
 --
 -- * __It answers about extended public keys__ ('fleetQuery'): the balances
@@ -76,6 +76,7 @@ module Haskoin.Store.Fleet.Member
     TipMoved (..),
 
     -- * Extended public keys
+    CacheMetrics (..),
     fleetQuery,
     forgetXPub,
 
@@ -1574,7 +1575,7 @@ shown = T.pack . show
 -- keeps it, or 'Nothing' if the pool does not have it there, without
 -- what spends their outputs: what a put needs of the parents that it
 -- spends from, and a reading of the mirror of what each spends from. The
--- @bodies@ of 'redisPool' read the spenders too, which a put does not need.
+-- @bodies@ of @redisPool@ read the spenders too, which a put does not need.
 poolRecords :: Network -> R.Connection -> FleetKeys -> Pin -> [TxHash] -> IO [Maybe TxData]
 poolRecords _ _ _ _ [] = return []
 poolRecords net conn keys pin hs =

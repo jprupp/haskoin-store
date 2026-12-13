@@ -175,7 +175,7 @@ proofValue e = A.Object e.shown
 
 -- | The ids of the double-spend proofs of the pool in Redis, in
 -- hexadecimal (@getdsprooflist@ of Bitcoin Cash Node). Throws
--- 'ProofsUnreachable' if Redis does not answer.
+-- @ProofsUnreachable@ if Redis does not answer.
 readProofIds :: R.Connection -> FleetKeys -> IO [Text]
 readProofIds conn keys =
   R.runRedis conn (R.hkeys (proofsKey keys)) >>= \case
@@ -184,8 +184,8 @@ readProofIds conn keys =
 
 -- | A double-spend proof of the pool in Redis by its id, or by the id of
 -- the transaction that it is attached to (@getdsproof@ of Bitcoin Cash
--- Node), both in hexadecimal. Throws 'ProofsUnreachable' if Redis does
--- not answer, and 'CorruptProof' for a proof that is not the node's
+-- Node), both in hexadecimal. Throws @ProofsUnreachable@ if Redis does
+-- not answer, and @CorruptProof@ for a proof that is not the node's
 -- object.
 readProof :: R.Connection -> FleetKeys -> Text -> IO (Maybe ProofEntry)
 readProof conn keys i = do

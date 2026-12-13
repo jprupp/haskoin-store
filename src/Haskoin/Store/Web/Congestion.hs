@@ -129,7 +129,6 @@ module Haskoin.Store.Web.Congestion
     -- * The probes
     Probe,
     withProbes,
-    nap,
     Delays (..),
     delays,
     lateness,
@@ -348,7 +347,7 @@ foreign import ccall unsafe "close"
 -- thread of GHC, its timer manager, which a busy capability can hold back,
 -- and a probe that used one would measure that.
 --
--- The bell rings every 'nap', only while the action runs: the bell is gone
+-- The bell rings every @nap@, only while the action runs: the bell is gone
 -- after. A probe that wakes a hundred times a second costs a wake of GHC's
 -- manager of input and output, a turn of the probe and a read of the
 -- collector's statistics, on each capability, even with no request. So the
@@ -394,7 +393,7 @@ withProbes act = do
            in (Wakes t g t (sample : w.samples), ())
 
 -- | Microseconds late, at the given time, of a probe that last ran at the
--- first time, with a bell every 'nap'; zero or less is not late.
+-- first time, with a bell every @nap@; zero or less is not late.
 overdue :: Int -> Int -> Int
 overdue slept t = (t - slept) `div` 1000 - nap
 

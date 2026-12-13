@@ -243,7 +243,7 @@ maxSize :: Word64
 maxSize = 0x02000000
 
 -- | @ReadCompactSize@ of @serialize.h@ with its range check: a compact size
--- written in its shortest form, and at most 'maxSize'.
+-- written in its shortest form, and at most @maxSize@.
 parseCompactSize :: Parse Word64
 parseCompactSize = do
   first <- parseByte
@@ -289,7 +289,7 @@ data RawCoin = RawCoin
 -- @OP_RETURN@. Bitcoin Cash Node (@TxOutCompression@) reads all of them
 -- and replaces the script after the token prefix if that is over 10,000
 -- bytes, which the caller does with the result, since it holds the script
--- with its prefix. A script size over 'maxSize' is refused on Bitcoin
+-- with its prefix. A script size over @maxSize@ is refused on Bitcoin
 -- Cash, where the node would allocate it.
 parseScript :: Bool -> Parse ByteString
 parseScript cash = do
