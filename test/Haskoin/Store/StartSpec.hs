@@ -12,7 +12,7 @@
 -- Each example has a home that is not the user's, so that the machine's
 -- own node and Redis are never found: the user's node of an example runs
 -- on the services of the suite ("Haskoin.Store.Services"), as a plain
--- process or in a container of podman-test, with its data directory, its
+-- process or in a container of testbed, with its data directory, its
 -- configuration and its ZeroMQ sockets at the same paths inside as on
 -- this machine, and its RPC on a port of @127.0.0.1@, as a node
 -- installed on the machine has them. The Redis of an example is looked
@@ -136,18 +136,18 @@ import System.Directory
   )
 import System.FilePath (takeFileName, (</>))
 import System.Posix.Files (setFileMode)
-import Test.Address qualified as Process (Address (..))
 import Test.Hspec
-import Test.Podman
+import Testbed.Address qualified as Process (Address (..))
+import Testbed.Container
   ( ContainerSpec (..),
     Endpoint (..),
     address,
     container,
-    pod,
-    withPod,
+    containerGroup,
+    withGroup,
   )
-import Test.Podman qualified as Podman (Address (..), PodSpec (..))
-import Test.Process (Listen (..), Place (..), Program (..), Ready (..), program, programPlace, withProgram)
+import Testbed.Container qualified as Container (Address (..), GroupSpec (..))
+import Testbed.Process (Listen (..), Place (..), Process (..), Ready (..), process, processPlace, withProcess)
 
 spec :: Spec
 spec = do
@@ -598,8 +598,8 @@ withUserNodeWith dir kind extra zmq act = do
             command = ["-datadir=" <> datadir, "-printtoconsole=1", "-rpcport=" <> show insidePort],
             endpoints = [Published "rpc" insidePort]
           }
-      process path =
-        (program "user-node" path (nodeVersion nodeKind))
+      userProcess path =
+        (process "user-node" path (nodeVersion nodeKind))
           { listen = ListenOnLoopback,
             arguments = \place -> case place.address of
               Process.TcpPort _ port -> ["-datadir=" <> datadir, "-printtoconsole=1", "-rpcport=" <> show port]
@@ -620,12 +620,12 @@ withUserNodeWith dir kind extra zmq act = do
   case ran of
     Processes -> do
       path <- programPath (nodeVariable nodeKind)
-      withProgram (process path) $ \r -> case (programPlace r).address of
+      withProcess (userProcess path) $ \r -> case (processPlace r).address of
         Process.TcpPort _ port -> started port
         a -> fail ("The RPC of the user's node is not a port: " <> show a)
-    Containers -> withPod (pod "user-node" [node]) {Podman.ready = []} $ \p -> do
+    Containers -> withGroup (containerGroup "user-node" [node]) {Container.ready = []} $ \p -> do
       port <- case address p "rpc" of
-        Podman.TcpPort _ q -> return q
+        Container.TcpPort _ q -> return q
         a -> fail ("The RPC of the user's node is not a port: " <> show a)
       started port
   where

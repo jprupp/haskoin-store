@@ -108,7 +108,7 @@ class Test:
 
 TESTS = [
     Test("pins", "run", "15 s",
-         "flake.nix and flake.lock pin the same libraries, Hackage versions and test programs (podman-test, "
+         "flake.nix and flake.lock pin the same libraries, Hackage versions and test programs (testbed, "
          "nodes, Valkey) as stack.yaml and the tests expect (scripts/check-nix-pins)"),
     Test("mirror-model", "run", "5 min",
          "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "

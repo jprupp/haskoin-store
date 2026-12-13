@@ -42,8 +42,8 @@ Read this when you build, run or write tests.
   `MempoolSpec`), never a timer: it cannot see a message still inside the
   ZeroMQ socket, so `settles` keeps the old two-second look once for each
   kind of event. A test that reads it registers its store in `bed.mirrors`.
-- A pod with a node: `nodePod` of `Integration.Node`, ready when the node's
-  RPC answers. podman-test's own readiness runs a `podman exec` per bridged
+- A pod with a node: `nodeGroup` of `Integration.Node`, ready when the node's
+  RPC answers. testbed's own readiness runs a `podman exec` per bridged
   socket at each poll, and Podman serialises the calls of the whole run.
 - A test of Podman that passes here and in `ci-local --vm` but fails on
   GitHub: the runner has slirp4netns and pasta, and sets
@@ -80,7 +80,7 @@ Read this when you build, run or write tests.
 - Tests name no address or port of the machine, but those whose subject is
   a port (`RedisChoiceSpec`, `StartSpec`): they take a free port of
   `127.0.0.1` from the kernel. Otherwise a node, Valkey
-  or any other program runs in a container of podman-test, reached through
+  or any other program runs in a container of testbed, reached through
   a Unix socket of its pod; nothing uses a Bitcoin Core or a Bitcoin Cash Node, or another
   program such as openssl or curl, of the machine. A web server of the tests
   listens on a Unix socket (`listening` in `IntegrationSpec`). What an honest
@@ -123,7 +123,7 @@ Read this when you build, run or write tests.
   let the store call those lists only (`storeAccess` of
   `Integration.Node`): a method left out fails with HTTP 403, and
   `Node.RpcSpec` fails on a list that differs from the code.
-- `StartSpec` runs "the user's node" in a pod of podman-test
+- `StartSpec` runs "the user's node" in a group of testbed containers
   (`withUserNodeWith`): its data directory, `bitcoin.conf` and ZeroMQ
   sockets at the same paths inside as outside, `rpcbind=0.0.0.0` and
   `rpcallowip` in `[regtest]`, and the port that Podman published appended

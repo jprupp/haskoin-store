@@ -143,8 +143,8 @@ import System.Mem (performMajorGC)
 import System.Posix.Signals (sigCONT, sigSTOP)
 import System.Timeout (timeout)
 import Test.Hspec
-import Test.Podman (ContainerSpec (..), Pod, containerName, podman, withPod)
-import Test.Process (restartProgram, signalProgram)
+import Testbed.Container (ContainerSpec (..), Group, containerName, engine, withGroup)
+import Testbed.Process (restartProcess, signalProcess)
 import Text.Printf (printf)
 
 spec :: Spec
@@ -1680,9 +1680,9 @@ withProcesses extra kind go =
           Bed
             { control =
                 Control
-                  { freezesNode = signalProgram running sigSTOP,
-                    thawsNode = signalProgram running sigCONT,
-                    restartsNode = restartProgram running,
+                  { freezesNode = signalProcess running sigSTOP,
+                    thawsNode = signalProcess running sigCONT,
+                    restartsNode = restartProcess running,
                     freezesRedis = redis.freeze,
                     thawsRedis = redis.thaw
                   },
@@ -1700,7 +1700,7 @@ withProcesses extra kind go =
 -- options.
 withBedOf :: (Secret -> ContainerSpec) -> NodeKind -> (Bed -> IO ()) -> IO ()
 withBedOf nodeSpecOf kind go = withSecret $ \secret -> withSecret $ \redisSecret ->
-  withPod (nodePod "mempool" [redisContainer redisSecret, nodeSpecOf secret]) $ \p -> do
+  withGroup (nodeGroup "mempool" [redisContainer redisSecret, nodeSpecOf secret]) $ \p -> do
     node <- nodeOf kind secret.password p
     waitRpc node
     ensureWallet node
@@ -1714,7 +1714,7 @@ withBedOf nodeSpecOf kind go = withSecret $ \secret -> withSecret $ \redisSecret
               Control
                 { freezesNode = freezeNode p 0 kind,
                   thawsNode = thawNode p 0 kind,
-                  restartsNode = void (podman ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
+                  restartsNode = void (engine ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
                   freezesRedis = signalRedis redisSecret p "STOP",
                   thawsRedis = signalRedis redisSecret p "CONT"
                 },
@@ -1728,8 +1728,8 @@ withBedOf nodeSpecOf kind go = withSecret $ \secret -> withSecret $ \redisSecret
           }
 
 -- | Send a signal to the Valkey container of a pod.
-signalRedis :: Secret -> Pod -> String -> IO ()
-signalRedis secret p sig = void (podman ["kill", "--signal", sig, containerName p (redisContainer secret).name])
+signalRedis :: Secret -> Group -> String -> IO ()
+signalRedis secret p sig = void (engine ["kill", "--signal", sig, containerName p (redisContainer secret).name])
 
 -- | Empty the Valkey of the bed, between two runs of a store: a store
 -- that starts with an empty Redis.

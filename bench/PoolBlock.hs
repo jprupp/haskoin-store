@@ -90,7 +90,7 @@ import System.Directory (getCurrentDirectory)
 import System.Environment (lookupEnv)
 import System.IO (BufferMode (..), IOMode (..), hFlush, hSetBuffering, stdout, withFile)
 import System.Log.FastLogger (fromLogStr)
-import Test.Podman (ContainerSpec (..), withPod)
+import Testbed.Container (ContainerSpec (..), withGroup)
 import Text.Printf (hPrintf, printf)
 
 poolBlockBench :: [String] -> IO ()
@@ -117,7 +117,7 @@ poolBlockBench args = do
             }
     load <- maybe 0 read <$> lookupEnv "BENCH_LOAD"
     extra <- maybe [] words <$> lookupEnv "BENCH_NODE_ARGS"
-    withSecret $ \secret -> withSecret $ \redisSecret -> withPod (nodePod "poolblock" [bigValkey redisSecret, bigNode secret kind blockTxs extra]) $ \p -> do
+    withSecret $ \secret -> withSecret $ \redisSecret -> withGroup (nodeGroup "poolblock" [bigValkey redisSecret, bigNode secret kind blockTxs extra]) $ \p -> do
       node <- nodeOf kind secret.password p
       waitRpc node
       ensureWallet node

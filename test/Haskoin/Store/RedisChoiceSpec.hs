@@ -50,10 +50,10 @@ import System.Process
     waitForProcess,
   )
 import Test.Hspec
-import Test.Podman (podmanPath)
-import Test.Podman.Command (podmanStatus)
-import Test.Podman.Flake (nixVolume, realise)
-import Test.Podman.Image (Image (..), ensureImage, flakeBase)
+import Testbed.Container (enginePath)
+import Testbed.Container.Command (engineStatus)
+import Testbed.Container.Flake (nixVolume, realise)
+import Testbed.Container.Image (Image (..), ensureImage, flakeBase)
 
 spec :: Spec
 spec = do
@@ -115,7 +115,7 @@ data Launcher = Launcher
 -- ('programPath'), which reads the file of its configuration where it is
 -- and is stopped with @SIGTERM@; or the podman of the tests and the same
 -- program of the package's flake, fetched into the volume of Nix of
--- podman-test ("Test.Podman.Flake"), run from there on podman-test's small
+-- testbed ("Testbed.Container.Flake"), run from there on testbed's small
 -- base image, given the file of the configuration by a mount, and removed
 -- at the end.
 withLauncher :: (Launcher -> IO ()) -> IO ()
@@ -129,7 +129,7 @@ withLauncher act =
             stop = \_ ph -> terminateProcess ph
           }
     Containers -> do
-      p <- podmanPath >>= maybe (fail "The services run in Podman, and podmanPath found none") return
+      p <- enginePath >>= maybe (fail "The services run in Podman, and enginePath found none") return
       _ <- ensureImage (Registry flakeBase)
       valkey <- realise valkeyProgram
       let inside = "/secret/valkey.conf"
@@ -143,7 +143,7 @@ withLauncher act =
                   <> maybe [] (const [inside]) secret
                   <> args
               ),
-            stop = \name _ -> void (podmanStatus 60 ["rm", "--force", "--time", "0", name])
+            stop = \name _ -> void (engineStatus 60 ["rm", "--force", "--time", "0", name])
           }
 
 -- | A server of this process on a free port of 127.0.0.1, for an action:

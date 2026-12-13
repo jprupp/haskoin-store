@@ -143,7 +143,7 @@ import System.FilePath ((</>))
 import System.IO (BufferMode (..), Handle, IOMode (..), hFlush, hPutStrLn, hSetBuffering, stdout, withFile)
 import System.Random (StdGen, mkStdGen, uniformR)
 import System.Timeout (timeout)
-import Test.Podman (ContainerSpec (..), withContainer)
+import Testbed.Container (ContainerSpec (..), withContainer)
 import Text.Printf (printf)
 
 -------------------------------------------------------------------------------

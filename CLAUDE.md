@@ -23,7 +23,7 @@ applies to every session.
 - A test that waits for something waits for its sign (a message, an STM
   variable, `holdsWithin`), never a `threadDelay` that stands for an event.
 - Tests name no address or port of the machine and use no program of the
-  machine: nodes, Valkey and the rest run in containers of podman-test,
+  machine: nodes, Valkey and the rest run in containers of testbed,
   reached through Unix sockets. A real node is tested against, not a mock.
 - A node that a test starts never listens for peers nor maps a port, and
   runs with `-checkmempool=0 -checkblockindex=0`.

@@ -15,10 +15,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # The owner's libraries at the commits that stack.yaml pins: haskoin-core,
-    # warpy, warpy-server, podman-test and secp256k1-haskell.
+    # warpy, warpy-server, testbed and secp256k1-haskell.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/13368401d2cb34298311187d9ed7b01f91d1a72f";
+      url = "github:jprupp/haskoin-core/c97111c93842291693329df207bd6aa3079f846f";
       flake = false;
     };
     warpy = {
@@ -29,9 +29,10 @@
       url = "github:jprupp/warpy-server/4eb6fc9b570a7d900afddfa8bd51842a5dec18ff";
       flake = false;
     };
-    # podman-test 0.3.0 is not on Hackage yet: this commit stands in for it
-    podman-test = {
-      url = "github:jprupp/podman-test/6c1c119d3de5d21b4a2d1f005a0ef28e49a9421c";
+    # testbed 0.1.0 (formerly podman-test) is not on Hackage yet: this
+    # commit stands in for it
+    testbed = {
+      url = "github:jprupp/testbed/caee565030806ffa43ab918b87575a5296a84a5e";
       flake = false;
     };
     # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must
@@ -42,7 +43,7 @@
     };
   };
 
-  outputs = { self, nixpkgs, haskoin-core, warpy, warpy-server, secp256k1-haskell, podman-test }:
+  outputs = { self, nixpkgs, haskoin-core, warpy, warpy-server, secp256k1-haskell, testbed }:
     let
       inherit (nixpkgs) lib;
       # The systems of the outputs. x86_64-linux is the one built, tested
@@ -85,7 +86,7 @@
         nqe = hackage "nqe" "0.7.0"
           "sha256-JiVBMRnRuRZhgzSuWm01O2dq+se01SpMZJf4mNMvl+k=";
         # its own tests run in its own flake
-        podman-test = hl.dontCheck (final.callCabal2nix "podman-test" podman-test { });
+        testbed = hl.dontCheck (final.callCabal2nix "testbed" testbed { });
         time-manager = hackage "time-manager" "0.4.2"
           "sha256-tbSqIQWrhEh6rYaKqyRugRNpaBlDkE5xq1/QRLEfIo8=";
         # three tests of warp call curl, which its build lacks
@@ -214,7 +215,7 @@
       tests = pkgs.callPackage ./nix/tests.nix { inherit hsO2 storeSource testPrograms; };
 
       # The programs that the tests start as plain processes
-      # (Test.Process of podman-test, Haskoin.Store.Services): one environment variable for
+      # (Testbed.Process of testbed, Haskoin.Store.Services): one environment variable for
       # each, holding its full path in the store. The tests read the
       # variables, ask the program its version, and use no program that
       # the machine has on its PATH. The check phase and the development
@@ -266,7 +267,7 @@
       devShells.default = shell;
       # The programs that the tests start in Podman when they run without
       # Nix (Stack, Cabal): Haskoin.Store.Integration.Image names them,
-      # and podman-test's Test.Podman.Flake fetches them into a volume of
+      # and testbed's Testbed.Container.Flake fetches them into a volume of
       # Podman from the binary caches, with no Nix on the machine and no
       # compiling. Apart from `packages`, whose images would make the
       # evaluation read nix/pod.nix and the store's source: the tests copy

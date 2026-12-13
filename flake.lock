@@ -3,17 +3,17 @@
     "haskoin-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1797188818,
-        "narHash": "sha256-v9YXFORPzerdDpeWIUu3XeKC6Mhw7ARa0VHIOHGPLrE=",
+        "lastModified": 1797190547,
+        "narHash": "sha256-va3GbY5BZ5nZCsNQO69HtCSfQAsWdM+HyX+WkbwWy3w=",
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "13368401d2cb34298311187d9ed7b01f91d1a72f",
+        "rev": "c97111c93842291693329df207bd6aa3079f846f",
         "type": "github"
       },
       "original": {
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "13368401d2cb34298311187d9ed7b01f91d1a72f",
+        "rev": "c97111c93842291693329df207bd6aa3079f846f",
         "type": "github"
       }
     },
@@ -33,29 +33,12 @@
         "type": "github"
       }
     },
-    "podman-test": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797169651,
-        "narHash": "sha256-skUQFhU2aYHsQfhZe9Iaj1eVC/CbtipQl1bUoDC/6G4=",
-        "owner": "jprupp",
-        "repo": "podman-test",
-        "rev": "6c1c119d3de5d21b4a2d1f005a0ef28e49a9421c",
-        "type": "github"
-      },
-      "original": {
-        "owner": "jprupp",
-        "repo": "podman-test",
-        "rev": "6c1c119d3de5d21b4a2d1f005a0ef28e49a9421c",
-        "type": "github"
-      }
-    },
     "root": {
       "inputs": {
         "haskoin-core": "haskoin-core",
         "nixpkgs": "nixpkgs",
-        "podman-test": "podman-test",
         "secp256k1-haskell": "secp256k1-haskell",
+        "testbed": "testbed",
         "warpy": "warpy",
         "warpy-server": "warpy-server"
       }
@@ -74,6 +57,23 @@
         "owner": "jprupp",
         "repo": "secp256k1-haskell",
         "rev": "86f03dbf5494f6be22ba083a9ee38788076dace3",
+        "type": "github"
+      }
+    },
+    "testbed": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797190334,
+        "narHash": "sha256-0Nvyh2en7oYe7ibFCoHs6LIUGKV2OygejEIUH0ZTIaE=",
+        "owner": "jprupp",
+        "repo": "testbed",
+        "rev": "caee565030806ffa43ab918b87575a5296a84a5e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jprupp",
+        "repo": "testbed",
+        "rev": "caee565030806ffa43ab918b87575a5296a84a5e",
         "type": "github"
       }
     },

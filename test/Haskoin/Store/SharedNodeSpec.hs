@@ -109,8 +109,8 @@ import System.Process
   )
 import System.Timeout (timeout)
 import Test.Hspec
-import Test.Podman
-import Test.Process (crashProgram)
+import Testbed.Container
+import Testbed.Process (killProcess)
 import Text.Read (readMaybe)
 
 spec :: Spec
@@ -561,7 +561,7 @@ withChain named kind extra go = withRamDir $ \dir -> withValkey $ \redis -> with
   backend >>= \case
     Containers -> do
       let c = sharedNode secret kind
-      withPod (nodePod named [c {command = c.command <> extra}]) $ \p -> do
+      withGroup (nodeGroup named [c {command = c.command <> extra}]) $ \p -> do
         node <- nodeOf kind secret.password p
         let container = containerName p c.name
         enter
@@ -569,7 +569,7 @@ withChain named kind extra go = withRamDir $ \dir -> withValkey $ \redis -> with
             { node,
               redisUrl = redis.url,
               logPath = socketFolder </> "chain" </> "regtest" </> "debug.log",
-              kill = void (podman ["kill", "--signal", "KILL", container]) >> void (podman ["start", container])
+              kill = void (engine ["kill", "--signal", "KILL", container]) >> void (engine ["start", container])
             }
     Processes -> withNodeProcess kind secret (fastprune kind <> extra) $ \running -> do
       let node = nodeOfRunning kind secret.password running
@@ -578,7 +578,7 @@ withChain named kind extra go = withRamDir $ \dir -> withValkey $ \redis -> with
           { node,
             redisUrl = redis.url,
             logPath = takeDirectory node.blocks </> "debug.log",
-            kill = crashProgram running
+            kill = killProcess running
           }
 
 -- | What a test of the node's files is given: the node, the Valkey, where

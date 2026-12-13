@@ -16,8 +16,8 @@
 -- test follows the node by its RPC, its ZeroMQ messages and its block
 -- files, as it follows a node in production.
 --
--- The node runs as a plain process, or in a container of podman-test
--- ("Test.Podman"), which publishes its RPC port on a port of 127.0.0.1 that
+-- The node runs as a plain process, or in a container of testbed
+-- ("Testbed.Container"), which publishes its RPC port on a port of 127.0.0.1 that
 -- Podman picks; @Haskoin.Store.Services@ of the tests chooses which. The
 -- tests and the store call the RPC on that port, with the client of
 -- haskoin-core ("Haskoin.Bitcoind.Rpc"); the RPC of a node is TCP only. A
@@ -35,7 +35,7 @@ module Haskoin.Store.Integration.Node
     nodeContainer,
     nodeFlags,
     quietNetwork,
-    nodePod,
+    nodeGroup,
     nodeOf,
     followOf,
     followReading,
@@ -89,21 +89,21 @@ import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Manager.Config qualified as Follow
 import Haskoin.Store.Node.Rpc (followMethods)
 import System.FilePath (takeDirectory, (</>))
-import Test.Podman
+import Testbed.Container
   ( Address (..),
     ContainerSpec (..),
     Endpoint (..),
-    Pod,
-    PodSpec (..),
+    Group,
+    GroupSpec (..),
     Readiness (..),
     address,
     container,
+    containerGroup,
     containerName,
-    pod,
     socketFolder,
     socketInside,
   )
-import Test.Podman.Command (podman)
+import Testbed.Container.Command (engine)
 
 -- | Which node software.
 data NodeKind = BitcoinCore | BitcoinCashNode
@@ -119,7 +119,7 @@ data Node = Node
     -- ('Haskoin.Store.Integration.Secret.newPassword')
     rpcSecret :: !String,
     -- | where the JSON-RPC interface listens: a port of the loopback
-    -- interface (published by the pod of a container, or the port of a
+    -- interface (published by the group of a container, or the port of a
     -- plain process)
     rpcEndpoint :: !Bitcoind.Endpoint,
     -- | the RPC of the node as the store reaches it: 'url' and 'rpcEndpoint'
@@ -130,19 +130,19 @@ data Node = Node
     -- | that socket's path
     zmqSocket :: !FilePath,
     -- | the node's blocks folder, as this machine sees it: the data
-    -- directory of the node is in the folder of its pod, which the tests
+    -- directory of the node is in the folder of its group, which the tests
     -- read, so that a store reads the node's block files where they are,
     -- as it does in production
     blocks :: !FilePath
   }
 
--- | The node of a pod that runs 'nodeContainer'.
-nodeOf :: NodeKind -> String -> Pod -> IO Node
+-- | The node of a group that runs 'nodeContainer'.
+nodeOf :: NodeKind -> String -> Group -> IO Node
 nodeOf = nodeAt 0
 
--- | Node number @i@ of a pod that runs 'nodeContainerAt' for it, with the
+-- | Node number @i@ of a group that runs 'nodeContainerAt' for it, with the
 -- password that it was given.
-nodeAt :: Int -> NodeKind -> String -> Pod -> IO Node
+nodeAt :: Int -> NodeKind -> String -> Group -> IO Node
 nodeAt i kind secret p = do
   zmqSocket <- case address p ("zmq" <> suffix i) of
     UnixSocket path -> return path
@@ -203,24 +203,24 @@ zmqOf n = (UnixEndpoint n.zmqSocket, topics) :| []
       BitcoinCore -> [HashBlock, Sequence]
       BitcoinCashNode -> [HashBlock, HashTx, HashDs]
 
--- | Stop node number @i@ of a pod in its tracks, with @SIGSTOP@ sent from
+-- | Stop node number @i@ of a group in its tracks, with @SIGSTOP@ sent from
 -- outside its container: the node is the first process of the container,
 -- which takes no signal sent from inside. Its connections stay open and it
 -- answers nothing on them, as a peer that hangs does, and its RPC answers
 -- nothing either until 'thawNode'.
-freezeNode :: Pod -> Int -> NodeKind -> IO ()
+freezeNode :: Group -> Int -> NodeKind -> IO ()
 freezeNode p i kind = signalNode p i kind "STOP"
 
 -- | Let node number @i@ go on after 'freezeNode'.
-thawNode :: Pod -> Int -> NodeKind -> IO ()
+thawNode :: Group -> Int -> NodeKind -> IO ()
 thawNode p i kind = signalNode p i kind "CONT"
 
-signalNode :: Pod -> Int -> NodeKind -> String -> IO ()
+signalNode :: Group -> Int -> NodeKind -> String -> IO ()
 signalNode p i kind sig =
-  void $ podman ["kill", "--signal", sig, containerName p (nodeName i kind)]
+  void $ engine ["kill", "--signal", sig, containerName p (nodeName i kind)]
 
 -- | What sets the names of node number @i@ apart: nothing for the first, so
--- that the names of a pod of one node stay as they were.
+-- that the names of a group of one node stay as they were.
 suffix :: Int -> String
 suffix 0 = ""
 suffix i = show i
@@ -231,13 +231,13 @@ nodeNetwork BitcoinCore = btcRegTest
 nodeNetwork BitcoinCashNode = bchRegTest
 
 -- | The folder of the data directory of node number @i@, in the folder of
--- its pod.
+-- its group.
 dataFolder :: Int -> FilePath
 dataFolder i = "chain" <> suffix i
 
 -- | Container of a regtest node, the node's @bitcoind@ from the package's
 -- flake ("Haskoin.Store.Integration.Image"): its data directory is in the
--- folder of its pod, where the tests read its block files (@blocks@), it
+-- folder of its group, where the tests read its block files (@blocks@), it
 -- may use 1 GiB of memory, and its caches and mempool are kept small.
 -- Podman makes the data directory, the container's working folder, which
 -- the nodes do not make themselves; @bitcoind@ is the entry point, the
@@ -247,15 +247,15 @@ dataFolder i = "chain" <> suffix i
 -- tests on the machine, who must read the block files, which the node
 -- writes readable by their owner alone.
 -- Its RPC port is published on a port of 127.0.0.1 (the endpoint @rpc@ of its
--- pod): neither node listens on a Unix socket for it. It reads its RPC
+-- group): neither node listens on a Unix socket for it. It reads its RPC
 -- users and their password from the file of the t'Secret' given. It publishes over ZeroMQ on the socket
--- @zmq@ of its pod, which it makes itself. It has no peers and asks the
+-- @zmq@ of its group, which it makes itself. It has no peers and asks the
 -- router for no port ('quietNetwork').
 nodeContainer :: Secret -> NodeKind -> ContainerSpec
 nodeContainer = nodeContainerAt 0
 
--- | Node number @i@ of a pod of several nodes, as 'nodeContainer' is the
--- first: the containers of a pod share its network, so each listens on an
+-- | Node number @i@ of a group of several nodes, as 'nodeContainer' is the
+-- first: the containers of a group share its network, so each listens on an
 -- RPC port of its own, ten above that of the one before, with the
 -- endpoint @rpcI@ (no number for the first).
 --
@@ -297,7 +297,7 @@ nodeContainerAt i secret kind =
     rpcPort = 18443 + 10 * i
     confInside = "/secret/node.conf"
 
--- | The name of the container of node number @i@ of a pod.
+-- | The name of the container of node number @i@ of a group.
 nodeName :: Int -> NodeKind -> String
 nodeName i kind =
   ( case kind of
@@ -420,22 +420,22 @@ rpc node method params = call testUser (rawMethod method params) >>= answer
       Left e -> fail (T.unpack (method <> ": " <> describeRpcError e))
     testUser = RpcConfig {endpoint = node.rpcEndpoint, credentials = UserPassword "test" (password (T.pack node.rpcSecret))}
 
--- | A pod of nodes and other containers, such as a Valkey, that is given
+-- | A group of nodes and other containers, such as a Valkey, that is given
 -- to the tests once the sockets of the other containers accept
 -- connections, and not the sockets of the nodes: every test then waits
 -- for its node with 'waitRpc', which a node answers only once it has
 -- bound its RPC and its ZeroMQ sockets.
 --
--- The readiness of 'Test.Podman.pod' would wait for each endpoint of a
+-- The readiness of 'Testbed.Container.containerGroup' would wait for each endpoint of a
 -- node too, and a published port accepts connections from the host before
 -- the node listens on it (and then resets them), so it proves nothing; a
 -- look at the log is a @podman logs@ at each look, and a @podman ps@ after
 -- each look that fails. Podman takes one such command at a time for all the
 -- tests of a run, which is slow. A node that stops at once is then seen when
--- 'waitRpc' gives up, with the logs of the pod, and not at once.
-nodePod :: String -> [ContainerSpec] -> PodSpec
-nodePod name cs =
-  (pod name cs)
+-- 'waitRpc' gives up, with the logs of the group, and not at once.
+nodeGroup :: String -> [ContainerSpec] -> GroupSpec
+nodeGroup name cs =
+  (containerGroup name cs)
     { ready = [Accepts n | c <- cs, not (isNode c), Native n <- c.endpoints],
       readyWithin = 120
     }

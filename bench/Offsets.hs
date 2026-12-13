@@ -80,7 +80,7 @@ import System.Environment (getArgs, getProgName)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hSetBuffering, stdout)
 import System.Timeout (timeout)
-import Test.Podman (withContainer)
+import Testbed.Container (withContainer)
 import Text.Printf (printf)
 import XPubLoad (mix64, nanos, valkey)
 

@@ -261,7 +261,7 @@ nixpkgs is the branch `nixos-26.11`, with GHC 9.12.4, the compiler of
 | Package | Why |
 | --- | --- |
 | haskoin-core, warpy, warpy-server, secp256k1-haskell | at the commits of `stack.yaml` (flake inputs) |
-| statsd-rupp, rocksdb-haskell-jprupp, rocksdb-query, nqe, podman-test, time-manager | the extra-deps of `stack.yaml`; nixpkgs has older or none |
+| statsd-rupp, rocksdb-haskell-jprupp, rocksdb-query, nqe, testbed, time-manager | the extra-deps of `stack.yaml`; nixpkgs has older or none |
 | warp 3.4.17, fast-logger 3.2.9, network 3.2.12.0 | the store's lower bounds, and the snapshot's versions; nixpkgs has 3.4.15, 3.2.7 and 3.2.9.0 |
 | http2 5.4.9, http-semantics 0.4.2, network-run 0.6.0 (revision 2) | the snapshot's versions of the first two: nixpkgs' http2 5.4.4 refuses time-manager 0.4; and the network-run that the tests of http2 need with it (nixpkgs' 0.5.0 refuses it; Stack, which runs no test of a library, does not build it) |
 | warp, tls | without their tests (below) |

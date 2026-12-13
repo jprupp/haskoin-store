@@ -60,7 +60,7 @@ import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Startup (redisConnectInfo)
 import System.Random (mkStdGen, uniformByteString, uniformR)
-import Test.Podman (ContainerSpec (..), withContainer)
+import Testbed.Container (ContainerSpec (..), withContainer)
 import Text.Printf (printf)
 
 poolReadsBench :: [String] -> IO ()

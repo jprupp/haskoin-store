@@ -92,7 +92,7 @@ import System.Environment (getArgs, getProgName)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hSetBuffering, stdout)
 import System.Timeout (timeout)
-import Test.Podman (withContainer)
+import Testbed.Container (withContainer)
 import Text.Printf (printf)
 import XPubLoad (Wallet (..), blocksOfBy, chunksOf, mix64, nanos, perBlock, perTx, valkey, walletOf)
 

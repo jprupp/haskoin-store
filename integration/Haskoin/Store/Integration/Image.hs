@@ -9,7 +9,7 @@
 -- What the containers of the integration tests run, when the tests run in
 -- Podman (Stack or Cabal without Nix): programs of this package's own
 -- flake, @legacyPackages.SYSTEM.test-programs@ in @flake.nix@. Nix, in a
--- container of podman-test ("Test.Podman.Flake"), fetches each once into a
+-- container of testbed ("Testbed.Container.Flake"), fetches each once into a
 -- volume of Podman from the binary caches that the flake names, and every
 -- container of the program runs it from there. Nix may not compile
 -- anything ('BuildsRefused'): a program that no cache holds fails at once,
@@ -23,7 +23,7 @@
 -- The flake is that of the folder where the tests run, the package's own:
 -- its @flake.nix@ and @flake.lock@, and nothing else, are copied to a
 -- folder of the cache of the user named by their hash ('flakeFolder'),
--- since podman-test mounts the folder that it is given, and the package's
+-- since testbed mounts the folder that it is given, and the package's
 -- would be the whole repository with its builds.
 module Haskoin.Store.Integration.Image
   ( coreImage,
@@ -33,7 +33,7 @@ module Haskoin.Store.Integration.Image
     toolsImage,
     toolsAttribute,
     testProgram,
-    podmanReady,
+    engineReady,
   )
 where
 
@@ -49,23 +49,23 @@ import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
 import System.Info (arch)
 import System.Posix.Process (getProcessID)
-import Test.Podman (Builds (..), FlakeProgram (..), Image (..), flakeProgram, podmanUsable)
+import Testbed.Container (Builds (..), FlakeProgram (..), Image (..), engineUsable, flakeProgram)
 
 -- | Whether this machine can run the containers of the tests, and why not
--- ('Test.Podman.podmanUsable'), asked once in a process.
+-- ('Testbed.Container.engineUsable'), asked once in a process.
 --
 -- Every module of the tests that runs containers asks it while hspec
 -- builds the tree of the tests, and every process of @haskell-dev test@
 -- builds the whole tree, whatever part of it it runs. Asked each time, it
 -- would be many runs of @podman info@ for an answer that cannot change
 -- while the tests run.
-podmanReady :: IO (Either String ())
-podmanReady = evaluate podmanAnswer
+engineReady :: IO (Either String ())
+engineReady = evaluate engineAnswer
 
--- | The answer of 'podmanReady', worked out the first time it is needed.
-podmanAnswer :: Either String ()
-podmanAnswer = unsafePerformIO podmanUsable
-{-# NOINLINE podmanAnswer #-}
+-- | The answer of 'engineReady', worked out the first time it is needed.
+engineAnswer :: Either String ()
+engineAnswer = unsafePerformIO engineUsable
+{-# NOINLINE engineAnswer #-}
 
 -- | A program of the attribute of @test-programs@ given, by its path in
 -- the attribute's output, which Nix may not compile. The attribute path

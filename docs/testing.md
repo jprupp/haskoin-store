@@ -33,7 +33,7 @@ one job: the whole suite on Ubuntu 26.04 with the C libraries that Ubuntu packag
 | **the pod**, **the fleet** | The pod is the Podman pod that runs a store, its node and Valkey under systemd ([containers.md](containers.md)). A fleet is several stores sharing one Redis ([fleet.md](fleet.md)). |
 | **the development build** | The build of `haskell-dev build` and `haskell-dev test`: Cabal in the Nix development shell, without optimisation. |
 | **the release build** | The build that is released, with optimisation: `stack build`, and `haskell-dev test --stack --release` in `.stack-work-release`. |
-| **the test programs** | Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools (openssl, curl and coreutils): the flake's `legacyPackages.SYSTEM.test-programs`. On Podman the tests run them in containers of `docker.io/nixos/nix`, fetched into podman-test's Nix volume the first time; they build nothing. |
+| **the test programs** | Bitcoin Core, Bitcoin Cash Node, Valkey and the test tools (openssl, curl and coreutils): the flake's `legacyPackages.SYSTEM.test-programs`. On Podman the tests run them in containers of `docker.io/nixos/nix`, fetched into testbed's Nix volume the first time; they build nothing. |
 | **the gate** | What the maintainer runs before each push to `master` ([below](#4-the-gate-before-a-push)). |
 | **virtual machine** | A whole computer that QEMU runs inside this one, with KVM. The release tests start each from the **cloud image** that the distribution publishes for servers: a disk with the system installed and nothing else. |
 | **cloud-init** | The program of a cloud image that sets it up at its first boot, from a small disk that a script writes: here, the users and their ssh key. |
@@ -93,7 +93,7 @@ in `slow-specs` of `haskell-dev.toml`: each of their groups is a share of its ow
 work evenly. At the end it prints the failures, the count of examples, the seconds of the run and the longest share.
 
 **What it proves:** the whole suite passes on the development build: against real Bitcoin Core, Bitcoin Cash Node and
-Valkey in containers of [podman-test](https://github.com/jprupp/podman-test), reached through Unix sockets, never a
+Valkey in containers of [testbed](https://github.com/jprupp/testbed), reached through Unix sockets, never a
 node or a port of the machine. It does not prove that the code with optimisation passes (tier 3), nor that the store
 installs anywhere (tier 8).
 

@@ -23,7 +23,7 @@
 # It runs under a memory cap of its own (COVERAGE_MEMORY, default 8G, no
 # swap) with JOBS processes at once (default 6), and stops after
 # COVERAGE_TIMEOUT seconds (default 3600). The tests need what
-# `haskell-dev test` needs: podman-test and its containers.
+# `haskell-dev test` needs: testbed and its containers.
 #
 # The report is in .stack-work-cov/coverage: report.txt for each module, and
 # html/ for each line.

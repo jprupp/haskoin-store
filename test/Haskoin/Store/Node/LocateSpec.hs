@@ -14,14 +14,14 @@ import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, blockHashToHex, headerHash, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (Network (..))
+import Haskoin.Store.Integration.Image (engineReady)
 import Haskoin.Store.Node.Locate
 import Haskoin.Store.NodeFiles (GenesisMismatch (..))
 import Haskoin.Store.Settled.RegtestData (NodeBlock (..), loadChain, regtestFiles, withFolderOf)
-import Haskoin.Store.Integration.Image (podmanReady)
 import System.Directory (createDirectory, createDirectoryIfMissing, findExecutable, removeFile, renameFile)
-import System.Process (callProcess)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
+import System.Process (callProcess)
 import Test.Hspec
 
 spec :: Spec
@@ -169,9 +169,12 @@ probeSpec = describe "probeFolder and locateFiles" $ do
         -- the entries of the blocks folder taken away, its parent still
         -- searchable: the same folder cannot be read
         unshare ("setfacl -R -b " <> blocks)
-        locateFiles ask best >>= (`shouldSatisfy` \case
-          Refuse (CannotRead _ _) -> True
-          _ -> False)
+        locateFiles ask best
+          >>= ( `shouldSatisfy`
+                  \case
+                    Refuse (CannotRead _ _) -> True
+                    _ -> False
+              )
   where
     unreadable = \case
       Unreadable _ _ -> True
@@ -183,9 +186,9 @@ probeSpec = describe "probeFolder and locateFiles" $ do
 -- when this machine has either not.
 withAclTools :: IO () -> IO ()
 withAclTools test = do
-  podman <- podmanReady
+  engine <- engineReady
   acl <- findExecutable "setfacl"
-  case (podman, acl) of
+  case (engine, acl) of
     (Left why, _) -> expectationFailure ("Podman cannot run: " <> why)
     (_, Nothing) -> expectationFailure "setfacl is not on this machine"
     _ -> test

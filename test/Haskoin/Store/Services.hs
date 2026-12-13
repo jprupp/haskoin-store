@@ -9,18 +9,18 @@
 -- * 'Processes': the flake names the programs by environment variables
 --   ('programVariables'), which hold their full paths in the store; each
 --   service is a plain process of its program, in a folder of its own
---   ("Test.Process"). This is the way inside @nix build@, whose sandbox has
+--   ("Testbed.Process"). This is the way inside @nix build@, whose sandbox has
 --   no network and no Podman, and in @nix develop@.
 -- * 'Containers': none of the variables is set; each service is a
 --   container of Podman that runs the same program of the package's flake,
 --   fetched by Nix in a container ("Haskoin.Store.Integration.Image",
---   "Test.Podman.Flake"). This is the way under Stack or Cabal without Nix.
+--   "Testbed.Container.Flake"). This is the way under Stack or Cabal without Nix.
 --
 -- If some of the variables are set and some are not, the suite fails and
 -- says which: a mix by accident would run some tests on the flake's
 -- programs and some on the images, and no one would know which. If none
 -- is set and Podman cannot run, it fails too, and says why; no test is
--- skipped ("Test.Backend" makes the choice).
+-- skipped ("Testbed" makes the choice).
 --
 -- Either way, the passwords of the services are in files of their
 -- configuration, open to the user of the tests alone, and never on a
@@ -55,28 +55,28 @@ import Data.Text qualified as T
 import GHC.Stats (getRTSStatsEnabled)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
-import Haskoin.Store.Integration.Node (Node (..), NodeKind (..), nodeContainer, nodeFlags, nodeOf, nodePod)
+import Haskoin.Store.Integration.Node (Node (..), NodeKind (..), nodeContainer, nodeFlags, nodeGroup, nodeOf)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Signals (sigCONT, sigKILL, sigSTOP)
-import Test.Address (Address (..))
-import Test.Backend qualified as B
 import Test.Hspec (expectationFailure)
-import Test.Podman (ContainerSpec (..), containerName, podman, withContainer, withPod)
-import Test.Process
+import Testbed qualified
+import Testbed.Address (Address (..))
+import Testbed.Container (ContainerSpec (..), containerName, engine, withContainer, withGroup)
+import Testbed.Process
   ( Listen (..),
     Place (..),
-    Program (..),
+    Process (..),
     Ready (..),
-    Running,
+    RunningProcess,
     VersionCheck (..),
     inFolder,
-    program,
-    programPlace,
-    signalProgram,
-    withProgram,
+    process,
+    processPlace,
+    signalProcess,
+    withProcess,
   )
 
 -- | Fails the test unless the program keeps statistics of the heap, which a
@@ -91,27 +91,27 @@ data Backend = Processes | Containers
   deriving (Eq, Show)
 
 -- | The way that the suite runs its services, decided on the first ask and
--- kept: a failure ('B.BackendError') is the same every time.
+-- kept: a failure ('Testbed.RunnerError') is the same every time.
 backend :: IO Backend
 backend =
   chosen >>= \case
-    B.Processes _ -> return Processes
-    B.Containers -> return Containers
+    Testbed.Processes _ -> return Processes
+    Testbed.Containers -> return Containers
 
 -- | The full path of the program of a variable of 'programVariables', when
 -- the services are plain processes; a loud failure when they are not.
 programPath :: String -> IO FilePath
 programPath var =
   chosen >>= \case
-    B.Processes paths -> maybe (fail ("The variable " <> var <> " names no program of the tests")) return (Map.lookup var paths)
-    B.Containers -> fail ("The services run in Podman: no program of " <> var)
+    Testbed.Processes paths -> maybe (fail ("The variable " <> var <> " names no program of the tests")) return (Map.lookup var paths)
+    Testbed.Containers -> fail ("The services run in Podman: no program of " <> var)
 
--- | The choice of "Test.Backend", made once for the suite.
-chosen :: IO B.Backend
+-- | The choice of "Testbed", made once for the suite.
+chosen :: IO Testbed.Runner
 chosen = evaluate chosenOnce
 
-chosenOnce :: B.Backend
-chosenOnce = unsafePerformIO (B.chooseBackend (map fst programVariables))
+chosenOnce :: Testbed.Runner
+chosenOnce = unsafePerformIO (Testbed.chooseRunner (map fst programVariables))
 {-# NOINLINE chosenOnce #-}
 
 -- | A Valkey as the tests use it, whichever way it runs: the URL that the
@@ -134,20 +134,20 @@ withValkey :: (Valkey -> IO a) -> IO a
 withValkey go =
   withSecret $ \secret ->
     chosen >>= \case
-      B.Processes _ -> do
+      Testbed.Processes _ -> do
         path <- programPath "HASKOIN_TEST_VALKEY"
-        withProgram (valkeyServer secret path) $ \r ->
+        withProcess (valkeyServer secret path) $ \r ->
           go
             Valkey
               { url = redisURLOf secret.password r,
-                freeze = signalProgram r sigSTOP,
-                thaw = signalProgram r sigCONT,
-                kill = signalProgram r sigKILL
+                freeze = signalProcess r sigSTOP,
+                thaw = signalProcess r sigCONT,
+                kill = signalProcess r sigKILL
               }
-      B.Containers ->
+      Testbed.Containers ->
         withContainer (redisContainer secret) $ \p ->
           let signal :: String -> IO ()
-              signal sig = void (podman ["kill", "--signal", sig, containerName p (redisContainer secret).name])
+              signal sig = void (engine ["kill", "--signal", sig, containerName p (redisContainer secret).name])
            in go
                 Valkey
                   { url = redisURL secret.password p,
@@ -181,9 +181,9 @@ data TestProgram = BitcoindProgram | BchnProgram | ValkeyProgram
 -- saved to disk and at most 128 MiB of data, and the password of its file
 -- of configuration, its first argument. It says that it is ready on its
 -- own output once it listens on the socket.
-valkeyServer :: Secret -> FilePath -> Program
+valkeyServer :: Secret -> FilePath -> Process
 valkeyServer secret path =
-  (program "valkey" path (AskVersion ["--version"] ("v=" <> release ValkeyProgram)))
+  (process "valkey" path (AskVersion ["--version"] ("v=" <> release ValkeyProgram)))
     { listen = ListenOnSocket "redis",
       arguments = \place ->
         [ secret.valkeyConf,
@@ -207,8 +207,8 @@ valkeyServer secret path =
 
 -- | The URL of a running Valkey, as the store reads it:
 -- @unix:\/\/:PASSWORD\@PATH@.
-redisURLOf :: String -> Running -> String
-redisURLOf secret r = case (programPlace r).address of
+redisURLOf :: String -> RunningProcess -> String
+redisURLOf secret r = case (processPlace r).address of
   UnixSocket path -> "unix://:" <> secret <> "@" <> path
   TcpPort _ port -> error ("Valkey listens on the port " <> show port <> ", not on a socket")
 
@@ -221,10 +221,10 @@ withNode :: NodeKind -> [String] -> (Node -> IO a) -> IO a
 withNode kind extra go =
   withSecret $ \secret ->
     chosen >>= \case
-      B.Processes _ -> withNodeProcess kind secret extra (go . nodeOfRunning kind secret.password)
-      B.Containers -> do
+      Testbed.Processes _ -> withNodeProcess kind secret extra (go . nodeOfRunning kind secret.password)
+      Testbed.Containers -> do
         let c = nodeContainer secret kind
-        withPod (nodePod "node" [c {command = c.command <> extra}]) $ \p -> nodeOf kind secret.password p >>= go
+        withGroup (nodeGroup "node" [c {command = c.command <> extra}]) $ \p -> nodeOf kind secret.password p >>= go
 
 -- | A regtest node as a plain process of the program of its variable, with
 -- its data in its folder, its RPC users and their password in the file of
@@ -240,14 +240,14 @@ withNode kind extra go =
 -- Both nodes say @Done loading@ when their RPC server is up, which is
 -- the sign that the node is ready; both end with "Unable to bind any endpoint
 -- for RPC server" when the port is taken.
-withNodeProcess :: NodeKind -> Secret -> [String] -> (Running -> IO a) -> IO a
+withNodeProcess :: NodeKind -> Secret -> [String] -> (RunningProcess -> IO a) -> IO a
 withNodeProcess kind secret extra go = do
   path <- programPath (nodeVariable kind)
-  withProgram (nodeProgram kind secret extra path) go
+  withProcess (nodeProgram kind secret extra path) go
 
-nodeProgram :: NodeKind -> Secret -> [String] -> FilePath -> Program
+nodeProgram :: NodeKind -> Secret -> [String] -> FilePath -> Process
 nodeProgram kind secret extra path =
-  (program name path (nodeVersion kind))
+  (process name path (nodeVersion kind))
     { listen = ListenOnLoopback,
       arguments = \place -> case place.address of
         TcpPort _ port ->
@@ -290,7 +290,7 @@ nodeVersion kind = AskVersion ["--version"] ("v" <> threeParts (release p))
 
 -- | The node of a running 'withNodeProcess', as the tests and the store
 -- reach it, with the password of its 'Secret'.
-nodeOfRunning :: NodeKind -> String -> Running -> Node
+nodeOfRunning :: NodeKind -> String -> RunningProcess -> Node
 nodeOfRunning kind secret r = case place.address of
   TcpPort _ port ->
     let endpoint = TcpEndpoint "127.0.0.1" port
@@ -311,4 +311,4 @@ nodeOfRunning kind secret r = case place.address of
           }
   UnixSocket _ -> error "A node is not on a Unix socket"
   where
-    place = programPlace r
+    place = processPlace r

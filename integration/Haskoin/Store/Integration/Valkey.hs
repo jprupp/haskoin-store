@@ -9,7 +9,7 @@
 -- A Redis server for the integration tests: Valkey, the Redis-compatible
 -- server, the program of the package's flake
 -- ("Haskoin.Store.Integration.Image"), as a plain process or in a container
--- of podman-test ("Test.Podman"), as @Haskoin.Store.Services@ of the
+-- of testbed ("Testbed.Container"), as @Haskoin.Store.Services@ of the
 -- tests chooses.
 --
 -- It listens on a Unix socket of its own and on no port, so tests that run
@@ -24,9 +24,9 @@ where
 
 import Haskoin.Store.Integration.Image (valkeyImage)
 import Haskoin.Store.Integration.Secret (Secret (..))
-import Test.Podman (Address (..), ContainerSpec (..), Endpoint (..), Pod, address, container, socketInside)
+import Testbed.Container (Address (..), ContainerSpec (..), Endpoint (..), Group, address, container, socketInside)
 
--- | Valkey, from the flake, on the socket @redis@ of its pod (whose folder
+-- | Valkey, from the flake, on the socket @redis@ of its group (whose folder
 -- is open to every user), open to every user so that the tests can reach
 -- it from outside the container, but only with the password of the
 -- t'Secret' given, with nothing saved to disk and at most 128 MiB of data.
@@ -60,9 +60,9 @@ redisContainer secret =
   where
     confInside = "/secret/valkey.conf"
 
--- | The URL of the Valkey of a pod, with its password, as the store reads
+-- | The URL of the Valkey of a group, with its password, as the store reads
 -- it.
-redisURL :: String -> Pod -> String
+redisURL :: String -> Group -> String
 redisURL secret p = case address p "redis" of
   UnixSocket path -> "unix://:" <> secret <> "@" <> path
   TcpPort host port -> "redis://:" <> secret <> "@" <> host <> ":" <> show port

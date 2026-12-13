@@ -142,8 +142,8 @@ let
   # network and no Podman: every test that starts Bitcoin Core, Bitcoin
   # Cash Node or Valkey starts it as a plain process, the program named by
   # the variables of testPrograms, each the full path of a program of this
-  # flake, which the derivation therefore depends on (Test.Process of
-  # podman-test, Haskoin.Store.Services). The test of the TLS of the web
+  # flake, which the derivation therefore depends on (Testbed.Process of
+  # testbed, Haskoin.Store.Services). The test of the TLS of the web
   # server runs openssl and curl. The one test that needs Podman itself
   # (Haskoin.Store.Node.LocateSpec) is pending here. Run in several
   # processes by the app's script, as many as test-jobs of haskell-dev.toml.

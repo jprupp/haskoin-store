@@ -78,7 +78,7 @@ import System.Environment (getArgs, getProgName)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hSetBuffering, stdout)
 import System.Timeout (timeout)
-import Test.Podman (withContainer)
+import Testbed.Container (withContainer)
 import Text.Printf (printf)
 import XPubLoad (chunksOf, nanos, valkey)
 

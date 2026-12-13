@@ -34,17 +34,18 @@ extra-deps:
   - rocksdb-haskell-jprupp-2.8.1
   - rocksdb-query-0.7.0
   - nqe-0.7.0
-  # podman-test 0.3.0 (plain processes, the chooser of the back end) is
-  # not on Hackage yet: this commit stands in for it.
-  - git: https://github.com/jprupp/podman-test.git
-    commit: 6c1c119d3de5d21b4a2d1f005a0ef28e49a9421c
+  # testbed 0.1.0 (formerly podman-test; plain processes or containers for
+  # the programs of the tests) is not on Hackage yet: this commit stands in
+  # for it.
+  - git: https://github.com/jprupp/testbed.git
+    commit: caee565030806ffa43ab918b87575a5296a84a5e
   # haskoin-core 4.0.0 (branch master), which holds the data types
   # and the client of the API and the clients of the node's RPC and ZeroMQ,
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
   - git: https://github.com/jprupp/haskoin-core.git
-    commit: 13368401d2cb34298311187d9ed7b01f91d1a72f
+    commit: c97111c93842291693329df207bd6aa3079f846f
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases

@@ -156,6 +156,9 @@ import Haskoin.Store.Api qualified as Api
 import Haskoin.Store.Api.Addresses qualified as Api (getAddrTokens, getAddrsBalance, getTokenHolders, getTokenTxs, getTokenUnspent)
 import Haskoin.Store.Api.Binfo qualified as Api (getBinfoRawAddr)
 import Haskoin.Store.Api.Blocks qualified as Api (getBlockBest)
+import Haskoin.Store.Api.Client qualified as Client
+import Haskoin.Store.Api.Errors (ApiError (..))
+import Haskoin.Store.Api.Events (noEvents)
 import Haskoin.Store.Api.Health qualified as Api (getDbStats, getHealth)
 import Haskoin.Store.Api.Transactions qualified as Api (getTx, getTxRaw)
 import Haskoin.Store.Api.XPubs qualified as Api (getXPubBalances)
@@ -203,9 +206,6 @@ import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.Web (rawAddrAt)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.ToNode (sendNode)
-import Haskoin.Store.Api.Client qualified as Client
-import Haskoin.Store.Api.Errors (ApiError (..))
-import Haskoin.Store.Api.Events (noEvents)
 import Haskoin.Store.WebCommon (GetAddrTokens (..), GetAddrsBalance (..), GetBlockBest (..), GetDbStats (..), GetHealth (..), GetTokenHolders (..), GetTokenTxs (..), GetTokenUnspent (..), GetTx (..), GetTxRaw (..), GetXPubBalances (..), LimitsParam (..), NoTx (..), OffsetParam (..))
 import Haskoin.Store.Wire
 import Haskoin.Store.XPub.Layer (layerId)
@@ -231,22 +231,22 @@ import System.Log.FastLogger (fromLogStr, toLogStr)
 import System.Process (readProcess)
 import System.Timeout (timeout)
 import Test.Hspec
-import Test.Podman
-  ( ContainerSpec (..),
-    Endpoint (..),
-    PodSpec (..),
-    address,
-    container,
-    execWithin,
-    pod,
-    socketFolder,
-    withPod,
-  )
-import Test.Podman qualified as Podman (Address (..))
-import Test.Podman.Flake (realise)
 import Test.QuickCheck (suchThat)
 import Test.QuickCheck.Gen (unGen)
 import Test.QuickCheck.Random (mkQCGen)
+import Testbed.Container
+  ( ContainerSpec (..),
+    Endpoint (..),
+    GroupSpec (..),
+    address,
+    container,
+    containerGroup,
+    execWithin,
+    socketFolder,
+    withGroup,
+  )
+import Testbed.Container qualified as Container (Address (..))
+import Testbed.Container.Flake (realise)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error (Failure (..))
 import Warpy.OpenApi (Trial (..), TrialRequest (..), document, trialRequests, trialTarget)
@@ -2169,9 +2169,9 @@ withTools act =
               p : args -> readProcess p args ""
               [] -> fail "No program to run"
           }
-    Containers -> withPod (pod "tls" [tools]) {ready = []} $ \p -> do
+    Containers -> withGroup (containerGroup "tls" [tools]) {ready = []} $ \p -> do
       path <- case address p "web" of
-        Podman.UnixSocket sock -> return sock
+        Container.UnixSocket sock -> return sock
         a -> fail ("The endpoint of the server is not a socket: " <> show a)
       let run = \case
             name : args -> case toolsAttribute name of

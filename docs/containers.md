@@ -210,7 +210,7 @@ Bitcoin Core); the last three only for what the caches lack.
 
 `Haskoin.Store.Integration.Image` names the programs of the tests: the attributes `bitcoind`,
 `bitcoin-cash-node`, `valkey`, `coreutils`, `openssl` and `curl` of `legacyPackages.SYSTEM.test-programs`. On
-Podman, podman-test realises each in its Nix volume (from the same caches) and runs it in a container of
+Podman, testbed realises each in its Nix volume (from the same caches) and runs it in a container of
 `docker.io/nixos/nix`, with the volume's store mounted at `/nix`. The tests build nothing, so a missing
 program fails its test with the command that builds it. `Haskoin.Store.Services` checks the version of each
 program against the release that the tests expect.
