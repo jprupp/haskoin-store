@@ -23,9 +23,7 @@
 -- Redis is a map from keys to what they hold, and a hash, a set and a
 -- sorted set are maps too: from fields to values, from members to nothing,
 -- from members to scores. Each is a __map of cells__, and a write is to
--- the cell of one key ('On'), to every cell ('All'), or to the cells of
--- the keys that something marks ('Under'), as a wipe is to the keys that
--- start with some bytes.
+-- the cell of one key ('On') or to every cell ('All').
 --
 -- What a write does to one cell is a function, such as 'cellAfter'. Both
 -- sides use the same one: the model changes the cell of the key that the
@@ -37,7 +35,7 @@
 --
 -- What is left to get wrong is the map around the cells: that the write
 -- reaches the cell of its key and no other.
--- @Haskoin.Store.Fleet.Atomic.CellsSpec@ states it as QuickCheck properties, over keys, marks and writes drawn
+-- @Haskoin.Store.Fleet.Atomic.CellsSpec@ states it as QuickCheck properties, over keys and writes drawn
 -- at random, every kind of write among them:
 --
 -- * for any writes one after the other, the cell of a key in the map
@@ -102,22 +100,19 @@ rankAfter Unrank _ = Nothing
 -- a map of cells
 -------------------------------------------------------------------------------
 
--- | A write to a map of cells: to the cell of one key, to every cell, or to
--- the cells of the keys that something marks.
-data MapOp p k c = On k c | All | Under p
+-- | A write to a map of cells: to the cell of one key, or to every cell.
+data MapOp k c = On k c | All
   deriving (Eq, Show)
 
 -- | The cell of a key after a write to the map, from what the cell was:
--- what a decision takes its answer through. Given are what marks a key
--- and what a write does to a cell.
-at :: (Eq k) => (p -> k -> Bool) -> (c -> Maybe v -> Maybe v) -> k -> MapOp p k c -> Maybe v -> Maybe v
-at _ cell x (On y c) v = if y == x then cell c v else v
-at _ _ _ All _ = Nothing
-at marks _ x (Under p) v = if marks p x then Nothing else v
+-- what a decision takes its answer through. Given is what a write does
+-- to a cell.
+at :: (Eq k) => (c -> Maybe v -> Maybe v) -> k -> MapOp k c -> Maybe v -> Maybe v
+at cell x (On y c) v = if y == x then cell c v else v
+at _ _ All _ = Nothing
 
 -- | The map after a write: what the model of Redis is changed by, for the
 -- keys of Redis and for the fields, members and scores inside a key.
-mapAfter :: (Ord k) => (p -> k -> Bool) -> (c -> Maybe v -> Maybe v) -> MapOp p k c -> Map k v -> Map k v
-mapAfter _ cell (On y c) m = Map.alter (cell c) y m
-mapAfter _ _ All _ = Map.empty
-mapAfter marks _ (Under q) m = Map.filterWithKey (\k _ -> not (marks q k)) m
+mapAfter :: (Ord k) => (c -> Maybe v -> Maybe v) -> MapOp k c -> Map k v -> Map k v
+mapAfter cell (On y c) m = Map.alter (cell c) y m
+mapAfter _ All _ = Map.empty

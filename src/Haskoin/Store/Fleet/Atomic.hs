@@ -83,10 +83,6 @@ module Haskoin.Store.Fleet.Atomic
     Query (..),
     Answer (..),
     Op (..),
-    Area,
-    area,
-    areaPrefix,
-    areaIndex,
     opKey,
 
     -- * Decisions
@@ -95,7 +91,6 @@ module Haskoin.Store.Fleet.Atomic
     Unanswerable (..),
     query,
     write,
-    writeIn,
     clock,
     Outcome (..),
     runAtomic,
@@ -223,55 +218,7 @@ data Op
   | -- | @XADD@ to a stream that keeps about so many entries, with these
     -- fields
     XAdd !Key !Int ![(ByteString, ByteString)]
-  | -- | delete every key of an area
-    Wipe !Area
   deriving (Eq, Ord, Show)
-
--- | A set of keys that can be deleted all at once, without a walk over
--- the keys of the server.
---
--- = The problem
---
--- A decision that empties a large set of keys has to delete every key of
--- it, and it does not know them: they are one for each address, each
--- transaction, each entry. Asking Redis for the
--- keys that start with some bytes (@KEYS@) walks every key of the server,
--- inside the script, and no client of that Redis is served meanwhile. The
--- server may be one that other programs use too.
---
--- = What is done instead
---
--- A key is named with its area, where it is named
--- ("Haskoin.Store.Fleet.Atomic.Keys"), and every write to it goes with the
--- area ('writeIn'). The script that carries out the writes keeps, for each
--- area, a set of the keys that exist, in a key of its own, the index of
--- the area, and a 'Wipe' deletes the keys of the index and then the index.
--- So a wipe costs what the keys of the area do, and nothing of the rest of
--- the server.
---
--- The index is the script's: no decision reads it or writes it, and no key
--- of the model of Redis is one ('Db'), which therefore means by a 'Wipe'
--- what it always did: every key of the area is gone. The prefix is what the
--- model takes the area to hold. A key is made with an area only by
--- 'Haskoin.Store.Fleet.Atomic.Keys.inArea', which puts the prefix at the
--- start of its name.
-data Area = Area !ByteString !ByteString
-  deriving (Eq, Ord, Show)
-
--- | The start of the name of each key of the area.
-areaPrefix :: Area -> ByteString
-areaPrefix (Area p _) = p
-
--- | The key that holds the names of the keys of the area that exist.
-areaIndex :: Area -> ByteString
-areaIndex (Area _ i) = i
-
--- | An area, from the start of its keys and the name of its index. The
--- index must be a name that no key of the model has, and that does not
--- start with the prefix. Only "Haskoin.Store.Fleet.Atomic.Keys" makes
--- areas, a closed set of them.
-area :: ByteString -> ByteString -> Area
-area = Area
 
 -- | The key that a question is about.
 queryKey :: Query -> Key
@@ -286,21 +233,20 @@ queryKey = \case
   ZRangeByScore k _ -> k
   Exists k -> k
 
--- | The key that a write changes, or the start of those that it deletes.
-opKey :: Op -> Either ByteString Key
+-- | The key that a write changes.
+opKey :: Op -> Key
 opKey = \case
-  Set k _ -> Right k
-  Del k -> Right k
-  IncrBy k _ -> Right k
-  HSet k _ _ -> Right k
-  HDel k _ -> Right k
-  HIncrBy k _ _ -> Right k
-  SAdd k _ -> Right k
-  SRem k _ -> Right k
-  ZAdd k _ _ -> Right k
-  ZRem k _ -> Right k
-  XAdd k _ _ -> Right k
-  Wipe a -> Left (areaPrefix a)
+  Set k _ -> k
+  Del k -> k
+  IncrBy k _ -> k
+  HSet k _ _ -> k
+  HDel k _ -> k
+  HIncrBy k _ _ -> k
+  SAdd k _ -> k
+  SRem k _ -> k
+  ZAdd k _ _ -> k
+  ZRem k _ -> k
+  XAdd k _ _ -> k
 
 -------------------------------------------------------------------------------
 -- What a decision wrote, seen by its questions
@@ -312,8 +258,7 @@ data Unanswerable = Unanswerable !Query !String
   deriving (Eq, Show)
 
 -- | The answer to a question after writes, given the answer before them.
--- The writes are those to the key of the question, in their order, with a
--- 'Del' for each 'Wipe' that takes the key.
+-- The writes are those to the key of the question, in their order.
 --
 -- What a write does to one cell, a field of a hash, a member of a set or
 -- the score of one, is not said here: it is the function of
@@ -366,16 +311,16 @@ replay q before ops = case (q, before) of
         _ -> Right (cellAfter addTo c v)
     field f v op =
       kind hashOp op >>= \o -> case o of
-        On g (Plus _) | g == f -> at unmarked (cellAfter addTo) f o v <$ adds v
-        _ -> Right (at unmarked (cellAfter addTo) f o v)
+        On g (Plus _) | g == f -> at (cellAfter addTo) f o v <$ adds v
+        _ -> Right (at (cellAfter addTo) f o v)
     fields m op =
       kind hashOp op >>= \o -> case o of
-        On g (Plus _) -> mapAfter unmarked (cellAfter addTo) o m <$ adds (Map.lookup g m)
-        _ -> Right (mapAfter unmarked (cellAfter addTo) o m)
+        On g (Plus _) -> mapAfter (cellAfter addTo) o m <$ adds (Map.lookup g m)
+        _ -> Right (mapAfter (cellAfter addTo) o m)
     -- the names of what a hash or a set holds, as a map of cells that
     -- hold nothing
     those :: (Op -> Maybe (Within (CellOp ()))) -> Map ByteString () -> Op -> Either Unanswerable (Map ByteString ())
-    those as m op = (\o -> mapAfter unmarked (cellAfter nothingTo) o m) <$> kind as op
+    those as m op = (\o -> mapAfter (cellAfter nothingTo) o m) <$> kind as op
     count _ = \case
       Del _ -> Right 0
       op | sortedOp op -> no "how many members a sorted set has after it was written to"
@@ -393,13 +338,8 @@ replay q before ops = case (q, before) of
       _ -> Right (if known == Just False then Just False else Nothing)
 
 -- | A write to a map inside what a key holds: to a field of a hash, a
--- member of a set or of a sorted set, or to all of them. Nothing marks
--- those, as the start of a key marks the keys that a wipe takes.
-type Within c = MapOp () ByteString c
-
--- | No field or member is marked.
-unmarked :: () -> ByteString -> Bool
-unmarked _ _ = False
+-- member of a set or of a sorted set, or to all of them.
+type Within c = MapOp ByteString c
 
 -- | Add to the number that bytes say, as @INCRBY@ does, or to 0 for none.
 addTo :: Integer -> Maybe ByteString -> ByteString
@@ -503,11 +443,6 @@ data Session = Session
     byCell :: !(Map (Key, ByteString) (Seq (Int, Op))),
     -- | and those to all the cells of a key at once
     byWhole :: !(Map Key (Seq (Int, Op))),
-    -- | the wipes, each with its number, by the start of the keys of the
-    -- area
-    wipes :: !(Seq (Int, ByteString)),
-    -- | the area that each key written to was given, or none
-    areas :: !(Map Key (Maybe Area)),
     -- | every write, in order
     ops :: !(Seq Op),
     -- | the clock, once it was read
@@ -573,11 +508,8 @@ stop :: Stop -> Atomic m a
 stop e = Atomic $ \s -> (Left e, s)
 
 -- | Why a decision stopped before its end: it asked what cannot be
--- answered, or wrote to a key in the wrong area.
-data Stop
-  = Cannot !Unanswerable
-  | -- | a key was written to in two areas, or in one and in none
-    Misplaced !Key
+-- answered.
+data Stop = Cannot !Unanswerable
 
 -- | The clock of Redis, in milliseconds: read once in a decision, and the
 -- same every time after, however many times Redis is asked before the
@@ -636,7 +568,7 @@ query q = do
       return (either (const (nothing q)) id (replay q (nothing q) written))
 
 -- | The writes of a decision that a question has to go through, in
--- order, a wipe that takes the key being a 'Del' of it.
+-- order.
 --
 -- For a question about one cell, a field of a hash, a member of a set or
 -- the score of a member, those are the writes to that cell and the writes
@@ -648,7 +580,7 @@ query q = do
 -- the square of the block. For any other question they are all the writes
 -- to its key.
 writesTo :: Query -> Session -> [Op]
-writesTo q s = map snd (merge (toList own) wiped)
+writesTo q s = map snd (toList own)
   where
     k = queryKey q
     own = case cellOf q of
@@ -657,7 +589,6 @@ writesTo q s = map snd (merge (toList own) wiped)
     found :: (Ord a) => a -> Map a (Seq (Int, Op)) -> Seq (Int, Op)
     found x = fromMaybe Seq.empty . Map.lookup x
     mergeSeq a b = Seq.fromList (merge (toList a) (toList b))
-    wiped = [(n, Del k) | (n, p) <- toList s.wipes, p `B.isPrefixOf` k]
     merge xs [] = xs
     merge [] ys = ys
     merge (x : xs) (y : ys)
@@ -685,42 +616,22 @@ cellOfOp = \case
 
 -- | Add a write to those of the decision. Nothing is changed in Redis
 -- until the decision ends and the script finds its answers still true.
-write :: (Monad m) => Op -> Atomic m ()
-write = writeIn Nothing
-
--- | 'write' to a key of an area, or to one that has none. The script
--- keeps the index of the area while it carries the write out. A key is
--- in one area for the whole decision: a write that says another area, or
--- none after one that said an area, stops the decision, as it is a fault
--- of the keys and not of the answers.
-writeIn :: (Monad m) => Maybe Area -> Op -> Atomic m ()
-writeIn a op = case opKey op of
-  Left _ -> addWrite op
-  Right k ->
-    current >>= \s -> case Map.lookup k s.areas of
-      Just b | b /= a -> stop (Misplaced k)
-      _ -> change (\x -> x {areas = Map.insert k a x.areas}) >> addWrite op
-
--- | Add a write to the lists of the decision.
-addWrite :: Op -> Atomic m ()
-addWrite op = change $ \s ->
+write :: Op -> Atomic m ()
+write op = change $ \s ->
   let n = s.next
-      s' = s {next = n + 1, ops = s.ops |> op}
-   in case opKey op of
-        Right k ->
-          let one = Seq.singleton (n, op)
-              s'' = s' {byKey = Map.insertWith (flip (<>)) k one s.byKey}
-           in case cellOfOp op of
-                Just c -> s'' {byCell = Map.insertWith (flip (<>)) (k, c) one s.byCell}
-                Nothing -> s'' {byWhole = Map.insertWith (flip (<>)) k one s.byWhole}
-        Left p -> s' {wipes = s.wipes |> (n, p)}
+      k = opKey op
+      one = Seq.singleton (n, op)
+      s' = s {next = n + 1, ops = s.ops |> op, byKey = Map.insertWith (flip (<>)) k one s.byKey}
+   in case cellOfOp op of
+        Just c -> s' {byCell = Map.insertWith (flip (<>)) (k, c) one s.byCell}
+        Nothing -> s' {byWhole = Map.insertWith (flip (<>)) k one s.byWhole}
 
 -- | How a decision ended.
 data Outcome a
   = -- | with a result, the questions that it depends on with what Redis
-    -- said to each, its writes in order, how many times Redis was
-    -- asked, and the area of each key written to that has one
-    Decided a ![(Query, Answer)] ![Op] !Int !(Map Key Area)
+    -- said to each, its writes in order, and how many times Redis was
+    -- asked
+    Decided a ![(Query, Answer)] ![Op] !Int
   | -- | it asked what cannot be answered: a fault of the decision
     Stuck !Unanswerable
 
@@ -748,14 +659,12 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
       (r, s)
         | Set.null s.missed && not s.timeless -> return $ case r of
             Left (Cannot why) -> Stuck why
-            Left (Misplaced k) -> Stuck (Unanswerable (Exists k) misplaced)
             Right a ->
               Decided
                 a
                 [(q, x) | q <- Set.toList s.used, Just x <- [Map.lookup q known]]
                 (toList s.ops)
                 rounds
-                (Map.mapMaybe id s.areas)
         | otherwise -> do
             let new = Set.toList s.missed
             (known', rounds') <-
@@ -777,20 +686,13 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
           byKey = Map.empty,
           byCell = Map.empty,
           byWhole = Map.empty,
-          wipes = Seq.empty,
-          areas = Map.empty,
           ops = Seq.empty,
           clockAt = before,
           timeless = False
         }
 
--- | What a decision that wrote to a key in two areas says ('writeIn').
-misplaced :: String
-misplaced = "a key written to in two areas, or in one and in none: a key has one area, where it is named"
-
 -- | The writes of a decision without those that a later one undoes: a
--- write to a key that is deleted afterwards, or wiped, changes nothing in
--- the end. Redis is the same after the writes that are left, in their
+-- write to a key that is deleted afterwards changes nothing in the end. Redis is the same after the writes that are left, in their
 -- order, as after all of them.
 --
 -- A decision writes one thing at a time: a
@@ -799,17 +701,17 @@ misplaced = "a key written to in two areas, or in one and in none: a key has one
 -- it. For a block that confirms thousands of transactions, most of what
 -- is written is undone a few writes later.
 tidy :: [Op] -> [Op]
-tidy written = snd (foldl' keep ((Set.empty, []), []) (reverse written))
+tidy written = snd (foldl' keep (Set.empty, []) (reverse written))
   where
     -- from the last write to the first, with the keys that a later write
-    -- deletes and the starts of those that one wipes; what is kept is put
-    -- in front of what was kept after it, and so comes out in its order
-    keep ((gone, wiped), kept) op = case opKey op of
-      Left p -> ((gone, p : wiped), op : kept)
-      Right k
-        | Set.member k gone || any (`B.isPrefixOf` k) wiped -> ((gone, wiped), kept)
-        | Del _ <- op -> ((Set.insert k gone, wiped), op : kept)
-        | otherwise -> ((gone, wiped), op : kept)
+    -- deletes; what is kept is put in front of what was kept after it, and
+    -- so comes out in its order
+    keep (gone, kept) op
+      | Set.member k gone = (gone, kept)
+      | Del _ <- op = (Set.insert k gone, op : kept)
+      | otherwise = (gone, op : kept)
+      where
+        k = opKey op
 
 -------------------------------------------------------------------------------
 -- Reading
@@ -928,14 +830,9 @@ sorted = \case
   _ -> Map.empty
 
 -- | A Redis after a write: the map of its keys after a write to the cell
--- of one key, or to the cells of the keys that start with some bytes
--- ('Haskoin.Store.Fleet.Atomic.Cells.mapAfter').
+-- of one key ('Haskoin.Store.Fleet.Atomic.Cells.mapAfter').
 perform :: Op -> Db -> Db
-perform op = mapAfter B.isPrefixOf holds route
-  where
-    route = case opKey op of
-      Right k -> On k op
-      Left p -> Under p
+perform op = mapAfter holds (On (opKey op) op)
 
 -- | What a key holds after a write to it, from what it held: the cell of
 -- the key. A hash, a set and a sorted set are maps of cells in turn, and
@@ -947,15 +844,14 @@ perform op = mapAfter B.isPrefixOf holds route
 holds :: Op -> Maybe Value -> Maybe Value
 holds op v = case (op, v) of
   (Del _, _) -> Nothing
-  (Wipe _, _) -> Nothing
   (_, Just (Bytes x)) | Just c <- textOp op -> Bytes <$> cellAfter addTo c (Just x)
   (_, Nothing) | Just c <- textOp op -> Bytes <$> cellAfter addTo c Nothing
-  (_, Just (Hash m)) | Just o <- hashOp op -> kept Hash (mapAfter unmarked (cellAfter addTo) o m)
-  (_, Nothing) | Just o <- hashOp op -> kept Hash (mapAfter unmarked (cellAfter addTo) o Map.empty)
-  (_, Just (Group m)) | Just o <- groupOp op -> kept Group (mapAfter unmarked (cellAfter nothingTo) o m)
-  (_, Nothing) | Just o <- groupOp op -> kept Group (mapAfter unmarked (cellAfter nothingTo) o Map.empty)
-  (_, Just (Sorted m)) | Just o <- rankOp op -> kept Sorted (mapAfter unmarked rankAfter o m)
-  (_, Nothing) | Just o <- rankOp op -> kept Sorted (mapAfter unmarked rankAfter o Map.empty)
+  (_, Just (Hash m)) | Just o <- hashOp op -> kept Hash (mapAfter (cellAfter addTo) o m)
+  (_, Nothing) | Just o <- hashOp op -> kept Hash (mapAfter (cellAfter addTo) o Map.empty)
+  (_, Just (Group m)) | Just o <- groupOp op -> kept Group (mapAfter (cellAfter nothingTo) o m)
+  (_, Nothing) | Just o <- groupOp op -> kept Group (mapAfter (cellAfter nothingTo) o Map.empty)
+  (_, Just (Sorted m)) | Just o <- rankOp op -> kept Sorted (mapAfter rankAfter o m)
+  (_, Nothing) | Just o <- rankOp op -> kept Sorted (mapAfter rankAfter o Map.empty)
   (XAdd _ keep fields, Just (Stream es)) -> Just (Stream (trim keep (es |> fields)))
   (XAdd _ keep fields, Nothing) -> Just (Stream (trim keep (Seq.singleton fields)))
   _ -> v
@@ -970,7 +866,7 @@ holds op v = case (op, v) of
 runPure :: Integer -> (forall m. (Monad m) => Atomic m a) -> Db -> Either Unanswerable (a, Db)
 runPure now decision db =
   case runIdentity (runAtomic model decision) of
-    Decided a _ written _ _ -> Right (a, foldl' (flip perform) db written)
+    Decided a _ written _ -> Right (a, foldl' (flip perform) db written)
     Stuck why -> Left why
   where
     model :: Backend Identity

@@ -179,7 +179,7 @@ num = C.pack . show
 -- transaction that entered the pool, @d@ and one that left it
 -- unconfirmed. The events go in a stream, with the change, so that every
 -- store serves the same events in the same order.
-emit :: (Monad m) => Keys -> ByteString -> ByteString -> Atomic m ()
+emit :: Keys -> ByteString -> ByteString -> Atomic m ()
 emit k kind what = xadd k.events 10000 [("k", kind), ("h", what)]
 
 -------------------------------------------------------------------------------
@@ -235,7 +235,7 @@ noteReport k store lease now recent = do
 
 -- | Write a store's ballot, which runs for a lease, or take its old one
 -- away if it gives none.
-writeBallot :: (Monad m) => Keys -> ByteString -> Integer -> Integer -> Maybe ByteString -> Atomic m ()
+writeBallot :: Keys -> ByteString -> Integer -> Integer -> Maybe ByteString -> Atomic m ()
 writeBallot k store lease now = \case
   Nothing -> hdel k.votes store
   Just b -> hset k.votes store (num (now + lease) <> ":" <> b)

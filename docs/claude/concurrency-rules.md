@@ -29,13 +29,9 @@ fails after its first write leaves Redis half changed. A decision imports
 `Haskoin.Store.Fleet.Atomic.Keys`, where a key has its kind in its type
 and a write of another kind does not compile, and never the writes of
 `Haskoin.Store.Fleet.Atomic`; a new key is named, with its kind, in the
-record of keys of its module. A key in an area is named with it
-(`inArea`): `wipe` deletes
-the index that `atomic.lua` keeps of an area, never a walk of the keyspace
-(`docs/concurrency.md`, "The index of an area"). A new kind of write is put
-in `indexing` of `Haskoin.Store.Fleet.Atomic.Redis`. The pool's keys are in
-no area, and `pool:ver` is never set back: `pool:epoch` tells a pool from
-the one that a Redis that lost its data starts again.
+record of keys of its module. A decision deletes keys by name, never by a
+walk of the keyspace. `pool:ver` is never set back: `pool:epoch` tells a
+pool from the one that a Redis that lost its data starts again.
 
 A decision is carried out only if nothing that it read has changed, which
 makes it right and does not make it happen: one that reads much loses

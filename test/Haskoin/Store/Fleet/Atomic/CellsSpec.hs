@@ -1,5 +1,5 @@
 -- | What "Haskoin.Store.Fleet.Atomic.Cells" must do, as properties over
--- maps, keys, marks and writes drawn at random: that a write reaches the
+-- maps, keys and writes drawn at random: that a write reaches the
 -- cell of its key and no other. The model of Redis changes a map by
 -- 'mapAfter', and a decision changes the answer that it has for one cell
 -- by 'at': these properties say that the two agree, for any writes.
@@ -16,11 +16,6 @@ import Test.QuickCheck (Gen, chooseInt, forAll, listOf, oneof)
 -- | A key, of a few, so that writes often meet.
 type K = Int
 
--- | What marks a key for a write to marked cells: those from a number up,
--- as a wipe takes the keys that start with some bytes.
-marks :: Int -> K -> Bool
-marks p k = k >= p
-
 -- | The arithmetic of @INCRBY@ for these cells.
 add :: Add Int
 add n v = fromInteger n + fromMaybe 0 v
@@ -34,30 +29,29 @@ cellOp = oneof [Put <$> chooseInt (0, 9), pure Clear, Plus . toInteger <$> choos
 rankOp :: Gen (RankOp Int)
 rankOp = oneof [Rank <$> chooseInt (0, 9), pure Unrank]
 
--- | A write to a map, of any of the three kinds.
-mapOp :: Gen c -> Gen (MapOp Int K c)
-mapOp cell = oneof [On <$> key <*> cell, On <$> key <*> cell, On <$> key <*> cell, pure All, Under <$> key]
+-- | A write to a map, of either kind.
+mapOp :: Gen c -> Gen (MapOp K c)
+mapOp cell = oneof [On <$> key <*> cell, On <$> key <*> cell, On <$> key <*> cell, pure All]
 
 cells :: Gen (Map K Int)
 cells = Map.fromList <$> listOf ((,) <$> key <*> chooseInt (0, 9))
 
 -- | 'at' for writes one after the other: the statement that the model is
 -- held to.
-atAll :: (c -> Maybe v -> Maybe v) -> K -> [MapOp Int K c] -> Maybe v -> Maybe v
-atAll cell x ops v = foldl' (flip (at marks cell x)) v ops
+atAll :: (c -> Maybe v -> Maybe v) -> K -> [MapOp K c] -> Maybe v -> Maybe v
+atAll cell x ops v = foldl' (flip (at cell x)) v ops
 
 -- | The map after writes one after the other, as the model of Redis
 -- changes it.
-mapAfterAll :: (c -> Maybe v -> Maybe v) -> [MapOp Int K c] -> Map K v -> Map K v
-mapAfterAll cell ops m = foldl' (flip (mapAfter marks cell)) m ops
+mapAfterAll :: (c -> Maybe v -> Maybe v) -> [MapOp K c] -> Map K v -> Map K v
+mapAfterAll cell ops m = foldl' (flip (mapAfter cell)) m ops
 
 -- | Of writes, those that can change the cell of a key.
-onlyAt :: K -> [MapOp Int K c] -> [MapOp Int K c]
+onlyAt :: K -> [MapOp K c] -> [MapOp K c]
 onlyAt x = filter reaches
   where
     reaches (On y _) = y == x
     reaches All = True
-    reaches (Under _) = True
 
 spec :: Spec
 spec = describe "the cells of a map" $ do
@@ -72,11 +66,10 @@ spec = describe "the cells of a map" $ do
       forAll (listOf (mapOp cellOp)) $ \ops ->
         atAll (cellAfter add) x (onlyAt x ops) v `shouldBe` atAll (cellAfter add) x ops v
   it "puts, clears and adds as HSET, HDEL and HINCRBY do" $ do
-    let m = Map.fromList [(1, 5)]
-    map (\op -> Map.lookup 1 (mapAfter marks (cellAfter add) (On 1 op) m)) [Put 7, Clear, Plus 2]
+    let m = Map.fromList [(1 :: K, 5)]
+    map (\op -> Map.lookup 1 (mapAfter (cellAfter add) (On 1 op) m)) [Put 7, Clear, Plus 2]
       `shouldBe` [Just 7, Nothing, Just 7]
-    Map.lookup 2 (mapAfter marks (cellAfter add) (On 2 (Plus 3)) m) `shouldBe` Just 3
-  it "takes every cell for a write to all, and the marked ones for a write to those" $ do
+    Map.lookup 2 (mapAfter (cellAfter add) (On 2 (Plus 3)) m) `shouldBe` Just 3
+  it "takes every cell for a write to all" $ do
     let m = Map.fromList [(k, k) | k <- [0 .. 4]]
-    mapAfter marks (cellAfter add) All m `shouldBe` Map.empty
-    Map.keys (mapAfter marks (cellAfter add) (Under 3) m) `shouldBe` [0, 1, 2]
+    mapAfter (cellAfter add) All m `shouldBe` Map.empty

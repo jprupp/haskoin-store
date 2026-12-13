@@ -2,16 +2,13 @@ module Haskoin.Store.Fleet.AtomicSpec (spec) where
 
 import Control.Concurrent.Async (forConcurrently_)
 import Control.Exception (throwIO, try)
-import Control.Monad (forM, forM_, replicateM_, void)
+import Control.Monad (forM_, replicateM_, void)
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Either (isRight)
 import Data.Functor.Identity (Identity, runIdentity)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, listToMaybe)
-import Data.Set qualified as Set
+import Data.Maybe (isJust)
 import Database.Redis qualified as Redis
 import Haskoin.Store.Explicit
 import Haskoin.Store.Fleet.Atomic
@@ -62,7 +59,7 @@ spec = do
       -- and what it can
       cannot [ZAdd z 1 "a"] (ZRangeByScore z Nothing) `shouldBe` False
       cannot [HDel "h1" "a", HSet "h1" "b" "1"] (Exists "h1") `shouldBe` False
-      cannot [Wipe (area "h" "idx:h"), HIncrBy "h1" "c1" 2] (HGet "h1" "c1") `shouldBe` False
+      cannot [Del "h1", HIncrBy "h1" "c1" 2] (HGet "h1" "c1") `shouldBe` False
     -- Redis is asked three times, and its clock is ten seconds later
     -- each time that it is read
     it "has one clock, however many times Redis is asked" $ do
@@ -80,7 +77,7 @@ spec = do
                 time = Explicit (\t -> (t, t + 10000))
               }
       case runExplicit (runAtomic ticking decision) 1000 of
-        (Decided times _ _ rounds _, _) -> (times, rounds) `shouldBe` ((1000, 1000), 3)
+        (Decided times _ _ rounds, _) -> (times, rounds) `shouldBe` ((1000, 1000), 3)
         (Stuck why, _) -> expectationFailure (show why)
   describe "the monad of a decision" $ do
     -- a decision that asks, writes, reads the clock and may stop, given by a
@@ -94,7 +91,7 @@ spec = do
           _ -> return (n + 1)
         runs :: Atomic Identity Int -> String
         runs m = case runIdentity (runAtomic model m) of
-          Decided a depends ops rounds _ -> show (a, map fst depends, ops, rounds)
+          Decided a depends ops rounds -> show (a, map fst depends, ops, rounds)
           Stuck why -> show why
         model = Backend {fetch = return . map (answer (perform (Set "s1" "x") emptyDb)), time = return 7}
     prop "has a left and a right identity, and is associative" $ \(a :: Int) (b :: Int) (c :: Int) ->
@@ -153,8 +150,8 @@ spec = do
       transact conn 1 large `shouldReturn` Just ()
       Right said <- Redis.runRedis conn (Redis.get (p <> "s1"))
       said `shouldBe` Just "2000"
-    -- each write alone and each two writes of one key, and a wipe with
-    -- any write: what a key that is emptied, or made, becomes in Redis
+    -- each write alone and each two writes of one key: what a key that is
+    -- emptied, or made, becomes in Redis
     it "finds Redis to say what the model says, after each write and each two writes of a key" $ \(conn, fresh) ->
       forM_ ([[op] | op <- someOps] <> [[a, b] | a <- someOps, b <- someOps, oneKey a b]) $ \during -> do
         wrong <- redisDiffers conn fresh during
@@ -243,31 +240,24 @@ spec = do
         Right a -> return a
         Left (Faulty _) -> return x
         Left e -> throwIO e
-    -- what Redis says otherwise than the model, after the writes: an
-    -- answer, or an index of an area, which holds the keys of the model
-    -- that are in it, which is what a wipe deletes
+    -- the answers that Redis gives otherwise than the model, after the
+    -- writes
     redisDiffers conn fresh during = do
       p <- fresh
       let ops = map (under p) during
           db = foldl (flip perform) emptyDb ops
           qs = map (questionUnder p) everyQuestion
-      transact conn 1 (writingTo p ops) `shouldReturn` Just ()
+      transact conn 1 (mapM_ write ops) `shouldReturn` Just ()
       Just answers <- transact conn 1 (mapM query qs)
-      indexed <- forM areaNames $ \n -> do
-        let a = areaNamed p n
-        Right members <- Redis.runRedis conn (Redis.smembers (areaIndex a))
-        return (a, Set.fromList members)
-      return $
-        [show q <> ": " <> show a | (q, a) <- zip qs answers, a /= answer db q]
-          <> ["the index " <> show (areaIndex a) | (a, members) <- indexed, members /= inArea' a db]
+      return [show q <> ": " <> show a | (q, a) <- zip qs answers, a /= answer db q]
     -- what a decision told of its own writes, and Redis said after it was
     -- carried out, when they differ; nothing for a decision that asks what
     -- cannot be told
     seenInRedis conn fresh earlier during q = do
       p <- fresh
       let (old, new, asked') = (map (under p) earlier, map (under p) during, questionUnder p q)
-      transact conn 1 (writingTo p old) `shouldReturn` Just ()
-      planned <- (Just <$> plan conn (writingTo p new >> query asked')) `orStuck` Nothing
+      transact conn 1 (mapM_ write old) `shouldReturn` Just ()
+      planned <- (Just <$> plan conn (mapM_ write new >> query asked')) `orStuck` Nothing
       case planned of
         Nothing -> return Nothing
         Just told' -> do
@@ -295,8 +285,7 @@ tidies earlier during =
 
 -- | Each kind of write of 'anOp', on each kind of key, with the edges of
 -- its values: an empty word, bytes that are not text, a score below zero
--- and one of a time, a number taken down past zero; and a wipe of each
--- area.
+-- and one of a time, a number taken down past zero.
 someOps :: [Op]
 someOps =
   [ Set "s1" "a",
@@ -322,7 +311,6 @@ someOps =
     Del "z1",
     XAdd "x1" 5 [("k", "a")]
   ]
-    <> [Wipe (areaNamed "" n) | n <- areaNames]
 
 -- | No write, each of 'someOps', and every two of them.
 upToTwo :: [[Op]]
@@ -343,18 +331,13 @@ filled =
     XAdd "x1" 5 [("k", "b")]
   ]
 
--- | Whether two writes meet: on one key, or one of them a wipe.
+-- | Whether two writes meet: on one key.
 oneKey :: Op -> Op -> Bool
-oneKey a b = case (opKey a, opKey b) of
-  (Right x, Right y) -> x == y
-  _ -> True
+oneKey a b = opKey a == opKey b
 
--- | Whether a question asks of what a write changes: of its key, or of a
--- key of the area that it wipes.
+-- | Whether a question asks of what a write changes: of its key.
 asksOf :: Op -> Query -> Bool
-asksOf op q = case opKey op of
-  Right k -> k == key
-  Left prefix -> prefix `B.isPrefixOf` key
+asksOf op q = opKey op == key
   where
     key = case q of
       Get k -> k
@@ -392,8 +375,7 @@ anOp =
       ZAdd <$> sorted <*> aScore <*> word,
       ZRem <$> sorted <*> word,
       Del <$> sorted,
-      XAdd "x1" 5 . pure . ("k",) <$> word,
-      Wipe . areaNamed "" <$> elements areaNames
+      XAdd "x1" 5 . pure . ("k",) <$> word
     ]
   where
     hash = elements ["h1", "h2"]
@@ -421,29 +403,6 @@ everyQuestion =
       | z <- ["z1", "z2"]
       ]
 
--- | The areas of the keys of 'anOp': by the start of the name of a key.
--- The keys of numbers and of the stream are in none.
-areaNames :: [ByteString]
-areaNames = ["h", "z", "s", "g1"]
-
--- | The area of a start of names, under a prefix. Its index is a name that
--- no key of 'anOp' has.
-areaNamed :: ByteString -> ByteString -> Area
-areaNamed p n = area (p <> n) (p <> "idx:" <> n)
-
--- | The keys of the model that an area holds.
-inArea' :: Area -> Db -> Set.Set ByteString
-inArea' a db = Set.filter (areaPrefix a `B.isPrefixOf`) (Map.keysSet db)
-
--- | The writes, each to the area of its key, as the decisions of the
--- fleet write: a key of 'anOp' is in the area that its first letters say.
-writingTo :: (Monad m) => ByteString -> [Op] -> Atomic m ()
-writingTo p = mapM_ (\op -> writeIn (placeOf op) op)
-  where
-    placeOf op = case opKey op of
-      Right k -> listToMaybe [a | n <- areaNames, let a = areaNamed p n, areaPrefix a `B.isPrefixOf` k]
-      Left _ -> Nothing
-
 -- | A write to the same key under a prefix.
 under :: ByteString -> Op -> Op
 under p = \case
@@ -458,7 +417,6 @@ under p = \case
   ZAdd k s x -> ZAdd (p <> k) s x
   ZRem k x -> ZRem (p <> k) x
   XAdd k n fs -> XAdd (p <> k) n fs
-  Wipe a -> Wipe (area (p <> areaPrefix a) (p <> areaIndex a))
 
 -- | A question about the same key under a prefix.
 questionUnder :: ByteString -> Query -> Query
