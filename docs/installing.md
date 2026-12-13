@@ -11,17 +11,13 @@ curl -fsSL https://packages.haskoin.com/install.sh | bash
 ```
 
 It asks a few questions, each with an answer ready for Enter: the way,
-which networks, whether to start the services. On Debian, Ubuntu and
-Fedora it installs a package of the system, which the package manager
-upgrades from then on. On any other Linux with Nix, Nix builds the three
-as services of the machine. Elsewhere it installs the pod from the
-source of its release. A fourth way, by hand, builds the store
-with Stack and runs it on the machine beside a node and Valkey that you
-install ([On the host](#on-the-host-ubuntu-2604-or-fedora-45)). It says what it will do and how much disk the
-chain needs, and asks before it changes anything. Run again, it finds
-what it installed and offers to upgrade or remove it.
+which networks, whether to start the services. It says what it will do
+and how much disk the chain needs, and asks before it changes anything.
+Run again, it finds what it installed and offers to upgrade or remove it.
+The five ways it can install, and the one it takes where, are in
+[The ways to install](#the-ways-to-install).
 
-This page says how that script works, what it asks and what its options
+This page says how the script works, what it asks and what its options
 are. Then it gives every way to install by hand, for those who want to
 see each step or lay the machine out themselves.
 
@@ -38,6 +34,46 @@ see each step or lay the machine out themselves.
 | **for the whole machine** | Pods of root's Podman, run by the machine's systemd. The pod package is always this. |
 | **for yourself** | Pods of your own rootless Podman, run by your systemd. Only the pod built here can be this. |
 | **the layout** | Which of its three programs a pod runs: all three (the default), the node and the store with a Valkey or Redis of yours, or the store alone with a node and a Valkey or Redis elsewhere ([The three layouts of a pod](#the-three-layouts-of-a-pod)). |
+
+## The ways to install
+
+The same numbers are used on every page:
+
+1. **[The pod package](#the-pod-package-debian-ubuntu-fedora).** On the
+   releases of Debian, Ubuntu and Fedora that `packaging/targets` lists,
+   on x86-64. One signed package a network; the package manager upgrades
+   it.
+2. **[The NixOS module](#on-nixos).** On NixOS: Nix's services, from the
+   flake's module, in the system's configuration (the script prints the
+   lines).
+3. **[`nix/services`](#with-nix), on another Linux** with Nix and systemd.
+   The same services as way 2, installed by `nix/services`, which the
+   script runs.
+4. **[The pod from a checkout](#the-pod-from-a-checkout).** On any Linux
+   with Podman 5.4 or later: the pod built here, from the source of the
+   release; the script upgrades it.
+5. **[On the host, by hand](#on-the-host-ubuntu-2604-or-fedora-45).** On
+   Ubuntu 26.04 or Fedora 45: the `haskoin-store` program built with
+   Stack, run by systemd beside the node and Valkey that you install. You
+   upgrade it by building again. The script never takes this way; it is
+   how the public servers of haskoin.com run, with no containers and no
+   Nix.
+
+The script tries 1, then 2 or 3, then 4, and takes the first that the
+machine allows; `--nix` and `--pod` force 3 and 4. Ways 1 to 4 offer all
+three layouts, by the script's options (way 2, by the module's options).
+
+The pod (1 and 4) is the way for almost everyone. It needs nothing but
+Podman: no compiler, no node, no Redis, no configuration. The image holds
+the node that the store's release pins and the store built from that
+release, so what runs is what the release was tested with. Each network
+is a pod of its own, with its own ports and data, so Bitcoin and Bitcoin
+Cash run side by side with none of the care of [Two nodes on one
+host](#two-nodes-on-one-host). One command removes it, and keeps the data
+unless told otherwise.
+
+Nix's services (2 and 3) suit a fleet of stores, or a node and a layout
+of your own: they run on the machine, without containers.
 
 ## The one command
 
@@ -57,13 +93,9 @@ does, in order:
 3. **It asks its questions** ([Choosing on the terminal](#choosing-on-the-terminal)).
    Enter takes the answer in brackets: the pod of Bitcoin, started now
    and at every boot.
-4. **It chooses the way**, the first of [the table below](#the-ways-to-install)
-   that the machine allows: the pod package on the releases that
-   `packages.haskoin.com` builds for, on x86-64 (Debian 13, testing and
-   unstable, Ubuntu 26.04 and 26.10, Fedora 45); else Nix's services, if
-   the machine has Nix; else the pod built here. On NixOS it installs
-   nothing, and prints the lines of the system's configuration that
-   install the services ([On NixOS](#on-nixos)).
+4. **It chooses the way** ([The ways to install](#the-ways-to-install)).
+   On NixOS it installs nothing, and prints the lines of the system's
+   configuration that install the services ([On NixOS](#on-nixos)).
 5. **It says what it will do**, and the room that the chain needs on
    the disk against the room there is ([Room on the
    disk](#room-on-the-disk)). Then it asks `Go on? [Y/n]`.
@@ -89,44 +121,6 @@ curl -fsSL https://packages.haskoin.com/install.sh | bash -s -- --yes
 The first offers Bitcoin Cash as the answer to "Which networks?". The
 second asks nothing, and installs the pod of Bitcoin.
 
-## The ways to install
-
-In the order that the script tries them; `--nix` and `--pod`
-force one. A **layout** is which of the three programs run on the
-machine ([The three layouts of a pod](#the-three-layouts-of-a-pod)):
-**full** (all three), **own Redis** (the node and the store, with your
-Valkey or Redis), **store alone** (the node and Redis elsewhere).
-
-| Way | Where | What you get | Layouts |
-| --- | --- | --- | --- |
-| 1. [The pod package](#the-pod-package-debian-ubuntu-fedora) | Debian 13, testing, unstable, Ubuntu 26.04, 26.10, Fedora 45, on x86-64 | The pod, one signed package a network; the package manager upgrades it | all three, by the script's options |
-| 2. [On NixOS](#on-nixos) | NixOS | Nix's services, from the flake's module, in the system's configuration (the script prints the lines) | all three, by the module's options |
-| 2. [With Nix](#with-nix) | any other Linux with Nix and systemd | The same services, installed by `nix/services`, which the script runs | all three, by the script's options |
-| 3. [The pod built here](#the-pod-from-a-checkout) | any Linux with Podman 5.4 | The pod, from the source of the release; the script upgrades it | all three, by the script's options |
-| 4. [On the host, with Stack](#on-the-host-ubuntu-2604-or-fedora-45) | Ubuntu 26.04, Fedora 45 | The `haskoin-store` program built from source with Stack, run by systemd beside the node and Valkey that you install; you upgrade it by building again | all three, by your own configuration |
-
-The fourth way is done by hand: the script never takes it. It is how
-the public servers of haskoin.com run: the store built with Stack and
-installed as one program, with no containers and no Nix.
-
-The pod is the way for almost everyone:
-
-- **Nothing to install but Podman.** No compiler, no library, no node
-  and no Redis on the machine, and nothing to configure: the node is set
-  up with what the store needs, and the store finds the node and Valkey
-  by itself.
-- **The same versions for everyone.** The image holds the version of
-  the node that the store's release pins, and the store built from that
-  release. What runs is what the release was tested with.
-- **Nothing collides.** Each network is a pod of its own, with its own
-  ports and data, so Bitcoin and Bitcoin Cash run side by side with
-  none of the care of [Two nodes on one host](#two-nodes-on-one-host).
-- **Easy to remove.** One command removes it, and keeps the data unless
-  told otherwise.
-
-Nix's services suit a fleet of stores, or a node and a layout of
-your own: they run on the machine, without containers.
-
 ## The script
 
 ### Its options
@@ -147,25 +141,28 @@ each.
 | `--interactive`, `-i` | Asks, as it does anyway on a terminal ([below](#choosing-on-the-terminal)), and refuses to run without one. |
 | `--no-start` | Installs, and starts nothing, now or at boot. |
 | `--start` | Starts the services now and at every boot. This is the default. |
-| `--nix` | Nix's services ([With Nix](#with-nix)), even where a package exists. Needs Nix. |
-| `--pod`, `--direct` | The pod built here, even where a package or Nix exists. |
+| `--nix` | Way 3, Nix's services ([With Nix](#with-nix)), even where a package exists. Needs Nix. |
+| `--pod`, `--direct` | Way 4, the pod built here, even where a package or Nix exists. |
 | `--system` | With the pod built here, run as an ordinary user: the pods of the whole machine, through `sudo`, not your own. As root, the pods are always the machine's. |
 | `--repository URL` | The repositories at `URL`, with the key of `URL/keys/haskoin-store.asc`, in place of `packages.haskoin.com` and the key written in the script: for a test, or a mirror of your own. |
-| `--ignore-disk-space` | Installs although the disk is short of the room that the chain needs ([Room on the disk](#room-on-the-disk)). Without it, a short disk stops the script when it cannot ask (no terminal, or `--yes`); on a terminal it asks, no by default. |
+| `--ignore-disk-space` | Installs although the disk is short of the room that the chain needs ([Room on the disk](#room-on-the-disk)). |
 | `--dry-run` | Says what it would do, and the room on the disk. Changes nothing and runs no `sudo`. |
 | `--upgrade` | Upgrades every installation found, without asking which: the packages by the package manager, the pods built here and Nix's services by building this release ([Upgrading](#upgrading)). |
 | `--uninstall` | Removes the installations of the networks named, or of every network found. The data stays unless `--data`. |
 | `--data` | With `--uninstall`, deletes the chain and the database too. For Nix's services, `/var/lib/haskoin-store/NETWORK`. |
 | `--remove-repository` | With `--uninstall`, removes the repository and its key from the package manager too. |
 | `-- INSTALL-OPTION...` | For the pod built here, options of `containers/pod/install`, such as `--nix-option max-jobs 1` on a small machine ([Installing it](#installing-it)). |
-| `--full` | The layout of a pod or of Nix's services ([The three layouts of a pod](#the-three-layouts-of-a-pod)), for one network: the node, Valkey and the store. A new install has it anyway; this brings back an install of another layout. |
-| `--redis URL` | The layout of the node and the store, with your Valkey or Redis at `URL` (`redis://HOST:PORT`, no password in it). |
-| `--redis-auth FILE` | Its password, the one line of `FILE` (`USER:PASSWORD` for a user of Redis's ACL). Any character: it goes into the URL percent-escaped. |
-| `--node-rpc URL` | With `--redis`, the store alone, following the node whose JSON-RPC is at `URL` (`http://HOST:PORT/`, no user in it). Needs the next two. |
-| `--node-rpc-auth FILE` | `USER:PASSWORD` of that RPC, the one line of `FILE`. |
-| `--node-blocks DIR` | The node's `blocks` folder, mounted on this machine, read by the store in place. |
+| `--full` | The layout of one network ([The three layouts of a pod](#the-three-layouts-of-a-pod)): the node, Valkey and the store. A new install has it anyway; this brings back an install of another layout. |
+| `--redis URL`, `--redis-auth FILE` | The layout of the node and the store, with your Valkey or Redis at `URL` (`redis://HOST:PORT`, no password in it) and its password, the one line of `FILE` (`USER:PASSWORD` for a user of Redis's ACL). |
+| `--node-rpc URL`, `--node-rpc-auth FILE`, `--node-blocks DIR` | With `--redis`, the store alone: it follows the node whose JSON-RPC is at `URL` (no user in it; `USER:PASSWORD` is the one line of the file), and reads the node's `blocks` folder, mounted on this machine, in place. All three are needed. |
 | `--stamp FILE` | For a maintainer: writes the copy to publish, with the commit of the checkout written in ([docs/packaging.md](packaging.md#publishing-the-script)). |
 | `--help`, `-h` | Prints all of this. |
+
+**Why `--redis` here and `--redis-url` in `nix/services`.** The pod's
+installers (the script, `containers/pod/install`, the pod package's
+installer) name a *layout*: `--redis` is the layout "redis", whose
+address they hand to the store. `nix/services` passes the store's own
+option, `--redis-url`. Both take the same URL.
 
 Four variables are for tests: `HASKOIN_SETUP_OS_RELEASE` names a file
 read in place of `/etc/os-release`, `HASKOIN_SETUP_MACHINE` a processor
@@ -180,23 +177,18 @@ On a terminal, the script asks, in order. Each question has an answer in
 brackets, which Enter takes; the command line sets those answers, so
 `bash -s -- --nix bch` offers Nix's services and Bitcoin Cash.
 
-1. **What to do with an installation already there**, if it finds one:
-   upgrade it, remove it, install another network, or quit. To remove
-   it, it asks too whether to delete the data, and whether to remove the
-   repository from the package manager.
-2. **How:** where the pod package exists, the pod package,
-   or Nix's services if the machine has Nix. Elsewhere it says why, and
-   offers Nix's services or the pod built here, or with no Nix takes
-   the pod built here.
+1. **What to do with an installation already there**, if it finds one
+   ([below](#an-installation-already-there)).
+2. **How:** the way of [The ways to install](#the-ways-to-install) that
+   the machine allows, or the other that it could take instead.
 3. **Whose pod**, for the pod built here, run as an ordinary user: yours,
    in your rootless Podman, or the whole machine's, through `sudo`.
 4. **Which networks:** one or more numbers, such as `1 2` for Bitcoin and
    Bitcoin Cash.
-5. **Which layout**, for the pod or Nix's services of one network: full, the node and the
-   store with your Valkey or Redis, or the store alone. For the last two
-   it asks the addresses, and the passwords without showing them; it
-   keeps the passwords in files that only you can read, removed when it
-   ends ([The three layouts of a pod](#the-three-layouts-of-a-pod)).
+5. **Which layout**, for one network ([The three layouts of a
+   pod](#the-three-layouts-of-a-pod)). For the last two it asks the
+   addresses, and the passwords without showing them; it keeps them in
+   files that only you can read, removed when it ends.
 6. **Whether to start the services** now and at every boot.
 
 Then it says what it will do and the room on the disk, and asks once
@@ -219,39 +211,34 @@ go:
 | --- | --- |
 | The pod package, or the pod built here for the whole machine | root's Podman: `/var/lib/containers/storage`, or the `graphroot` of `/etc/containers/storage.conf` |
 | Your own pod built here | your Podman's storage, as `podman info` names it, usually `~/.local/share/containers/storage` |
-| The pod built here, in both cases | also, for a build only (not a pull), Nix's store, the volume `haskoin-nix`, in the storage of the person who builds: 12 GB |
+| The pod built here, in both cases | also, for a build only (not a pull), Nix's store, the volume `haskoin-nix`, in the storage of the person who builds: about 12 GB |
 
-The figures, measured on the owner's server, in GB
-(10^9 bytes). The node's data is its blocks and undo data, its coins and
-its index of coin statistics, without `txindex`, as the pod's node
-runs. The store's database is largest at the peak of
-its first build, the bootstrap, when its temporary files are on the
-disk too:
+The figures, in GB (10^9 bytes), without `txindex`, as the pod's node
+runs. The store's database is largest at the peak of its first build,
+the bootstrap, when its temporary files are on the disk too:
 
 | Network | The node | The store, at the peak | The store, after | The script asks |
 | --- | --- | --- | --- | --- |
-| `btc` (block 979,538) | 912 | 569 | 349 | 1,975 |
-| `bch` (block 981,144) | 254 | 156 | 93 | 547 |
-| `btctest4` | 15 (with `txindex`) | about 7 | 4.3 | 30 |
-| `bchtest4` | 0.9 (with `txindex`) | about 0.6 | 0.4 | 3 |
+| `btc` | 912 | 569 | 349 | 1,975 |
+| `bch` | 254 | 156 | 93 | 547 |
+| `btctest4` | 15 | about 7 | 4.3 | 30 |
+| `bchtest4` | 0.9 | about 0.6 | 0.4 | 3 |
 | `btcreg`, `bchreg` | as much as you mine | | | 2 |
 
 The script asks for each figure and a third more, rounded up to a whole
-GB: the chains grow, a disk bought for a store should last some years
-of that growth, and RocksDB's compactions move the size by some percent
-too. The testnets'
-peaks were not measured: they are their final databases times 1.7, the
-ratio of the two main networks. Their nodes were measured with
-`txindex`, so their figures are upper bounds.
+GB: the chains grow, and RocksDB's compactions move the size by some
+percent. The figures are a table in the script (`containers/pod/setup`);
+the testnets' are upper bounds.
 
 When there is not room, the script says by how much, and asks whether
 to go on all the same (no by default). Without a terminal, or with
 `--yes`, it cannot ask: it refuses, changes nothing and exits with 1,
 unless you give `--ignore-disk-space`, which goes on all the same, on a
-terminal too, without the question. The space may be elsewhere: a disk mounted at the folder
-named gives it. A network already installed is left out of the count,
-since its data is there already. The data of an earlier install that
-was removed without `--data` is still on the disk too, and needs less.
+terminal too, without the question. The space may be elsewhere: a disk
+mounted at the folder named gives it. A network already installed is
+left out of the count, since its data is there already. The data of an
+earlier install that was removed without `--data` is still on the disk
+too, and needs less.
 
 The [bootstrap](bootstrap.md) needs memory too: half of what the system
 has available when it starts, and 4 GB or more ([README,
@@ -285,44 +272,38 @@ If it finds one on a terminal, it lists them and offers:
 
 A store installed by hand is listed, and left alone. A network runs one
 way: the script refuses to install it another way while it is installed
-as a pod and Nix's services are asked for, or
-the other way round. Uninstall it first, which keeps its data.
-
-Without a terminal, or with `--yes`, it does not ask: it installs what
-the command line says, which upgrades a network already installed.
+as a pod and Nix's services are asked for, or the other way round.
+Uninstall it first, which keeps its data. Without a terminal, or with
+`--yes`, it does not ask: it installs what the command line says, which
+upgrades a network already installed.
 
 ### Piped into bash: why it is safe
 
 A script piped into `bash` is read as it arrives. Two things can go wrong
 with such a script, and this one is written so that neither can:
 
-1. **A download cut short.** If the connection breaks halfway, bash
-   would run the half that arrived. Here every command is inside one
-   function, `main`, and the last line calls it. Bash runs nothing
-   until it has read that line, so a cut download runs nothing: at most
-   it sets the constants at the top.
+1. **A download cut short.** Every command is inside one function,
+   `main`, and the last line calls it. Bash runs nothing until it has
+   read that line, so a cut download runs nothing.
 2. **A command that reads its input.** Piped, the standard input of the
-   script is the script itself. A command that it runs, and that read
-   its input, would eat the rest of the script. Here the script gives
-   its commands the terminal as their input, or nothing, and asks its
-   questions on the terminal, `/dev/tty`.
+   script is the script itself, and a command that read it would eat the
+   rest. The script gives its commands the terminal as their input, or
+   nothing, and asks its questions on `/dev/tty`.
 
 It also never takes the folder that you stand in for its own. Run from
 a file of a checkout, the pod built here comes from that checkout; piped,
-the script is no file, and fetches the source of its release.
-
-The same holds when it is downloaded first and run as `bash install.sh`.
-`bash <(curl -fsSL https://packages.haskoin.com/install.sh)` works too.
+the script is no file, and fetches the source of its release. The same
+holds when it is downloaded first and run as `bash install.sh`.
 
 ### Reading and checking it first
 
 The one command trusts `packages.haskoin.com`: the download is over
 HTTPS, so it comes from that server, but nothing checks the script
-itself. Once it runs, every later step is checked. APT and DNF check
-every package against the repository's key, which is written in the
-script. The pod built here comes from the source of the release, fetched
-by the commit written in the script, which git checks: a commit's id
-names its content. So only the script itself is taken on trust.
+itself. Every later step is checked: APT and DNF check every package
+against the repository's key, which is written in the script, and the
+pod built here comes from the source of the release, fetched by the
+commit written in the script, which git checks. So only the script
+itself is taken on trust.
 
 To read it before it runs, download it first:
 
@@ -349,30 +330,31 @@ bash install.sh
 The fingerprint that `gpg --show-keys` prints must be
 `41C5 E633 E172 F5F2 BB14  0A42 1220 3B59 9D72 65D7` (gpg may print it
 without the spaces), the one that this page gives on GitHub. The check
-rests on that comparison. The key comes from the same server as the
+rests on that comparison: the key comes from the same server as the
 script, and whoever could change the script there could change the key
-too, and sign with a key of their own. This page on GitHub is another
-source, and a key with that fingerprint is the project's. If the
-signature is not good, do not run the script.
+too. This page on GitHub is another source. If the signature is not
+good, do not run the script.
 
 ## The pod package: Debian, Ubuntu, Fedora
 
-On Debian, Ubuntu and Fedora, the pod comes as a package of the system,
-one for each network: `haskoin-store-pod-btc`, `-bch`, `-btctest4` and
-`-bchtest4` (and `-btcreg`, `-bchreg`, regtest, for tests). The package
-holds the image of the pod, so the install builds nothing and downloads
-nothing else, and the repository's signature covers every byte that
-runs. The script takes this way on these
-systems ([The one command](#the-one-command)). By hand, three steps, for
-Bitcoin:
+Way 1. On Debian, Ubuntu and Fedora, the pod comes as a package of the
+system, one for each network: `haskoin-store-pod-btc`, `-bch`,
+`-btctest4` and `-bchtest4` (and `-btcreg`, `-bchreg`, regtest, for
+tests). The package holds the image of the pod, so the install builds
+nothing and downloads nothing else, and the repository's signature covers
+every byte that runs. The script takes this way on these systems ([The
+one command](#the-one-command)). By hand, three steps, for Bitcoin. The
+releases that have packages are the lines of `packaging/targets` (Debian
+13 `trixie`, testing `forky`, unstable `sid`; Ubuntu 26.04 `resolute`,
+26.10 `stonking`; Fedora 45), on x86-64 only.
 
 **1. The repository and its key.** The key that signs the repositories
 has the fingerprint `41C5 E633 E172 F5F2 BB14  0A42 1220 3B59 9D72 65D7`
 (`gpg --show-keys` on the downloaded file prints it).
 
-On Debian (the file names `trixie`, Debian 13; on testing or unstable,
-add `sudo sed -i 's/^Suites: .*/Suites: forky/'
-/etc/apt/sources.list.d/haskoin-store.sources`, or `sid`):
+On Debian (the file names `trixie`; on testing or unstable, add `sudo sed
+-i 's/^Suites: .*/Suites: forky/' /etc/apt/sources.list.d/haskoin-store.sources`,
+or `sid`):
 
 ```sh
 sudo curl -fsSL -o /etc/apt/keyrings/haskoin-store.asc https://packages.haskoin.com/keys/haskoin-store.asc
@@ -380,7 +362,7 @@ sudo curl -fsSL -o /etc/apt/sources.list.d/haskoin-store.sources https://package
 sudo apt-get update
 ```
 
-On Ubuntu (the file names `resolute`, 26.04; on 26.10, add `sudo sed -i
+On Ubuntu (the file names `resolute`; on 26.10, add `sudo sed -i
 's/^Suites: .*/Suites: stonking/' /etc/apt/sources.list.d/haskoin-store.sources`):
 
 ```sh
@@ -395,16 +377,6 @@ the repository's metadata with it):
 ```sh
 sudo curl -fsSL -o /etc/yum.repos.d/haskoin-store.repo https://packages.haskoin.com/keys/haskoin-store.repo
 ```
-
-The releases that the repositories are built for:
-
-| System | Release | Name in the repository |
-| --- | --- | --- |
-| Debian | 13 (stable), 14 (testing), unstable | `trixie`, `forky`, `sid` |
-| Ubuntu | 26.04 LTS, 26.10 | `resolute`, `stonking` |
-| Fedora | 45 | `45` |
-
-Only x86-64.
 
 **2. The package:**
 
@@ -431,14 +403,11 @@ curl -s 'http://localhost:3000/health' | jq
 
 On Debian and Ubuntu the pod starts at the install and at every boot, as
 a package's service does there. On Fedora the package installs it off,
-as Fedora's packages do with their services; the drop-in above adds what
-the package leaves out, the start at boot. (Fedora's presets do not
-apply: Podman writes the pod's service itself, and `systemctl enable`
-refuses such services.) On Debian and Ubuntu, a drop-in `boot.conf` with
-an empty `WantedBy=`, written before the install, keeps the pod off: the
-package starts only a pod that is wanted at boot. The script's
-`--no-start` does that, with a first line by which it knows its own
-drop-in again.
+as Fedora's packages do with their services; the drop-in above adds the
+start at boot. On Debian and Ubuntu, a drop-in `boot.conf` with an empty
+`WantedBy=`, written before the install, keeps the pod off; the script's
+`--no-start` does that. ([docs/packaging.md](packaging.md), "What the
+package's scripts do", says why.)
 
 It is the pod of [Running in a Podman pod](../README.md#running-in-a-podman-pod),
 installed for the whole machine: a pod of root's Podman, run by the
@@ -452,15 +421,12 @@ whole machine](../README.md#for-the-whole-machine-what-differs)).
 **Upgrading** is the system's own: `sudo apt-get upgrade` or `sudo dnf
 upgrade`. The package's script loads the new image while the pod runs;
 then a running pod is restarted on it. A stopped pod stays stopped on
-Fedora; on Debian and Ubuntu it is started, as services are there at an
-upgrade, unless you took it out of the boot ([Logs and
-health](../README.md#logs-and-health), the drop-in with an empty `WantedBy=`).
-If the new image cannot be loaded, or its store cannot open the
-database that the pod has, the script stops before it touches the pod:
-the old pod runs on, and the package manager reports the failure. A
-package upgrade never deletes a database: a release whose store could
-not open the previous release's database would come under new package
-names ([packaging.md](packaging.md), "The database at an upgrade").
+Fedora; on Debian and Ubuntu it is started, unless you took it out of the
+boot ([Logs and health](../README.md#logs-and-health)). If the new image
+cannot be loaded, or its store cannot open the database that the pod has,
+the script stops before it touches the pod: the old pod runs on, and the
+package manager reports the failure. A package upgrade never deletes a
+database ([packaging.md](packaging.md), "The database at an upgrade").
 
 **Removing** the package stops the pod and removes it, its units and its
 image, and keeps its data. Installing it again finds the data. To delete
@@ -478,63 +444,35 @@ haskoin-store-pod-common` brings it back for that command. With the
 last pod package purged (or its data deleted on Fedora), nothing of the
 pods is left, not the user `haskoin-store`.
 
-**Beside another way.** A pod of a checkout
-and a pod package of the same network do not install together: each
-refuses the other's, and says to uninstall it first, which keeps the
-data for the other to find.
+**Beside another way.** A pod of a checkout and a pod package of the
+same network do not install together: each refuses the other's, and says
+to uninstall it first, which keeps the data for the other to find.
 
 ## On NixOS
 
-On NixOS the store, its node and Valkey are services of the machine,
-from a module of the flake that the system's configuration imports. Two
-lines give the network `btc`: the units `haskoin-btc-node`,
-`haskoin-btc-valkey` and `haskoin-btc-store`, grouped by
-`haskoin-btc.target`, run as the user `haskoin-store`, with their data
-in `/var/lib/haskoin-store/btc`:
-
-```nix
-# in the modules of a flake's nixosConfigurations, with the input
-# haskoin-store.url = "github:jprupp/haskoin-store/v3.0.0";
-haskoin-store.nixosModules.default
-{ services.haskoin-store.networks.btc = { }; }
-```
-
-`sudo nixos-rebuild switch` builds them in the machine's Nix store and
-starts them. An upgrade is `nix flake update haskoin-store` and a
-rebuild, which restarts what changed. Removing the lines and rebuilding
-stops the services and keeps the data. The same three layouts as the
-pod's are options: a Redis or Valkey elsewhere (`redis`), or the store
-alone with its node on another machine (`node.rpc`, `node.blocks`;
-[docs/fleet.md](fleet.md)). `services.haskoin-store.binaryCache.enable =
-true;` adds the project's binary cache to the machine's Nix.
-[docs/nixos.md](nixos.md) has the options, a configuration without
-flakes, and how it is made.
-
-**The pod, as an option.** The pod of the other systems is the module
-`nixosModules.pod`, with `services.haskoin-store-pod.networks.btc = { };`:
-the same image and containers, in root's Podman
-([docs/nixos.md](nixos.md), "The pod, as an option"). Take one or the
-other for a network, never both: their ports and unit names are the
-same, and `nixos-rebuild` stops with an assertion of each module if a
-network is in both. The installer refuses `--system` on NixOS.
-
-The flake's outputs and the modules exist for ARM (`aarch64-linux`) too.
-ARM is allowed and **untested**: nothing of the store was built or run
-there, the binary cache holds x86-64 only, so an ARM machine compiles
-the store, its libraries and the nodes itself, and hashing is slower for
-want of an ARM path in haskoin-core's SHA-256
-([docs/nix.md](nix.md), "Processors"). The APT and DNF packages
-are x86-64 only.
+Way 2. On NixOS the store, its node and Valkey are services of the
+machine, from a module of the flake that the system's configuration
+imports. Two lines give the network `btc`: the units
+`haskoin-btc-node`, `haskoin-btc-valkey` and `haskoin-btc-store`,
+grouped by `haskoin-btc.target`, run as the user `haskoin-store`, with
+their data in `/var/lib/haskoin-store/btc`. The module, its options (the
+three layouts, the binary cache), a configuration without flakes, and the
+pod as an option are in [docs/nixos.md](nixos.md). `sudo nixos-rebuild
+switch` builds and starts the services; an upgrade is `nix flake update
+haskoin-store` and a rebuild; removing the lines and rebuilding stops the
+services and keeps the data. The installer refuses `--system` on NixOS.
+ARM (`aarch64-linux`) is allowed and untested ([docs/nix.md](nix.md),
+"Processors"); the APT and DNF packages are x86-64 only.
 
 ## With Nix
 
-On a Linux that is not NixOS but has Nix (with its daemon, as the
+Way 3. On a Linux that is not NixOS but has Nix (with its daemon, as the
 installers of Nix set it up) and systemd, `nix/services` in a checkout of
 the release installs the same services as the NixOS module, without a
 pod. The script runs it where there is no pod package, or with `--nix`,
 from the source of its release, with the flake of the same commit; its
-`--upgrade` and `--uninstall` run it too. It needs Nix on the machine;
-install Nix on each system as follows, if it has none:
+`--upgrade` and `--uninstall` run it too. If the machine has no Nix,
+install it as follows:
 
 ```sh
 sh <(curl --proto '=https' --tlsv1.2 -L https://nixos.org/nix/install) --daemon   # Ubuntu
@@ -561,7 +499,8 @@ sudo nix/services uninstall btc                  # --data deletes its data, even
 The passwords come from files, as the pod's installer takes them:
 `redis.pw` holds the password (or `USER:PASSWORD`), `rpc.pw` holds
 `USER:PASSWORD` of the node's RPC. Run again without a layout option, it
-keeps the layout of a network installed.
+keeps the layout of a network installed. (The option is `--redis-url`
+here, `--redis` for the pod: [Its options](#its-options).)
 
 It builds the store, the nodes and Valkey from the flake into the Nix
 profile `/nix/var/nix/profiles/haskoin-store`, downloading them from the
@@ -579,11 +518,11 @@ other for a network.
 
 ## The pod from a checkout
 
-On any Linux with Podman, the installer of the repository builds the
-images and installs the store, its node and Valkey in a Podman pod, which
-systemd starts at boot. This is what the script does where no package is
-built, from the source of its release, and with `--direct` anywhere; the
-script's options after `--` go to this installer.
+Way 4. On any Linux with Podman, the installer of the repository builds
+the images and installs the store, its node and Valkey in a Podman pod,
+which systemd starts at boot. This is what the script does where no
+package is built, from the source of its release, and with `--direct`
+anywhere; the script's options after `--` go to this installer.
 
 The pod is described in the README ([Running in a Podman
 pod](../README.md#running-in-a-podman-pod)): its containers, the two ways
@@ -597,46 +536,34 @@ script ([Upgrading](#upgrading)).
 - **[Podman](https://podman.io/) 5.4 or later**, with systemd and cgroups
   version 2 (`podman info --format '{{.Host.CgroupsVersion}}'` says
   `v2`), and pasta, the network of rootless Podman (the package `passt`),
-  which the build uses even for the whole machine.
-  Ubuntu 26.04 has Podman 5.7.0, Debian 13 has 5.4.2, Fedora 45 has 6.2.
-  Nothing else: no Nix, no compiler, no node.
+  which the build uses even for the whole machine. Ubuntu 26.04, Debian 13
+  and Fedora 45 have one. Nothing else: no Nix, no compiler, no node.
 - **Time and room for the first build.** From the binary cache, the first
-  install downloads the programs and assembles the images: minutes. Without
-  it (`--no-cache`, or a cache that does not answer), it compiles the
-  store, its Haskell libraries and the node on your machine: 20 to 50
-  minutes on 8 processors, by the speed of the machine and of its
-  connection, of which much is downloading GHC and the libraries (about
-  1.1 GB). That needs about 6 GB of memory, and keeps about 11 GB in Nix's
-  store (the Podman volume `haskoin-nix`), so that later builds compile
-  only what changed. The image of a network is about 220 MB on Bitcoin
-  and 270 MB on Bitcoin Cash, and the images of several networks share
-  most of it.
+  install downloads the programs and assembles the images: minutes.
+  Without it (`--no-cache`, or a cache that does not answer), it compiles
+  the store, its Haskell libraries and the node on your machine: tens of
+  minutes on 8 processors, and about 6 GB of memory. Nix's store (the
+  Podman volume `haskoin-nix`) keeps about 11 GB, so that later builds
+  compile only what changed. The image of a network is about 220 MB on
+  Bitcoin and 270 MB on Bitcoin Cash, and the images of several networks
+  share most of it.
 - **Room for the chain.** The node downloads and checks the whole chain,
-  which takes hours or days. The store builds its database once the node
-  is done. On Bitcoin, the node keeps about 912 GB and the store 569 GB
-  at the peak of its build ([Room on the disk](#room-on-the-disk) has
-  every network). Podman keeps all of it in the folder that the README's table gives
+  which takes hours or days; the store builds its database once the node
+  is done ([Room on the disk](#room-on-the-disk) has every network).
+  Podman keeps all of it in the folder that the README's table gives
   ([Running in a Podman pod](../README.md#running-in-a-podman-pod)).
 - **For yourself, and for the build of a pod for the whole machine:**
   the image is built in the rootless Podman of the person who runs
   `sudo`, then loaded into root's, so that person needs both of these
   too (only the sub-ids, for the whole machine):
-  - **Subordinate user ids.** Rootless Podman gives the users inside a
-    container user ids of their own, from a range that the machine
-    reserves for you in `/etc/subuid` and `/etc/subgid`. Check that both
-    have a line for you, such as `alice:100000:65536`:
-
-    ```sh
-    grep "^$USER:" /etc/subuid /etc/subgid
-    ```
-
-    Without one, an administrator adds them (`sudo usermod --add-subuids
-    100000-165535 --add-subgids 100000-165535 alice`, then `podman system
-    migrate`).
+  - **Subordinate user ids**, for the users inside a container: both
+    `/etc/subuid` and `/etc/subgid` need a line for you
+    (`grep "^$USER:" /etc/subuid /etc/subgid`). Without one, an
+    administrator adds them (`sudo usermod --add-subuids 100000-165535
+    --add-subgids 100000-165535 alice`, then `podman system migrate`).
   - **Lingering**, so that the pods start at boot without anyone logging
-    in. Without it, systemd runs your services only while you are logged
-    in. Turn it on once: `loginctl enable-linger`. Fedora refuses that
-    in a session over ssh; `sudo loginctl enable-linger "$USER"` works.
+    in: `loginctl enable-linger` (Fedora refuses that in a session over
+    ssh; `sudo loginctl enable-linger "$USER"` works).
 
 ### Installing it
 
@@ -663,47 +590,30 @@ Name several networks to install several pods at once, such as
    pre-release before 3.0.0, and says how to remove it
    (docs/containers.md, "The layout before 3.0.0").
 2. On x86-64 it pulls the image of each network from ghcr.io, by the
-   digest that the table `containers/pod/images` gives for this release
-   (`scripts/publish-images pod` published them): no Nix and no build.
-   It does so only when the table is of this release and, in a git
-   checkout, nothing but the table has changed since its commit. In
-   any other case, on ARM and other processors, and with `--build`,
-   `--no-cache`, `--host-nix` or `--nix-option`, it builds as follows.
-   `containers/pod/setup` says which it will do. The build: it builds
-   the image of each network with Nix, in a container of the
-   official image of Nix (`docker.io/nixos/nix`, pinned by its digest),
-   from a copy of the files of the checkout that git tracks. Nix
-   downloads what the binary cache holds and compiles the rest. Nix's
-   store is the Podman volume `haskoin-nix`, which keeps every package
-   between installs. In a terminal Nix shows a bar of its progress;
-   otherwise it prints a line for each package that it downloads or
-   builds. Then it loads each image into Podman (with `--system`, the
-   build runs in your own rootless Podman, as the person who ran `sudo`,
-   and the images are loaded into root's). If a build fails, the
-   installer stops there and changes nothing.
+   digest that the table `containers/pod/images` gives for this release:
+   no Nix and no build. It does so only when the table is of this release
+   and, in a git checkout, nothing but the table has changed since its
+   commit. In any other case, on ARM and other processors, and with
+   `--build`, `--no-cache`, `--host-nix` or `--nix-option`, it builds the
+   image of each network with Nix, in a container of the official image
+   of Nix (`docker.io/nixos/nix`, pinned by its digest), from a copy of
+   the files of the checkout that git tracks. Nix downloads what the
+   binary cache holds and compiles the rest; its store is the Podman
+   volume `haskoin-nix`. `containers/pod/setup` says which it will do.
+   Then it loads each image into Podman (with `--system`, the build runs
+   in your own rootless Podman and the images are loaded into root's). If
+   a build fails, the installer stops there and changes nothing.
 3. It writes the units into the folder of the README's table, and reloads
    systemd. With `--system`, it also writes the drop-in that gives the
    containers the ids of `haskoin-store`.
-4. It starts each pod, and
-   restarts a pod that runs if its image or its units changed. Valkey
-   tells systemd itself when it is ready. The node is ready when its RPC
-   answers, which Podman asks every two seconds. Then the store starts.
+4. It starts each pod, and restarts a pod that runs if its image or its
+   units changed. Valkey tells systemd itself when it is ready. The node
+   is ready when its RPC answers. Then the store starts.
 
 The node then downloads the chain. The store waits for it, then builds
 its database from the node's block files (the bootstrap), then follows
 the node. Until then `/health` answers 503 and says what the store is
 doing. `containers/pod/install --help` says all of this too.
-
-How long the build takes (a pull takes the time of the download, and
-`--build` forces the build):
-
-| Install | Time |
-| --- | --- |
-| The first, from the binary cache | about 2 minutes: 110 seconds for two networks in a fresh virtual machine of Ubuntu 26.04 (8 processors, 8 GB), downloads included; nothing compiled |
-| The first, from an empty Nix store, compiled (`--no-cache`) | 20 to 50 minutes on 8 processors: 22 to 25 in a virtual machine of Ubuntu 26.04 with 8 processors and 12 GB; 50 for the first trial, half of it downloads |
-| Again, from the same checkout | about 20 seconds for two networks: nothing is built, no pod restarted |
-| Another network of the same chain | about half a minute: 5 seconds to build its small files, and about 10 to load each image of the pods of the mode into Podman |
-| A new release that changes the store | about 2 minutes on 8 processors: the store compiled again, and nothing else unless the release changed it |
 
 The pods of the same mode that are already installed are always taken
 along, so that all of them run the same release. The installer refuses
@@ -717,45 +627,19 @@ processors. Any setting of Nix's `nix.conf` can be given so.
 
 #### The binary cache
 
-A **binary cache** is a folder of files on a web server, from which Nix
-downloads a program that is already compiled rather than compile it. At
-each release the maintainer compiles the programs of the pods once, signs
-them, and puts them in the cache of this project,
-`https://packages.haskoin.com/nix`. The installer gives Nix that address
-and the cache's public key, both pinned in
-[containers/pod/nix-cache](../containers/pod/nix-cache). Nix still
-assembles the images on your machine, in seconds, from what it
-downloaded.
-
-Nix checks every file that it takes from the cache against that key, and
-refuses a file that the key did not sign. So the server need not be
-trusted: whoever controls it can at worst make Nix compile. If the cache
-does not answer, or lacks the release, Nix compiles what is missing and
-the install goes on; a cache whose address leads nowhere costs one wait
-of 15 seconds.
-
-To compile everything yourself, leave the cache out:
+The installer takes the compiled programs from the project's binary
+cache, `https://packages.haskoin.com/nix`, whose address and public key
+are pinned in [containers/pod/nix-cache](../containers/pod/nix-cache).
+Nix checks every file against that key, so the server need not be
+trusted; if the cache does not answer or lacks the release, Nix compiles
+what is missing. To compile everything yourself, give `--no-cache`:
 
 ```sh
 containers/pod/install --no-cache btc
 ```
 
-**A binary cache of your own.** `scripts/publish-nix-cache --key FILE
---out DIR` writes the cache of the checkout's release into a folder, signed
-with your key (made by `nix key generate-secret`; give `--published none`
-until it is served; docs/containers.md, "The binary cache"); any web
-server can serve that folder. Give its address and
-public key to the installer, with `--no-cache` to leave out the project's
-cache, or without it to use both:
-
-```sh
-containers/pod/install --no-cache --nix-option extra-substituters https://cache.example.com \
-  --nix-option extra-trusted-public-keys cache.example.com:BASE64KEY btc
-```
-
-A `--nix-option` comes after the installer's own settings of Nix, and
-wins: `--nix-option substituters https://cache.nixos.org` would leave out
-the project's cache too.
+How the cache is made, and a cache of your own, are in
+[docs/containers.md](containers.md#the-binary-cache).
 
 #### With the machine's Nix
 
@@ -897,9 +781,10 @@ curl -sSL https://get.haskellstack.org/ | sh
 
 **3. The store.** Stack downloads the compiler that `stack.yaml` names
 and every Haskell library, builds them, then the store. The first build
-takes about 20 minutes on 8 processors and needs several GB of memory; a
-build after a change of the store takes a few minutes. (A store linked statically, one file that runs on any Linux, is
-built with Nix, for developers: [docs/nix.md](nix.md#the-static-build).)
+takes tens of minutes and needs several GB of memory; a later build takes
+a few minutes. (A store linked statically, one file that runs on any
+Linux, is built with Nix, for developers:
+[docs/nix.md](nix.md#the-static-build).)
 
 <!-- host-vm: both -->
 ```sh
@@ -930,14 +815,13 @@ sudo systemctl enable --now valkey
 It listens on port 6379 of `127.0.0.1`, where the store looks for it.
 
 **5. The node.** Neither distribution packages Bitcoin Cash Node, and
-Ubuntu does not package Bitcoin Core. Fedora does (`bitcoin-core-server`,
-32.1 in Fedora 45), but its SELinux policy confines that `bitcoind` to
-Fedora's own folders, `/etc/bitcoin` and `/var/lib/bitcoin`: started on
-the data folder of a network as below, it may not even read its
-`bitcoin.conf` (seen on Fedora 45). So on both systems
-each node is the project's official release, at the version that the
-store's release pins, checked against the SHA-256 written below (the same as the project's
-signed list of hashes). To
+Ubuntu does not package Bitcoin Core. Fedora does (`bitcoin-core-server`),
+but its SELinux policy confines that `bitcoind` to Fedora's own folders,
+`/etc/bitcoin` and `/var/lib/bitcoin`, and does not let it map the
+files of its block index ([docs/packaging.md](packaging.md#selinux-on-fedora)).
+So on both systems each node is the project's official release, at the
+version that the store's release pins, checked against the SHA-256
+written below (the same as the project's signed list of hashes). To
 check the signatures as well, follow the project's own instructions:
 [Bitcoin Core](https://bitcoincore.org/en/download/), "Verify your
 download"; [Bitcoin Cash Node](https://gitlab.com/bitcoin-cash-node/announcements),
@@ -1075,25 +959,17 @@ of another version](../README.md#a-database-of-another-version)).
 Several stores of one network that are given the same Redis or Valkey
 (`--redis-url`, `REDIS_URL` in `store.env`) work as one **fleet**: they
 agree there on the block that they answer from and on the mempool, so a
-load balancer may send any request to any of them and get the same
-answer. Each store keeps its own database and follows a node: its own,
-or one that the stores share (below). A store alone is a fleet of one,
-and most installs are that. [docs/fleet.md](fleet.md) installs a
-fleet on Ubuntu 26.04, with nginx in front;
-[examples/fleet-pod](../examples/fleet-pod/README.md) is a toy of three
-stores behind nginx in one pod; [docs/one-fleet.md](one-fleet.md)
-has the design, and [Redis: the fleet](../README.md#redis-the-fleet) what Redis
-needs.
+load balancer may send any request to any of them. A store alone is a
+fleet of one, and most installs are that. [docs/fleet.md](fleet.md)
+installs a fleet on Ubuntu 26.04, with nginx in front;
+[docs/one-fleet.md](one-fleet.md) has the design.
 
 ### Sharing one node
 
 The stores of a fleet may follow one node, so that the chain is
 downloaded and checked once. On one machine the stores find the node by
-themselves (`fleetTest` of `Haskoin.Store.IntegrationSpec`). A store of
-another machine is given the node's RPC with a user and password
-(`--node-rpc`), finds its ZeroMQ at the address that the node names,
-which must then be an address of the node's machine and not `0.0.0.0`,
-and reads the node's `blocks` folder mounted read only over NFS
+themselves. A store of another machine is given the node's RPC
+(`--node-rpc`) and its `blocks` folder mounted read only over NFS
 (`--node-blocks`): [docs/fleet.md](fleet.md), "2. Several stores
 sharing one node", sets it up and says what it costs.
 
@@ -1193,23 +1069,20 @@ curl -fsSL https://packages.haskoin.com/install.sh | bash -s -- --upgrade
 The script of each release fetches the source of that release, so a pod
 built here, or Nix's services, moves to the release whose script runs.
 Options after `--` go to the installer, such as `--replace-old-database`
-(below). Every pod, and every network of Nix's services, keeps its layout ([The three layouts of a pod](#the-three-layouts-of-a-pod)),
-a package's too.
+(below). Every pod, and every network of Nix's services, keeps its layout
+([The three layouts of a pod](#the-three-layouts-of-a-pod)), a package's
+too.
 
 By hand, a [pod package](#the-pod-package-debian-ubuntu-fedora) is
 upgraded by the package manager, with the rest of the system; what follows
-is for a pod from a checkout. Nothing upgrades it by itself. To upgrade, you run
+is for a pod from a checkout, which nothing upgrades by itself. You run
 the installer again from a newer release. On x86-64 it pulls that
-release's images; elsewhere Nix builds them: the store, and the node and
-Valkey that it pins, with their files. Only what changed is built again;
-the rest comes from Nix's store, the volume `haskoin-nix`.
-The store and the node move together: the node is always the version
-that the store's release pins, built from its source.
-
-The steps, for a new release:
+release's images; elsewhere Nix builds them, and only what changed is
+built again. The node is always the version that the store's release
+pins.
 
 1. Read the release's notes in [CHANGELOG.md](../CHANGELOG.md). They say if
-   the store's database has a new form that it cannot convert (step 3).
+   the store's database has a new form that it cannot convert (below).
 2. Get the release's tag, in a new clone or in the checkout that you
    have:
 
@@ -1227,61 +1100,43 @@ The steps, for a new release:
    sudo containers/pod/install --system btc
    ```
 
-   If the notes say that the database must be built again, add
-   `--replace-old-database` (below).
 4. Check that the stores are healthy again ([Logs and health](../README.md#logs-and-health)).
    The installer prints the release that it installed; `haskoin-store
    --version` in the container says it too.
 5. Delete the checkout if you want: nothing installed refers to it.
 
-**What the pods see.** They run on while the images are built: minutes
-for a new release whose libraries are the same, as long as a first
-install for one that changes them all. Only then are the images and the units put in
-place, all at once, and each pod whose image or units changed is
-restarted. That is the only time that a pod is down: the node gets up
-to ten minutes to write its data and stop (usually a few seconds), then
-the pod starts again, and the store is back as soon as the node's RPC
-answers. If any build fails, the installer stops before that point: the
-old images and units stay, and the pods keep running on them. Run again
-from the same release, the installer builds nothing and restarts
-nothing.
-
-**Security updates.** The image holds the libraries of the nixpkgs that
-the release's `flake.lock` pins, and nothing updates them in between: a
-fix of a library reaches the pod with a release of the store that moves
-the pin.
+**What the pods see.** They run on while the images are built. Only then
+are the images and the units put in place, all at once, and each pod
+whose image or units changed is restarted. That is the only time that a
+pod is down: the node gets up to ten minutes to write its data and stop
+(usually a few seconds), then the pod starts again. If any build fails,
+the installer stops before that point: the old images and units stay, and
+the pods keep running on them. Run again from the same release, the
+installer builds nothing and restarts nothing.
 
 **The data.** The volumes are never touched: the node and the store go
-on from their data. A newer node on the data folder of an older one is
-the normal case of an upgrade of the node. Your drop-ins stay too.
+on from their data, and your drop-ins stay. The libraries of the image
+are those of the nixpkgs that the release's `flake.lock` pins: a fix of a
+library reaches the pod with a release that moves the pin.
 
 **A database of an older form.** A new release may store its data in a
 form that the store cannot convert. Each image says which forms its
 store opens, and the installer refuses such a release once it has built
 it, before it changes anything: the pods run on, on the old release. To
 let the store delete that database and build it again from the node's
-files, install with `--replace-old-database`. The installer writes
-`REPLACE_OLD_DATABASE=true` into the store's unit. The cost: the store
-is down while it builds its database again, as long as a first start
-(hours on Bitcoin, about one on Bitcoin Cash). The node's data is not
-touched, and is not downloaded again. The setting stays in the unit
-until you run the installer again without it. While it is there it does
-nothing more: it acts only on a database of an older version.
+files, install with `--replace-old-database`, which writes
+`REPLACE_OLD_DATABASE=true` into the store's unit. The store is then down
+while it builds its database again, as long as a first start (hours on
+Bitcoin, about one on Bitcoin Cash). The node's data is not touched. The
+setting stays in the unit until you run the installer again without it;
+meanwhile it acts only on a database of an older version.
 
 **Never back.** The installer refuses a release older than the one
 installed. To go back, uninstall with `--data` and install the older
 release afresh: the node then downloads the chain again.
 
-**What runs:**
-
-```sh
-podman image inspect --format '{{index .Labels "org.haskoin.pod.version"}}, {{index .Labels "org.haskoin.pod.node"}}' \
-  localhost/haskoin-pod-btc:latest
-podman exec haskoin-btc-store haskoin-store --version
-podman exec haskoin-btc-node bitcoind -version | head -1
-```
-
-(For the whole machine: `sudo podman ...`.)
+**What runs:** `podman exec haskoin-btc-store haskoin-store --version`
+(`sudo podman ...` for the whole machine).
 
 ## When something goes wrong
 
@@ -1335,13 +1190,26 @@ checkout, such as a new clone after the old one was deleted, and on a
 pod that is half installed or already gone.
 
 With the last pod it also removes what the installer made for its
-builds, if it was not there before: the image of Nix, and the volume
-`haskoin-nix` with every package built in it (a volume `haskoin-nix`
-that you had before, from `nix/run`, stays). For the machine, with the
-last pod and once no volume of the pods is left, it removes the user
-`haskoin-store` and its group: nothing of the pods is then left.
+builds (the image of Nix and the volume `haskoin-nix`), and, for the
+machine, once no volume of the pods is left, the user `haskoin-store` and
+its group: nothing of the pods is then left.
 
-| Command | Removes | Keeps |
-| --- | --- | --- |
-| `uninstall btc` | the pod, its units and its image; with the last pod, the image of Nix and `haskoin-nix` | the volumes of the node and of the store, and your drop-ins |
-| `uninstall --data btc` | the same, the two volumes and your drop-ins of the network; for the machine, with the last pod, the user `haskoin-store` | nothing of the network |
+## Troubleshooting
+
+- **"Store 2 is there."** Store 3 never replaces Store 2, and nothing
+  converts its database. Store 2 had no standard way to be installed, so
+  there is no automated replacement either. The installer (`install.sh`,
+  and `containers/pod/install`) looks for a `haskoin-store` program whose
+  `--version` says 2.x (on the `PATH`, in `/usr/local/bin`, `/usr/bin`,
+  `/opt/haskoin-store/bin`, `~/.local/bin` and `~/.cabal/bin`, and the
+  program of a running `haskoin-store`), and stops, with `--yes` and
+  `--dry-run` too. Stop its service, delete its program, and its data if
+  it is not wanted, then run the installer again. A pod of Store 3 runs
+  its store inside a container, and a program of Store 3 (the static
+  build of Nix, say) says 3.x, so neither is taken for Store 2.
+  `--uninstall` is not stopped.
+- **`/health` answers 503.** The node is downloading the chain or the
+  store is building its database; the answer says which. This takes hours
+  or days on Bitcoin.
+- **The script stops for want of room.** [Room on the
+  disk](#room-on-the-disk) says what it needs and how to go on.
