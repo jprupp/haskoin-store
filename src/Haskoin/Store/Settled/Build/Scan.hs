@@ -255,7 +255,7 @@ data ScanFailure
 
 instance Exception ScanFailure
 
--- | A failure as a message for the user of the indexer: the block, its
+-- | A failure as a message for the user of the bootstrap: the block, its
 -- file and the refusal.
 describeFailure :: ScanFailure -> String
 describeFailure = \case
@@ -263,8 +263,8 @@ describeFailure = \case
     ScanError UndoNoHeight _ ->
       printf
         "Block %d (%s) spends an output for which %s gives no height: Bitcoin Core wrote this undo data \
-        \before version 0.15. The indexer needs the height of every spent output. Run the node once with \
-        \-reindex, which writes its block and undo files again, then start the indexer again."
+        \before version 0.15. The bootstrap needs the height of every spent output. Run the node once with \
+        \-reindex, which writes its block and undo files again, then start the bootstrap again."
         failed.height
         (blockHashToHex failed.hash)
         (fileName UndoFile failed.place.file)
@@ -285,7 +285,7 @@ describeFailure = \case
   DoubtUnsettled height hash file places ->
     printf
       "Block %d (%s) has a rival block with the same parent, and %d undo records of %s fit it. \
-      \The indexer cannot tell which one is its own."
+      \The bootstrap cannot tell which one is its own."
       height
       (blockHashToHex hash)
       (length places)

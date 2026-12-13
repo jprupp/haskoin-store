@@ -288,7 +288,7 @@ data SpendersFailure
 
 instance Exception SpendersFailure
 
--- | A failure as a message for the user of the indexer.
+-- | A failure as a message for the user of the bootstrap.
 describeSpendersFailure :: SpendersFailure -> String
 describeSpendersFailure = \case
   ScanFilesDiffer what -> "The files of the build are not what the scan of the blocks left: " <> what
@@ -332,7 +332,7 @@ describeSpendersFailure = \case
       text -> text
     undoWrong =
       "The undo data of the node does not fit its blocks: run the node once with -reindex, \
-      \which writes its undo files again, then start the indexer again."
+      \which writes its undo files again, then start the bootstrap again."
     -- The node prints an id as the reverse of its bytes, so the start
     -- of the bytes is the end of the id
     idEnd (IdPrefix bytes) = T.unpack (encodeHex (BS.reverse (fromShort bytes)))

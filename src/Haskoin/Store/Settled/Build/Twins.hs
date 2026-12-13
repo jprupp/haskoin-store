@@ -22,7 +22,7 @@
 -- hashes find two transactions with the same 8 bytes, and whoever pays
 -- for them can have both in one block. An index that could not be built
 -- from then on, or that named the wrong spender, would be a way to
--- break every indexer for the price of an hour of a computer.
+-- break every bootstrap for the price of an hour of a computer.
 --
 -- == The design
 --

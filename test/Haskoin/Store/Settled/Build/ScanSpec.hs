@@ -8,7 +8,7 @@
 -- "Haskoin.Store.Settled.Scan.RecordCases" compares with @chain.json@.
 --
 -- The counts were computed from @chain.json@ with Python, with no code of
--- the indexer: for @txs@ the transactions of all its blocks, @ins@ their
+-- the bootstrap: for @txs@ the transactions of all its blocks, @ins@ their
 -- inputs that are not of a coinbase, and @outs@ every output by the id of
 -- its transaction and its index. Each comment names the expression.
 module Haskoin.Store.Settled.Build.ScanSpec (spec) where
@@ -247,8 +247,8 @@ failureSpec = describe "a failed block" $ do
     describeFailure (BlockFailed (failedBlock121 (ScanError UndoNoHeight 2)))
       `shouldBe` "Block 121 (31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac) spends an \
                  \output for which rev00000.dat gives no height: Bitcoin Core wrote this undo data before \
-                 \version 0.15. The indexer needs the height of every spent output. Run the node once with \
-                 \-reindex, which writes its block and undo files again, then start the indexer again."
+                 \version 0.15. The bootstrap needs the height of every spent output. Run the node once with \
+                 \-reindex, which writes its block and undo files again, then start the bootstrap again."
 
 -- | Block 210 and its rival, stale block 210, have the same parent and
 -- two transactions each, and their undo records are the same 27 bytes:
@@ -317,7 +317,7 @@ doubtSpec = describe "a block of a doubt" $ do
   it "says in its message which block has a rival, and in which undo file" $
     describeFailure (DoubtUnsettled 210 (blockHash block210) 3 [UndoPlace 10116 27, UndoPlace 10049 27])
       `shouldBe` "Block 210 (19d8e4857c950efbddb7e9cd95f09baf53fcbcda2983f73547798d315817b6a7) has a rival \
-                 \block with the same parent, and 2 undo records of rev00003.dat fit it. The indexer cannot \
+                 \block with the same parent, and 2 undo records of rev00003.dat fit it. The bootstrap cannot \
                  \tell which one is its own."
   where
     -- One scan and one bucket of each kind, so that two runs write the

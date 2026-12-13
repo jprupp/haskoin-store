@@ -12,7 +12,7 @@
 -- stays the hex text that the node gave. The one thing it does to the
 -- bytes of a file is to take the mask off, with a few lines of its own.
 -- It also copies files of the folder to a new folder, for a test that
--- changes them. What the readers of the indexer give for the same files
+-- changes them. What the readers of the bootstrap give for the same files
 -- is in "Haskoin.Store.Settled.RegtestReads".
 -- @test\/data\/regtest\/README.md@ says what each field holds and where
 -- each case is.

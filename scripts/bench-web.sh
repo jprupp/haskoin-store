@@ -72,7 +72,7 @@ BEST=$(sed -n 's/^best block: //p' "$OUT")
 TXID=$(curl -s "http://127.0.0.1:$PORT/address/$HOT/transactions?limit=1" |
   python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["txid"])')
 # The xpub goes into the cache in Redis on its first query.
-# Until the indexer has it, the server may answer 429, which curl -f fails on.
+# Until the store has it, the server may answer 429, which curl -f fails on.
 until curl -sf "http://127.0.0.1:$PORT/xpub/$XPUB" >/dev/null; do sleep 1; done
 
 run() {

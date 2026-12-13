@@ -8,7 +8,7 @@
 -- @chain.json@ and @files.json@.
 --
 -- The numbers were computed from @chain.json@ with Python, with no code
--- of the indexer. The transactions and the outputs are numbered in the
+-- of the bootstrap. The transactions and the outputs are numbered in the
 -- order of the chain, from 0. The chain has 530 transactions and 1,343
 -- outputs, and 836 inputs that are not of a coinbase, each of another
 -- output: 507 outputs are unspent.
@@ -488,7 +488,7 @@ messagesSpec = describe "describeSpendersFailure" $ do
       `shouldBe` "The transaction at index 1 of block 121 spends output 0 of a transaction of block 2 whose id \
                  \ends with d6b4ac9a9cf01da9, and block 2 has no such transaction. The undo data of the node \
                  \does not fit its blocks: run the node once with -reindex, which writes its undo files again, \
-                 \then start the indexer again."
+                 \then start the bootstrap again."
   it "names the output that a transaction does not have" $
     describeSpendersFailure
       ( SpendRefused
@@ -498,7 +498,7 @@ messagesSpec = describe "describeSpendersFailure" $ do
       `shouldBe` "The transaction at index 1 of block 121 spends output 2 of the transaction of block 1 whose \
                  \id ends with d6b4ac9a9cf01da9, and that transaction has no output 2. The undo data of the \
                  \node does not fit its blocks: run the node once with -reindex, which writes its undo files \
-                 \again, then start the indexer again."
+                 \again, then start the bootstrap again."
   it "names the two transactions that spend one output" $
     describeSpendersFailure
       ( SpendRefused
@@ -508,7 +508,7 @@ messagesSpec = describe "describeSpendersFailure" $ do
       `shouldBe` "The transaction at index 1 of block 122 spends output 0 of the transaction of block 1 whose \
                  \id ends with d6b4ac9a9cf01da9, which the transaction at index 1 of block 121 spends too. The \
                  \undo data of the node does not fit its blocks: run the node once with -reindex, which writes \
-                 \its undo files again, then start the indexer again."
+                 \its undo files again, then start the bootstrap again."
   it "says that a record is in the file of another range of heights" $
     describeSpendersFailure
       ( SpendRefused
