@@ -31,19 +31,10 @@
 -- memory outside the heap of the runtime, ahead of the task that works on
 -- it, and unmasked where it is, a piece at a time as it is read
 -- (@loadedAhead@, 'Haskoin.Store.Settled.Build.Drive.readStartWith').
--- Reading each file inside its task with 'Data.ByteString.readFile' was
--- rejected. Such a read is one call of the system that the runtime cannot
--- interrupt: the next collection waits for it, and every core with the
--- collection. In the memory of the system a file is read in 30 ms; from a
--- drive that gave 250 MB a second, each file stopped the whole step for
--- half a second, the files were read one after the other, and the step
--- took 48 minutes of a bootstrap of Bitcoin.
---
--- The alternative was to write every output of the chain to a file during
--- the scan, 4 billion of them for the 160 million that are left: about
--- 160 GB written at the rate of the slowest part of the machine, against
--- one more read of files that the drive reads six times faster than it
--- writes.
+-- Reading each file inside its task with 'Data.ByteString.readFile' would
+-- stall the step: such a read is one call of the system that the runtime
+-- cannot interrupt, so the next collection waits for it, and every core
+-- with the collection.
 --
 -- = Which outputs are coins
 --
@@ -85,11 +76,9 @@ module Haskoin.Store.Bootstrap.Coins
     coinRecordBytes,
     unspentValBytes,
     addrOutRowBytes,
-    coinsFolder,
     bucketsFor,
     loadAtOnce,
     extractCoins,
-    CoinsError (..),
 
     -- * The table files
     coinTables,
@@ -97,7 +86,6 @@ module Haskoin.Store.Bootstrap.Coins
     -- * Records
     CoinRecord (..),
     decodeCoins,
-    coinPlaces,
     bucketOf,
     isCoin,
   )
@@ -277,13 +265,9 @@ isBip30Unspendable height hash =
 -- | A byte string of this size, filled by a writer that is given where it
 -- starts and gives where it ends.
 --
--- The bytes of a coin were first made with a builder, whose buffer of 4 kB
--- is a large object for the runtime; then as 'B.concat' of the bytes of
--- each number, each of them packed from a list. A list of bytes is a
--- hundred bytes of heap for each byte: 9 kB for each coin of the coins
--- step and 4.5 kB for each coin of the load, 240 GB for the 17 million
--- coins of the chain of the measures, and the collections that it takes
--- to free them. The writers below put each byte where it goes.
+-- A builder starts a buffer of 4 kB, a large object for the runtime, and a
+-- list of bytes takes a hundred bytes of heap for each byte. The writers
+-- below put each byte where it goes instead.
 filled :: Int -> (Ptr Word8 -> IO (Ptr Word8)) -> ByteString
 filled size write = BI.unsafeCreate size (void . write)
 
@@ -380,7 +364,7 @@ data Extracted = Extracted
 -- into bucket files: see the head of the module. It
 -- starts from nothing: what an extraction that stopped left is removed.
 -- The action is told how many block files are done, of how many. Throws a
--- 'CoinsError', or the 'IOError' of a file.
+-- @CoinsError@, or the 'IOError' of a file.
 extractCoins ::
   -- | tasks at once
   Int ->
@@ -403,8 +387,8 @@ extractCoins atOnce node blocks txsPath bits build buckets report = do
   locks <- IntMap.fromList <$> mapM (\b -> (,) b <$> newMVar ()) [0 .. buckets - 1]
   entries <- mapM entryAt [0 .. blockCount blocks - 1]
   -- Each list is built last first and turned once: appending each block
-  -- to the end of its file's list was quadratic, and the first file of
-  -- Bitcoin holds 120,000 blocks (some 640 GB allocated, 100 seconds)
+  -- to the end of its file's list is quadratic, and the first file of
+  -- Bitcoin holds 120,000 blocks
   let byFile =
         IntMap.toList . IntMap.map reverse $
           IntMap.fromListWith (<>) [(e.block.file, [(h, e)]) | (h, e) <- entries]
@@ -597,7 +581,7 @@ blockHashOf entry = headerHash entry.header
 -- order ("Haskoin.Store.Settled.Kernel.ScanRecords"); these buckets are
 -- then sorted by key, each into a table file. The action is told how
 -- many buckets of coins are done, of how many. Gives the count of coins,
--- and the table files of each family. Throws a 'CoinsError', a
+-- and the table files of each family. Throws a @CoinsError@, a
 -- t'TableError', or the 'IOError' of a file.
 --
 -- The rows of an address hold a key of 70 to 90 bytes and a script, of

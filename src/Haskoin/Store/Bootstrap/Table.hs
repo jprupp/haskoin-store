@@ -6,7 +6,7 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The table files of a bootstrap: the rows of the three largest families
+-- The table files of a bootstrap: the rows of the largest families
 -- of the database, made in C from sorted arrays of records and written
 -- with librocksdb's own writer (@cbits\/haskoin_store_table.h@).
 --

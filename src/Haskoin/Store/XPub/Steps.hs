@@ -23,7 +23,6 @@ module Haskoin.Store.XPub.Steps
     stepsKept,
     newSteps,
     stepOf,
-    touchedAddresses,
     Base (..),
     baseOf,
   )

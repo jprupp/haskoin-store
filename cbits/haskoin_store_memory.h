@@ -29,15 +29,6 @@
  * Between the steps, the buffers that a step frees are still there for
  * the next step to take again.
  *
- * Rejected: the limits of malloc fixed at 128 KiB (mallopt with
- * M_MMAP_THRESHOLD), so that each freed buffer goes back to the system at
- * once. It left as little memory after the build, but in a program of 4
- * threads that take, fill and free 25 MB buffers, it made each round 6
- * times slower, as every buffer is new memory that the system must give
- * and clear. One arena made those rounds no slower, and rounds of 1 to 24
- * MB on 16 threads 20% slower at most, as the threads wait for each
- * other in malloc and free.
- *
  * The contract. In a process of one arena, as the program of the
  * bootstrap, haskoin_store_give_back_free_memory gives the system every
  * whole page that malloc holds free, with malloc_trim(0); the memory

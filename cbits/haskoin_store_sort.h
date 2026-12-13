@@ -17,9 +17,6 @@
  * its most significant byte first: "8 bytes of id, then the transaction
  * number in 4 bytes, big-endian" is one key of 12 bytes. One contract then
  * fits every record and every key, and the kernel needs to know no format.
- * A contract with fields and their byte orders was rejected: it adds
- * parameters and cases, for no gain over a writer that chooses the order
- * of its bytes.
  *
  * The sort is not stable: records with equal keys come out in an order
  * that is not specified. A caller that needs an order among them makes the
@@ -59,16 +56,6 @@
  * of 12 bytes with keys of 8 and 12 bytes and records of 24 bytes with
  * keys of 16 bytes, on arrays of 16 MB to 1 GB. Equal, sorted, reversed
  * and few distinct keys sort at 28 to 90 million records a second.
- *
- * Alternatives rejected. qsort of the C library compares through a
- * function pointer, n log2 n times: 4.3 to 5.7 million records a second
- * on the same random keys, 5 to 9 times slower. A radix sort from the
- * last byte of the key needs a pass for every byte of the key and a
- * second buffer as large as the array. A radix sort from the first byte
- * into a second buffer was 1.0 to 1.3 times as fast on 170 MB and 1 GB,
- * and 0.6 to 1.1 times on 16 MB, but the memory of a task would double:
- * on a machine with 8 GB, that memory is better spent on buckets twice
- * as large.
  *
  * Memory: the kernel allocates nothing. The spare, when the caller
  * gives one, is memory of the caller. Its stack is about 6 KB for a

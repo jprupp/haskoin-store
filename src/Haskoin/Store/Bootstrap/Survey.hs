@@ -42,14 +42,12 @@
 --
 -- A mainnet node has a million blocks, so the survey keeps no value for
 -- each: a walk packs its records in arrays as it goes, and the tree and
--- the pairing hold arrays too ("Haskoin.Store.NodeFiles.ChainMap"). The
--- survey of a mainnet node of 913,000 blocks took 3.3 GB when it kept
--- lists and maps.
+-- the pairing hold arrays too ("Haskoin.Store.NodeFiles.ChainMap").
 --
 -- == What is refused
 --
--- A file that ends inside a record stops the survey ('Damaged'), and so
--- do files without the first block of the network ('Unmapped'). A failure
+-- A file that ends inside a record stops the survey (@Damaged@), and so
+-- do files without the first block of the network (@Unmapped@). A failure
 -- of the system, such as a file that went between the listing and the
 -- walk, throws an 'IOError'.
 module Haskoin.Store.Bootstrap.Survey
@@ -153,7 +151,7 @@ packUndo records = VU.fromList [(r.place.file, r.place.offset, r.place.size, r.t
 unpackUndo :: VU.Vector (Int, Int, Int, Int) -> [UndoRecord]
 unpackUndo packed = [UndoRecord (Place file offset size) count | (file, offset, size, count) <- VU.toList packed]
 
--- | A walk of a file from an offset, as haskoin-core gives it.
+-- | A walk of a file from an offset, as "Haskoin.Store.NodeFiles" gives it.
 type FileWalk record = Word32 -> XorKey -> Int -> Int -> File IO -> IO (Either FileError (Walk record))
 
 -- | The records of every file of one kind, by the number of the file,

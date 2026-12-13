@@ -59,7 +59,6 @@ module Haskoin.Store.Bootstrap.Tokens
     noTokens,
     joinTokens,
     txTokens,
-    blockTokens,
     chainTokens,
 
     -- * Into the database

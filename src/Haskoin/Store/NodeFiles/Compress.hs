@@ -45,23 +45,18 @@ module Haskoin.Store.NodeFiles.Compress
 
     -- * Scripts
     specialScripts,
-    specialScriptSize,
     decompressScript,
 
     -- * Reading bytes that may be incomplete
     Step (..),
     Parse,
     runParse,
-    failParse,
-    parseByte,
     parseBytes,
-    parseSkip,
     parsePosition,
     parseWord32le,
     parseWord32be,
     parseCompactSize,
     maxSize,
-    parseDiskVarInt,
 
     -- * Coins
     RawCoin (..),

@@ -28,21 +28,7 @@
  * order of their digits, with no swap. A pass in place follows a chain
  * of swaps where each record decides the next place to read; a pass
  * out of place reads the group from start to end and writes at 256
- * places that each move forward. Measured on the development machine
- * (AMD Ryzen 9 3900X), four sorts at once on four cores, each with a
- * spare of 1 MiB, on records whose keys are random but for their first
- * bits: 1 GB of funding records of step 4 (28 bytes, keys of 20 that
- * share 7 bits) went from 55 to 49 ns a record, 64 MB of records of
- * step 5 (12 bytes, keys that share 5 bits) from 38 to 33, and 550 MB of
- * history records (16 bytes) stayed at 44. The buckets of the made-up
- * chain of the bench (45 MB of funding records) went from 37.5 to 35 ns
- * a record on one core.
- *
- * Rejected: a spare as large as the array, for every pass out of place:
- * 37 ns a record for the funding records on one core, against 47, for
- * memory that a task of step 4 does not have. A spare of 8 MiB: faster
- * for one sort alone, no faster with four at once.
- */
+ * places that each move forward. */
 
 #include <stdint.h>
 #include <string.h>

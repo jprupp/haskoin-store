@@ -173,9 +173,7 @@ newStoreMetrics cfg =
     return StoreMetrics {..}
   where
     g s x = newStatGauge s ("store." <> x)
-    -- every sample is sent: there is one a block. The timing of a block
-    -- was made with a rate of 0 until version 1.15.1, which sends none,
-    -- so it never reached the StatsD server
+    -- every sample is sent: there is one a block
     t s x = newStatTiming s ("store." <> x) 1
 
 -- | Update the gauge of the best block height.

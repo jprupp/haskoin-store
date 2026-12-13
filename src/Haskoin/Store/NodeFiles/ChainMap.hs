@@ -234,7 +234,6 @@ module Haskoin.Store.NodeFiles.ChainMap
     -- * Blocks and their undo records
     Pairing (..),
     UndoPlaces,
-    undoPlaces,
     undoPlace,
     Doubt (..),
     pairByOrder,

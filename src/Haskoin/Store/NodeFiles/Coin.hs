@@ -10,10 +10,9 @@
 -- of the node's files ("Haskoin.Store.NodeFiles") give, and whether an
 -- output is a coin at all.
 --
--- It came from the validation of haskoin-core, which the store no longer
--- has: the node judges the blocks, and the store reads what it wrote. It
--- is the node's own record (@Coin@ of @coins.h@), not a rule of the chain,
--- and nothing here checks one.
+-- The node judges the blocks, and the store reads what it wrote. This is
+-- the node's own record (@Coin@ of @coins.h@), not a rule of the chain, and
+-- nothing here checks one.
 module Haskoin.Store.NodeFiles.Coin
   ( Utxo (..),
     isCoin,

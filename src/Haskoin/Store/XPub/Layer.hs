@@ -85,7 +85,6 @@ module Haskoin.Store.XPub.Layer
   ( -- * A layer
     Layer (..),
     layerOf,
-    layerCost,
     encodeLayer,
     decodeLayer,
 

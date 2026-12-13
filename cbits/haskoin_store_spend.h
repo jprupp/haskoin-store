@@ -70,13 +70,6 @@
  * number of its spender, its transaction, twins, the index of its
  * output, and the spender that the output has already.
  *
- * Rejected: a sort of the records of a range by block and id, then a
- * merge with the ids of each block, where every read is in order. It
- * needs the whole file of the range in memory and sorts 3.6 billion
- * records. An index of the number of each transaction, with the ids and
- * the places in arrays of their own: 22 bytes for a transaction and not
- * 24, and three reads of memory for a record where the slot needs one.
- *
  * The code is plain C11 for any processor: a number of a record is read
  * byte by byte, and a slot through memcpy, so neither the byte order nor
  * an alignment matters. The request for memory ahead is a hint of GCC

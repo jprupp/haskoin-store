@@ -36,16 +36,6 @@
  * records that are left. So the kernel does no output, and the caller
  * works once for each full buffer, never for a record.
  *
- * Rejected: a first pass that counts the records of each bucket, then a
- * second that copies each to a place that the counts give, into one
- * array as large as the input, with a write of each part. It needs no
- * buffer that lasts, but the size of its writes is the size of the array
- * divided by the count of buckets: 7 kB for the arrays of the scanner and
- * 300 buckets, where a buffer of the same memory for each bucket gives
- * writes of the size that the caller chooses. The arrays of the scanner
- * are sized for the worst block and are a tenth full, so the buffers use
- * the memory about ten times better.
- *
  * Speed, on one core of an Intel Core Ultra 9 275HX, with GCC 15 at -O2,
  * for records of 28 bytes: see the Haskell binding,
  * Haskoin.Store.Settled.Kernel.Route.
