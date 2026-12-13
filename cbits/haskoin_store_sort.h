@@ -3,12 +3,11 @@
  * in place, by a key that is a range of bytes of each record.
  *
  * Why: steps 4 and 5 of the first build sort buckets of records in memory.
- * Step 5 sorts about 1.5 billion records of 12 bytes: the first 8 bytes of
- * a transaction id, then a transaction number. Step 4 sorts about 3
- * billion address records of 68 bytes by their first 56: the route and
- * the compact address, then the height and the position of the
- * transaction. A bucket holds from tens to hundreds of MB, and one
- * task sorts one bucket on one thread.
+ * Step 5 sorts records of 12 bytes: the first 8 bytes of a transaction
+ * id, then a transaction number. Step 4 sorts address records of 68
+ * bytes by their first 56: the route and the compact address, then the
+ * height and the position of the transaction. One task sorts one bucket
+ * on one thread.
  *
  * The contract. A key is "key_size" bytes of each record, from
  * "key_offset". Keys are compared as unsigned bytes, from the first byte
@@ -34,11 +33,9 @@
  * key, whatever the keys: equal, sorted, reversed or few distinct ones.
  * It is never quadratic. The slowest keys are those that leave groups of
  * a few tens of records for many bytes of the key: each pass over such a
- * group also clears and walks 256 counts. Groups of 33 records that share
- * 61 bytes of a 64-byte key were sorted 3.6 times slower than random
- * keys. Keys that begin with hash bytes are spread
- * evenly, so about log256 of the count of records passes sort them: three
- * passes for the 14 million records of a bucket of 170 MB.
+ * group also clears and walks 256 counts. Keys that begin with hash bytes
+ * are spread evenly, so about log256 of the count of records passes sort
+ * them.
  *
  * Each digit is 8 bits of the key. The first is the 8 bits after those
  * that every key of the array shares, which a first pass over the keys
@@ -47,23 +44,14 @@
  * a spare of memory that the caller gives (haskoin_store_sort_spare) is
  * sorted out of place: each pass copies the group to the spare, or
  * back, in the order of the digits, where a pass in place follows a
- * chain of swaps. haskoin_store_sort.c has the measures.
- *
- * Speed, on one core of an Intel Core Ultra 9 275HX, with GCC 15 at -O2,
- * before the digits at a bit offset and the spare:
- * 29 to 42 million records a second on random keys, and 28 to 37 million
- * on keys whose first 12 bits are the same, as in a bucket, for records
- * of 12 bytes with keys of 8 and 12 bytes and records of 24 bytes with
- * keys of 16 bytes, on arrays of 16 MB to 1 GB. Equal, sorted, reversed
- * and few distinct keys sort at 28 to 90 million records a second.
+ * chain of swaps.
  *
  * Memory: the kernel allocates nothing. The spare, when the caller
- * gives one, is memory of the caller. Its stack is about 6 KB for a
- * pass, and 80 bytes for each byte of the key, with GCC 15 at -O2. The key
- * is at most HASKOIN_STORE_SORT_MAX_KEY bytes, twice the 32 bytes of the
- * largest record that the first build plans, so the stack stays under 12
- * KB. A bound matters: the GHC runtime creates its threads with the
- * default stack of the C library, which is only 128 KB with musl.
+ * gives one, is memory of the caller. The stack is a few KB for a pass
+ * and a few bytes more for each byte of the key, and the key is at most
+ * HASKOIN_STORE_SORT_MAX_KEY bytes, so the stack is bounded. A bound
+ * matters: the GHC runtime creates its threads with the default stack of
+ * the C library, which is small with musl.
  *
  * The code is plain C11 for any processor. Records are read byte by byte
  * and through memcpy, so neither their alignment nor the byte order of
@@ -98,8 +86,7 @@ enum haskoin_store_sort_status {
  * empty key leaves the array as it is.
  *
  * The call may write anything to the "spare_size" bytes of memory at
- * "spare", which make it faster: a few MiB are enough
- * (haskoin_store_sort.c). The same array and the same size of spare
+ * "spare", which make it faster: a few MiB are enough. The same array and the same size of spare
  * give the same result. Records with equal keys and other bytes may
  * come out in another order with another size: a caller whose keys
  * are unique, or are the whole record, gets one result whatever the

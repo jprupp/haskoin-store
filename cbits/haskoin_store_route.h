@@ -36,10 +36,6 @@
  * records that are left. So the kernel does no output, and the caller
  * works once for each full buffer, never for a record.
  *
- * Speed, on one core of an Intel Core Ultra 9 275HX, with GCC 15 at -O2,
- * for records of 28 bytes: see the Haskell binding,
- * Haskoin.Store.Settled.Kernel.Route.
- *
  * The code is plain C11 for any processor: the number is read byte by
  * byte and a record is copied through memcpy, so neither the byte order
  * nor an alignment matters. No function allocates memory, keeps a state

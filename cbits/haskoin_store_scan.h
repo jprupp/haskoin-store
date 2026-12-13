@@ -376,9 +376,8 @@ int haskoin_store_scan_compact_address(
  *
  * The table of Bitcoin is for a network with
  * HASKOIN_STORE_SCAN_WITNESS, and the table of Bitcoin Cash for any
- * other. The shares are those of mainnet near the end of 2026, in round
- * figures: a share that is wrong makes buckets of unequal sizes, and
- * nothing worse.
+ * other. The shares are in round figures: a share that is wrong makes
+ * buckets of unequal sizes, and nothing worse.
  */
 uint32_t haskoin_store_scan_address_route(
     const uint8_t compact[HASKOIN_STORE_SCAN_COMPACT_ADDRESS], uint32_t kinds);

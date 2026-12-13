@@ -1304,8 +1304,7 @@ static int checksum_is_right(const uint8_t previous[HASH], const uint8_t *undo,
  * The checksums of the undo records, many at once. Each is the double
  * SHA-256 of one long message, about an eighth of the bytes of its
  * block. A processor without the SHA instructions hashes eight messages
- * at once far faster than one (haskoin_sha256.h), and one at a time
- * they were a tenth of the scan there. So the scan checks the records of
+ * at once far faster than one (haskoin_sha256.h). So the scan checks the records of
  * the next CHECK_AHEAD jobs together, and notes the answers in an array
  * of the caller ("checked"), which outlives a call that stops for room:
  * a record is never hashed twice.

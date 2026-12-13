@@ -3,17 +3,15 @@
  * build, which gives each output of a range of heights the transaction
  * that spends it, and the input of that transaction.
  *
- * Why: step 2 leaves 3.6 billion spend records. A record names the
+ * Why: step 2 leaves one spend record for each input. A record names the
  * output that an input spends by the height of the block that made it,
  * the first 8 bytes of the id of its transaction and its index in that
  * transaction. The file of spenders wants the number of the output in
  * the chain. Each record costs a search for its transaction and a write
  * at the place of its output, both at places of memory that the
  * processor cannot guess. The same loop in Haskell, on the same memory,
- * waits for the memory at each record: on the whole of mainnet it took
- * 142 ns for a record and 99 ns for a transaction of the index, three
- * quarters of the time of the step. Here the loop asks for the memory of
- * the next records while it works on the present ones.
+ * waits for the memory at each record. Here the loop asks for the memory
+ * of the next records while it works on the present ones.
  *
  * The work is done for one range of heights at a time. Two arrays say
  * where the blocks of the range are: "tx_starts" has, for each block in

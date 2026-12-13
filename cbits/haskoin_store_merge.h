@@ -4,13 +4,12 @@
  * a block writes.
  *
  * Why: importing a block changes the balance of every address that it pays
- * or spends from. Each balance was read from the database, changed and
- * written back, and on a store of Bitcoin those reads, with those of the
- * groups of spenders of database versions 22 to 29, were most of the time
- * of a block. A merge record says how a value changes and is written without
- * reading it. RocksDB works out the value later, when it is read or when a
- * compaction brings the records and the value together, with the functions
- * below. They run on the threads of RocksDB, so they are C.
+ * or spends from. Reading each balance, changing it and writing it back
+ * would be most of the time of a block. A merge record says how a value
+ * changes and is written without reading it. RocksDB works out the value
+ * later, when it is read or when a compaction brings the records and the
+ * value together, with the functions below. They run on the threads of
+ * RocksDB, so they are C.
  *
  * The format is made so that a merge record looks like a value. Then
  * applying records to a value and combining records with each other are
@@ -41,7 +40,7 @@
  * A value is five unsigned numbers of 64 bits, most significant byte
  * first: the confirmed balance, the unconfirmed balance, the number of
  * unspent outputs, the number of transactions, and the amount received. It
- * is what the store has always written (BalVal).
+ * is what the store writes (BalVal).
  *
  * A merge record has the same forty bytes: five differences, each to be
  * added to its number modulo 2^64, so that a number goes down by adding

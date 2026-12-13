@@ -16,10 +16,10 @@
  * Digits at a bit offset. A first pass reads the first 8 bytes of every
  * key, and the bits that the least and the greatest of them share are
  * the bits that every key shares: the first digit is the 8 bits after
- * them. The keys of a bucket of step 4 share their first 7 bits, so the
- * first byte splits a bucket in two, and a pass on it moved half of the
- * bucket for one bit. Each digit after the first is the 8 bits after
- * the one before, wherever they fall in the bytes.
+ * them. The keys of a bucket of step 4 share their first bits, so a pass
+ * on the first byte would move records for nothing. Each digit after the
+ * first is the 8 bits after the one before, wherever they fall in the
+ * bytes.
  *
  * The spare. A group that fits in "spare" is sorted out of place: each
  * pass moves its records from the group to the spare, or back, in the
@@ -52,7 +52,7 @@
 #endif
 
 /* The records ahead of the place being filled in a group whose memory a
- * pass in place asks for. It gained a twentieth on a bucket of 1 GB. */
+ * pass in place asks for. */
 #define AHEAD 16
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -314,9 +314,7 @@ static inline uint64_t key_number(const uint8_t *key, size_t key_size,
  * with the rest of the keys for pairs that are equal; then each record
  * is copied once, to its place in "there". The records end in "here"
  * when "back" is 0, and in "there" when it is 1. An insertion that moves
- * whole records moves records of 28 bytes 6 times each, in groups of 25,
- * which is what a pass of 8 bits leaves of a group that fits the spare;
- * that is slower than the rank. */
+ * whole records is slower than the rank. */
 static NOINLINE void sort_few(uint8_t *here, uint8_t *there, size_t count,
                               const struct layout *l, size_t from, int back)
 {
