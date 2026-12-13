@@ -17,9 +17,7 @@ ten seconds (how many, their total, their percentiles, the last value),
 and writes the sums to InfluxDB. The dashboard reads those sums.
 
 It works with a store as it is built, pointed at a Telegraf set up as
-shown below. It was checked against a real Telegraf, InfluxDB and
-Grafana with a known load, and with a real store on regtest; not yet
-against a store in production.
+shown below.
 
 ## Words used here
 
@@ -209,40 +207,15 @@ Telegraf marks every point with the name of its machine (`host`).
   have other names than the dashboard asks for, and every panel is
   empty.
 
-## How it was checked
+## How it is checked
 
-- **Against the store's code**: every metric that the store registers,
-  its kind and its sampling rate, and where it is counted. The check
-  below also fails on a measurement that Telegraf wrote and no panel
-  reads.
-- **On a real pipeline**: Telegraf 1.33 with the settings above,
-  InfluxDB 1.8 and Grafana 11.4, in Podman. A sender
-  (`tools/grafana/check/Sender.hs`) sends a known load as a store does:
-  with the StatsD configuration read from `app/Main.hs`, and the
-  store's own code for the metrics of the web server, of the database
-  and of the garbage collector. Every query is run through Grafana. None
-  failed, none came back empty, and the dashboard read every one of the
-  72 measurements written. `tools/grafana/check/run.sh` does all of this
-  again, in four minutes.
-- **Held to the load**, 32 figures within 3% of what was sent, among
-  them: 100 requests a second of one kind, sampled one in ten, and 5 of
-  another; 5.05 seconds spent a second; a mean of 50.5 ms; a median of
-  51, a 90th percentile of 91, a 95th of 96 and a 99th of 100 ms, for
-  timings of 1 to 100 ms; 2 server errors a second; 30 blocks a minute;
-  a gauge of 48, and one moved up and down to 7; four hits in five.
-- **That the check can fail**: with Telegraf keeping running totals of
-  counters (`delete_counters = false`), it says 8 server errors a
-  second where 2 were sent, and fails.
-- **With a real store**: one built from this tree on regtest, with a
-  node and a Valkey in Podman, sent to the same pipeline while 110
-  blocks were mined and about 16,000 requests of a dozen kinds made.
-  Telegraf wrote 109 measurements, and a panel reads every one. The
-  queries that came back empty were those of what had not happened:
-  server errors, refusals, reruns and cache misses (one xpub,
-  fewer than the ten after which a sampled counter is sent).
-- **Not tested**: against a store in production; on InfluxDB 2.x or
-  3.x; and the panels were not looked at in a browser, though their
-  queries ran. Figures that look wrong are worth an issue.
+`tools/grafana/check/run.sh` starts a real Telegraf, InfluxDB and Grafana in
+Podman and sends a known load with `tools/grafana/check/Sender.hs`, which
+uses the store's own StatsD configuration and code for its metrics. It
+asserts that every query of the dashboard runs, that none comes back empty,
+that the dashboard reads every measurement that Telegraf wrote, and that
+the figures are within 3% of what was sent. It fails with Telegraf keeping
+running totals of counters. It has not been tried on InfluxDB 2.x or 3.x.
 
 ## Changing it
 

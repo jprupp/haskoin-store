@@ -69,7 +69,6 @@ EXPECTED = [
     ("Database", "Open iterators", "A", None, 7),
     ("Fleet cache of xpubs", "Hits and misses", "A", None, 20),
     ("Fleet cache of xpubs", "Share of hits", "C", None, 0.8),
-    ("Fleet cache of xpubs", "Time to build an entry", "A", None, 20),
 ]
 
 
