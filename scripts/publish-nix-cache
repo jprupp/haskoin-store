@@ -34,11 +34,9 @@
 #      the same copy of the checkout's files, the same container of the
 #      pinned image of Nix with the same settings, and the same volume,
 #      haskoin-nix, as its store. The cache is left out (install
-#      --no-cache): what is not on cache.nixos.org is compiled, most of an
-#      hour on a store with nothing built. Building in the installer's own
-#      builder gives the installer's store paths by construction
-#      (docs/containers.md, "The binary cache", says how that was checked
-#      against another version of Nix too).
+#      --no-cache): what is not on cache.nixos.org is compiled. Building in
+#      the installer's own builder gives the installer's store paths by
+#      construction (docs/containers.md, "The binary cache").
 #   2. Takes the closure of the six images, with the outputs of the imports
 #      from derivations that the evaluation of the flake builds (the .nix
 #      files that cabal2nix writes for the Haskell packages of the flake),

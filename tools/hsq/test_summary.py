@@ -11,7 +11,6 @@ hsq = importlib.util.module_from_spec(importlib.util.spec_from_loader("hsq", LOA
 LOADER.exec_module(hsq)
 
 
-
 def check_of(kind, data, ok=True, degraded=False, text="a text"):
     return {"type": kind, "ok": ok, "degraded": degraded, "text": text, "data": data}
 

@@ -33,6 +33,11 @@
 # under test, and the test depends on no server of the project
 # (scripts/release-tests pod-cache tests the cache); not with --pulled.
 #
+# Before the install, with --system: a fake install of the layout before
+# 3.0.0 (its user, home, lingering, a pod's unit, a system unit and a
+# volume with a file) is refused by the installer; the uninstaller
+# removes it, and its user and home with it. Nothing is carried over.
+#
 # What it checks, after the install (which builds the images with Nix):
 #
 #   1. Each node's RPC answers on its port of 127.0.0.1, with the cookie.
@@ -56,10 +61,6 @@
 #      node or store is started again by its service; the logs are read
 #      with journalctl -u; on SELinux, enforcing and no denial. The
 #      firewall's rules that Podman added are printed.
-#   0. --system, before the install: a fake install of the layout before
-#      3.0.0 (its user, home, lingering, a pod's unit, a system unit and a
-#      volume with a file) is refused by the installer; the uninstaller
-#      removes it, and its user and home with it. Nothing is carried over.
 #   6. A user install: the store of btcreg runs on a Valkey of the
 #      user's own, the pod's own Valkey masked, as the README says.
 #   7. The store has no REPLACE_OLD_DATABASE without

@@ -49,9 +49,9 @@ four sources.
   public server is also a test bench, the licence.
 - The comparison with other software: the section with the `id` `compare`
   ("Haskoin and other indexers") and the one sentence near the top of the
-  page that links to it (it starts "As of December 2026"). Its statements
-  about other projects come from a survey that your sources do not hold,
-  and each carries a date: change no word of either. If a source shows
+  page that links to it (the one whose link points to that `id`). Its
+  statements about other projects come from a survey that your sources do
+  not hold, and each carries a date: change no word of either. If a source shows
   that something there is no longer true of Haskoin itself, do not
   correct it: name it under "Not changed:" in `changes.md`.
 - Other projects, anywhere on the page: add nothing about what another

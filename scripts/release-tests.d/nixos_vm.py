@@ -4,7 +4,7 @@ services of the machine (nixosModules.default) and the pod
 test framework makes from this machine's Nix (NAME.nix, whose header says
 what it proves; NAME.py is its script).
 
-The framework builds the machine, its two specialisations and their images
+The framework builds the machine, its three specialisations and their images
 with the machine's Nix, from the checkout as it is (the files that git
 tracks), then its driver starts QEMU and runs the script. The driver runs
 here, not in a build of Nix: a build would keep the machine's disk in the
