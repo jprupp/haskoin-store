@@ -466,11 +466,11 @@ explainListen address action = do
 -- that it has open. It gives back the handler that was there.
 --
 -- SIGTERM is what systemd, Podman and Kubernetes send to stop a service,
--- and the runtime of GHC handles only SIGINT. Without this a store was
--- killed where it stood, with its database open and its leases in Redis
--- still held, for the fleet to wait out; and as the first process of a
--- container, which ignores a signal that it has no handler for, it was not
--- stopped at all until the kill that follows.
+-- and the runtime of GHC handles only SIGINT. Without this the store is
+-- killed where it stands, with its database open and its leases in Redis
+-- held for the fleet to wait out; as the first process of a container,
+-- which ignores a signal that it has no handler for, it is not stopped
+-- at all until the kill that follows.
 stopOnTerminate :: IO Handler
 stopOnTerminate = do
   thread <- myThreadId

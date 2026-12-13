@@ -61,9 +61,9 @@
 -- = A million blocks in a few arrays
 --
 -- A mainnet node has a million blocks, and the map is the first thing a
--- program builds from its files, on a machine that may have 8 GB of
+-- program builds from its files, on a machine that may have little
 -- memory. A value on the heap for each block, in maps by hash, takes
--- gigabytes and seconds of linking: the garbage collector copies such
+-- much memory and time to link: the garbage collector copies such
 -- values at each major collection, and needs their size twice.
 --
 -- So a tree has no value for a block. A block is a /row/: its rank among
@@ -79,8 +79,7 @@
 --   trunk (below);
 -- * the rows by height and the rows by block file, each as t'Groups'.
 --
--- This is about 250 bytes for each block, with the t'Pairing' and the
--- t'ChainMap', which are compact in the same way: the place of an undo
+-- The t'Pairing' and the t'ChainMap' are compact in the same way: the place of an undo
 -- record by row, and the row of each height. The rows are by place, so
 -- "first in the files" is "the lower row" everywhere below.
 --
@@ -801,8 +800,8 @@ data Search = Search
 --
 -- * A family of blocks with a coinbase only is not tried: the undo data
 --   of each of its blocks is the one byte @00@, so its whole record is
---   known before any record is read, and a record is looked up. The first
---   block file of the main network of Bitcoin has 120,000 such blocks.
+--   known before any record is read, and a record is looked up. Many
+--   blocks of the early chain are such blocks.
 -- * A record of another count is tried on the ready families of its
 --   count, the lowest first. The node connects a block only on top of a
 --   block that it has connected, so the family of a record is ready, and

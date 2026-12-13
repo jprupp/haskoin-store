@@ -14,9 +14,8 @@
 -- = The problem
 --
 -- A store that follows its node from the genesis block indexes the blocks
--- one by one: on the main network, a million of them, for days. The
--- bootstrap builds the same database from the node's block files in about
--- an hour, and checks its coins against the node's count of its own. It
+-- one by one, which takes days on the main network. The bootstrap builds
+-- the same database from the node's block files, much faster, and checks its coins against the node's count of its own. It
 -- needs a node that has the whole chain, and that can count its coins at
 -- a height of the past: its index of coin statistics
 -- (@coinstatsindex=1@, in both nodes).

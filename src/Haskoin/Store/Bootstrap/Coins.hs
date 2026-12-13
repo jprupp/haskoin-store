@@ -387,8 +387,7 @@ extractCoins atOnce node blocks txsPath bits build buckets report = do
   locks <- IntMap.fromList <$> mapM (\b -> (,) b <$> newMVar ()) [0 .. buckets - 1]
   entries <- mapM entryAt [0 .. blockCount blocks - 1]
   -- Each list is built last first and turned once: appending each block
-  -- to the end of its file's list is quadratic, and the first file of
-  -- Bitcoin holds 120,000 blocks
+  -- to the end of its file's list is quadratic
   let byFile =
         IntMap.toList . IntMap.map reverse $
           IntMap.fromListWith (<>) [(e.block.file, [(h, e)]) | (h, e) <- entries]
@@ -584,10 +583,8 @@ blockHashOf entry = headerHash entry.header
 -- and the table files of each family. Throws a @CoinsError@, a
 -- t'TableError', or the 'IOError' of a file.
 --
--- The rows of an address hold a key of 70 to 90 bytes and a script, of
--- no fixed size: they are sorted in Haskell, a bucket at a time, which
--- for the 100 million coins of Bitcoin that have an address is a few
--- minutes of the cores.
+-- The rows of an address hold a key and a script, of no fixed size: they
+-- are sorted in Haskell, a bucket at a time.
 coinTables ::
   -- | buckets at once
   Int ->

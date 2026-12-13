@@ -14,8 +14,8 @@
 -- run with @-coinstatsindex=1@, with the hash type @none@: the count of
 -- the unspent outputs (@txouts@) and their amount (@total_amount@). The
 -- block is named by its hash: by its height, a node that left the block
--- while the bootstrap ran, an hour on Bitcoin, would count the coins of
--- another branch, and the bootstrap would fail at its end. The answer
+-- while the bootstrap ran would count the coins of another branch, and
+-- the bootstrap would fail at its end. The answer
 -- names its block, which must be the one of the bootstrap.
 --
 -- A bootstrap that reads a node's folder in place also asks the node for
@@ -27,10 +27,8 @@
 --
 -- Each is a typed method of the client of haskoin-core
 -- ("Haskoin.Bitcoind.Rpc"), or of "Haskoin.Store.Node.Rpc" where
--- haskoin-core lacks it. A call waits as long as the
--- node takes: a count of the coins without the node's index takes
--- minutes on the main network, and the bootstrap has nothing else to do
--- meanwhile.
+-- haskoin-core lacks it. A call waits as long as the node takes, and the
+-- bootstrap has nothing else to do meanwhile.
 module Haskoin.Store.Bootstrap.Node
   ( nodeFolder,
     nodeFlush,

@@ -7,8 +7,8 @@
 -- Portability : POSIX
 --
 -- The bootstrap: the database of a new store, built from the block and
--- undo files of its node in about an hour on Bitcoin, where the import of
--- every block would take days. @docs\/bootstrap.md@ is the description
+-- undo files of its node, much faster than the import of every block.
+-- @docs\/bootstrap.md@ is the description
 -- for a reader; "Haskoin.Store.Prepare" decides when it runs.
 --
 -- = What it builds

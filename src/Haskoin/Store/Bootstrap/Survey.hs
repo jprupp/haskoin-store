@@ -34,8 +34,8 @@
 --
 -- == Speed and memory
 --
--- A walk reads about 100 bytes for each block and 17 for each undo
--- record, at places that are megabytes apart: it waits for the disk, not
+-- A walk reads a few bytes of each block and of each undo record, at
+-- places that are megabytes apart: it waits for the disk, not
 -- for the processor. So the files are walked several at once, and the
 -- caller says how many, as the right count depends on the drive and not
 -- on the count of cores.
@@ -196,7 +196,7 @@ pairWhole folder blocks number records = do
 --
 -- So many workers each take the next item until none is left. One thread
 -- for each item, all waiting for their turn, would take 32 kB of stack
--- each: 190 MB for the 5,700 files of a mainnet node.
+-- each, and a mainnet node has thousands of files.
 pooled :: Int -> [a] -> (a -> IO b) -> IO [b]
 pooled atOnce items action = do
   waiting <- newIORef (zip [0 :: Int ..] items)

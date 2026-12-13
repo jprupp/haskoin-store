@@ -21,7 +21,7 @@
 -- ('Haskoin.Store.Bootstrap.Table.withTable'). What the scan learns of a
 -- block, its t'BlockFacts', waits in a file of each chunk of the scan,
 -- since the ids of every transaction of the chain, which the chunks
--- hold, do not fit in memory: 35 GB on Bitcoin.
+-- hold, do not fit in memory.
 --
 -- = The order
 --
@@ -29,8 +29,7 @@
 -- then the hash of the block (and the number of a chunk of ids): the rows
 -- of each kind go in the order of their keys, one kind after the other,
 -- in one table file each. The facts are
--- found by an index of their places in the files, sorted by hash: 50
--- bytes a block in memory.
+-- found by an index of their places in the files, sorted by hash.
 module Haskoin.Store.Bootstrap.Blocks
   ( BlockFacts (..),
     putFacts,
