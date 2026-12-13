@@ -40,7 +40,7 @@ handleXPub ::
   Pinned ->
   GetXPub ->
   IO XPubSummary
-handleXPub st p (GetXPub xpub deriv _) =
+handleXPub st p (GetXPub xpub deriv) =
   withMetrics st (.xpub) $
     let xs = XPubSpec xpub deriv
      in xPubSummary <$> xPubBalsChecked st p xs
@@ -87,13 +87,13 @@ handleXPubTxs ::
   Pinned ->
   GetXPubTxs ->
   IO [TxRef]
-handleXPubTxs st p (GetXPubTxs xpub deriv plimits _) =
+handleXPubTxs st p (GetXPubTxs xpub deriv plimits) =
   withMetrics st (.xpubTx) $
     getXPubTxs st p xpub deriv plimits
 
 -- | Handler for @GET \/xpub\/:xpub\/transactions\/full@: full transactions of an extended public key, in pieces.
 handleXPubTxsFull :: WebState -> Pinned -> GetXPubTxsFull -> IO [(Int, IO [Transaction])]
-handleXPubTxsFull st p (GetXPubTxsFull xpub deriv plimits _) =
+handleXPubTxsFull st p (GetXPubTxsFull xpub deriv plimits) =
   transactionPieces p.query . map (.txid)
     <$> getXPubTxs st p xpub deriv plimits
 
@@ -103,7 +103,7 @@ handleXPubBalances ::
   Pinned ->
   GetXPubBalances ->
   IO [XPubBal]
-handleXPubBalances st p (GetXPubBalances xpub deriv _) =
+handleXPubBalances st p (GetXPubBalances xpub deriv) =
   withMetrics st (.xpubBalance) $
     xPubBalsChecked st p (XPubSpec xpub deriv)
 
@@ -113,7 +113,7 @@ handleXPubUnspent ::
   Pinned ->
   GetXPubUnspent ->
   IO [XPubUnspent]
-handleXPubUnspent st p (GetXPubUnspent xpub deriv pLimits _) =
+handleXPubUnspent st p (GetXPubUnspent xpub deriv pLimits) =
   withMetrics st (.xpubUnspent) $ do
     limits <- paramToLimits st p False pLimits
     let xspec = XPubSpec xpub deriv

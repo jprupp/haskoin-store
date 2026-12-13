@@ -153,7 +153,12 @@ import Haskoin.Store
     xpubGapInit,
   )
 import Haskoin.Store.Api qualified as Api
+import Haskoin.Store.Api.Addresses qualified as Api (getAddrTokens, getAddrsBalance, getTokenHolders, getTokenTxs, getTokenUnspent)
 import Haskoin.Store.Api.Binfo qualified as Api (getBinfoRawAddr)
+import Haskoin.Store.Api.Blocks qualified as Api (getBlockBest)
+import Haskoin.Store.Api.Health qualified as Api (getDbStats, getHealth)
+import Haskoin.Store.Api.Transactions qualified as Api (getTx, getTxRaw)
+import Haskoin.Store.Api.XPubs qualified as Api (getXPubBalances)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes, readUndoData)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data
@@ -173,7 +178,6 @@ import Haskoin.Store.Data
     MempoolHealth (..),
     NodeHealth (..),
     RawResult (..),
-    SerialList (..),
     TokenBalance (..),
     Transaction (..),
     TxRef (..),
@@ -199,8 +203,10 @@ import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.Web (rawAddrAt)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.ToNode (sendNode)
-import Haskoin.Store.WebClient qualified as Client
-import Haskoin.Store.WebCommon (LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
+import Haskoin.Store.Api.Client qualified as Client
+import Haskoin.Store.Api.Errors (ApiError (..))
+import Haskoin.Store.Api.Events (noEvents)
+import Haskoin.Store.WebCommon (GetAddrTokens (..), GetAddrsBalance (..), GetBlockBest (..), GetDbStats (..), GetHealth (..), GetTokenHolders (..), GetTokenTxs (..), GetTokenUnspent (..), GetTx (..), GetTxRaw (..), GetXPubBalances (..), LimitsParam (..), NoTx (..), OffsetParam (..))
 import Haskoin.Store.Wire
 import Haskoin.Store.XPub.Layer (layerId)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
@@ -241,7 +247,10 @@ import Test.Podman.Flake (realise)
 import Test.QuickCheck (suchThat)
 import Test.QuickCheck.Gen (unGen)
 import Test.QuickCheck.Random (mkQCGen)
+import Warpy.Endpoint qualified as Warpy
+import Warpy.Error (Failure (..))
 import Warpy.OpenApi (Trial (..), TrialRequest (..), document, trialRequests, trialTarget)
+import Warpy.Stream (Stream, Whole)
 
 -- | Each environment, a node, a Redis and a store of its own, is a group at
 -- the top of the module, so that haskell-dev (of jprupp/tools) runs each in
@@ -1581,7 +1590,7 @@ strictTest env = do
     [ "/block/best?notx=true",
       "/blockchain/latestblock?format=json&txidindex=true",
       -- parameters of older clients are ignored
-      "/xpub/" <> x.text <> "?derive=normal&nocache=true"
+      "/xpub/" <> x.text <> "?derive=normal"
     ]
     $ \p -> do
       (code', _) <- getJSON env.plain p
@@ -2025,6 +2034,14 @@ errorFormatTest env = do
     (code, kind, vary) `shouldBe` (404, "application/json", "Accept-Encoding")
     (body json ! "error") `shouldBe` String "not-found-or-invalid-arg"
 
+-- | A client of the web server of the tests, over its Unix socket. The
+-- network has no name, because the server of the tests has none in its
+-- paths, as api.haskoin.com has.
+plainClient :: Env -> IO Client.StoreClient
+plainClient env =
+  Client.newStoreClient (Client.storeConfig (anonymous env.net) (T.pack env.plain.url)) {Client.socket = Just env.plain.socket}
+    >>= either (fail . T.unpack) return
+
 -- | The client of haskoin-core reads what the server answers: values
 -- in the JSON of the network, plain JSON, raw transactions, errors, and the
 -- lines of the events.
@@ -2033,11 +2050,14 @@ clientTest env = do
   let x = newXPub env "client" DeriveNormal
       -- the client puts the name of the network in the path, as
       -- api.haskoin.com has it, and the server of the tests has none
-      conf = Client.ApiConfig {net = anonymous env.net, host = env.plain.url, socket = Just env.plain.socket}
-      call :: (Client.StoreRequest a b) => a -> IO b
-      call r = Client.apiCall conf r >>= either (fail . show) return
+      net = anonymous env.net
+  sc <- plainClient env
+  let call :: (Whole o) => Warpy.Endpoint i o -> i -> IO o
+      call e r = Client.storeCall sc e r >>= either (fail . show) return
+      calls :: Warpy.Endpoint i (Stream a) -> i -> IO [a]
+      calls e r = Client.storeStrict sc e r >>= either (fail . show) return
   heard <- newIORef []
-  listener <- async . Client.apiEvents conf $ \e -> modifyIORef' heard (e :) >> return True
+  listener <- async . Client.storeEvents sc noEvents $ \e -> modifyIORef' heard (e :) >> return True
   -- the client is listening once it hears of a block. Its stream may not
   -- be open yet when a block comes, and the event of that block is then
   -- gone, so another block is mined at each look until it hears one.
@@ -2053,18 +2073,18 @@ clientTest env = do
   -- confirm it without it ever entering the mempool of the store
   waitFor "the client to hear of the payment" ((EventTx txid `elem`) <$> readIORef heard)
   [mined] <- mine env 1
-  block <- call (Client.GetBlockBest (NoTx True))
+  block <- call (Api.getBlockBest net) (GetBlockBest (NoTx True))
   blockHashToHex (headerHash block.header) `shouldBe` mined
-  tx <- call (Client.GetTx txid)
+  tx <- call (Api.getTx net) (GetTx txid)
   tx.txid `shouldBe` txid
-  raw <- call (Client.GetTxRaw txid)
+  raw <- call (Api.getTxRaw net) (GetTxRaw txid)
   txHash raw.get `shouldBe` txid
-  balances <- call (Client.GetAddrsBalance [addrOf x [0, 0]])
-  map (.confirmed) balances.get `shouldBe` [100000]
-  keys <- call (Client.GetXPubBalances x.spec.key DeriveNormal (NoCache False))
-  sum (map (.balance.confirmed) keys.get) `shouldBe` 100000
+  balances <- calls (Api.getAddrsBalance net) (GetAddrsBalance [addrOf x [0, 0]])
+  map (.confirmed) balances `shouldBe` [100000]
+  keys <- calls (Api.getXPubBalances net) (GetXPubBalances x.spec.key DeriveNormal)
+  sum (map (.balance.confirmed) keys) `shouldBe` 100000
   -- the health, as the client of haskoin-core reads it
-  health <- call Client.GetHealth
+  health <- call Api.getHealth GetHealth
   health.ok `shouldBe` True
   [b.blocks | Check {detail = BlocksDetail b} <- health.checks] `shouldSatisfy` \case
     [b] -> b > 0
@@ -2083,12 +2103,12 @@ clientTest env = do
   [d.errors | Check {detail = DatabaseDetail d} <- health.checks] `shouldBe` [Just 0]
   -- the state of the database, typed: the client refuses totals that are
   -- not the sums of the column families
-  stats <- call Client.GetDbStats
+  stats <- call Api.getDbStats GetDbStats
   map (.name) stats.families `shouldSatisfy` elem "tx"
   (stats.writeStopped, stats.backgroundErrors) `shouldBe` (Just False, Just 0)
   -- an error comes back as the error that it is
-  unknown <- Client.apiCall conf (Client.GetTx (TxHash (sha256 ("nothing" :: C8.ByteString))))
-  either Just (const Nothing) unknown `shouldBe` Just ThingNotFound
+  unknown <- Client.storeCall sc (Api.getTx net) (GetTx (TxHash (sha256 ("nothing" :: C8.ByteString))))
+  either (\case Refused _ e -> Just e; _ -> Nothing) (const Nothing) unknown `shouldBe` Just (ApiExcept ThingNotFound)
   hash <- maybe (fail "Not a hash") return (hexToBlockHash mined)
   waitFor "the client to hear of the block" ((EventBlock hash `elem`) <$> readIORef heard)
   cancel listener
@@ -2702,9 +2722,11 @@ tokenTest env = do
     String t | Just c <- hexToTxHash t -> return c
     other -> fail ("Not a category: " <> show other)
   owner <- maybe (fail "Not an address") return (textToAddr env.net to)
-  let conf = Client.ApiConfig {net = anonymous env.net, host = env.plain.url, socket = Just env.plain.socket}
-      call :: (Client.StoreRequest a b) => a -> IO b
-      call r = Client.apiCall conf r >>= either (fail . show) return
+  sc <- plainClient env
+  let net = anonymous env.net
+      lims = apiLimits def
+      calls :: Warpy.Endpoint i (Stream a) -> i -> IO [a]
+      calls e r = Client.storeStrict sc e r >>= either (fail . show) return
       everything = LimitsParam Nothing (OffsetParam 0) Nothing
       catPath = "/token/" <> cs (txHashToHex category)
       endpoints confirmed unconfirmed = do
@@ -2719,13 +2741,13 @@ tokenTest env = do
                   tokenTxs = 2,
                   receivedTokens = 2000
                 }
-        call (Client.GetAddrTokens owner) `shouldReturn` SerialList [expected]
-        call (Client.GetTokenHolders category Nothing (OffsetParam 0)) `shouldReturn` SerialList [expected]
-        SerialList outs <- call (Client.GetTokenUnspent category everything)
+        calls (Api.getAddrTokens net) (GetAddrTokens owner) `shouldReturn` [expected]
+        calls (Api.getTokenHolders net) (GetTokenHolders category Nothing (OffsetParam 0)) `shouldReturn` [expected]
+        outs <- calls (Api.getTokenUnspent net lims) (GetTokenUnspent category everything)
         map (.outpoint) outs `shouldBe` [OutPoint (txHash spendTx) 0]
         map (fmap (\t -> (t.category, t.amount)) . scriptTokens env.net . (.script)) outs
           `shouldBe` [Just (category, 1000)]
-        SerialList refs <- call (Client.GetTokenTxs category everything)
+        refs <- calls (Api.getTokenTxs lims) (GetTokenTxs category everything)
         map (.txid) refs `shouldMatchList` [txHash genesis, txHash spendTx]
         -- the JSON gives the amounts as strings, as the API reference says
         (_, holders) <- getJSON env.plain (catPath <> "/holders")

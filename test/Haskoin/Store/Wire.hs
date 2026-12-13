@@ -10,8 +10,8 @@
 -- inputs rendered by its own request ('probesOf'), and each of those
 -- changed in every way that a request can be wrong ('mutations'). The
 -- answers kept are those of the routes that warpy-server makes of the
--- endpoint values: a wrong method answers 405 with @Allow@, @nocache@ and
--- @derive@ are read as booleans and refused with 400 when malformed, and
+-- endpoint values: a wrong method answers 405 with @Allow@, the boolean
+-- parameters (@notx@ and the like) are refused with 400 when malformed, and
 -- only the unknown parameters are named.
 module Haskoin.Store.Wire
   ( -- * Recording
@@ -316,13 +316,13 @@ probesOf net lims s =
     probe (Api.getTokenHolders net) [GetTokenHolders c l o | c <- s.categories, (l, o) <- pages],
     probe (Api.getTokenUnspent net lims) [GetTokenUnspent c l | c <- s.categories, l <- limits],
     probe (Api.getTokenTxs lims) [GetTokenTxs c l | c <- s.categories, l <- limits],
-    probe (Api.getXPub net) [GetXPub x d (NoCache c) | x <- s.xpubs, d <- derives, c <- bools],
-    probe (Api.getXPubTxs net lims) [GetXPubTxs x d l (NoCache False) | x <- s.xpubs, d <- derives, l <- limits],
-    probe (Api.getXPubTxsFull net lims) [GetXPubTxsFull x DeriveNormal l (NoCache False) | x <- s.xpubs, l <- limits],
-    probe (Api.getXPubBalances net) [GetXPubBalances x d (NoCache False) | x <- s.xpubs, d <- derives],
+    probe (Api.getXPub net) [GetXPub x d | x <- s.xpubs, d <- derives],
+    probe (Api.getXPubTxs net lims) [GetXPubTxs x d l | x <- s.xpubs, d <- derives, l <- limits],
+    probe (Api.getXPubTxsFull net lims) [GetXPubTxsFull x DeriveNormal l | x <- s.xpubs, l <- limits],
+    probe (Api.getXPubBalances net) [GetXPubBalances x d | x <- s.xpubs, d <- derives],
     probe
       (Api.getXPubUnspent net lims)
-      [GetXPubUnspent x d l (NoCache False) | x <- s.xpubs, d <- derives, l <- limits],
+      [GetXPubUnspent x d l | x <- s.xpubs, d <- derives, l <- limits],
     probe (Api.delCachedXPub net) [DelCachedXPub x DeriveP2SH | x <- s.xpubs],
     probe Api.getMempool [GetMempool l o | (l, o) <- pages],
     probe Api.getDsProofs [Api.DsProofs],

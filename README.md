@@ -21,7 +21,7 @@ Redis that run, and starts neither ([Quick start](#quick-start)).
   `/swagger.yaml` and `/openapi.json` ([API](#api))
 - [Library documentation](https://hackage.haskell.org/package/haskoin-store)
   and [client documentation](https://hackage.haskell.org/package/haskoin-core)
-  (`Haskoin.Store.Data` and `Haskoin.Store.WebClient` of haskoin-core)
+  (`Haskoin.Store.Data` and `Haskoin.Store.Api.Client` of haskoin-core)
 - [Changelog](https://github.com/jprupp/haskoin-store/blob/master/CHANGELOG.md)
 - [Report a bug](https://github.com/jprupp/haskoin-store/issues)
 
@@ -416,14 +416,14 @@ health from a terminal ([docs/hsq.md](docs/hsq.md)).
 ## Using it from Haskell
 
 Query a running server with the client of haskoin-core
-(`Haskoin.Store.WebClient`):
+(`Haskoin.Store.Api.Client`):
 
 ```haskell
 {-# LANGUAGE OverloadedStrings #-}
 
 import Data.Default (def)
 import Haskoin (btc, textToAddr)
-import Haskoin.Store.WebClient
+import Haskoin.Store.Api.Client
 
 main :: IO ()
 main = do
@@ -460,7 +460,7 @@ Haskoin Store is two Haskell packages, each in its own repository:
   executables.
 - **[`haskoin-core`](https://github.com/jprupp/haskoin-core)**: the types of
   Bitcoin, the data types of the API with their JSON (`Haskoin.Store.Data`),
-  the client of the API (`Haskoin.Store.WebClient`), and the clients of a
+  the client of the API (`Haskoin.Store.Api.Client`), and the clients of a
   node's JSON-RPC and ZeroMQ (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`).
   Use it to talk to a Haskoin Store server from Haskell: it has no database.
 
