@@ -446,7 +446,6 @@ blocks or did not know its way (it empties the pool), since both owe a reading.
   transaction into its mempool. Adds that follow one another go in batches of 200. The machine hears `Taken` for
   `Pooled`, `InBlock` for `InBlock` (nothing enters the pool, nothing is owed), and `NotTaken` for `Orphaned`,
   `Coinbase` and `Again` (`PutResult`).
-
 - `Remove`: a withdrawal from the pool, with what spends from it (`memberWithdraw`). A move under way makes it
   wait, and never refuses it. A store that no longer keeps takes nothing out, and its machine is unlinked at the
   next turn. Removals that follow one another are taken out a thousand to a write, so that a change of keeper does
