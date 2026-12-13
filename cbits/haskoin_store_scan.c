@@ -3,8 +3,9 @@
  * refuses and why.
  *
  * A scan is one pass over a block with a cursor, and a second cursor
- * over the undo data of the block, which moves with the inputs. The two share the first refusal, and after it nothing
- * is read: a function that reads then gives 0. So the functions that step
+ * over the undo data of the block, which moves with the inputs. The two
+ * share the first refusal, and after it nothing is read: a function that
+ * reads then gives 0. So the functions that step
  * over the fields need no test after each read, and the loops stop at the
  * refusal. This keeps the walk of a transaction as short as the format
  * is.

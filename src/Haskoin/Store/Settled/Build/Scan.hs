@@ -10,8 +10,9 @@
 -- Portability : POSIX
 --
 -- The scan of a bootstrap ("Haskoin.Store.Bootstrap"): every block of the
--- main chain, with its records written to files. The plan is in "Haskoin.Store.Settled.Build.ScanPlan", and the files
--- in "Haskoin.Store.Settled.Build.ScanFiles".
+-- main chain, with its records written to files. The plan is in
+-- "Haskoin.Store.Settled.Build.ScanPlan", and the files in
+-- "Haskoin.Store.Settled.Build.ScanFiles".
 --
 -- == What it does
 --

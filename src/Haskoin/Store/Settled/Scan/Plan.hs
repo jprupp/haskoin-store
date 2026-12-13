@@ -161,9 +161,9 @@ undoEnd blocks =
 -- The kernel scans a block when the arrays have the room left for the
 -- most records that a block of its size can have, so the room of the
 -- largest block is what a scan needs. More room lets one call scan more
--- blocks. The room of a block of 4,000,000 bytes is 27 MB of arrays
--- ('capacityBytes'), and holds about ten blocks of mainnet: enough for a call to do much work, and little beside the 150 MB
--- of the two files.
+-- blocks. The room of a block of 4,000,000 bytes ('capacityBytes') holds
+-- many blocks of mainnet: enough for a call to do much work, and little
+-- beside the two files.
 recordCapacity :: FileBlocks -> Capacity
 recordCapacity blocks = roomFor (maximum (4000000 : [b.place.size | b <- fileBlocks blocks]))
 

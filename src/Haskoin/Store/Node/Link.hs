@@ -335,8 +335,8 @@ chainWork link h =
     Left e -> unexpected "getblockheader" e
 
 -- | The node's best block (@getbestblockhash@), with its height and work
--- ('Haskoin.Store.Node.Link.chainWork'). The node may move between the two calls; a block that it
--- named and then forgot is asked for again.
+-- ('chainWork'). The node may move between the two calls; a block that
+-- it named and then forgot is asked for again.
 bestWork :: NodeLink -> IO (BlockHash, (BlockHeight, Integer))
 bestWork link = do
   best <- result link "getbestblockhash" getBestBlockHash

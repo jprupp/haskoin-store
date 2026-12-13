@@ -65,11 +65,11 @@
 --
 -- The buckets of addresses hold about the same count of addresses, and
 -- not the same count of records: all the records of one address are in
--- one bucket. On mainnet one address has millions of outputs, and a few
--- buckets are more than ten times the median one. More buckets do not
--- make such a bucket smaller. The
--- marker of step 2 has the count of the records of each file: step 4
--- must take its tasks from these, and not from the plan.
+-- one bucket. On mainnet some addresses have millions of outputs, and a
+-- few buckets are many times the median one. More buckets do not make
+-- such a bucket smaller. The marker of step 2 has the count of the
+-- records of each file: step 4 must take its tasks from these, and not
+-- from the plan.
 --
 -- Everything here is pure. "Haskoin.Store.Settled.Build.Scan" runs the plan.
 module Haskoin.Store.Settled.Build.ScanPlan

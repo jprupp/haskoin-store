@@ -7,11 +7,11 @@
 -- Portability : POSIX
 --
 -- The rows of the blocks that a bootstrap writes: in the family of the
--- blocks, each block's head (a t'Haskoin.Store.BlockHead.BlockHead'), the chunks of
--- the ids of its transactions, its places in the node's files, the
--- places of its transactions; in the family of the heights, the block of each height. They are the rows that
--- the import of each block writes ("Haskoin.Store.Logic"), made with the
--- same encoders.
+-- blocks, each block's head (a t'Haskoin.Store.BlockHead.BlockHead'), the
+-- chunks of the ids of its transactions, its places in the node's files,
+-- the places of its transactions; in the family of the heights, the
+-- block of each height. They are the rows that the import of each block
+-- writes ("Haskoin.Store.Logic"), made with the same encoders.
 --
 -- = Why apart from the large families
 --

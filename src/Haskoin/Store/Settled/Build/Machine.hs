@@ -54,8 +54,8 @@
 -- end ('giveBackFreeMemory', called at the end of @bootstrap@ of
 -- "Haskoin.Store.Bootstrap"). In a process with the arenas of glibc, such
 -- as the server or the tests, it gives back less: what a thread freed at
--- the end of an arena other than the main one stays, below 32 MiB an
--- arena. The C header says why.
+-- the end of an arena other than the main one stays. The C header says
+-- why.
 module Haskoin.Store.Settled.Build.Machine
   ( readMachine,
     budgetOf,
@@ -180,12 +180,12 @@ filesShort processors limit open nodeFiles
   where
     need = nodeFiles + reservedFiles processors
 
--- | Gives the system back every whole page that @malloc@ holds free, in
--- a process of one arena: see the head of the module. With more arenas,
--- the free end of each arena but the main one stays. With a C library other than the one of
--- GNU it does nothing, and says nothing: musl, which the static build links (docs\/nix.md),
--- has no @malloc_trim@. That build's @malloc@ is mimalloc, which gives back the pages it holds
--- free on its own, a second or a few after they are freed.
+-- | Gives the system back the pages that @malloc@ holds free: see the
+-- head of the module. The free end of each arena but the main one stays.
+-- With a C library other than the one of GNU it does nothing, and says
+-- nothing: musl, which the static build links (docs\/nix.md), has no
+-- @malloc_trim@. That build's @malloc@ is mimalloc, which gives back the
+-- pages it holds free on its own, shortly after they are freed.
 -- @haskoin_store_give_back_free_memory@ of
 -- @cbits\/haskoin_store_memory.h@; safe, as it walks every free block.
 foreign import ccall safe "haskoin_store_give_back_free_memory"

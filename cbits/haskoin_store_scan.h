@@ -183,10 +183,9 @@ struct haskoin_store_scan_block {
     uint32_t input_count;
     uint32_t output_count;
     /* The spend and address records of the block. The block has
-     * tx_count records in each
-     * array of transactions. Its spend records are one for each input
-     * but those of its first transaction, which has one input in a block
-     * of a chain. */
+     * tx_count records in each array of transactions. Its spend records
+     * are one for each input but those of its first transaction, which
+     * has one input in a block of a chain. */
     uint32_t spend_count;
     uint32_t address_count;
     /* enum haskoin_store_scan_status */
@@ -571,8 +570,8 @@ void haskoin_store_scan_room(uint32_t block_size,
  * order. The records of a block follow, in each array, those of the
  * blocks before it that were not refused, and "results" gives the counts
  * of each block. Inside a block, the records of each array are in the
- * order of the transactions, then of their inputs or outputs. A block that is refused leaves no record, and changes
- * nothing for the others.
+ * order of the transactions, then of their inputs or outputs. A block
+ * that is refused leaves no record, and changes nothing for the others.
  *
  * The call stops before the first block for which an array has not the
  * room of haskoin_store_scan_room left. It gives that block the status

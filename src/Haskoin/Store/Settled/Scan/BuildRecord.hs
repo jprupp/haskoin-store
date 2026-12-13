@@ -79,10 +79,10 @@
 -- the number of their transaction, with their numbers least significant
 -- byte first, as the node writes its own.
 --
--- "Haskoin.Store.Settled.Kernel.ScanRecords" is the scan that fills the arrays,
--- and @scanRecords@ of @Haskoin.Store.Settled.Scan.Reference@, of the tests,
--- the slow function that says what is right. Both answer with t'BlockRecords', and a test
--- compares them with @==@.
+-- "Haskoin.Store.Settled.Kernel.ScanRecords" is the scan that fills the
+-- arrays, and @scanRecords@ of @Haskoin.Store.Settled.Scan.Reference@, of
+-- the tests, the slow function that says what is right. Both answer with
+-- t'BlockRecords', and a test compares them with @==@.
 module Haskoin.Store.Settled.Scan.BuildRecord
   ( -- * The records of a transaction
     TxPlace (..),
