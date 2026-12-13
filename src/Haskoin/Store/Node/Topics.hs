@@ -26,8 +26,7 @@
 --   disconnected. A node that
 --   publishes one of them nowhere is not followed: the store stops at its
 --   start with the lines to add to the node's configuration, in that
---   node's syntax ('Haskoin.Bitcoind.Zmq.Discover.zmqAdvice'). It never
---   falls back to running a node of its own.
+--   node's syntax ('Haskoin.Bitcoind.Zmq.Discover.zmqAdvice').
 -- * __Wanted__ ('wantedTopics'): @hashds@ on Bitcoin Cash Node, at which
 --   the store reads a double-spend proof as the node takes it. Without
 --   it, the proofs are read at each reading of the node's mempool
@@ -73,17 +72,14 @@ import Haskoin.Bitcoind.Zmq.Discover (MissingTopics (..), ZmqDiscovery (..), zmq
 -- | The topics without which a node is not followed.
 --
 -- Not @hashtx@ on Bitcoin Core: @sequence@ says all that the store needs
--- of its mempool and its blocks, and @hashtx@ would cost the store a
--- reading of the whole mempool at most blocks. The node publishes
--- @hashtx@ for every transaction of each block that it connects, at
--- once, and sends the topics given one address through one socket, which
--- drops what goes past a thousand messages waiting
--- (@-zmqpub…hwm@): at a block of some thousands of transactions, the
--- burst took messages of @sequence@ with it, and a loss of the topic
--- that the mirror hears is answered by a reading
--- ("Haskoin.Store.Mirror.Run"). The node sends a subscriber only the
--- topics that it subscribed to, so a topic not subscribed to never waits
--- in its socket.
+-- of its mempool and its blocks. The node publishes @hashtx@ for every
+-- transaction of each block that it connects, at once, and the topics
+-- given one address share one socket, which drops what goes past its
+-- limit of messages waiting (@-zmqpub…hwm@). The burst would take
+-- messages of @sequence@ with it, and a loss of the topic that the
+-- mirror hears is answered by a reading ("Haskoin.Store.Mirror.Run"). A
+-- topic that is not subscribed to never waits in the socket, as the node
+-- sends a subscriber only the topics that it subscribed to.
 neededTopics :: NodeKind -> NonEmpty Topic
 neededTopics = \case
   BitcoinCore -> HashBlock :| [Sequence]

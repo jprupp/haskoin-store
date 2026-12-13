@@ -511,9 +511,7 @@ hearNode net addresses tell = do
       -- is in the queue, and one that comes during it wakes it. A burst
       -- is gathered by what the store does with the batch before: what
       -- the node sends meanwhile waits in the queue, and is the next
-      -- batch. A sleep after the first message of a batch, to gather what
-      -- comes within that time, would be a wait that nothing needs, which
-      -- the first transaction after a quiet time would pay in full.
+      -- batch.
       takeAll = (:) <$> readTQueue queue <*> flushTQueue queue
       go txs evs [] = flush txs evs
       go txs evs (item : items) = case item of

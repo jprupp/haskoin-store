@@ -136,10 +136,10 @@
 -- wrote and never connected. The memory and the work of a block do not
 -- grow with the blocks before it. An undo record is looked up by its count
 -- of entries, or, when the store recorded one for the block, by the first
--- 8 bytes of that record's checksum, which each walk reads:
--- on a chain of small blocks nearly every record has the same count, and
--- trying them all for each block made the check of the store's chain
--- grow with the square of the records of a file.
+-- 8 bytes of that record's checksum, which each walk reads: on a chain
+-- of small blocks nearly every record has the same count, and trying
+-- them all for each block would make the check of the store's chain grow
+-- with the square of the records of a file.
 --
 -- __Seeing a flush.__ The node writes its block index, a LevelDB folder
 -- (@blocks\/index@ of its data directory), only at a flush, once it runs.
@@ -909,7 +909,7 @@ data RecordedPlaces = RecordedPlaces
 -- number. A store that bootstrapped checks the blocks of its chain in such
 -- files at its start ("Haskoin.Store.Follower", @checkChain@). Without
 -- the place, the watch would never find those blocks ('NotWritten'), and
--- the store would stop at its first check, on every main network.
+-- the store would stop at its first check.
 --
 -- The recorded undo record, if it still fits the block's parent, is
 -- looked for by its checksum among the records that the watch holds
@@ -1085,16 +1085,16 @@ answerFor folder spends memo watch recorded hash = case blockPlace of
 -- takes are those with the coins of the recorded record. The one way the
 -- two differ is a sibling's record with other bytes that spends outputs
 -- of the same amounts and scripts, before the block's own: @firstFit@
--- would take it, and this keeps the record that the store took in with
--- the heights of its coins checked, which serves the same outputs.
+-- takes it, and this keeps the record that the store took in with the
+-- heights of its coins checked, which serves the same outputs.
 --
 -- What the database does not give is checked from the block itself: the
 -- record has as many coins for each transaction as it has inputs, and
 -- the coin of an output that the block makes itself is that output
 -- (@shapeFits@). A sibling's record that a node started again wrote at the
 -- recorded place, after a crash, fails that unless the sibling has the
--- same shape; @firstFit@ took such a record too, since the coins that it
--- compared were read at the same place.
+-- same shape; @firstFit@ takes such a record too, since the coins that it
+-- compares are read at the same place.
 --
 -- Only the check of the store's chain gives the recorded undo record: a
 -- block taken in, even one taken back and taken again, is told by the
@@ -1195,8 +1195,8 @@ data Coin = Coin
 -- hash the parent's hash and the undo data (@WriteBlockUndo@), so every
 -- block of one parent has a record whose checksum fits: after a
 -- reorganisation between two such blocks, the stale one's record, written
--- first, came first in the file, and a block with as many transactions
--- was given its sibling's coins. Records that are the same bytes are the
+-- first, comes first in the file, and would give a block with as many
+-- transactions its sibling's coins. Records that are the same bytes are the
 -- same coins, and the first of them is taken: the first copy, which the
 -- node writes before any leftover of a past instance.
 --

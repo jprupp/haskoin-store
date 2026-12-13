@@ -50,8 +50,7 @@
 -- = The cost
 --
 -- The import of the block reads the same unspent coins again, with its own
--- read-ahead into the batch: the two are not shared, since the watch's
--- interface is also fed from block files by the tests.
+-- read-ahead into the batch; the two reads are not shared.
 module Haskoin.Store.Node.Spends
   ( storeSpends,
   )
