@@ -22,7 +22,7 @@ HEALTHY = {
     "checks": [
         check_of("service", {"version": "3.0.0", "net": "btc", "time": "2026-12-07T01:02:03Z"}),
         check_of("node", {"rpc": True, "zmq": True, "synced": True, "following": True, "stop": None,
-                          "embedded": False, "reorganising": False}),
+                          "checking": None, "reorganising": False}),
         check_of("blocks", {"headers": 900, "blocks": 900, "lag": 0, "max-lag": 3, "age": 60, "max-age": 14400}),
         check_of("database", {
             "writes": "flowing", "pending-compaction-bytes": 5, "delayed-write-rate": 0,
@@ -31,7 +31,7 @@ HEALTHY = {
         }),
         check_of("mempool", {"synced": True, "primed": True, "dirty": False, "known": 0, "held": 0,
                              "pending": 3, "max-pending": 10000, "age": 5, "max-age": 1800}),
-        check_of("fleet", {"reorganising": False, "keeper": True}),
+        check_of("fleet", {"rebuilding": False, "keeper": True, "conflict": False, "behind": False}),
     ],
 }
 
@@ -120,7 +120,7 @@ preparing = {
     "text": "Not healthy (failing: preparation). The store is not ready: it waits for its node.",
     "checks": [
         HEALTHY["checks"][0],
-        check_of("preparation", {"phase": "waiting-for-download", "embedded": True, "rpc": True, "synced": False,
+        check_of("preparation", {"phase": "waiting-for-download", "rpc": True, "synced": False,
                                  "headers": 900, "blocks": 500, "index": None, "step": None, "problem": None,
                                  "rebuild": None},
                  ok=False, text="The store is not ready: it waits for its node."),

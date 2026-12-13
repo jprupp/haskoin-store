@@ -341,7 +341,6 @@ def summary(net, srv, unit):
               + word(nd.get("synced"), "out of its initial download", "in its initial download")
               + ", "
               + word(nd.get("following"), "followed", "not followed")
-              + (dim(", embedded") if nd.get("embedded") else "")
               + (yellow(", reorganising") if nd.get("reorganising") else ""))
         if nd.get("stop"):
             print(f"            {red(nd['stop'])}")
@@ -388,7 +387,9 @@ def summary(net, srv, unit):
         f = data("fleet")
         print(f"  {bold('Fleet')}     {state(fc)} "
               + ("the keeper" if f.get("keeper") else "not the keeper")
-              + (yellow(", reorganising") if f.get("reorganising") else ""))
+              + (yellow(", rebuilding") if f.get("rebuilding") else "")
+              + (red(", conflict") if f.get("conflict") else "")
+              + (yellow(", behind") if f.get("behind") else ""))
         say(fc)
 
     pr = checks.get("prices")
