@@ -83,27 +83,19 @@ beside it: compare two runs only back to back.
 
 ## Every tier, fastest first
 
-| Tier | Command | Needs | Cold | Warm | When |
-| --- | --- | --- | --- | --- | --- |
-| [1. One spec](#1-one-spec-or-a-few) | `haskell-dev test WORD` | Nix, jprupp/tools; Podman for the specs that run containers | not tracked | not tracked | while editing |
-| [2. The suite, development build](#2-the-whole-suite-on-the-development-build) | `haskell-dev test` | the same | not tracked | not tracked | before a commit |
-| [3. The suite, release build](#3-the-whole-suite-on-the-release-build) | `haskell-dev test --stack --release` | Stack, and the same | not tracked | not tracked | at the code freeze of a release |
-| [4. The gate](#4-the-gate-before-a-push) | `haskell-dev test` once, and `haskell-dev docs` | the same | not tracked | not tracked | before each push to `master` |
-| [5. GitHub CI](#5-github-ci) | runs by itself | nothing on your machine | not tracked | not tracked | each push to a pull request, and to `master` |
-| [6. `ci-local`](#6-the-ci-job-on-your-own-computer-ci-local) | `ci-local --vm --job os ...` | QEMU with KVM | 28 to 41 min: GHC and every library compiled | not measured; 18 min 30 s with some libraries to build | to see CI's verdict before a pull request |
-| [7. The suite built by Nix](#7-the-suite-built-by-nix) | `nix run .#test` | Nix with flakes, rootless Podman | not measured | 3 min 19 s to 3 min 30 s: the store's dependencies built | to test a commit without Stack |
-| [The model checker of the mirror](#the-model-checker-of-the-mirror) | `scripts/check-mirror.sh` | GHC 9.12.4 | 45 s, its compile with it | 41 s | after a change to the mirror |
-| [Coverage](#coverage) | `scripts/coverage.sh` | as tier 2 | not measured | not measured ([coverage.md](coverage.md) says about 45 min) | to see which lines the tests run |
-| [8. The release tests](#8-the-tests-before-a-release) | `scripts/release-tests all` | QEMU with KVM, Podman, Nix | not measured as a whole | 107 s to 52 min a test, as measured below | before a release |
-| [The benchmarks](#the-benchmarks) | `scripts/bench-web.sh`, `stack bench` | Stack; wrk and a Redis for the web | not measured | minutes | before a release, and to time a change |
-
-The column "Cold" names its state where it is not cold in the full
-sense. For tiers 1 to 3 it is the fresh checkout: the Haskell libraries
-were compiled, the store was not. A machine with nothing at all
-adds the download of GHC and the build of every library: 17 to 18
-minutes in a VM of the release tests with 8 processors (host-vm,
-[below](#what-was-run)), 16 to 17 minutes in a VM of `ci-local` with 4
-(tier 6).
+| Tier | Command | Needs | When |
+| --- | --- | --- | --- |
+| [1. One spec](#1-one-spec-or-a-few) | `haskell-dev test WORD` | Nix, jprupp/tools; Podman for the specs that run containers | while editing |
+| [2. The suite, development build](#2-the-whole-suite-on-the-development-build) | `haskell-dev test` | the same | before a commit |
+| [3. The suite, release build](#3-the-whole-suite-on-the-release-build) | `haskell-dev test --stack --release` | Stack, and the same | at the code freeze of a release |
+| [4. The gate](#4-the-gate-before-a-push) | `haskell-dev test` once, and `haskell-dev docs` | the same | before each push to `master` |
+| [5. GitHub CI](#5-github-ci) | runs by itself | nothing on your machine | each push to a pull request, and to `master` |
+| [6. `ci-local`](#6-the-ci-job-on-your-own-computer-ci-local) | `ci-local --vm --job os ...` | QEMU with KVM | to see CI's verdict before a pull request |
+| [7. The suite built by Nix](#7-the-suite-built-by-nix) | `nix run .#test` | Nix with flakes, rootless Podman | to test a commit without Stack |
+| [The model checker of the mirror](#the-model-checker-of-the-mirror) | `scripts/check-mirror.sh` | GHC 9.12.4 | after a change to the mirror |
+| [Coverage](#coverage) | `scripts/coverage.sh` | as tier 2 | to see which lines the tests run |
+| [8. The release tests](#8-the-tests-before-a-release) | `scripts/release-tests all` | QEMU with KVM, Podman, Nix | before a release |
+| [The benchmarks](#the-benchmarks) | `scripts/bench-web.sh`, `stack bench` | Stack; wrk and a Redis for the web | before a release, and to time a change |
 
 ## 1. One spec or a few
 
@@ -268,16 +260,6 @@ with the logs; a lock lets one run at a time.
 machine's processor, and a GitHub runner has more programs installed
 than the workflow names.
 
-**How long**, from its logs on the workstation:
-
-| Run | Machine | Whole job | Dependencies | Package | Documentation | Suite |
-| --- | --- | --- | --- | --- | --- | --- |
-| 4485e24d, 7 December 2026 | 4 processors, 12 GB; GHC installed, every library compiled | 28 min 27 s | 964 s | 367 s | 71 s | 245 s |
-| 711664a3, 9 December 2026 | 4 processors, 16 GB; GHC installed, every library compiled | 40 min 42 s | 1,003 s | 449 s | 68 s | 358 s |
-| decaa0d6, 7 December 2026 | 8 processors, 12 GB; GHC there, some libraries compiled | 18 min 30 s | 315 s | 354 s | 68 s | 146 s |
-
-A run with everything built in its machine was not measured.
-
 ## 7. The suite built by Nix
 
 ```sh
@@ -305,19 +287,6 @@ same kind of build: the store at `-O0` against the libraries of the
 shipped store, run from the checkout as under Stack ([nix.md](nix.md),
 "haskell-dev with Nix", with its times beside Stack's).
 
-**How long**, on the workstation:
-
-| State | Time | Source |
-| --- | --- | --- |
-| The store's dependencies in the Nix store, the store and the tests built again, then the suite | 3 min 30 s, of which the suite 64 s (`github:` at 711664a3) | 8 December 2026 |
-| The same from a checkout, with `nix flake check --no-build` first | 199 to 203 s, of which the suite 61 s | the gate, 9 December 2026 |
-| The test program alone, everything else built | 2.8 min; 2.3 min after a change of one line of a test | [nix.md](nix.md), 8 December 2026 |
-| Cold | not measured; the store's dependencies take about 20 minutes, the first evaluation of the flake 25 minutes on a slow line ([nix.md](nix.md)) | |
-
-The project's binary cache, `https://packages.haskoin.com/nix`, holds the
-store and the nodes of each release, not the test program; with it, a
-cold run builds less of the dependencies. Not measured for the tests.
-
 ## The model checker of the mirror
 
 ```sh
@@ -336,12 +305,6 @@ release tests (`mirror-model`).
 [mempool-mirror.md](mempool-mirror.md) promises ("checked"). Only for
 worlds of that size.
 
-**How long**, on the workstation: the small worlds, 43 of them, 45 s
-the first time (GHC compiles the program) and 41 s again, measured for
-this page on 9 December 2026; the
-larger worlds 281 s and 2.6 GB of memory (9 December 2026,
-`mirror-model` of the release tests).
-
 ## Coverage
 
 ```sh
@@ -352,8 +315,7 @@ scripts/coverage.sh --report   # the report again, from the last run
 It builds the store with coverage in its own work folder,
 `.stack-work-cov`, runs the whole suite, and prints the share of each
 module that the tests ran. [coverage.md](coverage.md), "How to measure
-the tests", says more; it gives about 45 minutes for a run (not measured
-again for this page).
+the tests", says more.
 
 ## 8. The tests before a release
 
@@ -390,33 +352,29 @@ unless `--keep`. The virtual machines run one at a time.
 
 ### The tests
 
-The times are those of the runs below, all on 9 December 2026, unless
-the column says otherwise.
-
-| Test | What it proves | How long |
-| --- | --- | --- |
-| `pins` | The flake pins the same libraries and Hackage versions as `stack.yaml`, and the programs of the tests at the versions that the tests expect (`scripts/check-nix-pins`) | 1 to 2 s |
-| `mirror-model` | The larger worlds of the model checker of the mirror, which the suite leaves out (`scripts/check-mirror.sh longer`) | 281 s |
-| `host-vm ubuntu`, `fedora` | The README's installation on the host of that system ([below](#host-vm-the-installation-on-the-host)) | 21 min 46 s, 19 min 16 s |
-| `suite-vm fedora`, `ubuntu`, `ubuntu-latest` | The whole suite with Stack (`haskell-dev test --release`), in a fresh machine of the latest Fedora, the latest Ubuntu LTS and the latest regular Ubuntu ([below](#suite-vm-the-suite-with-stack-on-the-latest-systems)) | 25 min 3 s on Ubuntu 26.04 LTS, 20 min 37 s on Fedora 45, 24 min 12 s on Ubuntu 26.10 |
-| `pod-user fedora`, `pod-system ubuntu` | The Podman pod for real, for one user or for the machine, in a fresh machine (also `debian`; [below](#pod-user-and-pod-system-the-pod)) | not measured as a whole (the script estimates 50 min each, most of it the first build); a first system install from an empty volume took 21 to 25 min in a VM of `ci-local` ([containers.md](containers.md), "What was run") |
-| `fleet-pod` | The toy fleet of [examples/fleet-pod](../examples/fleet-pod/README.md) on regtest, on this machine ([below](#fleet-pod-the-toy-fleet)) | 107 s, the store built |
-| `fleet-vm` | [fleet.md](fleet.md), case 2: one node shared by two stores on two machines ([below](#fleet-vm-one-node-shared-by-two-machines)) | 11 min on 11 December 2026 with the store built (5 min 25 s earlier, the build cached) |
-| `pod-cache ubuntu` | A first install of the pod from a binary cache builds nothing that the cache holds; a cache that does not answer leaves the build to go on from source (also `fedora`, `debian`; [below](#pod-cache-the-binary-cache)) | not measured as a whole (the script estimates 25 min); the cache written in 25 s, the first install from it 110 s ([containers.md](containers.md), "The binary cache") |
-| `nix-services-vm ubuntu`, `fedora` | `nix/services` on a Linux that is not NixOS: Nix installed as [installing.md](installing.md) says, the services of bchreg from a binary cache of the host, a reboot, an upgrade, the store alone beside them, uninstall ([below](#nix-services-vm-the-services-on-another-linux)) | 8 min 59 s, 7 min 39 s (11 December) |
-| `pod-layouts` | Two layouts of the pod for the machine, in a fresh Ubuntu 26.04: bchreg with the machine's Valkey on 10.89.88.1, btcreg's store alone beside a plain node of the machine, a reboot ([below](#pod-layouts-the-pods-redis-and-store-layouts)) | 3 min 6 s, the images prepared (11 December) |
-| `nixos-native` | The NixOS module of the flake: the store, its node and Valkey as services, in a machine of NixOS 26.11 ([below](#nixos-native-the-services-on-nixos)) | 1 min 6 s, the store built |
-| `nixos-pod` | The NixOS module of the pod, `nixosModules.pod`, in a machine of NixOS 26.11 ([below](#nixos-pod-the-pod-on-nixos)) | 1 min 19 s, the store built |
-| `repo-sign` | `packaging/repo` alone, on packages of a few bytes made in containers, with a throwaway key: the key refused without `--other-key`; a repository made of the packages of one target alone, without those of Fedora; the indexes and `install.sh` signed, each signature verified against the key's public half alone, refused after one byte of the script changed and by the published key; a script not stamped refused; a pod package with other bytes refused ([packaging.md](packaging.md), "Publishing the script") | 1 min 58 s to 2 min 3 s |
-| `pod-package-vm ubuntu`, `debian`, `fedora` | The pod packages for real, through `containers/pod/setup`: install, reboot, upgrade, removal, a failed upgrade, uninstall ([below](#pod-package-vm-the-pod-packages)) | 5 min 3 s to 14 min 44 s each, the packages prepared |
-| `pod-package-vm forky`, `sid`, `stonking` | The short test of the pod packages: install, `/health`, uninstall | 6 min 7 s to 15 min 18 s each |
-| `pod-package-vm fedora44` | `setup`'s direct way, on a release that no package is built for | 35 min 12 s |
-| `static` | Pending: the place of the test of the static binary | |
-| `bench-web`, `bench-import` | Measures, read by a person ([below](#the-benchmarks)) | minutes |
+| Test | What it proves |
+| --- | --- |
+| `pins` | The flake pins the same libraries and Hackage versions as `stack.yaml`, and the programs of the tests at the versions that the tests expect (`scripts/check-nix-pins`) |
+| `mirror-model` | The larger worlds of the model checker of the mirror, which the suite leaves out (`scripts/check-mirror.sh longer`) |
+| `host-vm ubuntu`, `fedora` | The README's installation on the host of that system ([below](#host-vm-the-installation-on-the-host)) |
+| `suite-vm fedora`, `ubuntu`, `ubuntu-latest` | The whole suite with Stack (`haskell-dev test --release`), in a fresh machine of the latest Fedora, the latest Ubuntu LTS and the latest regular Ubuntu ([below](#suite-vm-the-suite-with-stack-on-the-latest-systems)) |
+| `pod-user fedora`, `pod-system ubuntu` | The Podman pod for real, for one user or for the machine, in a fresh machine (also `debian`; [below](#pod-user-and-pod-system-the-pod)) |
+| `fleet-pod` | The toy fleet of [examples/fleet-pod](../examples/fleet-pod/README.md) on regtest, on this machine ([below](#fleet-pod-the-toy-fleet)) |
+| `fleet-vm` | [fleet.md](fleet.md), case 2: one node shared by two stores on two machines ([below](#fleet-vm-one-node-shared-by-two-machines)) |
+| `pod-cache ubuntu` | A first install of the pod from a binary cache builds nothing that the cache holds; a cache that does not answer leaves the build to go on from source (also `fedora`, `debian`; [below](#pod-cache-the-binary-cache)) |
+| `nix-services-vm ubuntu`, `fedora` | `nix/services` on a Linux that is not NixOS: Nix installed as [installing.md](installing.md) says, the services of bchreg from a binary cache of the host, a reboot, an upgrade, the store alone beside them, uninstall ([below](#nix-services-vm-the-services-on-another-linux)) |
+| `pod-layouts` | Two layouts of the pod for the machine, in a fresh Ubuntu 26.04: bchreg with the machine's Valkey on 10.89.88.1, btcreg's store alone beside a plain node of the machine, a reboot ([below](#pod-layouts-the-pods-redis-and-store-layouts)) |
+| `nixos-native` | The NixOS module of the flake: the store, its node and Valkey as services, in a machine of NixOS 26.11 ([below](#nixos-native-the-services-on-nixos)) |
+| `nixos-pod` | The NixOS module of the pod, `nixosModules.pod`, in a machine of NixOS 26.11 ([below](#nixos-pod-the-pod-on-nixos)) |
+| `repo-sign` | `packaging/repo` alone, on packages of a few bytes made in containers, with a throwaway key: the key refused without `--other-key`; a repository made of the packages of one target alone, without those of Fedora; the indexes and `install.sh` signed, each signature verified against the key's public half alone, refused after one byte of the script changed and by the published key; a script not stamped refused; a pod package with other bytes refused ([packaging.md](packaging.md), "Publishing the script") |
+| `pod-package-vm ubuntu`, `debian`, `fedora` | The pod packages for real, through `containers/pod/setup`: install, reboot, upgrade, removal, a failed upgrade, uninstall ([below](#pod-package-vm-the-pod-packages)) |
+| `pod-package-vm forky`, `sid`, `stonking` | The short test of the pod packages: install, `/health`, uninstall |
+| `pod-package-vm fedora44` | `setup`'s direct way, on a release that no package is built for |
+| `static` | Pending: the place of the test of the static binary |
+| `bench-web`, `bench-import` | Measures, read by a person ([below](#the-benchmarks)) |
 
 `all` runs every test of kind "run" (all but `static` and the
-benchmarks). Its whole length was not measured: the sum of the runs
-above is several hours, most of it first builds in fresh machines.
+benchmarks); `scripts/release-tests list` says how long each takes.
 
 ### Options
 
@@ -486,31 +444,6 @@ ships empty and a machine in use has.
 The machine has 8 processors and 10 GB of memory by default: the build of
 the store at `-O2` needs several GB.
 
-#### What was run
-
-On 9 December 2026, on the workstation, each machine with 8 processors
-and 10 GB of memory:
-
-| System | Result | Whole run | `stack build` alone |
-| --- | --- | --- | --- |
-| Ubuntu 26.04 | passed | 21 min 46 s | 17 min 22 s |
-| Fedora 45 | passed | 19 min 16 s | 16 min 24 s |
-
-The build of the store is nearly all of a run: GHC's download, every
-Haskell library and the store, cold. The earlier runs found two
-mistakes in the README, now fixed:
-
-- The command `curl` of `/health`, typed right after the units started,
-  found nothing: the store had started before the node's RPC answered,
-  stopped, and was waiting for systemd to start it again. The README now
-  says to check a few seconds later.
-- After a reboot Bitcoin Core did not start: Bitcoin Cash Node had come
-  up first and taken 127.0.0.1:18445, the port on which both nodes
-  listen for Tor by default whatever their `port` (8334 on the main
-  networks). Bitcoin Cash Node's `bitcoin.conf` now names its own, with
-  `bind=127.0.0.1:8434=onion`; a `bind` without `=onion` does not move
-  it.
-
 ### suite-vm: the suite with Stack on the latest systems
 
 The store keeps `stack.yaml`, and a developer on a current Fedora or Ubuntu
@@ -561,24 +494,6 @@ tested on saved samples, with no network:
 `python3 scripts/release-tests.d/test_bases.py`; the hook, by
 `release.d/packages/test`.
 
-#### What was run
-
-On 11 December 2026, one after the other on this machine (24 cores; each
-machine 8 CPUs and 10 GB), with the pinned Stack 3.11.1, at the commit that
-brought `suite-vm` back: `haskell-dev test --release` passed on all three,
-1562 examples and no failure each time.
-
-| Base | Image | Whole run | Of which the suite |
-| --- | --- | --- | --- |
-| Ubuntu 26.04 LTS | `resolute/release` | 25 min 3 s | 23 min 13 s |
-| Fedora 45 | Fedora 45 cloud image | 20 min 37 s | 18 min 48 s |
-| Ubuntu 26.10 | `stonking/release` | 24 min 12 s | 20 min 22 s |
-
-Most of each run is the first build of GHC's package set in an empty Stack
-folder (GHC itself and about 190 packages); the tests take under two
-minutes. Ubuntu 26.10 spent 2 min 35 s on the machine because its image was
-not on this computer yet.
-
 ### pod-user and pod-system: the pod
 
 The same machines as host-vm, from the cloud image to a deleted disk, with
@@ -622,8 +537,7 @@ checkout of the commit of the table).
 `scripts/pod-test` alone runs the same on the developer's machine, for
 the developer (it installs pods there: regtest only, and it removes
 them), or with `--system` in the machine of `ci-local --vm --job
-script`: 3 minutes there once the volume `haskoin-nix` holds a build,
-most of an hour cold.
+script`.
 
 ### fleet-pod: the toy fleet
 
@@ -632,21 +546,8 @@ most of an hour cold.
 uninstalls it; its header lists the checks. It needs what the pod needs:
 Podman 5.4 or later, sub-ids and `systemctl --user`. It builds the
 image with the pod's builder, in the volume `haskoin-nix`, so it is
-fast after any build of the pod from the same checkout, and most of an
-hour cold. It refuses to run where anything of the example's regtest is
+fast after any build of the pod from the same checkout. It refuses to run where anything of the example's regtest is
 there, and uninstalls whatever happens.
-
-On 9 December 2026, on the workstation, with the store already in the
-volume: passed in 107 s. The install took 15 s; 101 blocks later all
-three stores were healthy at the node's height within 2 s; each of six
-paths, asked nine times through nginx, gave one answer, from all three
-stores; with store 2 stopped, 60 requests in 8 s were all answered, by
-stores 1 and 3; started again, store 2 served through nginx 4.5 s after
-it was healthy; a stream of events and a WebSocket, silent through nginx
-for 70 s, heard the next block. A first run found that nginx passes over
-every store for 5 s once all of them failed, as they do while they
-start: the test waits for nginx to answer before it compares, and the
-example's README says so.
 
 ### fleet-vm: one node shared by two machines
 
@@ -661,13 +562,6 @@ it in place with the unit files of `examples/fleet-units`. Each machine
 has 3 GB and 4 processors. `FLEET_VM_HOLD=1` keeps the machines up after
 a failure, with the commands to reach them, until the file `HOLD-END`
 appears in the run's folder.
-
-On 9 December 2026, on the workstation, with the store already in the
-volume: passed in 5 min 25 s, figures in [fleet.md, "What was
-proved"](fleet.md#what-was-proved). A first run stopped at the guide's
-export (no `/etc/exports.d` on Ubuntu), and in the machines it left, the
-stores could not join Valkey: the fault of the store's URL of Redis that
-the CHANGELOG's "Fixed" names.
 
 ### pod-cache: the binary cache
 
@@ -696,9 +590,6 @@ The same machines, from the cloud image to a deleted disk
    cache does not answer, then compile a package that the cache would
    have given (the `.nix` files of cabal2nix do not count). The test
    stops the install there, without waiting for the hour of the build.
-
-[containers.md](containers.md), "The binary cache", gives the figures of
-its run.
 
 ### pod-layouts: the pod's redis and store layouts
 
@@ -731,13 +622,6 @@ packages do. In order:
 
 `pod-layouts` takes `--keep`, `--cache`, `--cpus` and `--memory`, and
 `--images DIR`.
-
-#### What was run
-
-On 11 December 2026 it passed in 3 min 6 s with the images already made
-(the machine ready in 48 s, the redis layout 45 s, the store layout
-59 s, the reboot 17 s). The script estimates 15 minutes, which is what
-it takes when it must make the images first.
 
 Not tested by it: the full layout (`pod-system` has it), Fedora or
 Debian, a pod for one user (`install --user` has no gateway to the
@@ -819,19 +703,6 @@ archive`. In order:
    data and the user kept. Then **`uninstall --data btcreg bchreg`**
    deletes the data the first left.
 
-#### What was run
-
-On 11 December 2026, both passed, in machines of 4 processors and 6 GB:
-Ubuntu in 8 min 59 s, Fedora in 7 min 39 s. Of that, the install took
-5 min 25 s and 5 min 35 s, most of it downloads: the closure of 284 MiB
-from the host, and cabal2nix with its libraries from cache.nixos.org for
-the `.nix` files of 17 packages. Nix itself took under a minute. The
-store alone wrote 15 keys into the other Valkey. The first runs found
-three faults of `nix/services`, each fixed in a commit of its own: a
-fresh Ubuntu has no `/etc/sysusers.d`; on Fedora systemd may not run
-programs under `/nix`, which SELinux leaves unlabelled; and `uninstall
---data` of a network uninstalled earlier kept its data.
-
 Not tested by it: `--flake` with a remote reference and the project's
 published cache (the run's cache stands in for it), an upgrade to
 another release, `nix profile rollback`, a full SELinux relabel, and a
@@ -880,9 +751,6 @@ sockets lie under it. In order:
    switch: the pod stops, and the volumes of the node and of the store
    stay. The commands of [nixos.md](nixos.md), "Removing it, and the
    data", then delete them.
-
-[nixos.md](nixos.md) gives the figures of its run: 1 min 23 s in all,
-the store built.
 
 ### pod-package-vm: the pod packages
 
@@ -937,27 +805,6 @@ way (`fedora44`) installs the pod with `setup` from a copy of HEAD's
 source, built with Nix from an empty store (`--no-cache`, `--nix-option
 max-jobs 1` for 8 GB), `/health` 200, then `setup --uninstall --data`.
 
-What was run, on 9 and 10 December 2026, on the rootful pod, one machine
-at a time, each with 6 processors and 8 GB, from packages prepared once
-(the three revisions for trixie, resolute, fedora45 and forky took 8 min
-11 s, from images already made):
-
-| Target | Test | Result | Whole run | `/health` 200 after `setup` began |
-| --- | --- | --- | --- | --- |
-| Debian 13 | full | passed, twice | 6 min 29 s, 5 min 11 s | 74 s |
-| Ubuntu 26.04 | full | passed | 10 min 52 s | 55 s |
-| Fedora 45 | full | passed, twice | 6 min 4 s, 4 min 20 s | 54 s |
-| Debian forky | short | passed | 3 min 24 s | 93 s |
-
-The upgrade took 30 to 34 s, and the new image was in Podman 0.8 to
-1.4 s before the old node stopped. The failed upgrade ended with apt's
-status 100, or dnf's 1, and the pod ran on. On Fedora, SELinux was
-enforcing with no denial after the install, the reboot, the upgrade and
-the uninstall. The pod packages of all six networks, with no
-`--pod-networks`, were built once for trixie and fedora45 (7 min 10 s,
-the six images included). Not run on this form: sid, stonking, and the
-direct way of fedora44.
-
 ### What is not covered
 
 - **The main networks and the testnets.** Only the two regtests run: a
@@ -994,5 +841,4 @@ stack bench haskoin-store:bench:haskoin-store-bench \
 - `haskoin-store-bench` times the import of full blocks.
 
 Both run on the release build, `stack bench`: never time the store with
-`haskell-dev`, which builds without optimisation. How long they take was
-not measured for this page; `scripts/release-tests list` says minutes.
+`haskell-dev`, which builds without optimisation. `scripts/release-tests list` says how long they take.

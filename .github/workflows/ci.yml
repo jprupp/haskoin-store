@@ -3,8 +3,7 @@ name: CI
 # Built and tested once with Stack, on Ubuntu 26.04 against the C libraries
 # that it packages, with the Haddock documentation, by the shared workflow of
 # jprupp/tools: .github/workflows/haskell-stack.yml there says more. It also
-# fails on a problem of the comment check of haskell-dev docs that
-# known-doc-problems.txt does not list. The check of added lines of 120
+# fails on a problem of the comment check of haskell-dev docs. The check of added lines of 120
 # characters or more (line-length) is not on: haskoin-store.cabal, which
 # hpack writes, and the JSON examples of the README hold lines that cannot be
 # split, and the shared workflow has no way to leave them out.
