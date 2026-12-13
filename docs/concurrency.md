@@ -2,8 +2,7 @@
 
 What runs at the same time in a store and across a fleet, who may change
 what, and why no order of events breaks it. It ends with the known
-limits, what to check when you change something, and the designs that
-were rejected.
+limits and what to check when you change something.
 
 Read the part about a protocol before you change it, and keep this page
 in step with the code.
@@ -62,23 +61,16 @@ it uses.
 | **cell** | One smallest thing Redis holds: a field of a hash, a member of a set, the score of a member, or what a plain key holds. |
 | **area** | A set of keys that is emptied all at once. |
 | **index of an area** | A set in Redis that names every key of an area that exists, so that emptying needs no search. |
-| **keeper** | The one store that writes the pool and moves the tip ([keeper.md](keeper.md)). |
-| **tenure** | The keeper's hold on the keeping, which every one of its writes names. The code calls it the lease of the pool. |
-| **fence** | The check, in the step of each write of the keeper, that its tenure is still the one in Redis. |
-| **lease** | A store's claim that it is running, renewed at every turn for ten seconds. A store whose lease runs is **live**. |
-| **report** | What a store tells Redis at every turn: its **recent blocks** (the newest blocks of its chain that it can answer from, `fleet:recent`) and its ballot. |
-| **ballot** | A store's vote on the keeper's next block, with that block and the height and work of the store's own newest block. The ballots decide whether the keeper keeps the keeping ([keeper.md](keeper.md#the-rules)). |
-| **next block** | The block that the keeper says it will move the tip to (`fleet:next`). |
-| **the keeper's block** | The keeper's own newest block, while its lease runs (`keeperTarget`, `keeperBlock`). The tip moves only there. |
-| **move** | Taking the tip to the keeper's block, with the pool (`moveTip`). The store that does it is always the keeper. |
-| **the way** | The blocks between the old tip and the new one, and what they did. |
+| **keeper**, **tenure**, **fence**, **lease**, **report**, **ballot**, **next block** | The words of the keeping, defined in [keeper.md](keeper.md#words-used-here). The code calls the tenure the lease of the pool. |
 | **put** | The keeper writes transactions of its node's mempool into the pool, with nothing judged. |
 | **withdrawal** | Removing a transaction from the pool with all that spends from it. |
-| **one write at a time** | The keeper makes its puts, withdrawals and moves of the tip one after the other, under one lock (`memberWriting` of `Haskoin.Store.Fleet.Member`). |
+| **unwell** | A store that fails the check `fleet` of `/health` ([keeper.md](keeper.md#words-used-here)). |
 | **version of the pool** | A number that each write of the pool raises; a request reads the pool at one version. |
+| **the keeper's block** | The keeper's own newest block, while its lease runs (`keeperTarget`, `keeperBlock`). The tip moves only there. |
+| **move** | Taking the tip to the keeper's block, with the pool (`moveTip`). The store that does it is always the keeper. |
+| **one write at a time** | The keeper makes its puts, withdrawals and moves of the tip one after the other, under one lock (`memberWriting` of `Haskoin.Store.Fleet.Member`). |
 | **member** | The part of a store that takes its turns in the fleet (`Haskoin.Store.Fleet.Member`). |
 | **fit for turns** | A store whose own blocks are healthy enough for it to take turns at all (`memberWell`, below). |
-| **unwell** | A store that fails the check `fleet` of `/health` ([keeper.md](keeper.md#words-used-here)). |
 
 ### Words of the trade
 
@@ -91,7 +83,6 @@ the sense below.
 | **TVar** | A variable that STM reads and writes. |
 | **MVar** | A box that holds a value or is empty. A thread that takes it while it is empty waits; used as a lock. |
 | **IORef** | A plain mutable variable; `atomicModifyIORef'` changes it in one indivisible step. |
-| **monad** | In Haskell, the kind of computation a function may do. A function that "runs in any monad" can only use what it is given: here, ask Redis and list writes. |
 | **QuickCheck**, **property** | A property is a statement that a test checks on hundreds or thousands of random cases; QuickCheck is the tool that draws them. |
 | **Lua script** | A small program that Redis runs from start to end without running any other command meanwhile. |
 | **native transaction of Redis** | `WATCH`, then `MULTI` and `EXEC`: Redis carries out a batch of commands only if none of the watched keys changed since `WATCH`. |
@@ -100,7 +91,6 @@ the sense below.
 | **pin** | A request fixes the version of the pool that it reads at its first read, and every later read of the request names that version. |
 | **fold** | A running total worked out over many transactions, such as what the pool holds at one busy address, kept so that it need not be added up again. |
 | **bracket** | A Haskell function that runs a clean-up however the code between ends, by an error too. |
-| **masked** | Run so that no other thread can interrupt it with an exception. |
 
 ## The rule
 
@@ -339,42 +329,23 @@ its first write, and then runs plain commands with nothing to decide
 between them. A fault in a decision is an exception in Haskell, before
 Redis is told anything.
 
-**What it rests on**, and how each part is known:
+**What it rests on**, and how each part is known (the specs are listed in
+[testing.md](testing.md)):
 
 | Part | How it is known |
 | --- | --- |
 | A decision does nothing but ask and write | by its type: it is run as `forall m. Monad m => Atomic m a` |
-| The script compares before it writes, and decides nothing | by reading it: two hundred lines, with no rule of the fleet in them |
-| A decision sees its own writes as the model of Redis says them (`replay`) | by construction and sampled (1) |
-| The rest of what a decision sees of its own writes | checked against the model after every two of 26 writes, on an empty and a full Redis, and against a Valkey after each write; sampled on ten random cases of each (2) |
-| The model of Redis says what Redis says | tested against a Valkey: any writes, then every question |
-| A decision whose answers changed writes nothing | tested against a Valkey, with a set and a hash of 200 members in whatever order Redis lists them |
-| No change is lost when many decide at once | tested: eight threads, four hundred additions to one number |
-| A decision has one clock, that of Redis when it was first asked | tested in the model of Redis (3) |
-| A decision of any size is carried out | tested against a Valkey: 280,000 writes (4) |
+| The script compares before it writes, and decides nothing | by reading it: no rule of the fleet is in it |
+| A decision sees its own writes as the model of Redis says them (`replay`) | `CellsSpec`, against the model (1) |
+| The model of Redis says what Redis says; a decision whose answers changed writes nothing; no change is lost when many decide at once; a decision of any size is carried out | the specs of `Haskoin.Store.Fleet.Atomic`, against a Valkey |
+| A decision has one clock, that of Redis when it was first asked | tested in the model of Redis (see "One clock") |
 | The writes that are sent do what all the writes do | sampled and tested (5) |
 | An emptying deletes every key of the pool, and walks no key space | by construction, and tested: see "The index of an area" |
 | No write fails in Redis for the kind of its key | by type (6) |
 
 1. What a write does to one cell is written once, in
    `Haskoin.Store.Fleet.Atomic.Cells`, and both the model and the
-   decision use it. The properties of
-   `Haskoin.Store.Fleet.Atomic.CellsSpec` sample it over random keys,
-   marks and lists of writes of every kind: the cell of a key in the
-   model after the writes is the answer that the decision works out from
-   the cell before. They do not look into the arithmetic of `INCRBY`.
-   For all the fields of a hash and all the members of a set, the
-   decision changes its answer by the function that changes the model.
-2. The names of the fields of a hash, a range and a count of a sorted
-   set, whether a key is there, and that a write goes to the map of its
-   own kind. Where a decision cannot tell, it stops with an error and
-   guesses nothing.
-3. Redis is asked three times, with a clock ten seconds later each time,
-   and the decision reads the first. The test fails with a clock for each
-   time. Why one clock: "One clock", below.
-4. That is more words than Redis takes as arguments of one command
-   (1,048,576). Questions and writes go a thousand to an argument,
-   packed, and the script unpacks one argument at a time.
+   decision use it.
 5. Writes that a later delete undoes are not sent (`tidy`): checked in
    the model of Redis on every list of up to three of 26 writes (each kind
    of write on each kind of key, at the edges of its values, and a wipe of
@@ -383,26 +354,23 @@ Redis is told anything.
    Valkey after each write and each two writes of one key, and on ten
    random lists of writes.
 6. A key has its kind in its type (`Haskoin.Store.Fleet.Atomic.Keys`),
-   given once where the key is named, and each write takes keys of one
-   kind. A hash written to a set, or an addition to what is no number,
-   does not compile; three such writes were tried. The decisions of the
-   pool import that module, and not the writes without kinds.
+   and each write takes keys of one kind: a hash written to a set does
+   not compile. The decisions of the pool import that module, and not the
+   writes without kinds.
 
-No row is proved. They are by type, by reading, sampled or tested. So a
+No row is proved: each is by type, by reading, sampled or tested. So a
 fault can only be in a pure function, where it is an exception before
 any write, never in the middle of a script.
 
 **What it costs.** Two calls to Redis where one script would make one. A
-decision takes more than one pass, to learn what it asks. So Redis is
-asked in a few calls, and not once for each question.
+decision takes more than one pass, to learn what it asks, so Redis is
+asked in a few calls and not once for each question.
 
 **One clock.** A decision judges time by one clock, read at its start.
-Say the clock were read again at each call to Redis. A move that took
-ten seconds to decide would then judge the ten-second lease of its own
-store ten seconds late: it would find no store live and give up, at
-every turn. An early clock is safe for what stays true: a lease that had
-run out has run out, and one that had not is what a script that ran at
-the start would have found.
+Were the clock read again at each call, a move that took ten seconds to
+decide would judge the ten-second lease of its own store ten seconds
+late, find no store live and give up at every turn. An early clock is
+safe for what stays true: a lease that had run out has run out.
 
 **Two fleets on one Redis.** The keys of a fleet start with
 `hs3:NETWORK:` (`cachePrefix` of `Haskoin.Store.Manager.Fleet`). Stores
@@ -477,56 +445,39 @@ the keys to the memory of Redis.
 ### The move of the tip
 
 The move of the tip is the longest decision. Only the keeper moves the tip
-and writes the pool, one write at a time, so nothing but a lease
-changes what the move reads. A store renews its lease at every turn. The
-move asks which leases still run, and not when each runs out (`HAbove`),
-so a renewal gives the same answer.
+and writes the pool, one write at a time, so nothing but a lease changes
+what the move reads. A store renews its lease at every turn. The move asks
+which leases still run, and not when each runs out (`HAbove`), so a
+renewal gives the same answer.
+
+**The tip and the pool change together.** A move first writes, ahead of
+the readers, what leaves the pool. Then, in the step that moves the tip,
+it publishes the version at which those transactions have left: what its
+blocks confirmed or made invalid, with all that spends from what they
+made invalid ([fleet-mempool.md](fleet-mempool.md), "In one step"). So
+there is no moment at which the tip is at a block and the published pool
+still has what the block took out, and a request reads the pool at the
+version published with its tip. A move over abandoned blocks is one step
+like any other: what spends from their transactions is written ahead and
+published with the tip.
 
 **The cost grows with the block, not with its square.** A decision sees
 its own writes. For a question about one cell it goes only through the
-writes to that cell (`writesTo` of `Haskoin.Store.Fleet.Atomic`, sampled
-by the properties of `CellsSpec`). Going through every write to the key
-would grow with the square of the block.
-
-The pool's part of the move is not a decision at all: it is written
-ahead, in batches of a few milliseconds each
-([fleet-mempool.md, "In one step"](fleet-mempool.md#in-one-step)).
+writes to that cell (`writesTo` of `Haskoin.Store.Fleet.Atomic`).
 
 How this is known:
 
-| Claim | How it is known |
+| Claim | Where it is checked |
 | --- | --- |
-| The fleet only moves forward: no request that began after the fleet agreed on a state is answered from an older one | checked and tested: [one-fleet.md, "The fleet only moves forward"](one-fleet.md#the-fleet-only-moves-forward) |
-| One store writes at a time; no run of the stores is stuck, or changes the keeping for ever; a stuck or forked keeper is replaced | checked, sampled and tested (1) |
-| A request at a tip whose block its store has not imported waits for the import, and the others wait in line | tested against a Valkey (2) |
-| A store answers from each new block while its node never stops taking transactions | tested against Bitcoin Core (3) |
+| The fleet only moves forward | [one-fleet.md](one-fleet.md#the-fleet-only-moves-forward) |
+| One store writes at a time; no run of the stores is stuck, or changes the keeping for ever; a stuck or forked keeper is replaced | `Haskoin.Store.Fleet.KeepingSpec` and `RedisSpec` ([keeper.md](keeper.md#what-was-checked-and-how-far)) |
+| A request at a tip whose block its store has not imported waits for the import | `Haskoin.Store.Fleet.CacheSpec` |
+| A store answers from each new block while its node never stops taking transactions | `Haskoin.Store.MempoolSpec`, against Bitcoin Core in Podman |
 
-1. Checked over every order of the stores' steps in small worlds, and
-   sampled in 300 runs at random (`Haskoin.Store.Fleet.KeepingSpec`:
-   [keeper.md, "What was checked, and how far"](keeper.md#what-was-checked-and-how-far)).
-   Tested against a Valkey (`Haskoin.Store.Fleet.RedisSpec`): a tie keeps
-   the keeper, two stores in conflict step it down, and every other store
-   two blocks past steps it down, while one a block ahead does not.
-2. `Haskoin.Store.Fleet.CacheSpec`: the request waits, `memberAwaiting`
-   is true, the import ends both, and the store then answers from the
-   tip.
-3. Against Bitcoin Core in Podman (`Haskoin.Store.MempoolSpec`): a block
-   is answered from within seconds while transactions keep coming.
-
-Not known:
-
-- **That the keeping changes once when a store takes it in the moment
-  between another store's node moving and that store's report of it.**
-  The model has each store report as its node moves, as its member does
-  at a new best block. In that moment, the store that took the keeping
-  may have to step down once the report lands.
-- **That a move always wins within a bound** when the keeper's own report
-  changes while the move is decided, as when its store takes blocks back
-  over a reorganisation. That changes the keeper's block, and so, rightly,
-  has the move decided again. The other stores' reports do not enter the
-  move.
-- **How long a move takes on a server** is not measured here. The tests
-  run without optimisation.
+Not known: that a move always wins within a bound when the keeper's own
+report changes while the move is decided, as when its store takes blocks
+back over a reorganisation. That changes the keeper's block, and so,
+rightly, has the move decided again.
 
 ### What the fleet relies on
 
@@ -543,15 +494,12 @@ Each of these invariants is true in every state that the fleet reaches.
 - **I2** in full: each input of a transaction of the pool spends an
   output of the pool, or one unspent at the tip; an output has one
   spender; every unconfirmed parent of a transaction of the pool is in
-  the pool. Why: the keeper's node checked the transaction. The keeper
-  puts a transaction only once it found each output that it spends in
-  its view at the tip or in the pool. No move comes between that read and
-  the put: the keeper makes one write at a time, the move's tip is noted
-  before its write ends, and the batch of the put is fenced by the tip
-  that it was planned at. Without that fence, a put planned before a
-  move could land after it, and let in a transaction whose input the new
-  block has just spent. A put of a transaction that spends what another
-  spends withdraws that one in the same step.
+  the pool. Why: the keeper's node checked the transaction, and the
+  keeper puts it only once it found each output that it spends in its
+  view at the tip or in the pool. No move comes between that read and the
+  put: the keeper makes one write at a time, and the batch of the put is
+  fenced by the tip that it was planned at. A put of a transaction that
+  spends what another spends withdraws that one in the same step.
 - **I3**: `advance` reads the keeper's block and lease in the step of the
   move (`keeperBlock`). A request at a tip whose block its store lacks
   waits (`memberAwaitTip`).
@@ -565,85 +513,14 @@ Each of these invariants is true in every state that the fleet reaches.
 
 ### The cache of xpubs: entries that never change
 
-A request answers from one block (its pin), with the database as it was
-at that block and one version of the pool. The cache of xpubs follows the
-same rule ([xpub-indexing.md](xpub-indexing.md)).
-
-- **X1: an entry is a function.** The entry of an xpub at a block is the
-  result of a scan of the xpub's two branches over the balances in the
-  chain at that block. It depends on the key, the gaps and the block, and
-  on nothing else: not on who makes it, when, or by which way.
-- **X2: an entry is written once.** It is a field of the xpub's hash,
-  named by the block, written with `HSETNX` inside one script. A second
-  writer changes nothing. By X1 it would have written the same bytes, so
-  it does not matter which writer was first.
-- **X3: a reader cannot see a change.** A request reads the field of its
-  own block. That field is there or not; while it is there it has one
-  value. Eviction and trimming remove whole fields or whole xpubs, and a
-  request that finds nothing makes the entry itself (X1). So no order of
-  blocks, writes, evictions and reads gives a request balances of another
-  block.
-- **X4: the delta gives the same entry as a scan.** Let A be a block
-  before B on the same chain. The balance in the chain of an address at B
-  differs from the one at A only if a transaction of a block after A, up
-  to B, pays the address or spends a coin of it: only if one of those
-  blocks touched it. The store takes the entry of A, reads at B the
-  balances of the addresses that those blocks touched, and of any address
-  that the entry of A does not have, and scans again. Every balance that
-  the scan sees is therefore the balance at B, so the scan is the scan at
-  B. This holds when the scan goes further than at A (a payment into the
-  gap) and it would hold if it stopped sooner.
-- **X5: what a block touched is a function of the block.** It is read
-  from the block's transactions in the database: the addresses that its
-  outputs pay and the addresses of the coins that it spends, by the same
-  rule as the import. Each store remembers it for the last 16 blocks,
-  and makes it at most once at a time for each block. A store that does
-  not have it reads it again and gets the same set.
-- **X6: A is before B.** The store walks from B back through the parent
-  of each block, as the request's own view of the database gives them,
-  for at most 16 blocks, and takes the first block that has an entry.
-  A block of another branch is never met on that walk, so after a
-  reorganisation the entry of the abandoned block is not used, and the
-  store scans in full.
-
-The heads of an xpub (the newest transactions in the chain of each of its
-addresses, at most two, used only to decide where a page of transactions
-starts to read) follow the same rules, and one more.
-
-- **X1 for heads.** The heads at a block are a function of the key, the
-  gaps and the block: for each address of the entry, its newest chain
-  transactions at that block, as the index of the database gives them. The
-  pool is not in them.
-- **X2 for heads.** They are a field of the same hash, named by the block
-  and one more byte, written with `HSETNX` in a script that first checks
-  that the entry of the block is there. A second writer changes nothing,
-  by X1.
-- **X3 for heads.** A page request reads the heads of its own block. They
-  are there or not, with one value if there. If they are not, the request
-  makes them. The trimming and eviction of entries remove the heads of the
-  same block in the same script, so no heads are left without their entry.
-  A request for balances never reads them.
-- **X4 for heads.** The heads of B made from those of an earlier block A
-  equal the heads of B made by reading the index. An address that the
-  blocks after A, up to B, did not touch has the same transactions in the
-  chain at B as at A, so the same newest two (a transaction of an address
-  is in a block after A only if that block pays it or spends from it, and
-  that is what touching is). The touched addresses, and any address that
-  the heads of A do not have, are read again. Heads of A that do not fit
-  the entry of B (another block, other lengths, a count that is not the
-  least of two and the number of transactions, an order that is not newest
-  first) are not used, and the store reads the index.
-- **X7: a bound is a fact about the chain.** A page may skip an address
-  until its head is reached only if no transaction of the address could be
-  newer than its head. In the chain that is so by X1. An address that
-  the pool pays or spends has pool transactions, which are newer than the
-  chain, and so it has no bound (unless the page begins in the chain,
-  where pool transactions are before the start of the page and not in it).
-
-Two things are per xpub and not per entry, and neither is seen by a
-reader: the priority of the xpub and the list of the blocks that have an
-entry, which the script keeps in the order they were written and trims to
-two. They decide what the cache keeps, never what an entry holds.
+A request answers from one block (its pin). The cache of xpubs follows the
+same rule: an entry is a function of the key, the gaps and the block; it
+is written once (`HSETNX`, inside one script), so a second writer changes
+nothing; a reader reads the field of its own block, which is there or not,
+and makes the entry itself when it is not. So no order of blocks, writes,
+evictions and reads gives a request balances of another block. The rules
+X1 to X7 (the delta from an earlier block, what a block touched, the
+heads, the bound) are in [xpub-indexing.md](xpub-indexing.md).
 
 ### The member's own state
 
@@ -686,207 +563,35 @@ mirror does, as the node announces them, in batches (`memberPut`).
 
 One store of the fleet holds the keeping of the pool and writes the
 mirror of its node's mempool into it ([mempool-mirror.md](mempool-mirror.md)).
-This figure shows who writes each key of the keeping, and in which step.
-A plain arrow is a write; a dotted one is a read. Each store writes only
-its own field of `fleet:votes`, `fleet:recent` and `fleet:lease`, so no
-two stores write the same field, and its turn step reads every store's
-fields to decide the keeping.
-
-```mermaid
-flowchart LR
-    subgraph EveryStore["every store, in its turn step"]
-        T[turn]
-    end
-    subgraph Keeper["the keeper only, fenced by its tenure"]
-        P[propose]
-        S[say]
-        PR[prove]
-        A[advance: the move]
-        W[batches of Pool.Write]
-    end
-    T -->|its own field| votes[(fleet:votes)]
-    T -->|its own field| recent[(fleet:recent)]
-    votes -.->|all read by hold, same step| T
-    recent -.->|all read by hold, same step| T
-    T -->|its own field| lease[(fleet:lease)]
-    T -->|take, renew, give up| tenure[(fleet:tenure, fleet:tenure-ends)]
-    T --> P
-    P --> next[(fleet:next)]
-    S --> says[(fleet:says, fleet:restored, fleet:refilled)]
-    PR --> proofs[(fleet:dsproofs, fleet:dsproof-tx)]
-    A --> tip[(fleet:tip and the published pool)]
-    W --> pool[(the pool, ahead of readers)]
-```
-
-The table says what runs at once, and why it holds. A note under the
-table explains each row whose rule needs more than a phrase.
+What the keeping is, the tenure that names each write, the fence that
+checks it, the ballots and the lease are in [keeper.md](keeper.md). Here
+is what runs at once, and the rule that makes each safe.
 
 | State | Who writes it | Rule |
 | --- | --- | --- |
-| `fleet:tenure`, `fleet:tenure-ends`: the keeping | the store that takes, renews or gives it up | one decision, `hold`, in the turn step (1) |
-| `keeping`: the keeping as the store sees it | the machine's thread | one `TVar`; a timer lets it go (2) |
-| the pool in Redis | the keeper alone, one write at a time | each batch fenced by the tenure and the version (3) |
-| `pool:memo`: the folds that readers keep | any request, after its answer | kept only under the last change of its address (4) |
-| the version of the pool that a request reads | the request | pinned at its first read (5) |
-| `fleet:says`: the keeper's status for `/health` | the keeper, under its tenure | one fenced decision, `say` (6) |
-| `fleet:reorganisations`, `fleet:restored`, `fleet:refilled`: what a reorganisation or a restart left the pool short of | the move of the tip; the keeper, under its tenure | counted in the move's decision, `advance`; restored by one fenced decision that never lowers them, `sayRestored` (6) |
-| `fleet:next`: the keeper's next block | the keeper, under its tenure | one fenced decision, `propose`, in the turn step (7) |
-| `fleet:votes`: each store's ballot | each store, its own field | written in its turn step (8) |
-| `awaiting`: requests that wait for the tip's block | each such request | counted while it waits, let go in a `bracket` (9) |
-| `fleet:dsproofs`, `fleet:dsproof-tx`: the double-spend proofs (Bitcoin Cash Node) | the keeper alone | both keys replaced in one fenced decision, `prove` (10) |
-
-1. **The keeping.** `hold` of `Haskoin.Store.Fleet.Pool.Decide` is a
-   part of the store's turn step (`turn`). It reads the ballots
-   (`fleet:votes`) and the recent blocks (`fleet:recent`) in the same
-   step, so it judges them as they are when it is carried out. It says
-   what it did: `TakenAnew`, `Renewed`, `SteppedDown`, `Declined` or
-   `NotHeld`. Who may take the keeping, and when the keeper steps down,
-   are the rules of [keeper.md](keeper.md#the-rules). A new tenure is the
-   one event of a change of keeper: `keepingBegins` of
-   `Haskoin.Store.Fleet.Member` runs once for it.
-2. **The keeping as the store sees it.** The `TVar` holds the store's
-   tenure, if it keeps. It is set at each turn of the member that takes
-   or renews the keeping. A timer, of the length of the lease that the
-   store last renewed, lets it go if no turn renews it, since another
-   store may keep by then. A store that stops gives the keeping up once
-   its mirror's threads have stopped (`releaseLease`): one decision
-   deletes the tenure, only if it is still the store's. So the pool does
-   not stand still for ten seconds when a keeper stops. The release waits
-   for Redis for one lease at most, so that a store stops in bounded time
-   when its Redis froze; past that, the tenure has run out anyway.
-3. **The pool.** The keeper writes the pool only with `poolPut`,
-   `poolWithdraw` and the move of the tip (`fleetCommitTelling`), under
-   its write lock (`memberWriting`). Each batch of
-   `Haskoin.Store.Fleet.Pool.Write` is a native transaction of Redis that
-   watches the tenure and the counter of versions; a batch that writes
-   the fleet tip too watches that as well. Redis carries it out only if
-   none changed and the tip is the one that the put was planned at
-   (the code calls this check of the tenure, the versions and the tip
-   `Fence`, a wider check than the fence of the tenure alone). The
-   move's own step (`advance`) names the tenure as every
-   decision does (`fenced`). That is the only check of a write. A put
-   that the store no longer keeps for comes back `False`, and the
-   machine hears `NotTaken`.
-4. **The folds.** A fold is kept under two versions: that of the last
-   change of its address or category, and that at which the reader's tip
-   began. A script keeps it only if that change is still the last in
-   `pool:changed`, which the keeper's published batches write. A reader
-   uses a fold only under the last change at or below its own version,
-   and the start of its own tip
-   ([fleet-mempool.md](fleet-mempool.md), "Folds kept for each change").
-5. **The version a request reads.** The request's first read takes the
-   published version, with the tip, inside the script that reads
-   (`pool.pin`). Its later reads name that version (`Pin` of
-   `Haskoin.Store.Fleet.Redis`). Reads of one request that run at once
-   wait for the first to take the version, under one `MVar`, so they all
-   read one version. What the keeper writes after is above that version,
-   and what left below it stays until no request may read it (three
-   tips).
-6. **The keeper's status.** It is one field of a hash, named by the
-   tenure, written whole. The stores that do not keep read the field of
-   the tenure that runs (`keeperSaid`). So the status of a keeper whose
-   tenure ran out is not read, and a pool that no store keeps reads as
-   not in sync. The status also says whether the machine fills the pool
-   again (`refilling`), a fact for `/health` that nothing waits for.
-   Each move of the tip that abandons blocks counts itself
-   (`fleet:reorganisations`) in the decision that takes transactions out
-   of the pool. The keeper notes the count before it asks its node for a
-   whole reading, and writes it as restored (`fleet:restored`) once that
-   reading is taken in and the machine is in sync, before it shows that
-   it is in sync: fenced, and never lower, so a keeper whose tenure ran
-   out writes nothing and two keepers' words cannot undo each other. The
-   count of restarts goes the same way into `fleet:refilled`. A keeper
-   that takes the keeping anew drops the counts it noted before, which
-   may be those of a Redis that lost its data. Every store reads the four
-   counts in one `MGET` when `/health` answers, so a store that did not
-   take a turn since the move still says that the pool is short;
-   `restoring` and part of `rebuilding` come from them. Nothing waits for
-   them. The proof is in
-   [mempool-mirror.md](mempool-mirror.md#after-a-reorganisation).
-7. **The next block.** It is written at each turn of the keeper, in the
-   turn step that takes or renews the keeping. A store that takes the
-   keeping anew deletes the last keeper's block first, so that a new
-   keeper's block is never mixed with an old one's. Otherwise it is kept,
-   even when the keeper gives up the keeping (rule 8 of
-   [keeper.md, "The rules"](keeper.md#the-rules)).
-8. **The ballots.** The ballots are what the rules of the keeping count:
-   whether the keeper must step down, and whether a store may take the
-   keeping ([keeper.md](keeper.md#the-rules)).
-   - *Who writes.* Each store writes only its own field, in its turn
-     step, in the same step as its report and the keeping. So a ballot
-     and the keeping it affects are judged at one moment.
-   - *What the field holds.* The time the ballot runs out, one lease
-     after the report on the clock of Redis; then the ballot itself: the
-     next block, the store's vote on it, and the height and work of the
-     store's newest block.
-   - *When it goes.* A ballot that ran out is deleted by the next report
-     of any store. Without that, a store that died would go on voting.
-     The recent blocks (`fleet:recent`) are deleted only when their store
-     has neither a lease nor a ballot.
-   - *Every report is taken*, whatever the store has imported, so every
-     live store is counted.
-   - *How the vote is worked out.* Whether the store's own chain has the
-     next block takes a read of its database, which cannot happen inside
-     a step of Redis. So the store reads it just before the step, for the
-     next block it saw then (`memberTurn` of
-     `Haskoin.Store.Fleet.Member`). If another store changed the next
-     block in between, the step works the vote out from the store's
-     recent blocks instead.
-9. **Requests that wait.** `memberAwaitTip` counts itself in `awaiting`
-   while it waits. It waits in STM for the view of the block, a change of
-   the member's tip, or the store becoming unwell (it then answers 503).
-   The count is let go in a `bracket`, so an interrupted request lets it
-   go too.
-10. **The proofs.** Each time it reads the node's proofs, the keeper
-    deletes the two keys and writes them again, whole, in one fenced
-    decision. A reader sees the old set or the new, never half of each.
+| `fleet:tenure`, `fleet:tenure-ends`: the keeping | the store that takes, renews or gives it up | one decision, `hold`, in the turn step; it reads the ballots and recent blocks in the same step |
+| `keeping`: the keeping as the store sees it | the machine's thread | one `TVar`; a timer of the lease's length lets it go if no turn renews it; a store that stops gives it up (`releaseLease`) |
+| the pool in Redis | the keeper alone, one write at a time | each batch of `Haskoin.Store.Fleet.Pool.Write` is a native transaction of Redis that watches the tenure and the counter of versions (and the tip, for a batch that writes it); the move's own step names the tenure (`fenced`) |
+| `pool:memo`: the folds that readers keep | any request, after its answer | kept only under the last change of its address ([fleet-mempool.md](fleet-mempool.md), "Folds kept for each change") |
+| the version of the pool that a request reads | the request | pinned at its first read, inside the script that reads (`pool.pin`); reads of one request that run at once wait for the first, under one `MVar` |
+| `fleet:says`: the keeper's status for `/health` | the keeper, under its tenure | one fenced decision, `say`, named by the tenure, so the status of a tenure that ran out is not read |
+| `fleet:reorganisations`, `fleet:restored`, `fleet:refilled` | the move of the tip; the keeper, under its tenure | counted in the move's decision; restored by one fenced decision that never lowers them ([mempool-mirror.md](mempool-mirror.md#after-a-reorganisation)) |
+| `fleet:next`: the keeper's next block | the keeper, under its tenure | one fenced decision, `propose`, in the turn step |
+| `fleet:votes`: each store's ballot | each store, its own field | written in its turn step, in the same step as its report and the keeping |
+| `awaiting`: requests that wait for the tip's block | each such request | counted while it waits, let go in a `bracket`, so an interrupted request lets it go too |
+| `fleet:dsproofs`, `fleet:dsproof-tx`: the double-spend proofs (Bitcoin Cash Node) | the keeper alone | both keys replaced in one fenced decision, `prove` ([mempool-mirror.md](mempool-mirror.md#double-spend-proofs)) |
 
 **Two keepers at once cannot write.** A keeper can stall past its lease
-and go on. Its timer is an event of its own thread, so it ends the
-keeping only when that thread runs again, and it may try to write once
-more before. So each write of the keeper names its **tenure**: the
-store's name and a random word drawn when it took the keeping. Each write
-is **fenced**: the decision asks Redis which tenure there is, in the same
-step as its writes (`fenced`), and writes nothing when it is not the one
-it names ([keeper.md, "Words used here"](keeper.md#words-used-here)).
-
-- The old keeper's puts come back `False`, its withdrawals and its status
-  come back refused, and it hears at its next turn that it no longer
-  keeps.
-- A store that takes the keeping again after it lost it draws a new word,
-  so even its own old tenure cannot write.
-- The fence asks only which tenure there is, not the clock. A tenure that
-  ran out, and that no store took yet, still writes. That is harmless,
-  since no other keeper writes meanwhile.
-
-A tenure given up by a store that stops is the same case, sooner: a write
-of its mirror that was still on its way to Redis when its threads stopped
-finds no tenure, or the next keeper's, and writes nothing.
-
-A Redis that lost its keys, or that came back from an older copy, either
-holds no tenure, and the next store to ask takes a new one, or holds an
-old one that no running store names, which writes nothing and runs out.
-
-### The move of the tip and the pool
-
-A move first writes, ahead of the readers, what leaves the pool. Then, in
-the step that moves the tip, it publishes the version at which those
-transactions have left: what its blocks confirmed or made invalid, with
-all that spends from what they made invalid
-([fleet-mempool.md](fleet-mempool.md), "In one step"). So there is no
-moment at which the tip is at a block and the published pool still has
-what the block took out. There is nothing to own between the two either:
-the step is the keeper's, under its tenure, one write at a time with its
-puts and withdrawals. A request reads the pool at the version published
-with its tip, so it never mixes the pool of one block with the chain of
-another.
-
-### A move over a reorganisation
-
-A move of the tip over abandoned blocks is one step like any other. What
-spends from the transactions of those blocks, and is not confirmed by
-the new ones, is written ahead with the rest of what leaves, and
-published with the tip. Nothing else is owned for it.
+and go on, and may try to write once more before its timer ends the
+keeping. Each write names the keeper's tenure, and the decision asks
+Redis which tenure there is in the same step as its writes (`fenced`).
+The old keeper's puts come back `False`, its withdrawals and its status
+come back refused, and it hears at its next turn that it no longer keeps.
+A store that takes the keeping again draws a new random word, so even its
+own old tenure cannot write. The fence asks which tenure there is, not the
+clock: a tenure that ran out and that no store took yet still writes,
+which is harmless, since no other keeper writes meanwhile. A Redis that
+lost its keys holds no tenure, and the next store to ask takes a new one.
 
 ## The web server
 
@@ -958,8 +663,7 @@ it to come back.
 - **The stream of events keeps 10,000 entries.** A listener further
   behind loses what was trimmed, without an error.
 - **Transactions wait after a block**, while the move writes what leaves
-  ahead and then cleans up: about half a second for a block of 4,000 on
-  the bench, most of it the clean-up. A move over a way that the keeper
+  ahead and then cleans up. A move over a way that the keeper
   cannot read, or longer than 50 blocks, empties the pool (see
   [fleet-mempool.md](fleet-mempool.md#when-nobody-can-say-what-the-blocks-did),
   "When nobody can say what the blocks did"), and transactions wait
