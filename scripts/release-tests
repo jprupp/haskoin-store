@@ -42,8 +42,7 @@ their own, 4 processors and 4 GB):
                    the store at -O2)
     --max-jobs N   for pod-user and pod-system, the packages that Nix
                    builds at once in the machine (default 2, as the
-                   installer; 1 in 8 GB, where both nodes at once ran out
-                   of memory)
+                   installer; 1 for a machine with little memory)
 
 The tests of the pod packages build them (pod-package-prepare), and need
 Podman too. At a release, the hooks give them the release's own packages
@@ -101,7 +100,7 @@ from nix_services_vm import NixServicesVm  # noqa: E402
 class Test:
     name: str
     # run: a test of all; measure: a benchmark, run alone and read by a
-    # person; pending: its place, for a test still being written
+    # person
     kind: str
     takes: str
     proves: str
@@ -109,8 +108,8 @@ class Test:
 
 TESTS = [
     Test("pins", "run", "15 s",
-         "flake.nix and flake.lock pin the same libraries, Hackage versions and nodes as stack.yaml and "
-         "the tests' images (scripts/check-nix-pins)"),
+         "flake.nix and flake.lock pin the same libraries, Hackage versions and test programs (podman-test, "
+         "nodes, Valkey) as stack.yaml and the tests expect (scripts/check-nix-pins)"),
     Test("mirror-model", "run", "5 min",
          "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "
          "(scripts/check-mirror.sh longer; needs ghc-9.12.4)"),
@@ -149,9 +148,6 @@ TESTS = [
          "containers/pod/setup on a release that no package is built for (Fedora 44): the direct way, "
          "containers/pod/install --system with Nix in a container, /health 200, then uninstalled with "
          "nothing left"),
-    Test("static", "pending", "-",
-         "the static binary of the store (nix/static.nix, nix/build-static): its proof goes here "
-         "once it is written"),
     Test("pod-user fedora", "run", "50 min",
          "the Podman pod for one user, in a fresh machine with the distribution's Podman: "
          "scripts/pod-test, its image built by Nix from an empty store, both regtest pods used, "
@@ -398,12 +394,6 @@ def cmd_bench_import(args):
                           cwd=REPO).returncode
 
 
-def cmd_not_run(args):
-    t = next(t for t in TESTS if t.name == args.command)
-    print(f"{t.name} is {t.kind}, and not run: {t.proves}.")
-    return 2
-
-
 def cmd_all(args):
     if args.list:
         print("\n".join(ALL))
@@ -511,9 +501,6 @@ def make_parser():
         q = sub.add_parser(name, help="a measure; arguments after it go to the benchmark")
         q.add_argument("rest", nargs=argparse.REMAINDER)
         q.set_defaults(fn=fn)
-    for t in TESTS:
-        if t.kind == "pending":
-            sub.add_parser(t.name, help=f"{t.kind}: not run").set_defaults(fn=cmd_not_run)
     return p
 
 
