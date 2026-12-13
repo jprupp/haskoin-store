@@ -533,7 +533,7 @@ is](../README.md#where-the-data-is)). The uninstaller also kills what that user 
 ### Store 2
 
 The installers stop when they find a Store 2 on the machine (it has to be removed by hand):
-[installing.md](installing.md#an-installation-already-there).
+[installing.md](installing.md#troubleshooting).
 
 ## Which Redis: the user's or the machine's
 
