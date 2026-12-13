@@ -19,10 +19,7 @@
 -- "Haskoin.Store.Fleet.Pool.Write", in native transactions of Redis, and
 -- laid out as "Haskoin.Store.Fleet.Pool.Layout" says. A move of the tip
 -- publishes what the keeper wrote ahead for it, in the step that moves
--- the tip, and empties the pool when the way is not known. Until 3.0.0
--- every put, withdrawal and move was a decision here, which kept a sum
--- for each address and each category and the lists of every cached key
--- up to date, thirty writes or more for each transaction.
+-- the tip, and empties the pool when the way is not known.
 --
 -- = Why decisions
 --
@@ -52,7 +49,6 @@ module Haskoin.Store.Fleet.Pool.Decide
     How (..),
     Written (..),
     advance,
-    keeperBlock,
   )
 where
 

@@ -57,12 +57,9 @@ module Haskoin.Store.Fleet.Atomic.Keys
   ( -- * Keys
     Kind (..),
     K,
-    Family,
     named,
-    under,
     Area,
     inArea,
-    inAreaFamily,
     keyName,
 
     -- * Decisions
@@ -95,15 +92,9 @@ module Haskoin.Store.Fleet.Atomic.Keys
     -- * A hash of numbers
     hgetNumber,
     hsetNumber,
-    hincrBy,
     hfieldsAbove,
     hcountFields,
     hdelCount,
-
-    -- * A set
-    smembers,
-    sadd,
-    srem,
 
     -- * A sorted set
     zcard,
@@ -144,8 +135,6 @@ data Kind
     Hash
   | -- | fields with whole numbers, which can be added to
     Counts
-  | -- | members
-    Group
   | -- | members with scores
     Sorted
   | -- | entries, oldest first
@@ -154,10 +143,6 @@ data Kind
 -- | A key that holds something of one kind, and its area, if it has one.
 data K (kind :: Kind) = K !ByteString !(Maybe Area)
   deriving (Eq, Show)
-
--- | The start of the keys of one kind that there are for each of
--- something: for each address, each transaction, each entry.
-data Family (kind :: Kind) = Family !ByteString !(Maybe Area)
 
 -- | A key by its name. Its kind is that of the place that it is put in:
 -- the field of a record of keys.
@@ -168,15 +153,6 @@ named k = K k Nothing
 -- Its kind is that of the place that it is put in, as for 'named'.
 inArea :: Area -> ByteString -> K kind
 inArea a rest = K (areaPrefix a <> rest) (Just a)
-
--- | A family of keys of an area, by what follows the start of the area in
--- what they all start with.
-inAreaFamily :: Area -> ByteString -> Family kind
-inAreaFamily a rest = Family (areaPrefix a <> rest) (Just a)
-
--- | The key of a family for one thing.
-under :: Family kind -> ByteString -> K kind
-under (Family p a) x = K (p <> x) a
 
 -- | The name of a key. The checker of the keeping reads the state of the
 -- model of Redis by it (@Haskoin.Store.Fleet.KeepingSpec@).
@@ -258,10 +234,6 @@ hgetNumber (K k _) f = (>>= whole) <$> A.hget k f
 hsetNumber :: (Monad m) => K 'Counts -> ByteString -> Integer -> Atomic m ()
 hsetNumber key@(K k _) f n = putTo key (HSet k f (num n))
 
--- | @HINCRBY@.
-hincrBy :: (Monad m) => K 'Counts -> ByteString -> Integer -> Atomic m ()
-hincrBy key@(K k _) f n = putTo key (HIncrBy k f n)
-
 -- | The fields whose number is above a bound: for a decision that needs
 -- to know which leases still run and not when each runs out, so that a
 -- lease that is renewed meanwhile changes nothing for it.
@@ -275,18 +247,6 @@ hcountFields (K k _) = A.hkeys k
 -- | @HDEL@ of a field of a hash of numbers.
 hdelCount :: (Monad m) => K 'Counts -> ByteString -> Atomic m ()
 hdelCount key@(K k _) f = putTo key (HDel k f)
-
--- | @SMEMBERS@.
-smembers :: (Monad m) => K 'Group -> Atomic m (Set ByteString)
-smembers (K k _) = A.smembers k
-
--- | @SADD@.
-sadd :: (Monad m) => K 'Group -> ByteString -> Atomic m ()
-sadd key@(K k _) x = putTo key (SAdd k x)
-
--- | @SREM@.
-srem :: (Monad m) => K 'Group -> ByteString -> Atomic m ()
-srem key@(K k _) x = putTo key (SRem k x)
 
 -- | @ZCARD@.
 zcard :: (Monad m) => K 'Sorted -> Atomic m Integer

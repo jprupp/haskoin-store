@@ -63,7 +63,6 @@ module Haskoin.Store.Settled.Kernel.Sort
     -- * Sorting
     sortRecords,
     sortBuffer,
-    spareSize,
   )
 where
 

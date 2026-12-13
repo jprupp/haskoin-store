@@ -66,7 +66,6 @@ module Haskoin.Store.Settled.Build.Machine
     budgetOf,
     raiseOpenFiles,
     openFilesLimit,
-    filesOpen,
     roomForFolder,
     filesShort,
     giveBackFreeMemory,

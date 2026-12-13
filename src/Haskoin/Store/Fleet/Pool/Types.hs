@@ -143,10 +143,7 @@ data PoolTx = PoolTx
 -- outputs leaves, with all that spends from it. So the pool never shows a
 -- transaction that spends an output that neither the chain at the tip nor
 -- the pool has. What the node takes back of those blocks, the mirror's
--- next reading puts back ("Haskoin.Store.Mirror"). Emptying the pool
--- instead, as it was done before, held every request of the fleet back
--- until the keeper had filled it again: 13 seconds for a pool of 100,000
--- transactions.
+-- next reading puts back ("Haskoin.Store.Mirror").
 data PoolChange = PoolChange
   { -- | transactions that the new blocks confirm
     confirmed :: ![ByteString],

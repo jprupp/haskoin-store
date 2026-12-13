@@ -1036,6 +1036,11 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   generates it.
 - **Liquid Haskell** and the `proofs/` folder: what it proved is held by
   types or by property tests ([docs/coverage.md](docs/coverage.md)).
+- **Unused exports of the fleet and the settled build:** `hincrBy`, `sadd`,
+  `srem`, `smembers`, `inAreaFamily`, `under`, `Family` and the key kind
+  `Group` of `Haskoin.Store.Fleet.Atomic.Keys`; `keeperTarget`,
+  `poolRecords`, `keeperBlock`, `filesOpen`, `tasksApart`,
+  `smallestBuffer`, `largestBuffer` and `spareSize`.
 
 ### Fixed
 

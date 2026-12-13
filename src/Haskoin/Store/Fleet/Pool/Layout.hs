@@ -19,12 +19,7 @@
 -- its record, written once, and one short line for each address and each
 -- category of tokens that the transaction touches: a /posting/, which says
 -- what the transaction does there. A balance is the fold of the postings
--- of an address ('summarise'), worked out when it is asked. Until 3.0.0
--- the pool kept a sum for each address and each category, and the lists
--- of every cached extended key, up to date at each change: a transaction
--- cost thirty writes or more, the keeper's import of a mempool of a
--- hundred thousand took seconds, and every change of the pool rewrote the
--- entries of the keys that it touched.
+-- of an address ('summarise'), worked out when it is asked.
 --
 -- = Versions, and nothing overwritten between two blocks
 --

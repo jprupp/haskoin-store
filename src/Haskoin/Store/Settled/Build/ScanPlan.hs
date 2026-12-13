@@ -104,9 +104,6 @@ module Haskoin.Store.Settled.Build.ScanPlan
     planMemory,
     bucketFiles,
     margin,
-    tasksApart,
-    smallestBuffer,
-    largestBuffer,
 
     -- * The ranges of heights
     heightRanges,

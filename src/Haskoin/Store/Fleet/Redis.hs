@@ -423,11 +423,9 @@ pinArgs tip = \case
 -- ('pinned').
 --
 -- A request reads every part of the pool at the one version, so its
--- answer is of one chain and one pool. Until 3.0.0 each read checked only
--- that the tip was the same block, and the keeper's writes between two
--- reads of one request made answers that were of no moment: a balance and
--- a list of transactions that did not agree, an output listed with the
--- transaction that spends it.
+-- answer is of one chain and one pool: a balance and a list of
+-- transactions agree, and an output is never listed with the transaction
+-- that spends it.
 poolRead :: Connection -> FleetKeys -> Int -> Pin -> ByteString -> [ByteString] -> IO [ByteString]
 poolRead conn keys tsize p what args =
   pinned p $ \state -> run conn (evalScript readScript [] (what : keys.prefix : num tsize : state <> args))
@@ -564,11 +562,7 @@ fleetEventsEnd conn keys =
 -- (@net.ipv4.tcp_keepalive_time@ and the two after it, which the operator
 -- sets): the store states no time of its own. A Redis that is stopped
 -- (@SIGSTOP@) is alive to its kernel, which answers the probes; the read
--- waits until it runs again, as any client of it would. Measured on
--- 2026-12-05 in a network namespace of its own: a server killed with
--- @SIGKILL@ ended a read within 0.2 s, by a Unix socket or by TCP; every
--- packet dropped ended it in 3 s with probes after 1 s, 1 s apart, two of
--- them, set on the socket; a server stopped left it waiting.
+-- waits until it runs again, as any client of it would.
 fleetEventsAfter :: Connection -> FleetKeys -> ByteString -> Integer -> IO [(ByteString, FleetEvent)]
 fleetEventsAfter conn keys from wait =
   run conn (R.sendRequest ["XREAD", "BLOCK", num wait, "STREAMS", keys.prefix <> "fleet:events", from]) >>= \case

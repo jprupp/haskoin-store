@@ -60,7 +60,6 @@ module Haskoin.Store.Fleet.Member
     noteBest,
     memberKeeping,
     memberShortfall,
-    keeperTarget,
     memberAwaiting,
     setHealthy,
     memberTick,
@@ -76,7 +75,6 @@ module Haskoin.Store.Fleet.Member
     answeringWith,
     TipMoved (..),
     redisPool,
-    poolRecords,
 
     -- * Extended public keys
     CacheMetrics (..),
