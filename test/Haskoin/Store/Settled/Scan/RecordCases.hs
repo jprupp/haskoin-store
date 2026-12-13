@@ -207,7 +207,7 @@ recordsAgainstTheNode scan = do
                     addressCount = 0
                   },
               txPlaces = VS.fromList [TxPlace 81 0],
-              -- The id is 4a5e1e4b...4b1e5e4a as the node prints it,
+              -- The id is 4a5e1e4b...a33b as the node prints it,
               -- which is the reverse of its bytes
               txIds = VS.fromList ["3ba3edfd7a7b12b2"],
               txs = VS.fromList [TxRow "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b" 0 0],

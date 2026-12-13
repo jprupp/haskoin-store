@@ -209,7 +209,7 @@ oneBlockSpec = describe "a chain of one block" $
           `shouldBe` (0, 1, 1, 1)
         (VU.toList done.marker.spendCounts, VU.toList done.marker.txCounts) `shouldBe` ([0], [1])
         recordsOf (txsFile folders) `shouldReturn` [TxPlace 81 0]
-        -- The id is 4a5e1e4b...4b1e5e4a as the node prints it, which is
+        -- The id is 4a5e1e4b...a33b as the node prints it, which is
         -- the reverse of its bytes
         BS.readFile (txIdsFile folders) `shouldReturn` hex "3ba3edfd7a7b12b2"
 
@@ -218,7 +218,7 @@ failureSpec :: Spec
 failureSpec = describe "a failed block" $ do
   it "stops the build with block 121, whose input has a byte changed, and its refusal" $
     withFolderOf regtestFiles $ \copy -> do
-      -- The byte of the test of scanChain: byte 33,208 of blk00000.dat,
+      -- Byte 33,208 of blk00000.dat, in the first outpoint of tx 1 of block 121: byte 33,208 of blk00000.dat,
       -- in the first outpoint of tx 1 of block 121
       changeByte (copy </> "blk00000.dat") 33208
       withFolderOf [] $ \out -> do

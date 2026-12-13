@@ -3,8 +3,7 @@
 
 -- | The table of block records and the groups of its rows
 -- ("Haskoin.Store.NodeFiles.BlockTable"), on the block files of the
--- regtest node and on a few made-up records. Ported from the spec of
--- haskoin-indexer.
+-- regtest node and on a few made-up records.
 module Haskoin.Store.NodeFiles.BlockTableSpec (spec) where
 
 import Control.Exception (evaluate)

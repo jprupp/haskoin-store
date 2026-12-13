@@ -1,7 +1,7 @@
 {-# LANGUAGE ImportQualifiedPost #-}
 
 -- | The index of hashes ("Haskoin.Store.NodeFiles.HashIndex") on a few
--- made-up hashes. Ported from the spec of haskoin-indexer.
+-- made-up hashes.
 module Haskoin.Store.NodeFiles.HashIndexSpec (spec) where
 
 import Control.Exception (evaluate)

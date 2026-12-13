@@ -7,8 +7,7 @@
 -- | The map of the chain ("Haskoin.Store.NodeFiles.ChainMap") on the
 -- files of a regtest node of Bitcoin Core 32.1 (@test\/data\/regtest@, see its
 -- README), against the chain that the node gives in @chain.json@, the
--- blocks it left in @stale.json@, and the places of @files.json@. Ported
--- from the spec of haskoin-indexer.
+-- blocks it left in @stale.json@, and the places of @files.json@.
 module Haskoin.Store.NodeFiles.ChainMapSpec
   ( spec,
 
@@ -354,9 +353,8 @@ checksumSpec = describe "pairByChecksum" $ do
   it "pairs 100,000 made-up blocks with a coinbase only, and 3 rivals never connected, within a minute" $ do
     let (blocks, records) = madeUpFile 100000 [25000, 50000, 75000]
     tree <- either (fail . show) pure (linkBlocks btcRegTest (blockTable blocks))
-    -- A step that grows with the square of the count of blocks took two
-    -- minutes in haskoin-indexer, with optimisation. The right one takes
-    -- seconds.
+    -- A step that grows with the square of the count of blocks would not
+    -- finish in a minute.
     found <- timeout 60000000 (evaluate (force (pairByChecksum (blocksOfFile tree 0) records)))
     case found of
       Nothing -> expectationFailure "over a minute"

@@ -123,8 +123,7 @@ spec = describe "readers of the views of the database" $ do
     (spare, held v3) `shouldBe` (Just 11, [1])
     -- its reader leaves, and the view stays
     fst (leave 1 v3) `shouldBe` Nothing
-  -- before the count was a machine of its own, a reader that left
-  -- without entering counted minus one
+  -- a reader that leaves without entering counts zero, never minus one
   it "never counts fewer than no reader" $ do
     let (_, v0) = took 1 10 (Map.empty :: Small)
         (free, v1) = leave 1 v0
@@ -140,8 +139,7 @@ spec = describe "readers of the views of the database" $ do
       let r = foldl' run start ([Take 0, Enter 0, Enter 0, Keep []] <> map Leave order)
       (r.released, concatMap sound [r]) `shouldBe` ([0], [])
 
-  -- What Liquid Haskell once proved of one view, as properties of the
-  -- functions that the store calls, on a map of one view
+  -- Properties of one view, on a map of one view
   describe "one view" $ do
     it "is released when let go only if nobody reads it, and keeps its count otherwise" $
       forM_ views $ \v -> case letGo (const False) (Map.singleton (0 :: Int) v) of

@@ -420,10 +420,6 @@ reopen dir = do
 
 -- | The time that the check of 2,124 blocks of a coinbase alone may take,
 -- 1,024 of them after about 4,000 records of their undo file: 6 seconds.
--- The check that tried those records for each block took 33 seconds on
--- the release build of the tests; finding a record by the checksum of the
--- one recorded takes 0.37 seconds there, and 1.2 on the development
--- build.
 checkLimit :: Int
 checkLimit = 6 * 1000 * 1000
 

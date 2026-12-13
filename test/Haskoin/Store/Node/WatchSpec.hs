@@ -706,7 +706,6 @@ replacedSpec = describe "a folder reindexed or replaced" $ do
         Left (IndexUnreadable _ _) -> pure ()
         other -> expectationFailure ("no index was taken: " <> either describeWatchFailure (const "") other)
 
--- | The hex of a block hash, as the regtest data has it.
 -- | A first block file whose first record is a genesis block of each size
 -- class, alone or followed by a block, masked or not. Every network has a
 -- genesis block of its own size: 285 bytes on mainnet and regtest, 261 on
@@ -781,6 +780,7 @@ withFirstFile masked genesis bytes action =
     folder <- either (fail . describeWatchFailure) pure =<< openWatchFolder net dir (dir </> "index")
     action folder
 
+-- | The hex of a block hash, as the regtest data has it.
 hex :: BlockHash -> Text
 hex = blockHashToHex
 

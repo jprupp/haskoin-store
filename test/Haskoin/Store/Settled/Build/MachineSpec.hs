@@ -85,8 +85,7 @@ spec = do
     -- runs only the item 'childItem' when the variable is set. In the
     -- suite, a new thread takes whichever arena of malloc glibc gives it,
     -- often one that other threads used, and malloc_trim does not shrink
-    -- the free end of an arena other than the main one: the test failed
-    -- so on the owner's server. The child has one arena, the main one, as
+    -- the free end of an arena other than the main one. The child has one arena, the main one, as
     -- the program of the bootstrap had (glibc's tunable here), and only a
     -- bootstrap calls giveBackFreeMemory.
     childVariable = "HASKOIN_STORE_GIVE_BACK_CHILD"
@@ -117,11 +116,7 @@ spec = do
       held <- residentBytes
       mapM_ free kept
       -- 16 blocks of 1 MiB are 16 MiB, of which 15.9 MiB of whole pages.
-      -- At least 12 MiB, since the process moves meanwhile. With the
-      -- arenas of glibc for many threads, the same steps in the same heap
-      -- gave back between nothing and 1 MiB: malloc_trim does not shrink
-      -- the free end of an arena other than the main one. The suite saw
-      -- 8 KiB on the owner's server.
+      -- At least 12 MiB, since the process moves meanwhile.
       -- both readings, so that a failure says which one moved
       (holding, held, holding - held >= 12 * 1024 * 1024) `shouldSatisfy` (\(_, _, enough) -> enough)
     -- A heap as a bootstrap has it in its course: 128 MiB live, and 64

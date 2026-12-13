@@ -338,12 +338,12 @@ ordered ranges = planWith 1 ranges 4096 `scannedBy` 1
           bufferBytes = plan.bufferBytes
         }
 
--- | Step 2 with a plan into a new folder, a change of its files, then
--- step 3: what step 3 gives.
 -- | A refusal of a spend: the failure that the build stops with.
 refused :: SpendRecord -> SpendRefusal -> Maybe TxPosition -> Maybe TxPosition -> Either SpendersFailure ()
 refused record why spender first = Left (SpendRefused (RefusedSpend record why spender first))
 
+-- | Step 2 with a plan into a new folder, a change of its files, then
+-- step 3: what step 3 gives.
 afterChange :: Plan -> (ScanFolders -> IO ()) -> IO (Either SpendersFailure ())
 afterChange plan change =
   withFolderOf [] $ \out -> do

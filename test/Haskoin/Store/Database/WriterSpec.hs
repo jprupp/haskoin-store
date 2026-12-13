@@ -190,7 +190,7 @@ spec = describe "a batch of writes" $ do
         report <- snd <$> runWriterReport btcRegTest large quiet (\w -> mapM_ ($ w) changes)
         report.operations `shouldBe` 12202
         -- a few at a time, a batch is not packed: each operation is handed
-        -- to RocksDB by itself, as all of them were before
+        -- to RocksDB by itself
         forM_ (pieces 40 changes) $ \some -> batch small (\w -> mapM_ ($ w) some)
         forM_ (zip (columnFamilies large.db) (columnFamilies small.db)) $ \(a, b) -> do
           written <- dump large a

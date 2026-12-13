@@ -533,7 +533,7 @@ spender first = txWith ("01" <> spendingInput first) ("01" <> payment) "00000000
 handBlock :: ByteString
 handBlock = block [plainTx "00000000", spender "11"]
 
--- | A spent output of the undo data, 25 bytes: height 3, 50 coins, and
+-- | A spent output of the undo data, 24 bytes: height 3, 50 coins, and
 -- the key hash aa...aa. The height is doubled: 06. A byte follows that
 -- means nothing. 50 coins are 5 and nine zeros, which Bitcoin Core
 -- compresses as 1 + 4 × 10 + 9 = 50, 32 in hex.

@@ -1,6 +1,5 @@
 -- | What it costs the watch of a node's files ("Haskoin.Store.Node.Watch")
--- to follow a chain: tests of time, in the manner of the working notes of
--- the repository, and of what the watch holds.
+-- to follow a chain: tests of time, and of what the watch holds.
 --
 -- The node is made up: a folder of block files written as a node writes
 -- them ("Haskoin.Store.Integration.BlockWriter"), of blocks with only
@@ -13,12 +12,8 @@
 -- costs the same whatever the blocks before it since the last flush, so
 -- the whole costs time linear in their count. A watch that walked again
 -- every record since the last flush at each update, and read again every
--- block that it had given, would not follow the 3,000 blocks here in ten
--- minutes on the build of @haskell-dev@; this one takes 1.2 s, on that
--- build and on the release build alike, since its time is that of the
--- reads of the files. The limit, 15 s, is more than forty times below the
--- one and more than ten times above the other, five times on a builder
--- twice as slow.
+-- block that it had given, would not follow the 3,000 blocks here within
+-- the limit of 15 s.
 --
 -- __From the first file not left for good.__ A watch started from a file
 -- walks and holds the records of the files from it only, however many

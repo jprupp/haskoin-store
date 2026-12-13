@@ -104,7 +104,7 @@ spec = do
   do
     -- A scenario runs on Bitcoin Core alone, unless the mirror takes
     -- another path on Bitcoin Cash Node for it ("Haskoin.Store.Mirror",
-    -- 'Haskoin.Store.Mirror.Chain'). The other paths of that node, its
+    -- t'Haskoin.Store.Mirror.Chain'). The other paths of that node, its
     -- announcements of a block's transactions, are those of
     -- "Haskoin.Store.MempoolSpec" on that node. A store that takes the
     -- node's mempool into an empty pool, and has what a block taken back

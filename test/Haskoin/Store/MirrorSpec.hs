@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- The checks of "Haskoin.Store.Mirror" against @docs\/mempool-mirror.md@,
--- of three kinds, and what each is worth:
+-- of four kinds, and what each is worth:
 --
 -- * __every order of events of a small world__
 --   ("Haskoin.Store.Mirror.Model"), on both nodes: nothing is sampled, so
