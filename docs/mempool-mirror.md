@@ -392,7 +392,7 @@ and M3 hold in every order of events of the model's worlds of a block taken back
 the move keeps.
 
 **What `/health` says meanwhile.** The pool lacks what the move took out until that reading is taken in, and
-every store says so: `restoring` of the check `mempool` ([README.md](../README.md#health)). The move counts
+every store says so: `restoring` of the check `mempool` ([README.md](monitoring.md#health)). The move counts
 itself in Redis (`fleet:reorganisations`), in the decision that takes the transactions out. Before the keeper
 asks its node for a whole reading, it notes that count. When the machine takes that reading in and is in sync,
 the keeper writes the count it noted as restored (`fleet:restored`, under its tenure, never lowered), before it
@@ -566,7 +566,7 @@ through the reading that the move owes, with the time that the node gave it. The
 
 The keeper writes how its mirror stands to Redis (`fleet:says`, `KeeperStatus` of
 `Haskoin.Store.Fleet.Pool.Types`) under its tenure, each time it changes, and every store shows it in the check
-`mempool` of `/health`. The fields and what they mean are in [README.md](../README.md#health). The check never
+`mempool` of `/health`. The fields and what they mean are in [README.md](monitoring.md#health). The check never
 fails: a pool that is not in sync leaves the store healthy, as its blocks are what it answers from.
 
 ### The time of the pool after a block
