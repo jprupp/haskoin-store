@@ -42,6 +42,7 @@ import Haskoin.Store
     WebLimits (..),
     defaultClocks,
     laggingBlocks,
+    readBlockLimit,
     runWebSocket,
     withStore,
   )
@@ -241,7 +242,7 @@ defConfig = do
       xpubGap <-
         env "XPUB_GAP" d.xpubGap readMaybe
       blockTimeout <-
-        env "BLOCK_TIMEOUT" d.blockTimeout (fmap Just . readMaybe)
+        env "BLOCK_TIMEOUT" d.blockTimeout (either (const Nothing) Just . readBlockLimit)
       txTimeout <-
         env "TX_TIMEOUT" d.txTimeout readMaybe
       -- the limit on long requests moves between two a core
@@ -339,7 +340,7 @@ config c = do
           <> showDefault
           <> value c.webLimits.xpubGap
     blockTimeout <-
-      fmap (maybe c.webLimits.blockTimeout Just) . optional . option auto $
+      option (eitherReader readBlockLimit) $
         metavar "SECONDS"
           <> long "block-timeout"
           <> helpEnv
@@ -347,9 +348,11 @@ config c = do
             ( unwords
                 [ "Seconds since the best block past which the check blocks of /health fails, as given;",
                   "without it, the limit follows the chain: 4 hours on Bitcoin, 8 hours on Bitcoin Cash,",
-                  "90 minutes on Bitcoin Cash once it has switched to one-minute blocks"
+                  "90 minutes on Bitcoin Cash once it has switched to one-minute blocks, and none on regtest;",
+                  "-1 means no limit on any network"
                 ]
             )
+          <> value c.webLimits.blockTimeout
     txTimeout <-
       option auto $
         metavar "SECONDS"

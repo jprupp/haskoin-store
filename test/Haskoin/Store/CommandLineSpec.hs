@@ -70,7 +70,8 @@ spec = do
           [ "--block-timeout SECONDS",
             "[env: BLOCK_TIMEOUT]",
             "without it, the limit follows the chain",
-            "4 hours on Bitcoin, 8 hours on Bitcoin Cash, 90 minutes on Bitcoin Cash once it has switched"
+            "4 hours on Bitcoin, 8 hours on Bitcoin Cash, 90 minutes on Bitcoin Cash once it has switched",
+            "-1 means no limit on any network"
           ]
     it "is a number of seconds, as an option and as a variable, and is refused otherwise" $
       withProgram $ \run -> do
@@ -80,8 +81,22 @@ spec = do
         code' `shouldBe` ExitSuccess
         (bad, _, err) <- run [] ["--block-timeout", "soon", "--version"]
         bad `shouldBe` ExitFailure 1
-        err `shouldSatisfy` ("option --block-timeout: cannot parse value `soon'" `isInfixOf`)
+        err `shouldSatisfy` ("option --block-timeout: cannot read a block timeout from \"soon\"" `isInfixOf`)
         (bad', _, err') <- run [("BLOCK_TIMEOUT", "soon")] ["--version"]
+        bad' `shouldBe` ExitFailure 1
+        err' `shouldSatisfy` ("The environment variable BLOCK_TIMEOUT cannot be read" `isInfixOf`)
+    it "is -1 for no limit, as an option and as a variable, and any other negative is refused" $
+      withProgram $ \run -> do
+        (code, _, _) <- run [] ["--block-timeout", "-1", "--version"]
+        code `shouldBe` ExitSuccess
+        (code', _, _) <- run [] ["--block-timeout=-1", "--version"]
+        code' `shouldBe` ExitSuccess
+        (code'', _, _) <- run [("BLOCK_TIMEOUT", "-1")] ["--version"]
+        code'' `shouldBe` ExitSuccess
+        (bad, _, err) <- run [] ["--block-timeout", "-2", "--version"]
+        bad `shouldBe` ExitFailure 1
+        err `shouldSatisfy` ("other negative numbers are refused" `isInfixOf`)
+        (bad', _, err') <- run [("BLOCK_TIMEOUT", "-2")] ["--version"]
         bad' `shouldBe` ExitFailure 1
         err' `shouldSatisfy` ("The environment variable BLOCK_TIMEOUT cannot be read" `isInfixOf`)
 

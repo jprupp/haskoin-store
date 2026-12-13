@@ -210,7 +210,10 @@ gatherHealth cfg feeds priced = do
             blocks = maybe own.height (max own.height) walked,
             maxLag = fromIntegral cfg.maxLaggingBlocks,
             age = ageSince now since,
-            maxAge = fromIntegral (blockTimeoutAt cfg.limits cfg.store.net switched own.height)
+            -- TODO(s3d-pin): "no limit" is Nothing in the new BlocksHealth.maxAge
+            -- (Maybe Int64, -1 on the wire); until the pin of haskoin-core
+            -- moves, a limit that no age reaches stands for it
+            maxAge = maybe maxBound fromIntegral (blockTimeoutAt cfg.limits cfg.store.net switched own.height)
           }
       mempool =
         MempoolHealth

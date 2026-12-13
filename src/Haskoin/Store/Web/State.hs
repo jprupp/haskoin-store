@@ -20,6 +20,8 @@
 -- "Haskoin.Store.Web".
 module Haskoin.Store.Web.State
   ( WebLimits (..),
+    BlockLimit (..),
+    readBlockLimit,
     blockTimeoutAt,
     blockTimeoutBy,
     WebState (..),
@@ -48,6 +50,8 @@ module Haskoin.Store.Web.State
     bestBlock,
     validateLimit,
     saturate,
+    blocksAtHeight,
+    maxFormBytes,
   )
 where
 
@@ -55,6 +59,7 @@ import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.STM (TVar)
 import Control.Exception (throwIO)
 import Control.Monad (filterM, forM_, when)
+import Data.Bits (toIntegralSized)
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as Builder
@@ -88,6 +93,7 @@ import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Log (Logger (..))
+import Haskoin.Store.NodeHealth (isRegtest)
 import Haskoin.Store.Web.Admission (Admission)
 import Haskoin.Store.Web.Paging (pageLimit, pageOffset)
 import Haskoin.Store.Web.Pieces (pieced)
@@ -108,6 +114,7 @@ import Network.HTTP.Types
 import Network.Wreq.Session as Wreq (Session)
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
+import Text.Read (readMaybe)
 import Warpy (Encoded (..))
 
 -- | Limits of the API.
@@ -140,10 +147,9 @@ data WebLimits = WebLimits
     -- unhealthy
     txTimeout :: !Word64,
     -- | seconds without a new block before the store is reported
-    -- unhealthy, when the operator gave one (@--block-timeout@), used as
-    -- it is; 'Nothing' for the limit of the chain, which 'blockTimeoutBy'
-    -- works out from the network and its block interval
-    blockTimeout :: !(Maybe Word64),
+    -- unhealthy (@--block-timeout@): the limit of the chain, none, or a
+    -- number of seconds ('BlockLimit')
+    blockTimeout :: !BlockLimit,
     -- | most long requests answered at once: the ceiling of the limit
     -- that adapts to how busy the cores are
     -- ("Haskoin.Store.Web.Admission"); 0 is no admission control at all.
@@ -152,6 +158,29 @@ data WebLimits = WebLimits
     maxRequests :: !Word32
   }
   deriving (Eq, Show)
+
+-- | The limit of the age of the best block, as the operator gave it.
+data BlockLimit
+  = -- | none given: the limit of the chain, which 'blockTimeoutBy' works out
+    -- from the network and its block interval; no limit on regtest
+    ChainLimit
+  | -- | no limit, whatever the network (@-1@)
+    NoLimit
+  | -- | most seconds, as given, whatever the chain
+    LimitSeconds !Word64
+  deriving (Eq, Show)
+
+-- | Read @--block-timeout@ and @BLOCK_TIMEOUT@: a number of seconds, or
+-- @-1@ for no limit. Any other negative number is refused, and so is any
+-- text that is no whole number.
+readBlockLimit :: String -> Either String BlockLimit
+readBlockLimit text = case readMaybe text :: Maybe Integer of
+  Just (-1) -> Right NoLimit
+  Just n
+    | n < 0 -> Left "a block timeout is a number of seconds, or -1 for no limit: other negative numbers are refused"
+    | n > toInteger (maxBound :: Word64) -> Left "the block timeout is too large"
+    | otherwise -> Right (LimitSeconds (fromInteger n))
+  Nothing -> Left ("cannot read a block timeout from " <> show text <> ": give seconds, or -1 for no limit")
 
 -- | The most items in a list, 200,000, a page of @\/mempool@ included.
 maxListItems :: Word32
@@ -191,7 +220,7 @@ instance Default WebLimits where
         defItemCount = defaultListItems,
         xpubGap = 32,
         txTimeout = 3600 `div` 2,
-        blockTimeout = Nothing,
+        blockTimeout = ChainLimit,
         maxRequests = 0
       }
 
@@ -227,16 +256,21 @@ blockTimeoutBy chain interval = case (chain, interval) of
   (BitcoinCash, 60) -> 90 * 60
   (_, i) -> 4 * 3600 * fromIntegral i `div` 600
 
--- | The limit of the check @blocks@ in force on a network: the operator's
--- (@blockTimeout@ of t'WebLimits') as it is if there is one, else that of
+-- | The limit of the check @blocks@ in force on a network, 'Nothing' for
+-- none: the operator's (@blockTimeout@ of t'WebLimits') as it is if there
+-- is one, else none on regtest, else that of
 -- 'blockTimeoutBy' for the interval of the block that is waited for. Given
 -- the height at which the chain switched to one-minute blocks, if it has
 -- ('Haskoin.Network.fasterBlocksHeight'), and the height of the best
 -- block: the block waited for is the next one, as in
 -- 'Haskoin.Store.Common.nextSubsidy'.
-blockTimeoutAt :: WebLimits -> Network -> Maybe H.BlockHeight -> H.BlockHeight -> Word64
-blockTimeoutAt limits net switched best =
-  fromMaybe (blockTimeoutBy net.chain (blockInterval switched (best + 1))) limits.blockTimeout
+blockTimeoutAt :: WebLimits -> Network -> Maybe H.BlockHeight -> H.BlockHeight -> Maybe Word64
+blockTimeoutAt limits net switched best = case limits.blockTimeout of
+  NoLimit -> Nothing
+  LimitSeconds n -> Just n
+  ChainLimit
+    | isRegtest net -> Nothing
+    | otherwise -> Just (blockTimeoutBy net.chain (blockInterval switched (best + 1)))
 
 -- | What every handler has besides the state that it answers from: the
 -- settings of the server, its metrics, the prices, the events, and the
@@ -727,6 +761,20 @@ validateLimit wl full limitM = pageLimit most wl.defItemCount ((.get) <$> limitM
     most
       | full = wl.maxFullItemCount
       | otherwise = wl.maxItemCount
+
+-- | The blocks at a height. A height that a 'BlockHeight' cannot hold has
+-- no block, as any height above the tip: a plain 'fromIntegral' would
+-- keep the low bits, and answer for block 0 at @4294967296@.
+blocksAtHeight :: StoreRead -> Natural -> IO [BlockHash]
+blocksAtHeight q h = maybe (return []) q.getBlocksAtHeight (toIntegralSized h)
+
+-- | The most bytes of a POST form: two lists of the most items that a
+-- request may name ('maxFullItemCount'), at 128 bytes an item (the longest
+-- is an extended key of 111 characters with a name repeated before it,
+-- @activeBech32=…&@: 125), and 4,096 spare. A longer body is refused
+-- before it is read whole.
+maxFormBytes :: WebLimits -> Int
+maxFormBytes limits = 2 * fromIntegral limits.maxFullItemCount * 128 + 4096
 
 -- | A natural number in a type with bounds: the largest of the type if the
 -- number is larger. A plain 'fromIntegral' would keep the low bits only, and
