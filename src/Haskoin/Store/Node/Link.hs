@@ -72,7 +72,7 @@
 -- methods that the store calls, are in "Haskoin.Store.Node.Rpc". What the
 -- node publishes is read by the subscriber of haskoin-core
 -- ("Haskoin.Bitcoind.Zmq"), and said to the store in its own words
--- ('Heard', @hearNode@).
+-- ('Heard', 'subscribe').
 module Haskoin.Store.Node.Link
   ( -- * The link
     LinkConfig (..),
@@ -190,7 +190,7 @@ data LinkConfig = LinkConfig
     rpc :: !RpcConfig,
     -- | where the node publishes, and which topics at each address: one
     -- connection to each, the link's subscription made once all are
-    -- (@hearNode@)
+    -- ('subscribe')
     zmq :: !(NonEmpty (Endpoint, [Topic])),
     -- | how long the link waits before it is tried again, while it is
     -- down, in microseconds: one second, as @bitcoin-cli -rpcwait@ (see

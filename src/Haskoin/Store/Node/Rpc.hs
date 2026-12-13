@@ -127,9 +127,9 @@ import Text.Read (readMaybe)
 -- RPC is reached on a TCP port only.
 --
 -- Nothing is guessed: a URL without a user and a password, without a
--- port while no socket is given, of another scheme than @http@, or with a
--- path (the store calls no wallet) is refused with why. The text of a
--- refusal never holds the password.
+-- port, of another scheme than @http@, or with a path (the store calls
+-- no wallet) is refused with why. The text of a refusal never holds the
+-- password.
 parseRpcUrl :: String -> Either Text RpcConfig
 parseRpcUrl url = do
   rest <- maybe (Left (bad "it does not start with http://")) Right (T.stripPrefix "http://" (T.pack url))
