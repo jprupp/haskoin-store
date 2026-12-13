@@ -40,6 +40,7 @@ module Haskoin.Store.Settled.RegtestData
     NodeBlock (..),
     NodeTx (..),
     NodeInput (..),
+    NodePrevout (..),
     NodeOutput (..),
     loadChain,
     loadStale,
@@ -52,6 +53,9 @@ module Haskoin.Store.Settled.RegtestData
     -- * Where each block and each undo record is
     NodeFiles (..),
     NodeBlockFile (..),
+    PlacedBlock (..),
+    NodeUndoFile (..),
+    PlacedUndo (..),
     loadFiles,
   )
 where

@@ -90,6 +90,7 @@ module Haskoin.Store.Mirror.Model
     scenarios,
     longer,
     apart,
+    Traffic (..),
     unceasing,
   )
 where
