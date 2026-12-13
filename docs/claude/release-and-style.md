@@ -73,8 +73,7 @@ material in the section where a reader would look for it.
 
 Write it so that it can be read at speaking speed by someone who has not
 read the code. The documents of `docs/` were once accurate and hard to
-follow, for their author too. `docs/tip-first.md` (in the history, until
-2026-12-07) is the model:
+follow, for their author too. The rules:
 
 - Start with the problem, in everyday words, before any name of the code.
   A page of `docs/` opens with "In short" and "Words used here".

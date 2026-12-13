@@ -14,8 +14,7 @@ What a write to Redis does to one cell is said once, in
 `Haskoin.Store.Fleet.Atomic.Cells`, for the model of Redis and for what a
 decision sees of its own writes. Its properties are in
 `Haskoin.Store.Fleet.Atomic.CellsSpec` (`haskell-dev test Cells`): a
-change to it, or a new kind of write, is not done until they pass. Its bytes are a type of any kind:
-Liquid Haskell does not load `ByteString` here.
+change to it, or a new kind of write, is not done until they pass.
 
 The shared mempool in Redis is written only by the keeper's batches of
 `Haskoin.Store.Fleet.Pool.Write`: read, planned in Haskell, and written
@@ -43,12 +42,12 @@ makes it right and does not make it happen: one that reads much loses
 every race to those that read little. Only the keeper writes the pool,
 so the move of the tip has no rival. A decision that
 reads much needs a turn of its own. Test a decision at the size and under
-the traffic of a full block: `crowded` in `Haskoin.Store.Fleet.DecideSpec`
-and `unceasing` in `Haskoin.Store.MempoolSpec` are the examples. A test
+the traffic of a full block: `unceasing` in `Haskoin.Store.MempoolSpec`
+is an example. A test
 that lets the node go quiet before it looks does not see a store that
 cannot keep up. Test it too at the time that it takes on a slow machine,
-with leases of ten seconds as stores have them: `longMove` carries a move
-out twelve seconds after it was decided. A test whose move takes under a
+with leases of ten seconds as stores have them: a move carried out
+twelve seconds after it was decided. A test whose move takes under a
 second sees no limit of ten.
 
 A test of what a member does as its store starts behind its node: a

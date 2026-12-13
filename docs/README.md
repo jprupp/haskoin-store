@@ -29,6 +29,7 @@ far as you need:
 | [installing.md](installing.md) | How do I install a store with one command, what does the script do and ask, and how do I install by hand, from a pod package, on NixOS, from a checkout or on the host? |
 | [architecture.md](architecture.md) | What are the parts of a store, how does data flow between them, and how is every key of the database laid out? |
 | [one-fleet.md](one-fleet.md) | Why does every store need Redis, and what do the stores of a fleet share? |
+| [fleet.md](fleet.md) | How do I install several stores of one network on Ubuntu 26.04, each with its own node or sharing one, so that they answer as one service? |
 | [keeper.md](keeper.md) | How do the stores of a fleet choose the one that writes the pool, step by step, and what was checked of it? |
 | [fleet-mempool.md](fleet-mempool.md) | How does a transaction get into the shared mempool, stay there, and leave? |
 | [mempool-mirror.md](mempool-mirror.md) | How does the keeper keep the pool equal to its node's mempool, with the double-spend proofs, after a crash of the node, and how do we know? (`scripts/check-mirror.sh`) |

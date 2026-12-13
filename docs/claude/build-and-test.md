@@ -20,7 +20,7 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
 - `haskell-dev` builds without optimisation. Never time the store with it:
   the benchmarks run with `stack bench`, as the README says.
 - `haskell-dev test --release` takes 62 to 77 seconds with 12 processes
-  on a quiet machine (12 cores, 2026-12-08), 77 to 92 with 8; the sum of
+  on a quiet machine of 12 cores, 77 to 92 with 8; the sum of
   its shares is 600 to 900 s, and its longest shares 20 to 25 s each
   (`Integration` "the web server and the files", the worlds of
   `Fleet.Keeping`, `MirrorNodeSpec` "rounds of many transactions"). With
@@ -172,8 +172,7 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   of the bootstrap too: `Bootstrap.EqualSpec` compares every family of a
   bootstrapped database with a followed one. Run `haskell-dev test
   Bootstrap`; its counterexample names the family and the first key.
-- A revert reads the node's files alone (no copy since database version
-  31): a revert test on a database needs block and undo files, as
+- A revert reads the node's files alone (no copy of them): a revert test on a database needs block and undo files, as
   `revertedProperty` of `LogicSpec` writes with `Integration.BlockWriter`;
   a reader with `blockFiles = Nothing` fails every revert (`BlockNotInFiles`).
 - A read-only open of RocksDB given only some column families deletes the
