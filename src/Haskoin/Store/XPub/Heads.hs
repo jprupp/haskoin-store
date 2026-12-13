@@ -146,7 +146,7 @@ headsFit l h =
 -- transactions in the chain, all of them in one call: the places of the
 -- newest 'headSize' of each of the addresses it is given, in their order.
 readHeads :: (Monad m) => ([Address] -> m [[BlockRef]]) -> Layer -> m Heads
-readHeads index l = made index l (const Nothing)
+readHeads index l = made index l (Nothing <$ l.external) (Nothing <$ l.change)
 
 -- | The heads of a layer, from the heads of an earlier block of the same
 -- chain, for the same key: an address that no block between them touched
@@ -163,25 +163,28 @@ advancedHeads ::
   Heads ->
   Layer ->
   m Heads
-advancedHeads touched index old l = made index l keep
+advancedHeads touched index old l =
+  made index l (kept l.external old.external) (kept l.change old.change)
   where
-    keep (c, i, a)
-      | touched a = Nothing
-      | otherwise = case drop i (if c == 0 then old.external else old.change) of
-          h : _ -> Just h
-          [] -> Nothing
+    -- the old heads are walked with the addresses, once: an address past
+    -- the last of the old heads has none to keep
+    kept bs hs = zipWith keep bs (map Just hs <> repeat Nothing)
+    keep b h
+      | touched b.address = Nothing
+      | otherwise = h
 
 -- | Heads of a layer, from what is kept of earlier ones and the index.
 made ::
   (Monad m) =>
   ([Address] -> m [[BlockRef]]) ->
   Layer ->
-  ((Int, Int, Address) -> Maybe [BlockRef]) ->
+  -- | the heads kept for the external addresses, in their order
+  [Maybe [BlockRef]] ->
+  -- | the heads kept for the change addresses, in their order
+  [Maybe [BlockRef]] ->
   m Heads
-made index l keep = do
-  let slots =
-        [(b, keep (0 :: Int, i, b.address)) | (i, b) <- zip [0 ..] l.external]
-          <> [(b, keep (1, i, b.address)) | (i, b) <- zip [0 ..] l.change]
+made index l ke kc = do
+  let slots = zip l.external ke <> zip l.change kc
       need = [b.address | (b, Nothing) <- slots, b.txs > 0]
   found <- index need
   unless (length found == length need) (error "Fewer heads read than asked for")
