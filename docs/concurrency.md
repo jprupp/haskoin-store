@@ -562,7 +562,7 @@ timing, with its values, or the bound of something that sends no signal.
 | Wait | Where | Period | Why a clock |
 | --- | --- | --- | --- |
 | A call of the node's RPC | `rpcBatch`, `sendNode` | 30 s at most | Bitcoin Core's `-rpcservertimeout` |
-| A node that is starting or down | `keepLinked`, `Start`, `Prepare`, `Manager.Files`, `Manager.Node` | 1 s between tries | as `bitcoin-cli -rpcwait`; a refused connection or a node in its warm-up says nothing when it ends |
+| A node that is starting or down | `keepLinked`; `untilAnswered` (`Start`, `Prepare`, `Manager.Files`, `Manager.Node`) | 1 s between tries | as `bitcoin-cli -rpcwait`; a refused connection or a node in its warm-up says nothing when it ends |
 | The member's turn | `memberLoop` | 2 s, and at each new block | the lease: a store that stops reporting is left behind |
 | The keeping of the pool, as the store sees it | `leaseTurn` | at each turn; ends after a lease | the same lease |
 | RocksDB's stalls | `Database.Stalls` | 5 s | the bytes of compaction pending, a gauge, change with no event; RocksDB's listener of stalls, which rocksdb-haskell does not bind, would leave this poll for the gauge |

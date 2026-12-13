@@ -36,10 +36,7 @@ module Haskoin.Store.Start
   )
 where
 
-import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, displayException, throwIO, try)
-import Control.Monad (unless)
-import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -77,7 +74,7 @@ import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt, withSource)
 import Haskoin.Store.Manager.Config (FollowNode (..))
-import Haskoin.Store.Node.Rpc (describeCallFailure, describeCallFailureAt, getChainStates)
+import Haskoin.Store.Node.Rpc (askingAgain, describeCallFailure, describeCallFailureAt, firstOnly, getChainStates, untilAnswered)
 import Haskoin.Store.RedisChoice (chooseRedis)
 import Haskoin.Store.Resolve
   ( FirstStep (..),
@@ -279,25 +276,10 @@ askFacts cfg rpc = waiting cfg "the node of --node-rpc" ask >>= either failed re
 -- why it has none, with the first reason logged.
 waiting :: Search -> Text -> IO (Either Text a) -> IO a
 waiting cfg what act = do
-  said <- newIORef False
-  let go =
-        act >>= \case
-          Right a -> return a
-          Left why -> do
-            already <- readIORef said
-            unless already $ do
-              writeIORef said True
-              logAt LevelWarn (withSource "Start" cfg.logger) . T.unwords $
-                [ "The store waits for",
-                  what <> ":",
-                  why <> ".",
-                  "Asking again every",
-                  T.pack (show (cfg.rpcWait `div` 1000)),
-                  "ms"
-                ]
-            threadDelay cfg.rpcWait
-            go
-  go
+  tell <- firstOnly $ \why ->
+    logAt LevelWarn (withSource "Start" cfg.logger) . T.unwords $
+      ["The store waits for", what <> ":", why <> ".", askingAgain cfg.rpcWait]
+  untilAnswered cfg.rpcWait tell act
 
 -- | Look for the user's node, and ask what answers there: see the head
 -- of "Haskoin.Store.Resolve". With a network given, the node of that

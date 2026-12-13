@@ -162,7 +162,7 @@ import Haskoin.Store.Database.Version
   )
 import Haskoin.Store.Log (Logger, logInfo, logWarn)
 import Haskoin.Store.Manager.Config (FollowNode (..))
-import Haskoin.Store.Node.Rpc (IndexState (..), describeCallFailure, describeCallFailureAt, describeDiscovery, getCoinStatsIndex)
+import Haskoin.Store.Node.Rpc (IndexState (..), describeCallFailure, describeCallFailureAt, describeDiscovery, getCoinStatsIndex, untilAnswered)
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly, renameDirectory)
 import System.FilePath ((</>))
@@ -542,21 +542,18 @@ hashBlockAt :: PrepareConfig -> Maybe Text -> IO Endpoint
 hashBlockAt cfg rebuild = case cfg.node.zmq of
   Just addresses -> pick addresses
   Nothing ->
-    discoverSubscriptions cfg.node.rpc cfg.node.configFile >>= \case
-      Right subs -> pick subs.addresses
-      Left e@(ZmqRpcFailed (RpcCannotConnect _)) -> again (describeDiscovery e)
-      Left e@(ZmqRpcFailed (RpcWarmingUp _ _)) -> again (describeDiscovery e)
-      Left e ->
-        throwIO . PrepareFailed $
-          "The store cannot ask its node where it publishes over ZeroMQ: " <> describeDiscovery e
+    untilAnswered cfg.rpcWait (cfg.report . unanswered rebuild) $
+      discoverSubscriptions cfg.node.rpc cfg.node.configFile >>= \case
+        Right subs -> Right <$> pick subs.addresses
+        Left e@(ZmqRpcFailed (RpcCannotConnect _)) -> return (Left (describeDiscovery e))
+        Left e@(ZmqRpcFailed (RpcWarmingUp _ _)) -> return (Left (describeDiscovery e))
+        Left e ->
+          throwIO . PrepareFailed $
+            "The store cannot ask its node where it publishes over ZeroMQ: " <> describeDiscovery e
   where
     pick addresses = case find ((HashBlock `elem`) . snd) (NE.toList addresses) of
       Just (endpoint, _) -> pure endpoint
       Nothing -> throwIO (PrepareFailed "The node publishes no hashblock over ZeroMQ, which the store needs")
-    again why = do
-      cfg.report (unanswered rebuild why)
-      threadDelay cfg.rpcWait
-      hashBlockAt cfg rebuild
 
 -- | What the store says in a phase before its node has answered, with why
 -- the database is built again, if it is.

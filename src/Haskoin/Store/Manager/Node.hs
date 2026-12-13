@@ -37,7 +37,6 @@ module Haskoin.Store.Manager.Node
   )
 where
 
-import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, race_, withAsync)
 import Control.Concurrent.STM (atomically, orElse, readTVar, readTVarIO, retry)
 import Control.Exception (finally, throwIO)
@@ -48,6 +47,10 @@ import Data.Maybe (isJust)
 import Data.Text qualified as T
 import Database.Redis qualified as Redis
 import Haskoin (Network (..), headerHash)
+import Haskoin.Bitcoind.Endpoint (describeEndpoint)
+import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..))
+import Haskoin.Bitcoind.Zmq (SequenceChange (..))
+import Haskoin.Bitcoind.Zmq.Discover (MissingTopics (..), ZmqDiscovery (..))
 import Haskoin.Store.BlockStore.Import (ImporterConfig (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (StoreEvent)
@@ -63,24 +66,20 @@ import Haskoin.Store.Follower
     followerAccept,
     followerChecking,
     followerNodeBest,
-    followerReorganising,
-    followerWalkedFrom,
     followerRefuse,
     followerRelinkedSTM,
-    followerUnlinkedSTM,
     followerRelocate,
+    followerReorganising,
     followerSynced,
+    followerUnlinkedSTM,
     followerWakeSTM,
+    followerWalkedFrom,
     withFollower,
   )
 import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
 import Haskoin.Store.Manager.Config (FollowNode (..), StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Manager.Fleet (storeMember)
-import Haskoin.Bitcoind.Endpoint (describeEndpoint)
-import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..))
-import Haskoin.Bitcoind.Zmq (SequenceChange (..))
-import Haskoin.Bitcoind.Zmq.Discover (MissingTopics (..), ZmqDiscovery (..))
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Mirror.Run
   ( RunConfig (..),
@@ -107,7 +106,7 @@ import Haskoin.Store.Node.Link
   )
 import Haskoin.Store.Node.Link qualified as Link
 import Haskoin.Store.Node.Locate (SharedFolder)
-import Haskoin.Store.Node.Rpc (describeDiscovery)
+import Haskoin.Store.Node.Rpc (askingAgain, describeDiscovery, firstOnly, untilAnswered)
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
 import Haskoin.Store.Startup (StartupError (..))
@@ -158,44 +157,35 @@ nodeMode cfg = case cfg.follow of
     logger = withSource "Node" cfg.logger
     refuse = throwIO . StartupError
     discover node = do
-      said <- newIORef False
-      let again why = do
-            already <- readIORef said
-            unless already $ do
-              writeIORef said True
-              logAt LevelWarn logger . T.unwords $
-                [ "The store waits for its node to say where it publishes over ZeroMQ:",
-                  why <> ".",
-                  "Asking again every",
-                  T.pack (show (cfg.clocks.rpcWait `div` 1000)),
-                  "ms"
+      tell <- firstOnly $ \why ->
+        logAt LevelWarn logger . T.unwords $
+          [ "The store waits for its node to say where it publishes over ZeroMQ:",
+            why <> ".",
+            askingAgain cfg.clocks.rpcWait
+          ]
+      untilAnswered cfg.clocks.rpcWait tell $
+        discoverSubscriptions node.rpc node.configFile >>= \case
+          Right subs -> do
+            forM_ subs.without $ \advice ->
+              logAt LevelInfo logger . T.unwords $
+                [ "The node does not publish every topic that the store can use;",
+                  "it is followed all the same.",
+                  advice
                 ]
-            threadDelay cfg.clocks.rpcWait
-            go
-          go =
-            discoverSubscriptions node.rpc node.configFile >>= \case
-              Right subs -> do
-                forM_ subs.without $ \advice ->
-                  logAt LevelInfo logger . T.unwords $
-                    [ "The node does not publish every topic that the store can use;",
-                      "it is followed all the same.",
-                      advice
-                    ]
-                logAt LevelInfo logger . T.unwords $
-                  "The node publishes what the store hears at"
-                    : [T.pack (describeEndpoint e) | (e, _) <- NE.toList subs.addresses]
-                return subs.addresses
-              Left e@(ZmqRpcFailed (RpcCannotConnect _)) -> again (describeDiscovery e)
-              Left e@(ZmqRpcFailed (RpcWarmingUp _ _)) -> again (describeDiscovery e)
-              Left (ZmqMissing m) ->
-                refuse . T.unwords $
-                  [ "The node that the store follows does not publish over ZeroMQ what the store needs,",
-                    "and the store follows a node by what it publishes.",
-                    T.strip m.advice
-                  ]
-              Left e ->
-                refuse ("The store cannot ask its node where it publishes over ZeroMQ: " <> describeDiscovery e)
-      go
+            logAt LevelInfo logger . T.unwords $
+              "The node publishes what the store hears at"
+                : [T.pack (describeEndpoint e) | (e, _) <- NE.toList subs.addresses]
+            return (Right subs.addresses)
+          Left e@(ZmqRpcFailed (RpcCannotConnect _)) -> return (Left (describeDiscovery e))
+          Left e@(ZmqRpcFailed (RpcWarmingUp _ _)) -> return (Left (describeDiscovery e))
+          Left (ZmqMissing m) ->
+            refuse . T.unwords $
+              [ "The node that the store follows does not publish over ZeroMQ what the store needs,",
+                "and the store follows a node by what it publishes.",
+                T.strip m.advice
+              ]
+          Left e ->
+            refuse ("The store cannot ask its node where it publishes over ZeroMQ: " <> describeDiscovery e)
 
 -- | Follow a node: the watch of its files, the member of the fleet, the
 -- follower, the mirror of the node's mempool and the link, in that order

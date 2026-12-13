@@ -32,9 +32,7 @@ module Haskoin.Store.Manager.Files
   )
 where
 
-import Control.Concurrent (threadDelay)
 import Control.Exception (throwIO)
-import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text qualified as T
 import Haskoin (Network)
 import Haskoin.Bitcoind.Rpc (RpcInfo (..), getBestBlockHash, getRpcInfo, one)
@@ -51,6 +49,7 @@ import Haskoin.Store.Node.Locate
     describeDecision,
     locateFiles,
   )
+import Haskoin.Store.Node.Rpc (askingAgain, firstOnly, untilAnswered)
 import Haskoin.Store.Node.Shared (Shared, openShared)
 import Haskoin.Store.Node.Spends (storeSpends)
 import Haskoin.Store.Node.Watch (describeWatchFailure, openWatchFolder)
@@ -80,27 +79,17 @@ decideFiles net logger blocksFolder lc = do
     -- every rpcWait while the node does not answer
     askNode = do
       link <- newNodeLink lc
-      said <- newIORef False
-      let go =
-            tryAny (rpcBatch link ((,) <$> one getRpcInfo <*> one getBestBlockHash)) >>= \case
-              Right (info, Right hash) -> return (logPathOf info, hash)
-              Right (_, Left e) -> throwIO (StartupError (unexpected e))
-              Left e -> do
-                already <- readIORef said
-                if already
-                  then return ()
-                  else do
-                    writeIORef said True
-                    logAt LevelWarn logger . T.unwords $
-                      [ "The node does not answer, and the store needs it to decide where to read its blocks:",
-                        T.pack (show e) <> ".",
-                        "Asking again every",
-                        T.pack (show (lc.rpcWait `div` 1000)),
-                        "ms"
-                      ]
-                threadDelay lc.rpcWait
-                go
-      go
+      tell <- firstOnly $ \why ->
+        logAt LevelWarn logger . T.unwords $
+          [ "The node does not answer, and the store needs it to decide where to read its blocks:",
+            why <> ".",
+            askingAgain lc.rpcWait
+          ]
+      untilAnswered lc.rpcWait tell $
+        tryAny (rpcBatch link ((,) <$> one getRpcInfo <*> one getBestBlockHash)) >>= \case
+          Right (info, Right hash) -> return (Right (logPathOf info, hash))
+          Right (_, Left e) -> throwIO (StartupError (unexpected e))
+          Left e -> return (Left (T.pack (show e)))
     -- a node whose getrpcinfo the store cannot read gives no log path:
     -- the folder must then be given (--node-blocks)
     logPathOf = \case

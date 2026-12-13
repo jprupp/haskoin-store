@@ -59,6 +59,11 @@ module Haskoin.Store.Node.Rpc
     describeCallFailureAt,
     describeDiscovery,
 
+    -- * Asking until the node answers
+    untilAnswered,
+    firstOnly,
+    askingAgain,
+
     -- * Methods that haskoin-core lacks
     getDsProofList,
     getTxOutSetInfoAt,
@@ -72,12 +77,15 @@ module Haskoin.Store.Node.Rpc
   )
 where
 
+import Control.Concurrent (threadDelay)
 import Control.Exception (Exception)
+import Control.Monad (unless)
 import Data.Aeson (Value (..))
 import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Char (chr, digitToInt, isHexDigit)
 import Data.Foldable (toList)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (nub, sort)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -188,6 +196,31 @@ newtype RpcFailure = RpcFailure Text
   deriving (Show)
 
 instance Exception RpcFailure
+
+-- | Ask until the node answers: run the action, and while it says why it
+-- has no answer (a @Left@), tell why, wait @wait@ microseconds and run it
+-- again, as @bitcoin-cli -rpcwait@ does. Any other failure is the
+-- action's to throw, and ends the wait. It has no bound of its own.
+untilAnswered :: Int -> (Text -> IO ()) -> IO (Either Text a) -> IO a
+untilAnswered wait tell act = go
+  where
+    go =
+      act >>= \case
+        Right a -> return a
+        Left why -> tell why >> threadDelay wait >> go
+
+-- | A teller that passes on the first reason only, for 'untilAnswered'
+-- where the log says it once.
+firstOnly :: (Text -> IO ()) -> IO (Text -> IO ())
+firstOnly tell = do
+  said <- newIORef False
+  return $ \why -> do
+    already <- readIORef said
+    unless already $ writeIORef said True >> tell why
+
+-- | The end of a line of the log that says why the store waits.
+askingAgain :: Int -> Text
+askingAgain wait = "Asking again every " <> T.pack (show (wait `div` 1000)) <> " ms"
 
 -- | What a failure of a request of these methods says to an operator.
 describeCallFailure :: [Text] -> RpcError -> Text
