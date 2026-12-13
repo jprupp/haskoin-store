@@ -125,7 +125,7 @@ handleTxAfter ::
   IO (GenericResult (Maybe Bool))
 handleTxAfter st p (GetTxAfter txid height) =
   withMetrics st (.txAfter) $
-    GenericResult . fst <$> (cbAfterHeight p.query (fromIntegral height) txid)
+    GenericResult . fst <$> (cbAfterHeight p.query (saturate height.get) txid)
 
 -- | Check if any of the ancestors of this transaction is a coinbase after the
 -- specified height. Returns 'Nothing' if answer cannot be computed before

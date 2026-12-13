@@ -205,6 +205,7 @@ import Haskoin.Store.Services (Backend (..), Valkey (..), backend, withNode, wit
 import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.Web (rawAddrAt)
 import Haskoin.Store.Web.Publish qualified as Publish
+import Haskoin.Store.Web.State (maxFormBytes)
 import Haskoin.Store.Web.ToNode (sendNode)
 import Haskoin.Store.WebCommon (GetAddrTokens (..), GetAddrsBalance (..), GetBlockBest (..), GetDbStats (..), GetHealth (..), GetTokenHolders (..), GetTokenTxs (..), GetTokenUnspent (..), GetTx (..), GetTxRaw (..), GetXPubBalances (..), LimitsParam (..), NoTx (..), OffsetParam (..))
 import Haskoin.Store.Wire
@@ -306,8 +307,8 @@ chainSpec kind = do
     it "answers an error in JSON, whatever was asked for" errorFormatTest
   it "answers with success what its reference sends when a reader tries an operation" trialsTest
   it "answers the Haskell client of haskoin-core" clientTest
-  -- each node's words for what it has already ('nodeSaid'), and the
-  -- longest body of each chain
+  -- what each node's error code says of what it has already ('nodeSaid'),
+  -- and the longest body of each chain
   it "gives what it is posted to its node, and answers what the node said" publishTest
   onCore $
     it "publishes over the RPC of its node, refuses what the node refuses, and answers 500 without it" askTest
@@ -3239,6 +3240,29 @@ capsTest env = withTestLogger $ \logger -> do
   withCapped logger def {maxFullItemCount = 2} $ \server -> do
     (code, v) <- getJSON server history
     (code, textField "message" v) `shouldBe` (400, Just "transactions exceeded: 3 > 2")
+  -- a form is read up to the bound of its lists ('maxFormBytes'): at it,
+  -- not refused for its size; one byte over, 413
+  withCapped logger def {maxFullItemCount = 3} $ \server -> do
+    let bound = maxFormBytes def {maxFullItemCount = 3}
+        formOf size = [("active", a), ("pad", T.replicate (size - T.length ("active=" <> a <> "&pad=")) "x")]
+    (atBound, _) <- postForm server "/blockchain/multiaddr" (formOf bound)
+    atBound `shouldNotBe` 413
+    (over, v) <- postForm server "/blockchain/multiaddr" (formOf (bound + 1))
+    (over, textField "error" v) `shouldBe` (413, Just "request-too-large")
+  -- a height or a number of blocks beyond 32 bits is a height with no
+  -- block, and not another one with the low bits of the number
+  tip <- maybe 0 numV . field "height" <$> plainJSON env "/block/best"
+  let beyond = "4294967296"
+      same path other = do
+        a1 <- getJSON env.plain path
+        a2 <- getJSON env.plain other
+        (path, a1) `shouldBe` (path, a2)
+  same ("/block/height/" <> beyond) ("/block/height/" <> show (tip + 1))
+  same ("/block/heights?heights=" <> beyond) ("/block/heights?heights=" <> show (tip + 1))
+  same ("/block/height/" <> beyond <> "/raw") ("/block/height/" <> show (tip + 1) <> "/raw")
+  same ("/block/heights?heights=0," <> beyond) "/block/heights?heights=0"
+  getJSON env.plain ("/block/height/" <> beyond) `shouldReturn` (200, toJSON ([] :: [Value]))
+  same ("/transaction/" <> cs txid <> "/after/" <> beyond) ("/transaction/" <> cs txid <> "/after/4294967295")
   -- the mempool: limit=0 is the maximum of a page, not all of it
   replicateM_ 2 (rpc env.node "sendtoaddress" [String a, Number 0.0001])
   waitFor "two transactions in the mempool" $ (>= 2) . length . arr <$> plainJSON env "/mempool?limit=0"

@@ -105,6 +105,8 @@ module Haskoin.Store.Web
     ProofReads (..),
     Except (..),
     WebLimits (..),
+    BlockLimit (..),
+    readBlockLimit,
     Cost (..),
     AfterMove (..),
     afterMove,
@@ -583,8 +585,9 @@ withWebApplication config serve = do
           W.application
             (W.defaultSettings (Api.storeInfo {OpenApi.version = T.pack config.version}) webErrors)
               { W.around = aroundWeb,
-                -- the router of the store read forms whole, of any length
-                W.maxFormBytes = maxBound,
+                -- a form is read whole, up to what its lists may hold; a longer
+                -- body is refused 413 as it is read ('maxFormBytes')
+                W.maxFormBytes = maxFormBytes config.limits,
                 -- and read a body as a form when its type said so, in any
                 -- method
                 W.readsForm = \_ ct -> ct == Just "application/x-www-form-urlencoded",
