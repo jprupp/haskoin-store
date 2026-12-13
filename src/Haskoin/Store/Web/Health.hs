@@ -211,7 +211,7 @@ gatherHealth cfg feeds priced = do
             maxLag = fromIntegral cfg.maxLaggingBlocks,
             age = ageSince now since,
             -- no limit is Nothing (-1 on the wire)
-            maxAge = fromIntegral <$> blockTimeoutAt cfg.limits cfg.store.net switched own.height
+            maxAge = blockTimeoutAt cfg.limits cfg.store.net switched own.height
           }
       mempool =
         MempoolHealth

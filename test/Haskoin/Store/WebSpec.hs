@@ -27,7 +27,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Haskoin
   ( Address (..),
     BlockHeader (..),
@@ -174,7 +174,7 @@ well =
 
 -- | The blocks of a store at height 100 of its node, 100 too, with the age
 -- of the best header and its maximum.
-blocksAged :: Int64 -> Int64 -> BlocksHealth
+blocksAged :: Int64 -> Word64 -> BlocksHealth
 blocksAged age maxAge = BlocksHealth {headers = Just 100, blocks = 100, maxLag = 3, age, maxAge = Just maxAge}
 
 -- | The limit of the age of the best block, in seconds, that each network
@@ -425,7 +425,7 @@ spec = do
     let seconds = choose (0, 100 * 365 * 86400 :: Int64)
     prop "is when an age that passes will be over its maximum" $
       forAll ((,) <$> seconds <*> seconds) $ \(age, extra) -> do
-        let later s = blocksAged (age + s) (age + extra)
+        let later s = blocksAged (age + s) (fromIntegral (age + extra))
             passes b = (blocksCheck b).status == Passing
         case ageDeadline (later 0) of
           Just us -> do
@@ -434,7 +434,7 @@ spec = do
             passes (later (fromIntegral (us `div` 1000000) - 1)) `shouldBe` True
           Nothing -> expectationFailure "no deadline for an age that passes"
     prop "is none for an age that fails already" $ forAll ((,) <$> seconds <*> seconds) $ \(most, over) ->
-      ageDeadline (blocksAged (most + over + 1) most) `shouldBe` Nothing
+      ageDeadline (blocksAged (most + over + 1) (fromIntegral most)) `shouldBe` Nothing
     it "is as far as it can be for a maximum beyond what a wait can hold" $
       ageDeadline (blocksAged 0 maxBound) `shouldBe` Just maxBound
     it "is as far as it can be with no limit" $

@@ -1041,7 +1041,7 @@ ageDeadline b = case b.maxAge of
   -- no limit: the age never fails, so the check never wakes for it
   Nothing -> Just maxBound
   Just limit
-    | b.age <= limit -> Just (fromInteger (min (toInteger (maxBound :: Int)) (us limit)))
+    | toInteger b.age <= toInteger limit -> Just (fromInteger (min (toInteger (maxBound :: Int)) (us limit)))
     | otherwise -> Nothing
   where
     us limit = (toInteger limit - toInteger b.age + 1) * 1000000
