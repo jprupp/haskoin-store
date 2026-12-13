@@ -62,9 +62,8 @@ turns = describe "turns of a member" $ do
   it "takes a turn at each block and each time the two seconds are over, while the store is well" $
     breaking (\hs -> and [t | (w, h, t) <- history hs, w.well, case h of Health _ -> False; _ -> True])
       `shouldSatisfy` null
-  -- the first start of a store on a testnet4 node 100 blocks ahead of it
-  -- took a turn before it had heard its node's best block: the check of
-  -- its blocks had only its own to measure against, and passed
+  -- a store that has not heard its node's best block has only its own
+  -- blocks to measure its check against, and passes
   it "deems the store well only when it has heard its node's best block, its blocks pass, and it is near" $
     [ (behind, ok)
       | behind <- Nothing : map Just [-1, 0, toInteger farthest, toInteger farthest + 1],

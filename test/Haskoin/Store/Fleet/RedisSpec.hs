@@ -1,26 +1,14 @@
 module Haskoin.Store.Fleet.RedisSpec
   ( spec,
     withRedis,
-    wipedAfter,
-    parts,
-    inPart,
-
-    -- * For the spec of the decisions of the pool
-    PoolStep (..),
     txOf,
     block,
     out,
     number,
     address,
     timeOf,
-    poolSpends,
-    fleetCommit,
     keeperTenure,
-    holdLease,
-    fleetReport,
-    keeperPut,
     readPool,
-    keeperWithdraw,
   )
 where
 
@@ -264,7 +252,7 @@ instance Arbitrary Step where
 
 -- | Until a client of the Redis waits in a read that blocks, or the
 -- reader has ended, which the test then sees: a reader that waits is one
--- that went as far as Redis, and a wait of 300 ms stood for that before.
+-- that went as far as Redis.
 -- Redis lists the client so (@CLIENT LIST@, the flag @b@ among its
 -- flags, @bU@ on a Unix socket) once the read is blocked.
 waiting :: Redis.Connection -> Async a -> IO ()
@@ -1211,31 +1199,6 @@ txOf t spends =
           coins = Nothing
         }
 
--- | A step of the shared mempool, with transactions numbered from 0 to 11.
-data PoolStep
-  = -- | a transaction is offered, spending some outputs, each found unspent
-    -- at the tip or not, and replacing some transactions
-    Give !Word32 ![(Word32, Word32, Bool)] ![Word32]
-  | -- | transactions are withdrawn
-    Take ![Word32]
-  | -- | the tip moves: some transactions are confirmed, and some outputs
-    -- are spent
-    Go ![Word32] ![(Word32, Word32)]
-  deriving (Show)
-
-instance Arbitrary PoolStep where
-  arbitrary =
-    frequency
-      [ (8, Give <$> tx <*> few ((,,) <$> tx <*> choose (0, 1) <*> arbitrary) <*> few tx),
-        (1, Take <$> few tx),
-        (3, Go <$> few tx <*> few output)
-      ]
-    where
-      tx = choose (0, 11)
-      output = (,) <$> tx <*> choose (0, 1)
-      few :: Gen a -> Gen [a]
-      few one = choose (0, 3) >>= (`vectorOf` one)
-
 -- | Every list of up to so many of these.
 upTo :: Int -> [a] -> [[a]]
 upTo n xs = concatMap (\k -> mapM (const xs) [1 .. k]) [0 .. n]
@@ -1440,7 +1403,7 @@ poolKeysLeft conn keys =
 -- deleted after it. A case reads only under its own keys, but Redis finds
 -- them ('Redis.keys') by going through all the keys it has, and those
 -- that the cases before left made every reading slower than the one
--- before (a tenth of the time of a part of a hundred cases). Deleting them
+-- before. Deleting them
 -- changes nothing that a case sees: no other case writes under its keys.
 wipedAfter :: Redis.Connection -> [FleetKeys] -> IO a -> IO a
 wipedAfter conn keys act = act `finally` forM_ keys wipe
@@ -1453,21 +1416,8 @@ wipedAfter conn keys act = act `finally` forM_ keys wipe
           Redis.runRedis conn (Redis.del (NonEmpty.fromList ks))
             >>= either (error . show) (const (return ()))
 
--- | The parts of a property of many cases against a Redis, each a group
--- of its own with a Redis of its own ('withRedis'), so that the parts run
--- at the same time: their numbers and the labels of their groups.
-parts :: Int -> [(Int, String)]
-parts n = [(k, "part " <> show k <> " of " <> show n) | k <- [1 .. n]]
-
--- | A property over the cases of one part ('parts'). hspec gives every
--- property the same seed, so parts that drew their cases as 'property'
--- does would all try the same ones: each draws them from 'arbitrary' set
--- apart by its number ('variant'), and shrinks them as 'arbitrary' does.
-inPart :: (Arbitrary a, Show a, Testable p) => Int -> (a -> p) -> Property
-inPart k = forAllShrink (variant k arbitrary) shrink
-
--- | A Valkey, reached through its Unix socket,, and a way
--- to get the keys of a fleet that no test has used.
+-- | A Valkey, reached through its Unix socket, and a way to get the
+-- keys of a fleet that no test has used.
 withRedis :: ((Redis.Connection, IO FleetKeys) -> IO ()) -> IO ()
 withRedis go =
   withValkey $ \valkey -> do

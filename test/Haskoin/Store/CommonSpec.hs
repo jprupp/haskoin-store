@@ -253,8 +253,7 @@ instance Arbitrary TxStreams where
         b <- oneof [MemRef <$> choose (1, 3), BlockRef <$> choose (1, 3) <*> pure (fromIntegral i)]
         return TxRef {block = b, txid = TxHash (sha256 (encode i))}
 
--- | Apply the offset and limit of t'Limits' to a list, as the store did
--- before it paged with conduits. The start is ignored.
+-- | Apply the offset and limit of t'Limits' to a list. The start is ignored.
 applyLimits :: Limits -> [a] -> [a]
 applyLimits l = applyLimit l.limit . drop (fromIntegral l.offset)
 

@@ -38,7 +38,7 @@ spec = describe "pages of the API" $ do
       map (pageLimit 200000 100 . Just) [199999, 200000, 200001] `shouldBe` [199999, 200000, 200000]
     it "cuts a default above the maximum down to it" $
       pageLimit 50 100 Nothing `shouldBe` 50
-    -- the conversion to 32 bits once kept the low bits: 2^32 + 1 was 1
+    -- 2^32 + 1 must not wrap to 1
     it "is the maximum for a request of more than 32 bits hold" $ do
       pageLimit 200000 100 (Just (wrap + 1)) `shouldBe` 200000
       pageLimit 200000 100 (Just wrap) `shouldBe` 200000
@@ -78,8 +78,7 @@ spec = describe "pages of the API" $ do
           Right o -> (toInteger o, toInteger n <= toInteger most) `shouldBe` (toInteger n, True)
           Left l -> (l, toInteger n > toInteger most) `shouldBe` (most, True)
 
-  -- What Liquid Haskell once proved of these functions, as properties of
-  -- the functions themselves, with and without a request.
+  -- The bounds of the functions, as properties, with and without a request.
   describe "the bounds of a page" $ do
     prop "a limit is at most the maximum and at least one" $
       forAll setting $ \most -> forAll setting $ \fallback -> forAll request $ \n -> do

@@ -153,7 +153,7 @@ import Test.QuickCheck.Random (mkQCGen)
 spec :: Spec
 spec = do
   -- in groups, each with a Redis of its own, which run apart
-  -- (@slow-specs@): one alone was the longest share of a whole run
+  -- (@slow-specs@)
   let cache what tests = describe ("xpubs of a fleet, " <> what) $ aroundAll withRedis tests
   cache "on two members, and at a tip that moves" $ do
     it "answers a key alike on two members, as the chain and the pool give it" (`withBed` alikeTest)
@@ -281,9 +281,7 @@ oneStateTest bed = do
 
 -- | The list of the pool and then the bodies of its transactions, in one
 -- request, with one of them withdrawn between the two reads: every body
--- is there, as the pool was when the request read the list. Before
--- 3.0.0 the withdrawn one was left out, and the answer was shorter with
--- nothing to say so.
+-- is there, as the pool was when the request read the list.
 bodiesTest :: Bed -> IO ()
 bodiesTest bed = do
   cs <- take 2 <$> coins bed
@@ -749,8 +747,6 @@ cachedAt bed x = layerFetch bed.conn bed.a.keys.prefix (layerId bed.a.db.initGap
 cachedNow :: Bed -> XPubSpec -> IO (Maybe ByteString)
 cachedNow bed x = fleetTipOf bed >>= cachedAt bed x
 
--- | Both members take a view of the best block, as the block store has
--- them do after each block.
 -- | A block confirms a transaction of the pool at an address of a cached
 -- key, and the store that moves the tip stops right after the move. The
 -- move took the transaction out of the pool in its own step, so the key
@@ -953,16 +949,18 @@ blockReadsTest bed = do
   forM_ [bed.a, bed.b] $ \m ->
     atBlock m >>= maybe (expectationFailure "A store does not answer at the block") check
 
+-- | Both members take a view of the best block, as the block store has
+-- them do after each block.
 noted :: Bed -> IO ()
 noted bed = best bed >>= \h -> mapM_ (`noteBest` h) [bed.a, bed.b]
 
--- | Turns of both members until the fleet tip is the best block and both
--- know it.
 -- | A turn of a store in Redis, without its node's best block, so that it
 -- says no block next: whether its report was taken.
 turnOf :: Member -> IO ()
 turnOf m = void (memberTurn m Nothing)
 
+-- | Turns of both members until the fleet tip is the best block and both
+-- know it.
 settle :: Bed -> IO ()
 settle bed = go (10 :: Int)
   where

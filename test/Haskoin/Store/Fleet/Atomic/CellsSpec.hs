@@ -3,9 +3,6 @@
 -- cell of its key and no other. The model of Redis changes a map by
 -- 'mapAfter', and a decision changes the answer that it has for one cell
 -- by 'at': these properties say that the two agree, for any writes.
---
--- They replace the theorems that Liquid Haskell once checked of the same
--- functions (@cellAfterAll@, @skipOthers@).
 module Haskoin.Store.Fleet.Atomic.CellsSpec (spec) where
 
 import Data.Map.Strict (Map)
