@@ -20,9 +20,9 @@
 -- one pool that they share. The mempool's part comes through a
 -- t'PoolReads', a handful of functions that say what a pool has: its
 -- summaries, the entries of an address by the page, bodies, spenders,
--- its list, and what it does to tokens (CashTokens). A pool far away answers each in one round trip, and
--- 'emptyPool' answers for no pool at all, which is how the chain alone is
--- read ('chainRead').
+-- its list, and what it does to tokens (CashTokens). A pool far away
+-- answers each in one round trip, and 'emptyPool' answers for no pool at
+-- all, which is how the chain alone is read ('chainRead').
 --
 -- = What a pool cannot say
 --
@@ -34,7 +34,6 @@ module Haskoin.Store.Database.Query.Pooled
     pooledRead,
     emptyPool,
     chainRead,
-    pageStart,
     From (..),
     applySummary,
     Known (..),
@@ -374,13 +373,12 @@ getManyTxData r pool hs = do
 -- few words a transaction, and a piece its own transactions and a slice
 -- of the records, whatever the size of the block.
 --
--- By key for a block that is not of the main chain, whose
--- transactions are not under their keys any more; for one whose records
--- or undo data the files do not have, or cannot be read; and for the
--- blocks whose coinbase has the id of another
--- ('Haskoin.Store.Common.sharesCoinbaseId'). A block of which the pool has
--- the body of a transaction, which never happens, is read by key too, so
--- that the pool comes first. The answer is the same bytes either way,
+-- By key for a block that is not of the main chain, whose transactions
+-- are not under their keys; for one whose records or undo data the files
+-- do not have, or cannot be read; and for the blocks whose coinbase has
+-- the id of another ('Haskoin.Store.Common.sharesCoinbaseId'). A block of
+-- which the pool has the body of a transaction is read by key too, so that
+-- the pool comes first. The answer is the same bytes either way,
 -- which @BlockReadSpec@ tests.
 tipBlockTransactions :: DatabaseReader -> PoolReads -> StoreRead -> Int -> BlockHead -> IO [(Int, IO [Transaction])]
 tipBlockTransactions r pool byKey size b =
@@ -900,8 +898,8 @@ headTxsC from open a k = do
     row _ _ = Nothing
 
 -- | Transactions of an extended public key, newest first, given the
--- balance of each of its addresses with the pool applied, and for those
--- that the cache knows (see 'Haskoin.Store.Database.Query.Pooled.Known') of them.
+-- balance of each of its addresses with the pool applied, and, for the
+-- addresses that the cache knows, what it knows of them (see t'Known').
 --
 -- The lists of the addresses are merged from the newest down
 -- ('joinDescBounded'). An address that is known is bounded by its head, so
@@ -939,8 +937,8 @@ xPubKnownTxs r pool parts limits = paged r pool limits $ \from -> do
         )
 
 -- | Unspent outputs of an extended public key, newest first, given the
--- balance of each of its addresses with the pool applied, and for those
--- that the cache knows (see 'Haskoin.Store.Database.Query.Pooled.Known') of them.
+-- balance of each of its addresses with the pool applied, and, for the
+-- addresses that the cache knows, what it knows of them (see t'Known').
 --
 -- The lists of the addresses are merged from the newest down, as
 -- 'xPubKnownTxs' does, each address bounded by the place of its newest

@@ -30,10 +30,8 @@
 -- its own key prefix length for filters and seeks, and keep scans over one kind
 -- of data from wading through another.
 --
--- = No column family for the mempool
---
 -- The mempool is the pool that the fleet shares in Redis, not a part of
--- the database, so it has no column family for it.
+-- the database: it has no column family.
 --
 -- = Why addresses of xpubs are cached
 --
@@ -56,7 +54,6 @@ module Haskoin.Store.Database.Reader
     tokenFamilyConfig,
     mergeGuardFamily,
     readDbStats,
-    maxOpenFiles,
     xpubGapInit,
     addrTxCF,
     addrOutCF,
@@ -119,7 +116,7 @@ data DatabaseReader = DatabaseReader
     blockFiles :: !(Maybe BlockReader),
     -- | where a block is now, asked when the bytes at the places that the
     -- database recorded for it are not the block: the node's files may
-    -- have changed under a store that shares them (@docs\/shared-files.md@).
+    -- have changed under the store (@docs\/shared-files.md@).
     -- A store that follows its node puts the question to the follower
     -- here ("Haskoin.Store.Follower.followerRelocate"), which also checks
     -- its chain at once; until then, and for block files of the
@@ -211,7 +208,7 @@ createDataMetrics s = do
 -- Arguments, in order: network, maximum xpub gap, directory, block cache
 -- size in bytes ('Nothing' for RocksDB's own cache of each column family),
 -- and metrics. The rest of the tuning of RocksDB is fixed: Bloom filters
--- ('columnFamilyConfig'), 'maxOpenFiles', @writeBufferBytes@,
+-- ('columnFamilyConfig'), every table file kept open, @writeBufferBytes@,
 -- @maxWalBytes@ and the background jobs
 -- ('Haskoin.Store.Database.Stalls.defaultBackgroundJobs'); a builder who
 -- wants other values changes them here.
@@ -224,9 +221,7 @@ createDataMetrics s = do
 --
 -- Opening a database this way adds the column families of the layout to
 -- it. RocksDB only opens a database when given all its column families, so
--- a store that does not know them cannot open the database afterwards:
--- not one older than database version 23, which does not know the empty
--- one and could not read the merge records of the balances.
+-- a store that does not know them cannot open the database afterwards.
 withLayeredReader ::
   Network ->
   Word32 ->
@@ -283,7 +278,9 @@ withReader families check net gap dir blockCache stats m = do
       def
         { createIfMissing = True,
           createMissingColumnFamilies = True,
-          maxFiles = maxOpenFiles,
+          -- every table file stays open: a lookup in a file that is not open
+          -- reads its footer and properties again
+          maxFiles = Nothing,
           dbWriteBufferSize = Just writeBufferBytes,
           maxTotalWalSize = Just maxWalBytes,
           maxBackgroundJobs = Just jobs,
@@ -294,14 +291,6 @@ withReader families check net gap dir blockCache stats m = do
           cacheIndexAndFilterBlocks = False,
           partitionIndexAndFilters = False
         }
-
--- | The most table files that RocksDB keeps open: 'Nothing', all of them,
--- RocksDB's own default. A lookup in a file that is not open opens it
--- first, which reads its footer and properties again. An open file costs a file
--- descriptor and a few kilobytes, and keeps its index and filter in
--- memory, outside the block cache (docs\/configuration.md, RocksDB).
-maxOpenFiles :: Maybe Int
-maxOpenFiles = Nothing
 
 -- | The bytes of the memtables of all the column families together, 256
 -- MiB: with the block cache, what the memory of RocksDB fills up to and
@@ -332,21 +321,19 @@ xpubGapInit = 20
 -- the list of the table files that the database reads now, in memory.
 -- The documentation of the properties (@rocksdb\/db.h@ of RocksDB 11)
 -- warns of the cost of one only, which is left out; the rest is how
--- RocksDB computes them (its @db\/internal_stats.cc@), not measured here:
+-- RocksDB computes them (its @db\/internal_stats.cc@):
 --
 -- * __At once,__ from counters: the sizes and counts of the memtables, the
 --   bytes to compact, the bytes of the table files
---   (@rocksdb.live-sst-files-size@, 6 microseconds for 3,000 files), the
---   estimated keys, the files at a level, the compactions and flushes
---   running, the state of writes, the background errors, and the capacity,
---   use and pinned bytes of the block cache (summed over the shards of the
---   cache).
+--   (@rocksdb.live-sst-files-size@), the estimated keys, the files at a
+--   level, the compactions and flushes running, the state of writes, the
+--   background errors, and the capacity, use and pinned bytes of the block
+--   cache (summed over the shards of the cache).
 -- * __By a walk of the table files of the present version__, with no read
 --   of a file: the memory of the table readers
 --   (@rocksdb.estimate-table-readers-mem@) and the live data
---   (@rocksdb.estimate-live-data-size@), about 0.3 microseconds a file:
---   0.9 and 0.8 ms for a column family of 3,000 files, measured on
---   RocksDB 11.
+--   (@rocksdb.estimate-live-data-size@), a cost in proportion to the
+--   number of files.
 --
 -- Left out: @rocksdb.total-sst-files-size@, which walks the files of every
 -- version that an iterator or a compaction still holds, and which RocksDB
@@ -386,7 +373,7 @@ readDbStats r = do
   return
     DbStats
       { blockCache = DbBlockCache {..},
-        openFilesLimit = maybe OpenFilesUnlimited (OpenFilesAtMost . fromIntegral) maxOpenFiles,
+        openFilesLimit = OpenFilesUnlimited,
         ..
       }
   where
@@ -434,14 +421,13 @@ readDbStats r = do
 -- key to give back, since it can no longer see that most still have
 -- neighbours that are alive.
 --
--- With 5,000 keys just deleted, a scan of an address that has nothing took
--- 810 microseconds with filters on these indices, and 13 without. Filters
--- are on for everything else.
+-- A scan of an address that has nothing is far slower with filters on
+-- these indices than without. Filters are on for everything else.
 --
 -- = The one that merges
 --
 -- The column family of the balances has a merge operator
--- ("Haskoin.Store.Database.Merge"), since database version 23: the import
+-- ("Haskoin.Store.Database.Merge"): the import
 -- of a block writes merge records to it, and RocksDB works out the values.
 -- It is set here, in the one place that every way of opening the database
 -- goes through, because a database with merge records must never be

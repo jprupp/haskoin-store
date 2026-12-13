@@ -60,7 +60,6 @@ module Haskoin.Store.Database.Query
     withLazyIters,
     getTxHeads,
     retrieveManyCF,
-    retrieveManyBytesCF,
     scan,
     scanFrom,
     joinConduits,
@@ -356,8 +355,7 @@ withChainSpenders r tds = do
 -- for each. The place of a transaction and the number of its outputs give
 -- the keys of its outputs, all of which are read in one multi-get, and
 -- the ids of all the spenders in one more read of their blocks. A scan
--- would need an iterator for each transaction, at ten microseconds
--- apiece. Only a transaction with more outputs than @wideTx@ is scanned,
+-- would need an iterator for each transaction. Only a transaction with more outputs than @wideTx@ is scanned,
 -- so that a payout to thousands is not thousands of keys to ask for. A
 -- transaction of the pool has no spender in the chain.
 chainSpendersOf :: DatabaseReader -> [TxData] -> IO [IntMap.IntMap Spender]
@@ -523,8 +521,8 @@ withIterCFStat r cf prefix f =
 -- RocksDB find that key first, and if the keys after the prefix were
 -- deleted, it steps over the marker of every one of them to get there.
 -- With an upper bound it stops at the bound. The layout of the chain keeps
--- such runs of deleted keys short as things are, so this is for the day that they do not: after a
--- reorganisation that reverts many blocks, or a change of layout.
+-- such runs of deleted keys short, so the bound matters after a
+-- reorganisation that reverts many blocks.
 scanOf :: (Serialize k) => k -> IterConfig
 scanOf prefix = def {upperBound = prefixUpperBound (encode prefix)}
 
@@ -596,10 +594,8 @@ gauge r n = count r $ \s ->
 -- | Values of many keys of a column family, read with one multi-get, in
 -- the order of the keys.
 --
--- One key is read by itself. A multi-get costs about as much as a read to
--- set up and a third of one for each key, as measured, so it is the slower
--- way to read one key, and most requests about one transaction or one
--- address ask for one.
+-- One key is read by itself: a multi-get is the slower way to read one
+-- key, and most requests about one transaction or one address ask for one.
 retrieveManyCF :: (Serialize key, Serialize value) => DatabaseReader -> ColumnFamily -> [key] -> IO [Maybe value]
 retrieveManyCF r cf keys = map (fmap (either error id . decode)) <$> retrieveManyBytesCF r cf keys
 

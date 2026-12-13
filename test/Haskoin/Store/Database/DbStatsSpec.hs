@@ -96,7 +96,7 @@ spec = do
       ]
 
 -- | A new database of the store in a folder of its own, with this shared
--- block cache. Every table file stays open ('maxOpenFiles').
+-- block cache. Every table file stays open.
 withDb :: Maybe Int -> (DatabaseReader -> IO ()) -> IO ()
 withDb cache f =
   withSystemTempDirectory "haskoin-store-dbstats-" $ \dir ->

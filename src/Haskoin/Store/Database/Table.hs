@@ -15,16 +15,12 @@
 -- pairs of them, and importing a block makes some forty insertions and
 -- lookups for each transaction. The 'Hashable' instances of those types are
 -- derived generically, which walks the structure of the type for each
--- hash: 0.4 microseconds for an output or an address, 0.8 for an address
--- with a transaction, where hashing the 32 bytes of a transaction hash
--- takes 0.03: an insertion under an address and a transaction took 3.4
--- microseconds.
+-- hash, far slower than hashing the 32 bytes of a transaction hash.
 --
 -- Every one of those keys holds a hash already: of a transaction, a public
 -- key or a script. Those bytes are as good as random, so 'tableHash' mixes
 -- them and nothing else: the same output of two transactions, or two
--- outputs of the same address, differ in them. The insertion above takes
--- 0.6 microseconds with it.
+-- outputs of the same address, differ in them.
 module Haskoin.Store.Database.Table
   ( Table,
     TableKey (..),

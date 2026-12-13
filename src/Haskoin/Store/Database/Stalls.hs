@@ -41,11 +41,9 @@
 -- minutes to hours, so a few seconds late is soon enough, and each poll is
 -- a few reads, for each column family, of counters that RocksDB keeps
 -- anyway, and one walk of the list of the table files for the live data
--- (@rocksdb.estimate-live-data-size@): 0.8 ms for a column family of 3,000
--- files, measured on RocksDB 11. The size of the files is
--- @rocksdb.live-sst-files-size@, which RocksDB keeps up to date: 6
--- microseconds there. The store does not read @rocksdb.total-sst-files-size@,
--- whose cost the documentation of RocksDB warns of: it walks the files of
+-- (@rocksdb.estimate-live-data-size@). The size of the files is
+-- @rocksdb.live-sst-files-size@, which RocksDB keeps up to date. The store
+-- does not read @rocksdb.total-sst-files-size@, whose cost the documentation of RocksDB warns of: it walks the files of
 -- every version that a read or a compaction still holds.
 --
 -- A property that RocksDB does not give is not known, and is said so
@@ -80,11 +78,11 @@ import System.Metrics.StatsD (Stats, newStatGauge, setGauge)
 -- | Background jobs for RocksDB on a machine with this many cores: one a
 -- core, at least 2 and at most 16.
 --
--- RocksDB's own default is two jobs, one flush and one compaction, and a
--- single compaction thread does about 90 MiB a second. A store that syncs
--- writes faster than that, and its pending compactions grow until RocksDB
--- stops writes. One job a core lets the compactions of the different
--- column families and levels run side by side.
+-- RocksDB's own default is two jobs, one flush and one compaction. A store
+-- that syncs writes faster than one compaction thread can take, and its
+-- pending compactions grow until RocksDB stops writes. One job a core lets
+-- the compactions of the different column families and levels run side by
+-- side.
 --
 -- * __Why not more than 16:__ past that, the disk is the limit on any
 --   machine the store runs on, and more threads make every read wait

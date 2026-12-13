@@ -25,7 +25,7 @@
 -- an output is created and spent in the same block, a balance changes with every
 -- transaction of its address. Buffering collapses those into one final value per
 -- key, and a single atomic batch makes the whole import all-or-nothing. A crash
--- or an invalid block leaves the database exactly as it was.
+-- or a block that cannot be imported leaves the database exactly as it was.
 --
 -- = Reading each value once
 --
@@ -559,8 +559,8 @@ readMany db cf key value items = concat <$> onAllCores readsPerCore smallestRead
 --
 -- Each piece is given to a thread that is bound to a core, the pieces in
 -- turn. Left to the scheduler, new threads start on the core of the thread
--- that made them and move to idle cores only as it gets to them, which for
--- work of a few milliseconds was most of the time.
+-- that made them and move to idle cores only as it gets to them, which is
+-- too late for work of a few milliseconds.
 onAllCores :: Int -> Int -> ([a] -> IO b) -> [a] -> IO [b]
 onAllCores perCore least work items = do
   cores <- getNumCapabilities
@@ -633,13 +633,12 @@ data Encoded
 --
 -- = Why not 'encode' for each key and value
 --
--- A block changes a hundred thousand keys, nearly all of them shorter than
--- a hundred bytes. 'encode' takes a buffer of four kilobytes for each key
--- and each value, writes into it and copies the result out: a gigabyte of
--- buffers for a block. And every byte string that it returns is memory
--- that the collector may not move, which GHC hands out under a lock that
--- all cores share, so that doing it on four cores is barely faster than
--- on one.
+-- A block changes a hundred thousand keys, nearly all of them short.
+-- 'encode' takes a buffer of four kilobytes for each key and each value,
+-- writes into it and copies the result out: a gigabyte of buffers for a
+-- block. And every byte string that it returns is memory that the
+-- collector may not move, which GHC hands out under a lock that all cores
+-- share, so that doing it on four cores is barely faster than on one.
 --
 -- Here each core serialises its share of the changes into a few large
 -- buffers, one after another ('arenaSize'). Nothing is taken for a single
@@ -650,9 +649,8 @@ data Encoded
 -- The buffers could hold just the keys and the values, each a slice of one
 -- in a 'BatchOp', for RocksDB to be given the operations one foreign call
 -- at a time. A thread gives up its capability for such a call and has to
--- get one back, and the calls for the 65,000 keys of a block were 43 ms of
--- the 102 that it took to hand RocksDB the batch and have it written, with
--- nothing else running. Next to busy threads each call waits for a
+-- get one back, and the calls for the keys of a block take much of the time
+-- to hand RocksDB the batch. Next to busy threads each call waits for a
 -- capability (@docs\/block-import.md@).
 --
 -- So what is written into a buffer is the batch itself, in the form that

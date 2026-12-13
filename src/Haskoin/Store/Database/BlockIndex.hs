@@ -141,17 +141,17 @@ getTxPlaces r h = retrieveCF r.db (blockCF r.db) (TxPlacesKey h)
 --
 -- = Never other bytes
 --
--- The bytes leave only if their header hashes to the block asked for. A
--- store that shares its node's files records places that the node may
--- write other blocks over after a crash (@docs\/shared-files.md@): the
--- blocks of its chain until the follower checks them, and for ever
--- the blocks that it took back, which no check looks at. Bytes that are
--- not the block make the store ask where the block is now ('relocate'),
+-- The bytes leave only if their header hashes to the block asked for. The
+-- store records places that the node may write other blocks over after a
+-- crash (@docs\/shared-files.md@): the blocks of its chain until the
+-- follower checks them, and for ever the blocks that it took back, which no
+-- check looks at. Bytes that are not the block make the store ask where the
+-- block is now ('relocate'),
 -- which starts the check of the store's chain at once, and read it there; a
--- block that the files no longer hold is 'Nothing', as for a store without
+-- block that the files do not hold is 'Nothing', as for a store without
 -- files. The check costs a double SHA-256 of 80 bytes a read, and is made
 -- for every place, durable or not, since the reader does not know which
--- are: a few hundred nanoseconds beside the read of the block.
+-- are: little beside the read of the block.
 getRawBlock :: DatabaseReader -> BlockHash -> IO (Maybe ByteString)
 getRawBlock r h = case r.blockFiles of
   Nothing -> return Nothing

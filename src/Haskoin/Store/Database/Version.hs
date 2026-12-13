@@ -35,16 +35,11 @@
 --   refused, with the setting too: a newer release wrote it, and an older
 --   one never deletes it.
 --
--- A conversion, once one exists, is chosen in 'versionStep' before the
--- replacement: convert if a migration exists, else replace if the
--- setting is on, else refuse.
---
 -- = Reading the version without opening the database
 --
 -- A store opens its database with the column families of its own layout
 -- ("Haskoin.Store.Database.Reader"). RocksDB refuses to open a database
--- that has families that it is not given, such as the @mempool@ of 2.2.0,
--- and an open adds the families that are missing: the point of no return
+-- that has families that it is not given, and an open adds the families that are missing: the point of no return
 -- of an upgrade. So 'storedVersion' asks RocksDB for the names of the
 -- families of the database, opens it read-only with all of them, whatever
 -- they are, and reads the one key of the default family. Nothing of the
@@ -68,25 +63,22 @@
 --
 -- = Version 32
 --
--- 2.2.0 wrote version 24: the chain alone, merge records, the tokens of
--- Bitcoin Cash. Version 32 keeps those, and differs from it so:
+-- The database holds the chain alone, merge records and the tokens of
+-- Bitcoin Cash:
 --
 -- * It records the places of the blocks in the node's block files
 --   (the key t'Haskoin.Store.Database.Types.BlockModeKey', @docs\/shared-files.md@).
 -- * It has no column family for the mempool, and an empty one under a
---   new name that keeps older stores out
---   ('Haskoin.Store.Database.Reader.mergeGuardFamily').
--- * It keeps no record of the mempool: the node keeps its mempool, and
---   the pool in Redis mirrors it.
--- * It keeps no transaction: the record of one says where it is in the
---   chain, and its body is read in the node's files
+--   name that keeps older stores out
+--   ('Haskoin.Store.Database.Reader.mergeGuardFamily'). The node keeps its
+--   mempool, and the pool in Redis mirrors it.
+-- * It keeps no body of a transaction: the record of one says where it is
+--   in the chain, and its body is read in the node's files
 --   ("Haskoin.Store.Database.Bodies").
 -- * It keeps no copy of the newest blocks: a block is taken back from the
 --   node's files alone, at any depth ("Haskoin.Store.Follow").
 -- * The row of a block holds no ids of transactions: they are in chunks
---   under keys of their own (prefix @0x1e@), read a
---   page at a time. Version 31 had them in the row of the block; no
---   release wrote it, and a database of version 31 is built again.
+--   under keys of their own (prefix @0x1e@), read a page at a time.
 module Haskoin.Store.Database.Version
   ( -- * The version
     currentVersion,
@@ -150,8 +142,6 @@ versionStep replaceOld = \case
   Nothing -> KeepDatabase
   Just v
     | v == currentVersion -> KeepDatabase
-    -- a migration from v, once one exists, is chosen here, before the
-    -- replacement (CLAUDE.md, "Database migrations")
     | v < currentVersion && replaceOld -> ReplaceDatabase v
     | otherwise -> RefuseDatabase v
 
@@ -211,8 +201,7 @@ versionRefusal replaceOld v
 --
 -- Every column family of the database is opened, as RocksDB lists them,
 -- though only the default one is read: a read-only open of some of them
--- deletes the table files of the others when it closes, which a test saw
--- with RocksDB 11.1 (@StartSpec@, a database of an older version). Those
+-- deletes the table files of the others when it closes (@StartSpec@). Those
 -- of the store's layout have its merge operators, which the open needs to
 -- read the merge records in the write-ahead log: see the head of the
 -- module.
@@ -221,18 +210,17 @@ storedVersion dir = do
   exists <- doesFileExist (dir </> "CURRENT")
   if not exists
     then pure Nothing
-    else
-      bracket c_options_create c_options_destroy $ \opts ->
-        withCString dir $ \path ->
-          withFamilies opts path $ \names ->
-            withArrayLen names $ \n namesPtr ->
-              withFamilyOptions opts names $ \famOpts ->
-                withArray famOpts $ \optsPtr ->
-                  allocaArray n $ \handles ->
-                    bracket
-                      (failing "open" (c_open_read_only opts path (fromIntegral n) namesPtr optsPtr handles 0))
-                      (\db -> peekArray n handles >>= mapM_ c_family_destroy >> c_close db)
-                      readVersion
+    else bracket c_options_create c_options_destroy $ \opts ->
+      withCString dir $ \path ->
+        withFamilies opts path $ \names ->
+          withArrayLen names $ \n namesPtr ->
+            withFamilyOptions opts names $ \famOpts ->
+              withArray famOpts $ \optsPtr ->
+                allocaArray n $ \handles ->
+                  bracket
+                    (failing "open" (c_open_read_only opts path (fromIntegral n) namesPtr optsPtr handles 0))
+                    (\db -> peekArray n handles >>= mapM_ c_family_destroy >> c_close db)
+                    readVersion
   where
     -- the names of the column families, as RocksDB lists them
     withFamilies opts path act =

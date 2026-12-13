@@ -318,7 +318,7 @@ readTx r blocks relocating coins h ref = case ref of
 -- hash computed.
 --
 -- It gives 'Nothing' too for a block that is not of the main chain, whose
--- transactions are not under their keys any more, and for the blocks
+-- transactions are not under their keys, and for the blocks
 -- whose coinbase has the id of another ('sharesCoinbaseId'): the database
 -- keeps the place of the later one, which a read by key gives for both.
 --

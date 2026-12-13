@@ -71,33 +71,27 @@
 -- |           |                  | transactions of a block                   |
 -- +-----------+------------------+-------------------------------------------+
 --
--- The prefixes @0x07@, @0x08@, @0x0b@ to @0x0e@, @0x18@, @0x19@,
--- @0x1c@ and @0x40@ to @0x48@ held keys of earlier versions of the
--- database, and are not used again.
+-- The values of t'BalKey' can also be written as merge records, which
+-- RocksDB combines into the value: "Haskoin.Store.Database.Merge". So can
+-- those of t'TokBalKey' and t'HolderKey', with an operator of the same
+-- format whose amount received stops at 2^64 - 1 ('addTokBalVal').
 --
--- Since version 23 the values of t'BalKey' can also be written as merge
--- records, which RocksDB combines into the value:
--- "Haskoin.Store.Database.Merge". Since version 24 those of t'TokBalKey'
--- and t'HolderKey' too, with an operator of the same format whose amount
--- received stops at 2^64 - 1 ('addTokBalVal').
---
--- Since version 25 the database says where each block is in block files:
--- t'BlockFileKey' in the column family of the blocks, written in the
--- batch of the import of a block. Since version 26 those are the files of
--- the node that the store follows, read where they are
+-- The database says where each block is in the node's block files:
+-- t'BlockFileKey' in the column family of the blocks, written in the batch
+-- of the import of a block, read where the files are
 -- (@docs\/shared-files.md@), and t'BlockModeKey' says where they are.
 --
--- Since version 32 the row of a block under t'BlockKey' is a t'BlockHead',
--- without the ids of its transactions, which are under t'BlockTxsKey' in
--- chunks of 'txIdChunk', so that an answer reads them a page at a time.
+-- The row of a block under t'BlockKey' is a t'BlockHead', without the ids
+-- of its transactions, which are under t'BlockTxsKey' in chunks of
+-- 'txIdChunk', so that an answer reads them a page at a time.
 --
--- The database holds no transaction: the record of a
--- confirmed transaction under t'TxKey' says where it is in the chain, and
--- its bytes and the outputs that it spends are read in the node's block
--- and undo files, where t'TxPlacesKey' says that they start
--- ("Haskoin.Store.Database.Bodies"). The history of an address
--- (under t'AddrTxKey') and the spenders (under t'SpenderKey') name a transaction by
--- its place in the chain alone.
+-- The database holds no transaction: the record of a confirmed transaction
+-- under t'TxKey' says where it is in the chain, and its bytes and the
+-- outputs that it spends are read in the node's block and undo files,
+-- where t'TxPlacesKey' says that they start
+-- ("Haskoin.Store.Database.Bodies"). The history of an address (under
+-- t'AddrTxKey') and the spenders (under t'SpenderKey') name a transaction
+-- by its place in the chain alone.
 module Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     AddrOutKey (..),
@@ -992,7 +986,7 @@ instance KeyValue VersionKey Word32
 -- The value is the five numbers, each of eight bytes with the most
 -- significant first: forty bytes.
 --
--- Since database version 23 the column family has merge records too, which
+-- The column family has merge records too, which
 -- the import of a block writes instead of reading a balance to change it
 -- ("Haskoin.Store.Database.Merge"). A merge record is of this type and
 -- these bytes, with five differences in place of the five numbers: each is
