@@ -29,7 +29,7 @@
       url = "github:jprupp/warpy-server/4eb6fc9b570a7d900afddfa8bd51842a5dec18ff";
       flake = false;
     };
-    # testbed 0.1.0 (formerly podman-test) is not on Hackage yet: this
+    # testbed after 0.2.0 (Docker support) is not on Hackage yet: this
     # commit stands in for it
     testbed = {
       url = "github:jprupp/testbed/f3593f2828694b81274980274b362e86ddd91a28";

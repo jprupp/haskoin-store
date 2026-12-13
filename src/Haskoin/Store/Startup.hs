@@ -126,7 +126,8 @@ redisHint =
 
 -- | How to connect to the Redis of a URL: the default Redis,
 -- @redis:\/\/localhost:6379@, for an empty one; the Unix socket at PATH for
--- @unix:PATH@; and what hedis
+-- @unix:PATH@ and @unix:\/\/\/PATH@, with a login for
+-- @unix:\/\/[USER]:PASSWORD\@\/PATH@; and what hedis
 -- reads of a @redis:\/\/@ URL otherwise, or why it cannot.
 --
 -- A password with no user, @redis:\/\/:PASSWORD\@HOST:PORT@, is the
@@ -142,10 +143,9 @@ redisHint =
 -- leaves them as written. An escape that is not two hexadecimal digits is
 -- refused.
 --
--- A socket takes no password and no database in the URL: a Redis that
--- listens on a socket is one of the machine, which its permissions guard.
--- The tests reach theirs that way, so that tests that run at once each have
--- their own without a port of the machine.
+-- A socket takes no database in the URL, and a password only in the
+-- @unix:\/\/@ form. The tests reach their Redis through a socket, so that
+-- tests that run at once each have their own without a port of the machine.
 redisConnectInfo :: String -> Either String R.ConnectInfo
 redisConnectInfo = \case
   "" -> Right R.defaultConnectInfo
@@ -211,7 +211,7 @@ redisAnswerWait :: Int
 redisAnswerWait = 6000000
 
 -- | Connect to the Redis of the fleet at this URL (empty for the default,
--- @redis:\/\/localhost:6379@, and @unix:PATH@ for a Unix socket, as
+-- @redis:\/\/localhost:6379@, and @unix:PATH@ or @unix:\/\/@ for a Unix socket, as
 -- 'redisConnectInfo' reads it), and make sure that it answers: a ping must
 -- come back as @PONG@. Throws a t'StartupError' that says what went wrong:
 -- the URL is not one of Redis, nothing listens there, the name of the host

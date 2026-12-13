@@ -180,7 +180,7 @@ internal-libraries:
     source-dirs: integration
     dependencies:
       - haskoin-store
-      - testbed ^>= 0.1.0
+      - testbed ^>= 0.2.0
       - temporary ^>= 1.3
 executables:
   haskoin-store:
@@ -248,7 +248,7 @@ tests:
       - QuickCheck ^>= 2.17.1.0
       - http-client ^>= 0.7.19
       - integration
-      - testbed ^>= 0.1.0
+      - testbed ^>= 0.2.0
       - process ^>= 1.6.26.1
       # the recorder of the refusals of the web server reads answers
       # compressed with gzip, and their headers (Haskoin.Store.Wire); the
@@ -271,5 +271,5 @@ benchmarks:
       - haskoin-store
       - http-client ^>= 0.7.19
       - integration
-      - testbed ^>= 0.1.0
+      - testbed ^>= 0.2.0
       - streaming-commons ^>= 0.2.3

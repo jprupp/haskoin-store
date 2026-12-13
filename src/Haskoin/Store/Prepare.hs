@@ -432,7 +432,7 @@ prepare cfg = do
                   logWarn cfg.logger . T.pack $
                     "ZeroMQ endpoint " <> describeEndpoint endpoint <> ": " <> T.unpack (describeZmqEnd end)
             _
-              | failing ->
+              | failing && not protocol ->
                   logInfo cfg.logger . T.pack $
                     "ZeroMQ endpoint " <> describeEndpoint endpoint <> ": no longer a protocol error"
             _ -> pure ()

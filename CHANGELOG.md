@@ -130,7 +130,9 @@ Three words used below:
 - **Bounded requests**: more than 5,000 items in one list is 400; an
   `offset` above 50,000 is 400; a `limit` above 200,000 (5,000 for full
   transactions) is cut down, `limit=0` included.
-- **Stricter parameters**: a malformed `nocache` or `derive`, a number in a
+- **`nocache` is gone**: any `nocache` parameter is now 400 `Unknown
+  parameter`; clients that send it must drop it.
+- **Stricter parameters**: a malformed `derive`, a number in a
   path that is negative, not decimal or too large, and a hash of
   `/blockchain/q/hashtoaddress` that is not 20 bytes are refused (400 or
   404); they were read with a wrong meaning before.
@@ -244,7 +246,8 @@ names (README, "Using it from Haskell").
   `/events` refuse a `filter` without `functions`, `tweak` and `flags`
   (`Parameter filter needs functions, tweak and flags`) instead of reading
   them as 0. A counter of the fleet in Redis that is absent is read as
-  absent, and one that is no whole number stops the decision with an error,
+  absent (the pool version excepted: an unwritten pool is version 0), and
+  one that is no whole number stops the decision with an error,
   instead of both counting as 0. A best block without its header stops the
   start with an error when StatsD is on.
 - **A misconfigured ZeroMQ endpoint is reported while the store prepares.**

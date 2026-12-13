@@ -34,7 +34,7 @@ extra-deps:
   - rocksdb-haskell-jprupp-2.8.1
   - rocksdb-query-0.7.0
   - nqe-0.7.0
-  # testbed 0.1.0 (formerly podman-test; plain processes or containers for
+  # testbed after 0.2.0 (Docker support; plain processes or containers for
   # the programs of the tests) is not on Hackage yet: this commit stands in
   # for it.
   - git: https://github.com/jprupp/testbed.git
