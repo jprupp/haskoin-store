@@ -59,7 +59,7 @@
 --
 -- A script reads back what it has written, and a decision here does too:
 -- 'query' answers from what Redis said and from what the decision wrote
--- since ('replay'). What Redis is asked is always the state before the
+-- since. What Redis is asked is always the state before the
 -- decision, and that is what the script compares.
 --
 -- Where what was written leaves an answer unknown, such as how many
@@ -104,9 +104,6 @@ module Haskoin.Store.Fleet.Atomic
     habove,
     smembers,
     exists,
-
-    -- * What a decision wrote, seen by its questions
-    replay,
 
     -- * A model of Redis
     Db,
