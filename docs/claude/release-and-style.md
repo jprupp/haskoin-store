@@ -15,7 +15,8 @@ Moved from CLAUDE.md. Read it before a release, a change of the database layout,
   its test image, as `docs/containers.md` says ("Upgrading the pinned
   node"), and move every other place that names the version with it
   (README, docs, the helpers of the tests, `docs/installing.md` with the
-  SHA-256 of the archive it downloads, `fleet-package.sh`, CHANGELOG).
+  SHA-256 of the archive it downloads, `scripts/release-tests.d/fleet-package.sh`,
+  CHANGELOG).
 - Run the whole suite against the new nodes before the release.
 
 ## Database migrations
@@ -51,13 +52,12 @@ change touches:
   changes.
 - The configuration tables in `README.md`: keep them in step with the options
   and environment variables in `app/Main.hs`.
-- Haddock in `src` and `app`.
+- Haddock in `src` and `app`: add it for every new declaration, and fix
+  comments that the change made wrong.
 
 The data types, their encodings, the endpoint definitions and the API client
 are in haskoin-core (`Haskoin.Store.*`), another repository. A change to them
 is made there, pushed, and then picked up here by the pin of `stack.yaml`.
-- Module headers and declaration comments: add Haddock for every new
-  declaration, and fix comments that the change made wrong.
 
 If a change needs no documentation update, say so explicitly when you report
 the change, with the reason.
@@ -65,10 +65,12 @@ the change, with the reason.
 ## How to write documentation here
 
 Documentation explains the purpose and spirit of the code, not only its
-behaviour. For every module and every significant type or function, say what
-problem it solves and why it is designed the way it is, including the trade-offs
-and the alternatives it rejects. A reader should come away knowing when to use
-it and when not to. Keep to the structure the README already has, and put new
+behaviour. It describes the current design only. For every module and every
+significant type or function, say what problem it solves and why it is
+designed the way it is, including the trade-offs. Give no history,
+measurement, date or rejected alternative: they go in the commit message. A
+reader should come away knowing when to use it and when not to. Keep to the
+structure the README already has, and put new
 material in the section where a reader would look for it.
 
 Write it so that it can be read at speaking speed by someone who has not
@@ -82,8 +84,8 @@ follow, for their author too. The rules:
   the pages share are in `docs/README.md`.
 - Short sentences, one idea each, the subject first. What happens in
   order is a numbered list, and a comparison a small table.
-- Say what is and why. How it was found belongs in the commit, unless it
-  is the reason.
+- Say what is and why. How it was found, and what was tried before,
+  belongs in the commit, unless it is the reason.
 - Say how a claim is known with the five words of `docs/README.md`: by
   construction, proved, checked, sampled, tested.
 - A new page is added to the table of `docs/README.md`.

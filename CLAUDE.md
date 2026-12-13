@@ -48,91 +48,44 @@ with `importWritten` or `mine` of `Histories`. Details and test recipes:
 
 ## Concurrency
 
-Every protocol that runs at once, in a store or across a fleet, is a pure
-machine, a decision of `Haskoin.Store.Fleet.Atomic` or a Lua script that
-decides it in one call; `docs/concurrency.md` says which, who owns each
-piece of shared state, and why no interleaving breaks it. A change to one
-of them updates that document and adds the property that keeps the machine
-to its spec. Change shared state only from its owner, or in one STM
-transaction that reads what the decision depends on.
-
-- The effect of a write to Redis is said once, in
-  `Haskoin.Store.Fleet.Atomic.Cells`; its properties (`haskell-dev test
-  Cells`) must pass after any change to it.
-- The shared mempool is written only by the keeper's batches
-  (`Fleet.Pool.Write`). Do not write a rule of the fleet in Lua: a script
-  that fails after its first write leaves Redis half changed.
-- A decision imports `Fleet.Atomic.Keys`, never the writes of
-  `Fleet.Atomic`. A new decision that writes to the pool is tested at the
-  size and traffic of a full block and with leases of ten seconds.
-- Key naming and the member tests: `docs/claude/concurrency-rules.md`.
-
-## The path into the shared mempool
-
-It is the mirror (`docs/mempool-mirror.md`, `scripts/check-mirror.sh`). Do
-not fix a failure seen on a server by trying a build there. Reproduce it in
-the model or in `Haskoin.Store.MempoolSpec` first.
+Every protocol that runs at once is a pure machine, a decision of
+`Haskoin.Store.Fleet.Atomic` or a Lua script that decides it in one call.
+Change shared state only from its owner, or in one STM transaction. A change
+to a protocol updates `docs/concurrency.md` and adds the property that keeps
+the machine to its spec. A failure of the shared mempool seen on a server is
+reproduced in the model or in `Haskoin.Store.MempoolSpec`, never by trying a
+build there. Keys, decisions, Lua and member tests:
+`docs/claude/concurrency-rules.md`.
 
 ## The nodes at a release
 
 "Always pin the latest node version whenever we release haskoin-store."
-(the owner, 2026-12-07). Before a release: find the newest stable Bitcoin
-Core and Bitcoin Cash Node, pin them in haskoin-core's `nix/` files and pin
-that commit of haskoin-core here (as `docs/containers.md` says), move every other mention of the version, and run
-the whole suite. Steps: `docs/claude/release-and-style.md`.
+(the owner, 2026-12-07). Steps: `docs/claude/release-and-style.md`.
 
 ## Database migrations
 
-"In future versions of Store 3 I want migrations to be implemented. It's
-just that no migration should happen from version 2 databases." (the
-owner, 2026-12-08). A release after 3.0.0 that changes the layout
-(`currentVersion`) comes with a migration from earlier Store 3 databases,
-tests and documentation. No migration from Store 2 or older layouts, ever:
-rebuild from the node's files.
+A release after 3.0.0 that changes `currentVersion` comes with a migration
+from earlier Store 3 databases; none from Store 2 or older layouts, ever
+(the owner, 2026-12-08). Details: `docs/claude/release-and-style.md`.
 
-## Keep the documentation up to date with every change
+## Documentation
 
-A change is not finished until its documentation is, in the same commit.
-Check and update what the change touches: `README.md` (features, steps,
-examples that still compile, configuration tables in step with
-`app/Main.hs`), `CHANGELOG.md` (under the next version), the API reference
-(generated from haskoin-core's `Haskoin.Store.Api`; change endpoints
-there, push, then update the pin of `stack.yaml`), and Haddock in `src` and
-`app` for every new declaration. If no update is needed, say so when you
-report, with the reason. Data types, encodings, endpoints and the client
-live in haskoin-core, another repository.
-
-## How to write documentation here
-
-Document the current design only: for each module and significant type or
-function, what problem it solves and why it is designed so. Give no history,
-measurement, date or rejected alternative; they go in the commit message.
-Write for speaking speed: start with the problem in
-everyday words, define each project word once and use it for one thing,
-short sentences, numbered lists for order, tables for comparisons. Say how
-a claim is known with the five words of `docs/README.md`. A new page goes in
-the table of `docs/README.md`. Full rules: `docs/claude/release-and-style.md`.
-
-## Line length
-
-Every line of code (Haskell, tests, `package.yaml`, cabal, CI workflows,
-scripts, code examples in documentation) is shorter than 120 columns. Break
-long expressions, signatures and imports; split long strings and constants
-(forms and exceptions: `docs/claude/release-and-style.md`).
-
-## Embedded scripts
-
-Multi-line scripts go in their own files (for example under `scripts/`),
-not in a workflow's `run:` block. If one must stay embedded: one command per
-line, clear indentation, comments, no long `&&`/`;` chains.
-
-## Checks
-
-Build the docs with `haskell-dev docs`: no warnings about broken markup, and
-nothing added to what the comment check reports (a real problem is fixed
-in the comment). List
-lines of 120 columns or more with
-`git ls-files '*.hs' '*.yaml' '*.cabal' '*.md' | xargs grep -n '.\{120,\}'`.
+- A change is not finished until its documentation is, in the same commit:
+  `README.md`, `CHANGELOG.md`, Haddock, the tables in step with
+  `app/Main.hs`. Say so when none is needed, with the reason. Endpoints and
+  data types live in haskoin-core: change them there, push, update the pin
+  of `stack.yaml`.
+- Document the current design only: what problem each piece solves and why
+  it is designed so. No history, measurement, date or rejected alternative;
+  they go in the commit message. Write for speaking speed, with the rules
+  and the five words of `docs/README.md`. A new page goes in its table.
+- Every line of code and of configuration is shorter than 120 columns (forms
+  and exceptions: `docs/claude/release-and-style.md`).
+- Multi-line scripts go in their own files, not in a workflow's `run:`
+  block.
+- Check with `haskell-dev docs`: no warnings about broken markup, nothing
+  added to the comment check's report. Long lines:
+  `git ls-files '*.hs' '*.yaml' '*.cabal' '*.md' | xargs grep -n '.\{120,\}'`.
 
 ## Reference
 
@@ -140,8 +93,9 @@ lines of 120 columns or more with
   pod, NixOS and mirror tests. Read when running or writing tests.
 - `docs/claude/node-files.md`: node-file readers, the watch, test data.
   Read when touching `NodeFiles` or its tests.
-- `docs/claude/concurrency-rules.md`: Redis keys, decisions,
-  member tests. Read when touching `Fleet.*`.
-- `docs/claude/release-and-style.md`: node pinning, migrations, writing
-  style, long-string forms, documentation checks. Read before a release or
-  when writing documentation.
+- `docs/claude/concurrency-rules.md`: the rules of the fleet's protocols,
+  Redis keys, decisions, member tests, the path into the shared mempool.
+  Read when touching `Fleet.*`.
+- `docs/claude/release-and-style.md`: node pinning, migrations, what to
+  update with a change, writing style, long-string forms, embedded scripts,
+  documentation checks. Read before a release or when writing documentation.
