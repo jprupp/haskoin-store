@@ -216,6 +216,8 @@ refuse_old_layout() {
 # so the program is the one reliable sign: a pod of this release runs its
 # store inside a container, and a Store 3 program (Nix's) answers 3.x. Empty
 # when there is none. HASKOIN_STORE2_DIRS names more folders (for tests).
+# The same function is in containers/pod/setup, which runs from `curl | bash`
+# before a checkout exists and so cannot read this file: change both.
 store2_found() {
   local f v pid seen=""
   local -a candidates=()
@@ -243,7 +245,8 @@ store2_found() {
 }
 
 # Stops, whatever else was asked (--yes and --dry-run too), if Store 2 is
-# on the machine: it is never replaced in place by Store 3.
+# on the machine: it is never replaced in place by Store 3. Also in
+# containers/pod/setup, for the same reason as store2_found.
 refuse_store2() {
   local left
   left=$(store2_found)
@@ -415,7 +418,8 @@ read_secret() {
 # Text with percent escapes for all but the characters that a URL leaves
 # as they are: a user and a password of the node or of Redis, which the
 # store reads with its escapes (Haskoin.Store.Node.Rpc.parseRpcUrl,
-# Haskoin.Store.Startup.redisConnectInfo).
+# Haskoin.Store.Startup.redisConnectInfo). Also in nix/services, which runs
+# without this file: change both.
 percent_escaped() {
   local LC_ALL=C s=$1 i c out=""
   for ((i = 0; i < ${#s}; i++)); do
@@ -597,7 +601,8 @@ resolve_layout() {
   fi
 }
 
-# The layout in words, for a person.
+# The layout in words, for a person. containers/pod/setup has its own, which
+# also names the addresses of Valkey and of the node.
 describe_layout() {
   case $1 in
     full) echo "the node, Valkey and the store" ;;

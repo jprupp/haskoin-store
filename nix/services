@@ -165,7 +165,8 @@ set_env() {
 }
 
 # Text with percent escapes for all but the characters that a URL leaves
-# as they are, which the store decodes in a URL's user and password.
+# as they are, which the store decodes in a URL's user and password. Also in
+# containers/pod/common.sh, which this script runs without: change both.
 percent_escaped() {
   local LC_ALL=C s=$1 i c out=""
   for ((i = 0; i < ${#s}; i++)); do

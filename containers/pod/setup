@@ -402,12 +402,14 @@ detect_installed() {
 # so the program is the one reliable sign: a pod of this release runs its
 # store inside a container, and a store of Store 3 answers 3.x. Empty
 # when there is none. HASKOIN_STORE2_DIRS names more folders (for tests).
+# The same function is in containers/pod/common.sh; this script runs from
+# `curl | bash` before a checkout exists and so cannot read it: change both.
 store2_found() {
   local f v pid seen=""
   local -a candidates=()
   f=$(command -v haskoin-store 2> /dev/null) && candidates+=("$f")
   for f in /usr/local/bin /usr/bin /usr/local/sbin /opt/haskoin-store/bin "$HOME/.local/bin" \
-    "$HOME/.cabal/bin" "$HOME/.local/bin" ${HASKOIN_STORE2_DIRS:-}; do
+    "$HOME/.cabal/bin" ${HASKOIN_STORE2_DIRS:-}; do
     candidates+=("$f/haskoin-store")
   done
   if command -v pgrep > /dev/null; then
@@ -429,7 +431,8 @@ store2_found() {
 }
 
 # Stops, whatever else was asked (--yes and --dry-run too), if Store 2 is
-# on the machine: it is never replaced in place by Store 3.
+# on the machine: it is never replaced in place by Store 3. Also in
+# containers/pod/common.sh, for the same reason as store2_found.
 refuse_store2() {
   local left
   left=$(store2_found)
@@ -753,6 +756,8 @@ set_running() {
 # empty: the one installed, or full. layout_opts are the installer's
 # options for it.
 
+# The layout in words, with the addresses of Valkey and of the node.
+# containers/pod/common.sh has its own, for the installer's messages.
 describe_layout() {
   case $1 in
     full) say "the node, Valkey and the store" ;;
