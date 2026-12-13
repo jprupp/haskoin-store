@@ -865,7 +865,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   can ever allow, at 10.3 bytes of JSON per byte of block
   (`/blockchain/rawblock` on a block of the smallest transactions). The
   server had no bound on its answers and still has none: it sends blocks
-  in pieces. warpy 050b8bf, haskoin-core acbfe0c9.
+  in pieces.
 - **Long answers are streams.** Every list and every long answer (lists of
   transactions, addresses, unspent outputs, blocks; raw blocks and raw
   transactions; `/events`; the Blockchain.info blocks) is declared in
@@ -882,8 +882,7 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   transactions or blocks send the stored bytes in hexadecimal as they are
   (warpy's `Encoded` items), with no decoding and no encoding again. The
   Blockchain.info blocks are warpy's nested streams (the block's fields,
-  then its transactions under `"tx"`), served as any other stream. warpy
-  a48276c, warpy-server 6076987, haskoin-core 4e13cc54.
+  then its transactions under `"tx"`), served as any other stream.
 - **The answers about one block read it a page at a time.** A raw block
   (`/block/:block/raw` and the other raw blocks, `/blockchain/rawblock` in
   hexadecimal) is read in the node's files in slices of 256 KiB, one a
@@ -930,59 +929,6 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   no longer a default of 14400. `max-age` of the check shows the limit in
   force. Where the chain switched is found from the headers once for each
   new best block, never for each request.
-- **The test suite runs a test on one node or one chain where the code is
-  the same on both.** Against Bitcoin Cash Node, the integration tests no
-  longer repeat the gap of an xpub, the count of a multiaddr wallet, the
-  refusal of unknown parameters and the form of an error, which are the
-  scan of an xpub and the web server's, the same on both chains; the
-  check of the command line's folder runs on Bitcoin Core, as the folder of
-  Bitcoin Cash Node is checked by the same code in `StartSpec`. The reader
-  of block files runs on Bitcoin Cash only what its missing key changes,
-  and the limit of the block check is tested on one network of each chain.
-- **A test against a real node runs on both nodes only where the nodes
-  differ.** On Bitcoin Cash Node, the tests no longer repeat a
-  reorganisation through the view of a request, deeper than the lag, or
-  with 6,000 transactions; a store and a watch of the files across a
-  `SIGKILL`; spends, pages of the mempool and the refusals of scripts;
-  and a reorganisation of 55 blocks from the files: the code that they
-  run is the fleet's, the files' or the web server's, the same on both.
-  On Bitcoin Core, the tests no longer repeat what only Bitcoin Cash Node
-  does: the coinbase of a block taken back on `hashtx`, its announcements
-  of a block's transactions, and the axiom of `hashtx`. Three tests of the
-  mirror went that a store following its node already runs on both nodes
-  (a pool filled from empty, a block taken back, a store back after
-  transactions it missed). The integration tests of Bitcoin Cash Node run
-  in one environment instead of two. Each difference between the nodes
-  that the store has code for, and the test that keeps it, is in
-  [docs/coverage.md](docs/coverage.md#what-differs-by-node); the words of
-  each node for a transaction in its chain are now checked on both, in the
-  test of publication.
-- **Fewer pods for the same checks.** A store from nothing on Bitcoin Core
-  is the test of a chain of 2,400 blocks, which now also checks the health
-  that two tests of a short chain checked; a block that a node is told to
-  forget is followed in the test of what the node publishes for it, with
-  a store; a store far behind its node is tried with an empty Redis and
-  then beside a store at the tip on one node; of three losses of the pool,
-  a Redis that loses its data stays against a node, and the two others are
-  worlds of the checker of the mirror; the heap of a store that follows a
-  node is measured over 2,000 blocks instead of 5,000, enough for any leak
-  found; the watch of a node's files across a `SIGKILL` runs beside the
-  store of the same crash; and the starts of a store on a node of the
-  user's share one node of each configuration.
-- **The test suite draws ten random cases a property, and tries the edges
-  one by one.** The default of QuickCheck, a hundred, and local counts of
-  up to 5,000 gave way to one default of ten for the suite
-  (`test/Main.hs`). What the volume was there to reach is now tried as
-  examples or as every small case: every two writes of a decision of the fleet
-  in the model of Redis and each in a Valkey, every order of three writes
-  of a balance in RocksDB, the ceiling of an amount received, scripts one
-  byte away from each kind that has an address, the records of each shape
-  that the kernels route, sort and spend, cuts of a node's files at each
-  part of a record. Two counts stay
-  above ten, each with its reason beside it: the random runs of the mirror
-  (300), which found three faults of its model beyond every world of its
-  checker, and of the keeping (300, from 2,000), over a world too big to
-  go through in every order.
 
 ### Removed
 
