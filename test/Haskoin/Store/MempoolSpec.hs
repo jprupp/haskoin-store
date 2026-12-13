@@ -82,7 +82,7 @@ import Data.Unique (Unique, newUnique)
 import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import GHC.Clock (getMonotonicTime)
-import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
+import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin
   ( Network,
     OutPoint (..),
@@ -134,7 +134,7 @@ import Haskoin.Store.IntegrationSpec
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
-import Haskoin.Store.Services (Backend (..), Secret (..), Valkey (..), backend, nodeOfRunning, withNodeProcess, withSecret, withValkey)
+import Haskoin.Store.Services (Backend (..), Secret (..), Valkey (..), backend, nodeOfRunning, requireHeapStats, withNodeProcess, withSecret, withValkey)
 import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
@@ -1212,8 +1212,8 @@ hears bed = withRamDir $ \dir -> do
 -- Measured in the middle of its work, the heap holds what a step keeps of
 -- its last block, whichever the sample catches; quiet at both ends, it
 -- reads tens of kilobytes. The limit, 256 kB, fails a leak of 128 bytes a
--- block. The test suite runs with @+RTS -T@; without it, the test is
--- pending.
+-- block. The test suite runs with @+RTS -T@; without it, the test
+-- fails.
 --
 -- What is measured is the store alone: no web server and a logger that
 -- keeps nothing. Two buffers that are bounded by design would fill during
@@ -1222,8 +1222,7 @@ hears bed = withRamDir $ \dir -> do
 -- the tail of the log that the helpers of the tests keep (@withTestLog@).
 heapFlat :: Bed -> IO ()
 heapFlat bed = do
-  enabled <- getRTSStatsEnabled
-  unless enabled $ pendingWith "run with +RTS -T to measure the heap"
+  requireHeapStats
   withRamDir $ \dir ->
     withStore (storeConfig bed.net silent dir bed.redisURL bed.node) $ \store -> do
       reaches store 60

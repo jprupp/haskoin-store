@@ -43,7 +43,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
-import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
+import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin (TxOut (..), btcRegTest, txHash, txHashToHex)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Zmq
@@ -83,6 +83,7 @@ import Haskoin.Store.MempoolSpec
   )
 import Haskoin.Store.Mirror.Run (Rest (..), runnerKeeps, runnerRest)
 import Haskoin.Store.Paying qualified as Paying
+import Haskoin.Store.Services (requireHeapStats)
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -306,8 +307,7 @@ restarted bed = withRamDir $ \dir -> do
 -- fill.
 flatHeap :: Bed -> IO ()
 flatHeap bed = do
-  enabled <- getRTSStatsEnabled
-  unless enabled $ pendingWith "run with +RTS -T to measure the heap"
+  requireHeapStats
   roots <- fund bed 200
   let rounds = chunksOf 50 roots
       chunksOf n xs = if null xs then [] else take n xs : chunksOf n (drop n xs)

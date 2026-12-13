@@ -7,10 +7,10 @@ module Haskoin.Store.Web.CongestionSpec (spec) where
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (withAsyncOn)
 import Control.Exception (evaluate)
-import Control.Monad (forever, unless, when)
+import Control.Monad (forever, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
-import GHC.Stats (getRTSStatsEnabled)
+import Haskoin.Store.Services (requireHeapStats)
 import Haskoin.Store.Web.Congestion
 import System.Mem (performMajorGC)
 import Test.Hspec
@@ -137,8 +137,7 @@ spec = do
           d `shouldSatisfy` (> 50000)
 
     it "take the pauses of the collector out of the scheduler's delay" $ do
-      counted <- getRTSStatsEnabled
-      unless counted $ pendingWith "GHC keeps no statistics without +RTS -T"
+      requireHeapStats
       -- a map of a million entries, copied by every major collection,
       -- which nothing else runs between
       held <- evaluate (IntMap.fromList [(i, i) | i <- [1 .. 1_000_000 :: Int]])

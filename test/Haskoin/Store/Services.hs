@@ -43,14 +43,16 @@ module Haskoin.Store.Services
     nodeOfRunning,
     Secret (..),
     withSecret,
+    requireHeapStats,
   )
 where
 
 import Control.Exception (evaluate)
-import Control.Monad (void)
+import Control.Monad (unless, void)
 import Data.List (isInfixOf)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
+import GHC.Stats (getRTSStatsEnabled)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
 import Haskoin.Store.Integration.Node (Node (..), NodeKind (..), nodeContainer, nodeFlags, nodeOf, nodePod)
@@ -61,6 +63,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Signals (sigCONT, sigKILL, sigSTOP)
 import Test.Address (Address (..))
 import Test.Backend qualified as B
+import Test.Hspec (expectationFailure)
 import Test.Podman (ContainerSpec (..), containerName, podman, withContainer, withPod)
 import Test.Process
   ( Listen (..),
@@ -75,6 +78,13 @@ import Test.Process
     signalProgram,
     withProgram,
   )
+
+-- | Fails the test unless the program keeps statistics of the heap, which a
+-- test reads: the suite runs with @+RTS -T@ (@package.yaml@).
+requireHeapStats :: IO ()
+requireHeapStats = do
+  enabled <- getRTSStatsEnabled
+  unless enabled $ expectationFailure "The tests must run with +RTS -T to measure the heap"
 
 -- | How the services of the suite run.
 data Backend = Processes | Containers
