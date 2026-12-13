@@ -137,7 +137,7 @@ A read of a block that the node forgot since it named it gives nothing, and the 
 
 ## The two waits
 
-Two waits are left. They are the nodes' own and are fields of `StoreClocks` (`rpcServerTimeout`, `rpcWait`), so
+The store has two waits. Both copy the nodes' own and are fields of `StoreClocks` (`rpcServerTimeout`, `rpcWait`), so
 tests can shorten them:
 
 | Wait | Value | Source | What it does |
@@ -291,4 +291,5 @@ against real Bitcoin Core and Bitcoin Cash Node in Podman: what the subscriber h
 (`Haskoin.Store.NodeAxiomsSpec`), the follower, restarts and frozen nodes (`Haskoin.Store.MempoolSpec`), the
 choice of the node (`Haskoin.Store.ResolveSpec`, `Haskoin.Store.StartSpec`), the body of `/health`
 (`Haskoin.Store.WebSpec`), and that the RPC methods in the code are those of the README's whitelist
+([The node's RPC methods](../README.md#the-nodes-rpc-methods))
 (`overRpc` in `NodeAxiomsSpec`, `Haskoin.Store.Node.RpcSpec`). [testing.md](testing.md) says how to run them.

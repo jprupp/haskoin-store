@@ -64,7 +64,8 @@ A bootstrap of Bitcoin takes hours. `/health` shows each step as `step` of the c
 has one line as each begins ("The bootstrap is scanning the blocks"). After a bootstrap that did not end,
 `rebuild` says why the database is built again. A call that the node refuses, such as `getindexinfo` left out
 of its `-rpcwhitelist`, is named with the method in `problem`, and the store asks again every second
-(`untilAnswered` of `Haskoin.Store.Node.Rpc`). The README lists the whitelist.
+(`untilAnswered` of `Haskoin.Store.Node.Rpc`). The whitelist is in the
+[README](../README.md#the-nodes-rpc-methods).
 
 **No resumption.** A bootstrap writes the marker `bootstrap-started` in the folder of its network and deletes
 it at its end. A bootstrap that stops, or a process killed in the middle of one, leaves the marker. The next
