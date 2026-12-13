@@ -44,14 +44,15 @@
 --   with the pool on top, made by this store when Redis has no layer of
 --   this block for the key.
 --
--- = Why the member does not withdraw transactions
+-- = Who decides that a transaction leaves the pool
 --
 -- A transaction leaves the pool when it is replaced, when a block confirms
 -- a conflicting one, and when the node lets it go. The first comes with
 -- the put of the replacement, which spends what it replaces. The second
 -- comes when the tip moves to that block. The third is the mirror's to
--- say ("Haskoin.Store.Mirror.Run"), from what the node publishes. A
--- member that simply does not have a transaction says nothing about it.
+-- decide ("Haskoin.Store.Mirror.Run"), from what the node publishes; the
+-- member carries it out ('memberWithdraw'). A member that simply does not
+-- have a transaction says nothing about it.
 module Haskoin.Store.Fleet.Member
   ( -- * A member
     Member (..),

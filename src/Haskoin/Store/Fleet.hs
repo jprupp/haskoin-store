@@ -378,9 +378,8 @@ data Wake = Wake
 -- block changed, when two seconds went by, and as soon as it is well
 -- again after it was not.
 --
--- A turn reports and moves the tip. It offers no transaction: the mirror
--- of the node's mempool is a machine of its own ("Haskoin.Store.Mirror"),
--- whose runner offers each as it comes.
+-- A turn reports and moves the tip. It puts no transaction: the mirror of
+-- the node's mempool ("Haskoin.Store.Mirror") does that, as each comes.
 turn :: Wake -> Bool
 turn w = w.well && (w.owed || w.block || w.due)
 

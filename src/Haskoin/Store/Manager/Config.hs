@@ -34,9 +34,10 @@ data StoreConfig = StoreConfig
     -- | network constants
     net :: !Network,
     -- | Redis URL of the fleet: its tip, pool and cache of extended public
-    -- keys ("Haskoin.Store.Fleet.Member"); an empty URL for the local Redis.
-    -- A store always has one: 'Nothing' is for tests of the follower
-    -- alone, which then follows its node but answers 503.
+    -- keys ("Haskoin.Store.Fleet.Member"); an empty setting is refused
+    -- ("Haskoin.Store.RedisChoice"). The program always gives one:
+    -- 'Nothing' is for tests and benches of the follower alone, which then
+    -- follows its node but answers 503.
     redis :: !(Maybe String),
     -- | gap for extended public keys
     gap :: !Word32,
