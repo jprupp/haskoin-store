@@ -1170,7 +1170,7 @@ store again. Store 2 had an option for 29 of them; the CHANGELOG
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password (its characters other than letters, digits and `-._~` percent-escaped, `@` as `%40`), `unix:PATH` for a Redis on a Unix socket. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start ([docs/containers.md](docs/containers.md#which-redis-the-users-or-the-machines)) |
+| `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password (its characters other than letters, digits and `-._~` percent-escaped, `@` as `%40`), `unix:PATH` for a Redis on a Unix socket, `unix://:PASSWORD@/PATH` (or `unix://USER:PASSWORD@/PATH`) for one that wants a password. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start ([docs/containers.md](docs/containers.md#which-redis-the-users-or-the-machines)) |
 | `--redis-max-xpubs` | `REDIS_MAX_XPUBS` | `10000` | Most xpubs that the xpub cache keeps, 0 or more; with 0 it keeps none. A full cache drops the xpub of the lowest priority (its number of addresses plus a level that rises as xpubs go), and refuses a newcomer only if every xpub there ranks higher ([docs/xpub-indexing.md](docs/xpub-indexing.md)) |
 
 Redis is how stores agree, and every store is a member of a fleet, even a

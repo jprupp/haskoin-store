@@ -47,6 +47,7 @@ import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
 import Haskoin.Bitcoind.Zmq.Discover (ZmqDiscovery (..))
 import Haskoin.Store.Node.Rpc
   ( describeCallFailure,
+    describeCallFailureAt,
     describeDiscovery,
     followMethods,
     getChainStates,
@@ -54,6 +55,7 @@ import Haskoin.Store.Node.Rpc
     getDsProofList,
     getTxOutSetInfoAt,
     getTxOutSetInfoUnindexed,
+    parseRpcUrl,
   )
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
@@ -182,6 +184,15 @@ spec = describe "the node's RPC methods" $ do
     describeCallFailure ["getindexinfo"] refused `shouldSatisfy` T.isInfixOf "getindexinfo (HTTP 403)"
     describeDiscovery (ZmqRpcFailed refused)
       `shouldSatisfy` T.isInfixOf "getnetworkinfo, getzmqnotifications (HTTP 403)"
+  it "a refused user or password names the node's URL and says so, never the password" $ do
+    let rpc = either (error . T.unpack) id (parseRpcUrl "http://store:hunter2-made-up@10.1.2.3:8332/" Nothing)
+        why = describeCallFailureAt rpc ["getblockchaininfo"] RpcUnauthorized
+    why `shouldSatisfy` T.isInfixOf "10.1.2.3:8332"
+    why `shouldSatisfy` T.isInfixOf "user or password refused"
+    why `shouldSatisfy` (not . T.isInfixOf "hunter2-made-up")
+    -- other failures are told as before
+    describeCallFailureAt rpc ["getindexinfo"] (RpcHttpStatus 403 "")
+      `shouldBe` describeCallFailure ["getindexinfo"] (RpcHttpStatus 403 "")
   it "the store's list is what its code can call, on one chain or the other" $ do
     files <- concat <$> mapM sourcesIn ["src", "app"]
     let store = files \\ ["src/Haskoin/Store/Node/Rpc.hs"]

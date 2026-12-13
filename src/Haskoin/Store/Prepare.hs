@@ -146,10 +146,9 @@ import Haskoin (BlockHeight, Network (..))
 import Haskoin.Bitcoind.Endpoint (Endpoint)
 import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), call, getBlockchainInfo, rpcServerTimeout)
 import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
-import Haskoin.Store.Node.Rpc (IndexState (..), describeCallFailure, describeDiscovery, getCoinStatsIndex)
 import Haskoin.Bitcoind.Zmq (Topic (..), zmqConnect)
 import Haskoin.Bitcoind.Zmq.Discover (ZmqDiscovery (..))
-import Haskoin.Store.Bootstrap (Bootstrapped (..), BootstrapFailed (..), Settings (..), bootstrap)
+import Haskoin.Store.Bootstrap (BootstrapFailed (..), Bootstrapped (..), Settings (..), bootstrap)
 import Haskoin.Store.Bootstrap.Node (nodeFolder)
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data (PreparationHealth (..), PreparePhase (..))
@@ -164,6 +163,7 @@ import Haskoin.Store.Database.Version
   )
 import Haskoin.Store.Log (Logger, logInfo, logWarn)
 import Haskoin.Store.Manager.Config (FollowNode (..))
+import Haskoin.Store.Node.Rpc (IndexState (..), describeCallFailure, describeCallFailureAt, describeDiscovery, getCoinStatsIndex)
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly, renameDirectory)
 import System.FilePath ((</>))
@@ -332,9 +332,8 @@ databaseState net folder = do
   exists <- doesDirectoryExist dir
   if not exists
     then pure EmptyDatabase
-    else
-      withLayeredReader net 20 dir Nothing Nothing $ \reader ->
-        maybe EmptyDatabase (const HasData) <$> (chainRead reader).getBestBlock
+    else withLayeredReader net 20 dir Nothing Nothing $ \reader ->
+      maybe EmptyDatabase (const HasData) <$> (chainRead reader).getBestBlock
 
 -- | Delete the database and the temporary files of a bootstrap that did
 -- not end, as its marker says, with a warning that says why: gives why,
@@ -429,6 +428,10 @@ prepare cfg = do
       awaitAsk cfg.ask
       answers <- (,) <$> call cfg.node.rpc getBlockchainInfo <*> indexState cfg
       case answers of
+        -- a refused password is not a node that is not ready: asking
+        -- again changes nothing, so the store stops and says so
+        (Left e@RpcUnauthorized, _) ->
+          throwIO (PrepareFailed (describeCallFailureAt cfg.node.rpc [getBlockchainInfo.name] e))
         (Left e, _) -> notAnswering rebuild (describeCallFailure [getBlockchainInfo.name] e)
         (_, Left why) -> notAnswering rebuild why
         (Right info, Right index) -> do

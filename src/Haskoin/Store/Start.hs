@@ -79,7 +79,7 @@ import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt, withSource)
 import Haskoin.Store.Manager.Config (FollowNode (..))
-import Haskoin.Store.Node.Rpc (describeCallFailure, getChainStates)
+import Haskoin.Store.Node.Rpc (describeCallFailure, describeCallFailureAt, getChainStates)
 import Haskoin.Store.RedisChoice (chooseRedis)
 import Haskoin.Store.Resolve
   ( FirstStep (..),
@@ -254,7 +254,7 @@ askFacts cfg rpc = waiting cfg "the node of --node-rpc" ask >>= either failed re
     failed e =
       throwIO . StartupError $
         "The node of --node-rpc cannot be asked what it is. "
-          <> describeCallFailure [getNetworkInfo.name, getBlockchainInfo.name] e
+          <> describeCallFailureAt rpc [getNetworkInfo.name, getBlockchainInfo.name] e
     -- the answer, or the error, or why to ask again
     ask = do
       r <- runBatch rpc ((,) <$> one getNetworkInfo <*> one getBlockchainInfo)

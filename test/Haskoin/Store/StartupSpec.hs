@@ -76,6 +76,13 @@ urlSpec =
       plain.connectAuth `shouldBe` Just "abc-._~"
       redisConnectInfo "redis://:pw%4@valkey.example:6379" `shouldSatisfy` isLeft
       redisConnectInfo "redis://:pw%zz@valkey.example:6379" `shouldSatisfy` isLeft
+    it "takes the password and the user of a URL of a Unix socket" $ do
+      let only = either error id (redisConnectInfo "unix://:sock-made-up-pw@/run/valkey/valkey.sock")
+      (only.connectAddr, only.connectAuth, only.connectUsername)
+        `shouldBe` (R.ConnectAddrUnixSocket "/run/valkey/valkey.sock", Just "sock-made-up-pw", Nothing)
+      let named = either error id (redisConnectInfo "unix://store:sock-made-up-pw@/run/valkey/valkey.sock")
+      (named.connectAddr, named.connectAuth, named.connectUsername)
+        `shouldBe` (R.ConnectAddrUnixSocket "/run/valkey/valkey.sock", Just "sock-made-up-pw", Just "store")
     it "shows no password in a message" $ do
       shownRedisUrl "redis://:secret@10.0.0.1:6379/1" `shouldBe` "redis://:***@10.0.0.1:6379/1"
       shownRedisUrl "redis://store:secret@10.0.0.1:6379" `shouldBe` "redis://store:***@10.0.0.1:6379"

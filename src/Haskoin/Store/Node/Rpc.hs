@@ -56,6 +56,7 @@ module Haskoin.Store.Node.Rpc
     -- * Failures
     RpcFailure (..),
     describeCallFailure,
+    describeCallFailureAt,
     describeDiscovery,
 
     -- * Methods that haskoin-core lacks
@@ -89,7 +90,7 @@ import Haskoin
     headerHash,
     txHash,
   )
-import Haskoin.Bitcoind.Endpoint (Endpoint (..))
+import Haskoin.Bitcoind.Endpoint (Endpoint (..), describeEndpoint)
 import Haskoin.Bitcoind.Rpc
   ( CoinSetHash (..),
     CoinSetInfo,
@@ -105,11 +106,11 @@ import Haskoin.Bitcoind.Rpc
     getBlockchainInfo,
     getMempoolEntry,
     getNetworkInfo,
-    getZmqNotifications,
     getRawMempool,
     getRawMempoolSequence,
     getRawTransaction,
     getRpcInfo,
+    getZmqNotifications,
     method,
     password,
     readCoinSetInfo,
@@ -163,8 +164,9 @@ parseRpcUrl url socket = do
             Right (TcpEndpoint (T.unpack (unbracket host)) n)
       _ -> Left (bad "it has no host and port")
     unbracket h = maybe h id (T.stripPrefix "[" h >>= T.stripSuffix "]")
-    unescape t = maybe (Left (bad "a percent escape of its user or password is not two hexadecimal digits")) Right $
-      T.pack <$> go (T.unpack t)
+    unescape t =
+      maybe (Left (bad "a percent escape of its user or password is not two hexadecimal digits")) Right $
+        T.pack <$> go (T.unpack t)
     go = \case
       [] -> Just []
       '%' : a : b : more | isHexDigit a, isHexDigit b -> (chr (16 * digitToInt a + digitToInt b) :) <$> go more
@@ -216,6 +218,21 @@ describeCallFailure names = \case
   where
     distinct = nub names
     asked = T.intercalate ", " distinct
+
+-- | 'describeCallFailure' for a call of the node at this RPC: a refused
+-- user or password names the node's endpoint (never the password, which
+-- 'describeEndpoint' does not show), since the operator has to find which
+-- node and which URL of @--node-rpc@ it is. Any other failure is told as
+-- 'describeCallFailure' tells it.
+describeCallFailureAt :: RpcConfig -> [Text] -> RpcError -> Text
+describeCallFailureAt rpc names = \case
+  RpcUnauthorized ->
+    T.unwords
+      [ "The node at",
+        T.pack (describeEndpoint rpc.endpoint) <> ": user or password refused (HTTP 401).",
+        describeCallFailure names RpcUnauthorized
+      ]
+  e -> describeCallFailure names e
 
 -- | What a failure to ask the node where it publishes over ZeroMQ says to
 -- an operator: a failure of its call names the two methods asked

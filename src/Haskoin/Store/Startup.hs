@@ -150,11 +150,26 @@ redisHint =
 redisConnectInfo :: String -> Either String R.ConnectInfo
 redisConnectInfo = \case
   "" -> Right R.defaultConnectInfo
+  'u' : 'n' : 'i' : 'x' : ':' : '/' : '/' : rest -> socketUrl rest
   'u' : 'n' : 'i' : 'x' : ':' : path
     | null path -> Left "a Unix socket needs a path"
     | otherwise -> Right R.defaultConnectInfo {R.connectAddr = R.ConnectAddrUnixSocket path}
   url -> unescaped . noEmptyUser =<< R.parseConnectInfo url
   where
+    -- @unix:\/\/[USER]:PASSWORD\@\/PATH@, or @unix:\/\/\/PATH@ with none
+    socketUrl rest = case break (== '/') rest of
+      ("", path@('/' : _)) -> Right R.defaultConnectInfo {R.connectAddr = R.ConnectAddrUnixSocket path}
+      (authority, path@('/' : _))
+        | (login, '@' : "") <- break (== '@') authority,
+          (user, ':' : pass) <- break (== ':') login ->
+            unescaped . noEmptyUser $
+              R.defaultConnectInfo
+                { R.connectAddr = R.ConnectAddrUnixSocket path,
+                  R.connectAuth = Just (C.pack pass),
+                  R.connectUsername = Just (C.pack user)
+                }
+        | otherwise -> Left "a URL of a Unix socket with a login is unix://USER:PASSWORD@/PATH, or unix://:PASSWORD@/PATH for the default user"
+      _ -> Left "a URL of a Unix socket needs an absolute path, unix:///PATH"
     noEmptyUser info
       | info.connectUsername == Just "" = info {R.connectUsername = Nothing}
       | otherwise = info

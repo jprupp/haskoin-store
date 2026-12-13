@@ -1033,6 +1033,16 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Fixed
 
+- **A node that refuses the RPC password stops the start, naming the
+  node.** While it prepared its database the store asked again every few
+  seconds when its node answered HTTP 401, as if the node were not ready.
+  It now stops, with "user or password refused" and the node's address (never
+  the password); the first questions at the start already did.
+- **A Valkey or Redis on a Unix socket may have a password.**
+  `--redis-url unix://:PASSWORD@/path/to/socket` (or
+  `unix://USER:PASSWORD@/path`, with percent escapes as in any URL) is read
+  as the socket, the password and the user; before, only `unix:PATH` was,
+  without a login.
 - **Publishing reads the code of the node's error, not its words.** The
   store looked for the word "already" in the error of `sendrawtransaction`
   and took the rest as a refusal of the transaction. An error that is not
