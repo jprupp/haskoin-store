@@ -2280,13 +2280,24 @@ tokenTest :: Env -> IO ()
 tokenTest env = do
   coins <- arr <$> rpc env.node "listunspent" []
   to <- getNewAddress env.node
-  -- the category of new tokens is the transaction of a first output spent
-  coin <- case [c | c <- coins, numV (c ! "vout") == 0] of
+  -- the category of new tokens is the transaction of a first output spent.
+  -- Other tests share the node's wallet: a coin of at least one coin is
+  -- large enough for the outputs below, and it is locked so that no other
+  -- test spends it first.
+  let large c = case c ! "amount" of
+        Number n -> n >= 1
+        other -> error ("Not an amount: " <> show other)
+  coin <- case [c | c <- coins, numV (c ! "vout") == 0, large c] of
     c : _ -> return c
-    [] -> fail "The wallet has no first output"
+    [] -> fail "The wallet has no first output of at least one coin"
+  _ <-
+    rpc
+      env.node
+      "lockunspent"
+      [Bool False, toJSON [object ["txid" .= (coin ! "txid"), "vout" .= (0 :: Int)]]]
   let amount less = case coin ! "amount" of
         Number n -> Number (n - less)
-        other -> other
+        other -> error ("Not an amount: " <> show other)
       holding less =
         object
           [ Key.fromText to
