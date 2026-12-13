@@ -478,7 +478,7 @@ config c = do
         <> long "node-rpc-socket"
         <> helpEnv
           "NODE_RPC_SOCKET"
-          "Send the requests of --node-rpc through this Unix socket, in place of the host and port of its URL"
+          "Refused: the node's RPC is reached on a TCP port only"
         <> value c.nodeRpcSocket
   nodeBlocks <-
     strOption $

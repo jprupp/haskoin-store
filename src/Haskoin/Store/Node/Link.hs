@@ -188,7 +188,7 @@ import System.Timeout (timeout)
 data LinkConfig = LinkConfig
   { net :: !Network,
     -- | where the node's RPC answers and with what credentials
-    -- (@--node-rpc@, @--node-rpc-socket@:
+    -- (@--node-rpc@:
     -- 'Haskoin.Store.Node.Rpc.parseRpcUrl')
     rpc :: !RpcConfig,
     -- | where the node publishes, and which topics at each address: one

@@ -122,10 +122,10 @@ import Haskoin.Store.Fleet.Proofs (ProofEntry, proofEntry)
 import Text.Read (readMaybe)
 
 -- | The node's RPC, from the URL of @--node-rpc@
--- (@http:\/\/USER:PASSWORD\@HOST:PORT\/@) and the Unix socket of
--- @--node-rpc-socket@, if one is given: the requests go to the socket
--- then, and the host and port of the URL are not used. The user and the
--- password may be written with percent escapes, as in any URL.
+-- (@http:\/\/USER:PASSWORD\@HOST:PORT\/@). The user and the
+-- password may be written with percent escapes, as in any URL. The node's
+-- RPC is reached on a TCP port only: a Unix socket for it (the retired
+-- @--node-rpc-socket@) is refused.
 --
 -- Nothing is guessed: a URL without a user and a password, without a
 -- port while no socket is given, of another scheme than @http@, or with a
@@ -145,10 +145,12 @@ parseRpcUrl url socket = do
   user' <- unescape user
   pass' <- unescape pass
   endpoint <- case socket of
-    Just s -> Right (UnixEndpoint s)
+    Just _ -> Left unixRefused
     Nothing -> tcp hostPort
   return RpcConfig {endpoint, credentials = UserPassword user' (password pass')}
   where
+    unixRefused =
+      "The node's RPC is reached on a TCP port only: a Unix socket for it (--node-rpc-socket, NODE_RPC_SOCKET) is not supported. Remove it and give the host and port in --node-rpc."
     bad why =
       T.unwords
         [ "The URL of the node's RPC (--node-rpc) is not of the form http://USER:PASSWORD@HOST:PORT/:",

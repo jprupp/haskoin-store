@@ -1167,7 +1167,6 @@ store again. Store 2 had an option for 29 of them; the CHANGELOG
 | `-d`, `--dir` | `DIR` | `~/.haskoin-store` | Data directory: a folder of each network in it |
 | `--replace-old-database` | `REPLACE_OLD_DATABASE` | off | Delete a database of an older version, which no migration converts, and build it again from the node's files, which takes as long as a first start. Without it, the store refuses such a database and stops. A database of a newer version is refused either way ([A database of another version](#a-database-of-another-version)) |
 | `--node-rpc` | `NODE_RPC` | the user's node | JSON-RPC URL of the node to follow, such as `http://user:password@127.0.0.1:8332/`. The store takes the node's best chain and its mempool over it, unchecked, publishes transactions through it, and asks it where it publishes over ZeroMQ ([The node](#the-node), [docs/node.md](docs/node.md)). Without it, the node that `bitcoin-cli` would reach; when nothing runs there, the store does not start |
-| `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket to send the requests of `--node-rpc` through, in place of the host and port of its URL; the URL still gives the user and password. Neither node listens on one itself: it is something that joins it to the node, such as socat, which must have room for connections waiting to be taken (socat's `backlog=64`; its default of 5 is too few for the store's calls at once) |
 | `--node-blocks` | `NODE_BLOCKS` | the node's own | The `blocks` folder of the node, which the store reads in place, keeping no block files of its own ([Shared block files](#shared-block-files)). Without it, the folder of the configuration of the node found, or, for `--node-rpc`, the folder beside the log that the node's `getrpcinfo` names. The store refuses to start if it cannot find or read the node's files, naming the folder that it tried |
 | `--upgrade2027-activation-time` | `UPGRADE2027_ACTIVATION_TIME` | the network's | Bitcoin Cash regtest only: the time, in seconds since the epoch, from which blocks come every minute (the May 2027 upgrade), for a test that must reach it. Give the node the same, as `-upgrade2027activationtime=SECONDS`: the store does not read it from the node, and a store and a node with two times disagree on the subsidy of the blocks. Every other network refuses it, and so does a number that is not a time. Without it, the time of the network, which is the node's own |
 
@@ -3246,10 +3245,10 @@ and that the cache answers exactly like the database on every xpub endpoint.
 
 - The containers run through
   [podman-test](https://github.com/jprupp/podman-test), in a pod for each
-  environment. The store reaches Valkey, the RPC of the node and its
-  ZeroMQ messages through Unix sockets of the pod (`--redis-url unix:PATH`,
-  `--node-rpc-socket`, and the node's socket of ZeroMQ given to the store
-  as the library takes it, `FollowNode`), so the pod has no network, and
+  environment. The store reaches Valkey and the ZeroMQ messages of
+  the node through Unix sockets of the pod (`--redis-url unix:PATH` and the
+  node's socket of ZeroMQ given to the store as the library takes it,
+  `FollowNode`), and the RPC of the node on its TCP port, so the pod has no network, and
   environments that run at once never meet. The tests of the start
   (`Haskoin.Store.StartSpec`) run a node of the user's in a container
   whose files and sockets are at the same paths inside as outside, with

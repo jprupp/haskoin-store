@@ -193,6 +193,12 @@ spec = describe "the node's RPC methods" $ do
     -- other failures are told as before
     describeCallFailureAt rpc ["getindexinfo"] (RpcHttpStatus 403 "")
       `shouldBe` describeCallFailure ["getindexinfo"] (RpcHttpStatus 403 "")
+  it "a Unix socket for the node's RPC is refused up front, saying TCP only" $ do
+    case parseRpcUrl "http://store:hunter2-made-up@10.1.2.3:8332/" (Just "/run/node/rpc.sock") of
+      Right _ -> expectationFailure "a Unix socket was accepted"
+      Left why -> do
+        why `shouldSatisfy` T.isInfixOf "TCP port only"
+        why `shouldSatisfy` (not . T.isInfixOf "hunter2-made-up")
   it "the store's list is what its code can call, on one chain or the other" $ do
     files <- concat <$> mapM sourcesIn ["src", "app"]
     let store = files \\ ["src/Haskoin/Store/Node/Rpc.hs"]

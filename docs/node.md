@@ -383,9 +383,8 @@ A Unix socket works too, and the two sides write it differently:
 | Bitcoin Cash Node 29 (`-zmqpub…`) | `ipc:///run/node/zmq.sock` |
 
 This is **tested**: in the tests each node publishes on a Unix socket
-that it makes itself, written as above. Neither node listens on a Unix
-socket for its RPC, so the tests join a TCP port inside the container to
-a socket (`--node-rpc-socket`).
+that it makes itself, written as above. The node's RPC is reached on a
+TCP port only.
 
 Bitcoin Core has ZeroMQ only if it was built with it (`-DWITH_ZMQ=ON`);
 Bitcoin Cash Node has it unless it was built without. The node must not

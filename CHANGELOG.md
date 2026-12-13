@@ -989,6 +989,10 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
 
 ### Removed
 
+- **A Unix socket for the node's RPC.** The node's RPC is reached on a TCP
+  port only; `--node-rpc-socket` (`NODE_RPC_SOCKET`) is refused at start
+  with a message that says so. Unix sockets stay for Redis, ZeroMQ and the
+  store's own listener.
 - **The peer-to-peer mode**: peers, discovery, the store's own mempool and
   its options (Upgrading, above), and the use of a node as a peer through
   its RPC.
