@@ -76,6 +76,7 @@ import Network.Socket
     close,
     connect,
     defaultProtocol,
+    socketPort,
     tupleToHostAddress,
   )
 import Network.Socket qualified as Socket
@@ -343,7 +344,7 @@ overRpc kind bed = do
     entry <- rpc bed.node "getmempoolentry" [String (txHashToHex h)]
     field "time" entry `shouldBe` Just (Number (fromIntegral n.time))
   -- nobody listens
-  deaf <- linkTo "store" bed.node.rpcSecret (UnixEndpoint "/nowhere/rpc.sock")
+  deaf <- linkTo "store" bed.node.rpcSecret (TcpEndpoint "127.0.0.1" 1)
   readPool deaf chain `shouldThrow` anyException
   fetchTxs deaf asked `shouldThrow` anyException
   -- the node does not know the account
@@ -381,7 +382,7 @@ overRpc kind bed = do
 -- one call for the bytes of each.
 overtaken :: Bed -> (Endpoint -> IO NodeLink) -> [TxHash] -> IO ()
 overtaken bed linkTo asked = withRelay bed.node.rpcEndpoint $ \relay -> do
-  link <- linkTo (UnixEndpoint relay.path)
+  link <- linkTo (TcpEndpoint "127.0.0.1" relay.port)
   map (isJust . snd) <$> fetchTxs link asked `shouldReturn` map (const True) asked
   readTVarIO relay.raws `shouldReturn` length asked
   atomically (writeTVar relay.raws 0 >> writeTVar relay.open False)
@@ -395,27 +396,28 @@ overtaken bed linkTo asked = withRelay bed.node.rpcEndpoint $ \relay -> do
     map snd <$> wait fetch `shouldReturn` map (const Nothing) asked
   readTVarIO relay.raws `shouldReturn` 0
 
--- | A relay of the node's RPC, on a Unix socket of its own. It holds each
+-- | A relay of the node's RPC, on a port of the loopback interface that the system hands out. It holds each
 -- connection that comes while it is not 'open', and counts those it holds
 -- ('held'); it counts the calls of @getrawtransaction@ that it passes to
 -- the node ('raws'). The client of the store opens a connection for each
 -- request, so a request held is a connection held.
 data Relay = Relay
-  { path :: !FilePath,
+  { port :: !Int,
     open :: !(TVar Bool),
     held :: !(TVar Int),
     raws :: !(TVar Int)
   }
 
 withRelay :: Endpoint -> (Relay -> IO a) -> IO a
-withRelay upstream go = withRamDir $ \dir -> do
+withRelay upstream go = do
   open <- newTVarIO True
   held <- newTVarIO 0
   raws <- newTVarIO 0
-  let relay = Relay {path = dir </> "rpc", open, held, raws}
-  bracket (Socket.socket AF_UNIX Stream defaultProtocol) close $ \listener -> do
-    bind listener (SockAddrUnix relay.path)
+  bracket (Socket.socket AF_INET Stream defaultProtocol) close $ \listener -> do
+    bind listener (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
     Socket.listen listener 16
+    port <- socketPort listener
+    let relay = Relay {port = fromIntegral port, open, held, raws}
     withAsync (forever (accept listener >>= void . forkIO . serve relay . fst)) $ \_ -> go relay
   where
     -- a connection that fails says why, which the client's error cannot
@@ -423,7 +425,7 @@ withRelay upstream go = withRamDir $ \dir -> do
       atomically (modifyTVar' relay.held (+ 1))
       atomically (readTVar relay.open >>= check)
       atomically (modifyTVar' relay.held (subtract 1))
-      bracket (Socket.socket family Stream defaultProtocol) close $ \n -> do
+      bracket (Socket.socket AF_INET Stream defaultProtocol) close $ \n -> do
         connect n address
         -- each way ends when its sender is done, and tells the other end
         concurrently_ (up relay c n B.empty) (pipe n c)
@@ -438,10 +440,10 @@ withRelay upstream go = withRamDir $ \dir -> do
           atomically (modifyTVar' relay.raws (+ (calls sent' - calls sent)))
           sendAll n b
           up relay c n sent'
-    -- the node's RPC: a port of the loopback interface, or a Unix socket
-    (family, address) = case upstream of
-      UnixEndpoint path -> (AF_UNIX, SockAddrUnix path)
-      TcpEndpoint _ port -> (AF_INET, SockAddrInet (fromIntegral port) (tupleToHostAddress (127, 0, 0, 1)))
+    -- the node's RPC: a port of the loopback interface
+    address = case upstream of
+      TcpEndpoint _ port -> SockAddrInet (fromIntegral port) (tupleToHostAddress (127, 0, 0, 1))
+      UnixEndpoint _ -> error "the node's RPC is reached on a TCP port only"
     said why = hPutStrLn stderr ("The relay of the node's RPC: " <> why)
     pipe from to = do
       b <- recv from 65536

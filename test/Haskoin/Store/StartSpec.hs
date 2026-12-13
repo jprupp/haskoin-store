@@ -648,7 +648,7 @@ sharedNode kind go = withDir $ \dir ->
 -- | The RPC of 'withUserNode', with the credentials of its configuration.
 userRpc :: String -> Int -> RpcConfig
 userRpc secret port =
-  either (error . T.unpack) id (parseRpcUrl ("http://user:" <> secret <> "@127.0.0.1:" <> show port <> "/") Nothing)
+  either (error . T.unpack) id (parseRpcUrl ("http://user:" <> secret <> "@127.0.0.1:" <> show port <> "/"))
 
 -------------------------------------------------------------------------------
 -- The store

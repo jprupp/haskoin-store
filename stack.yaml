@@ -36,15 +36,18 @@ extra-deps:
   - nqe-0.7.0
   # podman-test 0.3.0 (plain processes, the chooser of the back end) is
   # not on Hackage yet: this commit stands in for it.
-  - git: https://github.com/jprupp/podman-test.git
-    commit: abce7fbc754da8292962107a718cb4bbba473de3
+  # LOCAL: the commit is in the local clone, not pushed; re-pin to GitHub
+  - git: /home/jprupp/Source/podman-test
+    commit: e1047c41d2023daf542b007b739a8754cf3601c1
   # haskoin-core 4.0.0 (branch master), which holds the data types
   # and the client of the API and the clients of the node's RPC and ZeroMQ,
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
-  - git: https://github.com/jprupp/haskoin-core.git
-    commit: 833e117801db02d7eed0b040a825b3c1bc27d3ca
+  # LOCAL: the commit is in the local clone (branch openapi), not pushed;
+  # re-pin to GitHub
+  - git: /home/jprupp/Source/haskoin-core
+    commit: 371a9f5ca3c77d7c055c437d92aae68fe5402410
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases

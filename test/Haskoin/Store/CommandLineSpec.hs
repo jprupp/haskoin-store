@@ -146,7 +146,6 @@ withProgram action = do
       let theirs =
             [ "NET",
               "NODE_RPC",
-              "NODE_RPC_SOCKET",
               "NODE_ZMQ",
               "NODE_BLOCKS",
               "OWN_BLOCKS",

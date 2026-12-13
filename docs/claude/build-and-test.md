@@ -130,12 +130,8 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   was on its way (`leftN`): `normal` sees only the states between steps.
   The property pins 300 cases, so `--qc-max-success` does nothing: run
   the release `spec` over many `--seed`s (2,000 seeds take 14 minutes).
-- "connect: resource exhausted (Resource temporarily unavailable)" or
-  "Connection reset by peer" on a node's Unix socket in a test: the `socat`
-  relay of podman-test keeps room for five waiting connections. warpy from e96f918, and core's
-  ZeroMQ subscriber from 6c3d041d, wait for room instead of failing with
-  the first, but `NodeAxiomsSpec` with
-  `fetchConnections` at 8 or 16 still fails with the second: keep it at 4.
+- `fetchConnections`: keep it at 4. Eight take a little more, but not
+  enough to leave room for another call of the store at the same moment.
 - A new call of the node's RPC: make it a typed method (core's, or one of
   `Haskoin.Store.Node.Rpc`), add it to `followMethods` and to the
   README's whitelist. The nodes of the tests

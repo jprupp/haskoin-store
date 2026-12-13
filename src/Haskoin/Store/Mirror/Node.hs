@@ -176,13 +176,7 @@ fetchTxs link ids = concat <$> mapConcurrently (fetchPart link) (parts ids)
 -- on sixteen; on Bitcoin Cash Node 29.2, 3.1, 2.3, 1.2 to 2.1, 1.0 to 1.7
 -- and 1.4. Four take most of the gain.
 --
--- Eight would take a little more, but not through a relay of a Unix
--- socket made by @socat@, as the nodes of the
--- tests: @socat@ listens with room for five connections that it has not
--- taken yet (its @backlog@). The client once failed at once when it found
--- no room (@connect@ answered @EAGAIN@); with warpy e96f918 it waits, but
--- eight or sixteen connections at once were still reset by the relay in
--- the tests (2026-12-07), and on a TCP bed of 100,000 transactions eight
+-- Eight would take a little more: on a bed of 100,000 transactions eight
 -- refilled the pool in 13.5 s against 13.8 s with four. Four never failed,
 -- and leave room for another call of the store at the same moment.
 --

@@ -806,11 +806,7 @@ Why the fetch is made this way:
 
 - **Several connections.** Each node runs the calls of one batch one
   after the other on one of its 16 threads of the RPC: one connection
-  kept one thread busy. Four connections take most of what eight do, and
-  eight do not get through a relay of a Unix socket made by `socat`, as
-  the nodes of the tests have: it keeps room for
-  five connections not yet taken, and resets connections with 8 or 16
-  parts at once (the fetch test of `NodeAxiomsSpec`, on both nodes). On a
+  kept one thread busy. Four connections take most of what eight do. On a
   TCP bed of 100,000 transactions eight connections refilled the pool in
   13.5 s against 13.8 s with four (three runs each, Bitcoin Core): the
   fetch is a small part of the refill, so `fetchConnections` is four. The mirror
@@ -839,7 +835,7 @@ Why the fetch is made this way:
   costs less than it saves: on one connection, entries then bytes took
   little more than half the time of the batch of both calls.
   Tested in `Haskoin.Store.NodeAxiomsSpec` on both nodes: a relay of the
-  node's RPC holds the fetch until the node has mined a block of what it
+  node's RPC (on a port of the loopback interface) holds the fetch until the node has mined a block of what it
   asks for, and counts no `getrawtransaction` that reaches the node.
 
 ### What the machine could not apply

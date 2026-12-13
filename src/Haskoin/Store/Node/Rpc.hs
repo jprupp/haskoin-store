@@ -124,15 +124,14 @@ import Text.Read (readMaybe)
 -- | The node's RPC, from the URL of @--node-rpc@
 -- (@http:\/\/USER:PASSWORD\@HOST:PORT\/@). The user and the
 -- password may be written with percent escapes, as in any URL. The node's
--- RPC is reached on a TCP port only: a Unix socket for it (the retired
--- @--node-rpc-socket@) is refused.
+-- RPC is reached on a TCP port only.
 --
 -- Nothing is guessed: a URL without a user and a password, without a
 -- port while no socket is given, of another scheme than @http@, or with a
 -- path (the store calls no wallet) is refused with why. The text of a
 -- refusal never holds the password.
-parseRpcUrl :: String -> Maybe FilePath -> Either Text RpcConfig
-parseRpcUrl url socket = do
+parseRpcUrl :: String -> Either Text RpcConfig
+parseRpcUrl url = do
   rest <- maybe (Left (bad "it does not start with http://")) Right (T.stripPrefix "http://" (T.pack url))
   let (authority, path) = T.break (== '/') rest
   if path `elem` ["", "/"] then Right () else Left (bad "the store calls no path of the node, such as a wallet")
@@ -144,13 +143,9 @@ parseRpcUrl url socket = do
     _ -> Left (bad "it has no user and password of the RPC")
   user' <- unescape user
   pass' <- unescape pass
-  endpoint <- case socket of
-    Just _ -> Left unixRefused
-    Nothing -> tcp hostPort
+  endpoint <- tcp hostPort
   return RpcConfig {endpoint, credentials = UserPassword user' (password pass')}
   where
-    unixRefused =
-      "The node's RPC is reached on a TCP port only: a Unix socket for it (--node-rpc-socket, NODE_RPC_SOCKET) is not supported. Remove it and give the host and port in --node-rpc."
     bad why =
       T.unwords
         [ "The URL of the node's RPC (--node-rpc) is not of the form http://USER:PASSWORD@HOST:PORT/:",

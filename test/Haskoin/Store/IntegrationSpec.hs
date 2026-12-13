@@ -2537,13 +2537,12 @@ inflatedTokens env = do
 -- answered 202, and the node has it. A server whose node does not answer
 -- publishes nothing, and answers 500.
 askTest :: Env -> IO ()
-askTest env = withTestLogger $ \logger -> listening $ \(deaf, deafServer) ->
-  withRamDir $ \dir -> do
+askTest env = withTestLogger $ \logger -> listening $ \(deaf, deafServer) -> do
     let unanswered = env {plain = deafServer} :: Env
-        -- an RPC that does not answer: a socket that nothing listens on
+        -- an RPC that does not answer: a port that nothing listens on
         silent =
           (webConfig logger env.store)
-            { nodeRpc = Just env.node.rpcConfig {endpoint = Bitcoind.UnixEndpoint (dir <> "/nothing.sock")}
+            { nodeRpc = Just env.node.rpcConfig {endpoint = Bitcoind.TcpEndpoint "127.0.0.1" 1}
             }
     withAsync (runWebSocket silent deaf) $ \b -> do
       link b

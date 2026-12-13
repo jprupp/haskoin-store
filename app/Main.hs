@@ -136,7 +136,6 @@ data Config = Config
     accurateNtx :: !Bool,
     accurateFilteredNtx :: !Bool,
     nodeRpc :: !String,
-    nodeRpcSocket :: !String,
     nodeBlocks :: !String,
     -- | the time of the one-minute blocks of a Bitcoin Cash regtest, in
     -- seconds since the epoch, as given
@@ -220,8 +219,6 @@ defConfig = do
     env "ACCURATE_FILTERED_NTX" False parseBool
   nodeRpc <-
     env "NODE_RPC" "" pure
-  nodeRpcSocket <-
-    env "NODE_RPC_SOCKET" "" pure
   nodeBlocks <-
     env "NODE_BLOCKS" "" pure
   activationTime <-
@@ -472,14 +469,6 @@ config c = do
               ]
           )
         <> value c.nodeRpc
-  nodeRpcSocket <-
-    strOption $
-      metavar "PATH"
-        <> long "node-rpc-socket"
-        <> helpEnv
-          "NODE_RPC_SOCKET"
-          "Refused: the node's RPC is reached on a TCP port only"
-        <> value c.nodeRpcSocket
   nodeBlocks <-
     strOption $
       metavar "DIR"
@@ -653,7 +642,7 @@ givenOf c = do
   node <-
     if null c.nodeRpc
       then Right Nothing
-      else Just <$> parseRpcUrl c.nodeRpc (if null c.nodeRpcSocket then Nothing else Just c.nodeRpcSocket)
+      else Just <$> parseRpcUrl c.nodeRpc
   Right Given {network, node}
 
 -- | The time of the one-minute blocks that the user gave, checked: a time
