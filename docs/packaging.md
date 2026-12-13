@@ -26,16 +26,14 @@ packaging/repo --key /path/to/secret-key.asc --out ~/haskoin-packages-site --ins
 
 The first writes the image of each network's pod as a file, built by
 Nix ([The pod packages](#the-pod-packages)). The second builds the
-packages of every target, each in a container of its system, and the
-pod packages from those files. The third writes the copy of
-`containers/pod/setup` that is published as `install.sh`, with the
-commit of HEAD written in. The fourth turns every package built so far
-into the signed repositories, in the folder that is served as
-`https://packages.haskoin.com/`, with `install.sh` and its signature by
-the same key. Then upload that folder: the packages first, the indexes
-next, `install.sh` last ([Publishing](#publishing)). Nothing else is needed on the machine: no
-Stack, no GHC, no tool of Debian or Fedora. The network is used: the
-images of the systems and their packages.
+packages of every target, each in a container of its system. The third
+writes the copy of `containers/pod/setup` that is published as
+`install.sh`, with the commit of HEAD written in. The fourth turns every
+package built so far into the signed repositories, with `install.sh` and
+its signature by the same key. Then upload that folder: the packages
+first, the indexes next, `install.sh` last ([Publishing](#publishing)).
+Nothing else is needed on the machine: no Stack, no GHC, no tool of
+Debian or Fedora.
 
 1. **The pod packages**, `haskoin-store-pod-NETWORK`, one a network, are
    the way to install on these systems: each carries the image
@@ -43,12 +41,9 @@ images of the systems and their packages.
    does. On Debian and Ubuntu the pod starts at the install; on Fedora it
    is installed off. An upgrade of the package is the upgrade of the pod.
 2. **No package of a node.** There is no `.deb` or `.rpm` of Bitcoin Core
-   or Bitcoin Cash Node (the owner's decision of 11 December 2026). With
-   the static store from Nix, the user brings his own `bitcoind`. We
-   provide nodes only in the pod packages, whose pods hold their own, and
-   in the Nix flake ([The nodes](#the-nodes)).
-3. Before 3.0.0, every package is a pre-release, whose version sorts
-   below 3.0.0 and above the pre-releases before it.
+   or Bitcoin Cash Node. With the static store from Nix, the user brings
+   his own `bitcoind`. Nodes come only in the pod packages, whose pods
+   hold their own, and in the Nix flake ([The nodes](#the-nodes)).
 
 The store is also built by Nix, as one static file that runs on any
 Linux, and as the services of a machine ([nix.md](nix.md), "The static
@@ -86,18 +81,14 @@ neither is built here.
 
 ## The targets
 
-| Target | System | Image | Suite |
-| --- | --- | --- | --- |
-| `trixie` | Debian 13, stable | `debian:trixie` | `trixie`, `stable` |
-| `forky` | Debian 14, testing | `debian:forky` | `forky`, `testing` |
-| `sid` | Debian unstable | `debian:sid` | `sid`, `unstable` |
-| `resolute` | Ubuntu 26.04 LTS | `ubuntu:26.04` | `resolute` |
-| `stonking` | Ubuntu 26.10 | `ubuntu:26.10` | `stonking` |
-| `fedora45` | Fedora 45 | `fedora:45` | `45` |
-
-Only x86-64. The image is the one that builds the packages of the
-target. `packaging/targets` is the table that every script reads; a
-new target is a new line there ([When to build again](#when-to-build-again)).
+`packaging/targets` is the table that every script reads: one line a
+target, with its family (debian, ubuntu, fedora), the container image
+that builds it, its release, its suite and its version suffix (the
+header of the file says what each word is). The targets are `trixie`
+(Debian 13, stable), `forky` (Debian 14, testing), `sid` (unstable),
+`resolute` (Ubuntu 26.04 LTS), `stonking` (Ubuntu 26.10) and `fedora45`.
+Only x86-64. A new target is a new line there ([When to build
+again](#when-to-build-again)).
 
 ## The nodes
 
@@ -125,62 +116,41 @@ expect.
 ### The node beside a store
 
 A store that runs beside the node reads its block files and its cookie.
-Bitcoin Core 32 makes every file readable by its own user alone, whatever
-the umask (it has no `-sysperms` any more), so such a store runs as the
-user `bitcoin`, as the unit of [examples/fleet-units](../examples/fleet-units)
-does, with its home, `/var/lib/haskoin/NET`, holding a link
-`.bitcoin/bitcoin.conf` to the node's settings file. That file names the
-node's data folder (`datadir`), so the store finds the node's RPC,
-cookie and block files as `bitcoin-cli -conf=/etc/bitcoin/bitcoin.conf`
-would. The same folder holds an example unit for Bitcoin Core,
-`bitcoin.service`, with the user, the settings file and the data folder
-that the store's unit expects: the layout of the unit of Fedora's
-package, `/etc/bitcoin/bitcoin.conf` and `/var/lib/bitcoin`
-([fleet.md](fleet.md), "The stores").
+Bitcoin Core 32 makes every file readable by its own user alone, so such
+a store runs as the user `bitcoin`, as the unit of
+[examples/fleet-units](../examples/fleet-units) does, with its home,
+`/var/lib/haskoin/NET`, holding a link `.bitcoin/bitcoin.conf` to the
+node's settings file. That file names the node's data folder, so the
+store finds the node's RPC, cookie and block files as `bitcoin-cli
+-conf=/etc/bitcoin/bitcoin.conf` would ([fleet.md](fleet.md), "The
+stores").
 
 ### SELinux on Fedora
 
-The owner's rule: SELinux stays enforcing, with no permissive domain and
-no policy module of ours. What was tried, in a fresh machine of Fedora 45
-(SELinux enforcing), with `bitcoin-core-server` 32.1-2.fc45 and its
-policy `bitcoin-core-selinux` 0.4-1.fc45, its unit unchanged and only
-`/etc/bitcoin/bitcoin.conf` written (the trial script is not kept in the
-repository; the denials are those of `/var/log/audit/audit.log`):
+The rule: SELinux stays enforcing, with no permissive domain and no
+policy module of ours. Fedora's own `bitcoin-core-server` runs under its
+policy `bitcoin-core-selinux`, which fails twice for the store's use:
 
-1. **Main network, ZeroMQ on 127.0.0.1:28332**: the node starts, but
-   publishes nothing (`getzmqnotifications` answers `[]`):
-   `avc: denied { name_bind } ... src=28332 scontext=system_u:system_r:bitcoin_t:s0
-   tcontext=system_u:object_r:unreserved_port_t:s0 tclass=tcp_socket`.
-   The policy lets the node bind the ports it labels `bitcoin_port_t`
-   alone: 8332, 8333, 8334, 18332, 18333.
-2. **Regtest, its default ports**: the node stops at once, "Binding RPC
-   on address 127.0.0.1:18443 failed ... Permission denied (13)", the
-   same denial for port 18443. Testnet4 (48332, 48333) is refused alike.
-3. **Regtest on ports 18332 and 18333, ZeroMQ on 8334** (ports of the
-   policy): the node's second start stops at "Fatal LevelDB error: IO
-   error: /var/lib/bitcoin/regtest/blocks/index/000005.ldb: Permission
-   denied", with
-   `avc: denied { map } ... path="/var/lib/bitcoin/regtest/blocks/index/000005.ldb"
-   scontext=system_u:system_r:bitcoin_t:s0 tcontext=system_u:object_r:bitcoin_var_lib_t:s0`.
-   The policy allows the node to read and write its files but not to map
-   them, and LevelDB maps its table files: once the block index has one,
-   which happens on any network after a restart, Fedora's node no longer
-   starts. The policy's rules, decompiled, have no `map` for
-   `bitcoin_var_lib_t`.
+1. **Ports.** The policy lets the node bind the ports it labels
+   `bitcoin_port_t` alone (8332, 8333, 8334, 18332, 18333). ZeroMQ on
+   28332, regtest's 18443 and testnet4's 48332 and 48333 are denied
+   (`name_bind`): the node starts but publishes nothing, or stops.
+2. **Maps.** The policy lets the node read and write its files but not
+   map them (no `map` for `bitcoin_var_lib_t`), and LevelDB maps its
+   table files: once the block index has one, which happens on any
+   network after a restart, the node no longer starts.
 
-A port could be labelled (`semanage port`), but the map of the node's own
-files needs a rule that only a policy module can add, and the owner's
-rule allows none. So we do not ship Fedora's node nor ask users to run
-it: on Fedora, a user who brings his own node uses the project's release,
-which runs as any service of the system does (`unconfined_service_t`),
-without that policy.
+A port could be labelled (`semanage port`), but the map needs a rule that
+only a policy module can add. So we do not ship Fedora's node nor ask
+users to run it: on Fedora, a user who brings his own node uses the
+project's release, which runs as any service of the system does
+(`unconfined_service_t`), without that policy.
 
 The pod packages need nothing of SELinux either. Their pods are started
 by root's Podman (`conmon` as `container_runtime_t`), and the containers
-run with Podman's usual label for containers (`container_t`, with
-categories of their own); `scripts/release-tests pod-package-vm fedora`
-finds no denial after the install, a reboot, an upgrade and the
-uninstall.
+run with Podman's usual label for containers (`container_t`);
+`scripts/release-tests pod-package-vm fedora` finds no denial after the
+install, a reboot, an upgrade and the uninstall.
 
 ## The pod packages
 
@@ -238,28 +208,23 @@ drop-in of the ids of `haskoin-store`,
 
 What each rule asks, and how it is met:
 
-- **Starting at install follows each system.** Debian Policy 9.3.3.1:
-  "The default behaviour is to enable autostarting your package's
-  daemon". The pod's service is written by Quadlet at each
-  daemon-reload, so debhelper's tools, which enable and start the units
-  of systemd's folders, have nothing to act on (`dh_installsystemd` is
-  left out). The units' `[Install]` makes the pod start at boot, and the
-  postinst starts it once its image is in, as `deb-systemd-invoke` would:
-  not if `policy-rc.d` forbids it (an answer of 101), and not if the
-  administrator took the pod out of the boot with a drop-in of an empty
-  `WantedBy=`, Quadlet's way to disable a service. Fedora:
-  "DefaultServices" forbids a service on by default that listens for
-  other machines (above), and the owner chose what Fedora's users expect:
-  off. Fedora's units are written with no `[Install]` (`install --units
-  --no-boot`); Fedora's presets cannot enable a Quadlet service, which
+- **Starting at install follows each system.** Debian Policy 9.3.3.1
+  says that a package's daemon starts by default; Fedora forbids that
+  for a service that listens for other machines, so its pod is off. The
+  pod's service is written by Quadlet at each daemon-reload, so
+  debhelper's tools have nothing to act on (`dh_installsystemd` is left
+  out). On Debian and Ubuntu the units' `[Install]` makes the pod start
+  at boot and the postinst starts it once its image is in, unless
+  `policy-rc.d` forbids it (an answer of 101) or the administrator took
+  the pod out of the boot with a drop-in of an empty `WantedBy=`.
+  Fedora's units are written with no `[Install]` (`install --units
+  --no-boot`): Fedora's presets cannot enable a Quadlet service, which
   `systemctl enable` refuses. `containers/pod/setup`, run by the
   administrator, adds the `[Install]` in a drop-in of `/etc`
   (`haskoin-NETWORK.pod.d/boot.conf`) and starts the pod, unless told
-  `--no-start`: the package stays off, and the person who runs the
-  script decides. The scriptlets are plain: `%post` runs the
-  installer, `%preun` (at the removal) stops the pod and runs the
-  uninstaller, `%postun` reloads systemd, so that Quadlet writes the
-  services again from the units that are left.
+  `--no-start`. The scriptlets are plain: `%post` runs the installer,
+  `%preun` stops the pod and runs the uninstaller, `%postun` reloads
+  systemd.
 - **A failed upgrade changes nothing.** The installer loads the new image
   and checks it before it touches the pod: a failure ends the script with
   an error, and the pod runs on, on the old image (the old image stays
@@ -274,14 +239,11 @@ What each rule asks, and how it is met:
   `/etc` (a drop-in of `/etc` applies to a unit of `/usr/share`:
   podman-systemd.unit(5)). `QuadletSpec` checks that the package's units
   are a checkout's system units without that drop-in.
-- **The user.** Made by the systems' own means, a `sysusers.d` file,
-  which RPM 6 on Fedora 45 reads itself ("When `rpm` installs a package
-  with such `Provides`, it shall create the users and groups according to
-  those definitions", "Users and Groups"), and `dh_installsysusers` on
-  Debian and Ubuntu: a system user, with no home and no shell.
-  It needs no sub-ids and no lingering. Its comment is the installer's,
-  so that `uninstall` knows it. The purge of the last pod package removes
-  it, since nothing of it is then left.
+- **The user.** Made by the systems' own means, a `sysusers.d` file
+  (read by RPM 6 on Fedora 45, and by `dh_installsysusers` on Debian and
+  Ubuntu): a system user with no home and no shell, no sub-ids and no
+  lingering. Its comment is the installer's, so that `uninstall` knows
+  it. The purge of the last pod package removes it.
 - **SELinux stays enforcing** ([SELinux on Fedora](#selinux-on-fedora)),
   with nothing of ours: the pod is started by root's Podman as Fedora's
   policy expects of a system service in containers, and its containers
@@ -305,8 +267,7 @@ What each rule asks, and how it is met:
 
 ### The database at an upgrade
 
-A package upgrade never deletes or replaces a database by itself. The
-rule, confirmed by the owner on 2026-12-09:
+A package upgrade never deletes or replaces a database by itself. The rule:
 
 1. Within Store 3, every release opens the database of the release
    before it, as it is or by a migration (CLAUDE.md, "Database
@@ -331,48 +292,33 @@ says how to move.
 ### The script that installs anywhere
 
 `containers/pod/setup` is the one command of the README for any Linux,
-published as `install.sh` and run as `curl -fsSL
-https://packages.haskoin.com/install.sh | bash`. What a user sees of
-it, its options and its questions, is in
+published as `install.sh`. What a user sees of it, its options, its
+questions and why it is safe to pipe into bash, is in
 [installing.md](installing.md), "The script". For the maintainer:
 
-- It reads `/etc/os-release`. On a release of `packaging/targets` it
-  adds the repository (the key is written in the script, the sources or
-  `.repo` file written as the commands of installing.md write them) and
-  installs `haskoin-store-pod-NETWORK`. On any other Linux it runs
-  `nix/services` if the machine has Nix, else `containers/pod/install`,
-  which a processor other than x86-64 or `--pod` forces. On NixOS it
-  stops, and says where to look.
-- It finds what is installed (the packages by `dpkg-query` or `rpm`, the
-  pods of a checkout by their units), and offers to upgrade or remove
-  it. `--uninstall` is the way back for each way; where nothing is
-  installed, `--uninstall --remove-repository` removes the repository
-  alone, with no source fetched. On Fedora that includes the key that
-  dnf imported into rpm's keys (`rpmkeys --delete`).
-- Before an install, it compares the room that the networks need with
-  the free space where the data goes. The figures are a table in the
-  script, measured on the owner's server; move them when a release
-  finds the chains much larger.
-- It is made to be piped into bash: every command is in `main`, called
-  by the last line, so a download cut short runs nothing; its questions
-  read `/dev/tty`, and its commands get the terminal or nothing as their
-  input, never the rest of the script. `QuadletSpec` pipes it into bash
-  cut at three places, and checks that nothing runs, and that each way is
-  taken on its systems (`--dry-run`, with `HASKOIN_SETUP_OS_RELEASE` and
-  `HASKOIN_SETUP_MACHINE`).
+- On a release of `packaging/targets` it adds the repository (the key is
+  written in the script) and installs `haskoin-store-pod-NETWORK`; else
+  it runs `nix/services` or `containers/pod/install`
+  ([installing.md](installing.md), "The ways to install").
+- Where nothing is installed, `--uninstall --remove-repository` removes
+  the repository alone, with no source fetched. On Fedora that includes
+  the key that dnf imported into rpm's keys (`rpmkeys --delete`).
+- Its table of the room that the chains need is in the script; move it
+  when a release finds the chains much larger.
+- It is a script apart from the installer: the installer is what the
+  packages' scripts run, and must never add repositories nor call a
+  package manager.
+- Fetched alone, outside a checkout, its direct way fetches, with git,
+  the commit written in its line `release_commit`, and checks that it got
+  that commit. Tags are not used: they are not signed, and a commit id
+  names its content. `containers/pod/setup --stamp FILE` writes the copy
+  to publish, with the commit of HEAD, from a checkout with nothing
+  uncommitted.
 
-It is a script apart from the installer: the installer is what the
-packages' scripts run, and must never add repositories nor call a
-package manager.
-
-Fetched alone, outside a checkout, its direct way needs the source of
-its release: it fetches, with git, the commit written in its line
-`release_commit`, and checks that it got that commit. Tags are not
-used: they are not signed, and a commit id names its content.
-`containers/pod/setup --stamp FILE` writes the copy to publish, with the
-commit of HEAD, from a checkout with nothing uncommitted.
-`QuadletSpec` checks that its list of releases is that of
-`packaging/targets`.
+`QuadletSpec` pipes it into bash cut at three places and checks that
+nothing runs, that each way is taken on its systems (`--dry-run`, with
+`HASKOIN_SETUP_OS_RELEASE` and `HASKOIN_SETUP_MACHINE`), and that its
+list of releases is that of `packaging/targets`.
 
 ### Publishing the script
 
@@ -403,13 +349,11 @@ place ever reads the secret key.
 
 **Its upload** comes after the repositories (`release.d/packages/upload`,
 then `install-script`). The server is reached by rsync alone, which
-cannot rename files there, so the two files go in one rsync with
-`--delay-updates`: rsync writes both aside on the server and renames them
-into place together at the end. The alternative, the signature first and
-the script a moment later, leaves a new signature beside the old script
-for the time of a transfer; with `--delay-updates` a script and a
-signature of two releases meet only between two renames. Either way, a
-user who checks in that instant is refused, never misled.
+cannot rename files there, so the script and its signature go in one rsync
+with `--delay-updates`: rsync writes both aside on the server and renames
+them into place together, so a script and a signature of two releases
+meet only between two renames. A user who checks in that instant is
+refused, never misled.
 
 ## Versions
 
@@ -455,8 +399,7 @@ For each target, in a fresh container of its image (at most 8
 processors and 8 GB, `--cpus`, `--memory`), one after another, it builds
 the pod packages, from the image archives of `DIR` (`--pod-images`,
 [The pod packages](#the-pod-packages)): once for all APT targets (in
-`packages/pod-apt`), and for each Fedora target. About a minute and a
-half.
+`packages/pod-apt`), and for each Fedora target.
 
 The work folder (default `~/.cache/haskoin-packages`) holds the
 logs (`logs/TARGET.log`), and the packages
@@ -561,24 +504,10 @@ package file of the release ([release.d](../release.d/README.md)).
   `stable`, `testing` follow the table's `Suite` column: change the
   column, add the new testing.
 
-## What is tested where
+## What is tested
 
-| Test | Where | What it proves |
-| --- | --- | --- |
-| `scripts/release-tests repo-sign` | packages of a few bytes, made in containers | `packaging/repo` alone, with a throwaway key: the key refused without `--other-key`, a repository made of the packages of one target alone, without those of Fedora, the indexes and `install.sh` signed and verified with the key's public half alone, the signature refused after one byte of the script changed and by the published key, a script not stamped refused, a pod package with other bytes refused |
-| `scripts/release-tests pod-package-vm ubuntu` | a fresh machine of Ubuntu 26.04 (also debian, fedora) | the pod packages through `containers/pod/setup`: installed and healthy, a reboot, an upgrade to another image keeping the data, removed and installed again, an upgrade that fails leaving the old pod running, uninstalled leaving nothing |
-| `scripts/release-tests pod-package-vm stonking` | a fresh machine of Ubuntu 26.10 (also forky, sid) | `setup`, the pod healthy, uninstalled |
-| `scripts/release-tests pod-package-vm fedora44` | a fresh machine of Fedora 44, no package built for it | `setup`'s direct way: the pod built and installed, healthy, uninstalled |
-
-At a release, the hooks build the packages first, then run these tests
-on those very files (`scripts/release-tests --release X.Y.Z WORK`,
-[testing.md](testing.md), "Options"): the packages installed by the
-tests are the ones published, built once.
-
-## What a source package would take
-
-These are binary packages only. A Debian source package (`.dsc`) or a
-Fedora SRPM is built by the distributions' builders without the network,
-from the sources it lists: the pod packages hold an image that Nix
-built, not built from source. The packages are built from git with the network, as
-above.
+The tests of the packages, the repositories and the script are listed in
+[testing.md](testing.md) (`repo-sign`, `pod-package-vm`, `QuadletSpec`).
+At a release, the hooks build the packages first, then run them on those
+very files (`scripts/release-tests --release X.Y.Z WORK`): the packages
+installed by the tests are the ones published, built once.
