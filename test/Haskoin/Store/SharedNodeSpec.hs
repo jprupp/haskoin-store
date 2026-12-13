@@ -477,42 +477,41 @@ commandLine kind = do
   built <- doesFileExist program
   if not built
     then expectationFailure ("The program is not built at " <> program)
-    else
-      withChain "shared-locate" kind [] $ \chain dir blocks -> do
-          let node = chain.node
-              net = nodeNetwork kind
-              args folder =
-                [ "--net",
-                  net.name,
-                  "--dir",
-                  dir </> folder,
-                  "--node-rpc",
-                  node.url,
-                  "--redis-url",
-                  chain.redisUrl,
-                  "--noweb"
-                ]
-              says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
-              refused text result@(code, _) = (code `shouldBe` Just (ExitFailure 1)) >> says text result
-          -- a block ends the node's initial download, which a store with an
-          -- empty database waits for ("Haskoin.Store.Prepare")
-          ensureWallet node
-          void (generateTo node 1 =<< getNewAddress node)
-          -- the node is on this machine, and its log path is
-          -- inside its container: no folder of this machine is at it
-          refusal <- runUntil program (args "refused") (const False)
-          refused "Give the folder with --node-blocks DIR" refusal
-          says "and keeps none of its own" refusal
-          doesDirectoryExist (dir </> "refused" </> net.name </> "db") `shouldReturn` False
-          -- the folder given
-          sharing <- runUntil program (args "shared" <> ["--node-blocks", blocks]) (reads' "in the node's block files in")
-          says ("The store reads the node's block files in " <> blocks) sharing
-          -- a copy of the node's folder, which passes every check of a
-          -- node's folder, is not the folder of the database
-          let copy = dir </> "copy"
-          callProcess "cp" ["-r", blocks, copy]
-          refused ("Name " <> blocks <> " with --node-blocks")
-            =<< runUntil program (args "shared" <> ["--node-blocks", copy]) (const False)
+    else withChain "shared-locate" kind [] $ \chain dir blocks -> do
+      let node = chain.node
+          net = nodeNetwork kind
+          args folder =
+            [ "--net",
+              net.name,
+              "--dir",
+              dir </> folder,
+              "--node-rpc",
+              node.url,
+              "--redis-url",
+              chain.redisUrl,
+              "--noweb"
+            ]
+          says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
+          refused text result@(code, _) = (code `shouldBe` Just (ExitFailure 1)) >> says text result
+      -- a block ends the node's initial download, which a store with an
+      -- empty database waits for ("Haskoin.Store.Prepare")
+      ensureWallet node
+      void (generateTo node 1 =<< getNewAddress node)
+      -- the node is on this machine, and its log path is
+      -- inside its container: no folder of this machine is at it
+      refusal <- runUntil program (args "refused") (const False)
+      refused "Give the folder with --node-blocks DIR" refusal
+      says "and keeps none of its own" refusal
+      doesDirectoryExist (dir </> "refused" </> net.name </> "db") `shouldReturn` False
+      -- the folder given
+      sharing <- runUntil program (args "shared" <> ["--node-blocks", blocks]) (reads' "in the node's block files in")
+      says ("The store reads the node's block files in " <> blocks) sharing
+      -- a copy of the node's folder, which passes every check of a
+      -- node's folder, is not the folder of the database
+      let copy = dir </> "copy"
+      callProcess "cp" ["-r", blocks, copy]
+      refused ("Name " <> blocks <> " with --node-blocks")
+        =<< runUntil program (args "shared" <> ["--node-blocks", copy]) (const False)
   where
     -- the line of the database that writes the mode
     reads' text line = "The database " `isInfixOf` line && text `isInfixOf` line
