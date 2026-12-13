@@ -14,8 +14,8 @@ The tests have no images here: on Podman they run the programs of the store's fl
 named: in the user's own rootless Podman (`pod/install btc`), or, for the whole machine, in root's Podman with the
 programs running as the system user `haskoin-store` (`sudo pod/install --system btc`). Its image is pulled from
 ghcr.io or built by Nix from the repository's flake ([`nix/pod.nix`](../nix/pod.nix), with the files that
-[`nix/settings.nix`](../nix/settings.nix) writes). How to use it: [docs/installing.md](../docs/installing.md). How it is made, what is pinned and which Redis the store uses:
-[docs/containers.md](../docs/containers.md).
+[`nix/settings.nix`](../nix/settings.nix) writes). How to use it: [docs/installing.md](../docs/installing.md).
+How it is made, what is pinned and which Redis the store uses: [docs/containers.md](../docs/containers.md).
 
 | File | What it is |
 | --- | --- |
