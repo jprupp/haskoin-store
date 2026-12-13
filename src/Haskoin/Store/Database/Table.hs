@@ -17,21 +17,14 @@
 -- derived generically, which walks the structure of the type for each
 -- hash: 0.4 microseconds for an output or an address, 0.8 for an address
 -- with a transaction, where hashing the 32 bytes of a transaction hash
--- takes 0.03. An insertion under an address and a transaction took 3.4
--- microseconds, and the tables were most of the time of a block once its
--- reads were out of the way.
+-- takes 0.03: an insertion under an address and a transaction took 3.4
+-- microseconds.
 --
 -- Every one of those keys holds a hash already: of a transaction, a public
 -- key or a script. Those bytes are as good as random, so 'tableHash' mixes
 -- them and nothing else: the same output of two transactions, or two
 -- outputs of the same address, differ in them. The insertion above takes
 -- 0.6 microseconds with it.
---
--- The alternatives were faster instances in haskoin-core, which is where
--- they belong and would serve everyone, but is another package with its
--- own releases; and tables keyed by the serialised keys, which hash fast
--- too, but serialising a key costs more than this hash, and has to be done
--- for lookups as well.
 module Haskoin.Store.Database.Table
   ( Table,
     TableKey (..),

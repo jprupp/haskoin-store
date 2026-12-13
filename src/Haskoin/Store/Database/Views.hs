@@ -99,7 +99,7 @@ hasView views block = elem block . R.held <$> readTVar views.held
 -- The blocks to keep are read in the same transaction that lets the others
 -- go, so that two threads that prune at once cannot let go of a view on
 -- the strength of what one of them read before the other changed it. A
--- list read before the transaction, as this once took, could miss a block
+-- list read before the transaction could miss a block
 -- whose view another thread took in between, and let it go.
 keepViews :: (Ord b) => Views b -> STM [b] -> IO ()
 keepViews views keep = mask_ $ do

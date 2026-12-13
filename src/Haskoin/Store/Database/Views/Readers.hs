@@ -47,9 +47,7 @@
 --
 -- 'leave' of a view with no reader leaves it as it is. Through
 -- 'Haskoin.Store.Database.Views.withViewAt', which enters before it
--- leaves, that does not happen; the code before this module would have
--- counted minus one reader there, which the type of the count does not
--- allow.
+-- leaves, that does not happen.
 module Haskoin.Store.Database.Views.Readers
   ( View (..),
     snapshotOf,

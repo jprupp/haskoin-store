@@ -50,7 +50,7 @@
 --
 -- The import of a block changes the balance of every address that it
 -- touches. It does not need to know the balance, and reading the balances
--- was most of the reads of a block. So a batch can hold, for a balance, a
+-- would be most of the reads of a block. So a batch can hold, for a balance, a
 -- change to a value that it has not read: the differences to the five
 -- numbers of a balance ('mergeBalance'). They are written as merge
 -- records, one for each key, which RocksDB combines with the value when it
@@ -59,7 +59,7 @@
 -- reading anything ('insertSpender').
 --
 -- For each of those keys a batch holds /either/ a whole value, which it
--- writes as a put or a delete as before, /or/ pending merge data, never
+-- writes as a put or a delete, /or/ pending merge data, never
 -- both:
 --
 -- * a merge on a key that has a whole value in the batch is applied to
@@ -654,12 +654,11 @@ data Encoded
 --
 -- The buffers could hold just the keys and the values, each a slice of one
 -- in a 'BatchOp', for RocksDB to be given the operations one foreign call
--- at a time. That was how it was done first, and it was measured. A thread
--- gives up its capability for such a call and has to get one back, and
--- the calls for the 65,000 keys of a block were 43 ms of the 102 that it
--- took to hand RocksDB the batch and have it written, with nothing else
--- running. Next to busy threads each call waits for a capability
--- (@docs\/block-import.md@).
+-- at a time. A thread gives up its capability for such a call and has to
+-- get one back, and the calls for the 65,000 keys of a block were 43 ms of
+-- the 102 that it took to hand RocksDB the batch and have it written, with
+-- nothing else running. Next to busy threads each call waits for a
+-- capability (@docs\/block-import.md@).
 --
 -- So what is written into a buffer is the batch itself, in the form that
 -- 'writePacked' of the RocksDB binding takes: for each change a header
@@ -996,11 +995,10 @@ bestBlockOp r =
 -- and the chunks of its ids under t'BlockTxsKey', written again whole
 -- when a block is written again. A block that leaves the main chain
 -- ('Haskoin.Store.Logic.revertBlock') is written again with @main@ false:
--- it keeps its head and its chunks, as the record of a block kept its ids
--- before the chunks, for @\/block\/:block@ answers for a block of a side
--- chain with its ids, and the block may come back. Nothing drops a block
--- today; one dropped would lose its head and leave its chunks, which no
--- one reads.
+-- it keeps its head and its chunks, for @\/block\/:block@ answers for a
+-- block of a side chain with its ids, and the block may come back. Nothing
+-- drops a block; one dropped would lose its head and leave its chunks,
+-- which no one reads.
 blockHashOps :: DB -> BlockTable -> IO [Change]
 blockHashOps db t = concatMap (uncurry f) <$> T.toList t
   where

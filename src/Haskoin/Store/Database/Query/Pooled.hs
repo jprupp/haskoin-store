@@ -374,7 +374,7 @@ getManyTxData r pool hs = do
 -- few words a transaction, and a piece its own transactions and a slice
 -- of the records, whatever the size of the block.
 --
--- By key, as before, for a block that is not of the main chain, whose
+-- By key for a block that is not of the main chain, whose
 -- transactions are not under their keys any more; for one whose records
 -- or undo data the files do not have, or cannot be read; and for the
 -- blocks whose coinbase has the id of another

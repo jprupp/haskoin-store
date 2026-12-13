@@ -15,13 +15,9 @@
 --
 -- = Why plain functions
 --
--- The queries used to be the methods of two classes, run in
--- @ReaderT DatabaseReader@, and reached the web server through more layers of
--- @ReaderT@ for the cache. Every caller then
--- had to live in a stack of monad transformers to ask the database anything,
--- and every layer had to lift or re-implement every method. A function that
--- takes the reader and runs in 'IO' can be called from anywhere, needs no
--- instance, and says in its type exactly what it reads from.
+-- A function that takes the reader and runs in 'IO' can be called from
+-- anywhere, needs no instance or monad stack, and says in its type exactly
+-- what it reads from.
 --
 -- Streams are still conduits, run in 'IO': they are a good fit for merging the
 -- sorted indices of many addresses and reading only as far as a page needs.
@@ -34,13 +30,11 @@ module Haskoin.Store.Database.Query
     blockTxIds,
     txIdPages,
     txIdsFrom,
-    TxIdsMissing (..),
 
     -- * Transactions
     getTxRef,
     getTxRefs,
     getTxIdsAt,
-    PlaceUnknown (..),
     getChainSpender,
     chainSpendersOf,
     withChainSpenders,
@@ -189,7 +183,7 @@ instance Exception TxIdsMissing where
     "The database has the head of block " <> show (blockHashToHex h) <> " and not chunk " <> show k <> " of its ids"
 
 -- | The ids of all the transactions of a block of so many transactions,
--- in its order: all its chunks, in one multi-get. Throws t'TxIdsMissing'
+-- in its order: all its chunks, in one multi-get. Throws @TxIdsMissing@
 -- if a chunk is not there.
 blockTxIds :: DatabaseReader -> BlockHash -> Int -> IO [TxHash]
 blockTxIds r h n = txIdsFrom r h 0 n
@@ -203,7 +197,7 @@ txIdPages :: DatabaseReader -> BlockHash -> Int -> Int -> [IO [TxHash]]
 txIdPages r h n size = [txIdsFrom r h start k | (start, k) <- pageSpans size n]
 
 -- | The ids of so many transactions of a block from a position, read from
--- the chunks that hold them. Throws t'TxIdsMissing' if a chunk is not
+-- the chunks that hold them. Throws @TxIdsMissing@ if a chunk is not
 -- there.
 txIdsFrom :: DatabaseReader -> BlockHash -> Int -> Int -> IO [TxHash]
 txIdsFrom r h start n
@@ -249,7 +243,7 @@ instance Exception PlaceUnknown where
 -- same order: the rows of the history of an address and of the spenders
 -- name a transaction by its place alone (under t'AddrTxKey'). Each block is read
 -- once, and only the chunks of its ids that hold the places asked for.
--- Throws t'PlaceUnknown' for a place where the main chain has no
+-- Throws @PlaceUnknown@ for a place where the main chain has no
 -- transaction.
 --
 -- The blocks at the heights are one multi-get, the head of the first
@@ -485,9 +479,8 @@ data Suffixes = Suffixes
 -- each walk the keys with one prefix, in order.
 --
 -- The keys are read in chunks, one foreign call for a few hundred of them.
--- Read one at a time, each key cost the thread its core for the call and a
--- wait to get one back, which on a busy server was most of the time of
--- counting the transactions of a large wallet.
+-- Read one at a time, each key would cost the thread its core for the call
+-- and a wait to get one back.
 countDistinctSuffixes :: [(BS.ByteString, Iterator)] -> IO Int
 countDistinctSuffixes streams = do
   heads <- mapM start streams

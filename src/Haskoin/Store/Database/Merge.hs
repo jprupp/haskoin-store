@@ -13,14 +13,11 @@
 --
 -- A block changes the balance of every address that it pays or spends
 -- from, and adds a spender to the group of every output that it spends.
--- Each was read, changed and written back. On a store of Bitcoin mainnet
--- those two kinds of read were most of the reads of a block: 300 to 850 ms
--- for the groups of spenders and 70 to 300 for the balances, of a read
--- ahead of 640 to 1,440 ms. And they were read only to be changed.
+-- Read, changed and written back, each would be most of the reads of a
+-- block, and read only to be changed.
 --
 -- A spender is a key of its own for each spent output, put without
--- reading anything, and needs no operator. (2.2.0 kept spenders in groups
--- of sixteen, joined by an operator of their own.)
+-- reading anything, and needs no operator.
 --
 -- = Merge records
 --

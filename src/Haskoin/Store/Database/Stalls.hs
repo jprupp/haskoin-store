@@ -19,10 +19,8 @@
 -- compactions fall behind, RocksDB protects reads by slowing every write,
 -- and in the end by stopping them: past 64 GiB of compaction pending in a
 -- column family it delays writes, past 256 GiB it stops them. It says so
--- only in its own @LOG@ file, so the store looked frozen while its own log
--- and @\/health@ said nothing. A fresh sync of Bitcoin Cash froze that way
--- at height 436,814, with 209 GB of compaction pending in the transactions
--- and RocksDB's default of two background jobs on a machine of 24 cores.
+-- only in its own @LOG@ file, so the store would look frozen while its own
+-- log and @\/health@ said nothing.
 --
 -- This module does two things about it:
 --
@@ -46,11 +44,9 @@
 -- (@rocksdb.estimate-live-data-size@): 0.8 ms for a column family of 3,000
 -- files, measured on RocksDB 11. The size of the files is
 -- @rocksdb.live-sst-files-size@, which RocksDB keeps up to date: 6
--- microseconds there. It was @rocksdb.total-sst-files-size@, the one
--- property whose cost the documentation of RocksDB warns of: it walks the
--- files of every version that a read or a compaction still holds, 0.16 ms
--- for those 3,000 files in one version, and 2.1 ms for 1,000 files in
--- 1,001 versions, and grows with both.
+-- microseconds there. The store does not read @rocksdb.total-sst-files-size@,
+-- whose cost the documentation of RocksDB warns of: it walks the files of
+-- every version that a read or a compaction still holds.
 --
 -- A property that RocksDB does not give is not known, and is said so
 -- ("Haskoin.Store.Database.Properties"): a store that cannot read whether

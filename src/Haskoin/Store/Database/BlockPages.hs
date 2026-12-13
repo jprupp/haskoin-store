@@ -15,7 +15,7 @@
 --
 -- = Slices
 --
--- The records of a block are read in slices of 'sliceSize', at the place
+-- The records of a block are read in slices of @sliceSize@, at the place
 -- of the record in the files ("Haskoin.Store.BlockFiles"), and not whole.
 -- The first slice is read before the answer begins, and must start with
 -- the header of the block: if it does not, the store asks where the block
@@ -43,8 +43,7 @@
 -- t'PageFailure': the answer has begun, and a block with fewer
 -- transactions is no block.
 module Haskoin.Store.Database.BlockPages
-  ( sliceSize,
-    blockSlices,
+  ( blockSlices,
     blockTxBytePages,
     blockTxDataPages,
     PageFailure (..),
@@ -101,7 +100,7 @@ data Reads = Reads
     seen :: !(Place -> IO ())
   }
 
--- | Slices of 'sliceSize', and nothing watched: what the store does.
+-- | Slices of @sliceSize@, and nothing watched: what the store does.
 plainReads :: Reads
 plainReads = Reads {slice = sliceSize, seen = \_ -> return ()}
 
@@ -146,7 +145,7 @@ watched :: Reads -> (Place -> IO a) -> Place -> IO a
 watched how fetch p = how.seen p >> fetch p
 
 -- | The bytes of a block as the network has them, in slices of
--- 'sliceSize' in their order, read from the node's files: the first
+-- @sliceSize@ in their order, read from the node's files: the first
 -- before this returns, each other when its action runs. The actions are
 -- independent of each other. 'Nothing' if the store has no files, no
 -- place for the block, or the files do not hold it. A slice that the

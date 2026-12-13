@@ -33,8 +33,7 @@
 -- = No column family for the mempool
 --
 -- The mempool is the pool that the fleet shares in Redis, not a part of
--- the database. 2.2.0 still had two empty column families, @mempool@ and
--- @mempool-addr@, left from before version 1.16.0; this layout has none.
+-- the database, so it has no column family for it.
 --
 -- = Why addresses of xpubs are cached
 --
@@ -58,8 +57,6 @@ module Haskoin.Store.Database.Reader
     mergeGuardFamily,
     readDbStats,
     maxOpenFiles,
-    writeBufferBytes,
-    maxWalBytes,
     xpubGapInit,
     addrTxCF,
     addrOutCF,
@@ -214,8 +211,8 @@ createDataMetrics s = do
 -- Arguments, in order: network, maximum xpub gap, directory, block cache
 -- size in bytes ('Nothing' for RocksDB's own cache of each column family),
 -- and metrics. The rest of the tuning of RocksDB is fixed: Bloom filters
--- ('columnFamilyConfig'), 'maxOpenFiles', 'writeBufferBytes',
--- 'maxWalBytes' and the background jobs
+-- ('columnFamilyConfig'), 'maxOpenFiles', @writeBufferBytes@,
+-- @maxWalBytes@ and the background jobs
 -- ('Haskoin.Store.Database.Stalls.defaultBackgroundJobs'); a builder who
 -- wants other values changes them here.
 --
@@ -303,9 +300,7 @@ withReader families check net gap dir blockCache stats m = do
 
 -- | The most table files that RocksDB keeps open: 'Nothing', all of them,
 -- RocksDB's own default. A lookup in a file that is not open opens it
--- first, which reads its footer and properties again: a store of Bitcoin
--- Cash with 8,357 files and a limit of 2,000 opened some 70,000 files to
--- send one block of 166,739 transactions. An open file costs a file
+-- first, which reads its footer and properties again. An open file costs a file
 -- descriptor and a few kilobytes, and keeps its index and filter in
 -- memory, outside the block cache (README, RocksDB).
 maxOpenFiles :: Maybe Int
@@ -442,11 +437,9 @@ readDbStats r = do
 -- key to give back, since it can no longer see that most still have
 -- neighbours that are alive.
 --
--- Measured with 5,000 mempool transactions just deleted: a scan of an
--- address that has nothing took 810 microseconds with filters on these
--- indices, and 13 without, in the layout of version 20. No filter was ever
--- built before rocksdb-haskell-jprupp 2.6.2, so it never happened to a
--- store, and filters are on for everything else.
+-- With 5,000 keys just deleted, a scan of an address that has nothing took
+-- 810 microseconds with filters on these indices, and 13 without. Filters
+-- are on for everything else.
 --
 -- = The one that merges
 --
@@ -455,7 +448,7 @@ readDbStats r = do
 -- of a block writes merge records to it, and RocksDB works out the values.
 -- It is set here, in the one place that every way of opening the database
 -- goes through, because a database with merge records must never be
--- opened without it. In 2.2.0 the spenders had one too.
+-- opened without it.
 --
 -- The prefix of a family is what its scans share: the address of a
 -- history, the place of a transaction (ten bytes) for its spenders.
@@ -486,8 +479,7 @@ columnFamilyConfig cached =
 --
 -- = The empty one
 --
--- Since database version 23 the balances have merge records (and in
--- 2.2.0 the spenders too), which only RocksDB's merge operators can
+-- The balances have merge records, which only RocksDB's merge operators can
 -- read. A store of an older version does not set them, and RocksDB opens
 -- the database for it all the same: it then drops, without a word, the
 -- merge records that are still in the write-ahead log, which is the
@@ -541,7 +533,7 @@ tokenFamilyConfig cached =
 -- | The name of the column family that has nothing in it, and is there so
 -- that an older store, such as one of 2.2.0, cannot open the database:
 -- see 'layeredFamilyConfig'. The name is what the error of such a store
--- says is missing. It was @merge-operators@ in 2.2.0.
+-- says is missing.
 mergeGuardFamily :: String
 mergeGuardFamily = "layout-27"
 

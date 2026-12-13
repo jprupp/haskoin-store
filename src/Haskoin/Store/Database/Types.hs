@@ -200,8 +200,7 @@ import Haskoin.Store.NodeFiles (Place (..))
 -- @addr-tx@ column family: the address and where the transaction is in
 -- the chain, with no value. Newest first, as the block reference sorts.
 --
--- In 2.2.0 the key ended with the id of the transaction too, 32 bytes of
--- a key of about 64. The id is left out: a block reference names one
+-- The key has no id of the transaction: a block reference names one
 -- transaction of the main chain, and the id is in the row of its block
 -- ('Haskoin.Store.Database.Query.getTxIdsAt'), so a page of a history
 -- reads the ids of its own rows only, after it is cut.
@@ -444,12 +443,8 @@ data CategorySummary = CategorySummary
 --
 -- = Why by places
 --
--- In 2.2.0 the key was the id of the transaction and a group of
--- sixteen of its outputs, and the value the id of each spending
--- transaction with its input, written as merge records that a C operator
--- joined ("Haskoin.Store.Database.Merge"). A place in the chain is 9 bytes
--- where an id is 32, and names one transaction of the main chain, whose
--- id is in the row of its block
+-- A place in the chain is 9 bytes where an id is 32, and names one
+-- transaction of the main chain, whose id is in the row of its block
 -- ('Haskoin.Store.Database.Query.getTxIdsAt'). With a key for each output,
 -- a spend is one put and a revert one delete, and nothing is merged.
 --

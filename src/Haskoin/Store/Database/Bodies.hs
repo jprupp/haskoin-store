@@ -13,8 +13,7 @@
 --
 -- The node keeps every block in its block files, and the outputs that each
 -- block spends in its undo files ("Haskoin.Store.BlockFiles"). A copy of
--- every transaction in the database was the largest part of it: 895 GiB of
--- a store of Bitcoin of 1,521 GiB, on 5 December 2026, as Store 2 kept it.
+-- every transaction in the database would be the largest part of it.
 -- So the record of a confirmed transaction says
 -- only where it is in the chain, under a key
 -- t'Haskoin.Store.Database.Types.TxKey', and its body is read where the node keeps it.
@@ -42,7 +41,7 @@
 -- many coins as it has inputs. Otherwise the store asks where the block is
 -- now, as for a raw block ('Haskoin.Store.Database.BlockIndex.getRawBlock'),
 -- and reads there. A transaction that the files no longer hold throws
--- t'BodyMissing': the database says that it is in the chain, and an answer
+-- @BodyMissing@: the database says that it is in the chain, and an answer
 -- without it would be wrong.
 --
 -- = The genesis block
@@ -59,7 +58,6 @@ module Haskoin.Store.Database.Bodies
     chainTxBytes,
     blockTxData,
     blockTxDataOrKeys,
-    BodyMissing (..),
   )
 where
 
@@ -370,7 +368,7 @@ blockTxData r b
 -- | The transactions of a block of the main chain, as 'blockTxData' reads
 -- them, or else one by one, by their keys ('chainTxData'): for the blocks
 -- that 'blockTxData' does not read, and for one whose records cannot be
--- read whole. Throws t'BodyMissing' for a transaction of the block that
+-- read whole. Throws @BodyMissing@ for a transaction of the block that
 -- the database does not have, or that the files do not hold.
 blockTxDataOrKeys :: DatabaseReader -> BlockData -> IO [TxData]
 blockTxDataOrKeys r b =
