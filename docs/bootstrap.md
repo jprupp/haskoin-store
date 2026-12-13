@@ -33,9 +33,9 @@ The result is the database that the import of every block from the
 genesis block would leave, key for key, up to the node's best block when
 the bootstrap starts. The store then follows the node from there, and
 can take back any block that the bootstrap wrote, from the node's files,
-as it takes back a block that it imported. A property test builds both databases from the same
-made-up chains of Bitcoin and of Bitcoin Cash and compares every key and
-every value (`Haskoin.Store.Bootstrap.EqualSpec`).
+as it takes back a block that it imported. A property test builds both
+databases from the same made-up chains of Bitcoin and of Bitcoin Cash and
+compares every key and every value (`Haskoin.Store.Bootstrap.EqualSpec`).
 
 ## Words used here
 
@@ -149,8 +149,8 @@ in the folder `bootstrap` of the network, which is deleted at the end.
    replaced (blocks 91,722 and 91,812).
 9. **The check**: the count of the coins and their amount in satoshis
    against what the node answers to `gettxoutsetinfo none HASH`, of the
-   end, whose `bestblock` must be the end. A difference stops the bootstrap, with
-   both counts and both amounts, before anything is written to the
+   end, whose `bestblock` must be the end. A difference stops the bootstrap,
+   with both counts and both amounts, before anything is written to the
    database.
 10. **The tables of the coins**: `unspent`, and `addr-out` (the unspent
     outputs of each address), from buckets of the coins sorted in memory.
@@ -173,16 +173,13 @@ partitioned index, and RocksDB's default compression, which is the
 database's too.
 
 **Why the large tables are written in C.** A bootstrap of Bitcoin writes
-some 13 billion rows (estimated in `Haskoin.Store.Bootstrap.Table`: 6.5
-billion of `addr-tx`, 3.8 billion of `spender`, 1.3 billion of `tx`, 1.1
-billion of `balance`, and some 165 million of each of `unspent` and
-`addr-out`). Written one by one from Haskell, each costs a foreign call
-and two pinned strings. The C writer makes each row where its record is,
-and Haskell works once for each file. The coins and the blocks, a few
-hundred million rows, are written row by row from Haskell, with their
-bytes made at their size: each `encode` starts a buffer of 4 kB, which the
-runtime takes under one lock for every core (`unspentValBytes`,
-`addrOutRowBytes`; a property checks each against its encoder).
+some 13 billion rows, most of them of `addr-tx` and `spender`. Written one
+by one from Haskell, each would cost a foreign call and two pinned strings.
+The C writer makes each row where its record is, and Haskell works once for
+each file. The coins and the blocks, a few hundred million rows, are
+written row by row from Haskell, with their bytes made at their size
+(`unspentValBytes`, `addrOutRowBytes`; a property checks each against its
+encoder).
 
 **What is not in the table files.** The import indexes an output of the
 genesis block that pays an address; no network has one (their genesis
@@ -192,71 +189,29 @@ import's.
 
 ## What is checked, and what is trusted
 
-| Claim | How it is known |
+| Claim | Checked by |
 | --- | --- |
 | The transactions of a block are those of its header | the merkle root of the ids, in the scanner, for every block |
 | An undo record is the one of its block | its checksum covers the hash of the block before, for every block; two undo records that the checksum does not tell apart are settled by the content of the block (`Haskoin.Store.Settled.Build.Doubt`) |
 | Every input spends an output that exists, once, made no later than its block | the join, for every input |
-| The coins are the node's at the end, by count and amount | `gettxoutsetinfo none HASH` of the node's index; tested against both nodes (`StartSpec`) |
-| The database is the one that the import would leave | the property of `EqualSpec`, on made-up chains of both networks, every family compared key for key |
+| The coins are the node's at the end, by count and amount | `gettxoutsetinfo none HASH` of the node's index |
+| The database is the one that the import would leave | `EqualSpec`, on made-up chains of both networks, every family compared key for key |
 | The headers have their proof of work; the scripts and amounts obey the rules | **not checked, by decision**: the node judged every block |
 
-Why a count and an amount, and not a hash of every coin: a hash would say
-more, but would need the hash of each node (MuHash3072 on Bitcoin, the EC
-multiset hash on Bitcoin Cash) in the store, and the coins come from the
-node's own files: a coin lost, doubled or mangled shows in one of the two
-numbers.
+A count and an amount, and not a hash of every coin: a hash would need the
+hash of each node (MuHash3072 on Bitcoin, the EC multiset hash on Bitcoin
+Cash) in the store, and the coins come from the node's own files, so a coin
+lost, doubled or mangled shows in one of the two numbers.
 
 ## What it costs
 
-**Measured, 6 December 2026**, on the development machine (AMD Ryzen 9
-3900X, NVMe drive), release build (`haskoin-store-bench bootstrap 2000
-500 4 4096`, `bench/Bootstrap.hs`), inside four cores (`AllowedCPUs=0-3`),
-load average 1.2. The chain is made up: 2,000 blocks of 501 transactions,
-one input and two outputs each, to a million addresses; every transaction
-leaves an unspent output, where one in ten does on a main network. The
-files were in the memory of the system.
-
-| Step | Seconds | Rows | Rows a second |
-| --- | --- | --- | --- |
-| Map | 0.01 | | |
-| Scan | 1.17 | | 0.86 million transactions |
-| Join | 0.03 | | 33 million spends |
-| `tx` | 0.10 | 995,000 | 10 million |
-| `addr-tx` and `balance`, with the spread | 0.48 | 3,981,000 | 8.3 million |
-| `spender` | 0.09 | 993,000 | 11 million |
-| Coins, read again | 0.60 | | 1.7 million coins |
-| `unspent` and `addr-out` | 2.67 | 1,990,000 | 0.75 million |
-| Blocks | 0.17 | 7,985 | |
-| Load | 0.26 | 7,967,000 | (a few files: not a rate of rows) |
-| **Whole** | **5.6** | 7,967,000 | |
-
-The process held 4.5 GB of memory in all for a budget of 4 GB, with the
-bench's own made-up chain in the same process. The database was 295 MB:
-37 bytes a row.
-
-**Measured, 7 December 2026: the main networks, on the owner's server.**
-The server has four cores and 62 GB of memory, and other stores and nodes
-ran on it meanwhile; systemd held the store to 16 GB of memory and two
-and a half cores, with a low weight for its disk reads and writes.
-
-| | Bitcoin | Bitcoin Cash |
-| --- | --- | --- |
-| Up to block | 979,151 | 980,655 |
-| Coins left unspent | 161,596,061 | 58,786,760 |
-| Time | 2 hours 54 minutes | 51 minutes |
-| Memory of the process, at most | 5.9 GB | 7.1 GB |
-| Disk beside the node's files, at the peak | 569 GB | not measured |
-| Disk afterwards | 352 GB | not measured |
-| Healthy after the end | 3 minutes | 31 seconds |
-
-The database of Bitcoin is 352 GB, where 37 bytes a row gave 500 to 700
-GB. The steps were not timed apart.
+The bench `haskoin-store-bench bootstrap 2000 500 4 4096` (`bench/Bootstrap.hs`)
+times each step on a made-up chain; run it for figures on a machine. The
+database comes out near 37 bytes a row.
 
 ## What it needs
 
-**Disk** (the run above measured 569 GB at the peak and 352 GB
-afterwards on Bitcoin). The database at the end, and the temporary files in
+**Disk.** The database at the end, and the temporary files in
 the folder `bootstrap` beside it. The temporary files are largest after
 the join: some 520 GB on Bitcoin (24 bytes for each of 3.7 billion spends,
 40 for each of 1.3 billion transactions, 68 for each of 4.2 billion
@@ -273,26 +228,18 @@ node's own files.
 memory that the system has available when it starts, or half of what the
 limit of the process's control group (a systemd `MemoryMax`) leaves,
 whichever is less (`readMachine` of `Haskoin.Store.Settled.Build.Machine`).
-**The peak is that budget and about a tenth more**: measured, 4.5 GB in
-all for a budget of 4 GB, above. The fixed share on Bitcoin is about 1 GB
+**The peak is that budget and about a tenth more.** The fixed share on Bitcoin is about 1 GB
 (a bit for each output, and some 100 bytes for each block); a budget of 4
 GB or more is advised there.
 
 **What the store keeps afterwards.** The steps take their buffers with
-`malloc` on many threads and free them at the end of each task, and the C
-library keeps much of what is freed: a store that served after a
-bootstrap would hold it as long as it ran. So the bootstrap ends with a
-call that gives back to the system every free page that `malloc` holds
-(`giveBackFreeMemory` of `Haskoin.Store.Settled.Build.Machine`, called
-at the end of `bootstrap`, after the build has let go of its tables and
-files, and before the store follows its node). The bootstrap run as a
-program by itself, with one arena of `malloc` (an arena is a pool of
-memory; the C library gives each thread its own by default), held 1,414
-MiB after a whole build of testnet4 on 24 cores without the call, and
-375 MiB with it, against 329 MiB for a start on the built database.
-Inside the store, whose threads have arenas of their own, the call gives
-back less: what a thread freed at the end of an arena other than the
-main one stays, up to 32 MiB an arena.
+`malloc` on many threads, and the C library keeps much of what is freed. So
+the bootstrap ends with a call that gives back to the system every free
+page that `malloc` holds (`giveBackFreeMemory` of
+`Haskoin.Store.Settled.Build.Machine`), after the build has let go of its
+tables and files, and before the store follows its node. Inside the store,
+whose threads have arenas of their own, what a thread freed at the end of an
+arena other than the main one stays, up to 32 MiB an arena.
 
 ## What comes from haskoin-indexer
 
