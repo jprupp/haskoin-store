@@ -92,11 +92,10 @@ import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (Exception (..), bracket, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (popCount)
-import Data.Either (isRight)
 import Data.ByteString qualified as B
+import Data.Either (isRight)
 import Data.Foldable (toList)
 import Data.IntMap.Strict qualified as IntMap
-
 import Data.Serialize (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -128,6 +127,7 @@ import Haskoin.Store.Bootstrap.Coins
   )
 import Haskoin.Store.Bootstrap.Node (nodeCoinsOf, nodeFlush)
 import Haskoin.Store.Bootstrap.Rows (addressTablesOf, spreadFile, txTables)
+import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, pooled, surveyFolder)
 import Haskoin.Store.Bootstrap.Table (Spread (..), TableOptions, familyTable, spenderTable)
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
 import Haskoin.Store.Data (BlockRef (..))
@@ -138,7 +138,7 @@ import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), chainBlocks, chainTo, describeMapError)
+import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), Pairing (..), chainBlocks, chainTo, describeMapError)
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine)
 import Haskoin.Store.Settled.Build.Scan (Scanned (..), planOf, scanToFiles)
@@ -157,8 +157,6 @@ import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..))
 import Haskoin.Store.Settled.Build.Spenders (describeSpendersFailure, spendersToFiles)
 import Haskoin.Store.Settled.Build.SpendersFiles (blocksFile, spendersFile, unspentFile)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), blockAt, blocksTable)
-import Haskoin.Store.NodeFiles.ChainMap (Pairing (..))
-import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, pooled, surveyFolder)
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath ((</>))
 import System.IO (IOMode (WriteMode), hClose, openBinaryFile)
@@ -346,7 +344,8 @@ buildWith b node = do
       unless (null these) (ingestFilesCF db.db cf True these)
     tokens <- chainTokens atOnce node blocks top bits
     mapM_ (writeBatch db.db) (chunksOf 20000 (tokenOps db.db tokens))
-    writeBatch db.db
+    writeBatch
+      db.db
       [ insertOp BestKey endHash,
         -- the files that hold no block of the download window of the
         -- node below the end: the follower never reads them

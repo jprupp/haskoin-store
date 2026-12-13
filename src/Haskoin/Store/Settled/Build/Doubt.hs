@@ -1,6 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- |
 -- Module      : Haskoin.Store.Settled.Build.Doubt
@@ -74,8 +74,8 @@ import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
 import Haskoin.Block.Common (Block (..), BlockHeight)
-import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
+import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
 
 -- | What the records of a doubt give for one block.

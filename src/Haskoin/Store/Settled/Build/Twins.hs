@@ -1,6 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- |
 -- Module      : Haskoin.Store.Settled.Build.Twins
@@ -55,8 +55,8 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.Serialize (encode)
 import Data.Word (Word32)
-import Haskoin.Store.Settled.Build.SpendJoin (SpendRefusal (..))
 import Haskoin.Block.Common (Block (..))
+import Haskoin.Store.Settled.Build.SpendJoin (SpendRefusal (..))
 import Haskoin.Store.Settled.Scan.BuildRecord (IdPrefix (..), SpendRecord (..), idPrefixSize)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), txHash)
 
@@ -90,9 +90,9 @@ twinsNamed spend made spender =
   where
     named =
       [ input.outpoint.hash
-        | input <- spender.inputs,
-          input.outpoint.index == spend.output,
-          idPrefix input.outpoint.hash == spend.txid
+      | input <- spender.inputs,
+        input.outpoint.index == spend.output,
+        idPrefix input.outpoint.hash == spend.txid
       ]
     positions = scanl (+) 0 (map (length . (.outputs)) made.txs)
 

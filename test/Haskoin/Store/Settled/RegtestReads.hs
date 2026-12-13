@@ -27,18 +27,18 @@ module Haskoin.Store.Settled.RegtestReads
   )
 where
 
+import Control.Exception (displayException)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Haskoin.Block.Common (BlockHash)
-import Haskoin.Store.Settled.Hex (blockHash)
-import Haskoin.Store.NodeFiles (Place (..), XorKey, xorKey)
-import Control.Exception (displayException)
+import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.BlockFiles (BlockReader, openNodeReader)
 import Haskoin.Store.Bootstrap.Survey (Survey (..), surveyFolder)
+import Haskoin.Store.NodeFiles (Place (..), XorKey, xorKey)
 import Haskoin.Store.NodeFiles.ChainMap (ChainMap, bestChain)
+import Haskoin.Store.Settled.Hex (blockHash)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.Scan.Plan (FileBlocks, filesOfChain)
-import Haskoin.Network.Constants (btcRegTest)
 
 -- | The key of the regtest node, as the readers take it from the 8 bytes
 -- of @xor.dat@.
@@ -74,8 +74,8 @@ loadPlacedBlocks = do
   pure
     ( Map.fromList
         [ (blockHash b.hash, Place number b.offset b.size)
-          | (number, file) <- zip [0 ..] files.blockFiles,
-            b <- file.blocks
+        | (number, file) <- zip [0 ..] files.blockFiles,
+          b <- file.blocks
         ]
     )
 
@@ -87,7 +87,7 @@ loadPlacedUndo = do
   pure
     ( Map.fromList
         [ (blockHash r.block, Place number r.offset r.size)
-          | (number, file) <- zip [0 ..] files.undoFiles,
-            r <- file.records
+        | (number, file) <- zip [0 ..] files.undoFiles,
+          r <- file.records
         ]
     )

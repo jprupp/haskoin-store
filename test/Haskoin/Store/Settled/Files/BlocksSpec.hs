@@ -13,9 +13,9 @@ import Data.Serialize (decode)
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHeader (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Files.Blocks
 import Haskoin.Store.Settled.Hex (hex)
-import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHeader)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
@@ -48,7 +48,8 @@ spec = do
     it "refuses 179 bytes" $
       decodeEntry (BS.take 179 busyBlockBytes) `shouldSatisfy` isLeft
     prop "reads back what encodeEntry wrote" $
-      forAll entries $ \entry -> (decodeEntry =<< encodeEntry entry) === Right entry
+      forAll entries $
+        \entry -> (decodeEntry =<< encodeEntry entry) === Right entry
 
   describe "a table of four blocks with 1, 3, 2 and 1 transactions" $ do
     it "gives the block at a height" $

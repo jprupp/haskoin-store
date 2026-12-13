@@ -32,31 +32,29 @@ module Haskoin.Store.Wire
   )
 where
 
+import Codec.Compression.GZip qualified as GZip
 import Control.Exception (SomeException, evaluate, toException, try)
 import Control.Monad (void)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Char8 qualified as C
-import Codec.Compression.GZip qualified as GZip
 import Data.ByteString.Lazy qualified as L
+import Data.Bytes.Put (runPutS)
+import Data.Bytes.Serial (serialize)
 import Data.CaseInsensitive qualified as CI
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Char (isAlphaNum, isDigit)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Time.Calendar (fromGregorian)
 import Data.Word (Word64)
+import Haskoin.Address (Address)
 import Haskoin.Block (BlockHash)
 import Haskoin.Crypto.Hash (Hash160)
 import Haskoin.Crypto.Keys (PublicKey, XPubKey)
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
-import Haskoin.Util (encodeHex)
-import Numeric.Natural (Natural)
 import Haskoin.Network (Network)
-import Haskoin.Address (Address)
 import Haskoin.Store (WebConfig (..), serveWeb)
 import Haskoin.Store.Api.Addresses qualified as Api
 import Haskoin.Store.Api.Binfo qualified as Api
@@ -71,6 +69,7 @@ import Haskoin.Store.Api.XPubs qualified as Api
 import Haskoin.Store.Data (BinfoAddr (..), BinfoBlockId (..), BinfoFilter (..), BinfoTxId (..), DeriveType (..))
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction (Tx, TxHash)
+import Haskoin.Util (encodeHex)
 import Network.HTTP.Client qualified as H
 import Network.HTTP.Types
   ( Method,
@@ -101,6 +100,7 @@ import Network.Wai
 import Network.Wai.Handler.Warp (runSettingsSocket)
 import Network.Wai.Handler.WebSockets (isWebSocketsReq)
 import Network.Wai.Internal (ResponseReceived (..))
+import Numeric.Natural (Natural)
 import System.Timeout (timeout)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Request qualified as Warpy
@@ -173,7 +173,8 @@ remember w req bytes b
 -- given.
 expectation :: Request -> L.ByteString -> Answer -> (Text, Text)
 expectation req bytes b =
-  ( blurWith (\t -> T.length t >= 9 && T.length t <= 13 && T.all isDigit t)
+  ( blurWith
+      (\t -> T.length t >= 9 && T.length t <= 13 && T.all isDigit t)
       (T.decodeUtf8Lenient (requestMethod req <> " " <> rawPathInfo req <> rawQueryString req))
       <> (if L.null bytes then "" else " with a body"),
     T.unwords
@@ -335,7 +336,10 @@ probesOf net lims s =
     probe
       (Api.getBinfoRawAddr net)
       [ Api.BinfoRawAddrRequest a d l 0 b
-      | a <- binfoAddrs, d <- derives, l <- [Nothing, Just 2], b <- bools
+      | a <- binfoAddrs,
+        d <- derives,
+        l <- [Nothing, Just 2],
+        b <- bools
       ],
     probe (Api.getBinfoUnspent net) [Api.BinfoUnspentRequest w 250 0 b | w <- wallets, b <- bools],
     probe (Api.getBinfoHistory net) [Api.BinfoHistoryRequest w day day Nothing | w <- wallets],

@@ -56,4 +56,3 @@ spec = describe "the bucket files" $ do
     pieces size bytes
       | BS.null bytes = []
       | otherwise = BS.take size bytes : pieces size (BS.drop size bytes)
-

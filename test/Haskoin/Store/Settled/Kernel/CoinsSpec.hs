@@ -75,7 +75,7 @@ expected c = concat <$> mapM one (zip [0 ..] c.txs)
               outs = tx.outputs
           pure
             [ (position, index, out.value, out.script, fromShort txid.get.get)
-              | (index, out, True) <- zip3 [0 ..] outs flags
+            | (index, out, True) <- zip3 [0 ..] outs flags
             ]
 
 -- | What the kernel gives, in the same form.
@@ -84,8 +84,8 @@ given c = do
   records <- unspentOutputs c.block c.places c.outputTotal c.unspentBits c.first
   pure
     [ (out.tx, out.index, out.value, B.take out.scriptSize (B.drop out.scriptAt c.block), out.txid)
-      | n <- [0 .. recordCount records - 1],
-        let out = outputAt records n
+    | n <- [0 .. recordCount records - 1],
+      let out = outputAt records n
     ]
 
 -- | A block with a transaction, whose every transaction has an output:
@@ -96,10 +96,12 @@ withOutputs c = not (null c.txs) && all (not . null . snd) c.txs
 spec :: Spec
 spec = describe "the coins kernel" $ do
   prop "gives the unspent outputs that the decoder of haskoin-core gives, with their ids" $
-    forAll (blockOf 12) $ \c -> fmap Right (expected c) === Just (given c)
+    forAll (blockOf 12) $
+      \c -> fmap Right (expected c) === Just (given c)
   -- More transactions than the kernel hashes at once
   prop "does so in a block of hundreds of transactions" $
-    forAll (blockOf 300) $ \c -> fmap Right (expected c) === Just (given c)
+    forAll (blockOf 300) $
+      \c -> fmap Right (expected c) === Just (given c)
   prop "reads no output past the end of the bits" $
     forAll (blockOf 12) $ \c ->
       let cut = c {unspentBits = B.take (fromIntegral (c.first `div` 8)) c.unspentBits}

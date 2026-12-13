@@ -1,6 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- |
 -- Module      : Haskoin.Store.Settled.Kernel.ScanRecords
@@ -110,6 +110,7 @@ import Foreign.Ptr (Ptr, WordPtr, castPtr, plusPtr, ptrToWordPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Crypto.Hash (Hash256)
+import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Settled.Kernel.Scan
   ( BlockPlace (..),
     KernelBlock (..),
@@ -121,7 +122,6 @@ import Haskoin.Store.Settled.Kernel.Scan
   )
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Store.Settled.Scan.Record (pokeHash)
-import Haskoin.Network.Data (Network (..))
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | The kinds of script that have an address on a network, besides a key

@@ -15,21 +15,24 @@ import Control.Exception (Exception (..), evaluate, finally, try)
 import Control.Monad (forM, forM_, void)
 import Data.ByteString qualified as B
 import Data.Either (isLeft)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (decode, encode)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (addUTCTime)
 import Data.Word (Word32)
+import Database.RocksDB.Query (writeBatch)
 import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeader (..),
+    OutPoint (..),
     Tx (..),
     TxIn (..),
     TxOut (..),
-    OutPoint (..),
     btcRegTest,
     buildMerkleRoot,
     genesisBlock,
@@ -44,7 +47,9 @@ import Haskoin.Store.Bootstrap (Build (..), build)
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal, getRawBlock)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Reader qualified as Reader
+import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Database.Writer (runWriterReport)
+import Haskoin.Store.Follower (StopKind (..), StopWitness (..), filesStopKind, walkDue)
 import Haskoin.Store.Histories (openLayered)
 import Haskoin.Store.Integration.BlockWriter (newChainWriter, writeChainBlock, writeConnected, writeRecords)
 import Haskoin.Store.Integration.Spends (folderSpends, writeSiblings)
@@ -52,10 +57,6 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Logic (importBlockAt)
-import Database.RocksDB.Query (writeBatch)
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
-import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.Follower (StopKind (..), StopWitness (..), filesStopKind, walkDue)
 import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Node.Shared
@@ -72,7 +73,6 @@ import Haskoin.Store.Node.Watch
   )
 import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..))
 import Haskoin.Store.Settled.RegtestData
-import Data.Time (addUTCTime)
 import System.Directory (createDirectory, getModificationTime, listDirectory, renameFile, setModificationTime)
 import System.FilePath ((</>))
 import System.Timeout (timeout)

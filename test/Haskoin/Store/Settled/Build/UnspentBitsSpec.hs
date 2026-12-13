@@ -10,8 +10,8 @@ module Haskoin.Store.Settled.Build.UnspentBitsSpec (spec) where
 
 import Data.Word (Word8)
 import Foreign.Marshal.Array (peekArray, withArray)
-import Haskoin.Store.Settled.Build.UnspentBits
 import Haskoin.Store.Settled.Build.SpendJoinRules (unspent)
+import Haskoin.Store.Settled.Build.UnspentBits
 import Haskoin.Store.Settled.Files.Spenders (Spender (..))
 import Test.Hspec
 
@@ -29,8 +29,10 @@ spec = do
       wholeBytes 6 10 `shouldBe` (1, 1)
 
   describe "packUnspent" $ do
-    it "writes the byte of outputs 8 to 15 from their spenders, and no other byte: outputs 8, 10 and 15 have \
-       \none, which is 85" $
+    it
+      "writes the byte of outputs 8 to 15 from their spenders, and no other byte: outputs 8, 10 and 15 have \
+      \none, which is 85"
+      $
       -- 85 = 10000101: bits 0, 2 and 7
       packed 3 (part [8, 10, 15]) [0, 0, 0] `shouldReturn` (3, [0x00, 0x85, 0x00])
     it "writes its byte whole, also the bits that were set" $

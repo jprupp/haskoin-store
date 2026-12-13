@@ -1,6 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- |
 -- Module      : Haskoin.Store.Settled.Build.ScanPlan
@@ -285,9 +285,9 @@ planScan machine size firstTxs =
       fixedMemory size + scans * (size.largestScan + files * smallestBuffer) + (held - scans) * size.largestFile
     (scanners, filesInMemory) =
       case [ (scans, held)
-             | scans <- [processors, processors - 1 .. 1],
-               held <- [2 * scans, 2 * scans - 1 .. scans],
-               needs scans held <= machine.memory
+           | scans <- [processors, processors - 1 .. 1],
+             held <- [2 * scans, 2 * scans - 1 .. scans],
+             needs scans held <= machine.memory
            ] of
         fitting : _ -> fitting
         [] -> (1, 1)

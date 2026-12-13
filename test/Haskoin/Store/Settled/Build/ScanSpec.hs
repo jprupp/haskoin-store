@@ -18,24 +18,24 @@ import Data.ByteString qualified as BS
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
+import Data.Serialize (encode)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (Storable)
+import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Store.Bootstrap.Survey (Survey (..))
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), Doubt (..), Pairing (..), bestChain, chainBlock)
 import Haskoin.Store.Settled.Build.Runs
 import Haskoin.Store.Settled.Build.Scan
-import Data.Serialize (encode)
 import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.Settled.Kernel.Scan (Refusal (..), ScanError (..))
 import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace (..))
-import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Store.Bootstrap.Survey (Survey (..))
-import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), Doubt (..), Pairing (..), bestChain, chainBlock)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads (openRegtest)
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Store.Settled.Scan.RecordCases (loadAsked, referenceRecords)
-import Haskoin.Network.Constants (btcRegTest)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -55,74 +55,74 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
     "leaves a marker with block 240, the tip, the 530 transactions, the 1,077 inputs and the 1,343 outputs of \
     \chain.json"
     $ \_ ->
-    scanned plain blocksFolder $ \_ done ->
-      -- len(txs), sum(len(t["inputs"]) for t in txs),
-      -- sum(len(t["outputs"]) for t in txs)
-      (done.marker.tipHeight, done.marker.tipHash, done.marker.transactions, done.marker.inputs, done.marker.outputs)
-        `shouldBe` (240, "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", 530, 1077, 1343)
+      scanned plain blocksFolder $ \_ done ->
+        -- len(txs), sum(len(t["inputs"]) for t in txs),
+        -- sum(len(t["outputs"]) for t in txs)
+        (done.marker.tipHeight, done.marker.tipHash, done.marker.transactions, done.marker.inputs, done.marker.outputs)
+          `shouldBe` (240, "612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0", 530, 1077, 1343)
   it
     "writes to txs.dat, at 8 times its number, where each transaction of chain.json starts in its block and the count \
     \of the outputs of the block before it"
     $ \reference ->
-    scanned plain blocksFolder $ \folders _ -> do
-      -- The count of transactions takes 1 byte below 253, and 3 bytes
-      -- for the 256 of block 131
-      let places node =
-            zipWith
-              TxPlace
-              ( map fromIntegral . init $
-                  scanl (+) (80 + (if node.txCount < 253 then 1 else 3)) [tx.size | tx <- node.transactions]
-              )
-              (map fromIntegral (init (scanl (+) 0 [length tx.outputs | tx <- node.transactions])))
-      recordsOf (txsFile folders) `shouldReturn` concatMap places reference.nodes
+      scanned plain blocksFolder $ \folders _ -> do
+        -- The count of transactions takes 1 byte below 253, and 3 bytes
+        -- for the 256 of block 131
+        let places node =
+              zipWith
+                TxPlace
+                ( map fromIntegral . init $
+                    scanl (+) (80 + (if node.txCount < 253 then 1 else 3)) [tx.size | tx <- node.transactions]
+                )
+                (map fromIntegral (init (scanl (+) 0 [length tx.outputs | tx <- node.transactions])))
+        recordsOf (txsFile folders) `shouldReturn` concatMap places reference.nodes
   it
     "writes to txids.dat, at 8 times its number, the first 8 bytes of the id of each transaction of chain.json"
     $ \reference ->
-    scanned plain blocksFolder $ \folders _ ->
-      -- The node prints an id as the reverse of its bytes
-      BS.readFile (txIdsFile folders)
-        `shouldReturn` BS.concat
-          [BS.take 8 (BS.reverse (hex tx.txid)) | node <- reference.nodes, tx <- node.transactions]
+      scanned plain blocksFolder $ \folders _ ->
+        -- The node prints an id as the reverse of its bytes
+        BS.readFile (txIdsFile folders)
+          `shouldReturn` BS.concat
+            [BS.take 8 (BS.reverse (hex tx.txid)) | node <- reference.nodes, tx <- node.transactions]
   it
     "writes to totals.dat, at 52 times its height, what chain.json gives each block: its transactions, its weight, \
     \its fees, the amount of its outputs, its inputs and its outputs"
     $ \reference ->
-    scanned plain blocksFolder $ \folders _ -> do
-      totals <- recordsOf (totalsFile folders) :: IO [BlockResult]
-      -- The weight of a block is three times its size without the
-      -- witness data, plus its size
-      [ ( block.txCount,
-          3 * block.baseSize + node.size,
-          block.fees,
-          block.amount,
-          block.inputCount,
-          block.outputCount
-        )
-        | (node, block) <- zip reference.nodes totals
-        ]
-        `shouldBe` [ ( node.txCount,
-                       node.weight,
-                       sum [fee | NodeTx {fee = Just fee} <- node.transactions],
-                       sum [output.amount | tx <- node.transactions, output <- tx.outputs],
-                       sum [length tx.inputs | tx <- node.transactions],
-                       sum [length tx.outputs | tx <- node.transactions]
-                     )
-                   | node <- reference.nodes
-                   ]
+      scanned plain blocksFolder $ \folders _ -> do
+        totals <- recordsOf (totalsFile folders) :: IO [BlockResult]
+        -- The weight of a block is three times its size without the
+        -- witness data, plus its size
+        [ ( block.txCount,
+            3 * block.baseSize + node.size,
+            block.fees,
+            block.amount,
+            block.inputCount,
+            block.outputCount
+          )
+          | (node, block) <- zip reference.nodes totals
+          ]
+          `shouldBe` [ ( node.txCount,
+                         node.weight,
+                         sum [fee | NodeTx {fee = Just fee} <- node.transactions],
+                         sum [output.amount | tx <- node.transactions, output <- tx.outputs],
+                         sum [length tx.inputs | tx <- node.transactions],
+                         sum [length tx.outputs | tx <- node.transactions]
+                       )
+                     | node <- reference.nodes
+                     ]
   it
     "writes to totals.dat the totals that the reference gives each block, with the counts of its records"
     $ \reference ->
-    scanned plain blocksFolder $ \folders _ ->
-      recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
+      scanned plain blocksFolder $ \folders _ ->
+        recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
   it
     "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 41,264 bytes of records \
     \and 21,012 of flat files"
     $ \_ ->
-    scanned plain blocksFolder $ \_ done ->
-      -- Records: 836 × 24 + 530 × 40 = 20,064 + 21,200. Flat files: 2 ×
-      -- 530 × 8 + 241 × 52 = 8,480 + 12,532.
-      fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.bucketsWritten, cost.flatWritten)) done.cost
-        `shouldBe` Just (239090, 39525, 41264, 21012)
+      scanned plain blocksFolder $ \_ done ->
+        -- Records: 836 × 24 + 530 × 40 = 20,064 + 21,200. Flat files: 2 ×
+        -- 530 × 8 + 241 × 52 = 8,480 + 12,532.
+        fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.bucketsWritten, cost.flatWritten)) done.cost
+          `shouldBe` Just (239090, 39525, 41264, 21012)
   it "tells the caller each of the five block files once" $ \_ ->
     withFolderOf [] $ \out -> do
       (folder, survey) <- surveyed blocksFolder
@@ -145,18 +145,18 @@ bucketsSpec = describe "the bucket files of scanWithPlan" $ do
     "puts each spend record in the file of the range of the height of the output that it spends, and no other record: \
     \24 below 100, 806 from 100 to 199, 6 from 200"
     $ \reference ->
-    scanned plain blocksFolder $ \folders done -> do
-      -- Counter(0 if i["prevout"]["height"] < 100 else 1 if
-      -- i["prevout"]["height"] < 200 else 2 for i in ins)
-      VU.toList done.marker.spendCounts `shouldBe` [24, 806, 6]
-      forM_ [(0, 0, 99), (1, 100, 199), (2, 200, 240)] $ \(range, from, to) ->
-        bucketFile folders Spends range
-          `shouldHold` [ spend
+      scanned plain blocksFolder $ \folders done -> do
+        -- Counter(0 if i["prevout"]["height"] < 100 else 1 if
+        -- i["prevout"]["height"] < 200 else 2 for i in ins)
+        VU.toList done.marker.spendCounts `shouldBe` [24, 806, 6]
+        forM_ [(0, 0, 99), (1, 100, 199), (2, 200, 240)] $ \(range, from, to) ->
+          bucketFile folders Spends range
+            `shouldHold` [ spend
                          | block <- reference.records,
                            spend <- VS.toList block.spends,
                            spend.height >= from,
                            spend.height <= to
-                       ]
+                         ]
   it "puts each transaction row in the file of the quarter of the ids that its id is in, and no other record" $
     \reference ->
       scanned plain blocksFolder $ \folders done -> do
@@ -176,19 +176,19 @@ bucketsSpec = describe "the bucket files of scanWithPlan" $ do
   it
     "writes the same records with 64 buckets of transactions, 25 ranges of 10 heights and buffers of one record"
     $ \reference ->
-    -- A buffer of 40 bytes holds one transaction row: each row is a
-    -- write of its own
-    scanned (planWith 64 [0, 10 .. 240] 40) blocksFolder $ \folders done -> do
-      (VU.length done.marker.spendCounts, VU.length done.marker.txCounts) `shouldBe` (25, 64)
-      everyRecord folders done.marker `shouldReturn` recordsOfReference reference
+      -- A buffer of 40 bytes holds one transaction row: each row is a
+      -- write of its own
+      scanned (planWith 64 [0, 10 .. 240] 40) blocksFolder $ \folders done -> do
+        (VU.length done.marker.spendCounts, VU.length done.marker.txCounts) `shouldBe` (25, 64)
+        everyRecord folders done.marker `shouldReturn` recordsOfReference reference
   it
     "puts in each of 64 buckets of transactions only rows whose id starts with a byte that, divided by 4, is the rank \
     \of the bucket"
     $ \_ ->
-    scanned (planWith 64 [0, 10 .. 240] 40) blocksFolder $ \folders _ ->
-      forM_ [0 .. 63] $ \bucket -> do
-        rows <- recordsOf (bucketFile folders Txs bucket) :: IO [TxRow]
-        [fromIntegral (BS.head (encode row.txid)) `div` 4 | row <- rows] `shouldSatisfy` all (== bucket)
+      scanned (planWith 64 [0, 10 .. 240] 40) blocksFolder $ \folders _ ->
+        forM_ [0 .. 63] $ \bucket -> do
+          rows <- recordsOf (bucketFile folders Txs bucket) :: IO [TxRow]
+          [fromIntegral (BS.head (encode row.txid)) `div` 4 | row <- rows] `shouldSatisfy` all (== bucket)
   it "puts in each of 25 ranges of 10 heights only the spends of outputs of these heights" $ \_ ->
     scanned (planWith 64 [0, 10 .. 240] 68) blocksFolder $ \folders _ ->
       forM_ [0 .. 24] $ \range -> do
@@ -280,8 +280,8 @@ doubtSpec = describe "a block of a doubt" $ do
   it
     "gets the record that the chain holds when the scanner accepts both: the other one says 50 coins for an output of \
     \40"
-    $
-    withFolderOf regtestFiles $ \copy -> do
+    $ withFolderOf regtestFiles
+    $ \copy -> do
       putBytes
         copy
         "rev00003.dat"
@@ -293,8 +293,8 @@ doubtSpec = describe "a block of a doubt" $ do
   it
     "stops the build when the scanner accepts both records and the chain holds neither: they say 60 and 50 coins for \
     \an output of 40"
-    $
-    withFolderOf regtestFiles $ \copy -> do
+    $ withFolderOf regtestFiles
+    $ \copy -> do
       putBytes
         copy
         "rev00003.dat"

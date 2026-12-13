@@ -38,13 +38,13 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (Storable)
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Store.BlockFiles (BlockReader)
+import Haskoin.Store.Bootstrap.Survey (Survey (..))
+import Haskoin.Store.NodeFiles.ChainMap (Pairing (..), bestChain)
 import Haskoin.Store.Settled.Build.Scan
 import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..), Plan (..))
 import Haskoin.Store.Settled.Build.Spenders qualified as Spenders
-import Haskoin.Store.BlockFiles (BlockReader)
-import Haskoin.Store.Bootstrap.Survey (Survey (..))
-import Haskoin.Store.NodeFiles.ChainMap (Pairing (..), bestChain)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads
 import System.Directory (doesDirectoryExist, listDirectory)

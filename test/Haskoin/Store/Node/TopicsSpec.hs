@@ -60,10 +60,10 @@ spec = do
     it "is refused, with the topic missing and the lines to add" $
       let conf = Just "/home/u/.bitcoin/bitcoin.conf"
        in case subscriptionsOf BitcoinCore conf (at "tcp://127.0.0.1:28332" ["hashblock", "hashtx"]) of
-        Left (ZmqMissing m) -> do
-          m.missing `shouldBe` [Sequence]
-          m.advice `shouldSatisfy` T.isInfixOf "zmqpubsequence=tcp://127.0.0.1:28332"
-        other -> expectationFailure ("Not refused for its missing topic: " <> show other)
+            Left (ZmqMissing m) -> do
+              m.missing `shouldBe` [Sequence]
+              m.advice `shouldSatisfy` T.isInfixOf "zmqpubsequence=tcp://127.0.0.1:28332"
+            other -> expectationFailure ("Not refused for its missing topic: " <> show other)
     it "is refused when it publishes nothing" $
       subscriptionsOf BitcoinCashNode Nothing [] `shouldSatisfy` isLeft
   describe "A Bitcoin Cash Node without hashds" $

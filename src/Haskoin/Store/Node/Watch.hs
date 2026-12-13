@@ -261,7 +261,6 @@ import Data.Bytes.Get (getWord32be, getWord32le, runGetS)
 import Data.Bytes.Serial (deserialize)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Maybe (fromMaybe, listToMaybe)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
@@ -269,6 +268,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (isPrefixOf, isSuffixOf, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -277,31 +277,7 @@ import GHC.Records (HasField)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeader (..), blockHashToHex, headerHash)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut, txHash, txHashToHex)
 import Haskoin.Store.Attempt (Attempt, attempt, failWith, runAttempt)
-import Haskoin.Store.NodeFiles
-  ( BlockRecord (..),
-    File (..),
-    FileError (..),
-    GenesisMismatch (..),
-    Place (..),
-    UndoRecord (..),
-    Walk (..),
-    XorKey,
-    Utxo (..),
-    blockRecords,
-    bufferedFile,
-    checkFirstRecord,
-    checksumHead,
-    checkUndo,
-    decodeUndo,
-    describeGenesisMismatch,
-    recordsUpTo,
-    undoRecordsSummed,
-    unmask,
-    upTo,
-  )
-import Haskoin.Store.NodeFiles qualified as NodeFiles
 import Haskoin.Store.BlockFiles
   ( BlockReader (..),
     Kind (..),
@@ -310,6 +286,30 @@ import Haskoin.Store.BlockFiles
     openNodeReader,
     withNodeFile,
   )
+import Haskoin.Store.NodeFiles
+  ( BlockRecord (..),
+    File (..),
+    FileError (..),
+    GenesisMismatch (..),
+    Place (..),
+    UndoRecord (..),
+    Utxo (..),
+    Walk (..),
+    XorKey,
+    blockRecords,
+    bufferedFile,
+    checkFirstRecord,
+    checkUndo,
+    checksumHead,
+    decodeUndo,
+    describeGenesisMismatch,
+    recordsUpTo,
+    undoRecordsSummed,
+    unmask,
+    upTo,
+  )
+import Haskoin.Store.NodeFiles qualified as NodeFiles
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut, txHash, txHashToHex)
 import System.Directory (getFileSize, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Error (isDoesNotExistError)

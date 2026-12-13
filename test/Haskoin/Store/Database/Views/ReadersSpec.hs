@@ -82,10 +82,10 @@ run r = \case
 -- a view, and each count of readers the number of requests reading.
 sound :: Run -> [String]
 sound r =
-  [ "released twice" | length (nub r.released) /= length r.released ]
-    <> [ "released while read" | any ((`elem` r.released) . snd) r.reading ]
-    <> [ "lost or made up" | sort r.made /= sort (r.released <> map snapshotOf (Map.elems r.views)) ]
-    <> [ "miscounted" | Map.map readersOf r.views /= Map.mapWithKey count r.views ]
+  ["released twice" | length (nub r.released) /= length r.released]
+    <> ["released while read" | any ((`elem` r.released) . snd) r.reading]
+    <> ["lost or made up" | sort r.made /= sort (r.released <> map snapshotOf (Map.elems r.views))]
+    <> ["miscounted" | Map.map readersOf r.views /= Map.mapWithKey count r.views]
   where
     count b _ = fromIntegral (length (filter ((== b) . fst) r.reading))
 
@@ -160,4 +160,3 @@ spec = describe "readers of the views of the database" $ do
     -- every view of up to three readers, live and doomed
     views :: [View Int]
     views = [k 7 n | k <- [Live, Doomed], n <- [0 .. 3]]
-

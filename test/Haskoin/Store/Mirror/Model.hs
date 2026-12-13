@@ -736,13 +736,14 @@ going sc w =
         a : rest | w.node.up || a == Start -> [("node: " <> show a, actN sc a w {todo = rest})]
         _ -> [],
       case viewl w.msgs of
-        Msg h :< rest | w.linked ->
-          let c
-                | not w.heard = M.First
-                | w.lost = M.Broken
-                | otherwise = M.Unbroken
-              w' = w {msgs = rest, lost = False, heard = True}
-           in [("hear " <> show c <> " " <> show h, feed sc (M.Heard c h) w')]
+        Msg h :< rest
+          | w.linked ->
+              let c
+                    | not w.heard = M.First
+                    | w.lost = M.Broken
+                    | otherwise = M.Unbroken
+                  w' = w {msgs = rest, lost = False, heard = True}
+               in [("hear " <> show c <> " " <> show h, feed sc (M.Heard c h) w')]
         _ -> [],
       case viewl w.requests of
         (r, u) :< rest ->
@@ -916,7 +917,8 @@ disturbed sc w = concatMap one [minBound .. maxBound]
 safe :: Scenario -> World -> Maybe String
 safe _ w
   | Just why <- w.fault = Just why
-  | M.isSynced w.store.mirror, not (null missing) =
+  | M.isSynced w.store.mirror,
+    not (null missing) =
       Just ("the machine says that it is in sync while the pool lacks " <> show missing <> " of the last reading")
   | otherwise = Nothing
   where
@@ -1010,9 +1012,10 @@ wander sc = go [] (0 :: Int) (normal (initial sc))
       | otherwise =
           let (next, quiet) = moves sc w
            in case choices of
-                k : ks | not (null next) ->
-                  let (label, w') = next !! (k `mod` length next)
-                   in go (label : path) (n + 1) w' ks
+                k : ks
+                  | not (null next) ->
+                      let (label, w') = next !! (k `mod` length next)
+                       in go (label : path) (n + 1) w' ks
                 _ -> case calm sc w of
                   (label, w') : _ -> go (label : path) (n + 1) (normal w') []
                   []
@@ -1121,7 +1124,8 @@ scenarios =
             [Accept 1, Mine [1], Reorg (Just [])]
             []
         )
-          {stuck = Set.singleton 1}
+          { stuck = Set.singleton 1
+          }
       | c <- [M.BitcoinCore, M.BitcoinCashNode]
       ],
       -- the store reads its pool while its tip moves through the
@@ -1134,7 +1138,8 @@ scenarios =
             [Accept 1, Mine [1], Reorg (Just [])]
             [(TipMoves, 1)]
         )
-          {stuck = Set.singleton 1}
+          { stuck = Set.singleton 1
+          }
       | c <- [M.BitcoinCore, M.BitcoinCashNode]
       ],
       -- the node loses its mempool, and the store's pool loses it too
@@ -1152,9 +1157,11 @@ scenarios =
         [Accept 1, Accept 2, Evict 1, Accept 1, Accept 2, Mine []]
         [],
       [ (world "one id a fetch, Bitcoin Core" M.BitcoinCore line3 [Accept 1, Accept 2, Accept 3] [(Lose, 1)])
-          {config = cfg M.BitcoinCore 1},
+          { config = cfg M.BitcoinCore 1
+          },
         (world "one id a fetch, Bitcoin Cash Node" M.BitcoinCashNode line3 [Accept 1, Accept 2, Accept 3] [(Lose, 1)])
-          {config = cfg M.BitcoinCashNode 1},
+          { config = cfg M.BitcoinCashNode 1
+          },
         world "a replacement, Bitcoin Core" M.BitcoinCore pair [Accept 1, Accept 2, Accept 3] [(Lose, 1), (Cut, 1)],
         world
           "an eviction seen at the next block, Bitcoin Cash Node"
@@ -1199,7 +1206,8 @@ longer c =
       [Accept 1, Accept 2, Accept 4, Mine [1], Accept 3, Evict 4, Accept 5, Reorg (Just [3]), Crash, Start, Mine [5]]
       [(d, 1) | d <- [minBound .. maxBound]]
   )
-    {limit = 20000000}
+    { limit = 20000000
+    }
 
 -- | Larger worlds gone through whole by @scripts\/check-mirror.sh longer@,
 -- in minutes, apart from the test suite: scripts of five to seven acts
@@ -1208,7 +1216,8 @@ apart :: [Scenario]
 apart =
   concat
     [ [ (world ("blocks and a reorganisation among five, " <> show c) c five (traffic c) (lossy c))
-          {limit = 6000000}
+          { limit = 6000000
+          }
       | c <- [minBound .. maxBound]
       ],
       [ ( world
@@ -1218,7 +1227,8 @@ apart =
             crash
             [(StoreRestarts, 1), (PoolRestarts, 1)]
         )
-          {limit = 6000000}
+          { limit = 6000000
+          }
       | c <- [minBound .. maxBound]
       ],
       -- a block of two replaced by one that conflicts with the first, and
@@ -1230,22 +1240,34 @@ apart =
             (holding c)
             []
         )
-          {limit = 6000000, stuck = Set.singleton 2}
+          { limit = 6000000,
+            stuck = Set.singleton 2
+          }
       | c <- [minBound .. maxBound]
       ],
       -- the worlds of 'scenarios' with a payment beside the block taken
       -- back, with one more block on the new branch and a move over a way
       -- that the keeper cannot work out
-      [ (world ("a block replaced by one that conflicts, beside a payment, and one more block, " <> show c) c beside
+      [ ( world
+            ("a block replaced by one that conflicts, beside a payment, and one more block, " <> show c)
+            c
+            beside
             [Accept 4, Accept 1, Accept 2, Mine [1], Reorg (Just [3]), Mine [4]]
-            [(WayUnknown, 1)])
-          {limit = 6000000}
+            [(WayUnknown, 1)]
+        )
+          { limit = 6000000
+          }
       | c <- [minBound .. maxBound]
       ],
-      [ (world ("a block taken back beside a payment, then two blocks on another branch, " <> show c) c beside
+      [ ( world
+            ("a block taken back beside a payment, then two blocks on another branch, " <> show c)
+            c
+            beside
             [Accept 1, Accept 4, Mine [1], Accept 2, Reorg (Just []), Mine [4]]
-            [(WayUnknown, 1)])
-          {limit = 6000000}
+            [(WayUnknown, 1)]
+        )
+          { limit = 6000000
+          }
       | c <- [minBound .. maxBound]
       ]
     ]
@@ -1302,7 +1324,8 @@ unceasing c rounds = go 1 False (subscribed (foldl (\w h -> actN sc (Accept h) w
     early = 6
     sc =
       (world ("unceasing traffic, " <> show c) c chains [] [])
-        {config = cfg c 4}
+        { config = cfg c 4
+        }
     chains = Map.fromList [(h, if h <= 2 then [(0, h)] else [(h - 2, 0)]) | h <- [1 .. early + rounds + 1]]
     subscribed w = feed sc M.Linked w {linked = True}
     none = Traffic {landed = Nothing, synced = Nothing, fell = Nothing, quiet = Nothing, broken = Nothing}

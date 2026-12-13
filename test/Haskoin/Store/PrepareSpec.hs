@@ -16,7 +16,15 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Monad (forM_, forever)
+import Data.Default (def)
+import Data.List (sort)
+import Data.Serialize (encode)
 import Data.Text qualified as T
+import Data.Time.Clock (UTCTime)
+import Data.Word (Word32)
+import Database.RocksDB (Config (..), put, withDBCF)
+import Database.RocksDB.Query (insert)
+import Haskoin (Block (..), btcRegTest, genesisBlock, headerHash)
 import Haskoin.Store.Data
   ( Check (..),
     CheckStatus (..),
@@ -26,38 +34,30 @@ import Haskoin.Store.Data
     PreparePhase (..),
     checkType,
   )
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Types (BestKey (..), VersionKey (..))
+import Haskoin.Store.Database.Version (currentVersion, versionRefusal)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Prepare
   ( Ask (..),
     DatabaseState (..),
     IndexState (..),
     NodeState (..),
-    PrepareStep (..),
     PrepareFailed (..),
+    PrepareStep (..),
     answered,
     askAgain,
     awaitAsk,
+    bootstrapMarker,
     clearMarked,
-    newAsk,
     needsIndex,
+    newAsk,
+    prepareStep,
     replacedFolder,
     settleVersion,
-    prepareStep,
-    bootstrapMarker,
   )
-import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), preparingHealth)
-import Data.List (sort)
-import Data.Time.Clock (UTCTime)
-import Data.Default (def)
-import Data.Serialize (encode)
-import Data.Word (Word32)
-import Database.RocksDB (Config (..), put, withDBCF)
-import Database.RocksDB.Query (insert)
-import Haskoin (Block (..), btcRegTest, genesisBlock, headerHash)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Types (BestKey (..), VersionKey (..))
-import Haskoin.Store.Database.Version (currentVersion, versionRefusal)
 import System.Directory
   ( createDirectory,
     doesDirectoryExist,

@@ -1,6 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- |
 -- Module      : Haskoin.Store.Bootstrap.Survey
@@ -79,10 +79,10 @@ import Haskoin.Store.BlockFiles
     fileNumbers,
     withNodeFile,
   )
-import Haskoin.Store.Settled.Kernel.Scan (unmask)
 import Haskoin.Store.NodeFiles hiding (readBlock, readUndo, unmask)
 import Haskoin.Store.NodeFiles.BlockTable (blockTable)
 import Haskoin.Store.NodeFiles.ChainMap
+import Haskoin.Store.Settled.Kernel.Scan (unmask)
 import System.FilePath ((</>))
 import Text.Printf (printf)
 

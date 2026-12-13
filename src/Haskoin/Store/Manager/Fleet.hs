@@ -36,23 +36,19 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import Haskoin (Network (..))
-import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.Database.BlockIndex (ModeChanged, settleBlockMode)
-import Haskoin.Store.Database.Version (VersionRefused, checkVersion)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     createDataMetrics,
     withLayeredReader,
   )
 import Haskoin.Store.Database.Stalls (noStall, watchStalls)
+import Haskoin.Store.Database.Version (VersionRefused, checkVersion)
 import Haskoin.Store.Exception (bracket, tryAny)
 import Haskoin.Store.Fleet (Held (..))
-import Haskoin.Store.Node.Link (NodeLink, bestWork, chainWork)
-import Haskoin.Store.Settled.Build.Machine (roomForFolder)
-import Haskoin.Store.Startup (StartupError (..))
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),
@@ -61,9 +57,13 @@ import Haskoin.Store.Fleet.Member
     newMember,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
+import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (blockModeOf)
+import Haskoin.Store.Node.Link (NodeLink, bestWork, chainWork)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
+import Haskoin.Store.Settled.Build.Machine (roomForFolder)
+import Haskoin.Store.Startup (StartupError (..))
 import NQE (Publisher, publish, withPublisher)
 import System.Random (randomIO)
 

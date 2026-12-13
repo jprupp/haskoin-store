@@ -134,7 +134,6 @@ import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Void (Void, absurd)
-import Numeric (readHex)
 import Haskoin
   ( BlockHash,
     BlockHeader,
@@ -179,6 +178,7 @@ import Haskoin.Store.Exception (finally, tryAny)
 import Haskoin.Store.Follow (Seen (..))
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Node.Rpc (RpcFailure (..), describeCallFailure)
+import Numeric (readHex)
 import System.Timeout (timeout)
 
 -- | What the link needs.

@@ -35,27 +35,27 @@ namedSpec = beforeAll loadBlock . describe "twinsNamed" $ do
     "names the transaction whose whole id an input of the spender has: transaction 1, whose 2 outputs come after the \
     \2 of the coinbase"
     $ \block ->
-    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 0 143 0) block (tx block 2) `shouldBe` [Twin 2 2]
+      twinsNamed (SpendRecord "f697acc97c05d5b2" 127 0 143 0) block (tx block 2) `shouldBe` [Twin 2 2]
   it "names it for the input of transaction 3 that spends its output 1" $ \block ->
     twinsNamed (SpendRecord "f697acc97c05d5b2" 127 1 144 1) block (tx block 3) `shouldBe` [Twin 2 2]
   it
     "names no transaction for an output index that no input of the spender has with that start of id: transaction 2 \
     \spends output 0 only"
     $ \block ->
-    twinsNamed (SpendRecord "f697acc97c05d5b2" 127 1 143 0) block (tx block 2) `shouldBe` []
+      twinsNamed (SpendRecord "f697acc97c05d5b2" 127 1 143 0) block (tx block 2) `shouldBe` []
   it "names no transaction for a start of id that no input of the spender has: the one of the coinbase" $ \block ->
     twinsNamed (SpendRecord "8825e2bebc7f1c43" 127 0 143 0) block (tx block 2) `shouldBe` []
   it
     "names every transaction of the block that has the whole id, in the order of the block: transaction 1 twice in a \
     \block that holds it twice"
     $ \block ->
-    -- The outputs of the block: 2 of the coinbase, 2 and 2 of the two
-    -- copies, at positions 2 and 4
-    twinsNamed
-      (SpendRecord "f697acc97c05d5b2" 127 0 143 0)
-      (Block block.header [tx block 0, tx block 1, tx block 1, tx block 2])
-      (tx block 2)
-      `shouldBe` [Twin 2 2, Twin 4 2]
+      -- The outputs of the block: 2 of the coinbase, 2 and 2 of the two
+      -- copies, at positions 2 and 4
+      twinsNamed
+        (SpendRecord "f697acc97c05d5b2" 127 0 143 0)
+        (Block block.header [tx block 0, tx block 1, tx block 1, tx block 2])
+        (tx block 2)
+        `shouldBe` [Twin 2 2, Twin 4 2]
   where
     loadBlock :: IO Block
     loadBlock = either fail pure . decode . snd =<< loadBlockAt 127
@@ -78,5 +78,4 @@ spentSpec = describe "spentTwin" $ do
   it
     "refuses a first twin without output 2 at once, though the second has it: no node accepts a spender that names a \
     \missing output"
-    $
-    spentTwin 2 [(Twin 2 1, Nothing), (Twin 3 3, Nothing)] `shouldBe` Left NoOutput
+    $ spentTwin 2 [(Twin 2 1, Nothing), (Twin 3 3, Nothing)] `shouldBe` Left NoOutput

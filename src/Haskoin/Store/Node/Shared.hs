@@ -77,6 +77,7 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Serialize (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (UTCTime)
 import Haskoin (Block (..), BlockHash, BlockHeader (..), blockHashToHex, buildMerkleRoot, headerHash, txHash)
 import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileName, fileNumbers, readBlockBytes)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
@@ -105,7 +106,6 @@ import Haskoin.Store.Node.Watch
     vouched,
   )
 import Haskoin.Store.NodeFiles (Place (..))
-import Data.Time (UTCTime)
 import System.Directory (getFileSize, getModificationTime)
 import System.FilePath ((</>))
 import Text.Printf (printf)

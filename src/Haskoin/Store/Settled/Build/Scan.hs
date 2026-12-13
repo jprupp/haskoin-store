@@ -1,6 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- |
 -- Module      : Haskoin.Store.Settled.Build.Scan
@@ -80,7 +80,6 @@ module Haskoin.Store.Settled.Build.Scan
     ScanFailure (..),
     FailedBlock (..),
     describeFailure,
-
   )
 where
 
@@ -99,14 +98,27 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Serialize (decode, encode, putWord32be, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable, sizeOf)
-import Data.Serialize (decode, encode, putWord32be, runPut)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
+import Haskoin.Network.Data (Network (..))
+import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), checksumSize, fileName, readBlockBytes)
+import Haskoin.Store.Bootstrap.Blocks (BlockFacts (..), putFacts)
+import Haskoin.Store.NodeFiles (Place (..), decodeUndo)
+import Haskoin.Store.NodeFiles.ChainMap
+  ( ChainBlock (..),
+    ChainMap,
+    Doubt (..),
+    LinkedBlock (..),
+    chainBlock,
+    chainByFile,
+    chainLength,
+  )
 import Haskoin.Store.Settled.Build.BucketFiles
 import Haskoin.Store.Settled.Build.Doubt (Claim (..), Settled (..), claims, holdsClaims, settleUndo)
 import Haskoin.Store.Settled.Build.Drive
@@ -132,18 +144,6 @@ import Haskoin.Store.Settled.Kernel.ScanRecords
     scanBlockRecords,
     withRecordScans,
   )
-import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), checksumSize, fileName, readBlockBytes)
-import Haskoin.Store.NodeFiles.ChainMap
-  ( ChainBlock (..),
-    ChainMap,
-    Doubt (..),
-    LinkedBlock (..),
-    chainBlock,
-    chainByFile,
-    chainLength,
-  )
-import Haskoin.Store.NodeFiles (decodeUndo)
 import Haskoin.Store.Settled.Scan.BuildRecord
   ( AddressRecord,
     BlockRecords (..),
@@ -153,8 +153,8 @@ import Haskoin.Store.Settled.Scan.BuildRecord
     UndoOffset (..),
   )
 import Haskoin.Store.Settled.Scan.Plan
-  ( chainEnd,
-    FileBlocks (..),
+  ( FileBlocks (..),
+    chainEnd,
     fileBlocks,
     fileJobs,
     filesOfChain,
@@ -166,8 +166,6 @@ import Haskoin.Store.Settled.Scan.Plan
 import System.Directory (createDirectoryIfMissing, getFileSize)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (Handle, IOMode (WriteMode), hPutBuf, withBinaryFile)
-import Haskoin.Network.Data (Network (..))
-import Haskoin.Store.Bootstrap.Blocks (BlockFacts (..), putFacts)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd)
 import Text.Printf (printf)
@@ -379,7 +377,7 @@ scanFromNothing plan folders node chain doubts files report = do
   createFlat (txIdsFile folders) (8 * transactions)
   mapM_ (createDirectoryIfMissing True . takeDirectory) [fundingsFile folders 0, factsFile folders 0]
   withBucketFiles Spends $ \spends -> withBucketFiles Txs $ \txFiles -> withArena $ \arena -> do
-     let run =
+    let run =
           Run
             { plan,
               folders,
@@ -394,22 +392,22 @@ scanFromNothing plan folders node chain doubts files report = do
                 IntMap.fromListWith
                   max
                   [ (place.file, place.offset + place.size + checksumSize)
-                    | doubt <- doubts,
-                      place <- doubt.records
+                  | doubt <- doubts,
+                    place <- doubt.records
                   ],
               spends,
               txFiles,
               totals,
               settled,
-               arena
-             }
-     scanCost <- runTasks run files report
-     (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
-     let counted = [(Spends, marker.spendCounts), (Txs, marker.txCounts)]
-         bucketsWritten = sum [recordSize kind * VU.sum counts | (kind, counts) <- counted]
-         totalsBytes = sizeOf (undefined :: BlockResult) * blocks
-     let flatWritten = 16 * marker.transactions + totalsBytes
-     pure (marker, scanCost <> mempty {bucketsWritten, flatWritten, finishing})
+              arena
+            }
+    scanCost <- runTasks run files report
+    (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
+    let counted = [(Spends, marker.spendCounts), (Txs, marker.txCounts)]
+        bucketsWritten = sum [recordSize kind * VU.sum counts | (kind, counts) <- counted]
+        totalsBytes = sizeOf (undefined :: BlockResult) * blocks
+    let flatWritten = 16 * marker.transactions + totalsBytes
+    pure (marker, scanCost <> mempty {bucketsWritten, flatWritten, finishing})
   where
     blocks = chainLength chain
     firstTxs = firstTxNumbers chain
@@ -506,22 +504,22 @@ scanner :: Run -> IO (Maybe Loaded) -> (Loaded -> IO ()) -> (Loaded -> IO ()) ->
 scanner run nextLoaded freed told =
   withBuckets (bucketsOf run.plan Spends) run.plan.bufferBytes $ \spendBuffers ->
     withBuckets (bucketsOf run.plan Txs) run.plan.bufferBytes $ \txBuffers ->
-        withFlat (txsFile run.folders) $ \txs ->
-          withFlat (txIdsFile run.folders) $ \txIds -> do
-            cost <- newIORef mempty
-            let task = Task {spendBuffers, txBuffers, txs, txIds, cost}
-                go =
-                  nextLoaded >>= \case
-                    Nothing -> pure ()
-                    Just loaded -> do
-                      scanLoaded run task loaded `finally` freed loaded
-                      told loaded
-                      go
-            go
-            ((), writing) <- timed $ do
-              drain spendBuffers (appendTo run.spends)
-              drain txBuffers (appendTo run.txFiles)
-            (<> mempty {writing}) <$> readIORef cost
+      withFlat (txsFile run.folders) $ \txs ->
+        withFlat (txIdsFile run.folders) $ \txIds -> do
+          cost <- newIORef mempty
+          let task = Task {spendBuffers, txBuffers, txs, txIds, cost}
+              go =
+                nextLoaded >>= \case
+                  Nothing -> pure ()
+                  Just loaded -> do
+                    scanLoaded run task loaded `finally` freed loaded
+                    told loaded
+                    go
+          go
+          ((), writing) <- timed $ do
+            drain spendBuffers (appendTo run.spends)
+            drain txBuffers (appendTo run.txFiles)
+          (<> mempty {writing}) <$> readIORef cost
   where
     withFlat path = bracket (openFd path WriteOnly defaultFileFlags) closeFd . (. (path,))
 
@@ -684,9 +682,9 @@ settleByChain run loaded job places = case decode (slice job.block.offset job.bl
   Right block -> do
     let claimed =
           [ (place, made)
-            | place <- places,
-              Right undo <- [decodeUndo run.node.network (slice place.offset place.size loaded.undoBytes)],
-              Just made <- [claims block undo]
+          | place <- places,
+            Right undo <- [decodeUndo run.node.network (slice place.offset place.size loaded.undoBytes)],
+            Just made <- [claims block undo]
           ]
     held <- filterM (holds . snd) claimed
     pure $ case held of

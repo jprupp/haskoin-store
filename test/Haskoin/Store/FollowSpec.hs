@@ -27,20 +27,19 @@
 module Haskoin.Store.FollowSpec (spec) where
 
 import Control.Monad (unless, when)
+import Data.ByteString (ByteString)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Set (Set)
 import Data.Set qualified as Set
-import Data.ByteString (ByteString)
 import Haskoin (BlockHash, BlockHeader (..), BlockHeight, Network (genesisHeader), btcRegTest, headerHash, sha256)
-
 import Haskoin.Store.Follow
+import System.Timeout (timeout)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
-import System.Timeout (timeout)
 
 spec :: Spec
 spec = do
@@ -105,11 +104,13 @@ spec = do
                 counterexample (show (r.outcome, r.faults)) $
                   null r.faults .&&. ended r
     prop "stops at bytes that are not the block asked for, and takes nothing of them" $
-      checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n -> ioProperty $
-        stopsAtBadRead <$> run w (Just n) Nothing
+      checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n ->
+        ioProperty $
+          stopsAtBadRead <$> run w (Just n) Nothing
     prop "stops at a block that the node's files cannot give, and takes nothing of it" $
-      checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n -> ioProperty $
-        stopsAtBadRead <$> run w Nothing (Just n)
+      checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n ->
+        ioProperty $
+          stopsAtBadRead <$> run w Nothing (Just n)
     -- the sixth read is of a block that the node forgot between its
     -- getblockhash and its getblock, a read that the properties above do
     -- not give

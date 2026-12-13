@@ -1,6 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- |
 -- Module      : Haskoin.Store.Settled.Build.Spenders
@@ -117,6 +117,8 @@ import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff)
 import Haskoin.Block.Common (Block (..), BlockHeight)
+import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes)
+import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock)
 import Haskoin.Store.Settled.Build.BlocksFile (blockEntries, runningCounts)
 import Haskoin.Store.Settled.Build.Drive
   ( createFlat,
@@ -153,8 +155,8 @@ import Haskoin.Store.Settled.Build.SpendersPlan
 import Haskoin.Store.Settled.Build.Tasks (Room, inThreads, newRoom, withRoom)
 import Haskoin.Store.Settled.Build.Twins (Twin (..), hasOutput, spentTwin, twinsNamed)
 import Haskoin.Store.Settled.Build.UnspentBits (markUnspent, packUnspent)
-import Haskoin.Store.Settled.Files.Spenders (Spender (..), spenderSize)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry, encodeEntry, entrySize)
+import Haskoin.Store.Settled.Files.Spenders (Spender (..), spenderSize)
 import Haskoin.Store.Settled.Kernel.Spend
   ( indexTxs,
     joinSpends,
@@ -164,8 +166,6 @@ import Haskoin.Store.Settled.Kernel.Spend
     spendSize,
     spenderAt,
   )
-import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes)
-import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..), IdPrefix (..), SpendRecord (..))
 import Haskoin.Util (encodeHex)
 import System.Directory (createDirectoryIfMissing)
@@ -390,8 +390,8 @@ readInputs folders scanned chain = do
       ("spend records", VS.foldl' (\total block -> total + block.spendCount) 0 totals, VU.sum scanned.spendCounts)
     ]
     $ \(what, summed, marked) ->
-    unless (summed == marked) . differ $
-      printf "the totals of the blocks have %d %s, and the marker of the scan %d" summed (what :: String) marked
+      unless (summed == marked) . differ $
+        printf "the totals of the blocks have %d %s, and the marker of the scan %d" summed (what :: String) marked
   works <- either differ pure (rangeWorks scanned.heightRanges scanned.spendCounts firstTxs firstOutputs)
   pure Inputs {totals, entries, firstTxs, firstOutputs, works}
   where
@@ -464,7 +464,12 @@ spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTx
         (runTasks run (max 1 (min settings.machine.processors (length works))) works report)
     let marker =
           SpendersMarker
-            {tipHeight = scanned.tipHeight, tipHash = scanned.tipHash, outputs, spent = spends, unspent}
+            { tipHeight = scanned.tipHeight,
+              tipHash = scanned.tipHash,
+              outputs,
+              spent = spends,
+              unspent
+            }
     unless (unspent + spends == outputs) . differ $
       printf "%d outputs have no spender and %d have one, of %d outputs" unspent spends outputs
     ((), finishing) <- timed $ do
@@ -493,8 +498,9 @@ runTasks run threads works report = do
   let counted change = atomicModifyIORef' running (\tasks -> (tasks + change, tasks + change))
       task () work = do
         let share = taskShare run.shared work
-        (mostAtOnce, (found, spent)) <- withRoom run.room share $
-          bracket (counted 1) (const (counted (-1))) (\tasks -> (tasks,) <$> rangeTask run work)
+        (mostAtOnce, (found, spent)) <-
+          withRoom run.room share $
+            bracket (counted 1) (const (counted (-1))) (\tasks -> (tasks,) <$> rangeTask run work)
         withMVar reporting (const (report work.range))
         pure (Sum found, spent <> mempty {ranges = 1, largestTask = rangeMemory work, mostAtOnce})
   -- The ranges need no order: a thread waits for its memory inside its

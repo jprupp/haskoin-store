@@ -79,8 +79,7 @@ spec = do
     it
       "gives no block to a range that starts after the last block, which is at height 4: step 2 leaves an empty file \
       \for it"
-      $
-      rangeWorks (VU.fromList [0, 7]) (VU.fromList [8, 0]) firstTxs firstOutputs
+      $ rangeWorks (VU.fromList [0, 7]) (VU.fromList [8, 0]) firstTxs firstOutputs
         `shouldBe` Right
           [ RangeWork
               { range = 0,
@@ -113,25 +112,24 @@ spec = do
       rangeWorks (VU.fromList [0]) (VU.fromList [0]) (VU.fromList [0]) (VU.fromList [0])
         `shouldBe` Left "the totals of the blocks are not those of a chain"
 
-  describe "blocksOfRange" $
-    it
+  describe "blocksOfRange"
+    $ it
       "counts the transactions and the outputs of each block of a range from the first of the range: the range of \
       \heights 2 and 3 has 4 transactions and 5 outputs"
-      $
-      blocksOfRange
-        firstTxs
-        firstOutputs
-        RangeWork
-          { range = 1,
-            firstHeight = 2,
-            blocks = 2,
-            firstTx = 3,
-            txs = 4,
-            firstOutput = 5,
-            outputs = 5,
-            spends = 4
-          }
-        `shouldBe` RangeBlocks 2 (VS.fromList [0, 3, 4]) (VS.fromList [0, 4, 5])
+    $ blocksOfRange
+      firstTxs
+      firstOutputs
+      RangeWork
+        { range = 1,
+          firstHeight = 2,
+          blocks = 2,
+          firstTx = 3,
+          txs = 4,
+          firstOutput = 5,
+          outputs = 5,
+          spends = 4
+        }
+      `shouldBe` RangeBlocks 2 (VS.fromList [0, 3, 4]) (VS.fromList [0, 4, 5])
 
   describe "rangeMemory" $ do
     it
@@ -151,14 +149,14 @@ spec = do
       -- 1,616.
       rangeMemory (work 100 1000000 1000000) `shouldBe` 40001632
 
-  describe "heldOnce" $
-    it
+  describe "heldOnce"
+    $ it
       "is one bit for each output and 16 bytes for each block and one more: 520,556,455 bytes for mainnet at block \
       \978,169"
-      $
-      -- 4,039,245,749 outputs are 504,905,719 bytes of bits, and
-      -- 978,171 × 16 = 15,650,736
-      heldOnce 4039245749 978170 `shouldBe` 520556455
+    $
+    -- 4,039,245,749 outputs are 504,905,719 bytes of bits, and
+    -- 978,171 × 16 = 15,650,736
+    heldOnce 4039245749 978170 `shouldBe` 520556455
 
   describe "sharedMemory" $ do
     it "is the memory of the machine less what the step holds once: 8,069,378,137 bytes of 8 GiB for mainnet" $

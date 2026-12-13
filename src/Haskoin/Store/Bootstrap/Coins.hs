@@ -101,27 +101,32 @@ import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (byteString, shortByteString, toLazyByteString, word32BE)
+import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (ShortByteString, toShort)
-import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Unsafe (unsafeIndex, unsafePackCStringLen, unsafeUseAsCStringLen)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.Word (Word32, Word64, Word8)
 import Data.List (sortOn)
 import Data.Serialize (encode)
-import Haskoin.Store.Bootstrap.Table (TableOptions, tablePut, withTable)
-import Haskoin.Store.Settled.Kernel.ScanRecords (addressKinds, addressRoute, compactAddress)
+import Data.Word (Word32, Word64, Word8)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Foreign.Storable (pokeByteOff)
 import Haskoin
   ( BlockHash,
     BlockHeight,
     Network (..),
     eitherToMaybe,
-    scriptToAddressBS,
     headerHash,
     hexToBlockHash,
+    scriptToAddressBS,
   )
+import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileName)
+import Haskoin.Store.Bootstrap.Survey (pooled)
+import Haskoin.Store.Bootstrap.Table (TableOptions, tablePut, withTable)
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Settled.Build.Drive (Arena, readAt, readStartWith, release, withArena, withFd, withMemory)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
@@ -133,15 +138,10 @@ import Haskoin.Store.Settled.Kernel.Coins
     unspentOutputs,
   )
 import Haskoin.Store.Settled.Kernel.Scan (unmask, unmaskInPlace)
+import Haskoin.Store.Settled.Kernel.ScanRecords (addressKinds, addressRoute, compactAddress)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
-import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileName)
-import Haskoin.Store.Bootstrap.Survey (pooled)
-import Haskoin.Store.NodeFiles (Place (..))
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, removePathForcibly)
 import System.FilePath ((</>))
-import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (Ptr, castPtr, plusPtr)
-import Foreign.Storable (pokeByteOff)
 import System.Posix.IO (OpenMode (ReadOnly))
 import Text.Printf (printf)
 

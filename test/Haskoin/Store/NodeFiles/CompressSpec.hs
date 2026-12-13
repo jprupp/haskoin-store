@@ -15,16 +15,16 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Either (isLeft)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import Haskoin.Transaction.Common (TxOut (..))
-import Haskoin.Util.Helpers (decodeHex, encodeHex)
-import Haskoin.Store.NodeFiles.Coin (Utxo (..))
-import Haskoin.Store.NodeFiles.Compress
 import Haskoin.Store.Integration.NodeFilesWriter
   ( compressAmount,
     compressScript,
     diskVarIntBytes,
     putCoin,
   )
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
+import Haskoin.Store.NodeFiles.Compress
+import Haskoin.Transaction.Common (TxOut (..))
+import Haskoin.Util.Helpers (decodeHex, encodeHex)
 import Test.Hspec
 
 spec :: Spec

@@ -16,11 +16,11 @@ import Test.Hspec
 
 spec :: Spec
 spec = do
-  describe "chainSize" $
-    it
+  describe "chainSize"
+    $ it
       "gives the regtest chain 241 blocks, 530 transactions and 232,973 bytes of blocks, and the two files and the \
       \scan that take the most"
-      $ do
+    $ do
       chain <- chainOf blocksFolder
       -- chain.json: len(c), the count of the transactions, and
       -- sum(b["size"] for b in c). The files that take the most are
@@ -37,13 +37,13 @@ spec = do
             largestScan = 27457348
           }
 
-  describe "estimateRecords" $
-    it
+  describe "estimateRecords"
+    $ it
       "estimates 4,600 inputs and 5,200 outputs for each million bytes of blocks, and an address record for each \
       \output"
-      $
-      -- 800,000 × 4,600 and 800,000 × 5,200
-      estimateRecords mainnet `shouldBe` Estimate {outputs = 4160000000, spends = 3680000000, addresses = 4160000000}
+    $
+    -- 800,000 × 4,600 and 800,000 × 5,200
+    estimateRecords mainnet `shouldBe` Estimate {outputs = 4160000000, spends = 3680000000, addresses = 4160000000}
 
   describe "planScan" $ do
     -- What a later task sorts, by the estimate: 68 × 4.16 = 282.88 GB of
@@ -54,12 +54,12 @@ spec = do
       "gives 4 processors with 5 GB buckets of half of 1,056 MB: 536 of addresses, 276 ranges and 114 of \
       \transactions"
       $ do
-      -- (5,000 - 520 - 256) / 4 = 1,056 MB for a task. Twice 282,880
-      -- / 1,056 = 535.8, twice 145,600 / 1,056 = 275.8, twice 60,000 /
-      -- 1,056 = 113.6. The scan holds 114 + 276 = 390 files, fewer than
-      -- the 944 left
-      let plan = planScan (Machine 4 5000000000 1024) mainnet evenBlocks
-      (plan.keyBuckets, VU.length plan.heightRanges, plan.idBuckets) `shouldBe` (536, 276, 114)
+        -- (5,000 - 520 - 256) / 4 = 1,056 MB for a task. Twice 282,880
+        -- / 1,056 = 535.8, twice 145,600 / 1,056 = 275.8, twice 60,000 /
+        -- 1,056 = 113.6. The scan holds 114 + 276 = 390 files, fewer than
+        -- the 944 left
+        let plan = planScan (Machine 4 5000000000 1024) mainnet evenBlocks
+        (plan.keyBuckets, VU.length plan.heightRanges, plan.idBuckets) `shouldBe` (536, 276, 114)
     it "gives 4 processors with 5 GB 4 scans, 4 readers, 8 files in memory and buffers of 256 kB" $ do
       -- 390 bucket files. 4 scans of 190 MB and 4 more files of 170 MB
       -- are 1,440 MB, and 1,560 buffers of 256 kB are 409 MB
@@ -80,11 +80,11 @@ spec = do
       "gives 24 processors with 40 GB 347 buckets of addresses, and 192 ranges and buckets of transactions: 8 for \
       \each processor"
       $ do
-      -- (40,000 - 776) / 24 = 1,634.3 MB for a task. Twice 282,880 /
-      -- 1,634.3 = 346.2. Twice 145,600 / 1,634.3 = 178.2 and twice
-      -- 60,000 / 1,634.3 = 73.4, both below 8 × 24 = 192
-      let plan = planScan (Machine 24 40000000000 1024) mainnet evenBlocks
-      (plan.keyBuckets, VU.length plan.heightRanges, plan.idBuckets) `shouldBe` (347, 192, 192)
+        -- (40,000 - 776) / 24 = 1,634.3 MB for a task. Twice 282,880 /
+        -- 1,634.3 = 346.2. Twice 145,600 / 1,634.3 = 178.2 and twice
+        -- 60,000 / 1,634.3 = 73.4, both below 8 × 24 = 192
+        let plan = planScan (Machine 24 40000000000 1024) mainnet evenBlocks
+        (plan.keyBuckets, VU.length plan.heightRanges, plan.idBuckets) `shouldBe` (347, 192, 192)
     it "gives 24 processors with 40 GB 24 scans, 24 readers, 48 files in memory and buffers of 256 kB" $ do
       let plan = planScan (Machine 24 40000000000 1024) mainnet evenBlocks
       (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (24, 24, 48, 262144)
@@ -92,13 +92,13 @@ spec = do
       "cuts the buckets of 4 processors with 2 GB down to the 944 files that a process of 1,024 open files has left: \
       \275 of transactions and 668 ranges, and 944 of addresses"
       $ do
-      -- (2,000 - 776) / 4 = 306 MB for a task. Twice 60,000 / 306 =
-      -- 392.2 and twice 145,600 / 306 = 951.6: 393 and 952, which are
-      -- 1,345 files. 1,024 - 4 × 4 - 64 = 944 are left: 393 × 944 /
-      -- 1,345 = 275.8 and 952 × 944 / 1,345 = 668.2. The spread holds the
-      -- 1,849 buckets of addresses open alone: cut to 944
-      let plan = planScan (Machine 4 2000000000 1024) mainnet evenBlocks
-      (plan.idBuckets, VU.length plan.heightRanges, bucketFiles plan, plan.keyBuckets) `shouldBe` (275, 668, 943, 944)
+        -- (2,000 - 776) / 4 = 306 MB for a task. Twice 60,000 / 306 =
+        -- 392.2 and twice 145,600 / 306 = 951.6: 393 and 952, which are
+        -- 1,345 files. 1,024 - 4 × 4 - 64 = 944 are left: 393 × 944 /
+        -- 1,345 = 275.8 and 952 × 944 / 1,345 = 668.2. The spread holds the
+        -- 1,849 buckets of addresses open alone: cut to 944
+        let plan = planScan (Machine 4 2000000000 1024) mainnet evenBlocks
+        (plan.idBuckets, VU.length plan.heightRanges, bucketFiles plan, plan.keyBuckets) `shouldBe` (275, 668, 943, 944)
     it "does not cut the buckets of the same machine when the process may open 8,192 files" $ do
       let plan = planScan (Machine 4 2000000000 8192) mainnet evenBlocks
       (plan.keyBuckets, VU.length plan.heightRanges) `shouldBe` (1849, 952)
@@ -112,34 +112,34 @@ spec = do
       "reads no file ahead with 4 processors and 1 GB, and runs 3 scans: 3 files in memory, and buffers of 37,315 \
       \bytes"
       $ do
-      -- 56,000,000, 268,435,456 of the collector and 4 scans of
-      -- 190,000,000 with 943 buffers of 16,384 are 1,146,235,904: too
-      -- much. 3 scans are 940,785,792, and a fourth file of 170,000,000
-      -- does not fit. 59,214,208 bytes and the 2,829 smallest buffers,
-      -- 46,350,336, are left for 2,829 buffers: 37,315.8 each
-      let plan = planScan (Machine 4 1000000000 1024) mainnet evenBlocks
-      (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (3, 3, 3, 37315)
+        -- 56,000,000, 268,435,456 of the collector and 4 scans of
+        -- 190,000,000 with 943 buffers of 16,384 are 1,146,235,904: too
+        -- much. 3 scans are 940,785,792, and a fourth file of 170,000,000
+        -- does not fit. 59,214,208 bytes and the 2,829 smallest buffers,
+        -- 46,350,336, are left for 2,829 buffers: 37,315.8 each
+        let plan = planScan (Machine 4 1000000000 1024) mainnet evenBlocks
+        (plan.scanners, plan.readers, plan.filesInMemory, plan.bufferBytes) `shouldBe` (3, 3, 3, 37315)
     it
       "plans one scan with the smallest buffers for 200 MB, and says that it holds 529,885,568 bytes, more than it \
       \was given"
       $ do
-      -- 56,000,000 + 268,435,456 of the collector + 190,000,000 + 943
-      -- buffers of 16,384 bytes
-      let plan = planScan (Machine 4 200000000 1024) mainnet evenBlocks
-      (plan.scanners, plan.filesInMemory, plan.bufferBytes, planMemory plan mainnet)
-        `shouldBe` (1, 1, 16384, 529885568)
+        -- 56,000,000 + 268,435,456 of the collector + 190,000,000 + 943
+        -- buffers of 16,384 bytes
+        let plan = planScan (Machine 4 200000000 1024) mainnet evenBlocks
+        (plan.scanners, plan.filesInMemory, plan.bufferBytes, planMemory plan mainnet)
+          `shouldBe` (1, 1, 16384, 529885568)
     it
       "plans the regtest chain with one bucket of each kind for each task of a later step: 8 for each of 2 processors"
       $ do
-      chain <- chainOf blocksFolder
-      let numbers = firstTxNumbers chain
-          plan = planScan (Machine 2 1000000000 1024) (chainSize numbers (filesOfChain chain)) numbers
-      -- With first[h] the count of the transactions of chain.json below
-      -- height h: sorted(set(min(h for h in range(241) if first[h] >= i
-      -- * 530 // 16) for i in range(16))). Block 131 alone has 256
-      -- transactions: 7 of the 16 ranges would start at block 132.
-      (plan.keyBuckets, plan.idBuckets, VU.toList plan.heightRanges)
-        `shouldBe` (16, 16, [0, 33, 66, 99, 125, 132, 152, 185, 211])
+        chain <- chainOf blocksFolder
+        let numbers = firstTxNumbers chain
+            plan = planScan (Machine 2 1000000000 1024) (chainSize numbers (filesOfChain chain)) numbers
+        -- With first[h] the count of the transactions of chain.json below
+        -- height h: sorted(set(min(h for h in range(241) if first[h] >= i
+        -- \* 530 // 16) for i in range(16))). Block 131 alone has 256
+        -- transactions: 7 of the 16 ranges would start at block 132.
+        (plan.keyBuckets, plan.idBuckets, VU.toList plan.heightRanges)
+          `shouldBe` (16, 16, [0, 33, 66, 99, 125, 132, 152, 185, 211])
 
   describe "heightRanges" $ do
     it "cuts 4 blocks of one transaction each into 2 ranges of 2 blocks" $
@@ -159,10 +159,10 @@ spec = do
       "cuts the regtest chain into ranges that start at blocks 0, 125 and 132 when 4 are asked: two would start at \
       \block 132, after the 256 transactions of block 131"
       $ do
-      chain <- chainOf blocksFolder
-      -- With first[h] the count of the transactions of chain.json below
-      -- height h: the first h with first[h] >= 132, 265 and 397
-      VU.toList (heightRanges 4 (firstTxNumbers chain)) `shouldBe` [0, 125, 132]
+        chain <- chainOf blocksFolder
+        -- With first[h] the count of the transactions of chain.json below
+        -- height h: the first h with first[h] >= 132, 265 and 397
+        VU.toList (heightRanges 4 (firstTxNumbers chain)) `shouldBe` [0, 125, 132]
 
   describe "rangeTable" $ do
     it "gives each of 6 heights its range among ranges that start at 0, 2 and 5" $

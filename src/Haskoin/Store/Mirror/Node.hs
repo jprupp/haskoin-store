@@ -50,7 +50,7 @@ import Haskoin.Bitcoind.Rpc
 import Haskoin.Bitcoind.Zmq (SequenceChange (..))
 import Haskoin.Store.Fleet.Proofs (ProofEntry)
 import Haskoin.Store.Mirror (Chain (..), Heard (..))
-import Haskoin.Store.Node.Link (NodeLink (..), LinkConfig (..), rpcBatch, unexpected)
+import Haskoin.Store.Node.Link (LinkConfig (..), NodeLink (..), rpcBatch, unexpected)
 import Haskoin.Store.Node.Rpc (getDsProofList)
 
 -- | A reading of the node's mempool, between two looks at its best block.

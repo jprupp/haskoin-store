@@ -8,12 +8,12 @@ module Haskoin.Store.Settled.Kernel.SortSpec (spec) where
 
 import Control.Exception (evaluate)
 import Control.Monad (forM_)
+import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort, sortOn)
-import Data.Bits (shiftR)
 import Data.Word (Word32, Word64)
 import Haskoin.Store.Settled.Hex (hex)
 import Haskoin.Store.Settled.Kernel.Sort

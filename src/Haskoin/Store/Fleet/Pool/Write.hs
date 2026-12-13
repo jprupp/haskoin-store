@@ -69,19 +69,19 @@ where
 
 import Control.Exception (throwIO)
 import Control.Monad (forM, void)
-import Data.Functor ((<&>))
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Either (rights)
+import Data.FileEmbed (embedFile, makeRelativeToProject)
+import Data.Functor ((<&>))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Database.Redis (Connection, Redis, RedisResult, Reply (..))
 import Database.Redis qualified as R
-import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Haskoin.Store.Fleet.Pool.Layout
 import Haskoin.Store.Fleet.Pool.Types
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
@@ -190,26 +190,28 @@ write conn n tsize t change
     batch = do
       cmdOk (["WATCH", n.tenure, n.ver] <> fenced)
       cmd (["MGET", n.tenure, n.ver] <> fenced) >>= \case
-        ten : ver : tip | ten == Just t.word, atTip tip -> do
-          last' <- versionOf ver
-          let v = last' + 1
-          known <- learn n tsize change
-          let p = plan known change
-              wrote = Wrote {version = v, events = p.events, rest = p.rest}
-          if null p.born && null p.died
-            then do
-              cmdOk ["UNWATCH"]
-              return (Just wrote {version = last', events = []})
-            else do
-              -- what those that die in a published batch touched, from
-              -- their records; a batch ahead of the readers marks nothing,
-              -- as its version becomes the start of a tip when it is
-              -- published ("Haskoin.Store.Fleet.Pool.Layout")
-              dying <- if change.publish then recordsOf n (map fst p.died) else return []
-              let others = concatMap changedFields ([tx | (tx, False) <- p.born] <> dying)
-              transaction (writes n t v known p others change.publish) <&> \case
-                True -> Just wrote
-                False -> Nothing
+        ten : ver : tip
+          | ten == Just t.word,
+            atTip tip -> do
+              last' <- versionOf ver
+              let v = last' + 1
+              known <- learn n tsize change
+              let p = plan known change
+                  wrote = Wrote {version = v, events = p.events, rest = p.rest}
+              if null p.born && null p.died
+                then do
+                  cmdOk ["UNWATCH"]
+                  return (Just wrote {version = last', events = []})
+                else do
+                  -- what those that die in a published batch touched, from
+                  -- their records; a batch ahead of the readers marks nothing,
+                  -- as its version becomes the start of a tip when it is
+                  -- published ("Haskoin.Store.Fleet.Pool.Layout")
+                  dying <- if change.publish then recordsOf n (map fst p.died) else return []
+                  let others = concatMap changedFields ([tx | (tx, False) <- p.born] <> dying)
+                  transaction (writes n t v known p others change.publish) <&> \case
+                    True -> Just wrote
+                    False -> Nothing
         _ -> Nothing <$ cmdOk ["UNWATCH"]
 
 -- | Write a change in batches of 'batchSize' of each kind, in the order of
@@ -343,7 +345,8 @@ spendersOf n tsize starts = do
     answer = either (liftIO . throwIO . userError . ("Redis error: " <>) . show) return
     grouped [] [] = return []
     grouped (s : ss) (count : rest)
-      | Just (k, "") <- C.readInt count, k >= 0 = do
+      | Just (k, "") <- C.readInt count,
+        k >= 0 = do
           let (members, more) = splitAt k rest
           ((s, distinct [t | (_, t, _) <- rights (map (readSpentMember tsize) members)]) :) <$> grouped ss more
     grouped _ _ = liftIO (throwIO (userError "Not an answer of spent.lua"))

@@ -1,6 +1,6 @@
-{-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE ImportQualifiedPost #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
@@ -278,7 +278,7 @@ import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as VUM
 import Data.Word (Word32)
-import Haskoin.Block.Common (decodeCompact, BlockHash, BlockHeader (..), BlockHeight, blockHashToHex, headerHash)
+import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex, decodeCompact, headerHash)
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.NodeFiles (BlockRecord (..), Place (..), UndoRecord (..), checkUndo, checksumSize, undoChecksum)
 import Haskoin.Store.NodeFiles.BlockTable
@@ -855,7 +855,8 @@ pairByChecksum blocks records =
       -- A record of the one byte 00 and its checksum is the key of its
       -- family or belongs to none: no family is tried for it, so a record
       -- that is left over costs one lookup too
-      | record.txCount == 0, B.length bytes == B.length emptyUndo + checksumSize = do
+      | record.txCount == 0,
+        B.length bytes == B.length emptyUndo + checksumSize = do
           key <- Map.lookup bytes coinbaseOnly
           (,) key <$> (Map.lookup key search.ready <|> Map.lookup key search.blocked)
       | otherwise =

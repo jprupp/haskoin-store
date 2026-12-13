@@ -66,9 +66,9 @@ turns = describe "turns of a member" $ do
   -- blocks to measure its check against, and passes
   it "deems the store well only when it has heard its node's best block, its blocks pass, and it is near" $
     [ (behind, ok)
-      | behind <- Nothing : map Just [-1, 0, toInteger farthest, toInteger farthest + 1],
-        ok <- [False, True],
-        memberWell behind ok /= (ok && maybe False (<= toInteger farthest) behind)
+    | behind <- Nothing : map Just [-1, 0, toInteger farthest, toInteger farthest + 1],
+      ok <- [False, True],
+      memberWell behind ok /= (ok && maybe False (<= toInteger farthest) behind)
     ]
       `shouldSatisfy` null
   it "deems a store that has not heard its node's best block unwell, whatever its blocks say" $ do
@@ -108,35 +108,35 @@ votes = describe "the vote of a store on the block that the keeper holds next" $
       -- branches of less, as much and more work than each other
       chains =
         [ (common <> ours, common <> theirs, f)
-          | f <- [0 .. 2],
-            k <- [1 .. 3],
-            n <- [0 .. 3],
-            let common = [(b, 1) | b <- [0 .. f]],
-            ours <- worked [100 + f + 1 .. 100 + f + k],
-            theirs <- worked [200 + f + 1 .. 200 + f + n]
+        | f <- [0 .. 2],
+          k <- [1 .. 3],
+          n <- [0 .. 3],
+          let common = [(b, 1) | b <- [0 .. f]],
+          ours <- worked [100 + f + 1 .. 100 + f + k],
+          theirs <- worked [200 + f + 1 .. 200 + f + n]
         ]
       worked = mapM (\b -> [(b, 1), (b, 2)])
   it "agrees exactly when the block is on the store's chain" $
     [ (keeper, store, h)
-      | (keeper, store, _) <- chains,
-        h <- [0 .. length keeper - 1],
-        (ballot keeper store h == Agrees) /= (map fst (drop h store) `startsWith` fst (keeper !! h))
+    | (keeper, store, _) <- chains,
+      h <- [0 .. length keeper - 1],
+      (ballot keeper store h == Agrees) /= (map fst (drop h store) `startsWith` fst (keeper !! h))
     ]
       `shouldSatisfy` null
   it "never conflicts for a store whose chain the keeper's goes on from" $
     [ (keeper, h, top)
-      | (keeper, _, _) <- chains,
-        h <- [0 .. length keeper - 1],
-        top <- [0 .. length keeper - 1],
-        ballot keeper (take (top + 1) keeper) h == Conflicts
+    | (keeper, _, _) <- chains,
+      h <- [0 .. length keeper - 1],
+      top <- [0 .. length keeper - 1],
+      ballot keeper (take (top + 1) keeper) h == Conflicts
     ]
       `shouldSatisfy` null
   it "conflicts exactly for a store on another branch with at least as much work" $
     [ (keeper, store, h)
-      | (keeper, store, f) <- chains,
-        h <- [f + 1 .. length keeper - 1],
-        let mine = heldAt store (length store - 1),
-        (ballot keeper store h == Conflicts) /= (mine.work >= (heldAt keeper h).work)
+    | (keeper, store, f) <- chains,
+      h <- [f + 1 .. length keeper - 1],
+      let mine = heldAt store (length store - 1),
+      (ballot keeper store h == Conflicts) /= (mine.work >= (heldAt keeper h).work)
     ]
       `shouldSatisfy` null
   it "is behind, not in conflict, for a store whose node has not gone over to a branch of more work" $ do
@@ -155,4 +155,5 @@ votes = describe "the vote of a store on the block that the keeper holds next" $
     map (close (at 10) . at) [7, 8, 9, 10, 11] `shouldBe` [False, False, True, True, True]
     close (at 1) (at 0) `shouldBe` True
   it "is written as one letter, and read back" $
-    forM_ [Agrees, Behind, Conflicts] $ \v -> readVote (voteText v) `shouldBe` Just v
+    forM_ [Agrees, Behind, Conflicts] $
+      \v -> readVote (voteText v) `shouldBe` Just v

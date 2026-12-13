@@ -1,6 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- |
 -- Module      : Haskoin.Store.Settled.Scan.Plan
@@ -56,8 +56,7 @@ import Data.Maybe (mapMaybe)
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerHash)
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..))
-import Haskoin.Store.Settled.Kernel.ScanRecords (BlockJob (..), Capacity, UndoPlace (..), capacityBytes, roomFor)
+import Haskoin.Store.BlockFiles (checksumSize)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.ChainMap
   ( ChainBlock (..),
@@ -68,7 +67,8 @@ import Haskoin.Store.NodeFiles.ChainMap
     chainByFile,
     chainTip,
   )
-import Haskoin.Store.BlockFiles (checksumSize)
+import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..))
+import Haskoin.Store.Settled.Kernel.ScanRecords (BlockJob (..), Capacity, UndoPlace (..), capacityBytes, roomFor)
 
 -- | The blocks of the main chain that one block file holds.
 --

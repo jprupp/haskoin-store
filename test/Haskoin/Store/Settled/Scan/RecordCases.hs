@@ -131,15 +131,16 @@ recordsAgainstTheNode scan = do
     it "gives each transaction the offset of its coins in the undo data that blockTxPlaces of the database gives" $
       everyBlock scan $ \node asked scanned -> do
         let undoData = (\record -> BS.take (BS.length record - 32) record) <$> asked.undoRecord
-        places <- either (fail . ("blockTxPlaces refuses the block: " <>)) pure $
-          blockTxPlaces btcRegTest 0 (map (.size) node.transactions) undoData
+        places <-
+          either (fail . ("blockTxPlaces refuses the block: " <>)) pure $
+            blockTxPlaces btcRegTest 0 (map (.size) node.transactions) undoData
         [offset | UndoOffset offset <- VS.toList scanned.undoOffsets]
           `shouldBe` [coins | i <- [0 .. node.txCount - 1], Just (_, coins) <- [txPlace places i]]
     it
       "gives each input but the one of the coinbase a spend record: the output that it spends, the height that the \
       \node gives for that output, the number of the transaction and the index of the input"
-      $
-      everyBlock scan $ \node asked scanned ->
+      $ everyBlock scan
+      $ \node asked scanned ->
         VS.toList scanned.spends
           `shouldBe` [ SpendRecord (idPrefix txid) (fromIntegral spent.height) (fromIntegral vout) number index
                      | (number, tx) <- numbered asked node,
@@ -149,8 +150,8 @@ recordsAgainstTheNode scan = do
     it
       "gives an address record to each output that the node gives an address, and to no other, with the compact form \
       \of that address, its route and its rank among the outputs of its block"
-      $
-      everyBlock scan $ \node asked scanned ->
+      $ everyBlock scan
+      $ \node asked scanned ->
         VS.toList scanned.addresses
           `shouldBe` [ addressRecord (compactNamed name) asked.blockHeight position output.amount rank
                      | (rank, (position, output)) <- zip [0 ..] (outputsOf node),
@@ -188,34 +189,34 @@ recordsAgainstTheNode scan = do
       "gives the first block of regtest, which has no undo record, one transaction and no other record: its output \
       \pays to a public key"
       $ do
-      asked <- askedAt 0
-      scan asked
-        `shouldBe` Just
-          BlockRecords
-            { -- 80 bytes of header, 1 of count, 204 of transaction
-              totals =
-                BlockResult
-                  { amount = 5000000000,
-                    coinbaseAmount = 5000000000,
-                    fees = 0,
-                    baseSize = 285,
-                    txCount = 1,
-                    witnessTxCount = 0,
-                    inputCount = 1,
-                    outputCount = 1,
-                    spendCount = 0,
-                    addressCount = 0
-                  },
-              txPlaces = VS.fromList [TxPlace 81 0],
-              -- The id is 4a5e1e4b...a33b as the node prints it,
-              -- which is the reverse of its bytes
-              txIds = VS.fromList ["3ba3edfd7a7b12b2"],
-              txs = VS.fromList [TxRow "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b" 0 0],
-              -- No undo record: the coinbase has 0
-              undoOffsets = VS.fromList [UndoOffset 0],
-              spends = VS.empty,
-              addresses = VS.empty
-            }
+        asked <- askedAt 0
+        scan asked
+          `shouldBe` Just
+            BlockRecords
+              { -- 80 bytes of header, 1 of count, 204 of transaction
+                totals =
+                  BlockResult
+                    { amount = 5000000000,
+                      coinbaseAmount = 5000000000,
+                      fees = 0,
+                      baseSize = 285,
+                      txCount = 1,
+                      witnessTxCount = 0,
+                      inputCount = 1,
+                      outputCount = 1,
+                      spendCount = 0,
+                      addressCount = 0
+                    },
+                txPlaces = VS.fromList [TxPlace 81 0],
+                -- The id is 4a5e1e4b...a33b as the node prints it,
+                -- which is the reverse of its bytes
+                txIds = VS.fromList ["3ba3edfd7a7b12b2"],
+                txs = VS.fromList [TxRow "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b" 0 0],
+                -- No undo record: the coinbase has 0
+                undoOffsets = VS.fromList [UndoOffset 0],
+                spends = VS.empty,
+                addresses = VS.empty
+              }
     it "gives block 121 the records of its two transactions, numbers 121 and 122 of the chain" $ do
       asked <- askedAt 121
       scan asked
@@ -281,68 +282,68 @@ recordsAgainstTheNode scan = do
       "steps over the spent scripts of the four inputs of tx 1 of block 204: three pay to a public key, which the \
       \undo data has in forms 2, 4 and 5"
       $ do
-      Just scanned <- scan <$> askedAt 204
-      VS.toList scanned.spends
-        `shouldBe` [ SpendRecord "f6de415fd3def450" 70 0 483 0,
-                     SpendRecord "dfcdac8a3dd27d39" 71 0 483 1,
-                     SpendRecord "b398b00a9f0af7af" 123 0 483 2,
-                     SpendRecord "cd1c7d254ec0328e" 123 0 483 3
-                   ]
+        Just scanned <- scan <$> askedAt 204
+        VS.toList scanned.spends
+          `shouldBe` [ SpendRecord "f6de415fd3def450" 70 0 483 0,
+                       SpendRecord "dfcdac8a3dd27d39" 71 0 483 1,
+                       SpendRecord "b398b00a9f0af7af" 123 0 483 2,
+                       SpendRecord "cd1c7d254ec0328e" 123 0 483 3
+                     ]
     it
       "gives an address record to 11 of the first 19 outputs of tx 1 of block 126, one of each kind of script: those \
       \that have an address"
       $ do
-      -- Transaction 140 of the chain. Outputs 4 to 7 pay to a public key,
-      -- 11 and 13 are bare multisig scripts, and 12 and 16 are not
-      -- standard. Output 14 is a pay-to-anchor script and output 15 a
-      -- witness program of version 2: both have an address. The coinbase
-      -- of the block has two outputs, so output N is at position N + 2
-      -- of the block, and the first 19 outputs end before position 21.
-      Just scanned <- scan <$> askedAt 126
-      [a | a <- VS.toList scanned.addresses, a.position == 1, a.output < 21]
-        `shouldBe` [ addressRecord keyHash 126 1 0 2,
-                     addressRecord "0046903d2c15130139e932206efe0166a62d573b37" 126 1 1 3,
-                     addressRecord "01fb55c4bfcbb961950a137289074e28d2e847d70e" 126 1 10 4,
-                     addressRecord "01daa141d86e8d979784657ab0f19a4509b43d02d2" 126 1 100 5,
-                     -- A witness program of version 0 and 20 bytes: tag 02
-                     addressRecord "0249f6432bcd4b9ea228756810bd715be312731056" 126 1 10000000 10,
-                     -- Of 32 bytes: tag 03
-                     addressRecord
-                       "0305ff8a2108da650bc0a6bd1c0bc1e658a4b19be119fe6884de6b46ba4b5e325c"
-                       126
-                       1
-                       100000000
-                       11,
-                     -- Taproot: tag 04, version 1, 32 bytes
-                     addressRecord
-                       "04012098a4637449d7e3cd71324d78b6823241b94eb167d8fb06f34ca0ea7e09432c44"
-                       126
-                       1
-                       1000000000
-                       12,
-                     -- Pay-to-anchor: version 1, 2 bytes
-                     addressRecord "0401024e73" 126 1 546 16,
-                     -- Version 2, 32 bytes
-                     addressRecord
-                       "04022055b989d7501347a6f67c6d02cb4fb7aedf5eb95e3c3d0b52c8decff37864ab8b"
-                       126
-                       1
-                       200000000
-                       17,
-                     addressRecord "01ec0cbea2ffd924dddb6ccf4abde6e217e794a44e" 126 1 2500000000 19,
-                     addressRecord
-                       "0394a6fc47739c500633ae72bda964d8e4adaff8210588f512a56aa6a933ceae1b"
-                       126
-                       1
-                       123456789
-                       20
-                   ]
+        -- Transaction 140 of the chain. Outputs 4 to 7 pay to a public key,
+        -- 11 and 13 are bare multisig scripts, and 12 and 16 are not
+        -- standard. Output 14 is a pay-to-anchor script and output 15 a
+        -- witness program of version 2: both have an address. The coinbase
+        -- of the block has two outputs, so output N is at position N + 2
+        -- of the block, and the first 19 outputs end before position 21.
+        Just scanned <- scan <$> askedAt 126
+        [a | a <- VS.toList scanned.addresses, a.position == 1, a.output < 21]
+          `shouldBe` [ addressRecord keyHash 126 1 0 2,
+                       addressRecord "0046903d2c15130139e932206efe0166a62d573b37" 126 1 1 3,
+                       addressRecord "01fb55c4bfcbb961950a137289074e28d2e847d70e" 126 1 10 4,
+                       addressRecord "01daa141d86e8d979784657ab0f19a4509b43d02d2" 126 1 100 5,
+                       -- A witness program of version 0 and 20 bytes: tag 02
+                       addressRecord "0249f6432bcd4b9ea228756810bd715be312731056" 126 1 10000000 10,
+                       -- Of 32 bytes: tag 03
+                       addressRecord
+                         "0305ff8a2108da650bc0a6bd1c0bc1e658a4b19be119fe6884de6b46ba4b5e325c"
+                         126
+                         1
+                         100000000
+                         11,
+                       -- Taproot: tag 04, version 1, 32 bytes
+                       addressRecord
+                         "04012098a4637449d7e3cd71324d78b6823241b94eb167d8fb06f34ca0ea7e09432c44"
+                         126
+                         1
+                         1000000000
+                         12,
+                       -- Pay-to-anchor: version 1, 2 bytes
+                       addressRecord "0401024e73" 126 1 546 16,
+                       -- Version 2, 32 bytes
+                       addressRecord
+                         "04022055b989d7501347a6f67c6d02cb4fb7aedf5eb95e3c3d0b52c8decff37864ab8b"
+                         126
+                         1
+                         200000000
+                         17,
+                       addressRecord "01ec0cbea2ffd924dddb6ccf4abde6e217e794a44e" 126 1 2500000000 19,
+                       addressRecord
+                         "0394a6fc47739c500633ae72bda964d8e4adaff8210588f512a56aa6a933ceae1b"
+                         126
+                         1
+                         123456789
+                         20
+                     ]
     it
       "gives 280 spend records for the 280 inputs of tx 1 of block 130, its fee of 54,321 satoshis, and 2 address \
       \records"
       $ do
-      Just scanned <- scan <$> askedAt 130
-      (scanned.totals.spendCount, scanned.totals.fees, scanned.totals.addressCount) `shouldBe` (280, 54321, 2)
+        Just scanned <- scan <$> askedAt 130
+        (scanned.totals.spendCount, scanned.totals.fees, scanned.totals.addressCount) `shouldBe` (280, 54321, 2)
   where
     -- The key hash of the address of the coinbases, mnG2dfiJ...
     keyHash = "0049f6432bcd4b9ea228756810bd715be312731056"

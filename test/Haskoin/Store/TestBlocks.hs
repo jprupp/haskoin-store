@@ -7,7 +7,6 @@ module Haskoin.Store.TestBlocks
   )
 where
 
-import Haskoin.Store.BlockNode (BlockNode (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Serialize (encode)
@@ -23,6 +22,7 @@ import Haskoin
     nullOutPoint,
     txHash,
   )
+import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.Integration.Work (mineHeader)
 
 -- | The next block, 600 seconds after its parent, with a coinbase in front

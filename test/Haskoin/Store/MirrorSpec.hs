@@ -57,7 +57,7 @@ spec = do
             forAll (listOf (chooseInt (0, 1000))) $ \choices ->
               case wander (longer c) {script = s} choices of
                 Right () -> property True
-                Left (what, path) -> counterexample (unlines (what : map ("  " <> ) path)) False
+                Left (what, path) -> counterexample (unlines (what : map ("  " <>) path)) False
     -- the node lists 3, then replaces 3 with 1 and 1 with 3 before the
     -- listing reaches the store, which has heard the R of 3, numbered at
     -- the listing's number, and not yet its new A. The reading does not
@@ -65,8 +65,42 @@ spec = do
     it "takes a transaction that left the node after its listing, and came back, as not named" $ do
       let acts = [Accept 3, Crash, Start, Accept 3, Accept 2, Evict 1, Crash, Start, Accept 3, Accept 1, Accept 3]
           choices =
-            [ 257, 565, 330, 165, 898, 552, 516, 779, 298, 739, 986, 668, 526, 474, 678, 212, 905, 172,
-              919, 537, 40, 649, 234, 358, 740, 11, 540, 638, 490, 482, 295, 350, 81, 302, 935, 576
+            [ 257,
+              565,
+              330,
+              165,
+              898,
+              552,
+              516,
+              779,
+              298,
+              739,
+              986,
+              668,
+              526,
+              474,
+              678,
+              212,
+              905,
+              172,
+              919,
+              537,
+              40,
+              649,
+              234,
+              358,
+              740,
+              11,
+              540,
+              638,
+              490,
+              482,
+              295,
+              350,
+              81,
+              302,
+              935,
+              576
             ]
       wander (longer BitcoinCore) {script = acts} choices `shouldBe` Right ()
     -- the pool loses 1 behind the keeper; the child 2 that the node takes
@@ -82,12 +116,44 @@ spec = do
     -- keeps it until its next block, as it keeps an eviction
     it "keeps on Bitcoin Cash Node what a block that the store never took took out" $ do
       let acts =
-            [ Stop, Start, Accept 3, Accept 2, Accept 4, Accept 5, Accept 1, Accept 2,
-              Reorg Nothing, Mine [1, 2, 4, 5], Reorg Nothing
+            [ Stop,
+              Start,
+              Accept 3,
+              Accept 2,
+              Accept 4,
+              Accept 5,
+              Accept 1,
+              Accept 2,
+              Reorg Nothing,
+              Mine [1, 2, 4, 5],
+              Reorg Nothing
             ]
           choices =
-            [ 820, 580, 323, 686, 45, 471, 353, 524, 149, 819, 362, 261, 169,
-              427, 99, 417, 872, 108, 485, 169, 428, 553, 33, 795, 232
+            [ 820,
+              580,
+              323,
+              686,
+              45,
+              471,
+              353,
+              524,
+              149,
+              819,
+              362,
+              261,
+              169,
+              427,
+              99,
+              417,
+              872,
+              108,
+              485,
+              169,
+              428,
+              553,
+              33,
+              795,
+              232
             ]
       wander (longer BitcoinCashNode) {script = acts} choices `shouldBe` Right ()
   -- a node that takes a transaction at every round, for ever: the machine
@@ -311,24 +377,24 @@ spec = do
             ["is in step once the pool takes the refused id, and owes no reading at the next move:", show (chainOf c)]
         )
         $ do
-        -- a child offered before its parent, as in one fetch after a lost
-        -- message: refused, then tried again once the parent is taken
-        let m0 = following c [1, 2] 1
-            r0 = maybe (Req 99) fst (fetching m0)
-            (m1, _) = step (Fetched r0 [(1, Just 1), (2, Just 2)]) m0
-            (m2, _) = step (Offered 2 NotTaken) m1
-            (m3, o3) = step (Offered 1 Taken) m2
-            r3 = maybe (Req 99) fst (fetching m3)
-            (m4, _) = step (Fetched r3 [(2, Just 2)]) m3
-            (m5, _) = step (Offered 2 Taken) m4
-        isDirty m2 `shouldBe` True
-        isSynced m2 `shouldBe` False
-        owesAtMove m2 `shouldBe` True
-        fetches o3 `shouldBe` [[2]]
-        isSynced m3 `shouldBe` False
-        isDirty m5 `shouldBe` False
-        isSynced m5 `shouldBe` True
-        owesAtMove m5 `shouldBe` False
+          -- a child offered before its parent, as in one fetch after a lost
+          -- message: refused, then tried again once the parent is taken
+          let m0 = following c [1, 2] 1
+              r0 = maybe (Req 99) fst (fetching m0)
+              (m1, _) = step (Fetched r0 [(1, Just 1), (2, Just 2)]) m0
+              (m2, _) = step (Offered 2 NotTaken) m1
+              (m3, o3) = step (Offered 1 Taken) m2
+              r3 = maybe (Req 99) fst (fetching m3)
+              (m4, _) = step (Fetched r3 [(2, Just 2)]) m3
+              (m5, _) = step (Offered 2 Taken) m4
+          isDirty m2 `shouldBe` True
+          isSynced m2 `shouldBe` False
+          owesAtMove m2 `shouldBe` True
+          fetches o3 `shouldBe` [[2]]
+          isSynced m3 `shouldBe` False
+          isDirty m5 `shouldBe` False
+          isSynced m5 `shouldBe` True
+          owesAtMove m5 `shouldBe` False
   describe "a refusal of the pool after a move back" $
     forM_ [core, cash] $ \c ->
       it ("is settled by the next reading on the tip, with no move after it: " <> show (chainOf c)) $ do

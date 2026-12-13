@@ -54,10 +54,10 @@ import Haskoin.Store.Fleet
   ( Ballot (..),
     Held (..),
     Step (..),
-    nextStep,
     ailment,
     close,
     nextBlock,
+    nextStep,
     readBallot,
   )
 import Haskoin.Store.Fleet.Atomic (Atomic, Db, Value (..), emptyDb, runPure)
@@ -288,8 +288,18 @@ act w0 s =
           best = Just (enc st.node, held w st.node)
           (t, w') =
             decide w $
-              D.turn keys (name s) lease (Just w.now) 1 recent st.keeping (fresh w) best
-                (Just (held w st.imported)) seen
+              D.turn
+                keys
+                (name s)
+                lease
+                (Just w.now)
+                1
+                recent
+                st.keeping
+                (fresh w)
+                best
+                (Just (held w st.imported))
+                seen
        in with w' s $
             st
               { keeping = case t.lease of
@@ -811,8 +821,10 @@ smallWorlds =
     -- the store that imports first may be elected on its block before the
     -- others import theirs, which then outnumber it: the election, and one
     -- change
-    ("two of three nodes go over to a branch of more work, and one never does", 2,
-      onNodes [1, 2, 2] (world fork 3 [])),
+    ( "two of three nodes go over to a branch of more work, and one never does",
+      2,
+      onNodes [1, 2, 2] (world fork 3 [])
+    ),
     ("two nodes take two blocks of the same work", 1, world tie 2 [[Hear 0 1], [Hear 1 2]]),
     ( "a store stops and starts again while a block comes",
       1,
@@ -830,21 +842,21 @@ properties =
   -- a world of five blocks on two branches and up to four stores, too big
   -- for every order: runs of it are the only check beyond the worlds above
   describe "in runs drawn at random" $ modifyMaxSuccess (const 300) $ do
-  it "a store that breaks the rule of health is mended by three rounds of turns, once a stopped store's hold ran out" $
-    forAll runs $ \(n, ms) ->
-      let ws = scanl move (start n) ms
-       in conjoin
-            [ counterexample (explain (start n) (take i ms)) (stranded (calm (calm (calm w))) === [])
-            | (i, w) <- zip [0 ..] ws,
-              not (null (stranded w))
-            ]
-  it "never takes the state that the fleet agreed on back" $
-    forAll runs $ \(n, ms) ->
-      let ws = scanl move (start n) ms
-       in conjoin
-            [ counterexample (explain (start n) (take i ms)) (agreed w' >= agreed w)
-            | (i, w, w') <- zip3 [1 ..] ws (drop 1 ws)
-            ]
+    it "a store that breaks the rule of health is mended by three rounds of turns, once a stopped store's hold ran out" $
+      forAll runs $ \(n, ms) ->
+        let ws = scanl move (start n) ms
+         in conjoin
+              [ counterexample (explain (start n) (take i ms)) (stranded (calm (calm (calm w))) === [])
+              | (i, w) <- zip [0 ..] ws,
+                not (null (stranded w))
+              ]
+    it "never takes the state that the fleet agreed on back" $
+      forAll runs $ \(n, ms) ->
+        let ws = scanl move (start n) ms
+         in conjoin
+              [ counterexample (explain (start n) (take i ms)) (agreed w' >= agreed w)
+              | (i, w, w') <- zip3 [1 ..] ws (drop 1 ws)
+              ]
   where
     -- what a stopped store held runs out, as it does within a lease (the
     -- tenure that no store that runs holds, the ballots of the stores

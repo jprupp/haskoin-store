@@ -2,8 +2,8 @@
 -- its blocks.
 module Haskoin.Store.Settled.Scan.ReferenceSpec (spec) where
 
-import Haskoin.Store.Settled.Scan.RecordCases
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Store.Settled.Scan.RecordCases
 import Test.Hspec
 
 spec :: Spec

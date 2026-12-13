@@ -24,6 +24,9 @@ import Data.List (elemIndex, isPrefixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (encode)
 import Data.Word (Word32)
+import Haskoin.Store.Bootstrap.Survey (Survey (..))
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles.ChainMap (bestChain)
 import Haskoin.Store.Settled.Build.Runs
 import Haskoin.Store.Settled.Build.Scan (Scanned (..), describeFailure)
 import Haskoin.Store.Settled.Build.ScanFiles
@@ -33,9 +36,6 @@ import Haskoin.Store.Settled.Build.Spenders
 import Haskoin.Store.Settled.Build.SpendersFiles
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), decodeEntry)
 import Haskoin.Store.Settled.Hex (blockHash, hex)
-import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Store.Bootstrap.Survey (Survey (..))
-import Haskoin.Store.NodeFiles.ChainMap (bestChain)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads (loadPlacedBlocks, loadPlacedUndo)
 import Haskoin.Store.Settled.Scan.BuildRecord (SpendRecord (..))
@@ -105,8 +105,8 @@ spendersSpec = describe "spenders.dat of spendersToFiles" $ do
     "holds, at 8 times the number of each output of chain.json, the number of the transaction whose input spends it \
     \and the index of that input, and ffffffff twice for an output that no input spends"
     $ \nodes ->
-    spent plain 2 ample $ \folders _ ->
-      BS.readFile (spendersFile folders) `shouldReturn` spenderBytes (spendersOf nodes)
+      spent plain 2 ample $ \folders _ ->
+        BS.readFile (spendersFile folders) `shouldReturn` spenderBytes (spendersOf nodes)
   it "has 10,744 bytes: 8 for each of the 1,343 outputs" $ \_ ->
     spent plain 2 ample $ \folders _ ->
       BS.length <$> BS.readFile (spendersFile folders) `shouldReturn` 10744
@@ -114,23 +114,23 @@ spendersSpec = describe "spenders.dat of spendersToFiles" $ do
     "gives the first output of the coinbases of blocks 1 to 5 the transactions that spend them in blocks 121 to 123, \
     \and no spender to the others of the first 10 outputs"
     $ \_ ->
-    -- Output 0 is the one of block 0. Each block from 1 has a coinbase
-    -- of 2 outputs: 1 and 2, 3 and 4, and so on. The first of each is
-    -- spent by transactions 122, 124, 125, 126 and 128, and its second
-    -- output, which holds the witness commitment, by nothing.
-    spent plain 2 ample $ \folders _ ->
-      take 10 <$> readWords (spendersFile folders)
-        `shouldReturn` [none, (122, 0), none, (124, 0), none, (125, 0), none, (126, 0), none, (128, 0)]
+      -- Output 0 is the one of block 0. Each block from 1 has a coinbase
+      -- of 2 outputs: 1 and 2, 3 and 4, and so on. The first of each is
+      -- spent by transactions 122, 124, 125, 126 and 128, and its second
+      -- output, which holds the witness commitment, by nothing.
+      spent plain 2 ample $ \folders _ ->
+        take 10 <$> readWords (spendersFile folders)
+          `shouldReturn` [none, (122, 0), none, (124, 0), none, (125, 0), none, (126, 0), none, (128, 0)]
   it
     "gives the 7 outputs of block 127, numbers 574 to 580, their spenders in the same block: transaction 143 for \
     \output 576, and inputs 1 and 0 of 144 for 577 and 578"
     $ \_ ->
-    -- Block 127 has transactions 141 to 144. 142 has outputs 576 and
-    -- 577, and 143 has outputs 578 and 579. Transaction 144 spends
-    -- output 0 of 143 by its input 0 and output 1 of 142 by its input 1.
-    spent plain 2 ample $ \folders _ ->
-      take 7 . drop 574 <$> readWords (spendersFile folders)
-        `shouldReturn` [none, none, (143, 0), (144, 1), (144, 0), none, none]
+      -- Block 127 has transactions 141 to 144. 142 has outputs 576 and
+      -- 577, and 143 has outputs 578 and 579. Transaction 144 spends
+      -- output 0 of 143 by its input 0 and output 1 of 142 by its input 1.
+      spent plain 2 ample $ \folders _ ->
+        take 7 . drop 574 <$> readWords (spendersFile folders)
+          `shouldReturn` [none, none, (143, 0), (144, 1), (144, 0), none, none]
 
 bitsSpec :: SpecWith [NodeBlock]
 bitsSpec = describe "the bits of the unspent outputs of spendersToFiles" $ do
@@ -147,10 +147,10 @@ bitsSpec = describe "the bits of the unspent outputs of spendersToFiles" $ do
     "start with 55 55 55 55 55 f5: of the first 40 outputs, each second one is spent, and the first 4 outputs of the \
     \next 8 are too"
     $ \_ ->
-    -- 55 = 01010101: outputs 0, 2, 4 and 6 of 8 are unspent. f5 =
-    -- 11110101: outputs 40, 42 and 44 to 47.
-    spent plain 2 ample $ \folders _ ->
-      BS.take 6 <$> BS.readFile (unspentFile folders) `shouldReturn` hex "5555555555f5"
+      -- 55 = 01010101: outputs 0, 2, 4 and 6 of 8 are unspent. f5 =
+      -- 11110101: outputs 40, 42 and 44 to 47.
+      spent plain 2 ample $ \folders _ ->
+        BS.take 6 <$> BS.readFile (unspentFile folders) `shouldReturn` hex "5555555555f5"
   it "are counted in the marker: 507 unspent outputs, and 836 with a spender, of 1,343" $ \_ ->
     spent plain 2 ample $ \_ done ->
       -- 1,343 − 836 = 507
@@ -172,88 +172,88 @@ blocksSpec = describe "blocks.dat of spendersToFiles" $ do
     "holds the header of each block of chain.json, and the places of the block and of its undo data that files.json \
     \gives"
     $ \nodes ->
-    spent plain 2 ample $ \folders _ -> do
-      entries <- readEntries (blocksFile folders)
-      blocks <- loadPlacedBlocks
-      undo <- loadPlacedUndo
-      [(encode entry.header, Just entry.block, entry.undo) | entry <- entries]
-        `shouldBe` [ ( hex node.header,
-                       Map.lookup (blockHash node.hash) blocks,
-                       Map.lookup (blockHash node.hash) undo
-                     )
+      spent plain 2 ample $ \folders _ -> do
+        entries <- readEntries (blocksFile folders)
+        blocks <- loadPlacedBlocks
+        undo <- loadPlacedUndo
+        [(encode entry.header, Just entry.block, entry.undo) | entry <- entries]
+          `shouldBe` [ ( hex node.header,
+                         Map.lookup (blockHash node.hash) blocks,
+                         Map.lookup (blockHash node.hash) undo
+                       )
                      | node <- nodes
-                   ]
+                     ]
   it
     "holds what chain.json gives each block: its transactions, its inputs, its outputs, its weight, its fees and the \
     \amount of its outputs"
     $ \nodes ->
-    spent plain 2 ample $ \folders _ -> do
-      entries <- readEntries (blocksFile folders)
-      [ ( fromIntegral entry.txCount,
-          fromIntegral entry.inputCount,
-          fromIntegral entry.outputCount,
-          fromIntegral entry.weight,
-          entry.fees,
-          entry.outputValue
-        )
-        | entry <- entries
-        ]
-        `shouldBe` [ ( node.txCount,
-                       sum [length tx.inputs | tx <- node.transactions],
-                       sum [length tx.outputs | tx <- node.transactions],
-                       node.weight,
-                       sum [fee | NodeTx {fee = Just fee} <- node.transactions],
-                       sum [output.amount | tx <- node.transactions, output <- tx.outputs]
-                     )
-                   | node <- nodes
-                   ]
+      spent plain 2 ample $ \folders _ -> do
+        entries <- readEntries (blocksFile folders)
+        [ ( fromIntegral entry.txCount,
+            fromIntegral entry.inputCount,
+            fromIntegral entry.outputCount,
+            fromIntegral entry.weight,
+            entry.fees,
+            entry.outputValue
+          )
+          | entry <- entries
+          ]
+          `shouldBe` [ ( node.txCount,
+                         sum [length tx.inputs | tx <- node.transactions],
+                         sum [length tx.outputs | tx <- node.transactions],
+                         node.weight,
+                         sum [fee | NodeTx {fee = Just fee} <- node.transactions],
+                         sum [output.amount | tx <- node.transactions, output <- tx.outputs]
+                       )
+                     | node <- nodes
+                     ]
   it
     "gives each block the count of the transactions and of the outputs of the blocks of chain.json before it"
     $ \nodes ->
-    spent plain 2 ample $ \folders _ -> do
-      entries <- readEntries (blocksFile folders)
-      [(fromIntegral entry.firstTx, fromIntegral entry.firstOutput) | entry <- entries]
-        `shouldBe` zip
-          (init (scanl (+) 0 [node.txCount | node <- nodes]))
-          (init (scanl (+) 0 [sum [length tx.outputs | tx <- node.transactions] | node <- nodes]))
+      spent plain 2 ample $ \folders _ -> do
+        entries <- readEntries (blocksFile folders)
+        [(fromIntegral entry.firstTx, fromIntegral entry.firstOutput) | entry <- entries]
+          `shouldBe` zip
+            (init (scanl (+) 0 [node.txCount | node <- nodes]))
+            (init (scanl (+) 0 [sum [length tx.outputs | tx <- node.transactions] | node <- nodes]))
   it
     "numbers the 4 transactions of block 127 from 141 and its 7 outputs from 574, and the transaction of block 240 as \
     \529, with outputs 1,341 and 1,342"
     $ \_ ->
-    spent plain 2 ample $ \folders _ -> do
-      entries <- readEntries (blocksFile folders)
-      [ (entry.firstTx, entry.txCount, entry.firstOutput, entry.outputCount)
-        | entry <- [entries !! 127, entries !! 240]
-        ]
-        `shouldBe` [(141, 4, 574, 7), (529, 1, 1341, 2)]
+      spent plain 2 ample $ \folders _ -> do
+        entries <- readEntries (blocksFile folders)
+        [ (entry.firstTx, entry.txCount, entry.firstOutput, entry.outputCount)
+          | entry <- [entries !! 127, entries !! 240]
+          ]
+          `shouldBe` [(141, 4, 574, 7), (529, 1, 1341, 2)]
   it
     "sums the work of the chain: 2 for each block of the regtest network, so 2 at block 0 and 482 at block 240"
     $ \_ ->
-    -- A header of the regtest network has the target 7fffff followed
-    -- by zeros, which is half of 2^256: its work is 2. 241 × 2 = 482.
-    spent plain 2 ample $ \folders _ -> do
-      entries <- readEntries (blocksFile folders)
-      map (.work) entries `shouldBe` [2, 4 .. 482]
+      -- A header of the regtest network has the target 7fffff followed
+      -- by zeros, which is half of 2^256: its work is 2. 241 × 2 = 482.
+      spent plain 2 ample $ \folders _ -> do
+        entries <- readEntries (blocksFile folders)
+        map (.work) entries `shouldBe` [2, 4 .. 482]
   it
     "names the undo record that the scan chose for a block of a doubt, and not the one of the map: the one at offset \
     \10,049 for block 210"
     $ \_ ->
-    -- The doubt of Haskoin.Store.Settled.Build.ScanSpec: the record of block
-    -- 210, at 10,116, says that the output is of block 300, and the one
-    -- of its rival, at 10,049, has the bytes that block 210 needs
-    withFolderOf regtestFiles $ \copy -> do
-      putBytes
-        copy
-        "rev00003.dat"
-        10116
-        ( hex "0101835800280049f6432bcd4b9ea228756810bd715be312731056"
-            <> hex "e0cdba39bbc04adcc29ffee29307446a317c5b6c256e7363897b2e9c4931163c"
-        )
-      withFolderOf [] $ \out -> do
-        scan <- scanInto out inOrder copy >>= either (fail . describeFailure) pure
-        _ <- spendersInto out 1 ample copy scan.marker >>= either (fail . describeSpendersFailure) pure
-        entries <- readEntries (blocksFile (foldersIn out))
-        (entries !! 210).undo `shouldBe` Just (Place 3 10049 27)
+      -- The doubt of Haskoin.Store.Settled.Build.ScanSpec: the record of block
+      -- 210, at 10,116, says that the output is of block 300, and the one
+      -- of its rival, at 10,049, has the bytes that block 210 needs
+      withFolderOf regtestFiles $ \copy -> do
+        putBytes
+          copy
+          "rev00003.dat"
+          10116
+          ( hex "0101835800280049f6432bcd4b9ea228756810bd715be312731056"
+              <> hex "e0cdba39bbc04adcc29ffee29307446a317c5b6c256e7363897b2e9c4931163c"
+          )
+        withFolderOf [] $ \out -> do
+          scan <- scanInto out inOrder copy >>= either (fail . describeFailure) pure
+          _ <- spendersInto out 1 ample copy scan.marker >>= either (fail . describeSpendersFailure) pure
+          entries <- readEntries (blocksFile (foldersIn out))
+          (entries !! 210).undo `shouldBe` Just (Place 3 10049 27)
 
 -- | The files of the index and the bits that step 3 wrote.
 results :: ScanFolders -> IO [ByteString]
@@ -265,22 +265,22 @@ tasksSpec = describe "the ranges and the tasks of spendersToFiles" $ do
     "writes the same three files with one range and one task, with 3 ranges and 3 tasks, and with 25 ranges of 10 \
     \heights and 4 tasks"
     $ \_ -> do
-    one <- spent (planWith 4 [0] 136) 1 ample (\folders _ -> results folders)
-    three <- spent plain 3 ample (\folders _ -> results folders)
-    many <- spent (planWith 4 [0, 10 .. 240] 136) 4 ample (\folders _ -> results folders)
-    (three, many) `shouldBe` (one, one)
+      one <- spent (planWith 4 [0] 136) 1 ample (\folders _ -> results folders)
+      three <- spent plain 3 ample (\folders _ -> results folders)
+      many <- spent (planWith 4 [0, 10 .. 240] 136) 4 ample (\folders _ -> results folders)
+      (three, many) `shouldBe` (one, one)
   it
     "writes the spenders of chain.json with 25 ranges and 4 tasks: an output of a range is spent from any range after \
     \it"
     $ \nodes ->
-    spent (planWith 4 [0, 10 .. 240] 136) 4 ample $ \folders _ ->
-      BS.readFile (spendersFile folders) `shouldReturn` spenderBytes (spendersOf nodes)
+      spent (planWith 4 [0, 10 .. 240] 136) 4 ample $ \folders _ ->
+        BS.readFile (spendersFile folders) `shouldReturn` spenderBytes (spendersOf nodes)
   it
     "sets the bits of chain.json with 25 ranges and 4 tasks, where most ranges start and end inside a byte"
     $ \nodes ->
-    spent (planWith 4 [0, 10 .. 240] 136) 4 ample $ \folders _ -> do
-      bits <- BS.readFile (unspentFile folders)
-      filter (isUnspent bits) [0 .. 1342] `shouldBe` [number | (number, Nothing) <- zip [0 ..] (spendersOf nodes)]
+      spent (planWith 4 [0, 10 .. 240] 136) 4 ample $ \folders _ -> do
+        bits <- BS.readFile (unspentFile folders)
+        filter (isUnspent bits) [0 .. 1342] `shouldBe` [number | (number, Nothing) <- zip [0 ..] (spendersOf nodes)]
   it "runs one task at a time, and writes the same files, with a memory of 1 byte, which holds no task" $ \_ -> do
     plenty <- spent (planWith 4 [0, 10 .. 240] 136) 4 ample (\folders _ -> results folders)
     spent (planWith 4 [0, 10 .. 240] 136) 4 1 $ \folders done -> do
@@ -409,6 +409,7 @@ refusedSpec = describe "a spend record that spendersToFiles refuses" $ do
         UnknownSpender
         Nothing
         Nothing
+
 -- | Two transactions of block 127 with the same start of id: the file
 -- of the starts of the ids is changed after step 2, so that the
 -- coinbase of block 127, transaction 141, has the start of id of
@@ -422,15 +423,16 @@ twinsSpec = describe "two transactions of a block with the same start of id, for
     "are told apart by the whole ids of the node's files: the files are those of the chain without twins, and 2 \
     \records were settled this way"
     $ do
-    plainFiles <- spent (ordered [0]) 2 ample (\folders _ -> results folders)
-    withFolderOf [] $ \out -> do
-      let folders = foldersIn out
-      scan <- scanInto out (ordered [0]) blocksFolder >>= either (fail . describeFailure) pure
-      makeTwins folders
-      done <- spendersInto out 2 ample blocksFolder scan.marker >>= either (fail . describeSpendersFailure) pure
-      fmap (\cost -> (cost.twins, cost.twinSpends)) done.cost `shouldBe` Just (1, 2)
-      results folders `shouldReturn` plainFiles
-  it "stop the build for a second record of one of their outputs" $
+      plainFiles <- spent (ordered [0]) 2 ample (\folders _ -> results folders)
+      withFolderOf [] $ \out -> do
+        let folders = foldersIn out
+        scan <- scanInto out (ordered [0]) blocksFolder >>= either (fail . describeFailure) pure
+        makeTwins folders
+        done <- spendersInto out 2 ample blocksFolder scan.marker >>= either (fail . describeSpendersFailure) pure
+        fmap (\cost -> (cost.twins, cost.twinSpends)) done.cost `shouldBe` Just (1, 2)
+        results folders `shouldReturn` plainFiles
+  it "stop the build for a second record of one of their outputs"
+    $
     -- The record of output 1 becomes a copy of the record of output 0,
     -- but for its input
     ( `shouldReturn`
@@ -439,21 +441,24 @@ twinsSpec = describe "two transactions of a block with the same start of id, for
           (SpentTwice 143)
           (Just (TxPosition 127 2))
           (Just (TxPosition 127 2))
-    ) . afterChange (ordered [0]) $ \folders -> do
+    )
+      . afterChange (ordered [0])
+    $ \folders -> do
       makeTwins folders
       rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
       overwriteAt (bucketFile folders Spends 0) (24 * rank + 12) (hex "00000000" <> hex "0000008f")
   it
     "stop the build for a record that no input of its spender names: output 0, for transaction 144, which spends \
     \output 1"
-    $
-    ( `shouldReturn`
-        refused
-          (SpendRecord "f697acc97c05d5b2" 127 0 144 1)
-          NoTransaction
-          (Just (TxPosition 127 3))
-          Nothing
-    ) . afterChange (ordered [0]) $ \folders -> do
+    $ ( `shouldReturn`
+          refused
+            (SpendRecord "f697acc97c05d5b2" 127 0 144 1)
+            NoTransaction
+            (Just (TxPosition 127 3))
+            Nothing
+      )
+      . afterChange (ordered [0])
+    $ \folders -> do
       makeTwins folders
       rank <- rankOf folders (SpendRecord "f697acc97c05d5b2" 127 1 144 1)
       overwriteAt (bucketFile folders Spends 0) (24 * rank + 12) (hex "00000000")
@@ -482,8 +487,12 @@ messagesSpec = describe "describeSpendersFailure" $ do
     -- a91df09c9aacb4d6 is the end d6b4ac9a9cf01da9
     describeSpendersFailure
       ( SpendRefused
-          (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 2 0 122 0)
-             NoTransaction (Just (TxPosition 121 1)) Nothing)
+          ( RefusedSpend
+              (SpendRecord "a91df09c9aacb4d6" 2 0 122 0)
+              NoTransaction
+              (Just (TxPosition 121 1))
+              Nothing
+          )
       )
       `shouldBe` "The transaction at index 1 of block 121 spends output 0 of a transaction of block 2 whose id \
                  \ends with d6b4ac9a9cf01da9, and block 2 has no such transaction. The undo data of the node \
@@ -492,8 +501,12 @@ messagesSpec = describe "describeSpendersFailure" $ do
   it "names the output that a transaction does not have" $
     describeSpendersFailure
       ( SpendRefused
-          (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 2 122 0)
-             NoOutput (Just (TxPosition 121 1)) Nothing)
+          ( RefusedSpend
+              (SpendRecord "a91df09c9aacb4d6" 1 2 122 0)
+              NoOutput
+              (Just (TxPosition 121 1))
+              Nothing
+          )
       )
       `shouldBe` "The transaction at index 1 of block 121 spends output 2 of the transaction of block 1 whose \
                  \id ends with d6b4ac9a9cf01da9, and that transaction has no output 2. The undo data of the \
@@ -502,8 +515,12 @@ messagesSpec = describe "describeSpendersFailure" $ do
   it "names the two transactions that spend one output" $
     describeSpendersFailure
       ( SpendRefused
-          (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 1 0 124 0)
-             (SpentTwice 122) (Just (TxPosition 122 1)) (Just (TxPosition 121 1)))
+          ( RefusedSpend
+              (SpendRecord "a91df09c9aacb4d6" 1 0 124 0)
+              (SpentTwice 122)
+              (Just (TxPosition 122 1))
+              (Just (TxPosition 121 1))
+          )
       )
       `shouldBe` "The transaction at index 1 of block 122 spends output 0 of the transaction of block 1 whose \
                  \id ends with d6b4ac9a9cf01da9, which the transaction at index 1 of block 121 spends too. The \
@@ -512,8 +529,12 @@ messagesSpec = describe "describeSpendersFailure" $ do
   it "says that a record is in the file of another range of heights" $
     describeSpendersFailure
       ( SpendRefused
-          (RefusedSpend (SpendRecord "a91df09c9aacb4d6" 100 0 122 0)
-             HeightOutside (Just (TxPosition 121 1)) Nothing)
+          ( RefusedSpend
+              (SpendRecord "a91df09c9aacb4d6" 100 0 122 0)
+              HeightOutside
+              (Just (TxPosition 121 1))
+              Nothing
+          )
       )
       `shouldBe` "A spend record of an output of block 100 is in the file of another range of heights. The \
                  \files of the build are not what the scan of the blocks left."

@@ -41,6 +41,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Vector.Storable qualified as VS
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Haskoin.Store.Bootstrap.Survey (pooled)
 import Haskoin.Store.Bootstrap.Table
   ( Spread (..),
     TableError (..),
@@ -53,7 +54,6 @@ import Haskoin.Store.Bootstrap.Table
   )
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
-import Haskoin.Store.Bootstrap.Survey (pooled)
 import System.Directory (doesFileExist, getFileSize, removeFile)
 import System.FilePath ((</>))
 import System.IO (Handle, hPutBuf)

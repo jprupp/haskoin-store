@@ -1,14 +1,14 @@
 module Haskoin.Store.Web.EventsSpec (spec) where
 
-import Control.Monad (forM_)
 import Control.Concurrent.STM (atomically, newTVarIO, orElse, readTVarIO, stateTVar)
+import Control.Monad (forM_)
 import Data.ByteString qualified as B
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
+import Data.Either (isLeft)
 import Data.Foldable (toList)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
-import Data.Either (isLeft)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word8)
 import Haskoin

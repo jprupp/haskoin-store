@@ -4,23 +4,23 @@ module Haskoin.Store.Bootstrap.CoinsSpec (spec) where
 
 import Control.Monad (forM_)
 import Data.Aeson (Value (..), object, (.=))
+import Data.Bifunctor (first)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
 import Data.Serialize qualified as S
-import Data.Word (Word32)
 import Data.Text (Text)
+import Data.Word (Word32)
 import Haskoin
   ( Address (..),
     OutPoint (..),
     bchRegTest,
     btcRegTest,
   )
+import Haskoin.Bitcoind.Rpc (CoinSetHash (..), RpcError (..), readCoinSetInfo)
 import Haskoin.Store.Bootstrap.Coins
 import Haskoin.Store.Bootstrap.Node (coinsAnswer)
-import Haskoin.Bitcoind.Rpc (CoinSetHash (..), RpcError (..), readCoinSetInfo)
-import Data.Bifunctor (first)
 import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.Types (AddrOutKey (..), OutVal (..), UnspentVal (..))
 import Test.Hspec
@@ -52,7 +52,8 @@ spec :: Spec
 spec = do
   describe "the records of the coins" $ do
     prop "read back as they were written" $
-      forAll (listOf coin) $ \coins -> decodeCoins (encoded coins) === Just coins
+      forAll (listOf coin) $
+        \coins -> decodeCoins (encoded coins) === Just coins
     prop "are refused when the bytes end inside a record" $
       forAll (listOf1 coin) $ \coins ->
         forAll (choose (1, 55)) $ \cut ->
@@ -87,7 +88,8 @@ spec = do
          in addrOutRowBytes (S.encode address) c === withSize key <> withSize value
   describe "the bytes of a coin, written with no builder" $ do
     prop "are those of encodeCoin in a bucket file" $
-      forAll coin $ \c -> coinRecordBytes c === encoded [c]
+      forAll coin $
+        \c -> coinRecordBytes c === encoded [c]
     prop "are those of the value of the coin in the database" $
       forAll coin $ \c ->
         unspentValBytes c

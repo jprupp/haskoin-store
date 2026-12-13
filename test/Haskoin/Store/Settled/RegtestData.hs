@@ -1,7 +1,7 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- | The regtest data of @test\/data\/regtest@, for the tests of the code
 -- that reads the files of a node: the JSON files, which are the node's own
@@ -159,8 +159,8 @@ withFolderOf names action =
     (getTemporaryDirectory >>= \tmp -> mkdtemp (tmp </> "haskoin-store-blocks"))
     removeDirectoryRecursive
     $ \path -> do
-    forM_ names (\name -> copyFile (blocksFolder </> name) (path </> name))
-    action path
+      forM_ names (\name -> copyFile (blocksFolder </> name) (path </> name))
+      action path
 
 -- | The files of the regtest folder that a scan reads: the key, the five
 -- block files and the five undo files.
@@ -214,24 +214,24 @@ grownTo folder lastBlock lastUndo = do
   -- The checksum of 32 bytes follows each undo record
   cutAfter
     [ (file.file, [(placed.block, placed.offset + placed.size + 32) | placed <- file.records])
-      | file <- files.undoFiles
+    | file <- files.undoFiles
     ]
     lastUndo
   where
     cutAfter files wanted =
       case [ (number, end)
-             | (number, (_, ends)) <- zip [0 :: Int ..] files,
-               Just end <- [lookup wanted ends]
+           | (number, (_, ends)) <- zip [0 :: Int ..] files,
+             Just end <- [lookup wanted ends]
            ] of
-      [] -> fail ("the regtest files have no record of block " <> show wanted)
-      (last', end) : _ -> forM_ (zip [0 ..] files) $ \(number, (name, _)) -> do
-        let path = folder </> T.unpack name
-        case compare number last' of
-          LT -> copyFile (blocksFolder </> T.unpack name) path
-          EQ ->
-            BS.writeFile path . (<> BS.replicate 4096 0) . BS.take end
-              =<< BS.readFile (blocksFolder </> T.unpack name)
-          GT -> removePathForcibly path
+        [] -> fail ("the regtest files have no record of block " <> show wanted)
+        (last', end) : _ -> forM_ (zip [0 ..] files) $ \(number, (name, _)) -> do
+          let path = folder </> T.unpack name
+          case compare number last' of
+            LT -> copyFile (blocksFolder </> T.unpack name) path
+            EQ ->
+              BS.writeFile path . (<> BS.replicate 4096 0) . BS.take end
+                =<< BS.readFile (blocksFolder </> T.unpack name)
+            GT -> removePathForcibly path
 
 -- | A block of @chain.json@ or of @stale.json@.
 data NodeBlock = NodeBlock

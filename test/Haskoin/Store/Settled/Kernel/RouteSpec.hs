@@ -17,9 +17,9 @@ import Data.Word (Word32)
 import Foreign.Ptr (castPtr)
 import Haskoin.Store.Settled.Hex (hex)
 import Haskoin.Store.Settled.Kernel.Route
+import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec hiding (Selector)
 import Test.Hspec.QuickCheck (prop)
-import System.IO.Unsafe (unsafePerformIO)
 import Test.QuickCheck (Gen, choose, chooseInt, elements, forAll, frequency, ioProperty, vectorOf, (===))
 
 spec :: Spec
@@ -41,14 +41,18 @@ spec = do
             foldMap hex ["80000000", "bfffffff"],
             foldMap hex ["c0000000", "ffffffff"]
           ]
-    it "cuts the numbers into 3 thirds, which no bits of the number name: 55555556 starts the second and \
-       \aaaaaaab the third" $
+    it
+      "cuts the numbers into 3 thirds, which no bits of the number name: 55555556 starts the second and \
+      \aaaaaaab the third"
+      $
       -- 3 × 0x55555555 = 0xffffffff, below 2^32. 3 × 0xaaaaaaaa =
       -- 0x1fffffffe, below 2 × 2^32.
       routeRecords Even 3 64 4 (foldMap hex ["aaaaaaab", "55555556", "55555555", "aaaaaaaa"])
         `shouldBe` Right [hex "55555555", foldMap hex ["55555556", "aaaaaaaa"], hex "aaaaaaab"]
-    it "reads the number from the first 4 bytes of a record, most significant byte first, and copies the whole \
-       \record" $
+    it
+      "reads the number from the first 4 bytes of a record, most significant byte first, and copies the whole \
+      \record"
+      $
       -- 2 buckets: 80 in the first byte is the second half, and 80 in
       -- the fourth byte is not
       routeRecords Even 2 64 6 (foldMap hex ["80000000aaaa", "00000080bbbb", "ffffffffcccc"])
@@ -108,24 +112,28 @@ spec = do
       map (bucketOf (Table (VS.fromList [1, 0, 5])) 2) [0, 1, 2, 3] `shouldBe` [Just 1, Just 0, Nothing, Nothing]
 
   describe "on records of every shape of 'routingGrid'" $ do
-    it "routeRecords by ranges gives each bucket the records whose number, times the count of buckets, \
-       \divided by 2^32, is its rank" $
-      [c | c <- routingGrid, uncurry (/=) (byRanges c)] `shouldBe` []
+    it
+      "routeRecords by ranges gives each bucket the records whose number, times the count of buckets, \
+      \divided by 2^32, is its rank"
+      $ [c | c <- routingGrid, uncurry (/=) (byRanges c)] `shouldBe` []
     it "routeRecords by a table gives each bucket the records whose number the table sends there" $
       [c | c <- routingGrid, uncurry (/=) (byTable c)] `shouldBe` []
-    it "route gives each full buffer as a whole count of records that fit in the buffer, and leaves the rest \
-       \to drain" $
-      mapM_ (\c -> fullBuffers c >>= \(got, wanted) -> (c, got) `shouldBe` (c, wanted)) routingGrid
+    it
+      "route gives each full buffer as a whole count of records that fit in the buffer, and leaves the rest \
+      \to drain"
+      $ mapM_ (\c -> fullBuffers c >>= \(got, wanted) -> (c, got) `shouldBe` (c, wanted)) routingGrid
 
   describe "on generated records" $ do
-    prop "routeRecords by ranges gives each bucket the records whose number, times the count of buckets, \
-         \divided by 2^32, is its rank" $
-      forAll routing (uncurry (===) . byRanges)
+    prop
+      "routeRecords by ranges gives each bucket the records whose number, times the count of buckets, \
+      \divided by 2^32, is its rank"
+      $ forAll routing (uncurry (===) . byRanges)
     prop "routeRecords by a table gives each bucket the records whose number the table sends there" $
       forAll routing (uncurry (===) . byTable)
-    prop "route gives each full buffer as a whole count of records that fit in the buffer, and leaves the rest \
-         \to drain" $
-      forAll routing (ioProperty . fmap (uncurry (===)) . fullBuffers)
+    prop
+      "route gives each full buffer as a whole count of records that fit in the buffer, and leaves the rest \
+      \to drain"
+      $ forAll routing (ioProperty . fmap (uncurry (===)) . fullBuffers)
 
 -- | What 'routeRecords' by ranges gives, and the plain partition.
 byRanges :: (Int, Int, Int, [ByteString]) -> (Either RouteError [ByteString], Either RouteError [ByteString])
@@ -134,10 +142,10 @@ byRanges (count, capacity, size, records) =
     Right
       [ BS.concat
           [ record
-            | record <- records,
-              (toInteger (numberOf record) * toInteger count) `div` 2 ^ (32 :: Int) == toInteger bucket
+          | record <- records,
+            (toInteger (numberOf record) * toInteger count) `div` 2 ^ (32 :: Int) == toInteger bucket
           ]
-        | bucket <- [0 .. count - 1]
+      | bucket <- [0 .. count - 1]
       ]
   )
 
@@ -148,7 +156,7 @@ byTable (count, capacity, size, records) =
   ( routeRecords (Table table) count capacity size (BS.concat numbered),
     Right
       [ BS.concat [record | record <- numbered, fromIntegral (BS.index record 3) `mod` count == bucket]
-        | bucket <- [0 .. count - 1]
+      | bucket <- [0 .. count - 1]
       ]
   )
   where
@@ -184,15 +192,15 @@ fullBuffers (count, capacity, size, records) = do
 routingGrid :: [(Int, Int, Int, [ByteString])]
 routingGrid =
   [ (count, capacity, size, take n (records size))
-    | count <- [1, 2, 3, 12],
-      size <- [4, 5, 40],
-      capacity <- [size, 2 * size - 1, 5 * size, 6 * size - 1],
-      n <- nub [0, 1, capacity `div` size, capacity `div` size + 1, 120]
+  | count <- [1, 2, 3, 12],
+    size <- [4, 5, 40],
+    capacity <- [size, 2 * size - 1, 5 * size, 6 * size - 1],
+    n <- nub [0, 1, capacity `div` size, capacity `div` size + 1, 120]
   ]
   where
     records size =
       [ hex number <> BS.replicate (size - 4) (fromIntegral k)
-        | (k, number) <- zip [0 :: Int ..] (cycle numbers)
+      | (k, number) <- zip [0 :: Int ..] (cycle numbers)
       ]
     numbers =
       ["00000000", "ffffffff", "7fffffff", "80000000", "55555555", "55555556", "aaaaaaaa", "aaaaaaab", "12345678"]
@@ -259,7 +267,7 @@ routeRecords selector asked capacity recordSize records
       byBucket <- readIORef parts
       pure
         ( [ BS.concat (reverse (IntMap.findWithDefault [] bucket byBucket))
-            | bucket <- [0 .. bucketCount buckets - 1]
+          | bucket <- [0 .. bucketCount buckets - 1]
           ]
             <$ routed
         )

@@ -9,10 +9,10 @@ module Haskoin.Store.Settled.Scan.PlanSpec (spec) where
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (blockHashToHex)
+import Haskoin.Store.NodeFiles.ChainMap
 import Haskoin.Store.Settled.Hex (blockHash)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..))
 import Haskoin.Store.Settled.Kernel.ScanRecords (BlockJob (..), Capacity (..), UndoPlace (..))
-import Haskoin.Store.NodeFiles.ChainMap
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads
 import Haskoin.Store.Settled.Scan.Plan
@@ -34,9 +34,11 @@ spec = do
       [map (blockHashToHex . (.hash)) (fileBlocks f) | f <- files]
         `shouldBe` [[b.hash | b <- file.blocks, Set.member b.hash chain] | file <- placed.blockFiles]
 
-  describe "recordsEnd" $
-    it "reads blk00004.dat up to the end of block 240, byte 3,426, and not the zeros that the node reserved \
-       \after it" $ do
+  describe "recordsEnd"
+    $ it
+      "reads blk00004.dat up to the end of block 240, byte 3,426, and not the zeros that the node reserved \
+      \after it"
+    $ do
       files <- filesOf blocksFolder
       -- files.json: block 240 is 252 bytes at offset 3,174, and the file
       -- has 16,384 bytes. 3,174 + 252 = 3,426
@@ -53,22 +55,24 @@ spec = do
       (VU.length numbers, VU.last numbers) `shouldBe` (242, 530)
 
   describe "fileJobs" $ do
-    it "gives block 131, alone in blk00001.dat, its place, its undo data, its height, the number 150, the hash \
-       \of block 130 and its merkle root" $ do
-      numbers <- firstTxNumbers <$> chainOf blocksFolder
-      files <- filesOf blocksFolder
-      -- files.json: the block is 49,350 bytes at offset 8, and its undo
-      -- data 7,649 bytes at offset 8 of rev00001.dat
-      fileJobs numbers (files !! 1)
-        `shouldBe` [ BlockJob
-                       { block = BlockPlace 8 49350 256,
-                         undo = Just (UndoPlace 8 7649),
-                         height = 131,
-                         firstTx = 150,
-                         previous = blockHash "412c0f90501cdf753d56a7b3d91c485c1751c3edf903df031b7e2ba5796430cc",
-                         merkleRoot = "912fbf8ac0b898e93fe6c29fa54041547790d31153b3123c8cb3cbaf8c7a1e54"
-                       }
-                   ]
+    it
+      "gives block 131, alone in blk00001.dat, its place, its undo data, its height, the number 150, the hash \
+      \of block 130 and its merkle root"
+      $ do
+        numbers <- firstTxNumbers <$> chainOf blocksFolder
+        files <- filesOf blocksFolder
+        -- files.json: the block is 49,350 bytes at offset 8, and its undo
+        -- data 7,649 bytes at offset 8 of rev00001.dat
+        fileJobs numbers (files !! 1)
+          `shouldBe` [ BlockJob
+                         { block = BlockPlace 8 49350 256,
+                           undo = Just (UndoPlace 8 7649),
+                           height = 131,
+                           firstTx = 150,
+                           previous = blockHash "412c0f90501cdf753d56a7b3d91c485c1751c3edf903df031b7e2ba5796430cc",
+                           merkleRoot = "912fbf8ac0b898e93fe6c29fa54041547790d31153b3123c8cb3cbaf8c7a1e54"
+                         }
+                     ]
     it "gives the first block of the chain no undo record, and the number 0" $ do
       numbers <- firstTxNumbers <$> chainOf blocksFolder
       files <- filesOf blocksFolder
@@ -104,11 +108,11 @@ spec = do
       -- 4,000,000 / 13 = 307,692
       recordCapacity (files !! 4) `shouldBe` Capacity {txs = 66666, spends = 97560, addresses = 307692}
 
-  describe "recordsPeak" $
-    it
+  describe "recordsPeak"
+    $ it
       "holds for blk00004.dat its 3,426 bytes, the 533 of its undo file, 27,264,456 bytes of arrays and 1,024 for \
       \each of its 13 blocks"
-      $ do
+    $ do
       files <- filesOf blocksFolder
       -- The arrays: 60 × 66,666 + 24 × 97,560 + 68 × 307,692 =
       -- 3,999,960 + 2,341,440 + 20,923,056 = 27,264,456. In all: 3,426 +

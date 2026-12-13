@@ -34,15 +34,15 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
-import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), blockHashToHex, headerHash, hexToBlockHash)
+import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Constants (btc, btcRegTest)
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Util (encodeHex)
 import Haskoin.Store.Integration.NodeFilesWriter (bytesFile)
 import Haskoin.Store.NodeFiles
 import Haskoin.Store.NodeFiles.BlockTable (blockTable)
 import Haskoin.Store.NodeFiles.ChainMap
+import Haskoin.Util (encodeHex)
 import System.Timeout (timeout)
 import Test.Hspec
 import Text.Printf (printf)

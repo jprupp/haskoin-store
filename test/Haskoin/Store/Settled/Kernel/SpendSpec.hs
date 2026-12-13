@@ -29,8 +29,8 @@ spec = do
   describe "kernelSpenders" $ do
     prop
       "answers as the rules do for any range and any records: the same spenders, or the same stop at the same rank"
-      $
-      forAll cases $ \(Case blocks ids places spends) ->
+      $ forAll cases
+      $ \(Case blocks ids places spends) ->
         kernelSpenders blocks 1000 (VS.fromList ids) (VS.fromList places) (VS.fromList spends)
           === rangeSpenders blocks 1000 (VS.fromList ids) (VS.fromList places) (VS.fromList spends)
   describe "slotCount" $ do

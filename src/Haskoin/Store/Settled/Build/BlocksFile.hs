@@ -1,6 +1,6 @@
 {-# LANGUAGE DuplicateRecordFields #-}
-{-# LANGUAGE NoFieldSelectors #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE NoFieldSelectors #-}
 
 -- |
 -- Module      : Haskoin.Store.Settled.Build.BlocksFile
@@ -58,10 +58,10 @@ import Data.List (zipWith4)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Store.BlockNode (headerWork)
-import Haskoin.Store.Settled.Build.ScanFiles (SettledUndo (..))
-import Haskoin.Store.Settled.Files.Blocks (BlockEntry, blockEntry)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlocks, chainLength)
+import Haskoin.Store.Settled.Build.ScanFiles (SettledUndo (..))
+import Haskoin.Store.Settled.Files.Blocks (BlockEntry, blockEntry)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
 
 -- | The sums of a count over the blocks below each height: the count of
@@ -98,11 +98,10 @@ blockEntries chain settled totals = do
       <> show (VS.length totals)
       <> " blocks, and the chain has "
       <> show (chainLength chain)
-  case
-    [ b.block.height
-      | (b, result) <- zip (chainBlocks chain) (VS.toList totals),
-        b.block.txCount /= result.txCount
-    ] of
+  case [ b.block.height
+       | (b, result) <- zip (chainBlocks chain) (VS.toList totals),
+         b.block.txCount /= result.txCount
+       ] of
     height : _ -> Left ("the scan did not count the transactions that the block file gives block " <> show height)
     [] -> pure ()
   case [record.height | record <- settled, fromIntegral record.height >= chainLength chain] of

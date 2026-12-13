@@ -21,7 +21,6 @@ import Haskoin
     sha256,
     txHash,
   )
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockRef (..),
@@ -33,6 +32,7 @@ import Haskoin.Store.Database.Types (BalVal (..), SpenderKey (..), SpenderVal (.
 import Haskoin.Store.Database.Writer
 import Haskoin.Store.Histories (dump, openLayered)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Test.Hspec
 
 -- | A difference to a balance, by what it changes: the confirmed balance,

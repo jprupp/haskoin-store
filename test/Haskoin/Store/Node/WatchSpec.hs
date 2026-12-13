@@ -18,7 +18,13 @@ module Haskoin.Store.Node.WatchSpec (spec) where
 
 import Control.Monad (foldM, forM, forM_, void)
 import Data.ByteString qualified as B
+import Data.Either (isLeft, isRight)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (encode)
+import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Word (Word32)
 import Haskoin
   ( Block (..),
@@ -36,12 +42,6 @@ import Haskoin
     sha256,
     txHash,
   )
-import Data.Either (isLeft, isRight)
-import Data.Map.Strict (Map)
-import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
-import Data.Text (Text)
-import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash (..), blockHashToHex, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
@@ -352,22 +352,22 @@ placeSpec = describe "checkBlockAt and checkUndoAt" $ do
       forM_ (Map.toList truth.undo) $ \(hash, place) ->
         checkUndoAt folder (parents Map.! hash) place `shouldReturn` Right ()
   it "name a changed byte of a header, of a frame or of an undo record" $ do
-      let parents = Map.fromList [(hashOf b.hash, maybe (hashOf b.hash) hashOf b.previous) | b <- chain]
-          -- the first and last bytes of the frame and of the header, and
-          -- one in each, of the first block and undo record and of the last
-          ends xs = take 1 xs <> take 1 (reverse xs)
-          placed = zip (ends (Map.toList truth.blocks)) (ends (Map.toList truth.undo))
-      once . conjoin . flip map [(b, at, u) | (b, u) <- placed, at <- [-8, -5, -1, 0, 40, 79]] $
-        \((hash, place), at, (undoHash, undoPlace)) -> ioProperty . withWatched $ \dir folder -> do
-          changeByte (dir </> printf "blk%05d.dat" place.file) (place.offset + at)
-          block <- checkBlockAt folder hash place
-          let undoAt = undoPlace.offset + (at + 8) `mod` (undoPlace.size + 32)
-          changeByte (dir </> printf "rev%05d.dat" undoPlace.file) undoAt
-          undo <- checkUndoAt folder (parents Map.! undoHash) undoPlace
-          pure $ case (block, undo) of
-            (Left (FrameDiffers _), Left ChecksumWrong) -> at < 0
-            (Left (OtherBlock _), Left ChecksumWrong) -> at >= 0
-            _ -> False
+    let parents = Map.fromList [(hashOf b.hash, maybe (hashOf b.hash) hashOf b.previous) | b <- chain]
+        -- the first and last bytes of the frame and of the header, and
+        -- one in each, of the first block and undo record and of the last
+        ends xs = take 1 xs <> take 1 (reverse xs)
+        placed = zip (ends (Map.toList truth.blocks)) (ends (Map.toList truth.undo))
+    once . conjoin . flip map [(b, at, u) | (b, u) <- placed, at <- [-8, -5, -1, 0, 40, 79]] $
+      \((hash, place), at, (undoHash, undoPlace)) -> ioProperty . withWatched $ \dir folder -> do
+        changeByte (dir </> printf "blk%05d.dat" place.file) (place.offset + at)
+        block <- checkBlockAt folder hash place
+        let undoAt = undoPlace.offset + (at + 8) `mod` (undoPlace.size + 32)
+        changeByte (dir </> printf "rev%05d.dat" undoPlace.file) undoAt
+        undo <- checkUndoAt folder (parents Map.! undoHash) undoPlace
+        pure $ case (block, undo) of
+          (Left (FrameDiffers _), Left ChecksumWrong) -> at < 0
+          (Left (OtherBlock _), Left ChecksumWrong) -> at >= 0
+          _ -> False
   it "name a place past the end of its file, and a file that is not there" $
     withWatched $ \_ folder -> do
       let (hash, place) = Map.findMin truth.blocks
@@ -727,8 +727,9 @@ genesisSpec = describe "the first record of the first block file" $ do
     let genesis = blockOfSize 261 Nothing
     withFirstFile True genesis.header (blockRecordBytes 0x0b110907 genesis) $ \folder ->
       startWatch folder 0 >>= \case
-        Left failure@(GenesisDiffers _ (MagicDiffers 0x0b110907 m)) | m == magic ->
-          describeWatchFailure failure `shouldSatisfy` T.isInfixOf "magic 0b110907" . T.pack
+        Left failure@(GenesisDiffers _ (MagicDiffers 0x0b110907 m))
+          | m == magic ->
+              describeWatchFailure failure `shouldSatisfy` T.isInfixOf "magic 0b110907" . T.pack
         other -> expectationFailure ("not refused for its magic: " <> either describeWatchFailure (const "") other)
   it "refuses a first block that is not the genesis block, and says which block it read" $ do
     let genesis = blockOfSize 261 Nothing

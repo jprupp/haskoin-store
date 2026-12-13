@@ -17,19 +17,22 @@ import Data.ByteString qualified as BS
 import Data.Either (isLeft, isRight)
 import Data.List (sort)
 import Data.Serialize (encode)
+import Data.Serialize qualified as S
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
-import Data.Serialize qualified as S
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight)
 import Haskoin.Block.Merkle (buildMerkleRoot)
+import Haskoin.Network.Common (VarInt (..))
+import Haskoin.Network.Constants (bch, btc, btcRegTest)
+import Haskoin.Network.Data (Network (..))
+import Haskoin.Store.NodeFiles (undoChecksum)
+import Haskoin.Store.NodeFiles.ChainMap (ChainMap)
 import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), Refusal (..), ScanError (..))
 import Haskoin.Store.Settled.Kernel.ScanRecords
-import Haskoin.Store.NodeFiles.ChainMap (ChainMap)
-import Haskoin.Store.NodeFiles (undoChecksum)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads (chainOf, filesOf)
 import Haskoin.Store.Settled.Scan.BuildRecord
@@ -39,9 +42,6 @@ import Haskoin.Store.Settled.Scan.CompactCases
 import Haskoin.Store.Settled.Scan.Plan (FileBlocks (..), fileJobs, firstTxNumbers)
 import Haskoin.Store.Settled.Scan.RecordCases
 import Haskoin.Store.Settled.Scan.Reference (compactOf, routeOf)
-import Haskoin.Network.Common (VarInt (..))
-import Haskoin.Network.Constants (bch, btc, btcRegTest)
-import Haskoin.Network.Data (Network (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
 import Haskoin.Util (eitherToMaybe)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
@@ -50,6 +50,7 @@ import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
   ( Gen,
+    Positive (..),
     arbitrary,
     choose,
     chooseInt,
@@ -59,7 +60,6 @@ import Test.QuickCheck
     forAll,
     frequency,
     oneof,
-    Positive (..),
     property,
     vectorOf,
     (.&&.),
@@ -139,26 +139,34 @@ spec = do
           `shouldBe` Right (hex ("01000000" <> "01000000"))
       it
         "writes a spend record as 24 bytes: the height, the start of the id, the index of the output, the spender \
-        \and the index of its input, each number most significant byte first" $
+        \and the index of its input, each number most significant byte first"
+        $
         -- Height 3, output 2, transaction 11, which is 0b in hex, and input 0
         fmap (bytesOf . (.spends)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("00000003" <> "1122334455667788" <> "00000002" <> "0000000b" <> "00000000"))
       it
         "writes an address record as 68 bytes: the route, the compact address, the height and the position \
-        \taken from ffffffff, the amount and the output, each number most significant byte first" $
+        \taken from ffffffff, the amount and the output, each number most significant byte first"
+        $
         -- Height 5, position 1, 3,000,000,000 satoshis, which is b2d05e00
         -- in hex, and output 1
         fmap (bytesOf . (.addresses)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right
             ( hex
-                ( "7258beff" <> "01" <> T.replicate 40 "b" <> T.replicate 46 "0" <> "fffffffa" <> "fffffffe"
+                ( "7258beff"
+                    <> "01"
+                    <> T.replicate 40 "b"
+                    <> T.replicate 46 "0"
+                    <> "fffffffa"
+                    <> "fffffffe"
                     <> "00000000b2d05e00"
                     <> "00000001"
                 )
             )
       forM_ storedForms $ \(what, stored) ->
         it ("steps over " <> what <> ", and gives the height and the amount that follow it") $
-          fmap (\scanned -> (VS.toList scanned.spends, scanned.totals.fees))
+          fmap
+            (\scanned -> (VS.toList scanned.spends, scanned.totals.fees))
             (kernelRecords btc (spending ("06" <> "00" <> "32" <> stored)))
             `shouldBe` Right ([SpendRecord "1122334455667788" 3 2 11 0], 2000000000)
       it "takes an output of the block itself: height 5 for a block of height 5" $
@@ -224,8 +232,8 @@ spec = do
       prop
         "gives generated blocks whose undo records have any height and any amount the answer of the reference: a \
         \refusal, or the same records"
-        $
-        forAll (madeBlock False) $ \made ->
+        $ forAll (madeBlock False)
+        $ \made ->
           eitherToMaybe (kernelRecords btc made.asked) === eitherToMaybe (referenceRecords btc made.asked)
 
     describe "on damaged undo records, each with the checksum of its damaged bytes" $ do
@@ -244,18 +252,18 @@ spec = do
         "gives blocks 121, 127 and 204 with any one byte of their undo data changed the answer of the reference: a \
         \refusal, or the same records"
         $ do
-        asked <- loadAsked
-        [ (height, at, change)
-          | height <- [121, 127, 204],
-            let one = snd (asked !! height),
-            Just record <- [one.undoRecord],
-            at <- [0 .. BS.length record - 33],
-            change <- [0x01, 0x80, 0xff],
-            let damaged =
-                  one {undoRecord = Just (withChecksum one.parentHash (changed at change (BS.dropEnd 32 record)))},
-            eitherToMaybe (kernelRecords btcRegTest damaged) /= eitherToMaybe (referenceRecords btcRegTest damaged)
-          ]
-          `shouldBe` []
+          asked <- loadAsked
+          [ (height, at, change)
+            | height <- [121, 127, 204],
+              let one = snd (asked !! height),
+              Just record <- [one.undoRecord],
+              at <- [0 .. BS.length record - 33],
+              change <- [0x01, 0x80, 0xff],
+              let damaged =
+                    one {undoRecord = Just (withChecksum one.parentHash (changed at change (BS.dropEnd 32 record)))},
+              eitherToMaybe (kernelRecords btcRegTest damaged) /= eitherToMaybe (referenceRecords btcRegTest damaged)
+            ]
+            `shouldBe` []
       it "gives blocks 121, 124 and 127 with any one byte of the block changed the answer of the reference" $ do
         asked <- loadAsked
         [ (height, at, change)
@@ -270,16 +278,16 @@ spec = do
       it
         "refuses each block of the regtest node that spends an output when it is given the undo record of block 121"
         $ do
-        -- The checksum of a record covers the hash of the block before
-        asked <- loadAsked
-        let other = (snd (asked !! 121)).undoRecord
-        [ node.height
-          | (node, one) <- asked,
-            node.height /= 121,
-            node.txCount > 1,
-            kernelRecords btcRegTest one {undoRecord = other} /= Left (ScanError UndoChecksum 0)
-          ]
-          `shouldBe` []
+          -- The checksum of a record covers the hash of the block before
+          asked <- loadAsked
+          let other = (snd (asked !! 121)).undoRecord
+          [ node.height
+            | (node, one) <- asked,
+              node.height /= 121,
+              node.txCount > 1,
+              kernelRecords btcRegTest one {undoRecord = other} /= Left (ScanError UndoChecksum 0)
+            ]
+            `shouldBe` []
 
     describe "on bytes that are not a block, alone in their bytes, with undo data that fits them" $ do
       -- In a block of one plain transaction, the transaction is at offset
@@ -302,9 +310,11 @@ spec = do
         map
           (isRight . kernelRecords btc)
           [ (alone 2 (block [plainTx "00000000", plainTx "01000000"]))
-              {headerRoot = "b7b445ff849ddd4cd97891261e2bfd1e2e1cf971baf5362c27b2ed499594ddff"},
+              { headerRoot = "b7b445ff849ddd4cd97891261e2bfd1e2e1cf971baf5362c27b2ed499594ddff"
+              },
             (alone 3 (block [plainTx "00000000", plainTx "01000000", plainTx "02000000"]))
-              {headerRoot = "0840d61bfcf084a14221d9c8b98012c9a2faac816dceb4eda68203b97251c098"}
+              { headerRoot = "0840d61bfcf084a14221d9c8b98012c9a2faac816dceb4eda68203b97251c098"
+              }
           ]
           `shouldBe` [True, True]
       it "gives a transaction with a witness the id without it" $
@@ -323,33 +333,40 @@ spec = do
           let asked = fairly txs
               scanned = kernelRecords btc asked
            in (eitherToMaybe scanned === eitherToMaybe (referenceRecords btc asked)) .&&. property (isRight scanned)
-      it "refuses blocks 121, 124 and 207 cut at any byte: as cut, or for their count when what is left cannot \
-         \hold their transactions" $ do
-        asked <- loadAsked
-        [ (height, cut)
-          | height <- [121, 124, 207],
-            let one = snd (asked !! height),
-            cut <- [0 .. BS.length one.blockBytes - 1],
-            not (isCut one.expectedTxs cut (kernelRecords btcRegTest one {blockBytes = BS.take cut one.blockBytes}))
-          ]
-          `shouldBe` []
+      it
+        "refuses blocks 121, 124 and 207 cut at any byte: as cut, or for their count when what is left cannot \
+        \hold their transactions"
+        $ do
+          asked <- loadAsked
+          [ (height, cut)
+            | height <- [121, 124, 207],
+              let one = snd (asked !! height),
+              cut <- [0 .. BS.length one.blockBytes - 1],
+              not (isCut one.expectedTxs cut (kernelRecords btcRegTest one {blockBytes = BS.take cut one.blockBytes}))
+            ]
+            `shouldBe` []
       -- The large blocks, whose counts take three bytes: every byte of
       -- those counts and the bytes beside them changed, and the block cut
       -- inside them and at its end; and a few bytes anywhere, at random
       forM_ largeCounts $ \(height, counts) -> beforeAll (askedAt height) $ do
-        it ("gives block " <> show height <> " with a byte of a count of three bytes changed the answer of the \
-            \reference") $ \one ->
-          [ (at, change)
+        it
+          ( "gives block "
+              <> show height
+              <> " with a byte of a count of three bytes changed the answer of the \
+                 \reference"
+          )
+          $ \one ->
+            [ (at, change)
             | at <- countBytes counts one,
               change <- [0x01, 0x80, 0xff],
               let damaged = one {blockBytes = changed at change one.blockBytes},
               eitherToMaybe (kernelRecords btcRegTest damaged) /= eitherToMaybe (referenceRecords btcRegTest damaged)
-          ]
-            `shouldBe` []
+            ]
+              `shouldBe` []
         it ("refuses block " <> show height <> " cut inside a count of three bytes or at its end, as cut") $ \one ->
           [ cut
-            | cut <- countBytes counts one <> [BS.length one.blockBytes - 1],
-              not (isCut one.expectedTxs cut (kernelRecords btcRegTest one {blockBytes = BS.take cut one.blockBytes}))
+          | cut <- countBytes counts one <> [BS.length one.blockBytes - 1],
+            not (isCut one.expectedTxs cut (kernelRecords btcRegTest one {blockBytes = BS.take cut one.blockBytes}))
           ]
             `shouldBe` []
         it ("gives block " <> show height <> " with one byte changed the answer of the reference") $ \one ->
@@ -371,16 +388,16 @@ spec = do
     it
       "gives each block of the main chain in each regtest file, scanned with its whole files, the records of the \
       \block scanned alone"
-      $
-      forEachFile_ (Capacity 0 0 0) $ \_ expected batches ->
+      $ forEachFile_ (Capacity 0 0 0)
+      $ \_ expected batches ->
         concat batches `shouldBe` expected
     it
       "scans the 128 blocks of blk00000.dat in several calls when the arrays have the room of its largest block only, \
       \and in one call when they have the room of a block of 4,000,000 bytes"
       $ do
-      few <- forEachFile (Capacity 0 0 0) (\file _ batches -> pure (file, length batches))
-      many <- forEachFile (roomFor 4000000) (\file _ batches -> pure (file, length batches))
-      (lookup 0 few > Just 1, lookup 0 many) `shouldBe` (True, Just 1)
+        few <- forEachFile (Capacity 0 0 0) (\file _ batches -> pure (file, length batches))
+        many <- forEachFile (roomFor 4000000) (\file _ batches -> pure (file, length batches))
+        (lookup 0 few > Just 1, lookup 0 many) `shouldBe` (True, Just 1)
     it "leaves no record of a block that it refuses, and scans the blocks after it" $ do
       (chain, files) <- loadPlan
       blockBytes <- loadUnmaskedBlockFile 3
@@ -392,17 +409,22 @@ spec = do
             [ if job.height == 204
                 then BlockJob job.block job.undo job.height job.firstTx parent job.merkleRoot
                 else job
-              | job <- jobs
+            | job <- jobs
             ]
       let scanAll these =
             concat
-              <$> withRecordScans (addressKinds btcRegTest) (Capacity 0 0 0) blockBytes undoBytes these
+              <$> withRecordScans
+                (addressKinds btcRegTest)
+                (Capacity 0 0 0)
+                blockBytes
+                undoBytes
+                these
                 (mapM (traverse copyRecords) . batchBlocks)
       right <- scanAll jobs
       scanned <- scanAll wrong
       scanned
         `shouldBe` [ if job.height == 204 then Left (ScanError UndoChecksum 0) else one
-                     | (job, one) <- zip jobs right
+                   | (job, one) <- zip jobs right
                    ]
     it "gives the counts of the arrays of a batch as the sums of the counts of its blocks" $ do
       (chain, files) <- loadPlan
@@ -416,21 +438,20 @@ spec = do
           undoBytes
           (fileJobs (firstTxNumbers chain) (files !! 2))
           $ \batch ->
-        pure
-          ( [VS.length batch.txPlaces, VS.length batch.txIds, VS.length batch.txs, VS.length batch.undoOffsets]
-              <> [VS.length batch.spends, VS.length batch.addresses],
-            let totals = [one | Right one <- batch.blocks]
-                txs = sum (map (.txCount) totals)
-             in [txs, txs, txs, txs, sum (map (.spendCount) totals), sum (map (.addressCount) totals)]
-          )
+            pure
+              ( [VS.length batch.txPlaces, VS.length batch.txIds, VS.length batch.txs, VS.length batch.undoOffsets]
+                  <> [VS.length batch.spends, VS.length batch.addresses],
+                let totals = [one | Right one <- batch.blocks]
+                    txs = sum (map (.txCount) totals)
+                 in [txs, txs, txs, txs, sum (map (.spendCount) totals), sum (map (.addressCount) totals)]
+              )
       map fst sizes `shouldBe` map snd sizes
 
   describe "roomFor" $ do
     it
       "gives a block of 4,000,000 bytes room for 66,666 transactions of 60 bytes, 97,560 inputs of 41 bytes and \
       \307,692 outputs of 13 bytes"
-      $
-      roomFor 4000000 `shouldBe` Capacity {txs = 66666, spends = 97560, addresses = 307692}
+      $ roomFor 4000000 `shouldBe` Capacity {txs = 66666, spends = 97560, addresses = 307692}
     it "gives a block of 59 bytes room for no transaction" $
       (roomFor 59).txs `shouldBe` 0
 
@@ -444,17 +465,18 @@ spec = do
     it "answers as haskoin-core on Bitcoin, on every script one step away from one of every kind" $
       [script | script <- nearScripts, compactAddress (addressKinds btc) script /= compactOf btc script]
         `shouldBe` []
-    it "answers as haskoin-core on Bitcoin Cash, on every script one step away from one of every kind, and with \
-       \token prefixes" $
-      [ script
+    it
+      "answers as haskoin-core on Bitcoin Cash, on every script one step away from one of every kind, and with \
+      \token prefixes"
+      $ [ script
         | script <- nearScripts <> tokenScripts,
           compactAddress (addressKinds bch) script /= compactOf bch script
-      ]
+        ]
         `shouldBe` []
     prop
       "answers as haskoin-core on Bitcoin, on scripts of every kind and on scripts that are one byte away from one"
-      $
-      forAll anyScript $ \script ->
+      $ forAll anyScript
+      $ \script ->
         counterexample (show (BS.unpack script)) $
           compactAddress (addressKinds btc) script === compactOf btc script
     prop "answers as haskoin-core on Bitcoin Cash, on scripts of every kind, with and without a token prefix" $
@@ -465,28 +487,29 @@ spec = do
   describe "addressRoute" $ do
     forM_ routeExamples $ \(what, network, compact, route) ->
       it ("gives " <> what) $ addressRoute (addressKinds network) compact `shouldBe` route
-    it "gives the route of the table of the classes to the compact address of every script one step away from one \
-       \of every kind, on both chains" $
-      [ (network.name, compact)
+    it
+      "gives the route of the table of the classes to the compact address of every script one step away from one \
+      \of every kind, on both chains"
+      $ [ (network.name, compact)
         | network <- [btc, bch],
           script <- nearScripts <> tokenScripts,
           Just compact <- [compactOf network script],
           addressRoute (addressKinds network) compact /= routeOf network compact
-      ]
+        ]
         `shouldBe` []
     it "gives the sorted compact addresses of all those scripts routes that never fall, on both chains" $
       [ network.name
-        | network <- [btc, bch],
-          let compacts =
-                [c | script <- nearScripts <> tokenScripts, Just c <- [compactAddress (addressKinds network) script]],
-          not (isSorted (map (addressRoute (addressKinds network)) (sort compacts)))
+      | network <- [btc, bch],
+        let compacts =
+              [c | script <- nearScripts <> tokenScripts, Just c <- [compactAddress (addressKinds network) script]],
+        not (isSorted (map (addressRoute (addressKinds network)) (sort compacts)))
       ]
         `shouldBe` []
     prop
       "gives the route of the table of the classes on Bitcoin and on Bitcoin Cash, to the compact address of any \
       \script"
-      $
-      forAll anyScript $ \script ->
+      $ forAll anyScript
+      $ \script ->
         counterexample (show (BS.unpack script)) $
           let compacts = [(network, compact) | network <- [btc, bch], Just compact <- [compactOf network script]]
            in [addressRoute (addressKinds network) compact | (network, compact) <- compacts]
@@ -674,11 +697,11 @@ largeCounts =
 countBytes :: [ByteString] -> Asked -> [Int]
 countBytes counts one =
   [ at
-    | count <- counts,
-      let (ahead, from) = BS.breakSubstring count (BS.drop 80 one.blockBytes),
-      not (BS.null from),
-      let start = 80 + BS.length ahead,
-      at <- [start - 1 .. start + 3]
+  | count <- counts,
+    let (ahead, from) = BS.breakSubstring count (BS.drop 80 one.blockBytes),
+    not (BS.null from),
+    let start = 80 + BS.length ahead,
+    at <- [start - 1 .. start + 3]
   ]
 
 -- | Every script one step away from a script of each kind that has an
@@ -691,8 +714,8 @@ nearScripts :: [ByteString]
 nearScripts =
   concatMap near kinds
     <> [ BS.pack [version, fromIntegral size] <> BS.pack (take size (cycle [1 .. 255]))
-         | version <- [0x00, 0x4f, 0x50, 0x51, 0x52, 0x60, 0x61],
-           size <- [0 .. 75]
+       | version <- [0x00, 0x4f, 0x50, 0x51, 0x52, 0x60, 0x61],
+         size <- [0 .. 75]
        ]
   where
     hash n = BS.pack (take n [0x11 ..])
@@ -709,11 +732,11 @@ nearScripts =
     near script =
       script
         : [changed at change script | at <- [0 .. BS.length script - 1], change <- [0x01, 0x80, 0xff]]
-        <> [BS.take at script <> BS.drop (at + 1) script | at <- [0 .. BS.length script - 1]]
-        <> [ BS.take at script <> BS.singleton byte <> BS.drop at script
+          <> [BS.take at script <> BS.drop (at + 1) script | at <- [0 .. BS.length script - 1]]
+          <> [ BS.take at script <> BS.singleton byte <> BS.drop at script
              | at <- [0 .. BS.length script],
                byte <- [0x00, 0xff]
-           ]
+             ]
 
 -- | The scripts of each kind of 'nearScripts' after each token prefix that
 -- 'withToken' draws from: flags of an amount, of none, or of a wrong kind,
@@ -721,9 +744,9 @@ nearScripts =
 tokenScripts :: [ByteString]
 tokenScripts =
   [ BS.singleton 0xef <> BS.replicate 32 0x22 <> BS.pack [flags, amount] <> script
-    | script <- take 6 nearScripts',
-      flags <- [0x10, 0x00, 0x80],
-      amount <- [1, 0, 252]
+  | script <- take 6 nearScripts',
+    flags <- [0x10, 0x00, 0x80],
+    amount <- [1, 0, 252]
   ]
   where
     nearScripts' =
@@ -760,7 +783,8 @@ refusals =
     ),
     ( "an undo record whose checksum is right for another block before, before any read",
       (spending spentOutput)
-        {parentHash = blockHash "00000000000000000000000000000000000000000000000000000000000000ab"},
+        { parentHash = blockHash "00000000000000000000000000000000000000000000000000000000000000ab"
+        },
       ScanError UndoChecksum 0
     ),
     ( "a block of two transactions with no undo record",
@@ -1196,9 +1220,9 @@ fairly txs = (alone (length txs) made) {undoRecord = Just (withChecksum parent (
     made = BS.replicate 80 0 <> encode (VarInt (fromIntegral (length txs))) <> foldMap encode txs
     spent =
       [ [ StoredOutput 1 False (if first then sum [out.value | out <- tx.outputs] else 0) (KeyHashForm aa)
-          | first <- take (length tx.inputs) (True : repeat False)
+        | first <- take (length tx.inputs) (True : repeat False)
         ]
-        | tx <- drop 1 txs
+      | tx <- drop 1 txs
       ]
     aa = BS.replicate 20 0xaa
 

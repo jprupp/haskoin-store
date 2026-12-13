@@ -8,13 +8,13 @@ import Data.Maybe (isNothing)
 import Data.Text qualified as T
 import Database.RocksDB (Property (..))
 import Haskoin (btcRegTest)
-import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.Data (Check (..), CheckStatus (..), DatabaseHealth (..), DatabaseWrites (..), databaseCheck)
 import Haskoin.Store.Database.Properties (Properties (..), properties)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Stalls
 import Haskoin.Store.Histories (openLayered)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Log (LogLevel (..))
 import Test.Hspec
 
 spec :: Spec

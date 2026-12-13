@@ -34,8 +34,7 @@ spec = do
     it
       "holds the name and the version of the file, then 12 bytes for each block: its height, the offset and the size \
       \of its undo data, least significant byte first"
-      $
-      encodeSettled [SettledUndo 210 10049 27, SettledUndo 70000 16777216 5]
+      $ encodeSettled [SettledUndo 210 10049 27, SettledUndo 70000 16777216 5]
         `shouldBe` BS.concat
           [ "haskoin-store settled 1\n",
             -- 210 = d2, 10,049 = 2741, 27 = 1b

@@ -20,16 +20,16 @@ module Bootstrap (bootstrapBench) where
 
 import Control.Monad (foldM, forM, forM_, when)
 import Data.ByteString qualified as B
+import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Sequence qualified as Seq
 import Data.Serialize (encode)
 import Data.Text qualified as T
-import Data.Foldable (toList)
-import Data.Sequence qualified as Seq
 import Database.RocksDB (columnFamilies, iterFirst, iterNext, iterValid, withIterCF)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Bootstrap (Build (..), Bootstrapped (..), build)
+import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)

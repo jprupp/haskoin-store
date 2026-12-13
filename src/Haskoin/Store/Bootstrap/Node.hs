@@ -51,8 +51,8 @@ import Haskoin.Bitcoind.Rpc
     getTxOutSetInfo,
   )
 import Haskoin.Store.Node.Locate (Ask (..), Decision (..), SharedFolder (..), describeDecision, locateFiles)
-import System.Directory (canonicalizePath)
 import Haskoin.Store.Node.Rpc (describeCallFailure, getTxOutSetInfoAt, getTxOutSetInfoUnindexed)
+import System.Directory (canonicalizePath)
 
 -- | The blocks folder and the block index of the node of this RPC, as the
 -- store finds them to follow it ("Haskoin.Store.Node.Locate"): the folder

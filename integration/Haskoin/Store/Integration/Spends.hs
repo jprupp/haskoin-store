@@ -29,9 +29,9 @@ import Data.List (find)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
+import Data.Serialize (encode)
 import Data.Set qualified as Set
 import Data.Word (Word32)
-import Data.Serialize (encode)
 import Haskoin
   ( Block (..),
     BlockHash,
@@ -47,11 +47,11 @@ import Haskoin
     nullOutPoint,
     txHash,
   )
+import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileNumbers, withNodeFile)
 import Haskoin.Store.Database.Types (BlockFileVal)
 import Haskoin.Store.Integration.BlockWriter (newChainWriter, writeChainBlock)
 import Haskoin.Store.Node.Watch (Coin (..), Spends, Spent (..))
 import Haskoin.Store.NodeFiles (BlockRecord (..), blockRecords, readBlock, recordsUpTo)
-import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileNumbers, withNodeFile)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 

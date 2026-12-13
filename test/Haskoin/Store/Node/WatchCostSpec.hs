@@ -18,11 +18,12 @@
 -- walks and holds the records of the files from it only, however many
 -- blocks the files below hold: what a store that bootstrapped keeps of a
 -- main network.
-
 module Haskoin.Store.Node.WatchCostSpec (spec) where
 
 import Control.Monad (foldM)
 import Data.ByteString qualified as B
+import Data.IntMap.Strict qualified as IntMap
+import Data.Map.Strict qualified as Map
 import Data.Serialize (encode)
 import Data.Word (Word32)
 import Haskoin
@@ -38,12 +39,10 @@ import Haskoin
     nullOutPoint,
     txHash,
   )
+import Haskoin.Store.BlockFiles (Kind (..), fileNumbers)
 import Haskoin.Store.Integration.BlockWriter (ChainWriter, newChainWriter, writeRecords)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Node.Watch
-import Haskoin.Store.BlockFiles (Kind (..), fileNumbers)
-import Data.IntMap.Strict qualified as IntMap
-import Data.Map.Strict qualified as Map
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import System.Timeout (timeout)

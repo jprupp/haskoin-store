@@ -56,7 +56,8 @@ spec = do
     -- The bytes of a file at a place, or the message of the failure
     readBytes :: FilePath -> Int -> Int -> IO (Either String [Word8])
     readBytes path at size =
-      fmap (either (Left . ioeGetErrorString) Right) . try
+      fmap (either (Left . ioeGetErrorString) Right)
+        . try
         . bracket (openFd path ReadOnly defaultFileFlags) closeFd
         $ \descriptor ->
-        allocaArray size (\memory -> readAt path descriptor at memory size >> peekArray size memory)
+          allocaArray size (\memory -> readAt path descriptor at memory size >> peekArray size memory)

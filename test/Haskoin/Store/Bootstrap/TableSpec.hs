@@ -9,15 +9,15 @@ import Control.Monad (forM, forM_, replicateM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCString)
+import Data.Function ((&))
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (encode, putWord32be, putWord32le, putWord64be, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Database.RocksDB (ColumnFamily, DB, ingestFilesCF, iterFirst, iterKey, iterNext, iterValue, withIterCF)
-import Foreign.Ptr (castPtr)
-import Data.Function ((&))
 import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Ptr (castPtr)
 import Haskoin (Address (..), TxHash, btcRegTest, ripemd160, sha256, witnessAddress)
 import Haskoin.Store.Bootstrap.Table
 import Haskoin.Store.Data (BlockRef (..))
@@ -230,7 +230,8 @@ expectedAddresses chain part fundings =
       Map.map (map fst . Map.toList . Map.fromList . map (,())) . Map.fromListWith (<>) $
         [(a, [fst (outputs !! n)] <> maybe [] pure (spenderOf n)) | (n, a, _) <- fundings]
     balances =
-      Map.fromListWith add
+      Map.fromListWith
+        add
         [ (a, BalVal {confirmed = unspent v, unconfirmed = 0, utxo = unspent 1, txs = 0, received = v})
         | (n, a, v) <- fundings,
           let unspent x = maybe x (const 0) (spenderOf n)

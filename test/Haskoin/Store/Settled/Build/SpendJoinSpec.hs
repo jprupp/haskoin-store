@@ -42,11 +42,11 @@ spec =
   forM_
     [("rangeSpenders, the rules", rangeSpenders), ("kernelSpenders, the kernel", kernelSpenders)]
     $ \(name, join) ->
-  describe name $ do
-    placesSpec join
-    refusalsSpec join
-    twinsSpec join
-    layoutSpec join
+      describe name $ do
+        placesSpec join
+        refusalsSpec join
+        twinsSpec join
+        layoutSpec join
 
 -- | The blocks of the range of the head of the module.
 blocks :: RangeBlocks
@@ -90,8 +90,7 @@ placesSpec join = describe "the spenders" $ do
   it
     "gives each output the number of the transaction of the record that names it, and ffffffff to an output that no \
     \record names"
-    $
-    joined
+    $ joined
       join
       [ spend "aa00000000000001" 500 1 700,
         spend "cc00000000000003" 500 0 701,
@@ -108,8 +107,7 @@ placesSpec join = describe "the spenders" $ do
   it
     "tells two transactions with the same start of id apart by the height of the record: output 1 of the one of block \
     \502 has rank 7, and of the one of block 500 rank 1"
-    $
-    joined join [spend "aa00000000000001" 502 1 800, spend "aa00000000000001" 500 1 801]
+    $ joined join [spend "aa00000000000001" 502 1 800, spend "aa00000000000001" 500 1 801]
       `shouldBe` Right [none, 801, none, none, none, none, none, 800, none]
   it "places 40 records of the 40 outputs of one transaction, whatever their order" $
     -- The record of output N has the spender 100 + N, and the records
@@ -191,8 +189,7 @@ twinsSpec join = describe "two transactions of one block with the same start of 
   it
     "stop the join at the record that names them, and the records before it are not lost to the caller: it stops at \
     \rank 1"
-    $
-    twins withTwins [spend "dd00000000000004" 501 0 700, spend "aa00000000000001" 500 0 701]
+    $ twins withTwins [spend "dd00000000000004" 501 0 700, spend "aa00000000000001" 500 0 701]
       `shouldBe` Left (Stopped 1 Twins)
   it "stop the join also for an output index that only one of them has" $
     twins withTwins [spend "aa00000000000001" 500 1 701]
@@ -244,8 +241,7 @@ layoutSpec join = describe "a range that cannot be joined" $ do
   it
     "is one where transaction 1 has its first output at position 4 and the next transaction of its block at position \
     \2"
-    $
-    join
+    $ join
       blocks
       1000
       (VS.fromList ids)

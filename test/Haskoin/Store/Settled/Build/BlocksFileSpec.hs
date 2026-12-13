@@ -8,12 +8,12 @@ module Haskoin.Store.Settled.Build.BlocksFileSpec (spec) where
 
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles.ChainMap (ChainMap)
 import Haskoin.Store.Settled.Build.BlocksFile
 import Haskoin.Store.Settled.Build.Runs
 import Haskoin.Store.Settled.Build.ScanFiles (SettledUndo (..), totalsFile)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..))
-import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Store.NodeFiles.ChainMap (ChainMap)
 import Haskoin.Store.Settled.RegtestData (blocksFolder)
 import Haskoin.Store.Settled.RegtestReads (chainOf)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
@@ -22,9 +22,10 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "runningCounts" $ do
-    it "gives each block the sum of the counts of the blocks before it, and the sum of all after the last: 0, \
-       \1, 3 and 6 for blocks of 1, 2 and 3 transactions" $
-      runningCounts (.txCount) (VS.fromList [counted 1 2, counted 2 3, counted 3 4])
+    it
+      "gives each block the sum of the counts of the blocks before it, and the sum of all after the last: 0, \
+      \1, 3 and 6 for blocks of 1, 2 and 3 transactions"
+      $ runningCounts (.txCount) (VS.fromList [counted 1 2, counted 2 3, counted 3 4])
         `shouldBe` VU.fromList [0, 1, 3, 6]
     it "sums the count that it is asked: 0, 2, 5 and 9 for the outputs of the same blocks" $
       runningCounts (.outputCount) (VS.fromList [counted 1 2, counted 2 3, counted 3 4])
@@ -35,18 +36,22 @@ spec = do
   beforeAll loadChainAndTotals . describe "blockEntries" $ do
     it "gives a record for each of the 241 blocks of the chain" $ \(chain, totals) ->
       fmap length (blockEntries chain [] totals) `shouldBe` Right 241
-    it "takes the undo record of a block from the map: the one at offset 10,116 of rev00003.dat for block \
-       \210" $ \(chain, totals) ->
-      fmap (\entries -> (entries !! 210).undo) (blockEntries chain [] totals)
-        `shouldBe` Right (Just (Place 3 10116 27))
-    it "takes the undo record that the scan chose for a block of a doubt, in the undo file with the number of \
-       \its block file, and leaves the other blocks" $ \(chain, totals) ->
-      -- files.json gives blocks 209 and 211 the records at offsets 3,120
-      -- and 10,183 of rev00003.dat
-      fmap
-        (\entries -> map (\height -> (entries !! height).undo) [209, 210, 211])
-        (blockEntries chain [SettledUndo 210 10049 27] totals)
-        `shouldBe` Right [Just (Place 3 3120 6889), Just (Place 3 10049 27), Just (Place 3 10183 1)]
+    it
+      "takes the undo record of a block from the map: the one at offset 10,116 of rev00003.dat for block \
+      \210"
+      $ \(chain, totals) ->
+        fmap (\entries -> (entries !! 210).undo) (blockEntries chain [] totals)
+          `shouldBe` Right (Just (Place 3 10116 27))
+    it
+      "takes the undo record that the scan chose for a block of a doubt, in the undo file with the number of \
+      \its block file, and leaves the other blocks"
+      $ \(chain, totals) ->
+        -- files.json gives blocks 209 and 211 the records at offsets 3,120
+        -- and 10,183 of rev00003.dat
+        fmap
+          (\entries -> map (\height -> (entries !! height).undo) [209, 210, 211])
+          (blockEntries chain [SettledUndo 210 10049 27] totals)
+          `shouldBe` Right [Just (Place 3 3120 6889), Just (Place 3 10049 27), Just (Place 3 10183 1)]
     it "refuses the totals of 240 blocks for a chain of 241" $ \(chain, totals) ->
       blockEntries chain [] (VS.take 240 totals)
         `shouldBe` Left "the scan has the totals of 240 blocks, and the chain has 241"

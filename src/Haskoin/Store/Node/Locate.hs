@@ -96,6 +96,13 @@ import Data.Ord (Down (..))
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, blockHashToHex, headerHash)
 import Haskoin.Network.Data (Network (..))
+import Haskoin.Store.BlockFiles
+  ( BlockReader (..),
+    Kind (..),
+    fileNumbers,
+    openNodeReader,
+    withNodeFile,
+  )
 import Haskoin.Store.Node.Watch (readIndexStamp)
 import Haskoin.Store.NodeFiles
   ( BlockRecord (..),
@@ -104,13 +111,6 @@ import Haskoin.Store.NodeFiles
     checkFirstRecord,
     describeGenesisMismatch,
     recordsUpTo,
-  )
-import Haskoin.Store.BlockFiles
-  ( BlockReader (..),
-    Kind (..),
-    fileNumbers,
-    openNodeReader,
-    withNodeFile,
   )
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath (takeDirectory, (</>))

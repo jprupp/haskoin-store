@@ -19,8 +19,8 @@ import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Data.Set qualified as Set
 import Data.Serialize (encode)
+import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Database.RocksDB
   ( FullMerge,
@@ -176,9 +176,11 @@ spec = describe "the merge operator of the database" $ do
       withTokenDB $ \db ->
         tokensAgree db (everyThree (TokBalVal 1 0 1 1 (maxBound - 1)) (TokBalVal (negate 1) 1 0 1 2))
     prop "give the balances that the same writes give when each is read and written whole" $
-      forAll (listOf (genStep genBalVal)) $ \steps -> ioProperty (withDB (`balancesAgree` steps))
+      forAll (listOf (genStep genBalVal)) $
+        \steps -> ioProperty (withDB (`balancesAgree` steps))
     prop "give the token balances that the same writes give when each is read and written whole" $
-      forAll (listOf (genStep genTokBalVal)) $ \steps -> ioProperty (withTokenDB (`tokensAgree` steps))
+      forAll (listOf (genStep genTokBalVal)) $
+        \steps -> ioProperty (withTokenDB (`tokensAgree` steps))
     it "has the operator on its column families, the one that keeps older stores out, and those of the tokens" $
       withDB $
         \db -> length (columnFamilies db.db) `shouldBe` 13
@@ -244,7 +246,7 @@ everyThree whole change =
   concat
     [ [stepOf k (order !! at) | (k, order) <- zip [0 ..] orders, order !! at /= Flush]
         <> [ToFile | any ((== Flush) . (!! at)) orders]
-      | at <- [0 .. 2]
+    | at <- [0 .. 2]
     ]
   where
     orders = mapM (const [PutWhole, Delete, MergeIn, MergeWhole, Flush]) [1 .. 3 :: Int]

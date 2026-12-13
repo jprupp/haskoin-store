@@ -119,9 +119,17 @@ headerChainView top heightHeader =
           case m of
             Nothing -> return (Right Nothing)
             Just m' ->
-              f a >>= either (return . Left) (\a' ->
-                f b >>= either (return . Left) (\b' ->
-                  f m' >>= either (return . Left) (\mo -> r (a, a') (b, b') (m', mo))))
+              f a
+                >>= either
+                  (return . Left)
+                  ( \a' ->
+                      f b
+                        >>= either
+                          (return . Left)
+                          ( \b' ->
+                              f m' >>= either (return . Left) (\mo -> r (a, a') (b, b') (m', mo))
+                          )
+                  )
         r (a, a') (b, b') (m, m')
           | if up then a' == GT else b' == LT = return (Right Nothing)
           | not up && a' /= LT = return (Right (Just a))

@@ -1,6 +1,6 @@
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- |
 -- Module      : Haskoin.Store.Settled.Scan.Reference
@@ -77,26 +77,26 @@ module Haskoin.Store.Settled.Scan.Reference
 where
 
 import Control.Monad (unless, when)
+import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString.Short (toShort)
 import Data.ByteString.Short qualified as SBS
 import Data.Maybe (isJust)
 import Data.Serialize (Get, encode, get, runGetState)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
-import Haskoin.Address (Address, pattern CashAddress, pattern WitnessAddress, scriptToAddressBS)
+import Haskoin.Address (Address, scriptToAddressBS, pattern CashAddress, pattern WitnessAddress)
 import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Crypto.Hash (Hash256)
-import Haskoin.Store.NodeFiles.Coin (Utxo (..))
-import Haskoin.Store.NodeFiles (checkUndo, decodeUndo, undoListOffsets)
-import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Network.Common (VarInt (..), maxListSize)
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Util (eitherToMaybe)
+import Haskoin.Store.NodeFiles (checkUndo, decodeUndo, undoListOffsets)
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
+import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), TxOut (..), txHash)
+import Haskoin.Util (eitherToMaybe)
 
 -- | One transaction of a block: its id, its offset and its size in the
 -- block, its size without the marker, the flags and the witness of BIP
@@ -256,7 +256,7 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
         txPlaces =
           VS.fromList
             [ TxPlace (fromIntegral at.offset) (fromIntegral first)
-              | (at, first) <- zip block.records firstOutputs
+            | (at, first) <- zip block.records firstOutputs
             ],
         txIds = VS.fromList [prefixOf (encode at.txid) | at <- block.records],
         txs = VS.fromList [TxRow at.txid height position | (position, at) <- zip positions block.records],
