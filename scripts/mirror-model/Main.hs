@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedRecordDot #-}
+
 -- The model checker of Haskoin.Store.Mirror as a program of its own, for
 -- scripts/check-mirror.sh: it goes through the worlds of
 -- Haskoin.Store.Mirror.Model, all of them or those numbered on the command
