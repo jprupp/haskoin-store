@@ -59,8 +59,6 @@ it uses.
 | **the model of Redis** | The part of Redis that the fleet uses, written as a plain Haskell value. Tests run decisions against it. |
 | **the model of the fleet** | The rules of the fleet tip as pure functions, in `RedisSpec`. |
 | **cell** | One smallest thing Redis holds: a field of a hash, a member of a set, the score of a member, or what a plain key holds. |
-| **area** | A set of keys that is emptied all at once. |
-| **index of an area** | A set in Redis that names every key of an area that exists, so that emptying needs no search. |
 | **keeper**, **tenure**, **fence**, **lease**, **report**, **ballot**, **next block** | The words of the keeping, defined in [keeper.md](keeper.md#words-used-here). The code calls the tenure the lease of the pool. |
 | **put** | The keeper writes transactions of its node's mempool into the pool, with nothing judged. |
 | **withdrawal** | Removing a transaction from the pool with all that spends from it. |
@@ -340,16 +338,15 @@ Redis is told anything.
 | The model of Redis says what Redis says; a decision whose answers changed writes nothing; no change is lost when many decide at once; a decision of any size is carried out | the specs of `Haskoin.Store.Fleet.Atomic`, against a Valkey |
 | A decision has one clock, that of Redis when it was first asked | tested in the model of Redis (see "One clock") |
 | The writes that are sent do what all the writes do | sampled and tested (5) |
-| An emptying deletes every key of the pool, and walks no key space | by construction, and tested: see "The index of an area" |
+| An emptying deletes every key of the pool, and walks no key space | by construction: the pool lies in a few keys of fixed names, deleted by name (`held` of `Haskoin.Store.Fleet.Pool.Decide`) |
 | No write fails in Redis for the kind of its key | by type (6) |
 
 1. What a write does to one cell is written once, in
    `Haskoin.Store.Fleet.Atomic.Cells`, and both the model and the
    decision use it.
 5. Writes that a later delete undoes are not sent (`tidy`): checked in
-   the model of Redis on every list of up to three of 26 writes (each kind
-   of write on each kind of key, at the edges of its values, and a wipe of
-   each area), on an empty and a full Redis, and sampled on ten random
+   the model of Redis on every list of up to three of 22 writes (each kind
+   of write on each kind of key, at the edges of its values), on an empty and a full Redis, and sampled on ten random
    lists. The rest become commands with many members: tested against a
    Valkey after each write and each two writes of one key, and on ten
    random lists of writes.
@@ -375,72 +372,6 @@ safe for what stays true: a lease that had run out has run out.
 **Two fleets on one Redis.** The keys of a fleet start with
 `hs3:NETWORK:` (`cachePrefix` of `Haskoin.Store.Manager.Fleet`). Stores
 whose keys start otherwise are another fleet on the same Redis.
-
-### The index of an area: emptying without a walk
-
-**The problem.** An emptying of a set of keys that a decision does not
-know by name, such as one key for each entry of a cache, must delete every
-key of it. It must not ask Redis for them with `KEYS`, which goes through
-every key of the server, inside the script, with every client of that
-Redis waiting. The Redis may be one that other programs use.
-
-**The index.** Each such set of keys is an *area* (`Area` of
-`Haskoin.Store.Fleet.Atomic`). It has
-an *index*: a set, under `hs3:NETWORK:areas:`, of the names of the
-keys of the area that exist. The script keeps it, and nothing else reads
-it. No key of the fleet is in an area now: the cache of xpubs is one
-key for each xpub, made and dropped by a script of its own
-([xpub-indexing.md](xpub-indexing.md)), and the pool needs none: it lies in a few keys of fixed names
-([fleet-mempool.md](fleet-mempool.md), "What Redis holds"), which the
-emptying deletes by name (`held` of the keys of
-`Haskoin.Store.Fleet.Pool.Decide`).
-
-1. A key is named with its area, where it is named (`inArea`), and every
-   write to it carries the area (`writeIn`). The name of a key is made
-   from the start of its area. A key written to in two areas, or in one
-   and in none, stops the decision.
-2. The encoder (`commands`) puts `!ADD` and the index in front of a
-   command that can make its key (`SET`, `INCRBY`, `HSET`, `HINCRBY`,
-   `SADD`, `ZADD`, `XADD`), and `!KEEP` and the index in front of one
-   that can take it out (`DEL`, `HDEL`, `SREM`, `ZREM`). One function of
-   the write says which (`indexing`), with no default, so a new kind of
-   write does not compile until it is put in one.
-3. After an `!ADD` the script puts the key in the index (`SADD`). After a
-   `!KEEP` it takes the key out of the index if it no longer exists
-   (`EXISTS`, then `SREM`). So the index is exactly the keys of the area
-   that exist, and does not grow with those that are gone.
-4. `!WIPE` and an index deletes the keys of the index, a thousand at a
-   time, and then the index.
-
-**Why it is safe in a script.**
-
-- The script decides nothing. Which of the two a write is comes from the
-  caller, and the script does only what it is told, after the command,
-  to the key that the command names.
-- Redis runs it alone, so no other client ever sees a key without its
-  place in the index, or the reverse.
-- It gives the same result whatever the order: the keys and the index
-  after a call are a function of the writes and of what was there. The
-  order in which `SSCAN` lists the index changes nothing, as the keys are
-  all deleted.
-- The model of Redis never sees the index: no key of the model is one.
-  So `Wipe` still means that every key of the area is gone, and
-  `replay`, `Cells` and `runPure` keep their meaning.
-
-The index is complete *by construction* for what the decisions write: a
-write of a key of an area has no way not to carry it. It is *tested*
-that it stays so: every property of `AtomicSpec` against a Valkey
-compares each index with the keys of the model.
-
-**What it costs.** For each command of a merged list of writes to a key
-of an area: one call more (`SADD`, or `EXISTS`) and, for a key that is
-gone, one more (`SREM`). The commands to one key that follow each other
-are one command, so the extra calls are one for each key and kind of
-write, not for each field. A wipe costs one `SSCAN` and one `DEL` for each
-thousand keys of the area, and one `DEL` of the index: its cost depends
-on the keys of the area and on nothing else in Redis. An index holds the
-name of each key of its area, so it adds about the size of the names of
-the keys to the memory of Redis.
 
 ### The move of the tip
 
