@@ -1040,7 +1040,11 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   `srem`, `smembers`, `inAreaFamily`, `under`, `Family` and the key kind
   `Group` of `Haskoin.Store.Fleet.Atomic.Keys`; `keeperTarget`,
   `poolRecords`, `keeperBlock`, `filesOpen`, `tasksApart`,
-  `smallestBuffer`, `largestBuffer` and `spareSize`.
+  `smallestBuffer`, `largestBuffer` and `spareSize`; also `zcard`,
+  `zrangeByScore`, `zadd` and `zrem` of `Atomic.Keys`, `zcard` and
+  `zrangeByScore` of `Atomic`, `keepingBegins`, `pinned`, `Script`,
+  `script` and `evalScript` of `Fleet.Redis`, and `allocate` and
+  `pieceSize` of `Settled.Build.Drive`.
 
 ### Fixed
 

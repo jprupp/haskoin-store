@@ -382,9 +382,7 @@ data Wake = Wake
 -- | Whether a member takes a turn. A store that is unwell takes none, so
 -- that its lease runs out. One that is well takes a turn when its best
 -- block changed, when two seconds went by, and as soon as it is well
--- again after it was not: the block that made it well woke it while its
--- health was still the old one, and without a turn then it waited out the
--- two seconds with the fleet behind it.
+-- again after it was not.
 --
 -- A turn reports and moves the tip. It offers no transaction: the mirror
 -- of the node's mempool is a machine of its own ("Haskoin.Store.Mirror"),
@@ -394,12 +392,10 @@ turn w = w.well && (w.owed || w.block || w.due)
 
 -- | One step of a store's turn ('Haskoin.Store.Fleet.Member.memberTick'),
 -- in the order that 'nextStep' gives. 'StepTurn' and 'StepMove' are each
--- one atomic step of Redis; 'StepLook' reads, and writes nothing. Anything
+-- a step of Redis; 'StepLook' reads, and writes nothing. Anything
 -- may happen between one step and the next.
 data Step
-  = -- | ask the node for its best block, and read what the turn reports:
-    -- the store's recent blocks, its newest block, and the keeper's next
-    -- block with whether the store's main chain has it
+  = -- | ask the node for its best block
     StepLook
   | -- | report, take, renew or give up the keeping, say the block held
     -- next, and vote on it, in one step

@@ -352,7 +352,7 @@ atLeast a b = Capacity (max a.txs b.txs) (max a.spends b.spends) (max a.addresse
 -- have, which is the room that the kernel wants before it scans such a
 -- block: @haskoin_store_scan_room@. A transaction takes 60 bytes or
 -- more, an input 41, and an output that has an address 13; an address
--- record is the one of an output or of an input.
+-- record is the one of an output.
 roomFor :: Int -> Capacity
 roomFor blockSize = unsafePerformIO $
   allocaArray 3 $ \room -> do

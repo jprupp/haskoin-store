@@ -291,7 +291,7 @@ unmaskInPlace key offset bytes size =
   unsafeUseAsCStringLen (xorKeyBytes key) $ \(keyPtr, _) ->
     c_unmask bytes (fromIntegral (max 0 size)) (castPtr keyPtr) (fromIntegral offset)
 
--- | The 8 bytes of a key. haskoin-core keeps them to itself, and masks
+-- | The 8 bytes of a key. "Haskoin.Store.NodeFiles" keeps them abstract, and masks
 -- with them: a mask of zeros is the key.
 xorKeyBytes :: XorKey -> ByteString
 xorKeyBytes key = BlockFiles.unmask key 0 (BS.replicate 8 0)

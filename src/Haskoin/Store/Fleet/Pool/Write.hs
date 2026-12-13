@@ -20,9 +20,7 @@
 -- the batch out only if neither changed since the keeper read them: a
 -- keeper that paused past its lease, and the store that took the keeping
 -- meanwhile, never both write. Nothing of it is in Lua: there is nothing
--- to decide in Redis, and Redis needs no help to fence a batch. Until
--- 3.0.0 every put was a decision checked in a script, with thirty writes
--- or more for each transaction.
+-- to decide in Redis, and Redis needs no help to fence a batch.
 --
 -- The batch takes the next version. A batch that publishes it
 -- (@Change@ with @publish@) also makes it the version that readers read,
@@ -468,7 +466,7 @@ data State = State
 -- @pool:changed@ that its deaths and its births of transactions that were
 -- in the pool before change (those of the new ones are read from their
 -- postings, here): one variadic command
--- for each key that it writes, in pieces of a thousand arguments at most,
+-- for each key that it writes, in pieces of two thousand arguments at most,
 -- then the counter and, if it publishes, the version that readers read
 -- and the events. The first batch ever names the counter after the tenure
 -- that made it (@pool:epoch@).
@@ -508,7 +506,7 @@ writes n t v known p others publish =
 spends :: PoolTx -> [ByteString]
 spends tx = [spentMember o tx.txid i | (i, o) <- zip [0 ..] tx.inputs]
 
--- | A command for each thousand of its arguments, none for none.
+-- | A command for each two thousand of its arguments, none for none.
 variadic :: [ByteString] -> [ByteString] -> [[ByteString]]
 variadic _ [] = []
 variadic start args = map (start <>) (pieces 2000 args)

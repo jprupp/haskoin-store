@@ -85,7 +85,6 @@ module Haskoin.Store.Fleet.Member
     memberTurn,
     memberAilment,
     moveTip,
-    keepingBegins,
     Between (..),
     wayBetween,
     changeOfWay,
@@ -563,9 +562,7 @@ noteRestarts m = do
 -- The member waits in one transaction for what wakes it, and clears in
 -- the same transaction what the turn will see to: a block or a health
 -- that comes during the turn wakes it again after it, and none is lost
--- between the read and the clearing. Before, the member waited for a
--- block with a timer around it, and read the health after: a store that
--- the block made well took no turn for up to two seconds.
+-- between the read and the clearing.
 --
 -- Transactions are not put here: the mirror of the node's mempool
 -- ("Haskoin.Store.Mirror.Run") puts each as it comes ('memberPut').
@@ -687,13 +684,9 @@ memberTurn m best = do
         "This store gave up the keeping of the pool: every other store is two blocks or more past its node's \
         \best block"
 
--- | The one event of a change of keeper: this store took the keeping, in
--- this new tenure, and keeps from now on. Whatever a new keeper does once
--- (repair the pool from its node's mempool) starts here; the mirror
--- hears of it too, at its next turn ("Haskoin.Store.Mirror.Run",
--- @leaseTurn@). It is called once for each tenure, from 'memberTurn',
--- and only for a store that the rules let take the keeping
--- ('Haskoin.Store.Fleet.stepsDown').
+-- | Say that this store took the keeping, in this new tenure. It is
+-- called once for each tenure, from 'memberTurn', and only for a store
+-- that the rules let take the keeping ('Haskoin.Store.Fleet.stepsDown').
 keepingBegins :: Member -> Tenure -> IO ()
 keepingBegins m t =
   m.config.note LevelInfo ("This store takes the keeping of the pool, in tenure " <> decodeUtf8 t.word)
@@ -724,10 +717,7 @@ keeperTarget m = fmap encode . listToMaybe <$> readTVarIO m.reported
 --
 -- When the block that the store reported is no longer on its main chain,
 -- because the store moved its chain after it reported the block, the tip
--- stays until the next turn: v'Unsettled'. Treating that as a way it
--- does not know emptied the pool of a store that was alone in the middle of
--- a reorganisation, and lost the transactions of the abandoned blocks that
--- no node had any more.
+-- stays until the next turn: v'Unsettled'.
 moveTip :: Member -> Tenure -> IO Bool
 moveTip m tenure = do
   seen <- fleetTip m.redis m.keys
@@ -880,10 +870,7 @@ moveTip m tenure = do
                     ]
             _ -> return ()
           -- transactions wait for as long as a move takes, so one that
-          -- they notice is said, with where its time went. It was said
-          -- from five seconds: the move over a full block then came
-          -- under that, and nothing said what the two seconds or so
-          -- that were left of it were made of
+          -- they notice is said, with where its time went.
           when (ended - began >= 1000000000) . m.config.note LevelInfo $
             "The fleet tip moved to " <> blockName target <> " in " <> took <> ": " <> parts
           atomically (writeTVar m.refused 0)
@@ -893,7 +880,7 @@ moveTip m tenure = do
           -- it, or the store was not ready. Refused turn after turn, the
           -- store answers from an old block while its database goes on,
           -- and its health, which looks at the database, says that all
-          -- is well. That happened, in silence, so it is said.
+          -- is well.
           n <- atomically (stateTVar m.refused (\x -> (x + 1, x + 1)))
           when (n == 5 || n `mod` 150 == 0) . m.config.note LevelWarn . mconcat $
             [ "The fleet tip has not moved in ",
@@ -1247,8 +1234,7 @@ memberPut m tenure txs =
 -- reorganisation the read throws v'TipMoved'. It is then read again at
 -- the fleet tip that Redis has now, three times at most. A tip
 -- that moved every time is 'Left': the caller says what not knowing
--- means to it. The threads that call this run as long as the store, and
--- one of them once let the exception out and stopped the store.
+-- means to it. The threads that call this run as long as the store.
 memberPoolBody :: Member -> TxHash -> IO (Either TipMoved (Maybe TxData))
 memberPoolBody m h =
   readTVarIO m.tip >>= \case
@@ -1595,10 +1581,7 @@ shown = T.pack . show
 -- keeps it, or 'Nothing' if the pool does not have it there, without
 -- what spends their outputs: what a put needs of the parents that it
 -- spends from, and a reading of the mirror of what each spends from. The
--- @bodies@ of 'redisPool' read the spenders too, which cost a put that
--- names a parent of four hundred outputs, all spent in the pool, four
--- hundred reads in Redis: a refill of a mempool so shaped slowed from
--- ten thousand transactions in 1.5 seconds to ten thousand in 8.
+-- @bodies@ of 'redisPool' read the spenders too, which a put does not need.
 poolRecords :: Network -> R.Connection -> FleetKeys -> Pin -> [TxHash] -> IO [Maybe TxData]
 poolRecords _ _ _ _ [] = return []
 poolRecords net conn keys pin hs =
@@ -1622,9 +1605,7 @@ parentRoom = 16 * 1024 * 1024
 -- its network: every one can on Bitcoin, whose nodes take a replacement
 -- of any unconfirmed transaction since Bitcoin Core 28, whatever the
 -- transaction says of itself, and none can on Bitcoin Cash, which has no
--- such rule. The pool worked it out once, from what each transaction
--- signalled and what it spent from (BIP 125), and kept that right as
--- parents were confirmed and came back.
+-- such rule.
 txRecord :: Network -> ByteString -> Maybe TxData
 txRecord net bytes
   | B.null bytes = Nothing

@@ -348,7 +348,7 @@ turn k store lease given bsize recent mine fresh best newest seen = do
 --
 -- A new tenure is the one event of a change of keeper ('TakenAnew'): the
 -- store that takes it starts its keeping there
--- ('Haskoin.Store.Fleet.Member.keepingBegins').
+-- (@keepingBegins@ of "Haskoin.Store.Fleet.Member").
 hold ::
   (Monad m) =>
   Keys ->
@@ -423,7 +423,7 @@ release k t = do
 
 -- | The keeper says which block it holds next, under its tenure: the
 -- best block of its node, its hash followed by its height and the work of
--- its chain ('Haskoin.Store.Fleet.Redis.nextValue'). Every store votes on
+-- its chain ('Haskoin.Store.Fleet.nextValue'). Every store votes on
 -- it in its report: whether its own chain has it, is behind it, or follows
 -- another branch of at least as much work
 -- (@Vote@ of "Haskoin.Store.Fleet"). Whether the keeper still had the

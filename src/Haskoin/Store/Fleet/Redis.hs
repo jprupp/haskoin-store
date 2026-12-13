@@ -14,20 +14,18 @@
 --
 -- = Why one step
 --
--- Whether a store may report depends on the tip and on the leases of the
--- others, and the block that the tip moves to depends on every report. Read
+-- The block that the tip moves to depends on every report and on the leases
+-- of the others. Read
 -- and written in separate commands, each could change in between: two
 -- stores would both find themselves alone, or the tip would move to a block
 -- that a store had just stopped reporting. Redis runs a script without
 -- letting anything else in, so a rule that is a script sees one state and
 -- changes it at once.
 --
--- The reports are a short Lua script. The changes to the shared mempool,
--- and the move of the tip with the pool, are decisions made in Haskell ("Haskoin.Store.Fleet.Pool.Decide") and
--- carried out by one script that decides nothing
--- ("Haskoin.Store.Fleet.Atomic"). One script that held the rules was
--- rejected: a script that fails half way leaves the pool half changed,
--- and its rules would have to be kept twice.
+-- The reports, the changes to the shared mempool and the move of the tip
+-- with the pool are decisions made in Haskell
+-- ("Haskoin.Store.Fleet.Pool.Decide") and carried out by one script that
+-- decides nothing ("Haskoin.Store.Fleet.Atomic").
 --
 -- = Whose clock
 --
@@ -79,7 +77,6 @@ module Haskoin.Store.Fleet.Redis
     poolWithdraw,
     Pin (..),
     newPin,
-    pinned,
     fleetCommitTelling,
     Attempt (..),
     fleetRestart,
@@ -102,11 +99,6 @@ module Haskoin.Store.Fleet.Redis
     keeperSay,
     keeperSaid,
     keeperRestored,
-
-    -- * Scripts
-    Script,
-    script,
-    evalScript,
   )
 where
 
@@ -259,10 +251,8 @@ fleetCommitTelling tell conn keys tsize clock t seen target known path = do
 -- goes through.
 --
 -- The length of the way is the same for every store, so none would ever
--- say what the blocks did, and the tip would stay where it is for good: a
--- fleet whose stores came back together after half a day away answered
--- nothing from then on, when the tip waited for a store that knew the
--- way. Emptying the pool costs the
+-- say what the blocks did, and the tip would stay where it is for good, waiting for a store that
+-- knew the way. Emptying the pool costs the
 -- transactions that were in it until the stores fill it again: the
 -- count of 'fleetRestarts' goes up, so that the keeper reads the mempool
 -- of its node again.
@@ -349,8 +339,7 @@ advance tell conn keys clock t seen target how path =
 -- again ('Haskoin.Store.Fleet.Member.Again'), the keeper tries at its next turn,
 -- and a read of one body reads again at the new tip
 -- ('Haskoin.Store.Fleet.Member.memberPoolBody'). A reader that lets it
--- out of a thread that is linked to the store stops the whole store, as
--- happened on testnet4 at a reorganisation of one block.
+-- out of a thread that is linked to the store stops the whole store.
 --
 -- It is here, with the read, and not with the member that throws it, so
 -- that the keeper of the pool, which the member imports, can catch it.
@@ -420,7 +409,7 @@ pinArgs tip = \case
 -- | Read from the pool at the version of the state of a request, given the
 -- size of a transaction id, what to read and its arguments, as @read.lua@
 -- takes them; it throws v'TipMoved' if that state cannot be read any more
--- ('pinned').
+-- (@pinned@).
 --
 -- A request reads every part of the pool at the one version, so its
 -- answer is of one chain and one pool: a balance and a list of
@@ -434,7 +423,7 @@ poolRead conn keys tsize p what args =
 -- of a request, in the order of their bytes, given the size of an id and
 -- how many to read in one call: what the mirror of the keeper sets against
 -- its node's mempool ("Haskoin.Store.Mirror.Run"). It throws v'TipMoved'
--- if that state cannot be read any more ('pinned').
+-- if that state cannot be read any more (@pinned@).
 --
 -- One call of @read.lua@ holds Redis for as long as it runs, and serves
 -- nobody else meanwhile: a call for each piece, each from the id after

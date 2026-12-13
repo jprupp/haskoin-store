@@ -148,9 +148,8 @@ sortBuffer layout bytes size
     spare = spareSize size
 
 -- | The bytes of the spare of 'sortBuffer' for an array of this many
--- bytes: half of the array, and 1 MiB at most. With four sorts at once
--- on four cores, a spare of 1 MiB was as fast as one of 8 MiB, or
--- faster: the spares of four sorts stay in the caches of the processor.
+-- bytes: half of the array, and 1 MiB at most. The spares of
+-- several sorts at once stay in the caches of the processor.
 spareSize :: Int -> Int
 spareSize size = max 0 (min (1024 * 1024) (size `div` 2))
 

@@ -149,7 +149,7 @@ blocksOfRange firstTxs firstOutputs work =
     starts numbers first = VS.generate (work.blocks + 1) (\block -> fromIntegral (numbers VU.! (from + block) - first))
 
 -- | The spend records that a task reads from its file at once: 131,072,
--- which are 2.6 MB. The file of a range is hundreds of MB and is never
+-- which are 3.1 MB. The file of a range is hundreds of MB and is never
 -- in memory whole: the join takes the records in the order of the file,
 -- so a piece is all that it needs. A piece of this size is a read that
 -- the drive serves in one go, and stays in the cache of the processor

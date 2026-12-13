@@ -15,7 +15,7 @@
 --
 -- == The files
 --
--- All are temporary: the later steps of the bootstrap read them and
+-- All but @txs.dat@ are temporary: the later steps of the bootstrap read them and
 -- delete them, and the bootstrap deletes the folder at its end. The folder
 -- of the build holds the index files and a folder of steps:
 --
@@ -60,7 +60,8 @@
 -- the buckets and the ranges from it, and never from a plan that they
 -- would compute again.
 --
--- This module is pure. "Haskoin.Store.Settled.Build.Scan" writes the files.
+-- This module names the files and lays out their records;
+-- "Haskoin.Store.Settled.Build.Scan" writes them.
 module Haskoin.Store.Settled.Build.ScanFiles
   ( -- * Where the files are
     ScanFolders (..),

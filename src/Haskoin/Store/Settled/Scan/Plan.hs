@@ -41,8 +41,6 @@ module Haskoin.Store.Settled.Scan.Plan
     recordsEnd,
     blockPlace,
 
-    -- * Memory and workers
-
     -- * The scan with records
     firstTxNumbers,
     fileJobs,

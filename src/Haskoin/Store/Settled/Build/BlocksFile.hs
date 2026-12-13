@@ -31,9 +31,7 @@
 -- And step 3 is the first step that needs it: the number of an output
 -- is the number of the first output of its block, plus its position in
 -- the block. Step 2 could write it at its end, from the same two
--- sources. It does not, so that the file belongs to one step whole: a
--- run of step 3 that starts again writes it again, from the map of the
--- moment, with the places that the blocks have now.
+-- sources. It does not, so that the file belongs to one step whole.
 --
 -- == The undo record of a block of a doubt
 --

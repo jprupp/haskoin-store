@@ -16,9 +16,7 @@
 -- The coins step of a bootstrap ("Haskoin.Store.Bootstrap.Coins") walks
 -- every transaction of the chain, 1.5 billion on a main network, to find
 -- the one in ten that has an unspent output, and needs the id of that
--- one. In Haskell the walk was a few lists for each transaction and a
--- decoder for each one kept, and the id one hash at a time. The kernel
--- tests the bits of a transaction and steps over it, and hashes the ids
+-- one. The kernel tests the bits of a transaction and steps over it, and hashes the ids
 -- of those it keeps together: eight at once on a processor without the
 -- SHA instructions.
 --
@@ -79,8 +77,8 @@ data CoinsRefusal
     NoTransaction
   | -- | a transaction has not the count of outputs that the places say
     OutputsDiffer
-  | -- | the places are fewer than the transactions, or the block is too
-    -- large for the kernel
+  | -- | the places are not a whole count of 8-byte records, or the block is
+    -- 4 GiB or more
     BadCall
   deriving (Eq, Show)
 

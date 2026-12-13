@@ -16,8 +16,7 @@
 -- writes, and then runs plain commands, so it cannot fail half way: unless
 -- Redis refuses one of the commands. Redis refuses a command to a key of
 -- another kind, an @HSET@ to a set, and an addition to what is no number.
--- That no decision makes such a write was a convention, kept by reading
--- eight hundred lines.
+-- That no decision makes such a write would otherwise be a convention.
 --
 -- = What is done instead
 --
@@ -95,12 +94,6 @@ module Haskoin.Store.Fleet.Atomic.Keys
     hfieldsAbove,
     hcountFields,
     hdelCount,
-
-    -- * A sorted set
-    zcard,
-    zrangeByScore,
-    zadd,
-    zrem,
 
     -- * A stream
     xadd,
@@ -247,22 +240,6 @@ hcountFields (K k _) = A.hkeys k
 -- | @HDEL@ of a field of a hash of numbers.
 hdelCount :: (Monad m) => K 'Counts -> ByteString -> Atomic m ()
 hdelCount key@(K k _) f = putTo key (HDel k f)
-
--- | @ZCARD@.
-zcard :: (Monad m) => K 'Sorted -> Atomic m Integer
-zcard (K k _) = A.zcard k
-
--- | @ZRANGEBYSCORE@ from @-inf@ to @+inf@, with the scores.
-zrangeByScore :: (Monad m) => K 'Sorted -> Maybe Int -> Atomic m [(ByteString, Score)]
-zrangeByScore (K k _) = A.zrangeByScore k
-
--- | @ZADD@.
-zadd :: (Monad m) => K 'Sorted -> Score -> ByteString -> Atomic m ()
-zadd key@(K k _) s x = putTo key (ZAdd k s x)
-
--- | @ZREM@.
-zrem :: (Monad m) => K 'Sorted -> ByteString -> Atomic m ()
-zrem key@(K k _) x = putTo key (ZRem k x)
 
 -- | @XADD@ to a stream that keeps about so many entries.
 xadd :: (Monad m) => K 'Stream -> Int -> [(ByteString, ByteString)] -> Atomic m ()

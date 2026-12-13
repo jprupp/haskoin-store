@@ -27,8 +27,8 @@ import System.IO.Unsafe (unsafePerformIO)
 --
 -- @EVAL@ sends the whole script with every call, and Redis hashes it every
 -- time to find it compiled: for the scripts of the pool, several kilobytes
--- for a read of a few bytes. That was most of what Redis did for a simple
--- request, and Redis has one thread for the whole fleet. So a script is
+-- for a read of a few bytes, and Redis has one thread for the whole
+-- fleet. So a script is
 -- loaded once, its digest kept here, and called by it with @EVALSHA@. A
 -- Redis that lost its scripts, as one that restarted, says @NOSCRIPT@, and
 -- the script is loaded again. The digest is the same on every Redis, so

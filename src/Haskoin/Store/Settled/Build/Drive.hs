@@ -31,18 +31,14 @@ module Haskoin.Store.Settled.Build.Drive
     writeAt,
     withFd,
 
-    -- * Room
-
     -- * Memory
     withMemory,
     Arena,
     withArena,
-    allocate,
     release,
 
     -- * A file read whole
     readStartWith,
-    pieceSize,
 
     -- * Time
     timed,
@@ -195,21 +191,18 @@ release (Arena live) memory = mask_ $ do
 -- bootstrap of Bitcoin reads 1.6 TB of block files this way, each byte
 -- once in a pass: pages that the system would keep, count against the
 -- memory limit of the unit, and have to free later for the pages that
--- the same steps write and read again. The effect of the advice was not
--- measured apart from the other changes of the read path. Both are
--- advice: a file system that takes none answers an error, which is
+-- the same steps write and read again. Both are advice: a file system that takes none answers an error, which is
 -- ignored.
 --
 -- The action runs on each piece of the file as soon as it is read: its
 -- memory, its offset in the file and its count of bytes.
--- A piece is what one read gave, 'pieceSize' bytes at most, and the
+-- A piece is what one read gave, @pieceSize@ bytes at most, and the
 -- action sees the pieces in the order of the file.
 --
 -- For the unmasking of the files of a node: done on the whole file
 -- after the read, it reads and writes 128 MiB that have left the caches
--- of the processor, a pass over the memory as long as the read itself
--- on the owner's server (180 seconds of the scan of Bitcoin). On a piece
--- that was just read, it works in the cache.
+-- of the processor. On a piece that was just read, it works in the
+-- cache.
 readStartWith :: (Ptr Word8 -> Int -> Int -> IO ()) -> Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
 readStartWith action arena path wanted
   | wanted <= 0 = (,0) <$> allocate arena 0

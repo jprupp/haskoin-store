@@ -16,13 +16,12 @@
 -- The stores of a fleet change what they share in Redis with Lua scripts,
 -- because Redis runs a script alone, start to end, and so a script is one
 -- decision whatever the other stores do. But a script that fails half way
--- keeps what it wrote: Redis undoes nothing. The script of the shared
--- mempool is eight hundred lines that read and write in turn, so an error
--- in it after its first write, a field that is not there or a number that
--- Redis does not take, leaves the pool half changed, with its indexes out
--- of step. And the rules of the pool were written twice, in Lua to run and
--- in Haskell as a model, held together by tests that draw sequences at
--- random.
+-- keeps what it wrote: Redis undoes nothing. A script that reads and
+-- writes in turn, after its first write, hits a field that is not there or
+-- a number that Redis does not take, and leaves the state half changed,
+-- with its indexes out of step. And rules written in Lua to run and again
+-- in Haskell as a model are held together only by tests that draw
+-- sequences at random.
 --
 -- = What is done instead
 --
@@ -109,8 +108,6 @@ module Haskoin.Store.Fleet.Atomic
     hkeys,
     habove,
     smembers,
-    zcard,
-    zrangeByScore,
     exists,
 
     -- * What a decision wrote, seen by its questions
@@ -597,11 +594,6 @@ data Stop
 -- seconds, is as true later; that a lease has not run out yet is what a
 -- script that ran when the decision began would have found.
 --
--- It was read again each time Redis was asked, once. A move of the tip
--- that Redis was asked about for ten seconds then judged the leases by a
--- clock ten seconds after its store renewed its own, found no store
--- live, and was refused, turn after turn.
---
 -- A pass that reads it before it is known goes on as if it were 0, and
 -- does not count, as with a question that Redis was not asked: the clock
 -- is read before the next pass, with the questions of this one, and is
@@ -803,7 +795,7 @@ misplaced = "a key written to in two areas, or in one and in none: a key has one
 -- the end. Redis is the same after the writes that are left, in their
 -- order, as after all of them.
 --
--- A decision writes as the script before it did, one thing at a time: a
+-- A decision writes one thing at a time: a
 -- transaction that leaves the pool takes five counts off the summary of
 -- an address, and then the summary is deleted, since nothing is left of
 -- it. For a block that confirms thousands of transactions, most of what
@@ -872,20 +864,6 @@ smembers k =
   query (SMembers k) >>= \case
     Members v -> return v
     _ -> mismatch (SMembers k)
-
--- | @ZCARD@.
-zcard :: (Monad m) => Key -> Atomic m Integer
-zcard k =
-  query (ZCard k) >>= \case
-    Count v -> return v
-    _ -> mismatch (ZCard k)
-
--- | @ZRANGEBYSCORE@, with the scores.
-zrangeByScore :: (Monad m) => Key -> Maybe Int -> Atomic m [(ByteString, Score)]
-zrangeByScore k limit =
-  query (ZRangeByScore k limit) >>= \case
-    Ranked v -> return v
-    _ -> mismatch (ZRangeByScore k limit)
 
 -- | @EXISTS@.
 exists :: (Monad m) => Key -> Atomic m Bool
