@@ -223,7 +223,7 @@ failureSpec = describe "a failed block" $ do
       changeByte (copy </> "blk00000.dat") 33208
       withFolderOf [] $ \out -> do
         result <- scanInto out plain copy
-        fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (Refused (ScanError WrongRoot 575))))
+        fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (ScanError WrongRoot 575)))
   it "stops the build with block 121, whose undo record has a byte changed since the map was made" $
     withFolderOf regtestFiles $ \copy -> do
       (_, survey) <- surveyed copy
@@ -233,18 +233,18 @@ failureSpec = describe "a failed block" $ do
       folder <- openRegtest copy
       withFolderOf [] $ \out -> do
         result <- scanWithPlan plain (foldersIn out) folder (bestChain survey.tree survey.pairing) [] (\_ -> pure ())
-        fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (Refused (ScanError UndoChecksum 0))))
+        fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (ScanError UndoChecksum 0)))
   it "names the block, its file and the refusal in the message of a refused block" $
-    describeFailure (BlockFailed (failedBlock121 (Refused (ScanError WrongRoot 575))))
+    describeFailure (BlockFailed (failedBlock121 (ScanError WrongRoot 575)))
       `shouldBe` "Block 121 (31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac), at byte 33035 \
                  \of blk00000.dat, was refused: WrongRoot at byte 575 of the block."
   it "names the undo file in the message of a refused undo record" $
-    describeFailure (BlockFailed (failedBlock121 (Refused (ScanError UndoChecksum 0))))
+    describeFailure (BlockFailed (failedBlock121 (ScanError UndoChecksum 0)))
       `shouldBe` "The undo record of block 121 \
                  \(31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac), in rev00000.dat, was \
                  \refused: UndoChecksum at byte 0 of its undo data. The block is at byte 33035 of blk00000.dat."
   it "says that the node must be reindexed when undo data has no height" $
-    describeFailure (BlockFailed (failedBlock121 (Refused (ScanError UndoNoHeight 2))))
+    describeFailure (BlockFailed (failedBlock121 (ScanError UndoNoHeight 2)))
       `shouldBe` "Block 121 (31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac) spends an \
                  \output for which rev00000.dat gives no height: Bitcoin Core wrote this undo data before \
                  \version 0.15. The indexer needs the height of every spent output. Run the node once with \
@@ -400,5 +400,5 @@ shouldHold path expected = (inFixedOrder <$> (recordsOf path :: IO [a])) `should
 
 -- | Block 121 as a failed block: 575 bytes at offset 33,035 of
 -- blk00000.dat (files.json).
-failedBlock121 :: Failure -> FailedBlock
+failedBlock121 :: ScanError -> FailedBlock
 failedBlock121 = FailedBlock 121 "31eaea562cc5b03e88c3affcff3496e46ac2532e026ebe5e3fa1fcc4aa7db0ac" (Place 0 33035 575)

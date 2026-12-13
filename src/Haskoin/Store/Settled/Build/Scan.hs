@@ -78,7 +78,6 @@ module Haskoin.Store.Settled.Build.Scan
     -- * A build that stops
     ScanFailure (..),
     FailedBlock (..),
-    Failure (..),
     describeFailure,
 
   )
@@ -235,15 +234,8 @@ data FailedBlock = FailedBlock
     hash :: !BlockHash,
     -- | where the block is in the block files
     place :: !Place,
-    failure :: !Failure
+    failure :: !ScanError
   }
-  deriving (Eq, Show)
-
--- | Why the scan of a block is not right: the kernel refused the bytes.
--- The kernel compares the merkle root of the ids with the header itself
--- ('WrongRoot').
-data Failure
-  = Refused !ScanError
   deriving (Eq, Show)
 
 -- | Why step 2 stopped.
@@ -267,7 +259,7 @@ instance Exception ScanFailure
 describeFailure :: ScanFailure -> String
 describeFailure = \case
   BlockFailed failed -> case failed.failure of
-    Refused (ScanError UndoNoHeight _) ->
+    ScanError UndoNoHeight _ ->
       printf
         "Block %d (%s) spends an output for which %s gives no height: Bitcoin Core wrote this undo data \
         \before version 0.15. The indexer needs the height of every spent output. Run the node once with \
@@ -275,7 +267,7 @@ describeFailure = \case
         failed.height
         (blockHashToHex failed.hash)
         (fileName UndoFile failed.place.file)
-    Refused refused
+    refused
       | fromEnum refused.refusal >= fromEnum UndoOutsideBuffer
           && fromEnum refused.refusal <= fromEnum UndoAmountOverflow ->
           printf
@@ -569,7 +561,7 @@ accepted :: Run -> BlockJob -> Either ScanError BlockResult -> IO BlockResult
 accepted run job = either (\refused -> throwIO . BlockFailed =<< failedBlock refused) pure
   where
     failedBlock refused = case chainBlock run.chain job.height of
-      Just b -> pure (FailedBlock b.block.height b.block.hash b.block.place (Refused refused))
+      Just b -> pure (FailedBlock b.block.height b.block.hash b.block.place refused)
       -- Never: the jobs are those of the chain
       Nothing -> throwIO (FilesDiffer ("no block at height " <> show job.height))
 
