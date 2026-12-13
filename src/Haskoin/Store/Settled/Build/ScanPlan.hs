@@ -88,7 +88,6 @@ module Haskoin.Store.Settled.Build.ScanPlan
     reservedFiles,
     planMemory,
     bucketFiles,
-    margin,
 
     -- * The ranges of heights
     heightRanges,
