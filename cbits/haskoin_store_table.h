@@ -104,6 +104,25 @@ int haskoin_store_table_spread(
     uint32_t buckets, uint8_t *out, uint64_t *bucket_counts, char **error);
 
 /*
+ * The rows of the family "tx" from "count" transaction rows of the scan
+ * (struct haskoin_store_scan_tx_row, HASKOIN_STORE_TABLE_TX_RECORD bytes
+ * each), sorted by their bytes: the id, then the place of the
+ * transaction, the newest first.
+ *
+ *   key   0x02 . id                       33 bytes
+ *   value 0x01 . ~height . ~position       9 bytes
+ *
+ * Of records with the same id, the first is kept: the later transaction,
+ * which sorted first.
+ *
+ * Gives 0, and the rows written in "rows"; else 1 and "error".
+ */
+int haskoin_store_table_txs(
+    const char *path, const struct haskoin_store_table_options *options,
+    const uint8_t *records, size_t count,
+    size_t *rows, char **error);
+
+/*
  * The rows of the families "addr-tx" and "balance" from "count" address
  * records of the spread, sorted by their first 52 bytes: the compact
  * address, then the place of the funding transaction.
