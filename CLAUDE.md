@@ -12,8 +12,10 @@ applies to every session.
 - `haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools),
   not a file of this repository; it must be on the `PATH`. A change to the
   script is a change to jprupp/tools.
-- `stack build`, `stack test`, `stack haddock` and `stack bench` are the
-  release build. Do not mix them with `haskell-dev` in one session.
+- Between releases nothing of Stack runs: the gate is one `haskell-dev test`
+  pass plus `haskell-dev docs`. `stack build`, `stack test`, `stack haddock`
+  and `stack bench` are the release build; do not mix them with
+  `haskell-dev` in one session.
 - `haskell-dev` builds without optimisation: never time the store with it;
   benchmarks run with `stack bench`.
 - A property runs 10 cases. Put the edges (boundaries, each branch,
@@ -102,9 +104,10 @@ live in haskoin-core, another repository.
 
 ## How to write documentation here
 
-Explain purpose and spirit: for each module and significant type or
-function, what problem it solves, why it is designed so, the trade-offs and
-rejected alternatives. Write for speaking speed: start with the problem in
+Document the current design only: for each module and significant type or
+function, what problem it solves and why it is designed so. Give no history,
+measurement, date or rejected alternative; they go in the commit message.
+Write for speaking speed: start with the problem in
 everyday words, define each project word once and use it for one thing,
 short sentences, numbered lists for order, tables for comparisons. Say how
 a claim is known with the five words of `docs/README.md`. A new page goes in
