@@ -1,3 +1,8 @@
+-- |
+-- Module      : Haskoin.Store.CommonSpec
+--
+-- Tests of the streams of "Haskoin.Store.Common" that merge and join
+-- descending sequences, and of the scan of the balances of an xpub.
 module Haskoin.Store.CommonSpec (spec) where
 
 import Conduit (runConduit, runConduitPure, sinkList, takeC, yieldMany, (.|))

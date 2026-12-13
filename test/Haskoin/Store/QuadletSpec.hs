@@ -442,8 +442,9 @@ allNetworks =
 -- @containers\/pod\/common.sh@ with it, as the system install does. The
 -- argument is the state of the firewall, @active@ or @inactive@. The
 -- stand-in knows what @ufw_sync@ uses: @status@, @show added@, a rule with a
--- comment (an identical rule is skipped), @--force route delete RULE@ (ufw's syntax for a forwarding rule), which finds
--- the rule whatever its comment, and @--stub-state STATE@.
+-- comment (an identical rule is skipped), @--force route delete RULE@
+-- (ufw's syntax for a forwarding rule), which finds the rule whatever its
+-- comment, and @--stub-state STATE@.
 withUfw :: String -> ((String -> IO (ExitCode, String, String)) -> IO a) -> IO a
 withUfw state act = withSystemTempDirectory "ufw" $ \tmp -> do
   -- the bash of the PATH by its full path: a sandbox of Nix has no
@@ -475,7 +476,7 @@ withUfw state act = withSystemTempDirectory "ufw" $ \tmp -> do
   let run cmd =
         readCreateProcessWithExitCode
           ( (proc "bash" ["-c", ". containers/pod/common.sh; system=true; " <> cmd])
-              { env = Just (("PATH", tmp <> ":" <> maybe "" id (lookup "PATH" base)) : [kv | kv@(k, _) <- base, k /= "PATH"])
+              { env = Just (("PATH", tmp <> ":" <> fromMaybe "" (lookup "PATH" base)) : [kv | kv@(k, _) <- base, k /= "PATH"])
               }
           )
           ""

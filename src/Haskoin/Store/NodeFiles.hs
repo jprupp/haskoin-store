@@ -17,7 +17,7 @@
 -- The block files (@blk*.dat@) and undo files (@rev*.dat@) of a node of
 -- either chain: walk their records, read a block, and check and decode an
 -- undo record. The tests write records in the same form with
--- @Haskoin.Store.Integration.NodeFilesWriter@.
+-- @Haskoin.Store.Integration.NodeFilesWriter@ of the test library.
 --
 -- = Why
 --

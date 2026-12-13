@@ -8,10 +8,11 @@
 --
 -- A Redis server for the integration tests: Valkey, the Redis-compatible
 -- server, the program of the package's flake
--- ("Haskoin.Store.Integration.Image"), in a container of podman-test
--- ("Test.Podman").
+-- ("Haskoin.Store.Integration.Image"), as a plain process or in a container
+-- of podman-test ("Test.Podman"), as @Haskoin.Store.Services@ of the
+-- tests chooses.
 --
--- It listens on a Unix socket of its pod and on no port, so tests that run
+-- It listens on a Unix socket of its own and on no port, so tests that run
 -- at once each reach their own, and the store reaches it as @unix:PATH@
 -- ('Haskoin.Store.Startup.redisConnectInfo'), with the password of the
 -- server.

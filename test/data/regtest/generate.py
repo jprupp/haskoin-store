@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the regtest test data of haskoin-indexer with a real Bitcoin Core node.
+"""Make the regtest test data of haskoin-store with a real Bitcoin Core node.
 
 Two regtest nodes run in a temporary folder, with no connection to any peer:
 

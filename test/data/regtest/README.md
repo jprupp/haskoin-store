@@ -75,8 +75,9 @@ is not all zeros. `files.json` holds it as `xor_key`.
 
 The command takes `bitcoind` from the `PATH`, or from `--bitcoind FILE`. It
 needs Python 3 and nothing else, and takes a few seconds. It writes this
-folder again (`--out DIR` for another folder), then checks it. It stops both
-nodes when it ends, also on an error.
+folder again (`--out DIR` for another folder), then checks it. The two nodes
+run in a temporary folder, or in an empty folder that `--workdir DIR` names,
+which is kept. It stops both nodes when it ends, also on an error.
 
 The chain is the same at each run: the private keys, the clock of the nodes
 and the order of the blocks are fixed. So `chain.json` and `stale.json` do

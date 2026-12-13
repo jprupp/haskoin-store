@@ -22,7 +22,7 @@
 --
 -- The reader of the undo files ("Haskoin.Store.NodeFiles") reads coins in
 -- this form, and the writer of the tests
--- (@Haskoin.Store.Integration.NodeFilesWriter@) writes them. Each function
+-- (@Haskoin.Store.Integration.NodeFilesWriter@, in the test library) writes them. Each function
 -- here is a port of one function of the node, with its integer semantics:
 -- 'decompressAmount' wraps around in 64 bits as the C++ does, and only the
 -- caller decides whether the amount is in range.
@@ -65,14 +65,14 @@ module Haskoin.Store.NodeFiles.Compress
   )
 where
 
+import Crypto.Secp256k1 (exportPubKey, importPubKey)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Crypto.Secp256k1 (exportPubKey, importPubKey)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word64, Word8)
-import Haskoin.Transaction.Common (TxOut (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
+import Haskoin.Transaction.Common (TxOut (..))
 
 -- | What 'readDiskVarInt' found.
 data DiskVarIntResult

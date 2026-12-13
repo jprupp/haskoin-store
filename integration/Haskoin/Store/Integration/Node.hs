@@ -16,11 +16,12 @@
 -- test follows the node by its RPC, its ZeroMQ messages and its block
 -- files, as it follows a node in production.
 --
--- The node runs in a container of podman-test ("Test.Podman"), which
--- publishes its RPC port on a port of 127.0.0.1 that Podman picks: the tests
--- and the store call the RPC there, with the client of haskoin-core
--- ("Haskoin.Bitcoind.Rpc"). Neither node listens on a Unix socket itself for
--- its RPC. A loopback port can be reached by the other users of the machine,
+-- The node runs as a plain process, or in a container of podman-test
+-- ("Test.Podman"), which publishes its RPC port on a port of 127.0.0.1 that
+-- Podman picks; @Haskoin.Store.Services@ of the tests chooses which. The
+-- tests and the store call the RPC on that port, with the client of
+-- haskoin-core ("Haskoin.Bitcoind.Rpc"); the RPC of a node is TCP only. A
+-- loopback port can be reached by the other users of the machine,
 -- so every node is given a password of its own, made at random by the test
 -- ('Haskoin.Store.Integration.Secret.newPassword'), for the user of the tests and for the store alike. No
 -- node of the tests takes part in the peer-to-peer network ('quietNetwork').

@@ -136,7 +136,7 @@ withValkey go =
     chosen >>= \case
       B.Processes _ -> do
         path <- programPath "HASKOIN_TEST_VALKEY"
-        withProgram (valkeyProgram secret path) $ \r ->
+        withProgram (valkeyServer secret path) $ \r ->
           go
             Valkey
               { url = redisURLOf secret.password r,
@@ -181,8 +181,8 @@ data TestProgram = BitcoindProgram | BchnProgram | ValkeyProgram
 -- saved to disk and at most 128 MiB of data, and the password of its file
 -- of configuration, its first argument. It says that it is ready on its
 -- own output once it listens on the socket.
-valkeyProgram :: Secret -> FilePath -> Program
-valkeyProgram secret path =
+valkeyServer :: Secret -> FilePath -> Program
+valkeyServer secret path =
   (program "valkey" path (AskVersion ["--version"] ("v=" <> release ValkeyProgram)))
     { listen = ListenOnSocket "redis",
       arguments = \place ->

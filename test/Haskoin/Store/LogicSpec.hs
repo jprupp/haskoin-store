@@ -1,3 +1,9 @@
+-- |
+-- Module      : Haskoin.Store.LogicSpec
+--
+-- Tests of "Haskoin.Store.Logic": the import and the revert of blocks,
+-- the tokens of Bitcoin Cash and their holders, and the preparation of a
+-- block.
 module Haskoin.Store.LogicSpec (spec) where
 
 import Conduit (runConduit, runConduitPure, sinkList, yieldMany, (.|))
