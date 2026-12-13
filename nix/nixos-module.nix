@@ -51,15 +51,8 @@ let
   flake = if builtins.elem system systems then forSystem system else throw unsupported;
   pods = flake.mkPods cfg.package;
 
-  # The address and the public key of the binary cache, read from
-  # containers/pod/nix-cache: its lines "url ADDRESS" and "key KEY".
-  cache =
-    let
-      lines = lib.splitString "\n" (builtins.readFile nixCache);
-      matches = builtins.filter (m: m != null) (map (builtins.match "(url|key) +([^ ]+) *") lines);
-      fields = builtins.listToAttrs (map (m: lib.nameValuePair (lib.head m) (lib.last m)) matches);
-      field = name: fields.${name} or (throw "containers/pod/nix-cache has no line ${name}");
-    in { url = field "url"; key = field "key"; };
+  # The address and the public key of the binary cache (nix/cache.nix).
+  cache = import ./cache.nix { inherit lib nixCache; };
   table = (import ./settings.nix { inherit lib; formats = pkgs.formats; }).networks;
 
   # The units of one network, as the installer of the other systems writes

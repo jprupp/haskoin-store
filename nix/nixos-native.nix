@@ -41,21 +41,13 @@ let
   native = flake.native;
   table = flake.settings.networks;
 
-  # The address and the public key of the binary cache: the lines
-  # "url ADDRESS" and "key KEY" of containers/pod/nix-cache.
-  cache =
-    let
-      lines = lib.splitString "\n" (builtins.readFile nixCache);
-      matches = builtins.filter (m: m != null) (map (builtins.match "(url|key) +([^ ]+) *") lines);
-      fields = builtins.listToAttrs (map (m: lib.nameValuePair (lib.head m) (lib.last m)) matches);
-      field = name: fields.${name} or (throw "containers/pod/nix-cache has no line ${name}");
-    in { url = field "url"; key = field "key"; };
+  # The address and the public key of the binary cache (nix/cache.nix).
+  cache = import ./cache.nix { inherit lib nixCache; };
 
   # The units of one network that run here, as NixOS's options of
   # systemd.services: each section of nix/native.nix as it is.
   unitsOf = net: n:
     let
-      row = table.${net};
       all = native.units {
         inherit net;
         inherit (n) port socket;
