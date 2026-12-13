@@ -176,10 +176,6 @@ NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ haskoin-store --node-blocks /s
   [docs/architecture.md](docs/architecture.md#starting-up).
 - **The network** is the one that the node says it runs, unless `--net` names
   one: a node of another network is then an error.
-- **ZeroMQ:** the store asks the node where it publishes, and refuses a node
-  that publishes no topic that the store needs ([The node](#the-node)). A
-  Bitcoin Core that runs from an assumeutxo snapshot it has not checked yet
-  is refused too.
 - **The data** goes in a folder named after the network inside `--dir`: the
   database in `db`, the files of a bootstrap in `bootstrap`. Two stores on
   one network's folder are refused. The node's block files are read where
