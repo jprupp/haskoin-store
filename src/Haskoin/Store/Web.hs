@@ -1,7 +1,5 @@
-{-# LANGUAGE BlockArguments #-}
 {-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE RecordWildCards #-}
-{-# OPTIONS_GHC -Wno-deprecations #-}
 
 -- |
 -- Module      : Haskoin.Store.Web
@@ -81,8 +79,8 @@
 --   settings of the server (@WebState@), the state that its request
 --   answers from (@Pinned@) and the input of its endpoint, parsed by
 --   warpy-server, and returns the output of the endpoint in 'IO' (a long
---   one as a t'Stream' of pages, read as it is written). The @Pinned@ is made for each request in one
---   place (@withPinned@): the view of the database at the fleet tip, the
+--   one as a t'Stream' of pages, read as it is written). The @Pinned@ is
+--   made for each request in one place (@withPinned@): the view of the database at the fleet tip, the
 --   pool in Redis at the version that the request pins, and the balances
 --   of an xpub read once for the request ('fleetQuery'), so that
 --   everything a request reads is of one state
@@ -524,10 +522,10 @@ withWebApplication config serve = do
                   `finally` (millis >>= \left -> addTiming m.held (left - entered))
             _ -> admitted admission (const (respond fullW)) scopedW
         where
-          -- the handler, timed until its answer is sent, for an answer in
-          -- pieces, and counted among the streams of events for one
-          -- the body of a streamed answer ends before the handler returns,
-          -- and with it the view that the body reads ('untilBodyEnds')
+          -- the handler, timed until its answer is sent and, for the
+          -- events, counted among the open streams; the view that the
+          -- body of a streamed answer reads lasts until the body ends
+          -- ('untilBodyEnds')
           next ctx = gauged (timed (next0 ctx (untilBodyEnds respond)))
           timed act = case (metrics, meta.timing) of
             (Just m, Just df) -> do
@@ -1425,7 +1423,8 @@ withAction a r = r {W.action = a}
 --
 -- * __a read__ (@short@, @long@, @streamed@, @listed@): it answers from its
 --   t'Pinned', and is answered again from the start, from a new one, when
---   a read finds the tip moved (@computed@: a read that reads nothing, a sum of its input);
+--   a read finds the tip moved (@computed@: a read that reads nothing, a
+--   sum of its input);
 -- * __a write__ (@write@: @POST \/transactions@, @DELETE \/xpub@): it may
 --   read the view for its check, and does its effect once in the request
 --   (t'Once'), however many times the request is answered;

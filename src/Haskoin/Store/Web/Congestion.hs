@@ -55,10 +55,8 @@
 -- taken out too, which counts the wake as a little earlier than it was.
 -- Without the statistics of GHC both are the same.
 --
--- The latency of the requests themselves is not the signal, which rules out
--- controllers such as TCP Vegas, Netflix's Gradient2 or BBR, which compare
--- the latency of a request with the least seen. The long routes differ by a
--- factor of a thousand in cost, with the route and the parameters, so a
+-- The latency of the requests themselves is not the signal: the long
+-- routes differ greatly in cost with the route and the parameters, so a
 -- slower request says nothing about the server: it may just be a bigger
 -- one.
 --
@@ -104,18 +102,6 @@
 -- scheduling and not congestion. A much lower target would hold the limit
 -- at the floor, and a much higher one would let light requests wait too
 -- long (@bench\/Admission.hs@ measures it).
---
--- = Not done here
---
--- * The requests for one thing by its key (@Short@, a t'Haskoin.Store.Web.Cost')
---   are not limited, and are answered before
---   the long ones. The same control could hold them too, with a limit of
---   their own.
---
--- * Linux reports how long tasks waited for the disk (pressure stall
---   information, @\/proc\/pressure\/io@). It would tell a disk that is the
---   limit from one with room, which the scheduler's delay cannot see, and
---   could be a second signal.
 module Haskoin.Store.Web.Congestion
   ( -- * The controller
     Control (..),

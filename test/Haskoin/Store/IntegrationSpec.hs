@@ -1,5 +1,3 @@
-{-# LANGUAGE RecordWildCards #-}
-
 -- |
 -- Module      : Haskoin.Store.IntegrationSpec
 -- Copyright   : (c) Haskoin Developers
@@ -2506,34 +2504,34 @@ inflatedTokens env = do
 -- publishes nothing, and answers 500.
 askTest :: Env -> IO ()
 askTest env = withTestLogger $ \logger -> listening $ \(deaf, deafServer) -> do
-    let unanswered = env {plain = deafServer} :: Env
-        -- an RPC that does not answer: a port that nothing listens on
-        silent =
-          (webConfig logger env.store)
-            { nodeRpc = Just env.node.rpcConfig {endpoint = Bitcoind.TcpEndpoint "127.0.0.1" 1}
-            }
-    withAsync (runWebSocket silent deaf) $ \b -> do
-      link b
-      waitFor "the server whose node does not answer" $
-        (== 200) . fst <$> getJSON deafServer "/block/best?notx=true"
-      unsent env >>= published
-      -- a spend of a coin that a script locks: the node runs the script
-      unjudged env >>= published
-      misscripted env >>= refused scriptFails
-      -- a signature pushed in a longer form than it needs
-      legacy <- legacySpend env
-      refused scriptFails (withInputs legacy [withScript (longer i.script) i | i <- legacy.inputs])
-      -- without its node, nothing is published
-      lost <- unsent env
-      publishTx unanswered lost >>= \(code, _) -> code `shouldBe` 500
-      (txHashToHex (txHash lost) `elem`) <$> rawMempool env.node `shouldReturn` False
-      -- the store follows the chain
-      kept <- unsent env
-      published kept
-      void $ mine env 1
-      -- what the node has in a block is confirmed in its words, as for a
-      -- block that the fleet tip has not reached yet
-      sendNode logger env.node.rpcConfig kept `shouldReturn` Publish.InChain
+  let unanswered = env {plain = deafServer} :: Env
+      -- an RPC that does not answer: a port that nothing listens on
+      silent =
+        (webConfig logger env.store)
+          { nodeRpc = Just env.node.rpcConfig {endpoint = Bitcoind.TcpEndpoint "127.0.0.1" 1}
+          }
+  withAsync (runWebSocket silent deaf) $ \b -> do
+    link b
+    waitFor "the server whose node does not answer" $
+      (== 200) . fst <$> getJSON deafServer "/block/best?notx=true"
+    unsent env >>= published
+    -- a spend of a coin that a script locks: the node runs the script
+    unjudged env >>= published
+    misscripted env >>= refused scriptFails
+    -- a signature pushed in a longer form than it needs
+    legacy <- legacySpend env
+    refused scriptFails (withInputs legacy [withScript (longer i.script) i | i <- legacy.inputs])
+    -- without its node, nothing is published
+    lost <- unsent env
+    publishTx unanswered lost >>= \(code, _) -> code `shouldBe` 500
+    (txHashToHex (txHash lost) `elem`) <$> rawMempool env.node `shouldReturn` False
+    -- the store follows the chain
+    kept <- unsent env
+    published kept
+    void $ mine env 1
+    -- what the node has in a block is confirmed in its words, as for a
+    -- block that the fleet tip has not reached yet
+    sendNode logger env.node.rpcConfig kept `shouldReturn` Publish.InChain
   where
     published tx = do
       publishTx env tx >>= \(code, v) -> do
