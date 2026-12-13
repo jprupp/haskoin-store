@@ -973,6 +973,22 @@ and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
   `maxPendingTxs` (`Web.Health`); `socketMode` (`Web.Listen`). The unused
   first argument of `xPubSummary` (`Common`).
 
+- **More unused library code**: the key-area machinery of `Fleet.Atomic`
+  (`Area`, `area`, `areaPrefix`, `areaIndex`, `writeIn`, `replay`, the
+  `Wipe` constructor; `opKey` returns a `Key`; `Decided` lost its area
+  field), `Area`, `inArea` and `wipe` (`Fleet.Atomic.Keys`), the `areas` of
+  `Planned` (`Fleet.Atomic.Redis`) and `Under` (`Fleet.Atomic.Cells`, whose
+  `MapOp`, `at` and `mapAfter` lost the marks parameter); `ReadTimes`
+  (`Database.Writer`; `BlockTimes.reads` is now `unspentReads :: Double`);
+  `retrieveManyBytesCF` (`Database.Query`), `pageStart`
+  (`Database.Query.Pooled`), `maxOpenFiles` (`Database.Reader`), `poolTx`
+  (`Fleet.Member`), `margin` (`Settled.Build.ScanPlan`), `Failure` with its
+  constructor `Refused` (`Settled.Build.Scan`; `FailedBlock.failure` is a
+  `ScanError`); `raise` (`Web.State`, use `throwIO`); `ballotValue` and
+  `nextValue` are no longer re-exported by `Fleet.Redis` (they are in
+  `Fleet`). `withFleetEvents` (`Manager.Fleet`), `derivableOr400` and
+  `getRawBlock` lost an unused argument.
+
 ### Fixed
 
 - **A node that refuses the RPC password stops the start, naming the
