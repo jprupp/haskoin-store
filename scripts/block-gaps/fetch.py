@@ -17,12 +17,7 @@ last hash received. Newer versions of Bitcoin Core name the count in a query
 (/rest/headers/HASH.json?count=N) and warn that the path form is going away:
 this script tries the query form first and falls back on the path form.
 
-Not run against a real node: none was at hand when it was written. It was
-run against a stand-in HTTP server that answers the documented shape (the path
-form only, so the fall-back ran, with 4,500 headers in three calls), and its
-parsing was run on a sample of the documented answer. The first run on a real
-node should be watched: a header without a height, a time or a median time
-stops it with a message.
+A header without a height, a time or a median time stops it with a message.
 """
 import argparse
 import json

@@ -11,9 +11,9 @@
 # The store is the closure of the flake's build, unpacked into /nix/store
 # (FILES/haskoin-store-closure.tar.gz, and the path of the store in
 # FILES/haskoin-store-path): it runs on any Linux. With node, Bitcoin Core
-# is the project's release, checked against the SHA-256 that the README
-# pins, in /usr/bin as the guide has it; its settings are those of the
-# README's "The node", on regtest.
+# is the project's release, checked against the SHA-256 that
+# docs/installing.md pins, in /usr/bin as the guide has it; its settings are
+# those of its "On the host", on regtest.
 set -eu
 
 net=$1
@@ -39,7 +39,7 @@ if [ "$role" = node ]; then
   install -D -m 0644 "$files/bitcoin.tmpfiles" /usr/lib/tmpfiles.d/bitcoin.conf
   install -D -m 0644 "$files/bitcoin.service" /usr/lib/systemd/system/bitcoin.service
   systemd-tmpfiles --create bitcoin.conf
-  # the settings of the README's "The node", on regtest as the guide's blocks are made
+  # the settings of docs/installing.md, "On the host", on regtest as the guide's blocks are made
   install -d /etc/bitcoin
   cat > /etc/bitcoin/bitcoin.conf << 'EOF'
 datadir=/var/lib/bitcoin

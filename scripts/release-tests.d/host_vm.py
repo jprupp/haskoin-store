@@ -52,12 +52,12 @@ ADDRESS = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
 CWD = "~/.host-vm-cwd"
 
 
-def readme_blocks(readme, distro):
+def guide_blocks(page, distro):
     """The command blocks of the part of the host for this system, in their
     order: from the heading of the part to the next heading of its level."""
-    start = readme.index(SECTION)
-    end = readme.find("\n## ", start + len(SECTION))
-    part = readme[start:end if end >= 0 else len(readme)]
+    start = page.index(SECTION)
+    end = page.find("\n## ", start + len(SECTION))
+    part = page[start:end if end >= 0 else len(page)]
     blocks = [body for system, body in MARK.findall(part) if system in (distro, "both")]
     if not blocks:
         raise RuntimeError(f"docs/installing.md marks no block for {distro}")
@@ -89,7 +89,7 @@ class HostVm:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         self.run = cache / "runs" / f"host-vm-{distro}-{stamp}"
         self.vm = Machine(self.distro, cache, self.run, cpus, memory)
-        self.blocks = [on_regtest(b) for b in readme_blocks((repo / "docs/installing.md").read_text(), distro)]
+        self.blocks = [on_regtest(b) for b in guide_blocks((repo / "docs/installing.md").read_text(), distro)]
         self.checks = Checks(f"host-vm {distro}: {self.distro.name}", self.diagnostics)
 
     def main(self):
@@ -99,7 +99,7 @@ class HostVm:
             c.run("machine: image verified, disk, boot", self.machine)
             for n, block in enumerate(self.blocks, 1):
                 first = next(line for line in block.splitlines() if line.strip())
-                c.run(f"readme block {n}: {first[:60]}", self.type_block, block)
+                c.run(f"guide block {n}: {first[:60]}", self.type_block, block)
             c.run("services active", self.active)
             for net in NETWORKS:
                 c.run(f"{net}: 101 blocks, the store follows, /health ok", self.mine_and_follow, net, 101)

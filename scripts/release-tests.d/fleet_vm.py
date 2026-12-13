@@ -20,7 +20,7 @@ In order:
      `store` or `both`, in the order of the guide, each typed on its
      machine as one script with set -e; the secrets that the guide says
      to copy go from node to store, unseen, before each block of store.
-     Then store A on the node's machine, as the README has it.
+     Then store A on the node's machine, as docs/installing.md has it.
   4. 101 blocks: both stores healthy at the node's height, with the same
      best block, and a fleet of two (each sees the other's keeper).
   5. Blocks one at a time, the node's block files small (fastprune), so
@@ -32,7 +32,7 @@ In order:
      no other way to the node's files.
 
 The guide is for Bitcoin's main network; the test runs it on regtest, as
-host-vm does the README: `regtest=1` first in bitcoin.conf, `[regtest]`
+host-vm does docs/installing.md: `regtest=1` first in bitcoin.conf, `[regtest]`
 for `[main]`, `btcreg` for `btc` in paths and units, and the RPC's port
 18443 for 8332. It adds `fastprune=1` to the node's bitcoin.conf (block
 files of 64 KiB). Nothing else of a block is changed.

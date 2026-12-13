@@ -23,10 +23,6 @@ def node(command):
     return pods(f"podman exec haskoin-btcreg-node {CLI} {command}")
 
 
-def height():
-    return json.loads(machine.succeed(f"curl -sf {API}/block/best"))["height"]
-
-
 def healthy_at(h):
     machine.wait_until_succeeds(f"curl -sf -o /dev/null {API}/health", timeout=600)
     machine.wait_until_succeeds(f"curl -sf {API}/block/best | jq -e '.height == {h}'", timeout=300)

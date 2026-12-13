@@ -9,6 +9,7 @@ listed here, each test a sub-command that runs alone:
 
     scripts/release-tests list                 every test, what it proves, how long
     scripts/release-tests pins                 the pins of Nix and of Stack agree
+    scripts/release-tests mirror-model         the larger worlds of the mempool mirror's model checker
     scripts/release-tests host-vm ubuntu       the install on the host of docs/installing.md, in a VM
     scripts/release-tests suite-vm ubuntu      the whole suite with Stack, in a VM of the latest Fedora or Ubuntu
     scripts/release-tests pod-user fedora      the pod for one user, in a VM (scripts/pod-test)
@@ -100,8 +101,7 @@ from nix_services_vm import NixServicesVm  # noqa: E402
 class Test:
     name: str
     # run: a test of all; measure: a benchmark, run alone and read by a
-    # person; obsolete: not run, kept until its replacement; pending: its
-    # place, for a test still being written
+    # person; pending: its place, for a test still being written
     kind: str
     takes: str
     proves: str
@@ -512,7 +512,7 @@ def make_parser():
         q.add_argument("rest", nargs=argparse.REMAINDER)
         q.set_defaults(fn=fn)
     for t in TESTS:
-        if t.kind in ("obsolete", "pending"):
+        if t.kind == "pending":
             sub.add_parser(t.name, help=f"{t.kind}: not run").set_defaults(fn=cmd_not_run)
     return p
 

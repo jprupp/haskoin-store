@@ -21,8 +21,8 @@ What it proves, in order (README, "Running in a Podman pod"):
 
 The source is this checkout's HEAD, copied into the machine with git
 archive, then made a repository of its own with no commit: pod-test and the
-installer take the files that git tracks. What tester needs, the README
-says: sub-ids (useradd gave them; else the README's usermod), for its own
+installer take the files that git tracks. What tester needs, docs/installing.md
+says: sub-ids (useradd gave them; else its usermod), for its own
 rootless Podman, in which the installer builds the image even for the
 machine (pod-system), then loads it into root's; for one user, lingering
 too (sudo loginctl enable-linger, as on Fedora over ssh).

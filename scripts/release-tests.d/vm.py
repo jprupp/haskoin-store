@@ -6,7 +6,7 @@ by cloud-init, and QEMU with KVM to run it, reached by ssh on a port of
 
 The two users:
 
-  tester  an ordinary user with sudo, who types what the README says
+  tester  an ordinary user with sudo, who types what docs/installing.md says
   checker who checks, as root through sudo, without logging tester in: after
           a reboot, tester's services must be up with nobody of theirs
           logged in (not "admin": Ubuntu has a group of that name, and
@@ -16,7 +16,7 @@ Only the images are kept between runs, in CACHE/images. Everything else of a
 run (the disk, the key, the seed of cloud-init, the console's log) is in a
 folder of its own under CACHE/runs, deleted at the end unless kept.
 
-What is set beyond the cloud image, so that the README's commands run with
+What is set beyond the cloud image, so that the guide's commands run with
 no one at the keyboard, and nothing else:
 
   - the package managers answer yes by themselves (APT::Get::Assume-Yes,
@@ -28,16 +28,13 @@ no one at the keyboard, and nothing else:
 """
 
 import hashlib
-import os
 import shlex
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 from bases import name_of, read_table
 
