@@ -1,16 +1,10 @@
 dist
 dist-*
-cabal-dev
 *.o
 *.hi
-*.chi
-*.chs.h
 *.dyn_o
 *.dyn_hi
 .hpc
-.hsenv
-.cabal-sandbox/
-cabal.sandbox.config
 *.prof
 *.aux
 *.hp
@@ -20,16 +14,11 @@ cabal.sandbox.config
 .stack-work-docs/
 cabal.project.local
 cabal.project.local~
-.HTF/
 .ghc.environment.*
-TAGS
-.idea/
-*.iml
 
-# The work folder of scripts/coverage.sh
+# The work folders of scripts/coverage.sh and of the release build
 .stack-work-cov/
 .stack-work-release/
-.stack-work-bench/
 # the bytecode that Python writes beside tools/hsq
 __pycache__/
 
