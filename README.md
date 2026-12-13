@@ -350,7 +350,7 @@ Limits, compression, long answers, HTTPS, Unix sockets and CashTokens are in
 | Xpubs | `/xpub/:xpub`, `/xpub/:xpub/{transactions,transactions/full,balances,unspent}`, `DELETE /xpub/:xpub` (drop from cache); `derive=legacy\|compat\|segwit\|taproot` picks the address type (`normal`, the old name of `legacy`, still works) |
 | Tokens | `/address/:addr/tokens`, `/token/:category/{holders,unspent,transactions}`; outputs, inputs and UTXO have a `token` field on Bitcoin Cash (`docs/cashtokens.md`) |
 | Store | `/health` (503 when unhealthy), `/dbstats` |
-| Events | `/events`, as JSON lines over HTTP or as a WebSocket; `after=` resumes, and a WebSocket client can filter by address, xpub or Bloom filter |
+| Events | `/events`, as JSON lines over HTTP or as a WebSocket; `after=` resumes, and a client can watch addresses or an xpub, or filter by a Bloom filter, which needs `functions`, `tweak` and `flags` too (refused with 400 otherwise) |
 | Blockchain.info | `/blockchain/multiaddr`, `/blockchain/balance`, `/blockchain/rawaddr/:addr` (also at its aliases `/blockchain/address/:addr` and `/blockchain/xpub/:addr`, the paths of Blockchain.info's older JSON API), `/blockchain/unspent`, `/blockchain/rawtx/:txid`, `/blockchain/rawblock/:hash`, `/blockchain/block-height/:height`, `/blockchain/blocks/:milliseconds`, `/blockchain/latestblock`, `/blockchain/unconfirmed-transactions`, `/blockchain/export-history`, `/blockchain/q/…` |
 
 Turn off the Blockchain.info endpoints with `--no-blockchain-info`. They

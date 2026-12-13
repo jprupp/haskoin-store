@@ -1,7 +1,7 @@
 # The files of a node: details
 
-Moved from CLAUDE.md. Read it when you touch `Haskoin.Store.NodeFiles`, the watch, or tests of the node's files.
-
+Read this when you touch `Haskoin.Store.NodeFiles`, the watch, or tests of the node's
+files.
 
 - `Haskoin.Store.NodeFiles` and its modules read the block and undo files
   of both nodes and map a node's chain from them. They check no rule of
@@ -34,8 +34,8 @@ Moved from CLAUDE.md. Read it when you touch `Haskoin.Store.NodeFiles`, the watc
   `madeSpends` (`WatchSpec`); for real blocks `folderSpends`, and
   `writeSiblings` of `Integration.Spends` for siblings of one parent.
 - Haddock: `t'Coin'`, for a type and its constructor of one name in the
-  module, was still reported ambiguous by `haskell-dev docs`; `@Coin@`
-  passed. A type synonym of another module links as `'Spends'`, imported.
+  module, is reported ambiguous by `haskell-dev docs`; write `@Coin@`.
+  A type synonym of another module links as `'Spends'`, imported.
   `(t'TxKey')` right after a parenthesis renders as a "t" and a link to
   the constructor ("a namespace letter shows"): put a word before `t'`.
 - A test of the cost of the check of a bootstrapped chain:
@@ -43,8 +43,7 @@ Moved from CLAUDE.md. Read it when you touch `Haskoin.Store.NodeFiles`, the watc
   of a block file (a block of a coinbase alone: 179 bytes) and the blocks
   (`heavyBlocks`: 3,000 inputs a block). Match it without slashes.
 - A probe that times a list of lazy results with `evaluate . length`
-  times the spine only: time the whole path that uses them (`storeSpends`
-  looked 3 times cheaper alone than inside `locate`).
+  times the spine only: time the whole path that uses them.
 - `showingLog` of `SharedNodeSpec` prints the log without `Best block`
   lines, then the last 10 lines of all: the end shows twice, which is not
   a walk done twice.
@@ -60,8 +59,7 @@ Moved from CLAUDE.md. Read it when you touch `Haskoin.Store.NodeFiles`, the watc
   undo records of the same bytes, and the watch may give either: compare
   undo records by their bytes (`undoBytesAt` of `WatchSpec`), not places.
 - The memory of the watch on a chain of real size: a regtest node mines
-  300,000 empty blocks into one file; unload its wallet first (with it,
-  33 blocks a second), and `setmocktime` 10,000 s later every 5,000
+  300,000 empty blocks into one file; unload its wallet first, and `setmocktime` 10,000 s later every 5,000
   blocks, or it refuses `time-too-new`. Read the live heap from `+RTS -hT` (each census
   is a major collection) or `-S`, never `gcdetails_live_bytes` of a minor
   collection, which counts the old generation's garbage.

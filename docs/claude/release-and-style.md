@@ -1,6 +1,7 @@
 # Releases, migrations and documentation rules: details
 
-Moved from CLAUDE.md. Read it before a release, a change of the database layout, or when you write documentation, long lines or scripts.
+Read this before a release, a change of the database layout, or when you write
+documentation, long lines or scripts.
 
 ## The nodes at a release
 
@@ -11,12 +12,11 @@ Moved from CLAUDE.md. Read it before a release, a change of the database layout,
   from the projects' own sites (`bitcoincore.org`, `bitcoincashnode.org`
   with its GitLab and its `announcements` repository). No release
   candidate, no test build.
-- If one is newer than its pin in the flake, pin it there, and publish
-  its test image, as `docs/containers.md` says ("Upgrading the pinned
-  node"), and move every other place that names the version with it
-  (README, docs, the helpers of the tests, `docs/installing.md` with the
-  SHA-256 of the archive it downloads, `scripts/release-tests.d/fleet-package.sh`,
-  CHANGELOG).
+- If one is newer than its pin, move it as `docs/containers.md` says
+  ("Upgrading the pinned node"), and move every other place that names the
+  version with it (README, docs, the helpers of the tests,
+  `docs/installing.md` with the SHA-256 of the archive it downloads,
+  `scripts/release-tests.d/fleet-package.sh`, CHANGELOG).
 - Run the whole suite against the new nodes before the release.
 
 ## Database migrations
@@ -70,12 +70,11 @@ significant type or function, say what problem it solves and why it is
 designed the way it is, including the trade-offs. Give no history,
 measurement, date or rejected alternative: they go in the commit message. A
 reader should come away knowing when to use it and when not to. Keep to the
-structure the README already has, and put new
-material in the section where a reader would look for it.
+structure the README already has, and put new material in the section where
+a reader would look for it.
 
-Write it so that it can be read at speaking speed by someone who has not
-read the code. The documents of `docs/` were once accurate and hard to
-follow, for their author too. The rules:
+Write it so that someone who has not read the code can read it at speaking
+speed. The rules:
 
 - Start with the problem, in everyday words, before any name of the code.
   A page of `docs/` opens with "In short" and "Words used here".
@@ -86,8 +85,8 @@ follow, for their author too. The rules:
   order is a numbered list, and a comparison a small table.
 - Say what is and why. How it was found, and what was tried before,
   belongs in the commit, unless it is the reason.
-- Say how a claim is known with the five words of `docs/README.md`: by
-  construction, proved, checked, sampled, tested.
+- Say how a claim is known with the four words of `docs/README.md`: by
+  construction, checked, sampled, tested.
 - A new page is added to the table of `docs/README.md`.
 
 ## Line length

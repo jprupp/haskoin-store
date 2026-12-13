@@ -78,7 +78,7 @@ from earlier Store 3 databases; none from Store 2 or older layouts, ever
 - Document the current design only: what problem each piece solves and why
   it is designed so. No history, measurement, date or rejected alternative;
   they go in the commit message. Write for speaking speed, with the rules
-  and the five words of `docs/README.md`. A new page goes in its table.
+  and the four words of `docs/README.md`. A new page goes in its table.
 - Every line of code and of configuration is shorter than 120 columns (forms
   and exceptions: `docs/claude/release-and-style.md`).
 - Multi-line scripts go in their own files, not in a workflow's `run:`

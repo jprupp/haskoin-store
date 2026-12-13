@@ -178,9 +178,8 @@ filter in memory while it is open.
   files, the node's, and 4 for each processor and 64 more for its other work refuses to
   start, and says the limit and what it needs.
 - **Indexes and filters stay in memory**, with their open files and
-  outside the block cache, so that data blocks cannot push them out: when
-  they were in the cache and a busy store evicted them, nearly every
-  lookup read megabytes back. They come to about 0.9% of the database
+  outside the block cache, so that data blocks cannot push them out and
+  every lookup reads them back. They come to about 0.9% of the database
   (`/dbstats`, `total.table-reader-bytes`). Keep all files open
   (above) so that they are read once, when the store starts, which takes
   longer on a large database. The block cache (`--block-cache-mb`) holds

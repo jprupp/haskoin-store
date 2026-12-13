@@ -91,7 +91,7 @@ rough time left at that rate in blocks.
 
 - The figures are read from the "Best block" lines in the journal of the
   store's systemd unit: a user unit first, then a system one. The unit is
-  `haskoin-store-NET` unless the configuration names another. It does not
+  `haskoin-NET-store` unless the configuration names another. It does not
   matter whether `hsq` reaches the store by its socket or by a URL.
 - A store on another machine has no lines here, and the line is left out.
   But a URL to a remote store, with a store of the same unit syncing

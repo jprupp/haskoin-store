@@ -1,6 +1,6 @@
 # Build and test: details
 
-Moved from CLAUDE.md. Read it when you build, run or write tests.
+Read this when you build, run or write tests.
 
 - Build: `haskell-dev build`
 - All tests: `haskell-dev test`
@@ -26,8 +26,7 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   the volume finds. Put the edges (boundaries, each branch, overflow, the
   orders of a few events) in an enumeration or an example beside the
   property, as `everyThree` of `MergeSpec` and `smallReorgs` of
-  `Fleet.RedisSpec` do: breaks of the code at a boundary passed the old
-  random counts of `CongestionSpec` and `ScanRecordsSpec`.
+  `Fleet.RedisSpec` do.
 - A test that waits for something waits for its sign: a message of
   ZeroMQ, an RPC of the node that blocks, an STM variable, the rests of
   the mirrors (`lookUntil` of `MempoolSpec`), a pong of a WebSocket, a
@@ -37,8 +36,7 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   or that something does not happen within a time.
   `Haskoin.Store.IntegrationSpec` has its environments as groups at the
   top of the module, each chain in two, so that each runs in its own
-  process; keep a new environment at the top too. Eight processes at once
-  use about 1.2 GB more than one, with the containers.
+  process; keep a new environment at the top too.
 - To know that a store's pool will not change while its node stays as it
   is, read `runnerRest` of `Mirror.Run` (`converges` and `atRest` of
   `MempoolSpec`), never a timer: it cannot see a message still inside the
@@ -63,16 +61,16 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   docs/containers.md.
 - The NixOS module (`nix/nixos-module.nix`) renders the same units with
   `install --units --system` in a Nix build: a new file that `install` reads
-  must join `podFiles` in `flake.nix`, or the module's build fails. Prove it
+  must join `podFiles` in `flake.nix`, or the module's build fails. Check it
   with `scripts/release-tests nixos-pod`.
 - The services without a pod (`nix/native.nix`: the units of the NixOS
   module `nix/nixos-native.nix`, `nixosModules.default`, and of the
-  package `haskoin-services` that `nix/services` installs elsewhere): prove
+  package `haskoin-services` that `nix/services` installs elsewhere): check
   them with `scripts/release-tests nixos-native`.
 - A change of the pod packages (`packaging/pod/`), `install --image` or
   `containers/pod/setup`: `scripts/release-tests pod-package-prepare DIR all`
-  first (15 minutes after a change to the README, which is in the image),
-  then `pod-package-vm DISTRO --prepared DIR` (5 to 15 minutes each).
+  first (the README is in the image),
+  then `pod-package-vm DISTRO --prepared DIR`.
   The Podman events of the system user are in the machine's journal
   (`SYSLOG_IDENTIFIER=podman`), not the user's; with lingering off its
   Podman answers nothing, so `pod-probe.sh` reads its storage's files.
@@ -92,11 +90,11 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
 - A new test against a real node runs on Bitcoin Core, and on both nodes
   only for a row of "What differs by node" in docs/coverage.md, which names
   the test that keeps each difference: add the row with a new difference.
-  Each environment of `IntegrationSpec` costs a pod start (10 s).
+  Each environment of `IntegrationSpec` costs a pod start.
 - A node that a test starts never listens for peers nor maps a port:
   Bitcoin Core asks the router to open its peer port (NAT-PMP, PCP) when it
-  listens, and the owner's router did, at every run. Its options are
-  `quietNetwork` of `Integration.Node`, for every node and `bitcoin.conf`.
+  listens. Its options are `quietNetwork` of `Integration.Node`, for every node
+  and `bitcoin.conf`.
 - The nodes of the tests run with `-checkmempool=0 -checkblockindex=0`
   (`nodeContainerAt`). A node of a test started without them, on
   regtest, checks its whole mempool after each transaction: Bitcoin
@@ -116,7 +114,7 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   the node's mempool must count what left and came back while an answer
   was on its way (`leftN`): `normal` sees only the states between steps.
   The property pins 300 cases, so `--qc-max-success` does nothing: run
-  the release `spec` over many `--seed`s (2,000 seeds take 14 minutes).
+  the release `spec` over many `--seed`s.
 - `fetchConnections`: keep it at 4. Eight take a little more, but not
   enough to leave room for another call of the store at the same moment.
 - A new call of the node's RPC: make it a typed method (core's, or one of
@@ -142,14 +140,12 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   the node and the store say of their sync and the last 400 lines of the
   log of the store, whatever `HASKOIN_TEST_LOG` says (`syncDiagnostics`).
   Read them before running such a failure again.
-- In one run of four, a test failed with `InsecureConnectionDenied`, an
-  exception of the HTTP client, and passed when run again with the same
-  seed. Its cause is not known. Run it again before taking such a failure
-  for a fault of the change.
+- A failure with `InsecureConnectionDenied`, an exception of the HTTP
+  client, has passed again with the same seed; its cause is not known. Run
+  the test again before taking such a failure for a fault of the change.
 - A change to a header of `cbits/` alone recompiles no `.c` that
-  includes it: a build kept a `haskoin_store_mark.c` of the old record
-  size, and its bootstrap failed with funding records that name no
-  transaction. Touch each `.c` that includes the header.
+  includes it, and a stale object fails the bootstrap with funding records
+  that name no transaction. Touch each `.c` that includes the header.
 - A change to the size of a record of the scan changes literal figures
   in `ScanPlanSpec`, `PlanSpec`, `ScanFilesSpec`,
   `ScanRecordsSpec` and the static
@@ -162,7 +158,7 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   `revertedProperty` of `LogicSpec` writes with `Integration.BlockWriter`;
   a reader with `blockFiles = Nothing` fails every revert (`BlockNotInFiles`).
 - A read-only open of RocksDB given only some column families deletes the
-  table files of the others when it closes (seen with 11.1, data lost):
+  table files of the others when it closes (RocksDB 11.1):
   open every family that RocksDB lists, as `storedVersion` does.
 - A node that forgets its newest blocks: `crash` of `SharedNodeSpec` (kill,
   start, load the wallet) after `gettxoutsetinfo none`, which flushes.

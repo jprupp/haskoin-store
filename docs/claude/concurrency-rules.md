@@ -1,6 +1,7 @@
 # Concurrency rules: details
 
-Moved from CLAUDE.md. Read it when you change a protocol that runs at once, the shared mempool or the cache of xpubs. `docs/concurrency.md` is the main text.
+Read this when you change a protocol that runs at once, the shared mempool or the
+cache of xpubs. `docs/concurrency.md` is the main text.
 
 Every protocol that runs at once, in a store or across a fleet, is a pure
 machine, a decision of `Haskoin.Store.Fleet.Atomic` or a Lua script that

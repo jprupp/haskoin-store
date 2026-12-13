@@ -130,13 +130,12 @@ A page lists the words of its own subject. These are the ones they share.
 
 ## How sure we are
 
-The pages use five words for how a claim is known, from strongest to
+The pages use four words for how a claim is known, from strongest to
 weakest. They are never mixed up.
 
 | Word | What was done |
 | --- | --- |
 | **by construction** | The code cannot be written any other way: the types, or the one function that everything goes through, leave no other possibility. |
-| **proved** | A tool checked it for every possible state and input. Nothing in the store is proved this way: what such a tool could prove is held by a type (by construction) or sampled by a property. |
 | **checked** | A program went through every possible order of events in a small example. |
 | **sampled** | Random cases were tried: ten at each run of the tests, unless the page says how many. The edges that so few would miss (empty, the largest, one past a limit, every order of a few events) are tried beside them, one by one: those are tested or checked. |
 | **tested** | Particular cases were tried, often against a real node or a real Redis. |
