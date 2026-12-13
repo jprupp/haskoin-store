@@ -9,7 +9,7 @@ Description=haskoin-store on @TITLE@: Valkey
 [Container]
 ContainerName=@NAME@-valkey
 Image=@IMAGE@
-# The installer built the image: never look for it on a registry.
+# The image is tagged locally by the installer (built or pulled): never look for it on a registry.
 Pull=never
 Pod=@NAME@.pod
 ReadOnly=true

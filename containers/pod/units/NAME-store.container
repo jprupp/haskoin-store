@@ -16,7 +16,7 @@ After=@NAME@-valkey.service
 [Container]
 ContainerName=@NAME@-store
 Image=@IMAGE@
-# The installer built the image: never look for it on a registry.
+# The image is tagged locally by the installer (built or pulled): never look for it on a registry.
 Pull=never
 Pod=@NAME@.pod
 Volume=@NAME@-node.volume:/home/haskoin/.bitcoin:ro
