@@ -1,0 +1,242 @@
+# The API
+
+## In short
+
+Every store serves an HTTP API with JSON answers, and describes it itself:
+open `/` on a running store for a reference page that can try requests. This
+page holds what the reference does not: how a store answers on the wire
+(compression, long answers, HTTPS), how to put it on a Unix socket, and the
+tokens of Bitcoin Cash. The list of endpoints is in the
+[README](../README.md#endpoints-at-a-glance).
+
+## Words used here
+
+The shared words, such as store, are in [README.md](README.md).
+
+| Word | What it means here |
+| --- | --- |
+| **xpub** | An extended public key: a wallet's key, from which a store derives its addresses. |
+| **Blockchain.info endpoints** | The `/blockchain/` endpoints, which keep the API of Blockchain.info field for field. |
+| **category** | One kind of token of Bitcoin Cash ([cashtokens.md](cashtokens.md)). |
+
+## The reference
+
+Full reference: served by every server about itself (below), generated
+from the endpoint values of haskoin-core that the server's routes and the
+Haskell client are made of. It explains the conventions of the API
+(amounts, ordering, paging, formats, errors, unconfirmed transactions and
+reorganisations) and the reasons for them, as well as every endpoint.
+
+```sh
+curl localhost:3000/address/bc1q…/balance
+curl localhost:3000/xpub/xpub6C…/balances
+curl localhost:3000/transaction/<txid>
+curl -N localhost:3000/events              # stream of new blocks and txs
+```
+
+- The root of the server, `/`, is the reference of its API as a page that
+  can try requests, and `/swagger.yaml` the OpenAPI file behind it, as
+  YAML; `/openapi.json` is the same file as JSON. The file names one
+  server, `./`, so requests tried from the page go to the server that
+  served it, also behind a proxy that mounts it under a path such as
+  `/btc/`. The reference always matches the version that is running, and
+  the limits that it was started with. Its examples are values of the
+  network served (the genesis block, height 0, its transaction, an address
+  and an extended key written for the network), so that "Try it out" and
+  "Execute", with nothing typed, succeed; a required parameter that no
+  value serves on every network, such as a token category, is left blank
+  for the reader to fill.
+- Answers are JSON, without spaces. Pipe them through `jq` to read them
+  indented.
+- Lists are paged with `limit` and `offset`, newest first. `height` begins
+  a page at a transaction hash, a block hash, a block height or a Unix time
+  instead.
+- What one request can make the server do is bounded. A `limit` above
+  200,000 (5,000 for full transactions) is cut down to it, and so is
+  `limit=0`, on `/mempool` too: the pool has no `height` to page from, so
+  paging reaches its first 250,000 transactions, a page of 200,000 past
+  the largest `offset`, 50,000. An `offset` above 50,000 is refused with
+  400. So is a request that names more than 5,000 items in
+  one list: `addresses`, `txids`, `blocks`, `heights`, and the wallet of a
+  Blockchain.info request (`active`, `activeP2SH` and `activeBech32`
+  counted together, and `onlyShow`), repeats included; and
+  `/blockchain/export-history` for a range of more transactions than
+  that, as its answer holds them all. A list is refused whole, never cut:
+  an answer about some of the items named would be wrong without saying
+  so. The refusal says which list and the cap:
+  `{"error":"user-error","message":"addresses exceeded: 5001 > 5000"}`.
+- Parameters are checked: a parameter that an endpoint does not accept, or
+  a value it cannot read, gives 400 with a message that names it, instead of
+  being ignored. The Blockchain.info endpoints accept `format=json`, which
+  clients written for them often send.
+- Errors come back as JSON with an HTTP status: 400 for bad input, 404 for
+  unknown things, 405 with `Allow` for a method that the path does not
+  take, 409 when a short transaction number is ambiguous, 413 for requests
+  that ask for too much.
+
+## HTTP and HTTPS
+
+- **`HEAD` and `OPTIONS`** are answered, the second with what a browser
+  may send from another site.
+- **Answers are compressed** with zstd for a client that accepts it
+  (`curl --compressed` does, and Chrome and Firefox over HTTPS), else with
+  gzip for one that accepts that, by warpy-server's `Warpy.Compression`.
+  zstd makes most answers smaller than gzip, for less of its CPU time.
+  Long answers are compressed as they are sent, piece by piece. Left as
+  they are: the stream of events,
+  which stays open for hours and would hold a compressor for each client;
+  answers under 860 bytes; and answers to a client that accepts
+  neither coding. Every answer of JSON has `Vary: Accept-Encoding`.
+- **Long answers are sent while they are read.** The endpoints that answer
+  with all the transactions that the database lists somewhere read them a
+  hundred at a time and send each hundred while they read the next: the
+  full transactions of addresses and of an xpub (`.../transactions/full`),
+  the transactions of a block (`/transactions/block/:block` and its `/raw`),
+  the raw blocks (`/block/.../raw`), and the blocks of the Blockchain.info
+  API. The first byte leaves sooner and the server holds a few pages, not
+  the whole answer; a raw block is read in slices of 256 KiB. Two answers
+  still hold whole items: the raw blocks at a height
+  (`/block/height/:height/raw`) and lists that the client names, such as
+  `/transactions?txids=`, which are read whole first because what is asked
+  for may not be there. These answers have no `Content-Length`. What can
+  refuse a request is checked before the first byte; a failure after it
+  ends the answer before it is complete.
+- **Long lists go in a body.** The endpoints that take a list of
+  addresses, blocks, heights or transactions also take it under `POST`,
+  as a form (`application/x-www-form-urlencoded`), so that it does not
+  have to fit in a URL. `/transactions` does not: `POST` there publishes
+  a transaction.
+- **A transaction to publish has a largest size**: the body of
+  `POST /transactions` may be as long as the longest transaction of the
+  network in hexadecimal, 8 MB with SegWit and 2 MB on Bitcoin Cash. More
+  is answered 413 without being read whole.
+- **A 503 or a 429 says when to try again**, in `Retry-After`.
+- **HTTPS is optional and off by default.** With `--tls-cert` and
+  `--tls-key` the server speaks HTTPS on its port, and nothing else. A
+  public service usually has a proxy in front that holds the certificate;
+  this is for a server by itself. The files are read at start, so a
+  renewed certificate takes a restart.
+
+## Unix sockets
+
+A store with its proxy on the same machine needs no TCP port. On a Unix
+socket, who may connect is set by the file's owner and mode, and nothing
+on the network can reach the store by mistake. There are two ways to get
+one:
+
+- **`--socket PATH`**: the store makes the socket, with the mode `0660`
+  (owner and group: `socketMode`), and removes it when
+  it stops. A socket left by a store that did not stop cleanly is removed
+  at start if nothing answers on it; a store already listening there, or a
+  file that is not a socket, stops the new one instead. The path may be at
+  most 107 bytes long.
+- **Socket activation by systemd**: a `.socket` unit makes the socket and
+  owns its path and permissions, and the store takes it from systemd
+  (`LISTEN_FDS`). Clients that connect while the store restarts wait
+  instead of failing. A socket from systemd wins over `--socket`, which
+  wins over `--host` and `--port`, so adding the unit needs no change to
+  the store's options. For a user service:
+
+  ```ini
+  # ~/.config/systemd/user/haskoin-store-bch.socket
+  [Socket]
+  ListenStream=%t/haskoin-store/bch.sock
+  SocketMode=0660
+
+  [Install]
+  WantedBy=sockets.target
+  ```
+
+  A `.socket` unit starts the `.service` of the same name.
+
+Test it with `curl --unix-socket /run/user/1000/haskoin-store/bch.sock
+http://localhost/health`. nginx reaches it with
+`server unix:/run/user/1000/haskoin-store/bch.sock;` in an `upstream`. A
+client on a Unix socket has no address, so the access log shows `unix` for
+it unless the proxy sends `X-Forwarded-For`. Nothing else in the store
+looks at the client's address, and WebSocket events work the same.
+
+## CashTokens
+
+Since May 2023 an output on Bitcoin Cash can hold tokens (CashTokens): a
+fungible amount of one category, a non-fungible token, or both. The store
+reads them from every output, keeps a token balance for each address and
+category, and indexes each category. On Bitcoin there are no tokens: the
+token endpoints answer with empty lists, and the JSON has no `token` field.
+
+The token balances of an address, one per category:
+
+```sh
+curl http://localhost:3000/address/bitcoincash:qz.../tokens
+```
+
+```json
+[
+  {
+    "address": "bitcoincash:qz...",
+    "category": "084c...93ae",
+    "confirmed": "1000",
+    "unconfirmed": "0",
+    "nfts": 0,
+    "utxo": 1,
+    "txs": 2,
+    "received": "2000"
+  }
+]
+```
+
+- **Amounts are strings**, since a category can have up to 2^63 − 1 tokens,
+  more than a JSON number holds exactly in many languages.
+- **They count the mempool**, as the balance of an address does: `confirmed`
+  is what blocks hold and the mempool does not spend, and `unconfirmed` what
+  the mempool adds. Their sum is what the address holds now.
+- **`nfts`** is the number of non-fungible tokens, **`utxo`** the number of
+  unspent outputs that hold the category, **`txs`** the number of
+  transactions that moved it to or from the address, and **`received`**
+  every fungible token that the address ever received, spent ones included,
+  counted again each time they come back. It stops at 2^64 − 1, from then on
+  meaning "at least this much" ([cashtokens.md](cashtokens.md#the-amount-received)).
+
+The category is the id of the transaction whose output 0 the first
+transaction of the tokens spent. Its endpoints:
+
+```sh
+curl 'http://localhost:3000/token/084c...93ae/holders?limit=10&offset=0'
+curl 'http://localhost:3000/token/084c...93ae/unspent?limit=10'
+curl 'http://localhost:3000/token/084c...93ae/transactions?limit=10'
+```
+
+- **`/holders`**: a token balance for each address that holds some of the
+  category now, so tokens in the mempool count and tokens that the mempool
+  spends do not. An address that gave away or burned all it held is not
+  listed; its balance stays at `/address/:addr/tokens`. In the order of the
+  addresses' bytes, a page at a time with `limit` and `offset`, which count
+  holders. A page reads at most 250,000 balances, and one that needs more is
+  refused with a 400 ([cashtokens.md](cashtokens.md#who-is-a-holder)).
+- **`/unspent`**: the unspent outputs that hold it, newest first: those of
+  the mempool, then those of blocks that the mempool does not spend. Pages
+  as an address's unspent outputs, with `limit`, `offset` and `height`.
+- **`/transactions`**: the transactions that created, moved or burned it,
+  newest first, those of the mempool first, paged the same way.
+
+Every output, input (the output it spends) and unspent output has a `token`
+field on Bitcoin Cash: `null` without tokens, and otherwise the tokens as the
+CashTokens test vectors and Bitcoin Cash Node's RPC write them:
+
+```json
+"token": {
+  "category": "084c...93ae",
+  "amount": "1000",
+  "nft": {"capability": "minting", "commitment": "01"}
+}
+```
+
+`nft` is there only for an output that holds a non-fungible token. The
+tokens are written at the front of an output's script, so its `pkscript`
+has them too. The Haskell client of
+[haskoin-core](https://github.com/jprupp/haskoin-core) has a
+request for each endpoint (`GetAddrTokens`, `GetTokenHolders`,
+`GetTokenUnspent` and `GetTokenTxs`), and `scriptTokens` reads the tokens of
+a script. The API reference describes every field, with an example of
+each answer.
+
