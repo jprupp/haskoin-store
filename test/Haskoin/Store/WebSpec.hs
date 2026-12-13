@@ -175,7 +175,7 @@ well =
 -- | The blocks of a store at height 100 of its node, 100 too, with the age
 -- of the best header and its maximum.
 blocksAged :: Int64 -> Int64 -> BlocksHealth
-blocksAged age maxAge = BlocksHealth {headers = Just 100, blocks = 100, maxLag = 3, age, maxAge}
+blocksAged age maxAge = BlocksHealth {headers = Just 100, blocks = 100, maxLag = 3, age, maxAge = Just maxAge}
 
 -- | The limit of the age of the best block, in seconds, that each network
 -- and interval must have: 4 hours for Bitcoin, 8 for Bitcoin Cash, and 90
@@ -437,6 +437,8 @@ spec = do
       ageDeadline (blocksAged (most + over + 1) most) `shouldBe` Nothing
     it "is as far as it can be for a maximum beyond what a wait can hold" $
       ageDeadline (blocksAged 0 maxBound) `shouldBe` Just maxBound
+    it "is as far as it can be with no limit" $
+      ageDeadline ((blocksAged 1000 0) {maxAge = Nothing}) `shouldBe` Just maxBound
   -- the library http2 runs a streamed body in a thread of its own, and
   -- returns from respond once the stream is closed, body or no body: here
   -- a respond that does the same, and returns at once
@@ -609,7 +611,7 @@ spec = do
     it "says what fails of a health check, in the order of the checks" $ do
       ailments (reportHealth well) `shouldBe` ""
       let HealthReport {blocks = _, node = _, ..} = well
-          late = BlocksHealth {headers = Just 105, blocks = 100, maxLag = 3, age = 60, maxAge = 14400}
+          late = BlocksHealth {headers = Just 105, blocks = 100, maxLag = 3, age = 60, maxAge = Just 14400}
           behind = reportHealth HealthReport {blocks = late, node = up, ..}
           stopped = reportHealth HealthReport {blocks = late, node = stoppedBy "its files moved.", ..}
           lateText = (blocksCheck late).text

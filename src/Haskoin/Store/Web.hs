@@ -1037,11 +1037,14 @@ feedEvents config feeds = case own.fleet of
 -- years) is that far: the check wakes then, finds the age passing still,
 -- and waits again.
 ageDeadline :: BlocksHealth -> Maybe Int
-ageDeadline b
-  | b.age <= b.maxAge = Just (fromInteger (min (toInteger (maxBound :: Int)) us))
-  | otherwise = Nothing
+ageDeadline b = case b.maxAge of
+  -- no limit: the age never fails, so the check never wakes for it
+  Nothing -> Just maxBound
+  Just limit
+    | b.age <= limit -> Just (fromInteger (min (toInteger (maxBound :: Int)) (us limit)))
+    | otherwise -> Nothing
   where
-    us = (toInteger b.maxAge - toInteger b.age + 1) * 1000000
+    us limit = (toInteger limit - toInteger b.age + 1) * 1000000
 
 -- | Middleware that logs every request with its response status. Only an
 -- error of the server is logged as one: a request that the server could

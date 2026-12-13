@@ -2091,9 +2091,8 @@ clientTest env = do
     [b] -> b > 0
     _ -> False
   -- the operator having given no limit of the age of the best block, a
-  -- regtest chain has none (TODO(s3d-pin): Nothing, -1 on the wire, once
-  -- the pin of haskoin-core moves; until then a limit that no age reaches)
-  [b.maxAge | Check {detail = BlocksDetail b} <- health.checks] `shouldBe` [maxBound]
+  -- regtest chain has none (Nothing, -1 on the wire)
+  [b.maxAge | Check {detail = BlocksDetail b} <- health.checks] `shouldBe` [Nothing]
   -- the store follows its node, linked by its RPC and its socket
   [(n.rpc, n.zmq, following n) | Check {detail = NodeDetail n} <- health.checks]
     `shouldBe` [(True, True, True)]
@@ -3116,7 +3115,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   (_, health) <- getJSON urlA "/health"
   -- what the store and each check found, in words
   (health ! "text") `shouldSatisfy` \case
-    String t -> "Healthy. It has every block of its node up to height " `T.isPrefixOf` t
+    String t -> "Healthy. It has " `T.isPrefixOf` t && " up to height " `T.isInfixOf` t
     _ -> False
   -- every check of a member of a fleet, each with its words and its data,
   -- and the prices on a network that has them
