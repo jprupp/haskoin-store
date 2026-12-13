@@ -15,6 +15,8 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
+-- Ported from haskoin-indexer (MIT licence), (c) Haskoin Developers.
+--
 -- The map of the chain from the files of a node: which blocks of its block
 -- files are the main chain, where each one is, and where its undo record
 -- is. Both chains: nothing here depends on the chain but the work of a
@@ -209,14 +211,6 @@
 -- 'unlinked', and is in no chain. A block that is in the files twice
 -- keeps its first place, as the node does when it reads its files again
 -- (@-reindex@), and its other places are 'duplicates'.
---
--- = Credit
---
--- Ported from the module @Haskoin.Indexer.Node.ChainMap@ of
--- haskoin-indexer (MIT, Haskoin Developers): the same steps, the same
--- pairing and the same choice of chain, with the work arithmetic of
--- @compactWork@, the records of "Haskoin.Store.NodeFiles" (both chains),
--- and no partial function (a row out of range gives 'Nothing').
 module Haskoin.Store.NodeFiles.ChainMap
   ( -- * The tree of blocks
     BlockTree,

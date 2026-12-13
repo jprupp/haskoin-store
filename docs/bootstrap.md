@@ -241,15 +241,6 @@ tables and files, and before the store follows its node. Inside the store,
 whose threads have arenas of their own, what a thread freed at the end of an
 arena other than the main one stays, up to 32 MiB an arena.
 
-## What comes from haskoin-indexer
+## Credit
 
-haskoin-indexer is prior work of the same authors, under the MIT licence.
-Its first build was copied into `Haskoin.Store.Settled` and `cbits/`, not
-taken as a dependency: the scanner, the router, the sort, the join and
-the coins kernels, the plans of the memory, and the readers of the node's
-files (`Haskoin.Store.NodeFiles`), adapted to both chains. Its SHA-256
-kernel moved to haskoin-core (`Haskoin.Crypto.Hash.Kernel`, the header
-`haskoin_sha256.h` that the kernels here include);
-`HASKOIN_SHA256=portable`, `avx2` or `shani` in the environment forces one
-implementation, for measures. The table writer
-(`Haskoin.Store.Bootstrap.Table`) and the steps after the join are new.
+The first build is ported from haskoin-indexer (MIT licence, (c) Haskoin Developers).

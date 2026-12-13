@@ -14,6 +14,8 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
+-- Ported from haskoin-indexer (MIT licence), (c) Haskoin Developers.
+--
 -- The block files (@blk*.dat@) and undo files (@rev*.dat@) of a node of
 -- either chain: walk their records, read a block, and check and decode an
 -- undo record. The tests write records in the same form with
@@ -101,14 +103,6 @@
 -- walk sees its frame only, and the reader of the record checks its
 -- checksum ('checkUndo') and the block its header hash. Stopping the node
 -- first is the simple safe way; it is not required.
---
--- = Credit
---
--- The walk of records through a t'File' of two actions, the mask, the
--- checksum and the handling of pre-0.15 undo data derive from the modules
--- @Haskoin.Indexer.Node.BlockFiles@ and @Haskoin.Indexer.Node.UndoFiles@ of
--- haskoin-indexer (MIT, Haskoin Developers), adapted to both chains and to
--- the coin parser of "Haskoin.Store.NodeFiles.Compress".
 module Haskoin.Store.NodeFiles
   ( -- * The mask and the magic
     XorKey,

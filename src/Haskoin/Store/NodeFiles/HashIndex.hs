@@ -12,6 +12,8 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
+-- Ported from haskoin-indexer (MIT licence), (c) Haskoin Developers.
+--
 -- Hashes of 32 bytes in one string of bytes, and the row of each of them
 -- found from the hash: the index by which the map of the chain
 -- ("Haskoin.Store.NodeFiles.ChainMap") links a million blocks.
@@ -44,12 +46,6 @@
 --
 -- Everything here is pure: the array is filled in 'Control.Monad.ST.ST',
 -- which nothing outside 'indexHashes' sees.
---
--- = Credit
---
--- Ported from the module @Haskoin.Indexer.Node.HashIndex@ of
--- haskoin-indexer (MIT, Haskoin Developers), with a search that is total
--- by construction.
 module Haskoin.Store.NodeFiles.HashIndex
   ( HashIndex,
     indexHashes,
