@@ -21,7 +21,6 @@ module Haskoin.Store.Settled.RegtestData
     blocksFolder,
     loadXorKey,
     loadBlockFile,
-    loadUndoFile,
     loadUnmaskedBlockFile,
     loadUnmaskedUndoFile,
     loadBlocks,

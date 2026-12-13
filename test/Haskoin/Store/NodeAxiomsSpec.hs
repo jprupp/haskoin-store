@@ -81,7 +81,6 @@ import Network.Socket
   )
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString (recv, sendAll)
-import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Timeout (timeout)
 import Test.Hspec
@@ -175,13 +174,12 @@ publishes bed = do
 -- that block disconnected on @sequence@ (@D@), which Bitcoin Cash Node
 -- does not have. A store that follows its node hears a forced disconnect
 -- by these ("Haskoin.Store.Follower"), and this is also the test of
--- 'sequenceEvent' against what Bitcoin Core publishes.
+-- 'Haskoin.Store.Mirror.Node.sequenceHeard' against what Bitcoin Core publishes.
 --
 -- A store follows the node all along, and must take the block back at
 -- once, with no request of @\/health@, whose probe would wake it: the test
 -- times how long the store takes, from the forgetting to the block of the
--- store being the node's again. It was @forgotten@ of
--- "Haskoin.Store.MempoolSpec", a pod of its own on each node.
+-- store being the node's again.
 forgets :: NodeKind -> Bed -> IO ()
 forgets kind bed = withRamDir $ \dir -> do
   heard <- newIORef []
@@ -329,7 +327,7 @@ overRpc kind bed = do
   Set.fromList (map txHashToHex named) `shouldBe` Set.fromList has
   -- the mempool sequence of Bitcoin Core, read with the ids
   isJust sequenced `shouldBe` (kind == BitcoinCore)
-  -- each after those it spends from, as a peer names them (A5)
+  -- each after those it spends from (A3)
   forM_ chains $ \c -> do
     let places = mapMaybe ((`elemIndex` named) . txHash) c
     places `shouldBe` sort places

@@ -7,8 +7,8 @@
 -- Portability : POSIX
 --
 -- Regtest nodes for the integration tests: Bitcoin Core for Bitcoin and
--- Bitcoin Cash Node for Bitcoin Cash, each in a container, driven through
--- JSON-RPC.
+-- Bitcoin Cash Node for Bitcoin Cash, each a container or a plain process,
+-- driven through JSON-RPC.
 --
 -- A regtest node gives the tests a chain they fully control: they mine blocks
 -- on demand, send transactions from the wallet of the node, and sign
@@ -32,12 +32,10 @@ module Haskoin.Store.Integration.Node
   ( NodeKind (..),
     Node (..),
     nodeContainer,
-    nodeContainerAt,
     nodeFlags,
     quietNetwork,
     nodePod,
     nodeOf,
-    nodeAt,
     followOf,
     followReading,
     followHearing,
@@ -167,7 +165,7 @@ nodeAt i kind secret p = do
         blocks = takeDirectory zmqSocket </> dataFolder i </> "regtest" </> "blocks"
       }
 
--- | The node as a store follows it ('Haskoin.Store.FollowNode'): its RPC,
+-- | The node as a store follows it ('Haskoin.Store.Manager.FollowNode'): its RPC,
 -- its socket of ZeroMQ given, so that the store asks the node nothing of
 -- where it publishes, and its blocks folder.
 followOf :: Node -> FollowNode
@@ -324,8 +322,7 @@ nodeFlags kind zmqSocket =
     -- its block index after each block: both nodes make them by
     -- default on regtest only, and they assert, changing nothing
     -- that the node does. Bitcoin Core's check of the whole mempool
-    -- made a test that gives it 4,800 transactions wait 70 seconds
-    -- for it to take them, 12 a second at the end
+    -- slows it down much when a test gives it thousands of transactions
     "-checkmempool=0",
     "-checkblockindex=0",
     -- the ids of the transactions that it takes and the hashes of
@@ -349,8 +346,7 @@ nodeFlags kind zmqSocket =
   where
     -- The two nodes write a Unix socket differently. Bitcoin Core 32
     -- takes @ipc:\/\/@ for a port that it cannot read, and does not
-    -- start: a node of a server did not, for 25 minutes, while these
-    -- tests gave both nodes a TCP port and a bridge.
+    -- start.
     zmqAddress = case kind of
       BitcoinCore -> "unix:" <> zmqSocket
       BitcoinCashNode -> "ipc://" <> zmqSocket
@@ -427,15 +423,14 @@ rpc node method params = call testUser (rawMethod method params) >>= answer
 -- to the tests once the sockets of the other containers accept
 -- connections, and not the sockets of the nodes: every test then waits
 -- for its node with 'waitRpc', which a node answers only once it has
--- bound its RPC, its peer-to-peer port and its ZeroMQ sockets.
+-- bound its RPC and its ZeroMQ sockets.
 --
 -- The readiness of 'Test.Podman.pod' would wait for each endpoint of a
 -- node too, and a published port accepts connections from the host before
 -- the node listens on it (and then resets them), so it proves nothing; a
 -- look at the log is a @podman logs@ at each look, and a @podman ps@ after
--- each look that fails. Podman takes one such command at a time for all the tests of a
--- run: with twenty processes, each took a second or two, and the start
--- of a pod ten to twenty. A node that stops at once is then seen when
+-- each look that fails. Podman takes one such command at a time for all the
+-- tests of a run, which is slow. A node that stops at once is then seen when
 -- 'waitRpc' gives up, with the logs of the pod, and not at once.
 nodePod :: String -> [ContainerSpec] -> PodSpec
 nodePod name cs =

@@ -10,8 +10,6 @@
 -- the same cases.
 module Haskoin.Store.Settled.Build.SpendJoinRules
   ( RangeError (..),
-    rangeTxs,
-    rangeOutputs,
     rangeSpenders,
     kernelSpenders,
     unspent,

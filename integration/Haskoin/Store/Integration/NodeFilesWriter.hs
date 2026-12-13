@@ -32,13 +32,9 @@ module Haskoin.Store.Integration.NodeFilesWriter
     CoinChanges (..),
     undoFromChanges,
     isCoinBase,
-
-    -- * The compact forms of a coin
-    putDiskVarInt,
     diskVarIntBytes,
     compressAmount,
     compressScript,
-    putCompressedScript,
     putCoin,
   )
 where
@@ -138,7 +134,7 @@ isCoinBase tx = case tx.inputs of
   _ -> False
 
 -- | What a block does to the set of unspent outputs: enough to write its
--- undo record ('Haskoin.Store.NodeFiles.undoFromChanges') and to undo it.
+-- undo record ('undoFromChanges') and to undo it.
 --
 -- Two coinbases of the main networks of both chains (blocks 91842 and
 -- 91880) repeat earlier ones, and their coins replaced the earlier coins,

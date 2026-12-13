@@ -20,8 +20,7 @@
 -- limit of the network: on regtest the bits of a made-up block are those
 -- of the limit already.
 module Haskoin.Store.Integration.Work
-  ( meetsTarget,
-    mineHeader,
+  ( mineHeader,
   )
 where
 

@@ -34,7 +34,6 @@ module Haskoin.Store.Services
   ( Backend (..),
     backend,
     programPath,
-    programVariables,
     Valkey (..),
     withValkey,
     withNode,

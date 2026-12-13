@@ -8,26 +8,16 @@
 --
 -- The corpus is made of the endpoint values of haskoin-core: each with
 -- inputs rendered by its own request ('probesOf'), and each of those
--- changed in every way that a request can be wrong ('mutations'). It was
--- made to compare the router that the store had before warpy-server with
--- the routes that warpy-server makes of the endpoint values, side by side
--- in one process. The answers kept are the router's, but where the change
--- was meant:
---
--- * a wrong method, which the router answered 404, @POST \/events@
---   included, answers 405 with @Allow@;
--- * @nocache@ and @derive@, which the router ignored where they did not
---   apply or did not parse, are read as booleans and refused with 400 when
---   malformed;
--- * the router named the unknown parameters of the first route of its list
---   whose path matched, and so named some that the answering route takes
---   (@heights@ of @\/block\/heights@): only the unknown ones are named.
+-- changed in every way that a request can be wrong ('mutations'). The
+-- answers kept are those of the routes that warpy-server makes of the
+-- endpoint values: a wrong method answers 405 with @Allow@, @nocache@ and
+-- @derive@ are read as booleans and refused with 400 when malformed, and
+-- only the unknown parameters are named.
 module Haskoin.Store.Wire
   ( -- * Recording
     Wire (..),
     newWire,
     runWebRecorded,
-    expectation,
     Answer (..),
 
     -- * The corpus
@@ -482,8 +472,8 @@ requestOf url a = do
       { H.method = a.verb,
         H.path = "/" <> B.intercalate "/" (map (T.encodeUtf8 . escape) a.route),
         H.queryString = renderQuery True [(T.encodeUtf8 k, Just (T.encodeUtf8 v)) | (k, v) <- a.params],
-        -- both applications have the same compression: compared
-        -- without it, as pieces are compressed as they are sent
+        -- asked uncompressed, to be compared as it is: pieces are
+        -- compressed as they are sent
         H.requestHeaders = ("Accept-Encoding", "identity") : [("Content-Type", k) | Just (k, _) <- [a.payload]],
         H.requestBody = H.RequestBodyLBS (maybe "" snd a.payload),
         H.responseTimeout = H.responseTimeoutMicro 60000000

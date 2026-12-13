@@ -27,9 +27,6 @@ module Haskoin.Store.Settled.Build.Runs
     -- * Step 3
     spendersInto,
     spent,
-
-    -- * The steps
-    stepSettings,
   )
 where
 

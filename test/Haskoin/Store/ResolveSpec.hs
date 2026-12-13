@@ -18,7 +18,7 @@ import Data.Either (isLeft)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (Network (..), allNets, bchChip, bchRegTest, bchTest4)
+import Haskoin (Network (..), allNets, bchChip, bchRegTest)
 import Haskoin.Bitcoind.Config
   ( Chain (..),
     ConfigError (..),

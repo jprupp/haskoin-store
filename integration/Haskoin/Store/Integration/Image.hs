@@ -33,7 +33,6 @@ module Haskoin.Store.Integration.Image
     toolsImage,
     toolsAttribute,
     testProgram,
-    flakeFolder,
     podmanReady,
   )
 where
@@ -58,9 +57,8 @@ import Test.Podman (Builds (..), FlakeProgram (..), Image (..), flakeProgram, po
 -- Every module of the tests that runs containers asks it while hspec
 -- builds the tree of the tests, and every process of @haskell-dev test@
 -- builds the whole tree, whatever part of it it runs. Asked each time, it
--- was fifteen runs of @podman info@ in each process, about four thousand
--- in a run of the suite and a sixth of its processor time, for an answer
--- that cannot change while the tests run.
+-- would be many runs of @podman info@ for an answer that cannot change
+-- while the tests run.
 podmanReady :: IO (Either String ())
 podmanReady = evaluate podmanAnswer
 

@@ -8,7 +8,7 @@
 --
 -- The coins that a block spends, for the tests of the watch of a node's
 -- files, which have no database of a store: from the blocks themselves,
--- as of the block's parent ('Haskoin.Store.Node.Watch.Spends'). An output
+-- as of the block's parent ("Haskoin.Store.Node.Spends"). An output
 -- counts only if a block on the parent's chain made it, so that a block of
 -- one branch is never told by the outputs of another, as the store's own
 -- ("Haskoin.Store.Node.Spends") does.
@@ -17,8 +17,7 @@
 -- parent of the same shape, whose undo records all have a checksum that
 -- fits each of them ('writeSiblings').
 module Haskoin.Store.Integration.Spends
-  ( chainSpends,
-    folderSpends,
+  ( folderSpends,
     writeSiblings,
   )
 where

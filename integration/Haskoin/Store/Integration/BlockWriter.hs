@@ -28,7 +28,7 @@
 -- size given ('maxBlockFileSize' as the nodes have it); a block larger
 -- than that goes alone into a file.
 --
--- It is simple where the store's own writer was careful, since nothing
+-- It is simple, since nothing
 -- here must survive a crash: it appends, never reserves space ahead, and
 -- syncs nothing. A test of a node started again after an unclean stop
 -- sends it back to an earlier place ('rewindWriter'), from which it
@@ -68,7 +68,6 @@ import Haskoin
     Tx (..),
     TxIn (..),
     headerHash,
-    nullOutPoint,
     txHash,
   )
 import Haskoin.Store.BlockFiles (Kind (..), fileName)
@@ -76,6 +75,7 @@ import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.NodeFilesWriter
   ( CoinChanges (..),
     blockRecordBytes,
+    isCoinBase,
     undoFromChanges,
     undoRecordBytes,
   )
@@ -246,9 +246,3 @@ writerPlace w = (\s -> WriterPlace s.current s.blockSize s.undoSize) <$> readIOR
 rewindWriter :: ChainWriter -> WriterPlace -> IO ()
 rewindWriter w (WriterPlace current blockSize undoSize) =
   modifyIORef' w.state (\s -> s {current, blockSize, undoSize})
-
--- | @CTransaction::IsCoinBase@ of both nodes.
-isCoinBase :: Tx -> Bool
-isCoinBase t = case t.inputs of
-  [i] -> i.outpoint == nullOutPoint
-  _ -> False
