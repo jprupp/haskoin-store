@@ -164,6 +164,7 @@ import Haskoin.Store.Log (Logger, logInfo, logWarn)
 import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Node.Rpc (IndexState (..), describeCallFailure, describeCallFailureAt, describeDiscovery, getCoinStatsIndex, untilAnswered)
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
+import Haskoin.Store.NodeHealth (isRegtest, nodeSynced)
 import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly, renameDirectory)
 import System.FilePath ((</>))
 import System.Timeout (timeout)
@@ -203,20 +204,20 @@ data PrepareStep
     NeedsIndex
   deriving (Eq, Show)
 
--- | The decision, from whether the network is regtest, the state of the
+-- | The decision, from the network, the state of the
 -- database, what the node last said of its chain and of its index. Pure:
 -- see the head of the module.
-prepareStep :: Bool -> DatabaseState -> NodeState -> IndexState -> PrepareStep
-prepareStep regtest database node index = case database of
+prepareStep :: Network -> DatabaseState -> NodeState -> IndexState -> PrepareStep
+prepareStep net database node index = case database of
   HasData -> FollowData
   EmptyDatabase
-    | node.initialDownload -> WaitForNode
+    | not (nodeSynced net node.initialDownload) -> WaitForNode
     | node.height == 0 -> FollowFromGenesis
     | otherwise -> case index of
         IndexReady -> Bootstrap
         IndexAt _ -> WaitForIndex
         NoIndex
-          | regtest -> FollowFromGenesis
+          | isRegtest net -> FollowFromGenesis
           | otherwise -> NeedsIndex
 
 -- | What an operator reads when the node has no index of coin
@@ -438,7 +439,6 @@ prepare cfg = do
             _ -> pure ()
           threadDelay cfg.rpcWait
           go protocol
-    regtest = cfg.net.name `elem` ["btcreg", "bchreg"]
     decide rebuild = do
       awaitAsk cfg.ask
       answers <- (,) <$> call cfg.node.rpc getBlockchainInfo <*> indexState cfg
@@ -457,7 +457,7 @@ prepare cfg = do
                 PreparationHealth
                   { phase,
                     rpc = True,
-                    synced = not info.initialBlockDownload,
+                    synced = nodeSynced cfg.net info.initialBlockDownload,
                     headers = Just info.headers,
                     blocks = Just info.blocks,
                     index = case index of
@@ -467,7 +467,7 @@ prepare cfg = do
                     problem = Nothing,
                     rebuild
                   }
-          case prepareStep regtest EmptyDatabase state index of
+          case prepareStep cfg.net EmptyDatabase state index of
             FollowData -> pure ()
             WaitForNode -> do
               cfg.report (said PrepareWaitingForDownload)

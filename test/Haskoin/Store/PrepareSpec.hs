@@ -24,7 +24,7 @@ import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)
 import Database.RocksDB (Config (..), put, withDBCF)
 import Database.RocksDB.Query (insert)
-import Haskoin (Block (..), btcRegTest, genesisBlock, headerHash)
+import Haskoin (Block (..), Network, bchRegTest, btc, btcRegTest, genesisBlock, headerHash)
 import Haskoin.Store.Data
   ( Check (..),
     CheckStatus (..),
@@ -71,28 +71,36 @@ import System.Directory
 import System.FilePath ((</>))
 import Test.Hspec
 
+-- | A network that is regtest or is not.
+net :: Bool -> Network
+net r = if r then btcRegTest else btc
+
 spec :: Spec
 spec = describe "Haskoin.Store.Prepare" $ do
   describe "prepareStep" $ do
     it "follows a database that has data, whatever its node and its index" $
       forM_ [(r, d, h, x) | r <- [False, True], d <- [False, True], h <- heights, x <- indexes] $ \(r, d, h, x) ->
-        prepareStep r HasData (NodeState d h) x `shouldBe` FollowData
+        prepareStep (net r) HasData (NodeState d h) x `shouldBe` FollowData
     it "waits for a node in its initial download, with an empty database, whatever its height" $
-      forM_ [(r, h, x) | r <- [False, True], h <- heights, x <- indexes] $ \(r, h, x) ->
-        prepareStep r EmptyDatabase (NodeState True h) x `shouldBe` WaitForNode
+      forM_ [(h, x) | h <- heights, x <- indexes] $ \(h, x) ->
+        prepareStep btc EmptyDatabase (NodeState True h) x `shouldBe` WaitForNode
+    it "does not wait on regtest for a node that says that it is in its initial download" $ do
+      prepareStep btcRegTest EmptyDatabase (NodeState True 0) NoIndex `shouldBe` FollowFromGenesis
+      prepareStep bchRegTest EmptyDatabase (NodeState True 0) NoIndex `shouldBe` FollowFromGenesis
+      prepareStep btc EmptyDatabase (NodeState True 0) NoIndex `shouldBe` WaitForNode
     it "follows from the genesis block a node that has the genesis block alone" $
       forM_ [(r, x) | r <- [False, True], x <- indexes] $ \(r, x) ->
-        prepareStep r EmptyDatabase (NodeState False 0) x `shouldBe` FollowFromGenesis
+        prepareStep (net r) EmptyDatabase (NodeState False 0) x `shouldBe` FollowFromGenesis
     it "bootstraps a chain of one block or more when the node's index of coin statistics has it" $
       forM_ [(r, h) | r <- [False, True], h <- longer] $ \(r, h) ->
-        prepareStep r EmptyDatabase (NodeState False h) IndexReady `shouldBe` Bootstrap
+        prepareStep (net r) EmptyDatabase (NodeState False h) IndexReady `shouldBe` Bootstrap
     it "waits for an index of coin statistics that is being built" $
       forM_ [(r, h) | r <- [False, True], h <- longer] $ \(r, h) ->
-        prepareStep r EmptyDatabase (NodeState False h) (IndexAt 10) `shouldBe` WaitForIndex
+        prepareStep (net r) EmptyDatabase (NodeState False h) (IndexAt 10) `shouldBe` WaitForIndex
     it "follows from the genesis block on regtest a node without the index, and refuses one elsewhere" $
       forM_ longer $ \h -> do
-        prepareStep True EmptyDatabase (NodeState False h) NoIndex `shouldBe` FollowFromGenesis
-        prepareStep False EmptyDatabase (NodeState False h) NoIndex `shouldBe` NeedsIndex
+        prepareStep btcRegTest EmptyDatabase (NodeState False h) NoIndex `shouldBe` FollowFromGenesis
+        prepareStep btc EmptyDatabase (NodeState False h) NoIndex `shouldBe` NeedsIndex
     it "tells the operator the line to add to the node's configuration" $
       needsIndex `shouldSatisfy` T.isInfixOf "coinstatsindex=1"
   describe "clearMarked" $ do

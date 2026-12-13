@@ -1,14 +1,19 @@
 module Haskoin.Store.NodeHealthSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.Int (Int64)
 import Data.Maybe (maybeToList)
 import Data.Word (Word32)
-import Haskoin.Store.NodeHealth (ageSince, headerSince)
+import Haskoin (bch, bchRegTest, btc, btcRegTest)
+import Haskoin.Store.NodeHealth (ageSince, headerSince, isRegtest, nodeSynced)
 import Test.Hspec
 import Test.QuickCheck
 
 spec :: Spec
-spec = describe "The age of the best block in the health of a store" $ do
+spec = ageSpec >> nodeSyncedSpec
+
+ageSpec :: Spec
+ageSpec = describe "The age of the best block in the health of a store" $ do
   -- a block of testnet4 dated two hours ahead of the clock, as its miners
   -- date them, heard of at the time 'heard'
   let heard = 1700000000 :: Int64
@@ -39,3 +44,15 @@ spec = describe "The age of the best block in the health of a store" $ do
           seen = fmap (\(Positive s) -> s) seen'
           a = ageSince now (headerSince now time seen)
        in a === maximum (0 : now - fromIntegral time : map (now -) (maybeToList seen))
+
+nodeSyncedSpec :: Spec
+nodeSyncedSpec = describe "Whether the node is synced, from its network and its download flag" $ do
+  it "is always true on regtest, in a download or not" $
+    forM_ [btcRegTest, bchRegTest] $ \net ->
+      forM_ [False, True] $ \ibd -> nodeSynced net ibd `shouldBe` True
+  it "is out of the download on any other network" $
+    forM_ [btc, bch] $ \net -> do
+      nodeSynced net True `shouldBe` False
+      nodeSynced net False `shouldBe` True
+  it "takes the two regtest networks and no other for regtest" $
+    map isRegtest [btcRegTest, bchRegTest, btc, bch] `shouldBe` [True, True, False, False]
