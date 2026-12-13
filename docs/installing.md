@@ -1283,6 +1283,25 @@ podman exec haskoin-btc-node bitcoind -version | head -1
 
 (For the whole machine: `sudo podman ...`.)
 
+## When something goes wrong
+
+Three things a pod's user can meet:
+
+- **`podman ps` shows nothing, or `podman top` names a user by its id.**
+  Run Podman as the owner of the pods: root for the machine's pods
+  (`sudo podman ps`), you for your own. In your own pods the user shows as
+  an id (`1000`), as the user namespace sees it; in root's Podman, by its
+  name (`haskoin-store`). The image has no shell and no `cat`: read a
+  file of a volume on the machine (`podman volume inspect` names its
+  folder) and a file of the image with `podman cp`.
+- **`systemctl enable` or `disable` of a pod's service is refused**
+  ("transient or generated"). Quadlet writes the service, and the pod
+  starts at boot because its unit says so. To stop that, add a drop-in
+  with an empty `WantedBy=`.
+- **A build that was interrupted** leaves working containers, which keep
+  their images in use. `podman ps --all --external` shows them;
+  `podman rm --force` them by id, then install again.
+
 ## Uninstalling
 
 The script removes what it finds, and keeps the data unless told
