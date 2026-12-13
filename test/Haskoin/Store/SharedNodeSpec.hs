@@ -28,7 +28,7 @@ module Haskoin.Store.SharedNodeSpec (spec) where
 import Control.Concurrent.Async (link, race, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically, check)
-import Control.Exception (onException)
+import Control.Exception (SomeException, onException, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key qualified as Key
@@ -129,9 +129,15 @@ spec = do
   -- the rules of the folder are the same for both nodes, and the check of
   -- a folder of Bitcoin Cash Node's is that of "Haskoin.Store.StartSpec",
   -- which finds that node's folder by its log
-  describe "Where the program reads its blocks, on Bitcoin Core" $
-    it "reads the folder given, refuses without one and says what to do, refuses another folder on its database" $
-      commandLine BitcoinCore
+  -- a node in a container has a log that the store cannot reach, which the
+  -- refusals rest on: a plain process of the flake writes its log in a
+  -- folder of this machine, which the store finds, so the test is for the
+  -- container way only (a backend that cannot be chosen fails in the test)
+  ran <- runIO (try backend :: IO (Either SomeException Backend))
+  unless (either (const False) (== Processes) ran) $
+    describe "Where the program reads its blocks, on Bitcoin Core" $
+      it "reads the folder given, refuses without one and says what to do, refuses another folder on its database" $
+        commandLine BitcoinCore
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -469,16 +475,10 @@ commandLine :: NodeKind -> IO ()
 commandLine kind = do
   program <- programPath
   built <- doesFileExist program
-  ran <- backend
   if not built
-    then pendingWith ("The program is not built at " <> program)
+    then expectationFailure ("The program is not built at " <> program)
     else
-      if ran == Processes
-        -- its refusals are those of a node whose log is inside a container, out
-        -- of reach of the store; a plain process of the flake writes its log in
-        -- a folder of this machine, which the store finds
-        then pendingWith "Only a node in a container has a log that the store cannot reach: the test runs on Podman"
-        else withChain "shared-locate" kind [] $ \chain dir blocks -> do
+      withChain "shared-locate" kind [] $ \chain dir blocks -> do
           let node = chain.node
               net = nodeNetwork kind
               args folder =
@@ -498,7 +498,7 @@ commandLine kind = do
           -- empty database waits for ("Haskoin.Store.Prepare")
           ensureWallet node
           void (generateTo node 1 =<< getNewAddress node)
-          -- the node is on this machine (a Unix socket), and its log path is
+          -- the node is on this machine, and its log path is
           -- inside its container: no folder of this machine is at it
           refusal <- runUntil program (args "refused") (const False)
           refused "Give the folder with --node-blocks DIR" refusal

@@ -14,8 +14,7 @@
 --
 -- The program is beside the test suite, in the build folder of Stack and
 -- of Cabal (@build\/haskoin-store\/haskoin-store@ next to
--- @build\/spec\/spec@). A suite run without it says that the tests are
--- pending.
+-- @build\/spec\/spec@). A suite run without it fails these tests.
 module Haskoin.Store.CommandLineSpec (spec, programPath) where
 
 import Data.List (isInfixOf)
@@ -97,7 +96,7 @@ withProgram action = do
   program <- programPath
   built <- doesFileExist program
   if not built
-    then pendingWith ("The program is not built at " <> program)
+    then expectationFailure ("The program is not built at " <> program)
     else do
       let theirs =
             [ "NET",

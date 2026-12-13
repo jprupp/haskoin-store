@@ -254,7 +254,7 @@ instance Arbitrary Step where
 -- reader has ended, which the test then sees: a reader that waits is one
 -- that went as far as Redis.
 -- Redis lists the client so (@CLIENT LIST@, the flag @b@ among its
--- flags, @bU@ on a Unix socket) once the read is blocked.
+-- flags) once the read is blocked.
 waiting :: Redis.Connection -> Async a -> IO ()
 waiting conn reader = do
   let blocked line = any (maybe False (C.elem 'b') . C.stripPrefix "flags=") (C.words line)
@@ -1416,8 +1416,8 @@ wipedAfter conn keys act = act `finally` forM_ keys wipe
           Redis.runRedis conn (Redis.del (NonEmpty.fromList ks))
             >>= either (error . show) (const (return ()))
 
--- | A Valkey, reached through its Unix socket, and a way to get the
--- keys of a fleet that no test has used.
+-- | A Valkey of the suite, reached through its Unix socket, and a way to
+-- get the keys of a fleet that no test has used.
 withRedis :: ((Redis.Connection, IO FleetKeys) -> IO ()) -> IO ()
 withRedis go =
   withValkey $ \valkey -> do

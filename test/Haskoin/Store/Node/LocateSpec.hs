@@ -179,15 +179,15 @@ probeSpec = describe "probeFolder and locateFiles" $ do
     blocksIn dir = dir </> "regtest" </> "blocks"
     candidateIn dir = Candidate {blocks = blocksIn dir, indexes = [blocksIn dir </> "index"], given = True}
 
--- | Runs a test that needs @podman unshare@ and @setfacl@, or leaves it
--- pending when this machine has either not.
+-- | Runs a test that needs @podman unshare@ and @setfacl@; the test fails
+-- when this machine has either not.
 withAclTools :: IO () -> IO ()
 withAclTools test = do
   podman <- podmanReady
   acl <- findExecutable "setfacl"
   case (podman, acl) of
-    (Left why, _) -> pendingWith ("Podman cannot run: " <> why)
-    (_, Nothing) -> pendingWith "setfacl is not on this machine"
+    (Left why, _) -> expectationFailure ("Podman cannot run: " <> why)
+    (_, Nothing) -> expectationFailure "setfacl is not on this machine"
     _ -> test
 
 -- | A data directory of a regtest node made of the regtest data, with a
