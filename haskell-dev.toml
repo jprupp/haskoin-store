@@ -3,14 +3,8 @@
 
 # The test processes run at once, where `--jobs` is not given, and never
 # more than the machine has processors. Most of these tests drive nodes and
-# a Redis in containers, and a whole run on the build that is released was
-# measured on 12 cores (24 threads), back to back on 2026-12-08, once each
-# test against a node ran on one node unless the nodes differ: 133 and 135
-# seconds with 12 processes, 140 to 146 with 8, 147 to 151 with 20 (before
-# that cut, 20 was the best). On a quieter machine the same evening, after
-# fewer pods: 75 and 77 s with 12, 77 and 92 with 8. Measure again before
-# changing it: the count that is best depends on what the tests cost, not
-# on the machine alone.
+# a Redis in containers. Measure again before changing the count: the best
+# one depends on what the tests cost, not on the machine alone.
 # The project's own checks build with Nix: every `haskell-dev build`, `test`
 # and `docs` runs Cabal in the development shell of this repository's flake
 # (`nix develop`). `--stack` runs one of them with Stack instead, which is
@@ -34,9 +28,6 @@ slow-specs = [
   # each start of a store on a node of the user's: a pod for each node
   # configuration, which the examples of a group share
   "Haskoin.Store.Start",
-  # the decisions of the pool: groups in the model of Redis, and parts of
-  # the property against a Redis, each part with a Redis of its own
-  "Haskoin.Store.Fleet.Decide",
   # the fleet tip and the shared mempool against a Redis each
   "Haskoin.Store.Fleet.Redis",
   # each test of a store that shares a node's files: a pod each, a node
@@ -44,16 +35,14 @@ slow-specs = [
   "Haskoin.Store.SharedNode",
   # each test of the mirror of a node's mempool has a pod of its own
   "Haskoin.Store.MirrorNode",
-  # each world of the checker of the mirror is a group, the longest 12 s
+  # each world of the checker of the mirror is a group
   "Haskoin.Store.Mirror",
-  # each world of the checker of the keeping is a group, the longest 40 s
+  # each world of the checker of the keeping is a group
   "Haskoin.Store.Fleet.Keeping",
   # the decisions in the model of Redis, of the monad, and in a Valkey
   "Haskoin.Store.Fleet.Atomic",
-  # the xpub cache of a fleet, in groups with a Redis each: one alone,
-  # 26 to 30 s, was the longest share of a whole run
+  # the xpub cache of a fleet, in groups with a Redis each
   "Haskoin.Store.Fleet.Cache",
-  # each test of the bootstrap writes two databases a case: alone, 9 s in
-  # all, but the longest share of a whole run, 76 to 79 s, when one group
+  # each test of the bootstrap writes two databases a case
   "Haskoin.Store.Bootstrap.Equal",
 ]
