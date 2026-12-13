@@ -40,6 +40,7 @@
 -- unless given. Run it on the release build.
 module Catchup (catchupBench) where
 
+import BenchStore (quiet)
 import Control.Concurrent (getNumCapabilities)
 import Control.Monad (foldM, forM_, unless, void, when)
 import Data.Bits (shiftR, xor)
@@ -69,9 +70,8 @@ import Haskoin.Store.Integration.BlockWriter
     writeChainBlock,
     writeRecords,
   )
-import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Logic (importBlockAt, initBest)
 import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
@@ -86,9 +86,6 @@ import Text.Printf (printf)
 
 net :: Network
 net = btcRegTest
-
-quiet :: Logger
-quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 -- | What to measure.
 data Plan = Plan

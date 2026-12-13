@@ -24,6 +24,7 @@
 -- a directory on the disk of a store to time the import on that disk.
 module RawBlock (rawBlockBench) where
 
+import BenchStore (quiet)
 import Control.Monad (forM, unless, void)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (lazyByteString, toLazyByteString)
@@ -46,7 +47,6 @@ import Haskoin.Store.Database.Writer (runWriterReport)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Logic (importBlockAt, initBest)
 import Haskoin.Store.Web (rawBlock, rawHex)
 import Haskoin.Store.Web.Pieces (rendered)
@@ -56,9 +56,6 @@ import Warpy.Server.Pieces qualified as W
 
 net :: Network
 net = btcRegTest
-
-quiet :: Logger
-quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 rawBlockBench :: [String] -> IO ()
 rawBlockBench args = do

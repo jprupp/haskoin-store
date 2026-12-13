@@ -42,6 +42,7 @@
 -- given.
 module Import (importBench) where
 
+import BenchStore (quiet)
 import Control.Concurrent (getNumCapabilities)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
@@ -69,7 +70,6 @@ import Haskoin.Store.Database.Writer
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Logic (importBlock, initBest)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
@@ -78,9 +78,6 @@ import Text.Printf (printf)
 
 net :: Network
 net = btcRegTest
-
-quiet :: Logger
-quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 -- | What to measure.
 data Plan = Plan
