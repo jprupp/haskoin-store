@@ -1,41 +1,29 @@
 # The bootstrap
 
-How does a new store get the whole chain from its node quickly, and how
-does it know that what it got is right?
+How a new store gets the whole chain from its node quickly, and what it needs to do so. Read it before starting
+a store on an empty database, or to change the build.
 
 ## In short
 
-A store that starts with an empty database could import every block of
-its node in order, as it imports each new block
-([block-import.md](block-import.md)): one batch for each block, one block
-after the other. On Bitcoin that takes days.
+A store with an empty database could import every block of its node in order, as it imports each new block
+([block-import.md](block-import.md)). On Bitcoin that takes days. The bootstrap builds the same database from
+the node's block and undo files, and never works block by block:
 
-The bootstrap builds the same database from the node's block and undo
-files, and never works block by block:
+- it reads the node's files in place and never copies them ([shared-files.md](shared-files.md));
+- it reads every block, on every core, in no order, and throws what each block says into temporary files that
+  are sorted afterwards;
+- it matches every spend with the output it spends, in no order;
+- what is left unspent is the set of coins, whose count and amount it compares with what the node says of its
+  own;
+- only then does it write the table files of the database, each from start to end, and the database takes them
+  in as they are: no log, no memtable, no compaction.
 
-- the node's files are read where they are, and never copied
-  ([shared-files.md](shared-files.md));
-- every block is read, on every core, in no order, and what it says goes
-  to temporary files that are sorted afterwards;
-- every spend is matched with the output that it spends, in no order;
-- what is left unspent is the set of coins, whose count and amount are
-  compared with what the node says of its own;
-- only then are the table files of the database written, each from start
-  to end, and the database takes them in as they are: no log, no
-  memtable, no compaction.
+The node keeps running throughout. The store trusts the node for the rules of the chain: the bootstrap checks
+that the files are whole and agree with each other, and that the coins match the node's by count and amount.
 
-The node keeps running the whole time. The store trusts the node for the
-rules of the chain: the bootstrap checks that the files are whole and
-agree with each other, and that the coins are the node's by count and
-amount, not that the chain obeys the rules.
-
-The result is the database that the import of every block from the
-genesis block would leave, key for key, up to the node's best block when
-the bootstrap starts. The store then follows the node from there, and
-can take back any block that the bootstrap wrote, from the node's files,
-as it takes back a block that it imported. A property test builds both
-databases from the same made-up chains of Bitcoin and of Bitcoin Cash and
-compares every key and every value (`Haskoin.Store.Bootstrap.EqualSpec`).
+The result is the database that importing every block from genesis would leave, key for key, up to the node's
+best block when the bootstrap starts. The store then follows the node from there, and can take back any block
+the bootstrap wrote, from the node's files, as it takes back a block it imported.
 
 ## Words used here
 
@@ -50,11 +38,9 @@ compares every key and every value (`Haskoin.Store.Bootstrap.EqualSpec`).
 
 ## When a store bootstraps
 
-`Haskoin.Store.Prepare` decides, before the store follows its node, and
-says what it does on `/health` meanwhile, in a check of type
-`preparation` that fails, with a `phase` for each line below but the
-first (`waiting-for-download`, `waiting-for-index`, `bootstrap`; `asking`
-before the node has answered, `waiting-for-node` while it does not):
+`Haskoin.Store.Prepare` decides before the store follows its node. Meanwhile `/health` shows a failing check of
+type `preparation`, with a `phase` for each line below but the first (`waiting-for-download`,
+`waiting-for-index`, `bootstrap`; `asking` before the node has answered, `waiting-for-node` while it does not):
 
 | The database | The node | What the store does |
 | --- | --- | --- |
@@ -66,40 +52,29 @@ before the node has answered, `waiting-for-node` while it does not):
 | empty | no index of coin statistics, regtest | follows from the genesis block (seconds there) |
 | empty | no index of coin statistics, any other network | stops at once, naming the line `coinstatsindex=1` |
 
-Before this table, the store reads the version of its database. A
-database of another version is refused, and the store stops; one of an
-older version, with `--replace-old-database`, is deleted, and the store
-goes on with an empty database, which is a bootstrap
-([block-files.md](block-files.md#a-database-of-another-version)).
+Before this, the store reads the version of its database. A database of another version is refused and the
+store stops. One of an older version is deleted when `--replace-old-database` is given, and the store goes on
+with an empty database, which is a bootstrap ([block-files.md](block-files.md#a-database-of-another-version)).
 
-The index of coin statistics (`coinstatsindex=1`, in both nodes) lets the
-node count its coins after a block of the past, which the check of the
-coins needs. The waits are woken by the node's `hashblock` over ZeroMQ,
-with no timer of their own.
+The index of coin statistics (`coinstatsindex=1`, in both nodes) lets the node count its coins after a past
+block, which the check of the coins needs. The node's `hashblock` over ZeroMQ wakes the waits; they have no
+timer.
 
-A bootstrap of Bitcoin takes hours. Each of its steps (below) is said on
-`/health`, as `step` of the check `preparation`, and in the log, one line
-as it begins ("The bootstrap is scanning the blocks"), so that an
-operator who reads only the log sees how far it is. A database built
-again, after a bootstrap that did not end, says why in `rebuild`. A
-node that refuses a call of the preparation, such as `getindexinfo` left
-out of its `-rpcwhitelist`, is named with the method refused, in
-`problem`, and the store asks again every second.
+A bootstrap of Bitcoin takes hours. `/health` shows each step as `step` of the check `preparation`, and the log
+has one line as each begins ("The bootstrap is scanning the blocks"). After a bootstrap that did not end,
+`rebuild` says why the database is built again. A call that the node refuses, such as `getindexinfo` left out
+of its `-rpcwhitelist`, is named with the method in `problem`, and the store asks again every second
+(`untilAnswered` of `Haskoin.Store.Node.Rpc`). The README lists the whitelist.
 
-**No resumption.** A bootstrap writes the marker `bootstrap-started` in
-the folder of its network before it starts, and deletes it at its end. A
-bootstrap that stops, or a process killed in the middle of one, leaves
-the marker; the next start deletes the database and the temporary files,
-and bootstraps again from nothing.
+**No resumption.** A bootstrap writes the marker `bootstrap-started` in the folder of its network and deletes
+it at its end. A bootstrap that stops, or a process killed in the middle of one, leaves the marker. The next
+start deletes the database and the temporary files and bootstraps again from nothing.
 
-**No margin.** The bootstrap ends at the node's best block, not some
-blocks below it. A block that the bootstrap wrote is taken back as one
-that the store imported, from the node's files at the places that the
-bootstrap recorded, so a reorganisation of the end, during the bootstrap
-or after it, is followed as any other. The check of the coins (step 9)
-names the end by its hash, not its height: Bitcoin Core and Bitcoin Cash
-Node keep the statistics of a block that their best chain left, and a
-height would name another block after such a reorganisation.
+**No margin.** The bootstrap ends at the node's best block, not some blocks below it. The store takes back a
+block that the bootstrap wrote like one it imported, from the node's files at the places the bootstrap
+recorded, so a reorganisation of the end is followed as any other. The check of the coins (step 9) names the
+end by its hash, not its height: both nodes keep the statistics of a block their best chain left, and a height
+would name another block after such a reorganisation.
 
 ## The steps
 
@@ -165,27 +140,20 @@ in the folder `bootstrap` of the network, which is deleted at the end.
     files and its check of the chain start there, not at the genesis
     block.
 
-The files of a family share no key and follow each other in the order of
-the keys, so the database puts each at its last level. A table file is
-written with the options of its family (`familyTable` of
-`Haskoin.Store.Bootstrap.Table`): its prefix, its Bloom filter and its
-partitioned index, and RocksDB's default compression, which is the
-database's too.
+The files of a family share no key and follow each other in key order, so the database puts each at its last
+level. A table file is written with the options of its family (`familyTable` of
+`Haskoin.Store.Bootstrap.Table`): its prefix, Bloom filter, partitioned index, and RocksDB's default
+compression, which the database uses too.
 
-**Why the large tables are written in C.** A bootstrap of Bitcoin writes
-some 13 billion rows, most of them of `addr-tx` and `spender`. Written one
-by one from Haskell, each would cost a foreign call and two pinned strings.
-The C writer makes each row where its record is, and Haskell works once for
-each file. The coins and the blocks, a few hundred million rows, are
-written row by row from Haskell, with their bytes made at their size
-(`unspentValBytes`, `addrOutRowBytes`; a property checks each against its
-encoder).
+**Why the large tables are written in C.** A Bitcoin bootstrap writes some 13 billion rows, most of them of
+`addr-tx` and `spender`. Written one by one from Haskell, each would cost a foreign call and two pinned
+strings. The C writer makes each row where its record is, and Haskell works once for each file. The coins and
+the blocks, a few hundred million rows, are written row by row from Haskell, with their bytes made at their
+size (`unspentValBytes`, `addrOutRowBytes`).
 
-**What is not in the table files.** The import indexes an output of the
-genesis block that pays an address; no network has one (their genesis
-blocks pay to a public key), and a network that had one would stop the
-bootstrap at once rather than give a database that differs from the
-import's.
+**The genesis block.** The import indexes an output of the genesis block that pays an address. No network has
+one (their genesis blocks pay to a public key). A network that had one would stop the bootstrap rather than
+give a database that differs from the import's.
 
 ## What is checked, and what is trusted
 
@@ -195,25 +163,20 @@ import's.
 | An undo record is the one of its block | its checksum covers the hash of the block before, for every block; two undo records that the checksum does not tell apart are settled by the content of the block (`Haskoin.Store.Settled.Build.Doubt`) |
 | Every input spends an output that exists, once, made no later than its block | the join, for every input |
 | The coins are the node's at the end, by count and amount | `gettxoutsetinfo none HASH` of the node's index |
-| The database is the one that the import would leave | `EqualSpec`, on made-up chains of both networks, every family compared key for key |
 | The headers have their proof of work; the scripts and amounts obey the rules | **not checked, by decision**: the node judged every block |
 
-A count and an amount, and not a hash of every coin: a hash would need the
-hash of each node (MuHash3072 on Bitcoin, the EC multiset hash on Bitcoin
-Cash) in the store, and the coins come from the node's own files, so a coin
-lost, doubled or mangled shows in one of the two numbers.
+The check compares a count and an amount, not a hash of every coin: a hash would need each node's own hash
+(MuHash3072 on Bitcoin, the EC multiset hash on Bitcoin Cash) in the store. The coins come from the node's own
+files, so a coin lost, doubled or mangled shows in one of the two numbers.
 
-## What it costs
-
-The bench `haskoin-store-bench bootstrap 2000 500 4 4096` (`bench/Bootstrap.hs`)
-times each step on a made-up chain; run it for figures on a machine. The
-database comes out near 37 bytes a row.
+`Haskoin.Store.Bootstrap.EqualSpec` builds a database both ways from made-up chains of both networks and
+compares every key and value. `haskoin-store-bench bootstrap 2000 500 4 4096` (`bench/Bootstrap.hs`) times
+each step on a made-up chain. The database comes out near 37 bytes a row.
 
 ## What it needs
 
-**Disk.** The database at the end, and the temporary files in
-the folder `bootstrap` beside it. The temporary files are largest after
-the join: some 520 GB on Bitcoin (24 bytes for each of 3.7 billion spends,
+**Disk.** The database at the end, and the temporary files in the folder `bootstrap` beside it. The temporary
+files are largest after the join: some 520 GB on Bitcoin (24 bytes for each of 3.7 billion spends,
 40 for each of 1.3 billion transactions, 68 for each of 4.2 billion
 outputs with an address, 40 for each transaction in the facts of the
 blocks, 8 for each output in the flat file of the spenders). Each later
@@ -228,9 +191,8 @@ node's own files.
 memory that the system has available when it starts, or half of what the
 limit of the process's control group (a systemd `MemoryMax`) leaves,
 whichever is less (`readMachine` of `Haskoin.Store.Settled.Build.Machine`).
-**The peak is that budget and about a tenth more.** The fixed share on Bitcoin is about 1 GB
-(a bit for each output, and some 100 bytes for each block); a budget of 4
-GB or more is advised there.
+**The peak is that budget and about a tenth more.** The fixed share on Bitcoin is about 1 GB (a bit for each
+output, and some 100 bytes for each block); a budget of 4 GB or more is advised there.
 
 **What the store keeps afterwards.** The steps take their buffers with
 `malloc` on many threads, and the C library keeps much of what is freed. So

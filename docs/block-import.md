@@ -1,30 +1,23 @@
 # Importing a block in stages
 
-How the store writes a block that its node gave it to its database, and
-why it is built this way. The code is `Haskoin.Store.Logic`
-(`importBlock`, and `revertBlock` for the way back) and
-`Haskoin.Store.Database.Writer` (the read cache and the reads ahead). The
-follower that calls them is described in [node.md](node.md).
-This page describes the code; it is not part of the package.
+How the store writes a block from its node into its database, and why it does so in four stages. Read it to
+change the import or to understand its cost. The code is `Haskoin.Store.Logic` (`importBlock`, and
+`revertBlock` for the way back) and `Haskoin.Store.Database.Writer` (the read cache and the reads ahead). The
+follower that calls them is in [node.md](node.md).
 
 ## In short
 
-Written the simple way, a full block takes a store many seconds, while
-its disk and half its cores sit idle: the time goes into tens of
-thousands of small reads, made one at a time. So a block goes through
-four stages: work out what the block alone tells, read what it needs
-many keys at a time, apply the rules in memory, and write every change
-at once. Balances and spenders are changed without being read. The
-store checks no rule of the network: the node that gave the block judged
-it, so the indexes read nothing to check a block. The cost: a balance
-that recent blocks changed takes a few microseconds more to read, and a
-block that breaks what the node promises is promised only that it is
-written whole or not at all.
+Written the simple way, a full block takes many seconds while the disk and half the cores sit idle: the time
+goes into tens of thousands of small reads made one at a time. So a block goes through four stages: work out
+what the block alone tells, read what it needs many keys at a time, apply the rules in memory, and write every
+change at once. Balances and spenders change without being read. The store checks no rule of the network: the
+node judged the block, so the indexes read nothing to check it. The cost: a balance that recent blocks changed
+takes a few microseconds more to read, and a block that breaks what the node promises is promised only that it
+is written whole or not at all.
 
-The database holds the chain and nothing else. The mempool is the pool in
-Redis ([fleet-mempool.md](fleet-mempool.md)), so the import never meets an
-unconfirmed transaction. When the tip moves past a block, the pool gives
-way to it in the same step ([fleet-mempool.md](fleet-mempool.md), "In one
+The database holds the chain and nothing else. The mempool is the pool in Redis
+([fleet-mempool.md](fleet-mempool.md)), so the import never meets an unconfirmed transaction. When the tip
+moves past a block, the pool gives way to it in the same step ([fleet-mempool.md](fleet-mempool.md), "In one
 step").
 
 ## Words used here
@@ -51,12 +44,9 @@ The shared words (store, node, the chain, the pool, the tip) are in
 
 ## The problem
 
-A block that is imported one read at a time is slow: many reads of one
-thread, many of a key read already, and a disk that serves many random
-reads at once much faster than one at a time.
-
-So the design reads less, reads each key once, and reads many keys at
-once.
+Importing one read at a time is slow: one thread reads, keys already read are read again, and a disk serves
+many random reads at once much faster than one at a time. So the design reads less, reads each key once, and
+reads many keys at once.
 
 ## The stages
 
@@ -71,12 +61,9 @@ The store works out what the block alone tells, on all cores
   full length;
 - it works out the address of each output.
 
-The size and weight of the block are sums of those lengths.
-
-The order in which the transactions are applied is worked out here too,
-from the hashes. Each transaction is applied after those it spends.
-Bitcoin blocks already come in such an order. Bitcoin Cash orders them
-by hash, so they must be sorted.
+The size and weight of the block are sums of those lengths. This stage also works out the order of the
+transactions from the hashes: each is applied after those it spends. Bitcoin blocks already come in such an
+order. Bitcoin Cash orders them by hash, so they must be sorted.
 
 ### 2. Read ahead
 
@@ -120,9 +107,8 @@ a block all or nothing.
 2. RocksDB is handed one buffer in one call (`writePacked` of the
    RocksDB binding): some forty calls for a block.
 
-The other way is one call for each key. Each such call gives up a core
-of the program and must win one back, which costs most when the store is
-busy. Only a batch of fewer than 256 keys is handed over key by key.
+The alternative is one call per key. Each call gives up a core of the program and must win one back, which
+costs most when the store is busy. Only a batch of fewer than 256 keys is handed over key by key.
 
 ## Balances and spenders, without a read
 
@@ -145,17 +131,14 @@ So the block writes how they change, and reads neither.
 - **A revert reads.** Taking a block out checks that nothing goes below
   zero, and deletes a balance that goes back to nothing.
 
-The cost: a reader pays a few microseconds for a key whose merge records
-are not compacted yet (`haskoin-store-bench merge` measures it). The
-formats are in the Haddock of `Haskoin.Store.Database.Merge`.
+The cost: a reader pays a few microseconds for a key whose merge records are not compacted yet. The formats
+are in the Haddock of `Haskoin.Store.Database.Merge`.
 
 ## What the indexes do not check
 
-The store validates nothing. The blocks that it imports are those of the
-node that it follows, which judged them ([node.md](node.md)): no stage
-runs the rules of the network on a block, and the store keeps no state of
-those rules. So the rules of the indexes can take it that the
-transactions of a block are valid:
+The store validates nothing. The node that it follows judged the blocks it imports ([node.md](node.md)): no
+stage runs the rules of the network, and the store keeps no state of them. So the rules of the indexes can take
+it that the transactions of a block are valid:
 
 - every output that the block spends is unspent in the chain, or made by
   a transaction of the block itself;
@@ -168,10 +151,9 @@ look in the database for outputs that are not there. So:
 - **No spender of the chain is read.** A spender is a put of a key of
   its own.
 - **An output that the block makes is not read from the database.**
-- **Only a coinbase is looked up in the chain**, in case it is confirmed
-  already. That happened to two coinbases of 2010; the later one takes
-  the place of the earlier. A transaction with an input cannot be
-  confirmed twice, since its input is spent.
+- **Only a coinbase is looked up in the chain**, in case it is confirmed already (two coinbases of 2010 are
+  duplicates: the later one takes the place of the earlier). A transaction with an input cannot be confirmed
+  twice, since its input is spent.
 
 A block that breaks the assumption is promised one thing: it is written
 whole or not at all. It is still refused whenever the import cannot read
@@ -200,32 +182,22 @@ Everything that keeps the store's own data right:
 - **That the block builds on the best block.** This is about the store's
   own chain, not about the block.
 
-## How it is checked
-
-`Haskoin.Store.LogicSpec` (a revert takes out exactly what the import put
-in, key for key, on random chains; `prepareBlock` gives the hashes,
-addresses and sizes that the block gives), `Haskoin.Store.Database.WriterSpec`
-(the read cache never hides a change) and `Haskoin.Store.Database.MergeSpec`
-(merge records add up to the whole values). [testing.md](testing.md) says
-how to run them.
-
 ## The benchmark
 
-`haskoin-store-bench import` builds a database with a million unspent
-outputs at half a million addresses, closes it so that RocksDB writes it to
-table files, and imports blocks into it as the store does. A block has
-3,500 transactions, 7,000 inputs and 7,000 outputs. Blocks are of two kinds:
-some spend outputs spread over the set, others are chains, where three
-inputs in four spend an output of the same block, as on mainnet. It shows
-the least that the design is worth, and the time of each stage.
+`haskoin-store-bench import` builds a database with a million unspent outputs at half a million addresses,
+closes it so RocksDB writes table files, and imports blocks into it as the store does. A block has 3,500
+transactions, 7,000 inputs and 7,000 outputs. Some blocks spend outputs spread over the set. Others are
+chains, where three inputs in four spend an output of the same block, as on mainnet. It prints the time of each
+stage. `haskoin-store-bench merge` measures the cost of reading a balance whose merge records are not
+compacted.
 
-## Choices made on the way
+## Implementation choices
 
-- **Hash tables.** `Haskoin.Store.Database.Table` hashes the bytes that the
-  keys of a batch already hold, instead of using a generic hash.
-- **Serialising the batch.** `encode` takes a buffer of four kilobytes for
-  each key and each value, so each core serialises its share into a few
-  large buffers instead.
-- **Threads bound to cores.** Each thread starts on a core of its own: work
-  of a few milliseconds split over threads gains little if the threads are
-  left to find a core.
+- **Hash tables.** `Haskoin.Store.Database.Table` hashes the bytes that the keys of a batch already hold,
+  instead of using a generic hash.
+- **Serialising the batch.** Each core serialises its share into a few large buffers.
+- **Threads bound to cores.** Each thread starts on a core of its own: work of a few milliseconds split over
+  threads gains little if the threads must find a core.
+
+The specs are `Haskoin.Store.LogicSpec`, `Haskoin.Store.Database.WriterSpec` and
+`Haskoin.Store.Database.MergeSpec` ([testing.md](testing.md)).
