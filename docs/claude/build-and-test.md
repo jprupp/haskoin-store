@@ -63,7 +63,7 @@ Moved from CLAUDE.md. Read it when you build, run or write tests.
   `XDG_CONFIG_HOME` (Podman then makes a missing HOME); the VM has no
   slirp4netns. The image of `ci-local` without `--vm` has both programs.
   A child of the test program runs `podman info` while it builds the specs
-  unless `PODMAN_TEST_SKIP` is set (`podmanReady` of `Integration.Image`).
+  (`podmanReady` of `Integration.Image`).
 - A change of the pod's templates (`containers/pod/units/`) or table
   (`containers/pod/networks`): `QuadletSpec` runs `install --units DIR` in
   both modes and holds what the README promises; check the services Quadlet

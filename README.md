@@ -3253,8 +3253,7 @@ and that the cache answers exactly like the database on every xpub endpoint.
   (`Haskoin.Store.StartSpec`) run a node of the user's in a container
   whose files and sockets are at the same paths inside as outside, with
   its RPC published on a port of `127.0.0.1`.
-- They are skipped if Podman cannot run containers, or if
-  `PODMAN_TEST_SKIP` is set.
+- They fail, never skip, if Podman cannot run containers.
 - The first run pulls the base image `docker.io/nixos/nix` and fetches
   the programs of the flake (`legacyPackages.SYSTEM.test-programs`:
   Bitcoin Core, Bitcoin Cash Node, Valkey, openssl, curl and coreutils)
