@@ -107,7 +107,7 @@ haskell-dev test --seed 12345        # the same random cases again
 ```
 
 `haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools),
-which the README's "Development" says how to put on the `PATH`. By the
+which [development.md](development.md) says how to put on the `PATH`. By the
 `builder = "nix"` of `haskell-dev.toml` it builds with Cabal in the
 development shell of the flake. `test` builds the development build
 first, then runs each spec whose module name holds a word given, in
@@ -174,7 +174,7 @@ nor an install (tier 8).
 
 Do not run `stack build` or `stack test` in the same checkout as
 `haskell-dev`: with no source changed, Stack keeps the objects of the
-other flags (the README's "Development" says more). CI does not run
+other flags ([development.md](development.md)). CI does not run
 `stack test`: it builds with `stack build --test --no-run-tests` and runs
 the built suite with `haskell-dev test --no-build` (tier 5).
 
@@ -831,8 +831,8 @@ stack bench haskoin-store:bench:haskoin-store-bench \
 
 - `scripts/bench-web.sh` starts the benchmark server (`bench/Main.hs`) on
   a made-up regtest chain, then runs wrk against a list of endpoints. It
-  needs wrk and `REDIS_URL`. The README's "Development" and
-  "Benchmarks" say more.
+  needs wrk and `REDIS_URL`
+  ([development.md](development.md)).
 - `haskoin-store-bench` times the import of full blocks.
 
 Both run on the release build, `stack bench`: never time the store with
