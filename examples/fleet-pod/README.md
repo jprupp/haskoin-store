@@ -26,13 +26,12 @@ examples/fleet-pod/install btctest4
 curl -si http://127.0.0.1:3102/health
 ```
 
-The install builds the image with Nix in a container, as the pod's
-installer does, and starts the pod. Its first build compiles the store,
-most of an hour; after an install of the pod from the same checkout it
-takes seconds, since both builds share the volume `haskoin-nix`.
+The install builds the image with Nix in a container, as the pod's installer does, and starts the pod. Its first
+build compiles the store; after an install of the pod from the same checkout it is quick, since both builds share the
+volume `haskoin-nix`.
 
 The node then downloads testnet4, and each store waits for it and builds
-its database from the node's files: hours. Until then every store
+its database from the node's files, which takes hours. Until then every store
 answers 503, and so does nginx, which says in the header
 `X-Haskoin-Store` which stores it tried. Each store alone is at
 `/store/1/`, `/store/2/` and `/store/3/`:
@@ -151,9 +150,8 @@ enough here, because a store says itself when it must not answer:
   request that is not idempotent. A client that gets a 503 there sends
   it again.
 
-The test measured it: with store 2 stopped, 60 requests in 8 seconds
-were all answered, by stores 1 and 3; started again, store 2 served
-again 4.5 seconds after it was healthy.
+The test checks it: with store 2 stopped, every request is answered, by stores 1 and 3, and store 2 serves again once
+it is healthy.
 
 ### Long-lived connections
 

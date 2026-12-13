@@ -54,29 +54,10 @@ parameters are read:
 
 | A request that | Wants | Why |
 | --- | --- | --- |
-| waits for RocksDB on the disk | many slots | It gives its core back while it waits. The disk of a production store gave its most with 32 reads in flight. |
+| waits for RocksDB on the disk | many slots | It gives its core back while it waits.  |
 | computes | about one slot a core | More of them only make every thread wait longer for its turn, the health check's included. |
 
 No fixed number suits both, and the mix changes with the clients.
-
-## An example
-
-A store on four cores. Its limit starts at the minimum, 8 slots, and may
-reach the ceiling, 64. The figures follow from the rules below. They are
-an illustration, not a measurement.
-
-1. Thirty clients ask for long lists that mostly wait for the disk. Eight
-   run, and 22 wait in the line.
-2. The cores have room and the delay is short, so the limit grows: 8
-   after one second, 11 after two, 18 after three and 33 after four. Now
-   all thirty run, and the limit stays.
-3. The clients switch to requests that compute. The cores are at 100%,
-   and the delay goes over 25 ms. The limit is cut by a quarter, from 33
-   to 25. One round trip later, if the delay is still over 25 ms, it is
-   cut to 18. And so on, down to 8 at the lowest.
-4. The requests over the limit wait in the line. If the line stops
-   emptying, the next request that finds no free slot gets 429 at once.
-5. All along, `/health` and a request for one transaction take no slot.
 
 ## The signal: how late a woken thread runs
 
@@ -88,10 +69,7 @@ lateness is the length of the capability's queue of ready threads, in
 time, as a request woken by the network finds it.
 
 No bell rings on an idle store. Each ring wakes a thread on every
-capability. At a hundred a second, a store on regtest with 24
-capabilities, no request and no transaction used 11 % of a core, against
-1.4 % with no probe (`--max-requests 0`); a server with more cores used
-more. Nothing is decided from the probes while nothing is admitted. So
+capability, so it costs a little. Nothing is decided from the probes while nothing is admitted. So
 after a step of the controller in which no long request ran, waited or
 ended, the probes and the controller stop, and wait for the next long
 request to take a slot or wait for one: an event, not a timer.
@@ -121,11 +99,8 @@ included, over that of its capabilities, smoothed over about two seconds.
 | The delay under the target, every slot used, and the cores under 90% | It grows along the curve of TCP CUBIC: fast back toward the level it was last cut from, slower near it, then faster past it. | The store finds again the level that worked. The clock of the curve runs only while growth is allowed. |
 | Anything else | It stays. | An idle store does not drift up to the ceiling, and a store whose cores are busy gains nothing from more slots. |
 
-**The delay alone does not cut.** Requests that wait for the disk come
-back to the cores in bursts. The probes then read over the target for a
-moment, while the cores are idle the rest of the time. Cutting on those
-bursts held the limit under the number of clients on a slow disk, and
-cost answers. A store that is really behind uses its cores to the full.
+**The delay alone does not cut.** Requests that wait for the disk come back to the cores in bursts, and the probes
+then read over the target for a moment while the cores are idle the rest of the time. A store that is really behind uses its cores to the full.
 
 **The bounds.** The limit stays between a minimum (two a core) and a
 ceiling (sixteen a core). A minimum equal to the ceiling is a fixed cap.
@@ -160,37 +135,20 @@ second, and a line of 64 requests takes no more.
 `Retry-After: 1`. It costs the store almost nothing, and a load balancer
 learns at once that this store is full. It is 429 because clients and
 proxies take a 429 with `Retry-After` to mean "come back later". It is
-the answer of nginx with `limit_conn_status 429` too. A load generator on a production store retried
-each 503 at once, and the refusals became a storm of six thousand a
-second.
+the answer of nginx with `limit_conn_status 429` too.
 
-**A request in line sets no timer.** GHC's timer manager was seen blocked
-for seconds under load. So a sweep enforces the waits, ten times a
-second. A slot that comes free goes straight to the first in line.
+**A request in line sets no timer.** GHC's timer manager can block under load, so a sweep enforces the waits, ten
+times a second. A slot that comes free goes straight to the first in line.
 
-## Reorganisations, and the block of the fleet tip
+## Reorganisations, and a store behind the fleet tip
 
-A reorganisation is the node replacing the newest blocks of its chain
-with others. Nothing here changes for it: the slots, the line and its
-429 are the same as at any other moment.
-
-- **The store's own walk** holds nothing back. Each request reads the view
-  of the database at the fleet tip, which the walk does not change, with
-  the pool at one version on top ([one-fleet.md](one-fleet.md)).
-  `/health` says `"reorganising": true` in its check `node` meanwhile, a
-  fact: the check passes.
-- **The move of the fleet tip over the abandoned blocks** is a move like
-  any other ([fleet-mempool.md, "When the tip moves"](fleet-mempool.md#when-the-tip-moves)).
-- **A request that finds the fleet tip at a block that its store has not
-  imported yet** waits for the import (`memberAwaitTip` of
-  `Haskoin.Store.Fleet.Member`), in its slot if it is a long one, as a
-  slow request does. The requests after it wait for the same block, or in
-  the line by its usual rules. The wait is that of the store's own import
-  of one block, which every store but the keeper makes after the tip moved
-  ([one-fleet.md, "At each block"](one-fleet.md#at-each-block)). A store
-  that is unwell by the rules of the keeper's next block (in conflict, or two blocks behind) does not wait:
-  it answers 503 `behind-fleet`, and the load balancer sends the request
-  elsewhere.
+Nothing here changes for a reorganisation: the slots, the line and its 429 are the same as at any other moment. A
+reorganisation is a move of the fleet tip like any other ([fleet-mempool.md](fleet-mempool.md#when-the-tip-moves)),
+and `/health` says `"reorganising": true` meanwhile, a fact that fails no check. A request that finds the fleet tip at
+a block that its store has not imported yet waits for the import, in its slot if it is a long one
+([one-fleet.md, "At each block"](one-fleet.md#at-each-block)). A store that is unwell (in conflict with the keeper's
+next block, or not close to it, see [one-fleet.md, "Close to the keeper's block"](one-fleet.md#close-to-the-keepers-block))
+does not wait: it answers 503 `behind-fleet`, and the load balancer sends the request elsewhere.
 
 ## Configuration
 
@@ -242,20 +200,7 @@ StatsD gauges and counters under `web.cap.`:
 
 ## How it performs
 
-`haskoin-store-bench admission` compares no limit, a fixed limit and the
-adaptive one, with requests that compute, wait for a disk, or switch. On
-four busy cores, under overload, a light request took 53 ms at the 99th
-percentile, against 940 ms with no limit. The price was a fifth fewer
-long requests that compute. With requests that wait for a disk, the limit
-grew, and answered within 2% of no limit.
-
-Two rules above matter on a store bound by the disk: the delay alone does
-not cut, and CoDel waits while the limit may rise. Without them the limit
-fell under the number of clients, and the line refused requests that each
-kept its client away for a second.
-
-## Further reading
-
-- Van Jacobson, *Congestion Avoidance and Control*, 1988.
-- Nichols and Jacobson, *Controlling Queue Delay*, ACM Queue, 2012 (CoDel).
-- RFC 6817 (LEDBAT) and RFC 7661 (congestion window validation).
+`haskoin-store-bench admission` compares no limit, a fixed limit and the adaptive one, with requests that compute, wait
+for a disk, or switch. Under overload the adaptive limit keeps a light request fast, at the price of some long requests
+that compute. Two rules above matter on a store bound by the disk: the delay alone does not cut, and CoDel waits while
+the limit may rise.
