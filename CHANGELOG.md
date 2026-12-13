@@ -7,1155 +7,245 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [3.0.0] - Unreleased
 
 **The store now follows a full node instead of being one.** Up to 2.2.0 the
-store spoke the peer-to-peer protocol of Bitcoin itself: it found peers,
-downloaded blocks and transactions from them, and checked some of what it
-was given. From 3.0.0 it does none of that. It follows one full node,
-Bitcoin Core for Bitcoin or Bitcoin Cash Node for Bitcoin Cash, on the same
-machine, through the node's JSON-RPC interface and its ZeroMQ messages
-(notices that the node publishes when it takes a block or a transaction).
-The node talks to the network and judges every block and transaction; the
-store checks no rule of the chain and indexes what the node took
-([docs/node.md](docs/node.md)).
+store spoke Bitcoin's peer-to-peer protocol: it found peers, downloaded
+blocks and transactions from them, and checked some of what it was given.
+From 3.0.0 it follows one full node, Bitcoin Core for Bitcoin or Bitcoin
+Cash Node for Bitcoin Cash, on the same machine: through the node's JSON-RPC
+interface, its ZeroMQ messages (notices that the node publishes when it
+takes a block or a transaction) and its block files, which the store reads
+in place. The node talks to the network and judges every block and
+transaction; the store checks no rule of the chain and indexes what the node
+took ([docs/node.md](docs/node.md)).
 
-Words used below. A **fleet** is the set of stores that share one Redis (or
-Valkey, a compatible fork of Redis); a store alone is a fleet of one. The
-**pool** is the fleet's one mempool, in Redis. The **keeper** is the one
-store of the fleet that holds a lease in Redis (a key that names it for a
-few seconds and that it must keep renewing) and keeps the pool equal to its
-own node's mempool; that copying is the **mirror**. The **fleet tip** is the
-block that every store of the fleet answers from. The **xpub cache** holds,
-in Redis, the balances of the addresses of extended public keys (xpubs, the
-keys from which a wallet derives its addresses) at one block. The **Blockchain.info endpoints** are those
-under `/blockchain/`, which copy the API of that site. The README's "Redis:
-the fleet" and [docs/README.md](docs/README.md) define the rest.
+Redis or Valkey (a compatible fork of Redis) is required, as before. The
+store finds the node and the Redis of the machine by itself when it is given
+neither, and starts neither.
 
-- **Where the node comes from.** Started with no argument, the store follows
-  the node that `bitcoin-cli` (the node's own command-line client) would
-  reach on this machine, and takes its network from it. It starts no node:
-  when none runs there and none is given, it stops, saying what to set
-  (README, "Quick start" and "Running").
-- **Blocks are read from the node's own files.** The store reads each block,
-  and its undo record (the coins that the block spent), in the node's
-  `blk*.dat` and `rev*.dat` files where they are, never writes there, and
-  keeps no block files of its own. So the node must run on the same machine,
-  not pruned, with files that the store's user can read (README, "Shared
-  block files").
-- **The mempool is the node's.** The unconfirmed transactions that the store
-  serves are the pool, which the keeper keeps equal to its node's mempool.
-- **Redis or Valkey is required, as before**, and the store now finds one by
-  itself, the one on port 6379 of the machine, when it is given none. It
-  starts no Redis.
-- **A Podman pod of everything, run by systemd, the way to install that
-  this release recommends.** `containers/pod/install btc` builds the
-  pod's image on the machine with Nix, from the repository's flake, in a
-  container (nothing but Podman is needed), from the packages of the
-  project's binary cache, and installs a pod of the
-  node, Valkey and the store as Quadlet units (files
-  that Podman turns into systemd services), which start the pod at boot
-  and start again any container that stops; nothing installed refers to
-  the checkout. Each network (`btc`, `bch`, `btctest4`, `bchtest4`,
-  `btcreg`, `bchreg`) is a pod of its own, with ports of its own, so that
-  all run at once. For one user, the pods run in that user's rootless
-  Podman and systemd. For the machine, `--system` installs them as
-  Podman documents system services: rootful Quadlet units of the
-  machine's systemd in `/etc/containers/systemd` (`sudo systemctl start
-  haskoin-btc`, `journalctl -u haskoin-btc-store`), on a Podman network of their own,
-  with the node, Valkey and the store running as the system user
-  `haskoin-store` (Quadlet's `User=` and `Group=`), never as root.
-  `containers/pod/uninstall` removes them, and the data only with
-  `--data`. The store is given no setting but its network: it finds the
-  node and Valkey where it looks by default. Valkey can be left out for a
-  Redis of one's own (README, "Running in a Podman pod";
-  [docs/containers.md](docs/containers.md)).
-- **Three layouts of the pod.** A pod runs the node, Valkey and the store
-  (the default); or the node and the store with a Valkey or Redis of one's
-  own (`--redis URL`); or the store alone, following a node elsewhere by
-  its JSON-RPC, its ZeroMQ and its `blocks` folder mounted read only
-  (`--node-rpc URL --node-rpc-auth FILE --node-blocks DIR`). The installer
-  of a checkout, a pod package's, and `install.sh` (which asks on a
-  terminal) take the same options; passwords come from files and go into a
-  file of mode 600 beside the units, never into a unit or onto a command
-  line; a password may hold any character, which goes percent-escaped into
-  the URL (the store decodes the escapes of `REDIS_URL`'s user and password,
-  as of `NODE_RPC`'s). Every install and upgrade keeps the layout that it finds, and
-  `--full` brings back the full pod ([docs/installing.md](docs/installing.md),
-  "The three layouts of a pod").
-- **On NixOS and with Nix, no pod by default.** The flake's NixOS module,
-  `nixosModules.default`, runs the store, its node and Valkey as services
-  of the machine: with `services.haskoin-store.networks.btc = { };`,
-  `nixos-rebuild` builds them and starts the units `haskoin-btc-node`,
-  `-valkey` and `-store` under `haskoin-btc.target`, as the user
-  `haskoin-store`, with the data in `/var/lib/haskoin-store/btc`; every
-  network can run at once. Options give the pod's three layouts (a Redis
-  elsewhere, or the store alone with its node elsewhere), the node's
-  settings, the store's environment and a file of secrets. On another
-  Linux with Nix, `nix/services install|upgrade|uninstall NETWORK`
-  installs the same units from the flake's package `haskoin-services`
-  into a Nix profile; it takes the passwords from files (`--redis-auth`,
-  `--node-rpc-auth`), and keeps a network's layout when run again unless
-  given one (`--full` for all three). The two modules refuse, by an
-  assertion, to run one network both as services and as a pod.
-  `scripts/release-tests nixos-native` proves the module
-  ([docs/nixos.md](docs/nixos.md)).
-- **The pod on NixOS, as an option, and with the machine's Nix.** The
-  flake exports the pod as a NixOS module too (`nixosModules.pod`): with
-  `services.haskoin-store-pod.networks.btc = { };`, `nixos-rebuild`
-  builds the pod's image in the machine's own Nix store and runs the pod
-  of `install --system`, from the installer's own units, in root's
-  Podman with its programs as `haskoin-store`; an upgrade is a new flake input and a rebuild, which
-  loads the new image while the old pod runs. Options cover the store's
-  port or a Unix socket, a Redis of one's own, drop-ins and the
-  firewall (the peer ports, never the API's); the module leaves the
-  settings of the machine's Nix alone unless `binaryCache.enable` asks
-  it to add the project's binary cache, and `--system` of the installer
-  points to it on NixOS.
-  `containers/pod/install --host-nix` builds with the machine's Nix
-  elsewhere, giving the same images. `default.nix` gives the flake's
-  outputs without flakes. `scripts/release-tests nixos-pod` proves the
-  module in a machine of NixOS's own test framework
-  ([docs/nixos.md](docs/nixos.md)).
-- **ARM allowed, untested.** The flake's outputs and the NixOS module
-  exist for `aarch64-linux` beside `x86_64-linux`, whose derivations did
-  not change. Nothing of the store was built or run on ARM; the binary
-  cache holds x86-64 only, so an ARM machine compiles the store, its
-  libraries and the nodes; hashing is slower there, for want of an ARM
-  path in haskoin-core's SHA-256. The APT and DNF packages stay x86-64
-  only ([docs/nix.md](docs/nix.md), "Processors").
-- **A fleet, installed and shown.** [docs/fleet.md](docs/fleet.md)
-  installs a fleet on Ubuntu 26.04 behind nginx, each store with its own
-  node or several sharing one node, whose block files the other machines
-  mount read only over NFS 4.2; `scripts/release-tests fleet-vm` types
-  it in two virtual machines joined by a private link.
-  [examples/fleet-pod](examples/fleet-pod/README.md) is a toy of the
-  same on one machine: one Podman pod of Bitcoin Core, Valkey, three
-  stores and nginx, all built and configured by Nix, on testnet4 or
-  regtest, which `scripts/release-tests fleet-pod` tests.
-- **Four ways to install** ([docs/installing.md](docs/installing.md)): the pod package,
-  the default for nearly everyone; Nix's services, on NixOS or any Linux
-  with Nix; the pod built from a checkout; or by hand on the host, on
-  Ubuntu 26.04 or Fedora 45, the `haskoin-store` binary built with Stack beside the official releases of both nodes and
-  the distribution's Valkey, with a systemd unit for each. The page's
-  commands for the host are typed as written in fresh virtual machines of
-  both systems by `scripts/release-tests host-vm`. That script is the one
-  entry point of every test that a release must pass and GitHub's CI does
-  not run: also the pins of Nix against Stack's, the larger worlds of the
-  mirror's model, and the benchmarks. [docs/testing.md](docs/testing.md)
-  describes them with every other way the store is tested, fastest first,
-  with their times cold and warm.
-  `pod-cache` installs the pod in a fresh machine from a binary cache
-  that `scripts/publish-nix-cache` wrote with a key of the run, and checks
-  that nothing it holds is built; `--max-jobs` lets the pod tests build
-  one package at a time in a machine of 8 GB.
-  `scripts/install-system-libraries.sh` installs the libraries of the
-  build on Fedora too.
-- **Nix builds the store, and the images of the pod.** The flake
-  (`flake.nix`, `nix/`) builds the store, Bitcoin Core, Bitcoin Cash Node
-  and Valkey: the nodes from source with only what the store needs, and
-  the store with the flags of the release build (`-O2` on its own
-  packages); and from them the image of each network's pod, which the
-  installer builds in a container. Nix on the machine is a way to
-  install the store only with the pod: the NixOS module or `--host-nix`
-  ([docs/nix.md](docs/nix.md)). `scripts/check-nix-pins` checks
-  that the flake and `stack.yaml` pin the same dependencies. `nix run
-  github:jprupp/haskoin-store/COMMIT#test` builds the test suite of a
-  commit with Nix and runs it on the machine, with its rootless Podman,
-  in several processes as `haskell-dev test` does (`nix/tests.nix`,
-  `nix/run-tests.py`; docs/nix.md, "Running the tests").
-- **The format of the database (RocksDB) is new, with no migration.** A
-  store refuses its old database, or, with `--replace-old-database`,
-  deletes it and builds it again. A store with an empty database builds it
-  from the node's block files, a step called the bootstrap, then follows the
-  node from there (README, "The bootstrap build").
-- **Two packages are gone.** haskoin-node, the peer-to-peer library, is no
-  longer used. haskoin-store-data is replaced by haskoin-core 4.0, which now
-  holds the data types of the API and its Haskell client, under the same
-  module names (`Haskoin.Store.Data`, `Haskoin.Store.WebClient`). The web
-  server is built on [warpy](https://github.com/jprupp/warpy) and
-  warpy-server (README, "Packages").
+Three words used below:
 
-**Upgrading from 2.2.0: operators**
+- A **fleet** is the set of stores that share one Redis; a store alone is a
+  fleet of one.
+- The **pool** is the fleet's one mempool, in Redis.
+- The **keeper** is the one store of the fleet that keeps the pool equal to
+  its own node's mempool. It holds a lease in Redis; when it stops, another
+  store takes over ([docs/keeper.md](docs/keeper.md)).
 
-1. **Give the store a node.** A node of yours must run on
-   the same machine, must not be pruned, and must publish the ZeroMQ topics
-   (kinds of message) `hashblock`, then `sequence` on Bitcoin Core or
-   `hashtx` on Bitcoin Cash Node (`hashds`, for double-spend proofs, is
-   optional on Bitcoin Cash Node). The store asks the node where it publishes, and refuses one that
-   lacks a topic, printing the lines to add to its configuration (README,
-   "The node"). A node that publishes on a Unix socket (`unix:` or
-   `ipc://`) must let the store's user open that socket; a TCP address
-   needs nothing. The node may run from the image of `containers/`
-   ([docs/containers.md](docs/containers.md)); a new node syncs the whole
-   chain first.
-2. **Let the store read the node's `blocks` folder.** Run the store as the
-   node's user, or give the store's user read access: Bitcoin Core makes its
-   files readable by its own user only (use access control lists), and
-   Bitcoin Cash Node shares them with a group when started with its option
-   `-sysperms`. The store's user needs to pass through every folder above
-   `blocks` (search permission), and to read `xor.dat` of Bitcoin Core as
-   well as the block and undo files. A node started with `-blocksdir` keeps
-   its block files apart from its block index, which stays in the data
-   directory: name the folder of the block files with `--node-blocks`, and
-   give read access to both. The store refuses to start, naming the folder,
-   when it cannot read the files (README, "The node", "The permissions of
-   the node's files"; [docs/shared-files.md](docs/shared-files.md)).
-3. **Start the node with `-coinstatsindex=1`.** The bootstrap checks the
-   coins that it counted against the node's, which needs that index. On any
-   network but regtest, a store with an empty database refuses a node
-   without it. Turning the index on means a restart of the node, and the
-   node then builds the index for some hours on a main network before the
-   bootstrap can start: do it first.
-4. **If the node has an `rpcwhitelist`** (a list of the RPC methods that
-   each user may call), allow the store's user every method that the README
-   lists for its chain ("The node's RPC methods"). A method left out makes
-   the node refuse the store with HTTP 403, and the store names the methods
-   it asked for.
-5. **Make the database again.** The database is at version 32, where 2.2.0
-   wrote version 24, and no conversion exists. The store refuses any other
-   version at its start, changes nothing in it, and says what to do: delete
-   the database folder, give the store a new data directory (`--dir`), or
-   start it with `--replace-old-database`, which deletes an older database
-   itself and builds it again. On
-   an empty database the store waits until its node has synced the chain (is
-   out of its initial block download), then bootstraps. Measured on the
-   main networks, on a server of four cores shared with other services and
-   the store held to 16 GB of memory: Bitcoin in 2 hours 54 minutes, with
-   569 GB of disk at its peak and 352 GB afterwards; Bitcoin Cash in 51
-   minutes (README, "Running"; [docs/bootstrap.md](docs/bootstrap.md)).
-   Meanwhile
-   `/health` answers 503 with a check `preparation` that says what the store
-   is doing, and every other route 503 with the error `behind-fleet`: point
-   your proxy at a store only once its `/health` answers 200. The data of
-   each network is now in its own folder inside `--dir`, and two stores
-   cannot share one.
-6. **Upgrade every store of a fleet together, on an empty Redis.** The keys
-   of the pool in Redis have a new layout that is not converted: stop every
-   2.2.0 store, delete the fleet's keys (`hs3:<network>:*`) or use a fresh
-   Redis, then start the 3.0.0 stores. A Redis whose `maxmemory-policy` is
-   one of the `allkeys-` policies (which let Redis delete any key when it is
-   full) is refused at the start, since it could drop the store's keys in
-   silence. Give Redis room for the pool and the xpub cache (README, "Redis:
-   the fleet"): a pool of some 90,000 transactions took about 300 MB on the
-   main network of Bitcoin.
+### Before you upgrade: operators
 
-   To upgrade without stopping the service, run 3.0.0 beside 2.2.0
-   instead: give it a Redis of its own, a data directory of its own and a
-   port of its own, let it bootstrap and follow its node, compare the two,
-   then move the proxy. 2.2.0 stays to fall back on until you stop it.
-   The two must not share a Redis, since both keep their keys under
-   `hs3:<network>:`.
-7. **Run the store under a supervisor that restarts it**, from the bootstrap
-   on. A store that loses
-   its connection to Redis now stops, with a message that names Redis. A
-   2.2.0 store answered 503 until Redis came back; now systemd or Kubernetes
-   must start it again.
-8. **Raise the limit of open files if the store asks.** The store keeps
-   every table file of RocksDB and every block and undo file of the node
-   open, raises its limit to the hard limit at its start, and refuses to
-   start, saying what it needs, when that is not enough (`LimitNOFILE` in
-   systemd; README, "RocksDB").
-9. **Check the command line and the environment** against the list below and
-   the README's "Configuration". The command line refuses an option that is
-   gone, but an environment variable that is gone is ignored in silence, so
-   look for them. An environment variable whose value does not parse now
-   stops the store, naming it, where 2.2.0 used the default.
-   - **Gone, with their variables, because the store has no peers:**
-     `--discover`, `-p`/`--peer` with the variable `PEER`, `--peer-permission`, `--foreign-peers`, `--min-peers`,
-     `--max-peers`, `--peer-timeout`, `--block-stall`, `--block-ping`,
-     `--max-peer-life`, `--block-window`, `--mempool-timeout` and
-     `--mempool-wait`.
-   - **Gone because the store asks the node:** `--node-zmq` (`NODE_ZMQ`).
-   - **Gone because they are now fixed constants**, at the default that they
-     had (README, "Configuration", lists the values): `--write-buffer-mb`,
-     `--max-wal-mb`, `--background-jobs`, `--max-open-files`, `--no-bloom`
-     and `--bloom` (Bloom filters are always on); `--xpub-gap-init`;
-     `--statsd`, `--statsd-prefix`, `--statsd-no-events`,
-     `--statsd-aggregates`; `--min-requests`, `--target-delay`,
-     `--request-queue`, `--request-wait`; `--max-item-count`,
-     `--max-full-item-count`, `--max-offset`, `--def-item-count` (a value of
-     0 meant no limit; now the limits always hold); `--slow-request`,
-     `--ticker-refresh`, `--max-lagging-blocks`, `--max-pending-txs`,
-     `--socket-mode` (the socket is `0660`) and `--health-check-interval`.
-   - **Gone with the xpub indexer:** `--xpub-workers`, `--xpub-queue`,
-     `--xpub-horizon` and `--xpub-wait`. A store answers an xpub at once, so
-     it has no queue and nothing to wait for.
-   - **Kept:** `--redis-max-xpubs` (`REDIS_MAX_XPUBS`), the most entries that
-     the cache of xpubs holds: 10,000 by default, 0 for no bound
-     ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
-   - **Same name, new meaning:** `--node-rpc` names the node to follow,
-     where it was an extra peer.
-   - **New:** `--node-blocks` (`NODE_BLOCKS`), the node's `blocks` folder
-     when the store cannot find it.
-   - **New defaults:** `--net` is the network of the node followed, where it
-     was `bch`: give `--net bch` if you relied on the old default, and the
-     store refuses a node of another network. `--redis-url` has no default
-     address: without it, the Redis on port 6379, and with none there the
-     store does not start.
-     Metrics go to StatsD exactly when `--statsd-host` is given: a 2.2.0
-     store that set `STATSD` alone, for the old default host, now needs
-     `STATSD_HOST=localhost`. The prefix of the metrics is fixed
-     (`haskoin_store.<network>`): two stores of one network that send to
-     the same collector, a 2.2.0 beside a 3.0.0 for instance, are added up
-     in its charts.
-10. **Run the pod, or build from source.** The Dockerfile and the
-    README's Docker quick start are gone. In their place,
-    `containers/pod/install` installs a pod of the store, its node and
-    Valkey under systemd (README, "Running in a Podman pod"); or build the store
-    yourself (README, "Building and testing").
-    Use the `hsq` of this release with it: its summary reads the new
-    `/health`.
-11. **Tell whoever reads `/health`.** Its body has a new format (below), and
-    a program made for the old one fails on it: a wallet or a monitor that
-    checks the store's health before it does anything else is what you will
-    hear about first.
+1. **Give the store a node** on the same machine, not pruned, publishing the
+   ZeroMQ topics `hashblock`, then `sequence` on Bitcoin Core or `hashtx` on
+   Bitcoin Cash Node (`hashds`, for double-spend proofs, is optional). The
+   store refuses a node that lacks a topic and prints the lines to add to its
+   configuration. If the node has an `rpcwhitelist`, allow the store's user
+   the methods that [docs/node.md](docs/node.md) lists.
+2. **Start the node with `-coinstatsindex=1`.** The bootstrap (below) checks
+   the coins it counted against the node's. The node builds the index for
+   some hours after the restart: do this first.
+3. **Let the store read the node's `blocks` folder**: run it as the node's
+   user, or give its user read access to the block and undo files,
+   `xor.dat`, and every folder above them. With `-blocksdir`, name the folder
+   with `--node-blocks` ([docs/shared-files.md](docs/shared-files.md)).
+4. **Build the database again.** Its format is new (version 32; 2.2.0 wrote
+   24) and nothing converts it. The store refuses another version and says
+   what to do: delete the folder, give a new `--dir`, or start with
+   `--replace-old-database`. An empty database is built from the node's
+   files once the node has synced (the *bootstrap*,
+   [docs/bootstrap.md](docs/bootstrap.md)); it takes hours on Bitcoin.
+   Meanwhile `/health` answers 503 with a check `preparation`: point your
+   proxy at a store only once `/health` answers 200. Each network's data is
+   now in its own folder inside `--dir`.
+5. **Upgrade every store of a fleet together, on an empty Redis.** The keys
+   of the pool have a new layout: stop every 2.2.0 store, delete the fleet's
+   keys (`hs3:<network>:*`) or use a fresh Redis. A Redis whose
+   `maxmemory-policy` is one of the `allkeys-` policies is refused. To
+   upgrade without a stop, run 3.0.0 beside 2.2.0 with its own Redis, data
+   folder and port, then move the proxy.
+6. **Run the store under a supervisor that restarts it.** A store that loses
+   Redis now stops, naming it, where 2.2.0 answered 503.
+7. **Raise the limit of open files if the store asks** (`LimitNOFILE`): it
+   keeps every RocksDB file and every block file of the node open.
+8. **Check the command line and the environment** against the options below.
+   A gone option is refused on the command line, but a gone environment
+   variable is ignored: look for them. A variable whose value does not parse
+   now stops the store, naming it.
+9. **Tell whoever reads `/health`**: its format is new (below).
+10. **The Dockerfile is gone.** Install with the one line of the README, or
+    another way of [docs/installing.md](docs/installing.md): the pod package
+    (APT and DNF), the NixOS module, Nix's services on another Linux, the
+    pod from a checkout, or on the host by hand. Use this release's `hsq`.
 
-**Upgrading from 2.2.0: clients of the HTTP API**
+### Options
 
-- **`/health` has a new format.** At the root, `ok`, `degraded` (the store
-  is ok and at least one check is degraded) and `text`; then `checks`, a
-  list in which each check has `type`, `ok`, `degraded`, `text` and `data`.
-  Every field of 2.2.0 moved into a check or is gone: `peers` and
-  `warnings`, the `redis` check, and `sync` and `sources` of the mempool
-  are gone. A client ignores the types and fields that it does not know. 503
-  answers have `Retry-After: 5`, and every answer `Cache-Control: no-store`
-  (README, "Health" and "Health check").
-- **`GET /peers` is gone.** `connected` in `info` of `/blockchain/multiaddr`
-  is always 0.
-- **`n_tx` and `n_tx_filtered` in `wallet` of `/blockchain/multiaddr` are the
-  number of transactions in the answer**, not of the wallet. Counting the
-  transactions of a wallet read the whole history of every address of it on
-  each request, and counting those that pass a filter read every
-  transaction too. A client that wants the next page asks for it until one
-  comes back short. `n_tx` of each entry of `addresses`, and of
-  `/blockchain/rawaddr`, is still the count of that address. The new switch
-  `--accurate-filtered-ntx` (`ACCURATE_FILTERED_NTX`, off) makes
-  `n_tx_filtered` the number of the wallet's transactions that pass the
-  filter: it reads every transaction reference of the wallet on each
-  request, and with a filter the body of each transaction too.
-- **`n_tx` of an xpub is the sum of the counts of its addresses**, in
-  `addresses` of `/blockchain/multiaddr`, in `/blockchain/rawaddr` and in
-  `/blockchain/balance`. A transaction that touches three addresses of the
-  xpub counts three times, so the number is never less than the number of
-  transactions and is often more. The new switch `--accurate-ntx`
-  (`ACCURATE_NTX`, off) makes every `n_tx` the number of distinct
-  transactions, the wallet's in `multiaddr` too: it reads every transaction
-  reference of the wallet on each request. `haskoin-store-bench ntx-count`
-  measures that cost on a copy of a database.
-- **`POST /transactions` gives the transaction to the node and answers what
-  it said:** 202 when the node took it, 400 with the node's reason when it
-  refused it, 500 when it did not answer, and 200 for a transaction already
-  in a block. The store no longer checks transactions itself nor hands them
-  to peers (README, "Publishing").
-- **No more 410.** A transaction that left the mempool without being
-  confirmed (replaced, in conflict with a block, or dropped by the node) is
-  answered 404, like one that the store never had.
-- **The time of an unconfirmed transaction** is when the node took it into
-  its mempool (`time` of `getmempoolentry`), the same on every store that
-  follows that node. In 2.2.0 it was when the store first saw it.
-- **Bounded requests.** A request that names more than 5,000 items in one
-  list (`addresses`, `txids`, `blocks`, `heights`, or the wallet of a
-  Blockchain.info request) is refused whole with 400, and so is
-  `/blockchain/export-history` for more transactions than that. An `offset`
-  above 50,000 is always 400, and a `limit` above 200,000 (5,000 for full
-  transactions) is cut down, `limit=0` included, on `/mempool` too: page
-  through the mempool with `offset` (README, "API").
-- **Stricter parameters.** A malformed `nocache` of the `/xpub` endpoints or
-  `derive` of `/blockchain/rawaddr` is 400, where it was ignored. A number
-  in a path that is negative, not in decimal digits, or too large for what
-  it names is 404, and so is a hash of `/blockchain/q/hashtoaddress` that is
-  not exactly 20 bytes; these were taken with a wrong meaning before (Fixed,
-  below).
-- **A wrong method is 405** with an `Allow` header, where it was 404.
-- **`/dbstats` answers JSON**, where it answered text (Changed).
-- **On Bitcoin Cash, `derive` is accepted and ignored.** Every value gives
-  the legacy addresses of a key, and no SegWit address is derived there:
-  `derive=compat` or `segwit` answered 400 and now answers, and `activeP2SH`
-  and `activeBech32` of the Blockchain.info endpoints count as `active`.
-  Bitcoin is unchanged.
-- **`derive=taproot`: the Taproot addresses of an xpub** (Added), as BIP 86
-  derives them, one key each, with no script tree: the address of each
-  child key is that of Bitcoin Core's descriptor `tr(KEY)`. Every endpoint
-  of xpubs, the cache, the keys of `/events`, `rawaddr` and the message that
-  names the right kind of a wallet asked with the wrong one take it. On
-  Bitcoin Cash it gives the legacy addresses, as `compat` and `segwit` do.
-- **xpubs that the store cannot serve are 400.** A key at depth 254 or 255
-  has no addresses two levels below it, and is refused with a message that
-  says why.
-- **`/token/{category}/holders` lists current holders only** (Changed).
-- **New endpoints:** `/dsproof` and `/dsproof/:id` (Added), and
-  `/openapi.json`, the API reference as JSON beside `/swagger.yaml`.
-- **After a reorganisation**, a client of `/events` (the stream of new
-  blocks and transactions) that hears a block whose parent is not the last
-  block it heard reads `/mempool` again.
+- **Gone, because the store has no peers:** `--discover`, `-p`/`--peer`
+  (`PEER`), `--peer-permission`, `--foreign-peers`, `--min-peers`,
+  `--max-peers`, `--peer-timeout`, `--block-stall`, `--block-ping`,
+  `--max-peer-life`, `--block-window`, `--mempool-timeout`,
+  `--mempool-wait`; and `--node-zmq` (`NODE_ZMQ`): the store asks the node.
+- **Gone, now constants at their old defaults** (README, "Configuration"):
+  `--write-buffer-mb`, `--max-wal-mb`, `--background-jobs`,
+  `--max-open-files`, `--no-bloom`, `--bloom`, `--xpub-gap-init`,
+  `--statsd`, `--statsd-prefix`, `--statsd-no-events`,
+  `--statsd-aggregates`, `--min-requests`, `--target-delay`,
+  `--request-queue`, `--request-wait`, `--max-item-count`,
+  `--max-full-item-count`, `--max-offset`, `--def-item-count`,
+  `--slow-request`, `--ticker-refresh`, `--max-lagging-blocks`,
+  `--max-pending-txs`, `--socket-mode` (the socket is `0660`),
+  `--health-check-interval`.
+- **Gone with the xpub indexer:** `--xpub-workers`, `--xpub-queue`,
+  `--xpub-horizon`, `--xpub-wait`, `--redis-max-xpub-mb`.
+- **Changed:** `--node-rpc` names the node to follow (it was an extra peer).
+  `--net` defaults to the node's network (it was `bch`). `--redis-url`
+  defaults to the Redis on port 6379 of the machine. Metrics go to StatsD
+  only when `--statsd-host` is given, under the fixed prefix
+  `haskoin_store.<network>`. `--block-timeout`, when not given, follows the
+  chain: 4 hours on Bitcoin, 8 on Bitcoin Cash, 90 minutes once Bitcoin Cash
+  has one-minute blocks ([docs/block-gaps.md](docs/block-gaps.md)).
+- **New:** `--node-blocks`, `--replace-old-database`, `--accurate-ntx`,
+  `--accurate-filtered-ntx` (below), and, for a Bitcoin Cash regtest,
+  `--upgrade2027-activation-time`.
 
-**Upgrading from 2.2.0: users of the Haskell library.** The configuration of
-`withStore` is new (`StoreConfig` names the node with `follow`, and takes
-`clocks`), every module and field about peers is gone, and the data types
-and the client are in haskoin-core 4.0 (README, "Using it from Haskell").
+### HTTP API: for clients
+
+- **`/health` has a new format**: at the root `ok`, `degraded` and `text`,
+  then `checks`, a list of checks that each have `type`, `ok`, `degraded`,
+  `text` and `data`. Only a failing check makes the answer 503. `peers`,
+  `warnings` and the `redis` check are gone. A client ignores the types and
+  fields it does not know (README, "Monitoring").
+- **`GET /peers` is gone**; `connected` in `info` of
+  `/blockchain/multiaddr` is always 0.
+- **No more 410.** A transaction that left the mempool unconfirmed is 404,
+  like one the store never had.
+- **`POST /transactions` gives the transaction to the node**: 202 when the
+  node took it, 400 with the node's reason when it refused it, 500 when it
+  did not answer, 200 for one already in a block.
+- **`n_tx` and `n_tx_filtered` in `wallet` of `/blockchain/multiaddr` count
+  the transactions of the answer**, not of the wallet: page until a page
+  comes back short. `n_tx` of an xpub's entry is the sum of its addresses'
+  counts. `--accurate-ntx` and `--accurate-filtered-ntx` give the exact
+  counts, at the cost of reading the wallet's whole history on each request.
+- **The time of an unconfirmed transaction** is when the node took it, the
+  same on every store that follows that node.
+- **Bounded requests**: more than 5,000 items in one list is 400; an
+  `offset` above 50,000 is 400; a `limit` above 200,000 (5,000 for full
+  transactions) is cut down, `limit=0` included.
+- **Stricter parameters**: a malformed `nocache` or `derive`, a number in a
+  path that is negative, not decimal or too large, and a hash of
+  `/blockchain/q/hashtoaddress` that is not 20 bytes are refused (400 or
+  404); they were read with a wrong meaning before.
+- **A wrong method is 405** with `Allow`, where it was 404.
+- **`/dbstats` answers JSON.**
+- **On Bitcoin Cash, `derive` is accepted and ignored**: every value gives
+  the legacy addresses; `activeP2SH` and `activeBech32` count as `active`.
+- **`derive=taproot`** gives the Taproot addresses of an xpub (BIP 86, one
+  key each, no script tree).
+- **An xpub at depth 254 or 255 is 400.** The answers 429, 503 and 400 of
+  the xpub indexer are gone: every store answers an xpub at once.
+- **`/token/{category}/holders` lists current holders only.**
+- **New endpoints**: `/dsproof` and `/dsproof/:id`, the double-spend proofs
+  of Bitcoin Cash (empty on Bitcoin); `/openapi.json` beside
+  `/swagger.yaml`, both generated from the endpoint definitions.
+- **Answers in zstd** to a client that accepts it, gzip to one that accepts
+  only gzip; answers under 860 bytes are not compressed.
+- **After a reorganisation**, a client of `/events` that hears a block whose
+  parent is not the last block it heard reads `/mempool` again.
+
+### Library users
+
+The configuration of `withStore` is new (`StoreConfig` names the node with
+`follow`, and takes `clocks`); every module and field about peers is gone;
+the data types and the client are in haskoin-core 4.0, under the same module
+names (README, "Using it from Haskell").
 
 ### Added
 
-- **Bitcoin Cash chipnet.** The store follows a Bitcoin Cash Node on
-  chipnet (the network where the next upgrades are tried first, a fork of
-  testnet4) as the network `bchchip` of haskoin-core: `--net bchchip`, or no
-  `--net` with such a node. It shares the genesis block and the network magic
-  of `bchtest4`, so the store tells the two apart by what the node says of its
-  chain (`getblockchaininfo`), and by `--net`. The store has no pod for
-  it yet.
-- **The time of the one-minute blocks, for a regtest.** `--upgrade2027-activation-time`
-  (`UPGRADE2027_ACTIVATION_TIME`) gives a Bitcoin Cash regtest the time, in
-  seconds since the epoch, of the May 2027 upgrade of one-minute blocks, as
-  the node takes it with `-upgrade2027activationtime`. Give both the same
-  time. Any other network, and a number that is not a time, is refused at
-  the start.
-- **The development loop with Nix.** The flake has a development shell
-  (`nix develop`): GHC with the dependencies of the store and its tests,
-  `cabal-install`, `hpack`, and the three programs of the tests, so that
-  `nix develop -c cabal test` runs the specs on plain processes, offline.
-  `haskell-dev --nix` (jprupp/tools) runs Cabal in it. The flake names the
-  project's binary cache, and the cache of a release holds the libraries
-  of the shell too ([docs/nix.md](docs/nix.md), "haskell-dev with
-  Nix").
-
-- **The installer pulls the published pod images on x86-64.** At a
-  release, `scripts/publish-images pod` builds each network's pod image
-  with Nix, pushes it to `ghcr.io/jprupp/haskoin-pod-NETWORK`, and writes
-  the table `containers/pod/images` (each network's release, its
-  reference by digest and its content ID). `containers/pod/install` pulls
-  those images by digest when the table is of this release and, in a git
-  checkout, nothing but the table has changed since its commit: no Nix and
-  no build. ARM and other processors still build from source with Nix, as
-  do `--build` (new, forces the build), `--no-cache`, `--host-nix` and
-  `--nix-option`. `containers/pod/setup` says which it will do, and
-  `scripts/pod-test --pulled` tests a pulled install. The images are
-  published before a release under a candidate's tag and the table
-  committed; the release's hooks check that anyone can pull them
-  (`publish-images pod-check`), put them in the pod packages (`pod-check
-  --out`), and tag them with the version once the tests have passed
-  (`publish-images pod-release`).
-- **The pods of a system install have a network of their own, and the
-  installer opens ufw for it.** `--system` puts every pod on one Podman
-  network, `haskoin-store` (a Quadlet unit `haskoin-store.network`, bridge
-  interface `haskoin-store`, subnet 10.89.88.0/24), no longer on Podman's
-  default bridge. With ufw on, `ufw`'s forward policy drops the pods'
-  traffic out and the published ports, so the installer adds `ufw route`
-  rules for that bridge (`route allow in on haskoin-store`, and `route
-  allow out on haskoin-store to any port P proto tcp` for the store's port
-  and each public network's peers' port), each commented
-  `haskoin-store-pod...`, says so in one line, and the uninstaller removes
-  them and, with the last pod, the network; the pod packages do the same
-  from their scripts. With ufw off or absent it adds nothing; firewalld
-  needs none. Seen on Ubuntu 26.04 and Fedora 45
-  ([docs/containers.md](docs/containers.md), "The firewall of a system
-  install").
-- **The installer stops on Store 2** (`install.sh`, `containers/pod/install`): a
-  `haskoin-store` whose `--version` is 2.x is never replaced in place, and no
-  command carries the old layout's volumes over; remove Store 2 by hand, then
-  install ([docs/containers.md](docs/containers.md), "Store 2").
-- **The pod as a package of Debian, Ubuntu and Fedora** (README, "The pod
-  package"), the default way to install on those systems and the way
-  upgrades are delivered there: `haskoin-store-pod-btc`, `-bch`,
-  `-btctest4`, `-bchtest4`, `-btcreg` and `-bchreg`, each with the image of
-  its pod inside (43 MB for a network of Bitcoin, 56 MB for one of Bitcoin
-  Cash), and `haskoin-store-pod-common`. Installing one installs the pod as
-  `containers/pod/install --system` does, its units in
-  `/usr/share/containers/systemd`; on Debian and Ubuntu it starts, on
-  Fedora the package installs it off, as Fedora's services are, and the
-  install script adds the start at boot in a drop-in of `/etc` unless
-  told `--no-start`. The package
-  manager's upgrade loads the new image while the old pod runs, then
-  restarts a running pod on it; an image that cannot load, or whose store
-  cannot open the pod's database, leaves the old pod running and fails the
-  upgrade. Removing keeps the data; `apt purge` deletes it, and on Fedora
-  a documented command. One set of `.deb` files serves every APT suite,
-  from a pool that each release lists ([docs/packaging.md](docs/packaging.md),
-  "The pod packages"). `scripts/release-tests pod-package-vm` tests them in
-  fresh machines.
-- **One command installs it**: `curl -fsSL
-  https://packages.haskoin.com/install.sh | bash`, the README's whole
-  "Installing" ([docs/installing.md](docs/installing.md), "The script").
-  The script, `containers/pod/setup`, installs Bitcoin the best way the
-  machine allows, in this order: the pod package on the releases that the
-  repositories build for; else, on a machine with Nix, the store, its node
-  and Valkey as services of the machine, by `nix/services` with the flake
-  of its release; else the pod built from the source of its release (the
-  exact commit written into the published copy, checked by git). On NixOS
-  it installs nothing and prints the lines of the system's configuration.
-  `--nix` and `--pod` force a way; `--upgrade`, `--uninstall`
-  and `--dry-run` find and handle Nix's services too, and a network is
-  never installed a second way beside the first. It finds an installation
-  already there and offers to upgrade or remove it (`--upgrade`,
-  `--uninstall`). Before an install it compares the room that the chains
-  need, measured on 10 December 2026 and a third more for their growth,
-  with the free space where the data goes. On a terminal it asks, with the command line's answers as the
-  defaults: the way, the networks,
-  and whether to start the services (`--no-start`); `--yes`, or no
-  terminal, asks nothing. The services start now and at boot by default,
-  on Fedora too. It is made
-  to be piped into bash: everything runs from one function called by the
-  last line, so a download cut short runs nothing, and it asks on
-  `/dev/tty`, never reading the rest of the script as an answer.
-  `--dry-run` says what it would do. Its signature, `install.sh.asc`, is
-  published beside it for those who check it first.
-- **The whole suite with Stack, before every release, on the latest
-  Fedora, Ubuntu LTS and regular Ubuntu**: `stack.yaml` stays supported, and
-  `scripts/release-tests suite-vm` runs `haskell-dev test --release` in a fresh
-  virtual machine of this computer for each, with the pinned Stack and the
-  libraries and Podman of the system. A release does not go ahead unless the
-  three pass. The three bases are one table,
-  `scripts/release-tests.d/suite-bases`, and a hook that runs in seconds
-  (`before-tag/12-bases-current`, `scripts/check-bases`) stops the release
-  when Fedora or Ubuntu has published a later release than the table's, saying
-  which line to change; with no network it fails. Debian is no longer a base of
-  the suite
-  ([docs/testing.md](docs/testing.md), [release.d/README.md](release.d/README.md)).
-- **A release brings the page of the public service up to date**, as a hook
-  of `haskell-release` ([release.d/README.md](release.d/README.md)): an
-  agent with file tools only, no shell and no network, edits the page from
-  the released README and CHANGELOG; plain code refuses a page whose
-  design, script or sections changed or whose links are dead; the page is
-  then committed to its repository and published.
-- **`install.sh` is signed.** `install.sh.asc`, published beside it, is its
-  detached signature by the key of the repositories, made by
-  `packaging/repo --install-script` where that key is already read, in a
-  container, in memory. The README's Quick start shows how to check it,
-  and why the key's fingerprint is compared with the README on GitHub.
-  `scripts/release-tests repo-sign` checks the signatures of
-  `packaging/repo` on packages of a few bytes, without a build.
-- **A release builds, tests and publishes the packages by itself**, as
-  hooks of `haskell-release` ([release.d/README.md](release.d/README.md)):
-  before the tag, a check of the settings, keys and server in seconds,
-  the builds of the pods' images, the packages and the Nix cache, then
-  `scripts/release-tests`, whose package tests install the files just
-  built, the ones published (`--release X.Y.Z WORK`), and each test noted
-  for the commit when it passes, so that a second run repeats only what
-  did not pass (`all --list` names the tests of `all`); once Hackage has
-  the package, the signed repositories, their
-  upload in the order that keeps every client whole, a check of what the
-  server then serves, and `install.sh` last. `packaging/build --release
-  X.Y.Z` (and `packaging/version --release`) gives the packages built
-  before the tag the version of the release rather than a pre-release's.
-  `release.d/packages/test` runs the hooks against stand-ins.
-
-- **A store follows a full node** over its RPC and ZeroMQ, taking the node's
-  best chain and taking back the blocks that the node leaves, at any depth.
-  It asks the node only when a message of the node or a request of `/health`
-  says that something changed, and stops, failing `/health`, when the node
-  is on another network, is pruned, or gives bytes that are not the block
-  asked for ([docs/node.md](docs/node.md), "What stops the store").
-- **The start finds what the store needs**: the node of `--node-rpc`, else
-  the node that `bitcoin-cli` would reach; the Redis of `--redis-url`, else
-  the one on port 6379. It starts neither: what is missing, or what it
-  finds that it cannot use, is an error that says what it is and what to
-  set (README, "Running").
-- **The tests run the programs of the flake**: on Podman, Bitcoin Core,
-  Bitcoin Cash Node, Valkey and the test tools are the flake's
-  `legacyPackages.SYSTEM.test-programs`, fetched into podman-test's Nix
-  volume and run in containers of `docker.io/nixos/nix`; the tests build
-  nothing. The nodes come from haskoin-core's
-  `nix/bitcoind.nix` and `nix/bitcoin-cash-node.nix`: one copy for the
-  pod, the packages and the tests ([docs/containers.md](docs/containers.md)).
-- **An installer and an uninstaller of Podman pods** (`containers/pod/`):
-  the node, Valkey and the store, each in its container, with a read-only
-  filesystem, no privileges and an ordinary user; the pod publishes the
-  node's peer port, its JSON-RPC on `127.0.0.1` alone, and the store's
-  port, and nothing else (on regtest, all three on `127.0.0.1`). One pod a
-  network, the six of them on ports of their own, written from one set of
-  templates and a table of networks.
-  The three containers of a pod run one image of its network, which Nix
-  builds from the flake (`nix/pod.nix`, outputs `pod-btc` to `pod-bchreg`)
-  in a rootless container of `docker.io/nixos/nix`, its store in the
-  Podman volume `haskoin-nix`: the store, Valkey and the node, each built
-  from source, and their configuration files, which `nix/settings.nix`
-  writes from the table of the pods, each program given only the path of
-  its file and its data folder. No distribution, no shell in the image:
-  216 MB on Bitcoin, 270 MB on Bitcoin Cash, the networks of a chain
-  sharing every layer but their files. A first install downloads the
-  packages of the release from the project's binary cache,
-  `https://packages.haskoin.com/nix`, whose address and public key are
-  pinned in `containers/pod/nix-cache`: Nix takes only files signed by
-  that key, so the server need not be trusted, and compiles what the
-  cache lacks or when it does not answer (`fallback`), so the cache never
-  stops an install; `--no-cache` compiles everything, most of an hour.
-  The cache holds the Haskell libraries that the flake compiles itself
-  too (its overlay at `-O2`, and nixpkgs' libraries built again on top of
-  it), so a developer's `nix build .#haskoin-store` from a release's
-  checkout downloads them rather than compiling some fifty of them.
-  `scripts/publish-nix-cache --key FILE --out DIR` writes that cache at a
-  release: it builds the six images in the installer's own builder, and
-  writes, signed, the paths of their closure that cache.nixos.org does
-  not serve, with the files that cabal2nix writes as Nix reads the flake,
-  and never one that the cache already serves, so that a file once served
-  never changes; it uploads nothing. An install again of the same release builds nothing
-  and restarts no pod; a new release builds what changed.
-  `--nix-option NAME VALUE` passes a setting to Nix, after the
-  installer's own: fewer builds at once on a small machine, or a binary
-  cache of one's own.
-  The user's own pods run in rootless Podman with pasta (`systemctl
-  --user`). With `--system`, the same templates give rootful units of
-  the machine's systemd: the pod's service is `haskoin-NETWORK.service`
-  (`ServiceName=`), its containers' programs run as `haskoin-store`
-  (no home, no sub-ids, no lingering), with no wrapper unit, no user
-  manager and nothing of SELinux; an install of the layout of an
-  earlier pre-release, which ran the pods in the rootless Podman of
-  `haskoin-store` behind a system unit, is refused with the command
-  that removes it, and docs/containers.md, "The layout before 3.0.0",
-  says how to carry its volumes over. The node is ready when its RPC answers,
-  and is given 600 seconds to stop. Podman 5.4 or later. Nothing installed
-  refers to the checkout, and nothing is fetched or built at boot. An
-  upgrade is the installer run again, by hand, from a newer checkout: it
-  builds every image while the pods run, and only then puts the images
-  and the units in place together and restarts the pods whose image or
-  units changed, so that the store and its pinned node move at once; a
-  failed build changes nothing. Never to an older release.
-  `--replace-old-database` lets the store build again a database that it
-  cannot convert ([docs/installing.md](docs/installing.md), "Upgrading"); without it, the installer refuses,
-  before it changes anything, a store that does not open the database of
-  the store installed, by the versions that each image carries as labels
-  (from `containers/pod/database`, which `VersionSpec` ties to the code).
-  `install --image FILE NETWORK` installs or upgrades one network's pod
-  from an image built already, with no Nix, no build and no network, and
-  `containers/pod/archive` writes those files from the flake at a
-  release, compressed with xz and the same bytes from the same commit
-  (42 MB for a network of Bitcoin, 54 MB for one of Bitcoin Cash): the
-  pod packages carry them.
-  The pod's node has on only what the store needs and what a plain full
-  node has: no wallet, no REST, no Tor, I2P or CJDNS, no mapping of its
-  port on the router, no index or filter that the store does not use.
-  `Haskoin.Store.QuadletSpec` checks the units as the installer writes
-  them, and `scripts/pod-test`, run by hand before a release, installs
-  the pods of regtest in either mode, uses them, asks the nodes what
-  their files turned on, stops and starts them, runs a store on a Valkey
-  of the user's own, upgrades them to a newer tag, checks that a
-  downgrade is refused, and removes them (README, "Running in a Podman pod";
-  [docs/containers.md](docs/containers.md)).
-  A measure of the API, in one virtual machine, of the pod for one user
-  (through pasta), the pod for the machine (through Podman's bridge), the
-  pod's image on the host's network and a native store found neither pod
-  more than 4% slower than the native store, for any request, when pasta
-  had a processor of its own. Pasta costs 2% to 19% of the store's own
-  CPU time a request, and the bridge too little to see; pasta made to
-  share a processor with busy Valkey cost up to 39% of the requests
-  (README, "Native or pod?"; the method and every figure in
-  [docs/containers.md](docs/containers.md), "Native or pod: the
-  measure").
-- **The bootstrap** builds an empty database from the node's block and undo
-  files, on every core, checks the coins that it counted against the node's
-  (`gettxoutsetinfo`), and writes the database files whole. The result is
-  the database that importing every block would give. A bootstrap that is
-  interrupted starts again from nothing when the store is next started
-  ([docs/bootstrap.md](docs/bootstrap.md)).
-- **`--replace-old-database`** (`REPLACE_OLD_DATABASE`), off by default. A
-  store that finds a database of an older version, which no migration
-  converts, says so in its log, deletes it and builds it again from the
-  node's files, as on a first start; `/health` says why meanwhile. A
-  database of a newer version is still refused: the store never deletes
-  what a newer release wrote. The deletion renames the database aside
-  first, so that a store killed in the middle never takes what is left for
-  a database (README, "A database of another version").
-- **The version of the database is read before anything opens it**, with a
-  read-only open of all its column families. A database of 2.2.0, whose
-  column families differ, was refused with an error of RocksDB that named
-  them; it is now refused with what to do, as any other version is. A
-  database of another version is no longer opened for writing, by the look
-  at whether it has data, before its version is checked.
-- **The mirror of the node's mempool.** The keeper copies into the pool what
-  its node takes and takes out what the node lets go, driven by the node's
-  ZeroMQ messages and never by a clock. A keeper that stops gives its lease
-  up, and the next store takes over at once; one that hangs cannot write
-  after its lease runs out
-  ([docs/mempool-mirror.md](docs/mempool-mirror.md),
-  [docs/keeper.md](docs/keeper.md)).
-- **Double-spend proofs of Bitcoin Cash** (the evidence, relayed by Bitcoin
-  Cash Node, that someone tried to spend the same coin twice): `GET
-  /dsproof`, the ids of the proofs of the pool, and `GET /dsproof/:id`, one
-  proof by its id or by the id of its transaction, as Bitcoin Cash Node
-  shows them (`getdsprooflist`). On Bitcoin the list is empty.
-- **`/health` as a list of checks**, a format made to outlive the checks it
-  carries: `service`, `node`, `blocks`, `database`, `mempool`, `fleet`,
-  `prices` and, while the store prepares, `preparation`. A check passes,
-  fails, or is degraded (it works, and someone should look); only a failing
-  check makes the answer 503, and `degraded` at the root says that a check
-  is degraded while none fails (README, "Health check").
-- **`restoring` in the check `mempool` of `/health`**: `true` from the
-  move of the fleet tip that abandoned blocks, which takes out of the pool
-  what spent from them, until the pool holds everything that the first
-  whole reading of the node's mempool after that move named; so until it
-  has back what the node took back. Every store reads it from Redis when
-  `/health` answers (one `MGET`), so every store says it from the moment
-  of the move, not only the keeper. `synced` cannot tell a client this: a pool that refused
-  one transaction stays not synced until its next block. A pool emptied
-  and filled again says `rebuilding` of the check `fleet` instead, which
-  is now read from Redis in the same way, from the moment the pool was
-  emptied or Redis lost its data
-  ([docs/mempool-mirror.md](docs/mempool-mirror.md), "After a
-  reorganisation").
-- **`/openapi.json`.** The API reference, at `/` and `/swagger.yaml` as
-  before, is now generated from the endpoint definitions that the server and
-  the Haskell client are both made of, so it always matches the server.
-- **The time of the pool after each block**, in StatsD, sent by the keeper:
-  `store.block_pool`, from the end of the import of a block until the pool
-  is in step with the keeper's node again, and `store.block_tip`, the first
-  part of it, until the keeper moved the fleet tip to the block; with the
-  gauges `store.last_block_pool_ms` and `store.last_block_tip_ms` of the
-  latest block, and a Grafana panel of each pair. `store.block` covers the
-  import into the database only (README, "Metrics";
-  [docs/mempool-mirror.md](docs/mempool-mirror.md), "The time of the pool
-  after a block").
-- **`haskoin-node-files`**, a program that maps the chain in a node's
-  `blocks` folder and compares it with the node (README, "Shared block
-  files").
-- **An architecture document**,
-  [docs/architecture.md](docs/architecture.md): the parts of a store, every
-  key of the database, the start, a reorganisation and the bootstrap, with
-  figures.
-- **Answers in zstd.** A client that accepts zstd in `Accept-Encoding`
-  (`curl --compressed` does, and Chrome and Firefox over HTTPS) gets its
-  answers in zstd, and one that accepts only gzip gets gzip, by
-  warpy-server's `Warpy.Compression`, in place of wai-extra's gzip. zstd
-  makes most answers smaller than gzip, for less than half of its CPU
-  time: a raw block of 32 MB, 64 MB of JSON, becomes 18.6 MB in 0.12 s of
-  CPU, where gzip made 21.8 MB in 0.46 s, slower than sending it over a
-  fast network. The weights of `Accept-Encoding` are read by RFC 9110
-  (`q=0` refuses, `*`, `identity`). Answers under 860 bytes are no longer
-  compressed, which saves nothing on them; `/events` is still left alone.
-  `Vary: Accept-Encoding` is now on the answers whose form depends on it,
-  every answer of JSON, and no longer on those of `OPTIONS` and `/events`.
-- **A static build, with Nix**: the flake output `haskoin-store-static`,
-  and `nix/build-static DEST`, which copies it out, give the store as one
-  file linked statically with musl, every library inside, at the
-  optimisation of `haskoin-store-O2`. It needs of the system its kernel
-  alone. Where the system has no certificates of authorities at all, its
-  requests for the prices of Blockchain.info trust Mozilla's bundle, which
-  that build compiles in, and say so in the log; with any certificate on
-  the system, it trusts the system's, as every other build does. The Cabal
-  flag `fallback-certificates`, off by default, compiles the bundle in
-  (`Haskoin.Store.Web.Certificates`). Its `malloc` is mimalloc, not
-  musl's, which made the store answer up to a third fewer requests a
-  second; the call to `malloc_trim` at the end of a bootstrap does nothing
-  there, as musl has none, and mimalloc gives back free memory on its own
-  ([docs/nix.md](docs/nix.md#the-static-build)).
-
-- **`haskoin-store-bench xpub-load`**, a load test of xpub requests that
-  drives itself: it makes up a chain of many wallets of very different
-  sizes, starts a store on it, and asks for the wallets over HTTP in
-  phases. It prints a row for each, and can write a CSV file. The option
-  `--cache` sets `--redis-max-xpubs` for the run (10,000 by default, 0 for
-  no cache; README, "Measurements of the cache of xpubs").
+- **Ways to install** ([docs/installing.md](docs/installing.md)): one line,
+  `curl -fsSL https://packages.haskoin.com/install.sh | bash` (signed by
+  `install.sh.asc`), which picks the best way for the machine; pod packages
+  for Debian, Ubuntu and Fedora (`haskoin-store-pod-NETWORK`); a Podman pod
+  of the node, Valkey and the store run by systemd, for one user or the
+  machine (`containers/pod/install`), with published images; NixOS modules
+  for services or the pod, and `nix/services` on any Linux with Nix; a
+  static build. A pod can follow a Redis or a node of your own.
+- **A fleet guide**: [docs/fleet.md](docs/fleet.md) installs several stores
+  behind nginx, with their own nodes or sharing one over NFS.
+- **Bitcoin Cash chipnet** (`--net bchchip`).
+- **The bootstrap**: an empty database is built from the node's block and
+  undo files on every core, and checked against the node's count of coins.
+- **The mirror of the node's mempool** by the keeper, driven by the node's
+  ZeroMQ messages, never by a clock
+  ([docs/mempool-mirror.md](docs/mempool-mirror.md)).
+- **`/health` checks** `service`, `node`, `blocks`, `database`, `mempool`,
+  `fleet`, `prices` and `preparation`, including `restoring` of the pool
+  after a reorganisation.
+- **Metrics of the pool after each block** (`store.block_pool`,
+  `store.block_tip`) and their Grafana panels.
+- **`haskoin-node-files`**, which maps the chain in a node's `blocks` folder
+  and compares it with the node.
+- **The development shell of the flake** (`nix develop`).
+- **Documentation of the design** in [docs/](docs/README.md), starting with
+  [docs/architecture.md](docs/architecture.md).
 
 ### Changed
 
-- **Asking the pool about an xpub costs what the pool holds, not what the
-  xpub holds.** A request for a cached xpub asks the pool (the fleet's
-  mempool, in Redis) for the sums of every address of the xpub, and the
-  script looked up each address in turn: about half a second for 65,536
-  addresses, with the pool empty, and Redis serves nobody else while a
-  script runs. The script now asks the set of the addresses that have a
-  posting in the pool first, reads only those, and answers only those, each
-  with its place in the question; the store fills in the rest.
-
-- **The installer refuses a short disk when it cannot ask.** With no
-  terminal, or with `--yes`, `containers/pod/setup` used to say "No
-  terminal to ask: going on" and install although the disk lacked the room
-  that the chain needs. It now exits with 1 and "nothing was changed",
-  unless `--ignore-disk-space` is given. On a terminal it still asks, no by
-  default ([docs/installing.md](docs/installing.md), "Room on the disk").
-
-- **Bitcoin Core: a block no longer makes the keeper read its node's whole
-  mempool.** The pool is in step with the node about 10 ms after the move of
-  the fleet tip, which itself ends 100 to 200 ms after the import: measured
-  on regtest, on four processors, with a pool of 100,000 and blocks of 3,500
-  transactions, without read load or wallets in the cache. The pool took 0.6
-  to 2 seconds before (`docs/mempool-mirror.md`, "The time of the pool after
-  a block"), and in production each reading held Valkey for 0.3 to 0.5 s
-  while it read the pool's ids. The store no longer subscribes to `hashtx`,
-  which `sequence` covers: the node publishes
-  `hashtx` for every transaction of a block at once, and the burst
-  overflowed the socket that `sequence` shares, whose loss forced a reading.
-  A node that publishes `hashtx` is followed as it is; one that does not is
-  no longer refused. A loss on a topic that the mirror does not hear no
-  longer forces a reading, and a lost double-spend proof re-reads the
-  proofs alone.
-- **Bitcoin Cash Node: a block owes a sweep in place of a reading.** The
-  sweep takes out what the node let go silently, without holding back what
-  the node takes or the mirror's being in sync, and reads whole only if it
-  finds what the mirror never heard of. A Bitcoin Cash Node still loses
-  messages of `hashtx` in a block of more than about a thousand
-  transactions, which costs a whole reading, as any lost message does.
-- **A refused put that the next try takes owes nothing.** The pool refuses
-  a transaction whose parent it lacks, and tries it again when it takes
-  another. Before, every refusal also kept the mirror out of step until the
-  next block, and owed a reading of the whole mempool there, even when the
-  parent came a moment later in the same fetch, as it did on Bitcoin Cash
-  Node after a lost message (seen on regtest: the pool out of step for 10
-  to 130 seconds). Now only a transaction still refused at the next move
-  owes that reading, as one that spends from what the pool lost does.
-- **The fleet tip is the keeper's newest block.** In 2.2.0 it was the newest
-  block that every store of the fleet had. A request on a store that has not
-  yet imported that block waits for its import instead of getting 503. A
-  store whose node is on another branch than the keeper's, or two blocks or
-  more behind it, fails the check `fleet` of `/health`
-  ([docs/one-fleet.md](docs/one-fleet.md)).
-- **Only the keeper writes the pool and moves the tip.** In 2.2.0 every
-  store added to the pool the transactions that its peers sent it. A
-  reorganisation takes out of the pool what depended on the abandoned
-  blocks, and the keeper puts back what its node takes back. A move of more than 50 blocks empties the pool, which the
-  keeper fills again ([docs/fleet-mempool.md](docs/fleet-mempool.md)).
-- **The store expires nothing by its own clock**, where 2.2.0 deleted
-  unconfirmed transactions after `--mempool-timeout` days. What the node
-  keeps, replaces or drops decides what the pool holds.
-- **The database holds the chain alone and no transaction bodies.** A
-  confirmed transaction's bytes, and the outputs it spends, are read from
-  the node's block and undo files, at the places that the database recorded;
-  raw blocks are one read of the node's files, checked against the block's
-  hash before they are served (README, "The block files").
-- **An xpub is answered at once, by any store.** Redis keeps, for each
-  xpub, the balances of its derived addresses at one block (the chain
-  layer): one entry for each of the last two blocks, written once under
-  the name of its block and never changed. The store lays the pool over it
-  for each request, and reads transactions and unspent outputs from its
-  database. A request that finds no entry of its block makes it: after a
-  new block, from the entry of the block before, reading again only the
-  addresses that the block touched (`fleet.cache.advanced` counts these).
-  The keys of the cache are `xl:*`, `xli`, `xlc` and `xll`. There is no indexer, no queue, no wait, and no answer
-  429, 503 or 400 for an xpub that is not ready or too large. The cache
-  holds at most `--redis-max-xpubs` xpubs (10,000 by default); a full
-  cache drops the xpub of lowest priority (its number of addresses, plus a
-  level that rises as xpubs are dropped), and refuses a newcomer only if
-  every xpub there is worth more ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
-  `web.reruns` counts requests answered again because the fleet tip moved.
-  A request for a page of transactions or unspent outputs of a cached xpub
-  also leaves, beside the entry, the **heads** of its addresses at that
-  block: the two newest transactions in the chain of each. The page then
-  opens only the addresses that can reach it, and so a deep wallet pages
-  in time that does not grow with its number of addresses. They are a
-  second field of the same hash, made from the heads of the block before
-  by reading the index again only for the addresses that the blocks between
-  touched, and go with the entry of their block. Nothing in RocksDB
-  changed, a request for balances never reads them, and an xpub that is
-  not in the cache is paged as before.
-- **`/token/{category}/holders` lists the addresses that hold some of the
-  category now**, confirmed or unconfirmed, fungible or not; past holders
-  are skipped. A page that would read more than 250,000 balances is refused
-  with 400 ([docs/cashtokens.md](docs/cashtokens.md)).
-- **`/dbstats` answers JSON**: per column family, the memory, the sizes and
-  files, the work pending; the block cache; whether writes are slowed or
-  stopped; the limit of open files; and the totals. A number that RocksDB
-  does not give is `null`. RocksDB's own text report is gone (README,
-  "Database statistics").
-- **The check of the database in `/health`** says `null` for what RocksDB
-  does not give, where it said 0, and fails when the store cannot tell
-  whether writes are stopped.
-- **The Bloom filters of `/events`** match as the node of the network does:
-  on Bitcoin Cash the tokens in front of a script are not matched.
-- **Emptying the pool no longer runs the Redis command
-  `KEYS`**, which blocked every client of a shared Redis while it walked
-  every key.
-- **An idle store wakes far less often.** Its background loops (the measures
-  of load that limit heavy requests, and others) now wait for an event instead of waking on a timer, and
-  `/health` is worked out when it is asked. An idle store uses much less
-  CPU, and gives back to the system the memory that it used while starting
-  (README, "Memory").
-- **The Grafana dashboard** of `tools/grafana` reads the metrics as Telegraf
-  (the collector that receives the store's StatsD metrics) sums them, with
-  real percentiles of response times ([docs/grafana.md](docs/grafana.md)).
-- **Answers as large as the largest block.** The clients that the store
-  uses (warpy's, through haskoin-core: its node's RPC, other stores) read
-  answers of up to 64 GiB, 512 MiB before: twice the most detailed answer
-  about a block of 2,000 MB, the most that Bitcoin Cash's adaptive limit
-  can ever allow, at 10.3 bytes of JSON per byte of block
-  (`/blockchain/rawblock` on a block of the smallest transactions). The
-  server had no bound on its answers and still has none: it sends blocks
-  in pieces.
-- **Long answers are streams.** Every list and every long answer (lists of
-  transactions, addresses, unspent outputs, blocks; raw blocks and raw
-  transactions; `/events`; the Blockchain.info blocks) is declared in
-  haskoin-core as a warpy `Stream` and sent page by page by warpy-server,
-  each page encoded in the thread that reads it: the store holds a few
-  pages, not the whole answer, but for two answers whose pages are whole
-  items: the raw blocks at a height (`/block/height/:height/raw`), a block
-  a page and a few read ahead, and the lists that the client names, such
-  as `/transactions/raw?txids=`, which are read whole first. The bytes on the wire are those
-  of before. Clients read such an endpoint with `storeEach` or `storeWith`
-  (page by page) or `storeStrict` (whole); `storeCall` on a stream endpoint
-  no longer compiles. `Haskoin.Store.Web.Pieces` keeps only `pieced` and
-  `rendered`; its pieces are warpy's. The raw endpoints typed as
-  transactions or blocks send the stored bytes in hexadecimal as they are
-  (warpy's `Encoded` items), with no decoding and no encoding again. The
-  Blockchain.info blocks are warpy's nested streams (the block's fields,
-  then its transactions under `"tx"`), served as any other stream.
-- **The answers about one block read it a page at a time.** A raw block
-  (`/block/:block/raw` and the other raw blocks, `/blockchain/rawblock` in
-  hexadecimal) is read in the node's files in slices of 256 KiB, one a
-  page, where it was read whole. `/transactions/block/:block`, its `raw`
-  form and the Blockchain.info blocks read each page of transactions on in
-  the block's record and its undo record (the coins that it spent), where
-  the page before stopped. `/transactions/block/:block` reads the ids of
-  the block, and asks the pool for the spenders of its outputs, once,
-  before the status, as before: the answer is of one moment of the pool,
-  and a new block while it is sent does not end it. So the memory of such
-  an answer is a few pages, a slice of the records and the ids of the
-  block (32 bytes a transaction), whatever the size of the block. The checksum of an undo record is not checked when it is read
-  for an answer; the import still checks it.
-- **Database version 32: the ids of a block's transactions are in chunks.**
-  The row of a block (`BlockKey`) no longer holds the ids of its
-  transactions; they are under keys of their own (`BlockTxsKey`, prefix
-  `0x1e`), 256 to a chunk, so that a page of them is read without the
-  rest. The answers in JSON are those of before: `/block/:block` still
-  lists the ids, read from the chunks. No release wrote version 31, so
-  nothing converts it: the store refuses a database of version 31 and says
-  to build it again from the node's files (a full resync), which
-  `--replace-old-database` does by itself.
-- **Dependencies:** haskoin-core 4.0, secp256k1-haskell 3.1.2 (which has
-  no dependency on base16), warpy and warpy-server; no longer
-  haskoin-store-data, haskoin-node, `mtl`, `transformers` or
-  `monad-control`.
-- **The limit of the age of the best block follows the chain.** The check
-  `blocks` of `/health` fails when the node's best block is older than a
-  limit, which was 4 hours (`--block-timeout`) on every network. Without
-  that option it is now 4 hours on Bitcoin and its test networks (as
-  before), 8 hours on Bitcoin Cash and its test networks, and 90 minutes on
-  Bitcoin Cash once its chain has switched to one-minute blocks (May 2027,
-  CHIP-2025-03), by the interval of the block that the store waits for.
-  The values come from the times of every header of both chains: Bitcoin
-  has no gap over 2.5 hours since 2012, but Bitcoin Cash under its present
-  difficulty rule came within 6 minutes of 4 hours in 2024, and a chain of
-  one-minute blocks has no history, so its value is the ten-minute data
-  counted in target intervals, with margin. Each is a length that a working
-  node should reach less than once in a thousand years;
-  [docs/block-gaps.md](docs/block-gaps.md) has the data, the method (with
-  the scripts, in `scripts/block-gaps/`), the figure, and what the check
-  cannot tell apart. `--block-timeout` and `BLOCK_TIMEOUT` stay: given, the
-  value is used as it is on every network, as before; without it there is
-  no longer a default of 14400. `max-age` of the check shows the limit in
-  force. Where the chain switched is found from the headers once for each
-  new best block, never for each request.
+- **The fleet tip is the keeper's newest block**, where it was the newest
+  block that every store had; a store that has not imported it yet waits
+  for the import instead of answering 503.
+- **Only the keeper writes the pool.** What the node keeps, replaces or
+  drops decides what the pool holds; the store expires nothing by its own
+  clock.
+- **The database holds the chain and no transaction bodies**: a confirmed
+  transaction is read from the node's files.
+- **Every store answers an xpub at once**: Redis keeps the balances of an
+  xpub's addresses at the last two blocks; `--redis-max-xpubs` bounds it as
+  before ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
+- **Long answers are streamed**, and raw blocks are read a slice at a time.
+- **An idle store wakes far less often**: its loops wait for events.
+- **Log lines carry their priority** for the journal under systemd or
+  Podman, so `journalctl -p warning` shows warnings only.
+- **SIGTERM stops the store cleanly**, as SIGINT does.
+- **Dependencies:** haskoin-core 4.0, secp256k1-haskell 3.1.2, warpy and
+  warpy-server; no longer haskoin-store-data, haskoin-node, `mtl`,
+  `transformers` or `monad-control`.
 
 ### Removed
 
-- **A Unix socket for the node's RPC.** The node's RPC is reached on a TCP
-  port only; the option `--node-rpc-socket` (`NODE_RPC_SOCKET`) is gone.
-  Unix sockets stay for Redis, ZeroMQ and the
-  store's own listener.
-- **The peer-to-peer mode**: peers, discovery, the store's own mempool and
-  its options (Upgrading, above), and the use of a node as a peer through
-  its RPC.
-- **`GET /peers`**, and `peers`, `warnings` and the `redis` check of
-  `/health`.
-- **The answer 410** for a replaced transaction, and the records that it
-  read.
-- **The conversion of older databases.** The store refuses every version but
-  its own.
-- **29 options**, now constants (Upgrading, above).
-- **The xpub indexer** and all that served it: its queue and workers, the
-  door of a request, the locks, the history and unspent outputs kept in
-  Redis for each xpub, the builds, the upkeep at each move of the tip and
-  the eviction by bytes. The answers 429 ("not indexed yet"), 503 ("the job
-  broke") and 400 ("larger than the cache") for an xpub. The options
-  `--redis-max-xpub-mb` (`REDIS_MAX_XPUB_MB`) and those of the indexer. The
-  module `Haskoin.Store.Alarm`. The metrics `fleet.indexer.*` and
-  `fleet.cache.builds`, `.build`, `.abandoned`, `.evictions`, `.emptied`,
-  `.xpubs` and `.addresses`. The benchmark `xpub-page`, and the indexer rows
-  and `cacheBuild` part of `xpub-load` and `xpub-depth`.
-- **The Dockerfile.**
-- **The hand-written `swagger.yaml`** of the repository: the server
-  generates it.
-- **Liquid Haskell** and the `proofs/` folder: what it proved is held by
-  types or by property tests ([docs/coverage.md](docs/coverage.md)).
-- **Exports that nothing used**, from the library: `hkeys`, `Query`, `Score` (`Fleet.Atomic.Keys`);
-  `asked`, `command`, `Told`, `told` (`Fleet.Atomic.Redis`);
-  `ProofFailure` (`Fleet.Proofs`); `readBallot`, `nextBlock`,
-  `readKeeperStatus` (`Fleet.Redis`); `redisPool`
-  (`Fleet.Member`); `recordSize` (`Settled.Kernel.Coins`); `blockPlace`,
-  `blockJob` (`Settled.Scan.Plan`); `maxSize` (`NodeFiles.Compress`);
-  `Search` (`Start`); `targetDelay`, `requestQueue`, `requestWait`,
-  `slowRequest` (`Web`); `sojournTarget` (`Web.Admission`); `tickerRefresh`
-  (`Web.Binfo`); `getBlocks` (`Web.Blocks`); `nap` (`Web.Congestion`);
-  `maxPendingTxs` (`Web.Health`); `socketMode` (`Web.Listen`). The unused
-  first argument of `xPubSummary` (`Common`).
-
-- **More unused library code**: the key-area machinery of `Fleet.Atomic`
-  (`Area`, `area`, `areaPrefix`, `areaIndex`, `writeIn`, `replay`, the
-  `Wipe` constructor; `opKey` returns a `Key`; `Decided` lost its area
-  field), `Area`, `inArea` and `wipe` (`Fleet.Atomic.Keys`), the `areas` of
-  `Planned` (`Fleet.Atomic.Redis`) and `Under` (`Fleet.Atomic.Cells`, whose
-  `MapOp`, `at` and `mapAfter` lost the marks parameter); `ReadTimes`
-  (`Database.Writer`; `BlockTimes.reads` is now `unspentReads :: Double`);
-  `retrieveManyBytesCF` (`Database.Query`), `pageStart`
-  (`Database.Query.Pooled`), `maxOpenFiles` (`Database.Reader`), `poolTx`
-  (`Fleet.Member`), `margin` (`Settled.Build.ScanPlan`), `Failure` with its
-  constructor `Refused` (`Settled.Build.Scan`; `FailedBlock.failure` is a
-  `ScanError`); `raise` (`Web.State`, use `throwIO`); `ballotValue` and
-  `nextValue` are no longer re-exported by `Fleet.Redis` (they are in
-  `Fleet`). `withFleetEvents` (`Manager.Fleet`), `derivableOr400` and
-  `getRawBlock` lost an unused argument.
+- **The peer-to-peer mode**: peers, discovery and the store's own mempool.
+- **A Unix socket for the node's RPC** (`--node-rpc-socket`): the RPC is TCP
+  only; Unix sockets stay for Redis, ZeroMQ and the store's own listener.
+- **The xpub indexer**: its queue, workers, locks and per-xpub history in
+  Redis, the module `Haskoin.Store.Alarm`, and its metrics
+  (`fleet.indexer.*`, the cache's build and eviction metrics).
+- **The conversion of older databases.**
+- **The Dockerfile** and the hand-written `swagger.yaml`.
+- **Unused library code**: the key-area machinery of `Fleet.Atomic` and its
+  helpers, `ReadTimes`, `retrieveManyBytesCF`, `pageStart`, `maxOpenFiles`,
+  `poolTx`, `margin`, `Failure` (`FailedBlock.failure` is a `ScanError`) and
+  `raise` (use `throwIO`); `ballotValue` and `nextValue` are exported by
+  `Fleet` only; `withFleetEvents`, `derivableOr400` and `getRawBlock` lost an
+  unused argument.
 
 ### Fixed
 
-- **A node that refuses the RPC password stops the start, naming the
-  node.** While it prepared its database the store asked again every few
-  seconds when its node answered HTTP 401, as if the node were not ready.
-  It now stops, with "user or password refused" and the node's address (never
-  the password); the first questions at the start already did.
-- **A Valkey or Redis on a Unix socket may have a password.**
-  `--redis-url unix://:PASSWORD@/path/to/socket` (or
-  `unix://USER:PASSWORD@/path`, with percent escapes as in any URL) is read
-  as the socket, the password and the user; before, only `unix:PATH` was,
-  without a login.
-- **Publishing reads the code of the node's error, not its words.** The
-  store looked for the word "already" in the error of `sendrawtransaction`
-  and took the rest as a refusal of the transaction. An error that is not
-  about the transaction, such as -100 of a Bitcoin Cash Node past its
-  expiry date, was answered 400 as if the node had refused the transaction;
-  it is now answered 500, as a node that does not answer. Only -22, -25 and
-  -26 are refusals, -27 is a transaction in the chain, and
-  `txn-already-known` is read as in the chain, which it means, not as in
-  the mempool.
-- **A store starts on a database whose write-ahead log holds merge
-  records.** The read-only open that reads the version of the database
-  gave its column families no merge operator. A store that stops leaves the
-  merge records of the balances of its last blocks in the write-ahead log,
-  sometimes over several log files while other families were written to
-  table files; RocksDB then stopped reading the log at the first merge
-  record and refused the database as corrupt ("SST file is ahead of WALs in
-  CF default"), so the store did not start after a clean stop. The open now
-  gives the balances and the token balances their merge operators, and
-  still writes nothing (`storedVersion` of `VersionSpec`).
-- **A Redis URL with a password and no user works.** With
-  `redis://:PASSWORD@HOST:6379`, the form that the messages and the README
-  give, hedis sent `AUTH "" PASSWORD`, which Valkey and Redis 6 and later
-  refuse as a wrong password, so a store could not join a Valkey that had
-  `requirepass`. An empty user is now no user. A message about Redis no
-  longer prints the password of its URL either (found while proving
-  [docs/fleet.md](docs/fleet.md); `connectRedis` of `RedisChoiceSpec`).
-- **The regtest nodes of the tests no longer open a port on the router.**
-  Bitcoin Core asks the router for a mapping of its peer port (NAT-PMP and
-  PCP, on by default) whenever it listens, and a router that grants them
-  made port 18444 of the machine reachable from the Internet at every run
-  of the suite. No node of the tests listens for peers now (none needs
-  one), and each is given `natpmp=0`, `listenonion=0` and, on Bitcoin
-  Cash Node, `upnp=0` as well, from one list (`quietNetwork` of
-  `Haskoin.Store.Integration.Node`).
-- **SIGTERM stops the store cleanly, as SIGINT does.** The runtime of GHC
-  handles only SIGINT, so a store that systemd, Podman or Kubernetes
-  stopped with SIGTERM was killed where it stood, with its database open
-  and its leases in Redis held until they ran out; as the first process
-  of a container it ignored the signal until it was killed. A stop so
-  asked for ends with status 0: the runtime of GHC ended it by sending
-  SIGINT to itself again, which the first process of a container ignores,
-  and then with status 255, so that systemd marked the store of a pod
-  failed at each stop.
-- **The examples of the reference page (`/`) are valid on the network
-  served, or blank**, so that "Try it out" succeeds with nothing typed; a
-  test fires every such trial at each regtest store (haskoin-core 4.0.0).
-  An example shows once, as the field filled, with no list of one to
-  choose from; and a paragraph of a description is one line of
-  `/openapi.json` and `/openapi.yaml`, which the page wraps: the line
-  breaks of the source no longer cut sentences there.
-- **The subsidy of a block of Bitcoin Cash after May 2027.** Bitcoin Cash
-  makes its blocks one minute apart instead of ten from the block after the
-  first whose median time past (the median of the times of the eleven
-  blocks up to it) is at or after 15 May 2027 at noon UTC (CHIP-2025-03
-  "Faster Blocks"), and each of those blocks is worth a tenth of the
-  subsidy of a block of ten minutes. The store counted the subsidy by height
-  alone: the `subsidy` of each block after the switch, and
-  `/blockchain/q/bcperblock`, would have said ten times too much. The
-  import, the bootstrap and `bcperblock` now find where their chain
-  switched from the times of its headers, which the database and the
-  node's files already hold (`fasterBlocksHeight` of haskoin-core), and
-  count the subsidy in ticks: no call to the node, no new field, and the
-  database version stays. Nothing changes on Bitcoin, nor before the
-  switch. A database built before May 2027 goes on right with this
-  version; one that a version without this fix imported past the switch
-  holds wrong subsidies, and is built again. On Bitcoin Cash the import of a
-  block reads the times of eleven blocks before the switch, and of some two
-  hundred after it, through the read cache of its batch. A node of regtest
-  started with another `-upgrade2027activationtime` switches at a time that
-  the store cannot know: its subsidies are those of the default time.
-- **An offset or a limit of 2^32 or more** was taken for a small one:
-  `offset=4294967296` was read as 0, and passed the maximum. Such an offset
-  is now 400, and such a limit is cut down to the maximum.
-- **Numbers in paths and in Bloom filters** were read with a parser that
-  took a sign, hexadecimal and spaces, into types that wrapped around:
-  `/blockchain/block-height/-1` asked for height 4,294,967,295. Such a
-  number is now 404, or a refused filter on `/events`.
-- **`/blockchain/q/hashtoaddress/:hash`** read the first 20 bytes of a
-  longer hash and answered an address for a hash it was not given.
-- **`/blockchain/export-history`** for days after the last block, or before
-  the first, listed every transaction of the wallet; it lists none.
-- **`/blockchain/balance` on regtest of Bitcoin Cash** keyed addresses in
-  CashAddr when asked for the legacy form.
-- **The searches by time** (`/block/time`, `/block/mtp`, `start=<time>`,
-  `/blockchain/blocks/:ms` and the others) and **the heights of the
-  Blockchain.info endpoints** (`getblockcount`, `latesthash`, the
-  confirmations of `/blockchain/unspent`) were read from the store's own
-  newest block or header, ahead of the fleet tip: two stores of one fleet
-  could answer differently. They now read the fleet tip.
-- **A quiet WebSocket of `/events` was closed** after 30 seconds without
-  traffic, by the web server's timeout, before the server's ping. It now
-  stays open while the client answers pings.
-- **A streamed answer over HTTP/2** could go on reading a database snapshot
-  that had been released, after the client reset the stream. The server now
-  stops the body before it lets the snapshot go.
-- **A stopped web server** left open connections, such as event streams,
-  running against a store that was closing. It now closes them.
-- **The tokens received by an address** (`received`) wrapped around past
-  2^64 − 1; the sum now stops there and reads as "at least this much".
-- **An invalid child key of an xpub** (an index at which BIP 32, the
-  standard of xpubs, gives no key) threw an exception; the list of addresses
-  now skips that index, as BIP 32 asks. It happens less than once in 2^127
-  derivations.
-- **The StatsD metric of `/q/addrpubkey`** was named
-  `blockckhain_q_addrpubkey`; it is now `blockchain_q_addrpubkey`, like the
-  other `/q` metrics. The Grafana dashboard finds the web metrics by pattern,
-  so it shows the new name without a change.
-- **The StatsD metric `rts.live_bytes`** reported the heap after any
-  collection, garbage included; it is now the live heap of the major
+- **Searches by time and the heights of the Blockchain.info endpoints** read
+  the fleet tip, so two stores of a fleet answer alike.
+- **A quiet WebSocket of `/events`** is no longer closed after 30 seconds.
+- **An offset or a limit of 2^32 or more** is no longer taken for a small
+  one; numbers in paths no longer wrap around.
+- **`/blockchain/q/hashtoaddress`** no longer reads the first 20 bytes of a
+  longer hash.
+- **`/blockchain/export-history`** for days outside the chain lists nothing.
+- **`/blockchain/balance` on a Bitcoin Cash regtest** keys legacy addresses
+  as asked.
+- **`received` of tokens** stops at 2^64 − 1 instead of wrapping.
+- **An invalid child key of an xpub** is skipped, as BIP 32 asks.
+- **The ages in `/health`** count from the block's time or from when the
+  store heard of it, whichever is earlier.
+- **A Redis URL with a password and no user**
+  (`redis://:PASSWORD@HOST:6379`) works.
+- **The subsidy of a Bitcoin Cash block after May 2027.**
+- **The StatsD metric `blockckhain_q_addrpubkey`** is now
+  `blockchain_q_addrpubkey`; `rts.live_bytes` is the live heap of the major
   collections.
-- **The ages in `/health`** counted from a block's time, which may be up to
-  two hours ahead: a node that stopped finding blocks went unseen for that
-  much longer. They count from that time or from when the store heard of the
-  block, whichever is earlier.
-- **`/health` of a store that waits for its node's download showed the
-  node's first answer for hours.** A node that downloads the chain
-  publishes no block until it has it, and the store asked it again only
-  when one came, so the text stayed at "at block 0 of 0 headers" while the
-  node had thousands. Each request of `/health` now makes the store ask the
-  node once more, while it waits for the download or for the node's index
-  of coin statistics, and is answered with what the node says then. The
-  requests share one call at a time, and no clock asks (`askAgain` of
-  `Haskoin.Store.Prepare`).
-- **`/health` called the first check of the store's chain an alarm.** Just
-  after the download, while the store looks where the node's files hold its
-  blocks, it said "The store no longer follows the node's chain: its
-  follower has stopped...", the words for a real stop. It now says "The
-  store is not following its node yet: it is checking where the node's
-  files hold the blocks of its chain, at block 500 of 4583. It is a step of
-  every start..." and keeps the alarm for a stop. The words are
-  haskoin-core's (`checkingText`), and the check of the chain is no longer
-  put into `stop`: the `data` of the check `node` has a new field,
-  `checking`, `{"done": 500, "total": 4583}` while the check runs and `null`
-  otherwise, and `following` is true exactly when `stop` and `checking` are
-  both `null`.
-- **`/health` said that the store followed its node again before it had
-  checked the node's new run.** When the node stopped and started again,
-  the mirror read the new mempool as soon as the link was back, and the
-  store said it followed its node, in step and healthy, for the moment
-  before its walk began the check of its chain; then the check made it
-  unhealthy until it ended. A client that waited for a healthy store in
-  step was refused by its next request (seen in a test of haskoin-wallet).
-  A check that is due now counts as checking from when the link loses its
-  session, and at the start of the store, until a walk has checked:
-  `checking` says `{"done": 0, "total": N}` meanwhile, N the blocks that
-  the last check looked at (`followerChecking` of `Haskoin.Store.Follower`).
-- **The journal showed every line of the store as one priority.** Standard
-  error carries no level, so `journalctl -p warning` listed the store's
-  information lines (in the pod, as errors). Under systemd or Podman, with
-  the output not a terminal, each line now begins with its priority mark
-  (`<7>` debug, `<6>` information, `<4>` warning, `<3>` error), which the
-  journal reads and strips: `journalctl -p warning` shows only warnings and
-  errors, for the units of a package and for the pod alike
-  (`journalOutput`, `priorityMark` of `Haskoin.Store.Log`). A terminal or a
-  file gets the plain line.
 
 ## [2.2.0] - 2026-12-03
 
