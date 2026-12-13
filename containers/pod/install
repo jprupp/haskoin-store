@@ -131,7 +131,7 @@
 #      and each image is then loaded into the Podman of root. Nix downloads
 #      the packages of a release from its binary cache, minutes; what the
 #      cache lacks, or everything with --no-cache, it compiles: the store,
-#      its Haskell libraries and the node, most of an hour. A build of the
+#      its Haskell libraries and the node, 20 to 50 minutes. A build of the
 #      same release takes seconds. The pods run on while it builds. Then each image is
 #      loaded into Podman. If a build or a load fails, it stops there:
 #      the images and the units already installed are left as they were.

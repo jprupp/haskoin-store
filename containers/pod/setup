@@ -1108,7 +1108,7 @@ describe_install() {
         say "    checkout, and pull the release's images from ghcr.io, checked by digest;"
       else
         say "    checkout, and build the image with Nix in a container (minutes from the binary cache,"
-        say "    most of an hour without);"
+        say "    20 to 50 minutes without);"
       fi
       say "  - install the pods ${networks[*]}; upgrades are this script again, later."
       ;;
