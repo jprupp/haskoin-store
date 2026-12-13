@@ -884,7 +884,7 @@ read_cache() {
 #
 # A cache that does not answer, or lacks a package, never stops the build:
 # Nix then builds that package from source. What each setting does was
-# checked against the builder's Nix, 2.36.0 (docs/containers.md, "The
+# checked against the Nix of the builder image (docs/containers.md, "The
 # binary cache"):
 #
 #   fallback = true      a package that the cache lists but fails to give

@@ -59,8 +59,7 @@ networks_known='btc bch btctest4 bchtest4 btcreg bchreg'
 # folder (blocks, undo data, coins, the index of coin statistics; no
 # txindex, as the pod's nodes run) and the store's
 # database at the peak of its first build, each with a third more for the
-# growth of the chains, rounded up. Measured
-# on 10 December 2026, Bitcoin at block 979,538 and Bitcoin Cash at 981,144
+# growth of the chains, rounded up. Measured on the real chains
 # (docs/installing.md, "Room on the disk"). The testnets' peaks are their
 # final databases times 1.7, the ratio of the main networks; regtest is a
 # chain of this machine, as large as one mines it.
@@ -657,8 +656,8 @@ check_room() {
     esac
     avail[$fs]=$free
   done
-  say "Room on the disk, for the chain and the store's database at the peak of its first build, as measured"
-  say "on 10 December 2026 with a third more (the chain grows; docs/installing.md, \"Room on the disk\"):"
+  say "Room on the disk, for the chain and the store's database at the peak of its first build, as measured,"
+  say "with a third more (the chain grows; docs/installing.md, \"Room on the disk\"):"
   for net in "${networks[@]}"; do
     ! is_installed "$net" || continue
     if [ "$layout" = store ]; then
