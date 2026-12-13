@@ -51,26 +51,26 @@ packages:
   original:
     hackage: nqe-0.7.0
 - completed:
-    commit: caee565030806ffa43ab918b87575a5296a84a5e
+    commit: f3593f2828694b81274980274b362e86ddd91a28
     git: https://github.com/jprupp/testbed.git
     name: testbed
     pantry-tree:
-      sha256: f186cb969f5a6d8d08fd499a8359c95454d5683914375ece24d8c288c70651e7
-      size: 1781
-    version: 0.1.0
+      sha256: 6de1e1c5c0ceb994f3609e9064011ae1a78a66450c87cdbfb460e761c32e662b
+      size: 1782
+    version: 0.2.0
   original:
-    commit: caee565030806ffa43ab918b87575a5296a84a5e
+    commit: f3593f2828694b81274980274b362e86ddd91a28
     git: https://github.com/jprupp/testbed.git
 - completed:
-    commit: c97111c93842291693329df207bd6aa3079f846f
+    commit: a5176e154524e8936cac33d4d2b3731e33ff42f6
     git: https://github.com/jprupp/haskoin-core.git
     name: haskoin-core
     pantry-tree:
-      sha256: bbcd61f6cdbe24a30f3956b2ff748c8a5d47e940b6424da99e6625ae512843d5
+      sha256: 6921f3a733546e1018fab4e231958d0528bd593c91e4f8c2a94c25ad05fad913
       size: 18046
     version: 4.0.0
   original:
-    commit: c97111c93842291693329df207bd6aa3079f846f
+    commit: a5176e154524e8936cac33d4d2b3731e33ff42f6
     git: https://github.com/jprupp/haskoin-core.git
 - completed:
     commit: ecf9999aa5687b0750b343c04104128814e901d2

@@ -38,14 +38,14 @@ extra-deps:
   # the programs of the tests) is not on Hackage yet: this commit stands in
   # for it.
   - git: https://github.com/jprupp/testbed.git
-    commit: caee565030806ffa43ab918b87575a5296a84a5e
+    commit: f3593f2828694b81274980274b362e86ddd91a28
   # haskoin-core 4.0.0 (branch master), which holds the data types
   # and the client of the API and the clients of the node's RPC and ZeroMQ,
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
   - git: https://github.com/jprupp/haskoin-core.git
-    commit: c97111c93842291693329df207bd6aa3079f846f
+    commit: a5176e154524e8936cac33d4d2b3731e33ff42f6
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases
