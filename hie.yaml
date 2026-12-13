@@ -4,6 +4,10 @@ cradle:
       component: haskoin-store:lib
     - path: "./app"
       component: haskoin-store:exe:haskoin-store
+    - path: "./integration"
+      component: haskoin-store:lib:integration
+    - path: "./tools/node-files"
+      component: haskoin-store:exe:haskoin-node-files
     - path: "./test"
       component: haskoin-store:test:spec
     - path: "./bench"
