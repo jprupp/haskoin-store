@@ -1,8 +1,3 @@
-{-# LANGUAGE BlockArguments #-}
-{-# LANGUAGE MultiWayIf #-}
-{-# LANGUAGE RecordWildCards #-}
-{-# OPTIONS_GHC -Wno-deprecations #-}
-
 -- |
 -- Module      : Haskoin.Store.Web.Transactions
 -- Copyright   : (c) Haskoin Developers
@@ -28,6 +23,7 @@ module Haskoin.Store.Web.Transactions
   )
 where
 
+import Control.Exception (throwIO)
 import Data.HashSet qualified as HashSet
 import Data.List (nub)
 import Data.Maybe (catMaybes)
@@ -57,7 +53,7 @@ import Warpy (Stream, streamEncoded)
 handleTx :: WebState -> Pinned -> GetTx -> IO Transaction
 handleTx st p (GetTx txid) =
   withMetrics st (.tx) $
-    C.getTransaction p.query txid >>= maybe (raise st ThingNotFound) return
+    C.getTransaction p.query txid >>= maybe (throwIO ThingNotFound) return
 
 -- | Handler for @GET \/transactions?txids=…@: several transactions.
 handleTxs ::
@@ -76,10 +72,10 @@ handleTxRaw ::
   Pinned ->
   GetTxRaw ->
   IO (RawResult Tx)
-handleTxRaw st p (GetTxRaw txid) =
+handleTxRaw _ p (GetTxRaw txid) =
   p.query.getManyTxBytes [txid] >>= \case
     [Just bytes] -> RawResult <$> decodedOf "transaction" bytes
-    _ -> raise st ThingNotFound
+    _ -> throwIO ThingNotFound
 
 -- | Handler for @GET \/transactions\/raw?txids=…@: several transactions, serialized. The client names
 -- them, so they are all read before the answer begins, and answered in hand.
@@ -95,8 +91,8 @@ handleTxsRaw st p (GetTxsRaw txids) = do
 
 -- | A block by hash, without the ids of its transactions, which its
 -- pages read. Responds with an error if not found.
-getTxsBlock :: WebState -> Pinned -> H.BlockHash -> IO BlockHead
-getTxsBlock st p h = p.query.getBlockHead h >>= maybe (raise st ThingNotFound) return
+getTxsBlock :: Pinned -> H.BlockHash -> IO BlockHead
+getTxsBlock p h = p.query.getBlockHead h >>= maybe (throwIO ThingNotFound) return
 
 -- | Handler for @GET \/transactions\/block\/:block@: the transactions of a block, in pieces.
 --
@@ -108,7 +104,7 @@ getTxsBlock st p h = p.query.getBlockHead h >>= maybe (raise st ThingNotFound) r
 -- ('getBlockTransactions'). What a piece holds is its own transactions and
 -- a slice of the records, whatever the size of the block.
 handleTxsBlock :: WebState -> Pinned -> GetTxsBlock -> IO [(Int, IO [Transaction])]
-handleTxsBlock st p (GetTxsBlock h) = p.query.getBlockTransactions pieceSize =<< getTxsBlock st p h
+handleTxsBlock _ p (GetTxsBlock h) = p.query.getBlockTransactions pieceSize =<< getTxsBlock p h
 
 -- | Handler for @GET \/transactions\/block\/:block\/raw@: the transactions of a block, serialized, in pieces.
 -- Each piece reads on in the record of the block, where the piece before
@@ -116,9 +112,9 @@ handleTxsBlock st p (GetTxsBlock h) = p.query.getBlockTransactions pieceSize =<<
 -- each transaction go out as they are read, in hexadecimal, never decoded
 -- ('serialEncoded').
 handleTxsBlockRaw :: WebState -> Pinned -> GetTxsBlockRaw -> IO (Stream Tx)
-handleTxsBlockRaw st p (GetTxsBlockRaw h) =
+handleTxsBlockRaw _ p (GetTxsBlockRaw h) =
   streamEncoded . map (fmap (map (serialEncoded "transaction")) . snd)
-    <$> (p.query.getBlockTxBytes pieceSize =<< getTxsBlock st p h)
+    <$> (p.query.getBlockTxBytes pieceSize =<< getTxsBlock p h)
 
 -- | Handler for @GET \/transaction\/:txid\/after\/:height@: whether any ancestor
 -- of a transaction is a coinbase confirmed after a height.
@@ -178,8 +174,8 @@ publishTx st p (PostTx tx) =
       Publish.InBlock -> return (Api.Published txid Nothing)
       Publish.ToNode -> return (Api.Published txid (Just "A full node took the transaction."))
       Publish.Refused why ->
-        raise st (UserError ("A node refused the transaction: " <> T.unpack why))
-      Publish.NodeDown -> raise st ServerError
+        throwIO (UserError ("A node refused the transaction: " <> T.unpack why))
+      Publish.NodeDown -> throwIO ServerError
   where
     txid = txHash tx
 

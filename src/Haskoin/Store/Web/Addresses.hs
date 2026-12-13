@@ -1,8 +1,3 @@
-{-# LANGUAGE BlockArguments #-}
-{-# LANGUAGE MultiWayIf #-}
-{-# LANGUAGE RecordWildCards #-}
-{-# OPTIONS_GHC -Wno-deprecations #-}
-
 -- |
 -- Module      : Haskoin.Store.Web.Addresses
 -- Copyright   : (c) Haskoin Developers
@@ -16,7 +11,6 @@
 -- the transactions in pieces read as they are sent. A request that names
 -- more addresses than 'maxFullItemCount' is refused before anything is
 -- read ('checkNamed').
---
 module Haskoin.Store.Web.Addresses
   ( handleAddrTxs,
     handleAddrsTxs,
@@ -33,7 +27,7 @@ module Haskoin.Store.Web.Addresses
   )
 where
 
-
+import Control.Exception (throwIO)
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -45,8 +39,8 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
-import Haskoin.Store.WebCommon
 import Haskoin.Store.Web.State
+import Haskoin.Store.WebCommon
 
 -- | Handler for @GET \/address\/:address\/transactions@: transactions of an address.
 handleAddrTxs ::
@@ -151,7 +145,7 @@ handleTokenHolders st p (GetTokenHolders category limit offset) =
     p.query.getTokenHolders category most limits >>= \case
       Just page -> return page
       Nothing ->
-        raise st . UserError $
+        throwIO . UserError $
           unwords
             [ "holders: this page needs more than",
               show most,

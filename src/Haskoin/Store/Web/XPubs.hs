@@ -1,8 +1,3 @@
-{-# LANGUAGE BlockArguments #-}
-{-# LANGUAGE MultiWayIf #-}
-{-# LANGUAGE RecordWildCards #-}
-{-# OPTIONS_GHC -Wno-deprecations #-}
-
 -- |
 -- Module      : Haskoin.Store.Web.XPubs
 -- Copyright   : (c) Haskoin Developers
@@ -14,7 +9,6 @@
 -- The handlers of the endpoints of extended public keys
 -- ("Haskoin.Store.Api.XPubs"), which read the fleet's cache of them, and the
 -- check that a key can derive its addresses.
---
 module Haskoin.Store.Web.XPubs
   ( handleXPub,
     handleDelXPub,
@@ -25,7 +19,6 @@ module Haskoin.Store.Web.XPubs
     handleXPubUnspent,
   )
 where
-
 
 import Haskoin.Crypto.Keys
 import Haskoin.Store.Common hiding
@@ -38,9 +31,8 @@ import Haskoin.Store.Common hiding
     getTransactions,
   )
 import Haskoin.Store.Data
-import Haskoin.Store.WebCommon
-
 import Haskoin.Store.Web.State
+import Haskoin.Store.WebCommon
 
 -- | Handler for @GET \/xpub\/:xpub@: summary of an extended public key.
 handleXPub ::
@@ -70,7 +62,7 @@ handleDelXPub st p (DelCachedXPub xpub deriv) =
 -- wrong kind of address ('checkDerive').
 xPubBalsChecked :: WebState -> Pinned -> XPubSpec -> IO [XPubBal]
 xPubBalsChecked st p xs = do
-  derivableOr400 st xs
+  derivableOr400 xs
   bals <- p.query.xPubBals xs
   checkDerive st p xs (any (\b -> b.balance.txs > 0) bals)
   return bals

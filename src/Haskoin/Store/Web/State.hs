@@ -1,7 +1,4 @@
-{-# LANGUAGE BlockArguments #-}
-{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE RecordWildCards #-}
-{-# OPTIONS_GHC -Wno-deprecations #-}
 
 -- |
 -- Module      : Haskoin.Store.Web.State
@@ -13,8 +10,8 @@
 --
 -- What every handler has besides the state that it answers from: the
 -- settings and limits of the server, its metrics (@WebState@), and what
--- the handlers of several areas share (paging, the errors of a missing or
--- replaced transaction, the extended public keys through the cache of the
+-- the handlers of several areas share (paging, the errors of a missing
+-- transaction, the extended public keys through the cache of the
 -- fleet). The state that a handler answers from is its @Pinned@
 -- ("Haskoin.Store.Web.Pinned"), and this module, like every module of
 -- the handlers, imports nothing that could read another.
@@ -32,7 +29,6 @@ module Haskoin.Store.Web.State
     withGaugeIncrease,
     withMetrics,
     Dated (..),
-    raise,
     errStatus,
     encoders,
     rawBlock,
@@ -506,10 +502,6 @@ withMetrics st df go =
 -- | The @Date@ header of a second, and that second, in seconds since 1970.
 data Dated = Dated !Int !C.ByteString
 
--- | Stop handling the request, and answer with an error.
-raise :: WebState -> Except -> IO a
-raise _ = throwIO
-
 -- | HTTP status of an error.
 errStatus :: Except -> Status
 errStatus ThingNotFound = status404
@@ -529,7 +521,7 @@ errStatus BehindFleet = status503
 encoders :: IO Int
 encoders = min 8 <$> getNumCapabilities
 
--- | The pages of a block serialized as in the peer-to-peer protocol, its
+-- | The pages of a block serialized in the node's wire format, its
 -- bytes as they are read: warpy writes them in hexadecimal.
 --
 -- = From the block files
@@ -630,8 +622,8 @@ pieceSize = 100
 -- "Haskoin.Store.Web.XPubs"), those of Blockchain.info (@getXBals@ and
 -- @binfoBalances@ of "Haskoin.Store.Web.Binfo"), and the filters of
 -- @\/events@ ('Haskoin.Store.Web.Events.command').
-derivableOr400 :: WebState -> XPubSpec -> IO ()
-derivableOr400 st xs = either (raise st . UserError) return (xPubDerivable xs.key)
+derivableOr400 :: XPubSpec -> IO ()
+derivableOr400 xs = either (throwIO . UserError) return (xPubDerivable xs.key)
 
 -- | Answer with an error if an extended public key has no transactions with
 -- the kind of address asked for, but has some with another kind: the request
@@ -656,7 +648,7 @@ checkDerive st p xs had =
   when (net.segWit && not had) $ do
     used <- filterM usedAs others
     forM_ (take 1 used) $ \d ->
-      raise st . UserError $
+      throwIO . UserError $
         unwords
           [ "This xpub has no transactions with derive=" <> name xs.deriv <> ",",
             "but has some with derive=" <> name d <> ";",
@@ -714,7 +706,7 @@ invalidParam name t =
 checkOffset :: WebState -> Natural -> IO Word32
 checkOffset st o = case pageOffset st.limits.maxOffset o of
   Right offset -> return offset
-  Left most -> raise st . UserError $ "offset exceeded: " <> show o <> " > " <> show most
+  Left most -> throwIO . UserError $ "offset exceeded: " <> show o <> " > " <> show most
 
 -- | Refuse a request that names a list of more items than
 -- 'maxFullItemCount', with 400 and the words of an offset
@@ -727,7 +719,7 @@ checkOffset st o = case pageOffset st.limits.maxOffset o of
 checkNamed :: WebState -> String -> Int -> IO ()
 checkNamed st what n
   | toInteger n <= toInteger most = return ()
-  | otherwise = raise st . UserError $ what <> " exceeded: " <> show n <> " > " <> show most
+  | otherwise = throwIO . UserError $ what <> " exceeded: " <> show n <> " > " <> show most
   where
     most = st.limits.maxFullItemCount
 

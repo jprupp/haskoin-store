@@ -1,7 +1,5 @@
-{-# LANGUAGE BlockArguments #-}
 {-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE RecordWildCards #-}
-{-# OPTIONS_GHC -Wno-deprecations #-}
 
 -- |
 -- Module      : Haskoin.Store.Web.Binfo
@@ -293,7 +291,7 @@ binfoUnspents st p r =
     -- the confirmations are counted at the block of the request
     height <- (.height) <$> requestBlock p
     let mn u = min_conf > u.confirmations
-    xbals <- getXBals st p xspecs
+    xbals <- getXBals p xspecs
     bus <-
       runConduit $
         getBinfoUnspents p.query numtxid height xbals xspecs addrs
@@ -356,12 +354,11 @@ getBinfoUnspents q numtxid height xbals xspecs addrs = do
 
 -- | Balances of the used addresses of each xpub of a request.
 getXBals ::
-  WebState ->
   Pinned ->
   HashSet XPubSpec ->
   IO (HashMap XPubSpec [XPubBal])
-getXBals st p xspecs = do
-  mapM_ (derivableOr400 st) xspecs
+getXBals p xspecs = do
+  mapM_ derivableOr400 xspecs
   bals <- forM (HashSet.toList xspecs) $ \x -> (x,) <$> p.query.xPubBals x
   return (HashMap.fromList [(x, filter (not . nullBalance . (.balance)) b) | (x, b) <- bals])
 
@@ -514,7 +511,7 @@ binfoHistory st p r =
     let (xspecs, addrs) = activeSets st r.wallet
     (startM, endM) <- get_dates
     (code, price') <- priceOf st r.currency
-    xbals <- getXBals st p xspecs
+    xbals <- getXBals p xspecs
     let xaddrs = HashSet.fromList $ concatMap (map get_addr) (HashMap.elems xbals)
         aaddrs = xaddrs <> addrs
         cur = price'.fifteen
@@ -588,7 +585,7 @@ binfoHistory st p r =
     secondsOf :: Text -> Day -> IO Word64
     secondsOf name d
       | t < 0 || t > toInteger (maxBound :: Word64) =
-          raise st (invalidParam name (T.pack (formatTime defaultTimeLocale "%d-%m-%Y" d)))
+          throwIO (invalidParam name (T.pack (formatTime defaultTimeLocale "%d-%m-%Y" d)))
       | otherwise = return (fromInteger t)
       where
         t = floor (utcTimeToPOSIXSeconds (UTCTime d 0)) :: Integer
@@ -602,7 +599,7 @@ priceOf st asked = do
         | otherwise = (c,) <$> HashMap.lookup c prices
   case asked of
     Nothing -> return ("USD", fromMaybe def (HashMap.lookup "USD" prices))
-    Just t -> maybe (raise st (invalidParam "currency" t)) return (known (T.toUpper t))
+    Just t -> maybe (throwIO (invalidParam "currency" t)) return (known (T.toUpper t))
 
 -- | The blocks of the day before a time in milliseconds, as Blockchain.info.
 binfoBlocksDay :: WebState -> Pinned -> Api.BinfoBlocksDayRequest -> IO [BinfoBlockInfo]
@@ -637,7 +634,7 @@ binfoMultiAddr st p r =
     local' <- uncurry binfoTickerToSymbol <$> priceOf st r.currency
     offset <- fromIntegral <$> checkOffset st r.offset
     let n = binfoCount st r.count
-    xbals <- getXBals st p xspecs
+    xbals <- getXBals p xspecs
     xtxns <- get_xpub_tx_count xbals xspecs
     let sxbals = only_show_xbals sxpubs xbals
         xabals = compute_xabals xbals
@@ -735,10 +732,10 @@ binfoMultiAddr st p r =
         . HashSet.toList
     get_best_block =
       p.query.getBestBlock >>= \case
-        Nothing -> raise st ThingNotFound
+        Nothing -> throwIO ThingNotFound
         Just bh ->
           p.query.getBlock bh >>= \case
-            Nothing -> raise st ThingNotFound
+            Nothing -> throwIO ThingNotFound
             Just b -> return b
     only_show_xbals sxpubs =
       HashMap.filterWithKey (\k _ -> k.key `HashSet.member` sxpubs)
@@ -810,7 +807,7 @@ binfoRawAddr st p r =
     do_xpub xpub = do
       let xspec = XPubSpec xpub r.derive
       off <- fromIntegral <$> checkOffset st r.offset
-      xbals <- getXBals st p (HashSet.singleton xspec)
+      xbals <- getXBals p (HashSet.singleton xspec)
       checkDerive st p xspec (any (\b -> b.balance.txs > 0) (xBals xspec xbals))
       let summary = xPubSummary (xBals xspec xbals)
           abook = compute_abook xpub (xBals xspec xbals)
@@ -964,7 +961,7 @@ binfoBalances st p r =
         cashaddr = r.cashAddr
     let net = st.net
     abals <- catMaybes <$> mapM (getabal net cashaddr) (HashSet.toList addrs)
-    mapM_ (derivableOr400 st) xspecs
+    mapM_ derivableOr400 xspecs
     xbals <- mapM (getxbal net) (HashSet.toList xspecs)
     return (HashMap.fromList (abals <> xbals))
   where
@@ -1064,7 +1061,7 @@ binfoLatest :: WebState -> Pinned -> Api.BinfoLatestRequest -> IO BinfoHeader
 binfoLatest st p r =
   withMetrics st (.binfoBlockLatest) $ do
     let numtxid = not r.txidIndex
-    b <- (bestBlock p.query) >>= maybe (raise st ThingNotFound) return
+    b <- (bestBlock p.query) >>= maybe (throwIO ThingNotFound) return
     return
       BinfoHeader
         { hash = H.headerHash b.header,
@@ -1082,11 +1079,11 @@ binfoBlockOf ::
   Pinned ->
   Api.BinfoBlockRequest ->
   IO (Either (Stream (Part BinfoBlock BinfoTx)) (Stream ByteString))
-binfoBlockOf st p r = do
+binfoBlockOf _ p r = do
   bh <- case r.block of
     BinfoBlockHash bh -> return bh
-    BinfoBlockIndex i -> p.query.getBlocksAtHeight i >>= maybe (raise st ThingNotFound) return . listToMaybe
-  b <- maybe (raise st ThingNotFound) return =<< p.query.getBlockHead bh
+    BinfoBlockIndex i -> p.query.getBlocksAtHeight i >>= maybe (throwIO ThingNotFound) return . listToMaybe
+  b <- maybe (throwIO ThingNotFound) return =<< p.query.getBlockHead bh
   if r.hex
     then Right . stream <$> rawBlock p.query b
     else Left . stream <$> binfoBlockPages p (not r.txidIndex) b
@@ -1111,27 +1108,27 @@ getBinfoTx p txid = do
 binfoTx :: WebState -> Pinned -> Api.BinfoTxRequest -> IO (Either BinfoTx Tx)
 binfoTx st p r =
   withMetrics st (.binfoTxRaw) $ do
-    tx <- getBinfoTx p r.txid >>= either (raise st) return
+    tx <- getBinfoTx p r.txid >>= either (throwIO) return
     if r.hex
       then
         p.query.getManyTxBytes [tx.txid] >>= \case
           -- the bytes as stored, which are those of the node
           [Just bytes] | Right t <- runGetS deserialize bytes -> return (Right t)
-          _ -> raise st ThingNotFound
+          _ -> throwIO ThingNotFound
       else return (Left (toBinfoTxSimple (not r.txidIndex) tx))
 
 -- | The value of the outputs of a transaction.
 binfoTotalOut :: WebState -> Pinned -> BinfoTxId -> IO Word64
 binfoTotalOut st p txid =
   withMetrics st (.binfoQtxtotalbtcoutput) $ do
-    tx <- getBinfoTx p txid >>= either (raise st) return
+    tx <- getBinfoTx p txid >>= either (throwIO) return
     return $ sum $ map (.value) tx.outputs
 
 -- | The fee of a transaction.
 binfoTxFee :: WebState -> Pinned -> BinfoTxId -> IO Word64
 binfoTxFee st p txid =
   withMetrics st (.binfoQtxfee) $ do
-    tx <- getBinfoTx p txid >>= either (raise st) return
+    tx <- getBinfoTx p txid >>= either (throwIO) return
     let i = sum $ map (.value) $ filter f tx.inputs
         o = sum $ map (.value) tx.outputs
     return (i - o)
@@ -1143,7 +1140,7 @@ binfoTxFee st p txid =
 binfoTxResult :: WebState -> Pinned -> (BinfoTxId, Address) -> IO Integer
 binfoTxResult st p (txid, owner) =
   withMetrics st (.binfoQtxresult) $ do
-    tx <- getBinfoTx p txid >>= either (raise st) return
+    tx <- getBinfoTx p txid >>= either (throwIO) return
     let i = toInteger $ sum $ map (.value) $ filter (f owner) tx.inputs
         o = toInteger $ sum $ map (.value) $ filter (g owner) tx.outputs
     return (o - i)
@@ -1157,7 +1154,7 @@ binfoTxResult st p (txid, owner) =
 binfoTotalInput :: WebState -> Pinned -> BinfoTxId -> IO Word64
 binfoTotalInput st p txid =
   withMetrics st (.binfoQtxtotalbtcinput) $ do
-    tx <- getBinfoTx p txid >>= either (raise st) return
+    tx <- getBinfoTx p txid >>= either (throwIO) return
     return $ sum $ map (.value) $ filter f $ tx.inputs
   where
     f StoreInput {} = True
@@ -1187,10 +1184,10 @@ binfoPubKeyOf st p owner =
   withMetrics st (.binfoQpubkeyaddr) $ do
     mi <- strm owner
     i <- case mi of
-      Nothing -> raise st ThingNotFound
+      Nothing -> throwIO ThingNotFound
       Just i -> return i
     pk <- case extr owner i of
-      Left e -> raise st $ UserError e
+      Left e -> throwIO $ UserError e
       Right t -> return t
     return (encodeHex pk)
   where
@@ -1224,8 +1221,8 @@ binfoPubKeyOf st p owner =
         _ -> Left "Address does not have public key"
     extr _ _ = Left "Incorrect input type"
 
--- | The hash160 of an address, or its hash256, in hexadecimal; nothing for
--- an address of neither.
+-- | The hash160 of an address, or its hash256, in hexadecimal; the empty
+-- text for an address of neither.
 binfoAddressHash :: WebState -> Address -> IO Text
 binfoAddressHash st addr =
   withMetrics st (.binfoQaddresstohash) . return $
@@ -1243,14 +1240,14 @@ binfoPubKeyAddress :: WebState -> PublicKey -> IO Address
 binfoPubKeyAddress st pk =
   withMetrics st (.binfoQaddrpubkey) $ do
     let addr = pubKeyAddr pk
-    maybe (raise st ThingNotFound) (const (return addr)) (addrToText st.net addr)
+    maybe (throwIO ThingNotFound) (const (return addr)) (addrToText st.net addr)
 
 -- | The hash160 of a public key in hexadecimal, or its hash256.
 binfoPubKeyHash :: WebState -> Text -> IO Text
 binfoPubKeyHash st hex =
   withMetrics st (.binfoQhashpubkey) $ do
     addr <- case eitherToMaybe . decodeSerial =<< decodeHex hex of
-      Nothing -> raise st $ UserError "Could not decode public key"
+      Nothing -> throwIO $ UserError "Could not decode public key"
       Just pk -> return (pubKeyAddr pk)
     binfoAddressHash st addr
 

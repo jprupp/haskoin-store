@@ -1,8 +1,3 @@
-{-# LANGUAGE BlockArguments #-}
-{-# LANGUAGE MultiWayIf #-}
-{-# LANGUAGE RecordWildCards #-}
-{-# OPTIONS_GHC -Wno-deprecations #-}
-
 -- |
 -- Module      : Haskoin.Store.Web.Mempool
 -- Copyright   : (c) Haskoin Developers
@@ -13,7 +8,6 @@
 --
 -- The handlers of the endpoints of the mempool ("Haskoin.Store.Api.Mempool"):
 -- its transactions, and the double-spend proofs of Bitcoin Cash.
---
 module Haskoin.Store.Web.Mempool
   ( handleMempool,
     dsProofs,
@@ -21,10 +15,11 @@ module Haskoin.Store.Web.Mempool
   )
 where
 
-
+import Control.Exception (throwIO)
 import Data.Aeson qualified as A
 import Data.Text (Text)
 import Data.Text qualified as T
+import Haskoin.Store.Api.Mempool qualified as Api
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -35,11 +30,9 @@ import Haskoin.Store.Common hiding
     getTransactions,
   )
 import Haskoin.Store.Data
-import Haskoin.Store.WebCommon
-import Haskoin.Store.Api.Mempool qualified as Api
-import Haskoin.Transaction
-
 import Haskoin.Store.Web.State
+import Haskoin.Store.WebCommon
+import Haskoin.Transaction
 
 -- | Handler for @GET \/mempool@: hashes of mempool transactions, newest
 -- first. A page has the limits of every list of ids: @limit=0@, or one
@@ -68,4 +61,4 @@ dsProof :: WebState -> Pinned -> Text -> IO A.Value
 dsProof st p asked =
   withMetrics st (.mempool) $ do
     found <- p.proofs.proof (T.toLower asked)
-    maybe (raise st ThingNotFound) return found
+    maybe (throwIO ThingNotFound) return found
