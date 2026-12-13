@@ -253,7 +253,7 @@ ballotsOf w =
 keeperOf :: World -> Maybe Int
 keeperOf w = case tenureOf w of
   Just t
-    | ask w (K.getNumber keys.tenureEnds) > w.now ->
+    | maybe False (> w.now) (ask w (K.getNumber keys.tenureEnds)) ->
         listToMaybe [s | (s, st) <- Map.toList w.stores, st.running, st.keeping == Just t]
   _ -> Nothing
 
@@ -319,7 +319,7 @@ act w0 s =
     -- blocks, or one that does not, each with what the keeper wrote ahead,
     -- which is nothing here but the version
     how w seen r =
-      let ahead = D.Written {D.version = ask w (K.getNumber keys.ver), D.events = []}
+      let ahead = D.Written {D.version = fromMaybe 0 (ask w (K.getNumber keys.ver)), D.events = []}
        in case dec <$> seen of
             Just b | b `notElem` chain w r -> D.Reorganising ahead
             _ -> D.Changing ahead
@@ -331,7 +331,7 @@ act w0 s =
 -- checks the tip in one step of Redis after it began, so a request that
 -- began after a state was agreed is answered at it or at a later one as
 -- long as this never goes back.
-agreed :: World -> (Integer, Integer)
+agreed :: World -> (Maybe Integer, Maybe Integer)
 agreed w = (ask w (K.getNumber keys.moves), ask w (K.getNumber keys.published))
 
 -- | What can happen in a world, each with whether it is fair. An event of
@@ -345,7 +345,7 @@ moves w =
     <> [(Import s, True) | (s, st) <- Map.toList w.stores, st.running, st.node /= st.imported]
     <> [(Lapse s, not st.running) | (s, st) <- Map.toList w.stores, lives (name s)]
     <> [(LapseLease s, True) | (s, st) <- Map.toList w.stores, st.running, isNothing st.reported, leased (name s)]
-    <> [(LapseTenure, isNothing (keeperOf w)) | ask w (K.getNumber keys.tenureEnds) > clock]
+    <> [(LapseTenure, isNothing (keeperOf w)) | maybe False (> clock) (ask w (K.getNumber keys.tenureEnds))]
     <> [(Happen i, False) | (i, _ : _) <- zip [0 ..] w.script]
   where
     bs = ballotsOf w

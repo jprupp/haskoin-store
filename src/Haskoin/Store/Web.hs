@@ -1658,15 +1658,17 @@ eventsOpenWith config feeds r =
       filters <- case r.filter of
         Nothing -> Right []
         Just hex -> do
-          -- the numbers of a filter are zero when left out
-          let number = maybe 0 id
-              json =
+          -- a filter says its numbers: none is made up for one left out
+          (functions, tweak, flags) <- case (r.functions, r.tweak, r.flags) of
+            (Just a, Just b, Just c) -> Right (a, b, c)
+            _ -> Left "Parameter filter needs functions, tweak and flags"
+          let json =
                 A.object
                   [ "type" A..= A.String "filterload",
                     "filter" A..= hex,
-                    "functions" A..= number r.functions,
-                    "tweak" A..= number r.tweak,
-                    "flags" A..= number r.flags
+                    "functions" A..= functions,
+                    "tweak" A..= tweak,
+                    "flags" A..= flags
                   ]
           maybe (Left "Could not read parameter filter") (Right . pure) (parseMaybe (unmarshalValue own.net) json)
       when (isNothing r.xpub && not (null r.derive)) (Left "Parameter derive needs xpub")

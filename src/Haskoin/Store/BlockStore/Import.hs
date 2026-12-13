@@ -148,14 +148,19 @@ data StoreMetrics = StoreMetrics
   }
 
 -- | Register the block store metrics, if StatsD is configured, with the
--- height of the best block of the database.
+-- height of the best block of the database. A database with no best block
+-- has imported nothing, and its gauge of the height starts at 0, to be
+-- set at its first block. A best block without its header is an error.
 newStoreMetrics :: ImporterConfig -> IO (Maybe StoreMetrics)
 newStoreMetrics cfg =
   forM cfg.stats $ \s -> do
     b <-
       Q.getBestBlock cfg.db >>= \case
         Nothing -> return 0
-        Just best -> maybe 0 (.height) <$> Q.getBlock cfg.db best
+        Just best ->
+          Q.getBlock cfg.db best >>= \case
+            Just bd -> return bd.height
+            Nothing -> ioError (userError ("The database has the best block " <> show best <> " without its header"))
     blocks <- g s "blocks" (fromIntegral b)
     block <- t s "block"
     blockPrepare <- t s "block_prepare"

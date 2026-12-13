@@ -366,13 +366,13 @@ data Loop = Loop
     -- | the whole reading last asked in this tenure, with the counts of
     -- reorganisations and of restarts that Redis had before it was asked
     -- ('askRead')
-    readAfter :: !(Maybe (M.Req, (Integer, Integer))),
+    readAfter :: !(Maybe (M.Req, (Maybe Integer, Maybe Integer))),
     -- | those counts for the last whole reading that the machine took in
     -- this tenure ('restoredBy')
-    covered :: !(Maybe (Integer, Integer)),
+    covered :: !(Maybe (Maybe Integer, Maybe Integer)),
     -- | the counts last said restored in Redis in this lease
     -- ('sayRestoredBy')
-    restoredSaid :: !(Maybe (Integer, Integer)),
+    restoredSaid :: !(Maybe (Maybe Integer, Maybe Integer)),
     -- | whether the next message of the machine's topic is the first of
     -- the subscription ('Haskoin.Store.Node.Link.HeardFirst'), heard since
     -- the machine was linked

@@ -315,8 +315,10 @@ data Member = Member
     awaiting :: !(TVar Int),
     -- | the metrics of the cache, if the configuration has a StatsD client
     metrics :: !(Maybe CacheMetrics),
-    -- | the count of restarts of the pool at the last turn (@noteRestarts@)
-    restarts :: !(TVar (Maybe Integer)),
+    -- | the count of restarts of the pool at the last turn (@noteRestarts@):
+    -- nothing before the first turn, and then what 'fleetRestarts' said,
+    -- which is nothing for a pool that was never emptied
+    restarts :: !(TVar (Maybe (Maybe Integer))),
     -- | how many times this store found the pool emptied, because the
     -- pool started again: the keeper's mirror fills it again each time
     -- ("Haskoin.Store.Mirror.Run")

@@ -226,6 +226,13 @@ names (README, "Using it from Haskell").
 
 ### Fixed
 
+- **No made-up zeros for a missing value.** The WebSocket and the stream of
+  `/events` refuse a `filter` without `functions`, `tweak` and `flags`
+  (`Parameter filter needs functions, tweak and flags`) instead of reading
+  them as 0. A counter of the fleet in Redis that is absent is read as
+  absent, and one that is no whole number stops the decision with an error,
+  instead of both counting as 0. A best block without its header stops the
+  start with an error when StatsD is on.
 - **Searches by time and the heights of the Blockchain.info endpoints** read
   the fleet tip, so two stores of a fleet answer alike.
 - **A quiet WebSocket of `/events`** is no longer closed after 30 seconds.

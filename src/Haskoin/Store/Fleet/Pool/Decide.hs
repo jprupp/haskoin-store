@@ -358,7 +358,7 @@ hold k name mine fresh lease given bsize best = do
   ends <- getNumber k.tenureEnds
   case current of
     Just t
-      | ends > now,
+      | maybe False (> now) ends,
         Just t == fmap (.word) mine -> do
           ballots <- readBallots now
           -- the block that the keeper's node has now: the ballots cast on
@@ -371,7 +371,7 @@ hold k name mine fresh lease given bsize best = do
           case held >>= \(block, next) -> stepsDown (fromInteger now) block next others of
             Just why -> SteppedDown why <$ giveUp
             Nothing -> Renewed <$ setNumber k.tenureEnds (now + lease)
-      | ends > now -> return NotHeld
+      | maybe False (> now) ends -> return NotHeld
     _ -> do
       ballots <- readBallots now
       let others = [b | (s, b) <- ballots, s /= name]
@@ -459,7 +459,7 @@ keeperSaid k given = do
   current <- get k.tenure
   ends <- getNumber k.tenureEnds
   case current of
-    Just t | ends > now -> (>>= readKeeperStatus) <$> hget k.mirror t
+    Just t | maybe False (> now) ends -> (>>= readKeeperStatus) <$> hget k.mirror t
     _ -> return Nothing
 
 -- | The keeper says how its mirror stands, under its tenure: whether it
@@ -475,22 +475,23 @@ say k t status = do
 -- whether it still had it. Each count only rises: a keeper whose reading
 -- began before a count that another keeper wrote leaves it. The count of
 -- restarts is written even when it is not higher, if there was none: a
--- Redis that is new, or lost its data, has its pool filled then.
+-- Redis that is new, or lost its data, has its pool filled then. A count
+-- that nothing counted is nothing here too: it is said as a counter that
+-- exists and has counted none.
 --
 -- The counts are those that the keeper read before it asked its node for
 -- a whole reading of its mempool, which it then took in
 -- ("Haskoin.Store.Mirror.Run", @restoredBy@): each of those moves and
 -- restarts was made before, with what it took out of the pool, so the
 -- reading was made after all of them.
-sayRestored :: (Monad m) => Keys -> Tenure -> (Integer, Integer) -> Atomic m Bool
+sayRestored :: (Monad m) => Keys -> Tenure -> (Maybe Integer, Maybe Integer) -> Atomic m Bool
 sayRestored k t (n, r) = do
   ok <- fenced k t
   when ok $ do
     was <- getNumber k.restored
-    when (n > was) (setNumber k.restored n)
-    had <- exists k.refilled
+    when (n > was) (forM_ n (setNumber k.restored))
     filled <- getNumber k.refilled
-    when (not had || r > filled) (setNumber k.refilled r)
+    when (isNothing filled || r > filled) (maybe (incrBy k.refilled 0) (setNumber k.refilled) r)
   return ok
 
 -- | The counts in Redis that say whether the pool is short of what a move
@@ -498,12 +499,14 @@ sayRestored k t (n, r) = do
 -- 'shortByRestart'. Read together, at the moment that @\/health@ answers
 -- ("Haskoin.Store.Fleet.Redis", @fleetShortfall@).
 data Shortfall = Shortfall
-  { -- | moves of the tip that abandoned blocks (@fleet:reorganisations@)
-    reorganisations :: !Integer,
-    -- | how many of them the pool took back from (@fleet:restored@)
-    restored :: !Integer,
-    -- | times the pool was emptied (@fleet:restarts@)
-    restarts :: !Integer,
+  { -- | moves of the tip that abandoned blocks (@fleet:reorganisations@),
+    -- nothing if none was counted
+    reorganisations :: !(Maybe Integer),
+    -- | how many of them the pool took back from (@fleet:restored@),
+    -- nothing if none was said
+    restored :: !(Maybe Integer),
+    -- | times the pool was emptied (@fleet:restarts@), nothing if never
+    restarts :: !(Maybe Integer),
     -- | how many of them the pool was filled again after, if a keeper ever
     -- said so in this Redis (@fleet:refilled@)
     refilled :: !(Maybe Integer)
@@ -521,7 +524,7 @@ shortByReorganisation c = c.reorganisations > c.restored
 -- it took in a whole reading that began after; or no keeper ever said so
 -- in this Redis, which is new or lost its data.
 shortByRestart :: Shortfall -> Bool
-shortByRestart c = maybe True (c.restarts >) c.refilled
+shortByRestart c = maybe True (\r -> c.restarts > Just r) c.refilled
 
 -- | The keeper replaces the double-spend proofs of the pool by these, under
 -- its tenure: each proof by its id, and the id of the proof of each
@@ -668,7 +671,7 @@ advance k keeper saw target given bsize how path = do
       get k.epoch >>= \case
         Nothing -> set k.epoch keeper.word
         Just _ -> return ()
-      v <- getNumber k.ver
+      v <- getNumber k.ver >>= maybe (error "The version of the pool is gone after it was raised") return
       setNumber k.published v
       setNumber k.floor v
       set k.tips (num v)
@@ -679,7 +682,7 @@ advance k keeper saw target given bsize how path = do
       return (MovedTo target)
     changed restart written = do
       ver <- getNumber k.ver
-      if ver /= written.version then return Raced else publish written >> moved restart
+      if ver /= Just written.version then return Raced else publish written >> moved restart
     -- what the keeper wrote ahead becomes what readers read, and the
     -- floor rises to where the oldest of the last 'readableTips' tips
     -- began: what died below it may go

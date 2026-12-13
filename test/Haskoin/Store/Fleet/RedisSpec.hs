@@ -579,14 +579,14 @@ spec = do
         fleetCommit conn keys 4 (Just 0) (Just (block 1)) (block 2) Nothing [] `shouldReturn` MovedTo (block 2)
         poolSpends conn keys `shouldReturn` []
         poolKeysLeft conn keys `shouldReturn` []
-        fleetRestarts conn keys `shouldReturn` 1
+        fleetRestarts conn keys `shouldReturn` Just 1
     it "empties the pool when the way is too long, with other stores live" $ \(conn, fresh) -> do
       keys <- fresh
       fleetReport conn keys (Just 0) 10 "a" [block 1]
       fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
       keeperPut conn keys 4 (txOf 7 [out 0 0]) `shouldReturn` True
       fleetSettled conn keys [block 7] `shouldReturn` [True]
-      fleetRestarts conn keys `shouldReturn` 0
+      fleetRestarts conn keys `shouldReturn` Nothing
       -- two stores that both have a view of the tip, so both are live,
       -- at a block that neither will say the way to
       fleetReport conn keys (Just 0) 10 "a" [block 2]
@@ -600,7 +600,7 @@ spec = do
       poolKeysLeft conn keys `shouldReturn` []
       -- the stores fetch its transactions again, and fill it again
       fleetSettled conn keys [block 7] `shouldReturn` [False]
-      fleetRestarts conn keys `shouldReturn` 1
+      fleetRestarts conn keys `shouldReturn` Just 1
       -- still only to the block that the live stores agree on, and only
       -- from the tip that the store saw
       fleetRestart conn keys (Just 0) t (Just (block 2)) (block 3) `shouldReturn` Raced

@@ -144,9 +144,15 @@ get (K k) = A.get k
 set :: K 'Text -> ByteString -> Atomic m ()
 set (K k) v = write (Set k v)
 
--- | The number that a key holds, or 0 for a key that is not there.
-getNumber :: (Monad m) => K 'Number -> Atomic m Integer
-getNumber (K k) = maybe 0 (maybe 0 id . whole) <$> A.get k
+-- | The number that a key holds, or nothing for a key that is not there.
+-- A key that holds bytes that are not a whole number is an error of the
+-- decision: a counter of the store never holds that.
+getNumber :: (Monad m) => K 'Number -> Atomic m (Maybe Integer)
+getNumber (K k) = fmap number <$> A.get k
+  where
+    number v = case whole v of
+      Just n -> n
+      Nothing -> error ("Redis key " <> C.unpack k <> " holds " <> show v <> ", not a whole number")
 
 -- | Give a key a number.
 setNumber :: K 'Number -> Integer -> Atomic m ()

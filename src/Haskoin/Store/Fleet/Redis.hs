@@ -270,39 +270,44 @@ keeperSaid conn keys = insist conn (D.keeperSaid (D.poolKeys keys.prefix) Nothin
 -- | The keeper says that its pool has taken back what the reorganisations
 -- and the restarts up to these counts took out of it, under its tenure
 -- ('Haskoin.Store.Fleet.Pool.Decide.sayRestored'): whether it still keeps.
-keeperRestored :: Connection -> FleetKeys -> Tenure -> (Integer, Integer) -> IO Bool
+keeperRestored :: Connection -> FleetKeys -> Tenure -> (Maybe Integer, Maybe Integer) -> IO Bool
 keeperRestored conn keys t n = insist conn (D.sayRestored (D.poolKeys keys.prefix) t n)
 
 -- | The counts that say whether the pool is short of what a reorganisation
 -- or a restart took out of it
 -- ('Haskoin.Store.Fleet.Pool.Decide.shortByReorganisation'), as Redis has them now:
--- one @MGET@ of four keys, one round trip. A count that is absent is none,
--- but for that of refills, which says that no keeper filled this pool.
+-- one @MGET@ of four keys, one round trip. A count that is absent is
+-- nothing, and that of refills says by it that no keeper filled this pool.
+-- A count that is no whole number is an error.
 fleetShortfall :: Connection -> FleetKeys -> IO D.Shortfall
 fleetShortfall conn keys =
   run conn (R.mget (fmap (keys.prefix <>) names)) >>= \case
     [reorganisations, restored, restarts, refilled] ->
-      return
-        D.Shortfall
-          { reorganisations = count reorganisations,
-            restored = count restored,
-            restarts = count restarts,
-            refilled = number =<< refilled
-          }
+      D.Shortfall
+        <$> counted "fleet:reorganisations" reorganisations
+        <*> counted "fleet:restored" restored
+        <*> counted "fleet:restarts" restarts
+        <*> counted "fleet:refilled" refilled
     got -> fail ("Redis answered " <> show (length got) <> " values to a read of four")
   where
     names = "fleet:reorganisations" :| ["fleet:restored", "fleet:restarts", "fleet:refilled"]
-    number = fmap fst . C.readInteger
-    count = fromMaybe 0 . (number =<<)
+
+-- | The count that a key of Redis holds, nothing for a key that is not
+-- there, and an error for bytes that are no whole number.
+counted :: String -> Maybe ByteString -> IO (Maybe Integer)
+counted _ Nothing = return Nothing
+counted name (Just v) = case C.readInteger v of
+  Just (n, rest) | B.null rest -> return (Just n)
+  _ -> fail ("Redis holds " <> show v <> " in " <> name <> ", which is not a whole number")
 
 -- | How many times the pool was emptied, by 'fleetRestart' or by a keeper
 -- that did not have the old tip. A store that sees another number
 -- than at its last turn fills the pool again: the emptied pool is shared,
 -- so every store sees the same count and any of them that can read a
--- mempool helps.
-fleetRestarts :: Connection -> FleetKeys -> IO Integer
+-- mempool helps. Nothing for a pool that was never emptied.
+fleetRestarts :: Connection -> FleetKeys -> IO (Maybe Integer)
 fleetRestarts conn keys =
-  maybe 0 (maybe 0 fst . C.readInteger) <$> run conn (R.get (keys.prefix <> "fleet:restarts"))
+  run conn (R.get (keys.prefix <> "fleet:restarts")) >>= counted "fleet:restarts"
 
 -- | A move of the tip with the pool, as one decision
 -- ('Haskoin.Store.Fleet.Pool.Decide.advance'), by the keeper. Another
