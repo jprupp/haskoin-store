@@ -58,8 +58,7 @@
 -- A record whose block has two transactions with its start of id stops
 -- the join of its task. The task reads the two blocks in the node's
 -- files, places the spender by the whole ids
--- ("Haskoin.Store.Settled.Build.Twins"), and goes on. Mainnet has no such
--- block up to height 978,169.
+-- ("Haskoin.Store.Settled.Build.Twins"), and goes on.
 --
 -- Mainnet has two pairs of coinbase transactions with the same id, in
 -- blocks 91,722 and 91,880, and in blocks 91,812 and 91,842. A spend of
@@ -68,7 +67,7 @@
 -- pair can never have one, and its bit says unspent for ever, though
 -- the node does not count it among its unspent outputs: a reader of
 -- the bits that sums what an address holds must know these two
--- outputs. None of the four is spent at height 978,169.
+-- outputs.
 --
 -- == The order of a run
 --

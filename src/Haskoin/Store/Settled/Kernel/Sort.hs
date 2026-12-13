@@ -14,11 +14,10 @@
 -- == The problem
 --
 -- Steps 4 and 5 of the first build sort buckets of records in memory:
--- about 1.5 billion records of 12 bytes by the first 8 bytes of a
--- transaction id and a transaction number, and about 3 billion address
--- records of 68 bytes by their first 56 (the route and the compact
--- address, then the height and the position of the transaction). A bucket holds
--- from tens to hundreds of MB. A sort of Haskell values would allocate a
+-- records of 12 bytes by the first 8 bytes of a transaction id and a
+-- transaction number, and address records of 68 bytes by their first 56
+-- (the route and the compact address, then the height and the position
+-- of the transaction). A sort of Haskell values would allocate a
 -- value for each record, and @qsort@ of the C library is slower than the
 -- kernel on these keys.
 --

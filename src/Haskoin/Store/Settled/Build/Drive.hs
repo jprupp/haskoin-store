@@ -188,8 +188,8 @@ release (Arena live) memory = mask_ $ do
 -- which makes it read further ahead, and, once the bytes are in the
 -- memory of the arena, that its pages of the file are not needed
 -- ('AdviceSequential', 'AdviceDontNeed' of @posix_fadvise@). A
--- bootstrap of Bitcoin reads 1.6 TB of block files this way, each byte
--- once in a pass: pages that the system would keep, count against the
+-- bootstrap reads the block files of the chain this way, each byte once
+-- in a pass: pages that the system would keep, count against the
 -- memory limit of the unit, and have to free later for the pages that
 -- the same steps write and read again. Both are advice: a file system
 -- that takes none answers an error, which is ignored.

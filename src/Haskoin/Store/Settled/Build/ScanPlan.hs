@@ -15,7 +15,7 @@
 --
 -- == The problem
 --
--- The indexer runs on any Linux machine, from 4 cores and 8 GB of
+-- The bootstrap runs on any Linux machine, from 4 cores and 8 GB of
 -- memory, so nothing here is a constant of one machine. Step 2 must fit
 -- in the memory that it is given. And it decides, for the steps after
 -- it, how large their inputs are: step 3 loads what one range of
@@ -35,7 +35,7 @@
 -- An estimate that is too high costs nothing but more buckets. An
 -- estimate that is too low makes each bucket larger than planned, so
 -- the plan gives a later task a bucket of half its share of the memory
--- ('margin'). The other half is for what the task builds from its
+-- (@margin@). The other half is for what the task builds from its
 -- bucket, and for an estimate that is wrong: with the true counts at
 -- twice the estimate, the bucket alone still fits. Past that, a later
 -- step is slower and not wrong: the marker of step 2 gives it the true
@@ -165,8 +165,6 @@ data Estimate = Estimate
 -- | The counts of the records of a chain from the bytes of its blocks:
 -- 4,600 inputs and 5,200 outputs for each million bytes.
 --
--- Mainnet at height 978,165 has 3.58 billion inputs and 4.04 billion
--- outputs in 787 GB of blocks: 4,550 and 5,130 for each million bytes.
 -- See the head of the module for what a wrong estimate costs.
 estimateRecords :: ChainSize -> Estimate
 estimateRecords size = Estimate {outputs, spends, addresses = outputs}

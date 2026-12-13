@@ -15,13 +15,12 @@
 --
 -- == The problem
 --
--- The chain has 3.6 billion spend records and 1.5 billion transactions,
--- and step 3 handles each once: a transaction goes into an index by
--- the start of its id, and a record is a search in that index and a
--- write at the place of its output
--- ("Haskoin.Store.Settled.Build.SpendJoin" has the rules). Both are at places
--- of memory that the processor cannot guess, in arrays of 100 to 200
--- MB.
+-- The chain has billions of spend records and of transactions, and
+-- step 3 handles each once: a transaction goes into an index by the
+-- start of its id, and a record is a search in that index and a write at
+-- the place of its output ("Haskoin.Store.Settled.Build.SpendJoin" has
+-- the rules). Both are at places of memory that the processor cannot
+-- guess, in large arrays.
 --
 -- == Why it is in C
 --
@@ -45,9 +44,8 @@
 --
 -- == The foreign calls
 --
--- The calls are @safe@: the index of a range of mainnet takes a tenth
--- of a second, and a task that joins must not hold the other threads at
--- a collection. So every pointer that the kernel gets is to memory that
+-- The calls are @safe@: the index of a range takes a while, and a task
+-- that joins must not hold the other threads at a collection. So every pointer that the kernel gets is to memory that
 -- the collector does not move: the C heap, and a storable vector.
 module Haskoin.Store.Settled.Kernel.Spend
   ( -- * The index of the transactions

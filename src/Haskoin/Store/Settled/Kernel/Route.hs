@@ -14,7 +14,7 @@
 --
 -- == The problem
 --
--- The first build is a bucket sort on disk. Step 2 gives 6.6 billion
+-- The first build is a bucket sort on disk. Step 2 gives billions of
 -- records that go to bucket files: an address record by the range of the
 -- route of its address, a spend record by the range of the height of the
 -- output that it spends. Step 5 does the same with the starts of the

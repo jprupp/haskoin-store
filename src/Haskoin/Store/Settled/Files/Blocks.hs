@@ -81,8 +81,7 @@
 --
 -- The table is the bytes of the file, and a block is decoded when it is
 -- asked for: a million values on the heap would cost more than the bytes
--- and would be copied by the garbage collector. For mainnet at height
--- 978,160: 978,161 records, 176 MB.
+-- and would be copied by the garbage collector.
 module Haskoin.Store.Settled.Files.Blocks
   ( -- * The record of a block
     BlockEntry (..),

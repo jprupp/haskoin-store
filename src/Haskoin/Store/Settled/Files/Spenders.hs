@@ -44,8 +44,7 @@
 -- ('noSpender') is never used, since the count that follows it does not
 -- fit in 4 bytes.
 --
--- For mainnet at height 978,160: 4.04 billion outputs, 32.3 GB. The file
--- is read at a place and never held in memory.
+-- The file is read at a place and never held in memory.
 module Haskoin.Store.Settled.Files.Spenders
   ( Spender (..),
     spenderSize,
