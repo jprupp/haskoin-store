@@ -6,10 +6,10 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The watch of a node's files ("Haskoin.Store.Node.Watch") as a store
--- that shares them holds it: one watch for the life of the store, whether
--- the places of the store's chain were checked since the node last started,
--- and the blocks of the node read where the node wrote them.
+-- The watch of a node's files ("Haskoin.Store.Node.Watch") as the store
+-- holds it: one watch for the life of the store, whether the places of
+-- the store's chain were checked since the node last started, and the
+-- blocks of the node read where the node wrote them.
 --
 -- = The problem
 --
@@ -110,7 +110,7 @@ import System.Directory (getFileSize, getModificationTime)
 import System.FilePath ((</>))
 import Text.Printf (printf)
 
--- | The node's files as a store that shares them holds them.
+-- | The node's files as the store holds them.
 data Shared = Shared
   { folder :: !WatchFolder,
     -- | reads blocks at their places, as the database reader does
