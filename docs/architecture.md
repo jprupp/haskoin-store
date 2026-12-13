@@ -345,6 +345,30 @@ and then makes a chain without them. Then the store cannot take its block
 back, and stops for good, saying that only a new database mends it
 ([shared-files.md](shared-files.md), "A block that the files lost").
 
+## Extended public keys
+
+**The gap.** Addresses are derived up to an exact gap: every address up to
+the last used one of each chain, then exactly `--xpub-gap` unused ones, and
+always the first 20. A payment further away is not seen, as a wallet that
+follows BIP 44 with the same gap would not see it. Raise the gap to see it.
+
+**The kind of address.** An xpub does not record which kind of address its
+wallet derives, so a request names it with `derive` (`legacy`, `compat`,
+`segwit`, `taproot`). If the xpub has no transactions of that kind, the
+store looks at the first 20 addresses of the other kinds. If one of them is
+used, it refuses the request with 400 and names that kind: an empty answer
+would look like a wallet with no money. These extra reads happen only for
+wallets that look empty.
+
+On a network without SegWit, such as Bitcoin Cash, `derive` is accepted
+and ignored everywhere: every kind is the legacy one, so the cache keeps
+one entry for a key. Blockchain.info's own parameters (`active`,
+`activeP2SH`, `activeBech32`) name no Taproot kind, and the store adds
+none: read a Taproot wallet there with `rawaddr` and `derive=taproot`.
+
+The cache of xpubs in Redis, and how an answer stays exact:
+[xpub-indexing.md](xpub-indexing.md).
+
 ## Starting up
 
 A store started with no argument finds what it needs on its machine, and
@@ -495,8 +519,7 @@ block: that takes days on Bitcoin. It builds the database from the node's
 files directly (`Haskoin.Store.Bootstrap`), up to the node's best block
 when the bootstrap starts, then follows the node from there as usual. The
 result is the database that importing every block would have left, key for
-key: a property test compares the two on made-up chains of both networks
-(`Bootstrap.EqualSpec`).
+key.
 
 ```mermaid
 flowchart TD
@@ -514,28 +537,46 @@ flowchart TD
   load --> follow(["the store follows the node from the end"])
 ```
 
-Step 1 asks the node to flush, so that every block up to the end is on
-disk where the map of step 2 finds it. Step 9 is the check: the count and
-the total amount of the unspent outputs must be the node's own, or the
-bootstrap stops and the database is left empty.
-
 The scan writes small records of fixed size, so that sorting is sorting
-bytes, and each table file (a sorted file in RocksDB's own format) is
-written once, from start to end. RocksDB normally records each write in a
-log and in a table in memory, then merges them into its files in the
-background. The bootstrap writes finished files and hands them over whole
-(an **ingest**), so none of that is needed:
+bytes, and each table file is written once, from start to end:
 
 ![The records of the scan](figures/bootstrap-records.svg)
 
-What it checks and what it trusts, what it costs, and how much disk and
-memory it needs: [bootstrap.md](bootstrap.md).
+The steps, what is checked and what is trusted, what it costs, and how
+much disk and memory it needs: [bootstrap.md](bootstrap.md).
 
-A bootstrap is never resumed. It writes the marker `bootstrap-started`
-before it starts and deletes it at its end; a store that finds the marker
-deletes what the bootstrap wrote and starts again
-(`clearMarked` of `Haskoin.Store.Prepare`). It keeps no record of its
-progress, and so has no path of recovery to test.
+## Design principles
+
+- **Index for the questions people ask.** Every index is laid out so that an
+  API query is one seek and a short scan in RocksDB, newest first, which keeps
+  response times flat as the chain grows.
+- **Never half-write.** Each block is one atomic database write, and each
+  change of the shared pool one step of Redis. A crash leaves the store at
+  the previous block, with no repair step on restart.
+- **Unconfirmed transactions matter.** The mempool is one pool in Redis that
+  every store of a fleet shares, the mirror of the node's mempool, indexed
+  by address and ordered before confirmed history. A wallet sees a payment
+  the moment the node takes it.
+- **Extended public keys are first class.** Wallets are mostly xpubs, so the
+  store derives their addresses up to an exact gap, and keeps
+  the balances of their addresses in a cache in the Redis that the stores
+  of a fleet share. Any store answers at once.
+- **Bounded resources.** API limits stop one request from monopolising the
+  server, slow event clients are dropped, and RocksDB memory has a budget.
+- **Operable.** A health endpoint that tells a load balancer when an instance is
+  behind, StatsD metrics for everything, configuration through flags or
+  environment variables, and nothing to configure at all for a store
+  beside its node.
+- **The node is the judge.** The store checks no rule of the chain. It
+  takes the node's best chain as the node gives it, keeps in the pool what
+  the node's mempool holds, and gives every posted transaction to the node,
+  whose answer is the answer. With one judge, the store and the node never
+  disagree on what is valid. The cost: the store is as right as its node.
+  See [node.md](node.md).
+- **Events, not clocks.** The node says over ZeroMQ when it takes a block
+  or a transaction, and the store asks its RPC only when such a message
+  says that something changed, or when a request of `/health` asks how the
+  node stands.
 
 ## What the design gives up
 
@@ -547,6 +588,15 @@ progress, and so has no path of recovery to test.
 | A store that loses Redis stops | A restart, by systemd or whatever runs it | No code that keeps a store half alive; the node refills the pool |
 | No copy of any block | A node that crashed, forgot the store's newest blocks, wrote over them and left them stops the store for good | A reorganisation of any depth from the node's files, and an import that writes nothing for it |
 | No resumption of a bootstrap | A bootstrap killed at 90 % starts again | No progress records, no recovery paths to test |
+
+## Where the code is
+
+The table in "The parts and how data flows" lists the main modules. Every
+module under `src/` opens with a comment that says what it is for; the
+Haddock of the package (`haskell-dev docs`, or Hackage) lists them all.
+`haskoin-node-files map btc ~/.bitcoin/blocks --tip "$(bitcoin-cli getbestblockhash)"`
+builds the map of a node's chain from its files, to compare with the
+node's best block.
 
 ## Where to go next
 
