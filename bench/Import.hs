@@ -22,9 +22,9 @@
 -- new one. So a block of 3,500 spends about 6,650 unspent outputs, adds a
 -- spender to the groups of as many transactions and changes 14,000
 -- balances, about what a block of mainnet does. The import in stages reads
--- the outputs, and since
--- database version 23 writes the spenders and the balances as merge
--- records, without reading them ("Haskoin.Store.Database.Merge"). The
+-- the outputs, and writes the balances as merge records, without reading
+-- them ("Haskoin.Store.Database.Merge"), and the spenders as keys of their
+-- own. The
 -- outputs of the set come from transactions of 50 outputs each, and a
 -- block spends outputs of thousands of them.
 --
@@ -306,7 +306,7 @@ mine parent height txs = (Block header all', Store.BlockNode header height 0)
 
 -- | How the transactions of a measured block are tied to each other.
 data Shape
-  = -- | nearly every input spends an output of the set: one in twenty
+  = -- | nearly every input spends an output of the set: one in ten
     -- spends an output of the transaction before it in the block
     Spread
   | -- | chains of 'chainLength' transactions, each spending outputs of the
@@ -351,8 +351,7 @@ measured plan shape tip done count = foldl' step (tip, []) [done .. done + count
 --   before it, and with it the second output of the transaction two
 --   before, for every other one, or an output of the set. No output is
 --   spent twice, and of a chain of a hundred, 148 inputs of 200 spend an
---   output of the block. Bitcoin mainnet had 3,000 to 6,500 such inputs
---   in a block in November 2026, of some 7,000.
+--   output of the block.
 payments :: Plan -> Shape -> Int -> [OutPoint] -> [Tx]
 payments plan shape k = go (0 :: Int) []
   where

@@ -2,8 +2,7 @@
 --
 -- > haskoin-store-bench merge [KEYS [READS [CACHE_MIB [DIR]]]]
 --
--- Since database version 23 the import of a block does not read the
--- balances of its addresses: it writes merge records, which say how they
+-- The import of a block does not read the balances of its addresses: it writes merge records, which say how they
 -- change, and RocksDB works out the values when they are read ("Haskoin.Store.Database.Merge"). The
 -- work has moved to whoever reads a key that has merge records which no
 -- compaction has reached yet: RocksDB looks into every table file that has
@@ -23,8 +22,7 @@
 -- (20,000) at random keys, from one thread, five times over. Then
 -- everything is compacted, which leaves whole values, and the same reads
 -- are timed again: the same keys and the same answers, as a store had them
--- before. The spenders of 2.2.0 had merge records too; from 3.0.0 each is
--- a key of its own, put without a merge.
+-- before.
 --
 -- The block cache is CACHE_MIB (256), which holds all of it, so that what
 -- is timed is the work of RocksDB and of the merge and not the disk. With

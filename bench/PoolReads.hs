@@ -11,8 +11,7 @@
 -- addresses of which a quarter were seen before; one in ten also pays a
 -- "hot" address, as an exchange's. Then a block confirms 4,000 of them, as
 -- a move of the tip takes them out: written ahead of the readers,
--- published, and removed for good by the clean-up, at once rather than
--- three blocks later.
+-- published, and removed for good by the clean-up.
 -- 3,000 more leave after it, so that the reads skip what died as they
 -- would before a clean-up.
 --

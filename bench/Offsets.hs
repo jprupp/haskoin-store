@@ -1,4 +1,4 @@
--- | What a request with an offset costs today, in each kind of list.
+-- | What a request with an offset costs, in each kind of list.
 --
 -- > haskoin-store-bench offsets [--OPTION VALUE ...] +RTS -N8 -A64m
 --

@@ -23,7 +23,7 @@
 --
 -- * @switch@: @disk@ for the first half of the run, then @cpu@.
 --
--- A LIMIT is @off@, @fixed@, four slots a core as the cap of 1.16.0 had,
+-- A LIMIT is @off@, @fixed@ (four slots a core),
 -- or @fixed=N@, or @adaptive@, between one and sixteen a core, or
 -- @adaptive=FLOOR-CEILING[/TARGET]@. The target of the delay is 25 ms
 -- unless given, in milliseconds; 64 requests may wait, for a second at
@@ -35,9 +35,8 @@
 -- latency is counted from when it was due, so a capability that runs late
 -- counts for as many light requests as the others. Every capability has
 -- threads of its own for them: GHC moves a thread to another capability
--- only when that one is idle, and sixteen threads that compute, started
--- from one, were found thirteen on one capability and one on each of the
--- others, so where a thread is started says much about how long it waits.
+-- only when that one is idle, so where a thread is started says much about
+-- how long it waits.
 --
 -- For the run, for each half of it, and for every five seconds, it prints
 -- the long requests answered a second, their latency at the 50th and 99th

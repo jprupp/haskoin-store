@@ -21,7 +21,7 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Twelve other things are measured without a server: @haskoin-store-bench
+-- Thirteen other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
 -- @haskoin-store-bench bootstrap@ the bootstrap of an empty database, step
 -- by step ("Bootstrap"),
@@ -39,7 +39,9 @@
 -- and @haskoin-store-bench ntx-count@ what the exact counts of
 -- @--accurate-ntx@ and @--accurate-filtered-ntx@ cost on an existing
 -- database, with addresses and xpubs given on the command line
--- ("NtxCount"). The
+-- ("NtxCount"), @haskoin-store-bench offsets@ what a request with an
+-- offset costs ("Offsets"), and @haskoin-store-bench xpub-depth@ what a
+-- wallet costs as its chain grows ("XPubDepth"). The
 -- last, @haskoin-store-bench xpub-load@, drives a store with
 -- requests for many wallets, most of which its cache does not have, in four phases
 -- that end in an overload, and drives itself ("XPubLoad"). And
