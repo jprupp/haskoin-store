@@ -67,7 +67,7 @@ Each is explained again where the page first uses it.
 | **next block** | The block that the keeper says it will move the tip to: its node's best block, with its height and work (`fleet:next`). |
 | **vote** | What a store says of the next block: it **agrees**, it is **behind**, or it is **in conflict**. |
 | **ballot** | A store's vote, with the block it voted on and the height and work of its own newest block (`fleet:votes`). It counts for ten seconds. |
-| **close** | A store is close to a block when its newest block is fewer than two blocks below it. |
+| **close** | A store is close to a block when its newest block is fewer than two blocks below it ([one-fleet.md](one-fleet.md#close-to-the-keepers-block)). |
 | **tenure** | One store's hold on the keeping, from when it takes it to when it gives it up or loses it (`fleet:tenure`, `fleet:tenure-ends`). |
 | **fence** | The check, inside the step of each write of the keeper, that the tenure in Redis is still the keeper's own. |
 | **turn step** | The one step of a turn that reports, takes or renews the keeping, and votes. |
@@ -79,42 +79,30 @@ Each is explained again where the page first uses it.
 | **fit for turns** | A store whose own blocks are healthy enough for it to take turns at all. |
 | **change of keeper** | A new tenure. A store that takes the keeping again after losing it makes a change too. |
 | **checker** | The test that goes through every order of the steps of small examples (`KeepingSpec`). |
-| **world** | One small example for the checker: its blocks, its stores, and the events still to come. |
-| **state** | Everything that Redis and the stores hold at one moment of a world. |
-| **fair** | A run in which every store that is running goes on taking its steps. |
 
 ### The words, one by one
 
 A **step** is the unit of everything on this page. Redis runs one script
-at a time, from start to end, so a step that is one script sees and
-changes Redis with no other store's step in the middle. Between two steps
-of one store, any number of steps of the other stores can come. How a
-step is made from Haskell code is in
-[concurrency.md](concurrency.md#decisions-in-one-step).
+at a time, from start to end, so a step sees and changes Redis with no
+other store's step in the middle. How a step is made from Haskell code is
+in [concurrency.md](concurrency.md#decisions-in-one-step).
 
-A store's **lease** says "I am running". If the store's machine dies, the
-store stops renewing its lease, and ten seconds later the other stores
-stop counting it. A store whose lease runs is **live**. The lease is not
-the keeping: every store has a lease, and only one has the keeping. The
-two are kept apart because they answer two questions. The lease says
-which stores count when the ballots are added up, so that a dead store's
-old ballot does not keep a keeper in place or push it out. The tenure
-says which one store may write. A store can be live without keeping, and
-for a moment a keeper can still hold its tenure after its lease ran
-out. It may not move the tip then (rule 1).
+A store's **lease** says "I am running". If the store dies, it stops
+renewing its lease, and ten seconds later the other stores stop counting
+it. The lease is not the keeping: every store has a lease, and only one
+has the keeping. The lease says which stores count when the ballots are
+added up, so that a dead store's old ballot does not keep a keeper in
+place or push it out. The tenure says which one store may write.
 
-The **tenure** is the keeping itself. It is the name of the store that
-keeps and a random word, kept in `fleet:tenure`, with the time it runs
-out in `fleet:tenure-ends`. The random word makes each tenure different,
-even when the same store takes the keeping a second time. The code calls
-the tenure the lease of the pool (`Haskoin.Store.Mirror.Run`,
-`leaseTurn`); these pages say tenure, and keep the word lease for a
-store's claim that it is running.
+The **tenure** is the keeping itself: the name of the store that keeps
+and a random word, kept in `fleet:tenure`, with the time it runs out in
+`fleet:tenure-ends`. The random word makes each tenure different, even
+when the same store takes the keeping a second time. The code calls the
+tenure the lease of the pool (`leaseTurn` of `Haskoin.Store.Mirror.Run`).
 
 The keeper's **next block** is its node's best block, with the block's
-height and the work of its chain, as the node gives them. The keeper says
-it again at each of its turns. Its layout in Redis is `nextValue` of
-`Haskoin.Store.Fleet`.
+height and the work of its chain. The keeper says it again at each turn
+(`nextValue` of `Haskoin.Store.Fleet`).
 
 A store's **vote** on the next block is one of three:
 
@@ -125,34 +113,30 @@ A store's **vote** on the next block is one of three:
   much work, so its node follows another branch and will not go over by
   itself.
 
-A **ballot** is that vote with what goes with it: the block voted on, and
-the height and work of the store's own newest block. It counts for ten
-seconds, as a lease does.
+A **ballot** is that vote with the block voted on, and the height and work
+of the store's own newest block. It counts for ten seconds, as a lease
+does.
 
-A store is **unwell** when the check `fleet` of `/health` fails for it:
-it is not close to the next block, or it is in conflict with it
-(`ailment` of `Haskoin.Store.Fleet`). A load balancer then sends its
-requests elsewhere. An unwell store still takes turns, reports and votes,
-so that the fleet counts it.
+A store is **unwell** when the check `fleet` of `/health` fails for it: it
+is not close to the next block, or it is in conflict with it (`ailment` of
+`Haskoin.Store.Fleet`). A load balancer then sends its requests elsewhere.
+An unwell store still takes turns, reports and votes, so that the fleet
+counts it.
 
 **Fit for turns** is a different test, of the store's own blocks: it has
 heard its node's best block since it started, and its blocks are within
 the lag allowed of that block (`memberWell`;
 [concurrency.md](concurrency.md#the-members-own-state)). A store that is
 not fit takes no turn at all, so its lease runs out. Without this test, a
-store that started far behind its node could take the keeping of an
-empty Redis and set the tip at its old best block. The next move, to
-the real head of the chain, would then go through more blocks than a move
-goes through (fifty, `farthest`), so the pool would be emptied and filled
-again from the node.
+store that started far behind its node could take the keeping of an empty
+Redis and set the tip at its old best block; the next move would go
+through more blocks than a move goes through (fifty, `farthest`), and the
+pool would be emptied and filled again from the node.
 
-A store that lacks the tip's block **holds its requests**: each request
-waits until its follower has imported the block, and is then answered
-from it. That is right for a store one block short, which has the block a
-moment later. A store that is unwell instead answers 503 (unavailable)
-at once to `/health` and to requests, so that a load balancer, the proxy
-in front of the fleet that picks a store for each request, sends them to
-another store.
+A store that lacks the tip's block **holds its requests** until its
+follower has imported the block, which is right for a store one block
+short. A store that is unwell answers 503 at once, so that a load
+balancer sends the request to another store.
 
 ## One store's turn
 
@@ -247,7 +231,7 @@ does nothing.
 | --- | --- | --- | --- |
 | **look** | `memberTurn`, before its step | the node's best block; the store's recent blocks and newest block; `fleet:next` | nothing |
 | **turn step** | `turn` of `Decide` | `fleet:lease`, `fleet:votes`, `fleet:recent`, `fleet:tenure`, `fleet:tenure-ends`, `fleet:next` | the store's recent blocks, ballot and lease; the tenure; `fleet:next` if it keeps |
-| **move** | `advance` of `Decide`, fenced | `fleet:tenure`, `fleet:tip`, the keeper's lease and recent blocks, the pool's version | `fleet:tip`, with the pool and the cache |
+| **move** | `advance` of `Decide`, fenced | `fleet:tenure`, `fleet:tip`, the keeper's lease and recent blocks, the pool's version | `fleet:tip`, with the published pool |
 | **import** | the follower | its node's blocks | the store's own database only |
 | **release** | `release` of `Decide`, when a store stops | `fleet:tenure` | the tenure, given up |
 | **running out** | the clock of Redis | | nothing: a ballot, lease or tenure not renewed stops counting |
@@ -265,12 +249,11 @@ Redis: its next block and the status of its mirror.
 
 ## The rules
 
-Each rule is stated, then why it exists, with what would go wrong without
-it. The section "What fails without each rule" says what the checker
-found when each rule was taken out. The rules are `stepsDown` of
-`Haskoin.Store.Fleet`, the same for the keeper and for a store that would
-take the keeping, and `ailment` for health. What an unwell store says in
-`/health` is in [one-fleet.md](one-fleet.md#health).
+Each rule is stated, then why it exists. "What fails without each rule"
+says what the checker found when each rule was taken out. The rules are
+`stepsDown` of `Haskoin.Store.Fleet`, the same for the keeper and for a
+store that would take the keeping, and `ailment` for health. What an
+unwell store says in `/health` is in [one-fleet.md](one-fleet.md#health).
 
 1. **One writer.** Every write of the keeper names its tenure. Redis
    carries the write out only if that tenure is still the one in
@@ -279,33 +262,29 @@ take the keeping, and `ailment` for health. What an unwell store says in
    runs.
 
    *Why:* two writers would put two mempools into one pool, as in the
-   example of T and T' above. A keeper that hung while another store took
-   over must write nothing when it wakes (the figure above).
+   example of T and T' above.
 
-2. **Close is one figure.** A store is close to a block when its newest
-   block is fewer than two blocks below it. A store that is not close to
-   the next block is unwell. So is a store in conflict with it.
+2. **Close is one figure.** A store that is not close to the next block
+   (fewer than two blocks below it, [one-fleet.md](one-fleet.md#close-to-the-keepers-block))
+   is unwell. So is a store in conflict with it.
 
-   *Why:* say the next block is at height 102. A store at height 101 lacks
-   at most one block, which its own follower brings in a moment; it holds
-   its requests until then. A store at height 100 lacks the tip's block
-   and more: a catch-up, not one import. It is better unwell at once, so
-   that its requests go elsewhere. Why the figure is two is below, in
-   "Why two blocks".
+   *Why:* a store one block below the next block lacks at most one block,
+   which its own follower brings in a moment, so it holds its requests. A
+   store two blocks below is catching up, and is better unwell at once, so
+   that its requests go elsewhere ("Why two blocks", below).
 
 3. **Outnumbered.** The keeper steps down when more live stores are in
    conflict with its next block than agree with it. The keeper counts as
    one that agrees, so a tie keeps it. A store that is only behind counts
    for neither side.
 
-   *Why:* take three stores. A keeps, and its node stays on a branch that
-   the nodes of B and C left for a heavier one. B and C are in conflict
-   with A's next block: two against one. Without this rule, A would keep
-   the keeping for ever, and B and C would stay unwell. A store that is
-   only behind (its chain has less work than the keeper's block) does not
-   count, because its node goes over to the keeper's branch as soon as it
-   hears of it. Counted as in conflict, such stores
-   would outvote a keeper whose node took a reorganisation first.
+   *Why:* with three stores, if A keeps and its node stays on a branch
+   that the nodes of B and C left for a heavier one, B and C are in
+   conflict with A's block: two against one. Without this rule, A would
+   keep for ever and B and C would stay unwell. A store that is only
+   behind goes over to the keeper's branch as soon as its node hears of
+   it, so counting it would outvote a keeper whose node took a
+   reorganisation first.
 
 4. **Outpaced.** The keeper steps down when every other live store is two
    blocks or more past its next block, with at least as much work. A fleet
@@ -313,14 +292,12 @@ take the keeping, and `ailment` for health. What an unwell store says in
 
    *Why:* if the keeper's node is stuck at block 100 while every other
    node is at 102, the tip stays at 100 for as long as the keeper keeps.
-   This rule hands the keeping to a store that can move the tip.
 
 5. **Take only what you would keep.** When no tenure runs, a store takes
    the keeping only if rules 3 and 4 would not make it step down at once.
 
-   *Why:* without it, a store on a losing branch takes the keeping, steps
-   down at its next turn, takes it again, and so on. The keeping would
-   change hands again and again while nothing in the fleet changes.
+   *Why:* otherwise a store on a losing branch takes the keeping, steps
+   down at its next turn, takes it again, and so on.
 
 6. **Votes not yet cast are read.** A ballot may have been cast on
    another block than the one the rules are judging, such as the last
@@ -330,40 +307,32 @@ take the keeping, and `ailment` for health. What an unwell store says in
 
    *Why:* during a reorganisation, the ballots in Redis are on the old
    keeper's block. Without this reading, a store would take the keeping on
-   ballots cast on that other block, and give the keeping up as soon as
-   the stores voted on its own block. The keeping would go round the fleet
-   for as long as the nodes disagree.
+   them and give it up as soon as the stores voted on its own block, and
+   the keeping would go round the fleet while the nodes disagree.
 
 7. **The keeper agrees with its own block.** The keeper's own ballot is
    always "agrees", whatever its store has imported.
 
    *Why:* during a reorganisation, the keeper's node switches to the new
-   branch at once, and its next block is on that branch. The keeper's own
-   database follows a moment later: it first takes back the blocks of the
-   old branch, one by one, then imports the new ones. While it does, the
-   store's newest block is below its node's best block, and an ordinary
-   vote would say "behind" or "in conflict". Without this rule
-   the keeper would vote against its own next block and make itself
-   unwell. A fleet of one would then have nobody to answer requests until
-   the store had imported the new blocks.
+   branch at once, and its database follows a moment later, so its newest
+   block is below its node's best block and an ordinary vote would say
+   "behind" or "in conflict". The keeper would vote against its own next
+   block and make itself unwell, and a fleet of one would have nobody to
+   answer requests until the store had imported the new blocks.
 
    The rule ends with the keeping. A keeper that gives the keeping up
-   casts an ordinary ballot in the same step. Say its node left its own
-   next block for another branch, which is why it steps down. An ordinary
-   ballot then says "in conflict", and the store is unwell and sends its
-   requests elsewhere. Had it kept its old "agrees", it would look well
-   and hold its requests for a tip that it will never have.
+   casts an ordinary ballot in the same step: if its node left its own
+   next block for another branch, the ballot says "in conflict", and the
+   store is unwell and sends its requests elsewhere.
 
 8. **The last next block stays.** When the keeper gives the keeping up,
    its next block stays in Redis until another store takes the keeping.
 
-   *Why:* the stores go on voting on that block while nobody keeps. A
-   store on another branch then stays in conflict, and unwell, and answers
-   503 at once, so its clients are sent to a store that can answer.
-   Without the block it would have nothing to vote on. A store with no
-   vote cannot be in conflict, and is not unwell by this check, so it
-   would look well, and its clients' requests would wait for a block that
-   its node will never take.
+   *Why:* the stores go on voting on that block while nobody keeps, so a
+   store on another branch stays in conflict, and unwell, and answers 503
+   at once. A store with no vote cannot be in conflict, would look well,
+   and its clients' requests would wait for a block that its node will
+   never take.
 
 ### Why two blocks
 
@@ -384,13 +353,7 @@ small.
   of them a few seconds late. Its store is unwell for those seconds, which
   costs a load balancer a probe. If it is the keeper's node, and every
   other store has both blocks, the keeper steps down and another store
-  takes the keeping: one change of keeper. On Bitcoin, one block in sixty
-  comes within ten seconds of the one before. So a node ten seconds late
-  does this about twice a day, and a node one second late about once in
-  four days. With blocks a minute apart, as on Bitcoin Cash after its
-  upgrade, one block in seven comes within ten seconds of the one before,
-  and one in sixty within a second: a node one second late does it about
-  twenty-four times a day.
+  takes the keeping: one change of keeper, which is rare.
 - **A store whose node is stuck** is unwell once the chain is two blocks
   above it. A keeper whose node is stuck steps down once every other store
   is two blocks past it. Until then, the stuck store holds its requests
@@ -410,19 +373,14 @@ small.
   answers 503 at once, rather than wait for a block that its node will
   never take. The tip does not move, and the pool takes nothing new and
   lets nothing go.
-- **A fleet split three ways** has no keeper. Take five stores: two on
-  block X, two on block Y and one on block Z, three blocks of the same
-  work. Each branch is outnumbered by the other two. The
-  fleet waits for the next block, which brings the nodes onto one branch,
-  and then one store takes the keeping. Meanwhile the fleet is as a fleet
-  without a keeper (above): it answers from the last tip. No tie-break is
-  built: a split of three is rare, and the next block settles it.
-- **What Redis cannot know.** Say store C's node moves to a new block, and
-  C has not reported it yet. A store that takes the keeping in that moment
-  may have to step down once C's report lands. Each store reports as soon
-  as its node gives it a new best block, so the moment is short, and a
-  store takes the keeping only while nobody keeps. The checker counts
-  such changes (below).
+- **A fleet split three ways** (say two stores on block X, two on Y and
+  one on Z, of the same work) has no keeper, since each branch is
+  outnumbered by the other two. It answers from the last tip until the
+  next block brings the nodes onto one branch. No tie-break is built.
+- **What Redis cannot know.** A store that takes the keeping before
+  store C has reported its node's new block may have to step down once C's
+  report lands. Each store reports as soon as its node gives it a new best
+  block, so the moment is short.
 - **The one event of a change of keeper** is a new tenure. The step that
   takes it says so (`hold` gives `TakenAnew`), and `keepingBegins` of
   `Haskoin.Store.Fleet.Member` runs once for it. Whatever a new keeper does
@@ -432,241 +390,146 @@ small.
 
 ## What was checked, and how far
 
-`Haskoin.Store.Fleet.KeepingSpec` is the checker. A checker of this kind
-is often called a model checker: a program that tries every possible
-order of events in a small example, rather than a few orders chosen at
-random.
+`Haskoin.Store.Fleet.KeepingSpec` is the checker: a model checker, a
+program that tries every possible order of events in a small example,
+rather than a few orders chosen at random. It runs in the test suite
+(`haskell-dev test`).
 
 It runs the stores' own code. Every step that writes Redis is the very
 decision that a store runs (`turn`, `advance` of
-`Haskoin.Store.Fleet.Pool.Decide`). The decision runs against a model of
-Redis in Haskell (`Haskoin.Store.Fleet.Atomic`) instead of a real Redis.
-Every choice that a store makes between its steps is the store's own
-function (`ailment`, `nextStep`). What the checker adds is the world: the
-blocks, the stores, what each store's node has, and the events still to
-come (a node hears a block, a store stops, a store starts).
+`Haskoin.Store.Fleet.Pool.Decide`), run against a model of Redis in
+Haskell (`Haskoin.Store.Fleet.Atomic`). Every choice that a store makes
+between its steps is the store's own function (`ailment`, `nextStep`).
+What the checker adds is the **world**: the blocks, the stores, what each
+store's node has, and the events still to come (a node hears a block, a
+store stops, a store starts). From the first state of a world it follows
+every order of the stores' steps, their followers' imports, the events,
+and a ballot, a lease or a tenure running out between any two steps. The
+clock of the model stands still, and things run out by a step of their
+own, which allows more orders than a real clock would.
 
-From the first state of a world, the checker follows every order of:
-
-- the stores' steps;
-- their followers' imports;
-- the events of the world;
-- a ballot, a lease or a tenure running out, between any two steps.
-
-The clock of the model stands still. Instead, a ballot, a lease or a
-tenure runs out by a step of its own, which can come at any moment. That
-allows more orders than a real clock would. Two states that differ only
-in the names of the stores, or in the random word of a tenure, count as
-one.
+The worlds have fleets of one, two and three stores; one or two blocks on
+one chain or on two branches of more work or of the same work; a store
+that stops and starts again; and recent blocks reported deeper than any
+chain of these worlds. Each world is a group of its own (`slow-specs`).
+A fleet of four stores has too many states, so a second test draws 300
+random runs of two to four stores on five blocks of two branches, and
+checks that a store that breaks the rule of health is mended within three
+rounds of turns.
 
 The properties, each checked in every state, or of every run:
 
 - **(a) Safety: one writer.** Only the keeper changes the next block or
-  the tip. Exactly: a step that changes either is a step of the store
-  whose tenure is in Redis just after the step, and, for a move, just
-  before it too. A second half, that a store answers only from a
-  block that it has, is by the code and not checked here: a request at a
-  tip that its store lacks waits (`memberAwaitTip`).
-- **(b) No deadlock, and (d) liveness.** A deadlock is a state from which
-  nothing can go on. Liveness means that the fleet gets where it should.
-  Every fair run without events ends in states of one of two kinds:
-  - a store keeps, has said its node's block, has imported it, and has
-    moved the tip to it;
-  - or no store may keep, each one outnumbered or outpaced.
-
-  So a stuck keeper, or a keeper on a losing branch, is replaced.
-- **(c) No livelock.** A livelock is a cycle in which the stores keep
-  acting and nothing settles. No fair cycle of steps changes the keeping.
-- **(e) Health.** A store that is well should have the tip's block, or be
-  about to get it. A store breaks this rule when it is well, has imported
-  its node's best block, has reported it, and still lacks the tip's
-  block. There is one exception: its node is one block below the next
-  block, or one block below the tip, with less work. Such a store holds
-  its requests until its node hears the block. A store may break the rule
-  for a few steps, as when a new keeper has taken the keeping and not yet
-  moved the tip. So the checker asks two things: that no fair run stays
-  among such states for ever, and that no run without events comes to
-  rest in one.
-- **The changes of keeper**: the most that a fair run without events can
-  make, from any state that the world reaches. The table below gives the
-  figure for each world.
+  the tip: a step that changes either is a step of the store whose tenure
+  is in Redis just after the step, and, for a move, just before it too.
+  That a store answers only from a block that it has is by the code: a
+  request at a tip that its store lacks waits (`memberAwaitTip`).
+- **(b) No deadlock, and (d) liveness.** Every fair run without events
+  (one in which every running store goes on taking its steps) ends in
+  states where a store keeps, has said its node's block, has imported it
+  and has moved the tip to it, or where no store may keep, each one
+  outnumbered or outpaced. So a stuck keeper, or one on a losing branch,
+  is replaced.
+- **(c) No livelock.** No fair cycle of steps changes the keeping.
+- **(e) Health.** A store that is well has the tip's block, or is about to
+  get it, except when its node is one block below the next block or the
+  tip, with less work: such a store holds its requests until its node
+  hears the block. No fair run stays among states that break this for
+  ever, and no run without events comes to rest in one.
+- **The changes of keeper**: each world has a bound on the most that a
+  fair run without events can make (one, or two for a burst of two blocks
+  and for two of three nodes going over to a heavier branch). The first
+  election counts as one.
 - **(f) No race.** See "Races" below.
-- **(g) The fleet only moves forward.** No step takes the fleet back to
-  an older state. The state is measured by a pair: the count of moves of
-  the tip (`fleet:moves`), then the published version of the pool
-  (`pool:published`). After every step the pair is the same or higher,
-  comparing the first number and then the second. This holds in every
-  world, and in the runs drawn at random. That a request is answered from
-  the state of Redis after it began is by the code, and tested
-  ([one-fleet.md](one-fleet.md), "The fleet only moves forward").
+- **(g) The fleet only moves forward.** After every step the pair of the
+  count of moves of the tip (`fleet:moves`) and the published version of
+  the pool (`pool:published`) is the same or higher. That a request is
+  answered from the state of Redis after it began is by the code, and
+  tested ([one-fleet.md](one-fleet.md), "The fleet only moves forward").
 
-**The bounds.** Every state of each world of the table is checked, and no
-other world. Between them, the worlds have:
-
-- fleets of one, two and three stores: three for an election on one
-  block, and for nodes that start on two branches, one against two;
-- one or two blocks above the first, on one chain, or on two branches of
-  more work or of the same work;
-- each store's node hearing its blocks in their order, and the stores in
-  any order between them; one store stopping and starting again;
-- a ballot, a lease or a tenure running out between any two steps;
-- recent blocks reported deeper than any chain of these worlds.
-
-| World | States | Changes of keeper, at most | Time |
-| --- | --- | --- | --- |
-| a store alone takes the keeping and a block | 93 | 1 | 0.04 s |
-| two stores elect a keeper, which takes a block to the tip | 3,180 | 1 | 2 s |
-| three stores elect a keeper, which takes a block to the tip | 60,520 | 1 | 53 s |
-| a burst of two blocks, heard in any order and as late as can be | 32,661 | 2 | 64 s |
-| each node goes over to a branch of more work, one at a time | 35,285 | 1 | 38 s |
-| a node never goes over to the branch of more work | 21,238 | 1 | 20 s |
-| two of three nodes go over to a branch of more work, and one never does | 44,214 | 2 | 52 s |
-| two nodes take two blocks of the same work | 6,573 | 1 | 3 s |
-| a store stops and starts again while a block comes | 23,379 | 1 | 13 s |
-
-The times are of one run of the worlds one after another (on a machine
-shared with other builds). Each world is a group of its own
-(`slow-specs`), so the suite runs them side by side, in about the time of
-the longest.
-
-The first election counts as a change of keeper. Where a world allows two
-changes, here is why:
-
-- **Two of three nodes go over.** The store that imports first may be
-  elected on its block before the others have imported theirs. They then
-  outnumber it: the election, and one change.
-- **A burst.** The keeper hangs and its tenure runs out. It wakes and
-  takes a new tenure, which counts as a change. Then it steps down,
-  outpaced, when the other store's node hears both blocks before its own.
-
-One more thing the worlds with a reorganisation check: while the
-keeper's store is taking blocks back, its recent blocks may still name a
-block that it is about to take back. The keeper moves the tip only to a
-block that is still on its main chain (`Unsettled` of `moveTip`), so the
-tip never lands on a block that is on its way out.
-
-**Beyond the bounds.** A fleet of four stores has too many states for the
-suite. So a second test draws runs at random: 300 runs at each run of
-the suite, in a few seconds. Each run has 20 to 120 steps, over a fleet of
-two to four stores on five blocks of two branches, with a store that
-stops and starts again, and things that run out. It checks that a store
-that breaks the rule of health is mended within three rounds of turns.
-A round is: each running store imports what it may and takes a whole
-turn. The rounds are counted from the moment when what a stopped store
-held has run out: its ballot, and a tenure that no running store holds,
-both of which run out within a lease. A store that restarts does not know
-its old tenure, and waits for it to run out as any other store does.
+The worlds with a reorganisation also check that the keeper moves the tip
+only to a block that is still on its main chain (`Unsettled` of
+`moveTip`), so the tip never lands on a block that is on its way out.
 
 ## Races
 
 A race is a pair of steps whose order matters. Here are the pairs of the
 keeping, and why each order is sound. "Checked" means that the checker
-goes through both orders. "By the code" means an argument that the
-checker does not make.
+goes through both orders; "by the code" means an argument that it does not
+make.
 
 1. **Another store's turn step comes between this store's look and its
-   turn step.** The other step may change the next block after the look
-   read it. So the turn step reads the next block again, inside its own
-   step, and votes on the block of that moment. If it is the block that
-   the look found, the vote uses what the look found. If it is another
-   block, the vote is worked out from the store's recent blocks, as in
-   rule 6. The ballots and the tenure are read in the step too.
-   Checked, but in a simpler form: the checker runs the look and the turn
-   step as one move. That is enough because the vote on a changed block
-   comes from the recent blocks alone, and in the checker's small worlds
-   the recent blocks a store reports cover its whole chain. So the vote
-   worked out from them is the vote the store's database would give.
+   turn step.** The turn step reads the next block again, inside its own
+   step, and votes on the block of that moment: with what the look found
+   if it is the same block, and from the store's recent blocks (rule 6)
+   if not. The ballots and the tenure are read in the step too. Checked,
+   in a simpler form: the checker runs the look and the turn step as one
+   move, which is enough because the recent blocks that a store reports
+   cover its whole chain in the small worlds.
 2. **The store's node moves, or its follower imports, between its look
-   and its turn step.** The turn step uses the node's best block and the
-   store's blocks as the look found them, and reads neither again. So
-   this is the same as a node that moves just after the turn step.
-   Checked.
-3. **Two turn steps at once.** Each is one step, so one comes first. Two
-   stores never both take the keeping: the second reads the tenure that
-   the first wrote. Checked.
+   and its turn step.** The turn step uses the look's values and reads
+   neither again, so this is the same as a node that moves just after the
+   turn step. Checked.
+3. **Two turn steps at once.** Each is one step, so one comes first, and
+   the second reads the tenure that the first wrote. Checked.
 4. **A turn step takes the keeping, and the old keeper moves.** The move
-   checks the tenure inside its own step (the fence), and writes nothing
-   once another tenure is in Redis. Checked: property (a).
+   checks the tenure inside its own step (the fence). Checked: (a).
 5. **The keeper moves, and its lease runs out.** The move reads the
-   keeper's lease and its newest block inside its own step
-   (`keeperBlock`), and moves nothing if the lease ran out. Checked.
-6. **The keeper's tenure runs out, and then it takes its turn step.** A
-   turn step that finds its own tenure ran out takes a new one, if it may,
-   as any store would. That is a change of keeper to the same store.
-   Checked.
+   keeper's lease and newest block inside its own step (`keeperBlock`),
+   and moves nothing if the lease ran out. Checked.
+6. **The keeper's tenure runs out, and then it takes its turn step.** It
+   takes a new tenure, if it may, as any store would: a change of keeper
+   to the same store. Checked.
 7. **The keeper writes the pool, and the keeper changes.** The writes of
-   the pool are not steps of this machine. Each batch of writes is a
-   transaction of Redis that watches `fleet:tenure` and the pool's counter
-   of versions, and Redis carries it out only if neither changed
+   the pool are not steps of this machine. Each batch is a transaction of
+   Redis that watches `fleet:tenure` and the pool's counter of versions
    (`Haskoin.Store.Fleet.Pool.Write`). An old keeper may have written
-   ahead of the published version, and never published it. The next
+   ahead of the published version and never published it; the next
    keeper takes that back before it writes (`discardAhead`, under its own
-   tenure), so readers never see it. This checker does not model the
-   pool's versions. It is checked instead against a real Valkey (a free copy of
-   Redis that the tests run), by the
-   property "a change of keeper with writes ahead" of
-   `Haskoin.Store.Fleet.RedisSpec`. That property runs every order of:
-   the old keeper's batch ahead, the loss of its tenure, the new keeper's
-   `discardAhead`, and its first published batch. Requests read at a fixed
-   version before and after each of these, and the property fails when
-   `discardAhead` takes nothing back.
+   tenure), so readers never see it. The checker does not model the
+   pool's versions; the property "a change of keeper with writes ahead"
+   of `Haskoin.Store.Fleet.RedisSpec` checks it against a real Valkey,
+   over every order of the old keeper's batch, the loss of its tenure,
+   the new keeper's `discardAhead` and its first published batch.
 
 ## What fails without each rule
 
-Each rule was taken out of the code in turn, and the checker run on the
-worlds of the table (all but the election of three) and on the runs at
-random. Here is what fails without each rule: the world, and the first
-property that breaks. For the rules that the checker does not need, it
-says why the rule stays.
+Each rule was taken out of the code in turn, and the checker run. The
+world and the first property that breaks:
 
-1. **One writer.** In every world: a keeper's tenure runs out between its
+1. **One writer.** Every world: a keeper's tenure runs out between its
    turn step and its move, and another store takes the keeping. The old
-   keeper then writes the tip under a tenure that is not its own (a).
+   keeper writes the tip under a tenure that is not its own (a).
 2. **Close is one figure.** A burst of two blocks: a store whose node has
-   neither block is two blocks below the next block. It stays well, and
-   holds its requests for a block that its own import does not bring (e).
+   neither block stays well, and holds its requests for a block that its
+   own import does not bring (e).
 3. **Outnumbered.** Two of three nodes on the new branch: the keeper on
-   the old branch keeps the keeping for ever, and the two others stay
-   unwell (d).
+   the old branch keeps for ever, and the two others stay unwell (d).
 4. **Outpaced.** A burst: a keeper whose node hears neither block keeps
-   the keeping while the other node is two blocks past it, and the tip
-   never moves (d).
-5. **Take only what you would keep.** A burst, and two of three on the
-   new branch: a store takes the keeping and steps down at once, again
-   and again (c).
-6. **Votes not yet cast are read.** Nothing fails in the checker. The
-   rule stays because it gives rule 5 its sense. Without it, every ballot
-   cast on another block than the candidate's counts for neither side. So
-   a store that would be outnumbered at once takes the keeping whenever
-   the ballots are on the last keeper's block, which is the hand-over that
-   rule 5 is there to prevent. The small worlds do not show it, because
-   such a hand-over stays within the number of changes of keeper that
-   their table allows.
-7. **The keeper agrees with its own block.** Nothing fails in the
-   checker, which does not ask that some store is well. The rule stays by
-   the code: without it, a keeper whose store takes blocks back over a
-   reorganisation votes against its own next block and is unwell, and a
-   fleet of one has nobody to answer until its store has imported the new
-   blocks.
-8. **The last next block stays.** In every world, taking the next block
-   away is a write of `fleet:next` by a store that does not keep, which
-   (a) counts as a fault. Past that, nothing fails. The rule stays so that
-   a store on another branch is unwell while nobody keeps, rather than
-   well with nothing to vote on.
+   while the other node is two blocks past it, and the tip never moves (d).
+5. **Take only what you would keep.** A burst, and two of three on the new
+   branch: a store takes the keeping and steps down, again and again (c).
+6. **Votes not yet cast are read.** Nothing fails in the checker. Without
+   the rule, every ballot cast on the last keeper's block counts for
+   neither side, so a store that would be outnumbered takes the keeping
+   at once: the hand-over that rule 5 prevents.
+7. **The keeper agrees with its own block.** Nothing fails in the checker,
+   which does not ask that some store is well. The rule stays by the
+   code: see its reason above.
+8. **The last next block stays.** Taking the next block away is a write of
+   `fleet:next` by a store that does not keep, which (a) counts as a
+   fault. Past that nothing fails; the rule stays so that a store on
+   another branch is unwell while nobody keeps.
 
-And the parts of the rules that read as details:
+And the rules inside rules:
 
-- **A tie keeps the keeper** (in rule 3). Without it, each node going
-  over one at a time, and a node that never goes over, change the keeping
-  twice; and with two blocks of the same work a store breaks the rule of
-  health.
-- **A store that is only behind counts for neither side** (in rule 3).
-  Without it, two of three on the new branch change the keeping three
+- **A tie keeps the keeper** (rule 3): without it, a world where each
+  node goes over in turn changes the keeping twice, and with two blocks of
+  the same work a store breaks the rule of health.
+- **A store that is only behind counts for neither side** (rule 3):
+  without it, two of three on the new branch change the keeping three
   times.
-- **The move only while the keeper's lease runs** (in rule 1). Nothing
-  fails in the checker. The rule stays because the move reads the
-  keeper's recent blocks, and Redis forgets the recent blocks of a store
-  whose lease and ballot ran out only when another store reports. Without
-  the rule, whether a keeper whose lease ran out still moves the tip
-  would depend on when the other stores happen to report: the same fleet
-  could move the tip or not by luck, and no test could pin it down.
+- **The move only while the keeper's lease runs** (rule 1): nothing fails
+  in the checker. Redis forgets the recent blocks of a store whose lease
+  and ballot ran out only when another store reports, so without the rule
+  the move would depend on when the other stores happen to report.
