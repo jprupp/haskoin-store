@@ -15,8 +15,7 @@ serves it.
 Run it beside your node, with no argument, and it follows that node,
 whatever chain it is: it finds the node where `bitcoin-cli` finds it, and
 takes its network from what the node says it runs. It needs a node and a
-Redis that run, and starts neither: with none to follow, it stops and
-says what to set ([Quick start](#quick-start)).
+Redis that run, and starts neither ([Quick start](#quick-start)).
 
 - API reference: served by every server at `/`, with the file behind it at
   `/swagger.yaml` and `/openapi.json` ([API](#api))
@@ -53,77 +52,41 @@ of an address is, which transactions belong to a wallet, or which outputs it
 can spend. Wallets, block explorers, payment processors and accounting tools
 all need exactly those answers, for many users at once, in milliseconds.
 
-The usual way to get them is to run an indexer next to a full node.
-Haskoin Store is that indexer. It takes each block of the node's best
-chain, keeps the shared mempool equal to the node's, keeps indices by
-address, transaction and extended public key in RocksDB, and serves them
-over a REST API. The node does what a node is for: it talks to the
-peer-to-peer network and checks every rule of the chain. The store does
-neither, so it has no rules of its own to get wrong. It has been used to
-serve public Bitcoin and Bitcoin Cash APIs such as api.haskoin.com.
-
-## Design principles
-
-- **Index for the questions people ask.** Every index is laid out so that an
-  API query is one seek and a short scan in RocksDB, newest first, which keeps
-  response times flat as the chain grows.
-- **Never half-write.** Each block is one atomic database write, and each
-  change of the shared pool one step of Redis. A crash leaves the store at
-  the previous block, with no repair step on restart.
-- **Unconfirmed transactions matter.** The mempool is one pool in Redis that
-  every store of a fleet shares, the mirror of the node's mempool, indexed
-  by address and ordered before confirmed history. A wallet sees a payment
-  the moment the node takes it.
-- **Extended public keys are first class.** Wallets are mostly xpubs, so the
-  store derives their addresses up to an exact gap, and keeps
-  the balances of their addresses in a cache in the Redis that the stores
-  of a fleet share. Any store answers at once.
-- **Bounded resources.** API limits stop one request from monopolising the
-  server, slow event clients are dropped, and RocksDB memory has a budget.
-- **Operable.** A health endpoint that tells a load balancer when an instance is
-  behind, StatsD metrics for everything, configuration through flags or
-  environment variables, and nothing to configure at all for a store
-  beside its node.
-- **The node is the judge.** The store checks no rule of the chain. It
-  takes the node's best chain as the node gives it, keeps in the pool what
-  the node's mempool holds, and gives every posted transaction to the node,
-  whose answer is the answer. With one judge, the store and the node never
-  disagree on what is valid. The cost: the store is as right as its node.
-  See [docs/node.md](docs/node.md).
-- **Events, not clocks.** The node says over ZeroMQ when it takes a block
-  or a transaction, and the store asks its RPC only when such a message
-  says that something changed, or when a request of `/health` asks how the
-  node stands.
+Haskoin Store is the indexer that gives them. It takes each block of the
+node's best chain, keeps the shared mempool equal to the node's, keeps
+indices by address, transaction and extended public key in RocksDB, and
+serves them over a REST API. The node talks to the peer-to-peer network and
+checks every rule of the chain; the store does neither, so it has no rules
+of its own to get wrong. It serves public Bitcoin and Bitcoin Cash APIs such
+as api.haskoin.com. The principles of its design are in
+[docs/architecture.md](docs/architecture.md#design-principles).
 
 ## Features
 
 | Area            | What you get                                                                                |
 | --------------- | ------------------------------------------------------------------------------------------- |
 | Networks        | Bitcoin and Bitcoin Cash: mainnet, testnets and regtest                                     |
-| Node            | Follows Bitcoin Core or Bitcoin Cash Node on the same machine over its JSON-RPC and ZeroMQ, and reads its block files in place: the node given, or the user's node, found as `bitcoin-cli` finds it ([The node](#the-node)) |
+| Node            | Follows Bitcoin Core or Bitcoin Cash Node on the same machine over its JSON-RPC and ZeroMQ, and reads its block files in place ([The node](#the-node)) |
 | Addresses       | Balances, transactions and unspent outputs (UTXO) of any address, alone or many at once      |
-| Xpubs           | Balances, transactions and UTXO of extended public keys, for legacy, nested SegWit, native SegWit and Taproot addresses, from the fleet's cache in Redis |
+| Xpubs           | The same for extended public keys, with legacy, nested SegWit, native SegWit and Taproot addresses, from the fleet's cache in Redis |
 | Tokens          | CashTokens on Bitcoin Cash: the tokens of every output, token balances of addresses, and the holders, transactions and UTXO of each category |
 | Blocks and txs  | Lookup by hash, height or time; raw serialized forms; transactions of a block               |
-| Mempool         | One pool in Redis shared by the fleet, the mirror of the node's mempool, by arrival time; double-spend proofs on BCH as the node shows them |
-| Formats         | JSON                                                                                         |
+| Mempool         | One pool in Redis shared by the fleet, the mirror of the node's mempool; double-spend proofs on BCH |
 | Live events     | New blocks and transactions as a JSON stream or over a WebSocket                            |
 | Compatibility   | Endpoints in the style of Blockchain.info under `/blockchain/`                               |
-| Operations      | A Podman pod of the node, Valkey and the store, run by systemd ([Running in a Podman pod](#running-in-a-podman-pod)), or the same three on the host of Ubuntu or Fedora ([Installing](#installing)); health check, StatsD metrics, RocksDB memory limits |
+| Operations      | A Podman pod of the node, Valkey and the store, run by systemd ([Running in a Podman pod](#running-in-a-podman-pod)), or the same on the host ([Installing](#installing)); health check, StatsD metrics, RocksDB memory limits |
 
 ### What is not included
 
 - No wallet: it never holds keys or signs anything.
-- No checks of its own. The store makes no peer-to-peer connection, and
-  checks no block and no transaction itself: the node does.
-- No node and no Redis of its own: the store starts no program and no
-  container. The repository has the recipes of the images of both nodes,
-  of Valkey and of the store ([containers/](containers/)), and a Podman
-  pod of all of them that systemd runs
-  ([Running in a Podman pod](#running-in-a-podman-pod)); and the steps
-  to run all three on the host ([Installing](#installing)).
-- No address or transaction search by anything but its hash; no indices on
-  scripts without an address.
+- No checks of its own: the store makes no peer-to-peer connection, and
+  checks no block and no transaction. The node does.
+- No node and no Redis of its own: the store starts no program. The
+  repository has the recipes of the images of both nodes, of Valkey and of
+  the store ([containers/](containers/)), and a Podman pod of all of them
+  that systemd runs ([Running in a Podman pod](#running-in-a-podman-pod)).
+- No search by anything but a hash, an address or an extended public key;
+  no indices on scripts without an address.
 
 ## Installing
 
@@ -141,24 +104,15 @@ hand.
 
 ### Building and testing
 
-The tests start Bitcoin Core, Bitcoin Cash Node and Valkey as plain
-processes (or in Podman, if no program is named: see
-[docs/nix.md](docs/nix.md)).
+```sh
+haskell-dev test    # build, then run all the tests
+haskell-dev docs    # build the documentation and check its comments
+```
 
-- **Nix:** `nix develop -c cabal test` builds and runs the specs offline in
-  a shell with GHC, every dependency, `cabal-install`, `hpack` and the three
-  test programs. `nix build` builds the store, `nix build
-  .#checks.x86_64-linux.tests` runs the whole suite in Nix's sandbox, and
-  `nix run .#test` runs it on your machine. Nix sees only the files git knows:
-  `git add -N` a new file first.
-- **Stack:** `stack build` and `stack test`; the tests use your Podman unless
-  the three variables `HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN` and
-  `HASKOIN_TEST_VALKEY` name programs (`nix develop` sets them).
-- **Cabal:** `cabal build` and `cabal test` (the `.cabal` file is in the
-  repository, from `package.yaml` by hpack), likewise.
-- `haskell-dev build`, `test` and `docs` ([jprupp/tools](https://github.com/jprupp/tools))
-  run the project's checks, with Cabal in the Nix shell as `haskell-dev.toml`
-  says; `--stack` or `--cabal` uses those instead.
+`haskell-dev` is a script of [jprupp/tools](https://github.com/jprupp/tools).
+[docs/development.md](docs/development.md) has the set-up, the benchmarks and
+how to contribute; [docs/testing.md](docs/testing.md) what each kind of test
+proves.
 
 ## Quick start
 
@@ -170,48 +124,40 @@ curl -s 'http://localhost:3000/health' | jq
 
 The node first downloads the chain, which takes hours or days, and the
 store then builds its database from the node's files. Until then
-`/health` answers 503 and says what the store is doing. [Running in a
-Podman pod](#running-in-a-podman-pod) gives the other networks and their
-ports, the logs, a Redis of your own, and where the data is; the
-[tutorial](#tutorial-following-a-wallet) follows a wallet.
+`/health` answers 503 and says what the store is doing.
+[Running in a Podman pod](#running-in-a-podman-pod) says where to look next;
+the [tutorial](#tutorial-following-a-wallet) follows a wallet.
 
 ### Beside a node of yours
 
 Install the program alone: the static build of Nix, one file that runs on
-any Linux ([The static build](docs/nix.md#the-static-build)),
-or a build from source (steps 1 to 3 of
+any Linux ([The static build](docs/nix.md#the-static-build)), or a build
+from source (steps 1 to 3 of
 [On the host](docs/installing.md#on-the-host-ubuntu-2604-or-fedora-45)).
-The node is yours to procure: we build no DEB or RPM package of Bitcoin Core
-or Bitcoin Cash Node. We provide the nodes only in the pod packages and in
-the Nix flake. Then:
+The node is yours to procure: only the pod packages and the Nix flake carry
+one. Then:
 
 ```sh
 haskoin-store
 curl -s 'http://localhost:3000/block/best' | jq
 ```
 
-With no argument, the store finds what it needs on this machine, in this
-order ([Running](#running)):
+With no argument, the store finds what it needs on this machine:
 
-- **The node.** A node of yours that runs where `bitcoin-cli` would find
-  it, with no argument (`~/.bitcoin/bitcoin.conf` and its cookie), is
-  followed, on its own network: a Bitcoin Cash Node there gives a store
-  of Bitcoin Cash, whatever ran there before. The log says which node it
-  found and which network it chose. It must publish its ZeroMQ messages,
-  and the store says which lines to add to its configuration when it
-  does not ([The node](#the-node)).
-- **Redis.** The one that answers on port 6379 of this machine. Redis is
-  a database in memory; Valkey, its open-source fork, which most
-  distributions ship as `valkey-server`, works the same.
+- **The node:** one that runs where `bitcoin-cli` would find it
+  (`~/.bitcoin/bitcoin.conf` and its cookie), on its own network: a Bitcoin
+  Cash Node there gives a store of Bitcoin Cash. The log says which node it
+  found. The node must publish its ZeroMQ messages; the store says which
+  lines to add to its configuration when it does not ([The node](#the-node)).
+- **Redis:** the one that answers on port 6379 of this machine. Valkey, its
+  open-source fork, which most distributions ship as `valkey-server`, works
+  the same.
 
 The store starts neither. When no node runs there, or nothing answers on
-port 6379, it stops at once with an error that says what it looked for
-and what to set: `--node-rpc` for a node elsewhere, `--redis-url` for a
-Redis elsewhere.
-
-To follow a node of another machine's layout, give its RPC
-(`--node-rpc`), its blocks folder (`--node-blocks`) and its network
-(`--net`) ([Configuration](#configuration)).
+port 6379, it stops at once with an error that says what it looked for and
+what to set: `--node-rpc`, `--redis-url`. To follow a node of another layout,
+give its RPC (`--node-rpc`), its blocks folder (`--node-blocks`) and its
+network (`--net`) ([Configuration](#configuration)).
 
 ## Running
 
@@ -221,161 +167,63 @@ haskoin-store --net bch                         # Bitcoin Cash: that node, or an
 NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ haskoin-store --node-blocks /srv/bitcoin/blocks
 ```
 
-**The node** that the store follows is decided at its start
-(`Haskoin.Store.Resolve`, tested whole by `Haskoin.Store.ResolveSpec`):
-
-1. **`--node-rpc` given:** that node, which must run on this machine, or
-   have its `blocks` folder mounted here and given with `--node-blocks`
-   ([docs/fleet.md](docs/fleet.md)). Give it as `NODE_RPC` to keep its
-   password out of the list of processes.
-2. **Else the node of this user,** as `bitcoin-cli` with no argument finds
-   it: the default data directory, its `bitcoin.conf`, its `includeconf`
-   files, its cookie, read by the rules of the node
-   (`Haskoin.Bitcoind.Local` of haskoin-core). The two nodes read the
-   files by different rules (`chipnet=1` is main to Bitcoin Core), so the
-   store reads them by both, asks at each address, and follows the node
-   that answers there. A node that is starting is asked again every second, as
-   `bitcoin-cli -rpcwait` does, with the reason logged once.
-3. **When nothing runs there,** the store does not start: its error names
-   where it looked, `--node-rpc`, and the section
-   [Running in a Podman pod](#running-in-a-podman-pod). The store never
-   starts a node.
-
-Whatever else answers is an error that says what it is and names the way
-out, `--node-rpc`: credentials refused, files that this user cannot read,
-a node that is pruned, a `bitcoin.conf` that the node would not start
-with, a node of another network than `--net`, or two different nodes that
-answer at the two readings of the files.
-
-**The network.** Without `--net`, the store's network is the one that the
-node it follows says it runs: the node by its user agent, the chain by
-its `getblockchaininfo`. Nothing from an earlier run is consulted. A
-`--net` given is never overridden: a node of another network is the error
-above. With `--net` and no `--node-rpc`, the store looks for the node of
-that network in the user's default data directory.
-
-**ZeroMQ.** The store asks the node where it publishes
-(`getzmqnotifications`), and is given no address: a node that publishes
-none of a topic that the store needs is refused, with the lines to add to
-its configuration, in its syntax ([The node](#the-node)).
-
-**A node loaded from a snapshot.** A Bitcoin Core that runs from an
-assumeutxo snapshot (`loadtxoutset`) that it has not checked yet does not
-have the blocks below the snapshot, which the store reads: the store
-refuses to follow it, and says to start once `getchainstates` shows one
-chain state, validated.
-
-**The data** goes in a directory named after the network inside `--dir`:
-the database in `db`, the temporary files of a bootstrap in
-`bootstrap`, and a database of an older version, while
-`--replace-old-database` deletes it, in `db-replaced`. So the stores of two networks share nothing, and two stores
-on one network's folder are refused: the second stops before it looks
-for Redis. The node must run on this machine, or its block files be
-mounted here ([docs/fleet.md](docs/fleet.md)): the store reads them
-where they are, keeps none of its own, and does not start if it cannot
-read them ([Shared block files](#shared-block-files)).
-
-**Redis:** the one of `--redis-url`, used as given; else the one that
-answers on port 6379 of this machine, and anything else on that port is
-an error; when nothing answers there, the store does not start, and its
-error names `--redis-url` ([Redis: the fleet](docs/configuration.md#redis-the-fleet)).
-
-**An empty database** (no best block) is built by the bootstrap from the
-node's block files up to the node's best block, then the store follows
-the node from there ([The bootstrap build](#the-bootstrap-build)). The node must be out of
-its initial block download and must keep an index of coin statistics
-(`-coinstatsindex=1`), which the bootstrap checks its coins with; the
-store waits for both, which for a new node is the whole first sync, and
-on any network but regtest stops at once, naming that line, if the node
-keeps no such index. On regtest without that index, and on a chain of
-the genesis block alone, it follows the node from the genesis block
-instead. Meanwhile `/health`
-answers 503 and says what the store is doing, and every other route
-answers 503 (`behind-fleet`). The store keeps every index of the whole
-chain in its database.
-
-**What a bootstrap needs**, measured on the main networks on 7 December
-2026, on a server of four cores and 62 GB of memory that other stores and
-nodes shared, with the store held by systemd to 16 GB of memory and two
-and a half cores ([docs/bootstrap.md](docs/bootstrap.md)):
-
-- **disk:** on Bitcoin, 569 GB at the peak, in the network's folder
-  inside `--dir`, beside the node's own files, and 352 GB once the
-  bootstrap has deleted its temporary files. Give it a third more than
-  these figures, for the growth of the chain: the installer asks for
-  that much ([docs/installing.md](docs/installing.md), "Room on the
-  disk");
-- **memory:** half of what the system has available when the bootstrap
-  starts, or half of what a systemd `MemoryMax` of the service leaves,
-  and about a tenth more; give it 4 GB or more. The process held 5.9 GB
-  at most on Bitcoin and 7.1 GB on Bitcoin Cash. Under a `MemoryMax`,
-  the memory that systemd counts for the service reaches the limit all
-  the same: the rest is the system's cache of the files read, which the
-  limit keeps from crowding other services;
-- **time:** 2 hours 54 minutes on Bitcoin (to block 979,151, 161.6
-  million coins) and 51 minutes on Bitcoin Cash (to block 980,655, 58.8
-  million coins). A machine that the store has to itself is faster.
+- **The node** is the one of `--node-rpc` (give it as `NODE_RPC` to keep its
+  password out of the list of processes), else the node of this user, found
+  as `bitcoin-cli` finds it; with neither, the store stops and says so.
+  It must run on this machine, or have its `blocks` folder mounted here
+  ([docs/fleet.md](docs/fleet.md)). Anything else that answers is an error
+  that names the way out. The order and the errors are in
+  [docs/architecture.md](docs/architecture.md#starting-up).
+- **The network** is the one that the node says it runs, unless `--net` names
+  one: a node of another network is then an error.
+- **ZeroMQ:** the store asks the node where it publishes, and refuses a node
+  that publishes no topic that the store needs ([The node](#the-node)). A
+  Bitcoin Core that runs from an assumeutxo snapshot it has not checked yet
+  is refused too.
+- **The data** goes in a folder named after the network inside `--dir`: the
+  database in `db`, the files of a bootstrap in `bootstrap`. Two stores on
+  one network's folder are refused. The node's block files are read where
+  they are ([docs/shared-files.md](docs/shared-files.md)).
+- **Redis:** that of `--redis-url`, else the one on port 6379; anything else
+  there is an error ([Configuration](#configuration)).
+- **An empty database** is built by the bootstrap from the node's block files,
+  then the store follows the node. The node must be out of its initial block
+  download and keep an index of coin statistics (`-coinstatsindex=1`); the
+  store waits for both. Meanwhile `/health` and every other route answer 503.
+  The disk, memory and time that it needs are in
+  [docs/bootstrap.md](docs/bootstrap.md#what-it-needs).
 
 For a big public deployment, also set `MALLOC_ARENA_MAX=2` to keep glibc
 from fragmenting RocksDB's memory.
 
 ### The node
 
-**Which node.** Bitcoin Core for a store of Bitcoin, Bitcoin Cash Node for
-a store of Bitcoin Cash, on the network of `--net`. At each connection
-the store checks the node's first block, its user agent (`/Satoshi:` or
-`/Bitcoin Cash Node:`) and that it is not pruned, and stops following a
-node that fails, saying why in the check `node` of `/health` (`checkNode` of
-`Haskoin.Store.Node.Link`). The node needs no `-txindex`: the store asks
-it only for transactions of its mempool, and for blocks.
+Bitcoin Core for a store of Bitcoin, Bitcoin Cash Node for a store of Bitcoin
+Cash, on the network of `--net`. At each connection the store checks the
+node's first block, its user agent and that it is not pruned, and stops
+following a node that fails, saying why in the check `node` of `/health`.
+The node needs no `-txindex`.
 
-**An image of the node.** The store starts no node, and runs with one
-installed in any way. The flake builds each node from source, with the
-files `nix/bitcoind.nix` and `nix/bitcoin-cash-node.nix` of haskoin-core;
-the tests run these builds, and so does the pod of
-[Running in a Podman pod](#running-in-a-podman-pod)
-([docs/containers.md](docs/containers.md)).
-
-**ZeroMQ.** The store asks the node where it publishes each topic
-(`getzmqnotifications`, `Haskoin.Store.Node.Topics`), and makes one
-connection to each address that carries a topic that it hears: the topics
-may be on one address or on several. The link is up, and `zmq` of the
-check `node` of `/health` is `true`, once every connection is subscribed.
-
-| Topic | Node option | Bitcoin Core | Bitcoin Cash Node |
-| --- | --- | --- | --- |
-| `sequence` | `-zmqpubsequence` | **required**: the mirror of the mempool hears what the node takes and lets go only on it, and the store hears blocks connected and disconnected | the node does not have it |
-| `hashblock` | `-zmqpubhashblock` | **required** | **required**: how the store hears of a new block |
-| `hashtx` | `-zmqpubhashtx` | not used: `sequence` says the same and more, and the store does not subscribe to it | **required**: how the mirror of the mempool hears of a new transaction |
-| `hashds` | `-zmqpubhashds` | the node does not have it | optional: without it, the store follows the node and logs once the line that would add it; the double-spend proofs are then read only after each reading of the mempool, at each block |
-
-A node that publishes a required topic nowhere is refused at the store's
-start, with the lines to add to its configuration file, in the node's
-syntax, on the address where it already publishes another topic, or on
-`tcp://127.0.0.1:28332`. For Bitcoin Core:
+**ZeroMQ.** The store asks the node where it publishes (`getzmqnotifications`)
+and needs `hashblock` and `sequence` of Bitcoin Core, `hashblock` and
+`hashtx` of Bitcoin Cash Node (`hashds` is wanted there, not needed). A
+node that publishes a required topic nowhere is refused at the store's start,
+with the lines to add to its configuration file. For Bitcoin Core:
 
 ```ini
 zmqpubhashblock=tcp://127.0.0.1:28332
 zmqpubsequence=tcp://127.0.0.1:28332
 ```
 
-An address that listens on all interfaces (`0.0.0.0`, `*`) is reached on
-the loopback. Bitcoin Core writes a Unix socket `unix:/run/node/zmq.sock`
-and Bitcoin Cash Node `ipc:///run/node/zmq.sock`; the store takes both
-forms ([docs/node.md](docs/node.md), "Setting it up"). The socket has no
-password: keep it on the machine of the node and the store.
-
-**JSON-RPC.** The store calls the node's RPC with the client of
-haskoin-core (`Haskoin.Bitcoind.Rpc`), each call a typed method. It never
-asks the node for a block: it reads blocks in the node's files.
+[docs/node.md](docs/node.md) has the topics, the Unix sockets, and what
+makes the store ask the node.
 
 #### The node's RPC methods
 
-These are all the methods that the store calls, in the form of the
-node's `rpcwhitelist` (the user's name is yours to choose). `haskoin-store` calls them from `Haskoin.Store.Node.Link`
-(the node's chain and its checks), `Manager.Files` (where its files are,
-at start), `Mirror.Node` (its mempool), `sendNode` of `Haskoin.Store.Web.ToNode` (`POST /transactions`), and
-`Prepare` and `Bootstrap.Node` (the bootstrap of an empty database: `getindexinfo`, `gettxoutsetinfo`):
+These are all the methods that the store calls, in the form of the node's
+`rpcwhitelist` (the user's name is yours to choose). Each line stays on one
+line. Once a node has a whitelist, any other user, the cookie's too, may call
+nothing unless the node also has `-rpcwhitelistdefault=0`.
 
 ```ini
 # Bitcoin Core
@@ -387,734 +235,77 @@ rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getbl
 rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getdsprooflist,getindexinfo,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,gettxoutsetinfo,getzmqnotifications,sendrawtransaction
 ```
 
-The lines cannot be split, as the node reads each on one line. Two lines
-for one user leave it only the methods that both name. Both nodes read the whitelists
-in `InitRPCAuthentication` of `src/httprpc.cpp`, and once one is set, any
-other user, the cookie's too, may call nothing unless the node also has
-`-rpcwhitelistdefault=0`. A test keeps these lists equal to the methods
-that the code can call (`Haskoin.Store.Node.RpcSpec`), and the tests run
-every store against a node that lets it call these methods and no other.
+A node that refuses a method answers HTTP 403 with no body. The store logs
+the methods that it called, `rpc` of the check `node` of `/health` turns
+false, and the call is tried again every second.
 
-**A method that the node refuses.** A node refuses a whole request with
-HTTP 403 and no body when one of its methods is not in the user's
-whitelist (`ExecuteHTTPRPC` in `src/httprpc.cpp` of Bitcoin Core,
-`HTTPRPCRequestProcessor::ProcessHTTPRequest` in that of Bitcoin Cash
-Node). The store sends several calls in one request, and names them all:
+**Coin statistics.** The bootstrap of an empty database needs
+`-coinstatsindex=1` on the node ([docs/bootstrap.md](docs/bootstrap.md)).
 
-```text
-The node refused the store's call of getbestblockhash, getrawmempool (HTTP 403): its -rpcwhitelist
-does not let the store's user of the RPC call one of those methods. Allow every method of the
-README's list for the chain ("The node's RPC methods").
-```
-
-That is one line in the log, broken here to be read. The store logs it,
-`rpc` of the check `node` of `/health` turns false, and the link retries every second, as
-for a node that does not answer. A refusal before the store follows is
-named the same way: at its start (`getnetworkinfo`, `getblockchaininfo`,
-`getchainstates`, `getzmqnotifications`), where it stops, and while it
-prepares an empty database (`getblockchaininfo`, `getindexinfo`), where
-it asks again every second. A wrong password is told apart (HTTP
-401: check the credentials of `--node-rpc`), and so is a node that is
-still starting. The node's `debug.log` names the method too: "RPC User haskoin-store not allowed to call method …".
-
-**Coin statistics.** The bootstrap of an empty database checks its
-coins against the node's at a height of the past, which needs
-`-coinstatsindex=1` on the node ([The bootstrap build](#the-bootstrap-build)).
-
-**The permissions of the node's files.** The store reads the node's
-`blocks` folder in place: `blk*.dat`, `rev*.dat`, `xor.dat` on Bitcoin
-Core, and the block index in `blocks/index`. It never writes there, and
-keeps no copy of its own: the chain is on the machine once.
-
-- **Bitcoin Core** sets the umask 0077 when it starts, whatever it is
-  given (`SetupEnvironment` in `src/common/system.cpp`), and has no
-  option to change it. Its files are made readable by its own user only:
-  run the store as the node's user, or give the store's user POSIX ACL
-  entries, with no restart of the node: search on the folders above
-  `blocks/`; read and search on `blocks/`, with *default* entries that
-  the files the node creates later inherit in spite of the umask; and
-  read on the files that exist. None gives write access. The commands,
-  seen to work on Ubuntu 26.04 with both nodes, are in
-  [docs/shared-files.md](docs/shared-files.md), "A node that runs as
-  another user". A tool that copies the folders must keep the ACLs
-  (`rsync -A`), and `test -r` wrongly says "not readable" for such a
-  file: check by reading one (`head -c1 FILE`) or with the store, which
-  tells whether it can read the files by reading them, never from their
-  mode bits.
-- **Bitcoin Cash Node** does the same unless it is started with
-  `-sysperms` (`AppInitBasicSetup` in `src/init.cpp`). With it, the files
-  that it makes take the umask of its process, so a group that the
-  store's user is in can read them: for example the node's group, with
-  `UMask=0027` in the node's systemd unit. What it wrote before keeps its
-  mode: change that once, with `chmod -R g+rX` on the data directory.
-
-A store that cannot read the files does not start, and says what to do
-([Shared block files](#shared-block-files),
-[docs/shared-files.md](docs/shared-files.md)).
+**The permissions of the node's files.** The store reads the node's `blocks`
+folder in place and never writes there. Bitcoin Core makes its files readable
+by its own user only (umask 0077, no option to change it): run the store as
+the node's user, or give the store's user POSIX ACL entries. Bitcoin Cash
+Node does the same unless it is started with `-sysperms`. A store that
+cannot read the files does not start, and says what to do; the commands are
+in [docs/shared-files.md](docs/shared-files.md).
 
 ## Running in a Podman pod
 
-The simplest way to run a store, and the one this repository recommends,
-is a pod that holds all it needs. A **pod** is a group of containers
-that Podman runs together: they share one network, so each reaches the
-others on `127.0.0.1`. The one command of [Installing](#installing)
-installs such a pod for each network that you name, with three
-containers: from a pod package on Debian, Ubuntu and Fedora, built on the
-machine by `containers/pod/install` elsewhere
-([docs/installing.md](docs/installing.md)). For Bitcoin, the pod
-`haskoin-btc`:
-
-| Container | What runs in it |
-| --- | --- |
-| `haskoin-btc-node` | Bitcoin Core (Bitcoin Cash Node in a pod of Bitcoin Cash) |
-| `haskoin-btc-valkey` | Valkey, the store's Redis |
-| `haskoin-btc-store` | haskoin-store |
-
-All three run one image, `localhost/haskoin-pod-btc`. The pod package
-holds it. The installer pulls it from ghcr.io on x86-64 (the release's
-published image, checked by its digest), or builds it on your machine
-with [Nix](https://nixos.org/) on any other processor or with `--build`.
-Both are built by Nix from this
-repository's flake: the store, Valkey and the node, each compiled from
-its source, and the configuration file of each program, which Nix writes
-from one table of settings. The image holds nothing else: no Linux
-distribution, no shell, no package manager. Nix itself runs in a
-container too, so the machine needs Podman and nothing more. A build
-downloads the compiled programs of a release from the project's binary
-cache, so it takes minutes; without the cache it compiles them, most of
-an hour ([The binary cache](docs/installing.md#the-binary-cache)). A
-pull takes no build at all.
-
-The installer then writes **Quadlet units**: small files that Podman's
-Quadlet turns into systemd services. From then on systemd does all the
-work: it starts the pod at boot, and starts again any container that
-stops. The store is meant to be run that way: when it loses its node or
-its Redis, it stops, and systemd starts it again. Nothing is fetched or
-built at boot: a pod starts on the image and the units that the
-installer put there. Nothing that is installed refers to the checkout
-either, so you may delete it once the install is done. The package
-manager upgrades a pod package; a pod built on the machine is upgraded
-by the one command again, or the installer run from a newer checkout
-([Upgrading](docs/installing.md#upgrading)).
-
-![The pod: its containers, its volumes, its ports, and who talks to whom](docs/figures/pod.svg)
-
-Each program is given only the path of its configuration file and its
-data folder: the node `-conf=/etc/haskoin/bitcoin.conf -datadir=/data`,
-Valkey `/etc/haskoin/valkey.conf`. The store is given no setting but its
-network, which the image names. It looks where it looks on any machine
-([Running](#running)), and the pod puts things there: the node's data
-folder is mounted, read only, at the store's `~/.bitcoin`, where
-`bitcoin-cli` would look, and Valkey answers on port 6379 of the pod.
-The store proves itself to the node with the node's cookie, the password
-that the node writes in its data folder at each start, so no password is
-written in any file. Every program runs as an ordinary user of its
-container, on a read-only filesystem, with no privileges.
-
-There are two ways to install the pods, each the one that Podman
-documents for its case, from the same templates of units:
-
-| | For yourself | For the whole machine (`--system`) |
-| --- | --- | --- |
-| Whose pods | yours: your **rootless Podman** (Podman run by you, not root) and your systemd (`systemctl --user`) | the machine's: root's Podman, and the machine's systemd, as Podman documents for system services |
-| Commands | `systemctl --user ... haskoin-btc-pod` | `sudo systemctl ... haskoin-btc`, as for any service |
-| The node, Valkey and the store run as | you | the system user `haskoin-store`, which the installer makes (no login, no home) |
-| What runs as root | nothing | the installer and the uninstaller; Podman's own processes (Podman, `conmon`, which watches each container, the network helpers); not the programs of the containers |
-| Network | pasta, a program of yours that carries the traffic | Podman's bridge, a virtual network of the kernel |
-| Units in | `~/.config/containers/systemd/` | `/etc/containers/systemd/` (`/usr/share/containers/systemd/` for a [pod package](docs/installing.md#the-pod-package-debian-ubuntu-fedora)) |
-| Data and images in | `~/.local/share/containers/storage/` | `/var/lib/containers/storage/` |
-| Starts at boot | when lingering is on (below) | yes, as the installer leaves it |
-
-**What differs in security.** For yourself, nothing of the pod runs as
-root: a program that broke out of its container would be you, an
-ordinary account. For the whole machine, Podman itself runs as root, as
-for any container of root, but the node, Valkey and the store do not:
-they run as `haskoin-store`, with no privileges, so a program that broke
-out would be that account, unless it also broke Podman or the kernel.
-The second is the usual shape of a system service in containers; the
-first gives away a little less ([For the whole
-machine](#for-the-whole-machine-what-differs)).
-
-### Native or pod?
-
-You may run the store without a pod, compiled on your machine and beside
-your own node and Redis ([On the host](docs/installing.md#on-the-host-ubuntu-2604-or-fedora-45), [Running](#running)).
-A pod is easier to install and to remove, keeps each program in its own
-container, and needs nothing on the machine but Podman. What it may cost
-is its network. In the pod for one user, the clients of the store reach
-it through **pasta**, a program that copies the traffic between the
-machine and a rootless pod. In the pod for the whole machine, they reach
-it through Podman's **bridge**, a virtual network inside the kernel.
-
-We measured both against a native store, in one virtual machine of
-Fedora 45 with 6 processors and 8 GB, on a machine with 12 cores. The
-tool [wrk](https://github.com/wg/wrk) sent requests from 8 clients at
-once, to the same chain in each store, and pasta had a processor of its
-own (requests a second; in brackets, against native):
-
-| Request | Native | Pod for one user | Pod for the machine | Pasta's CPU, against the store's |
-| --- | --- | --- | --- | --- |
-| `/health` | 16,949/s | 17,163/s (+1%) | 18,456/s (+9%) | 8% |
-| Balance of an address | 23,716/s | 24,150/s (+2%) | 24,895/s (+5%) | 12% |
-| 100 transactions of an address | 6,837/s | 7,277/s (+6%) | 7,365/s (+8%) | 4% |
-| Summary of an xpub of 300 addresses | 1,215/s | 1,188/s (-2%) | 1,182/s (-3%) | 2% |
-| A block of 5,001 transactions, as JSON | 17/s | 17/s (-1%) | 17/s (-1%) | 1% |
-| The same block, raw, in hex (2.2 MB) | 1,113/s | 1,156/s (+4%) | 1,067/s (-4%) | 19% |
-| The same block, raw, compressed by zstd | 502/s | 497/s (-1%) | 489/s (-3%) | 4% |
-| The same block, raw, 64 clients at once | 942/s | 972/s (+3%) | 905/s (-4%) | 19% |
-
-Neither pod was ever more than 4% slower than the native store, and the
-same store run from the pod's image without either network was within
-4% of it too: the differences, both ways, come from the stores
-themselves, not from the network. The bridge's own work, in the kernel,
-was too small to see. Pasta did not slow the store, but it spends CPU
-time of its own, up to a fifth of the store's for large answers, and it
-is on the path of every request: when it had to share a processor with
-busy Valkey, the pod for one user answered up to 39% fewer requests. So
-for most users no way costs anything they would notice. If your machine
-is kept busy, run the store natively or as the machine's pod, or have the
-clients ask for compressed answers (`Accept-Encoding: zstd`), which
-pasta carries for less.
-
-### The networks and their ports
-
-Each network is a pod of its own, with its own image, volumes and ports
-on the machine, so that all six can run at once:
-
-| Network | Pod | The node's peers | The node's JSON-RPC (this machine only) | The store's HTTP API |
-| --- | --- | --- | --- | --- |
-| Bitcoin | `haskoin-btc` | 8333 | 127.0.0.1:8332 | 3000 |
-| Bitcoin Cash | `haskoin-bch` | 8433 | 127.0.0.1:8432 | 3001 |
-| Bitcoin testnet4 | `haskoin-btctest4` | 48333 | 127.0.0.1:48332 | 3002 |
-| Bitcoin Cash testnet4 | `haskoin-bchtest4` | 28333 | 127.0.0.1:28332 | 3003 |
-| Bitcoin regtest | `haskoin-btcreg` | 127.0.0.1:18444 | 127.0.0.1:18443 | 127.0.0.1:3004 |
-| Bitcoin Cash regtest | `haskoin-bchreg` | 127.0.0.1:18544 | 127.0.0.1:18543 | 127.0.0.1:3005 |
-
-A port without an address is published on every interface. Regtest is a
-chain of your machine alone, so its pods publish all three ports on
-`127.0.0.1` only. The names are the store's own names of the networks
-(`--net`). The table of the installer, which Nix reads too for the
-node's file, is [containers/pod/networks](containers/pod/networks).
-Nothing else is published: Valkey and the node's ZeroMQ are reached from
-inside the pod only. A node whose peer port differs from its network's
-default listens on that port itself (`port=` in its file), since it
-tells its peers where to reach it.
-
-On regtest you mine the blocks when you like; a store waits for the
-first one:
-
-```sh
-podman exec haskoin-btcreg-node bitcoin-cli -conf=/etc/haskoin/bitcoin.conf -datadir=/data \
-  generatetoaddress 101 mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn
-```
-
-**A firewall.** The node's RPC is never reached from another machine,
-firewall or not. The peer port and the store's port are reached from
-everywhere unless something stops them, and what can differs between the
-two ways:
-
-- **For yourself**, the ports are held by pasta, a program of yours on
-  the machine, so a firewall treats them as any port of the machine:
-  with `ufw`, `sudo ufw allow 8333/tcp` lets peers in.
-- **For the whole machine**, no program of the machine listens on them:
-  Podman's network helper, netavark, forwards each published port to the
-  pod, and the machine's firewall sees forwarded traffic, not a port of
-  the machine. On **Fedora**, firewalld lets it through: netavark puts the
-  pods' network in the zone `trusted`, so the ports are open to everyone
-  whatever zone you set, and `firewall-cmd --add-port` changes nothing. To
-  keep the store to this machine, publish it on `127.0.0.1` in a drop-in
-  of the pod (as in [A Unix socket](#a-unix-socket); regtest does so). On
-  **Ubuntu** with `ufw` on, `ufw allow PORT/tcp` does nothing for the
-  pods, and the node could not reach its peers either: so the installer
-  adds the rules itself when `ufw` is on, each with a comment that starts
-  with `haskoin-store-pod`, tells you in one line, and the uninstaller
-  removes them. If you turn `ufw` on later, run the installer again, or
-  give the rules yourself (docs/containers.md, "The firewall of a system
-  install"). Seen on Ubuntu 26.04 and Fedora 45 there.
-
-### Logs and health
-
-For yourself:
-
-```sh
-systemctl --user status haskoin-btc-pod haskoin-btc-node haskoin-btc-valkey haskoin-btc-store
-journalctl --user -f -u haskoin-btc-store        # the store's log; -u haskoin-btc-node for the node
-podman ps --pod                                  # the containers, and the node's health
-curl -s http://localhost:3000/health | jq        # the store's checks (Health)
-curl -s http://localhost:3000/block/best | jq
-podman exec haskoin-btc-node bitcoin-cli -conf=/etc/haskoin/bitcoin.conf -datadir=/data getblockchaininfo
-```
-
-For the whole machine, the pod and each of its containers are services
-of the machine's systemd, and Podman is root's:
-
-```sh
-sudo systemctl status haskoin-btc haskoin-btc-node haskoin-btc-valkey haskoin-btc-store
-sudo systemctl restart haskoin-btc               # the whole pod; stop and start alone too
-sudo journalctl -f -u haskoin-btc-store          # the store's log; -u haskoin-btc-node for the node
-sudo podman ps --pod
-sudo podman exec haskoin-btc-node bitcoin-cli -conf=/etc/haskoin/bitcoin.conf -datadir=/data getblockchaininfo
-```
-
-The image has no shell and no tools beside the three programs and their
-clients (`bitcoin-cli`, `valkey-cli`): `podman exec` runs those, and
-`podman volume inspect` names the folder of a volume on the machine, to
-read its files there.
-
-A pod starts at boot because its unit says so (`WantedBy=` in
-`[Install]`). `systemctl enable` and `disable` refuse the services that
-Quadlet, Podman's generator of units, writes ("transient or
-generated"). To keep a pod from starting at boot, write a drop-in with
-an empty `WantedBy=` (below), and `daemon-reload`:
-
-```ini
-# ~/.config/containers/systemd/haskoin-btc.pod.d/boot.conf
-# (for the whole machine: /etc/containers/systemd/haskoin-btc.pod.d/boot.conf)
-[Install]
-WantedBy=
-```
-
-Remove the file and `daemon-reload` to have it start at boot again.
-
-### For the whole machine: what differs
-
-The units are written from the same templates in both ways; a few
-lines differ. This is the way that Podman's manual,
-`podman-systemd.unit(5)`, gives for services of the machine: units of
-root in `/etc/containers/systemd/`, run by the machine's systemd, and
-nothing between them and systemd.
-
-- **Whose pods.** Root's Podman runs them; the programs inside run as
-  the system user `haskoin-store`, whose ids the installer gives every
-  container (Quadlet's `User=` and `Group=`, in the drop-in
-  `/etc/containers/systemd/haskoin-btc-.container.d/user.conf`). There is
-  no user namespace: the ids inside are those of the machine, so `ps`
-  shows `haskoin-store`, and the files of the volumes are its own
-  (Podman gives a volume to that user as it mounts it, the `U` of the
-  units). No sub-ids and no lingering are needed.
-- **The service.** `haskoin-btc.service` is the pod's own service, which
-  Podman writes from `haskoin-btc.pod` (its `ServiceName=`); each
-  container is a service of its own, `haskoin-btc-node` and the others,
-  which stops with the pod. Stopping the pod waits for the node, which
-  may take up to ten minutes to write its data. A container that stops
-  is started again by its service five seconds later.
-- **What runs as root:** the installer and the uninstaller, which you
-  run with `sudo`, and Podman's own processes: Podman as it starts the
-  pod, `conmon`, which watches each container, `catatonit`, the pod's
-  first process, and the network helpers. The node, Valkey and the
-  store run as `haskoin-store`. The image is built in your own rootless
-  Podman, not root's, so that Nix's builder, which needs loosened
-  settings of its container, never runs as root.
-- **The network.** The pods are on a bridge of their own, `haskoin-store`
-  (10.89.88.0/24; the unit `haskoin-store.network`), not pasta. The node's
-  RPC, published on `127.0.0.1`, arrives from the bridge's gateway, which
-  the node lets in (`-rpcallowip=10.89.88.1`); the cookie is still needed.
-- **The logs.** In the machine's journal, by service: `sudo journalctl
-  -u haskoin-btc-store`.
-
-### Your own Valkey or Redis
-
-Valkey is the one part of the pod that can be left out: no other unit
-requires it, and the same image serves with it or without it, so the
-change needs no build. The installer does it, as the layout of the pod
-([docs/installing.md](docs/installing.md#the-three-layouts-of-a-pod)):
-
-```sh
-containers/pod/install --redis redis://redis.example.com:6379 btc
-# with a password: one line in a file that only you read, never in the URL
-containers/pod/install --redis redis://redis.example.com:6379 --redis-auth ~/redis.pw btc
-```
-
-The pod's Valkey then never starts, and the store gets the address from
-a file beside the units that only you (or root) can read. The pod keeps
-this layout at every upgrade; `--full` brings Valkey back. `install.sh`
-takes the same options, and asks on a terminal.
-
-A Valkey or Redis on this same machine, which listens on its loopback
-only as distributions install it, is not reachable from the pod by
-itself: the pod's `127.0.0.1` is its own. Forward the pod's port 6379 to
-it, in a drop-in of the pod, and name it `--redis redis://127.0.0.1:6379`:
-
-```ini
-# ~/.config/containers/systemd/haskoin-btc.pod.d/redis.conf
-[Pod]
-Network=
-Network=pasta:--host-lo-to-ns-lo,-T,6379
-```
-
-pasta is the network of rootless Podman, and `-T 6379` makes it forward
-port 6379 of the pod's loopback to the same port of the machine's. The
-empty `Network=` clears the pod's own line, so the second line repeats
-its option (`--host-lo-to-ns-lo`, which lets the published JSON-RPC port
-reach the node). For a Redis on another port of the machine,
-`-T,6379:6380` forwards the pod's 6379 to the machine's 6380. For the
-whole machine there is no pasta: the pod reaches the machine at the
-bridge's gateway, `10.89.88.1`, where the Redis must listen too:
-`--redis redis://10.89.88.1:6379`. A Valkey bound there needs
-`net.ipv4.ip_nonlocal_bind=1` (a file in `/etc/sysctl.d`): the bridge
-exists only while a pod runs, so without it Valkey fails at boot, when it
-starts before the pods.
-
-Drop-ins are yours: a new install never touches them, and the
-uninstaller removes them only with `--data`. The installer's own,
-`layout.conf` and `secrets.env`, are the exception: they hold the
-layout, and go with the pod.
-
-### A Unix socket
-
-The store can serve its API on a Unix socket in a folder of the machine
-rather than on a port: two drop-ins, one for the store's `--socket`
-option ([Unix sockets](docs/api.md#unix-sockets)) and a folder that systemd makes
-for the service, one to publish only the node's ports:
-
-```ini
-# ~/.config/containers/systemd/haskoin-btc-store.container.d/socket.conf
-[Container]
-Environment=SOCKET=/run/haskoin-store/api.sock
-Volume=%t/haskoin-btc:/run/haskoin-store:z
-
-[Service]
-RuntimeDirectory=haskoin-btc
-```
-
-```ini
-# ~/.config/containers/systemd/haskoin-btc.pod.d/socket.conf
-[Pod]
-PublishPort=
-PublishPort=8333:8333
-PublishPort=127.0.0.1:8332:8332
-```
-
-The empty `PublishPort=` clears the pod's list of ports, so the second
-file publishes the node's two ports again and no longer the store's. On
-another network, list that network's two ports (the table above, with
-the node's own RPC port inside the pod, as in its `.pod` unit). The `z`
-of the volume gives the folder the SELinux label of a container's
-files, without which a machine where SELinux is on, such as Fedora,
-keeps the store from making the socket. After `daemon-reload` and a
-restart of the pod, the socket is
-`/run/user/$(id -u)/haskoin-btc/api.sock`, owned by you:
-
-```sh
-curl --unix-socket "/run/user/$(id -u)/haskoin-btc/api.sock" http://localhost/health
-```
-
-For the whole machine the drop-ins go in `/etc/containers/systemd/`,
-the volume's line ends in `:z,U` (so that the folder, which systemd makes
-for root, is given to `haskoin-store`), and the socket is
-`/run/haskoin-btc/api.sock`, owned by `haskoin-store`: `sudo curl
---unix-socket /run/haskoin-btc/api.sock http://localhost/health`. The
-NixOS module's `socket` option does the same. A proxy that runs as
-another user is better served by the store's port on `127.0.0.1`.
-
-### What the pod's node has on, and off
-
-The node in the pod has on what the store needs, and what a plain full
-node of the network has, and nothing more. Each option is in its
-configuration file, `/etc/haskoin/bitcoin.conf` in the image, which Nix
-writes from [nix/settings.nix](nix/settings.nix). Each is named even
-where the node's default is the same, so that a new default of a new
-node changes nothing. To read the file of a running pod:
-
-```sh
-podman cp haskoin-btc-node:/etc/haskoin/bitcoin.conf - | tar -xO
-```
-
-- **On, for the store:** the RPC, behind its cookie, on the pod's
-  loopback; the ZeroMQ messages that the store reads (Bitcoin Core:
-  `hashblock`, `sequence`; Bitcoin Cash Node: `hashblock`, `hashtx`,
-  `hashds`), on the pod's loopback; the index of coin statistics
-  (`coinstatsindex`), for the bootstrap; the whole chain, with its block
-  and undo files (no pruning); on Bitcoin Cash Node, its proofs of
-  double spends (`doublespendproof`).
-- **On, as any full node:** peers on the published port, in and out,
-  with the node's usual seeds, transport and numbers of connections; the
-  mempool; relaying transactions and blocks, and serving blocks.
-- **Off:** the wallet (compiled in, since the tests of the store use it,
-  but turned off by the file); the REST interface, which the store does
-  not use; Tor, I2P and CJDNS (the onion service, and with it the probe
-  of Tor's control port that Bitcoin Core makes every few seconds); the
-  mapping of the port on your router (NAT-PMP, PCP, UPnP), which would
-  open a port of your network without asking: the firewall and the
-  router are yours to open; the indexes that the store does not read
-  (transactions, block filters, and on Bitcoin Core spenders); Bloom
-  filters and block filters served to peers, which only light wallets
-  ask for.
-
-The node reads that file alone: a `bitcoin.conf` in its data folder
-would stop Bitcoin Core, which refuses a file there that it is told to
-ignore. An option of your own goes on the node's command line, in a
-drop-in, after the two that the unit gives (below).
-
-### The node's RPC, from this machine
-
-The simplest is the node's own client, in its container (with `sudo
-podman` for the whole machine):
-
-```sh
-podman exec haskoin-btc-node bitcoin-cli -conf=/etc/haskoin/bitcoin.conf -datadir=/data getblockchaininfo
-```
-
-A script of yours can call the published port with the cookie: it is
-`.cookie` in the folder of the volume `haskoin-btc-node`
-(`regtest/.cookie` and the like on a test network), readable by you
-alone in your pods:
-
-```sh
-data=$(podman volume inspect haskoin-btc-node --format '{{.Mountpoint}}')
-curl --user "$(cat "$data/.cookie")" \
-  --data-binary '{"jsonrpc":"1.0","id":1,"method":"getblockcount","params":[]}' http://127.0.0.1:8332/
-```
-
-To call it with a user and a password of your own, give the node an
-`rpcauth` option, made by `rpcauth.py` of Bitcoin Core's source
-(`share/rpcauth/`), in a drop-in that repeats the node's command line
-and adds it:
-
-```ini
-# ~/.config/containers/systemd/haskoin-btc-node.container.d/rpcauth.conf
-[Container]
-Exec=bitcoind -conf=/etc/haskoin/bitcoin.conf -datadir=/data -rpcauth=alice:…
-```
-
-then `systemctl --user daemon-reload` and `systemctl --user restart
-haskoin-btc-node.service`. The store goes on using the cookie, which
-the node still writes. Bitcoin Cash Node takes the same option.
-
-### Where the data is
-
-| Volume | What it holds | If you delete it |
-| --- | --- | --- |
-| `haskoin-btc-node` | The node's data folder: its block and undo files, the index of its blocks, its coins, its index of coin statistics, its cookie | The node downloads and checks the whole chain again, and the store's database, which names places in those files, must be built again too |
-| `haskoin-btc-store` | The store's database (RocksDB), and the temporary files of a bootstrap while one runs | The store builds its database again from the node's files: hours on Bitcoin, about one on Bitcoin Cash |
-| `haskoin-nix` | Only where the image was built (not pulled): Nix's store, every package that the builds downloaded or compiled, of every release installed, for the next build | The next build compiles everything again |
-
-Each network has its two volumes, named after its pod; `haskoin-nix`,
-if there is one, serves them all (it is the volume of `nix/run` too, for those who work
-on the store). They are folders under the folder of the first table
-(`podman volume inspect` names it), owned by you in your pods, and by
-`haskoin-store` in the machine's: the programs run as the user whose pod
-it is. For the whole machine, `haskoin-nix` is the volume of the person
-who ran the install, in that person's own Podman.
-
-`haskoin-nix` grows by a store and its libraries with each release that
-you install (about 1 GB when the libraries change), and is never
-cleaned by itself. Nix's garbage collector, run in its container,
-removes what the installed images do not need (the installer keeps a
-link to each in `/nix/var/haskoin-pod/`), at the cost of a longer next
-build:
-
-```sh
-podman run --rm -v haskoin-nix:/nix docker.io/nixos/nix nix-collect-garbage
-```
-
-Valkey has no volume, on purpose. It holds the tip of the store's fleet,
-the mirror of the node's mempool and the cache of extended public keys,
-and a store rebuilds all of it when Valkey starts empty: the tip from
-its database, the mempool from the node, the cache as requests ask. A
-Valkey that came back from a snapshot of an older state would be worse
-than an empty one: it could make the store answer from behind what it
-already showed ([docs/one-fleet.md](docs/one-fleet.md)).
-
-### Checking the image
-
-The published images are only as good as the way to check them, and
-anyone can. Nix builds the same image bit for bit on any machine (every
-file dated 1970, every package at a fixed path, the layers in a fixed
-order), so the source of a release gives back the image that ghcr.io
-serves.
-
-What you run: the digest of the installed image is the one that the
-release's table `containers/pod/images` names (here btc; the table also
-lists the other networks):
-
-```sh
-podman image inspect --format '{{.Digest}}' localhost/haskoin-pod-btc:latest
-```
-
-That the image is the source's: build it from the release's tag and
-compare its *content ID*, the SHA-256 of its configuration, which names
-the SHA-256 of every layer, with the published one's (the last column
-of the table). Both commands must print the same:
-
-```sh
-v=3.0.0 net=btc
-ref=$(curl -sf "https://raw.githubusercontent.com/jprupp/haskoin-store/v$v/containers/pod/images" \
-  | awk -v n="$net" '$1 == n { print $3 }')
-"$(nix build --no-link --print-out-paths "github:jprupp/haskoin-store/v$v#pod-$net")" > pod.tar
-skopeo inspect --config docker-archive:pod.tar | jq -S -c . | sha256sum
-skopeo inspect --config "docker://$ref" | jq -S -c . | sha256sum
-```
-
-The image's own ID won't do: the push to ghcr.io writes the same
-configuration with other bytes. Nix compiles the store and the node
-from source, most of an hour, so the check trusts no build of ours;
-with the project's binary cache added to Nix's settings
-([The binary cache](docs/installing.md#the-binary-cache)) it takes
-minutes.
+The simplest way to run a store, and the one this repository recommends, is a
+**pod**: the node, Valkey and the store as three containers that Podman runs
+together and systemd starts at boot, one pod for each network. The one command
+of [Installing](#installing) installs it, for yourself (rootless Podman) or
+for the whole machine. The Bitcoin pod serves the API on port 3000, Bitcoin
+Cash on 3001. [docs/pod.md](docs/pod.md) has the ports, logs, data, a Redis of
+your own and a Unix socket; [docs/containers.md](docs/containers.md) the images
+and units.
 
 ## Tutorial: following a wallet
 
-This walks through what a wallet back end typically does with the API, on a
-store that is already running on `localhost:3000`.
-
-### 1. Wait for the store to be ready
+What a wallet back end typically does with the API, on a store that runs on
+`localhost:3000`.
 
 ```sh
-curl -s -o /dev/null -w '%{http_code}\n' localhost:3000/health
+curl -s -o /dev/null -w '%{http_code}\n' localhost:3000/health   # 200: caught up; 503: still syncing
 ```
 
-`200` means the index is caught up with its node. While it syncs you get
-`503`, and the body says which check fails.
-
-### 2. Get the balance of a wallet
-
 Most wallets are an extended public key. Ask for its summary, and say which
-kind of addresses it derives (`legacy`, the default, `compat` for nested
-SegWit, `segwit` for native SegWit, `taproot` for the Taproot addresses of
-BIP 86, one key each, as Bitcoin Core's descriptor `tr(KEY)` gives them):
+kind of addresses it derives (`legacy`, the default; `compat` for nested
+SegWit; `segwit`; `taproot`):
 
 ```sh
 curl -s 'localhost:3000/xpub/xpub6C...?derive=segwit' | jq
 ```
 
-The answer has confirmed and unconfirmed balances, and the index of the last
-used receiving and change address, so the wallet knows where to derive the
-next address.
-
-If you get `derive` wrong, the store says so: a wallet with no transactions
-of the kind you asked for, but some of another kind, gets a 400 whose message
-names the right one, instead of an empty wallet that looks like a zero
-balance.
-
-On Bitcoin Cash, which has no SegWit, `derive` does nothing: every value
-gives the legacy addresses of the key, as if the parameter were not there.
-
-The store derives each address two levels below the key, chain then index,
-and BIP 32 stops at depth 255. A key at depth 254 or 255 has no addresses,
-so a request for one gets a 400 that says so, and so does an `/events`
-filter that names one.
-
-### 3. List its transactions, page by page
+The answer has the confirmed and unconfirmed balances and the index of the
+last used receiving and change address. If `derive` is wrong, a wallet with
+transactions of another kind gets a 400 that names the right one, not an
+empty answer that looks like a zero balance. On Bitcoin Cash `derive` does
+nothing.
 
 ```sh
 curl 'localhost:3000/xpub/xpub6C.../transactions?derive=segwit&limit=50'
-```
-
-Results are newest first, unconfirmed ones on top. To get the next page, start
-from the last transaction you received instead of using an offset:
-
-```sh
 curl 'localhost:3000/xpub/xpub6C.../transactions?derive=segwit&limit=50&offset=1&height=<last txid>'
-```
-
-`offset=1` skips the transaction you already have. Paging by starting point
-stays fast however deep you go, and does not shift when new transactions
-arrive.
-
-### 4. Find spendable outputs
-
-```sh
 curl 'localhost:3000/xpub/xpub6C.../unspent?derive=segwit'
 ```
 
-Each output comes with its derivation path, so the wallet knows which key signs
-it.
-
-### 5. Broadcast a payment
-
-```sh
-curl -X POST --data-binary @tx.hex localhost:3000/transactions
-```
-
-The body is the signed transaction in hex. The store gives it to its node
-(`sendrawtransaction`), and answers 202 with the transaction id once the
-node took it. The node relays it to the network, and says over ZeroMQ
-that it took it: then the wallet's history shows it.
-
-A transaction that the node refuses is answered 400 with the node's
-reason. Posting the same transaction again is safe: it goes to the node
-again, which gets a payment that the node forgot back into its mempool.
-[Publishing](#publishing) has the rest.
-
-### 6. Stay up to date without polling
+Transactions come newest first, unconfirmed ones on top. For the next page,
+start from the last transaction you received instead of an offset: it stays
+fast however deep you go. Each unspent output comes with its derivation path.
 
 ```sh
-curl -N localhost:3000/events
+curl -X POST --data-binary @tx.hex localhost:3000/transactions   # the signed transaction in hex
+curl -N localhost:3000/events                                    # new blocks and mempool changes
 ```
 
-Each line is a new block or a mempool change. A wallet back end keeps this open
-and refreshes the affected wallets when an event arrives, instead of asking
-every few seconds.
-
-After a lost connection, come back with the hash of the last event you
-heard, and the stream starts with what came after it:
-
-```sh
-curl -N "localhost:3000/events?after=9a5c…"
-```
-
-The server keeps its last 10,000 events. It answers 404 when it no longer
-has the one you name: read your wallets again, and listen without `after`.
-
-A block whose parent is not the last block you heard is a
-reorganisation: the node replaced its newest blocks. What spent from the
-transactions of the abandoned blocks leaves the pool, and the keeper puts
-back what the node takes back into its mempool
-([docs/fleet-mempool.md](docs/fleet-mempool.md#when-the-tip-moves)).
-Read `/mempool` again, and the wallets that the abandoned blocks touched.
-
-Over a WebSocket at the same path, a client can ask for only the
-transactions it cares about. It sends one or more of these, as text:
-
-```json
-{"type":"watch","addresses":["bc1q…","1A1z…"]}
-{"type":"watch","xpub":"xpub6C…","derive":"segwit"}
-{"type":"filterload","filter":"b50f","functions":11,"tweak":0,"flags":0}
-```
-
-From then on it hears of a transaction only when it touches one of the
-addresses, an address of the key, or matches the Bloom filter (BIP 37, as
-SPV wallets use, matched as the node of the network matches it). Blocks are always sent. A key is followed as a wallet
-uses it: the gap of unused addresses moves on as payments come. For a key
-with several types of address, send one message for each type.
-
-A client that connects and then sends its messages gets every transaction
-until the first message is read. To start with a choice, put it in the URL,
-of the WebSocket or of the HTTP stream:
-
-```sh
-curl -N "localhost:3000/events?quiet=true"                  # blocks only
-curl -N "localhost:3000/events?addresses=bc1q…,1A1z…"
-curl -N "localhost:3000/events?xpub=xpub6C…&derive=legacy,segwit"
-```
-
-`quiet=true` sends blocks alone until the client watches something; a
-WebSocket client with a long list connects with it and sends the list in
-messages. The API reference (`/` of a server, [API](#api)) has every
-message and parameter.
-
-A stream stays open however long it has nothing to tell. The server
-pings a WebSocket every 30 seconds, and closes it only when a ping has
-had no answer for a minute: a client that answers pings, as WebSocket
-libraries do, is not cut off for being quiet.
-
-### 7. Make big wallets fast
-
-Any store answers a question about a wallet at once, with no waiting and
-no refusal for the wallet's sake.
-
-- **The cache keeps the balances of the wallet's addresses** at one block,
-  in Redis. The mempool is laid over them for each request, and the
-  transactions and unspent outputs are read from the database. A missing
-  or stale entry is made on the spot by the store that got the request,
-  and offered to the cache.
-- **The cache keeps at most `--redis-max-xpubs` entries** (10,000 by
-  default; with 0 it keeps none). It prefers the larger and the more
-  recently used. There is no limit in bytes. `nocache` is accepted and
-  ignored: an answer is always exact.
-
-`docs/xpub-indexing.md` has the details.
+The store gives the posted transaction to its node and answers 202 with its
+id once the node took it, or 400 with the node's reason; posting it again is
+safe ([docs/publishing.md](docs/publishing.md)). `/events` keeps a stream
+open, so a wallet refreshes when something happens instead of polling; after
+a lost connection, `?after=HASH` takes up from the last event heard. The same
+path over a WebSocket lets a client watch addresses or an xpub. The API
+reference (`/` of a server, [API](#api)) has every parameter and message.
 
 ## Configuration
 
@@ -1184,11 +375,9 @@ parameter that does not parse.
 
 ## How it works
 
-This is an overview. Each mechanism has one page in `docs/` that explains
-it in full; [docs/README.md](docs/README.md) lists them, with the words
-that they share. Start with [docs/architecture.md](docs/architecture.md):
-the parts of a store and how data flows between them, with figures of
-every key of the database.
+An overview; [docs/architecture.md](docs/architecture.md) has the parts of a
+store and how data flows between them, and [docs/README.md](docs/README.md)
+lists the page of each mechanism.
 
 ```
             RPC, ZeroMQ
@@ -1197,334 +386,27 @@ full node ─────────────► follower ──► RocksDB 
     └──────────────────► mirror ──► Redis: tip, pool, cache ◄──► other stores
 ```
 
-- The **follower** (`Haskoin.Store.Follower`) walks the node's best
-  chain. When the node says over ZeroMQ (the messages that it publishes
-  when it takes a block or a transaction) that its chain moved, the
-  follower asks the node's RPC where the chain is, takes back the blocks
-  that the node left, and imports the blocks that it lacks, each read
-  from the node's files in place. It checks no rule of the chain: only
-  that the bytes are the block that it asked for
+- The **follower** walks the node's best chain: when the node says over
+  ZeroMQ that its chain moved, it asks the node's RPC where the chain is,
+  takes back the blocks that the node left, and imports the blocks it lacks,
+  each read from the node's files in place. It checks no rule of the chain
   ([docs/node.md](docs/node.md)).
-- **A fleet** is the stores that share one Redis; a store alone is a
-  fleet of one. Redis holds the **fleet tip**, the block that every store
-  of the fleet answers from, the **pool**, the fleet's one mempool, and
-  the cache of xpubs. One store, the **keeper**, holds the keeping, a
-  claim in Redis that it renews: it alone writes the pool and moves the
-  tip. If it stops, another store takes the keeping ([docs/one-fleet.md](docs/one-fleet.md),
-  [docs/keeper.md](docs/keeper.md)).
-- The **mirror** (`Haskoin.Store.Mirror.Run`) runs in the keeper. It keeps
-  the pool equal to the mempool of the keeper's node: what the node takes
-  enters the pool, and what the node lets go leaves it
-  ([docs/mempool-mirror.md](docs/mempool-mirror.md),
-  [docs/fleet-mempool.md](docs/fleet-mempool.md)).
-- The **web server** answers each request from one state: the view of
-  RocksDB at the fleet tip (the database as it was at that block), with
-  the pool on top, and xpubs from their
-  cache in Redis ([docs/one-fleet.md](docs/one-fleet.md#one-state-for-a-request)).
-
-**Reorganisations** are the node's: it replaces its newest blocks with
-another branch of more work. The follower takes back blocks until
-its tip is on the node's chain, then imports the node's new blocks, of
-any depth, reading each block in the node's files. Requests go on
-meanwhile, from the fleet tip, and `/health` passes, with
-`"reorganising": true` in its check `node`. The store takes a block back
-only when the node says that its best chain does not hold it, never
-because the node is behind: a node that crashed before it flushed its
-newest blocks makes the store wait, with `/health` failing, until the
-node has them again ([docs/architecture.md](docs/architecture.md#a-reorganisation)).
-What stops the store for good, and what to do then, is in
-[docs/node.md](docs/node.md#what-stops-the-store).
-
-### Importing a block
+- A **fleet** is the stores that share one Redis; a store alone is a fleet of
+  one. Redis holds the fleet tip, the pool (the fleet's one mempool) and the
+  cache of xpubs. One store, the **keeper**, writes the pool and moves the
+  tip; if it stops, another takes over ([docs/one-fleet.md](docs/one-fleet.md)).
+- The **mirror**, in the keeper, keeps the pool equal to its node's mempool
+  ([docs/mempool-mirror.md](docs/mempool-mirror.md)).
+- The **web server** answers each request from one state: the view of RocksDB
+  at the fleet tip, with the pool on top.
 
 Each block is one atomic RocksDB batch, so a crash never leaves a
-half-written block. A block goes through four stages: what it needs is
-worked out from the block alone on all cores, every key that the rules
-will read is read ahead, many at once, the rules of the indexes run in
-memory, and the batch is written. The store reads nothing to check a
-block, as the node validated it, and the balances and spenders are
-written without being read. A block of 3,500 transactions takes about
-150 ms on four cores in the benchmark
-([docs/block-import.md](docs/block-import.md#the-benchmark), and
-[Measurements for importing blocks](#measurements-for-importing-blocks)
-to run it).
-[docs/block-import.md](docs/block-import.md) has the design, and the
-stages are timed for StatsD ([StatsD](docs/monitoring.md#statsd)).
-
-### Publishing
-
-A transaction that a client posts (`POST /transactions`) goes to the node
-that the store follows (`sendrawtransaction`), and the answer is what the
-node said (`Haskoin.Store.Web.Publish`):
-
-| What happened | Answer |
-| --- | --- |
-| The store has the transaction in a block | 200 with its id; nothing is sent |
-| The node has it in a block that the fleet has not reached yet | 200 with its id |
-| The node took it, or had it | 202 with its id and "A full node took the transaction." |
-| The node refused it | 400 with "A node refused the transaction: " and the node's reason |
-| The node did not answer | 500 |
-
-The store checks nothing of the transaction itself: the node judges it
-and relays it. A 202 says that the node took the transaction, not that
-the network did, and the answer does not wait for the transaction to
-come into the pool, which has it a moment later. The store is no peer of
-any node, so when its node does not answer, the transaction is not sent
-at all. [docs/publishing.md](docs/publishing.md) has the design.
-
-### The database
-
-RocksDB holds the chain alone: the indexes of every block of the node's
-best chain, by address, transaction and block. The mempool is the pool
-in Redis. A confirmed transaction has the time of its block, and what
-spends its outputs is under keys of its own, so the record of a
-transaction never changes, and the database is the same on every server
-that has the same blocks.
-
-Each request reads one view of the database, at the fleet tip, so
-everything in an answer is of the same moment. Heights, the newest block
-and the searches by time (`/block/time`, `start=<time>`, the
-Blockchain.info queries) come from that view too, never from the store's
-newest block or its node's best header: a store whose node runs ahead of
-the fleet answers as one whose node does not.
-
-A transaction that leaves the mempool unconfirmed is forgotten: the node
-replaced it, a block spent its coins, or the node let it go. The store
-expires nothing by a clock of its own. The API answers 404 for it, as for
-a transaction that it never had. The layout of every key is in
-[docs/architecture.md](docs/architecture.md#the-database-rocksdb-key-by-key)
-and `Haskoin.Store.Database.Types`.
-
-### The block files
-
-The store keeps no block files of its own. Every block that it imports,
-and the coins that each block spent, are in the node's `blk*.dat` and
-`rev*.dat`, which it reads where they are. The database says where each
-block and its undo record are in them. A raw block
-(`/block/:hash/raw`, `/blockchain/rawblock/:hash?format=hex` and the
-other raw blocks) is one read of a file, whose header must hash to the
-block asked for. The chain is on the machine once, in the node's folder,
-which must not be pruned. [docs/block-files.md](docs/block-files.md) has
-the reader, and why it never writes.
-
-### Shared block files
-
-The store reads the node's files where they are, and never writes,
-renames, truncates or locks anything in the node's folder. The folder is
-`--node-blocks`, or else the `blocks` folder beside the log that the
-node's `getrpcinfo` names, checked to be the node's.
-
-- **The node must run on this machine, with files that the store can
-  read**, or its `blocks` folder be mounted here read only, over NFS as
-  [docs/fleet.md](docs/fleet.md) has it. Otherwise the store does not start: it names the folder that it
-  tried, and says to give the folder with `--node-blocks` if it is
-  elsewhere, and to run the store as the node's user or give the store's
-  user read access ([The node](#the-node) has the permissions).
-- **The folder is kept**: the database records it at the first start,
-  and a start that would read another folder is refused with what to do
-  (name the recorded folder with `--node-blocks` if it is still the
-  node's, or build a new database).
-- **What can move**: a node that is killed writes the blocks that it had
-  not flushed again, at other places, after it starts. The store finds
-  their new places and records them. A file shorter than what the node
-  had flushed stops the store for good: the node's files were replaced,
-  and only a new database mends that.
-
-[docs/shared-files.md](docs/shared-files.md) has the design, what was
-observed of both nodes after a crash, and every case that stops the
-store.
-
-The program `haskoin-node-files` builds the map of a node's chain from
-its files (`Haskoin.Store.NodeFiles.ChainMap`), to compare with the
-node's best block:
-
-```sh
-haskoin-node-files map btc ~/.bitcoin/blocks --tip "$(bitcoin-cli getbestblockhash)"
-```
-
-It prints the counts of the files and their records, the main chain, its
-stale blocks, how the undo records were paired, the time of each step and
-the peak memory.
-
-### The bootstrap build
-
-A store with an empty database builds it from its node's block and undo
-files, where importing every block would take days on Bitcoin
-(`Haskoin.Store.Bootstrap`). It reads every block on every core, matches
-every spend with its output, compares the count and amount of the coins
-that are left with the node's (`gettxoutsetinfo`, which needs
-`-coinstatsindex=1`), and only then writes the database, which ends at
-the node's best block. The database is the one that importing every
-block would leave, key for key. A bootstrap that stops starts again from
-nothing at the next start. What it needs is in [Running](#running);
-[docs/bootstrap.md](docs/bootstrap.md) has the steps, what is checked and
-what is trusted.
-
-### A database of another version
-
-This is version 32 of the database. **No release converts a database of
-another version.**
-When the store starts, it reads the version of its database before
-anything else opens it, and then:
-
-| The database | Without `--replace-old-database` | With it |
-| --- | --- | --- |
-| none, or of this version | used | used |
-| of an older version | refused | deleted, and built again |
-| of a newer version | refused | refused |
-
-- **Refused:** the store stops, says the version that it found and what
-  to do, and changes nothing in the database.
-- **Deleted, and built again:** the store says in its log the version that
-  it found and the one that it runs on, deletes the database, and goes on
-  as on a first start ([The bootstrap build](#the-bootstrap-build)). That
-  takes as long as a first start, and `/health` says meanwhile what the
-  store is doing, with `rebuild` naming the old version
-  ([Health check](docs/monitoring.md#the-checks)). The setting saves the deletion by
-  hand at an upgrade that changes the layout; a store started again and
-  again by its service manager would otherwise stop at every start. In
-  the Podman pod, the installer's `--replace-old-database` sets it
-  ([Upgrading](docs/installing.md#upgrading)).
-- **Never deleted:** a database that a newer release wrote, the node's
-  files, and anything else in the data directory. Only the folder `db` of
-  the network goes.
-
-By hand, without the setting: remove the database folder, or point the
-store at a new data directory (`--dir`), and let the store build it again.
-A store killed while it deletes a database leaves a part of it in
-`db-replaced`, which no store opens, and the next start deletes it
-([docs/block-files.md](docs/block-files.md#a-database-of-another-version)).
-
-### Tokens
-
-On Bitcoin Cash, an output with tokens has the address of its locking
-script without the token prefix, so the coins of one script stay under
-one address with or without tokens. Importing a block writes the token
-balance of each address and category, and for each category its
-transactions, its unspent outputs and its holders; the pool keeps the
-same for its transactions, which the endpoints lay over those of the
-blocks. [docs/cashtokens.md](docs/cashtokens.md) has the details.
-
-### Extended public keys
-
-**The gap.** Addresses are derived up to an exact gap: every address up to
-the last used one of each chain, then exactly `--xpub-gap` unused ones, and
-always the first 20 (`xpubGapInit`). A payment further away is not seen, as
-a wallet following BIP 44 with the same gap would not see it. Raise the gap
-to see it.
-
-**The type of address.** An xpub does not record which kind of address its
-wallet derives, so a request names it with `derive`.
-
-- If the xpub has no transactions of the kind asked for, the store looks at
-  the first 20 addresses of the other kinds.
-- If one of them is used, it refuses the request with 400 and names that
-  kind. An empty answer would look like a wallet with no money, a mistake
-  that is easy to miss.
-- The extra reads happen only for wallets that look empty, and never on
-  networks without SegWit, which have one kind of address.
-- On a network without SegWit, such as Bitcoin Cash, `derive` is taken and
-  ignored everywhere it is accepted: the `/xpub` endpoints, `rawaddr`,
-  `activeP2SH` and `activeBech32` of the Blockchain.info endpoints, and the
-  keys of `/events`. Every kind is the legacy one before it is used, so the
-  cache keeps one entry for a key, and no SegWit address, Taproot included,
-  is ever derived there.
-- Blockchain.info's own parameters name three kinds (`active`,
-  `activeP2SH`, `activeBech32`) and no Taproot one; the store adds none, to
-  keep that API as it is. A Taproot wallet is read there with `rawaddr`
-  (and its other path `/blockchain/xpub/`), which takes the store's own
-  `derive`, `derive=taproot` included.
-
-### The cache of a fleet
-
-The fleet keeps a cache of xpubs in Redis (`Haskoin.Store.XPub.Layer`).
-An entry holds the balances in the chain of the addresses of an xpub at
-one block. It is written once, under the name of its block, and never
-changes; what the pool has for them is laid over it at each read. A
-request that finds no entry of the block it answers from makes one, from
-the entry of the block before and the addresses that the new block
-touched when it can, and offers it to the cache. So an answer is always
-exact, and every store answers at once. [docs/xpub-indexing.md](docs/xpub-indexing.md)
-has the design.
-
-### Where the code is
-
-| Module | What it does |
-| --- | --- |
-| `Haskoin.Store.BlockStore.Import` | The importer that the follower writes blocks with: the import and its metrics |
-| `Haskoin.Store.Follow` | How a store follows its node's best chain: each step from the node's answers, pure, and the walk over any source of answers |
-| `Haskoin.Store.Follower` | The follower: the walk on events, its stops, and the chain that the web server reads |
-| `Haskoin.Store.Mirror`, `Haskoin.Store.Mirror.Run` | The mirror of the node's mempool: the pure machine, and the runner that the keeper of the pool runs (`docs/mempool-mirror.md`) |
-| `Haskoin.Store.Mirror.Node` | What the mirror asks the node: its mempool, its transactions, the double-spend proofs |
-| `Haskoin.Store.Node.Link` | The link to the node that a store follows: its RPC, its ZeroMQ socket, the two waits of the nodes, the check of the node |
-| `Haskoin.Store.Node.Rpc` | Where the node's RPC is, the store's words for a call that failed, the methods that haskoin-core's client lacks, and the lists of the methods that the store and the bootstrap call; the clients themselves are haskoin-core's (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`) |
-| `Haskoin.Store.Node.Locate` | Where the block files of the store's node are, and whether the store can read them: the rule, pure, and the check of a folder |
-| `Haskoin.Store.Node.Watch` | The watch of a node's files: where each block is, and when its place is durable, from the stamps of the node's block index |
-| `Haskoin.Store.Node.Shared` | The watch as the follower holds it: a block read and checked in the node's files, the places that moved |
-| `Haskoin.Store.Node.Spends` | The coins that a block spends, as the store's database holds them as of the block's parent: what tells the block's undo record in the node's files from a sibling's |
-| `Haskoin.Store.Manager.Files` | Where a store reads its blocks, decided at its start, and the start of the watch |
-| `Haskoin.Store.Logic` | The rules that import and revert blocks, which check nothing of the chain |
-| `Haskoin.Store.Database.Writer` | A batch of writes, with its read cache and its reads ahead |
-| `Haskoin.Store.Database.Table` | The hash tables of a batch, whose keys are hashed quickly |
-| `Haskoin.Store.Database.Merge` | The merge operator of balances, which is C functions (`cbits/`) |
-| `Haskoin.Store.Database.Query` | The queries of the chain's column families |
-| `Haskoin.Store.Database.Reader` | Opening the database, with its column families and metrics |
-| `Haskoin.Store.Database.Query.Pooled` | The queries of the chain with the fleet's pool on top |
-| `Haskoin.Store.Database.Views` | Views of the database at recent blocks, one of them the fleet tip |
-| `Haskoin.Store.Database.Views.Readers` | The count of readers of each view, and when it is released, with its proof |
-| `Haskoin.Store.BlockHead` | The row of a block in the database: a block without the ids of its transactions, which are in chunks of 256 under keys of their own |
-| `Haskoin.Store.Database.BlockPages` | A block read a page at a time in the node's files: its bytes in slices of 256 KiB, its transactions, and those with the coins that they spend |
-| `Haskoin.Store.Database.Bodies` | Confirmed transactions read in the node's block and undo files, where the database says |
-| `Haskoin.Store.Database.Version` | The version of the database, read before anything opens it, and what a start does with another: refuse it, or replace an older one with `--replace-old-database` |
-| `Haskoin.Store.Bootstrap` | The bootstrap of an empty database: its steps in order, from the node's files to the table files loaded into the database |
-| `Haskoin.Store.Bootstrap.Coins` | The unspent outputs read from the block files, counted with their amounts, and written as the tables of `unspent` and `addr-out` |
-| `Haskoin.Store.Bootstrap.Node` | What a bootstrap asks the node: where its files are, a flush of them, and the count and amount of its coins |
-| `Haskoin.Store.Bootstrap.Survey` | The map of the node's folder that a bootstrap starts with: a walk of every file, several at once |
-| `Haskoin.Store.Bootstrap.Table`, `.Rows`, `.Blocks` | The table files of RocksDB, written in C from sorted buckets (`tx`, `addr-tx`, `balance`, `spender`) or row by row (the blocks) |
-| `Haskoin.Store.Settled.Build.*` | The scan and the join of spends and outputs, the memory plans of the steps, and the twins |
-| `Haskoin.Store.Settled.Files.*` | The files of the blocks and the spenders that the join writes for the coins, pure |
-| `Haskoin.Store.Settled.Kernel.*`, `Settled.Scan.*` | The bindings of the kernels in C (`cbits/`), their records, and the slow function that says what the scanner must give |
-| `Haskoin.Store.BlockFiles` | The one reader of the node's block and undo files, for the follower, the requests, the watch and the bootstrap: a record at its place, or a walk of a whole file; it has no function that writes |
-| `Haskoin.Store.NodeFiles` | The records of the block and undo files of either node: the mask, the walk of a file, a block, the checksum and the coins of an undo record, and the same records written |
-| `Haskoin.Store.NodeFiles.ChainMap` | The map of the chain from a node's files: which blocks are the main chain, where each is, and where its undo record is (with `BlockTable` and `HashIndex`, its columns) |
-| `Haskoin.Store.NodeFiles.Compress` | The compact forms in which the nodes write a coin: amounts, scripts and the numbers of the disk formats |
-| `Haskoin.Store.Database.BlockIndex` | Where each block is in the files, written with its batch; a raw block from the files |
-| `Haskoin.Store.Database.Stalls` | The default number of RocksDB background jobs, and the watch on write stalls |
-| `Haskoin.Store.XPub.Layer` | The cache of xpubs: the balances of the addresses of a key at one block, kept in Redis, and the pool laid over them |
-| `Haskoin.Store.XPub.Steps` | What each block touched: the addresses whose balances a block changed, remembered for the last blocks, and the search for an earlier block whose cache entry a new one can be made from |
-| `Haskoin.Store.Fleet.Member` | A fleet |
-| `Haskoin.Store.Fleet` | The rules of the fleet tip, as pure decisions |
-| `Haskoin.Store.Fleet.Redis` | Those rules carried out in Redis, each change in one step, and the reads of the pool at the version that a request took |
-| `Haskoin.Store.Fleet.Lease` | The lease in Redis that makes one store of the fleet the keeper of the pool |
-| `Haskoin.Store.Fleet.Proofs` | The double-spend proofs of the pool in Redis, as Bitcoin Cash Node shows them |
-| `Haskoin.Store.Fleet.Atomic` | A decision made in Haskell from what Redis says, and carried out only if Redis still says the same |
-| `Haskoin.Store.Fleet.Atomic.Cells` | What a write does to one cell, said once, with the proof that a decision sees its own writes as the model of Redis has them |
-| `Haskoin.Store.Fleet.Atomic.Keys` | The questions and writes of a decision, with the kind of each key in its type |
-| `Haskoin.Store.Fleet.Pool.Layout` | How the shared mempool lies in Redis, and the sums made from it when it is read |
-| `Haskoin.Store.Fleet.Pool.Write` | The writes of the keeper to the shared mempool: batches of native transactions of Redis, each a new version |
-| `Haskoin.Store.Fleet.Pool.Decide` | The move of the tip, the emptying of the shared mempool and the lease, as such decisions |
-| `Haskoin.Store.Web`, `Haskoin.Store.Web.Events` | The web server, made of the endpoints of haskoin-core |
-| `Haskoin.Store.Web.State`, `...Web.Blocks`, `...Web.Binfo` and the others | Its handlers, by area |
-| `Haskoin.Store.Web.Pinned` | The one state that a request answers from, the only way a handler has to read |
-| `Haskoin.Store.Web.Config` | The configuration of the server, with the store, which only the server and its reports read |
-| `Haskoin.Store.Web.ToNode` | A posted transaction given to the node, apart from the handlers |
-| `Haskoin.Store.Web.Paging` | The limit and offset of a page, from the request and the server's limits, with their proof |
-| `Haskoin.Store.Web.Pieces` | Cutting a block into pages, and rendering a page (the answers themselves stream through warpy) |
-| `Haskoin.Store.Web.Listen` | A Unix socket to listen on, made by the store or passed by systemd |
-| `Haskoin.Store.Web.Certificates` | The authorities that the requests for prices trust: the system's, or a bundle that the static build compiles in |
-| `Haskoin.Store.Web.Admission` | The limit on long requests answered at once, and the line in front of it (CoDel) |
-| `Haskoin.Store.Web.Congestion` | The delay of GHC's scheduler, and the controller that moves the limit with it |
-| `Haskoin.Store.Runtime` | GHC's garbage collector, as StatsD metrics |
-| `Haskoin.Store.Exception` | Handlers that let a thread be stopped, and cleanups that cannot be cut short |
-| `Haskoin.Store.Manager` | Wires a store together from its two halves |
-| `Haskoin.Store.Manager.Fleet` | The half that stays: RocksDB, the watch on its stalls, the fleet in Redis |
-| `Haskoin.Store.Manager.Node` | The half that follows the node: the link, the follower, the watch of the node's files, the mirror |
-| `Haskoin.Store.Manager.Config` | The configuration of a store, which both halves read |
-| `Haskoin.Store.ChainView` | The chain of one reader of the database: its best block, the searches by time |
-| `Haskoin.Store.NodeHealth` | What `/health` reads of the node, the follower and the mirror, and the body of its answer |
-| `Haskoin.Store.Startup` | Errors that stop the store from starting, said so an operator can act |
-| `Haskoin.Store.Log` | The log of the store: a plain record of a level, a tag and a function that writes a line, to standard error by default |
-| `Haskoin.Store.Web.Publish` | Giving a posted transaction to the node over its RPC, and the answer from what the node said |
+half-written block ([docs/block-import.md](docs/block-import.md)). A store with
+an empty database builds it from the node's files by a bootstrap
+([docs/bootstrap.md](docs/bootstrap.md)). No release converts a database of
+another version: the store refuses it, or with `--replace-old-database` builds
+a new one ([docs/block-files.md](docs/block-files.md#a-database-of-another-version)).
+The modules are described at the top of each file under `src/`.
 
 ## Monitoring
 
@@ -1556,55 +438,24 @@ main = do
   print r
 ```
 
-`apiCall` answers `Right` the result or `Left` an error. `apiEvents`
-listens to `/events`, and `apiEventsAfter` takes up from an event.
-
-The tokens of Bitcoin Cash, by address and by category:
-
-```haskell
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
-import Data.Default (def)
-import Haskoin (bch, hexToTxHash, textToAddr)
-import Haskoin.Store.Data (SerialList (..), TokenBalance (..))
-import Haskoin.Store.WebClient
-
-main :: IO ()
-main = do
-  let cfg = def {net = bch}
-      Just addr = textToAddr bch "bitcoincash:qz…"
-      Just category = hexToTxHash "084c…93ae"
-  -- the fungible tokens of each category that the address holds now
-  Right (SerialList balances) <- apiCall cfg (GetAddrTokens addr)
-  mapM_ (\b -> print (b.category, b.confirmedTokens + b.unconfirmedTokens)) balances
-  -- the first page of the holders of a category
-  Right (SerialList holders) <- apiCall cfg (GetTokenHolders category Nothing (OffsetParam 0))
-  print (length holders)
-```
-
-The client appends the network name to `host`, as in the layout of
-api.haskoin.com. To reach your own server, put it behind a proxy that maps
-`/btc/` (or the name of your network) to it.
+`apiCall` answers `Right` the result or `Left` an error. `apiEvents` listens
+to `/events`, and `apiEventsAfter` takes up from an event. The client appends
+the network name to `host`, as in the layout of api.haskoin.com: to reach your
+own server, put it behind a proxy that maps `/btc/` (or the name of your
+network) to it. The tokens of Bitcoin Cash have their own calls
+(`GetAddrTokens`, `GetTokenHolders`, and the others).
 
 Or embed the indexer in your own program with `haskoin-store`:
 
-- `withStore` starts the link to the node, the follower, the mirror of
-  the mempool and the cache from a `StoreConfig`, whose `follow` (a
-  `FollowNode`: `rpc`, `zmq`, `blocks` and the rest) names the node. Its
-  `clocks` are the timings that no option of the command line names: give
-  it `defaultClocks`, those of the program, unless the store runs against
-  a node of a test that holds a few transactions.
+- `withStore` starts the link to the node, the follower, the mirror of the
+  mempool and the cache from a `StoreConfig`, whose `follow` (a `FollowNode`:
+  `rpc`, `zmq`, `blocks` and the rest) names the node. Give `clocks`
+  `defaultClocks`, those of the program.
 - The functions of `Haskoin.Store.Database.Query` query the chain in its
-  database in `IO`, such as `getBalance store.db addr`, and `chainRead`
-  gives them as a `StoreRead`.
-- The token queries of a `StoreRead` (`getAddressTokens`,
-  `getTokenHolders`, `getTokenTxs` and `getTokenUnspents`) answer for the
-  tokens of Bitcoin Cash. `getTokenHolders` takes the most balances of the
-  chain to read, and gives `Nothing` for a page that needs more.
-- Subscribe to `Store.pub` to receive `StoreEvent`s.
+  database in `IO`, such as `getBalance store.db addr`, and `chainRead` gives
+  them as a `StoreRead`. Subscribe to `Store.pub` to receive `StoreEvent`s.
 
-Every module has Haddock documentation; build it with `stack haddock`.
+Every module has Haddock documentation; build it with `haskell-dev docs`.
 
 ## Packages
 
@@ -1612,391 +463,25 @@ Haskoin Store is two Haskell packages, each in its own repository:
 
 - **`haskoin-store`**, this repository: the indexer, the web server and the
   executables.
-- **[`haskoin-core`](https://github.com/jprupp/haskoin-core)**: the types
-  of Bitcoin, the data types of the API with their JSON
-  (`Haskoin.Store.Data`), the client of the API
-  (`Haskoin.Store.WebClient`), and the clients of a node's JSON-RPC and
-  ZeroMQ (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`). Use it to talk
-  to a Haskoin Store server from Haskell: it has no database.
+- **[`haskoin-core`](https://github.com/jprupp/haskoin-core)**: the types of
+  Bitcoin, the data types of the API with their JSON (`Haskoin.Store.Data`),
+  the client of the API (`Haskoin.Store.WebClient`), and the clients of a
+  node's JSON-RPC and ZeroMQ (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`).
+  Use it to talk to a Haskoin Store server from Haskell: it has no database.
 
-A change to the wire format is made in haskoin-core, released, and then
-picked up here. haskoin-core also holds every endpoint of the API as a
-value of [warpy](https://github.com/jprupp/warpy) (`Haskoin.Store.Api`):
-its path, its parameters, its body, its answer and their documentation.
-The client renders its requests from those values, the server of this
-package makes its routes of them with
-[warpy-server](https://github.com/jprupp/warpy-server), and the API
-reference is generated from them, so the three cannot disagree.
+A change to the wire format is made in haskoin-core, released, and then picked
+up here. haskoin-core also holds every endpoint of the API as a value of
+[warpy](https://github.com/jprupp/warpy) (`Haskoin.Store.Api`): its path,
+parameters, body, answer and documentation. The client renders its requests
+from those values, the server makes its routes of them with
+[warpy-server](https://github.com/jprupp/warpy-server), and the API reference
+is generated from them, so the three cannot disagree.
 
 ## Development
 
-This section is the short how-to. [docs/testing.md](docs/testing.md) has
-the whole picture of the tests: every way the store is tested, from one
-spec to the virtual machines run before a release, what each proves, and
-how long it takes cold and warm.
-
-```sh
-stack build --test --no-run-tests
-stack test
-haskell-format                 # ormolu, the code style used here (jprupp/tools)
-scripts/bench-web.sh           # load-test the API with wrk, on a made-up chain
-stack bench haskoin-store:bench:haskoin-store-bench \
-  --ba 'import +RTS -N4 -A64m' # time the import of full blocks
-scripts/heap-profile-summary.py FILE.hp  # what grew in a heap profile
-check-stack-paths              # what CI checks: no local paths in stack.yaml
-scripts/install-system-libraries.sh  # the libraries of the build, on Ubuntu, Debian or Fedora
-haskell-release --dry-run      # build and check a release, upload nothing
-```
-
-`haskell-format`, `check-stack-paths`, `haskell-release` and `haskell-dev`
-are scripts of [jprupp/tools](https://github.com/jprupp/tools), shared by the
-Haskell packages of this family. Clone that repository once and put its
-folder on your `PATH`, for example in `~/.bashrc`; a terminal opened before
-the change needs `source ~/.bashrc`.
-
-```sh
-git clone https://github.com/jprupp/tools.git ~/Source/tools
-echo 'export PATH="$HOME/Source/tools:$PATH"' >> ~/.bashrc
-```
-
-The Stack commands build the store as it is released, with optimisation,
-which takes minutes. For the time between two commits there is a faster
-loop, `haskell-dev`. Run it from the top folder of haskoin-store:
-
-```sh
-haskell-dev test                     # build, then run all the tests
-haskell-dev test Fleet.Redis         # the specs with Fleet.Redis in their module name
-haskell-dev test Fleet.Redis Web     # the specs of several modules
-haskell-dev test --match "/Haskoin.Store.Integration/Regtest Bitcoin Core/"
-                                     # one path, in one process
-haskell-dev test --seed 12345        # run a failure again
-haskell-dev test --jobs 4            # fewer processes, to save memory
-haskell-dev test --release           # the same tests on the build that is released
-haskell-dev build                    # build without optimisation
-haskell-dev docs                     # build the documentation and check its comments
-```
-
-`test` builds first, so a separate `build` is not needed. A run of all the
-tests takes about a minute and a half on a machine of 12 cores once
-everything is built, and about one minute with `--release`, though most
-of them drive nodes and a Valkey in containers
-([docs/testing.md](docs/testing.md) gives the figures, cold and warm).
-`haskell-dev.toml` sets the count of test processes (`test-jobs`, 12, the
-count measured fastest on a machine of 12 cores, and never more than a
-machine has processors; `--jobs` overrides it), and names the slow spec
-modules, whose groups are shared out between the processes:
-
-- `Haskoin.Store.Integration` (`test/Haskoin/Store/IntegrationSpec.hs`),
-  whose environments then run at the same time, each with its own node,
-  Valkey and store in Podman;
-- `Haskoin.Store.Mempool`, `Haskoin.Store.MirrorNode` and
-  `Haskoin.Store.NodeAxioms`: the mirror of the mempool against Bitcoin
-  Core and Bitcoin Cash Node, and what it assumes of them, a pod for
-  each test;
-- `Haskoin.Store.SharedNode`: a store that reads a node's files, and a
-  node killed and started again, with a watch of its files beside the
-  store;
-- `Haskoin.Store.Start`: the start of a store on a node of the user's, a
-  node shared by the examples of the same configuration;
-- `Haskoin.Store.Fleet.Redis`: the pool and the cache, in the model of
-  Redis and against a Redis;
-- and the others that `slow-specs` of `haskell-dev.toml` lists.
-
-A test that starts a node runs on both nodes only where what it checks is
-something that the nodes do differently and the store has code for: what
-each publishes over ZeroMQ, the answers of its RPC, its block and undo
-files, its words for what it has already, double-spend proofs and tokens on
-Bitcoin Cash Node, replacement and eviction on Bitcoin Core, how the
-user's node is found and its files bootstrapped. The rest runs on Bitcoin
-Core. Those differences, and the test against a real node that keeps
-each, are listed in [docs/coverage.md](docs/coverage.md#what-differs-by-node).
-
-The tests name no address or port of the machine. The nodes, Valkey, and
-openssl and curl for the test of HTTPS, run in containers of
-[podman-test](https://github.com/jprupp/podman-test), reached through Unix
-sockets of their pods; the web servers of the store listen on Unix sockets
-of their own, which the tests and the client of haskoin-core reach.
-Nothing in the tests uses a Bitcoin Core or a Bitcoin Cash Node of the
-machine.
-
-When a test fails, the output gives the seed: run the
-test again alone with `--seed` and `--match` on its path, which prints the
-usual output of hspec.
-
-Without a checkout or Stack, Nix can build the tests of any commit and run
-them on the machine, with its rootless Podman, split into processes the
-same way, with the same `--jobs`, `--match` and `--seed`:
-
-```sh
-nix run github:jprupp/haskoin-store/COMMIT#test
-```
-
-[docs/nix.md](docs/nix.md#running-the-tests) says what it builds, where it
-works and how it differs from `haskell-dev test`.
-
-A property of QuickCheck tries ten random cases at each run (the default of
-the suite, set in `test/Main.hs`) unless a comment beside it says why it
-needs more. What so few cases would miss, the empty case, the largest, one
-past a limit, every order of a few events, is written out beside it as
-examples, or as every small case. To try more for once, give
-`--qc-max-success 1000` to the test binary itself: `build/spec/spec` in
-the folder that `stack path --dist-dir` names.
-
-The integration tests, and those of the fleet, need rootless Podman (see
-below); without it they are pending, and the others run. Now and then a test
-fails with `InsecureConnectionDenied`, an exception of the HTTP client, and
-passes when run again with the same seed: its cause is not known yet, so run
-such a failure again before taking it for a fault of a change.
-
-Do not mix the two kinds of build in one folder. When no source has changed,
-Stack does not see that the flags have, and keeps the objects of the other
-build: a plain `stack build` or `stack test` right after `haskell-dev build`
-uses code without optimisation. Only what runs from this folder uses it, such
-as the tests and `stack exec haskoin-store`: a package that depends on
-haskoin-store builds its own copy. After the next change to a source,
-everything compiles again. `stack bench` configures the package again and
-compiles it with optimisation. Never time the store with `haskell-dev`: the
-benchmarks run with `stack bench`.
-
-A release is made with `haskell-release`, once the version in
-`package.yaml` is bumped, its CHANGELOG entry written and the commit pushed.
-It builds and tests the package, builds the source and documentation
-archives, and only if all of that works tags the commit, pushes the tag and
-uploads both archives to Hackage. It uploads the documentation itself,
-because `stack upload --documentation` fails here: the internal library
-`integration` gets a documentation file named `haskoin-store:integration.txt`,
-and Hackage refuses a colon in a file name. The script leaves the
-documentation of the internal libraries out, as they are only for the tests.
-
-A release also brings the page of the public service up to date, through the
-hooks of [`release.d`](release.d/README.md), which `haskell-release` runs:
-before the tag, a check that it can be done; after the upload, an agent
-that edits the page from the released README and CHANGELOG, a check of its
-work by plain code, and the publication. They need the maintainer's
-settings file; `haskell-release --dry-run` stops without it, and
-`WEBSITE=off` in it leaves the page alone.
-
-`stack.yaml` must pin released versions, or git commits, of every
-dependency. Pointing
-`extra-deps` at a sibling checkout such as `../haskoin-core` is fine for
-local testing, but CI rejects it.
-
-The tests use [hspec](https://hspec.github.io/). The unit tests need no network
-access. The integration tests (`Haskoin.Store.IntegrationSpec`) run regtest
-chains of Bitcoin Core and Bitcoin Cash Node, and Valkey, in
-[Podman](https://podman.io/) containers, and check the store against them: the
-exact gap, spends and change, mempool order, multiaddr counts, reorganisations,
-and that the cache answers exactly like the database on every xpub endpoint.
-
-- The containers run through
-  [podman-test](https://github.com/jprupp/podman-test), in a pod for each
-  environment. The store reaches Valkey and the ZeroMQ messages of
-  the node through Unix sockets of the pod (`--redis-url unix:PATH` and the
-  node's socket of ZeroMQ given to the store as the library takes it,
-  `FollowNode`), and the RPC of the node on its TCP port, so the pod has no network, and
-  environments that run at once never meet. The tests of the start
-  (`Haskoin.Store.StartSpec`) run a node of the user's in a container
-  whose files and sockets are at the same paths inside as outside, with
-  its RPC published on a port of `127.0.0.1`.
-- They fail, never skip, if Podman cannot run containers.
-- The first run pulls the base image `docker.io/nixos/nix` and fetches
-  the programs of the flake (`legacyPackages.SYSTEM.test-programs`:
-  Bitcoin Core, Bitcoin Cash Node, Valkey, openssl, curl and coreutils)
-  into the Podman volume of podman-test, which needs network access. The
-  tests build nothing: a program missing from the binary caches fails
-  its test with the command that builds it
-  ([docs/containers.md](docs/containers.md)).
-- Pods are removed when the tests end, and those of a run that was killed
-  by the next run. Data lives in tmpfs mounts and under `/dev/shm`, and every
-  container has a memory limit.
-- Set `HASKOIN_TEST_LOG=1` to print the log of the store under test.
-
-The test suite runs with at most four cores and a 4 GiB heap, so that a
-runaway test fails instead of exhausting the machine.
-
-`package.yaml` is the source of the package description. Change it rather
-than `haskoin-store.cabal`, which
-[hpack](https://github.com/sol/hpack) generates.
-
-### Looking for a leak
-
-Run the server with a heap profile by type, which needs no profiling build,
-for example `haskoin-store ... +RTS -hT -i10 -po/tmp/heap`, and summarise it
-with `scripts/heap-profile-summary.py /tmp/heap.hp`: the live heap over time,
-and the types of closure that grew most.
-
-### Measurements for importing blocks
-
-`haskoin-store-bench import [OUTPUTS [TXS [BLOCKS [CACHE_MIB [DIR]]]]]`
-(`bench/Import.hs`) times the import of full blocks, in stages with the
-reads made ahead, and with every read made when the rules come to it.
-
-1. It builds a regtest database with a million unspent outputs at half a
-   million addresses, closes it so that RocksDB writes it to table files,
-   and copies it.
-2. It imports the same blocks of 3,500 transactions into each copy, five
-   of each of two kinds:
-   - with inputs that spend outputs spread over the set;
-   - with chains of transactions in the block, so that three inputs in
-     four spend an output of the same block, as on Bitcoin mainnet today.
-3. It prints milliseconds a block for each stage, and the number of keys
-   and bytes of the batch of a block.
-
-Give it the cores of the machine you care about with `+RTS -N4`, and the
-allocation area of the store with `-A64m`.
-
-`haskoin-store-bench catchup [BLOCKS [TXS [COINS [RUNS [DIR]]]]]`
-(`bench/Catchup.hs`) times the import of heavy blocks from a node's files,
-one on the tip after the other, as the follower takes them in:
-
-1. It writes a made-up chain to block and undo files as a node writes
-   them: blocks that make COINS coins (2,000,000), then BLOCKS blocks
-   (200) of TXS transactions (3,000). Each transaction has two or three
-   inputs and two or three outputs. Three inputs in ten spend an output
-   of the same block, two in ten one of the ten blocks before, and the
-   rest a coin of the whole set.
-2. It imports the first blocks into a database opened with the store's
-   default options, and copies it for each run.
-3. Each run of RUNS (`f,1`) imports the heavy blocks into a copy: `f` as
-   the follower does, each block found and read through the watch of the
-   node's files; a number `n`, `n` blocks a batch, each read at its place.
-4. It prints milliseconds a block for each stage, the blocks,
-   transactions and inputs a second, and the keys and bytes written.
-
-Run it in a slice of four cores, `+RTS -N4`, on the release build. The
-files and the database are in the page cache, so a read of the database
-costs CPU only: on a disk, the read of the coins that a block spends
-costs more.
-
-`haskoin-store-bench rawblock [TXS [READS [DIR]]]` (`bench/RawBlock.hs`)
-imports a full block whose records are in block files written as a node
-writes them, and times the raw block of `/block/:hash/raw` read from
-those files (`docs/block-files.md`).
-
-`haskoin-store-bench merge [KEYS [READS [CACHE_MIB [DIR]]]]`
-(`bench/Merge.hs`) times what the merge records of blocks cost the readers
-of the database: the balance of an address, for keys with no merge
-record, one, three and six, each in a table file of its own, and then the
-same keys once compacted.
-
-### Measurements of the cache of xpubs
-
-`haskoin-store-bench xpub-load [--quick] [--OPTION VALUE ...]`
-(`bench/XPubLoad.hs`) measures how many wallets that the cache does not
-have yet a store answers a second, and what happens when it is offered
-more. It makes up a chain of 20,600 wallets from one seed (the used
-addresses of a wallet: median 4, 95th percentile 39, the largest 3,000),
-imports it, starts a store on it as the load-test server does, with a
-Valkey in Podman, and asks for the wallets over HTTP from the same
-process, in four phases: cold at 20 clients and at 50 (each client asks
-for its next wallet when it has the answer), the first wallets again
-(warm), and an open loop that sends requests on the clock, at 1.25 times
-the higher of the two cold rates, 60% for the balances and 40% for the
-multiaddr page, of wallets that no phase asked for before. Clients do not
-retry and give up after 10 seconds. It prints a row for each phase
-(requests a second, new wallets served a second, latencies, answers 200
-and errors) and a row for every ten seconds of the overload. Every
-setting, among them the number of entries that the cache keeps
-(`--cache`, 0 for none) and the gap, is an option or an environment
-variable `XPUB_LOAD_NAME`, and is printed at the start; `--accurate-ntx 1`
-and `--accurate-filtered-ntx 1` run the store with those options;
-`--csv FILE` keeps the figures; `--quick` runs in one minute. Build it as the release build
-and run it as `haskoin-store-bench xpub-load +RTS -N8 -A64m`.
-
-`haskoin-store-bench xpub-depth [--wallets N] [--reps N] [--background N]
-[--seed N] [--valkey-mb N]` (`bench/XPubDepth.hs`) measures what it costs
-to read the depth of a wallet from RocksDB, given its addresses and
-balances, which the cache has. A: with the used addresses and balances in
-hand, the median and worst time over `--reps` repeats (20) of the newest
-100 transaction ids, 100 and all unspent outputs, the exact transaction
-count and the scan, for wallets of 2 to 8 (a Pareto draw), 10, 100, 1,000
-and 10,000 used addresses and of 100 addresses paid 50 times each; the
-scan is also split into deriving the addresses and reading their balances
-(one multi-get, and one read per address). A also splits the read of a
-history into the scan of the index for the places alone and the lookup of
-the ids of those places (`getTxIdsAt`), once per address and once for all,
-for wallets whose payments are in a few blocks and for wallets paid once in
-a block each. C: the cost of opening and seeking N iterators. The database
-is small and in memory, so every figure is a best case. Build it as the
-release build and run it as `haskoin-store-bench xpub-depth +RTS -N8 -A64m`.
-
-`haskoin-store-bench xpub-big [--addresses N] [--txs-per-address K] [--outputs N]
-[--reps N] [--first balances|multiaddr] [--seed N] [--valkey-mb N]`
-(`bench/XPubBig.hs`) measures one wallet whose external chain has N used
-addresses in a row (65,536), funded by transactions of about 1,000 outputs.
-It times the first request ever, the same request with the record in Valkey,
-after one new block, with the cache off, with 0, 100 and 1,000 unconfirmed
-transactions, and the transactions and unspent requests, and splits the time
-of the first request into deriving, reading, encoding and writing. The
-database is small and in memory, so every figure is a best case. Run it as
-the release build: `haskoin-store-bench xpub-big +RTS -N8 -A64m`.
-
-`haskoin-store-bench ntx-count --db DIR --net NET ADDRESS... [--xpub XPUB ...]
-[--blocks DIR]` (`bench/NtxCount.hs`) measures what `--accurate-ntx` and
-`--accurate-filtered-ntx` cost on a real database: a copy of a production
-one, which the mode opens as the store does and writes no record to. For each
-address and xpub alone, and then for all of them as one wallet, with an
-empty pool, it prints a row in milliseconds: the sum of the counts of the
-addresses (what the store answers with both options off), the distinct
-count and the time it took, twice, the number that passes a "sent" filter
-and its time, and the time to read the first page of 50 transactions. The
-last two read the bodies of transactions, which the store takes from the
-node's block files, so they need `--blocks`, the folder of those files.
-A database of a version that the mode does not know is refused, never
-migrated, and an xpub is shown by its first 8 characters.
-
-### Measurements of the web server
-
-`scripts/bench-web.sh [BLOCKS] [DURATION] [CONNECTIONS]` runs the load-test
-server of `bench/Main.hs` and measures each of a list of endpoints with
-`wrk`: requests a second, latency and the server's processor time per
-request. The server makes up a regtest chain of BLOCKS blocks (1,000), each
-with ten transactions that pay an extended public key and a "hot" address,
-and imports it into a fresh database itself, with the import that a store
-runs for the blocks of its node (`Haskoin.Store.Logic.importBlock`): no node
-would take a made-up chain. It then serves the chain with the store's own
-web server and readers, with no node behind them, and a Redis for its fleet
-(`REDIS_URL`). The script's header says what it needs and how to read the
-numbers.
-
-### Measurements of the shared mempool
-
-`haskoin-store-bench pool-reads [ROUNDS [BATCH]]` (`bench/PoolReads.hs`)
-starts a Valkey in Podman and fills it with a pool of 100,000 made-up
-transactions, with the writes of the keeper in batches of BATCH (200,
-`batchSize` of `Haskoin.Store.Fleet.Pool.Write`), one in ten paying a
-"hot" address as an exchange's. Then it moves the tip over a block of
-4,000 of them, and times the reads of a store. It prints the time of the
-import, the time that a batch held Redis, the longest command (from the
-slow log of Redis), the parts of the move, the memory of Redis, and the
-median and worst time of ROUNDS (200) of each read. Build it as the
-release build (`stack build --bench --no-run-benchmarks`), and run it
-with `+RTS -A64m`, as a store runs; with `+RTS -A64m -T` it also prints
-what the import allocated.
-
-### Contributing
-
-Pull requests are welcome.
-
-- Format the code with `haskell-format` (Ormolu, from jprupp/tools), and keep every line of
-  code shorter than 120 columns.
-- Put scripts in files of their own rather than embedding them: Lua for
-  Redis under `src/Haskoin/Store/Fleet/lua/` or `src/Haskoin/Store/XPub/lua/`,
-  shell under `scripts/`, called from CI rather than written into the
-  workflow.
-- Catch any error with `catchAny`, `handleAny` or `tryAny` of
-  `Haskoin.Store.Exception`, and clean up with its `bracket`, `finally` and
-  `onException`, not with those of `Control.Exception`. A request that
-  times out and a loop that is cancelled are stopped by an exception: a
-  handler for `SomeException` would take it for an error and go on, and a
-  cleanup of `Control.Exception` can be cut short, with a snapshot not
-  released or a gauge left too high. The module says more.
-- Add tests for the behaviour you change.
-- Describe the change under a new version in `CHANGELOG.md`, which follows
-  [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
-- A change of the API is a change of its endpoint values in haskoin-core
-  (`Haskoin.Store.Api`), which carry its documentation too; the store
-  serves what they say.
+Pull requests are welcome. [docs/development.md](docs/development.md) has the
+set-up, the benchmarks, the releases and the rules for a change;
+[docs/testing.md](docs/testing.md) what each kind of test proves.
 
 ## Related projects
 
