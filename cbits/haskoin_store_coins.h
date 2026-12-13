@@ -7,11 +7,10 @@
  * time to take the coins out of it (docs/bootstrap.md, "Coins"). A main
  * network has 1.5 billion transactions, and nine in ten have no unspent
  * output: the work of the step is to step over those, and to find the id
- * and the unspent outputs of the others. In Haskell that was a few lists
- * for each transaction and a decoder for one in ten, and took most of the
- * step. Here a transaction with no unspent output costs the test of its
- * bits, and the ids of the others are hashed together, eight at once on a
- * processor without the SHA instructions (haskoin_sha256.h).
+ * and the unspent outputs of the others. A transaction with no unspent
+ * output costs the test of its bits, and the ids of the others are hashed
+ * together, eight at once on a processor without the SHA instructions
+ * (haskoin_sha256.h).
  *
  * The kernel decides nothing about an output: whether it is a coin of
  * the set of a node, its digest, its record and its hash are the caller's

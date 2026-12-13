@@ -586,7 +586,6 @@ main = handle startupError $ do
   run c
   where
     misconfigured = throwIO . StartupError
-    -- also from a thread linked to this one, which wraps what it throws
     -- A stop that was asked for (SIGINT, or SIGTERM by stopOnTerminate)
     -- has unwound the program and closed what it had open: it is a
     -- success. Left to the runtime of GHC, it would end by sending SIGINT
@@ -608,6 +607,7 @@ main = handle startupError $ do
       -- whatever runs it starts it again
       | Just Redis.ConnectionLost <- fromException e =
           Just "Redis closed its connection to the store: the store stops, and runs again once started with Redis"
+      -- a thread linked to this one wraps what it throws
       | Just (ExceptionInLinkedThread _ inner) <- fromException e = startupOf inner
       -- a Redis at its maxmemory refuses the writes of every store of the
       -- fleet, and none frees memory then: a person must

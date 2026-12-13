@@ -7,13 +7,11 @@
  * the compiler turns into plain loads and stores.
  *
  * Keys are compared byte by byte, in a loop of this file: the small
- * groups are sorted by insertion, and there a call of memcmp of the C
- * library for each comparison made the whole sort of 16 MB twice as slow.
- * The keys of a small group differ in their first bytes, so the loop
- * stops early: it was as fast as reading 8 bytes at a time as one
- * big-endian number, or faster. The small helpers are "inline" because
- * GCC 15 at -O2 did not inline them otherwise, even in the loops that call
- * them for each record.
+ * groups are sorted by insertion, and a call of memcmp of the C library
+ * for each comparison is far slower. The keys of a small group differ in
+ * their first bytes, so the loop stops early. The small helpers are
+ * "inline" so that the loops that call them for each record do not call
+ * them.
  *
  * Digits at a bit offset. A first pass reads the first 8 bytes of every
  * key, and the bits that the least and the greatest of them share are
@@ -316,9 +314,9 @@ static inline uint64_t key_number(const uint8_t *key, size_t key_size,
  * with the rest of the keys for pairs that are equal; then each record
  * is copied once, to its place in "there". The records end in "here"
  * when "back" is 0, and in "there" when it is 1. An insertion that moves
- * whole records moved records of 28 bytes 6 times each, in groups of 25,
- * which is what a pass of 8 bits leaves of a group that fits the spare:
- * the sort was slower with the spare than without. */
+ * whole records moves records of 28 bytes 6 times each, in groups of 25,
+ * which is what a pass of 8 bits leaves of a group that fits the spare;
+ * that is slower than the rank. */
 static NOINLINE void sort_few(uint8_t *here, uint8_t *there, size_t count,
                               const struct layout *l, size_t from, int back)
 {
