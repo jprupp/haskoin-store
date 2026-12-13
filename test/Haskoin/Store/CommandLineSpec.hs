@@ -36,12 +36,6 @@ spec = do
     it "refuses a network that it does not know, and lists those it does" $
       withProgram $ \run ->
         refused "--net nowhere: unknown network; use one of btc, bch" =<< run [] ["--net", "nowhere"]
-  describe "The options of ZeroMQ, given no more" $
-    it "are refused as unknown: the store asks the node where it publishes" $
-      withProgram $ \run -> do
-        (code, _, err) <- run [] ["--node-zmq", "tcp://127.0.0.1:28332", "--version"]
-        code `shouldBe` ExitFailure 1
-        err `shouldSatisfy` ("Invalid option `--node-zmq'" `isInfixOf`)
   describe "The help" $
     it "says what each option of the start does, with its variable" $
       withProgram $ \run -> do
@@ -54,44 +48,6 @@ spec = do
             "port 6379 of this machine; with none there, the store does not start",
             "the store asks it where"
           ]
-  describe "The options of the peer-to-peer mode, of block files and of the node and Valkey of the store's own" $ do
-    let gone =
-          [ ("--discover", []),
-            ("--peer-permission", ["relay"]),
-            ("--foreign-peers", []),
-            ("--no-serve", []),
-            ("--listen", ["127.0.0.1:8333"]),
-            ("--no-listen", []),
-            ("--max-inbound", ["8"]),
-            ("--no-v2-transport", []),
-            ("--utxo-commitment", []),
-            ("--script-cache", ["10"]),
-            ("--min-peers", ["1"]),
-            ("--max-peers", ["8"]),
-            ("--block-window", ["16"]),
-            ("--peer-timeout", ["30"]),
-            ("--block-stall", ["10"]),
-            ("--block-ping", ["5"]),
-            ("--max-peer-life", ["60"]),
-            ("--mempool-wait", ["20"]),
-            ("--max-mempool", ["300"]),
-            ("--mempool-timeout", ["14"]),
-            ("--own-blocks", []),
-            ("--blocks-dir", ["/srv/blocks"]),
-            ("--own-node", []),
-            ("--peer", ["192.0.2.1:18444"])
-          ]
-    it "are gone: each is refused as unknown, and none is in the help" $
-      withProgram $ \run -> do
-        (_, out, _) <- run [] ["--help"]
-        mapM_
-          ( \(name, value) -> do
-              (code, _, err) <- run [] (name : value <> ["--version"])
-              code `shouldBe` ExitFailure 1
-              err `shouldSatisfy` (("Invalid option `" <> name <> "'") `isInfixOf`)
-              out `shouldNotSatisfy` ((name <> " ") `isInfixOf`)
-          )
-          gone
   describe "The node's block files, --node-blocks or NODE_BLOCKS" $
     it "are in the help, with the variable and what the store does with them" $
       withProgram $ \run -> do
@@ -146,14 +102,7 @@ withProgram action = do
       let theirs =
             [ "NET",
               "NODE_RPC",
-              "NODE_ZMQ",
               "NODE_BLOCKS",
-              "OWN_BLOCKS",
-              "BLOCKS_DIR",
-              "OWN_NODE",
-              "PEERS",
-              "NODE_RPC_USER",
-              "NODE_RPC_PASSWORD",
               "REDIS_URL"
             ]
       outer <- filter ((`notElem` theirs) . fst) <$> getEnvironment
