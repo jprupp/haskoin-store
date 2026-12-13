@@ -267,7 +267,7 @@
       # `nix develop -c cabal test` (the shell, above)
       devShells.default = shell;
       # The programs that the tests start in Podman when they run without
-      # Nix (Stack, Cabal): Haskoin.Store.Integration.Flake names them,
+      # Nix (Stack, Cabal): Haskoin.Store.Integration.Image names them,
       # and podman-test's Test.Podman.Flake fetches them into a volume of
       # Podman from the binary caches, with no Nix on the machine and no
       # compiling. Apart from `packages`, whose images would make the

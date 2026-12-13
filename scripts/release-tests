@@ -150,7 +150,7 @@ TESTS = [
          "containers/pod/install --system with Nix in a container, /health 200, then uninstalled with "
          "nothing left"),
     Test("static", "pending", "-",
-         "the static binary of the store (nix/static.nix, scripts/build-static): its proof goes here "
+         "the static binary of the store (nix/static.nix, nix/build-static): its proof goes here "
          "once it is written"),
     Test("pod-user fedora", "run", "50 min",
          "the Podman pod for one user, in a fresh machine with the distribution's Podman: "
