@@ -217,7 +217,6 @@ import Haskoin.Store.Fleet.Member
     TipMoved (..),
     answeringWith,
     fleetQuery,
-    forgetXPub,
     memberAwaitTip,
     memberEvents,
     memberPoolBody,
@@ -1194,7 +1193,6 @@ withPinned config m tip o action = case decode tip of
         Pinned
           { block,
             query,
-            forget = forgetXPub m,
             proofs = given.proofs,
             effect = o
           }
@@ -1414,7 +1412,7 @@ withAction a r = r {W.action = a}
 --   t'Pinned', and is answered again from the start, from a new one, when
 --   a read finds the tip moved (@computed@: a read that reads nothing, a
 --   sum of its input);
--- * __a write__ (@write@: @POST \/transactions@, @DELETE \/xpub@): it may
+-- * __a write__ (@write@: @POST \/transactions@): it may
 --   read the view for its check, and does its effect once in the request
 --   (t'Once'), however many times the request is answered;
 -- * __a report__ (@light@: @\/health@, @\/dbstats@, the events): it reads
@@ -1466,8 +1464,7 @@ webRoutes config feeds st n =
     longList (Api.getXPubTxs net lims) handleXPubTxs,
     listed (.xpubTxFull) (Api.getXPubTxsFull net lims) handleXPubTxsFull,
     longList (Api.getXPubBalances net) handleXPubBalances,
-    longList (Api.getXPubUnspent net lims) handleXPubUnspent,
-    write (Api.delCachedXPub net) handleDelXPub
+    longList (Api.getXPubUnspent net lims) handleXPubUnspent
   ]
     <> (if config.noBlockchainInfo then [] else binfoRoutes)
   where

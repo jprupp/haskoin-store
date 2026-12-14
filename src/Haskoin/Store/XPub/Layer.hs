@@ -101,7 +101,6 @@ module Haskoin.Store.XPub.Layer
     layerGet,
     layerFetch,
     layerPut,
-    layerDrop,
     headsFetch,
     headsPut,
   )
@@ -368,14 +367,6 @@ layerPut conn prefix most name height l =
   where
     num = C.pack . show
     at = runPut (putWord32be height >> putByteString l.block)
-
--- | Forget an xpub, with its layers of every block: whether there was one.
--- The next request for the key makes its layer again.
-layerDrop :: Connection -> ByteString -> ByteString -> IO Bool
-layerDrop conn prefix name =
-  R.runRedis conn (evalScript layerScript [] ["drop", prefix, name]) >>= \case
-    Right (n :: Integer) -> return (n == 1)
-    Left e -> fail ("Redis error: " <> show e)
 
 -- | The heads of the addresses of an xpub at a block, as an entry
 -- ("Haskoin.Store.XPub.Heads"), if the cache has them. They are read by

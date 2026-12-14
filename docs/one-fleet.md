@@ -85,7 +85,7 @@ xpub request ──▶ entry in Redis (made at once if missing) + pool ──▶
   (`requestBlock` of `Haskoin.Store.Web.Pinned`), and so is the block that a search by time finds (`chainOf` of
   `Haskoin.Store.Common`): never the newest block of the store or of its node, which run ahead of the tip at
   every block. An answer in pieces holds the view until its last piece is written, over HTTP/2 too
-  (`untilBodyEnds` of `Haskoin.Store.Web`). A request that writes (a post of a transaction, a delete of an xpub)
+  (`untilBodyEnds` of `Haskoin.Store.Web`). A request that writes (a post of a transaction)
   does it once, however many times it is answered (`Once`). A request that finds the tip at a block that its
   store has not imported yet waits for it (`memberAwaitTip`, "At each block").
 - **Xpubs** are answered at once by any store, from the entry in Redis, with the pool laid over it. A miss makes

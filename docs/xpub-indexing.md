@@ -134,7 +134,6 @@ set when the entry is put and again each time a request uses it.
   behind, and goes in the end, large as it may be. An entry that is used is as fresh as a new one.
 
 So large and recently used entries stay, and small entries that nobody asks for again go first.
-`DELETE /xpub/:xpub` takes the entries of a key out; the next request makes it again.
 
 ## What it costs Redis
 

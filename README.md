@@ -378,7 +378,7 @@ Limits, compression, long answers, HTTPS, Unix sockets and CashTokens are in
 | Transactions | `/transaction/:txid`, `/transactions`, `/transactions/block/:hash`, `/transaction/:txid/after/:height`, `POST /transactions`, `/raw` variants |
 | Mempool | `/mempool`; on Bitcoin Cash `/dsproof` and `/dsproof/:id` (double-spend proofs, as `getdsprooflist` of the node shows them, [Redis: the fleet](docs/configuration.md#redis-the-fleet)) |
 | Addresses | `/address/:addr/{transactions,transactions/full,balance,unspent}` and the multi-address forms `/address/{transactions,transactions/full,balances,unspent}?addresses=…` |
-| Xpubs | `/xpub/:xpub`, `/xpub/:xpub/{transactions,transactions/full,balances,unspent}`, `DELETE /xpub/:xpub` (drop from cache); `derive=legacy\|compat\|segwit\|taproot` picks the address type (`normal`, the old name of `legacy`, still works) |
+| Xpubs | `/xpub/:xpub`, `/xpub/:xpub/{transactions,transactions/full,balances,unspent}`; `derive=legacy\|compat\|segwit\|taproot` picks the address type (`normal`, the old name of `legacy`, still works) |
 | Tokens | `/address/:addr/tokens`, `/token/:category/{holders,unspent,transactions}`; outputs, inputs and UTXO have a `token` field on Bitcoin Cash (`docs/cashtokens.md`) |
 | Store | `/health` (503 when unhealthy), `/dbstats` |
 | Events | `/events`, as JSON lines over HTTP or as a WebSocket; `after=` resumes, and a client can watch addresses or an xpub, or filter by a Bloom filter, which needs `functions`, `tweak` and `flags` too (refused with 400 otherwise) |

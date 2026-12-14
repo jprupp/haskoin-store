@@ -268,6 +268,10 @@ names (README, "Using it from Haskell").
   that a path does not take. No request of the API needs a preflight (the
   question a browser asks before a request from another site): `GET`,
   `HEAD` and `POST` of a form or of `text/plain` are sent without one.
+- **`DELETE /xpub/:xpub` is gone.** It took an xpub out of the cache by hand,
+  which the cache no longer needs: it keeps its entries up to date and drops
+  the least used when full. The path now answers 405 to `DELETE`; the metric
+  `xpub_delete` is gone.
 - **A POST form has a largest size** (1,284,096 bytes at the default
   caps): a longer body is answered 413 after reading no more than that.
 - **Documented:** on Bitcoin Cash

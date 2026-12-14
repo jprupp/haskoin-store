@@ -18,7 +18,7 @@
     # warpy, warpy-server, testbed and secp256k1-haskell.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/4706c15510a31ee5acce3c36490d1ba05e540889";
+      url = "github:jprupp/haskoin-core/a59c244d756b1030838d1dce007744b126381a9a";
       flake = false;
     };
     warpy = {
@@ -26,7 +26,7 @@
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/3b8b3985592a6237a956bd2658b14bf327266425";
+      url = "github:jprupp/warpy-server/ee69c8fe046daecc19893d2b0f2980248484face";
       flake = false;
     };
     # testbed after 0.2.0 (Docker support) is not on Hackage yet: this

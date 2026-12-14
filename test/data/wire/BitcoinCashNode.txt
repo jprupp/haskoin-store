@@ -130,6 +130,8 @@ DELETE /transactions/raw?txids=*%*%*
   405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /transactions?txids=*%*%*
   405 Allow: POST, GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD","allow":["POST","GET","HEAD"]}
+DELETE /xpub/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /xpub/*/balances
   405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /xpub/*/transactions/full?limit=2&offset=1
@@ -3407,7 +3409,7 @@ OPTIONS /transactions/raw?txids=*%*%*
 OPTIONS /transactions?txids=*%*%*
   405 Allow: POST, GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD","allow":["POST","GET","HEAD"]}
 OPTIONS /xpub/*
-  405 Allow: GET, HEAD, DELETE Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, DELETE","allow":["GET","HEAD","DELETE"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 OPTIONS /xpub/*/balances
   405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 OPTIONS /xpub/*/transactions/full?limit=2&offset=1
@@ -3539,7 +3541,7 @@ POST /transactions?foo=1 with a body
 POST /transactions?txids=*%*%*
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: txids"}
 POST /xpub/*
-  405 Allow: GET, HEAD, DELETE Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, DELETE","allow":["GET","HEAD","DELETE"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /xpub/*/balances
   405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /xpub/*/transactions/full?limit=2&offset=1
@@ -3681,7 +3683,7 @@ PUT /transactions/raw?txids=*%*%*
 PUT /transactions?txids=*%*%*
   405 Allow: POST, GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD","allow":["POST","GET","HEAD"]}
 PUT /xpub/*
-  405 Allow: GET, HEAD, DELETE Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, DELETE","allow":["GET","HEAD","DELETE"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /xpub/*/balances
   405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /xpub/*/transactions/full?limit=2&offset=1

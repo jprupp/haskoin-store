@@ -46,7 +46,7 @@ import Data.Text (Text)
 import Data.Typeable (Typeable)
 import Haskoin (BlockHash, blockHashToHex)
 import Haskoin.Store.Common (StoreRead (..))
-import Haskoin.Store.Data (BlockData, XPubSpec)
+import Haskoin.Store.Data (BlockData)
 
 -- | The state that one request answers from, and the ways it has to do
 -- what it does once.
@@ -58,9 +58,6 @@ data Pinned = Pinned
     -- pool at the version of its pin on top, and the balances of its
     -- extended public keys read once ('Haskoin.Store.Fleet.Member.fleetQuery')
     query :: !StoreRead,
-    -- | take an extended public key out of the cache of them, if it is
-    -- there: whether it was
-    forget :: !(XPubSpec -> IO Bool),
     -- | the double-spend proofs of the pool
     proofs :: !ProofReads,
     -- | the effect of a write, done once in the request however many times
@@ -102,7 +99,7 @@ requestBlock p =
 -- (@sharedW@ of "Haskoin.Store.Web"). That is right for a read, which
 -- reads the same state again, and wrong for a write, whose effect is not
 -- in any state: a transaction given to the node twice. So a route that
--- writes (@POST \/transactions@, @DELETE \/xpub@) does its effect through
+-- writes (@POST \/transactions@) does its effect through
 -- the t'Once' of its request, which the web server makes before the
 -- first answer and keeps for the others ('once'). The second answer of a
 -- request has the result of the first effect, and does nothing.

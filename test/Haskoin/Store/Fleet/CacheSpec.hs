@@ -363,10 +363,6 @@ advanceTest bed = do
   advanced <- cachedNow bed x
   advanced `shouldSatisfy` isJust
   cachedAt bed x old >>= (`shouldSatisfy` isJust)
-  forgetXPub bed.a x `shouldReturn` True
-  cachedAt bed x old `shouldReturn` Nothing
-  sameAsChain bed bed.b x
-  cachedNow bed x `shouldReturn` advanced
 
 -- | The heads of the addresses of a key ("Haskoin.Store.XPub.Heads") are in
 -- the cache beside its layer, and only a request for a page puts them
@@ -374,7 +370,7 @@ advanceTest bed = do
 -- are written once for a block, fit the layer, are what the index gives
 -- (for the newest block, whether made by a read or from the heads of the
 -- block before), and go with the layer of their block when the cache keeps
--- no more of them, or when the key is dropped.
+-- no more of them.
 headsTest :: Bed -> IO ()
 headsTest bed = do
   let x = xpub 81
@@ -403,8 +399,6 @@ headsTest bed = do
     layer <- cachedAt bed x third >>= maybe (fail "No layer") (either fail return . decodeLayer)
     readHeads (Q.getTxHeads bed.db headSize) layer
   (headsAt bed x third >>= maybe (fail "No heads") (either fail return . decodeHeads)) `shouldReturn` indexed
-  forgetXPub bed.a x `shouldReturn` True
-  forM_ [second, third] $ \t -> headsAt bed x t `shouldReturn` Nothing
   where
     fits x t = do
       layer <- cachedAt bed x t >>= maybe (fail "No layer") (either fail return . decodeLayer)

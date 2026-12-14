@@ -62,15 +62,15 @@ packages:
     commit: f3593f2828694b81274980274b362e86ddd91a28
     git: https://github.com/jprupp/testbed.git
 - completed:
-    commit: 4706c15510a31ee5acce3c36490d1ba05e540889
+    commit: a59c244d756b1030838d1dce007744b126381a9a
     git: https://github.com/jprupp/haskoin-core.git
     name: haskoin-core
     pantry-tree:
-      sha256: 9f49ba8038ed94244930642d295a9fb258698bb24453f5d1fd23017cc1f0170d
+      sha256: 3c1645a64b908a5f824b0ea76e1677af2944c78e2b18aec52ceca8e5316da271
       size: 18046
     version: 4.0.0
   original:
-    commit: 4706c15510a31ee5acce3c36490d1ba05e540889
+    commit: a59c244d756b1030838d1dce007744b126381a9a
     git: https://github.com/jprupp/haskoin-core.git
 - completed:
     commit: ecf9999aa5687b0750b343c04104128814e901d2
@@ -84,15 +84,15 @@ packages:
     commit: ecf9999aa5687b0750b343c04104128814e901d2
     git: https://github.com/jprupp/warpy.git
 - completed:
-    commit: 3b8b3985592a6237a956bd2658b14bf327266425
+    commit: ee69c8fe046daecc19893d2b0f2980248484face
     git: https://github.com/jprupp/warpy-server.git
     name: warpy-server
     pantry-tree:
-      sha256: 2b91efe1540de3dffb3ad69f8f05c6dc9fe25d9f1a14b47aee35a28e2625b5ed
+      sha256: 6709e74d011b9384debbf939707bfaa7a0c8a7cf4409416a44d587cc7237bac6
       size: 2308
     version: 0.1.0
   original:
-    commit: 3b8b3985592a6237a956bd2658b14bf327266425
+    commit: ee69c8fe046daecc19893d2b0f2980248484face
     git: https://github.com/jprupp/warpy-server.git
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550
