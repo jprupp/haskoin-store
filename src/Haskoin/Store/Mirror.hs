@@ -103,7 +103,9 @@ module Haskoin.Store.Mirror
     isSynced,
     isQuiet,
     isIdle,
-    held,
+    remembered,
+    counts,
+    refusedIds,
 
     -- * For the model checker
     outstanding,
@@ -379,8 +381,8 @@ data Owed = Owed
     -- t'Listing'), or the store could not read its own side of a reading
     -- while its tip moved ('Unread'). What the machine could not apply,
     -- it reads again at the next move, once however many. An id that the
-    -- pool refused and that is still refused at the move owes that
-    -- reading too ('owesAtMove')
+    -- pool refused and has not taken in by the move owes that reading
+    -- too ('owesAtMove')
     atMove :: !Bool,
     -- | a sweep as soon as no reading is out: a forward move of the
     -- store's tip on Bitcoin Cash Node, which says nothing of what leaves
@@ -482,6 +484,14 @@ data Mirror i = Mirror
     -- wanted again when the pool takes another transaction or the store's
     -- tip moves, either of which can make room for them
     refused :: !(Ids i),
+    -- | the ids that the pool refused since the last reading and has not
+    -- taken in since: those of 'refused', those wanted again, and those
+    -- that left the node meanwhile. Each owes a reading at the next move
+    -- ('owesAtMove'): the pool may have lost what it spends, which only a
+    -- reading finds. Only the pool taking the id in (or a block of the
+    -- store's view holding it) pays its part; the id leaving the node
+    -- does not, since what it spends may still be in the node
+    untaken :: !(Set i),
     -- | the ids whose offer a block of the store's view held ('InBlock')
     -- since the store's tip last moved: a reading does not fetch them
     -- again until it moves, since the answer would be the same. Only a
@@ -514,6 +524,7 @@ start c =
       out = Nothing,
       want = noIds,
       refused = noIds,
+      untaken = Set.empty,
       inBlock = Set.empty,
       asked = Nothing,
       named = Set.empty,
@@ -570,6 +581,7 @@ forget up m =
       out = Nothing,
       want = noIds,
       refused = noIds,
+      untaken = Set.empty,
       inBlock = Set.empty,
       asked = Nothing,
       named = Set.empty,
@@ -584,7 +596,7 @@ react input m = case input of
   Unlinked -> (forget False m, [])
   -- A put that the pool did not take is tried again when it takes
   -- another, and at the next move, which is enough when the store was a
-  -- block behind; one still refused at the move owes a reading, for a
+  -- block behind; one not taken in by the move owes a reading, for a
   -- pool that lost what the put spends, which no move gives back.
   Offered i verdict -> offered i verdict m
   _
@@ -625,16 +637,26 @@ react input m = case input of
 -- block of the store's view holds, is taken in: it is out of 'named'. A
 -- refused id is not: it stays named, if the last reading named it, until
 -- the pool takes it when it is tried again, or the next reading. A
--- refusal keeps the mirror dirty for as long as the id stays refused,
--- and owes a reading at the next move if it still is then
--- ('owesAtMove').
+-- refusal keeps the mirror dirty until the pool takes the id in, or the
+-- next reading, and owes a reading at the next move if neither came
+-- ('owesAtMove'), even if the id left the node meanwhile: the pool may
+-- have lost what it spends, which the node still has.
 offered :: (Ord i) => i -> Verdict -> Mirror i -> (Mirror i, [Output i t])
 offered i verdict m = case verdict of
-  Taken -> (retry m {named = Set.delete i m.named}, [])
+  -- an id refused before and wanted again is taken in now: it is not
+  -- wanted again with the others
+  Taken -> (retry (takenIn m), [])
   -- nothing entered the pool, so nothing refused fits better now; the
   -- id is not fetched again until the store's tip moves
-  InBlock -> (m {inBlock = Set.insert i m.inBlock, named = Set.delete i m.named}, [])
-  NotTaken -> (m {refused = addId i m.refused}, [])
+  InBlock -> ((takenIn m) {inBlock = Set.insert i m.inBlock}, [])
+  NotTaken -> (m {refused = addId i m.refused, untaken = Set.insert i m.untaken}, [])
+  where
+    takenIn x =
+      x
+        { named = Set.delete i x.named,
+          refused = dropId i x.refused,
+          untaken = Set.delete i x.untaken
+        }
 
 -- | A message of the node.
 hear :: (Ord i) => Continuity -> Heard i -> Mirror i -> (Mirror i, [Output i t])
@@ -844,6 +866,7 @@ listed rd l m =
           { out = Nothing,
             want = want2,
             refused = noIds,
+            untaken = Set.empty,
             asked = asked1,
             -- every id that the store lacks is now wanted or asked for
             named = lacksSet,
@@ -945,9 +968,11 @@ owed :: Mirror i -> Owed
 owed m = m.owed
 
 -- | Whether the next move of the store's tip owes a reading: one is owed
--- for it (@atMove@), or the pool refused an id that is still refused.
+-- for it (@atMove@), or the pool refused an id that it has not taken in
+-- since (@untaken@), whether that id is still refused, wanted again, or
+-- gone from the node.
 owesAtMove :: Mirror i -> Bool
-owesAtMove m = m.owed.atMove || idCount m.refused > 0
+owesAtMove m = m.owed.atMove || not (Set.null m.untaken)
 
 -- | Whether a whole reading is out: a sweep is not.
 wholeOut :: Mirror i -> Bool
@@ -1031,12 +1056,13 @@ isIdle m =
     && idCount m.want == 0
 
 -- | How many ids the machine holds, in all its lists: the ids to fetch,
--- refused, in a block of the store's view, named by the last reading, in
+-- refused, refused and not taken in since, in a block of the store's view, named by the last reading, in
 -- the fetch out, and the changes heard during the reading out.
-held :: Mirror i -> Int
-held m =
+remembered :: Mirror i -> Int
+remembered m =
   idCount m.want
     + idCount m.refused
+    + Set.size m.untaken
     + Set.size m.inBlock
     + Set.size m.named
     + inFetch
@@ -1048,6 +1074,22 @@ held m =
     inReading = case m.out of
       Just rd -> length rd.heard
       Nothing -> 0
+
+-- | The ids that the pool refused since the last reading, in order.
+refusedIds :: Mirror i -> [i]
+refusedIds m = idList m.refused
+
+-- | What @\/health@ says of the mempool, as @(known, held)@. @known@ is
+-- the distinct ids on their way to the pool: to fetch, in the fetch out,
+-- or refused for now; the lists overlap, and each id counts once. @held@
+-- is the refused ids that are not wanted again: the pool would not take
+-- them yet. So @held <= known@.
+counts :: (Ord i) => Mirror i -> (Int, Int)
+counts m = (Set.size onTheWay, Set.size (Set.difference refusedNow wantedAgain))
+  where
+    refusedNow = Set.fromList (idList m.refused)
+    wantedAgain = Set.fromList (idList m.want <> maybe [] (idList . (.ids)) m.asked)
+    onTheWay = Set.union refusedNow wantedAgain
 
 -- | The requests that the machine waits for.
 outstanding :: Mirror i -> [Req]

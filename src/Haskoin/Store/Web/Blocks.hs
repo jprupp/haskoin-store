@@ -141,7 +141,7 @@ handleBlockHeight ::
   IO [BlockData]
 handleBlockHeight st p (GetBlockHeight h (NoTx notx)) =
   withMetrics st (.block) $
-    p.query.getBlocksAtHeight (fromIntegral h)
+    blocksAtHeight p.query h.get
       >>= (\hs -> getBlocks p hs notx)
 
 -- | Handler for @GET \/block\/heights?heights=…@: the blocks at several heights.
@@ -153,7 +153,7 @@ handleBlockHeights ::
 handleBlockHeights st p (GetBlockHeights (HeightsParam heights) (NoTx notx)) =
   withMetrics st (.block) $ do
     checkNamed st "heights" (length heights)
-    mapM (p.query.getBlocksAtHeight . fromIntegral) heights
+    mapM (blocksAtHeight p.query) heights
       >>= (\hs -> getBlocks p hs notx) . concat
 
 -- | Handler for @GET \/block\/height\/:height\/raw@: the blocks at a height, serialized,
@@ -161,7 +161,7 @@ handleBlockHeights st p (GetBlockHeights (HeightsParam heights) (NoTx notx)) =
 -- hexadecimal as it was read, never decoded ('serialEncoded').
 handleBlockHeightRaw :: WebState -> Pinned -> GetBlockHeightRaw -> IO (Stream Block)
 handleBlockHeightRaw _ p (GetBlockHeightRaw h) = do
-  blocks <- mapM found =<< p.query.getBlocksAtHeight (fromIntegral h)
+  blocks <- mapM found =<< blocksAtHeight p.query h.get
   return (streamEncoded [pure . serialEncoded "block" <$> whole b | b <- blocks])
   where
     whole b = B.concat . concat <$> (sequence =<< rawBlock p.query b)

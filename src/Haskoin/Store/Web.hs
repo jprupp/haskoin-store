@@ -105,6 +105,8 @@ module Haskoin.Store.Web
     ProofReads (..),
     Except (..),
     WebLimits (..),
+    BlockLimit (..),
+    readBlockLimit,
     Cost (..),
     AfterMove (..),
     afterMove,
@@ -583,8 +585,9 @@ withWebApplication config serve = do
           W.application
             (W.defaultSettings (Api.storeInfo {OpenApi.version = T.pack config.version}) webErrors)
               { W.around = aroundWeb,
-                -- the router of the store read forms whole, of any length
-                W.maxFormBytes = maxBound,
+                -- a form is read whole, up to what its lists may hold; a longer
+                -- body is refused 413 as it is read ('maxFormBytes')
+                W.maxFormBytes = maxFormBytes config.limits,
                 -- and read a body as a form when its type said so, in any
                 -- method
                 W.readsForm = \_ ct -> ct == Just "application/x-www-form-urlencoded",
@@ -1034,11 +1037,14 @@ feedEvents config feeds = case own.fleet of
 -- years) is that far: the check wakes then, finds the age passing still,
 -- and waits again.
 ageDeadline :: BlocksHealth -> Maybe Int
-ageDeadline b
-  | b.age <= b.maxAge = Just (fromInteger (min (toInteger (maxBound :: Int)) us))
-  | otherwise = Nothing
+ageDeadline b = case b.maxAge of
+  -- no limit: the age never fails, so the check never wakes for it
+  Nothing -> Just maxBound
+  Just limit
+    | toInteger b.age <= toInteger limit -> Just (fromInteger (min (toInteger (maxBound :: Int)) (us limit)))
+    | otherwise -> Nothing
   where
-    us = (toInteger b.maxAge - toInteger b.age + 1) * 1000000
+    us limit = (toInteger limit - toInteger b.age + 1) * 1000000
 
 -- | Middleware that logs every request with its response status. Only an
 -- error of the server is logged as one: a request that the server could

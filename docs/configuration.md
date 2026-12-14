@@ -142,7 +142,7 @@ These two options set the limits of its checks:
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--block-timeout` | `BLOCK_TIMEOUT` | none: the limit of the chain, 14400 (4 hours) on Bitcoin, 28800 (8 hours) on Bitcoin Cash, 5400 (90 minutes) on Bitcoin Cash after its switch to one-minute blocks | Most seconds since the node's best block was made, or since the store heard of it if that is earlier, whatever the chain; given, it replaces the limit of the chain ([The age of the best block](monitoring.md#the-age-of-the-best-block)) |
+| `--block-timeout` | `BLOCK_TIMEOUT` | none: the limit of the chain, 14400 (4 hours) on Bitcoin, 28800 (8 hours) on Bitcoin Cash, 5400 (90 minutes) on Bitcoin Cash after its switch to one-minute blocks; no limit on regtest | Most seconds since the node's best block was made, or since the store heard of it if that is earlier, whatever the chain; given, it replaces the limit of the chain, and `-1` means no limit on any network (any other negative number is refused) ([The age of the best block](monitoring.md#the-age-of-the-best-block)) |
 | `--tx-timeout` | `TX_TIMEOUT` | `1800` | Most seconds since the newest transaction or the best block, past which the check `mempool` is degraded |
 
 ## Metrics and logging

@@ -65,6 +65,11 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   an answer about some of the items named would be wrong without saying
   so. The refusal says which list and the cap:
   `{"error":"user-error","message":"addresses exceeded: 5001 > 5000"}`.
+- **On Bitcoin Cash, a transaction that the node dropped without a word can
+  stay in answers until the store's next block.** Bitcoin Cash Node says
+  nothing when it lets a transaction expire (after 336 hours) or evicts one
+  (mempool full); the store finds out when it takes its next block. Bitcoin
+  Core says it, and the store follows at once.
 - Parameters are checked: a parameter that an endpoint does not accept, or
   a value it cannot read, gives 400 with a message that names it, instead of
   being ignored. The Blockchain.info endpoints accept `format=json`, which
@@ -77,7 +82,9 @@ curl -N localhost:3000/events              # stream of new blocks and txs
 ## HTTP and HTTPS
 
 - **`HEAD` and `OPTIONS`** are answered, the second with what a browser
-  may send from another site.
+  may send from another site. `OPTIONS` is answered the same on every
+  path: the answer does not say that the path exists, and the request that
+  follows still gets its 404 or 405.
 - **Answers are compressed** with zstd for a client that accepts it
   (`curl --compressed` does, and Chrome and Firefox over HTTPS), else with
   gzip for one that accepts that, by warpy-server's `Warpy.Compression`.
@@ -106,6 +113,11 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   as a form (`application/x-www-form-urlencoded`), so that it does not
   have to fit in a URL. `/transactions` does not: `POST` there publishes
   a transaction.
+- **A form has a largest size**: two lists of the most items (5,000) at
+  128 bytes an item and 4,096 bytes spare, 1,284,096 bytes. A longer body
+  is answered 413 `request-too-large` after reading no more than that.
+- **A height above 4,294,967,295 names no block** and is answered like
+  any height above the tip.
 - **A transaction to publish has a largest size**: the body of
   `POST /transactions` may be as long as the longest transaction of the
   network in hexadecimal, 8 MB with SegWit and 2 MB on Bitcoin Cash. More

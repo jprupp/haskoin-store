@@ -67,12 +67,24 @@ own rules could only disagree with its node:
 3. **Give it to the node** (`sendNode`): `sendrawtransaction` over the
    RPC, with the node's limit on a fee left at its default, as it guards
    a client from a mistake. The node runs every script and holds the
-   transaction to its own rules. A refusal that says that the node has
-   the transaction already in its mempool counts as taken; one that says
-   that it has it in its chain ("Transaction outputs already in utxo
-   set" of Bitcoin Core, "Transaction already in block chain" of Bitcoin
-   Cash Node) counts as confirmed (`InChain`), and is answered as in step
-   2: the block is one that the fleet tip has not reached yet. The node
+   transaction to its own rules. What it said is read by the code of its
+   error (`nodeSaid`), the same in both nodes, and never by searching its
+   words:
+   - -27: the node has it in its chain: counts as confirmed (`InChain`),
+     and is answered as in step 2: the block is one that the fleet tip
+     has not reached yet.
+   - -26: the node's rules refused it, and the first word of the message
+     says why. `txn-already-in-mempool` counts as taken; `txn-already-known`
+     counts as confirmed (`InChain`); any other is a refusal (400).
+   - -25 (as inputs missing or spent, or a fee above the node's limit) and
+     -22: a refusal (400).
+   - Any other code is not about the transaction: -100 of a Bitcoin Cash
+     Node past its expiry date, -9 of a node that cannot relay, -32603 of
+     an error inside the node. The node refused nothing, so the answer is
+     500, and the log has a warning. After -9 the node may hold the
+     transaction but has not sent it to the network.
+
+   The node
    is asked once in a request: a request whose read found the fleet tip
    moved is answered again from the start (a read is), and its second
    answer has what the node said the first time (`Once` of

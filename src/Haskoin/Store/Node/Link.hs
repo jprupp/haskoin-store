@@ -178,6 +178,7 @@ import Haskoin.Store.Exception (finally, tryAny)
 import Haskoin.Store.Follow (Seen (..))
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Node.Rpc (RpcFailure (..), describeCallFailure)
+import Haskoin.Store.NodeHealth (nodeSynced)
 import Numeric (readHex)
 import System.Timeout (timeout)
 
@@ -289,7 +290,7 @@ unexpected name v = throwIO (RpcFailure ("Unexpected answer to " <> name <> ": "
 chainInfo :: NodeLink -> IO ChainInfo
 chainInfo link = do
   info <- result link "getblockchaininfo" getBlockchainInfo
-  atomically (writeTVar link.synced (not info.initialBlockDownload))
+  atomically (writeTVar link.synced (nodeSynced link.config.net info.initialBlockDownload))
   return info
 
 -- | Whether an error is the node's word that it has no such block or

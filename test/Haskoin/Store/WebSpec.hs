@@ -8,9 +8,10 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (ErrorCall (..), finally, throwIO, try)
+import Control.Exception (ErrorCall (..), bracket, finally, throwIO, try)
 import Control.Monad (forM_, forever, void, when)
 import Data.Aeson (Value (..), toJSON)
+import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
@@ -27,7 +28,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Haskoin
   ( Address (..),
     BlockHeader (..),
@@ -59,10 +60,14 @@ import Haskoin.Store.Data
     CheckStatus (..),
     DatabaseHealth (..),
     DatabaseWrites (..),
+    Detail (..),
+    Except (BehindFleet),
     FleetHealth (..),
     Health (..),
     MempoolHealth (..),
     NodeHealth (..),
+    PreparationHealth (..),
+    PreparePhase (..),
     PriceHealth (..),
     PriceService (..),
     ServiceHealth (..),
@@ -85,10 +90,14 @@ import Haskoin.Store.Web
     untilBodyEnds,
   )
 import Haskoin.Store.Web.Health (HealthReport (..), reportHealth, switchedAt)
-import Haskoin.Store.Web.State (WebLimits (..), blockTimeoutAt, blockTimeoutBy, priceAges, priceOutcome)
+import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
+import Haskoin.Store.Web.State (BlockLimit (..), WebLimits (..), blockTimeoutAt, blockTimeoutBy, maxFormBytes, priceAges, priceOutcome, readBlockLimit)
 import Haskoin.Store.WebCommon (PostTx (..))
-import Network.HTTP.Types (status200, status404, status500, status503)
+import Network.HTTP.Client (Manager, defaultManagerSettings, httpLbs, newManager, parseRequest, responseBody, responseStatus)
+import Network.HTTP.Types (renderSimpleQuery, status200, status404, status500, status503, statusCode)
+import Network.Socket (Family (..), SockAddr (..), Socket, SocketType (..), bind, close, defaultProtocol, getSocketName, listen, socket, tupleToHostAddress)
 import Network.Wai (Request (..), Response, defaultRequest, responseLBS, responseStream, responseToStream)
+import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
 import Network.Wai.Internal (ResponseReceived (..))
 import System.Log.FastLogger (fromLogStr)
 import Test.Hspec
@@ -174,8 +183,8 @@ well =
 
 -- | The blocks of a store at height 100 of its node, 100 too, with the age
 -- of the best header and its maximum.
-blocksAged :: Int64 -> Int64 -> BlocksHealth
-blocksAged age maxAge = BlocksHealth {headers = Just 100, blocks = 100, maxLag = 3, age, maxAge}
+blocksAged :: Int64 -> Word64 -> BlocksHealth
+blocksAged age maxAge = BlocksHealth {headers = Just 100, blocks = 100, maxLag = 3, age, maxAge = Just maxAge}
 
 -- | The limit of the age of the best block, in seconds, that each network
 -- and interval must have: 4 hours for Bitcoin, 8 for Bitcoin Cash, and 90
@@ -316,6 +325,21 @@ bareBooleans = go Nothing . zip [1 ..] . T.lines . decodeUtf8
 
 spec :: Spec
 spec = do
+  describe "the bound of a form" $ do
+    it "is two lists of the most items at 128 bytes, and 4096 spare: 1,284,096 at the default" $ do
+      maxFormBytes def `shouldBe` 1284096
+      maxFormBytes def {maxFullItemCount = 3} `shouldBe` 4864
+    it "holds the largest form of the cap: 5,000 extended keys in active lists and 5,000 in onlyShow" $ do
+      -- each key named again (activeBech32=...&), as Blockchain.info
+      -- clients send them; an extended public key is 111 characters (BIP
+      -- 32, test vector 1)
+      let xpub = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8"
+          limits = def :: WebLimits
+          n = fromIntegral limits.maxFullItemCount
+          form = renderSimpleQuery False (replicate n ("activeBech32", xpub) <> replicate n ("onlyShow", xpub))
+      n `shouldBe` 5000
+      C.length xpub `shouldBe` 111
+      C.length form `shouldSatisfy` (<= maxFormBytes limits)
   describe "the limit of the age of the best block" $ do
     -- the check @blocks@ fails when the best block is older than the limit,
     -- and the limit follows the chain: 'blockTimeoutAt' on a network, by
@@ -326,21 +350,38 @@ spec = do
         limitIn limits (net, sw) = blockTimeoutAt limits net sw 100
     forM_ cases $ \(net, sw) ->
       it ("is " <> show (limitOf net (isJust sw) `div` 60) <> " minutes on " <> net.name <> ", " <> how sw) $
-        limitIn def (net, sw) `shouldBe` fromIntegral (limitOf net (isJust sw))
+        limitIn def (net, sw) `shouldBe` Just (fromIntegral (limitOf net (isJust sw)))
     it "is the operator's, as it is, whatever the chain, when one is given" $
       forM_ cases $ \c ->
-        forM_ [0, 7, maxBound] $ \given -> limitIn def {blockTimeout = Just given} c `shouldBe` given
+        forM_ [0, 7, maxBound] $ \given -> limitIn def {blockTimeout = LimitSeconds given} c `shouldBe` Just given
     it "scales with the interval on Bitcoin, which has no blocks of one minute" $
       map (blockTimeoutBy Bitcoin) [600, 60] `shouldBe` [4 * 3600, 24 * 60]
     it "is of the block that is waited for: one minute from the block after the switching one" $ do
       -- switched at height 50: the block after block 50 is the first of one minute
-      blockTimeoutAt def bch (Just 50) 50 `shouldBe` 90 * 60
-      blockTimeoutAt def bch (Just 50) 49 `shouldBe` 8 * 3600
+      blockTimeoutAt def bch (Just 50) 50 `shouldBe` Just (90 * 60)
+      blockTimeoutAt def bch (Just 50) 49 `shouldBe` Just (8 * 3600)
+    it "is none on regtest unless the operator gives a limit" $
+      forM_ [btcRegTest, bchRegTest] $ \net -> do
+        blockTimeoutAt def net Nothing 100 `shouldBe` Nothing
+        blockTimeoutAt def {blockTimeout = LimitSeconds 600} net Nothing 100 `shouldBe` Just 600
+        blockTimeoutAt def {blockTimeout = NoLimit} net Nothing 100 `shouldBe` Nothing
+    it "is none, on any network, for -1 (NoLimit), and the chain's when not given" $
+      forM_ cases $ \(net, sw) -> do
+        blockTimeoutAt def {blockTimeout = NoLimit} net sw 100 `shouldBe` Nothing
+        blockTimeoutAt def {blockTimeout = ChainLimit} net sw 100 `shouldBe` limitIn def (net, sw)
+    it "is read from the option and the variable by one function: seconds, or -1, nothing else" $ do
+      readBlockLimit "600" `shouldBe` Right (LimitSeconds 600)
+      readBlockLimit "0" `shouldBe` Right (LimitSeconds 0)
+      readBlockLimit "-1" `shouldBe` Right NoLimit
+      readBlockLimit "-2" `shouldSatisfy` isLeft
+      readBlockLimit "-18446744073709551615" `shouldSatisfy` isLeft
+      readBlockLimit "18446744073709551616" `shouldSatisfy` isLeft
+      readBlockLimit "soon" `shouldSatisfy` isLeft
     it "fails the check past it, and not at it or before" $
       forM_ cases $ \c -> do
-        let limit = fromIntegral (limitIn def c)
-            passes age = (blocksCheck (blocksAged age limit)).status == Passing
-            failing age = fmap (.ok) (checkOf "blocks" (withBlocks (blocksAged age limit)))
+        let limit = maybe 0 fromIntegral (limitIn def c)
+            passes age = (blocksCheck (blocksAged age (fromIntegral limit))).status == Passing
+            failing age = fmap (.ok) (checkOf "blocks" (withBlocks (blocksAged age (fromIntegral limit))))
         map passes [0, limit - 1, limit, limit + 1] `shouldBe` [True, True, True, False]
         map failing [limit, limit + 1] `shouldBe` [Just True, Just False]
   describe "where the chain switched, for that limit" $ do
@@ -404,7 +445,7 @@ spec = do
     let seconds = choose (0, 100 * 365 * 86400 :: Int64)
     prop "is when an age that passes will be over its maximum" $
       forAll ((,) <$> seconds <*> seconds) $ \(age, extra) -> do
-        let later s = blocksAged (age + s) (age + extra)
+        let later s = blocksAged (age + s) (fromIntegral (age + extra))
             passes b = (blocksCheck b).status == Passing
         case ageDeadline (later 0) of
           Just us -> do
@@ -413,9 +454,12 @@ spec = do
             passes (later (fromIntegral (us `div` 1000000) - 1)) `shouldBe` True
           Nothing -> expectationFailure "no deadline for an age that passes"
     prop "is none for an age that fails already" $ forAll ((,) <$> seconds <*> seconds) $ \(most, over) ->
-      ageDeadline (blocksAged (most + over + 1) most) `shouldBe` Nothing
+      ageDeadline (blocksAged (most + over + 1) (fromIntegral most)) `shouldBe` Nothing
     it "is as far as it can be for a maximum beyond what a wait can hold" $
       ageDeadline (blocksAged 0 maxBound) `shouldBe` Just maxBound
+    it "is as far as it can be with no limit" $
+      ageDeadline BlocksHealth {headers = Just 100, blocks = 100, maxLag = 3, age = 1000, maxAge = Nothing}
+        `shouldBe` Just maxBound
   -- the library http2 runs a streamed body in a thread of its own, and
   -- returns from respond once the stream is closed, body or no body: here
   -- a respond that does the same, and returns at once
@@ -588,7 +632,7 @@ spec = do
     it "says what fails of a health check, in the order of the checks" $ do
       ailments (reportHealth well) `shouldBe` ""
       let HealthReport {blocks = _, node = _, ..} = well
-          late = BlocksHealth {headers = Just 105, blocks = 100, maxLag = 3, age = 60, maxAge = 14400}
+          late = BlocksHealth {headers = Just 105, blocks = 100, maxLag = 3, age = 60, maxAge = Just 14400}
           behind = reportHealth HealthReport {blocks = late, node = up, ..}
           stopped = reportHealth HealthReport {blocks = late, node = stoppedBy "its files moved.", ..}
           lateText = (blocksCheck late).text
@@ -603,7 +647,7 @@ spec = do
       ailments (withNode (nodeOf False False True Nothing))
         `shouldSatisfy` T.isPrefixOf "The node does not answer its RPC"
       ailments (withNode downloading) `shouldSatisfy` T.isPrefixOf "The node is in its initial block download"
-      let unheard = reportHealth HealthReport {blocks = late {headers = Nothing}, node = up, ..}
+      let unheard = reportHealth HealthReport {blocks = BlocksHealth {headers = Nothing, blocks = 100, maxLag = 3, age = 60, maxAge = Just 14400}, node = up, ..}
       ailments unheard `shouldSatisfy` T.isPrefixOf "The best block of the node is not known yet"
       -- the first check of the store's chain, before it asks for the node's
       -- best block: the check says so
@@ -715,6 +759,49 @@ spec = do
         h.ok `shouldBe` True
         fmap (.status) (checkOf "prices" h) `shouldBe` Just Degraded
   -- the body of POST /transactions, as the endpoint of haskoin-core reads it
+  describe "the web server of a store that is not ready" $
+    it "answers /health 503 with what it does, asking the store first, other paths behind-fleet, and leaves its socket" $
+      bracket loopback close $ \sock -> do
+        port <- portOf sock
+        asked <- newIORef (0 :: Int)
+        state <-
+          newTVarIO
+            PreparationHealth
+              { phase = PrepareWaitingForIndex,
+                rpc = True,
+                synced = True,
+                headers = Just 10,
+                blocks = Just 10,
+                index = Just 4,
+                step = Nothing,
+                problem = Nothing,
+                rebuild = Nothing
+              }
+        manager <- newManager defaultManagerSettings
+        let web = PreparingWeb {net = btcRegTest, version = "test", tls = Nothing, refresh = modifyIORef' asked (+ 1)}
+            get = get' manager port
+        withAsync (servePreparing web sock state) $ \_ -> do
+          (code, body) <- get "/health"
+          readIORef asked `shouldReturn` 1
+          code `shouldBe` 503
+          health :: Health <- either fail return (A.eitherDecode body)
+          health.ok `shouldBe` False
+          [(d.phase, d.index) | Check {detail = PreparationDetail d} <- health.checks]
+            `shouldBe` [(PrepareWaitingForIndex, Just 4)]
+          -- what the store says next is what the next answer says
+          atomically (modifyTVar' state (\p -> p {phase = PrepareBootstrap, step = Just "blocks"}))
+          (_, body2) <- get "/health"
+          readIORef asked `shouldReturn` 2
+          health2 :: Health <- either fail return (A.eitherDecode body2)
+          [(d.phase, d.step) | Check {detail = PreparationDetail d} <- health2.checks]
+            `shouldBe` [(PrepareBootstrap, Just "blocks")]
+          (code', body') <- get "/block/best"
+          (code', A.decode body') `shouldBe` (503, Just (A.toJSON BehindFleet))
+          readIORef asked `shouldReturn` 2
+        -- the socket listens still, for the store's web server
+        let ok _ respond = respond (responseLBS status200 [] "ok")
+        withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
+          get "/" `shouldReturn` (200, "ok")
   describe "the body of a transaction posted" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,
@@ -745,3 +832,24 @@ spec = do
 -- | Run the body of an answer, as the sender of http2 does.
 bodyOf :: Response -> (Builder -> IO ()) -> IO () -> IO ()
 bodyOf res write flush = let (_, _, withBody) = responseToStream res in withBody (\b -> b write flush)
+
+-- | A socket that listens on a port of the loopback that the system picks.
+loopback :: IO Socket
+loopback = do
+  s <- socket AF_INET Stream defaultProtocol
+  bind s (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
+  listen s 8
+  return s
+
+portOf :: Socket -> IO Int
+portOf s =
+  getSocketName s >>= \case
+    SockAddrInet port _ -> return (fromIntegral port)
+    a -> fail ("not an IPv4 address: " <> show a)
+
+-- | A GET of a path on the loopback, with the status and the body.
+get' :: Manager -> Int -> String -> IO (Int, BL.ByteString)
+get' manager port path = do
+  req <- parseRequest ("http://127.0.0.1:" <> show port <> path)
+  r <- httpLbs req manager
+  return (statusCode (responseStatus r), responseBody r)

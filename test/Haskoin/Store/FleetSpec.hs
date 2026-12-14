@@ -77,7 +77,7 @@ turns = describe "turns of a member" $ do
   -- the turns keep the fleet from a restart, whatever lag the operator
   -- allows for traffic
   it "takes no turn more than the restart distance behind, whatever lag the health allows" $ do
-    let health behind = BlocksHealth {headers = Just 1000, blocks = 1000 - behind, maxLag = 100, age = 0, maxAge = 600}
+    let health behind = BlocksHealth {headers = Just 1000, blocks = 1000 - behind, maxLag = 100, age = 0, maxAge = Just 600}
         passes behind = (blocksCheck (health behind)).ok
         wellAt behind = memberWell (Just (toInteger behind)) (passes behind)
     (passes 60, wellAt 60) `shouldBe` (True, False)

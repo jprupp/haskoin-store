@@ -161,11 +161,15 @@ whole format):
 | --- | --- |
 | `rpc` | the node answered its last call of the RPC |
 | `zmq` | the subscription to its ZeroMQ messages is connected, and nothing else |
-| `synced` | the node says that it is out of its initial block download |
+| `synced` | the node says that it is out of its initial block download; always true on regtest, where the flag only says that the last block is more than a day old |
 | `following` | the follower has not stopped ([What stops the store](#what-stops-the-store)), and owes no check of the store's chain: none runs, and none is due |
 | `stop` | (a text, or `null`) why the follower stopped |
 | `checking` | (an object `{"done": N, "total": M}`, or `null`) how far the check of the store's chain has gone: the blocks looked at, of how many. A check that is due and has not begun is `{"done": 0, "total": M}`, M the blocks that the last check looked at |
 | `reorganising` | the store takes in a reorganisation of the node's chain |
+
+On regtest the node's own flag is not read: a private chain has no network to be behind, so `synced` is true,
+and a store with an empty database starts at once. The check `blocks` has no age limit there unless
+`--block-timeout` gives one (`-1` means no limit on any network).
 
 The check fails unless `rpc`, `zmq`, `synced` and `following` are all
 true; it is never degraded. `following` is true exactly when `stop` and

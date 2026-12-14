@@ -103,7 +103,8 @@ Three words used below:
   only when `--statsd-host` is given, under the fixed prefix
   `haskoin_store.<network>`. `--block-timeout`, when not given, follows the
   chain: 4 hours on Bitcoin, 8 on Bitcoin Cash, 90 minutes once Bitcoin Cash
-  has one-minute blocks ([docs/block-gaps.md](docs/block-gaps.md)).
+  has one-minute blocks ([docs/block-gaps.md](docs/block-gaps.md)), and no
+  limit on regtest; `-1` means no limit on any network.
 - **New:** `--node-blocks`, `--replace-old-database`, and, for a Bitcoin
   Cash regtest, `--upgrade2027-activation-time`.
 
@@ -114,6 +115,8 @@ Three words used below:
   `text` and `data`. Only a failing check makes the answer 503. `peers`,
   `warnings` and the `redis` check are gone. A client ignores the types and
   fields it does not know ([docs/monitoring.md](docs/monitoring.md)).
+- **`max-age` of the check `blocks` may be -1**, for no limit: a client
+  that compares `age <= max-age` reads -1 as no limit.
 - **`GET /peers` is gone**; `connected` in `info` of
   `/blockchain/multiaddr` is always 0.
 - **No more 410.** A transaction that left the mempool unconfirmed is 404,
@@ -242,6 +245,31 @@ names (README, "Using it from Haskell").
 
 ### Fixed
 
+- **`/health` of a regtest store.** The node check says `synced` and the
+  store starts on an empty database whatever the node's initial block
+  download flag says, which on regtest only means that the last block is a
+  day old. The check `blocks` has no age limit on regtest unless
+  `--block-timeout` gives one. `--block-timeout -1` (or `BLOCK_TIMEOUT=-1`)
+  means no limit on any network; any other negative number is refused at
+  start (it used to wrap to a huge limit). `max-age` says -1 for no limit:
+  a client that compares `age <= max-age` must read -1 as no limit.
+- **`/health`, mempool: `held` is never more than `known`.** `known` counts
+  each id on its way to the pool once, those the pool refused for now
+  included; `held` counts the refused ones that are not wanted again.
+- **The mempool: a parent that the pool lost is put back** when the child
+  that the pool refused for it leaves the node, or is taken in later: the
+  refusal still asks for a reading of the pool at the next block.
+- **A height past 4,294,967,295 names no block.** `/block/height/4294967296`
+  (and `/raw`, and `/block/heights`) answer as for a height above the tip,
+  not with block 0; `/transaction/:txid/after/4294967296` answers as for
+  4294967295.
+- **A POST form has a largest size** (1,284,096 bytes at the default
+  caps): a longer body is answered 413 after reading no more than that.
+- **Documented:** `OPTIONS` answers the same on every path; on Bitcoin Cash
+  a transaction dropped by the node without a word stays until the next
+  block; a transaction that returns to the pool keeps its first time if it
+  returns before the clean-up; the codes by which the answer to a
+  published transaction is chosen.
 - **No made-up zeros for a missing value.** The WebSocket and the stream of
   `/events` refuse a `filter` without `functions`, `tweak` and `flags`
   (`Parameter filter needs functions, tweak and flags`) instead of reading

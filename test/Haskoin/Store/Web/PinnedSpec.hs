@@ -56,6 +56,7 @@ allowed =
     "Haskoin.Store.Data",
     "Haskoin.Store.Exception",
     "Haskoin.Store.Log",
+    "Haskoin.Store.NodeHealth",
     "Haskoin.Store.WebCommon",
     "Haskoin.Store.Web.Admission"
   ]

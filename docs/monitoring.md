@@ -82,7 +82,7 @@ The options that set the limits:
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--block-timeout` | `BLOCK_TIMEOUT` | the limit of the chain | Most seconds since the node's best block was made, or since the store heard of it if that is earlier; given, it replaces the limit of the chain ([The age of the best block](#the-age-of-the-best-block)) |
+| `--block-timeout` | `BLOCK_TIMEOUT` | the limit of the chain; none on regtest | Most seconds since the node's best block was made, or since the store heard of it if that is earlier; given, it replaces the limit of the chain; `-1` means no limit on any network ([The age of the best block](#the-age-of-the-best-block)) |
 | `--tx-timeout` | `TX_TIMEOUT` | `1800` | Most seconds since the newest transaction or the best block, past which `mempool` is degraded |
 
 ### What each check holds in `data`
@@ -93,7 +93,7 @@ The options that set the limits:
 | --- | --- |
 | `rpc` | The node answers its JSON-RPC: its last call answered. Fails the check when false |
 | `zmq` | The store's subscription to the node's ZeroMQ messages is connected, and nothing else. Fails the check when false. A gap in the messages leaves it `true`: the store then reads the node's mempool again (`dirty` of `mempool` shows it) and asks for the node's best block again (`blocks` shows it until the blocks are in) |
-| `synced` | The node is out of its initial block download, as it last said. Fails the check when false |
+| `synced` | The node is out of its initial block download, as it last said; always true on regtest, where the flag only says that the last block is more than a day old. Fails the check when false |
 | `following` | The store follows the node's chain: its follower has not stopped, and it owes no check of the store's chain (at the start, or after the link lost its node). Fails the check when false |
 | `stop` | Why the follower stopped, in one sentence; `null` otherwise. The `text` and the log say it too |
 | `checking` | While the store checks its chain with the node's files, a step of every start and of every return of its node: `{"done": 500, "total": 2100}`, the blocks looked at, of how many (`done` is 0 while the check is due and has not begun); `null` otherwise. `following` is `true` exactly when `stop` and `checking` are both `null` |
@@ -106,7 +106,7 @@ from what it knew before: the answer of a request shows in the next one.
 started); `blocks`, the height of the best block of the database, or, while the store walks over a
 reorganisation, that of the block it walked from until its database is higher again; `lag`, how many blocks the
 store is behind (`null` with `headers`); `max-lag`, the most allowed (3); `age`, the seconds since the best
-header came; and `max-age`, the most allowed ([The age of the best block](#the-age-of-the-best-block)).
+header came; and `max-age`, the most allowed (-1: no limit; [The age of the best block](#the-age-of-the-best-block)).
 
 **`database`:** what RocksDB said at its last reading ([The database](#the-database)).
 
@@ -119,7 +119,7 @@ whole fleet ([mempool-mirror.md](mempool-mirror.md)):
 | `primed` | The pool has been synced at least once since the store started. A store whose pool started again is primed and not synced |
 | `restoring` | A reorganisation took transactions out of the pool that it has not had back yet: `true` from the move of the fleet tip that abandoned blocks until the pool holds everything that the first whole reading of the node's mempool after it named. Read from Redis, so every store says it from the moment of the move. A client that must not miss a transaction should wait while it is `true`. A pool emptied and filled again says `rebuilding` of `fleet` instead |
 | `dirty` | The keeper may have missed some transactions, and is about to read the node's mempool again |
-| `known`, `held` | How many transactions are on their way to the pool, and how many of them the keeper holds |
+| `known`, `held` | `known`: how many distinct transactions are on their way to the pool (to fetch, being fetched, or refused for now). `held`: how many of them the pool refused and are not wanted again yet, because a parent is missing or a conflict lasts until the next block. `held` is never more than `known` |
 | `pending`, `max-pending` | How many of the node's transactions this store asked for and has not taken in yet, and the most before the check is degraded (10,000) |
 | `age`, `max-age` | Seconds since the newest transaction of the pool or the best header came, whichever is newer, and the most before the check is degraded (`--tx-timeout`) |
 
@@ -227,7 +227,7 @@ it. Without `--block-timeout` it is 4 hours on Bitcoin and its test networks, 8 
 networks, and 90 minutes on Bitcoin Cash once its chain has switched to blocks of one minute (May 2027,
 CHIP-2025-03): the limit changes when the store imports the first block of one minute. [block-gaps.md](block-gaps.md)
 says how the limits come out and what the check cannot tell apart (a network that lost most of its hash rate looks
-like a stuck node). `--block-timeout`, given, is used as it is, on every network. The store finds where the chain
+like a stuck node). On regtest there is no limit: its blocks come only when asked for. `--block-timeout`, given, is used as it is, on every network, and `-1` means no limit on any network (any other negative number is refused at start). With no limit, `max-age` says -1. The store finds where the chain
 switched from the times of its headers, once for each new best block, and keeps it with that block's hash, so
 `/health` reads nothing for it and a reorganisation needs no care.
 
