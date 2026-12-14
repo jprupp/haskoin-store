@@ -80,11 +80,4 @@ if cmd == 'heads' then
   return 1
 end
 
--- forget an xpub: 1 if it was there
-if cmd == 'drop' then
-  redis.call('ZREM', index, id)
-  redis.call('HDEL', costs, id)
-  return redis.call('DEL', prefix .. 'xl:' .. id)
-end
-
 return redis.error_reply('layer.lua: unknown command')

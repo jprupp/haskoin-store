@@ -324,7 +324,6 @@ probesOf net lims s =
     probe
       (Api.getXPubUnspent net lims)
       [GetXPubUnspent x d l | x <- s.xpubs, d <- derives, l <- limits],
-    probe (Api.delCachedXPub net) [DelCachedXPub x DeriveP2SH | x <- s.xpubs],
     probe Api.getMempool [GetMempool l o | (l, o) <- pages],
     probe Api.getDsProofs [Api.DsProofs],
     probe Api.getDsProof (map (T.pack . show) s.txids),

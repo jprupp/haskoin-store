@@ -1,143 +1,145 @@
 DELETE /address/*/balance
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /address/*/tokens
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /address/*/transactions/full?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /address/*/transactions?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /address/*/unspent?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /address/balances?addresses=bchreg%*%2Cbchreg%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /address/transactions/full?addresses=bchreg%*%2Cbchreg%*&limit=2&offset=1
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /address/transactions?addresses=bchreg%*%2Cbchreg%*&limit=2&offset=1
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /address/unspent?addresses=bchreg%*%2Cbchreg%*&limit=2&offset=1
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /block/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/best
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/best/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/height/1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/height/1/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/heights?heights=1%2C100%2C1100
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /block/latest
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/mtp/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/mtp/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/time/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /block/time/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/balance?active=bchreg%*%7Cbchreg%*%*%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /blockchain/block-height/1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/blocks/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/export-history?active=bchreg%*%7Cbchreg%*%*%*&start=01-12-2026&end=01-12-2026
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /blockchain/latestblock
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/multiaddr?active=bchreg%*%7Cbchreg%*%*%*&n=5
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /blockchain/q/addressbalance/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/addressfirstseen/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/addresstohash/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/addrpubkey/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/bcperblock
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/getblockcount
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/getreceivedbyaddress/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/getsentbyaddress/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/hashpubkey/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/hashtoaddress/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/latesthash
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/pubkeyaddr/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/txfee/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/txresult/*/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/txtotalbtcinput/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/q/txtotalbtcoutput/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/rawaddr/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/rawblock/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/rawtx/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/unconfirmed-transactions
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /blockchain/unspent?active=bchreg%*%7Cbchreg%*%*%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /blocks?blocks=*%*%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /dbstats
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /dsproof
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /dsproof/"*"
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /events?after=%*%22
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /health
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /mempool?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /token/*/holders?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /token/*/transactions?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /token/*/unspent?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /transaction/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /transaction/*/after/1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /transaction/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /transactions with a body
-  405 Allow: POST, GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD, OPTIONS","allow":["POST","GET","HEAD","OPTIONS"]}
+  405 Allow: POST, GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD","allow":["POST","GET","HEAD"]}
 DELETE /transactions/block/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /transactions/block/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /transactions/raw?txids=*%*%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 DELETE /transactions?txids=*%*%*
-  405 Allow: POST, GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD, OPTIONS","allow":["POST","GET","HEAD","OPTIONS"]}
+  405 Allow: POST, GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD","allow":["POST","GET","HEAD"]}
+DELETE /xpub/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /xpub/*/balances
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /xpub/*/transactions/full?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /xpub/*/transactions?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 DELETE /xpub/*/unspent?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 GET //blockchain/q/pubkeyaddr/*
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET //dsproof/"*"
@@ -3274,122 +3276,264 @@ HEAD /events?after=%*%22
   400 Content-Type: application/json 
 HEAD /transactions with a body
   400 Content-Type: application/json 
+OPTIONS /address/*/balance
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /address/*/tokens
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /address/*/transactions/full?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /address/*/transactions?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /address/*/unspent?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /address/balances?addresses=bchreg%*%2Cbchreg%*
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /address/transactions/full?addresses=bchreg%*%2Cbchreg%*&limit=2&offset=1
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /address/transactions?addresses=bchreg%*%2Cbchreg%*&limit=2&offset=1
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /address/unspent?addresses=bchreg%*%2Cbchreg%*&limit=2&offset=1
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /block/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/*/raw
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/best
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/best/raw
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/height/1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/height/1/raw
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/heights?heights=1%2C100%2C1100
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /block/latest
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/mtp/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/mtp/*/raw
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/time/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /block/time/*/raw
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/balance?active=bchreg%*%7Cbchreg%*%*%*
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /blockchain/block-height/1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/blocks/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/export-history?active=bchreg%*%7Cbchreg%*%*%*&start=01-12-2026&end=01-12-2026
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /blockchain/latestblock
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/multiaddr?active=bchreg%*%7Cbchreg%*%*%*&n=5
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /blockchain/q/addressbalance/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/addressfirstseen/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/addresstohash/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/addrpubkey/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/bcperblock
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/getblockcount
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/getreceivedbyaddress/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/getsentbyaddress/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/hashpubkey/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/hashtoaddress/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/latesthash
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/pubkeyaddr/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/txfee/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/txresult/*/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/txtotalbtcinput/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/q/txtotalbtcoutput/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/rawaddr/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/rawblock/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/rawtx/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/unconfirmed-transactions
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /blockchain/unspent?active=bchreg%*%7Cbchreg%*%*%*
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /blocks?blocks=*%*%*
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /dbstats
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /dsproof
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /dsproof/"*"
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /events?after=%*%22
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /health
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /mempool?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /token/*/holders?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /token/*/transactions?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /token/*/unspent?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /transaction/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /transaction/*/after/1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /transaction/*/raw
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /transactions with a body
+  405 Allow: POST, GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD","allow":["POST","GET","HEAD"]}
+OPTIONS /transactions/block/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /transactions/block/*/raw
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /transactions/raw?txids=*%*%*
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
+OPTIONS /transactions?txids=*%*%*
+  405 Allow: POST, GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD","allow":["POST","GET","HEAD"]}
+OPTIONS /xpub/*
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /xpub/*/balances
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /xpub/*/transactions/full?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /xpub/*/transactions?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
+OPTIONS /xpub/*/unspent?limit=2&offset=1
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /address/*/balance
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /address/*/tokens
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /address/*/transactions/full?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /address/*/transactions?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /address/*/unspent?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/best
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/best/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/height/1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/height/1/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/latest
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/mtp/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/mtp/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/time/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /block/time/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/balance with a body
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
 POST /blockchain/block-height/1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/blocks/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/latestblock
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/multiaddr with a body
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
 POST /blockchain/q/addressbalance/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/addressfirstseen/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/addresstohash/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/addrpubkey/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/bcperblock
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/getblockcount
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/getreceivedbyaddress/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/getsentbyaddress/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/hashpubkey/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/hashtoaddress/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/latesthash
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/pubkeyaddr/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/txfee/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/txresult/*/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/txtotalbtcinput/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/q/txtotalbtcoutput/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/rawaddr/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/rawblock/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/rawtx/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/unconfirmed-transactions
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /blockchain/unspent with a body
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
 POST /dbstats
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /dsproof
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /dsproof/"*"
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /events?after=%*%22
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /health
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /mempool?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /token/*/holders?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /token/*/transactions?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /token/*/unspent?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /transaction/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /transaction/*/after/1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /transaction/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /transactions
   400 Content-Type: application/json {"error":"user-error","message":"Failed to parse request body"}
 POST /transactions with a body
   400 Content-Type: application/json {"error":"user-error","message":"Failed to parse request body"}
 POST /transactions/block/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /transactions/block/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /transactions?foo=&bar=2 with a body
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
 POST /transactions?foo=1 with a body
@@ -3397,154 +3541,154 @@ POST /transactions?foo=1 with a body
 POST /transactions?txids=*%*%*
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: txids"}
 POST /xpub/*
-  405 Allow: GET, HEAD, DELETE, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, DELETE, OPTIONS","allow":["GET","HEAD","DELETE","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /xpub/*/balances
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /xpub/*/transactions/full?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /xpub/*/transactions?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 POST /xpub/*/unspent?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /address/*/balance
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /address/*/tokens
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /address/*/transactions/full?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /address/*/transactions?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /address/*/unspent?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /address/balances?addresses=bchreg%*%2Cbchreg%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /address/transactions/full?addresses=bchreg%*%2Cbchreg%*&limit=2&offset=1
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /address/transactions?addresses=bchreg%*%2Cbchreg%*&limit=2&offset=1
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /address/unspent?addresses=bchreg%*%2Cbchreg%*&limit=2&offset=1
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /block/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/best
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/best/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/height/1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/height/1/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/heights?heights=1%2C100%2C1100
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /block/latest
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/mtp/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/mtp/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/time/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /block/time/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/balance?active=bchreg%*%7Cbchreg%*%*%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /blockchain/block-height/1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/blocks/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/export-history?active=bchreg%*%7Cbchreg%*%*%*&start=01-12-2026&end=01-12-2026
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /blockchain/latestblock
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/multiaddr?active=bchreg%*%7Cbchreg%*%*%*&n=5
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /blockchain/q/addressbalance/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/addressfirstseen/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/addresstohash/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/addrpubkey/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/bcperblock
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/getblockcount
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/getreceivedbyaddress/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/getsentbyaddress/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/hashpubkey/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/hashtoaddress/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/latesthash
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/pubkeyaddr/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/txfee/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/txresult/*/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/txtotalbtcinput/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/q/txtotalbtcoutput/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/rawaddr/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/rawblock/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/rawtx/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/unconfirmed-transactions
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /blockchain/unspent?active=bchreg%*%7Cbchreg%*%*%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /blocks?blocks=*%*%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /dbstats
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /dsproof
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /dsproof/"*"
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /events?after=%*%22
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /health
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /mempool?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /token/*/holders?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /token/*/transactions?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /token/*/unspent?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /transaction/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /transaction/*/after/1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /transaction/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /transactions with a body
-  405 Allow: POST, GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD, OPTIONS","allow":["POST","GET","HEAD","OPTIONS"]}
+  405 Allow: POST, GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD","allow":["POST","GET","HEAD"]}
 PUT /transactions/block/*
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /transactions/block/*/raw
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /transactions/raw?txids=*%*%*
-  405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
+  405 Allow: GET, HEAD, POST Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST","allow":["GET","HEAD","POST"]}
 PUT /transactions?txids=*%*%*
-  405 Allow: POST, GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD, OPTIONS","allow":["POST","GET","HEAD","OPTIONS"]}
+  405 Allow: POST, GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has POST, GET, HEAD","allow":["POST","GET","HEAD"]}
 PUT /xpub/*
-  405 Allow: GET, HEAD, DELETE, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, DELETE, OPTIONS","allow":["GET","HEAD","DELETE","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /xpub/*/balances
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /xpub/*/transactions/full?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /xpub/*/transactions?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}
 PUT /xpub/*/unspent?limit=2&offset=1
-  405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
+  405 Allow: GET, HEAD Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD","allow":["GET","HEAD"]}

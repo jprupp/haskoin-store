@@ -79,7 +79,6 @@ module Haskoin.Store.Fleet.Member
     -- * Extended public keys
     CacheMetrics (..),
     fleetQuery,
-    forgetXPub,
 
     -- * The parts of a tick
     memberTurn,
@@ -199,7 +198,6 @@ import Haskoin.Store.XPub.Layer
     decodeLayer,
     headsFetch,
     headsPut,
-    layerDrop,
     layerFetch,
     layerGet,
     layerId,
@@ -1420,11 +1418,6 @@ fleetQuery m pin r pool = do
             Just ps -> xPubKnownUnspents r pool ps limits
             Nothing -> plain.xPubUnspents x s.balances limits
       }
-
--- | Take an extended public key out of the cache, if it is there: whether
--- it was.
-forgetXPub :: Member -> XPubSpec -> IO Bool
-forgetXPub m x = layerDrop m.redis m.keys.prefix (layerId m.db.initGap m.db.maxGap x)
 
 -- | What a request has read of the balances of a key.
 data Seen = Seen

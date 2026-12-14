@@ -127,12 +127,8 @@ spec = do
           (fmap decodeLayer . fst <$> layerGet conn keys.prefix "a" (B.replicate 32 n))
             `shouldReturn` Just (Right (at n))
           (fmap decodeLayer <$> layerFetch conn keys.prefix "a" (B.replicate 32 n)) `shouldReturn` Just (Right (at n))
-        -- they are one key of the cache, and go together
+        -- they are one key of the cache
         kept conn keys.prefix `shouldReturn` ["a"]
-        layerDrop conn keys.prefix "a" `shouldReturn` True
-        forM_ blocks $ \n -> layerFetch conn keys.prefix "a" (B.replicate 32 n) `shouldReturn` Nothing
-        layerGet conn keys.prefix "a" (B.replicate 32 2) `shouldReturn` (Nothing, [])
-        kept conn keys.prefix `shouldReturn` []
       it "when full, refuses a smaller entry and takes one as large or larger" $ \(conn, fresh) -> do
         keys <- fresh
         forM_ ["a", "b", "c"] $ \k -> put conn keys.prefix 3 k (ofSize 5) `shouldReturn` True
@@ -166,15 +162,6 @@ spec = do
         put conn keys.prefix 2 "c" (ofSize 6) `shouldReturn` True
         put conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` True
         kept conn keys.prefix `shouldReturn` ["c", "s"]
-      it "forgets an entry that is dropped, and its place is free" $ \(conn, fresh) -> do
-        keys <- fresh
-        forM_ ["a", "b"] $ \k -> put conn keys.prefix 2 k (ofSize 5) `shouldReturn` True
-        layerDrop conn keys.prefix "a" `shouldReturn` True
-        layerDrop conn keys.prefix "a" `shouldReturn` False
-        got conn keys.prefix "a" `shouldReturn` Nothing
-        -- a smaller one fits where "a" was, with nothing pushed out
-        put conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` True
-        kept conn keys.prefix `shouldReturn` ["b", "s"]
       it "keeps nothing when it may keep none" $ \(conn, fresh) -> do
         keys <- fresh
         put conn keys.prefix 0 "a" (ofSize 5) `shouldReturn` False

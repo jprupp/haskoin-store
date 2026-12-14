@@ -264,9 +264,17 @@ names (README, "Using it from Haskell").
   (and `/raw`, and `/block/heights`) answer as for a height above the tip,
   not with block 0; `/transaction/:txid/after/4294967296` answers as for
   4294967295.
+- **`OPTIONS` is no longer answered.** It gets 405 or 404 like any method
+  that a path does not take. No request of the API needs a preflight (the
+  question a browser asks before a request from another site): `GET`,
+  `HEAD` and `POST` of a form or of `text/plain` are sent without one.
+- **`DELETE /xpub/:xpub` is gone.** It took an xpub out of the cache by hand,
+  which the cache no longer needs: it keeps its entries up to date and drops
+  the least used when full. The path now answers 405 to `DELETE`; the metric
+  `xpub_delete` is gone.
 - **A POST form has a largest size** (1,284,096 bytes at the default
   caps): a longer body is answered 413 after reading no more than that.
-- **Documented:** `OPTIONS` answers the same on every path; on Bitcoin Cash
+- **Documented:** on Bitcoin Cash
   a transaction dropped by the node without a word stays until the next
   block; a transaction that returns to the pool keeps its first time if it
   returns before the clean-up; the codes by which the answer to a

@@ -11,7 +11,6 @@
 -- check that a key can derive its addresses.
 module Haskoin.Store.Web.XPubs
   ( handleXPub,
-    handleDelXPub,
     getXPubTxs,
     handleXPubTxs,
     handleXPubTxsFull,
@@ -44,18 +43,6 @@ handleXPub st p (GetXPub xpub deriv) =
   withMetrics st (.xpub) $
     let xs = XPubSpec xpub deriv
      in xPubSummary <$> xPubBalsChecked st p xs
-
--- | Handler for @DELETE \/xpub\/:xpub@: remove an extended public key from
--- the fleet's cache. Returns 'True' if it was there. A write: the key is
--- deleted once in a request, through its t'Once'.
-handleDelXPub ::
-  WebState ->
-  Pinned ->
-  DelCachedXPub ->
-  IO (GenericResult Bool)
-handleDelXPub st p (DelCachedXPub xpub deriv) =
-  withMetrics st (.xpubDelete) $
-    GenericResult <$> once p.effect (p.forget (XPubSpec xpub deriv))
 
 -- | Balances of the addresses of an extended public key ('xPubBals'),
 -- refusing a key that cannot derive its addresses ('derivableOr400') and a

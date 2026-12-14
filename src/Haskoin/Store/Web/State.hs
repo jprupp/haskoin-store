@@ -337,7 +337,6 @@ data WebMetrics = WebMetrics
     addressBalance :: !StatTiming,
     addressUnspent :: !StatTiming,
     xpub :: !StatTiming,
-    xpubDelete :: !StatTiming,
     xpubTxFull :: !StatTiming,
     xpubTx :: !StatTiming,
     xpubBalance :: !StatTiming,
@@ -416,7 +415,6 @@ createMetrics s = do
   addressBalance <- d "address_balance"
   addressUnspent <- d "address_unspent"
   xpub <- d "xpub"
-  xpubDelete <- d "xpub_delete"
   xpubTxFull <- d "xpub_transactions_full"
   xpubTx <- d "xpub_transactions"
   xpubBalance <- d "xpub_balances"

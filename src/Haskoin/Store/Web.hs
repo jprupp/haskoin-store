@@ -217,7 +217,6 @@ import Haskoin.Store.Fleet.Member
     TipMoved (..),
     answeringWith,
     fleetQuery,
-    forgetXPub,
     memberAwaitTip,
     memberEvents,
     memberPoolBody,
@@ -271,7 +270,6 @@ import NQE
   )
 import Network.HTTP.Types
   ( Status (..),
-    methodOptions,
     status429,
     status503,
     statusIsClientError,
@@ -601,8 +599,7 @@ withWebApplication config serve = do
                         W.json = ["openapi.json"],
                         W.yaml = Just ["swagger.yaml"],
                         W.assets = []
-                      },
-                W.alsoAllowed = [methodOptions]
+                      }
               }
             warpyRoutes
   saidWell <- newIORef Nothing
@@ -628,7 +625,6 @@ withWebApplication config serve = do
                         ( logged
                             . dated date
                             . Cors.anyOrigin
-                            . Cors.preflight allowed ["Accept", "Content-Type"] 86400
                             . autohead
                             . compressed
                             . counted metrics
@@ -706,8 +702,6 @@ withWebApplication config serve = do
         (Just False, True) -> logInfo health' "Healthy again"
         (Nothing, True) -> logInfo health' "Healthy"
         _ -> return ()
-    -- what a browser may ask of any origin: its methods
-    allowed = ["GET", "HEAD", "POST", "DELETE", "OPTIONS"]
     -- answers are compressed with zstd for a client that says it reads
     -- it, and with gzip for one that reads only that: JSON shrinks several
     -- times over, and zstd takes a quarter of the time of gzip on a long
@@ -1199,7 +1193,6 @@ withPinned config m tip o action = case decode tip of
         Pinned
           { block,
             query,
-            forget = forgetXPub m,
             proofs = given.proofs,
             effect = o
           }
@@ -1419,7 +1412,7 @@ withAction a r = r {W.action = a}
 --   t'Pinned', and is answered again from the start, from a new one, when
 --   a read finds the tip moved (@computed@: a read that reads nothing, a
 --   sum of its input);
--- * __a write__ (@write@: @POST \/transactions@, @DELETE \/xpub@): it may
+-- * __a write__ (@write@: @POST \/transactions@): it may
 --   read the view for its check, and does its effect once in the request
 --   (t'Once'), however many times the request is answered;
 -- * __a report__ (@light@: @\/health@, @\/dbstats@, the events): it reads
@@ -1471,8 +1464,7 @@ webRoutes config feeds st n =
     longList (Api.getXPubTxs net lims) handleXPubTxs,
     listed (.xpubTxFull) (Api.getXPubTxsFull net lims) handleXPubTxsFull,
     longList (Api.getXPubBalances net) handleXPubBalances,
-    longList (Api.getXPubUnspent net lims) handleXPubUnspent,
-    write (Api.delCachedXPub net) handleDelXPub
+    longList (Api.getXPubUnspent net lims) handleXPubUnspent
   ]
     <> (if config.noBlockchainInfo then [] else binfoRoutes)
   where
