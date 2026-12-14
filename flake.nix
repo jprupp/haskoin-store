@@ -26,7 +26,7 @@
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/4eb6fc9b570a7d900afddfa8bd51842a5dec18ff";
+      url = "github:jprupp/warpy-server/3b8b3985592a6237a956bd2658b14bf327266425";
       flake = false;
     };
     # testbed after 0.2.0 (Docker support) is not on Hackage yet: this

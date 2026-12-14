@@ -84,15 +84,15 @@ packages:
     commit: ecf9999aa5687b0750b343c04104128814e901d2
     git: https://github.com/jprupp/warpy.git
 - completed:
-    commit: 4eb6fc9b570a7d900afddfa8bd51842a5dec18ff
+    commit: 3b8b3985592a6237a956bd2658b14bf327266425
     git: https://github.com/jprupp/warpy-server.git
     name: warpy-server
     pantry-tree:
-      sha256: 86a98d89650bf545e194595071115952e9f146115195d93dd66d416c3066d0e1
+      sha256: 2b91efe1540de3dffb3ad69f8f05c6dc9fe25d9f1a14b47aee35a28e2625b5ed
       size: 2308
     version: 0.1.0
   original:
-    commit: 4eb6fc9b570a7d900afddfa8bd51842a5dec18ff
+    commit: 3b8b3985592a6237a956bd2658b14bf327266425
     git: https://github.com/jprupp/warpy-server.git
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550

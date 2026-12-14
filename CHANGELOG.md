@@ -264,9 +264,13 @@ names (README, "Using it from Haskell").
   (and `/raw`, and `/block/heights`) answer as for a height above the tip,
   not with block 0; `/transaction/:txid/after/4294967296` answers as for
   4294967295.
+- **`OPTIONS` is no longer answered.** It gets 405 or 404 like any method
+  that a path does not take. No request of the API needs a preflight (the
+  question a browser asks before a request from another site): `GET`,
+  `HEAD` and `POST` of a form or of `text/plain` are sent without one.
 - **A POST form has a largest size** (1,284,096 bytes at the default
   caps): a longer body is answered 413 after reading no more than that.
-- **Documented:** `OPTIONS` answers the same on every path; on Bitcoin Cash
+- **Documented:** on Bitcoin Cash
   a transaction dropped by the node without a word stays until the next
   block; a transaction that returns to the pool keeps its first time if it
   returns before the clean-up; the codes by which the answer to a

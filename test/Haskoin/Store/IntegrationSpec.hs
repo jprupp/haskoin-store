@@ -2222,8 +2222,7 @@ withTools act =
         }
 
 -- | The parts of HTTP that are not about any one endpoint: a request for
--- the headers alone, the question that a browser asks before a request
--- from another site, compression, a list of addresses in the body of a
+-- the headers alone, the answer to a request from another site, compression, a list of addresses in the body of a
 -- request, and the reference of the API at the root of the server.
 httpTest :: Env -> IO ()
 httpTest env = do
@@ -2236,8 +2235,8 @@ httpTest env = do
   (statusOf headed, headed ^. Wreq.responseHeader "Content-Type") `shouldBe` (200, "application/json")
   -- what may be asked from another site
   asked <- Wreq.optionsWith quiet (env.plain.url <> "/transactions")
-  statusOf asked `shouldBe` 204
-  asked ^. Wreq.responseHeader "Access-Control-Allow-Methods" `shouldBe` "GET, HEAD, POST, DELETE, OPTIONS"
+  statusOf asked `shouldBe` 405
+  asked ^. Wreq.responseHeader "Allow" `shouldBe` "POST, GET, HEAD"
   asked ^. Wreq.responseHeader "Access-Control-Allow-Origin" `shouldBe` "*"
   -- compressed with zstd for a client that reads it, whatever the order
   -- of its list, with gzip for one that reads only gzip, and the same
@@ -3358,7 +3357,7 @@ wireTest env = do
   refusalsTest env
   -- a wrong method: 405 with the methods of the path
   seen <- Map.fromList <$> readIORef env.wire.refusals
-  fmap (T.take 33) (Map.lookup "DELETE /block/best" seen) `shouldBe` Just "405 Allow: GET, HEAD, OPTIONS Con"
+  fmap (T.take 25) (Map.lookup "DELETE /block/best" seen) `shouldBe` Just "405 Allow: GET, HEAD Cont"
 
 -- | The price service of the tests does not answer (@ticker.invalid@). The
 -- ticker is not asked on a test network, which has no price. Once a request

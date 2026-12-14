@@ -271,7 +271,6 @@ import NQE
   )
 import Network.HTTP.Types
   ( Status (..),
-    methodOptions,
     status429,
     status503,
     statusIsClientError,
@@ -601,8 +600,7 @@ withWebApplication config serve = do
                         W.json = ["openapi.json"],
                         W.yaml = Just ["swagger.yaml"],
                         W.assets = []
-                      },
-                W.alsoAllowed = [methodOptions]
+                      }
               }
             warpyRoutes
   saidWell <- newIORef Nothing
@@ -628,7 +626,6 @@ withWebApplication config serve = do
                         ( logged
                             . dated date
                             . Cors.anyOrigin
-                            . Cors.preflight allowed ["Accept", "Content-Type"] 86400
                             . autohead
                             . compressed
                             . counted metrics
@@ -706,8 +703,6 @@ withWebApplication config serve = do
         (Just False, True) -> logInfo health' "Healthy again"
         (Nothing, True) -> logInfo health' "Healthy"
         _ -> return ()
-    -- what a browser may ask of any origin: its methods
-    allowed = ["GET", "HEAD", "POST", "DELETE", "OPTIONS"]
     -- answers are compressed with zstd for a client that says it reads
     -- it, and with gzip for one that reads only that: JSON shrinks several
     -- times over, and zstd takes a quarter of the time of gzip on a long

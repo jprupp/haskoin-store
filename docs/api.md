@@ -81,10 +81,10 @@ curl -N localhost:3000/events              # stream of new blocks and txs
 
 ## HTTP and HTTPS
 
-- **`HEAD` and `OPTIONS`** are answered, the second with what a browser
-  may send from another site. `OPTIONS` is answered the same on every
-  path: the answer does not say that the path exists, and the request that
-  follows still gets its 404 or 405.
+- **`HEAD`** is answered as `GET` without the body. **`OPTIONS`** is not:
+  no request of this API needs a browser's preflight, and every answer
+  carries `Access-Control-Allow-Origin: *`, so a page on another site may
+  call it. Send a transaction as `text/plain`.
 - **Answers are compressed** with zstd for a client that accepts it
   (`curl --compressed` does, and Chrome and Firefox over HTTPS), else with
   gzip for one that accepts that, by warpy-server's `Warpy.Compression`.
