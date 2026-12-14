@@ -371,18 +371,42 @@ spec = do
         [() | Resubscribe <- o4 <> o5] `shouldBe` []
         [() | Ask (ReadPool _) <- o5] `shouldBe` [()]
   describe "the counts of /health, known and held" $ do
-    it "are 0 and 0 for an offer that a block of the store's view held" $ do
-      let (m1, _) = step Linked (start core)
+    it "are 0 and 0 for a fetched id whose offer a block of the store's view held" $ do
+      -- the old count of held counted every list, "in a block" too: 1
+      let m0 = following core [1] 1
+          r0 = maybe (Req 99) fst (fetching m0)
+          (m1, _) = step (Fetched r0 [(1, Just 1)]) m0
           (m2, _) = step (Offered 1 InBlock) m1
       counts m2 `shouldBe` (0, 0)
-    it "are 1 and 1 for a refused id, then 1 and 0 once it is taken in" $ do
+      remembered m2 `shouldSatisfy` (>= 1)
+    it "are 1 and 1 for a refused id, 1 and 0 once it is wanted again, then 0 and 0 once it is taken in" $ do
+      -- the child 2 is offered before its parent 1, refused, wanted again
+      -- once the pool takes 1, fetched, and taken
+      let m0 = following core [1, 2] 1
+          r0 = maybe (Req 99) fst (fetching m0)
+          (m1, _) = step (Fetched r0 [(1, Just 1), (2, Just 2)]) m0
+          (m2, _) = step (Offered 2 NotTaken) m1
+          (m3, _) = step (Offered 1 Taken) m2
+          r3 = maybe (Req 99) fst (fetching m3)
+          (m4, _) = step (Fetched r3 [(2, Just 2)]) m3
+          (m5, _) = step (Offered 2 Taken) m4
+      counts m2 `shouldBe` (1, 1)
+      counts m3 `shouldBe` (1, 0)
+      counts m5 `shouldBe` (0, 0)
+    it "are 0 and 0 for a refused id wanted again and taken while still refused, and it is not fetched again" $ do
+      -- the node says 1 again while it is refused: it is fetched and
+      -- taken before the pool takes another
       let m0 = following core [1] 1
           r0 = maybe (Req 99) fst (fetching m0)
           (m1, _) = step (Fetched r0 [(1, Just 1)]) m0
           (m2, _) = step (Offered 1 NotTaken) m1
-          (m3, _) = step (Offered 1 Taken) m2
-      counts m2 `shouldBe` (1, 1)
-      counts m3 `shouldBe` (1, 0)
+          (m3, _) = step (Heard Unbroken (Added 1 2)) m2
+          r3 = maybe (Req 99) fst (fetching m3)
+          (m4, _) = step (Fetched r3 [(1, Just 1)]) m3
+          (m5, o5) = step (Offered 1 Taken) m4
+      counts m5 `shouldBe` (0, 0)
+      fetches o5 `shouldBe` []
+      wanted m5 `shouldBe` []
   describe "a refusal of the pool that the next try settles" $
     forM_ [core, cash] $ \c ->
       it
@@ -408,6 +432,45 @@ spec = do
           isDirty m5 `shouldBe` False
           isSynced m5 `shouldBe` True
           owesAtMove m5 `shouldBe` False
+  describe "a refusal of the pool whose id leaves the node" $ do
+    -- the pool may have lost the parent of the refused id, which the node
+    -- still has: the reading at the next move finds it, whether the id
+    -- left before it was tried again or after
+    forM_ [core, cash] $ \c ->
+      it ("owes the reading at the next move when the id leaves while refused: " <> show (chainOf c)) $ do
+        let m0 = following c [2] 1
+            r0 = maybe (Req 99) fst (fetching m0)
+            (m1, _) = step (Fetched r0 [(2, Just 2)]) m0
+            (m2, _) = step (Offered 2 NotTaken) m1
+            (m3, o3) = step (Heard Unbroken (Removed 2 2)) m2
+            (m4, o4) = step (StoreMoved Forward) m3
+        o3 `shouldBe` [Remove 2 LeftNode]
+        owesAtMove m3 `shouldBe` True
+        isDirty m3 `shouldBe` True
+        isJust (reading m4) `shouldBe` True
+        [() | Ask (ReadPool _) <- o4] `shouldBe` [()]
+    it "owes the reading at the next move when the id leaves after it is tried again" $ do
+      -- 3 is refused, wanted again once the pool takes 1, and found gone
+      -- by its fetch
+      let m0 = following core [1, 3] 1
+          r0 = maybe (Req 99) fst (fetching m0)
+          (m1, _) = step (Fetched r0 [(1, Just 1), (3, Just 3)]) m0
+          (m2, _) = step (Offered 3 NotTaken) m1
+          (m3, _) = step (Offered 1 Taken) m2
+          r3 = maybe (Req 99) fst (fetching m3)
+          (m4, _) = step (Fetched r3 [(3, Nothing)]) m3
+      fetching m3 `shouldBe` Just (r3, [3])
+      owesAtMove m4 `shouldBe` True
+      isDirty m4 `shouldBe` True
+    -- found by the runs drawn at random (seed 1188946993): the pool loses
+    -- 2; its child 4 is refused for it, then evicted by the node. The
+    -- refusal still owes the reading that puts 2 back
+    it "puts back a parent that the pool lost, once its refused child left the node" $ do
+      let acts = [Mine [1, 3], Accept 2, Accept 5, Accept 1, Accept 4, Accept 3, Evict 4, Accept 1]
+          choices =
+            [892, 592, 493, 330, 728, 71, 226, 587, 231, 57, 704, 538, 741, 343, 212, 139, 215, 971, 597, 645, 256, 84]
+              <> [580, 557, 318, 929, 138, 152, 141, 435, 610, 959, 195, 910, 898, 73, 604, 170, 262, 219, 370, 764, 712]
+      wander (longer BitcoinCore) {script = acts} choices `shouldBe` Right ()
   describe "a refusal of the pool after a move back" $
     forM_ [core, cash] $ \c ->
       it ("is settled by the next reading on the tip, with no move after it: " <> show (chainOf c)) $ do

@@ -149,6 +149,8 @@ lists, each emptied by an event:
   most a thousand ids (`defaultBatch`), one call whose answer is read whole.
 - **wanted**: ids to fetch, in the order they came; emptied by the fetch that asks for them.
 - **refused**: ids the pool refused, to try again; emptied by the next reading, the next put taken, or the next move.
+- **untaken**: ids the pool refused and has not taken in since, tried again or gone from the node; emptied by the
+  next reading. While one is left the machine is dirty, and the next move owes a reading.
 - **in a block**: ids whose put a block of the store's view held; emptied by the next move of the store's tip.
 - **named**: ids that the last reading named and that are not taken in yet; emptied by being taken in, or the next
   reading.
@@ -185,8 +187,9 @@ No list holds more than the node's mempool and what the node takes meanwhile, wh
 4. **A fetch is answered.** What the node still had is put, in the order of the question, so parents first. What
    it no longer had is left alone (a removal or a block says why), and is taken in all the same.
 5. **The pool refuses a put.** The id is wanted again when the pool takes another transaction or the store's tip
-   moves, the only two events that can make the pool take it. While it stays refused the machine is dirty, and the
-   next move owes a reading ("What the machine could not apply").
+   moves, the only two events that can make the pool take it. Until the pool takes it in the machine is dirty, and
+   the next move owes a reading ("What the machine could not apply"), even if the id leaves the node meanwhile:
+   the pool may have lost what it spends.
 6. **A question fails.** The machine is as after `Unlinked`, and says `Resubscribe`. The next `Linked` reads.
 7. **The store cannot read its side of a reading** (`Unread`: the fleet tip moved while the pool was read,
    `TipMoved` of `Haskoin.Store.Fleet.Redis`). The reading is dropped, and owed again at the next move. It is not
@@ -233,7 +236,7 @@ stateDiagram-v2
 From any place, `Unlinked`, a failed question, or a store that no longer keeps leads back to Unlinked.
 
 Reading is a reading out, or owed at once. WaitingForMove waits for the next move of the tip: a refused put that
-is still refused, a reading that could not take out what it should, or an `Unread`; a reading made while the
+the pool has not taken in since, a reading that could not take out what it should, or an `Unread`; a reading made while the
 node's best block is the store's tip ends this wait too. Two dirty places can hold at once; the figure draws one
 at a time. A sweep is not a place: it makes nothing dirty.
 
@@ -394,8 +397,11 @@ removal.
   it, and then T.
 - **Nothing owed for what the next try takes.** A refused id is tried again whenever the pool takes another
   transaction. If the pool takes it then, nothing was missing (the common case on Bitcoin Cash Node after a lost
-  message, when one fetch held children before their parents). While an id stays refused the mirror is dirty, and
+  message, when one fetch held children before their parents). Until the pool takes it in the mirror is dirty, and
   a refused id that the last reading named stays named.
+- **Not paid by the id leaving.** A refused T that leaves the node (evicted, replaced), before or after it is tried
+  again, still owes the reading: U, which the pool lost, may still be in the node. Only taking T in, or a reading,
+  pays it (`untaken`). Found by the random runs of the model (seed 1188946993).
 - **Settled by a reading on the tip.** A reading made while the node's best block is the store's tip (`onTip`),
   after the refusal, is the reading that the move would owe, and the debt ends there. Kept owed, it would wait
   for a move that may not come (a reorganisation of Bitcoin Cash Node that finds no block takes a parent out of
