@@ -65,7 +65,9 @@ The store answers 200 when no check fails. Redis is not checked: a store that lo
 | --- | --- | --- | --- |
 | `service` | What the store is: its version, its network, the time of the answer | never | never |
 | `node` | How the store stands with its node | its RPC does not answer, its ZeroMQ messages do not arrive, it is in its initial block download, or the store stopped following it | never |
-| `blocks` | Whether the database has the node's blocks, and whether the node's best block is recent | more than 3 blocks behind, the node's best block not known yet, or older than the limit of the chain (4 hours on Bitcoin, 8 on Bitcoin Cash, 90 minutes on Bitcoin Cash after its switch to one-minute blocks) or than `--block-timeout` | never |
+| `blocks` | Whether the database has the node's blocks, and whether the node's best block is recent | more than 3
+blocks behind, the node's best block not known yet, or older than the limit of the chain (4 hours on Bitcoin, 8 on
+Bitcoin Cash, 90 minutes on Bitcoin Cash after its switch to one-minute blocks) or than `--block-timeout` | never |
 | `database` | Whether RocksDB takes writes | writes stopped, or not known | writes delayed, or background errors |
 | `mempool` | How the shared mempool stands with the node's | never | no transaction and no block for `--tx-timeout`, or more than 10,000 asked of the node and not taken in |
 | `fleet` | How the store stands with its fleet | its node is on another chain than the block that the keeper holds next, or two blocks or more behind it | never |
@@ -227,7 +229,9 @@ it. Without `--block-timeout` it is 4 hours on Bitcoin and its test networks, 8 
 networks, and 90 minutes on Bitcoin Cash once its chain has switched to blocks of one minute (May 2027,
 CHIP-2025-03): the limit changes when the store imports the first block of one minute. [block-gaps.md](block-gaps.md)
 says how the limits come out and what the check cannot tell apart (a network that lost most of its hash rate looks
-like a stuck node). On regtest there is no limit: its blocks come only when asked for. `--block-timeout`, given, is used as it is, on every network, and `-1` means no limit on any network (any other negative number is refused at start). With no limit, `max-age` says -1. The store finds where the chain
+like a stuck node). On regtest there is no limit: its blocks come only when asked for. `--block-timeout`, given, is
+used as it is, on every network, and `-1` means no limit on any network (any other negative number is refused at
+start). With no limit, `max-age` says -1. The store finds where the chain
 switched from the times of its headers, once for each new best block, and keeps it with that block's hash, so
 `/health` reads nothing for it and a reorganisation needs no care.
 

@@ -216,18 +216,49 @@ makes the store ask the node.
 #### The node's RPC methods
 
 These are all the methods that the store calls, in the form of the node's
-`rpcwhitelist` (the user's name is yours to choose). Each line stays on one
-line. Once a node has a whitelist, any other user, the cookie's too, may call
+`rpcwhitelist` (the user's name is yours to choose). The node needs each option on
+one line, so each command below prints it that way: add its output to the node's
+configuration. Once a node has a whitelist, any other user, the cookie's too, may call
 nothing unless the node also has `-rpcwhitelistdefault=0`.
 
-```ini
+```sh
 # Bitcoin Core
-rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getchainstates,getindexinfo,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,gettxoutsetinfo,getzmqnotifications,sendrawtransaction
+paste -sd, <<'EOF' | sed 's/^/rpcwhitelist=haskoin-store:/'
+getbestblockhash
+getblockchaininfo
+getblockhash
+getblockheader
+getchainstates
+getindexinfo
+getmempoolentry
+getnetworkinfo
+getrawmempool
+getrawtransaction
+getrpcinfo
+gettxoutsetinfo
+getzmqnotifications
+sendrawtransaction
+EOF
 ```
 
-```ini
+```sh
 # Bitcoin Cash Node
-rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getdsprooflist,getindexinfo,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,gettxoutsetinfo,getzmqnotifications,sendrawtransaction
+paste -sd, <<'EOF' | sed 's/^/rpcwhitelist=haskoin-store:/'
+getbestblockhash
+getblockchaininfo
+getblockhash
+getblockheader
+getdsprooflist
+getindexinfo
+getmempoolentry
+getnetworkinfo
+getrawmempool
+getrawtransaction
+getrpcinfo
+gettxoutsetinfo
+getzmqnotifications
+sendrawtransaction
+EOF
 ```
 
 A node that refuses a method answers HTTP 403 with no body. The store logs

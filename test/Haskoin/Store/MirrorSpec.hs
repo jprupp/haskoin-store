@@ -469,7 +469,28 @@ spec = do
       let acts = [Mine [1, 3], Accept 2, Accept 5, Accept 1, Accept 4, Accept 3, Evict 4, Accept 1]
           choices =
             [892, 592, 493, 330, 728, 71, 226, 587, 231, 57, 704, 538, 741, 343, 212, 139, 215, 971, 597, 645, 256, 84]
-              <> [580, 557, 318, 929, 138, 152, 141, 435, 610, 959, 195, 910, 898, 73, 604, 170, 262, 219, 370, 764, 712]
+              <> [ 580,
+                   557,
+                   318,
+                   929,
+                   138,
+                   152,
+                   141,
+                   435,
+                   610,
+                   959,
+                   195,
+                   910,
+                   898,
+                   73,
+                   604,
+                   170,
+                   262,
+                   219,
+                   370,
+                   764,
+                   712
+                 ]
       wander (longer BitcoinCore) {script = acts} choices `shouldBe` Right ()
   describe "a refusal of the pool after a move back" $
     forM_ [core, cash] $ \c ->

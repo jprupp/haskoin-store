@@ -236,9 +236,9 @@ stateDiagram-v2
 From any place, `Unlinked`, a failed question, or a store that no longer keeps leads back to Unlinked.
 
 Reading is a reading out, or owed at once. WaitingForMove waits for the next move of the tip: a refused put that
-the pool has not taken in since, a reading that could not take out what it should, or an `Unread`; a reading made while the
-node's best block is the store's tip ends this wait too. Two dirty places can hold at once; the figure draws one
-at a time. A sweep is not a place: it makes nothing dirty.
+the pool has not taken in since, a reading that could not take out what it should, or an `Unread`; a reading made
+while the node's best block is the store's tip ends this wait too. Two dirty places can hold at once; the figure
+draws one at a time. A sweep is not a place: it makes nothing dirty.
 
 ### When the mirror is in sync
 

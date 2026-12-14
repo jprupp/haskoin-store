@@ -91,11 +91,40 @@ import Haskoin.Store.Web
   )
 import Haskoin.Store.Web.Health (HealthReport (..), reportHealth, switchedAt)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
-import Haskoin.Store.Web.State (BlockLimit (..), WebLimits (..), blockTimeoutAt, blockTimeoutBy, maxFormBytes, priceAges, priceOutcome, readBlockLimit)
+import Haskoin.Store.Web.State
+  ( BlockLimit (..),
+    WebLimits (..),
+    blockTimeoutAt,
+    blockTimeoutBy,
+    maxFormBytes,
+    priceAges,
+    priceOutcome,
+    readBlockLimit,
+  )
 import Haskoin.Store.WebCommon (PostTx (..))
-import Network.HTTP.Client (Manager, defaultManagerSettings, httpLbs, newManager, parseRequest, responseBody, responseStatus)
+import Network.HTTP.Client
+  ( Manager,
+    defaultManagerSettings,
+    httpLbs,
+    newManager,
+    parseRequest,
+    responseBody,
+    responseStatus,
+  )
 import Network.HTTP.Types (renderSimpleQuery, status200, status404, status500, status503, statusCode)
-import Network.Socket (Family (..), SockAddr (..), Socket, SocketType (..), bind, close, defaultProtocol, getSocketName, listen, socket, tupleToHostAddress)
+import Network.Socket
+  ( Family (..),
+    SockAddr (..),
+    Socket,
+    SocketType (..),
+    bind,
+    close,
+    defaultProtocol,
+    getSocketName,
+    listen,
+    socket,
+    tupleToHostAddress,
+  )
 import Network.Wai (Request (..), Response, defaultRequest, responseLBS, responseStream, responseToStream)
 import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
 import Network.Wai.Internal (ResponseReceived (..))
@@ -333,7 +362,9 @@ spec = do
       -- each key named again (activeBech32=...&), as Blockchain.info
       -- clients send them; an extended public key is 111 characters (BIP
       -- 32, test vector 1)
-      let xpub = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8"
+      let xpub =
+            "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8"
+              <> "YtGqsefD265TMg7usUDFdp6W1EGMcet8"
           limits = def :: WebLimits
           n = fromIntegral limits.maxFullItemCount
           form = renderSimpleQuery False (replicate n ("activeBech32", xpub) <> replicate n ("onlyShow", xpub))
@@ -647,7 +678,13 @@ spec = do
       ailments (withNode (nodeOf False False True Nothing))
         `shouldSatisfy` T.isPrefixOf "The node does not answer its RPC"
       ailments (withNode downloading) `shouldSatisfy` T.isPrefixOf "The node is in its initial block download"
-      let unheard = reportHealth HealthReport {blocks = BlocksHealth {headers = Nothing, blocks = 100, maxLag = 3, age = 60, maxAge = Just 14400}, node = up, ..}
+      let unheard =
+            reportHealth
+              HealthReport
+                { blocks = BlocksHealth {headers = Nothing, blocks = 100, maxLag = 3, age = 60, maxAge = Just 14400},
+                  node = up,
+                  ..
+                }
       ailments unheard `shouldSatisfy` T.isPrefixOf "The best block of the node is not known yet"
       -- the first check of the store's chain, before it asks for the node's
       -- best block: the check says so
@@ -759,49 +796,53 @@ spec = do
         h.ok `shouldBe` True
         fmap (.status) (checkOf "prices" h) `shouldBe` Just Degraded
   -- the body of POST /transactions, as the endpoint of haskoin-core reads it
-  describe "the web server of a store that is not ready" $
-    it "answers /health 503 with what it does, asking the store first, other paths behind-fleet, and leaves its socket" $
-      bracket loopback close $ \sock -> do
-        port <- portOf sock
-        asked <- newIORef (0 :: Int)
-        state <-
-          newTVarIO
-            PreparationHealth
-              { phase = PrepareWaitingForIndex,
-                rpc = True,
-                synced = True,
-                headers = Just 10,
-                blocks = Just 10,
-                index = Just 4,
-                step = Nothing,
-                problem = Nothing,
-                rebuild = Nothing
-              }
-        manager <- newManager defaultManagerSettings
-        let web = PreparingWeb {net = btcRegTest, version = "test", tls = Nothing, refresh = modifyIORef' asked (+ 1)}
-            get = get' manager port
-        withAsync (servePreparing web sock state) $ \_ -> do
-          (code, body) <- get "/health"
-          readIORef asked `shouldReturn` 1
-          code `shouldBe` 503
-          health :: Health <- either fail return (A.eitherDecode body)
-          health.ok `shouldBe` False
-          [(d.phase, d.index) | Check {detail = PreparationDetail d} <- health.checks]
-            `shouldBe` [(PrepareWaitingForIndex, Just 4)]
-          -- what the store says next is what the next answer says
-          atomically (modifyTVar' state (\p -> p {phase = PrepareBootstrap, step = Just "blocks"}))
-          (_, body2) <- get "/health"
-          readIORef asked `shouldReturn` 2
-          health2 :: Health <- either fail return (A.eitherDecode body2)
-          [(d.phase, d.step) | Check {detail = PreparationDetail d} <- health2.checks]
-            `shouldBe` [(PrepareBootstrap, Just "blocks")]
-          (code', body') <- get "/block/best"
-          (code', A.decode body') `shouldBe` (503, Just (A.toJSON BehindFleet))
-          readIORef asked `shouldReturn` 2
-        -- the socket listens still, for the store's web server
-        let ok _ respond = respond (responseLBS status200 [] "ok")
-        withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
-          get "/" `shouldReturn` (200, "ok")
+  describe "the web server of a store that is not ready"
+    $ it
+      ( "answers /health 503 with what it does, asking the store first, "
+          <> "other paths behind-fleet, and leaves its socket"
+      )
+    $ bracket loopback close
+    $ \sock -> do
+      port <- portOf sock
+      asked <- newIORef (0 :: Int)
+      state <-
+        newTVarIO
+          PreparationHealth
+            { phase = PrepareWaitingForIndex,
+              rpc = True,
+              synced = True,
+              headers = Just 10,
+              blocks = Just 10,
+              index = Just 4,
+              step = Nothing,
+              problem = Nothing,
+              rebuild = Nothing
+            }
+      manager <- newManager defaultManagerSettings
+      let web = PreparingWeb {net = btcRegTest, version = "test", tls = Nothing, refresh = modifyIORef' asked (+ 1)}
+          get = get' manager port
+      withAsync (servePreparing web sock state) $ \_ -> do
+        (code, body) <- get "/health"
+        readIORef asked `shouldReturn` 1
+        code `shouldBe` 503
+        health :: Health <- either fail return (A.eitherDecode body)
+        health.ok `shouldBe` False
+        [(d.phase, d.index) | Check {detail = PreparationDetail d} <- health.checks]
+          `shouldBe` [(PrepareWaitingForIndex, Just 4)]
+        -- what the store says next is what the next answer says
+        atomically (modifyTVar' state (\p -> p {phase = PrepareBootstrap, step = Just "blocks"}))
+        (_, body2) <- get "/health"
+        readIORef asked `shouldReturn` 2
+        health2 :: Health <- either fail return (A.eitherDecode body2)
+        [(d.phase, d.step) | Check {detail = PreparationDetail d} <- health2.checks]
+          `shouldBe` [(PrepareBootstrap, Just "blocks")]
+        (code', body') <- get "/block/best"
+        (code', A.decode body') `shouldBe` (503, Just (A.toJSON BehindFleet))
+        readIORef asked `shouldReturn` 2
+      -- the socket listens still, for the store's web server
+      let ok _ respond = respond (responseLBS status200 [] "ok")
+      withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
+        get "/" `shouldReturn` (200, "ok")
   describe "the body of a transaction posted" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,
