@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html)
 
+## [Unreleased]
+
+### Changed
+- **An xpub asked about as legacy is never a wrong kind**: with
+  `derive=legacy`, `derive=normal` or no `derive`, an xpub whose legacy
+  addresses have no transactions gets an empty wallet, even when its other
+  kinds have some. The 400 that names the right kind stays for `compat` and
+  `segwit`.
+
 ## [2.2.3] - 2026-12-13
 
 ### Changed

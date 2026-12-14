@@ -2505,7 +2505,8 @@ xPubBalsChecked st xs = do
 
 -- | Answer with an error if an extended public key has no transactions with
 -- the kind of address asked for, but has some with another kind: the request
--- named the wrong kind.
+-- named the wrong kind. Legacy addresses, the default kind, are not checked:
+-- a request for them gets an empty wallet, as old clients expect.
 --
 -- An xpub does not record which kind of address its wallet derives, and the
 -- same key gives different addresses for each kind, so a request with the
@@ -2520,7 +2521,7 @@ xPubBalsChecked st xs = do
 -- empty answer. Networks without SegWit have one kind only, and no check.
 checkDerive :: WebState -> XPubSpec -> [XPubBal] -> IO ()
 checkDerive st xs bals =
-  when (net.segWit && all (\b -> b.balance.txs == 0) bals) $ do
+  when (net.segWit && xs.deriv /= DeriveNormal && all (\b -> b.balance.txs == 0) bals) $ do
     used <- filterM usedAs others
     forM_ (take 1 used) $ \d ->
       raise st . UserError $
