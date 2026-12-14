@@ -219,6 +219,7 @@ import NQE (receive, withSubscription)
 import Network.HTTP.Client (Manager, ManagerSettings (..), defaultManagerSettings, newManager)
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Client.Internal (socketConnection)
+import Network.HTTP.Types (renderSimpleQuery)
 import Network.HTTP.Types qualified as HTTP (statusCode)
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString (recv, sendAll)
@@ -3239,10 +3240,12 @@ capsTest env = withTestLogger $ \logger -> do
     (code, v) <- getJSON server history
     (code, textField "message" v) `shouldBe` (400, Just "transactions exceeded: 3 > 2")
   -- a form is read up to the bound of its lists ('maxFormBytes'): at it,
-  -- not refused for its size; one byte over, 413
+  -- not refused for its size; one byte over, 413. The size is that of the
+  -- body as sent, encoded: a cashaddr's @:@ is @%3A@
   withCapped logger def {maxFullItemCount = 3} $ \server -> do
     let bound = maxFormBytes def {maxFullItemCount = 3}
-        formOf size = [("active", a), ("pad", T.replicate (size - T.length ("active=" <> a <> "&pad=")) "x")]
+        encoded = B.length (renderSimpleQuery False [("active", T.encodeUtf8 a), ("pad", "")])
+        formOf size = [("active", a), ("pad", T.replicate (size - encoded) "x")]
     (atBound, _) <- postForm server "/blockchain/multiaddr" (formOf bound)
     atBound `shouldNotBe` 413
     (over, v) <- postForm server "/blockchain/multiaddr" (formOf (bound + 1))
