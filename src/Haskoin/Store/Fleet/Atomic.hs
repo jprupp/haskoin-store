@@ -678,8 +678,8 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
         }
 
 -- | The writes of a decision without those that a later one undoes: a
--- write to a key that is deleted afterwards changes nothing in the end. Redis is the same after the writes that are left, in their
--- order, as after all of them.
+-- write to a key that is deleted afterwards changes nothing in the end. Redis is the same after the writes that are
+-- left, in their order, as after all of them.
 --
 -- A decision writes one thing at a time: a
 -- transaction that leaves the pool takes five counts off the summary of

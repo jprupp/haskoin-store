@@ -43,8 +43,8 @@
 -- anyway, and one walk of the list of the table files for the live data
 -- (@rocksdb.estimate-live-data-size@). The size of the files is
 -- @rocksdb.live-sst-files-size@, which RocksDB keeps up to date. The store
--- does not read @rocksdb.total-sst-files-size@, whose cost the documentation of RocksDB warns of: it walks the files of
--- every version that a read or a compaction still holds.
+-- does not read @rocksdb.total-sst-files-size@, whose cost the documentation of RocksDB warns of: it
+-- walks the files of every version that a read or a compaction still holds.
 --
 -- A property that RocksDB does not give is not known, and is said so
 -- ("Haskoin.Store.Database.Properties"): a store that cannot read whether

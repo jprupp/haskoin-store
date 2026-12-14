@@ -65,9 +65,10 @@ flowchart TD
   req(["request about an xpub"]) --> get["read its entry in Redis"]
   get --> ok{"is there an entry of the block that this request answers from?"}
   ok -- "yes: a hit" --> over
-  ok -- "no: a miss" --> base{"is there an entry of a block shortly before it, on the same chain?"}
-  base -- "yes" --> delta["take that entry and read again only<br/>the addresses that the blocks between touched"]
-  base -- "no" --> scan["scan the key in the database at that block<br/>(from the addresses of another entry, if there is one)"]
+  ok -- "no: a miss" --> base{"is there an entry of a block shortly<br/>before it, on the same chain?"}
+  base -- "yes" --> delta["take that entry and read again only<br/>the addresses that the blocks<br/>between touched"]
+  base -- "no" --> scan
+  scan["scan the key in the database at that block<br/>(from the addresses of another entry, if there is one)"]
   delta --> put["offer the new entry to the cache"]
   scan --> put
   put --> over["lay the pool over the balances"]

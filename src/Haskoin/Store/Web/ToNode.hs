@@ -58,7 +58,12 @@ sendNode logger rpc tx =
     Just (Right _) -> return Publish.Sent
     Just (Left (RpcNodeError code why)) -> case nodeSaid code why of
       Publish.Unavailable ->
-        unheard ("sendrawtransaction failed with error " <> cs (show code) <> ", which is not about the transaction: " <> why)
+        unheard
+          ( "sendrawtransaction failed with error "
+              <> cs (show code)
+              <> ", which is not about the transaction: "
+              <> why
+          )
       said -> return said
     Just (Left e) -> unheard (describeCallFailure ["sendrawtransaction"] e)
   where

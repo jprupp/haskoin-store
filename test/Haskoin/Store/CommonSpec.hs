@@ -84,11 +84,17 @@ spec = do
                   quota = case (deOffset limits).limit of
                     0 -> Nothing
                     q -> Just (q :: Word32)
-                  got = runConduitPure $ mergeDescBounded fst id quota (zip bs (map yieldMany ss)) .| applyLimitsC limits .| sinkList
+                  got =
+                    runConduitPure $
+                      mergeDescBounded fst id quota (zip bs (map yieldMany ss)) .| applyLimitsC limits .| sinkList
                in got === merged limits ss
     it "does not open a stream whose bound is below the end of the page" $
-      let streams = [(Nothing, yieldMany [(9, 1), (8, 2), (7, 3)]), (Just 6, error "a stream below the page was opened")]
-       in runConduitPure (mergeDescBounded fst id (Just (2 :: Word32)) streams .| takeC 2 .| sinkList) `shouldBe` [(9, 1 :: Int), (8 :: Int, 2)]
+      let streams =
+            [ (Nothing, yieldMany [(9, 1), (8, 2), (7, 3)]),
+              (Just 6, error "a stream below the page was opened")
+            ]
+       in runConduitPure (mergeDescBounded fst id (Just (2 :: Word32)) streams .| takeC 2 .| sinkList)
+            `shouldBe` [(9, 1 :: Int), (8 :: Int, 2)]
   describe "joinDescBounded" $ do
     it "gives what the merge without bounds gives, whatever true bounds some streams have" $
       property $ \(Descending ss) ->
@@ -96,7 +102,11 @@ spec = do
           runConduitPure (joinDescBounded id (zip bs (map yieldMany ss)) .| sinkList)
             === runConduitPure (joinDescStreams id (map yieldMany ss) .| sinkList)
     it "does not open a stream whose bound is below the end of the page" $
-      let streams = [(Just 9, yieldMany [9, 8, 7]), (Just 6, error "a stream below the page was opened"), (Nothing, yieldMany [8, 5])]
+      let streams =
+            [ (Just 9, yieldMany [9, 8, 7]),
+              (Just 6, error "a stream below the page was opened"),
+              (Nothing, yieldMany [8, 5])
+            ]
        in runConduitPure (joinDescBounded id streams .| takeC 3 .| sinkList) `shouldBe` [9, 8, 7 :: Int]
 
   describe "scanXPubBals" $ do
@@ -171,7 +181,11 @@ instance Arbitrary Descending where
 bounds :: [[Int]] -> Gen [Maybe Int]
 bounds = mapM bound
   where
-    bound ks = oneof [return Nothing, Just . (+ maybe 0 id (lookup 0 (zip [0 :: Int ..] ks))) <$> frequency [(3, return 0), (1, choose (0, 5))]]
+    bound ks =
+      oneof
+        [ return Nothing,
+          Just . (+ maybe 0 id (lookup 0 (zip [0 :: Int ..] ks))) <$> frequency [(3, return 0), (1, choose (0, 5))]
+        ]
 
 -- | Addresses used on each chain, with the initial gap and the gap.
 data Wallet = Wallet Word32 Word32 [Int] [Int]

@@ -256,7 +256,8 @@ spec = beforeAll installed $ do
           out `shouldSatisfy` ("Removing the ufw rule" `isPrefixOf`)
           _ <- run "ufw_sync btcreg"
           (_, listed2, _) <- run "ufw show added"
-          (state, rulesOf listed2) `shouldBe` (state, ["ufw route allow in on haskoin-store comment 'haskoin-store-pod'"])
+          (state, rulesOf listed2)
+            `shouldBe` (state, ["ufw route allow in on haskoin-store comment 'haskoin-store-pod'"])
           _ <- run "ufw_sync"
           (_, listed3, _) <- run "ufw show added"
           (state, rulesOf listed3) `shouldBe` (state, [])
@@ -464,7 +465,8 @@ withUfw state act = withSystemTempDirectory "ufw" $ \tmp -> do
         "        if [ -s \"$rules\" ]; then cat \"$rules\"; else echo '(None)'; fi; exit 0 ;;",
         "  --stub-state) echo \"$2\" > \"$state\"; exit 0 ;;",
         "  --force) [ \"$2 $3\" = 'route delete' ] || exit 1; shift 3",
-        "    grep -v -F -x -e \"$(grep -F -e \"ufw route $* comment '\" \"$rules\" | head -n 1)\" \"$rules\" > \"$rules.new\" || true",
+        "    grep -v -F -x -e \"$(grep -F -e \"ufw route $* comment '\" \"$rules\" | head -n 1)\" "
+          <> "\"$rules\" > \"$rules.new\" || true",
         "    mv \"$rules.new\" \"$rules\"; exit 0 ;;",
         "esac",
         "comment=${*: -1}; rule=${*:1:$#-2}",
@@ -476,7 +478,9 @@ withUfw state act = withSystemTempDirectory "ufw" $ \tmp -> do
   let run cmd =
         readCreateProcessWithExitCode
           ( (proc "bash" ["-c", ". containers/pod/common.sh; system=true; " <> cmd])
-              { env = Just (("PATH", tmp <> ":" <> fromMaybe "" (lookup "PATH" base)) : [kv | kv@(k, _) <- base, k /= "PATH"])
+              { env =
+                  Just
+                    (("PATH", tmp <> ":" <> fromMaybe "" (lookup "PATH" base)) : [kv | kv@(k, _) <- base, k /= "PATH"])
               }
           )
           ""

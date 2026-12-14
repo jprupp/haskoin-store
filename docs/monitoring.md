@@ -154,8 +154,9 @@ bootstrap), `problem` (why the node does not answer) and `rebuild` (why the data
 
 ### Examples
 
-These are answers of the stores of the test suite, on regtest. The texts are each on one line, as JSON has no
-way to continue a string. A healthy store, the keeper of its fleet (200):
+These are answers of the stores of the test suite, on regtest. JSON has no way to continue a string, so here a
+long text is broken over lines, though it is one string; the sample of /dbstats keeps each text on one line, as a
+test reads it. A healthy store, the keeper of its fleet (200):
 
 ```json
 {
@@ -167,11 +168,13 @@ way to continue a string. A healthy store, the keeper of its fleet (200):
      "text": "Haskoin Store 3.0.0 on bchreg, at 2026-12-06T20:42:33Z.",
      "data": {"version": "3.0.0", "net": "bchreg", "time": "2026-12-06T20:42:33Z"}},
     {"type": "node", "ok": true, "degraded": false,
-     "text": "The store follows its node: the node answers its RPC, its ZeroMQ messages arrive, and it is out of its initial block download.",
+     "text": "The store follows its node: the node answers its RPC, its ZeroMQ messages arrive, and it is
+           out of its initial block download.",
      "data": {"rpc": true, "zmq": true, "synced": true, "following": true,
               "stop": null, "checking": null, "reorganising": false}},
     {"type": "blocks", "ok": true, "degraded": false,
-     "text": "The database has every block up to the best header, at height 152. The best header is new, within the 4 hours allowed.",
+     "text": "The database has every block up to the best header, at height 152. The best header is new,
+           within the 4 hours allowed.",
      "data": {"headers": 152, "blocks": 152, "lag": 0, "max-lag": 3, "age": 0, "max-age": 14400}},
     {"type": "database", "ok": true, "degraded": false,
      "text": "RocksDB writes at full speed. Nothing waits to be compacted or flushed.",
@@ -187,7 +190,8 @@ way to continue a string. A healthy store, the keeper of its fleet (200):
      "text": "The store is the keeper of its fleet: it writes the shared mempool and moves the fleet tip.",
      "data": {"rebuilding": false, "keeper": true, "conflict": false, "behind": false}},
     {"type": "prices", "ok": true, "degraded": false,
-     "text": "The ticker of prices has not been asked since the store started. The history of prices has not been asked since the store started.",
+     "text": "The ticker of prices has not been asked since the store started. The history of prices has not
+           been asked since the store started.",
      "data": {"ticker": {"asked": false}, "history": {"asked": false}}}
   ]
 }

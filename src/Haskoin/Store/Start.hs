@@ -74,7 +74,14 @@ import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt, withSource)
 import Haskoin.Store.Manager.Config (FollowNode (..))
-import Haskoin.Store.Node.Rpc (askingAgain, describeCallFailure, describeCallFailureAt, firstOnly, getChainStates, untilAnswered)
+import Haskoin.Store.Node.Rpc
+  ( askingAgain,
+    describeCallFailure,
+    describeCallFailureAt,
+    firstOnly,
+    getChainStates,
+    untilAnswered,
+  )
 import Haskoin.Store.RedisChoice (chooseRedis)
 import Haskoin.Store.Resolve
   ( FirstStep (..),

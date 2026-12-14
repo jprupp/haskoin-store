@@ -41,7 +41,8 @@ spec = do
             checked as
               | any (`HashSet.member` known) as = error "an address of the layer was read again"
               | otherwise = Identity (both w as)
-         in length (runIdentity (layered (Identity . sums w) checked l (rest 0 l.external) (rest 1 l.change))) `seq` True
+         in length (runIdentity (layered (Identity . sums w) checked l (rest 0 l.external) (rest 1 l.change))) `seq`
+              True
     it "asks the pool once, about the addresses of the layer" $
       property $ \w ->
         let l = layerAt w
@@ -54,16 +55,33 @@ spec = do
       property $ \w extra ->
         let l = layerAt w
             touched = HashSet.union (later w) (members extra [])
-         in layerOf (B.replicate 32 2) w.igap w.gap (runIdentity (advanced (`HashSet.member` touched) (Identity . inChain (withBlocks w)) l (rest 0 l.external) (rest 1 l.change)))
+         in layerOf
+              (B.replicate 32 2)
+              w.igap
+              w.gap
+              ( runIdentity
+                  ( advanced
+                      (`HashSet.member` touched)
+                      (Identity . inChain (withBlocks w))
+                      l
+                      (rest 0 l.external)
+                      (rest 1 l.change)
+                  )
+              )
               === Just (layerOn (B.replicate 32 2) (withBlocks w))
     it "reads only the addresses that the blocks touched and those that the old layer has not" $
       property $ \w ->
         let l = layerAt w
             known = HashSet.fromList (map (.address) (l.external <> l.change))
             checked as
-              | any (\a -> HashSet.member a known && not (HashSet.member a (later w))) as = error "an address that no block touched was read again"
+              | any (\a -> HashSet.member a known && not (HashSet.member a (later w))) as =
+                  error "an address that no block touched was read again"
               | otherwise = Identity (inChain (withBlocks w) as)
-         in length (runIdentity (advanced (`HashSet.member` later w) checked l (rest 0 l.external) (rest 1 l.change))) `seq` True
+         in length
+              ( runIdentity
+                  (advanced (`HashSet.member` later w) checked l (rest 0 l.external) (rest 1 l.change))
+              )
+              `seq` True
   describe "an entry of the cache of xpubs" $ do
     it "reads back as the layer that was written" $
       property $
@@ -106,7 +124,8 @@ spec = do
         -- the first one written went, and the others are as they were put
         layerGet conn keys.prefix "a" (B.replicate 32 1) `shouldReturn` (Nothing, map written (drop 1 blocks))
         forM_ (drop 1 blocks) $ \n -> do
-          (fmap decodeLayer . fst <$> layerGet conn keys.prefix "a" (B.replicate 32 n)) `shouldReturn` Just (Right (at n))
+          (fmap decodeLayer . fst <$> layerGet conn keys.prefix "a" (B.replicate 32 n))
+            `shouldReturn` Just (Right (at n))
           (fmap decodeLayer <$> layerFetch conn keys.prefix "a" (B.replicate 32 n)) `shouldReturn` Just (Right (at n))
         -- they are one key of the cache, and go together
         kept conn keys.prefix `shouldReturn` ["a"]
@@ -163,7 +182,14 @@ spec = do
   where
     block = B.replicate 32 7
     ofSize = sized block
-    sized b n = Layer {block = b, initGap = 20, gap = 20, external = [zeroBalance (fakeAddr 0 i) | i <- [0 .. n - 1]], change = []}
+    sized b n =
+      Layer
+        { block = b,
+          initGap = 20,
+          gap = 20,
+          external = [zeroBalance (fakeAddr 0 i) | i <- [0 .. n - 1]],
+          change = []
+        }
     kept conn prefix = sort . either (error . show) id <$> Redis.runRedis conn (Redis.zrange (prefix <> "xli") 0 (-1))
     put conn prefix most k = layerPut conn prefix most k 100
     got conn prefix k = fst <$> layerGet conn prefix k block
@@ -185,8 +211,14 @@ instance Arbitrary Wallet where
     igap <- choose (0, 30)
     gap <- choose (1, 40)
     let used = fmap (IntSet.toList . IntSet.fromList) . listOf $ frequency [(4, choose (0, 40)), (1, choose (0, 150))]
-        few = fmap (IntSet.toList . IntSet.fromList) . resize 4 . listOf $ frequency [(4, choose (0, 60)), (1, choose (0, 200))]
-    Wallet igap gap <$> oneof [return [], used] <*> oneof [return [], used] <*> oneof [return [], few] <*> oneof [return [], few]
+        few =
+          fmap (IntSet.toList . IntSet.fromList) . resize 4 . listOf $
+            frequency [(4, choose (0, 60)), (1, choose (0, 200))]
+    Wallet igap gap
+      <$> oneof [return [], used]
+      <*> oneof [return [], used]
+      <*> oneof [return [], few]
+      <*> oneof [return [], few]
 
 fakeAddr :: Word32 -> Word32 -> Address
 fakeAddr m n = PubKeyAddress (ripemd160 (C8.pack (show (m, n))))
@@ -199,7 +231,8 @@ rest :: Word32 -> [Balance] -> [(Word32, Address)]
 rest m known = drop (length known) (chain m)
 
 members :: [Int] -> [Int] -> HashSet.HashSet Address
-members ext chg = HashSet.fromList ([fakeAddr 0 (fromIntegral n) | n <- ext] <> [fakeAddr 1 (fromIntegral n) | n <- chg])
+members ext chg =
+  HashSet.fromList ([fakeAddr 0 (fromIntegral n) | n <- ext] <> [fakeAddr 1 (fromIntegral n) | n <- chg])
 
 -- | The addresses that later blocks pay: those of the indices of the pool,
 -- taken as blocks here.
@@ -225,7 +258,8 @@ sums w = map f
   where
     paid = members w.poolExt w.poolChg
     f a
-      | a `HashSet.member` paid = Just MemSummary {txs = 1, paid = 4, paidCount = 1, spent = 0, spentCount = 0, both = 0, bothCount = 0}
+      | a `HashSet.member` paid =
+          Just MemSummary {txs = 1, paid = 4, paidCount = 1, spent = 0, spentCount = 0, both = 0, bothCount = 0}
       | otherwise = Nothing
 
 -- | The balances of the chain with the pool applied.

@@ -842,8 +842,12 @@ properties =
   -- a world of five blocks on two branches and up to four stores, too big
   -- for every order: runs of it are the only check beyond the worlds above
   describe "in runs drawn at random" $ modifyMaxSuccess (const 300) $ do
-    it "a store that breaks the rule of health is mended by three rounds of turns, once a stopped store's hold ran out" $
-      forAll runs $ \(n, ms) ->
+    it
+      ( "a store that breaks the rule of health is mended by three rounds of turns, "
+          <> "once a stopped store's hold ran out"
+      )
+      $ forAll runs
+      $ \(n, ms) ->
         let ws = scanl move (start n) ms
          in conjoin
               [ counterexample (explain (start n) (take i ms)) (stranded (calm (calm (calm w))) === [])

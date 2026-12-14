@@ -65,7 +65,15 @@ import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, scanXPubBals)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Fleet.Member (Member (..), MemberConfig (..), PutResult (..), forgetXPub, memberPut, memberTip, setHealthy)
+import Haskoin.Store.Fleet.Member
+  ( Member (..),
+    MemberConfig (..),
+    PutResult (..),
+    forgetXPub,
+    memberPut,
+    memberTip,
+    setHealthy,
+  )
 import Haskoin.Store.Fleet.Pool.Types (Tenure)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -100,7 +108,17 @@ data Config = Config
   }
 
 configOf :: [String] -> IO Config
-configOf = go Config {usedExternal = 65536, perAddress = 1, outputsPerTx = 1000, reps = 5, first = FirstBalances, seed = 1, valkeyMB = 1024}
+configOf =
+  go
+    Config
+      { usedExternal = 65536,
+        perAddress = 1,
+        outputsPerTx = 1000,
+        reps = 5,
+        first = FirstBalances,
+        seed = 1,
+        valkeyMB = 1024
+      }
   where
     go c = \case
       [] -> return c
@@ -170,7 +188,13 @@ makeChain net cfg = do
       ntx = length everything
       -- enough for the largest transaction
       coinbaseValue = fromIntegral (max cfg.outputsPerTx 1000) * fundValue + 1000
-      coinbase1 = Tx 1 [TxIn nullOutPoint (encode (1 :: Word32)) maxBound] [TxOut coinbaseValue (scriptOf hot) | _ <- everything] [] 0
+      coinbase1 =
+        Tx
+          1
+          [TxIn nullOutPoint (encode (1 :: Word32)) maxBound]
+          [TxOut coinbaseValue (scriptOf hot) | _ <- everything]
+          []
+          0
       cb1 = txHash coinbase1
       value g = if g == fundGroup then fundValue else 1000
       txs =
@@ -233,7 +257,14 @@ fetch manager port path = do
     Right resp
       | statusCode (H.responseStatus resp) == 200 -> return (ms, H.responseBody resp)
       | otherwise ->
-          fail ("xpub-big: status " <> show (statusCode (H.responseStatus resp)) <> " for " <> take 80 path <> ": " <> take 200 (C.unpack (L.toStrict (H.responseBody resp))))
+          fail
+            ( "xpub-big: status "
+                <> show (statusCode (H.responseStatus resp))
+                <> " for "
+                <> take 80 path
+                <> ": "
+                <> take 200 (C.unpack (L.toStrict (H.responseBody resp)))
+            )
     Left (e :: H.HttpException) -> fail ("xpub-big: " <> take 200 (show e))
 
 data Request = Request
@@ -298,7 +329,11 @@ recordSize env = do
       name = env.member.config.prefix <> "xl:"
   len <- R.runRedis env.redis (R.hlen k)
   mem <- R.runRedis env.redis (R.sendRequest ["MEMORY", "USAGE", k]) :: IO (Either R.Reply Integer)
-  printf "  record %s: %s fields (a layer for each block kept, and their order), MEMORY USAGE %s\n" (C.unpack k) (either show show len) (either show show mem)
+  printf
+    "  record %s: %s fields (a layer for each block kept, and their order), MEMORY USAGE %s\n"
+    (C.unpack k)
+    (either show show len)
+    (either show show mem)
 
 -------------------------------------------------------------------------------
 -- Where the time of a request with no record goes
@@ -318,7 +353,15 @@ components env = do
   printf "\nWhere the time of the first request goes (no addresses derived, no record), direct calls, ms\n"
   printf "  %-60s %9s %9s\n" ("step" :: String) ("median" :: String) ("worst" :: String)
   d <- forM [1 .. env.cfg.reps] $ \_ -> do
-    ((e, c), ms) <- timed (evaluate (force (take (env.cfg.usedExternal + gap) (derive (chain 0) 0), take (changeUsed + gap) (derive (chain 1) 0))))
+    ((e, c), ms) <-
+      timed
+        ( evaluate
+            ( force
+                ( take (env.cfg.usedExternal + gap) (derive (chain 0) 0),
+                  take (changeUsed + gap) (derive (chain 1) 0)
+                )
+            )
+        )
     _ <- evaluate (length e + length c)
     return ms
   row "derive the addresses (external + gap, change + gap)" d
@@ -393,7 +436,13 @@ xpubBigBench args = do
         let newBlock = do
               parent <- readIORef tipRef
               h <- readIORef heightRef
-              let cb = Tx 1 [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound] [TxOut 5000000000 (scriptOf hot)] [] 0
+              let cb =
+                    Tx
+                      1
+                      [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound]
+                      [TxOut 5000000000 (scriptOf hot)]
+                      []
+                      0
                   b = mine parent.header [cb]
               add b
               awaitTip m b
@@ -404,7 +453,9 @@ xpubBigBench args = do
         (portOff, sockOff) <- bindRandomPortTCP "127.0.0.1"
         let m' = m {config = (m.config) {cacheMax = 0} :: MemberConfig} :: Member
             storeOff = store {fleet = Just m'} :: Store
-        manager <- H.newManager H.defaultManagerSettings {H.managerResponseTimeout = H.responseTimeoutMicro (600 * 1000000)}
+        manager <-
+          H.newManager
+            H.defaultManagerSettings {H.managerResponseTimeout = H.responseTimeoutMicro (600 * 1000000)}
         withAsync (runWebSocket (webConfig store port) sock) $ \server -> do
           link server
           withAsync (runWebSocket (webConfig storeOff portOff) sockOff) $ \serverOff -> do
@@ -424,8 +475,15 @@ xpubBigBench args = do
                 coldAll = forgetXPub m spec >> evictDerived store
                 valkeyOnly = void (forgetXPub m spec)
                 both f = forM_ [balancesReq, multiReq] f
-            printf "\nms of one request, with the answer read (median and worst of %d; the size is the answer's)\n" cfg.reps
-            printf "  %-60s %-34s %9s %9s\n" ("case" :: String) ("request" :: String) ("median" :: String) ("worst" :: String)
+            printf
+              "\nms of one request, with the answer read (median and worst of %d; the size is the answer's)\n"
+              cfg.reps
+            printf
+              "  %-60s %-34s %9s %9s\n"
+              ("case" :: String)
+              ("request" :: String)
+              ("median" :: String)
+              ("worst" :: String)
             -- 1. the first request ever
             let (firstReq, otherReq) = case cfg.first of
                   FirstBalances -> (balancesReq, multiReq)
@@ -433,13 +491,18 @@ xpubBigBench args = do
             body <- once env port "1. first request ever (nothing derived, nothing in Valkey)" firstReq
             when (firstReq.name == balancesReq.name) $ do
               n <- entries body
-              printf "     (the answer has %d balances: %d used and a gap of %d after each chain)\n" n (cfg.usedExternal + changeUsed) (2 * store.db.maxGap)
+              printf
+                "     (the answer has %d balances: %d used and a gap of %d after each chain)\n"
+                n
+                (cfg.usedExternal + changeUsed)
+                (2 * store.db.maxGap)
             recordSize env
             _ <- once env port "   the first request of the other kind, record in Valkey" otherReq
             both $ \req -> series env port "1a. nothing derived, no record (dropped, addresses forgotten)" req coldAll
             both $ \req -> series env port "1b. addresses derived, no record (dropped)" req valkeyOnly
             -- 2. the same request again
-            both $ \req -> series env port "2. record in Valkey, same block" req (void (fetch manager port (req.path env.xpub)))
+            both $ \req ->
+              series env port "2. record in Valkey, same block" req (void (fetch manager port (req.path env.xpub)))
             -- 3. the record is of an earlier block
             both $ \req ->
               series env port "3. one new block, record of the old block" req $ do
@@ -462,7 +525,12 @@ xpubBigBench args = do
             _ <- fetch manager port (balancesReq.path env.xpub)
             tenure <- awaitKeeping m
             printf "\n5. unconfirmed transactions that pay the wallet (record in Valkey, same block)\n"
-            printf "  %-60s %-34s %9s %9s\n" ("case" :: String) ("request" :: String) ("median" :: String) ("worst" :: String)
+            printf
+              "  %-60s %-34s %9s %9s\n"
+              ("case" :: String)
+              ("request" :: String)
+              ("median" :: String)
+              ("worst" :: String)
             let fundId = txHash chain.funding
                 payTx j =
                   Tx
@@ -474,14 +542,26 @@ xpubBigBench args = do
                 put js = do
                   rs <- putAll m tenure [(1800000000 + fromIntegral j, payTx j) | j <- js]
                   let bad = [r | r <- rs, r /= Pooled]
-                  unless (null bad) $ fail ("xpub-big: the pool did not take " <> show (length bad) <> " of the transactions")
+                  unless (null bad) $
+                    fail ("xpub-big: the pool did not take " <> show (length bad) <> " of the transactions")
             forM_ [(0, [] :: [Int]), (100, [0 .. 99]), (1000, [100 .. 999])] $ \(count, js) -> do
               tp0 <- nanos
               put js
               tp1 <- nanos
-              unless (null js) $ printf "  (put %d more transactions in the pool in %.1f s)\n" (length js) (fromIntegral (tp1 - tp0) / 1e9 :: Double)
-              both $ \req -> series env port (printf "5. %d in the mempool, record in Valkey" (count :: Int)) req (return ())
-              both $ \req -> series env portOff (printf "5. %d in the mempool, cache off, addresses derived" (count :: Int)) req (return ())
+              unless (null js) $
+                printf
+                  "  (put %d more transactions in the pool in %.1f s)\n"
+                  (length js)
+                  (fromIntegral (tp1 - tp0) / 1e9 :: Double)
+              both $ \req ->
+                series env port (printf "5. %d in the mempool, record in Valkey" (count :: Int)) req (return ())
+              both $ \req ->
+                series
+                  env
+                  portOff
+                  (printf "5. %d in the mempool, cache off, addresses derived" (count :: Int))
+                  req
+                  (return ())
 
 -- | Wait for the member to keep the pool, and give its tenure.
 awaitKeeping :: Member -> IO Tenure

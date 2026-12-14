@@ -359,9 +359,12 @@ layerFetch conn prefix name block =
 -- that has no memory left.
 layerPut :: Connection -> ByteString -> Int -> ByteString -> Word32 -> Layer -> IO Bool
 layerPut conn prefix most name height l =
-  R.runRedis conn (evalScript layerScript [] ["put", prefix, name, num (layerCost l), num most, num layersKept, at, encodeLayer l]) >>= \case
-    Right (n :: Integer) -> return (n == 1)
-    Left _ -> return False
+  R.runRedis
+    conn
+    (evalScript layerScript [] ["put", prefix, name, num (layerCost l), num most, num layersKept, at, encodeLayer l])
+    >>= \case
+      Right (n :: Integer) -> return (n == 1)
+      Left _ -> return False
   where
     num = C.pack . show
     at = runPut (putWord32be height >> putByteString l.block)

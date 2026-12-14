@@ -103,7 +103,8 @@ backend =
 programPath :: String -> IO FilePath
 programPath var =
   chosen >>= \case
-    Testbed.Processes paths -> maybe (fail ("The variable " <> var <> " names no program of the tests")) return (Map.lookup var paths)
+    Testbed.Processes paths ->
+      maybe (fail ("The variable " <> var <> " names no program of the tests")) return (Map.lookup var paths)
     Testbed.Containers -> fail ("The services run in Podman: no program of " <> var)
 
 -- | The choice of "Testbed", made once for the suite.

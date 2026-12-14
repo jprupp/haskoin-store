@@ -98,7 +98,8 @@ spec = do
         -- 1,345 = 275.8 and 952 × 944 / 1,345 = 668.2. The spread holds the
         -- 1,849 buckets of addresses open alone: cut to 944
         let plan = planScan (Machine 4 2000000000 1024) mainnet evenBlocks
-        (plan.idBuckets, VU.length plan.heightRanges, bucketFiles plan, plan.keyBuckets) `shouldBe` (275, 668, 943, 944)
+        (plan.idBuckets, VU.length plan.heightRanges, bucketFiles plan, plan.keyBuckets)
+          `shouldBe` (275, 668, 943, 944)
     it "does not cut the buckets of the same machine when the process may open 8,192 files" $ do
       let plan = planScan (Machine 4 2000000000 8192) mainnet evenBlocks
       (plan.keyBuckets, VU.length plan.heightRanges) `shouldBe` (1849, 952)

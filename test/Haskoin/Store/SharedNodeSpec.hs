@@ -90,7 +90,16 @@ import Haskoin.Store.Node.Watch
 import Haskoin.Store.Node.Watch qualified as Watch
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeHealth (HealthReads (..))
-import Haskoin.Store.Services (Backend (..), Secret (..), Valkey (..), backend, nodeOfRunning, withNodeProcess, withSecret, withValkey)
+import Haskoin.Store.Services
+  ( Backend (..),
+    Secret (..),
+    Valkey (..),
+    backend,
+    nodeOfRunning,
+    withNodeProcess,
+    withSecret,
+    withValkey,
+  )
 import Haskoin.Store.Web (runWebSocket)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory)
 import System.Environment (getEnvironment)

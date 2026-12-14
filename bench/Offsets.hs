@@ -138,7 +138,12 @@ addressesOf :: Wallet -> [Address]
 addressesOf w = [at m j | (m, n) <- [(0, w.receiving), (1, w.change)], j <- [0 .. n - 1]]
   where
     at :: Word32 -> Int -> Address
-    at m j = xPubAddr (fromMaybe (error "No child key") (childKey (fromMaybe (error "No child key") (childKey w.key m)) (fromIntegral j)))
+    at m j =
+      xPubAddr
+        ( fromMaybe
+            (error "No child key")
+            (childKey (fromMaybe (error "No child key") (childKey w.key m)) (fromIntegral j))
+        )
 
 -- | A plain address of a name.
 plain :: String -> Address
@@ -171,7 +176,10 @@ data Made = Made
 -- then the spends of every other output of A, five in a transaction.
 makeChain :: Network -> Config -> Wallet -> Wallet -> Made
 makeChain _ cfg shallowW deepW =
-  Made {blocks = first : go first.header 2 (chunks 500 (map (.tx) payments <> spends)), ntx = length payments + length spends}
+  Made
+    { blocks = first : go first.header 2 (chunks 500 (map (.tx) payments <> spends)),
+      ntx = length payments + length spends
+    }
   where
     sz = sizesOf cfg
     spread :: Int -> (Int -> a) -> [(Double, a)]
@@ -182,7 +190,8 @@ makeChain _ cfg shallowW deepW =
     shallowAddrs = addressesOf shallowW
     deepAddrs = addressesOf deepW
     -- how many times each shallow address is paid
-    copies m j = 1 + fromIntegral (mix64 (fromIntegral cfg.seed + 7919 * fromIntegral m + 104729 * fromIntegral j) `mod` 3) :: Int
+    copies m j =
+      1 + fromIntegral (mix64 (fromIntegral cfg.seed + 7919 * fromIntegral m + 104729 * fromIntegral j) `mod` 3) :: Int
     shallowPays =
       [ scriptOf ad
       | (j, ad) <- zip [0 :: Int ..] shallowAddrs,
@@ -198,19 +207,39 @@ makeChain _ cfg shallowW deepW =
         <> spread (length shallowPays) (\i -> ([shallowPays !! i], Nothing))
         <> spread deepTxs (\i -> (deepPay i, Nothing))
     ordered = map snd (sortOn fst sets)
-    cb1 = Tx 1 [TxIn nullOutPoint (encode (1 :: Word32)) maxBound] [TxOut (fromIntegral (length s) * paid + 1000) (scriptOf hotAddress) | (s, _) <- ordered] [] 0
+    cb1 =
+      Tx
+        1
+        [TxIn nullOutPoint (encode (1 :: Word32)) maxBound]
+        [TxOut (fromIntegral (length s) * paid + 1000) (scriptOf hotAddress) | (s, _) <- ordered]
+        []
+        0
     cb1h = txHash cb1
     payments =
-      [ PaidTx {tx = Tx 1 [TxIn (OutPoint cb1h (fromIntegral j)) "" maxBound] [TxOut paid s | s <- ss] [] 0, number = n}
+      [ PaidTx
+          { tx = Tx 1 [TxIn (OutPoint cb1h (fromIntegral j)) "" maxBound] [TxOut paid s | s <- ss] [] 0,
+            number = n
+          }
       | (j, (ss, n)) <- zip [0 :: Int ..] ordered
       ]
     -- every other payment to A is spent, five of them in a transaction
     spent = [txHash p.tx | p <- payments, Just i <- [p.number], even i]
     spends =
-      [ Tx 1 [TxIn (OutPoint h 0) "" maxBound | h <- hs] [TxOut (fromIntegral (length hs) * paid - 1000) (scriptOf hotAddress)] [] 0
+      [ Tx
+          1
+          [TxIn (OutPoint h 0) "" maxBound | h <- hs]
+          [TxOut (fromIntegral (length hs) * paid - 1000) (scriptOf hotAddress)]
+          []
+          0
       | hs <- chunks 5 spent
       ]
-    coinbase h = Tx 1 [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound] [TxOut 5000000000 (scriptOf hotAddress)] [] 0
+    coinbase h =
+      Tx
+        1
+        [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound]
+        [TxOut 5000000000 (scriptOf hotAddress)]
+        []
+        0
     first = mine (genesisOf cfg) [cb1]
     go _ _ [] = []
     go parent h (now : later) =
@@ -315,7 +344,11 @@ offsetsBench args = do
   full <- getArgs
   prog <- getProgName
   load <- C.unpack . C.takeWhile (/= '\n') <$> C.readFile "/proc/loadavg"
-  printf "offsets: %d processors, %d capabilities, allocation area %d MiB per capability\n" cores caps (fromIntegral gc.minAllocAreaSize * 4096 `div` (1048576 :: Integer))
+  printf
+    "offsets: %d processors, %d capabilities, allocation area %d MiB per capability\n"
+    cores
+    caps
+    (fromIntegral gc.minAllocAreaSize * 4096 `div` (1048576 :: Integer))
   printf "  command line: %s %s\n  load average before the run: %s\n" prog (unwords full) load
   printf "  %d runs of each request, sizes divided by %d, seed %d\n" cfg.reps cfg.shrink cfg.seed
   putStrLn "  CAVEAT: the made-up database is small and fits in memory, so every number is a best case:"
@@ -324,8 +357,17 @@ offsetsBench args = do
   let made = makeChain net cfg shallowW deepW
   _ <- evaluate (length made.blocks)
   t1 <- nanos
-  printf "chain: %d blocks, %d transactions, made in %.1f s\n" (length made.blocks) made.ntx (fromIntegral (t1 - t0) / 1e9 :: Double)
-  printf "  A %d payments (%d spent), B and C %d each, shallow wallet 1000 addresses, deep wallet 20 addresses x %d\n" sz.long (sz.long `div` 2) sz.mid sz.deepEach
+  printf
+    "chain: %d blocks, %d transactions, made in %.1f s\n"
+    (length made.blocks)
+    made.ntx
+    (fromIntegral (t1 - t0) / 1e9 :: Double)
+  printf
+    "  A %d payments (%d spent), B and C %d each, shallow wallet 1000 addresses, deep wallet 20 addresses x %d\n"
+    sz.long
+    (sz.long `div` 2)
+    sz.mid
+    sz.deepEach
   withSystemTempDirectory "haskoin-store-offsets-" $ \dir ->
     withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
       let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet 1024
@@ -397,7 +439,18 @@ offsetsBench args = do
                   book = HashMap.fromList [(a, Nothing) | a <- as <> map (.balance.address) bals]
               txs <-
                 runConduit $
-                  getBinfoTxs chain size xb book (HashSet.fromList specs) addrs (HashSet.fromList (as <> map (.balance.address) bals)) BinfoFilterAll True False 0
+                  getBinfoTxs
+                    chain
+                    size
+                    xb
+                    book
+                    (HashSet.fromList specs)
+                    addrs
+                    (HashSet.fromList (as <> map (.balance.address) bals))
+                    BinfoFilterAll
+                    True
+                    False
+                    0
                     .| (dropC off >> takeC (fromIntegral count) .| sinkList)
               return (length txs)
         run
@@ -410,7 +463,9 @@ offsetsBench args = do
           ]
         -- 5: 1,000 unconfirmed transactions of the pool at A
         let pending =
-              [ (fromIntegral (4000000000 + i :: Int), txHash (Tx 1 [TxIn nullOutPoint (encode (fromIntegral i :: Word32)) maxBound] [] [] 0))
+              [ ( fromIntegral (4000000000 + i :: Int),
+                  txHash (Tx 1 [TxIn nullOutPoint (encode (fromIntegral i :: Word32)) maxBound] [] [] 0)
+                )
               | i <- [1 .. 1000 :: Int]
               ]
             withPool = pooledRead db (poolWith aA pending)
