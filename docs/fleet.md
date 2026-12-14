@@ -165,6 +165,23 @@ salt=$(openssl rand -hex 16)
 hash=$(printf %s "$pw" | openssl dgst -sha256 -hmac "$salt" -r | cut -d ' ' -f 1)
 printf %s "$pw" | sudo tee /etc/haskoin-store/node-rpc.secret > /dev/null
 sudo chmod 600 /etc/haskoin-store/node-rpc.secret
+methods=$(paste -sd, <<'LIST'
+getbestblockhash
+getblockchaininfo
+getblockhash
+getblockheader
+getchainstates
+getindexinfo
+getmempoolentry
+getnetworkinfo
+getrawmempool
+getrawtransaction
+getrpcinfo
+gettxoutsetinfo
+getzmqnotifications
+sendrawtransaction
+LIST
+)
 sudo tee /etc/bitcoin/bitcoin.conf > /dev/null <<EOF
 datadir=/var/lib/bitcoin
 coinstatsindex=1
@@ -177,8 +194,8 @@ rpcbind=192.0.2.10
 rpcallowip=127.0.0.1
 rpcallowip=192.0.2.0/24
 rpcauth=haskoin-store:$salt\$$hash
-# on one line: the node reads an option on one line only
-rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getchainstates,getindexinfo,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,gettxoutsetinfo,getzmqnotifications,sendrawtransaction
+# the node reads an option on one line only, hence the list joined above
+rpcwhitelist=haskoin-store:$methods
 rpcwhitelistdefault=0
 zmqpubhashblock=tcp://192.0.2.10:28332
 zmqpubsequence=tcp://192.0.2.10:28332

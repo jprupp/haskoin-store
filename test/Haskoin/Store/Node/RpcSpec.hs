@@ -156,16 +156,19 @@ methodsOf files = do
   return (sort (nub (mapMaybe (`lookup` methodValues) words')))
 
 -- | The README's whitelists, by the chain named in the comment above them,
--- and by user: @haskoin-store@.
+-- and by user: @haskoin-store@. Each is a command that joins the methods,
+-- one on each line up to @EOF@, into the option of the node.
 whitelists :: Text -> [((Text, Text), [Text])]
 whitelists = go "" . map T.strip . T.lines
   where
     go _ [] = []
     go chain (l : ls)
       | "# Bitcoin" `T.isPrefixOf` l = go (T.drop 2 l) ls
-      | Just rest <- T.stripPrefix "rpcwhitelist=" l =
-          let (user, methods) = T.breakOn ":" rest
-           in ((chain, user), T.splitOn "," (T.drop 1 methods)) : go chain ls
+      | (_, rest) <- T.breakOn "rpcwhitelist=" l,
+        not (T.null rest) =
+          let user = T.takeWhile (/= ':') (T.drop (T.length "rpcwhitelist=") rest)
+              (methods, after) = break (== "EOF") ls
+           in ((chain, user), methods) : go chain after
       | otherwise = go chain ls
 
 spec :: Spec
