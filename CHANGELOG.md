@@ -145,6 +145,11 @@ Three words used below:
   the legacy addresses; `activeP2SH` and `activeBech32` count as `active`.
 - **`derive=taproot`** gives the Taproot addresses of an xpub (BIP 86, one
   key each, no script tree).
+- **An xpub asked about as legacy is never a wrong kind**: with
+  `derive=legacy`, `derive=normal` or no `derive`, an xpub whose legacy
+  addresses have no transactions gets an empty wallet, even when its other
+  kinds have some. The 400 that names the right kind stays for `compat`,
+  `segwit` and `taproot`.
 - **An xpub at depth 254 or 255 is 400.** The answers 429, 503 and 400 of
   the xpub indexer are gone: every store answers an xpub at once.
 - **`/token/{category}/holders` lists current holders only.**

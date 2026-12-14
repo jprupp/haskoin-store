@@ -1623,7 +1623,8 @@ strictTest env = do
 -- the right one, from the database and from the cache, and from every xpub
 -- endpoint; an xpub unused with every kind must still give an empty wallet.
 -- A wallet of Taproot addresses is named as one of SegWit is, and asking one
--- of SegWit with @derive=taproot@ is a wrong kind too.
+-- of SegWit with @derive=taproot@ is a wrong kind too. Legacy, the default,
+-- is never a wrong kind: a wallet of SegWit asked about as legacy is empty.
 deriveTest :: Env -> IO ()
 deriveTest env = do
   let x = newXPub env "derive" DeriveP2WPKH
@@ -1639,21 +1640,25 @@ deriveTest env = do
   let ends = ["", "/transactions", "/transactions/full", "/balances", "/unspent"]
       wrong k kinds =
         ["/xpub/" <> k.text <> e <> "?derive=" <> d | e <- ends, d <- kinds]
-          <> ["/blockchain/rawaddr/" <> k.text <> "?derive=normal"]
+          <> ["/blockchain/rawaddr/" <> k.text <> "?derive=compat"]
       cases =
-        [(p, "derive=segwit") | p <- wrong x ["legacy", "normal", "compat", "taproot"]]
-          <> [(p, "derive=taproot") | p <- wrong y ["legacy", "compat", "segwit"]]
+        [(p, "derive=segwit") | p <- wrong x ["compat", "taproot"]]
+          <> [(p, "derive=taproot") | p <- wrong y ["compat", "segwit"]]
   forM_ cases $ \(p, named) ->
     forM_ [env.plain, env.cached] $ \base -> do
       (code, v) <- getJSON base p
       (p, code) `shouldBe` (p, 400)
       textField "error" v `shouldBe` Just "user-error"
       fmap (T.isInfixOf named) (textField "message" v) `shouldBe` Just True
-  -- legacy is the default, and normal is accepted as a name for it
-  forM_ ["", "?derive=legacy", "?derive=normal"] $ \q -> do
-    (code, v) <- getJSON env.plain ("/xpub/" <> fresh.text <> q)
-    code `shouldBe` 200
-    num "confirmed" (v ! "balance") `shouldBe` 0
+  -- legacy is the default, and normal is accepted as a name for it: a
+  -- wallet unused as legacy is empty, whatever its other kinds hold
+  forM_ [fresh, x, y] $ \k ->
+    forM_ ["", "?derive=legacy", "?derive=normal"] $ \q ->
+      forM_ [env.plain, env.cached] $ \base -> do
+        let p = "/xpub/" <> k.text <> q
+        (code, v) <- getJSON base p
+        (p, code) `shouldBe` (p, 200)
+        num "confirmed" (v ! "balance") `shouldBe` 0
 
 -- | On Bitcoin the four kinds of address of one key are four wallets:
 -- each answers with the payments to its own addresses.
