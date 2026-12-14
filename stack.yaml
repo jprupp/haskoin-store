@@ -38,7 +38,7 @@ extra-deps:
   # the programs of the tests) is not on Hackage yet: this commit stands in
   # for it.
   - git: https://github.com/jprupp/testbed.git
-    commit: f3593f2828694b81274980274b362e86ddd91a28
+    commit: 972bdf57ac959c61ed60fdf07fcb6f3e12a8846f
   # haskoin-core 4.0.0 (branch master), which holds the data types
   # and the client of the API and the clients of the node's RPC and ZeroMQ,
   # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
