@@ -969,7 +969,7 @@ owed m = m.owed
 
 -- | Whether the next move of the store's tip owes a reading: one is owed
 -- for it (@atMove@), or the pool refused an id that it has not taken in
--- since ('untaken'), whether that id is still refused, wanted again, or
+-- since (@untaken@), whether that id is still refused, wanted again, or
 -- gone from the node.
 owesAtMove :: Mirror i -> Bool
 owesAtMove m = m.owed.atMove || not (Set.null m.untaken)
