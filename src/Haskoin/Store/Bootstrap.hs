@@ -138,7 +138,14 @@ import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), Pairing (..), chainBlocks, chainTo, describeMapError)
+import Haskoin.Store.NodeFiles.ChainMap
+  ( ChainBlock (..),
+    LinkedBlock (..),
+    Pairing (..),
+    chainBlocks,
+    chainTo,
+    describeMapError,
+  )
 import Haskoin.Store.Settled.Build.Drive (readAt, withFd, withMemory)
 import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine)
 import Haskoin.Store.Settled.Build.Scan (Scanned (..), planOf, scanToFiles)

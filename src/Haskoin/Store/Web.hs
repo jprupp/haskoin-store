@@ -625,7 +625,14 @@ withWebApplication config serve = do
                   app req
                     | isWebSocketsReq req = warpyApp req
                     | otherwise =
-                        (logged . dated date . Cors.anyOrigin . Cors.preflight allowed ["Accept", "Content-Type"] 86400 . autohead . compressed . counted metrics)
+                        ( logged
+                            . dated date
+                            . Cors.anyOrigin
+                            . Cors.preflight allowed ["Accept", "Content-Type"] 86400
+                            . autohead
+                            . compressed
+                            . counted metrics
+                        )
                           warpyApp
                           req
               ownedConnections (\settings -> serve (setTimeout config.idleTimeout settings) app)

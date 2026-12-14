@@ -418,7 +418,11 @@ rpc node method params = call testUser (rawMethod method params) >>= answer
       Left (Rpc.RpcNodeError c m) -> throwIO (RpcError method (object ["code" .= c, "message" .= m]))
       Left (Rpc.RpcWarmingUp c m) -> throwIO (RpcError method (object ["code" .= c, "message" .= m]))
       Left e -> fail (T.unpack (method <> ": " <> describeRpcError e))
-    testUser = RpcConfig {endpoint = node.rpcEndpoint, credentials = UserPassword "test" (password (T.pack node.rpcSecret))}
+    testUser =
+      RpcConfig
+        { endpoint = node.rpcEndpoint,
+          credentials = UserPassword "test" (password (T.pack node.rpcSecret))
+        }
 
 -- | A group of nodes and other containers, such as a Valkey, that is given
 -- to the tests once the sockets of the other containers accept

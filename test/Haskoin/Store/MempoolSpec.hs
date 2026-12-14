@@ -135,7 +135,17 @@ import Haskoin.Store.IntegrationSpec
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerKeeps, runnerRest)
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))
-import Haskoin.Store.Services (Backend (..), Secret (..), Valkey (..), backend, nodeOfRunning, requireHeapStats, withNodeProcess, withSecret, withValkey)
+import Haskoin.Store.Services
+  ( Backend (..),
+    Secret (..),
+    Valkey (..),
+    backend,
+    nodeOfRunning,
+    requireHeapStats,
+    withNodeProcess,
+    withSecret,
+    withValkey,
+  )
 import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr)
@@ -1650,7 +1660,11 @@ withNodeBedOf :: Bool -> [String] -> NodeKind -> (Bed -> IO ()) -> IO ()
 withNodeBedOf kept extra kind go =
   backend >>= \case
     Processes -> withProcesses extra kind go
-    Containers -> withBedOf (\secret -> withOptions (if kept then durable secret kind else nodeContainer secret kind)) kind go
+    Containers ->
+      withBedOf
+        (\secret -> withOptions (if kept then durable secret kind else nodeContainer secret kind))
+        kind
+        go
   where
     withOptions c = c {command = c.command <> extra}
 
@@ -1714,7 +1728,8 @@ withBedOf nodeSpecOf kind go = withSecret $ \secret -> withSecret $ \redisSecret
               Control
                 { freezesNode = freezeNode p 0 kind,
                   thawsNode = thawNode p 0 kind,
-                  restartsNode = void (engine ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
+                  restartsNode =
+                    void (engine ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
                   freezesRedis = signalRedis redisSecret p "STOP",
                   thawsRedis = signalRedis redisSecret p "CONT"
                 },

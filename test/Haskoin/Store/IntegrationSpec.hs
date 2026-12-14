@@ -153,7 +153,13 @@ import Haskoin.Store
     xpubGapInit,
   )
 import Haskoin.Store.Api qualified as Api
-import Haskoin.Store.Api.Addresses qualified as Api (getAddrTokens, getAddrsBalance, getTokenHolders, getTokenTxs, getTokenUnspent)
+import Haskoin.Store.Api.Addresses qualified as Api
+  ( getAddrTokens,
+    getAddrsBalance,
+    getTokenHolders,
+    getTokenTxs,
+    getTokenUnspent,
+  )
 import Haskoin.Store.Api.Binfo qualified as Api (getBinfoRawAddr)
 import Haskoin.Store.Api.Blocks qualified as Api (getBlockBest)
 import Haskoin.Store.Api.Client qualified as Client
@@ -207,7 +213,22 @@ import Haskoin.Store.Web (rawAddrAt)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.State (maxFormBytes)
 import Haskoin.Store.Web.ToNode (sendNode)
-import Haskoin.Store.WebCommon (GetAddrTokens (..), GetAddrsBalance (..), GetBlockBest (..), GetDbStats (..), GetHealth (..), GetTokenHolders (..), GetTokenTxs (..), GetTokenUnspent (..), GetTx (..), GetTxRaw (..), GetXPubBalances (..), LimitsParam (..), NoTx (..), OffsetParam (..))
+import Haskoin.Store.WebCommon
+  ( GetAddrTokens (..),
+    GetAddrsBalance (..),
+    GetBlockBest (..),
+    GetDbStats (..),
+    GetHealth (..),
+    GetTokenHolders (..),
+    GetTokenTxs (..),
+    GetTokenUnspent (..),
+    GetTx (..),
+    GetTxRaw (..),
+    GetXPubBalances (..),
+    LimitsParam (..),
+    NoTx (..),
+    OffsetParam (..),
+  )
 import Haskoin.Store.Wire
 import Haskoin.Store.XPub.Layer (layerId)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
@@ -1943,7 +1964,9 @@ waitCached env x = waitFor ("xpub " <> x.text <> " to be cached") (isCached env 
 
 -- | Whether an xpub is cached.
 isCached :: Env -> XPub -> IO Bool
-isCached env x = (== Right True) <$> Redis.runRedis env.redis (Redis.exists (cachePrefix env.net <> "xl:" <> layerId initGap gap x.spec))
+isCached env x =
+  (== Right True)
+    <$> Redis.runRedis env.redis (Redis.exists (cachePrefix env.net <> "xl:" <> layerId initGap gap x.spec))
 
 -- | Run Redis commands of a test.
 redisRun :: Env -> Redis.Redis (Either Redis.Reply a) -> IO a
@@ -2041,7 +2064,8 @@ errorFormatTest env = do
 -- paths, as api.haskoin.com has.
 plainClient :: Env -> IO Client.StoreClient
 plainClient env =
-  Client.newStoreClient (Client.storeConfig (anonymous env.net) (T.pack env.plain.url)) {Client.socket = Just env.plain.socket}
+  Client.newStoreClient
+    (Client.storeConfig (anonymous env.net) (T.pack env.plain.url)) {Client.socket = Just env.plain.socket}
     >>= either (fail . T.unpack) return
 
 -- | The client of haskoin-core reads what the server answers: values
@@ -2125,7 +2149,8 @@ tlsTest env = withTestLogger $ \logger -> withTools $ \tools -> do
   let subject = ["-subj", "/CN=localhost", "-days", "1"]
       files = ["-keyout", tools.there </> "key.pem", "-out", tools.there </> "cert.pem"]
   _ <- tools.run (["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes"] <> files <> subject)
-  let config = (webConfig logger env.store) {tls = Just (tools.here </> "cert.pem", tools.here </> "key.pem")} :: WebConfig
+  let config =
+        (webConfig logger env.store) {tls = Just (tools.here </> "cert.pem", tools.here </> "key.pem")} :: WebConfig
       status scheme = do
         let quietly = ["-sk", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}"]
             url = scheme <> "://localhost/health"

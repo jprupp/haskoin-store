@@ -164,7 +164,9 @@ exactWallet :: Int -> Int -> Int -> Wallet
 exactWallet seed i n =
   Wallet
     { index = i,
-      key = deriveXPubKey (either error id (makeXPrvKey (C.pack ("haskoin-store xpub-depth " <> show seed <> "/" <> show i)))),
+      key =
+        deriveXPubKey
+          (either error id (makeXPrvKey (C.pack ("haskoin-store xpub-depth " <> show seed <> "/" <> show i)))),
       receiving = n - changing,
       change = changing
     }
@@ -192,7 +194,11 @@ scriptsOf seed k w =
     copies m j = case k.paidTimes of
       Just t -> t
       Nothing ->
-        let mixed = fromIntegral seed + 7919 * fromIntegral m + 104729 * fromIntegral j + 15485863 * fromIntegral w.index
+        let mixed =
+              fromIntegral seed
+                + 7919 * fromIntegral m
+                + 104729 * fromIntegral j
+                + 15485863 * fromIntegral w.index
          in 1 + fromIntegral (mix64 mixed `mod` 3) :: Int
 
 -- | The transactions of a set of wallets: for each round of payments, a
@@ -202,7 +208,12 @@ setGroups :: Int -> Set -> IO [[ByteString]]
 setGroups seed s = do
   perWallet <- forConcurrently s.members (evaluate . force . scriptsOf seed s.kind)
   let positions = transpose perWallet
-  return (concat [chunksOf (length s.members) [x | pos <- positions, (x, k) <- pos, k > r] | r <- [0 .. mostPaid s.kind - 1]])
+  return
+    ( concat
+        [ chunksOf (length s.members) [x | pos <- positions, (x, k) <- pos, k > r]
+        | r <- [0 .. mostPaid s.kind - 1]
+        ]
+    )
 
 -- | The chain: the background wallets, then the sets that are measured, so
 -- that their transactions are the newest.
@@ -212,8 +223,17 @@ makeChain net cfg = do
       (_, sets) = mapAccumL place cfg.background kinds
       place start k =
         let n = k.countOf cfg.wallets
-         in (start + n, Set {kind = k, members = [exactWallet cfg.seed i (k.usedOf j) | (j, i) <- zip [0 ..] [start .. start + n - 1]]})
-  paying <- concat <$> forConcurrently (chunksOf 128 background) (evaluate . force . concatMap (backgroundPayments cfg.seed))
+         in ( start + n,
+              Set
+                { kind = k,
+                  members = [exactWallet cfg.seed i (k.usedOf j) | (j, i) <- zip [0 ..] [start .. start + n - 1]]
+                }
+            )
+  paying <-
+    concat
+      <$> forConcurrently
+        (chunksOf 128 background)
+        (evaluate . force . concatMap (backgroundPayments cfg.seed))
   let rounds = [[s | (k, s) <- paying, k > r] | r <- [0 .. 2 :: Int]]
       plain = concatMap (chunksOf perTx) rounds
   grouped <- forM sets $ \s -> (,) s.kind.spread <$> setGroups cfg.seed s
@@ -369,14 +389,24 @@ reportA cfg s ks = do
     (range (map (.historyRows) ks))
     (range (map (.historyPlaces) ks))
     (range (map (.historyBlocks) ks))
-  printf "  %-34s %10s %10s %12s\n" ("read" :: String) ("median" :: String) ("worst" :: String) ("rows (med)" :: String)
+  printf
+    "  %-34s %10s %10s %12s\n"
+    ("read" :: String)
+    ("median" :: String)
+    ("worst" :: String)
+    ("rows (med)" :: String)
   forM_ (map fst (head' ks).samples) $ \name -> do
     let per = [maybe ([], []) id (lookup name k.samples) | k <- ks]
         ts = concatMap fst per
         ns = map fromIntegral (concatMap snd per) :: [Double]
     printf "  %-34s %10.3f %10.3f %12.0f\n" name (median ts) (worst ts) (median ns)
   let firsts = map (.first) ks
-  printf "  %-34s %10.3f %10.3f %12s\n" ("scan, first (derives the addresses)" :: String) (median firsts) (worst firsts) ("" :: String)
+  printf
+    "  %-34s %10.3f %10.3f %12s\n"
+    ("scan, first (derives the addresses)" :: String)
+    (median firsts)
+    (worst firsts)
+    ("" :: String)
   hFlush stdout
   where
     head' xs = case xs of
@@ -393,7 +423,13 @@ reportA cfg s ks = do
 iteratorCosts :: Config -> DatabaseReader -> [Address] -> IO ()
 iteratorCosts cfg r addrs = do
   putStrLn "\nC. What N iterators cost by themselves (the transaction index of the addresses of one wallet, ms)"
-  printf "  %-8s %-44s %10s %10s %14s\n" ("N" :: String) ("" :: String) ("median" :: String) ("worst" :: String) ("us per iterator" :: String)
+  printf
+    "  %-8s %-44s %10s %10s %14s\n"
+    ("N" :: String)
+    ("" :: String)
+    ("median" :: String)
+    ("worst" :: String)
+    ("us per iterator" :: String)
   forM_ [10, 100, 1000, 10000] $ \n -> do
     let as = take n addrs
         keys = map AddrTxKeyA as
@@ -403,10 +439,18 @@ iteratorCosts cfg r addrs = do
             fmap length . forM (zip as its) $ \(a, it) -> iterSeek it (encode (AddrTxKeyA a)) >> iterValid it
     if length as < n
       then printf "  %-8d the wallet has only %d addresses\n" n (length as)
-      else forM_ [("open (withManyIters)", open), ("open and seek each (iterSeek, iterValid)", seek)] $ \(label :: String, act) -> do
-        _ <- act
-        ts <- forM [1 .. cfg.reps] (const (snd <$> timed act))
-        printf "  %-8d %-44s %10.3f %10.3f %14.2f\n" n label (median ts) (worst ts) (1000 * median ts / fromIntegral n)
+      else forM_
+        [("open (withManyIters)", open), ("open and seek each (iterSeek, iterValid)", seek)]
+        $ \(label :: String, act) -> do
+          _ <- act
+          ts <- forM [1 .. cfg.reps] (const (snd <$> timed act))
+          printf
+            "  %-8d %-44s %10.3f %10.3f %14.2f\n"
+            n
+            label
+            (median ts)
+            (worst ts)
+            (1000 * median ts / fromIntegral n)
   hFlush stdout
 
 -------------------------------------------------------------------------------
@@ -424,15 +468,28 @@ xpubDepthBench args = do
   full <- getArgs
   prog <- getProgName
   load <- C.unpack . C.takeWhile (/= '\n') <$> C.readFile "/proc/loadavg"
-  printf "xpub-depth: %d processors, %d capabilities, allocation area %d MiB per capability\n" cores caps (fromIntegral gc.minAllocAreaSize * 4096 `div` (1048576 :: Integer))
+  printf
+    "xpub-depth: %d processors, %d capabilities, allocation area %d MiB per capability\n"
+    cores
+    caps
+    (fromIntegral gc.minAllocAreaSize * 4096 `div` (1048576 :: Integer))
   printf "  command line: %s %s\n  load average before the run: %s\n" prog (unwords full) load
-  printf "  %d wallets in each set, %d reads of each, %d background wallets, seed %d\n" cfg.wallets cfg.reps cfg.background cfg.seed
+  printf
+    "  %d wallets in each set, %d reads of each, %d background wallets, seed %d\n"
+    cfg.wallets
+    cfg.reps
+    cfg.background
+    cfg.seed
   putStrLn "  CAVEAT: the made-up database is small and fits in memory, so every number is a best case:"
   putStrLn "  the CPU cost of seeks with everything cached, not what a database on a disk costs."
   t0 <- nanos
   (blocks, sets, ntx) <- makeChain net cfg
   t1 <- nanos
-  printf "chain: %d blocks, %d transactions, made in %.1f s\n" (length blocks) ntx (fromIntegral (t1 - t0) / 1e9 :: Double)
+  printf
+    "chain: %d blocks, %d transactions, made in %.1f s\n"
+    (length blocks)
+    ntx
+    (fromIntegral (t1 - t0) / 1e9 :: Double)
   withSystemTempDirectory "haskoin-store-xpub-depth-" $ \dir ->
     withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
       let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet 1024

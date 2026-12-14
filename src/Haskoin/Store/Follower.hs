@@ -97,8 +97,8 @@
 -- A node that cannot be followed is not walked at all until the next
 -- session of the link finds it right ('followerAccept'). A problem of the
 -- walk is looked at again at the first event after the node or its files
--- changed, or a new session of the link ('walkDue'), and clears when the node is right again: a walk that would see the same
--- would only do the same work again.
+-- changed, or a new session of the link ('walkDue'), and clears when the node is right again: a walk
+-- that would see the same would only do the same work again.
 module Haskoin.Store.Follower
   ( FollowerConfig (..),
     Follower (..),

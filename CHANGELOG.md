@@ -210,7 +210,8 @@ names (README, "Using it from Haskell").
 - **Log lines carry their priority** for the journal under systemd or
   Podman, so `journalctl -p warning` shows warnings only.
 - **SIGTERM stops the store cleanly**, as SIGINT does.
-- **The OpenAPI file says the store's own version** (it said 2.0.0), and the CORS headers come from warpy-server's `Warpy.Cors`, with the same answers as before.
+- **The OpenAPI file says the store's own version** (it said 2.0.0), and the CORS headers come from
+  warpy-server's `Warpy.Cors`, with the same answers as before.
 - **Dependencies:** haskoin-core 4.0, secp256k1-haskell 3.1.2, warpy and
   warpy-server; no longer haskoin-store-data, haskoin-node, `mtl`,
   `transformers` or `monad-control`.

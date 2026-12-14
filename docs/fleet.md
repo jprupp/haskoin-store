@@ -102,8 +102,8 @@ sudo systemd-tmpfiles --create bitcoin.conf
 sudo install -d /etc/bitcoin
 ```
 
-A machine of a store alone runs no node. Below, the network is Bitcoin, `btc`. For a test network, put the option of the network first in the node's
-configuration (installing.md, "On the host", step 5).
+A machine of a store alone runs no node. Below, the network is Bitcoin, `btc`. For a test
+network, put the option of the network first in the node's configuration (installing.md, "On the host", step 5).
 
 ## 1. Each store with its own node
 

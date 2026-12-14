@@ -129,7 +129,8 @@ flakeFolderOnce = unsafePerformIO flakeFolder
 flakeFolder :: IO FilePath
 flakeFolder = do
   contents <- forM flakeFiles $ \f -> (,) f <$> B.readFile f
-  let tag = take 16 (T.unpack (encodeHex (sha256 (B.concat (concat [[C8.pack f, "\0", b, "\0"] | (f, b) <- contents])))))
+  let pieces = concat [[C8.pack f, "\0", b, "\0"] | (f, b) <- contents]
+      tag = take 16 (T.unpack (encodeHex (sha256 (B.concat pieces))))
   cache <- getXdgDirectory XdgCache "haskoin-store-tests"
   let dir = cache </> ("flake-" <> tag)
   createDirectoryIfMissing True dir

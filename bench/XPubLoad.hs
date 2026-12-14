@@ -163,7 +163,11 @@ data Option = Option
 options :: [Option]
 options =
   [ Option "gap" "20" "20" "the store's xpub gap",
-    Option "cache" "10000" "10000" "the most xpubs that the store's cache keeps, 0 for none (the store's redisMaxXPubs)",
+    Option
+      "cache"
+      "10000"
+      "10000"
+      "the most xpubs that the store's cache keeps, 0 for none (the store's redisMaxXPubs)",
     Option "warmup" "100" "10" "wallets asked for before the phases, not reported",
     Option "cold1" "1500" "200" "wallets, and requests, of phase 1",
     Option "clients1" "20" "20" "clients of phases 1 and 3",
@@ -459,7 +463,16 @@ fetch env w path = do
       200 | not (L.null (responseBody r)) -> return Served
       c -> do
         let body = take 200 (C.unpack (L.toStrict (responseBody r)))
-        oddity ("status " <> show c <> " for wallet " <> show w <> " of " <> show (env.sizes V.! w) <> " addresses: " <> body)
+        oddity
+          ( "status "
+              <> show c
+              <> " for wallet "
+              <> show w
+              <> " of "
+              <> show (env.sizes V.! w)
+              <> " addresses: "
+              <> body
+          )
         return Failed
     Left (e :: HttpException) -> oddity (take 160 (show e)) >> return Failed
   where

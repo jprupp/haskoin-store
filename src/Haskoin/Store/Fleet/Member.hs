@@ -192,7 +192,21 @@ import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.XPub.Heads (advancedHeads, decodeHeads, encodeHeads, headSize, headsFit, knownOf, readHeads)
-import Haskoin.Store.XPub.Layer (Layer (..), Written (..), advanced, decodeLayer, headsFetch, headsPut, layerDrop, layerFetch, layerGet, layerId, layerOf, layerPut, layered)
+import Haskoin.Store.XPub.Layer
+  ( Layer (..),
+    Written (..),
+    advanced,
+    decodeLayer,
+    headsFetch,
+    headsPut,
+    layerDrop,
+    layerFetch,
+    layerGet,
+    layerId,
+    layerOf,
+    layerPut,
+    layered,
+  )
 import Haskoin.Store.XPub.Steps (Base (..), Steps, baseOf, newSteps, stepsKept)
 import System.Metrics.StatsD
   ( StatCounter,

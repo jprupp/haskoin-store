@@ -94,23 +94,32 @@ spec = do
   describe "the heads of an xpub made from those of an earlier block" $ do
     it "are the heads of a full read, and read only the addresses that blocks touched" $
       withMaxSuccess 10 $
-        forAll history $ \h -> forAll (choose (0, length h)) $ \k -> forAll (listOf (choose (0, nAddrs - 1))) $ \extra ->
-          ioProperty $ withMined $ \db w -> do
-            let (earlier, later) = splitAt k (build h)
-                index = Q.getTxHeads db headSize
-            forM_ earlier (mineIn w db . map fst)
-            old <- layerAtTip db
-            oldHeads <- readHeads index old
-            forM_ later (mineIn w db . map fst)
-            new <- layerAtTip db
-            let touched = HashSet.fromList (map addrOf (extra <> concatMap snd (concat later)))
-            asked <- newIORef []
-            full <- readHeads index new
-            delta <- advancedHeads (`HashSet.member` touched) (\as -> modifyIORef' asked (as <>) >> index as) oldHeads new
-            readAgain <- readIORef asked
-            return $
-              (delta === full)
-                .&&. counterexample "an address that no block touched was read again" (all (`HashSet.member` touched) readAgain)
+        forAll history $ \h ->
+          forAll (choose (0, length h)) $ \k ->
+            forAll (listOf (choose (0, nAddrs - 1))) $ \extra ->
+              ioProperty $ withMined $ \db w -> do
+                let (earlier, later) = splitAt k (build h)
+                    index = Q.getTxHeads db headSize
+                forM_ earlier (mineIn w db . map fst)
+                old <- layerAtTip db
+                oldHeads <- readHeads index old
+                forM_ later (mineIn w db . map fst)
+                new <- layerAtTip db
+                let touched = HashSet.fromList (map addrOf (extra <> concatMap snd (concat later)))
+                asked <- newIORef []
+                full <- readHeads index new
+                delta <-
+                  advancedHeads
+                    (`HashSet.member` touched)
+                    (\as -> modifyIORef' asked (as <>) >> index as)
+                    oldHeads
+                    new
+                readAgain <- readIORef asked
+                return $
+                  (delta === full)
+                    .&&. counterexample
+                      "an address that no block touched was read again"
+                      (all (`HashSet.member` touched) readAgain)
   describe "a page read with heads" $ do
     it "is the page read without, for every limit, offset and start, with and without the pool" $
       withMaxSuccess 10 $
@@ -179,7 +188,11 @@ build = go 1 []
        in reverse txs : go (height + 1) (fresh <> [coinbase] <> left) more
     step (txs, avail, fresh) (Spend p os)
       | null avail || null os || coin.amount < 20 = (txs, avail, fresh)
-      | otherwise = ((tx, maybe id (:) coin.owner targets) : txs, take i avail <> drop (i + 1) avail, reverse made <> fresh)
+      | otherwise =
+          ( (tx, maybe id (:) coin.owner targets) : txs,
+            take i avail <> drop (i + 1) avail,
+            reverse made <> fresh
+          )
       where
         i = p `mod` length avail
         coin = avail !! i
@@ -296,10 +309,24 @@ fakePool db model = do
                       bothCount = bs
                     }
       txsByIndex = map (map snd . txsFor) info
-      byAddress f a = maybe (error "An address of no index") (\i -> f (info !! i)) (lookup a [(addrOf i, i) | i <- [0 .. nAddrs - 1]])
+      byAddress f a =
+        maybe
+          (error "An address of no index")
+          (\i -> f (info !! i))
+          (lookup a [(addrOf i, i) | i <- [0 .. nAddrs - 1]])
       indexOf a = maybe (error "An address of no index") id (lookup a [(addrOf i, i) | i <- [0 .. nAddrs - 1]])
       bodies' =
-        [ (h, TxData {block = MemRef t, tx = coinbaseTx 1, prevs = IntMap.empty, deleted = False, rbf = False, timestamp = t, spenders = IntMap.empty})
+        [ ( h,
+            TxData
+              { block = MemRef t,
+                tx = coinbaseTx 1,
+                prevs = IntMap.empty,
+                deleted = False,
+                rbf = False,
+                timestamp = t,
+                spenders = IntMap.empty
+              }
+          )
         | (pays, takes) <- info,
           (t, h) <- concat [[p, sp] | (p, _, sp) <- pays] <> map snd takes
         ]
@@ -357,8 +384,16 @@ pagesDiffer db model = do
       middle xs = take 1 (drop (length xs `div` 2) xs)
       unknownTx = txHash (coinbaseTx 777777)
       starts =
-        [Nothing, Just (AtBlock 0), Just (AtBlock 1), Just (AtBlock (tip `div` 2)), Just (AtBlock tip), Just (AtBlock (tip + 3))]
-          <> [Just (AtTx h) | h <- take 1 chainTxs <> middle chainTxs <> take 1 (reverse chainTxs) <> poolTxs <> [unknownTx]]
+        [ Nothing,
+          Just (AtBlock 0),
+          Just (AtBlock 1),
+          Just (AtBlock (tip `div` 2)),
+          Just (AtBlock tip),
+          Just (AtBlock (tip + 3))
+        ]
+          <> [ Just (AtTx h)
+             | h <- take 1 chainTxs <> middle chainTxs <> take 1 (reverse chainTxs) <> poolTxs <> [unknownTx]
+             ]
       limitsList = [Limits {limit = l', offset = o, start = s} | l' <- [0, 1, 2, 5], o <- [0, 1, 4], s <- starts]
   outcomes <- forM limitsList $ \ls -> do
     wantTxs <- plain.xPubTxs theKey xbals ls

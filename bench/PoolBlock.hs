@@ -117,73 +117,74 @@ poolBlockBench args = do
             }
     load <- maybe 0 read <$> lookupEnv "BENCH_LOAD"
     extra <- maybe [] words <$> lookupEnv "BENCH_NODE_ARGS"
-    withSecret $ \secret -> withSecret $ \redisSecret -> withGroup (nodeGroup "poolblock" [bigValkey redisSecret, bigNode secret kind blockTxs extra]) $ \p -> do
-      node <- nodeOf kind secret.password p
-      waitRpc node
-      ensureWallet node
-      miner <- getNewAddress node
-      void (generateTo node 200 miner)
-      let chains = (size + 23) `div` 24
-          -- what the trickle sends, with room to spare
-          later = (rate * blocks * 20) `div` 24 + 40
-      printf "Funding %d chains of 24 for the pool and %d for the trickle\n" chains later
-      roots <- fund node miner (chains + later)
-      let (first, rest) = splitAt chains roots
-      withTempDirectory here "pool-block-db" $ \dir -> do
-        let config =
-              StoreConfig
-                { db = dir,
-                  net = nodeNetwork kind,
-                  redis = Just (redisURL redisSecret.password p),
-                  gap = 32,
-                  redisMaxXPubs = 10000,
-                  follow = Just (followOf node),
-                  stats = Nothing,
-                  blockCache = Just (64 * 1024 * 1024),
-                  clocks = defaultClocks,
-                  logger
-                }
-        withStore config $ \store -> do
-          member <- maybe (fail "The store has no fleet") return store.fleet
-          -- no web server says that the store is well: the member takes
-          -- no turn until something does
-          atomically (setHealthy member True)
-          t0 <- getMonotonicTimeNSec
-          printf "Sending %d transactions\n" (chains * 24)
-          submit node (map (chainOf 24) first)
-          t1 <- getMonotonicTimeNSec
-          printf "Sent in %.1f s; waiting for the pool\n" (seconds (t1 - t0))
-          filled member node
-          t2 <- getMonotonicTimeNSec
-          printf "The pool has the node's mempool %.1f s after the last was sent\n" (seconds (t2 - t1))
-          served <- newIORef (0 :: Int, [] :: [Word64])
-          withAsync (readers store kind miner load served) $ \_ -> do
-            let gap' = (4 * 1000000) `div` max 1 rate
-                sending = mapM_ (\tx -> send node tx >> threadDelay gap') . concat
-                trickle = forConcurrently_ (lanes 4 (map (chainOf 24) rest)) sending
-            withAsync trickle $ \_ -> do
-              threadDelay 5000000
-              forM_ [1 .. blocks] $ \b -> do
-                atomicModifyIORef' lines' (const ([], ()))
-                atomicModifyIORef' served (const ((0, []), ()))
-                before <- mempoolSize node
-                hashes <- generateTo node 1 miner
-                found <- getMonotonicTimeNSec
-                mined <- forM hashes $ \h -> rpc node "getblock" [String h, Number 1]
-                let count = sum [n | Just (Number n) <- map (field "nTx") mined]
-                report lines' b found before (round count :: Int)
-                when (load > 0) $ do
-                  (n, ts) <- readIORef served
-                  let sorted = sort ts
-                      at q
-                        | null sorted = 0
-                        | otherwise = sorted !! min (length sorted - 1) (q * length sorted `div` 100)
-                  printf
-                    "  %d requests of the readers, median %.1f ms, 95%% %.1f ms\n"
-                    n
-                    (millis (at 50))
-                    (millis (at 95))
-                threadDelay 10000000
+    withSecret $ \secret -> withSecret $ \redisSecret ->
+      withGroup (nodeGroup "poolblock" [bigValkey redisSecret, bigNode secret kind blockTxs extra]) $ \p -> do
+        node <- nodeOf kind secret.password p
+        waitRpc node
+        ensureWallet node
+        miner <- getNewAddress node
+        void (generateTo node 200 miner)
+        let chains = (size + 23) `div` 24
+            -- what the trickle sends, with room to spare
+            later = (rate * blocks * 20) `div` 24 + 40
+        printf "Funding %d chains of 24 for the pool and %d for the trickle\n" chains later
+        roots <- fund node miner (chains + later)
+        let (first, rest) = splitAt chains roots
+        withTempDirectory here "pool-block-db" $ \dir -> do
+          let config =
+                StoreConfig
+                  { db = dir,
+                    net = nodeNetwork kind,
+                    redis = Just (redisURL redisSecret.password p),
+                    gap = 32,
+                    redisMaxXPubs = 10000,
+                    follow = Just (followOf node),
+                    stats = Nothing,
+                    blockCache = Just (64 * 1024 * 1024),
+                    clocks = defaultClocks,
+                    logger
+                  }
+          withStore config $ \store -> do
+            member <- maybe (fail "The store has no fleet") return store.fleet
+            -- no web server says that the store is well: the member takes
+            -- no turn until something does
+            atomically (setHealthy member True)
+            t0 <- getMonotonicTimeNSec
+            printf "Sending %d transactions\n" (chains * 24)
+            submit node (map (chainOf 24) first)
+            t1 <- getMonotonicTimeNSec
+            printf "Sent in %.1f s; waiting for the pool\n" (seconds (t1 - t0))
+            filled member node
+            t2 <- getMonotonicTimeNSec
+            printf "The pool has the node's mempool %.1f s after the last was sent\n" (seconds (t2 - t1))
+            served <- newIORef (0 :: Int, [] :: [Word64])
+            withAsync (readers store kind miner load served) $ \_ -> do
+              let gap' = (4 * 1000000) `div` max 1 rate
+                  sending = mapM_ (\tx -> send node tx >> threadDelay gap') . concat
+                  trickle = forConcurrently_ (lanes 4 (map (chainOf 24) rest)) sending
+              withAsync trickle $ \_ -> do
+                threadDelay 5000000
+                forM_ [1 .. blocks] $ \b -> do
+                  atomicModifyIORef' lines' (const ([], ()))
+                  atomicModifyIORef' served (const ((0, []), ()))
+                  before <- mempoolSize node
+                  hashes <- generateTo node 1 miner
+                  found <- getMonotonicTimeNSec
+                  mined <- forM hashes $ \h -> rpc node "getblock" [String h, Number 1]
+                  let count = sum [n | Just (Number n) <- map (field "nTx") mined]
+                  report lines' b found before (round count :: Int)
+                  when (load > 0) $ do
+                    (n, ts) <- readIORef served
+                    let sorted = sort ts
+                        at q
+                          | null sorted = 0
+                          | otherwise = sorted !! min (length sorted - 1) (q * length sorted `div` 100)
+                    printf
+                      "  %d requests of the readers, median %.1f ms, 95%% %.1f ms\n"
+                      n
+                      (millis (at 50))
+                      (millis (at 95))
+                  threadDelay 10000000
   where
     kindOf = \case
       "core" -> return BitcoinCore
