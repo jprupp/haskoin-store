@@ -106,7 +106,7 @@ from what it knew before: the answer of a request shows in the next one.
 started); `blocks`, the height of the best block of the database, or, while the store walks over a
 reorganisation, that of the block it walked from until its database is higher again; `lag`, how many blocks the
 store is behind (`null` with `headers`); `max-lag`, the most allowed (3); `age`, the seconds since the best
-header came; and `max-age`, the most allowed ([The age of the best block](#the-age-of-the-best-block)).
+header came; and `max-age`, the most allowed (-1: no limit; [The age of the best block](#the-age-of-the-best-block)).
 
 **`database`:** what RocksDB said at its last reading ([The database](#the-database)).
 

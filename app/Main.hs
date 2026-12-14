@@ -17,7 +17,7 @@ import Control.Exception
     throwIO,
   )
 import Control.Monad (when)
-import Data.Char (toLower)
+import Data.Char (toLower, toUpper)
 import Data.Default (Default (..))
 import Data.List (intercalate, isInfixOf)
 import Data.Streaming.Network (bindPortTCP)
@@ -157,23 +157,36 @@ data Config = Config
 -- The value of a variable that can hold a secret ('secretVariables') is
 -- not shown.
 env :: String -> a -> (String -> Maybe a) -> IO a
-env e d p =
+env e d p = envReading e d (maybe (Left Nothing) Right . p)
+
+-- | 'env' with a parser that says why it refuses a value: the reason ends
+-- the message.
+envWhy :: String -> a -> (String -> Either String a) -> IO a
+envWhy e d p = envReading e d (either (Left . Just) Right . p)
+
+envReading :: String -> a -> (String -> Either (Maybe String) a) -> IO a
+envReading e d p =
   lookupEnv e >>= \case
     Nothing -> return d
     Just "" -> return d
-    Just text -> maybe (throwIO (StartupError (badVariable e text))) return (p text)
+    Just text -> either (throwIO . StartupError . badVariable e text) return (p text)
 
 -- | The message for a value of an environment variable that cannot be
--- read.
-badVariable :: String -> String -> Text
-badVariable name text =
+-- read, with the reason if the parser gave one.
+badVariable :: String -> String -> Maybe String -> Text
+badVariable name text why =
   T.pack . unwords $
     [ "The environment variable",
       name,
       "cannot be read:",
       if name `elem` secretVariables then "its value, not shown here," else show text,
-      "is not a value of the option that it sets (see --help). Correct it, or unset it for the default."
+      "is not a value of the option that it sets (see --help)."
     ]
+      <> maybe [] (\w -> [capital w <> "."]) why
+      <> ["Correct it, or unset it for the default."]
+  where
+    capital (c : rest) = toUpper c : rest
+    capital [] = []
 
 -- | The variables that can hold a password: the URL of the node's RPC,
 -- and the URL of Redis.
@@ -243,7 +256,7 @@ defConfig = do
       xpubGap <-
         env "XPUB_GAP" d.xpubGap readMaybe
       blockTimeout <-
-        env "BLOCK_TIMEOUT" d.blockTimeout (either (const Nothing) Just . readBlockLimit)
+        envWhy "BLOCK_TIMEOUT" d.blockTimeout readBlockLimit
       txTimeout <-
         env "TX_TIMEOUT" d.txTimeout readMaybe
       -- the limit on long requests moves between two a core
