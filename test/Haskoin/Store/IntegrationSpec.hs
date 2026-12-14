@@ -1491,6 +1491,8 @@ strictTest env = do
 -- | An xpub asked about with the wrong @derive@ must give an error that names
 -- the right one, from the database and from the cache, and from every xpub
 -- endpoint; an xpub unused with every kind must still give an empty wallet.
+-- Legacy, the default, is never a wrong kind: a wallet of SegWit asked about
+-- as legacy is empty.
 deriveTest :: Env -> IO ()
 deriveTest env = do
   let x = newXPub env "derive" DeriveP2WPKH
@@ -1501,18 +1503,22 @@ deriveTest env = do
   checkXPub env x ref
   let b = "/xpub/" <> x.text
       ends = ["", "/transactions", "/transactions/full", "/balances", "/unspent"]
-      wrong = [b <> e <> "?derive=" <> d | e <- ends, d <- ["legacy", "normal", "compat"]]
-  forM_ (wrong <> ["/blockchain/rawaddr/" <> x.text <> "?derive=normal"]) $ \p ->
+      wrong = [b <> e <> "?derive=compat" | e <- ends]
+  forM_ (wrong <> ["/blockchain/rawaddr/" <> x.text <> "?derive=compat"]) $ \p ->
     forM_ [env.plain, env.cached] $ \base -> do
       (code, v) <- getJSON base p
       (p, code) `shouldBe` (p, 400)
       textField "error" v `shouldBe` Just "user-error"
       fmap (T.isInfixOf "derive=segwit") (textField "message" v) `shouldBe` Just True
-  -- legacy is the default, and normal its old name
-  forM_ ["", "?derive=legacy", "?derive=normal"] $ \q -> do
-    (code, v) <- getJSON env.plain ("/xpub/" <> fresh.text <> q)
-    code `shouldBe` 200
-    num "confirmed" (v ! "balance") `shouldBe` 0
+  -- legacy is the default, and normal its old name: a wallet unused as
+  -- legacy is empty, whatever its other kinds hold
+  forM_ [fresh, x] $ \k ->
+    forM_ ["", "?derive=legacy", "?derive=normal"] $ \q ->
+      forM_ [env.plain, env.cached] $ \base -> do
+        let p = "/xpub/" <> k.text <> q
+        (code, v) <- getJSON base p
+        (p, code) `shouldBe` (p, 200)
+        num "confirmed" (v ! "balance") `shouldBe` 0
 
 -- | A transaction confirmed in a block that a reorganisation removes, and
 -- double-spent in the new chain, must disappear from the store and from the
