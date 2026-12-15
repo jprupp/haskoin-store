@@ -2,7 +2,7 @@
 # NixOS module of the flake (nix/nixos-native.nix), the store, its node and
 # Valkey as services of the machine with no pod, in a virtual machine of
 # NixOS 26.11, made and driven by NixOS's own test framework from the
-# machine's Nix. Built and run as nixos-pod.nix is (nixos_vm.py).
+# machine's Nix, built and run by nixos_vm.py.
 #
 # The machine has regtest of Bitcoin, from one line of its configuration.
 # The test proves, in order (nixos-native.py):

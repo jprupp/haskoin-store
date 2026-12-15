@@ -62,60 +62,7 @@ def from_table():
             for role, key in keys.items()}
 
 
-DISTROS = {
-    **from_table(),
-    # Debian stable; "latest" is the newest point release, so a cached image
-    # is checked against the published checksum at every run, and fetched
-    # again when Debian has a newer one.
-    "debian": Distro(
-        "debian",
-        "Debian 13 (trixie)",
-        "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2",
-        "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS",
-        "sha512",
-        True,
-    ),
-    # The other targets of the packages, for the pod packages' short test
-    # (pod_package_vm.py): Debian's testing and unstable, whose images are
-    # built each day, so a cached one is fetched again when Debian has a
-    # newer one, and Ubuntu's interim release.
-    "forky": Distro(
-        "forky",
-        "Debian 14 (forky, testing)",
-        "https://cloud.debian.org/images/cloud/forky/daily/latest/debian-14-genericcloud-amd64-daily.qcow2",
-        "https://cloud.debian.org/images/cloud/forky/daily/latest/SHA512SUMS",
-        "sha512",
-        True,
-    ),
-    "sid": Distro(
-        "sid",
-        "Debian unstable (sid)",
-        "https://cloud.debian.org/images/cloud/sid/daily/latest/debian-sid-genericcloud-amd64-daily.qcow2",
-        "https://cloud.debian.org/images/cloud/sid/daily/latest/SHA512SUMS",
-        "sha512",
-        True,
-    ),
-    "stonking": Distro(
-        "stonking",
-        "Ubuntu 26.10",
-        "https://cloud-images.ubuntu.com/stonking/current/stonking-server-cloudimg-amd64.img",
-        "https://cloud-images.ubuntu.com/stonking/current/SHA256SUMS",
-        "sha256",
-        True,
-    ),
-    # A release that the packages are not built for, but whose Podman runs
-    # the pod (5.4 or later): the direct way of containers/pod/setup.
-    "fedora44": Distro(
-        "fedora44",
-        "Fedora 44",
-        "https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/"
-        "Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2",
-        "https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/"
-        "Fedora-Cloud-44-1.7-x86_64-CHECKSUM",
-        "sha256",
-        False,
-    ),
-}
+DISTROS = from_table()
 
 
 def log(message):

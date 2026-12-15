@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Write the Quadlet files of the pods into quadlet/NET/ from nix/networks,
+# through nix/quadlet.nix, and remove any file there that it no longer
+# writes. Run after a change of either; commit the result. The flake's check
+# quadlet-generated fails while quadlet/ differs.
+set -euo pipefail
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+cd "$root"
+built=$(nix build --no-link --print-out-paths .#quadlet)
+rm -rf quadlet
+cp -r "$built" quadlet
+chmod -R u+w quadlet
+echo "quadlet/: $(find quadlet -type f | wc -l) files"

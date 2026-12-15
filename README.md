@@ -90,11 +90,13 @@ as api.haskoin.com. The principles of its design are in
 ## Installing
 
 Three ways, and nothing else: a Podman pod from Quadlet files, the NixOS
-module, and Stack or Cabal set up by you. The Podman line (the files come
-in this release):
+module, and Stack or Cabal set up by you. The Podman lines, for yourself
+on Bitcoin:
 
 ```sh
-podman quadlet install haskoin-store-quadlet-btc
+curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoin-store-quadlet-btc.tar.gz | tar -xz
+podman quadlet install --application haskoin-btc haskoin-store-quadlet-btc
+systemctl --user start haskoin-btc-pod
 ```
 
 [docs/installing.md](docs/installing.md) has all three.
@@ -279,7 +281,8 @@ boot, one pod for each network, from Quadlet files that
 `podman quadlet install` takes ([Installing](#installing)), for yourself
 (rootless Podman) or for the whole machine. The Bitcoin pod serves the API
 on port 3000, Bitcoin Cash on 3001. [docs/pod.md](docs/pod.md) has the
-ports, logs, data, a Redis of your own and a Unix socket.
+ports, logs, data, updates, Unix sockets and the node's RPC;
+[docs/fleet.md](docs/fleet.md) gives several stores one Valkey.
 
 ## Tutorial: following a wallet
 

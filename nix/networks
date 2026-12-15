@@ -1,8 +1,8 @@
-# The networks that containers/pod/install can install, one pod each, and
-# the values that differ between them: the one table of the pods. The
-# installer reads it for the units of each pod, and Nix reads it for the
-# files of each pod's image (nix/settings.nix). Everything else is the same
-# for all pods and lives in the templates of units/ and in nix/settings.nix.
+# The six networks, one pod each, and the values that differ between them:
+# the one table of the pods. nix/quadlet.nix reads it for each network's
+# Quadlet files (quadlet/NET/, written by scripts/generate-quadlet), and
+# nix/settings.nix for the node's and Valkey's settings in the image.
+# Everything else is the same for all pods.
 #
 #   network     the store's name of the network (NET); the pod is
 #               haskoin-NETWORK

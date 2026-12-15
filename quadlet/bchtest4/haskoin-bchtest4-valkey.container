@@ -1,0 +1,24 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's pod, docs/pod.md.
+
+[Unit]
+Description=haskoin-store on Bitcoin Cash testnet4: Valkey
+
+[Container]
+ContainerName=haskoin-bchtest4-valkey
+Image=ghcr.io/jprupp/haskoin-store:3
+AutoUpdate=registry
+Pod=haskoin-bchtest4.pod
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+Volume=haskoin-bchtest4-sockets.volume:/sockets
+# on a socket of /sockets, nothing kept on disk; it tells systemd when it is ready
+Exec=valkey-server /etc/haskoin/valkey.conf
+Notify=true
+
+[Service]
+Restart=always
+RestartSec=5s
+# the first start may pull the image
+TimeoutStartSec=900

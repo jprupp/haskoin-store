@@ -1,0 +1,8 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's pod, docs/pod.md.
+
+[Unit]
+Description=haskoin-store on Bitcoin Cash: the sockets of Valkey and ZeroMQ
+
+[Volume]
+VolumeName=haskoin-bch-sockets

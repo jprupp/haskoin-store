@@ -147,6 +147,7 @@ library
       Haskoin.Store.NodeFiles.Compress
       Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodeHealth
+      Haskoin.Store.Notify
       Haskoin.Store.Prepare
       Haskoin.Store.RedisChoice
       Haskoin.Store.Resolve
@@ -549,6 +550,7 @@ test-suite spec
       Haskoin.Store.NodeHealthSpec
       Haskoin.Store.Paying
       Haskoin.Store.PrepareSpec
+      Haskoin.Store.QuadletSpec
       Haskoin.Store.Records
       Haskoin.Store.RedisChoiceSpec
       Haskoin.Store.ResolveSpec

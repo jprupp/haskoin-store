@@ -13,9 +13,42 @@ Redis) and the store itself. The first two ways bring all three.
 
 ## Podman
 
-The node, Valkey and the store as three containers of one pod for each network, started by systemd from
-Quadlet files, by `podman quadlet install`. The files and the image on ghcr.io come in this release; this
-section will have the commands. What is true of the pod itself is in [pod.md](pod.md).
+The node, Valkey and the store as three containers of one pod for each network, started by systemd from Quadlet
+files. It needs Podman 5.6 or newer and pasta (Ubuntu 26.04: `sudo apt-get install podman passt uidmap`; Fedora:
+`sudo dnf install podman passt`). For yourself (rootless), on Bitcoin:
+
+```sh
+curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoin-store-quadlet-btc.tar.gz | tar -xz
+podman quadlet install --application haskoin-btc haskoin-store-quadlet-btc
+systemctl --user start haskoin-btc-pod
+systemctl --user enable --now podman-auto-update.timer
+sudo loginctl enable-linger "$USER"     # start at boot, with nobody logged in
+```
+
+Podman older than 6 has no `--application`: leave it out. Podman older than 5.6 has no `podman quadlet`: copy the
+files of the folder to `~/.config/containers/systemd/` and run `systemctl --user daemon-reload` (not tested).
+
+The first start pulls the image, `ghcr.io/jprupp/haskoin-store:3`. Then `curl -s localhost:3000/health` says how
+the store is. The other networks are `bch`, `btctest4`, `bchtest4`, `btcreg` and `bchreg`: put the name in place
+of `btc`; all six can run at once ([pod.md](pod.md#the-networks-and-their-ports) has their ports).
+
+For the whole machine, the same commands with `sudo` before `podman` and `systemctl`, without `--user`, and no
+lingering. The files then go to `/etc/containers/systemd/`.
+
+`podman-auto-update.timer` keeps the image up to date, and rolls a container back when the new image fails to
+start ([pod.md](pod.md#updates)). To remove a pod, stop it and remove its files; the volumes, and so the data,
+stay until `podman volume rm`:
+
+```sh
+systemctl --user stop haskoin-btc-pod
+podman quadlet rm --recursive haskoin-btc
+```
+
+Podman older than 6 takes the files instead: `podman quadlet rm haskoin-btc.pod haskoin-btc-node.container` and
+so on for each file of the folder.
+
+[pod.md](pod.md) has the rest: logs, data, drop-ins, the node's RPC. [fleet.md](fleet.md) runs several stores on
+one Valkey.
 
 ## NixOS
 

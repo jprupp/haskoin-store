@@ -175,6 +175,9 @@
           # flake that the tests of the Podman way copy
           ./test
           ./docs/monitoring.md
+          # the pods' Quadlet files (Haskoin.Store.QuadletSpec)
+          ./quadlet
+          ./nix/networks
           ./flake.nix
           ./flake.lock
           ./haskell-dev.toml
@@ -256,6 +259,39 @@
         HASKOIN_TEST_VALKEY = "${pkgs.valkey}/bin/valkey-server";
       };
 
+      # The Podman pods (docs/pod.md), x86-64 only: the one image, the
+      # Quadlet files that scripts/generate-quadlet writes into quadlet/,
+      # the release's tarball of each network's files, and their checks.
+      settings = pkgs.callPackage ./nix/settings.nix { };
+      quadlet = pkgs.callPackage ./nix/quadlet.nix { inherit settings; };
+      image = pkgs.callPackage ./nix/image.nix {
+        inherit settings haskoin-store bitcoind bitcoin-cash-node;
+        revision = self.rev or self.dirtyRev or "unknown";
+      };
+      quadletSource = lib.fileset.toSource { root = ./quadlet; fileset = ./quadlet; };
+      # one haskoin-store-quadlet-NET.tar.gz each, from the files kept in
+      # quadlet/NET/: always the same bytes for the same files
+      quadlet-tarballs = pkgs.runCommand "haskoin-store-quadlet-tarballs" { } (
+        lib.concatMapStrings (net: ''
+          mkdir -p $out work/haskoin-store-quadlet-${net}
+          cp ${quadletSource}/${net}/* work/haskoin-store-quadlet-${net}/
+          chmod 755 work/haskoin-store-quadlet-${net} && chmod 644 work/haskoin-store-quadlet-${net}/*
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -C work -cf - haskoin-store-quadlet-${net} | gzip -9n > $out/haskoin-store-quadlet-${net}.tar.gz
+        '') (lib.attrNames settings.networks));
+      pods = lib.optionalAttrs (system == "x86_64-linux") {
+        inherit image quadlet-tarballs;
+        quadlet = quadlet.folder;
+      };
+      # the derivations alone: callPackage adds override functions too
+      podChecks = lib.optionalAttrs (system == "x86_64-linux") (lib.filterAttrs (_: lib.isDerivation)
+        (pkgs.callPackage ./nix/pod-checks.nix {
+        inherit quadlet image;
+        tarballs = quadlet-tarballs;
+        inherit (settings) networks;
+        source = quadletSource;
+      }));
+
     in {
       # for Cabal and Stack runs of the tests, and `haskell-dev --nix`:
       # `nix develop -c cabal test` (the shell, above)
@@ -263,7 +299,7 @@
       formatter = pkgs.nixfmt;
       # the store, whose check phase runs the whole suite (docs/nix.md,
       # "Running the tests")
-      checks = { inherit haskoin-store; };
+      checks = { inherit haskoin-store; } // podChecks;
       packages = {
         inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node;
         inherit (pkgs) valkey;
@@ -277,7 +313,7 @@
         # no Nix on the machine and no compiling. The same derivations as the
         # plain processes of testPrograms, so both ways run the same binaries.
         inherit (pkgs) openssl curl coreutils;
-      };
+      } // pods;
     });
     in {
       packages = lib.mapAttrs (_: s: s.packages) perSystem;
