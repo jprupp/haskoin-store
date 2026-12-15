@@ -3,7 +3,7 @@
 # machine's systemd, built by the rebuild from this flake, each network
 # with its own:
 #
-#   services.haskoin-store.networks.btc = { };
+#   services.haskoin-store.networks.btc.enable = true;
 #
 # The units name the programs at their paths in the Nix store, so a
 # rebuild that changes a program or a setting restarts what it changed, and
@@ -29,6 +29,8 @@ self:
 
 let
   cfg = config.services.haskoin-store;
+  # a network that is listed runs only when it is enabled
+  enabled = lib.filterAttrs (_: n: n.enable) cfg.networks;
   inherit (lib) mkOption types;
 
   system = pkgs.stdenv.hostPlatform.system;
@@ -235,6 +237,7 @@ let
 
   networkOptions = { name, config, ... }: {
     options = {
+      enable = lib.mkEnableOption "the network ${name} (node, Valkey and store)";
       port = mkOption {
         type = types.port;
         default = table.${name}.api or 3000;
@@ -342,10 +345,11 @@ in
     networks = mkOption {
       type = types.attrsOf (types.submodule networkOptions);
       default = { };
-      example = { btc = { }; bchreg.socket = true; };
+      example = { btc.enable = true; bchreg = { enable = true; socket = true; }; };
       description = ''
-        The networks that run here, by the names of nix/networks
-        (btc, bch, btctest4, bchtest4, btcreg, bchreg), each with its options.
+        The networks, by the names of nix/networks (btc, bch, btctest4,
+        bchtest4, btcreg, bchreg), each with its options. A network runs here
+        only when its enable is true.
       '';
     };
     package = mkOption {
@@ -364,9 +368,10 @@ in
       type = types.bool;
       default = false;
       description = ''
-        Open the peer ports of the nodes that run here, on the networks whose
-        nodes listen on every interface. Never the store's API port: put that
-        in networking.firewall.allowedTCPPorts.
+        Open, in NixOS's firewall, the peer-to-peer port of the node and the
+        HTTP port of the store of every enabled public network (btc, bch,
+        btctest4, bchtest4). Never the node's RPC port, and nothing of the
+        regtest networks, which listen on 127.0.0.1 alone.
       '';
     };
     binaryCache.enable = mkOption {
@@ -387,7 +392,7 @@ in
       trusted-public-keys = [ cache.key ];
     };
   })
-  (lib.mkIf (cfg.networks != { }) {
+  (lib.mkIf (enabled != { }) {
     assertions = [
       {
         assertion = self.packages ? ${system};
@@ -414,7 +419,7 @@ in
         assertion = n.node.enable || (n.node.blocks != null && (n.node.rpc != null || n.environmentFile != null));
         message = "${at}: no node here: give node.blocks, and node.rpc or NODE_RPC in environmentFile";
       }
-    ]) cfg.networks);
+    ]) enabled);
 
     users.users.${native.user} = {
       isSystemUser = true;
@@ -427,20 +432,22 @@ in
     # the folders, and the link of the node's settings where the node runs
     systemd.tmpfiles.rules = lib.unique (lib.concatLists (lib.mapAttrsToList (net: n:
       native.tmpfiles ({ inherit net; }
-        // lib.optionalAttrs n.node.enable { nodeConf = nodeConfOf net n; })) cfg.networks));
+        // lib.optionalAttrs n.node.enable { nodeConf = nodeConfOf net n; })) enabled));
 
-    systemd.services = lib.mkMerge (lib.mapAttrsToList unitsOf cfg.networks);
+    systemd.services = lib.mkMerge (lib.mapAttrsToList unitsOf enabled);
     systemd.targets = lib.mapAttrs' (net: _: lib.nameValuePair "haskoin-${net}" {
       description = "haskoin-store on ${native.title table.${net}}";
       wantedBy = [ "multi-user.target" ];
-    }) cfg.networks;
+    }) enabled;
 
     # the store's program, for the administrator (haskoin-store --help)
     environment.systemPackages = [ cfg.package ];
 
-    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall
-      (lib.mapAttrsToList (net: _: table.${net}.peers)
-        (lib.filterAttrs (net: n: table.${net}.public && n.node.enable) cfg.networks));
+    # P2P (where the node runs here) and HTTP (unless on a socket) of the
+    # public networks that are enabled; never RPC, never regtest
+    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall (lib.concatLists (lib.mapAttrsToList
+      (net: n: lib.optional n.node.enable table.${net}.peers ++ lib.optional (!n.socket) n.port)
+      (lib.filterAttrs (net: _: table.${net}.public or false) enabled)));
   })
   ];
 }
