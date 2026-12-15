@@ -117,6 +117,7 @@ module Haskoin.Store.Prepare
     answered,
     PrepareConfig (..),
     PrepareFailed (..),
+    DatabaseRefused (..),
     databaseState,
     prepare,
 
@@ -248,6 +249,15 @@ newtype PrepareFailed = PrepareFailed Text
 instance Exception PrepareFailed where
   displayException (PrepareFailed why) = T.unpack why
 
+-- | The database is of a version that this store does not open, and it may
+-- not replace it: a setting of the operator must change, not the moment.
+-- The program exits with EX_CONFIG (78), which its units do not restart.
+newtype DatabaseRefused = DatabaseRefused Text
+  deriving (Eq, Show)
+
+instance Exception DatabaseRefused where
+  displayException (DatabaseRefused why) = T.unpack why
+
 -- | The events that make the wait for the node ask it again, other than a
 -- block that it publishes: the request of @\/health@ ('askAgain'). It is
 -- shared by the wait ('awaitAsk', 'answered') and the web server of the
@@ -368,7 +378,7 @@ replacedFolder folder = folder </> "db-replaced"
 -- | Decide what to do with the database in the folder of a network by its
 -- version, given @--replace-old-database@, and do it: see the head of the
 -- module. First delete what a replacement cut short left. Gives why the
--- database is built again, if it is replaced; throws t'PrepareFailed',
+-- database is built again, if it is replaced; throws t'DatabaseRefused',
 -- having changed nothing, if it is refused.
 settleVersion :: Logger -> Bool -> FilePath -> IO [Text]
 settleVersion logger replaceOld folder = do
@@ -381,7 +391,7 @@ settleVersion logger replaceOld folder = do
   found <- storedVersion dir
   case versionStep replaceOld found of
     KeepDatabase -> pure []
-    RefuseDatabase v -> throwIO (PrepareFailed (T.pack (versionRefusal replaceOld v)))
+    RefuseDatabase v -> throwIO (DatabaseRefused (T.pack (versionRefusal replaceOld v)))
     ReplaceDatabase v -> do
       let why =
             T.unwords

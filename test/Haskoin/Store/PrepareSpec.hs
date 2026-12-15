@@ -44,6 +44,7 @@ import Haskoin.Store.Prepare
     DatabaseState (..),
     IndexState (..),
     NodeState (..),
+    DatabaseRefused (..),
     PrepareFailed (..),
     PrepareStep (..),
     answered,
@@ -127,7 +128,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
         withDBCF (folder </> "db") def {createIfMissing = True, createMissingColumnFamilies = True} families22 $
           \db -> put db (encode VersionKey) (encode (24 :: Word32))
         was <- treeOf folder
-        settleVersion quiet False folder `shouldThrow` \(PrepareFailed why) ->
+        settleVersion quiet False folder `shouldThrow` \(DatabaseRefused why) ->
           T.pack (versionRefusal False 24) == why
         treeOf folder `shouldReturn` was
         let why24 = T.replace (T.pack (show (currentVersion - 1))) "24" replacedWhy
@@ -138,7 +139,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
           versioned folder v
           was <- treeOf folder
-          settleVersion quiet on folder `shouldThrow` \(PrepareFailed why) ->
+          settleVersion quiet on folder `shouldThrow` \(DatabaseRefused why) ->
             T.pack (versionRefusal on v) == why
           treeOf folder `shouldReturn` was
     it "keeps a database of the current version, and a folder with none, setting or not" $
@@ -164,7 +165,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
           createDirectory (replacedFolder folder)
           if on
             then settleVersion quiet on folder `shouldReturn` [replacedWhy]
-            else settleVersion quiet on folder `shouldThrow` \(PrepareFailed _) -> True
+            else settleVersion quiet on folder `shouldThrow` \(DatabaseRefused _) -> True
           doesPathExist (replacedFolder folder) `shouldReturn` False
   describe "askAgain" $ do
     let waiting =

@@ -84,7 +84,7 @@ import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Prepare
   ( DatabaseState (..),
     PrepareConfig (..),
-    PrepareFailed (..),
+    DatabaseRefused (..),
     bootstrapMarker,
     databaseState,
     newAsk,
@@ -304,7 +304,7 @@ olderDatabase (Shared dir rpc) = withTestLog $ \logger _ ->
     tip <- mineMany rpc btcRegTest 5
     was <- filesOf folder
     withStart cfg $ \started ->
-      (prepareConfig logger started (\_ -> return ()) >>= prepare) `shouldThrow` \(PrepareFailed why) ->
+      (prepareConfig logger started (\_ -> return ()) >>= prepare) `shouldThrow` \(DatabaseRefused why) ->
         T.pack (versionRefusal False old) == why
     -- every file as it was, but RocksDB's own log of what it did, LOG,
     -- which it starts again at each open

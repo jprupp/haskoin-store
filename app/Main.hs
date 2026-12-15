@@ -50,7 +50,7 @@ import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
 import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
-import Haskoin.Store.Prepare (PrepareConfig (..), PrepareFailed, askAgain, newAsk, prepare)
+import Haskoin.Store.Prepare (DatabaseRefused, PrepareConfig (..), PrepareFailed, askAgain, newAsk, prepare)
 import Haskoin.Store.RedisChoice (redisPort)
 import Haskoin.Store.Resolve (Given (..), fasterBlocksTimeOf, nodeNetworkFor, withFasterBlocksTime)
 import Haskoin.Store.Runtime (runtimeMetrics)
@@ -584,6 +584,12 @@ main = handle startupError $ do
     -- and exit with 255, which systemd and Podman take for a failure.
     startupError e
       | Just UserInterrupt <- fromException e = exitSuccess
+    -- EX_CONFIG of sysexits: the units do not restart it
+    -- (RestartPreventExitStatus=78), since only the operator can settle it
+    startupError e
+      | Just (s :: DatabaseRefused) <- fromException e = do
+          hPutStrLn stderr ("haskoin-store: " <> displayException s)
+          exitWith (ExitFailure 78)
     startupError e = case startupOf e of
       Just msg -> do
         hPutStrLn stderr ("haskoin-store: " <> msg)
