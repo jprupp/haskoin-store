@@ -1,12 +1,12 @@
 # The settings of the programs of a pod, as data: for each network of the
-# pods' table (containers/pod/networks), the configuration file of its
+# pods' table (nix/networks), the configuration file of its
 # node, that of its Valkey and the environment of its store. Each file is
 # rendered by a formatter of nixpkgs, never written by hand, so that a
-# value is said once and reaches every file that needs it. nix/pod.nix
-# puts them in each network's image; the units of the pod give a program
+# value is said once and reaches every file that needs it. nix/image.nix
+# puts them in the pod image; the units of the pod give a program
 # nothing but the path of its file and its data folder.
 #
-# The table is read from containers/pod/networks, which the installer
+# The table is read from nix/networks, which the pod files
 # reads too for the ports that the pod publishes: one table for both, so
 # that the port on which a node listens for peers is the port that its
 # pod publishes.
@@ -20,10 +20,10 @@
 let
   # The rows of the table, by the store's name of the network: chain,
   # flag and the node's peer port are what the files need; the ports of
-  # the machine are the pod's, which the installer reads from the table
-  # and the services of the machine (nix/native.nix) from here.
+  # the machine are the pod's, which the pod files reads from the table
+  # and the services of the machine (nix/nixos-native.nix) from here.
   rows = lib.filter (l: l != "" && !(lib.hasPrefix "#" l))
-    (lib.splitString "\n" (builtins.readFile ../containers/pod/networks));
+    (lib.splitString "\n" (builtins.readFile ./networks));
   row = l:
     let
       f = lib.filter (w: w != "") (lib.splitString " " l);
@@ -177,7 +177,7 @@ in
   valkeyConf = valkeyFormat.generate "haskoin-valkey.conf" valkeySettings;
 
   # The same files with options changed or added, for the services of
-  # the machine that nix/native.nix describes, where several networks
+  # the machine that nix/nixos-native.nix describes, where several networks
   # share one machine and its ports: `extra` goes into the network's
   # section of bitcoin.conf, over what is there, and into valkey.conf.
   nodeConfWith = n: extra: nodeFormat.generate "haskoin-${n.name}-bitcoin.conf"

@@ -115,7 +115,7 @@ login() {
 table=$here/containers/pod/images
 version=$(sed -n 's/^version: *//p' "$here/package.yaml")
 [ -n "$version" ] || die "no version in package.yaml"
-mapfile -t names < <(grep -v '^#' "$here/containers/pod/networks" | awk 'NF { print $1 }')
+mapfile -t names < <(grep -v '^#' "$here/nix/networks" | awk 'NF { print $1 }')
 
 # entry NETWORK: the reference and content ID of the network's image in
 # the table, for this release, or the script stops.

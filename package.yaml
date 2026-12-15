@@ -35,14 +35,6 @@ extra-source-files:
   # (Haskoin.Store.Wire)
   - test/data/wire/*.txt
   - src/Haskoin/Store/Fleet/lua/*.lua
-  # the installer of the Podman pods, which QuadletSpec runs, with its
-  # table and templates (docs/containers.md)
-  - containers/README.md
-  - containers/pod/install
-  - containers/pod/uninstall
-  - containers/pod/common.sh
-  - containers/pod/networks
-  - containers/pod/units/*
   - src/Haskoin/Store/XPub/lua/*.lua
 extra-doc-files:
   - README.md
@@ -244,8 +236,8 @@ tests:
       - '"-with-rtsopts=-N4 -T -M4g -qg"'
     dependencies:
       - haskoin-store
-      - hspec ^>= 2.11.18
-      - QuickCheck ^>= 2.17.1.0
+      - hspec >= 2.11.17 && < 2.12
+      - QuickCheck >= 2.16 && < 2.18
       - http-client ^>= 0.7.19
       - integration
       - testbed ^>= 0.2.0
