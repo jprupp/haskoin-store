@@ -66,7 +66,14 @@ import Haskoin.Store.Api.Health qualified as Api
 import Haskoin.Store.Api.Mempool qualified as Api
 import Haskoin.Store.Api.Transactions qualified as Api
 import Haskoin.Store.Api.XPubs qualified as Api
-import Haskoin.Store.Data (BinfoAddr (..), BinfoBlockId (..), BinfoFilter (..), BinfoTxId (..), DeriveType (..))
+import Haskoin.Store.Data
+  ( BinfoAddr (..),
+    BinfoBlockId (..),
+    BinfoFilter (..),
+    BinfoHeight (..),
+    BinfoTxId (..),
+    DeriveType (..),
+  )
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction (Tx, TxHash)
 import Haskoin.Util (encodeHex)
@@ -346,7 +353,9 @@ probesOf net lims s =
     probe (Api.getBinfoBlock net) [Api.BinfoBlockRequest k h b | k <- binfoBlocks, h <- bools, b <- bools],
     probe Api.getBinfoLatest [Api.BinfoLatestRequest b | b <- bools],
     probe (Api.getBinfoMempool net) [Api.BinfoMempoolRequest l 0 b | l <- [Nothing, Just 3], b <- bools],
-    probe (Api.getBinfoBlockHeight net) [Api.BinfoBlockHeightRequest (fromIntegral h) b | h <- s.heights, b <- bools],
+    probe
+      (Api.getBinfoBlockHeight net)
+      [Api.BinfoBlockHeightRequest (BinfoHeightAt (fromIntegral h)) b | h <- s.heights, b <- bools],
     probe (Api.getBinfoBlocksDay net) [Api.BinfoBlocksDayRequest (t * 1000) | t <- s.times],
     probe (Api.getAddressHash net) s.addresses,
     probe (Api.getHashAddress net) s.hashes,

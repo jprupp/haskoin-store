@@ -222,6 +222,12 @@ names (README, "Using it from Haskell").
   warpy-server's `Warpy.Cors`, with the same answers as before.
 - **The store's tests run in its Nix check phase**, in one process, parallel by hspec's `--jobs`.
 - **The store exits with status 78** when it refuses its database.
+- **Blockchain.info heights above 4,294,967,295 are refused with 400.**
+  `/blockchain/block-height/:height` and `/blockchain/rawblock/:block`
+  answer 400 `height exceeded: N > 4294967295` for decimal digits of any
+  length (2.2.0 answered 404); a height of more than 20 characters,
+  zeros in front included, was 404 on `rawblock`, and now zeros are
+  dropped first. Anything but digits is still 404.
 - **Dependencies:** haskoin-core 4.0, secp256k1-haskell 3.1.2, warpy and
   warpy-server; no longer haskoin-store-data, haskoin-node, `mtl`,
   `transformers` or `monad-control`.
@@ -269,7 +275,7 @@ names (README, "Using it from Haskell").
 - **The mempool: a parent that the pool lost is put back** when the child
   that the pool refused for it leaves the node, or is taken in later: the
   refusal still asks for a reading of the pool at the next block.
-- **A height past 4,294,967,295 names no block.** `/block/height/4294967296`
+- **On the native API, a height past 4,294,967,295 names no block.** `/block/height/4294967296`
   (and `/raw`, and `/block/heights`) answer as for a height above the tip,
   not with block 0; `/transaction/:txid/after/4294967296` answers as for
   4294967295.

@@ -46,6 +46,7 @@ module Haskoin.Store.Web.State
     paramToLimits,
     invalidParam,
     checkOffset,
+    heightPast,
     checkNamed,
     bestBlock,
     validateLimit,
@@ -732,6 +733,12 @@ checkOffset :: WebState -> Natural -> IO Word32
 checkOffset st o = case pageOffset st.limits.maxOffset o of
   Right offset -> return offset
   Left most -> throwIO . UserError $ "offset exceeded: " <> show o <> " > " <> show most
+
+-- | Refuse a Blockchain.info height above 4294967295 (the digits, as
+-- 'Haskoin.Store.Data.BinfoHeightPast' keeps them) with 400 and the words of
+-- an offset past the maximum. The digits are never read as a number.
+heightPast :: Text -> IO a
+heightPast d = throwIO . UserError $ "height exceeded: " <> T.unpack d <> " > 4294967295"
 
 -- | Refuse a request that names a list of more items than
 -- 'maxFullItemCount', with 400 and the words of an offset
