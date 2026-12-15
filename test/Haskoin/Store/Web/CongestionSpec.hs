@@ -10,7 +10,7 @@ import Control.Exception (evaluate)
 import Control.Monad (forever, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
-import Haskoin.Store.Services (requireHeapStats)
+import Haskoin.Store.Services (inProcessOfItsOwn, requireHeapStats)
 import Haskoin.Store.Web.Congestion
 import System.Mem (performMajorGC)
 import Test.Hspec
@@ -113,14 +113,14 @@ spec = do
 
   describe "the probes of the scheduler's delay" $ do
     -- the target is 25 ms; the thresholds leave a factor of two either way
-    it "stay well under the target on idle capabilities" $
+    inProcessOfItsOwn [] "stay well under the target on idle capabilities" $
       withProbes $ \ps -> do
         _ <- lateness ps
         threadDelay 1000000
         d <- lateness ps
         d `shouldSatisfy` (< 12500)
 
-    it "rise well over the target with four busy threads on each capability" $ do
+    inProcessOfItsOwn [] "rise well over the target with four busy threads on each capability" $ do
       caps <- getNumCapabilities
       fourOn [0 .. caps - 1] $ withProbes $ \ps -> do
         _ <- lateness ps
@@ -128,7 +128,7 @@ spec = do
         d <- lateness ps
         d `shouldSatisfy` (> 50000)
 
-    it "rise well over the target with four busy threads on one capability" $
+    inProcessOfItsOwn [] "rise well over the target with four busy threads on one capability" $
       fourOn [0] $
         withProbes $ \ps -> do
           _ <- lateness ps
@@ -136,7 +136,7 @@ spec = do
           d <- lateness ps
           d `shouldSatisfy` (> 50000)
 
-    it "take the pauses of the collector out of the scheduler's delay" $ do
+    inProcessOfItsOwn [] "take the pauses of the collector out of the scheduler's delay" $ do
       requireHeapStats
       -- a map of a million entries, copied by every major collection,
       -- which nothing else runs between

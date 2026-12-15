@@ -140,6 +140,7 @@ import Haskoin.Store.Services
     Secret (..),
     Valkey (..),
     backend,
+    inProcessOfItsOwn,
     nodeOfRunning,
     requireHeapStats,
     withNodeProcess,
@@ -244,7 +245,7 @@ spec = do
     onCore "A store that keeps the pool, stopped while its Redis is frozen" $
       it "stops within its lease" (withNodeBed BitcoinCore redisFrozen)
     describe "A store that follows its node through many blocks, on Bitcoin Cash Node" $
-      it "keeps its heap flat" (withNodeBed BitcoinCashNode heapFlat)
+      inProcessOfItsOwn [] "keeps its heap flat" (withNodeBed BitcoinCashNode heapFlat)
 
 -------------------------------------------------------------------------------
 -- The tests

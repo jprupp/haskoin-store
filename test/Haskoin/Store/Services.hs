@@ -44,13 +44,15 @@ module Haskoin.Store.Services
     Secret (..),
     withSecret,
     requireHeapStats,
+    inProcessOfItsOwn,
   )
 where
 
 import Control.Exception (evaluate)
 import Control.Monad (unless, void)
-import Data.List (isInfixOf)
+import Data.List (intercalate, isInfixOf)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.Text qualified as T
 import GHC.Stats (getRTSStatsEnabled)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
@@ -58,10 +60,14 @@ import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
 import Haskoin.Store.Integration.Node (Node (..), NodeKind (..), nodeContainer, nodeFlags, nodeGroup, nodeOf)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
+import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
+import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Signals (sigCONT, sigKILL, sigSTOP)
-import Test.Hspec (expectationFailure)
+import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
+import Test.Hspec (Spec, expectationFailure, it, runIO)
+import Test.Hspec.Core.Spec (getSpecDescriptionPath)
 import Testbed qualified
 import Testbed.Address (Address (..))
 import Testbed.Container (ContainerSpec (..), containerName, engine, withContainer, withGroup)
@@ -85,6 +91,41 @@ requireHeapStats :: IO ()
 requireHeapStats = do
   enabled <- getRTSStatsEnabled
   unless enabled $ expectationFailure "The tests must run with +RTS -T to measure the heap"
+
+-- | An example that runs in a process of its own. A test that measures or
+-- changes the whole process (its live heap, its capabilities, its
+-- signals) cannot share it with the other tests of the suite, which run
+-- side by side in one process.
+--
+-- The example is this program again, started with @--match@ on its own
+-- path, which runs only that item; it passes when that process passes, and
+-- shows its output when it fails. The child gets no @+RTS@ options of its
+-- own, so those of the program's @-with-rtsopts@ apply. The variables are
+-- added to the child's environment: @GLIBC_TUNABLES@ is joined to the
+-- one the parent has, the others replace it. In the child the item runs
+-- the action itself.
+inProcessOfItsOwn :: [(String, String)] -> String -> IO () -> Spec
+inProcessOfItsOwn extra name action = do
+  path <- getSpecDescriptionPath
+  child <- runIO (isJust <$> lookupEnv childVariable)
+  if child
+    then it name action
+    else it name $ do
+      self <- getExecutablePath
+      outer <- getEnvironment
+      let joined (key, value)
+            | key == "GLIBC_TUNABLES" = (key, maybe value (<> (":" <> value)) (lookup key outer))
+            | otherwise = (key, value)
+          kept = filter ((`notElem` (childVariable : map fst extra)) . fst) outer
+          vars = (childVariable, "1") : map joined extra
+          match = "/" <> intercalate "/" (path <> [name]) <> "/"
+      -- --fail-on=empty: a path that names no item fails, rather than pass
+      (code, out, err) <-
+        readCreateProcessWithExitCode (proc self ["--fail-on=empty", "--match", match]) {env = Just (vars <> kept)} ""
+      unless (code == ExitSuccess) $
+        expectationFailure (unlines ["the child process ended " <> show code, out, err])
+  where
+    childVariable = "HASKOIN_STORE_TEST_CHILD"
 
 -- | How the services of the suite run.
 data Backend = Processes | Containers

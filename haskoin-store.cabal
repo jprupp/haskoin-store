@@ -643,6 +643,7 @@ test-suite spec
     , haskoin-store
     , hedis >=0.16.4 && <0.17
     , hspec >=2.11.17 && <2.12
+    , hspec-core >=2.11.17 && <2.12
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , integration
