@@ -117,7 +117,8 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   128 bytes an item and 4,096 bytes spare, 1,284,096 bytes. A longer body
   is answered 413 `request-too-large` after reading no more than that.
 - **A height above 4,294,967,295 names no block** and is answered like
-  any height above the tip.
+  any height above the tip, on the native API. `/blockchain/block-height`
+  and `/blockchain/rawblock` answer 400 for it, whatever its length.
 - **A transaction to publish has a largest size**: the body of
   `POST /transactions` may be as long as the longest transaction of the
   network in hexadecimal, 8 MB with SegWit and 2 MB on Bitcoin Cash. More

@@ -391,10 +391,13 @@ keys the addresses of Bitcoin Cash in the legacy form of Base58, with the
 prefixes of the network, on every network of Bitcoin Cash, its test
 networks and regtest included. `/blockchain/multiaddr` does the same.
 A number or a hash in a path is read exactly: decimal digits within the
-range of what it names (32 bits for a height, 64 for a time in
-milliseconds), and exactly 20 bytes for the hash160 of
-`/blockchain/q/hashtoaddress/:hash`. Anything else is answered 404, as a
-parameter that does not parse.
+range of what it names (64 bits for a time in milliseconds), and exactly 20
+bytes for the hash160 of `/blockchain/q/hashtoaddress/:hash`. Anything else
+is answered 404, as a parameter that does not parse. A height in
+`/blockchain/block-height` and `/blockchain/rawblock` is decimal digits of
+any length: above 4,294,967,295, the largest the store keeps, it is refused
+with 400 (`height exceeded: 4294967296 > 4294967295`), never read as a
+number; anything but digits is 404.
 
 ## How it works
 

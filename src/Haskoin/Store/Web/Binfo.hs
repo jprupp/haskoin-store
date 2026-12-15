@@ -966,7 +966,10 @@ shortBalNetwork cashaddr net
 -- warpy writes inside @{"blocks":[…]}@.
 binfoBlocksAt :: WebState -> Pinned -> Api.BinfoBlockHeightRequest -> IO (Stream (Part BinfoBlock BinfoTx))
 binfoBlocksAt _ p r = do
-  bs <- fmap catMaybes $ p.query.getBlocksAtHeight r.height >>= mapM (p.query.getBlockHead)
+  hs <- case r.height of
+    BinfoHeightAt h -> p.query.getBlocksAtHeight h
+    BinfoHeightPast d -> heightPast d
+  bs <- catMaybes <$> mapM p.query.getBlockHead hs
   stream . concat <$> mapM (binfoBlockPages p (not r.txidIndex)) bs
 
 -- | The pages of a block as Blockchain.info, as warpy writes a block in
@@ -1039,6 +1042,7 @@ binfoBlockOf _ p r = do
   bh <- case r.block of
     BinfoBlockHash bh -> return bh
     BinfoBlockIndex i -> p.query.getBlocksAtHeight i >>= maybe (throwIO ThingNotFound) return . listToMaybe
+    BinfoBlockPast d -> heightPast d
   b <- maybe (throwIO ThingNotFound) return =<< p.query.getBlockHead bh
   if r.hex
     then Right . stream <$> rawBlock p.query b

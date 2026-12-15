@@ -1545,7 +1545,8 @@ strictTest env = do
   coinbase <- case best ! "tx" of
     Array ts | String t : _ <- toList ts -> return t
     _ -> fail "No coinbase"
-  let refused =
+  let past30 = "123456789012345678901234567890" :: String
+      refused =
         [ ("/block/best?limt=5", "Unknown parameter: limt"),
           ("/block/best?notx=yes", "Invalid value for parameter notx: yes"),
           ("/block/best?pretty=true", "Unknown parameter: pretty"),
@@ -1564,23 +1565,27 @@ strictTest env = do
           -- compared whole with the maximum, not after losing its high bits
           ("/address/" <> cs a <> "/transactions?offset=4294967296", "offset exceeded"),
           ("/mempool?offset=4294967297", "offset exceeded"),
-          ("/blockchain/rawaddr/" <> cs a <> "?offset=4294967296", "offset exceeded")
+          ("/blockchain/rawaddr/" <> cs a <> "?offset=4294967296", "offset exceeded"),
+          ("/blockchain/block-height/4294967296", "height exceeded: 4294967296 > 4294967295"),
+          ("/blockchain/block-height/" <> past30, "height exceeded: " <> T.pack past30 <> " > 4294967295"),
+          ("/blockchain/rawblock/4294967296", "height exceeded: 4294967296 > 4294967295"),
+          ("/blockchain/rawblock/" <> past30, "height exceeded: " <> T.pack past30 <> " > 4294967295")
         ]
   forM_ refused $ \(p, msg) -> do
     (code, v) <- getJSON env.plain p
     (p, code, textField "error" v) `shouldBe` (p, 400, Just "user-error")
     fmap (T.isInfixOf msg) (textField "message" v) `shouldBe` Just True
   -- numbers and hashes in a path that are not what the route takes are
-  -- not found, as one that does not parse at all: -1 and a number past
-  -- the type once wrapped around to another, and bytes after the twenty
-  -- of a hash160 were ignored
+  -- not found, as one that does not parse at all: -1 and a time past the
+  -- type once wrapped around to another, and bytes after the twenty of a
+  -- hash160 were ignored
   let hash160 = "37d070b3c6716a6174080722579fbdddad39bfb3"
       unreadable =
         [ "/blockchain/block-height/x",
           "/blockchain/block-height/-1",
-          "/blockchain/block-height/4294967296",
           "/blockchain/block-height/+1",
           "/blockchain/block-height/0x1",
+          "/blockchain/rawblock/x",
           "/blockchain/blocks/x",
           "/blockchain/blocks/-1",
           "/blockchain/blocks/18446744073709551616",
@@ -1591,6 +1596,12 @@ strictTest env = do
   forM_ unreadable $ \p -> do
     (code, v) <- getJSON env.plain p
     (p, code, textField "error" v) `shouldBe` (p, 404, Just "not-found-or-invalid-arg")
+  -- the largest height of 32 bits names no block yet: an empty list for a
+  -- height, not found for one block
+  (hcode, hv) <- getJSON env.plain "/blockchain/block-height/4294967295"
+  (hcode, hv) `shouldBe` (200, object ["blocks" .= ([] :: [Value])])
+  (rcode, rv) <- getJSON env.plain "/blockchain/rawblock/4294967295"
+  (rcode, textField "error" rv) `shouldBe` (404, Just "not-found-or-invalid-arg")
   forM_ ["/blockchain/block-height/1", "/blockchain/blocks/1", "/blockchain/q/hashtoaddress/" <> hash160] $ \p -> do
     (code, _) <- getJSON env.plain p
     (p, code) `shouldBe` (p, 200)
