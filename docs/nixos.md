@@ -7,12 +7,16 @@ few lines of the system's configuration.
 ## In short
 
 1. The flake's **NixOS module**, `nixosModules.default`, runs the store, its node and Valkey as services: with
-   `services.haskoin-store.networks.btc = { };` in the configuration, `nixos-rebuild switch` builds them and starts
+   `services.haskoin-store.networks.btc.enable = true;` in the configuration, `nixos-rebuild switch` builds them and
+   starts
    them, at boot too. Each network has three units and a target that starts and stops them
    (`haskoin-btc-node`, `haskoin-btc-valkey`, `haskoin-btc-store`, `haskoin-btc.target`), all running as the
-   system user `haskoin-store`, with their data in `/var/lib/haskoin-store/btc`. The layouts are those of the pod:
+   system user `haskoin-store`, with their data in `/var/lib/haskoin-store/btc`. ## The three layouts
+
+The layouts are those of the pod:
    all three here, or a Redis or Valkey elsewhere (`redis`), or the store alone (`node.rpc`, `node.blocks`).
-2. `scripts/release-tests nixos-native` tests the module in a NixOS 26.11 machine of NixOS's own test framework.
+2. `nix flake check` evaluates the module with all six networks enabled; `scripts/release-tests nixos-native` runs it
+   in a NixOS 26.11 machine of NixOS's own test framework.
 3. The module is the NixOS way. On other systems, use the Podman pod or build with Stack or Cabal
    ([installing.md](installing.md)).
 
@@ -44,7 +48,7 @@ imported:
         haskoin-store.nixosModules.default
         {
           services.haskoin-store.binaryCache.enable = true;
-          services.haskoin-store.networks.btc = { };
+          services.haskoin-store.networks.btc.enable = true;
         }
       ];
     };
@@ -52,7 +56,8 @@ imported:
 }
 ```
 
-Then `sudo nixos-rebuild switch`. Several networks are several lines: `networks.bch = { };` beside it; each has its
+Then `sudo nixos-rebuild switch`. Several networks are several lines: `networks.bch.enable = true;` beside it; each has
+its
 own ports, folders and units, so all six can run at once. The store's flake keeps its own nixpkgs: the programs are
 built with the nixpkgs that the store's release pins, not the system's, so they are those of the binary cache. Do
 not write `inputs.nixpkgs.follows` for it.
@@ -71,12 +76,12 @@ curl -s http://localhost:3000/health | jq
 
 ## The options
 
-## The options
-
-Each network of `services.haskoin-store.networks` takes these, all optional:
+A network that is listed in `services.haskoin-store.networks` runs only when `enable` is true (since 3.0.0; a
+network listed as `btc = { };` starts nothing). Each takes these:
 
 | Option | Default | What it does |
 | --- | --- | --- |
+| `enable` | `false` | Run this network: its node, Valkey and store |
 | `port` | the network's port of `nix/networks` | The port where the store serves its API |
 | `socket` | `false` | Serve the API on the Unix socket `/run/haskoin-NETWORK/api.sock` instead of a port |
 | `redis` | `null` | The address of a Redis or Valkey elsewhere (`REDIS_URL`); no Valkey runs here |
@@ -96,17 +101,15 @@ And for all networks:
 | --- | --- | --- |
 | `package` | the flake's store | The store |
 | `valkeyPackage` | the flake's Valkey | The Valkey of the networks that run one |
-| `openFirewall` | `false` | Open the nodes' peer ports in NixOS's firewall, on the main networks and the testnets |
+| `openFirewall` | `false` | Open the peer port of the node and the HTTP port of the store of btc, bch, btctest4 and bchtest4 |
 | `binaryCache.enable` | `false` | Add the project's binary cache to the machine's Nix (below, "The binary cache") |
 
-`openFirewall` never opens the store's API port. To serve the API to other machines, open it yourself:
-`networking.firewall.allowedTCPPorts = [ 3000 ];`. The regtest networks listen on `127.0.0.1` alone.
+`openFirewall` never opens the node's RPC port, and nothing of the regtest networks, which listen on `127.0.0.1`
+alone. With `socket = true` the store has no HTTP port to open.
 
 Everything in the configuration ends up in the Nix store, which every user of the machine can read. A URL with a
 password, of a Redis or of a node elsewhere, goes in `environmentFile` (as `REDIS_URL=...` or `NODE_RPC=...`), with
 `valkey.enable = false;` or `node.enable = false;` in place of the option.
-
-## The three layouts
 
 ## The three layouts
 
@@ -115,9 +118,10 @@ node and the store here with a Redis or Valkey elsewhere, or the store alone wit
 
 ```nix
 services.haskoin-store.networks = {
-  btc = { };                                   # 1. all three here
-  bch.redis = "redis://10.0.0.5:6379";         # 2. a Valkey or Redis elsewhere
+  btc.enable = true;                           # 1. all three here
+  bch = { enable = true; redis = "redis://10.0.0.5:6379"; };   # 2. a Valkey or Redis elsewhere
   btctest4 = {                                 # 3. the store alone; its node on another machine
+    enable = true;
     redis = "redis://10.0.0.5:6379";           # or leave it out for a Valkey here
     node.enable = false;
     node.blocks = "/mnt/node/testnet4/blocks";
@@ -172,6 +176,6 @@ services.haskoin-store.binaryCache.enable = true;
 It adds the address and the public key of `nix/nix-cache` to `nix.settings.substituters` and
 `nix.settings.trusted-public-keys`; `cache.nixos.org` stays. Off, the default, the module does not touch the
 machine's Nix settings. Nix reads its settings at the start of a build, so the cache serves the rebuilds after the
-one that adds it: turn it on in one rebuild, and add the networks in the next. A `nixConfig` in a flake does not
+one that adds it: turn it on in one rebuild, and enable the networks in the next. A `nixConfig` in a flake does not
 reach a system's rebuild ([nix.md](nix.md), "The binary cache for development"). The module exists for
 `aarch64-linux` too, untested, and the cache holds x86-64 only ([nix.md](nix.md), "Processors").
