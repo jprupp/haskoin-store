@@ -157,8 +157,8 @@ import Test.QuickCheck.Random (mkQCGen)
 spec :: Spec
 spec = do
   -- in groups, each with a Redis of its own, which run apart
-  -- (@slow-specs@)
-  let cache what tests = describe ("xpubs of a fleet, " <> what) $ aroundAll withRedis tests
+  -- (@slow-specs@ of haskell-dev)
+  let cache what tests = describe ("xpubs of a fleet, " <> what) $ sequential $ aroundAll withRedis tests
   cache "on two members, and at a tip that moves" $ do
     it "answers a key alike on two members, as the chain and the pool give it" (`withBed` alikeTest)
     it "reads a key at the version of the pool that the request took, whatever the pool does meanwhile" $
@@ -199,7 +199,7 @@ spec = do
   -- A request reads the pool at the version that its first read took
   -- (v'Haskoin.Store.Fleet.Redis.Pin'): what the keeper writes meanwhile
   -- is not part of its answer, however many reads it makes.
-  describe "a request of a member of a fleet" $ aroundAll withRedis $ do
+  describe "a request of a member of a fleet" $ sequential $ aroundAll withRedis $ do
     it "reads a balance, the transactions and the unspent outputs of an address of one state" $
       (`withBed` oneStateTest)
     it "reads every body of the list of the pool that it read, whatever leaves the pool meanwhile" $

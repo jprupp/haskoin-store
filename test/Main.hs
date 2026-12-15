@@ -7,10 +7,20 @@
 -- run checks them, and the random cases are a few more on top of those.
 -- A property that needs more says why in a comment at its own count
 -- (@modifyMaxSuccess@), which this default does not override.
+--
+-- Every example is @parallel@: hspec runs as many at once as @--jobs@
+-- says. The default is one, so that a run without the option runs one
+-- example at a time, as each process of @haskell-dev@'s split does; the
+-- Nix check gives @--jobs@ ("flake.nix"). A group that shares a node, a
+-- Redis or a store for its examples (@aroundAll@) is @sequential@, which
+-- hspec runs one example at a time, in the order of the listing.
 module Main (main) where
 
 import Spec (spec)
+import Test.Hspec (parallel)
 import Test.Hspec.Runner (Config (..), defaultConfig, hspecWith)
 
 main :: IO ()
-main = hspecWith defaultConfig {configQuickCheckMaxSuccess = Just 10} spec
+main = hspecWith config (parallel spec)
+  where
+    config = defaultConfig {configQuickCheckMaxSuccess = Just 10, configConcurrentJobs = Just 1}

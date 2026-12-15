@@ -85,7 +85,7 @@ data World = World
   }
 
 spec :: Spec
-spec = aroundAll withWorld $ do
+spec = sequential $ aroundAll withWorld $ do
   describe "a block" $ do
     it "is the same as read by key" $ \w -> do
       wrong <- forM w.blocks $ \b -> do

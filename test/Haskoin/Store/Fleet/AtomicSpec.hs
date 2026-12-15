@@ -129,7 +129,7 @@ spec = do
       case outcome of
         Stuck _ -> n `shouldBe` 2
         Decided {} -> expectationFailure "a stopped decision decided"
-  describe "a decision, in Redis" $ aroundAll withRedis $ do
+  describe "a decision, in Redis" $ sequential $ aroundAll withRedis $ do
     -- Redis closes the connection of a command of more than 1,048,576
     -- arguments, which a decision reached as an argument for each word:
     -- the move of the tip over one block had 1,008,352.

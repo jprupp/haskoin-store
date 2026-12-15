@@ -43,12 +43,13 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "a fleet whose Redis is full" $
-    aroundAll withRedis $ do
-      it "refuses a put and a withdrawal whole, and takes them once there is room" (`withBed` poolTest)
-      it "refuses a turn and a move of the tip, and moves the tip once there is room" (`withBed` moveTest)
-      it "cleans up what left the pool, but for a transaction put again since" (`withBed` cleanUpTest)
-      it "answers a read of a key, and caches nothing, until there is room" (`withBed` cacheTest)
-      it "fails a read of a busy address whose fold it cannot keep" (`withBed` foldTest)
+    sequential $
+      aroundAll withRedis $ do
+        it "refuses a put and a withdrawal whole, and takes them once there is room" (`withBed` poolTest)
+        it "refuses a turn and a move of the tip, and moves the tip once there is room" (`withBed` moveTest)
+        it "cleans up what left the pool, but for a transaction put again since" (`withBed` cleanUpTest)
+        it "answers a read of a key, and caches nothing, until there is room" (`withBed` cacheTest)
+        it "fails a read of a busy address whose fold it cannot keep" (`withBed` foldTest)
 
 -- | A put and a withdrawal throw, with the words of Redis, and leave the
 -- counter of versions and the pool as they were.

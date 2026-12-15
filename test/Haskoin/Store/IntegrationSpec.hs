@@ -277,22 +277,26 @@ import Warpy.Stream (Stream, Whole)
 
 -- | Each environment, a node, a Redis and a store of its own, is a group at
 -- the top of the module, so that haskell-dev (of jprupp/tools) runs each in
--- a process of its own, at the same time as the others (@haskell-dev.toml@).
+-- a process of its own, at the same time as the others (@haskell-dev.toml@); the Nix check runs one process.
 -- Their services, processes or containers, have names, ports and a temporary
 -- folder of their own, so nothing is shared between them.
 spec :: Spec
 spec = do
-  aroundAll (withEnvAt (Just (30 * 24 * 3600)) BitcoinCore) $
-    describe "Regtest Bitcoin Core with blocks of a month ago" $
-      it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
+  sequential $
+    aroundAll (withEnvAt (Just (30 * 24 * 3600)) BitcoinCore) $
+      describe "Regtest Bitcoin Core with blocks of a month ago" $
+        it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
   -- Bitcoin Core in two environments, so that its examples run in two
   -- processes; Bitcoin Cash Node, with a third of the examples, in one
-  aroundAll (withEnv BitcoinCore) $
-    describe "Regtest Bitcoin Core" (chainSpec BitcoinCore)
-  aroundAll (withEnv BitcoinCore) $
-    describe "Regtest Bitcoin Core, the web server and the files" (serverSpec BitcoinCore)
-  aroundAll (withEnv BitcoinCashNode) $
-    describe "Regtest Bitcoin Cash Node" (chainSpec BitcoinCashNode >> serverSpec BitcoinCashNode)
+  sequential $
+    aroundAll (withEnv BitcoinCore) $
+      describe "Regtest Bitcoin Core" (chainSpec BitcoinCore)
+  sequential $
+    aroundAll (withEnv BitcoinCore) $
+      describe "Regtest Bitcoin Core, the web server and the files" (serverSpec BitcoinCore)
+  sequential $
+    aroundAll (withEnv BitcoinCashNode) $
+      describe "Regtest Bitcoin Cash Node" (chainSpec BitcoinCashNode >> serverSpec BitcoinCashNode)
 
 -- | What a store answers of addresses, wallets, transactions and errors,
 -- and what it publishes. Each example makes its own wallet and keys, and

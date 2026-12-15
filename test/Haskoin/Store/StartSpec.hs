@@ -143,20 +143,25 @@ spec = do
 
 everything :: Spec
 everything = do
-  -- each group runs in a process of its own (@slow-specs@); the examples
-  -- of a shared node one after the other, in one process
-  describe "the user's BitcoinCore with its index of coin statistics" $ aroundAll (sharedNode BitcoinCore) $ do
-    it "is found where bitcoin-cli finds it, decides the network, and is followed" (found BitcoinCore)
-    it "builds the database of an empty store by the bootstrap, as a store that followed from the genesis block" $
-      bootstrapped BitcoinCore
-    it "is followed on from a store whose database has data, block by block, however far behind it is" hasData
-    it "refuses a database of an older version untouched, and with --replace-old-database builds it again" $
-      olderDatabase
-  describe "the user's BitcoinCashNode with its index of coin statistics" $ aroundAll (sharedNode BitcoinCashNode) $ do
-    it "is found where bitcoin-cli finds it, decides the network, and is followed" (found BitcoinCashNode)
-    it "builds the database of an empty store by the bootstrap, as a store that followed from the genesis block" $
-      bootstrapped BitcoinCashNode
-    it "takes the Redis on the default port, or refuses to start when none answers there" defaultRedis
+  -- each group runs in a process of its own under haskell-dev
+  -- (@slow-specs@), in one process in the Nix check; the examples of a
+  -- shared node one after the other
+  describe "the user's BitcoinCore with its index of coin statistics" $
+    sequential $
+      aroundAll (sharedNode BitcoinCore) $ do
+        it "is found where bitcoin-cli finds it, decides the network, and is followed" (found BitcoinCore)
+        it "builds the database of an empty store by the bootstrap, as a store that followed from the genesis block" $
+          bootstrapped BitcoinCore
+        it "is followed on from a store whose database has data, block by block, however far behind it is" hasData
+        it "refuses a database of an older version untouched, and with --replace-old-database builds it again" $
+          olderDatabase
+  describe "the user's BitcoinCashNode with its index of coin statistics" $
+    sequential $
+      aroundAll (sharedNode BitcoinCashNode) $ do
+        it "is found where bitcoin-cli finds it, decides the network, and is followed" (found BitcoinCashNode)
+        it "builds the database of an empty store by the bootstrap, as a store that followed from the genesis block" $
+          bootstrapped BitcoinCashNode
+        it "takes the Redis on the default port, or refuses to start when none answers there" defaultRedis
   describe "the user's node without ZeroMQ" $
     it "is refused, with the lines to add to its configuration" noZmq
   describe "the user's node with its topics on two addresses" $

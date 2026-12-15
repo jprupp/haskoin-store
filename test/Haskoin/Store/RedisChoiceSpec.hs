@@ -75,7 +75,7 @@ spec = do
   it "refuses what accepts and never answers, after the server's own busy threshold" $
     answering Nothing $ \port ->
       chooseRedis port Nothing `shouldReturn` Left (DefaultSilent "127.0.0.1" port)
-  aroundAll withLauncher $ do
+  sequential $ aroundAll withLauncher $ do
     it "uses a Redis that answers on the loopback" $ \l ->
       serving l "valkey" [] Nothing (valkey ["--bind", "127.0.0.1"]) $ \port ->
         chooseRedis port Nothing `shouldReturn` Right (FoundRedis "127.0.0.1" port)
