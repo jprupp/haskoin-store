@@ -219,10 +219,14 @@ class PodVm:
     def remove(self):
         for net in NETS:
             self.sh(self.systemctl(f"stop haskoin-{net}-pod"), timeout=900)
-            self.sh(self.podman(f"quadlet rm haskoin-{net}.pod haskoin-{net}-node.container "
-                                f"haskoin-{net}-valkey.container haskoin-{net}-store.container "
-                                f"haskoin-{net}-node.volume haskoin-{net}-store.volume "
-                                f"haskoin-{net}-sockets.volume"))
+            # Podman 6 removes an application whole, with --recursive
+            if self.vm.ok("tester", "podman quadlet rm --help | grep -q -- --recursive"):
+                self.sh(self.podman(f"quadlet rm --recursive haskoin-{net}"))
+            else:
+                self.sh(self.podman(f"quadlet rm haskoin-{net}.pod haskoin-{net}-node.container "
+                                    f"haskoin-{net}-valkey.container haskoin-{net}-store.container "
+                                    f"haskoin-{net}-node.volume haskoin-{net}-store.volume "
+                                    f"haskoin-{net}-sockets.volume"))
         self.sh(self.systemctl("daemon-reload"))
         if self.sh(self.podman("quadlet list -q"), echo=True).strip():
             raise RuntimeError("Quadlet files left")

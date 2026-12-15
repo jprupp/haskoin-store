@@ -83,9 +83,8 @@ curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoi
 rm haskoin-store-quadlet-btc/haskoin-btc-valkey.container
 ```
 
-(After the install, `sudo podman quadlet rm haskoin-btc-valkey.container` does the same.) The store is given the
-Valkey's URL, with its password, in a Podman secret, which no unit file shows, and a drop-in that hands the secret
-to the store as `REDIS_URL`:
+The store is given the Valkey's URL, with its password, in a Podman secret, which no unit file shows, and a
+drop-in that hands the secret to the store as `REDIS_URL`:
 
 ```sh
 printf 'redis://:%s@192.0.2.10:6379' "$(sudo cat /etc/haskoin-store/valkey.secret)" \

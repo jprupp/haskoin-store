@@ -41,9 +41,11 @@ stay until `podman volume rm`:
 
 ```sh
 systemctl --user stop haskoin-btc-pod
-podman quadlet rm haskoin-btc.pod haskoin-btc-node.container haskoin-btc-valkey.container \
-  haskoin-btc-store.container haskoin-btc-node.volume haskoin-btc-store.volume haskoin-btc-sockets.volume
+podman quadlet rm --recursive haskoin-btc
 ```
+
+Podman older than 6 takes the files instead: `podman quadlet rm haskoin-btc.pod haskoin-btc-node.container` and
+so on for each file of the folder.
 
 [pod.md](pod.md) has the rest: logs, data, drop-ins, the node's RPC. [fleet.md](fleet.md) runs several stores on
 one Valkey.
