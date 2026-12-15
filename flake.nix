@@ -283,12 +283,14 @@
         inherit image quadlet-tarballs;
         quadlet = quadlet.folder;
       };
-      podChecks = lib.optionalAttrs (system == "x86_64-linux") (pkgs.callPackage ./nix/pod-checks.nix {
+      # the derivations alone: callPackage adds override functions too
+      podChecks = lib.optionalAttrs (system == "x86_64-linux") (lib.filterAttrs (_: lib.isDerivation)
+        (pkgs.callPackage ./nix/pod-checks.nix {
         inherit quadlet image;
         tarballs = quadlet-tarballs;
         inherit (settings) networks;
         source = quadletSource;
-      });
+      }));
 
     in {
       # for Cabal and Stack runs of the tests, and `haskell-dev --nix`:
