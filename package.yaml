@@ -232,11 +232,14 @@ tests:
       # test fail with heap overflow instead of exhausting the machine.
       # -qg collects garbage on one thread: haskell-dev runs more test
       # processes at once than there are cores, and there the threads of a
-      # parallel collection only wait for each other.
+      # parallel collection only wait for each other. The Nix check runs one
+      # process and gives its own options on the command line (testFlags of
+      # flake.nix), which override these.
       - '"-with-rtsopts=-N4 -T -M4g -qg"'
     dependencies:
       - haskoin-store
       - hspec >= 2.11.17 && < 2.12
+      - hspec-core >= 2.11.17 && < 2.12
       - QuickCheck >= 2.16 && < 2.18
       - http-client ^>= 0.7.19
       - integration

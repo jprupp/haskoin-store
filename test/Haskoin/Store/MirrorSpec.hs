@@ -40,7 +40,7 @@ import Test.QuickCheck
 spec :: Spec
 spec = do
   -- a group for each world, so that each runs in a process of its own
-  -- (@slow-specs@): together they take most of a minute
+  -- (@slow-specs@ of haskell-dev): together they take most of a minute
   forM_ scenarios $ \sc ->
     describe ("Haskoin.Store.Mirror in every order of events of " <> sc.name) $
       it "breaks no check of the model, and comes to rest" $ do

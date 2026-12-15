@@ -220,7 +220,8 @@ names (README, "Using it from Haskell").
 - **SIGTERM stops the store cleanly**, as SIGINT does.
 - **The OpenAPI file says the store's own version** (it said 2.0.0), and the CORS headers come from
   warpy-server's `Warpy.Cors`, with the same answers as before.
-- **The store's tests run in its Nix check phase**; the store exits with status 78 when it refuses its database.
+- **The store's tests run in its Nix check phase**, in one process, parallel by hspec's `--jobs`.
+- **The store exits with status 78** when it refuses its database.
 - **Dependencies:** haskoin-core 4.0, secp256k1-haskell 3.1.2, warpy and
   warpy-server; no longer haskoin-store-data, haskoin-node, `mtl`,
   `transformers` or `monad-control`.

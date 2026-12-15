@@ -19,6 +19,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.Either (isLeft)
 import Data.Text qualified as T
 import Database.Redis qualified as R
+import Haskoin.Store.Services (inProcessOfItsOwn)
 import Haskoin.Store.Startup (evictionProblem, redisConnectInfo, shownRedisUrl, stopOnTerminate)
 import System.Posix.Signals (installHandler, raiseSignal, sigTERM)
 import Test.Hspec
@@ -28,10 +29,10 @@ spec = do
   evictionSpec
   urlSpec
   describe "SIGTERM" $
-    it "stops the program as an interrupt does, in the thread that asked for it" $ do
-      -- the signal is this process's own; the handler that was there comes
-      -- back whatever happens. Nothing is waited for: the exception ends
-      -- the delay, whose length only bounds a failure
+    -- a process of its own: the signal is the process's, and the handler
+    -- that was there comes back whatever happens. Nothing is waited for:
+    -- the exception ends the delay, whose length only bounds a failure
+    inProcessOfItsOwn [] "stops the program as an interrupt does, in the thread that asked for it" $ do
       let terminated = raiseSignal sigTERM >> threadDelay 30000000
       stopped <- try (bracket stopOnTerminate (\old -> installHandler sigTERM old Nothing) (const terminated))
       stopped `shouldBe` Left UserInterrupt

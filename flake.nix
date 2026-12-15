@@ -137,22 +137,18 @@
         # testPrograms. nixpkgs has an hspec and a QuickCheck older than
         # Stack's snapshot (package.yaml accepts both), so the random cases of
         # a seed are not those that the same seed gives under haskell-dev
-        # with Stack. The suite runs on a copy of the source without the
-        # build folder: the tests read their data by paths relative to the
-        # root of the repository, and some write beside it.
+        # with Stack.
         #
-        # It runs in processes, split as `haskell-dev test` splits it: a
-        # process for each spec module, and for each group of the modules of
-        # slow-specs (haskell-dev.toml, names without *), each with a
-        # temporary folder of its own; at most 12 at once (test-jobs), and no
-        # more than NIX_BUILD_CORES. hspec's own --jobs cannot do it in one
-        # process: the tests are written for a process each. Some measure
-        # the live heap of the whole process (MempoolSpec, MirrorNodeSpec),
-        # one sends SIGTERM to it (StartupSpec), and the examples of a group
-        # share one node or one Redis and must run one after another, which
-        # hspec's parallel, item by item, cannot express. The run fails
-        # when a process fails or when fewer examples ran than the listing
-        # has.
+        # The suite runs once, in one process, by hspec's own means: the
+        # examples are parallel (test/Main.hs), and testFlags gives --jobs,
+        # which overrides the default of one, and the options of the
+        # runtime: as many capabilities as the build machine has, up to
+        # 12, and a heap limit for the whole process. The groups that
+        # share a node or a Redis are sequential. The tests that measure
+        # or signal the whole process run in a child process of their own
+        # ("Haskoin.Store.Services".inProcessOfItsOwn). `haskell-dev test`,
+        # CI and the release suite keep running it in processes, split by
+        # haskell-dev.toml, one example at a time in each.
         haskoin-store = hl.overrideCabal (old: {
           testToolDepends = (old.testToolDepends or [ ]) ++ [ pkgs.openssl pkgs.curl ];
           preCheck = ''
@@ -161,65 +157,7 @@
             # folders below it, and such a path has at most 107 bytes
             export XDG_CACHE_HOME="$TMPDIR/c"
           '';
-          checkPhase = ''
-            runHook preCheck
-            spec="$PWD/dist/build/spec/spec"
-            data="$TMPDIR/data"
-            mkdir "$data"
-            for entry in *; do
-              if [ "$entry" != dist ]; then cp -r "$entry" "$data/"; fi
-            done
-            chmod -R u+w "$data"
-            source="$PWD"
-            cd "$data"
-            "$spec" --dry-run --no-color > "$TMPDIR/listing"
-            slow=$(sed -n '/^slow-specs/,/^]/p' haskell-dev.toml | grep -v '^ *#' | grep -o '"[^"]*"' | tr -d '"')
-            # the listing: a module at the margin, its groups two spaces in,
-            # each test with its result at the end of its line
-            awk -v slow="$slow" '
-              BEGIN { n = split(slow, s, "\n"); for (i = 1; i <= n; i++) isSlow[s[i]] = 1 }
-              /^(Finished in|Randomized with|[0-9]+ examples?,)/ || /^ *$/ { next }
-              /^[^ ]/ { module = $0; group = ""; next }
-              /\[[^]]*\]( \([0-9]+ms\))?$/ {
-                if (group == "" || /^  [^ ]/) loose[module] = 1
-                if (!((module, group) in seen)) { seen[module, group] = 1; order[++k] = module SUBSEP group }
-                next
-              }
-              /^  [^ ]/ { group = substr($0, 3) }
-              END {
-                # the groups of the slow modules first, which take longest
-                for (pass = 1; pass <= 2; pass++)
-                  for (i = 1; i <= k; i++) {
-                    split(order[i], mg, SUBSEP)
-                    apart = (mg[1] in isSlow) && !(mg[1] in loose)
-                    p = apart ? "/" mg[1] "/" mg[2] "/" : "/" mg[1] "/"
-                    if (apart == (pass == 1) && !(p in out)) { out[p] = 1; print p }
-                  }
-              }' "$TMPDIR/listing" > "$TMPDIR/shares"
-            jobs=$(( NIX_BUILD_CORES < 12 ? NIX_BUILD_CORES : 12 ))
-            echo "$(wc -l < "$TMPDIR/shares") shares, $jobs processes at once"
-            xargs -d '\n' -P "$jobs" -n 1 sh -c '
-              own=$(mktemp -d "$TMPDIR/s.XXXXXX")
-              printf "%s\n" "$1" > "$own/share"
-              TMPDIR="$own" "$0" --no-color --seed 1 --match "$1" > "$own/log" 2>&1 || touch "$own/failed"
-            ' "$spec" < "$TMPDIR/shares"
-            failed=0
-            for own in "$TMPDIR"/s.*; do
-              if [ -e "$own/failed" ] || ! grep -q '^[0-9]* examples\?, 0 failures' "$own/log"; then
-                failed=1
-                echo "--- $(cat "$own/share")"
-                cat "$own/log"
-              fi
-            done
-            count='/^[0-9]+ examples?,/ { n += $1 } END { print n + 0 }'
-            listed=$(awk "$count" "$TMPDIR/listing")
-            ran=$(cat "$TMPDIR"/s.*/log | awk "$count")
-            echo "$ran of $listed examples ran"
-            if [ "$failed" != 0 ] || [ "$ran" != "$listed" ]; then exit 1; fi
-            # the phases after this one run in the source
-            cd "$source"
-            runHook postCheck
-          '';
+          testFlags = [ "--jobs=12" "+RTS" "-maxN12" "-M8g" "-RTS" ];
         }) (final.callCabal2nix "haskoin-store" storeSource { });
       };
       storeSource = pkgs.lib.fileset.toSource {
@@ -246,7 +184,6 @@
           ./nix/networks
           ./flake.nix
           ./flake.lock
-          ./haskell-dev.toml
         ];
       };
       hs = pkgs.haskellPackages.extend overlay;

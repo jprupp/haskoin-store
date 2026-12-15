@@ -37,6 +37,15 @@ Read this when you build, run or write tests.
   `Haskoin.Store.IntegrationSpec` has its environments as groups at the
   top of the module, each chain in two, so that each runs in its own
   process; keep a new environment at the top too.
+- The suite is `parallel` (`test/Main.hs`): the Nix check runs the examples
+  side by side. A group that shares something that changes (`aroundAll` of a
+  node, a Valkey, a store, a launcher) is `sequential`. A group that shares
+  read-only data (`beforeAll` of block files and the like) needs no mark. An
+  example outside a shared group starts what it needs itself. A test that
+  measures or changes the whole process (its live heap, its capabilities, its
+  signals) is `inProcessOfItsOwn` of `Haskoin.Store.Services`, which runs it
+  in a child process. State shared by tests changes atomically
+  (`atomicModifyIORef'`).
 - To know that a store's pool will not change while its node stays as it
   is, read `runnerRest` of `Mirror.Run` (`converges` and `atRest` of
   `MempoolSpec`), never a timer: it cannot see a message still inside the

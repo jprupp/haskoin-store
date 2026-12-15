@@ -6,17 +6,14 @@ module Haskoin.Store.Settled.Build.MachineSpec (spec) where
 import Control.Concurrent (forkOS)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Exception (SomeException, finally, throwIO, try)
-import Control.Monad (forM, replicateM, unless)
+import Control.Monad (forM, replicateM)
 import Data.ByteString.Char8 qualified as BC
 import Data.List (isInfixOf)
-import Data.Maybe (isJust)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Marshal.Utils (fillBytes)
+import Haskoin.Store.Services (inProcessOfItsOwn)
 import Haskoin.Store.Settled.Build.Machine
-import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
-import System.Exit (ExitCode (..))
 import System.Posix.Resource (Resource (..), ResourceLimit (..), ResourceLimits (..), getResourceLimit)
-import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Test.Hspec
 
 spec :: Spec
@@ -71,33 +68,19 @@ spec = do
     it "gives no group for the root" $
       groupsAbove "/" `shouldBe` []
 
-  describe "giveBackFreeMemory" $ do
-    child <- runIO (isJust <$> lookupEnv childVariable)
-    if child
-      then it childItem givesBack
-      else it "gives back what a thread freed, in a process of one arena whose heap is in use" $ do
-        (code, out, err) <- inChild
-        unless (code == ExitSuccess) $
-          expectationFailure (unlines ["the child process ended " <> show code, out, err])
+  describe "giveBackFreeMemory" $
+    -- A process of its own: in the suite, a new thread takes whichever
+    -- arena of malloc glibc gives it, often one that other threads used,
+    -- and malloc_trim does not shrink the free end of an arena other than
+    -- the main one. The child has one arena, the main one, as the program
+    -- of the bootstrap had (glibc's tunable here), and only a bootstrap
+    -- calls giveBackFreeMemory.
+    inProcessOfItsOwn
+      [("GLIBC_TUNABLES", "glibc.malloc.arena_max=1")]
+      "gives back what a thread freed, in a process of one arena whose heap is in use"
+      givesBack
   where
     mib = 1024 * 1024 :: Int
-    -- The test runs in a process of its own: this program again, which
-    -- runs only the item 'childItem' when the variable is set. In the
-    -- suite, a new thread takes whichever arena of malloc glibc gives it,
-    -- often one that other threads used, and malloc_trim does not shrink
-    -- the free end of an arena other than the main one. The child has one arena, the main one, as
-    -- the program of the bootstrap had (glibc's tunable here), and only a
-    -- bootstrap calls giveBackFreeMemory.
-    childVariable = "HASKOIN_STORE_GIVE_BACK_CHILD"
-    childItem = "in a process of its own"
-    inChild = do
-      self <- getExecutablePath
-      outer <- filter ((`notElem` [childVariable, "GLIBC_TUNABLES"]) . fst) <$> getEnvironment
-      tunables <- maybe "" (<> ":") <$> lookupEnv "GLIBC_TUNABLES"
-      let vars = [(childVariable, "1"), ("GLIBC_TUNABLES", tunables <> "glibc.malloc.arena_max=1")]
-          path = "/Haskoin.Store.Settled.Build.Machine/giveBackFreeMemory/" <> childItem <> "/"
-      -- --fail-on=empty: a path that names no item fails, rather than pass
-      readCreateProcessWithExitCode (proc self ["--fail-on=empty", "--match", path]) {env = Just (vars <> outer)} ""
     givesBack = withUsedHeap $ do
       raiseLimits
       (holding, kept) <- onNewThread $ do

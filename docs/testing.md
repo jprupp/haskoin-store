@@ -39,6 +39,8 @@ one job: the whole suite on Ubuntu 26.04 with the C libraries that Ubuntu packag
 | **cloud-init** | The program of a cloud image that sets it up at its first boot, from a small disk that a script writes: here, the users and their ssh key. |
 | **a block of the README** | One fenced block of shell commands, which a person types in a terminal. |
 
+The Nix check has no shares: it runs the whole suite in one process.
+
 ## Every tier, fastest first
 
 | Tier | Command | Needs | When |
@@ -187,8 +189,9 @@ nix flake check      # every check of the flake, among them checks.haskoin-store
 ```
 
 The check `checks.haskoin-store` builds the test program from the flake, with the same package set and flags as the
-store it ships, and runs it in the check phase of the build, split into processes as `haskell-dev test` splits it.
-No Stack. This is the slow way, so it is not part of the gate between releases. [nix.md](nix.md) says what it
+store it ships, and runs it in the check phase of the build, in one process: the examples run side
+by side (hspec's `--jobs`), the groups that share a node or a Redis one example at a time. No Stack. This is the slow
+way, so it is not part of the gate between releases. [nix.md](nix.md) says what it
 builds and how it differs from `haskell-dev test`: nixpkgs' hspec and QuickCheck, so a seed gives other random
 cases, and only the files that git tracks.
 

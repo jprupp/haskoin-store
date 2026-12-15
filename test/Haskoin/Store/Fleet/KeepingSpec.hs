@@ -783,7 +783,7 @@ explain w0 path = unlines (zipWith line' path (drop 1 (scanl move w0 path)))
 spec :: Spec
 spec = do
   -- a group for each world, so that each runs in a process of its own
-  -- (@slow-specs@)
+  -- (@slow-specs@ of haskell-dev)
   forM_ smallWorlds $ \(title, most, w) ->
     describe ("in every state of a world where " <> title) $
       it ("breaks no rule, and changes the keeper " <> times most <> " at most") $ do

@@ -11,7 +11,7 @@ module ([nixos.md](nixos.md)), or builds it with Stack or Cabal on the host ([in
 1. `flake.nix` builds the store (`haskoin-store`), Bitcoin Core (`bitcoind`), Bitcoin Cash Node
    (`bitcoin-cash-node`) and Valkey (`valkey`) ("The outputs of the flake"). Every output exists for x86-64 and,
    untested, for ARM ("Processors").
-2. `nix build` and `nix flake check` build the store and run its whole test suite in the check phase;
+2. `nix build` and `nix flake check` build the store and run its whole test suite in the check phase, in one process;
    `nix develop -c cabal test` and `haskell-dev test` are the loop of work ("Running the tests").
 3. `scripts/check-nix-pins` checks that the flake and `stack.yaml` pin the same dependencies and nodes ("Pins in
    two places").
@@ -86,10 +86,12 @@ network but main, so every option goes in the section, main's too.
 ## Running the tests
 
 `nix build .#checks.x86_64-linux.haskoin-store`, or `nix build`, or `nix flake check`, builds the store and runs
-its whole test suite in the check phase, as nixpkgs does for any package, with seed 1, inside Nix's sandbox. It
-splits the suite into processes as `haskell-dev test` does (a spec module each, a group each for the modules of
-`slow-specs` in `haskell-dev.toml`), at most 12 at once and no more than `NIX_BUILD_CORES`; the comment in
-`flake.nix` says why not hspec's `--jobs`. The sandbox has no network and no Podman, so the tests start Bitcoin
+its whole test suite in the check phase, as nixpkgs does for any package, inside Nix's sandbox, with a new
+seed each time. It runs the suite once, in one process, by hspec's own means: `testFlags` of `flake.nix` gives
+`--jobs=12` and the options of the runtime (`+RTS -maxN12 -M8g`), and the examples run side by side. The groups that
+share a node or a Redis run one example at a time, and the tests that measure the whole process run in a child
+process of their own. `haskell-dev test` does not do this: it splits the suite into processes, one example at a time
+in each. The sandbox has no network and no Podman, so the tests start Bitcoin
 Core, Bitcoin Cash Node and Valkey as plain processes, when three variables name the programs by their full paths:
 `HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN` and `HASKOIN_TEST_VALKEY`. The flake sets all three to its own
 programs, and `nix develop` sets them too. With none set, the tests start the programs in the machine's rootless
@@ -104,9 +106,9 @@ How it differs from `haskell-dev test` under Stack:
 
 - The tests are compiled with nixpkgs' hspec and QuickCheck, which are older than Stack's snapshot (the upper
   bounds of `package.yaml` are dropped for this build alone), so a seed gives other cases.
-- The tests read their data by paths relative to the root of the repository, so the check runs on a copy of the
-  source without the build folder. A test that reads another file of the repository fails here with "does not
-  exist" and not under `haskell-dev`.
+- The tests read their data by paths relative to the root of the repository, and the check runs in the source
+  folder, with the build folder beside it. A test that reads another file of the repository fails here with "does
+  not exist" and not under `haskell-dev`.
 - From a checkout, Nix sees only the files that git tracks: a new file must be added to git (`git add -N` is
   enough). After any change, Nix builds the whole package again from a clean folder.
 

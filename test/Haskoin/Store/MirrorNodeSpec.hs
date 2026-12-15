@@ -83,7 +83,7 @@ import Haskoin.Store.MempoolSpec
   )
 import Haskoin.Store.Mirror.Run (Rest (..), runnerKeeps, runnerRest)
 import Haskoin.Store.Paying qualified as Paying
-import Haskoin.Store.Services (requireHeapStats)
+import Haskoin.Store.Services (inProcessOfItsOwn, requireHeapStats)
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -128,7 +128,7 @@ spec = do
     onCore "when the store is started again" $
       it "has what the node took and what its block left while the store was away" (mirrored BitcoinCore restarted)
     onCore "through rounds of many transactions" $
-      it "keeps a flat live heap, and holds no id once it has them" (mirrored BitcoinCore flatHeap)
+      inProcessOfItsOwn [] "keeps a flat live heap, and holds no id once it has them" (mirrored BitcoinCore flatHeap)
     -- Bitcoin Cash Node replaces nothing by fee
     describe "The mirror of the mempool of Bitcoin Core, through replacements" $
       it "has the replacements, and nothing of what they replaced" (mirrored BitcoinCore outbid)

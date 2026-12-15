@@ -266,15 +266,16 @@ spec = do
   -- no reader, whatever the order of its write, the loss of its tenure,
   -- and the next keeper's discard and first published batch
   describe "a change of keeper with writes ahead" $
-    aroundAll withRedis $
-      it "never shows what the old keeper wrote ahead, in every order of the steps of both keepers" $
-        \(conn, fresh) -> forM_ (permutations [minBound .. maxBound]) $ \order -> do
-          keys <- fresh
-          wipedAfter conn [keys] (handOver conn keys order)
+    sequential $
+      aroundAll withRedis $
+        it "never shows what the old keeper wrote ahead, in every order of the steps of both keepers" $
+          \(conn, fresh) -> forM_ (permutations [minBound .. maxBound]) $ \order -> do
+            keys <- fresh
+            wipedAfter conn [keys] (handOver conn keys order)
   -- a fold kept under the version of the last change of its address or
   -- category is the fold that the postings give, at every version that a
   -- request may hold, whatever the keeper did since
-  describe "the folds of the pool kept for each change" $ aroundAll withRedis $ do
+  describe "the folds of the pool kept for each change" $ sequential $ aroundAll withRedis $ do
     -- every order of three of a put, a withdrawal, a confirmation, a
     -- publication and a clean-up
     it "are the folds of the postings, for a new request and for one that began before, in every order" $
@@ -319,7 +320,7 @@ spec = do
   -- spends what is nowhere, that the new blocks confirm, or that conflicts
   -- with them, from the step that publishes it until the mirror has put
   -- back what the node took back ('changeOfWay')
-  describe "a move of the tip over a reorganisation" $ aroundAll withRedis $ do
+  describe "a move of the tip over a reorganisation" $ sequential $ aroundAll withRedis $ do
     it "leaves only what the chain at the new tip lets be, in each small reorganisation of 'smallReorgs'" $
       \(conn, fresh) ->
         once . conjoin $
@@ -333,7 +334,7 @@ spec = do
       \(conn, fresh) -> property $ \r -> ioProperty $ do
         keys <- fresh
         wipedAfter conn [keys] (reorganising conn keys (reorgWorld r))
-  describe "fleet tip in Redis" $ aroundAll withRedis $ do
+  describe "fleet tip in Redis" $ sequential $ aroundAll withRedis $ do
     -- every order of four of two reports, a move from the tip and from
     -- another block, and a wait: two waits make a lease run out, at the
     -- millisecond that it ends
