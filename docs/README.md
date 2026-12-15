@@ -26,7 +26,7 @@ far as you need:
 
 | Page | The question it answers |
 | --- | --- |
-| [installing.md](installing.md) | How do I install a store with one command, what does the script do and ask, and how do I install by hand, from a pod package, on NixOS, from a checkout or on the host? |
+| [installing.md](installing.md) | How do I install a store: with the Podman pod, on NixOS, or from a checkout with Stack or Cabal? |
 | [pod.md](pod.md) | How do I run, watch and adjust the Podman pod of a network: its ports, logs, a Redis of my own, a Unix socket, its node's settings, where the data is? |
 | [configuration.md](configuration.md) | Which options and environment variables does a store take, and which values are fixed? |
 | [api.md](api.md) | How is the HTTP API served (HTTP, HTTPS, Unix sockets), where is its reference, and how are CashTokens answered? |
@@ -46,11 +46,8 @@ far as you need:
 | [block-files.md](block-files.md) | How does the store read its blocks in the node's block files, why does it never write one, and what does the database say of them? |
 | [shared-files.md](shared-files.md) | How does a store find the block files of its node, on the node's machine, when does it refuse to start, and why can a crash of the node not make it read the wrong bytes? |
 | [bootstrap.md](bootstrap.md) | How does a new store get the whole chain from its node quickly, how does it know that it is right, and what does it need? |
-| [publishing.md](publishing.md) | What does `POST /transactions` do with a transaction? |
-| [containers.md](containers.md) | How are the images of the node, of Valkey and of the store in `containers/` pinned and built, how is the Podman pod of `containers/pod/` made and why, and which Redis does a store use? |
-| [nixos.md](nixos.md) | How do the store, its node and Valkey run on NixOS from a module of the flake, and on another Linux with Nix from `nix/services`? The pod there, as an option (`scripts/release-tests nixos-native`, `nixos-pod`) |
-| [nix.md](nix.md) | How does the flake build the store, both nodes and Valkey, the static store and the test suite, for developers? (`scripts/check-nix-pins`) |
-| [packaging.md](packaging.md) | How are the packages of Debian, Ubuntu and Fedora built, signed and published, what is in them, which rules of each system they follow, and how they are tried? (`packaging/`) |
+| [nixos.md](nixos.md) | How do the store, its node and Valkey run on NixOS from a module of the flake (`nixosModules.default`)? |
+| [nix.md](nix.md) | How does the flake build the store, both nodes and Valkey, and run the test suite, for developers? (`scripts/check-nix-pins`) |
 | [testing.md](testing.md) | Which tests are there, from one spec to the virtual machines of a release, what does each prove, and how long does it take cold and warm? (`haskell-dev test`, `scripts/release-tests`) |
 | [congestion-control.md](congestion-control.md) | How many heavy requests does a store answer at once? |
 | [cashtokens.md](cashtokens.md) | How does the store read, index and serve the tokens of Bitcoin Cash? |
@@ -80,11 +77,9 @@ section of the home.
 | The cache of xpubs: the balances kept in Redis, and what it costs | [xpub-indexing.md](xpub-indexing.md) |
 | How many heavy requests are answered at once | [congestion-control.md](congestion-control.md) |
 | The limit of the age of the best block, from the real gaps between blocks | [block-gaps.md](block-gaps.md) |
-| The images of the nodes, of Valkey and of the store, the pod that runs them, and which Redis | [containers.md](containers.md) |
-| Installing: the script `install.sh`, its ways and options, each way by hand, upgrading and removing | [installing.md](installing.md) |
-| The packages of Debian, Ubuntu and Fedora, their repositories and their key | [packaging.md](packaging.md) |
-| The packages of Nix, the static build, `nix run .#test`, the pins of Nix and Stack | [nix.md](nix.md) |
-| The NixOS modules, `nix/services`, `install --host-nix`, `default.nix` | [nixos.md](nixos.md) |
+| Installing: the Podman pod, the NixOS module, Stack or Cabal | [installing.md](installing.md) |
+| The packages of Nix, the checks of the flake, the pins of Nix and Stack | [nix.md](nix.md) |
+| The NixOS module, `default.nix` | [nixos.md](nixos.md) |
 | Every way the repository is tested, the gate, CI, the tests before a release | [testing.md](testing.md) |
 | Running and adjusting a pod | [pod.md](pod.md) |
 | Options and environment variables | [configuration.md](configuration.md) |

@@ -51,29 +51,11 @@ Read this when you build, run or write tests.
   slirp4netns. The image of `ci-local` without `--vm` has both programs.
   A child of the test program runs `podman info` while it builds the specs
   (`podmanReady` of `Integration.Image`).
-- A change of the pod's templates (`containers/pod/units/`) or table
-  (`containers/pod/networks`): `QuadletSpec` runs `install --units DIR` in
-  both modes and holds what the README promises; check the services Quadlet
-  writes with `QUADLET_UNIT_DIRS=DIR /usr/libexec/podman/quadlet --dryrun
-  --user` (both ways are rootless).
-  A run for real: `scripts/pod-test` (it installs, upgrades and uninstalls), and `--system`
-  in `ci-local --vm --job script`, not in CI; Quadlet's traps are in
-  docs/containers.md.
-- The NixOS module (`nix/nixos-module.nix`) renders the same units with
-  `install --units --system` in a Nix build: a new file that `install` reads
-  must join `podFiles` in `flake.nix`, or the module's build fails. Check it
-  with `scripts/release-tests nixos-pod`.
-- The services without a pod (`nix/native.nix`: the units of the NixOS
-  module `nix/nixos-native.nix`, `nixosModules.default`, and of the
-  package `haskoin-services` that `nix/services` installs elsewhere): check
-  them with `scripts/release-tests nixos-native`.
-- A change of the pod packages (`packaging/pod/`), `install --image` or
-  `containers/pod/setup`: `scripts/release-tests pod-package-prepare DIR all`
-  first (the README is in the image),
-  then `pod-package-vm DISTRO --prepared DIR`.
-  The Podman events of the system user are in the machine's journal
-  (`SYSLOG_IDENTIFIER=podman`), not the user's; with lingering off its
-  Podman answers nothing, so `pod-probe.sh` reads its storage's files.
+- A change of the pod's Quadlet files: check what Quadlet writes with
+  `QUADLET_UNIT_DIRS=DIR /usr/libexec/podman/quadlet --dryrun --user`, and try
+  them for real in the release tests (`scripts/release-tests list`).
+- The NixOS module (`nix/nixos-native.nix`, `nixosModules.default`): check it
+  with the NixOS test of `scripts/release-tests` (`scripts/release-tests list`).
 - The NixOS test driver, run by hand, keeps the machine's disk in
   `XDG_RUNTIME_DIR` (`/run/user`, RAM): set it and `TMPDIR` to a short folder
   on disk (its sockets must stay under 108 characters), as `nixos_vm.py` does.

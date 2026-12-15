@@ -97,8 +97,7 @@ wire format is made in haskoin-core, released, and then picked up here.
 
 `haskell-release` makes a release, once the version in `package.yaml` is
 bumped, its CHANGELOG entry written and the commit pushed. `--dry-run` builds
-and checks everything and uploads nothing. The hooks that bring the page of
-the public service up to date are in [release.d](../release.d/README.md).
+and checks everything and uploads nothing.
 
 ## Contributing
 

@@ -12,11 +12,9 @@ documentation, long lines or scripts.
   from the projects' own sites (`bitcoincore.org`, `bitcoincashnode.org`
   with its GitLab and its `announcements` repository). No release
   candidate, no test build.
-- If one is newer than its pin, move it as `docs/containers.md` says
-  ("Upgrading the pinned node"), and move every other place that names the
-  version with it (README, docs, the helpers of the tests,
-  `docs/installing.md` with the SHA-256 of the archive it downloads,
-  `scripts/release-tests.d/fleet-package.sh`, CHANGELOG).
+- If one is newer than its pin, move it in the flake and in the places
+  that pin the images, and move every other place that names the version with
+  it (README, docs, the helpers of the tests, CHANGELOG).
 - Run the whole suite against the new nodes before the release.
 
 ## Database migrations
