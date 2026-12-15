@@ -45,7 +45,6 @@ import Haskoin.Store.Prepare
     IndexState (..),
     NodeState (..),
     DatabaseRefused (..),
-    PrepareFailed (..),
     PrepareStep (..),
     answered,
     askAgain,
