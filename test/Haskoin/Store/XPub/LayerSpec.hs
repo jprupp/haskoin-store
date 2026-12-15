@@ -127,7 +127,8 @@ spec = do
           forM_ (drop 1 blocks) $ \n -> do
             (fmap decodeLayer . fst <$> layerGet conn keys.prefix "a" (B.replicate 32 n))
               `shouldReturn` Just (Right (at n))
-            (fmap decodeLayer <$> layerFetch conn keys.prefix "a" (B.replicate 32 n)) `shouldReturn` Just (Right (at n))
+            (fmap decodeLayer <$> layerFetch conn keys.prefix "a" (B.replicate 32 n))
+              `shouldReturn` Just (Right (at n))
           -- they are one key of the cache
           kept conn keys.prefix `shouldReturn` ["a"]
         it "when full, refuses a smaller entry and takes one as large or larger" $ \(conn, fresh) -> do
