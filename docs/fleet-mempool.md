@@ -336,14 +336,16 @@ hold is not watched for: the keeper finds no tenure at its next turn, takes a ne
 mempool again, as after a lease that ran out; its old tenure writes nothing meanwhile. What the node lost, in a
 crash, is lost to the pool too: nothing else keeps a mempool.
 
-**2. A Redis that fills up stops the fleet until someone makes room.** A Redis that may evict keys could drop one
-key of the pool and keep the others. So the store refuses one at its start (`allkeys-` policies, `evictionProblem`
-of `Haskoin.Store.Startup`), and takes `noeviction` or a `volatile-` policy, which evicts nothing of the store's:
-its keys have no expiry. Such a Redis, past its `maxmemory`, refuses every command that needs memory, and takes
-deletions. The cache of xpubs is bounded (`--redis-max-xpubs`, [xpub-indexing.md](xpub-indexing.md), "What it
-costs Redis"), and the pool follows the node's mempool, which the node bounds (`maxmempool`), so Redis fills up
-only when `maxmemory` is less than the two together, with what the rest of the fleet keeps: the README says how
-to size it. What the store does then is tested in `Haskoin.Store.Fleet.FullSpec` against Valkey 9:
+**2. A Redis that fills up stops the fleet until someone makes room.** A Redis that may evict any key could drop
+one key of the pool and keep the others. So the store refuses one at its start (`allkeys-` policies,
+`evictionProblem` of `Haskoin.Store.Startup`), and takes only a `volatile-` policy with a `maxmemory`: such a Redis
+evicts keys that have an expiry, and the store gives one to the entries of the xpub cache and to no other key, the
+pool's included. When a write needs memory, Redis evicts entries until there is room, so the pool wins over the
+cache, and the cache takes what the pool leaves. With no entry left to evict, Redis, past its `maxmemory`, refuses
+every command that needs memory, and takes deletions. The pool follows the node's mempool, which the node bounds
+(`maxmempool`), so that happens only when `maxmemory` is less than the pool with what the rest of the fleet keeps:
+[configuration.md](configuration.md#redis-the-fleet) says how to size it. What the store does then is tested in
+`Haskoin.Store.Fleet.FullSpec` against Valkey 9:
 
 - A put, a withdrawal, a write ahead of a move (`Pool.Write`): refused whole, since Valkey refuses a `MULTI` that
   holds a command that needs memory. The keeper throws, and stops.
@@ -351,7 +353,8 @@ to size it. What the store does then is tested in `Haskoin.Store.Fleet.FullSpec`
   script and Valkey refuses it at its first command that needs memory. The store throws, and stops.
 - The clean-up (`cleanUp`): runs, since it only deletes. A piece that holds a transaction put again since also
   writes a shorter life, and is refused whole.
-- The cache of xpubs: refused, and the store goes on, answering from its own scan with nothing cached.
+- The cache of xpubs: its entries are evicted first, so that the pool is written; with none left, a new entry is
+  refused, and the store goes on, answering from its own scan with nothing cached.
 - A read of a busy address: answered 500, since it keeps its fold after its answer and that write is refused.
 
 Consequences:
@@ -359,8 +362,7 @@ Consequences:
 - **Nothing is half written, and no read answers wrong.** A refused batch or decision writes nothing. Once a script
   has written anything, a deletion included, Valkey lets it run to its end, past the limit.
 - **The store stops, and says what to do**: the keeper at its next write, every store at its next turn. Its last
-  line says that Redis is full, and names the remedies: raise `maxmemory`, or lower `--redis-max-xpubs`; in an
-  emergency, delete the cache (`hs3:<network>:xl:*`, `xli`, `xlc` and `xll`), which the stores make again. It
+  line says that Redis is full, with no entry of the cache left to evict, and to raise `maxmemory`. It
   stops again at its first turn until there is room. `/health` says nothing of it before it stops.
 - **Nothing frees room by itself.** Once there is room, the stores run again, and the keeper's mirror reads its
   node's mempool at its start, so the pool is the node's again.

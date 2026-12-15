@@ -51,7 +51,7 @@
 --    requests a second of the two is the ceiling of the store.
 -- 3. __Warm.__ The wallets of the first phase again, 20 clients: the
 --    price of an answer from the cache, with every wallet in it (those that
---    it kept: see @--cache@).
+--    Valkey kept: see @--valkey-mb@).
 -- 4. __Overload.__ An open loop: requests are sent on the clock, at the
 --    ceiling of the cold phases times FACTOR (1.25), whatever is still
 --    waiting for an answer. 60% ask for the balances, 40% for the
@@ -68,16 +68,16 @@
 -- @XPUB_LOAD_NAME@ (@XPUB_LOAD_VALKEY_MB@ for @valkey-mb@); an option wins.
 -- @--quick@ takes smaller defaults, for a run of one minute. The settings
 -- are printed at the start, with where each came from. 'options' lists
--- them. Those of the store are its xpub gap and the most xpubs that its cache
--- keeps ("cache", 'redisMaxXPubs'), put into its configuration here.
+-- them. Those of the store are its xpub gap and whether it uses its cache
+-- ("cache", @--no-xpub-cache@), put into its configuration here.
 --
 -- The made-up chain is small and in memory, so the ceiling is that of the
 -- store and the cache, not of a database on a disk: no delay is faked. The
--- overload serves more wallets than the cache keeps with the defaults, so
--- the cache evicts during it, as a store under load does; set @--cache@ to
--- a larger number if the warm phase must find every wallet, or to 0 to
+-- overload serves more wallets than Valkey keeps with the defaults, so
+-- it evicts entries during it, as under load; set @--valkey-mb@ to a larger
+-- number if the warm phase must find every wallet, or @--cache off@ to
 -- measure the store with no cache. The run prints how many wallets were
--- served.
+-- served, and how many entries Valkey evicted.
 --
 -- The CSV file given with @--csv FILE@ has a row for every phase and for
 -- every interval of the overload, the same figures.
@@ -113,12 +113,13 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List (intercalate, sort)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Serialize (encode)
 import Data.Streaming.Network (bindRandomPortTCP)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Word (Word32, Word64)
+import Database.Redis qualified as R
 import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
 import Haskoin.Store
@@ -126,6 +127,7 @@ import Haskoin.Store.Common (childKey)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
+import Haskoin.Store.Startup (redisConnectInfo)
 import Network.HTTP.Client
   ( HttpException,
     Manager,
@@ -165,9 +167,9 @@ options =
   [ Option "gap" "20" "20" "the store's xpub gap",
     Option
       "cache"
-      "10000"
-      "10000"
-      "the most xpubs that the store's cache keeps, 0 for none (the store's redisMaxXPubs)",
+      "on"
+      "on"
+      "on, or off for a store with no xpub cache (--no-xpub-cache)",
     Option "warmup" "100" "10" "wallets asked for before the phases, not reported",
     Option "cold1" "1500" "200" "wallets, and requests, of phase 1",
     Option "clients1" "20" "20" "clients of phases 1 and 3",
@@ -212,7 +214,7 @@ settingsOf args = do
 -- | What a run does.
 data Config = Config
   { gap :: !Int,
-    cache :: !Int,
+    cache :: !Bool,
     warmup :: !Int,
     cold1 :: !Int,
     clients1 :: !Int,
@@ -234,7 +236,10 @@ configOf :: Resolved -> Config
 configOf m =
   Config
     { gap = num "gap",
-      cache = num "cache",
+      cache = case text "cache" of
+        "on" -> True
+        "off" -> False
+        v -> error ("xpub-load: --cache wants on or off, not " <> show v),
       warmup = num "warmup",
       cold1 = num "cold1",
       clients1 = num "clients1",
@@ -742,7 +747,7 @@ xpubLoadBench args = do
       let scfg =
             (storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet 1024)
               { gap = fromIntegral cfg.gap,
-                redisMaxXPubs = cfg.cache
+                xpubCache = cfg.cache
               } ::
               StoreConfig
       benchStore (dir </> "blocks") scfg $ \store add -> do
@@ -812,12 +817,11 @@ xpubLoadBench args = do
             phaseRow env p4
             let firsts p = length [() | s <- p, s.first]
             printf
-              ( "wallets served for the first time: %d in phases 1 and 2, %d in phase 4,"
-                  <> " of the %d that the cache keeps\n"
-              )
+              "wallets served for the first time: %d in phases 1 and 2, %d in phase 4\n"
               (firsts (p1.samples <> p2.samples))
               (firsts p4.samples)
-              cfg.cache
+            evicted <- evictedKeys (redisURL secret.password pod)
+            putStrLn ("entries that Valkey evicted: " <> maybe "unknown" C.unpack evicted)
             odds <- readIORef odd'
             unless (null odds) $ putStrLn ("errors seen: " <> show odds)
   where
@@ -825,6 +829,18 @@ xpubLoadBench args = do
       Nothing -> ($ Nothing)
       Just f -> \k -> withFile f WriteMode (k . Just)
     xpubText net w = T.unpack (xPubExport net w.key)
+
+-- | How many keys the Valkey at a URL has evicted (@evicted_keys@ of
+-- @INFO stats@), as it says it.
+evictedKeys :: String -> IO (Maybe ByteString)
+evictedKeys url = do
+  conn <- R.checkedConnect (either error id (redisConnectInfo url))
+  reply <- R.runRedis conn (R.sendRequest ["INFO", "stats"])
+  R.disconnect conn
+  return $ case reply of
+    Right text ->
+      listToMaybe [C.takeWhile (/= '\r') v | l <- C.lines text, Just v <- [C.stripPrefix "evicted_keys:" l]]
+    Left (_ :: R.Reply) -> Nothing
 
 -- | Print what the chain is made of.
 describe :: Chain -> Int -> IO ()

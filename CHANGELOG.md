@@ -56,8 +56,15 @@ Three words used below:
    now in its own folder inside `--dir`.
 5. **Upgrade every store of a fleet together, on an empty Redis.** The keys
    of the pool have a new layout: stop every 2.2.0 store, delete the fleet's
-   keys (`hs3:<network>:*`) or use a fresh Redis. A Redis whose
-   `maxmemory-policy` is one of the `allkeys-` policies is refused. To
+   keys (`hs3:<network>:*`) or use a fresh Redis. **Set the memory of that
+   Redis**: `maxmemory <size>` and `maxmemory-policy volatile-lru` (any
+   `volatile-` policy), in its configuration or with `CONFIG SET`. Redis then
+   evicts entries of the xpub cache when it needs room, and nothing else. A
+   Redis with an `allkeys-` policy, with `noeviction`, or with no `maxmemory`
+   is refused at the store's start, with the two lines to set. The pod and
+   the NixOS module ship `maxmemory 2gb`, changed by a drop-in or by
+   `services.haskoin-store.networks.<name>.valkey.maxmemory`
+   ([docs/configuration.md](docs/configuration.md)). To
    upgrade without a stop, run 3.0.0 beside 2.2.0 with its own Redis, data
    folder and port, then move the proxy.
 6. **Run the store under a supervisor that restarts it.** A store that loses
@@ -91,7 +98,9 @@ Three words used below:
   `--max-pending-txs`, `--socket-mode` (the socket is `0660`),
   `--health-check-interval`.
 - **Gone with the xpub indexer:** `--xpub-workers`, `--xpub-queue`,
-  `--xpub-horizon`, `--xpub-wait`, `--redis-max-xpub-mb`.
+  `--xpub-horizon`, `--xpub-wait`, `--redis-max-xpub-mb`,
+  `--redis-max-xpubs` (Redis bounds the xpub cache by its `maxmemory`;
+  `REDIS_MAX_XPUBS` is ignored).
 - **Gone with exact wallet counts:** `--accurate-ntx` and
   `--accurate-filtered-ntx` (`ACCURATE_NTX`, `ACCURATE_FILTERED_NTX`); see
   `n_tx` below.
@@ -103,8 +112,9 @@ Three words used below:
   chain: 4 hours on Bitcoin, 8 on Bitcoin Cash, 90 minutes once Bitcoin Cash
   has one-minute blocks ([docs/block-gaps.md](docs/block-gaps.md)), and no
   limit on regtest; `-1` means no limit on any network.
-- **New:** `--node-blocks`, `--replace-old-database`, and, for a Bitcoin
-  Cash regtest, `--upgrade2027-activation-time`.
+- **New:** `--node-blocks`, `--replace-old-database`, `--no-xpub-cache`
+  (`NO_XPUB_CACHE`: this store does not use the xpub cache), and, for a
+  Bitcoin Cash regtest, `--upgrade2027-activation-time`.
 
 ### HTTP API: for clients
 
@@ -211,8 +221,10 @@ names (README, "Using it from Haskell").
 - **The database holds the chain and no transaction bodies**: a confirmed
   transaction is read from the node's files.
 - **Every store answers an xpub at once**: Redis keeps the balances of an
-  xpub's addresses at the last two blocks; `--redis-max-xpubs` bounds it as
-  before ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
+  xpub's addresses at the last two blocks. Each entry has an expiry of 30
+  days, renewed at each block that the xpub is asked at, and Redis evicts
+  entries when it reaches its `maxmemory`, so the cache takes the memory
+  that the pool leaves ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
 - **Long answers are streamed**, and raw blocks are read a slice at a time.
 - **An idle store wakes far less often**: its loops wait for events.
 - **Log lines carry their priority** for the journal under systemd or

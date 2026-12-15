@@ -90,7 +90,7 @@ storeMember cfg lk redis db = case redis of
             name,
             lease = cfg.clocks.lease,
             depth = 6,
-            cacheMax = cfg.redisMaxXPubs,
+            xpubCache = cfg.xpubCache,
             stats = cfg.stats,
             note,
             -- a node that does not answer gives nothing: the store does

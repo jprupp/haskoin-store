@@ -40,20 +40,40 @@ spec = do
 evictionSpec :: Spec
 evictionSpec =
   describe "The eviction policy of a Redis" $ do
-    it "is taken when it evicts nothing, or only keys with an expiry, which the store sets on none" $
+    it "is taken with a volatile- policy and a maxmemory above 0, whichever the policy" $
       mapM_
         (\p -> evictionProblem (info "128000000" p) `shouldBe` Right ())
-        ["noeviction", "volatile-lru", "volatile-lfu", "volatile-random", "volatile-ttl"]
-    it "is refused when it evicts any key, with maxmemory set or not, and the refusal names it" $
+        ["volatile-lru", "volatile-lfu", "volatile-random", "volatile-ttl", "volatile-later"]
+    it "is refused with an allkeys- policy, with maxmemory set or not, and the refusal names the policy" $
+      mapM_
+        (refusedWith id)
+        [(m, p) | m <- ["0", "128000000"], p <- ["allkeys-lru", "allkeys-lfu", "allkeys-random", "allkeys-later"]]
+    it "is refused with noeviction, which would never evict an entry of the cache, and names it" $
+      mapM_ (refusedWith id) [(m, "noeviction") | m <- ["0", "128000000"]]
+    it "is refused with a volatile- policy and no maxmemory: 0, a text that is no number, or none said" $ do
+      mapM_ (refusedWith (const "maxmemory")) [("0", "volatile-lru"), ("lots", "volatile-lru"), ("", "volatile-lfu")]
+      evictionProblem "# Memory\r\nmaxmemory_policy:volatile-lru\r\n" `shouldSatisfy` isLeft
+    it "is refused with a policy that it does not know, and names it" $
+      refusedWith id ("128000000", "sometimes")
+    it "is refused when the text does not say the policy" $ do
+      evictionProblem "# Memory\r\nused_memory:1000\r\n" `shouldSatisfy` isLeft
+      evictionProblem "# Memory\r\nmaxmemory:128000000\r\n" `shouldSatisfy` isLeft
+    it "reads maxmemory by its exact name, not maxmemory_human nor maxmemory_policy" $
+      evictionProblem "maxmemory_human:128.00M\r\nmaxmemory_policy:volatile-lru\r\n" `shouldSatisfy` isLeft
+    it "tells the two lines to set, and how, in each refusal" $
       mapM_
         ( \(m, p) -> case evictionProblem (info m p) of
-            Left why -> T.unpack why `shouldContain` C.unpack p
+            Left why -> do
+              T.unpack why `shouldContain` "maxmemory-policy volatile-lru"
+              T.unpack why `shouldContain` "CONFIG SET"
+              T.unpack why `shouldContain` "managed service"
             Right () -> expectationFailure ("Taken: " <> C.unpack p <> " with maxmemory " <> C.unpack m)
         )
-        [(m, p) | m <- ["0", "128000000"], p <- ["allkeys-lru", "allkeys-lfu", "allkeys-random", "allkeys-later"]]
-    it "is refused when the text does not say it" $
-      evictionProblem "# Memory\r\nused_memory:1000\r\n" `shouldSatisfy` isLeft
+        [("0", "volatile-lru"), ("128000000", "noeviction"), ("128000000", "allkeys-lru")]
   where
+    refusedWith what (m, p) = case evictionProblem (info m p) of
+      Left why -> T.unpack why `shouldContain` what (C.unpack p)
+      Right () -> expectationFailure ("Taken: " <> C.unpack p <> " with maxmemory " <> C.unpack m)
     -- the text of INFO memory, with its lines ended as Redis ends them
     info m p =
       C.intercalate "\r\n" ["# Memory", "used_memory:1000", "maxmemory:" <> m, "maxmemory_policy:" <> p, ""]

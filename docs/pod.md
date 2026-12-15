@@ -125,7 +125,25 @@ systemctl --user restart haskoin-btc-pod
 
 Valkey is the one container that can be left out: the store wants it but does not require it. A fleet with an
 outside Valkey or Redis deletes the pod's `valkey.container` and gives the store the Redis URL, with its password,
-in a `podman secret`, which no unit file shows. [fleet.md](fleet.md#the-stores) has the steps.
+in a `podman secret`, which no unit file shows. [fleet.md](fleet.md#the-stores) has the steps. That Valkey needs
+`maxmemory` and `maxmemory-policy volatile-lru` too, or the store does not start.
+
+## The memory of Valkey
+
+The pod's Valkey runs with `maxmemory 2gb` and `maxmemory-policy volatile-lru`. The pool of the mempool comes
+first. When Valkey needs room, it evicts entries of the xpub cache, the only keys with an expiry, and the cache takes
+all that the pool leaves ([configuration.md](configuration.md#redis-the-fleet) says how to size it). The size is a
+ceiling, not a reservation: Valkey uses memory only for what it holds. To change it, a drop-in repeats the unit's
+`Exec=` and adds the option, as for the node:
+
+```ini
+# ~/.config/containers/systemd/haskoin-btc-valkey.container.d/memory.conf
+[Container]
+Exec=valkey-server /etc/haskoin/valkey.conf --maxmemory 8gb
+```
+
+Then `systemctl --user daemon-reload` and `systemctl --user restart haskoin-btc-valkey`. Leave room on the machine
+above it: the process takes somewhat more than its data.
 
 ## A Unix socket
 

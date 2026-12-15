@@ -112,7 +112,7 @@ Each machine of a store gets the node and the store as above, as one machine alo
 shared:
 
 **On the machine of the Valkey** (`node` in the table, or one of its own), Valkey listens on its private address
-too, with a password, never evicts the store's keys and keeps nothing on disk ([Configuration, "Redis: the
+too, with a password, evicts only the xpub cache when it is full and keeps nothing on disk ([Configuration, "Redis: the
 fleet"](configuration.md#redis-the-fleet) says why, and how much memory to give it):
 
 ```sh
@@ -123,7 +123,8 @@ sudo chmod 600 /etc/haskoin-store/valkey.secret
 sudo tee -a /etc/valkey/valkey.conf > /dev/null <<EOF
 bind 127.0.0.1 192.0.2.10
 requirepass $(sudo cat /etc/haskoin-store/valkey.secret)
-maxmemory-policy noeviction
+maxmemory 2gb
+maxmemory-policy volatile-lru
 save ""
 appendonly no
 EOF

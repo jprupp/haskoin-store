@@ -16,6 +16,7 @@ module Haskoin.Store.Fleet.CacheSpec
     -- * The test bed, for the specs of a fleet beside this one
     Bed (..),
     withBed,
+    keysOf,
     xpub,
     coins,
     spend,
@@ -166,6 +167,7 @@ spec = do
     it "answers a key from the new tip after a move of the tip, and one request from its own" (`withBed` tipMoveTest)
     it "makes the layer of a block from that of a block before it, the same as a scan makes it" (`withBed` advanceTest)
     it "keeps the heads of the addresses of a key beside its layers, made by page requests only" (`withBed` headsTest)
+    it "answers a key and writes no entry of the cache, with the cache off" (`withBed` cacheOffTest)
   cache "at a move of the tip, and in the pool" $ do
     it
       "from the move of the tip on, returns no transaction that the block confirmed as unconfirmed, \
@@ -363,6 +365,21 @@ advanceTest bed = do
   advanced <- cachedNow bed x
   advanced `shouldSatisfy` isJust
   cachedAt bed x old >>= (`shouldSatisfy` isJust)
+
+-- | With the cache off, a member answers a key as the chain and the pool
+-- give it and writes no entry; a member that uses it leaves one.
+cacheOffTest :: Bed -> IO ()
+cacheOffTest bed = do
+  let x = xpub 43
+      off = bed.a {config = (bed.a.config) {xpubCache = False} :: MemberConfig} :: Member
+      entries = filter ((bed.prefix <> "xl:") `B.isPrefixOf`) <$> keysOf bed
+  payKey bed x [0, 2] True
+  sameAsChain bed off x
+  sameAsChain bed off x
+  entries `shouldReturn` []
+  -- the same request of a member that uses the cache leaves an entry
+  sameAsChain bed bed.a x
+  entries >>= (`shouldSatisfy` ((== 1) . length))
 
 -- | The heads of the addresses of a key ("Haskoin.Store.XPub.Heads") are in
 -- the cache beside its layer, and only a request for a page puts them
@@ -703,7 +720,9 @@ withBedOn net (conn, fresh) go = do
       noted bed
       replicateM_ 3 (mineBlock bed [])
       settle bed
-      go bed
+      done <- go bed
+      onlyEntriesExpire bed
+      return done
   where
     -- the two members share one database, which stands in for their
     -- nodes: the work of a block is the database's
@@ -713,7 +732,7 @@ withBedOn net (conn, fresh) go = do
           name,
           lease = 60000,
           depth = 10,
-          cacheMax = 100,
+          xpubCache = True,
           stats = Nothing,
           note = \_ _ -> return (),
           nodeWork = \h -> fmap held <$> Q.getBlock db h,
@@ -723,6 +742,26 @@ withBedOn net (conn, fresh) go = do
               Just h -> fmap ((h,) . held) <$> Q.getBlock db h
         }
     held bd = F.Held {height = bd.height, work = bd.work}
+
+-- | The keys under the prefix of the bed: the pool, the tip, the events,
+-- the proofs and the entries of the xpub cache.
+keysOf :: Bed -> IO [ByteString]
+keysOf bed = either (fail . show) id <$> Redis.runRedis bed.conn (Redis.keys (bed.prefix <> "*"))
+
+-- | The mark that tells Valkey that a key may be evicted is on the entries
+-- of the xpub cache and on no other key. Under a @volatile-@ policy it
+-- keeps the pool and the fleet's keys from being evicted, whatever the
+-- store wrote: so each test that uses a bed checks, at its end, every key
+-- that it left.
+onlyEntriesExpire :: Bed -> IO ()
+onlyEntriesExpire bed = do
+  ks <- keysOf bed
+  marked <- forM ks $ \k -> do
+    ttl <- Redis.runRedis bed.conn (Redis.pttl k) >>= either (fail . show) pure
+    -- -2: the key went since; -1: no expiry
+    return (k, ttl >= 0)
+  let entry k = (bed.prefix <> "xl:") `B.isPrefixOf` k
+  [k | (k, m) <- marked, m /= entry k] `shouldBe` []
 
 -- | A key of the tests.
 xpub :: Word8 -> XPubSpec

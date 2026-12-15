@@ -51,7 +51,9 @@ redisContainer secret =
           "--appendonly",
           "no",
           "--maxmemory",
-          "128mb"
+          "128mb",
+          "--maxmemory-policy",
+          "volatile-lru"
         ],
       memory = Just "256m",
       options = ["--user", "0:0", "--volume", secret.valkeyConf <> ":" <> confInside <> ":ro,z"],

@@ -86,34 +86,58 @@ store again. Where they are:
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password (its characters other than letters, digits and `-._~` percent-escaped, `@` as `%40`), `unix:PATH` for a Redis on a Unix socket, `unix://:PASSWORD@/PATH` (or `unix://USER:PASSWORD@/PATH`) for one that wants a password. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start ([containers.md](containers.md#which-redis-the-users-or-the-machines)) |
-| `--redis-max-xpubs` | `REDIS_MAX_XPUBS` | `10000` | Most xpubs that the xpub cache keeps, 0 or more; with 0 it keeps none. A full cache drops the xpub of the lowest priority (its number of addresses plus a level that rises as xpubs go), and refuses a newcomer only if every xpub there ranks higher ([xpub-indexing.md](xpub-indexing.md)) |
+| `--no-xpub-cache` | `NO_XPUB_CACHE` | off | Make each xpub from the database ([xpub-indexing.md](xpub-indexing.md)) |
 
 Redis is how stores agree, and every store is a member of a fleet, even a
-fleet of one. Every key starts with `hs3:<network>:`. A Redis that may
-evict keys with no expiry (`maxmemory-policy` `allkeys-lru`,
-`allkeys-lfu`, `allkeys-random`) is refused at the store's start,
-whatever its `maxmemory` is now: the store's keys have none, and would be
-dropped in silence. `noeviction`, the default, and the `volatile-`
-policies are taken. The store reads the policy with `INFO memory`, which
-an ACL user needs (`+info`, or the category `@dangerous` that holds it).
-**Give Redis room.** A Redis that reaches its `maxmemory` refuses the
-store's writes, and every store stops, saying so, until someone raises
-`maxmemory`, lowers `--redis-max-xpubs`, or deletes the xpub cache
-(`hs3:<network>:xl:*`, `xli`, `xlc` and `xll`); nothing is left half
-written ([fleet-mempool.md](fleet-mempool.md), "Weak points").
-Set `maxmemory` to the sum of:
+fleet of one. Every key starts with `hs3:<network>:`. The store sets an
+expiry on every entry of the xpub cache and on no other key, and leaves
+the memory to Redis: when Redis needs room, it evicts entries of the
+cache, and never the pool or the fleet's other keys. That works only with
+a `volatile-` policy, which evicts keys that have an expiry, and a
+`maxmemory` above 0, the bound at which it starts. So the store reads
+`INFO memory` at its start, which an ACL user needs (`+info`, or the
+category `@dangerous` that holds it), and refuses a Redis that has:
 
-- **the pool**, which follows the node's mempool, and so is bounded by the
-  node's own limit (`maxmempool`, 300 MB by default): about 300 MB of
-  Redis for each 100,000 transactions;
-- **the xpub cache**, at most `--redis-max-xpubs` xpubs (10,000 by
-  default), each with its entries of the last two blocks, and each entry
-  about 22 bytes for an address never used and 62 for a used one: some
-  16 KB for a wallet of 100 used addresses
-  ([xpub-indexing.md](xpub-indexing.md), "What it costs Redis");
-- **a margin** for the rest of the fleet (the tip, the leases, the stream
-  of events, the double-spend proofs) and for what Redis needs to work,
-  say a tenth.
+- an `allkeys-` policy (`allkeys-lru`, `allkeys-lfu`, `allkeys-random`):
+  it may evict the pool;
+- `noeviction`, or `maxmemory` 0: it would never evict an entry, and the
+  cache would grow until the pool's writes fail;
+- no policy that the store knows.
+
+The refusal says what it found and gives the two lines to set, in
+`valkey.conf`:
+
+```
+maxmemory 2gb
+maxmemory-policy volatile-lru
+```
+
+or as `CONFIG SET maxmemory 2gb` and `CONFIG SET maxmemory-policy
+volatile-lru`, or the matching parameters of a managed service. The check
+is of the Redis, so it is the same with `--no-xpub-cache`: another store of
+the fleet may use the cache. A change made while the store runs is not
+seen. The pod and the NixOS module run Valkey with both lines
+([pod.md](pod.md), [nixos.md](nixos.md)); a Redis that you run is yours to
+set.
+
+**Give Redis room.** Set `maxmemory` to hold the pool at its largest, plus
+a tenth for the rest of the fleet (the tip, the leases, the stream of
+events, the double-spend proofs) and for what Redis needs to work. The pool
+follows the node's mempool, and so is bounded by the node's own limit
+(`maxmempool`, 300 MB by default): about 300 MB of Redis for each 100,000
+transactions. All the rest goes to the xpub cache by itself: each entry
+takes about 22 bytes for an address never used and 62 for a used one, some
+16 KB for a wallet of 100 used addresses ([xpub-indexing.md](xpub-indexing.md),
+"What it costs Redis"). Leave room on the machine above `maxmemory`: it
+bounds the data, and the process takes somewhat more. Give the stores a
+Redis of their own: the keys of another application that have an expiry
+compete with the entries, and its other keys take room from them. Several
+networks on one Redis share its `maxmemory`; their pools must fit together.
+
+A Redis that reaches its `maxmemory` with no entry left to evict refuses
+the store's writes, and every store stops, saying so, until someone raises
+`maxmemory`; nothing is left half written ([fleet-mempool.md](fleet-mempool.md),
+"Weak points").
 
 What the stores of a fleet share, and how one of them, the keeper, keeps
 the pool, is in [one-fleet.md](one-fleet.md) and

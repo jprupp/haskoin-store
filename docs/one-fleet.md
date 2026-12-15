@@ -209,8 +209,9 @@ are built again on demand.
 ## What this design gives up
 
 - **A Redis on every install**, even for one store on a laptop.
-- **Redis must never evict** the pool or the fleet's keys. Run it with `maxmemory-policy noeviction`. Xpub entries are
-  evicted by the store itself, not by Redis.
+- **Redis must never evict** the pool or the fleet's keys. Run it with a `volatile-` policy and a `maxmemory`
+  (`volatile-lru`): the store gives an expiry to the xpub entries and to no other key, so Redis evicts entries only.
+  The store refuses to start on a Redis that would not.
 - **A store behind the fleet does not answer** until it catches up, even where its own database could.
 - **A store holds its requests at each block** from the move of the tip to the end of its own import, and for as long
   as its node is late.

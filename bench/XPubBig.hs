@@ -19,7 +19,7 @@
 -- 3. the same request after a new block that does not touch the wallet
 --    (the record is made from that of the old block);
 -- 4. the cache off (a second web server over the same store whose member
---    has a cache of 0 entries, as @REDIS_MAX_XPUBS=0@ makes it);
+--    does not use the cache, as @--no-xpub-cache@ makes it);
 -- 5. 0, 100 and 1,000 unconfirmed transactions that pay the wallet in the
 --    mempool;
 -- 6. the newest 50 transactions and the newest 50 unspent outputs, with
@@ -378,7 +378,7 @@ components env = do
   puts <- forM [1 .. env.cfg.reps] $ \_ -> do
     -- a layer is written once, so each run starts without it
     _ <- layerDrop env.redis env.member.config.prefix name
-    timed (layerPut env.redis env.member.config.prefix 10000 name 0 layer)
+    timed (layerPut env.redis env.member.config.prefix name 0 layer)
   row "offer the record to Valkey (encode and write, one script)" (map snd puts)
   printf "  (the record is %d bytes)\n" (C.length (encodeLayer layer))
   where
@@ -451,7 +451,7 @@ xpubBigBench args = do
             spec = XPubSpec {key = chain.key, deriv = DeriveNormal}
         (port, sock) <- bindRandomPortTCP "127.0.0.1"
         (portOff, sockOff) <- bindRandomPortTCP "127.0.0.1"
-        let m' = m {config = (m.config) {cacheMax = 0} :: MemberConfig} :: Member
+        let m' = m {config = (m.config) {xpubCache = False} :: MemberConfig} :: Member
             storeOff = store {fleet = Just m'} :: Store
         manager <-
           H.newManager

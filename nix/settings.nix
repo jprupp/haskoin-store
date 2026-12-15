@@ -160,6 +160,13 @@ let
     logfile = ''""'';
     # the image is read only; Valkey writes nothing here
     dir = "/tmp";
+    # The memory of the data, and what goes when it is full: only the
+    # entries of the store's xpub cache, which alone have an expiry. The
+    # shared mempool has none, so it is never evicted. The store refuses a
+    # Valkey that has neither line. The pod's drop-in and the NixOS option
+    # valkey.maxmemory change the size (docs/pod.md, docs/nixos.md).
+    maxmemory = "2gb";
+    maxmemory-policy = "volatile-lru";
   };
 
   # The store's environment, the image's: its network. It finds the node
