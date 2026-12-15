@@ -31,7 +31,7 @@ where
 import Control.Exception (SomeException, finally, throwIO, try)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -81,15 +81,19 @@ openLayered net dir action =
     let folder = dir <> "-blocks"
     writer <- newChainWriter net folder maxBlockFileSize
     files <- openNodeReader net folder >>= either throwIO return
-    modifyIORef' writers (Map.insert folder writer)
+    atomicModifyIORef' writers (\known -> (Map.insert folder writer known, ()))
     -- the folder is beside the database's, which its caller removes: it
     -- goes with the database
     action db {blockFiles = Just files}
-      `finally` (closeBlockReader files >> modifyIORef' writers (Map.delete folder) >> removePathForcibly folder)
+      `finally` ( closeBlockReader files
+                    >> atomicModifyIORef' writers (\known -> (Map.delete folder known, ()))
+                    >> removePathForcibly folder
+                )
 
 -- | The writers of the block files of the databases that 'openLayered'
 -- opened, by folder: how 'mine' finds where to write a block of a
--- database, which knows only the reader of its files.
+-- database, which knows only the reader of its files. Changed
+-- atomically: the tests that open databases run side by side.
 {-# NOINLINE writers #-}
 writers :: IORef (Map FilePath ChainWriter)
 writers = unsafePerformIO (newIORef Map.empty)
