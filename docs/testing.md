@@ -27,7 +27,7 @@ one job: the whole suite on Ubuntu 26.04 with the C libraries that Ubuntu packag
 | --- | --- |
 | **the suite** | The test program of the package, `spec`: hspec examples in `test/`. Most start Bitcoin Core, Bitcoin Cash Node or Valkey in containers. |
 | **a spec** | One module of the suite, such as `Haskoin.Store.Fleet.RedisSpec`. Its tests are grouped by `describe`. |
-| **a share** | The part of the suite that one process of `haskell-dev` runs (the Nix check runs it all in one process): a spec module, or one group of a slow one. `haskell-dev` runs `test-jobs` processes at once (`haskell-dev.toml`, never more than the machine has processors), each taking the next share when it ends its last. |
+| **a share** | The part of the suite that one process runs: a spec module, or one group of a slow one. `haskell-dev` runs `test-jobs` processes at once (`haskell-dev.toml`, never more than the machine has processors), each taking the next share when it ends its last. |
 | **Valkey**, **Redis** | Redis is a database kept in memory, which the stores of a fleet share. Valkey is a free fork of it, the one that the tests and the pod run. |
 | **regtest** | A private test network of Bitcoin, where a test mines blocks at will. Every test against a node runs on regtest. |
 | **the pod**, **the fleet** | The pod is the Podman pod that runs a store, its node and Valkey under systemd. A fleet is several stores sharing one Redis ([fleet.md](fleet.md)). |
@@ -38,6 +38,8 @@ one job: the whole suite on Ubuntu 26.04 with the C libraries that Ubuntu packag
 | **virtual machine** | A whole computer that QEMU runs inside this one, with KVM. The release tests start each from the **cloud image** that the distribution publishes for servers: a disk with the system installed and nothing else. |
 | **cloud-init** | The program of a cloud image that sets it up at its first boot, from a small disk that a script writes: here, the users and their ssh key. |
 | **a block of the README** | One fenced block of shell commands, which a person types in a terminal. |
+
+The Nix check has no shares: it runs the whole suite in one process.
 
 ## Every tier, fastest first
 
