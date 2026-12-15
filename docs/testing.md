@@ -182,15 +182,15 @@ more programs installed than the workflow names.
 ## 7. The suite built by Nix
 
 ```sh
-nix build            # builds the store; its check phase runs the whole suite, in one process
+nix build            # builds the store; its check phase runs the whole suite
 nix flake check      # every check of the flake, among them checks.haskoin-store
 ```
 
 The check `checks.haskoin-store` builds the test program from the flake, with the same package set and flags as the
-store it ships, and runs it in the check phase of the build, in one process. No Stack. This is the slow way, so it
-is not part of the gate between releases. [nix.md](nix.md) says what it builds and how it differs from
-`haskell-dev test`: nixpkgs' hspec and QuickCheck, so a seed gives other random cases, and only the files that git
-tracks.
+store it ships, and runs it in the check phase of the build, split into processes as `haskell-dev test` splits it.
+No Stack. This is the slow way, so it is not part of the gate between releases. [nix.md](nix.md) says what it
+builds and how it differs from `haskell-dev test`: nixpkgs' hspec and QuickCheck, so a seed gives other random
+cases, and only the files that git tracks.
 
 **What it proves:** the suite passes on the build of Nix. Not the build of Stack, which CI and Hackage use.
 

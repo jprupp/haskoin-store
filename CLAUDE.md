@@ -14,7 +14,7 @@ applies to every session.
   script is a change to jprupp/tools.
 - Between releases nothing of Stack runs: the gate is one `haskell-dev test`
   pass plus `haskell-dev docs` (the Nix build's check phase runs the suite
-  too, in one process; not part of the gate). `stack build`, `stack test`, `stack haddock`
+  too, split as haskell-dev splits it; not part of the gate). `stack build`, `stack test`, `stack haddock`
   and `stack bench` are the release build; do not mix them with
   `haskell-dev` in one session.
 - `haskell-dev` builds without optimisation: never time the store with it;
