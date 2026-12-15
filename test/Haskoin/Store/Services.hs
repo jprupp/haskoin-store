@@ -122,7 +122,9 @@ inProcessOfItsOwn extra name action = do
           match = "/" <> intercalate "/" (path <> [name]) <> "/"
       -- --fail-on=empty: a path that names no item fails, rather than pass
       (code, out, err) <-
-        readCreateProcessWithExitCode (proc self ["--fail-on=empty", "--match", match]) {P.env = Just (vars <> kept)} ""
+        readCreateProcessWithExitCode
+          (proc self ["--fail-on=empty", "--match", match]) {P.env = Just (vars <> kept)}
+          ""
       unless (code == ExitSuccess) $
         expectationFailure (unlines ["the child process ended " <> show code, out, err])
   where
