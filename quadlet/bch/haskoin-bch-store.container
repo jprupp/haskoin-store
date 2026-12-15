@@ -3,11 +3,10 @@
 
 [Unit]
 Description=haskoin-store on Bitcoin Cash: the store
-Requires=haskoin-bch-node.service
-After=haskoin-bch-node.service
-# wanted, not required: an outside Valkey replaces it (docs/fleet.md)
-Wants=haskoin-bch-valkey.service
-After=haskoin-bch-valkey.service
+# wanted, not required: a fleet may give the store an outside Valkey,
+# or another machine's node (docs/fleet.md); the store waits for both
+Wants=haskoin-bch-node.service haskoin-bch-valkey.service
+After=haskoin-bch-node.service haskoin-bch-valkey.service
 
 [Container]
 ContainerName=haskoin-bch-store

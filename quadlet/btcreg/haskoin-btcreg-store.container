@@ -3,11 +3,10 @@
 
 [Unit]
 Description=haskoin-store on Bitcoin regtest: the store
-Requires=haskoin-btcreg-node.service
-After=haskoin-btcreg-node.service
-# wanted, not required: an outside Valkey replaces it (docs/fleet.md)
-Wants=haskoin-btcreg-valkey.service
-After=haskoin-btcreg-valkey.service
+# wanted, not required: a fleet may give the store an outside Valkey,
+# or another machine's node (docs/fleet.md); the store waits for both
+Wants=haskoin-btcreg-node.service haskoin-btcreg-valkey.service
+After=haskoin-btcreg-node.service haskoin-btcreg-valkey.service
 
 [Container]
 ContainerName=haskoin-btcreg-store

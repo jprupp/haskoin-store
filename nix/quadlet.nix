@@ -111,11 +111,10 @@ let
 
         [Unit]
         Description=haskoin-store on ${t}: the store
-        Requires=${name}-node.service
-        After=${name}-node.service
-        # wanted, not required: an outside Valkey replaces it (docs/fleet.md)
-        Wants=${name}-valkey.service
-        After=${name}-valkey.service
+        # wanted, not required: a fleet may give the store an outside Valkey,
+        # or another machine's node (docs/fleet.md); the store waits for both
+        Wants=${name}-node.service ${name}-valkey.service
+        After=${name}-node.service ${name}-valkey.service
 
         [Container]
         ContainerName=${name}-store

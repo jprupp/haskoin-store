@@ -3,11 +3,10 @@
 
 [Unit]
 Description=haskoin-store on Bitcoin testnet4: the store
-Requires=haskoin-btctest4-node.service
-After=haskoin-btctest4-node.service
-# wanted, not required: an outside Valkey replaces it (docs/fleet.md)
-Wants=haskoin-btctest4-valkey.service
-After=haskoin-btctest4-valkey.service
+# wanted, not required: a fleet may give the store an outside Valkey,
+# or another machine's node (docs/fleet.md); the store waits for both
+Wants=haskoin-btctest4-node.service haskoin-btctest4-valkey.service
+After=haskoin-btctest4-node.service haskoin-btctest4-valkey.service
 
 [Container]
 ContainerName=haskoin-btctest4-store
