@@ -11,6 +11,8 @@
 # what the release tests do.
 builder = "nix"
 
+werror = true
+
 test-jobs = 12
 
 # The spec modules that take most of the time of the tests. Each of their

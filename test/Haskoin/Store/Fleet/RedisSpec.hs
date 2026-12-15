@@ -755,8 +755,8 @@ spec = do
       keeperPut conn keys 4 (pays 3 "late") `shouldReturn` True
       -- the request pinned before the put of the third does not see it,
       -- nor the address that nothing was put for
-      before <- sumsAt pinned
-      summary before `shouldBe` [(0, True, 1), (1, True, 1), (2, False, 0)]
+      pinnedSums <- sumsAt pinned
+      summary pinnedSums `shouldBe` [(0, True, 1), (1, True, 1), (2, False, 0)]
       -- a request of now sees the three
       now <- newPin (block 1) >>= sumsAt
       summary now `shouldBe` [(0, True, 1), (1, True, 1), (2, True, 1)]
@@ -767,8 +767,8 @@ spec = do
       -- the only transaction of an address dies, and is not cleaned up: the
       -- address has a change and no posting
       keeperWithdraw conn keys 4 [block 2] >>= (`shouldSatisfy` isJust)
-      after <- newPin (block 1) >>= sumsAt
-      summary after `shouldBe` [(0, True, 1), (1, True, 0), (2, True, 1)]
+      withdrawn <- newPin (block 1) >>= sumsAt
+      summary withdrawn `shouldBe` [(0, True, 1), (1, True, 0), (2, True, 1)]
     -- what the mirror of the keeper reads of its pool at a reading
     -- ("Haskoin.Store.Mirror.Run"): the ids, in short calls, each piece
     -- of the version that the first took, and no record

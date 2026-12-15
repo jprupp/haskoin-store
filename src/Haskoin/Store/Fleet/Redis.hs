@@ -110,7 +110,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (Serialize, decode, encode)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
-import Haskoin.Store.Fleet (Held (..), Time, ballotValue, nextBlock, nextValue)
+import Haskoin.Store.Fleet (Held (..), Time, nextBlock)
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transactTelling)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D

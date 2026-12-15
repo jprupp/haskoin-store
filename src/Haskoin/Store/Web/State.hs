@@ -73,7 +73,7 @@ import Data.Default (Default (..))
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.Int (Int64)
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)

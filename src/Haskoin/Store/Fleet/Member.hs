@@ -270,8 +270,8 @@ newCacheMetrics :: Stats -> IO CacheMetrics
 newCacheMetrics s = do
   hits <- c "hits"
   misses <- c "misses"
-  advanced <- c "advanced"
-  return CacheMetrics {..}
+  advancedCount <- c "advanced"
+  return CacheMetrics {hits, misses, advanced = advancedCount}
   where
     c x = newStatCounter s ("fleet.cache." <> x) 10
 

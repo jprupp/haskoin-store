@@ -2052,11 +2052,11 @@ trialsTest env = do
       HTTP.withResponse req env.plain.manager $ \res -> do
         let code = HTTP.statusCode (HTTP.responseStatus res)
         -- a stream of events never ends: its status is the answer
-        body <-
+        answer <-
           if t.template == "/events"
             then return ""
             else B.concat <$> HTTP.brConsume (HTTP.responseBody res)
-        return (code, B.take 300 body)
+        return (code, B.take 300 answer)
 
 -- | An error is answered in JSON, whatever the request asks for, and
 -- says that its form depends on the codings that the client reads

@@ -355,8 +355,8 @@ evictionProblem info = case (policies, limit) of
     | not ("volatile-" `T.isPrefixOf` policy) ->
         Left . T.unwords $
           ["has the maxmemory-policy", policy <> ",", "which the store does not know.", howTo]
-  (policy : _, limit)
-    | maybe True (<= 0) limit ->
+  (policy : _, configured)
+    | maybe True (<= 0) configured ->
         Left . T.unwords $
           [ "has the maxmemory-policy",
             policy <> ",",

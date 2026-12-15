@@ -65,7 +65,8 @@ import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Signals (sigCONT, sigKILL, sigSTOP)
-import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
+import System.Process (proc, readCreateProcessWithExitCode)
+import System.Process qualified as P
 import Test.Hspec (Spec, expectationFailure, it, runIO)
 import Test.Hspec.Core.Spec (getSpecDescriptionPath)
 import Testbed qualified
@@ -121,7 +122,7 @@ inProcessOfItsOwn extra name action = do
           match = "/" <> intercalate "/" (path <> [name]) <> "/"
       -- --fail-on=empty: a path that names no item fails, rather than pass
       (code, out, err) <-
-        readCreateProcessWithExitCode (proc self ["--fail-on=empty", "--match", match]) {env = Just (vars <> kept)} ""
+        readCreateProcessWithExitCode (proc self ["--fail-on=empty", "--match", match]) {P.env = Just (vars <> kept)} ""
       unless (code == ExitSuccess) $
         expectationFailure (unlines ["the child process ended " <> show code, out, err])
   where
