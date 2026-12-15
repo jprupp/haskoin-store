@@ -19,10 +19,10 @@ section will have the commands. What is true of the pod itself is in [pod.md](po
 
 ## NixOS
 
-The store, its node and Valkey are services of the machine, from the module of the flake. Two lines give the
-network `btc`: the units `haskoin-btc-node`, `haskoin-btc-valkey` and `haskoin-btc-store`, grouped by
-`haskoin-btc.target`, run as the user `haskoin-store`, with their data in `/var/lib/haskoin-store/btc`. The
-module and its options are in [nixos.md](nixos.md). `sudo nixos-rebuild switch` builds and starts the services;
+The store, its node and Valkey are services of the machine, from the module of the flake. Enabling the network `btc`
+(`services.haskoin-store.networks.btc.enable = true;`) gives the units
+`haskoin-btc-node`, `haskoin-btc-valkey` and `haskoin-btc-store`, grouped by `haskoin-btc.target`, run as the user `haskoin-store`, with
+their data in `/var/lib/haskoin-store/btc`. The module and its options are in [nixos.md](nixos.md). `sudo nixos-rebuild switch` builds and starts the services;
 an upgrade is `nix flake update haskoin-store` and a rebuild.
 
 ## Stack or Cabal

@@ -192,6 +192,14 @@ names (README, "Using it from Haskell").
 
 ### Changed
 
+- **NixOS module (breaking): a network runs only when enabled.** Write
+  `services.haskoin-store.networks.btc.enable = true;`; a network that is
+  only listed, as `networks.btc = { };`, starts nothing. `openFirewall`
+  (off by default) now opens both the peer port of the node and the HTTP
+  port of the store, for btc, bch, btctest4 and bchtest4; never the node's
+  RPC, never regtest. The flake's `nixosModules` are `default` and
+  `haskoin-store` only. The build uses nixpkgs' `network` and `fast-logger`
+  (bounds widened to admit them).
 - **The fleet tip is the keeper's newest block**, where it was the newest
   block that every store had; a store that has not imported it yet waits
   for the import instead of answering 503.
