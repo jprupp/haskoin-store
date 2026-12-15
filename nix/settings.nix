@@ -120,7 +120,7 @@ let
       sections.${section} = {
         server = true;
         # peers, at the port that the pod publishes, which the node tells
-        # its peers; a pod that publishes none (examples/fleet-pod) gives
+        # its peers; a node that publishes none gives
         # listen = false with the network
         listen = n.listen or true;
         port = n.peers;

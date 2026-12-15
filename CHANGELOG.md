@@ -169,8 +169,11 @@ names (README, "Using it from Haskell").
 ### Added
 
 - **Ways to install** ([docs/installing.md](docs/installing.md)): a Podman pod of the node, Valkey and the store
-  from Quadlet files, with a published image; the NixOS module; Stack or Cabal. A pod can follow a Redis or a node
-  of your own.
+  from Quadlet files, one per network in the release's `haskoin-store-quadlet-NET.tar.gz`, on one published image,
+  `ghcr.io/jprupp/haskoin-store:3`, kept up to date by `podman auto-update` with a rollback; the NixOS module; Stack
+  or Cabal. A pod can follow a Valkey or a node of your own ([docs/fleet.md](docs/fleet.md)).
+- **systemd's ready notice**: under systemd with `Type=notify` (the pod's store), the store says it is ready once it
+  has accepted its database, before any migration, so that a slow migration is never taken for a failed start.
 - **A fleet guide**: [docs/fleet.md](docs/fleet.md) installs several stores
   behind nginx, with their own nodes or sharing one over NFS.
 - **Bitcoin Cash chipnet** (`--net bchchip`).

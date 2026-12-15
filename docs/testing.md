@@ -194,6 +194,20 @@ tracks.
 
 **What it proves:** the suite passes on the build of Nix. Not the build of Stack, which CI and Hackage use.
 
+On x86-64 the flake has four checks of the pod too ([pod.md](pod.md)), quick once the store is built:
+
+- `quadlet-generated`: the files of `quadlet/` are those that `nix/quadlet.nix` writes from `nix/networks`
+  (`scripts/generate-quadlet` writes them again).
+- `quadlet-dryrun`: Podman's Quadlet generator, from the flake's Podman, reads every network's files, for a user
+  and for the machine, with no error or warning, and every `Pod=` and `Volume=` resolves.
+- `quadlet-tarballs`: each release tarball unpacks to one folder `haskoin-store-quadlet-NET/` holding exactly the
+  files of `quadlet/NET/`.
+- `image-contents`: in the image, each program answers `--version`, each network's settings are there, and uid
+  1001 owns the data folders.
+
+The suite's `Haskoin.Store.QuadletSpec` checks the same files against the networks table (ports, names, image,
+updates), and `Haskoin.Store.PrepareSpec` that the store tells systemd it is ready before any migration.
+
 **Needs:** Nix with flakes on.
 
 `haskell-dev test --nix` (and `docs --nix`) is the loop of work on the same kind of build: the store at `-O0` against
@@ -230,7 +244,14 @@ share of each module that the tests ran. [coverage.md](coverage.md), "How to mea
 GitHub's CI runs the suite only. A release is also tried in virtual machines of its own. `scripts/release-tests` is
 the one script for what a developer runs on his own machine at the code freeze of a release. It is the deep suite:
 run it only then, never between releases. It holds, among others, a test of the NixOS module of the flake in a machine
-of NixOS, and a test of the Quadlet files of the Podman pod in a virtual machine.
+of NixOS, and the Podman pod in virtual machines:
+
+- `pod-vm ubuntu`: btcreg and bchreg for one user (rootless) on Ubuntu 26.04, from the image and tarballs of the
+  checkout: installed by `podman quadlet install`, healthy at 101 blocks, P2P and HTTP over IPv4 and IPv6, back
+  after a reboot with lingering, `podman auto-update` to a second image and a rollback from a broken one,
+  `podman quadlet rm` leaving the volumes.
+- `pod-vm fedora`: the same for the machine (rootful) on Fedora, SELinux enforcing, no denial.
+- `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, set up as [fleet.md](fleet.md#the-stores) says.
 
 1. `scripts/release-tests list` names every test and what it proves.
 2. `scripts/release-tests all` runs every test that passes or fails by itself, one after the other; `all --list` names
@@ -240,7 +261,7 @@ of NixOS, and a test of the Quadlet files of the Podman pod in a virtual machine
 5. The script exits 0 only if every test that it ran passed.
 
 **Needs:** Python 3, QEMU with KVM (`qemu-system-x86_64`, `qemu-img`, a usable `/dev/kvm`), `genisoimage`, ssh,
-`ssh-keygen`, curl, tar and git; for `pins`, Stack and Nix with flakes; for the pod test, Podman. Nothing is installed
+`ssh-keygen`, curl, tar and git; for `pins`, Stack and Nix with flakes; for the pod tests, Nix. Nothing is installed
 on the host, and nothing runs there as root. The cloud images are kept between runs in
 `~/.cache/haskoin-release-tests/images` (or the folder of `--cache`). A run's folder is deleted at its end, unless
 `--keep`. The virtual machines run one at a time.
@@ -248,8 +269,9 @@ on the host, and nothing runs there as root. The cloud images are kept between r
 ### What is not covered
 
 - **The main networks and the testnets.** Only the two regtests run: a real chain takes days to download.
-- **Case 1 of [fleet.md](fleet.md)** (each store with its own node) as a whole, and a fleet of more than one machine
-  of stores; firewalls; a loss of the NFS server.
+- **[fleet.md](fleet.md) as a whole**: its NFS and its balancer, a fleet of more than one machine; firewalls.
+- **The image from ghcr.io** and the auto-update from the registry: the pod tests load the checkout's image, and
+  update from images made in the machine.
 - **Another processor than x86-64.** The flake's outputs and the NixOS module allow ARM (aarch64), untested: no test
   builds or runs anything there ([nix.md](nix.md), "Processors").
 

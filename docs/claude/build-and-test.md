@@ -52,8 +52,8 @@ Read this when you build, run or write tests.
   A child of the test program runs `podman info` while it builds the specs
   (`podmanReady` of `Integration.Image`).
 - A change of the pod's Quadlet files: check what Quadlet writes with
-  `QUADLET_UNIT_DIRS=DIR /usr/libexec/podman/quadlet --dryrun --user`, and try
-  them for real in the release tests (`scripts/release-tests list`).
+  `scripts/generate-quadlet`, then the flake checks `quadlet-generated` and
+  `quadlet-dryrun`; try them for real in `scripts/release-tests pod-vm`.
 - The NixOS module (`nix/nixos-native.nix`, `nixosModules.default`): check it
   with the NixOS test of `scripts/release-tests` (`scripts/release-tests list`).
 - The NixOS test driver, run by hand, keeps the machine's disk in
