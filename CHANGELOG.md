@@ -198,8 +198,7 @@ names (README, "Using it from Haskell").
   (off by default) now opens both the peer port of the node and the HTTP
   port of the store, for btc, bch, btctest4 and bchtest4; never the node's
   RPC, never regtest. The flake's `nixosModules` are `default` and
-  `haskoin-store` only. The build uses nixpkgs' `network` and `fast-logger`
-  (bounds widened to admit them).
+  `haskoin-store` only. The build uses nixpkgs' `fast-logger` (bound widened to 3.2.7).
 - **The fleet tip is the keeper's newest block**, where it was the newest
   block that every store had; a store that has not imported it yet waits
   for the import instead of answering 503.
