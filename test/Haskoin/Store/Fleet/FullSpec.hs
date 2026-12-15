@@ -148,7 +148,9 @@ evictTest :: Bed -> IO ()
 evictTest bed = do
   let xs = map xpub [50 .. 59]
       cached = forM xs (cachedNow bed)
-  forM_ xs $ \x -> payKey bed x [0, 2] True >> sameAsChain bed bed.a x
+  -- each payment is a block, so the keys are read once all are paid, at one tip
+  forM_ xs $ \x -> payKey bed x [0, 2] True
+  forM_ xs (sameAsChain bed bed.a)
   cached >>= (`shouldSatisfy` all isJust)
   c <- coins bed >>= maybe (fail "No coin") return . listToMaybe
   let tx = spend [c] []
