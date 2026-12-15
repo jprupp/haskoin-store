@@ -242,7 +242,9 @@ valkeyServer secret path =
           "--appendonly",
           "no",
           "--maxmemory",
-          "128mb"
+          "128mb",
+          "--maxmemory-policy",
+          "volatile-lru"
         ],
       ready = ReadyOnLine "Ready to accept connections"
     }

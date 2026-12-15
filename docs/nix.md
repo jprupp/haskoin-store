@@ -77,7 +77,7 @@ of each network ([nixos.md](nixos.md)).
 | File | Formatter | What is in it |
 | --- | --- | --- |
 | `bitcoin.conf` | `formats.iniWithGlobalSection`, booleans as `1` and `0` | The option that chooses the network in the default section (`regtest=1`, `testnet4=1`), every other option in the network's section (`[main]`, `[testnet4]` on Bitcoin Core and `[test4]` on Bitcoin Cash Node, `[regtest]`): the peer port, the ZeroMQ topics, the index of coin statistics, no wallet, and every feature that the store does not need turned off by name |
-| `valkey.conf` | `formats.keyValue`, with a space, booleans as `yes` and `no` | `bind 127.0.0.1`, port 6379, `supervised systemd`, no snapshot and no append-only file |
+| `valkey.conf` | `formats.keyValue`, booleans as `yes` and `no` | The socket and port, no snapshot, `maxmemory`, `volatile-lru` |
 
 Two traps. A node reads `listen=true` as `listen=0`: it takes a boolean as a number, so the formatter writes `1`
 and `0`. And Bitcoin Core refuses `rpcport`, `port`, `bind` and `rpcbind` outside the network's section on any

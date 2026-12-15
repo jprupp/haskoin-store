@@ -247,7 +247,8 @@ class PodVm:
     def valkey(self):
         self.sh("sudo apt-get install -y valkey-server", timeout=900)
         self.sh("openssl rand -hex 32 > valkey.secret && chmod 600 valkey.secret && "
-                "printf 'bind 127.0.0.1 %s\\nrequirepass %s\\nmaxmemory-policy noeviction\\n"
+                "printf 'bind 127.0.0.1 %s\\nrequirepass %s\\nmaxmemory 2gb\\n"
+                "maxmemory-policy volatile-lru\\n"
                 "save \"\"\\nappendonly no\\n' \"$(hostname -I | cut -d ' ' -f 1)\" \"$(cat valkey.secret)\" "
                 "| sudo tee -a /etc/valkey/valkey.conf > /dev/null && "
                 "sudo systemctl restart valkey-server")

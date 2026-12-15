@@ -86,6 +86,7 @@ network listed as `btc = { };` starts nothing). Each takes these:
 | `socket` | `false` | Serve the API on the Unix socket `/run/haskoin-NETWORK/api.sock` instead of a port |
 | `redis` | `null` | The address of a Redis or Valkey elsewhere (`REDIS_URL`); no Valkey runs here |
 | `valkey.enable` | `redis == null` | Run this network's Valkey here, on a Unix socket |
+| `valkey.maxmemory` | `"2gb"` | The most memory that this Valkey may take, such as `"8gb"` ([configuration.md](configuration.md#redis-the-fleet)) |
 | `node.enable` | `node.rpc == null` | Run this network's node here |
 | `node.package` | the flake's Bitcoin Core or Bitcoin Cash Node | The node, of the network's chain |
 | `node.settings` | `{ }` | More lines of the node's `bitcoin.conf`, such as `{ dbcache = 4000; }` |

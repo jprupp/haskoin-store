@@ -347,7 +347,7 @@ The common ones:
 | `--socket` | `SOCKET` | none | Listen on a Unix socket instead |
 | `--statsd-host` | `STATSD_HOST` | none | Send metrics to this StatsD server |
 
-All the options, what Redis needs (`maxmemory`, eviction) and what is fixed in
+All the options, what Redis needs (`maxmemory` and a `volatile-` policy) and what is fixed in
 the code: [docs/configuration.md](docs/configuration.md).
 
 ## API

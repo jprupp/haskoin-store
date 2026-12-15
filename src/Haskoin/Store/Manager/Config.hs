@@ -41,10 +41,11 @@ data StoreConfig = StoreConfig
     redis :: !(Maybe String),
     -- | gap for extended public keys
     gap :: !Word32,
-    -- | most extended public keys that the fleet's cache of them keeps
-    -- ("Haskoin.Store.XPub.Layer"): 0 keeps none, and every key is made
-    -- for each request that asks about it
-    redisMaxXPubs :: !Int,
+    -- | whether the store uses the fleet's cache of extended public keys
+    -- ("Haskoin.Store.XPub.Layer"). Valkey bounds the cache by its
+    -- @maxmemory@; this store, off, makes every key for each request that
+    -- asks about it
+    xpubCache :: !Bool,
     -- | the node that the store follows, as its start found it or started
     -- it ("Haskoin.Store.Start"). 'Nothing' only for tests that build a
     -- store's parts without one: 'Haskoin.Store.withStore' refuses it

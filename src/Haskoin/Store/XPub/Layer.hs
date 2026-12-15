@@ -29,9 +29,11 @@
 --   queue stands between them, and no store waits for another.
 -- * __A store that finds none computes it.__ It answers its request from
 --   it and offers it to the cache.
--- * __It can go at any time.__ The cache drops layers as it likes: every
---   read is of one whole layer, so a missing one only costs the work of
---   making it.
+-- * __It can go at any time.__ Valkey evicts entries when it needs the
+--   memory, between one command of a request and the next: every read is of
+--   one whole layer or of none, a layer that went is made again, and one
+--   read just before it went is still right, since a layer never changes.
+--   So a missing one only costs the work of making it.
 --
 -- = From one block to the next
 --
@@ -52,8 +54,8 @@
 -- uses to open only the addresses that the page reaches. They are a second
 -- field, named by the block's hash and one more byte, written once by
 -- 'headsPut' only if the layer of the block is there, and removed with
--- that layer when it is trimmed, evicted or dropped. They add nothing to
--- the cost of the key. A request for balances never reads or writes them.
+-- that layer when it is trimmed, evicted or dropped. They keep the expiry
+-- that the entry has. A request for balances never reads or writes them.
 --
 -- = The mempool
 --
@@ -72,13 +74,18 @@
 --
 -- = What the cache keeps
 --
--- At most a number of keys (the only setting), and of each key the layers
--- of the last 'layersKept' blocks written: the newest, and the one before
--- it for the requests that still answer from that block. The priority of
--- a key is its number of addresses plus a level that rises to the priority
--- of each key pushed out (GreedyDual), so both size and recent use count.
--- A full cache takes a new key only if its priority is at least the lowest
--- one there, which it replaces. There is no limit in bytes and no expiry.
+-- Of each key, the layers of the last 'layersKept' blocks written: the
+-- newest, and the one before it for the requests that still answer from
+-- that block. There is no count of keys and no priority. Every entry has an
+-- expiry of 'layerExpiry', which each put sets again, so an entry of a key
+-- that is asked about at each block never runs out, and one that nobody
+-- asked about for that long goes. The expiry is also the mark that tells
+-- Valkey, under a @volatile-@ policy, that the entry may be evicted when
+-- memory is short ("Haskoin.Store.Startup.evictionProblem" makes sure that
+-- the policy is one). No other key of the store has an expiry, so the pool
+-- and the fleet's keys are never evicted, and the cache takes all the
+-- memory that they leave. A read does not renew the expiry: Valkey notes
+-- the reads of a key by itself, for its choice of the least recently used.
 -- The script is
 -- @src\/Haskoin\/Store\/XPub\/lua\/layer.lua@.
 module Haskoin.Store.XPub.Layer
@@ -98,6 +105,7 @@ module Haskoin.Store.XPub.Layer
     layerId,
     layersKept,
     Written (..),
+    layerExpiry,
     layerGet,
     layerFetch,
     layerPut,
@@ -106,14 +114,13 @@ module Haskoin.Store.XPub.Layer
   )
 where
 
-import Control.Monad (replicateM, unless, void, when)
+import Control.Monad (replicateM, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.HashMap.Strict qualified as HashMap
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (isJust)
 import Data.Serialize (Get, Put, encode, get, put, runGet, runPut)
 import Data.Serialize.Get (getByteString, getWord32be, getWord64be, getWord8, isEmpty)
 import Data.Serialize.Put (putByteString, putWord32be, putWord64be, putWord8)
@@ -158,11 +165,6 @@ layerOf block initGap gap xbals = do
     chain m =
       let own = [(i, b.balance) | b <- xbals, [c, i] <- [b.path], c == (m :: Word32)]
        in if map fst own == take (length own) [0 ..] then Just (map snd own) else Nothing
-
--- | What a layer costs to make again, by which the cache ranks it: its
--- number of addresses, each of which is derived and read.
-layerCost :: Layer -> Int
-layerCost l = length l.external + length l.change
 
 -- | The first byte of an entry: the way it is written.
 layerFormat :: (Num a) => a
@@ -329,17 +331,20 @@ layerScript :: Script
 layerScript = script $(makeRelativeToProject "src/Haskoin/Store/XPub/lua/layer.lua" >>= embedFile)
 {-# NOINLINE layerScript #-}
 
--- | The layer of an xpub at a block under a prefix, marked as used if it is
--- there, and the blocks whose layers of the xpub the cache has, oldest
--- written first. The mark is a second command, whose failure is not the
--- reader's: a Redis that has no memory left still reads.
+-- | How long an entry lives after the last put of one of its layers, in
+-- seconds: 30 days. A key that is asked about at each block is put at each
+-- block and does not run out. The expiry marks the entry as one that Valkey
+-- may evict; it does not choose which.
+layerExpiry :: Int
+layerExpiry = 30 * 24 * 3600
+
+-- | The layer of an xpub at a block under a prefix, if the cache has it, and
+-- the blocks whose layers of the xpub the cache has, oldest written first.
+-- One round trip: Valkey notes the read itself.
 layerGet :: Connection -> ByteString -> ByteString -> ByteString -> IO (Maybe ByteString, [Written])
 layerGet conn prefix name block =
   R.runRedis conn (R.hmget (prefix <> "xl:" <> name) (block :| ["o"])) >>= \case
-    Right [entry, order] -> do
-      when (isJust entry) . void $
-        (R.runRedis conn (evalScript layerScript [] ["use", prefix, name]) :: IO (Either R.Reply Integer))
-      return (entry, maybe [] writtenOf order)
+    Right [entry, order] -> return (entry, maybe [] writtenOf order)
     Right other -> fail ("Redis answered a read of two fields with " <> show (length other))
     Left e -> fail ("Redis error: " <> show e)
 
@@ -351,16 +356,15 @@ layerFetch conn prefix name block =
     Right e -> return e
     Left e -> fail ("Redis error: " <> show e)
 
--- | Offer the layer of an xpub at a block of a height to the cache, which
--- keeps at most a number of xpubs: whether it has the xpub now. A layer
--- that is there is not written again: it is the same one. A cache that is
--- full of xpubs that rank above this one refuses it, and so does a Redis
--- that has no memory left.
-layerPut :: Connection -> ByteString -> Int -> ByteString -> Word32 -> Layer -> IO Bool
-layerPut conn prefix most name height l =
+-- | Offer the layer of an xpub at a block of a height to the cache: whether
+-- it has the layer now. A layer that is there is not written again: it is
+-- the same one. Either way the entry's expiry is set again ('layerExpiry').
+-- A Valkey that has no memory left, and no entry to evict, refuses it.
+layerPut :: Connection -> ByteString -> ByteString -> Word32 -> Layer -> IO Bool
+layerPut conn prefix name height l =
   R.runRedis
     conn
-    (evalScript layerScript [] ["put", prefix, name, num (layerCost l), num most, num layersKept, at, encodeLayer l])
+    (evalScript layerScript [] ["put", prefix, name, num layersKept, num layerExpiry, at, encodeLayer l])
     >>= \case
       Right (n :: Integer) -> return (n == 1)
       Left _ -> return False

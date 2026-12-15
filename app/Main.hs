@@ -128,7 +128,7 @@ data Config = Config
     debug :: !Bool,
     webLimits :: !WebLimits,
     redisURL :: !(Maybe String),
-    redisMaxXPubs :: !Int,
+    noXPubCache :: !Bool,
     -- | where to send metrics, if anywhere: none are sent without it
     statsdHost :: !(Maybe String),
     statsdPort :: !Int,
@@ -213,8 +213,8 @@ defConfig = do
     getWebLimits
   redisURL <-
     lookupEnv "REDIS_URL"
-  redisMaxXPubs <-
-    env "REDIS_MAX_XPUBS" 10000 readMaybe
+  noXPubCache <-
+    env "NO_XPUB_CACHE" False parseBool
   statsdHost <-
     env "STATSD_HOST" Nothing (Just . Just)
   statsdPort <-
@@ -403,13 +403,10 @@ config c = do
                 "port 6379 of this machine; with none there, the store does not start"
               ]
           )
-  redisMaxXPubs <-
-    option auto $
-      metavar "COUNT"
-        <> long "redis-max-xpubs"
-        <> helpEnv "REDIS_MAX_XPUBS" "Most xpubs that the xpub cache keeps, 0 or more: with 0 it keeps none"
-        <> showDefault
-        <> value c.redisMaxXPubs
+  noXPubCache <-
+    flag c.noXPubCache True $
+      long "no-xpub-cache"
+        <> helpEnv "NO_XPUB_CACHE" "Do not use the xpub cache: make each xpub from the database"
   statsdHost <-
     fmap (maybe c.statsdHost Just) . optional . strOption $
       metavar "HOSTNAME"
@@ -568,8 +565,6 @@ main = handle startupError $ do
   when c.version $ do
     putStrLn haskoinStoreVersion
     exitSuccess
-  when (c.redisMaxXPubs < 0) $
-    misconfigured "--redis-max-xpubs (or REDIS_MAX_XPUBS) must be 0 or more"
   case (c.tlsCert, c.tlsKey) of
     ("", "") -> return ()
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
@@ -611,10 +606,9 @@ main = handle startupError $ do
       -- fleet, and none frees memory then: a person must
       | "OOM command not allowed" `isInfixOf` show e =
           Just . unwords $
-            [ "Redis is full: it refused a write of the store, being at its maxmemory.",
-              "Raise its maxmemory, or lower --redis-max-xpubs (REDIS_MAX_XPUBS) so that the xpub cache",
-              "takes less of it. In an emergency, delete the keys xb:*, xbi, xbc and xbl under the prefix of the",
-              "fleet in Redis, the xpub cache, which the stores build again. Redis said:",
+            [ "Redis is full: it refused a write of the store, being at its maxmemory with no xpub cache",
+              "entry left to evict. The shared mempool, and any key of another application on this Redis,",
+              "fill it. Raise its maxmemory. Redis said:",
               show e
             ]
       | otherwise = Nothing
@@ -764,7 +758,7 @@ run cfg =
             net = started.network,
             redis = Just started.redis,
             gap = cfg.webLimits.xpubGap,
-            redisMaxXPubs = cfg.redisMaxXPubs,
+            xpubCache = not cfg.noXPubCache,
             follow = Just started.follow,
             clocks = defaultClocks,
             stats = stats,

@@ -51,12 +51,14 @@ A second field of the same hash holds the **heads** of that block: for each addr
 transactions in the chain at that block, at most two, each as the place (height and position in the block) that
 the index of the database gives it. Heads are a function of the key, the gaps and the block, so they are written
 once too, under the block's hash and one more byte. Only a request for a page of transactions or of unspent
-outputs reads or makes them. They go when their entry goes, and are not counted in what an xpub costs (about 10
-bytes for each used address).
+outputs reads or makes them. They go when their entry goes, and take about 10
+bytes for each used address.
 
-Three more keys rank the xpubs: `xli` (a sorted set of the xpubs by priority), `xlc` (the number of addresses of
-each) and `xll` (the level). The code is `Haskoin.Store.XPub.Layer`; one Redis script (`XPub/lua/layer.lua`)
-changes the keys in one step.
+Every entry has an expiry of 30 days, set again each time a layer is written, which is the first request for
+the xpub after each block. A wallet that is in use is renewed about once a block. The expiry is the mark that tells
+Redis that the key may be evicted when memory is short, and no other key of the store has one. The code is
+`Haskoin.Store.XPub.Layer`; one Redis script (`XPub/lua/layer.lua`) writes a layer, drops the layers beyond the
+last two, and sets the expiry in one step.
 
 ## How a request is answered
 
@@ -107,7 +109,7 @@ flowchart TD
      the page starts at a transaction in the chain. The same goes for an address that the entry does not have.
    - **Unspent outputs** are read from the database. The heads only tell the merge where to start opening
      addresses: the newest transaction of an address is at or after its newest unspent output.
-   - **Without the cache** (`--redis-max-xpubs 0`, or an xpub the cache refused) there are no heads, and a page is
+   - **Without the cache** (`--no-xpub-cache`, or an xpub the cache refused) there are no heads, and a page is
      read in full.
 
 Each new block needs a new entry. The first request for a key after a block makes it from the entry of the block
@@ -120,31 +122,31 @@ the store does not keep.
 
 ## What the cache keeps
 
-The setting is `--redis-max-xpubs` (`REDIS_MAX_XPUBS`): the most xpubs, 10,000 by default, each with its entries
-of the last two blocks written. With 0 the cache keeps none, and every request makes its entry. There is no least
-size, no limit in bytes and no expiry.
+Redis decides, by memory. The store sets no count and no priority. A Redis with a `maxmemory` and a `volatile-`
+policy (`volatile-lru`, in what the pod and the NixOS module ship) evicts keys that have an expiry when a write
+needs room: the entries, and nothing else ([configuration.md](configuration.md#redis-the-fleet)). So the pool
+always wins over the cache, and the cache takes all the memory that the pool leaves. Redis chooses which entries
+go: with `volatile-lru`, one that was not read or written for the longest time. A read does not renew the expiry:
+Redis notes each read of a key by itself, and a hit is one round trip.
 
-**Priority** of an entry is the level plus its number of addresses (what the entry costs to make again). It is
-set when the entry is put and again each time a request uses it.
+- **An entry that went** is made again from the database at the next request. An entry that goes in the middle of
+  a request does no harm: every read of the cache is a layer or none, and layers never change.
+- **An entry that nobody asked about for 30 days** goes, even when memory is free.
+- **A flood of the mempool** can shrink the cache to nothing. Requests then make their entries from the database:
+  slower, and right.
+- **With no entry left to evict**, a new entry is refused and the store goes on, nothing cached.
 
-- **A cache with room** takes every entry offered.
-- **A full cache** drops the entry of the lowest priority to make room, and raises the level to that priority. It
-  refuses the newcomer only when every entry there has a strictly higher priority.
-- **An entry that is not used** keeps the priority it had, while the level rises with each drop. So it falls
-  behind, and goes in the end, large as it may be. An entry that is used is as fresh as a new one.
-
-So large and recently used entries stay, and small entries that nobody asks for again go first.
+`--no-xpub-cache` makes a store read and write none of the entries; its requests are made from the database.
 
 ## What it costs Redis
 
 An entry takes about 22 bytes for each address that was never used and 62 for each used one (heads add up to
-about 10 more for each used address, when a page has asked for them), plus its keys: its field in the hash of the
-xpub and the xpub's place in the three keys that rank them. A wallet of 100 used addresses with a gap of 32 in
-each branch has some 164 addresses, and an entry of it takes about 8 KB. With two entries kept for each xpub, a
-cache of 10,000 such wallets takes up to about 160 MB.
+about 10 more for each used address, when a page has asked for them), plus its key and its field in the hash of the
+xpub. A wallet of 100 used addresses with a gap of 32 in each branch has some 164 addresses, and an entry of it
+takes about 8 KB. With two entries kept for each xpub, 10,000 such wallets take up to about 160 MB.
 
-The limit is a count, not a size, so a few very large wallets take more. When Redis is at its `maxmemory`, the
-write of an entry fails and the store goes on: the request is answered, and nothing is cached.
+Redis ignores size when it chooses: a large wallet, which costs more to make again, goes as any other does once it
+is the least recently used.
 
 ## What it does not do
 

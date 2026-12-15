@@ -1,9 +1,9 @@
 -- | The chain layer of an xpub ("Haskoin.Store.XPub.Layer"): that the pool
 -- laid over a layer gives what a scan of the database with the pool gives,
--- that an entry reads back as it was written, and what a full cache takes.
+-- that an entry reads back as it was written, and the expiry of its entries.
 module Haskoin.Store.XPub.LayerSpec (spec) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, void)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.Functor.Identity (Identity (..))
@@ -107,21 +107,21 @@ spec = do
         it "gives back the entry that was put, and none for a key never put" $ \(conn, fresh) -> do
           keys <- fresh
           let l = ofSize 7
-          put conn keys.prefix 10 "a" l `shouldReturn` True
+          put conn keys.prefix "a" l `shouldReturn` True
           (fmap decodeLayer <$> got conn keys.prefix "a") `shouldReturn` Just (Right l)
           got conn keys.prefix "b" `shouldReturn` Nothing
         it "never writes the layer of a block again" $ \(conn, fresh) -> do
           keys <- fresh
-          put conn keys.prefix 1 "a" (ofSize 7) `shouldReturn` True
+          put conn keys.prefix "a" (ofSize 7) `shouldReturn` True
           -- what is offered for a block whose layer is there is not taken
-          put conn keys.prefix 1 "a" (ofSize 3) `shouldReturn` True
+          put conn keys.prefix "a" (ofSize 3) `shouldReturn` True
           (fmap decodeLayer <$> got conn keys.prefix "a") `shouldReturn` Just (Right (ofSize 7))
         it "keeps the layers of the last blocks written of a key, each under its block" $ \(conn, fresh) -> do
           keys <- fresh
           let at n = sized (B.replicate 32 n) (fromIntegral n)
               blocks = [1 .. fromIntegral layersKept + 1]
               written n = Written {height = 100 + fromIntegral n, block = B.replicate 32 n}
-          forM_ blocks $ \n -> layerPut conn keys.prefix 1 "a" (100 + fromIntegral n) (at n) `shouldReturn` True
+          forM_ blocks $ \n -> layerPut conn keys.prefix "a" (100 + fromIntegral n) (at n) `shouldReturn` True
           -- the first one written went, and the others are as they were put
           layerGet conn keys.prefix "a" (B.replicate 32 1) `shouldReturn` (Nothing, map written (drop 1 blocks))
           forM_ (drop 1 blocks) $ \n -> do
@@ -130,44 +130,32 @@ spec = do
             (fmap decodeLayer <$> layerFetch conn keys.prefix "a" (B.replicate 32 n))
               `shouldReturn` Just (Right (at n))
           -- they are one key of the cache
-          kept conn keys.prefix `shouldReturn` ["a"]
-        it "when full, refuses a smaller entry and takes one as large or larger" $ \(conn, fresh) -> do
+          kept conn keys.prefix `shouldReturn` [keys.prefix <> "xl:a"]
+        it "gives an entry an expiry at its first layer, and sets it again at each later put" $ \(conn, fresh) -> do
           keys <- fresh
-          forM_ ["a", "b", "c"] $ \k -> put conn keys.prefix 3 k (ofSize 5) `shouldReturn` True
-          -- smaller than all that is there
-          put conn keys.prefix 3 "d" (ofSize 2) `shouldReturn` False
-          got conn keys.prefix "d" `shouldReturn` Nothing
-          kept conn keys.prefix `shouldReturn` ["a", "b", "c"]
-          -- as large: the newcomer is the fresher one
-          put conn keys.prefix 3 "e" (ofSize 5) `shouldReturn` True
-          kept conn keys.prefix `shouldReturn` ["b", "c", "e"]
-          got conn keys.prefix "a" `shouldReturn` Nothing
-          -- larger
-          put conn keys.prefix 3 "f" (ofSize 9) `shouldReturn` True
-          kept conn keys.prefix `shouldReturn` ["c", "e", "f"]
-        it "pushes out an entry that is not used before one of its size that is" $ \(conn, fresh) -> do
+          let key = keys.prefix <> "xl:a"
+              ttl = Redis.runRedis conn (Redis.pttl key) >>= either (fail . show) pure
+              shorten = Redis.runRedis conn (Redis.pexpire key 100000) `shouldReturn` Right True
+              renewed = (\t -> t > 100000 && t <= 1000 * fromIntegral layerExpiry) <$> ttl
+          put conn keys.prefix "a" (ofSize 3) `shouldReturn` True
+          renewed `shouldReturn` True
+          -- the layer of a later block
+          shorten
+          layerPut conn keys.prefix "a" 101 (sized (B.replicate 32 8) 3) `shouldReturn` True
+          renewed `shouldReturn` True
+          -- a layer that is there already: another store wrote it
+          shorten
+          layerPut conn keys.prefix "a" 101 (sized (B.replicate 32 8) 3) `shouldReturn` True
+          renewed `shouldReturn` True
+        it "keeps the expiry of an entry when its heads are put, and reads without renewing it" $ \(conn, fresh) -> do
           keys <- fresh
-          forM_ ["a", "b", "c"] $ \k -> put conn keys.prefix 3 k (ofSize 5) `shouldReturn` True
-          -- "d" pushes "a" out, and the level rises to what "a" ranked
-          put conn keys.prefix 3 "d" (ofSize 5) `shouldReturn` True
-          kept conn keys.prefix `shouldReturn` ["b", "c", "d"]
-          -- "b" is read, "c" is not: the next one pushes "c" out
-          (isJust <$> got conn keys.prefix "b") `shouldReturn` True
-          put conn keys.prefix 3 "e" (ofSize 5) `shouldReturn` True
-          kept conn keys.prefix `shouldReturn` ["b", "d", "e"]
-        it "takes a smaller entry once the larger ones there have gone unused" $ \(conn, fresh) -> do
-          keys <- fresh
-          forM_ ["a", "b"] $ \k -> put conn keys.prefix 2 k (ofSize 6) `shouldReturn` True
-          put conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` False
-          -- "c" pushes "a" out and the level rises: "b", unused since, now
-          -- ranks below a new small entry
-          put conn keys.prefix 2 "c" (ofSize 6) `shouldReturn` True
-          put conn keys.prefix 2 "s" (ofSize 2) `shouldReturn` True
-          kept conn keys.prefix `shouldReturn` ["c", "s"]
-        it "keeps nothing when it may keep none" $ \(conn, fresh) -> do
-          keys <- fresh
-          put conn keys.prefix 0 "a" (ofSize 5) `shouldReturn` False
-          got conn keys.prefix "a" `shouldReturn` Nothing
+          let key = keys.prefix <> "xl:a"
+              ttl = Redis.runRedis conn (Redis.pttl key) >>= either (fail . show) pure
+          put conn keys.prefix "a" (ofSize 3) `shouldReturn` True
+          Redis.runRedis conn (Redis.pexpire key 100000) `shouldReturn` Right True
+          headsPut conn keys.prefix "a" block "heads" `shouldReturn` True
+          void (layerGet conn keys.prefix "a" block)
+          (\t -> t > 0 && t <= 100000) <$> ttl `shouldReturn` True
   where
     block = B.replicate 32 7
     ofSize = sized block
@@ -179,8 +167,8 @@ spec = do
           external = [zeroBalance (fakeAddr 0 i) | i <- [0 .. n - 1]],
           change = []
         }
-    kept conn prefix = sort . either (error . show) id <$> Redis.runRedis conn (Redis.zrange (prefix <> "xli") 0 (-1))
-    put conn prefix most k = layerPut conn prefix most k 100
+    kept conn prefix = sort . either (error . show) id <$> Redis.runRedis conn (Redis.keys (prefix <> "xl:*"))
+    put conn prefix k = layerPut conn prefix k 100
     got conn prefix k = fst <$> layerGet conn prefix k block
 
 -- | A wallet: its gaps, the indices that the chain uses in its external and

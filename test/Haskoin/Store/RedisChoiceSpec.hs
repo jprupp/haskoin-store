@@ -99,7 +99,19 @@ spec = do
         R.runRedis conn R.ping `shouldReturn` Right R.Pong
         R.disconnect conn
   where
-    valkey more port = ["--port", show port, "--save", "", "--appendonly", "no"] <> more
+    valkey more port =
+      [ "--port",
+        show port,
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+        "--maxmemory",
+        "128mb",
+        "--maxmemory-policy",
+        "volatile-lru"
+      ]
+        <> more
 
 -- | How 'serving' starts a Valkey in the foreground, and stops it.
 data Launcher = Launcher

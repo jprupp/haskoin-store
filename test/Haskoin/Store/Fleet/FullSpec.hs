@@ -1,8 +1,9 @@
--- | A fleet whose Redis is full: a Redis with @maxmemory-policy noeviction@
--- (the only kind that the store takes, besides the @volatile-@ ones, which
--- act alike on keys with no expiry) over its @maxmemory@ refuses every
--- command that needs memory, and takes deletions. What each writer of the
--- store does then, what is left in Redis after it, and what a read gets.
+-- | A fleet whose Redis is full: a Redis with a @volatile-@ policy (the only
+-- kind that the store takes) over its @maxmemory@ first evicts the entries
+-- of the xpub cache, the only keys with an expiry. With none left, it
+-- refuses every command that needs memory, and takes deletions. What each
+-- writer of the store does then, what is left in Redis after it, and what
+-- a read gets.
 --
 -- Valkey refuses a whole @MULTI@ that holds one command that needs memory
 -- (@EXECABORT@), and carries out one of deletions alone. A script refuses
@@ -16,13 +17,15 @@
 -- writer throws, with the words of Redis, and the store stops: the threads
 -- that write are linked to it.
 --
--- A full Redis is made here with @maxmemory@ at one byte, and the limit is
--- put back after each step.
+-- A full Redis is made here with @maxmemory@ at one byte, which also evicts
+-- every entry of the cache first, and the limit is put back after each
+-- step. The last case has room for the pool only after the entries go.
 module Haskoin.Store.Fleet.FullSpec (spec) where
 
 import Control.Exception (SomeException, finally, try)
-import Control.Monad (void)
+import Control.Monad (forM, forM_, void)
 import Data.ByteString (ByteString)
+import Data.ByteString.Char8 qualified as C8
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust, listToMaybe)
@@ -50,6 +53,7 @@ spec = do
         it "cleans up what left the pool, but for a transaction put again since" (`withBed` cleanUpTest)
         it "answers a read of a key, and caches nothing, until there is room" (`withBed` cacheTest)
         it "fails a read of a busy address whose fold it cannot keep" (`withBed` foldTest)
+        it "evicts entries of the cache for the pool, which loses nothing" (`withBed` evictTest)
 
 -- | A put and a withdrawal throw, with the words of Redis, and leave the
 -- counter of versions and the pool as they were.
@@ -131,6 +135,39 @@ cacheTest bed = do
   cached `shouldReturn` Nothing
   sameAsChain bed bed.a x
   cached >>= (`shouldSatisfy` isJust)
+
+-- | A Valkey over its limit with entries in it evicts them to take the pool:
+-- a put, a block and a move of the tip are taken, the pool has what was
+-- put, and a key whose entry went is answered as before.
+--
+-- This is at the edge of testing Redis and not our code, and is kept
+-- for it: the docs of Valkey say that a command over the limit triggers
+-- eviction, but not what a @MULTI@ or a script does, and the pool is
+-- written by both.
+evictTest :: Bed -> IO ()
+evictTest bed = do
+  let xs = map xpub [50 .. 59]
+      cached = forM xs (cachedNow bed)
+  forM_ xs $ \x -> payKey bed x [0, 2] True >> sameAsChain bed bed.a x
+  cached >>= (`shouldSatisfy` all isJust)
+  c <- coins bed >>= maybe (fail "No coin") return . listToMaybe
+  let tx = spend [c] []
+  used <- usedMemory bed.conn
+  (setLimit bed.conn (C8.pack (show (used - 1))) >> offer bed tx >> mineBlock bed [] >> settle bed)
+    `finally` setLimit bed.conn "128mb"
+  inPool bed tx `shouldReturn` True
+  cached >>= (`shouldSatisfy` any (== Nothing))
+  forM_ xs (sameAsChain bed bed.a)
+
+-- | The memory that Redis uses, in bytes, as @INFO memory@ says.
+usedMemory :: Redis.Connection -> IO Int
+usedMemory conn =
+  Redis.runRedis conn (Redis.sendRequest ["INFO", "memory"]) >>= \case
+    Right text
+      | v : _ <- [v | l <- C8.lines text, Just v <- [C8.stripPrefix "used_memory:" l]],
+        Just (n, _) <- C8.readInt v ->
+          return n
+    other -> fail ("INFO memory: " <> show (other :: Either Redis.Reply ByteString))
 
 -- | A read of an address with more postings in the pool than a fold must
 -- read to be kept throws while Redis is full: it keeps the fold after its

@@ -71,7 +71,9 @@ let
 
     # Valkey's valkey.conf: the pod's, on a socket of the network alone and
     # no port. 700: the store, its one client, runs as the same user.
-    valkeyConf = net: settings.valkeyConfWith {
+    # `maxmemory` is the network's valkey.maxmemory.
+    valkeyConf = net: maxmemory: settings.valkeyConfWith {
+      inherit maxmemory;
       port = 0;
       unixsocket = valkeySocket net;
       unixsocketperm = 700;
@@ -209,7 +211,7 @@ let
           valkey = lib.getExe' cfg.valkeyPackage "valkey-server";
           node = "${n.node.package}/bin/bitcoind";
         };
-        conf.valkey = native.valkeyConf net;
+        conf.valkey = native.valkeyConf net n.valkey.maxmemory;
         env = lib.optional (n.redis != null) "REDIS_URL=${n.redis}"
           ++ lib.optional (n.node.rpc != null) "NODE_RPC=${n.node.rpc}"
           ++ lib.optional (n.node.blocks != null) "NODE_BLOCKS=${n.node.blocks}"
@@ -268,6 +270,21 @@ let
         default = config.redis == null;
         defaultText = "redis == null";
         description = "Run a Valkey of this network on this machine, on a Unix socket.";
+      };
+      valkey.maxmemory = mkOption {
+        type = types.str;
+        default = "2gb";
+        example = "8gb";
+        description = ''
+          The most memory that the data of this network's Valkey may take
+          (its maxmemory), as a number with a unit that Valkey reads. It
+          counts only where this module runs the Valkey. The shared mempool
+          comes first; when it fills, Valkey evicts entries of the xpub
+          cache to make room, and so the cache takes all that the pool
+          leaves. Raise it when the pool needs more, or the cache is to
+          hold more wallets. The machine needs room above it, as the process
+          takes somewhat more than its data.
+        '';
       };
       node = {
         enable = mkOption {

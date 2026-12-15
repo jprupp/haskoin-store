@@ -228,10 +228,11 @@ data MemberConfig = MemberConfig
     -- stores find a block in common sooner when they import several at
     -- once; each view keeps the files that it reads from being deleted.
     depth :: !Int,
-    -- | how many extended public keys the fleet's cache of them may keep
-    -- ("Haskoin.Store.XPub.Layer"), the cheapest to make evicted first:
-    -- 0 keeps none
-    cacheMax :: !Int,
+    -- | whether this store uses the cache of extended public keys
+    -- ("Haskoin.Store.XPub.Layer"). Off, it reads and writes none of its
+    -- keys and makes every layer from the database. The cache is Valkey's
+    -- to bound, by its @maxmemory@; other stores of the fleet may use it.
+    xpubCache :: !Bool,
     -- | StatsD client, to report what the cache of extended public keys
     -- does, as t'CacheMetrics' lists, and, from the keeper's mirror, the
     -- timing of the pool after a block ("Haskoin.Store.Mirror.Run")
@@ -1464,7 +1465,8 @@ data Cached = Cached
 -- addresses, which the balances were made from.
 xpubBalances :: Member -> Pin -> DatabaseReader -> PoolReads -> XPubSpec -> IO Seen
 xpubBalances m pin r pool x = do
-  (entry, written) <- layerGet m.redis m.keys.prefix name pin.tip
+  (entry, written) <-
+    if m.config.xpubCache then layerGet m.redis m.keys.prefix name pin.tip else return (Nothing, [])
   case entry >>= layerIn of
     Just l -> do
       tally m (.hits) 1
@@ -1494,7 +1496,10 @@ xpubBalances m pin r pool x = do
           scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg
       case layerOf pin.tip r.initGap r.maxGap chain of
         Just l -> do
-          has <- layerPut m.redis m.keys.prefix m.config.cacheMax name block.height l
+          has <-
+            if m.config.xpubCache
+              then layerPut m.redis m.keys.prefix name block.height l
+              else return False
           over written (Just mbase) l <&> \s -> if has then s else s {cached = Nothing}
         Nothing -> do
           Derived ext chg <- derivedAddrs r x
@@ -1552,7 +1557,7 @@ xpubKnown m pin r x c = do
     Just h | headsFit c.layer h -> return h
     _ -> do
       h <- made
-      void (headsPut m.redis m.keys.prefix name pin.tip (encodeHeads h))
+      when m.config.xpubCache . void $ headsPut m.redis m.keys.prefix name pin.tip (encodeHeads h)
       return h
   return (knownOf c.layer heads c.summaries)
   where

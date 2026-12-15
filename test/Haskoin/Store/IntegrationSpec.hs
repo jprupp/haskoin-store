@@ -568,7 +568,7 @@ baseConfig net logger dir redisURL =
       net = net,
       redis = Just redisURL,
       gap = gap,
-      redisMaxXPubs = 10000,
+      xpubCache = True,
       follow = Nothing,
       -- the clocks of a store whose node holds a handful of transactions:
       -- a lease of five seconds (the member renews it every two). A store

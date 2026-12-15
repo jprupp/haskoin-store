@@ -85,7 +85,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.Char (chr, digitToInt, isHexDigit)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Database.Redis qualified as R
@@ -99,6 +99,7 @@ import System.IO.Error
   )
 import System.Posix.Signals (Handler (Catch), installHandler, sigTERM)
 import System.Timeout (timeout)
+import Text.Read (readMaybe)
 
 -- | A reason why the store cannot start, in words for the operator. The
 -- program prints the text alone and exits with status 1 ('displayException'
@@ -217,8 +218,8 @@ redisAnswerWait = 6000000
 -- the URL is not one of Redis, nothing listens there, the name of the host
 -- is unknown, Redis wants a password or another one, or it does not accept
 -- the connection within five seconds or answer within six
--- (@redisAnswerWait@), or it may evict the store's keys
--- ('evictionProblem').
+-- (@redisAnswerWait@), or it would not evict the xpub cache, or may evict
+-- other keys of the store's ('evictionProblem').
 --
 -- The check of the answer is the point: @checkedConnect@ of hedis only
 -- makes sure that a reply came, and a Redis that wants a password replies
@@ -238,7 +239,8 @@ connectRedis url = do
     Nothing ->
       failWith ["Redis at", shown, "did not answer within six seconds.", redisHint]
     Just (Right R.Pong) -> do
-      -- a server that may evict the pool's keys is refused before use
+      -- a server that does not evict the cache only, or may evict the pool's keys,
+      -- is refused before use
       memory <- try (timeout redisAnswerWait (R.runRedis conn (R.sendRequest ["INFO", "memory"])))
       case memory of
         Right (Just (Right text)) ->
@@ -249,7 +251,7 @@ connectRedis url = do
               shown,
               "refused INFO memory:",
               replyText reply <> ".",
-              "The store reads it to make sure that the server never evicts a key of the store's:",
+              "The store reads it to make sure that the server evicts only the xpub cache:",
               "let the store's user run INFO (the ACL category @dangerous holds it)."
             ]
         Right Nothing -> failWith ["Redis at", shown, "did not answer INFO memory within six seconds.", redisHint]
@@ -309,41 +311,77 @@ connectRedis url = do
         msg = replyText reply
 
 -- | Why the store cannot use a Redis whose @INFO memory@ says this, if
--- it cannot: a server that may evict a key that has no expiry. The
--- store's keys have none, and the shared mempool and the cache of xpubs
--- would lose keys in silence, which the store sees only when the whole
--- pool is gone ("Haskoin.Store.Fleet.Member"). Such are the policies
--- @allkeys-lru@, @allkeys-lfu@ and @allkeys-random@ (and any other
--- @allkeys-@ of a later release). They are refused whatever @maxmemory@
--- is now, also @0@, no bound: a bound set later, by @CONFIG SET@, would
--- start the evictions while the store runs, and nothing tells it. The
--- @volatile-@ policies evict only keys with an expiry, and with none
--- they refuse writes as @noeviction@ does: the store sees the error.
--- A text without the policy is refused too: nothing then says what the
--- server does.
+-- it cannot. The store sets an expiry on every entry of the xpub cache and
+-- on no other key, and leaves it to Redis to evict entries when it needs
+-- the memory. That works only with a @volatile-@ policy, which evicts keys
+-- that have an expiry and no other, and with a @maxmemory@ above 0, the
+-- bound at which it starts:
+--
+-- * an @allkeys-@ policy may evict any key, the shared mempool's among
+--   them, with nothing to say so;
+-- * @noeviction@, or @maxmemory@ 0 or not said, would never evict an
+--   entry: the cache would grow until the pool's writes fail and every
+--   store of the fleet stops;
+-- * a policy that is none of these, or not said, leaves it unknown what
+--   the server does.
+--
+-- The check is of the server, not of this store, whether or not it uses
+-- the cache: another store of the fleet may. It reads @INFO memory@ only,
+-- which managed services answer when they refuse @CONFIG@. A change made
+-- while the store runs, by @CONFIG SET@, is not seen.
 evictionProblem :: C.ByteString -> Either Text ()
-evictionProblem info = case policies of
-  [] ->
-    Left
-      "does not say its maxmemory-policy in INFO memory, \
-      \so nothing says that it never evicts a key of the store's."
-  policy : _
+evictionProblem info = case (policies, limit) of
+  ([], _) ->
+    Left . T.unwords $
+      [ "does not say its maxmemory-policy in INFO memory, so nothing says that it evicts the xpub cache",
+        "and never the shared mempool.",
+        howTo
+      ]
+  (policy : _, _)
     | "allkeys-" `T.isPrefixOf` policy ->
         Left . T.unwords $
           [ "has the maxmemory-policy",
             policy <> ",",
-            "which lets it evict any key when it is full, the keys of the shared mempool and of the xpub cache",
-            "among them, with nothing to say so. Set the policy to noeviction (maxmemory-policy noeviction",
-            "in its configuration, or CONFIG SET maxmemory-policy noeviction), or a volatile- policy,",
-            "or give the store another Redis with --redis-url."
+            "which lets it evict any key when it is full, the keys of the shared mempool among them,",
+            "with nothing to say so.",
+            howTo
           ]
-    | otherwise -> Right ()
+    | policy == "noeviction" ->
+        Left . T.unwords $
+          [ "has the maxmemory-policy noeviction, so it would never evict an entry of the xpub cache:",
+            "the cache would grow until the writes of the shared mempool fail and every store stops.",
+            howTo
+          ]
+    | not ("volatile-" `T.isPrefixOf` policy) ->
+        Left . T.unwords $
+          ["has the maxmemory-policy", policy <> ",", "which the store does not know.", howTo]
+  (policy : _, limit)
+    | maybe True (<= 0) limit ->
+        Left . T.unwords $
+          [ "has the maxmemory-policy",
+            policy <> ",",
+            "but no maxmemory (0, or not said, or not a number), so it would never evict an entry of the xpub",
+            "cache: the cache would grow until the writes of the shared mempool fail and every store stops.",
+            howTo
+          ]
+  _ -> Right ()
   where
-    policies =
+    policies = values "maxmemory_policy:"
+    limit = listToMaybe (values "maxmemory:") >>= \v -> readMaybe (T.unpack v) :: Maybe Integer
+    -- the first line that has the name exactly: not maxmemory_human: nor
+    -- maxmemory_policy:
+    values name =
       [ T.strip (T.pack (C.unpack v))
       | l <- C.lines info,
-        Just v <- [C.stripPrefix "maxmemory_policy:" l]
+        Just v <- [C.stripPrefix name (C.filter (/= '\r') l)]
       ]
+    howTo =
+      T.unwords
+        [ "Set the two lines maxmemory <size> (for example 2gb) and maxmemory-policy volatile-lru in its",
+          "configuration (valkey.conf), or run CONFIG SET maxmemory <size> and",
+          "CONFIG SET maxmemory-policy volatile-lru, or set the matching parameters of a managed service.",
+          "Or give the store another Redis with --redis-url."
+        ]
 
 -- | The text of a reply of Redis, for a message.
 replyText :: R.Reply -> Text
