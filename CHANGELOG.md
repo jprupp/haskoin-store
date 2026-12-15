@@ -69,10 +69,8 @@ Three words used below:
    variable is ignored: look for them. A variable whose value does not parse
    now stops the store, naming it.
 9. **Tell whoever reads `/health`**: its format is new (below).
-10. **The Dockerfile is gone.** Install with the one line of the README, or
-    another way of [docs/installing.md](docs/installing.md): the pod package
-    (APT and DNF), the NixOS module, Nix's services on another Linux, the
-    pod from a checkout, or on the host by hand. Use this release's `hsq`.
+10. **The Dockerfile is gone.** Install with a Podman pod from the Quadlet files, the NixOS module, or Stack or
+    Cabal ([docs/installing.md](docs/installing.md)). Use this release's `hsq`.
 
 ### Options
 
@@ -170,14 +168,12 @@ names (README, "Using it from Haskell").
 
 ### Added
 
-- **Ways to install** ([docs/installing.md](docs/installing.md)): one line,
-  `curl -fsSL https://packages.haskoin.com/install.sh | bash` (signed by
-  `install.sh.asc`), which picks the best way for the machine; pod packages
-  for Debian, Ubuntu and Fedora (`haskoin-store-pod-NETWORK`); a Podman pod
-  of the node, Valkey and the store run by systemd, for one user or the
-  machine (`containers/pod/install`), with published images; NixOS modules
-  for services or the pod, and `nix/services` on any Linux with Nix; a
-  static build. A pod can follow a Redis or a node of your own.
+- **Ways to install** ([docs/installing.md](docs/installing.md)): a Podman pod of the node, Valkey and the store
+  from Quadlet files, one per network in the release's `haskoin-store-quadlet-NET.tar.gz`, on one published image,
+  `ghcr.io/jprupp/haskoin-store:3`, kept up to date by `podman auto-update` with a rollback; the NixOS module; Stack
+  or Cabal. A pod can follow a Valkey or a node of your own ([docs/fleet.md](docs/fleet.md)).
+- **systemd's ready notice**: under systemd with `Type=notify` (the pod's store), the store says it is ready once it
+  has accepted its database, before any migration, so that a slow migration is never taken for a failed start.
 - **A fleet guide**: [docs/fleet.md](docs/fleet.md) installs several stores
   behind nginx, with their own nodes or sharing one over NFS.
 - **Bitcoin Cash chipnet** (`--net bchchip`).
@@ -199,6 +195,13 @@ names (README, "Using it from Haskell").
 
 ### Changed
 
+- **NixOS module (breaking): a network runs only when enabled.** Write
+  `services.haskoin-store.networks.btc.enable = true;`; a network that is
+  only listed, as `networks.btc = { };`, starts nothing. `openFirewall`
+  (off by default) now opens both the peer port of the node and the HTTP
+  port of the store, for btc, bch, btctest4 and bchtest4; never the node's
+  RPC, never regtest. The flake's `nixosModules` are `default` and
+  `haskoin-store` only. The build uses nixpkgs' `fast-logger` (bound widened to 3.2.7).
 - **The fleet tip is the keeper's newest block**, where it was the newest
   block that every store had; a store that has not imported it yet waits
   for the import instead of answering 503.
@@ -217,22 +220,22 @@ names (README, "Using it from Haskell").
 - **SIGTERM stops the store cleanly**, as SIGINT does.
 - **The OpenAPI file says the store's own version** (it said 2.0.0), and the CORS headers come from
   warpy-server's `Warpy.Cors`, with the same answers as before.
+- **The store's tests run in its Nix check phase**; the store exits with status 78 when it refuses its database.
 - **Dependencies:** haskoin-core 4.0, secp256k1-haskell 3.1.2, warpy and
   warpy-server; no longer haskoin-store-data, haskoin-node, `mtl`,
   `transformers` or `monad-control`.
 
 ### Removed
 
+- **Distribution packages, the APT/DNF repository, the install script, immutable-system examples, the pod helper,
+  the Nix services for non-NixOS Linux, static builds and the fleet examples.** The supported ways are a Podman pod
+  from Quadlet files, the NixOS module, and Stack or Cabal.
 - **The peer-to-peer mode**: peers, discovery and the store's own mempool.
 - **A Unix socket for the node's RPC** (`--node-rpc-socket`): the RPC is TCP
   only; Unix sockets stay for Redis, ZeroMQ and the store's own listener.
 - **The xpub indexer**: its queue, workers, locks and per-xpub history in
   Redis, the module `Haskoin.Store.Alarm`, and its metrics
   (`fleet.indexer.*`, the cache's build and eviction metrics).
-- **Support for the pod of a 3.0.0 pre-release** (the rootless Podman of
-  the user `haskoin-store`): the installer no longer refuses a machine that
-  has it, and the uninstaller no longer removes it. Remove it with the
-  pre-release's uninstaller.
 - **The conversion of older databases.**
 - **The Dockerfile** and the hand-written `swagger.yaml`.
 - **`--accurate-ntx` and `--accurate-filtered-ntx`** (Options, above).

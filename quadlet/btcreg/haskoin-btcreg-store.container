@@ -1,0 +1,34 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's pod, docs/pod.md.
+
+[Unit]
+Description=haskoin-store on Bitcoin regtest: the store
+# wanted, not required: a fleet may give the store an outside Valkey,
+# or another machine's node (docs/fleet.md); the store waits for both
+Wants=haskoin-btcreg-node.service haskoin-btcreg-valkey.service
+After=haskoin-btcreg-node.service haskoin-btcreg-valkey.service
+
+[Container]
+ContainerName=haskoin-btcreg-store
+Image=ghcr.io/jprupp/haskoin-store:3
+AutoUpdate=registry
+Pod=haskoin-btcreg.pod
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+# the node's files and its cookie, read only
+Volume=haskoin-btcreg-node.volume:/home/haskoin/.bitcoin:ro
+Volume=haskoin-btcreg-store.volume:/home/haskoin/.haskoin-store
+Volume=haskoin-btcreg-sockets.volume:/sockets
+Environment=REDIS_URL=unix:/sockets/valkey.sock
+Exec=haskoin-store --net btcreg
+# ready once it has accepted its database, before any migration
+Notify=true
+
+[Service]
+Restart=always
+RestartSec=5s
+# 78: it refused its database, which only its operator can settle
+RestartPreventExitStatus=78
+# the first start may pull the image
+TimeoutStartSec=900

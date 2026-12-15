@@ -8,8 +8,7 @@ of Ubuntu 26.04. Two ways:
 2. **[Several stores sharing one node](#2-several-stores-sharing-one-node)** and its block files, over NFS: the
    chain is downloaded, checked and kept once.
 
-The toy of [examples/fleet-pod](../examples/fleet-pod/README.md) shows the same on one machine, in one pod. The
-design of a fleet is in [one-fleet.md](one-fleet.md).
+The design of a fleet is in [one-fleet.md](one-fleet.md).
 
 ## In short
 
@@ -19,7 +18,8 @@ design of a fleet is in [one-fleet.md](one-fleet.md).
   address of the node that it reaches, and the node's `blocks` folder mounted read only over NFS (`NODE_BLOCKS`).
 - RPC, ZeroMQ, Valkey and NFS are not encrypted here: they go over a private network or a tunnel, open only to the
   machines that need them.
-- `scripts/release-tests fleet-vm` runs case 2 in two virtual machines ([How it is checked](#how-it-is-checked)).
+- Each machine of a store runs the network's Podman pod ([pod.md](pod.md)) with its Valkey left out, and in
+  case 2 its node too.
 
 ## Words used here
 
@@ -74,36 +74,37 @@ internet.
 
 ## The stores
 
-Each machine of a store gets the store from Nix, `haskoin-store-static`, one file with no libraries to match
-([nix.md, "The static build"](nix.md#the-static-build)), linked as `/usr/bin/haskoin-store`, and the files of
-[examples/fleet-units](../examples/fleet-units): the unit `haskoin-store@NET`, run by the user `bitcoin`, which
-reads the store's settings in `/etc/haskoin-store/NET/store.env`; its data is in `/var/lib/haskoin/NET/`. The two
-other files, `sysusers.d` and `tmpfiles.d`, make the user and the folders:
+Each machine of a store runs the Podman pod of the network, installed as [installing.md](installing.md#podman)
+says, here for the whole machine (`sudo`) and the network `btc`. A fleet's stores share one Valkey that is not
+the pod's own, so before `podman quadlet install`, delete the pod's Valkey from the unpacked folder:
 
 ```sh
-sudo install -D -m 0644 examples/fleet-units/haskoin-store.sysusers /usr/lib/sysusers.d/haskoin-store.conf
-sudo install -D -m 0644 examples/fleet-units/haskoin-store.tmpfiles /usr/lib/tmpfiles.d/haskoin-store.conf
-sudo install -D -m 0644 'examples/fleet-units/haskoin-store@.service' /usr/lib/systemd/system/haskoin-store@.service
-sudo systemd-sysusers haskoin-store.conf
-sudo systemd-tmpfiles --create haskoin-store.conf
+curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoin-store-quadlet-btc.tar.gz | tar -xz
+rm haskoin-store-quadlet-btc/haskoin-btc-valkey.container
 ```
 
-The node's machine needs Bitcoin Core, which you procure yourself: we build no package of it. Ubuntu 26.04 has none
-of its own, so take the project's release from bitcoincore.org, checked against its SHA-256 and signatures as
-[installing.md](installing.md) does ("5. The node", on the host), with `bitcoind` and `bitcoin-cli` in `/usr/bin`.
-The node is yours; the same folder of examples has a unit for it, `bitcoin.service`, and the folder of its data,
-`/var/lib/bitcoin` (the user `bitcoin` is the store's), and the guide puts the settings in
-`/etc/bitcoin/bitcoin.conf` below:
+The store is given the Valkey's URL, with its password, in a Podman secret, which no unit file shows, and a
+drop-in that hands the secret to the store as `REDIS_URL`:
 
 ```sh
-sudo install -D -m 0644 examples/fleet-units/bitcoin.tmpfiles /usr/lib/tmpfiles.d/bitcoin.conf
-sudo install -D -m 0644 examples/fleet-units/bitcoin.service /usr/lib/systemd/system/bitcoin.service
-sudo systemd-tmpfiles --create bitcoin.conf
-sudo install -d /etc/bitcoin
+printf 'redis://:%s@192.0.2.10:6379' "$(sudo cat /etc/haskoin-store/valkey.secret)" \
+  | sudo podman secret create haskoin-btc-redis -
+sudo mkdir -p /etc/containers/systemd/haskoin-btc-store.container.d
+printf '[Container]\nSecret=haskoin-btc-redis,type=env,target=REDIS_URL\n' \
+  | sudo tee /etc/containers/systemd/haskoin-btc-store.container.d/redis.conf > /dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart haskoin-btc-pod
 ```
 
-A machine of a store alone runs no node. Below, the network is Bitcoin, `btc`. For a test
-network, put the option of the network first in the node's configuration (installing.md, "On the host", step 5).
+The secret's value wins over the unit's own `REDIS_URL`. A Valkey on the store's own machine is reached at
+`host.containers.internal`, the machine's address as the pod sees it, not at `127.0.0.1`, which is the pod's own:
+Valkey must then listen on the machine's address too, with its password, as below. Settings of the store that
+case 2 adds, `NODE_RPC` and `NODE_BLOCKS`, go the same way.
+
+The node's machine of case 2 needs Bitcoin Core, which you procure yourself, and the node's settings are those
+below. Download the project's release from bitcoincore.org and check it against its SHA-256 and signatures.
+Below, the network is Bitcoin, `btc`. For a test network, put the option of the network first in the node's
+configuration.
 
 ## 1. Each store with its own node
 
@@ -114,9 +115,9 @@ shared:
 too, with a password, never evicts the store's keys and keeps nothing on disk ([Configuration, "Redis: the
 fleet"](configuration.md#redis-the-fleet) says why, and how much memory to give it):
 
-<!-- fleet-vm: node -->
 ```sh
 sudo apt-get install -y valkey-server
+sudo mkdir -p /etc/haskoin-store
 openssl rand -hex 32 | sudo tee /etc/haskoin-store/valkey.secret > /dev/null
 sudo chmod 600 /etc/haskoin-store/valkey.secret
 sudo tee -a /etc/valkey/valkey.conf > /dev/null <<EOF
@@ -132,22 +133,15 @@ sudo systemctl restart valkey-server
 The password is in `/etc/haskoin-store/valkey.secret`, readable by root alone. Copy that file to the same place on
 each machine of a store (with `scp`, through a root shell).
 
-**On each machine of a store**, the store is given that Valkey:
-
-<!-- fleet-vm: both -->
-```sh
-printf 'REDIS_URL=redis://:%s@192.0.2.10:6379\n' "$(sudo cat /etc/haskoin-store/valkey.secret)" \
-  | sudo tee -a /etc/haskoin-store/btc/store.env > /dev/null
-sudo chmod 600 /etc/haskoin-store/btc/store.env
-```
-
-On the machine of the Valkey, a store of its own reaches it at `redis://:PASSWORD@127.0.0.1:6379` the same way.
+**On each machine of a store**, the pod without its Valkey, and the secret and drop-in of
+[The stores](#the-stores). On the machine of the Valkey, a store of its own uses
+`redis://:PASSWORD@host.containers.internal:6379` the same way.
 Then the balancer ([below](#the-balancer)), and the fleet is done.
 
 ## 2. Several stores sharing one node
 
 One machine runs the node; the stores of the others read its block files over NFS and talk to it over the network.
-A store may run on the node's machine too, as the README installs it: it finds the node by itself.
+A store on the node's machine is set up as those of the others, the export naming its own address too.
 
 NFS 4.2 (`nfs-kernel-server`, `nfs-common`, in Ubuntu's archive) needs one TCP port, 2049. Its read-only export and
 its mapping of every client to one user (`all_squash`) let the stores read the node's files and write nothing.
@@ -158,7 +152,6 @@ its mapping of every client to one user (`all_squash`) let the stores read the n
 stores' user of the RPC call the store's methods alone, and keeps the cookie for the store and `bitcoin-cli` of its
 own machine:
 
-<!-- fleet-vm: node -->
 ```sh
 pw=$(openssl rand -hex 32)
 salt=$(openssl rand -hex 16)
@@ -200,7 +193,7 @@ rpcwhitelistdefault=0
 zmqpubhashblock=tcp://192.0.2.10:28332
 zmqpubsequence=tcp://192.0.2.10:28332
 EOF
-sudo systemctl restart bitcoin.service
+sudo systemctl restart bitcoin.service   # the unit of your own node
 ```
 
 - **ZeroMQ on the private address, not on `0.0.0.0`.** The store connects to the address that the node names, and
@@ -217,7 +210,6 @@ sudo systemctl restart bitcoin.service
 to the user of the node, `bitcoin`, which alone may read the files (Bitcoin Core makes them readable by their owner
 only). Version 4.2 alone, which needs no other port:
 
-<!-- fleet-vm: node -->
 ```sh
 sudo apt-get install -y nfs-kernel-server
 sudo nfsconf --set nfsd vers3 n
@@ -241,7 +233,6 @@ folder, block index included, and none may write. Keep the store's machine to th
 
 The store's machine runs no node. It mounts the node's `blocks` folder, read only:
 
-<!-- fleet-vm: store -->
 ```sh
 sudo apt-get install -y nfs-common
 sudo mkdir -p /srv/haskoin/btc-blocks
@@ -252,19 +243,25 @@ sudo mount /srv/haskoin/btc-blocks
 ls /srv/haskoin/btc-blocks
 ```
 
-The store is told where the node and its files are, with the password copied from the node's machine. The unit
-waits for the mount, so that the store never starts on an empty folder:
+The pod of a store's machine has no node: delete `haskoin-btc-node.container` too, before the install. The store
+is told where the node and its files are: the RPC, with the password copied from the node's machine, in a second
+secret, and the blocks folder in a drop-in that mounts it and makes the store wait for the mount, so that it never
+starts on an empty folder:
 
-<!-- fleet-vm: store -->
 ```sh
-printf 'NODE_RPC=http://haskoin-store:%s@192.0.2.10:8332/\nNODE_BLOCKS=/srv/haskoin/btc-blocks\n' \
-  "$(sudo cat /etc/haskoin-store/node-rpc.secret)" | sudo tee -a /etc/haskoin-store/btc/store.env > /dev/null
-sudo chmod 600 /etc/haskoin-store/btc/store.env
-sudo mkdir -p /etc/systemd/system/haskoin-store@btc.service.d
-printf '[Unit]\nRequiresMountsFor=/srv/haskoin/btc-blocks\n' \
-  | sudo tee /etc/systemd/system/haskoin-store@btc.service.d/node-files.conf > /dev/null
+printf 'http://haskoin-store:%s@192.0.2.10:8332/' "$(sudo cat /etc/haskoin-store/node-rpc.secret)" \
+  | sudo podman secret create haskoin-btc-node-rpc -
+sudo tee /etc/containers/systemd/haskoin-btc-store.container.d/node.conf > /dev/null <<'END'
+[Unit]
+RequiresMountsFor=/srv/haskoin/btc-blocks
+
+[Container]
+Secret=haskoin-btc-node-rpc,type=env,target=NODE_RPC
+Environment=NODE_BLOCKS=/srv/haskoin/btc-blocks
+Volume=/srv/haskoin/btc-blocks:/srv/haskoin/btc-blocks:ro
+END
 sudo systemctl daemon-reload
-sudo systemctl enable --now haskoin-store@btc
+sudo systemctl restart haskoin-btc-pod
 ```
 
 The store reads the node's files where they are: it never writes there, and keeps no copy. Its database records the
@@ -282,11 +279,9 @@ waits for a lost NFS server to come back instead of failing.
 ## The balancer
 
 nginx from Ubuntu's archive, on a machine of its own, sends each request to one of the stores. It is set up as in
-the toy, whose README says why each line is there ([examples/fleet-pod, "The
-choices"](../examples/fleet-pod/README.md#the-choices)): round robin, a store that refuses or fails passed over,
+this: round robin, a store that refuses or fails passed over,
 the stream of events and the WebSocket passed through and kept open:
 
-<!-- fleet-vm: node -->
 ```sh
 sudo apt-get install -y nginx
 sudo tee /etc/nginx/conf.d/haskoin-store.conf > /dev/null <<'EOF'
@@ -327,20 +322,15 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-Each store listens on every address of its machine, at port 3000 (`HOST`, `PORT` in `store.env`): its firewall lets
+Each store listens on every address of its machine, at port 3000 (`HOST`, `PORT`): its firewall lets
 the balancer alone reach it. On the internet, nginx serves HTTPS (`listen 443 ssl`, with a certificate, for example
 from Let's Encrypt with Ubuntu's `certbot`), and limits each client (`limit_req`, `limit_conn`): the store does not
 tell clients apart ([Monitoring, "Overload"](monitoring.md#overload)). Open-source nginx does not ask `/health` on
 a timer; it learns from the answers, which is enough because a store answers 503 where it must not answer for the
-fleet (the toy's README, "A store that is unhealthy or stopped"). A balancer that checks `/health` (HAProxy, a
+fleet. A balancer that checks `/health` (HAProxy, a
 cloud's) sends nothing to a store before it is ready.
 
 ## How it is checked
 
-`scripts/release-tests fleet-vm` ([testing.md](testing.md#fleet-vm-one-node-shared-by-two-machines)) types every
-block of this guide marked for it (the HTML comments `fleet-vm: node`, `store`, `both`) in two fresh virtual
-machines of Ubuntu 26.04, on regtest: `node` (192.0.2.10) runs Bitcoin Core, Valkey, the NFS server, nginx and a
-store; `store` (192.0.2.21) runs a store alone. It checks that both stores are healthy at the node's height with
-one keeper between them, that nginx serves every request with either store stopped, and that both take new blocks,
-through a new block file and after a restart of the node. Case 1 is the README's install on each machine with the
-Valkey block above; it is not run as such.
+`scripts/release-tests pod-valkey-vm` ([testing.md](testing.md)) runs two stores of one network on one Valkey,
+set up as [The stores](#the-stores) says. Case 2 as a whole, and the balancer, are not run.

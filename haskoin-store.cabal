@@ -58,18 +58,6 @@ extra-source-files:
     src/Haskoin/Store/Fleet/lua/pool.lua
     src/Haskoin/Store/Fleet/lua/read.lua
     src/Haskoin/Store/Fleet/lua/spent.lua
-    containers/README.md
-    containers/pod/install
-    containers/pod/uninstall
-    containers/pod/common.sh
-    containers/pod/networks
-    containers/pod/units/haskoin-store.network
-    containers/pod/units/NAME-node.container
-    containers/pod/units/NAME-node.volume
-    containers/pod/units/NAME-store.container
-    containers/pod/units/NAME-store.volume
-    containers/pod/units/NAME-valkey.container
-    containers/pod/units/NAME.pod
     src/Haskoin/Store/XPub/lua/layer.lua
 extra-doc-files:
     README.md
@@ -159,6 +147,7 @@ library
       Haskoin.Store.NodeFiles.Compress
       Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodeHealth
+      Haskoin.Store.Notify
       Haskoin.Store.Prepare
       Haskoin.Store.RedisChoice
       Haskoin.Store.Resolve
@@ -258,7 +247,7 @@ library
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -335,7 +324,7 @@ library integration
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -401,7 +390,7 @@ executable haskoin-node-files
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -463,7 +452,7 @@ executable haskoin-store
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -632,7 +621,7 @@ test-suite spec
       OverloadedStrings
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N4 -T -M4g -qg"
   build-depends:
-      QuickCheck >=2.17.1.0 && <2.18
+      QuickCheck >=2.16 && <2.18
     , aeson >=2.2.5.1 && <2.3
     , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
@@ -645,7 +634,7 @@ test-suite spec
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -653,7 +642,7 @@ test-suite spec
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
     , hedis >=0.16.4 && <0.17
-    , hspec >=2.11.18 && <2.12
+    , hspec >=2.11.17 && <2.12
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , integration
@@ -729,7 +718,7 @@ benchmark haskoin-store-bench
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6

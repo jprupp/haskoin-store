@@ -13,7 +13,6 @@
       "original": {
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "69feb02f3d0773da368f8626853a7cf45df2680c",
         "type": "github"
       }
     },
@@ -56,7 +55,6 @@
       "original": {
         "owner": "jprupp",
         "repo": "secp256k1-haskell",
-        "rev": "86f03dbf5494f6be22ba083a9ee38788076dace3",
         "type": "github"
       }
     },
@@ -73,7 +71,6 @@
       "original": {
         "owner": "jprupp",
         "repo": "testbed",
-        "rev": "972bdf57ac959c61ed60fdf07fcb6f3e12a8846f",
         "type": "github"
       }
     },
@@ -90,7 +87,6 @@
       "original": {
         "owner": "jprupp",
         "repo": "warpy",
-        "rev": "ecf9999aa5687b0750b343c04104128814e901d2",
         "type": "github"
       }
     },
@@ -107,7 +103,6 @@
       "original": {
         "owner": "jprupp",
         "repo": "warpy-server",
-        "rev": "ee69c8fe046daecc19893d2b0f2980248484face",
         "type": "github"
       }
     }

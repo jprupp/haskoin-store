@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes the binary cache of a release: the folder of files that
-# https://packages.haskoin.com/nix serves (containers/pod/nix-cache), from
+# https://packages.haskoin.com/nix serves (nix/nix-cache), from
 # which containers/pod/install downloads the packages of the pods' images
 # rather than compiling them. The maintainer runs it at a release, from the
 # checkout of the release's tag, then uploads the folder, a separate step:
@@ -11,7 +11,7 @@
 #   --key FILE   the secret key that signs the cache, made by nix key
 #                generate-secret; its path alone is given to Nix, in the
 #                builder, which reads it there. Its public half must be the
-#                key of containers/pod/nix-cache for the installer to trust
+#                key of nix/nix-cache for the installer to trust
 #                the files; the script says so if it is not.
 #   --out DIR    the folder of the cache: new, empty, or a cache that this
 #                script wrote before, to which it adds the paths that it
@@ -22,7 +22,7 @@
 #                writes: the paths that it already serves are not written
 #                again, so that a .narinfo, once served, never changes
 #                (the server lets clients keep one for a day). By default
-#                the url of containers/pod/nix-cache; none for a cache of
+#                the url of nix/nix-cache; none for a cache of
 #                one's own that nothing serves yet. A cache that does not
 #                answer stops the script.
 #   --nix-option NAME VALUE
@@ -157,7 +157,7 @@ in_builder() {
   echo "The cache: $count paths, $(du -sh /out | cut -f 1) ($(du -sb /out | cut -f 1) bytes)"
   echo "Signed with the key $pub"
   if [ "$pub" != "$PINNED_KEY" ]; then
-    echo "which is not the key of containers/pod/nix-cache, $PINNED_KEY:"
+    echo "which is not the key of nix/nix-cache, $PINNED_KEY:"
     echo "the installer trusts these files only if it is given this key (--nix-option)."
   fi
 }

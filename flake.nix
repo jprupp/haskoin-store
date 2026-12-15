@@ -1,7 +1,7 @@
 {
   description = "haskoin-store, its nodes and Valkey, built with Nix";
 
-  # The binary cache of haskoin-store (containers/pod/nix-cache), offered to
+  # The binary cache of haskoin-store (nix/nix-cache), offered to
   # whoever builds from this flake: the Haskell libraries that the flake
   # compiles, those of its tests included, come from it rather than being
   # compiled. Nix takes these settings only from a user that the machine
@@ -14,31 +14,33 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # The owner's libraries at the commits that stack.yaml pins: haskoin-core,
-    # warpy, warpy-server, testbed and secp256k1-haskell.
+    # The owner's libraries, at the commits that stack.yaml pins (flake.lock
+    # holds them; scripts/check-nix-pins checks that it does): haskoin-core,
+    # warpy, warpy-server, testbed and secp256k1-haskell. To move one:
+    # `nix flake update NAME`, after the commit of stack.yaml.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/69feb02f3d0773da368f8626853a7cf45df2680c";
+      url = "github:jprupp/haskoin-core";
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/ecf9999aa5687b0750b343c04104128814e901d2";
+      url = "github:jprupp/warpy";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/ee69c8fe046daecc19893d2b0f2980248484face";
+      url = "github:jprupp/warpy-server";
       flake = false;
     };
-    # testbed after 0.2.0 (Docker support) is not on Hackage yet: this
+    # testbed after 0.2.0 (Docker support) is not on Hackage yet: its
     # commit stands in for it
     testbed = {
-      url = "github:jprupp/testbed/972bdf57ac959c61ed60fdf07fcb6f3e12a8846f";
+      url = "github:jprupp/testbed";
       flake = false;
     };
     # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must
     # replace this input by `hackage "secp256k1-haskell" "3.1.2"` below
     secp256k1-haskell = {
-      url = "github:jprupp/secp256k1-haskell/86f03dbf5494f6be22ba083a9ee38788076dace3";
+      url = "github:jprupp/secp256k1-haskell";
       flake = false;
     };
   };
@@ -56,10 +58,25 @@
       perSystem = lib.genAttrs systems (system: let
       pkgs = nixpkgs.legacyPackages.${system};
       hl = pkgs.haskell.lib.compose;
-      # The versions that stack.yaml names and nixpkgs lacks or has older.
-      # From Hackage by the hash of the release archive: the copy of
-      # Hackage's index in nixpkgs 26.11 (all-cabal-hashes) is older than
-      # some of them, so callHackage cannot find them.
+      # What nix run, lib.getExe and the tools of nixpkgs read of a package:
+      # the licence, and where it is offered. Added to meta, which the hash
+      # of the derivation does not hold: nothing is built again.
+      withMeta = extra: drv:
+        let
+          meta = {
+            license = lib.licenses.mit;
+            platforms = systems;
+          } // extra;
+        in
+        if drv ? overrideAttrs then
+          drv.overrideAttrs (old: { meta = (old.meta or { }) // meta; })
+        else
+          drv // { meta = (drv.meta or { }) // meta; };
+      # Built against nixpkgs' own Haskell set. Overrides only where
+      # nixpkgs lacks the package or has a version the store cannot use,
+      # each with its reason. The versions come from Hackage by the hash
+      # of the release archive: the copy of Hackage's index in nixpkgs
+      # 26.11 (all-cabal-hashes) is older than some of them.
       overlay = final: prev:
         let
           hackage = pkg: ver: sha256: final.callHackageDirect { inherit pkg ver sha256; } { };
@@ -72,46 +89,138 @@
           # marks broken: name the C library.
           c = { secp256k1 = pkgs.secp256k1; };
         in {
-        # Tests off: haskoin-core runs its own in its CI
+        # tests off: haskoin-core runs its own in its CI
         haskoin-core = hl.dontCheck (final.callCabal2nix "haskoin-core" haskoin-core { });
+        # not in nixpkgs; from git until released
         warpy = final.callCabal2nix "warpy" warpy { };
         warpy-server = final.callCabal2nix "warpy-server" warpy-server { };
+        # nixpkgs has 1.5.0; needs >= 3.1.2; from git until released
+        secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
+        # our libraries, newer than nixpkgs' (statsd-rupp 0.5.0.1,
+        # rocksdb-haskell-jprupp 2.3.0, rocksdb-query 0.6.0, nqe 0.6.6)
         statsd-rupp = hackage "statsd-rupp" "0.6.0"
           "sha256-2h5rpryiLeTrwBxwUKBFjhim+mvRseJTlDmfzxI+vXM=";
-        secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
         rocksdb-haskell-jprupp = hackage "rocksdb-haskell-jprupp" "2.8.1"
           "sha256-nJSUTBRnpUCUoESBUfMzT3HJrWQdaaMGawin3PdrzZI=";
         rocksdb-query = hackage "rocksdb-query" "0.7.0"
           "sha256-rpj6kg9BMrkBGeOdkTD75ziaW2QU+XVaoWrCF2xTn5M=";
         nqe = hackage "nqe" "0.7.0"
           "sha256-JiVBMRnRuRZhgzSuWm01O2dq+se01SpMZJf4mNMvl+k=";
-        # its own tests run in its own flake
+        # not on Hackage yet (the test suite only); its own tests run in
+        # its own flake, and some need Podman, which the sandbox lacks
         testbed = hl.dontCheck (final.callCabal2nix "testbed" testbed { });
+        # time-manager 0.4 and later, which package.yaml requires: nixpkgs
+        # has 0.3.2, whose timer edits queue up under load. Warp and its
+        # chain below are the versions that accept 0.4 (network-run 0.6.0
+        # takes it from its revision 2 only).
         time-manager = hackage "time-manager" "0.4.2"
           "sha256-tbSqIQWrhEh6rYaKqyRugRNpaBlDkE5xq1/QRLEfIo8=";
         # three tests of warp call curl, which its build lacks
         warp = hl.dontCheck (hackage "warp" "3.4.17"
           "sha256-J6uZtwoJ25G9aJ6IRKu1+Z/m5+4EoI/ZMEtLOScwaCs=");
-        # Rebuilt here because network is: three tests of TLS 1.3 session
-        # resumption (PSK, 0-RTT) failed in one of two runs, randomised
-        tls = hl.dontCheck prev.tls;
-        fast-logger = hackage "fast-logger" "3.2.9"
-          "sha256-hLjBona2BHNQnUZfp/+QZvB5EwCw3HyAXtV9FcYRsZ0=";
-        # Versions of the snapshot of stack.yaml newer than nixpkgs': those
-        # that nixpkgs has refuse time-manager 0.4 (network-run 0.6.0 takes
-        # it from its revision 2 only)
         network-run = revised "2" "7ab437ee06b989bd8f1db52d8f8d0364001c26d6cfee047c9ac42664964b64ff"
           (hackage "network-run" "0.6.0" "sha256-1XUy8niuPIdjgoEyx7r9ruAE0EKK9GfjSVygLwUsOP8=");
         http2 = hackage "http2" "5.4.9"
           "sha256-mwfT7tLhlLccNe3MRKn/6sJ2MmGogf+7GpT1ntFGAZg=";
         http-semantics = hackage "http-semantics" "0.4.2"
           "sha256-S/14+gi+H4KTZEAKrx8TJgZgZHgsnFvDbYLG97J1xXs=";
+        # http-semantics 0.4.2 needs network >= 3.2.10; nixpkgs has 3.2.9
         network = hackage "network" "3.2.12.0"
           "sha256-OLWecRLDgqq9CmlS8XVnNtx/7bU0XWKIVRG8hJFunyQ=";
-        # Tests off: they start nodes and Valkey in Podman, which the build
-        # sandbox has not. The source is only what the build reads, so that
-        # a change elsewhere (docs/, scripts/, nix/) builds nothing.
-        haskoin-store = hl.dontCheck (final.callCabal2nix "haskoin-store" storeSource { });
+        # rebuilt because network is: three tests of TLS 1.3 session
+        # resumption (PSK, 0-RTT) failed in one of two runs, randomised
+        tls = hl.dontCheck prev.tls;
+        # The tests run in the check phase, as nixpkgs does for any package:
+        # every build of the store runs the suite. The sandbox has no
+        # network and no Podman, so the tests start Bitcoin Core, Bitcoin
+        # Cash Node and Valkey as plain processes, the programs of
+        # testPrograms. nixpkgs has an hspec and a QuickCheck older than
+        # Stack's snapshot (package.yaml accepts both), so the random cases of
+        # a seed are not those that the same seed gives under haskell-dev
+        # with Stack. The suite runs on a copy of the source without the
+        # build folder: the tests read their data by paths relative to the
+        # root of the repository, and some write beside it.
+        #
+        # It runs in processes, split as `haskell-dev test` splits it: a
+        # process for each spec module, and for each group of the modules of
+        # slow-specs (haskell-dev.toml, names without *), each with a
+        # temporary folder of its own; at most 12 at once (test-jobs), and no
+        # more than NIX_BUILD_CORES. hspec's own --jobs cannot do it in one
+        # process: the tests are written for a process each. Some measure
+        # the live heap of the whole process (MempoolSpec, MirrorNodeSpec),
+        # one sends SIGTERM to it (StartupSpec), and the examples of a group
+        # share one node or one Redis and must run one after another, which
+        # hspec's parallel, item by item, cannot express. The run fails
+        # when a process fails or when fewer examples ran than the listing
+        # has.
+        haskoin-store = hl.overrideCabal (old: {
+          testToolDepends = (old.testToolDepends or [ ]) ++ [ pkgs.openssl pkgs.curl ];
+          preCheck = ''
+            ${lib.concatStrings (lib.mapAttrsToList (name: path: "export ${name}=${lib.escapeShellArg path}\n") testPrograms)}
+            # a short folder: the Unix socket of a node's ZeroMQ lies five
+            # folders below it, and such a path has at most 107 bytes
+            export XDG_CACHE_HOME="$TMPDIR/c"
+          '';
+          checkPhase = ''
+            runHook preCheck
+            spec="$PWD/dist/build/spec/spec"
+            data="$TMPDIR/data"
+            mkdir "$data"
+            for entry in *; do
+              if [ "$entry" != dist ]; then cp -r "$entry" "$data/"; fi
+            done
+            chmod -R u+w "$data"
+            source="$PWD"
+            cd "$data"
+            "$spec" --dry-run --no-color > "$TMPDIR/listing"
+            slow=$(sed -n '/^slow-specs/,/^]/p' haskell-dev.toml | grep -v '^ *#' | grep -o '"[^"]*"' | tr -d '"')
+            # the listing: a module at the margin, its groups two spaces in,
+            # each test with its result at the end of its line
+            awk -v slow="$slow" '
+              BEGIN { n = split(slow, s, "\n"); for (i = 1; i <= n; i++) isSlow[s[i]] = 1 }
+              /^(Finished in|Randomized with|[0-9]+ examples?,)/ || /^ *$/ { next }
+              /^[^ ]/ { module = $0; group = ""; next }
+              /\[[^]]*\]( \([0-9]+ms\))?$/ {
+                if (group == "" || /^  [^ ]/) loose[module] = 1
+                if (!((module, group) in seen)) { seen[module, group] = 1; order[++k] = module SUBSEP group }
+                next
+              }
+              /^  [^ ]/ { group = substr($0, 3) }
+              END {
+                # the groups of the slow modules first, which take longest
+                for (pass = 1; pass <= 2; pass++)
+                  for (i = 1; i <= k; i++) {
+                    split(order[i], mg, SUBSEP)
+                    apart = (mg[1] in isSlow) && !(mg[1] in loose)
+                    p = apart ? "/" mg[1] "/" mg[2] "/" : "/" mg[1] "/"
+                    if (apart == (pass == 1) && !(p in out)) { out[p] = 1; print p }
+                  }
+              }' "$TMPDIR/listing" > "$TMPDIR/shares"
+            jobs=$(( NIX_BUILD_CORES < 12 ? NIX_BUILD_CORES : 12 ))
+            echo "$(wc -l < "$TMPDIR/shares") shares, $jobs processes at once"
+            xargs -d '\n' -P "$jobs" -n 1 sh -c '
+              own=$(mktemp -d "$TMPDIR/s.XXXXXX")
+              printf "%s\n" "$1" > "$own/share"
+              TMPDIR="$own" "$0" --no-color --seed 1 --match "$1" > "$own/log" 2>&1 || touch "$own/failed"
+            ' "$spec" < "$TMPDIR/shares"
+            failed=0
+            for own in "$TMPDIR"/s.*; do
+              if [ -e "$own/failed" ] || ! grep -q '^[0-9]* examples\?, 0 failures' "$own/log"; then
+                failed=1
+                echo "--- $(cat "$own/share")"
+                cat "$own/log"
+              fi
+            done
+            count='/^[0-9]+ examples?,/ { n += $1 } END { print n + 0 }'
+            listed=$(awk "$count" "$TMPDIR/listing")
+            ran=$(cat "$TMPDIR"/s.*/log | awk "$count")
+            echo "$ran of $listed examples ran"
+            if [ "$failed" != 0 ] || [ "$ran" != "$listed" ]; then exit 1; fi
+            # the phases after this one run in the source
+            cd "$source"
+            runHook postCheck
+          '';
+        }) (final.callCabal2nix "haskoin-store" storeSource { });
       };
       storeSource = pkgs.lib.fileset.toSource {
         root = ./.;
@@ -127,6 +236,17 @@
           ./cbits
           ./integration
           ./tools
+          # read by the tests, by a path relative to the root: the test data,
+          # the files of the docs' tables (RpcSpec, DbStatsSpec), and the
+          # flake that the tests of the Podman way copy
+          ./test
+          ./docs/monitoring.md
+          # the pods' Quadlet files (Haskoin.Store.QuadletSpec)
+          ./quadlet
+          ./nix/networks
+          ./flake.nix
+          ./flake.lock
+          ./haskell-dev.toml
         ];
       };
       hs = pkgs.haskellPackages.extend overlay;
@@ -160,42 +280,29 @@
       # of the time, for a change tried out.
       # Each is a derivation of its own: building the plain package as
       # well compiles the whole store once more.
-      haskoin-store = hl.justStaticExecutables hsO2.haskoin-store;
-      haskoin-store-O1 = hl.justStaticExecutables hs.haskoin-store;
+      haskoin-store = withMeta
+        {
+          description = "Bitcoin and Bitcoin Cash block and address index with an HTTP API";
+          mainProgram = "haskoin-store";
+        }
+        (hl.justStaticExecutables hsO2.haskoin-store);
+      haskoin-store-O1 = withMeta
+        {
+          description = "haskoin-store at nixpkgs' -O1, for a change tried out";
+          mainProgram = "haskoin-store";
+        }
+        (hl.justStaticExecutables hs.haskoin-store);
 
-      # The development shell, for Cabal and `haskell-dev --nix`: GHC with
-      # the dependencies of the package and of its tests from the package
-      # set above, cabal-install and hpack, and the three programs of the
-      # tests (testPrograms below), so that `nix develop -c cabal test`
-      # runs every spec on plain processes. Cabal's configuration there
-      # names no Hackage, so Cabal downloads nothing: its one repository
-      # is a folder of the Nix store with the source of each tool of
-      # build-tool-depends, which Cabal builds itself. allow-older and
-      # allow-newer: the tests are built with nixpkgs' hspec and QuickCheck,
-      # below the bounds of package.yaml (nix/tests.nix, jailbreak).
-      cabalTools = [ hs.hspec-discover ];
-      cabalRepository = pkgs.runCommand "cabal-repository" { nativeBuildInputs = [ pkgs.cabal-install ]; } ''
-        mkdir "$out"
-        ${lib.concatMapStrings (tool: ''
-          cp ${tool.src} "$out/${tool.pname}-${tool.version}.tar.gz"
-        '') cabalTools}
-        # Cabal writes the cache of the folder at its first use: here, while it can
-        export HOME="$TMPDIR"
-        printf 'repository nix-store\n  url: file+noindex://%s\n' "$out" > "$HOME/config"
-        cabal --config-file="$HOME/config" list --simple-output > /dev/null
-        test -e "$out/noindex.cache"
-      '';
+      # The development shell, for Cabal and `haskell-dev --nix`: haskellPackages.shellFor,
+      # which gives GHC the dependencies of the package and of its tests
+      # from the package set above (Cabal finds them in GHC's package
+      # database), with cabal-install, hpack, hspec-discover (the build tool
+      # of the tests, which Cabal takes from the PATH) and the three programs
+      # of the tests (testPrograms below), so that `nix develop -c cabal test`
+      # runs every spec on plain processes.
       shell = (hs.shellFor {
         packages = p: [ (hl.doCheck p.haskoin-store) ];
-        nativeBuildInputs = [ pkgs.cabal-install pkgs.hpack ];
-        shellHook = ''
-          export CABAL_CONFIG=${pkgs.writeText "cabal.config" ''
-            allow-newer: *:*
-            allow-older: *:*
-            repository nix-store
-              url: file+noindex://${cabalRepository}
-          ''}
-        '';
+        nativeBuildInputs = [ pkgs.cabal-install pkgs.hpack hs.hspec-discover ];
       }).overrideAttrs (old: testPrograms);
 
       # The nodes, Bitcoin Core and Bitcoin Cash Node, from their one
@@ -206,146 +313,119 @@
       bitcoind = pkgs.callPackage "${haskoin-core}/nix/bitcoind.nix" { };
       bitcoin-cash-node = pkgs.callPackage "${haskoin-core}/nix/bitcoin-cash-node.nix" { };
 
-      # The configuration files of the pods, from their table of networks
-      # (nix/settings.nix), for the images of nix/pod.nix.
-      settings = import ./nix/settings.nix { inherit (pkgs) lib formats; };
-
-      # The test suite, built here and run in the sandbox (checks.tests)
-      # or on the machine (nix/tests.nix; docs/nix.md, "Running the tests")
-      tests = pkgs.callPackage ./nix/tests.nix { inherit hsO2 storeSource testPrograms; };
-
       # The programs that the tests start as plain processes
       # (Testbed.Process of testbed, Haskoin.Store.Services): one environment variable for
       # each, holding its full path in the store. The tests read the
       # variables, ask the program its version, and use no program that
       # the machine has on its PATH. The check phase and the development
-      # shell set them (the devShell below, the `tests` check and the app).
+      # shell set them (the store's check phase above and the devShell below).
       testPrograms = {
         HASKOIN_TEST_BITCOIND = "${bitcoind}/bin/bitcoind";
         HASKOIN_TEST_BCHN = "${bitcoin-cash-node}/bin/bitcoind";
         HASKOIN_TEST_VALKEY = "${pkgs.valkey}/bin/valkey-server";
       };
 
-      # The image of each network's pod (nix/pod.nix): the store, Valkey,
-      # the network's node and their files, for containers/pod/install.
-      mkPods = haskoin-store: pkgs.callPackage ./nix/pod.nix {
-        inherit settings haskoin-store;
-        inherit (pkgs) valkey;
-        nodes = { btc = bitcoind; bch = bitcoin-cash-node; };
+      # The Podman pods (docs/pod.md), x86-64 only: the one image, the
+      # Quadlet files that scripts/generate-quadlet writes into quadlet/,
+      # the release's tarball of each network's files, and their checks.
+      settings = pkgs.callPackage ./nix/settings.nix { };
+      quadlet = pkgs.callPackage ./nix/quadlet.nix { inherit settings; };
+      image = pkgs.callPackage ./nix/image.nix {
+        inherit settings haskoin-store bitcoind bitcoin-cash-node;
+        revision = self.rev or self.dirtyRev or "unknown";
       };
-      pods = mkPods haskoin-store;
-
-      # The image of the toy fleet of examples/fleet-pod: the pod's
-      # programs and files, three stores and nginx in front of them.
-      fleetPods = pkgs.callPackage ./examples/fleet-pod/image.nix {
-        inherit settings haskoin-store bitcoind;
-        inherit (pkgs) valkey nginx;
+      quadletSource = lib.fileset.toSource { root = ./quadlet; fileset = ./quadlet; };
+      # one haskoin-store-quadlet-NET.tar.gz each, from the files kept in
+      # quadlet/NET/: always the same bytes for the same files
+      quadlet-tarballs = pkgs.runCommand "haskoin-store-quadlet-tarballs" { } (
+        lib.concatMapStrings (net: ''
+          mkdir -p $out work/haskoin-store-quadlet-${net}
+          cp ${quadletSource}/${net}/* work/haskoin-store-quadlet-${net}/
+          chmod 755 work/haskoin-store-quadlet-${net} && chmod 644 work/haskoin-store-quadlet-${net}/*
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -C work -cf - haskoin-store-quadlet-${net} | gzip -9n > $out/haskoin-store-quadlet-${net}.tar.gz
+        '') (lib.attrNames settings.networks));
+      pods = lib.optionalAttrs (system == "x86_64-linux") {
+        inherit image quadlet-tarballs;
+        quadlet = quadlet.folder;
       };
-
-      # The store, its node and Valkey as services of the machine, with no
-      # pod (nix/native.nix): read by the NixOS module (nix/nixos-native.nix)
-      # and, as one package, installed by nix/services on other systems.
-      native = import ./nix/native.nix { inherit (pkgs) lib; inherit settings; };
-      haskoin-services = pkgs.callPackage ./nix/services.nix {
-        inherit native haskoin-store;
+      # the derivations alone: callPackage adds override functions too
+      podChecks = lib.optionalAttrs (system == "x86_64-linux") (lib.filterAttrs (_: lib.isDerivation)
+        (pkgs.callPackage ./nix/pod-checks.nix {
+        inherit quadlet image;
+        tarballs = quadlet-tarballs;
         inherit (settings) networks;
-        inherit (pkgs) valkey;
-        nodes = { btc = bitcoind; bch = bitcoin-cash-node; };
+        source = quadletSource;
+      }));
+      # The NixOS module on a machine with all six networks enabled and the
+      # firewall opened, by evaluation alone: nothing is built, the check
+      # fails if an assertion of the module does.
+      machine = lib.nixosSystem {
+        inherit system;
+        modules = [
+          self.nixosModules.default
+          {
+            services.haskoin-store = {
+              openFirewall = true;
+              networks = lib.genAttrs [ "btc" "bch" "btctest4" "bchtest4" "btcreg" "bchreg" ] (_: { enable = true; });
+            };
+            boot.loader.grub.enable = false;
+            fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+            system.stateVersion = "26.11";
+          }
+        ];
       };
+      failed = map (a: a.message) (lib.filter (a: !a.assertion) machine.config.assertions);
+      nixos-module-eval =
+        assert lib.assertMsg (failed == [ ]) (lib.concatStringsSep "; " failed);
+        let
+          services = lib.attrNames machine.config.systemd.services;
+          ports = machine.config.networking.firewall.allowedTCPPorts;
+        in
+        assert lib.assertMsg (lib.length (lib.filter (lib.hasPrefix "haskoin-") services) == 18) "18 services expected";
+        # P2P and HTTP of the four public networks; no RPC, no regtest
+        assert lib.assertMsg (lib.sort (a: b: a < b) ports == lib.sort (a: b: a < b)
+          [ 8333 8433 48333 28333 3000 3001 3002 3003 ]) "unexpected firewall ports";
+        pkgs.runCommand "nixos-module-eval" { } "echo ok > $out";
 
-      app = program: description: {
-        type = "app";
-        inherit program;
-        meta.description = description;
-      };
     in {
-      # for the NixOS modules
-      inherit mkPods haskoin-store bitcoind bitcoin-cash-node native settings;
-      inherit (pkgs) valkey;
       # for Cabal and Stack runs of the tests, and `haskell-dev --nix`:
       # `nix develop -c cabal test` (the shell, above)
       devShells.default = shell;
-      # The programs that the tests start in Podman when they run without
-      # Nix (Stack, Cabal): Haskoin.Store.Integration.Image names them,
-      # and testbed's Testbed.Container.Flake fetches them into a volume of
-      # Podman from the binary caches, with no Nix on the machine and no
-      # compiling. Apart from `packages`, whose images would make the
-      # evaluation read nix/pod.nix and the store's source: the tests copy
-      # only flake.nix and flake.lock to a folder of their own, and these
-      # need nothing else. The same derivations as the plain processes of
-      # testPrograms, so both ways run the same binaries.
-      legacyPackages.test-programs = {
-        inherit bitcoind bitcoin-cash-node;
-        inherit (pkgs) valkey;
-        # the test of HTTPS: openssl makes a certificate, curl asks, and
-        # coreutils' sleep keeps their container up meanwhile
-        inherit (pkgs) openssl curl coreutils;
-      };
-      checks.tests = tests.check;
+      formatter = pkgs.nixfmt;
+      # the store, whose check phase runs the whole suite (docs/nix.md,
+      # "Running the tests"), the module of NixOS evaluated with all six
+      # networks enabled, and the pod checks
+      checks = { inherit haskoin-store nixos-module-eval; } // podChecks;
       packages = {
-        inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node haskoin-services;
+        inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node;
         inherit (pkgs) valkey;
         default = haskoin-store;
-        # one file linked statically with musl, at -O2 as above (docs/nix.md)
-        haskoin-store-static = import ./nix/static.nix { inherit pkgs overlay optimise; };
-      }
-      # the image of the pod of each network: pod-btc, pod-bchreg...; only
-      # the images, since callPackage adds `override` to what it returns,
-      # which is no package and fails `nix flake check`
-      // pkgs.lib.mapAttrs' (net: image: pkgs.lib.nameValuePair "pod-${net}" image)
-        (pkgs.lib.filterAttrs (_: pkgs.lib.isDerivation) pods)
-      # and of the toy fleet: pod-fleet-btctest4, pod-fleet-btcreg, so that
-      # the pod's builder (nix_build of containers/pod/common.sh) builds it
-      // pkgs.lib.mapAttrs' (net: image: pkgs.lib.nameValuePair "pod-fleet-${net}" image)
-        (pkgs.lib.filterAttrs (_: pkgs.lib.isDerivation) fleetPods);
-      apps = {
-        default = app "${haskoin-store}/bin/haskoin-store" "The store";
-        haskoin-store = app "${haskoin-store}/bin/haskoin-store" "The store";
-        test = app "${tests.app}/bin/haskoin-store-test" "Run the test suite on this machine, with its Podman";
-      };
+        # The programs that the tests start in Podman when they run without
+        # Nix (Stack, Cabal): Haskoin.Store.Integration.Image names them
+        # (the three above and these tools: the test of HTTPS has openssl
+        # make a certificate, curl ask, and coreutils' sleep keep their
+        # container up meanwhile), and testbed's Testbed.Container.Flake
+        # fetches them into a volume of Podman from the binary caches, with
+        # no Nix on the machine and no compiling. The same derivations as the
+        # plain processes of testPrograms, so both ways run the same binaries.
+        inherit (pkgs) openssl curl coreutils;
+      } // pods;
     });
-
-      # The pod as a NixOS module (nix/nixos-module.nix, docs/nixos.md), an
-      # option beside the native module below: the
-      # images above, built with this flake's nixpkgs for the machine's
-      # system whatever the machine's own nixpkgs, so that their packages
-      # are those of the binary cache; the installer's templates of units,
-      # which it renders with --units; and the address and key of the
-      # binary cache, for its option binaryCache.
-      nixosModule = import ./nix/nixos-module.nix {
-        inherit systems;
-        forSystem = system: perSystem.${system};
-        podFiles = lib.fileset.toSource {
-          root = ./containers/pod;
-          fileset = lib.fileset.unions [
-            ./containers/pod/install
-            ./containers/pod/common.sh
-            ./containers/pod/networks
-            ./containers/pod/units
-          ];
-        };
-        nixCache = ./containers/pod/nix-cache;
-      };
-
-      # The way on NixOS: the store, its node and Valkey as services of the
-      # machine, with no pod (nix/nixos-native.nix, docs/nixos.md).
-      nativeModule = import ./nix/nixos-native.nix {
-        inherit systems;
-        forSystem = system: perSystem.${system};
-        nixCache = ./containers/pod/nix-cache;
-      };
     in {
       packages = lib.mapAttrs (_: s: s.packages) perSystem;
-      apps = lib.mapAttrs (_: s: s.apps) perSystem;
       devShells = lib.mapAttrs (_: s: s.devShells) perSystem;
       checks = lib.mapAttrs (_: s: s.checks) perSystem;
-      legacyPackages = lib.mapAttrs (_: s: s.legacyPackages) perSystem;
+      formatter = lib.mapAttrs (_: s: s.formatter) perSystem;
+      # the store of this flake as an attribute of the user's nixpkgs
+      overlays.default = final: _prev: {
+        haskoin-store = self.packages.${final.stdenv.hostPlatform.system}.haskoin-store;
+      };
+      # The way on NixOS: the store, its node and Valkey as services of the
+      # machine, with no pod (nix/nixos-native.nix, docs/nixos.md).
       nixosModules = {
-        default = nativeModule;
-        haskoin-store = nativeModule;
-        # the pod, an option on NixOS
-        pod = nixosModule;
-        haskoin-store-pod = nixosModule;
+        default = import ./nix/nixos-native.nix self;
+        haskoin-store = self.nixosModules.default;
       };
     };
 }

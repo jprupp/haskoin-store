@@ -2,7 +2,7 @@
 # NixOS module of the flake (nix/nixos-native.nix), the store, its node and
 # Valkey as services of the machine with no pod, in a virtual machine of
 # NixOS 26.11, made and driven by NixOS's own test framework from the
-# machine's Nix. Built and run as nixos-pod.nix is (nixos_vm.py).
+# machine's Nix, built and run by nixos_vm.py.
 #
 # The machine has regtest of Bitcoin, from one line of its configuration.
 # The test proves, in order (nixos-native.py):
@@ -21,9 +21,7 @@
 #      node's height.
 #   5. The module's lines removed (the specialisation removed) and a
 #      switch: everything stops, and the data stays.
-#   6. Before the machine is built, by evaluation alone: a network in both
-#      services.haskoin-store and services.haskoin-store-pod (the pod's
-#      module) fails the assertions of both modules; two networks do not.
+#   6. Listed without enable, a network starts nothing (by evaluation).
 { flake }:
 
 let
@@ -44,22 +42,19 @@ let
     zmqpubhashblock=tcp://127.0.0.1:28600
     zmqpubsequence=tcp://127.0.0.1:28600
   '';
-  # the assertions that fail in a machine of both modules, the services on
-  # btcreg and the pod on NET; evaluated only, nothing built
-  failing = net: map (a: a.message) (builtins.filter (a: !a.assertion) (flake.inputs.nixpkgs.lib.nixosSystem {
+  # 6. (at evaluation) a network that is listed without enable has no units
+  listed = (flake.inputs.nixpkgs.lib.nixosSystem {
     system = "x86_64-linux";
-    modules = [ flake.nixosModules.default flake.nixosModules.pod {
+    modules = [ flake.nixosModules.default {
       services.haskoin-store.networks.btcreg = { };
-      services.haskoin-store-pod.networks.${net} = { };
       boot.loader.grub.enable = false;
       fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
       system.stateVersion = "26.11";
     } ];
-  }).config.assertions);
-  # 6. (at evaluation) one network is not both services and a pod
+  }).config.systemd.services;
   guard =
-    if builtins.length (failing "btcreg") == 2 && failing "bchreg" == [ ] then true
-    else throw "nixos-native: the modules do not refuse the same network as services and as a pod";
+    if !(listed ? haskoin-btcreg-store) then true
+    else throw "nixos-native: a network without enable starts services";
 in
 assert guard;
 pkgs.testers.runNixOSTest {
@@ -69,7 +64,7 @@ pkgs.testers.runNixOSTest {
     imports = [ flake.nixosModules.default ];
 
     # the one line of a user's configuration
-    services.haskoin-store.networks.btcreg = { };
+    services.haskoin-store.networks.btcreg.enable = true;
 
     virtualisation.memorySize = 4096;
     virtualisation.cores = 4;
@@ -103,6 +98,7 @@ pkgs.testers.runNixOSTest {
         };
       };
       services.haskoin-store.networks.btcreg = {
+        enable = true;
         redis = "redis://127.0.0.1:6379";
         node.rpc = "http://haskoin:test-only@127.0.0.1:18600/";
         node.blocks = "/var/lib/external-node/regtest/blocks";

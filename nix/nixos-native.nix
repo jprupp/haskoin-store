@@ -3,12 +3,10 @@
 # machine's systemd, built by the rebuild from this flake, each network
 # with its own:
 #
-#   services.haskoin-store.networks.btc = { };
+#   services.haskoin-store.networks.btc.enable = true;
 #
-# The units are those of nix/native.nix, which nix/services installs on
-# other systems with Nix: the same names, user, folders and files. Here
-# they name the programs at their paths in the Nix store, so a rebuild
-# that changes a program or a setting restarts what it changed, and
+# The units name the programs at their paths in the Nix store, so a
+# rebuild that changes a program or a setting restarts what it changed, and
 # nothing else.
 #
 # Three layouts, as the pod has them:
@@ -20,32 +18,187 @@
 #     `node.blocks`, the node's blocks folder as this machine sees it
 #     (docs/fleet.md), and no node runs here; with `redis` too, no Valkey.
 #
-# The pod as a NixOS module stays, as an option: nixosModules.pod
-# (nix/nixos-module.nix). Do not run both for one network: their ports
-# are the same.
-#
-# The flake gives this file its systems, the outputs of each, and
-# containers/pod/nix-cache, the one home of the binary cache's address and
-# key.
-{ systems, forSystem, nixCache }:
+# A plain module of NixOS: it reads the machine's own pkgs, and takes from
+# the flake (`self`, which flake.nix gives it) only the programs that
+# nixpkgs lacks, the store and the nodes, for the machine's system. The
+# address and key of the binary cache are in nix/nix-cache,
+# their one home.
+self:
 
 { config, lib, pkgs, ... }:
 
 let
   cfg = config.services.haskoin-store;
+  # a network that is listed runs only when it is enabled
+  enabled = lib.filterAttrs (_: n: n.enable) cfg.networks;
   inherit (lib) mkOption types;
 
   system = pkgs.stdenv.hostPlatform.system;
+  systems = builtins.attrNames self.packages;
   unsupported = "services.haskoin-store: the flake has outputs for ${lib.concatStringsSep " and " systems} only";
-  flake = if builtins.elem system systems then forSystem system else throw unsupported;
-  native = flake.native;
-  table = flake.settings.networks;
+  flake = self.packages.${system} or (throw unsupported);
+  settings = pkgs.callPackage ./settings.nix { };
+  # The units, as sections of systemd's unit files, shared by every network:
+  native =
+  let
+    table = settings.networks;
+    root = "/var/lib/haskoin-store";
+    user = "haskoin-store";
+    # these are names of systemd units and folders: one place for each
+    home = net: "${root}/${net}";
+    datadir = net: "${home net}/.bitcoin";
+    zmqSocket = net: "/run/haskoin-${net}-node/zmq.sock";
+    valkeySocket = net: "/run/haskoin-${net}-valkey/valkey.sock";
+    apiSocket = net: "/run/haskoin-${net}/api.sock";
+
+    title = n:
+      let chain = if n.chain == "btc" then "Bitcoin" else "Bitcoin Cash";
+      in if n.choose == null then chain else "${chain} ${n.choose}";
+
+    # The node's bitcoin.conf on the machine: the pod's (nix/settings.nix),
+    # with the RPC at the network's port of the machine, ZeroMQ on a socket
+    # (Bitcoin Core writes unix:PATH, Bitcoin Cash Node ipc://PATH; the
+    # store takes both), and, on regtest, the peers' port on the loopback
+    # alone, as the pod publishes it. `extra` is the user's (the NixOS
+    # module's node.settings).
+    nodeConf = net: extra:
+      let
+        n = table.${net};
+        at = if n.chain == "btc" then "unix:${zmqSocket net}" else "ipc://${zmqSocket net}";
+        zmq = lib.listToAttrs (map (t: lib.nameValuePair "zmqpub${t}" at) n.topics);
+      in settings.nodeConfWith n ({ rpcport = n.rpc; } // zmq
+        // lib.optionalAttrs (!n.public) { bind = "127.0.0.1"; } // extra);
+
+    # Valkey's valkey.conf: the pod's, on a socket of the network alone and
+    # no port. 700: the store, its one client, runs as the same user.
+    valkeyConf = net: settings.valkeyConfWith {
+      port = 0;
+      unixsocket = valkeySocket net;
+      unixsocketperm = 700;
+    };
+
+    # Hardening that every one of the three takes. Not
+    # MemoryDenyWriteExecute on the store: GHC's runtime may make code at
+    # run time (adjustors of the FFI).
+    common = {
+      User = user;
+      Group = user;
+      PrivateTmp = true;
+      ProtectSystem = "full";
+      ProtectHome = true;
+      NoNewPrivileges = true;
+      PrivateDevices = true;
+    };
+
+    # The units of a network, as attribute sets of their sections, from the
+    # paths of the programs and of the files:
+    #
+    #   bin.store, bin.valkey, bin.node   the programs
+    #   conf.valkey                       the file of Valkey's settings
+    #   env                               more of the store's environment,
+    #                                     NAME=value, after its defaults
+    #   envFile                           a file of the store's environment,
+    #                                     read last, or null
+    #   port, socket                      where the store serves its API
+    units = { net, bin, conf, env ? [ ], envFile ? null, port ? table.${net}.api, socket ? false }:
+      let
+        n = table.${net};
+        t = title n;
+        part = {
+          PartOf = [ "haskoin-${net}.target" ];
+        };
+        install = { WantedBy = [ "haskoin-${net}.target" ]; };
+      in {
+        "haskoin-${net}-node.service" = {
+          Unit = part // {
+            Description = "haskoin-store on ${t}: ${n.node}";
+            Wants = [ "network-online.target" ];
+            After = [ "network-online.target" ];
+          };
+          Service = common // {
+            # the node reads its settings from its data folder, where the
+            # store and bitcoin-cli find them too (the link of tmpfiles)
+            ExecStart = "${bin.node} -datadir=${datadir net}";
+            RuntimeDirectory = "haskoin-${net}-node";
+            RuntimeDirectoryMode = "0750";
+            # the node writes its state to disk when it stops: give it time
+            TimeoutStopSec = 600;
+            Restart = "on-failure";
+            MemoryDenyWriteExecute = true;
+          };
+          Install = install;
+        };
+        "haskoin-${net}-valkey.service" = {
+          Unit = part // { Description = "haskoin-store on ${t}: Valkey"; };
+          Service = common // {
+            # Valkey tells systemd when it is ready (supervised systemd)
+            Type = "notify";
+            ExecStart = "${bin.valkey} ${conf.valkey}";
+            RuntimeDirectory = "haskoin-${net}-valkey";
+            RuntimeDirectoryMode = "0750";
+            Restart = "on-failure";
+            MemoryDenyWriteExecute = true;
+          };
+          Install = install;
+        };
+        "haskoin-${net}-store.service" = {
+          Unit = part // {
+            Description = "haskoin-store on ${t}: the store";
+            Wants = [ "network-online.target" ];
+            # after its node and Valkey when they run here; the store waits
+            # for them, and restarts, if they are not up yet
+            After = [ "network-online.target" "haskoin-${net}-node.service" "haskoin-${net}-valkey.service" ];
+          };
+          Service = common // {
+            Environment = [
+              "NET=${net}"
+              "HOME=${home net}"
+              "LANG=C.UTF-8"
+              "REDIS_URL=unix:${valkeySocket net}"
+            ] ++ (if socket
+              then [ "SOCKET=${apiSocket net}" ]
+              else [ "PORT=${toString port}" ] ++ lib.optional (!n.public) "HOST=127.0.0.1")
+              ++ env;
+            ExecStart = bin.store;
+            RuntimeDirectory = "haskoin-${net}";
+            RuntimeDirectoryMode = "0750";
+            Restart = "always";
+            RestartSec = 5;
+          } // lib.optionalAttrs (envFile != null) { EnvironmentFile = envFile; };
+          Install = install;
+        };
+        "haskoin-${net}.target" = {
+          Unit = { Description = "haskoin-store on ${t}"; };
+          Install = { WantedBy = [ "multi-user.target" ]; };
+        };
+      };
+
+    # The folders of a network, for systemd-tmpfiles: never cleaned, since
+    # they hold databases that take hours to build again. The link of the
+    # node's settings only where the node runs here.
+    tmpfiles = { net, nodeConf ? null }: [
+      "d ${root} 0755 root root -"
+      "d ${home net} 0750 ${user} ${user} -"
+      "d ${datadir net} 0750 ${user} ${user} -"
+    ] ++ lib.optional (nodeConf != null) "L+ ${datadir net}/bitcoin.conf - - - - ${nodeConf}";
+
+    # A unit's sections as the text of a unit file: a list is a key repeated.
+    value = v: if v == true then "yes" else if v == false then "no" else toString v;
+    unitFile = sections: lib.generators.toINI {
+      listsAsDuplicateKeys = true;
+      mkKeyValue = k: v: "${k}=${value v}";
+    } sections;
+  in
+  {
+    inherit title root user nodeConf valkeyConf units tmpfiles unitFile;
+  };
+  table = settings.networks;
 
   # The address and the public key of the binary cache (nix/cache.nix).
-  cache = import ./cache.nix { inherit lib nixCache; };
+  cache = pkgs.callPackage ./cache.nix { nixCache = ./nix-cache; };
 
   # The units of one network that run here, as NixOS's options of
-  # systemd.services: each section of nix/native.nix as it is.
+  # systemd.services: each section of `native` (below) as it is.
   unitsOf = net: n:
     let
       all = native.units {
@@ -84,10 +237,11 @@ let
 
   networkOptions = { name, config, ... }: {
     options = {
+      enable = lib.mkEnableOption "the network ${name} (node, Valkey and store)";
       port = mkOption {
         type = types.port;
         default = table.${name}.api or 3000;
-        defaultText = "the network's port of containers/pod/networks";
+        defaultText = "the network's port of nix/networks";
         description = "The port on which the store serves its HTTP API.";
       };
       socket = mkOption {
@@ -125,7 +279,7 @@ let
         package = mkOption {
           type = types.package;
           default = if table.${name}.chain or "btc" == "bch" then flake.bitcoin-cash-node else flake.bitcoind;
-          defaultText = "the flake's Bitcoin Core or Bitcoin Cash Node, by the network's chain";
+          defaultText = lib.literalMD "the flake's Bitcoin Core or Bitcoin Cash Node, by the network's chain";
           description = "The node, which must be of the network's chain.";
         };
         settings = mkOption {
@@ -191,38 +345,40 @@ in
     networks = mkOption {
       type = types.attrsOf (types.submodule networkOptions);
       default = { };
-      example = { btc = { }; bchreg.socket = true; };
+      example = { btc.enable = true; bchreg = { enable = true; socket = true; }; };
       description = ''
-        The networks that run here, by the names of containers/pod/networks
-        (btc, bch, btctest4, bchtest4, btcreg, bchreg), each with its options.
+        The networks, by the names of nix/networks (btc, bch, btctest4,
+        bchtest4, btcreg, bchreg), each with its options. A network runs here
+        only when its enable is true.
       '';
     };
     package = mkOption {
       type = types.package;
       default = flake.haskoin-store;
-      defaultText = "the store of this flake, for the machine's system";
+      defaultText = lib.literalMD "the store of this flake, for the machine's system";
       description = "The store.";
     };
     valkeyPackage = mkOption {
       type = types.package;
-      default = flake.valkey;
-      defaultText = "the Valkey of this flake's nixpkgs";
+      default = pkgs.valkey;
+      defaultText = lib.literalExpression "pkgs.valkey";
       description = "The Valkey of the networks that run one.";
     };
     openFirewall = mkOption {
       type = types.bool;
       default = false;
       description = ''
-        Open the peer ports of the nodes that run here, on the networks whose
-        nodes listen on every interface. Never the store's API port: put that
-        in networking.firewall.allowedTCPPorts.
+        Open, in NixOS's firewall, the peer-to-peer port of the node and the
+        HTTP port of the store of every enabled public network (btc, bch,
+        btctest4, bchtest4). Never the node's RPC port, and nothing of the
+        regtest networks, which listen on 127.0.0.1 alone.
       '';
     };
     binaryCache.enable = mkOption {
       type = types.bool;
       default = false;
       description = ''
-        Add the binary cache of haskoin-store (containers/pod/nix-cache) to the
+        Add the binary cache of haskoin-store (nix/nix-cache) to the
         machine's Nix, so that a rebuild downloads the store and the nodes
         rather than compiles them. It takes effect from the next rebuild.
       '';
@@ -236,22 +392,16 @@ in
       trusted-public-keys = [ cache.key ];
     };
   })
-  (lib.mkIf (cfg.networks != { }) {
+  (lib.mkIf (enabled != { }) {
     assertions = [
       {
-        assertion = builtins.elem system systems;
+        assertion = self.packages ? ${system};
         message = unsupported;
       }
     ] ++ lib.concatLists (lib.mapAttrsToList (net: n: let at = "services.haskoin-store.networks.${net}"; in [
       {
         assertion = table ? ${net};
-        message = "${at}: no such network in containers/pod/networks";
-      }
-      {
-        # the pod of nixos-module.nix, when imported, would take the same
-        # ports, data and names: one way for each network
-        assertion = !(lib.attrByPath [ "services" "haskoin-store-pod" "networks" ] { } config ? ${net});
-        message = "${at}: services.haskoin-store-pod.networks.${net} runs the same network as a pod; choose one";
+        message = "${at}: no such network in nix/networks";
       }
       {
         assertion = !(n.valkey.enable && n.redis != null);
@@ -269,7 +419,7 @@ in
         assertion = n.node.enable || (n.node.blocks != null && (n.node.rpc != null || n.environmentFile != null));
         message = "${at}: no node here: give node.blocks, and node.rpc or NODE_RPC in environmentFile";
       }
-    ]) cfg.networks);
+    ]) enabled);
 
     users.users.${native.user} = {
       isSystemUser = true;
@@ -282,20 +432,22 @@ in
     # the folders, and the link of the node's settings where the node runs
     systemd.tmpfiles.rules = lib.unique (lib.concatLists (lib.mapAttrsToList (net: n:
       native.tmpfiles ({ inherit net; }
-        // lib.optionalAttrs n.node.enable { nodeConf = nodeConfOf net n; })) cfg.networks));
+        // lib.optionalAttrs n.node.enable { nodeConf = nodeConfOf net n; })) enabled));
 
-    systemd.services = lib.mkMerge (lib.mapAttrsToList unitsOf cfg.networks);
+    systemd.services = lib.mkMerge (lib.mapAttrsToList unitsOf enabled);
     systemd.targets = lib.mapAttrs' (net: _: lib.nameValuePair "haskoin-${net}" {
       description = "haskoin-store on ${native.title table.${net}}";
       wantedBy = [ "multi-user.target" ];
-    }) cfg.networks;
+    }) enabled;
 
     # the store's program, for the administrator (haskoin-store --help)
     environment.systemPackages = [ cfg.package ];
 
-    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall
-      (lib.mapAttrsToList (net: _: table.${net}.peers)
-        (lib.filterAttrs (net: n: table.${net}.public && n.node.enable) cfg.networks));
+    # P2P (where the node runs here) and HTTP (unless on a socket) of the
+    # public networks that are enabled; never RPC, never regtest
+    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall (lib.concatLists (lib.mapAttrsToList
+      (net: n: lib.optional n.node.enable table.${net}.peers ++ lib.optional (!n.socket) n.port)
+      (lib.filterAttrs (net: _: table.${net}.public or false) enabled)));
   })
   ];
 }

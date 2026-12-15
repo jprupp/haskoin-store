@@ -8,7 +8,7 @@
 --
 -- What the containers of the integration tests run, when the tests run in
 -- Podman (Stack or Cabal without Nix): programs of this package's own
--- flake, @legacyPackages.SYSTEM.test-programs@ in @flake.nix@. Nix, in a
+-- flake, its packages @bitcoind@, @bitcoin-cash-node@, @valkey@ and the tools. Nix, in a
 -- container of testbed ("Testbed.Container.Flake"), fetches each once into a
 -- volume of Podman from the binary caches that the flake names, and every
 -- container of the program runs it from there. Nix may not compile
@@ -21,7 +21,7 @@
 -- imports.
 --
 -- The flake is that of the folder where the tests run, the package's own:
--- its @flake.nix@ and @flake.lock@, and nothing else, are copied to a
+-- its @flake.nix@ and @flake.lock@ ('flakeFiles'), and nothing else, are copied to a
 -- folder of the cache of the user named by their hash ('flakeFolder'),
 -- since testbed mounts the folder that it is given, and the package's
 -- would be the whole repository with its builds.
@@ -45,7 +45,7 @@ import Data.Text qualified as T
 import Haskoin.Crypto.Hash.Kernel (sha256)
 import Haskoin.Util.Helpers (encodeHex)
 import System.Directory (XdgDirectory (XdgCache), createDirectoryIfMissing, doesFileExist, getXdgDirectory, renameFile)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.IO.Unsafe (unsafePerformIO)
 import System.Info (arch)
 import System.Posix.Process (getProcessID)
@@ -67,15 +67,12 @@ engineAnswer :: Either String ()
 engineAnswer = unsafePerformIO engineUsable
 {-# NOINLINE engineAnswer #-}
 
--- | A program of the attribute of @test-programs@ given, by its path in
--- the attribute's output, which Nix may not compile. The attribute path
--- starts with a dot, which tells Nix to take it as it is: without it, Nix
--- first looks for @packages.SYSTEM.legacyPackages@, which evaluates the
--- flake's @packages@, and those read files that the folder of the flake
--- does not hold.
+-- | A program of the flake's package given, by its path in the package's
+-- output, which Nix may not compile. The attribute path starts with a dot,
+-- which tells Nix to take it as it is.
 testProgram :: String -> FilePath -> FlakeProgram
 testProgram attribute path =
-  (flakeProgram flakeFolderOnce (".legacyPackages." <> system <> ".test-programs." <> attribute) path)
+  (flakeProgram flakeFolderOnce (".packages." <> system <> "." <> attribute) path)
     { builds = BuildsRefused
     }
   where
@@ -106,7 +103,7 @@ valkeyProgram = testProgram "valkey" "bin/valkey-server"
 toolsImage :: Image
 toolsImage = Flake (testProgram "coreutils" "bin/sleep")
 
--- | The attribute of @test-programs@ that holds a tool of 'toolsImage', by
+-- | The package of the flake that holds a tool of 'toolsImage', by
 -- the tool's name.
 toolsAttribute :: String -> Maybe (String, FilePath)
 toolsAttribute = \case
@@ -137,6 +134,7 @@ flakeFolder = do
   pid <- getProcessID
   forM_ contents $ \(f, bytes) -> do
     let target = dir </> f
+    createDirectoryIfMissing True (takeDirectory target)
     there <- doesFileExist target
     unless there $ do
       let partial = target <> ".partial-" <> show pid

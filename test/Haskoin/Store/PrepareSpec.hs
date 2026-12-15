@@ -15,7 +15,9 @@ import Control.Concurrent.STM
     readTVarIO,
     writeTVar,
   )
+import Control.Exception (bracket)
 import Control.Monad (forM_, forever)
+import Data.ByteString.Char8 qualified as C8
 import Data.Default (def)
 import Data.List (sort)
 import Data.Serialize (encode)
@@ -39,13 +41,15 @@ import Haskoin.Store.Database.Types (BestKey (..), VersionKey (..))
 import Haskoin.Store.Database.Version (currentVersion, versionRefusal)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Notify (notifyReadyTo)
 import Haskoin.Store.Prepare
   ( Ask (..),
+    DatabaseRefused (..),
     DatabaseState (..),
     IndexState (..),
     NodeState (..),
-    PrepareFailed (..),
     PrepareStep (..),
+    acceptDatabase,
     answered,
     askAgain,
     awaitAsk,
@@ -58,6 +62,8 @@ import Haskoin.Store.Prepare
     settleVersion,
   )
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), preparingHealth)
+import Network.Socket (Family (AF_UNIX), SockAddr (SockAddrUnix), SocketType (Datagram), bind, close, connect, socket)
+import Network.Socket.ByteString (recv, sendAll)
 import System.Directory
   ( createDirectory,
     doesDirectoryExist,
@@ -127,7 +133,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
         withDBCF (folder </> "db") def {createIfMissing = True, createMissingColumnFamilies = True} families22 $
           \db -> put db (encode VersionKey) (encode (24 :: Word32))
         was <- treeOf folder
-        settleVersion quiet False folder `shouldThrow` \(PrepareFailed why) ->
+        settleVersion quiet False folder `shouldThrow` \(DatabaseRefused why) ->
           T.pack (versionRefusal False 24) == why
         treeOf folder `shouldReturn` was
         let why24 = T.replace (T.pack (show (currentVersion - 1))) "24" replacedWhy
@@ -138,7 +144,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
           versioned folder v
           was <- treeOf folder
-          settleVersion quiet on folder `shouldThrow` \(PrepareFailed why) ->
+          settleVersion quiet on folder `shouldThrow` \(DatabaseRefused why) ->
             T.pack (versionRefusal on v) == why
           treeOf folder `shouldReturn` was
     it "keeps a database of the current version, and a folder with none, setting or not" $
@@ -164,8 +170,51 @@ spec = describe "Haskoin.Store.Prepare" $ do
           createDirectory (replacedFolder folder)
           if on
             then settleVersion quiet on folder `shouldReturn` [replacedWhy]
-            else settleVersion quiet on folder `shouldThrow` \(PrepareFailed _) -> True
+            else settleVersion quiet on folder `shouldThrow` \(DatabaseRefused _) -> True
           doesPathExist (replacedFolder folder) `shouldReturn` False
+  describe "acceptDatabase" $ do
+    -- a stand-in for systemd's socket of notifications, in the folder of
+    -- a test; the action that the store runs once it has accepted its
+    -- database sends READY=1 there and records the database as it is then
+    let notified go =
+          withSystemTempDirectory "haskoin-store-notify-" $ \dir ->
+            bracket (socket AF_UNIX Datagram 0) close $ \s -> do
+              let path = dir </> "notify"
+              bind s (SockAddrUnix path)
+              go s path
+        -- the next message; the test sends its own END after, so a READY
+        -- that was never sent is never waited for
+        nextMessage s path = do
+          notifyEnd path
+          first <- recv s 64
+          if first == C8.pack "END" then pure Nothing else Just first <$ recv s 64
+        notifyEnd path =
+          bracket (socket AF_UNIX Datagram 0) close $ \c -> do
+            connect c (SockAddrUnix path)
+            sendAll c (C8.pack "END")
+    it "sends READY once the database is accepted, before anything changes it" $
+      forM_ [(False, Nothing), (True, Nothing), (False, Just currentVersion), (True, Just currentVersion)] $
+        \(on, v) -> withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> notified $ \s path -> do
+          mapM_ (versioned folder) v
+          was <- treeOf folder
+          seen <- newTVarIO Nothing
+          let ready = notifyReadyTo (Just path) >> treeOf folder >>= atomically . writeTVar seen . Just
+          acceptDatabase quiet on folder ready `shouldReturn` []
+          readTVarIO seen `shouldReturn` Just was
+          nextMessage s path `shouldReturn` Just (C8.pack "READY=1")
+    it "sends READY after an older database is replaced, which is no migration" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> notified $ \s path -> do
+        versioned folder (currentVersion - 1)
+        acceptDatabase quiet True folder (notifyReadyTo (Just path)) `shouldReturn` [replacedWhy]
+        nextMessage s path `shouldReturn` Just (C8.pack "READY=1")
+    it "sends nothing when it refuses the database" $
+      forM_ [(False, currentVersion - 1), (True, currentVersion + 1)] $ \(on, v) ->
+        withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> notified $ \s path -> do
+          versioned folder v
+          acceptDatabase quiet on folder (notifyReadyTo (Just path)) `shouldThrow` \(DatabaseRefused _) -> True
+          nextMessage s path `shouldReturn` Nothing
+    it "sends nothing without a socket" $
+      notifyReadyTo Nothing >> notifyReadyTo (Just "")
   describe "askAgain" $ do
     let waiting =
           PreparationHealth

@@ -82,9 +82,9 @@ import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Manager.Config qualified as Manager
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Prepare
-  ( DatabaseState (..),
+  ( DatabaseRefused (..),
+    DatabaseState (..),
     PrepareConfig (..),
-    PrepareFailed (..),
     bootstrapMarker,
     databaseState,
     newAsk,
@@ -304,7 +304,7 @@ olderDatabase (Shared dir rpc) = withTestLog $ \logger _ ->
     tip <- mineMany rpc btcRegTest 5
     was <- filesOf folder
     withStart cfg $ \started ->
-      (prepareConfig logger started (\_ -> return ()) >>= prepare) `shouldThrow` \(PrepareFailed why) ->
+      (prepareConfig logger started (\_ -> return ()) >>= prepare) `shouldThrow` \(DatabaseRefused why) ->
         T.pack (versionRefusal False old) == why
     -- every file as it was, but RocksDB's own log of what it did, LOG,
     -- which it starts again at each open
@@ -341,7 +341,7 @@ bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
         Right (Number n) -> return (round n :: Int)
         other -> fail ("getblockcount answered " <> show other)
     let nodeFolder = dir </> "home" </> ".bitcoin" </> "regtest"
-    filesBefore <- filesOf nodeFolder
+    filesBefore <- filesOfBut nodeMade nodeFolder
     withStart (startConfigIn logger dir "bootstrapped" 1) {redisUrl = Just (T.pack url)} $ \started -> do
       reports <- newIORef []
       prepareConfig logger started (\r -> modifyIORef' reports (r :)) >>= prepare
@@ -371,8 +371,8 @@ bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
           (path, a) `shouldBe` (path, b)
           fst a `shouldBe` 200
       -- the store and its bootstrap wrote nothing in the node's folder
-      filesAfter <- filesOf nodeFolder
-      let new = [f | f@(path, _) <- filesAfter, path `notElem` map fst filesBefore, not (nodeMade path)]
+      filesAfter <- filesOfBut nodeMade nodeFolder
+      let new = [f | f@(path, _) <- filesAfter, path `notElem` map fst filesBefore]
           changed = [(path, was) | (path, was) <- filesBefore, readOnly path, lookup path filesAfter /= Just was]
       (new, changed) `shouldBe` ([], [])
   where
@@ -393,19 +393,30 @@ txidsAt rpc h = do
 -- | The files under a folder, with their sizes and times of change, by
 -- their paths in it.
 filesOf :: FilePath -> IO [(FilePath, (Integer, UTCTime))]
-filesOf top = go ""
+filesOf = filesOfBut (const False)
+
+-- | 'filesOf', but for the paths that a test leaves out: a folder by its
+-- path with a slash at the end, and all that it holds. A running node
+-- writes, renames and deletes its own files at any moment, so a file of
+-- it may go between the listing of its folder and the look at its size:
+-- those are left out before anything looks at them.
+filesOfBut :: (FilePath -> Bool) -> FilePath -> IO [(FilePath, (Integer, UTCTime))]
+filesOfBut skip top = go ""
   where
     go rel = do
       names <- listDirectory (top </> rel)
       concat <$> forM names (\n -> entry (if null rel then n else rel </> n))
     entry rel = do
       isDir <- doesDirectoryExist (top </> rel)
-      if isDir
-        then go rel
-        else do
-          size <- getFileSize (top </> rel)
-          time <- getModificationTime (top </> rel)
-          return [(rel, (size, time))]
+      if skip (if isDir then rel <> "/" else rel)
+        then return []
+        else
+          if isDir
+            then go rel
+            else do
+              size <- getFileSize (top </> rel)
+              time <- getModificationTime (top </> rel)
+              return [(rel, (size, time))]
 
 -- | A store and its web server on a Unix socket, for an action.
 serving :: Logger -> StoreConfig -> (Serving -> IO a) -> IO a
@@ -429,7 +440,8 @@ prepareConfig logger started report = do
         rpcWait = 1000000,
         replaceOld = False,
         logger,
-        report
+        report,
+        ready = return ()
       }
 
 -- | Mine blocks to the address of 'mine': the hash of the last.

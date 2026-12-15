@@ -1,6 +1,5 @@
-"""nixos-native and nixos-pod: the two NixOS modules of the flake, the
-services of the machine (nixosModules.default) and the pod
-(nixosModules.pod), each in a virtual machine of NixOS 26.11 that NixOS's
+"""nixos-native: the NixOS module of the flake, the services of the machine
+(nixosModules.default), in a virtual machine of NixOS 26.11 that NixOS's
 test framework makes from this machine's Nix (NAME.nix, whose header says
 what it proves; NAME.py is its script).
 
@@ -30,8 +29,6 @@ EXPR = "(import ./scripts/release-tests.d/{}.nix {{ flake = builtins.getFlake (t
 TITLES = {
     "nixos-native": ("the NixOS module, in NixOS 26.11",
                      "run: the services, a reboot, a Redis elsewhere, the store alone, the lines removed"),
-    "nixos-pod": ("the NixOS module of the pod, in NixOS 26.11",
-                  "run: the module's pod, a reboot, a new store, the lines removed"),
 }
 
 

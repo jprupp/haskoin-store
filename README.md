@@ -73,7 +73,7 @@ as api.haskoin.com. The principles of its design are in
 | Mempool         | One pool in Redis shared by the fleet, the mirror of the node's mempool; double-spend proofs on BCH |
 | Live events     | New blocks and transactions as a JSON stream or over a WebSocket                            |
 | Compatibility   | Endpoints in the style of Blockchain.info under `/blockchain/`                               |
-| Operations      | A Podman pod of the node, Valkey and the store, run by systemd ([Running in a Podman pod](#running-in-a-podman-pod)), or the same on the host ([Installing](#installing)); health check, StatsD metrics, RocksDB memory limits |
+| Operations      | A Podman pod of the node, Valkey and the store, run by systemd ([Running in a Podman pod](#running-in-a-podman-pod)), a NixOS module ([Installing](#installing)); health check, StatsD metrics, RocksDB memory limits |
 
 ### What is not included
 
@@ -81,25 +81,25 @@ as api.haskoin.com. The principles of its design are in
 - No checks of its own: the store makes no peer-to-peer connection, and
   checks no block and no transaction. The node does.
 - No node and no Redis of its own: the store starts no program. The
-  repository has the recipes of the images of both nodes, of Valkey and of
-  the store ([containers/](containers/)), and a Podman pod of all of them
-  that systemd runs ([Running in a Podman pod](#running-in-a-podman-pod)).
+  repository has the Quadlet files of a Podman pod of the node, Valkey and
+  the store, which systemd runs ([Running in a Podman pod](#running-in-a-podman-pod)),
+  and a NixOS module.
 - No search by anything but a hash, an address or an extended public key;
   no indices on scripts without an address.
 
 ## Installing
 
-One command installs the store on Linux, with its node and Valkey, for
-Bitcoin:
+Three ways, and nothing else: a Podman pod from Quadlet files, the NixOS
+module, and Stack or Cabal set up by you. The Podman lines, for yourself
+on Bitcoin:
 
 ```sh
-curl -fsSL https://packages.haskoin.com/install.sh | bash
+curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoin-store-quadlet-btc.tar.gz | tar -xz
+podman quadlet install --application haskoin-btc haskoin-store-quadlet-btc
+systemctl --user start haskoin-btc-pod
 ```
 
-It asks a few questions, each with an answer ready for Enter.
-[docs/installing.md](docs/installing.md) says what it does and asks, its
-options, how to check it before it runs, and every way to install by
-hand.
+[docs/installing.md](docs/installing.md) has all three.
 
 ### Building and testing
 
@@ -129,12 +129,9 @@ the [tutorial](#tutorial-following-a-wallet) follows a wallet.
 
 ### Beside a node of yours
 
-Install the program alone: the static build of Nix, one file that runs on
-any Linux ([The static build](docs/nix.md#the-static-build)), or a build
-from source (steps 1 to 3 of
-[On the host](docs/installing.md#on-the-host-ubuntu-2604-or-fedora-45)).
-The node is yours to procure: only the pod packages and the Nix flake carry
-one. Then:
+Build the program with Stack or Cabal, or take `haskoin-store` from the Nix
+flake (`nix build github:jprupp/haskoin-store`). The node is yours to
+procure ([docs/installing.md](docs/installing.md), "Stack or Cabal"). Then:
 
 ```sh
 haskoin-store
@@ -278,14 +275,14 @@ in [docs/shared-files.md](docs/shared-files.md).
 
 ## Running in a Podman pod
 
-The simplest way to run a store, and the one this repository recommends, is a
-**pod**: the node, Valkey and the store as three containers that Podman runs
-together and systemd starts at boot, one pod for each network. The one command
-of [Installing](#installing) installs it, for yourself (rootless Podman) or
-for the whole machine. The Bitcoin pod serves the API on port 3000, Bitcoin
-Cash on 3001. [docs/pod.md](docs/pod.md) has the ports, logs, data, a Redis of
-your own and a Unix socket; [docs/containers.md](docs/containers.md) the images
-and units.
+The way this repository recommends is a **pod**: the node, Valkey and the
+store as three containers that Podman runs together and systemd starts at
+boot, one pod for each network, from Quadlet files that
+`podman quadlet install` takes ([Installing](#installing)), for yourself
+(rootless Podman) or for the whole machine. The Bitcoin pod serves the API
+on port 3000, Bitcoin Cash on 3001. [docs/pod.md](docs/pod.md) has the
+ports, logs, data, updates, Unix sockets and the node's RPC;
+[docs/fleet.md](docs/fleet.md) gives several stores one Valkey.
 
 ## Tutorial: following a wallet
 
