@@ -271,7 +271,7 @@ blockTimeoutAt limits net switched best = case limits.blockTimeout of
   LimitSeconds n -> Just n
   ChainLimit
     | isRegtest net -> Nothing
-    | otherwise -> Just (blockTimeoutBy net.chain (blockInterval switched (best + 1)))
+    | otherwise -> Just (blockTimeoutBy net.chain (blockInterval net switched (best + 1)))
 
 -- | What every handler has besides the state that it answers from: the
 -- settings of the server, its metrics, the prices, the events, and the
