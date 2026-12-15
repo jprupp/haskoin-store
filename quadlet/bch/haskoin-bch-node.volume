@@ -1,0 +1,8 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's pod, docs/pod.md.
+
+[Unit]
+Description=haskoin-store on Bitcoin Cash: the node's data
+
+[Volume]
+VolumeName=haskoin-bch-node

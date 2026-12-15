@@ -1,0 +1,18 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's pod, docs/pod.md.
+
+[Unit]
+Description=haskoin-store on Bitcoin Cash regtest: the pod
+
+[Pod]
+PodName=haskoin-bchreg
+# The machine's IPv4 and IPv6. A connection to a port published on
+# 127.0.0.1 arrives on the pod's loopback, where the node's RPC listens.
+Network=pasta:--host-lo-to-ns-lo
+# the node's peers, the store's HTTP API (3000 inside), the node's RPC
+PublishPort=127.0.0.1:18544:18544
+PublishPort=127.0.0.1:3005:3000
+PublishPort=127.0.0.1:18543:18443
+
+[Install]
+WantedBy=default.target
