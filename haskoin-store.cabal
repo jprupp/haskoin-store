@@ -246,7 +246,7 @@ library
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -256,7 +256,7 @@ library
     , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
+    , network >=3.2.9 && <3.3
     , nqe >=0.7.0 && <0.8
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
@@ -323,7 +323,7 @@ library integration
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -333,7 +333,7 @@ library integration
     , hedis >=0.16.4 && <0.17
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
+    , network >=3.2.9 && <3.3
     , nqe >=0.7.0 && <0.8
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
@@ -389,7 +389,7 @@ executable haskoin-node-files
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -399,7 +399,7 @@ executable haskoin-node-files
     , hedis >=0.16.4 && <0.17
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
+    , network >=3.2.9 && <3.3
     , nqe >=0.7.0 && <0.8
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
@@ -451,7 +451,7 @@ executable haskoin-store
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -461,7 +461,7 @@ executable haskoin-store
     , hedis >=0.16.4 && <0.17
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
+    , network >=3.2.9 && <3.3
     , nqe >=0.7.0 && <0.8
     , optparse-applicative >=0.19.0.0 && <0.20
     , random >=1.3.1 && <1.4
@@ -632,7 +632,7 @@ test-suite spec
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -645,7 +645,7 @@ test-suite spec
     , http-types >=0.12.6 && <0.13
     , integration
     , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
+    , network >=3.2.9 && <3.3
     , nqe >=0.7.0 && <0.8
     , process >=1.6.26.1 && <1.7
     , random >=1.3.1 && <1.4
@@ -716,7 +716,7 @@ benchmark haskoin-store-bench
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
+    , fast-logger >=3.2.7 && <3.4
     , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
@@ -728,7 +728,7 @@ benchmark haskoin-store-bench
     , http-types >=0.12.6 && <0.13
     , integration
     , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
+    , network >=3.2.9 && <3.3
     , nqe >=0.7.0 && <0.8
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9

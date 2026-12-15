@@ -72,10 +72,11 @@
           drv.overrideAttrs (old: { meta = (old.meta or { }) // meta; })
         else
           drv // { meta = (drv.meta or { }) // meta; };
-      # The versions that stack.yaml names and nixpkgs lacks or has older.
-      # From Hackage by the hash of the release archive: the copy of
-      # Hackage's index in nixpkgs 26.11 (all-cabal-hashes) is older than
-      # some of them, so callHackage cannot find them.
+      # Built against nixpkgs' own Haskell set. Overrides only where
+      # nixpkgs lacks the package or has a version the store cannot use,
+      # each with its reason. The versions come from Hackage by the hash
+      # of the release archive: the copy of Hackage's index in nixpkgs
+      # 26.11 (all-cabal-hashes) is older than some of them.
       overlay = final: prev:
         let
           hackage = pkg: ver: sha256: final.callHackageDirect { inherit pkg ver sha256; } { };
@@ -88,42 +89,41 @@
           # marks broken: name the C library.
           c = { secp256k1 = pkgs.secp256k1; };
         in {
-        # Tests off: haskoin-core runs its own in its CI
+        # tests off: haskoin-core runs its own in its CI
         haskoin-core = hl.dontCheck (final.callCabal2nix "haskoin-core" haskoin-core { });
+        # not in nixpkgs; from git until released
         warpy = final.callCabal2nix "warpy" warpy { };
         warpy-server = final.callCabal2nix "warpy-server" warpy-server { };
+        # nixpkgs has 1.5.0; needs >= 3.1.2; from git until released
+        secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
+        # our libraries, newer than nixpkgs' (statsd-rupp 0.5.0.1,
+        # rocksdb-haskell-jprupp 2.3.0, rocksdb-query 0.6.0, nqe 0.6.6)
         statsd-rupp = hackage "statsd-rupp" "0.6.0"
           "sha256-2h5rpryiLeTrwBxwUKBFjhim+mvRseJTlDmfzxI+vXM=";
-        secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
         rocksdb-haskell-jprupp = hackage "rocksdb-haskell-jprupp" "2.8.1"
           "sha256-nJSUTBRnpUCUoESBUfMzT3HJrWQdaaMGawin3PdrzZI=";
         rocksdb-query = hackage "rocksdb-query" "0.7.0"
           "sha256-rpj6kg9BMrkBGeOdkTD75ziaW2QU+XVaoWrCF2xTn5M=";
         nqe = hackage "nqe" "0.7.0"
           "sha256-JiVBMRnRuRZhgzSuWm01O2dq+se01SpMZJf4mNMvl+k=";
-        # its own tests run in its own flake
+        # not on Hackage yet (the test suite only); its own tests run in
+        # its own flake, and some need Podman, which the sandbox lacks
         testbed = hl.dontCheck (final.callCabal2nix "testbed" testbed { });
+        # time-manager 0.4 and later, which package.yaml requires: nixpkgs
+        # has 0.3.2, whose timer edits queue up under load. Warp and its
+        # chain below are the versions that accept 0.4 (network-run 0.6.0
+        # takes it from its revision 2 only).
         time-manager = hackage "time-manager" "0.4.2"
           "sha256-tbSqIQWrhEh6rYaKqyRugRNpaBlDkE5xq1/QRLEfIo8=";
         # three tests of warp call curl, which its build lacks
         warp = hl.dontCheck (hackage "warp" "3.4.17"
           "sha256-J6uZtwoJ25G9aJ6IRKu1+Z/m5+4EoI/ZMEtLOScwaCs=");
-        # Rebuilt here because network is: three tests of TLS 1.3 session
-        # resumption (PSK, 0-RTT) failed in one of two runs, randomised
-        tls = hl.dontCheck prev.tls;
-        fast-logger = hackage "fast-logger" "3.2.9"
-          "sha256-hLjBona2BHNQnUZfp/+QZvB5EwCw3HyAXtV9FcYRsZ0=";
-        # Versions of the snapshot of stack.yaml newer than nixpkgs': those
-        # that nixpkgs has refuse time-manager 0.4 (network-run 0.6.0 takes
-        # it from its revision 2 only)
         network-run = revised "2" "7ab437ee06b989bd8f1db52d8f8d0364001c26d6cfee047c9ac42664964b64ff"
           (hackage "network-run" "0.6.0" "sha256-1XUy8niuPIdjgoEyx7r9ruAE0EKK9GfjSVygLwUsOP8=");
         http2 = hackage "http2" "5.4.9"
           "sha256-mwfT7tLhlLccNe3MRKn/6sJ2MmGogf+7GpT1ntFGAZg=";
         http-semantics = hackage "http-semantics" "0.4.2"
           "sha256-S/14+gi+H4KTZEAKrx8TJgZgZHgsnFvDbYLG97J1xXs=";
-        network = hackage "network" "3.2.12.0"
-          "sha256-OLWecRLDgqq9CmlS8XVnNtx/7bU0XWKIVRG8hJFunyQ=";
         # The tests run in the check phase, as nixpkgs does for any package:
         # every build of the store runs the suite. The sandbox has no
         # network and no Podman, so the tests start Bitcoin Core, Bitcoin
@@ -256,6 +256,37 @@
         HASKOIN_TEST_VALKEY = "${pkgs.valkey}/bin/valkey-server";
       };
 
+      # The NixOS module on a machine with all six networks enabled and the
+      # firewall opened, by evaluation alone: nothing is built, the check
+      # fails if an assertion of the module does.
+      machine = lib.nixosSystem {
+        inherit system;
+        modules = [
+          self.nixosModules.default
+          {
+            services.haskoin-store = {
+              openFirewall = true;
+              networks = lib.genAttrs [ "btc" "bch" "btctest4" "bchtest4" "btcreg" "bchreg" ] (_: { enable = true; });
+            };
+            boot.loader.grub.enable = false;
+            fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+            system.stateVersion = "26.11";
+          }
+        ];
+      };
+      failed = map (a: a.message) (lib.filter (a: !a.assertion) machine.config.assertions);
+      nixos-module-eval =
+        assert lib.assertMsg (failed == [ ]) (lib.concatStringsSep "; " failed);
+        let
+          services = lib.attrNames machine.config.systemd.services;
+          ports = machine.config.networking.firewall.allowedTCPPorts;
+        in
+        assert lib.assertMsg (lib.length (lib.filter (lib.hasPrefix "haskoin-") services) == 18) "18 services expected";
+        # P2P and HTTP of the four public networks; no RPC, no regtest
+        assert lib.assertMsg (lib.sort (a: b: a < b) ports == lib.sort (a: b: a < b)
+          [ 8333 8433 48333 28333 3000 3001 3002 3003 ]) "unexpected firewall ports";
+        pkgs.runCommand "nixos-module-eval" { } "echo ok > $out";
+
     in {
       # for Cabal and Stack runs of the tests, and `haskell-dev --nix`:
       # `nix develop -c cabal test` (the shell, above)
@@ -263,7 +294,8 @@
       formatter = pkgs.nixfmt;
       # the store, whose check phase runs the whole suite (docs/nix.md,
       # "Running the tests")
-      checks = { inherit haskoin-store; };
+      # and the module of NixOS, evaluated with all six networks enabled
+      checks = { inherit haskoin-store nixos-module-eval; };
       packages = {
         inherit haskoin-store haskoin-store-O1 bitcoind bitcoin-cash-node;
         inherit (pkgs) valkey;
