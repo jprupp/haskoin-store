@@ -86,6 +86,8 @@ in
     for p in haskoin-store valkey-server bitcoind-btc bitcoin-cli-btc bitcoind-bch bitcoin-cli-bch; do
       test -L root/bin/$p || { echo "no /bin/$p" >&2; exit 1; }
     done
+    # bitcoind makes its data folder's wallets folder even for -version
+    export HOME=$TMPDIR
     $(readlink root/bin/haskoin-store) --version
     $(readlink root/bin/valkey-server) --version
     $(readlink root/bin/bitcoind-btc) -version | head -1
