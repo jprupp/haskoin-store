@@ -20,3 +20,5 @@ jobs:
       apt-packages: librocksdb-dev libsecp256k1-dev pkg-config zlib1g-dev
       docs-check: true
       line-length: 120
+      bench: true
+      werror: true

@@ -154,10 +154,10 @@ spec = do
             -- not the collector's, and spoils a measure: a wrong count of
             -- the pauses spoils every one of them
             spoiled (_, d) = d.scheduling >= d.raw `div` 2
-            again n m
-              | n > (1 :: Int) && spoiled m = measure >>= again (n - 1)
+            remeasure n m
+              | n > (1 :: Int) && spoiled m = measure >>= remeasure (n - 1)
               | otherwise = return m
-        (earlier, d) <- measure >>= again 3
+        (earlier, d) <- measure >>= remeasure 3
         IntMap.size held `shouldBe` 1_000_000
         d.collected `shouldSatisfy` (> earlier.collected)
         d.raw `shouldSatisfy` (> 5000)

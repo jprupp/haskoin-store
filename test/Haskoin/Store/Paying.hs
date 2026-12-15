@@ -25,11 +25,10 @@ import Control.Monad (forM, unless)
 import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Foldable (toList)
 import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Data.Text (Text)
-import Data.Word (Word32, Word64)
+import Data.Word (Word64)
 import Haskoin
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Wait (holdsWithin)

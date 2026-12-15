@@ -572,13 +572,13 @@ withChain named kind extra go = withRamDir $ \dir -> withValkey $ \redis -> with
       let c = sharedNode secret kind
       withGroup (nodeGroup named [c {command = c.command <> extra}]) $ \p -> do
         node <- nodeOf kind secret.password p
-        let container = containerName p c.name
+        let containerId = containerName p c.name
         enter
           Chain
             { node,
               redisUrl = redis.url,
               logPath = socketFolder </> "chain" </> "regtest" </> "debug.log",
-              kill = void (engine ["kill", "--signal", "KILL", container]) >> void (engine ["start", container])
+              kill = void (engine ["kill", "--signal", "KILL", containerId]) >> void (engine ["start", containerId])
             }
     Processes -> withNodeProcess kind secret (fastprune kind <> extra) $ \running -> do
       let node = nodeOfRunning kind secret.password running

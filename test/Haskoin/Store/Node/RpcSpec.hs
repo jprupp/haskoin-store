@@ -167,8 +167,8 @@ whitelists = go "" . map T.strip . T.lines
       | (_, rest) <- T.breakOn "rpcwhitelist=" l,
         not (T.null rest) =
           let user = T.takeWhile (/= ':') (T.drop (T.length "rpcwhitelist=") rest)
-              (methods, after) = break (== "EOF") ls
-           in ((chain, user), methods) : go chain after
+              (methods, remaining) = break (== "EOF") ls
+           in ((chain, user), methods) : go chain remaining
       | otherwise = go chain ls
 
 spec :: Spec

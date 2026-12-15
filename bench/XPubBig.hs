@@ -50,6 +50,8 @@ import Control.DeepSeq (force)
 import Control.Exception (evaluate, try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson qualified as Aeson
+import Data.ByteString (ByteString)
+import Data.List.NonEmpty qualified as NE
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -69,17 +71,17 @@ import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),
     PutResult (..),
-    forgetXPub,
     memberPut,
     memberTip,
     setHealthy,
   )
+import Haskoin.Store.Fleet.Member qualified as FM
 import Haskoin.Store.Fleet.Pool.Types (Tenure)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import Haskoin.Store.Startup (connectRedis)
-import Haskoin.Store.XPub.Layer (encodeLayer, layerDrop, layerId, layerOf, layerPut)
+import Haskoin.Store.XPub.Layer (encodeLayer, layerId, layerOf, layerPut)
 import Network.HTTP.Client qualified as H
 import Network.HTTP.Types (statusCode)
 import System.Environment (getArgs, getProgName)
@@ -314,6 +316,19 @@ awaitTip m b = do
 
 -- | Forget the addresses of the wallet that the store derived, by pushing
 -- more than twice the size of its cache of derived addresses behind them.
+-- | Take the layers of a key out of Valkey, so that a run starts cold: the
+-- hash of its layers is deleted, whether it was there. The library no
+-- longer has this command; the benchmark sends it itself.
+layerDrop :: R.Connection -> ByteString -> ByteString -> IO Bool
+layerDrop conn prefix name =
+  R.runRedis conn (R.del (NE.singleton (prefix <> "xl:" <> name))) >>= \case
+    Right n -> return (n == 1)
+    Left e -> fail ("Redis error: " <> show e)
+
+-- | 'layerDrop' of the layers of a key, with the gaps of the member's database.
+forgetXPub :: R.Connection -> Member -> XPubSpec -> IO Bool
+forgetXPub conn m x = layerDrop conn m.config.prefix (layerId m.db.initGap m.db.maxGap x)
+
 evictDerived :: Store -> IO ()
 evictDerived store =
   forM_ [1 .. 1100 :: Int] $ \i ->
@@ -451,7 +466,7 @@ xpubBigBench args = do
             spec = XPubSpec {key = chain.key, deriv = DeriveNormal}
         (port, sock) <- bindRandomPortTCP "127.0.0.1"
         (portOff, sockOff) <- bindRandomPortTCP "127.0.0.1"
-        let m' = m {config = (m.config) {xpubCache = False} :: MemberConfig} :: Member
+        let m' = m {config = m.config {FM.xpubCache = False}}
             storeOff = store {fleet = Just m'} :: Store
         manager <-
           H.newManager
@@ -472,8 +487,8 @@ xpubBigBench args = do
                       newBlock,
                       redis
                     }
-                coldAll = forgetXPub m spec >> evictDerived store
-                valkeyOnly = void (forgetXPub m spec)
+                coldAll = forgetXPub redis m spec >> evictDerived store
+                valkeyOnly = void (forgetXPub redis m spec)
                 both f = forM_ [balancesReq, multiReq] f
             printf
               "\nms of one request, with the answer read (median and worst of %d; the size is the answer's)\n"

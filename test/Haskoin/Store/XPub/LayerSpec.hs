@@ -118,7 +118,7 @@ spec = do
           (fmap decodeLayer <$> got conn keys.prefix "a") `shouldReturn` Just (Right (ofSize 7))
         it "keeps the layers of the last blocks written of a key, each under its block" $ \(conn, fresh) -> do
           keys <- fresh
-          let at n = sized (B.replicate 32 n) (fromIntegral n)
+          let at n = layerOfSize (B.replicate 32 n) (fromIntegral n)
               blocks = [1 .. fromIntegral layersKept + 1]
               written n = Written {height = 100 + fromIntegral n, block = B.replicate 32 n}
           forM_ blocks $ \n -> layerPut conn keys.prefix "a" (100 + fromIntegral n) (at n) `shouldReturn` True
@@ -141,11 +141,11 @@ spec = do
           renewed `shouldReturn` True
           -- the layer of a later block
           shorten
-          layerPut conn keys.prefix "a" 101 (sized (B.replicate 32 8) 3) `shouldReturn` True
+          layerPut conn keys.prefix "a" 101 (layerOfSize (B.replicate 32 8) 3) `shouldReturn` True
           renewed `shouldReturn` True
           -- a layer that is there already: another store wrote it
           shorten
-          layerPut conn keys.prefix "a" 101 (sized (B.replicate 32 8) 3) `shouldReturn` True
+          layerPut conn keys.prefix "a" 101 (layerOfSize (B.replicate 32 8) 3) `shouldReturn` True
           renewed `shouldReturn` True
         it "keeps the expiry of an entry when its heads are put, and reads without renewing it" $ \(conn, fresh) -> do
           keys <- fresh
@@ -158,8 +158,8 @@ spec = do
           (\t -> t > 0 && t <= 100000) <$> ttl `shouldReturn` True
   where
     block = B.replicate 32 7
-    ofSize = sized block
-    sized b n =
+    ofSize = layerOfSize block
+    layerOfSize b n =
       Layer
         { block = b,
           initGap = 20,

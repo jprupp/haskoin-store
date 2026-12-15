@@ -437,8 +437,8 @@ heavyStep w rng plan ((pool0, parent, fresh0), acc) _ = do
             fee = min 1000 (total `div` 10)
             each = (total - fee) `div` fromIntegral nOut
             segwit s = B.take 1 s == "\x00" || B.take 1 s == "\x51"
-            sig u = if segwit u.output.script then "" else B.replicate 107 0x30
-            ins = [TxIn op (sig u) maxBound | Spendable op u <- spent]
+            witnessSig u = if segwit u.output.script then "" else B.replicate 107 0x30
+            ins = [TxIn op (witnessSig u) maxBound | Spendable op u <- spent]
             wit =
               [ if segwit u.output.script then [B.replicate 72 0x30, B.replicate 33 0x02] else []
               | Spendable _ u <- spent
