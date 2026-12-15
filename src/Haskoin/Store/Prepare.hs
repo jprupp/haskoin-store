@@ -59,6 +59,10 @@
 -- Every report of the preparation then says why the database is built
 -- again, as for a bootstrap that did not end.
 --
+-- Once the database is accepted, kept or replaced, and before anything
+-- else, the store tells systemd that it has started ('acceptDatabase',
+-- "Haskoin.Store.Notify"): a migration, however long, comes after it.
+--
 -- The deletion is safe against a crash. The store first renames the
 -- folder of the database (@db@) to @db-replaced@, which is one step of
 -- the file system: after it, there is no database under the name that a
@@ -127,6 +131,7 @@ module Haskoin.Store.Prepare
 
     -- * The version
     settleVersion,
+    acceptDatabase,
     replacedFolder,
   )
 where
@@ -332,7 +337,11 @@ data PrepareConfig = PrepareConfig
     replaceOld :: !Bool,
     logger :: !Logger,
     -- | told each change of what the store does
-    report :: !(PreparationHealth -> IO ())
+    report :: !(PreparationHealth -> IO ()),
+    -- | run once the store has accepted its database, before anything
+    -- else ('acceptDatabase'): the store tells systemd that it has started
+    -- ("Haskoin.Store.Notify")
+    ready :: !(IO ())
   }
 
 -- | The marker of a bootstrap that started and has not ended, in the
@@ -411,6 +420,22 @@ settleVersion logger replaceOld folder = do
       removePathForcibly aside
       pure [why]
 
+-- | The first step of the preparation: delete what a bootstrap cut short
+-- left ('clearMarked'), then keep, replace or refuse the database by its
+-- version ('settleVersion'), then run the last action, which tells systemd
+-- that the store has started: after the store accepted its database, and
+-- before it converts, builds or follows anything, so that a migration,
+-- however long, comes after it. A refused database throws, and the action
+-- is not run. Gives why the database is built again, which every report
+-- of the preparation says: the marker first, which deletes the database of
+-- a bootstrap cut short whatever its version.
+acceptDatabase :: Logger -> Bool -> FilePath -> IO () -> IO [Text]
+acceptDatabase logger replaceOld folder ready = do
+  marked <- clearMarked logger folder
+  replaced <- settleVersion logger replaceOld folder
+  ready
+  pure (marked <> replaced)
+
 -- | Make the database of the store ready to follow its node: nothing when
 -- it has data; otherwise wait for the node's download to end, then build
 -- it by the bootstrap or follow from the genesis block. Before that, a
@@ -418,12 +443,7 @@ settleVersion logger replaceOld folder = do
 -- ('settleVersion'). Throws t'PrepareFailed', with what to do.
 prepare :: PrepareConfig -> IO ()
 prepare cfg = do
-  -- why the database is built again, which every report of the
-  -- preparation says: the marker first, which deletes the database of a
-  -- bootstrap cut short whatever its version
-  marked <- clearMarked cfg.logger cfg.folder
-  replaced <- settleVersion cfg.logger cfg.replaceOld cfg.folder
-  let again = marked <> replaced
+  again <- acceptDatabase cfg.logger cfg.replaceOld cfg.folder cfg.ready
   let rebuild = case again of
         [] -> Nothing
         whys -> Just (T.intercalate "; " whys)

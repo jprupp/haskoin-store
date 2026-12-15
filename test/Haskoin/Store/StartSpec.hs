@@ -82,9 +82,9 @@ import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Manager.Config qualified as Manager
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Prepare
-  ( DatabaseState (..),
+  ( DatabaseRefused (..),
+    DatabaseState (..),
     PrepareConfig (..),
-    DatabaseRefused (..),
     bootstrapMarker,
     databaseState,
     newAsk,
@@ -429,7 +429,8 @@ prepareConfig logger started report = do
         rpcWait = 1000000,
         replaceOld = False,
         logger,
-        report
+        report,
+        ready = return ()
       }
 
 -- | Mine blocks to the address of 'mine': the hash of the last.

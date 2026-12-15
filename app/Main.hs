@@ -50,6 +50,7 @@ import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
 import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
+import Haskoin.Store.Notify (notifyReady)
 import Haskoin.Store.Prepare (DatabaseRefused, PrepareConfig (..), PrepareFailed, askAgain, newAsk, prepare)
 import Haskoin.Store.RedisChoice (redisPort)
 import Haskoin.Store.Resolve (Given (..), fasterBlocksTimeOf, nodeNetworkFor, withFasterBlocksTime)
@@ -753,7 +754,8 @@ run cfg =
               rpcWait = defaultClocks.rpcWait,
               replaceOld = cfg.replaceOldDatabase,
               logger = prepLogger,
-              report = said
+              report = said,
+              ready = notifyReady
             }
     run_store logger started stats =
       withStore

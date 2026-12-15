@@ -147,6 +147,7 @@ library
       Haskoin.Store.NodeFiles.Compress
       Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodeHealth
+      Haskoin.Store.Notify
       Haskoin.Store.Prepare
       Haskoin.Store.RedisChoice
       Haskoin.Store.Resolve
