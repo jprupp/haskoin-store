@@ -63,7 +63,7 @@ import Test.Hspec
 import Test.QuickCheck
 
 -- | Each test is a group of its own, so that each runs in a process of its
--- own (@slow-specs@): each writes two databases at every case.
+-- own (@slow-specs@ of haskell-dev): each writes two databases at every case.
 spec :: Spec
 spec = do
   forM_ [btcRegTest, bchRegTest] $ \net -> describe ("The bootstrap on " <> net.name) $

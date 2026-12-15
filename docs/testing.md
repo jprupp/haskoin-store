@@ -27,7 +27,7 @@ one job: the whole suite on Ubuntu 26.04 with the C libraries that Ubuntu packag
 | --- | --- |
 | **the suite** | The test program of the package, `spec`: hspec examples in `test/`. Most start Bitcoin Core, Bitcoin Cash Node or Valkey in containers. |
 | **a spec** | One module of the suite, such as `Haskoin.Store.Fleet.RedisSpec`. Its tests are grouped by `describe`. |
-| **a share** | The part of the suite that one process runs: a spec module, or one group of a slow one. `haskell-dev` runs `test-jobs` processes at once (`haskell-dev.toml`, never more than the machine has processors), each taking the next share when it ends its last. |
+| **a share** | The part of the suite that one process of `haskell-dev` runs (the Nix check runs it all in one process): a spec module, or one group of a slow one. `haskell-dev` runs `test-jobs` processes at once (`haskell-dev.toml`, never more than the machine has processors), each taking the next share when it ends its last. |
 | **Valkey**, **Redis** | Redis is a database kept in memory, which the stores of a fleet share. Valkey is a free fork of it, the one that the tests and the pod run. |
 | **regtest** | A private test network of Bitcoin, where a test mines blocks at will. Every test against a node runs on regtest. |
 | **the pod**, **the fleet** | The pod is the Podman pod that runs a store, its node and Valkey under systemd. A fleet is several stores sharing one Redis ([fleet.md](fleet.md)). |
@@ -187,8 +187,9 @@ nix flake check      # every check of the flake, among them checks.haskoin-store
 ```
 
 The check `checks.haskoin-store` builds the test program from the flake, with the same package set and flags as the
-store it ships, and runs it in the check phase of the build, split into processes as `haskell-dev test` splits it.
-No Stack. This is the slow way, so it is not part of the gate between releases. [nix.md](nix.md) says what it
+store it ships, and runs it in the check phase of the build, in one process: the examples run side
+by side (hspec's `--jobs`), the groups that share a node or a Redis one example at a time. No Stack. This is the slow
+way, so it is not part of the gate between releases. [nix.md](nix.md) says what it
 builds and how it differs from `haskell-dev test`: nixpkgs' hspec and QuickCheck, so a seed gives other random
 cases, and only the files that git tracks.
 

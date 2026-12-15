@@ -50,7 +50,8 @@ haskell-dev docs                     # build the documentation and check its com
 haskell-format                       # ormolu, the code style used here
 ```
 
-`test` builds first. `haskell-dev.toml` sets the count of test processes and
+`test` builds first. It runs the suite in processes, one example at a time in each; the Nix check runs it in one
+process, side by side ([nix.md](nix.md)). `haskell-dev.toml` sets the count of test processes and
 names the slow spec modules, whose groups are shared out between the
 processes. When a test fails, the output gives the seed: run it again alone
 with `--seed` and `--match`. [testing.md](testing.md) has the tiers, from
