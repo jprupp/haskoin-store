@@ -19,6 +19,7 @@ import Haskoin.Store.Node.Locate
 import Haskoin.Store.NodeFiles (GenesisMismatch (..))
 import Haskoin.Store.Settled.RegtestData (NodeBlock (..), loadChain, regtestFiles, withFolderOf)
 import System.Directory (createDirectory, createDirectoryIfMissing, findExecutable, removeFile, renameFile)
+import System.Environment (lookupEnv)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
 import System.Process (callProcess)
@@ -183,13 +184,18 @@ probeSpec = describe "probeFolder and locateFiles" $ do
     candidateIn dir = Candidate {blocks = blocksIn dir, indexes = [blocksIn dir </> "index"], given = True}
 
 -- | Runs a test that needs @podman unshare@ and @setfacl@; the test fails
--- when this machine has either not.
+-- when this machine has either not. In the build of Nix (the test programs
+-- given, @HASKOIN_TEST_BITCOIND@ set), whose sandbox has no Podman, it is
+-- pending instead (docs/nix.md).
 withAclTools :: IO () -> IO ()
 withAclTools test = do
   engine <- engineReady
   acl <- findExecutable "setfacl"
+  given <- lookupEnv "HASKOIN_TEST_BITCOIND"
   case (engine, acl) of
-    (Left why, _) -> expectationFailure ("Podman cannot run: " <> why)
+    (Left why, _)
+      | Just _ <- given -> pendingWith ("needs Podman, which the build of Nix has not: " <> why)
+      | otherwise -> expectationFailure ("Podman cannot run: " <> why)
     (_, Nothing) -> expectationFailure "setfacl is not on this machine"
     _ -> test
 
