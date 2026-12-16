@@ -76,6 +76,11 @@
 -- * offset 500 and the filter of received payments, for four wallets
 --   (1,1024,0), (3,1024,100), (1,16384,0) and (3,16384,100), at (offset 0,
 --   received), (500, all) and (500, received) (12), not for every L;
+-- * offset 10,000, for (1,16384,0) and (3,16384,100), at (10000, all) and
+--   (10000, received) (4), and the native @\/xpub\/KEY\/transactions@
+--   (@limit=50@) of the key of 16,384 addresses at offsets 0, 500 and
+--   10,000 (3); the key has 20,496 transactions (16,384 payments, 4,096
+--   spends and 16 on change addresses), more than 10,050;
 -- * the one key of 65,536 addresses, at (0, all), (500, all) and
 --   (0, received);
 -- * @first after a block@, for (1,1024,0), (1,16384,0) and (3,16384,100),
@@ -793,6 +798,16 @@ steps env =
       | w <- four,
         (off, flt) <- [(0, FilterReceived), (500, FilterAll), (500, FilterReceived)]
       ]
+        <> [ hit (name "hit" w 10000 flt 0) (multiaddr w 10000 flt)
+           | w <- [walletOf sz Large 1 0, walletOf sz Large 3 100],
+             flt <- [FilterAll, FilterReceived]
+           ]
+        <> [ hit
+               (printf "hit native xpub %s transactions limit=50 off=%d" k.tag off)
+               (Get (printf "/xpub/%s/transactions?limit=50&offset=%d" (T.unpack (xPubExport net (head' k.keys))) off))
+           | let k = walletOf sz Large 1 0,
+             off <- [0, 500, 10000 :: Int]
+           ]
     hugeW = walletOf sz Huge 1 0
     big =
       [ hit (name "hit" hugeW off flt 0) (multiaddr hugeW off flt)
