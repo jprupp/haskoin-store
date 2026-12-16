@@ -36,6 +36,7 @@ IMAGE = "ghcr.io/jprupp/haskoin-store:3"
 PACKAGES = {
     "fedora": "sudo dnf install podman passt curl openssl",
     "ubuntu": "sudo apt-get install podman passt uidmap curl openssl",
+    "ubuntu-latest": "sudo apt-get install podman passt uidmap curl openssl",
 }
 # the prompts of scripts/install-pod, as far as they are typed on: a part of each that no other has
 MODE = ("[system/user]", "user")
@@ -46,7 +47,7 @@ REDIS_ASK = "[own/outside]"
 
 class PodInstallVm(PodVm):
     def __init__(self, distro, repo, cache, keep, cpus, memory, url, mode=None):
-        super().__init__(mode or ("user" if distro == "ubuntu" else "system"), distro, repo, cache, keep, cpus, memory,
+        super().__init__(mode or ("system" if distro == "fedora" else "user"), distro, repo, cache, keep, cpus, memory,
                          prefix="pod-install")
         self.url = url
         # everything the script printed, to look for the passwords in

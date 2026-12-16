@@ -15,6 +15,7 @@ alone:
     scripts/release-tests pod-vm fedora        the pod for the machine (rootful), SELinux enforcing
     scripts/release-tests pod-install-vm ubuntu  the one-liner (scripts/install-pod) in a VM, for one user, typed answers
     scripts/release-tests pod-install-vm fedora  the same for the machine, SELinux enforcing, answers as flags
+    scripts/release-tests pod-install-vm ubuntu-latest  the same as ubuntu, on the latest regular Ubuntu
     scripts/release-tests pod-valkey-vm        two pods' stores on the machine's Valkey (docs/fleet.md)
     scripts/release-tests nixos-native         the NixOS module: node, Valkey, store, in a VM of NixOS
     scripts/release-tests all                  every test that is run, one after another
@@ -248,7 +249,7 @@ def make_parser():
     q.set_defaults(fn=cmd_pod_vm, cpus=4, memory=6)
     q = sub.add_parser("pod-install-vm", help="scripts/install-pod run for real in a VM: user mode on ubuntu, "
                                               "system mode on fedora; the script and the image come from the net")
-    q.add_argument("distro", choices=["ubuntu", "fedora"])
+    q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "fedora"])
     q.add_argument("--ref", default="master", help="the branch or commit whose scripts/install-pod is fetched "
                                                     "(default master)")
     q.add_argument("--url", help="the address of the script, instead of the raw address of --ref")
