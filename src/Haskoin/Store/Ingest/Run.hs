@@ -454,6 +454,7 @@ reasonName = \case
   Unjudged -> "unjudged"
   IsForged -> "forged"
   NotVouched -> "not_vouched"
+  LostConflict -> "outbid"
 
 -- | Run the path into the pool while an action runs, and give the action
 -- the way to tell it what happens.

@@ -108,14 +108,25 @@ What the store does with each answer:
 | --- | --- |
 | Taken, or known | Lets it go. The pool has it, so no store fetches it again. |
 | Orphan | Asks its peers for the transactions that it spends from and the pool lacks. Keeps it, and offers it again when the missing one is in the pool, or after two seconds, four, eight, for 20 minutes at most. |
-| Conflict | Offers it again, naming the rivals as replaced: a peer relayed it, so its node took it in their place. If that offer is not decided either, as when a new rival came, it is offered again later. |
+| Conflict | On a network whose nodes replace by fee (Bitcoin), offers it again, naming the rivals as replaced, if it pays more than the rivals and all that spends them. If that offer is not decided either, as when a new rival came, it is offered again later. Otherwise, and always where nodes replace nothing by fee (Bitcoin Cash), the rivals stay and it is given up (`ingest.given_up.outbid`). |
 | Late | Stops, and offers it again later, at the new tip. |
 
 **Replacement by fee** works through the conflict rule. For example, X is
 in the pool and spends output A:0. A peer relays Y, which also spends A:0.
 A peer relays Y only once its node took Y in place of X. The store offers Y
 and is told of a conflict with X. It offers Y again, naming X as replaced.
-The decision withdraws X, then puts Y in.
+The decision withdraws X, then puts Y in. Y pays more than X and all
+that spends X, as Bitcoin Core requires of a replacement.
+
+**Only for more.** Each store's node judges conflicts for itself, and
+two nodes may hold different rivals: each got its own first. Up to 2.2.4
+each store took its own node's side, so two such stores took the pool
+from each other at every reading of their nodes. Each turn withdrew one
+rival with what spends it and put the other in, and clients of
+`/events` saw transactions leave and come back for as long as the
+rivals stayed unconfirmed, more so after each block, when every store
+reads its node again. A replacement that pays more settles it: the
+other rival cannot pay more back.
 
 **A store ahead of the tip** may have transactions that spend outputs of
 its newer blocks. Their flags say "not unspent at the tip". So they come
@@ -447,8 +458,8 @@ nodes you run, which is the advice.
 evict for a low fee stays in the pool until it expires.
 
 **6. "First seen" is the pool's, not the miners'.** Of two transactions in
-conflict, the pool keeps the first that any store offered, unless a store
-that saw both replaced one. Miners may confirm the other. The pool then
+conflict, the pool keeps the first that any store offered, unless one
+that pays more replaced it, on a network whose nodes replace by fee. Miners may confirm the other. The pool then
 corrects itself when that block comes. This is the same rule a node uses,
 and cannot be better without knowing what miners will do.
 

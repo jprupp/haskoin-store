@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html)
 
+## [2.3.0] - 2026-12-16
+
+### Fixed
+- **A fleet no longer churns its mempool over rival transactions.** When
+  the nodes of two stores held different transactions that spend the
+  same output, each store put its own node's in the shared pool in place
+  of the other's, at every reading of its node. Clients of `/events` saw
+  the same transactions leave and come back, many times, most after each
+  block. A store now replaces a rival only by a transaction that pays
+  more than it and all that spends it, and only on a network whose nodes
+  replace by fee: on Bitcoin Cash the first in the pool stays. A store
+  still takes every replacement that its node took.
+
+### Added
+- `ingest.given_up.outbid`: transactions that the pool turned away for a
+  rival. `Verdict` has a new constructor, `Outbid`, and `Reason` a new
+  one, `LostConflict`.
+
 ## [2.2.4] - 2026-12-14
 
 ### Changed

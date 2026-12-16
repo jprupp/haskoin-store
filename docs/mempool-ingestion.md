@@ -400,7 +400,10 @@ transaction would wait for the clock.
 
 A transaction that is given up as forged, or for want of a voucher,
 does not make the store dirty: no reading of a stranger would bring
-anything else.
+anything else. Nor does one that the pool turned away for a rival that
+pays as much or more, or that came first where nodes replace nothing by
+fee (`Outbid`, `LostConflict`): its node holds it, and reading the node
+again names it again, to the same answer.
 
 **The store knows when it has caught up.** After a start, or after
 Redis lost its data, a store has blocks at once and its mempool a

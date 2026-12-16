@@ -105,7 +105,8 @@ spec = do
       it "keeps what an abandoned block gave back when the chain moves under a move of the tip" $
         (`withBed` unsettledTest)
       it "counts as settled, for every member, what the pool has decided on" (`withBed` seenTest)
-      it "offers again a transaction that left the pool and is sent again" (`withBed` resendTest)
+      it "replaces a rival only by a transaction that pays more than it and what spends it" (`withBed` outbidTest)
+      it "keeps the first of two rivals where no node replaces by fee" (\r -> withBedOn bchRegTest r firstTest)
       it "says which transaction an orphan waits for, and takes it after that one" (`withBed` orphanTest)
       it "looks at what no node of the operator vouches for, and takes anything that one does" $
         (`withBed` strangerTest)
@@ -267,25 +268,52 @@ seenTest bed = do
   memberSettled bed.a asked `shouldReturn` Just [True, False]
   memberSettled bed.b asked `shouldReturn` Just [True, False]
 
--- | A transaction that a replacement pushed out of the pool, and that a
--- peer sends again, takes its place back: a member that kept a set of what
--- it had offered refused it as offered already.
-resendTest :: Bed -> IO ()
-resendTest bed = do
+-- | Two members whose nodes hold rival transactions: the pool takes the
+-- one that pays more, once, and the other is outbid however often its
+-- member offers it again. Each member took its own node's side before, so
+-- the two took the pool from each other at every reading of their nodes.
+-- A replacement pays more than all that it pushes out: the rival and what
+-- spends it.
+outbidTest :: Bed -> IO ()
+outbidTest bed = do
   coin : _ <- coins bed
-  let first = spend [coin] [(script, 100000)]
-      second = spend [coin] [(script, 200000)]
-  offer bed first
+  now <- round <$> getPOSIXTime
+  let cheap = paying coin 1000
+      child = Tx 1 [TxIn (OutPoint (txHash cheap) 0) "" maxBound] [TxOut (coin.value - 1000 - 5000) script] [] 0
+      -- more than the rival, less than the rival with what spends it
+      middle = paying coin 3000
+      dear = paying coin 7000
+      -- as much as the dear one, to another script
+      same = Tx 1 [TxIn coin.outpoint "" maxBound] [TxOut (coin.value - 7000) "\x51"] [] 0
   settle bed
-  inPool bed first `shouldReturn` True
-  offer bed second
+  memberOffer bed.a now cheap `shouldReturn` Settled
+  memberOffer bed.a now child `shouldReturn` Settled
+  memberOffer bed.b now middle `shouldReturn` Outbid
+  mapM (inPool bed) [cheap, child, middle] `shouldReturn` [True, True, False]
+  memberOffer bed.b now dear `shouldReturn` Settled
+  mapM (inPool bed) [cheap, child, dear] `shouldReturn` [False, False, True]
+  -- the other member's node still has the first: offered again, at each
+  -- reading of that node, it stays out
+  replicateM_ 3 (memberOffer bed.a now cheap `shouldReturn` Outbid)
+  memberOffer bed.a now same `shouldReturn` Outbid
+  mapM (inPool bed) [cheap, same, dear] `shouldReturn` [False, False, True]
+
+-- | Where no node replaces transactions by fee (Bitcoin Cash), the first
+-- of two rivals stays in the pool, whatever the other pays.
+firstTest :: Bed -> IO ()
+firstTest bed = do
+  coin : _ <- coins bed
+  now <- round <$> getPOSIXTime
+  let first = paying coin 1000
+      dear = paying coin 9000
   settle bed
-  inPool bed second `shouldReturn` True
-  inPool bed first `shouldReturn` False
-  offer bed first
-  settle bed
-  inPool bed first `shouldReturn` True
-  inPool bed second `shouldReturn` False
+  memberOffer bed.a now first `shouldReturn` Settled
+  memberOffer bed.b now dear `shouldReturn` Outbid
+  mapM (inPool bed) [first, dear] `shouldReturn` [True, False]
+
+-- | A coin spent whole, less a fee, to the script of the bed.
+paying :: Unspent -> Word64 -> Tx
+paying coin fee = Tx 1 [TxIn coin.outpoint "" maxBound] [TxOut (coin.value - fee) script] [] 0
 
 -- | A transaction that only strangers named is looked at before it is
 -- offered ('memberOfferTimed' with no voucher): one whose signature does

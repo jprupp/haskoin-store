@@ -177,6 +177,7 @@ import Haskoin.Store.Data
     XPubBal (..),
     XPubSpec (..),
     scriptTokens,
+    txDataFee,
   )
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (Known, PoolReads (..), pooledRead, xPubKnownTxs, xPubKnownUnspents)
@@ -1166,9 +1167,23 @@ memberOffer' timed m vouched time tx =
                         Known -> return I.Settled
                         Orphan outs -> return (I.Orphan (nub [(op :: OutPoint).hash | Right op <- map decode outs]))
                         Late -> return I.Again
+                        -- Another store's node holds a rival. Replacing it
+                        -- only for a transaction that pays more settles:
+                        -- each store took its own node's side before, and
+                        -- two whose nodes disagreed took the pool from
+                        -- each other at every reading of their mempools.
+                        -- A node of Bitcoin Core replaces only for more,
+                        -- so a store still takes every replacement that
+                        -- its node took; one of Bitcoin Cash replaces
+                        -- nothing, and the first in the pool stays.
                         Conflict rivals
-                          | not second -> offer rivals >>= answered True
-                          | otherwise -> return I.Again
+                          | second -> return I.Again
+                          | not m.db.net.replaceByFee -> return I.Outbid
+                          | otherwise -> do
+                              theirs <- replacedFee pool [r | Right r <- map decode rivals]
+                              if txDataFee td > theirs
+                                then offer rivals >>= answered True
+                                else return I.Outbid
                   timed (\d -> mempty {decided = d}) (offer [] >>= answered False)
             missing -> return (I.Orphan (nub missing))
   where
@@ -1193,6 +1208,21 @@ memberOffer' timed m vouched time tx =
                       let o = parent.tx.outputs !! fromIntegral i.outpoint.index
                        in return (Right (Just (n, Prev o.script o.value)))
                 _ -> return (Left i.outpoint.hash)
+
+-- | The fees of transactions of the pool and of all that spends them: what
+-- a transaction that replaces them must pay more than. One that the pool
+-- no longer has counts for nothing.
+replacedFee :: PoolReads -> [TxHash] -> IO Word64
+replacedFee pool = go HashSet.empty 0
+  where
+    go seen total hs = case nub (filter (not . (`HashSet.member` seen)) hs) of
+      [] -> return total
+      new -> do
+        rows <- pool.bodies new
+        go
+          (foldr HashSet.insert seen new)
+          (total + sum [txDataFee t | (Just t, _) <- rows])
+          [s.txid | (_, spenders) <- rows, s <- IntMap.elems spenders]
 
 -- | The body of a transaction of the pool, for the filters of @/events@.
 memberPoolBody :: Member -> TxHash -> IO (Maybe TxData)
