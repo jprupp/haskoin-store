@@ -523,10 +523,16 @@ poolFolds conn keys tsize p above kind fold f ks = do
 -- otherwise the fold of all its postings, which the call gives. An
 -- address that the pool never touched is not answered: no summary and no
 -- posting. A fold of many postings read here is kept for the next
--- readers, as 'poolFolds' keeps it, in a call after the answer.
+-- readers, as 'poolFolds' keeps it, in a call after the answer. With no
+-- address, the call is made only if the request has not taken its version
+-- of the pool yet: it takes it, so that the reads that follow see the pool
+-- as the read of the wallet did.
 poolWallet ::
   Connection -> FleetKeys -> Int -> Pin -> Int -> [ByteString] -> IO [(Maybe MemSummary, [L.Posting])]
-poolWallet _ _ _ _ _ [] = return []
+poolWallet conn keys tsize p many [] =
+  readMVar p.taken >>= \case
+    Just _ -> return []
+    Nothing -> [] <$ poolRead conn keys tsize p "ranges" ["s", num many]
 poolWallet conn keys tsize p many as = do
   rows <- poolRead conn keys tsize p "ranges" ("s" : num many : as)
   answers <- each rows

@@ -60,6 +60,7 @@ module Haskoin.Store.Common
     unspentKey,
     deOffset,
     applyLimitsC,
+    applyLimitC,
     sortTxs,
     sortTxsWith,
     nub',
@@ -267,6 +268,10 @@ data StoreRead = StoreRead
     -- | balances of the used addresses of an extended public key, with
     -- their derivation paths
     xPubBals :: XPubSpec -> IO [XPubBal],
+    -- | the summary of an extended public key ('xPubSummary') and the sum
+    -- of the counts of transactions of its addresses ('xPubTxCount'), as
+    -- its balances give them
+    xPubTotals :: XPubSpec -> IO (XPubSummary, Word64),
     -- | unspent outputs of an extended public key, newest first, given its
     -- balances from 'xPubBals'
     xPubUnspents :: XPubSpec -> [XPubBal] -> Limits -> IO [XPubUnspent],

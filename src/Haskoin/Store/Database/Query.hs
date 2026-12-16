@@ -39,6 +39,7 @@ module Haskoin.Store.Database.Query
     placeOf,
     startNumber,
     historyC,
+    historySkipC,
     chainRefsC,
 
     -- * Transactions
@@ -79,17 +80,19 @@ where
 
 import Conduit
   ( ConduitT,
+    await,
     concatMapC,
-    concatMapMC,
     liftIO,
     mapMC,
     runConduit,
     sinkList,
     yield,
+    yieldMany,
     (.|),
   )
 import Control.Exception (Exception (..), mask_, throwIO)
 import Control.Monad (forM, forM_, when, (>=>))
+import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.Default (def)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -266,11 +269,36 @@ startNumber r = \case
 -- down, or from its newest if none: the rows of the address in the order
 -- of their keys, newest span first, each read backwards.
 historyC :: DatabaseReader -> Iterator -> Address -> Maybe Word64 -> ConduitT i Entry IO ()
-historyC r it a start = rows .| concatMapMC entries
+historyC r it a start = historySkipC r it a start 0
+
+-- | The entries of the history of an address as 'historyC' gives them,
+-- after so many are passed over: a row whose entries are all passed over
+-- is counted ('countEntries'), not decoded, and the row where the offset
+-- ends is the first that is decoded.
+historySkipC :: DatabaseReader -> Iterator -> Address -> Maybe Word64 -> Int -> ConduitT i Entry IO ()
+historySkipC r it a start skip = rows .| go skip
   where
     rows = case start of
       Nothing -> scan it (AddrTxKeyA a)
-      Just n -> scanFrom it (AddrTxKeyA a) (AddrTxKey a (spanOf r.spanBits n))
+      -- a number past every span (a start above the best block) is above
+      -- the whole history
+      Just n
+        | n `shiftR` r.spanBits > fromIntegral maxSpan -> scan it (AddrTxKeyA a)
+        | otherwise -> scanFrom it (AddrTxKeyA a) (AddrTxKey a (spanOf r.spanBits n))
+    go n =
+      await >>= \case
+        Nothing -> return ()
+        Just row@(AddrTxKey _ sp, HistoryRow bytes)
+          | n > 0,
+            maybe True ((/= sp) . spanOf r.spanBits) start,
+            Right c <- countEntries bytes,
+            c <= n ->
+              go (n - c)
+          | otherwise -> do
+              es <- liftIO (entries row)
+              yieldMany (drop n es)
+              go (n - min n (length es))
+        Just _ -> go n
     entries (AddrTxKey _ sp, row) = filter keep . reverse <$> rowEntries r a sp row
     entries _ = return []
     keep e = maybe True (e.number <=) start

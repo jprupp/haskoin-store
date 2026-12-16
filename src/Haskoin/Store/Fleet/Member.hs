@@ -106,6 +106,7 @@ module Haskoin.Store.Fleet.Member
   )
 where
 
+import Conduit (runConduit, sinkList, (.|))
 import Control.Applicative ((<|>))
 import Control.Concurrent.MVar (MVar, newMVar, readMVar, withMVar)
 import Control.Concurrent.STM
@@ -122,7 +123,7 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (handle, throwIO, try)
-import Control.Monad (filterM, forM, forM_, join, unless, void, when)
+import Control.Monad (filterM, forM, forM_, join, unless, when)
 import Data.Bifunctor (first)
 import Data.Bits (complement)
 import Data.ByteString (ByteString)
@@ -166,7 +167,13 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
-import Haskoin.Store.Common (StoreRead (..), childKey, deriveAddresses, deriveFunction, scanXPubBals, unspentKey)
+import Haskoin.Store.Common
+  ( Limits (..),
+    StoreRead (..),
+    applyLimitC,
+    applyLimitsC,
+    unspentKey,
+  )
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
@@ -179,6 +186,7 @@ import Haskoin.Store.Data
     XPubBal (..),
     XPubSpec (..),
     XPubSummary (..),
+    XPubUnspent (..),
     nullBalance,
     scriptTokens,
   )
@@ -187,16 +195,18 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( CoinPart (..),
     History (..),
-    Known,
+    JoinStart (..),
     More (..),
     Origin (..),
     Part (..),
     PoolReads (..),
     Posted (..),
     applySummary,
+    groupRefs,
+    joinFrom,
     pooledRead,
-    xPubKnownTxs,
-    xPubKnownUnspents,
+    withCoinJoin,
+    withJoin,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withSnapshotReader)
 import Haskoin.Store.Database.Types (MemSummary (..), TxKey (..))
@@ -210,21 +220,10 @@ import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Log (LogLevel (..))
-import Haskoin.Store.XPub.Heads (advancedHeads, decodeHeads, encodeHeads, headSize, headsFit, knownOf, readHeads)
 import Haskoin.Store.XPub.Layer
-  ( Layer (..),
-    Written (..),
-    advanced,
-    decodeLayer,
-    headsFetch,
-    headsPut,
+  ( Written (..),
     layerExpiry,
-    layerFetch,
-    layerGet,
     layerId,
-    layerOf,
-    layerPut,
-    layered,
     layersKept,
   )
 import Haskoin.Store.XPub.Steps (Base (..), Steps, baseOf, newSteps, stepsKept)
@@ -1397,173 +1396,87 @@ answeringWith m tip action = case decode tip of
 -------------------------------------------------------------------------------
 
 -- | The queries of a request at the state that it answers from, with its
--- view and the pool: those of 'pooledRead', with the reads about xpubs
--- answered at once, by this store, whatever the cache holds. None waits
--- for another store or for a job.
+-- view and the pool: those of 'pooledRead', with the reads of the
+-- histories, the unspent outputs and the balances of addresses and keys
+-- answered by the join of a wallet, at once, by this store, whatever the
+-- cache holds. None waits for another store or for a job.
 --
--- * __The balances of a key__ are its chain layer with the pool on top
---   (@xpubBalances@), read once in a request and kept for its other reads
---   of the key: the balances that a caller gives to a read of its
---   transactions or its unspent outputs are those, so they are not used.
--- * __Its transactions and unspent outputs__ are read from the view of the
---   database with the pool on top, at the used addresses of the balances.
---   For a key whose layer the cache has, a page is read with the heads of
---   its addresses (@xpubKnown@), so that the index of an address is opened
---   only if the page reaches it. For a key that the cache does not have,
---   the page is read as the database alone gives it. Requests for balances
---   never read the heads.
+-- * __Transactions__ of addresses and of a key: read one and read two
+--   ('walletRead') for the newest pages, as many addresses as the offset
+--   and the page, or every page with a number above the start; then the
+--   join ('withJoin'), whose offset reads only entries, and ids read only
+--   for the page shown ('groupRefs').
+-- * __Unspent outputs:__ the pages with coins, and the join of coins
+--   ('withCoinJoin').
+-- * __The balances of a key__ come from every page; __its totals__ from
+--   the roots and the pool alone, kept for the other reads of the key in
+--   the request. The balances that a caller gives to a read of its
+--   transactions or its unspent outputs are not used.
 fleetQuery :: Member -> Pin -> DatabaseReader -> PoolReads -> IO StoreRead
 fleetQuery m pin r pool = do
-  seen <- newIORef HashMap.empty
-  known <- newIORef HashMap.empty
+  kept <- newIORef HashMap.empty
   let plain = pooledRead r pool
-      seenOf x =
-        HashMap.lookup x <$> readIORef seen >>= \case
-          Just s -> return s
-          Nothing -> do
-            s <- xpubBalances m pin r pool x
-            modifyIORef' seen (HashMap.insert x s)
-            return s
-      -- what the page of a key knows of its addresses, read once in a
-      -- request: nothing if the cache does not have the layer of the key
-      parts x s = case s.cached of
-        Nothing -> return Nothing
-        Just c ->
-          HashMap.lookup x <$> readIORef known >>= \case
-            Just k -> return (Just (with k s))
-            Nothing -> do
-              k <- xpubKnown m pin r x c
-              modifyIORef' known (HashMap.insert x k)
-              return (Just (with k s))
-      with k s = [(b, HashMap.lookup b.balance.address k) | b <- s.balances]
+      -- a read of a wallet, which keeps the totals of a key read alone
+      wallet want xs as = do
+        w <- walletRead m pin r pool want xs as
+        case (xs, w.totals) of
+          ([x], [t]) -> modifyIORef' kept (HashMap.insert x t)
+          _ -> return ()
+        return w
+      txs xs as limits
+        | null xs && null as = return []
+        | otherwise =
+            joinFrom r pool limits.start >>= \case
+              Nothing -> return []
+              Just (_, start) -> do
+                w <- wallet (T.Newest (most limits) (above start)) xs as
+                gs <-
+                  withJoin r start (fromIntegral limits.offset) w.parts w.more $ \c ->
+                    runConduit (c .| applyLimitC limits.limit .| sinkList)
+                groupRefs r gs
+      coins xs as limits
+        | null xs && null as = return []
+        | otherwise =
+            joinFrom r pool limits.start >>= \case
+              Nothing -> return []
+              Just (from, _) -> do
+                w <- wallet T.Funded xs as
+                withCoinJoin r from w.coinParts (\c -> runConduit (c .| applyLimitsC limits .| sinkList))
+      totalsOf x =
+        HashMap.lookup x <$> readIORef kept >>= \case
+          Just t -> return t
+          Nothing ->
+            wallet (T.Newest 0 Nothing) [x] [] >>= \w -> case w.totals of
+              [t] -> return t
+              _ -> throwIO (userError "Not one total of a key")
+      keyed u = case u of
+        (OfKey _ c i, o) -> XPubUnspent {path = [c, i], unspent = o}
+        (Loose, o) -> error ("An output of a key that is not of the key: " <> show o)
   return
     plain
-      { xPubBals = \x -> (.balances) <$> seenOf x,
-        xPubTxs = \x _ limits -> do
-          s <- seenOf x
-          parts x s >>= \case
-            Just ps -> xPubKnownTxs r pool ps limits
-            Nothing -> plain.xPubTxs x s.balances limits,
-        xPubUnspents = \x _ limits -> do
-          s <- seenOf x
-          parts x s >>= \case
-            Just ps -> xPubKnownUnspents r pool ps limits
-            Nothing -> plain.xPubUnspents x s.balances limits
+      { getAddressTxs = \a -> txs [] [a],
+        getAddressesTxs = txs [],
+        getAddressUnspents = \a l -> map snd <$> coins [] [a] l,
+        getAddressesUnspents = \as l -> map snd <$> coins [] as l,
+        xPubBals = \x ->
+          wallet T.EveryPage [x] [] >>= \w -> case w.balances of
+            [bs] -> return bs
+            _ -> throwIO (userError "Not one list of balances of a key"),
+        xPubTotals = fmap (\t -> (t.summary, t.txs)) . totalsOf,
+        xPubTxs = \x _ -> txs [x] [],
+        xPubUnspents = \x _ l -> map keyed <$> coins [x] [] l
       }
-
--- | What a request has read of the balances of a key.
-data Seen = Seen
-  { -- | the balances of its addresses with the pool on top
-    balances :: ![XPubBal],
-    -- | the layer that they were made from, if the cache has it
-    cached :: !(Maybe Cached)
-  }
-
--- | The layer of a key at the block of a request, which the cache has, and
--- what a read of its heads may need.
-data Cached = Cached
-  { layer :: !Layer,
-    -- | the blocks whose layers of the key the cache had
-    written :: ![Written],
-    -- | the block that the layer was advanced from and what the blocks since
-    -- touched, if this request made the layer that way ('Nothing': it was
-    -- there, or was not made from one, and a base is looked for if it is
-    -- needed)
-    base :: !(Maybe (Maybe Base)),
-    -- | what the pool does at the addresses of the layer, in their order
-    summaries :: ![Maybe MemSummary]
-  }
-
--- | The balances of the addresses of an xpub at the state that a request
--- answers from: its chain layer at the block of the request
--- ("Haskoin.Store.XPub.Layer") with the pool on top.
---
--- The layer comes from the cache if it has that of this block. If not,
--- this store makes it and offers it to the cache: from the layer of an
--- earlier block of the chain, if the cache has one near enough, reading
--- only the addresses that the blocks since touched ('baseOf',
--- 'Haskoin.Store.XPub.Layer.advanced'); or else reading every address, those of another layer of the key if
--- there is one, and derived if not. A key whose layer cannot be one
--- ('layerOf') is scanned in the database with the pool, and not cached.
---
--- Nothing here is changed in place. The layer of a block is a function of
--- the key, the gaps and the block, whoever makes it and whichever way, and
--- the cache writes it once. The view of the database is the one at the
--- block of the request, and says which blocks are before it.
---
--- It also says whether the cache has the layer (so that a page may be
--- read with the heads of the key) and keeps what the pool did at its
--- addresses, which the balances were made from.
-xpubBalances :: Member -> Pin -> DatabaseReader -> PoolReads -> XPubSpec -> IO Seen
-xpubBalances m pin r pool x = do
-  (entry, written) <-
-    if m.config.xpubCache then layerGet m.redis m.keys.prefix name pin.tip else return (Nothing, [])
-  case entry >>= layerIn of
-    Just l -> do
-      tally m (.hits) 1
-      over written Nothing l
-    Nothing -> do
-      tally m (.misses) 1
-      block <- pinnedBlock r pin
-      mbase <- baseOf m.steps r (headerHash block.header) block.height written
-      base <- case mbase of
-        Nothing -> return Nothing
-        Just b -> fmap (,b.touched) . (>>= layerIn) <$> layerFetch m.redis m.keys.prefix name b.block
-      chain <- case base of
-        Just (old, touched) -> do
-          tally m (.advanced) 1
-          advanced (`HashSet.member` touched) (Q.getBalances r) old (from 0 old.external) (from 1 old.change)
-        Nothing -> do
-          -- the addresses of a layer of the key, if there is one: the
-          -- last one written
-          other <- case reverse written of
-            w : _ -> (>>= layerIn) <$> layerFetch m.redis m.keys.prefix name w.block
-            [] -> return Nothing
-          (ext, chg) <- case other of
-            Just l -> return (after 0 l.external, after 1 l.change)
-            Nothing -> do
-              Derived ext chg <- derivedAddrs r x
-              return (ext, chg)
-          scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg
-      case layerOf pin.tip r.initGap r.maxGap chain of
-        Just l -> do
-          has <-
-            if m.config.xpubCache
-              then layerPut m.redis m.keys.prefix name block.height l
-              else return False
-          over written (Just mbase) l <&> \s -> if has then s else s {cached = Nothing}
-        Nothing -> do
-          Derived ext chg <- derivedAddrs r x
-          bs <- scanXPubBals plain.getBalances r.initGap r.maxGap ext chg
-          return Seen {balances = bs, cached = Nothing}
   where
-    name = layerId r.initGap r.maxGap x
-    plain = pooledRead r pool
-    -- an entry that does not read, as one that a later version of the
-    -- store wrote, is as none
-    layerIn = either (const Nothing) Just . decodeLayer
-    over written base l = do
-      sums <- newIORef []
-      bs <-
-        layered
-          (\as -> pool.summaries as >>= \ss -> writeIORef sums ss >> return ss)
-          plain.getBalances
-          l
-          (from 0 l.external)
-          (from 1 l.change)
-      ss <- readIORef sums
-      return Seen {balances = bs, cached = Just Cached {layer = l, written, base, summaries = ss}}
-    -- the addresses of a chain: those that a layer has, which need no
-    -- deriving, and the rest
-    after c known = zip [0 ..] (map (.address) known) <> from c known
-    from :: Word32 -> [Balance] -> [(Word32, Address)]
-    from c known =
-      maybe [] (\k -> deriveAddresses (deriveFunction r.net x.deriv) k (fromIntegral (length known))) $
-        childKey x.key c
+    -- the addresses that the pages of a key are read for: the offset and
+    -- the page, or all of them without a limit
+    most l = if l.limit == 0 then maxBound else fromIntegral l.offset + fromIntegral l.limit
+    above = \case
+      FromNumber n | n < maxBound -> Just n
+      _ -> Nothing
 
 -- | Read one of the trees of some keys (the index redesign, part 3): for
--- each key, at the block of the request, its root, its newest pages for
--- @p@ addresses with their bound ('Haskoin.Store.XPub.Tree.descend'), and
+-- each key, at the block of the request, its root, the pages that a
+-- t'Haskoin.Store.XPub.Tree.Want' asks for, with their bound ('Haskoin.Store.XPub.Tree.descend'), and
 -- if @touch@, which of its addresses below a cut the pool's set of
 -- addresses has and which of the loose addresses of the request are its
 -- own. In the order of the keys. With @touch@ off, a read of more pages of
@@ -1584,7 +1497,7 @@ xpubBalances m pin r pool x = do
 --
 -- The cache of the trees is the one of the layers (@xpubCache@): without
 -- it, every tree is built here and read in memory.
-xpubTrees :: Member -> Pin -> DatabaseReader -> Int -> Bool -> [Address] -> [XPubSpec] -> IO [T.KeyRead]
+xpubTrees :: Member -> Pin -> DatabaseReader -> T.Want -> Bool -> [Address] -> [XPubSpec] -> IO [T.KeyRead]
 xpubTrees _ _ _ _ _ _ [] = return []
 xpubTrees m pin r p touch loose xs = do
   found <-
@@ -1617,6 +1530,11 @@ data Wallet = Wallet
     trees :: ![T.KeyRead],
     -- | the totals of each key, in the same order
     totals :: ![KeyTotals],
+    -- | the balances of each key, in the same order, with the pool applied:
+    -- those of the addresses of the pages read, and of those past the cuts
+    -- that the scan reaches, in the order of the scan
+    -- ('Haskoin.Store.Common.scanXPubBals'); with 'Haskoin.Store.XPub.Tree.EveryPage', all of the scan
+    balances :: ![[XPubBal]],
     -- | the members of the join ('Haskoin.Store.Database.Query.Pooled.withJoin')
     parts :: ![Part],
     -- | for each key whose pages leave something out, the rest
@@ -1635,7 +1553,7 @@ data KeyTotals = KeyTotals {summary :: !XPubSummary, txs :: !Word64}
   deriving (Eq, Show)
 
 -- | Read a wallet of keys and loose addresses at the state of a request,
--- with the newest pages of each key for @p@ addresses: read one of every
+-- with the pages of each key that a t'Haskoin.Store.XPub.Tree.Want' asks for: read one of every
 -- key and read two of every address that the pool touches and every loose
 -- one, two calls to Redis for any number of keys and addresses (besides
 -- the tip and the pin). A loose address that a key has below a cut is that
@@ -1646,7 +1564,7 @@ data KeyTotals = KeyTotals {summary :: !XPubSummary, txs :: !Word64}
 -- gap of a chain makes the scan go on past the cut, for this request only
 -- (as @layered@ does): the balances past it are then read with the pool,
 -- and the addresses that the pool uses there join as members.
-walletRead :: Member -> Pin -> DatabaseReader -> PoolReads -> Int -> [XPubSpec] -> [Address] -> IO Wallet
+walletRead :: Member -> Pin -> DatabaseReader -> PoolReads -> T.Want -> [XPubSpec] -> [Address] -> IO Wallet
 walletRead m pin r pool p xs loose0 = do
   let loose1 = nub loose0
   keyReads <- xpubTrees m pin r p True loose1 xs
@@ -1660,8 +1578,9 @@ walletRead m pin r pool p xs loose0 = do
   let two = nub ([a | (a, _) <- asked] <> reached)
   sums <- readTwo two
   let found = HashMap.fromList (zip two sums)
-  extended <- forM (zip3 [0 ..] xs keyReads) $ \(ki, x, k) -> extension ki x k found
-  let extAddrs = [a | (a, _, _) <- concat extended]
+  scanned <- forM (zip3 [0 ..] xs keyReads) $ \(ki, x, k) -> extension ki x k found
+  let extended = map (filter (\(_, _, b) -> not (nullBalance b))) scanned
+      extAddrs = [a | (a, _, _) <- concat extended]
       missing = nub [a | a <- extAddrs, not (HashMap.member a found)]
   further <- if null missing then return [] else readTwo missing
   let found' = HashMap.union found (HashMap.fromList (zip missing further))
@@ -1671,11 +1590,28 @@ walletRead m pin r pool p xs loose0 = do
         | (ext, ss) <- zip extended (splitPlaces (map length extended) later)
         ]
       totals = [keyTotals k found e | (k, e) <- zip keyReads byKey]
+      withPool b = maybe b (applySummary b) (HashMap.lookup b.address found >>= fst)
+      balances =
+        [ sortOn
+            (.path)
+            ( [ XPubBal {path = [pg.chain, i], balance = withPool sl.balance}
+              | pg <- k.pages,
+                (i, sl) <- zip [pg.first ..] pg.slots
+              ]
+                <> [XPubBal {path = [c, i], balance = b} | (_, OfKey _ c i, b) <- ext]
+            )
+        | (k, ext) <- zip keyReads scanned
+        ]
+      -- the addresses that read two asked for, with their postings; and
+      -- those past the cuts, with their history in the chain too
       poolParts =
         [ Part {address = a, origin = o, posted = map posted ps, history = Head 0 []}
-        | (a, o, (_, ps)) <- [(a, o, s) | ((a, o), s) <- zip asked sums] <> [(a, o, s) | (a, o, _, s) <- concat byKey],
+        | ((a, o), (_, ps)) <- zip asked sums,
           not (null ps)
         ]
+          <> [ Part {address = a, origin = o, posted = map posted ps, history = NoHead}
+             | (a, o, _, (_, ps)) <- concat byKey
+             ]
       chainParts = concat [concatMap (pageParts ki) k.pages | (ki, k) <- zip [0 ..] keyReads]
       looseParts = [Part {address = a, origin = Loose, posted = [], history = NoHead} | a <- loose]
       more =
@@ -1694,7 +1630,9 @@ walletRead m pin r pool p xs loose0 = do
               ( [ (a, o, maybe False ((> 0) . (.utxo)) (HashMap.lookup a chainBals), s)
                 | ((a, o), s) <- zip pooled sums
                 ]
-                  <> [(a, o, False, s) | (a, o, _, s) <- concat byKey]
+                  -- past the cuts, the chain's balance is not at hand: its
+                  -- outputs are read, rare as these addresses are
+                  <> [(a, o, True, s) | (a, o, _, s) <- concat byKey]
                   <> [ (a, Loose, b.utxo > 0, fromMaybe (Nothing, []) (HashMap.lookup a found))
                      | (a, b) <- zip loose looseBals
                      ]
@@ -1718,6 +1656,7 @@ walletRead m pin r pool p xs loose0 = do
     Wallet
       { trees = keyReads,
         totals,
+        balances,
         parts = poolParts <> chainParts <> looseParts,
         more,
         coinParts = coins
@@ -1737,10 +1676,12 @@ walletRead m pin r pool p xs loose0 = do
       | (i, s) <- zip [pg.first ..] pg.slots,
         s.balance.txs > 0
       ]
-    -- the next pages of a key, read from the top with twice as many
-    -- addresses, without those that the join opened already
-    moreOf ki x seen n = do
-      let n' = 2 * n
+    -- the next pages of a key, read from the top (or the start) with twice
+    -- as many addresses, without those that the join opened already
+    moreOf ki x seen w = do
+      let n' = case w of
+            T.Newest n start -> T.Newest (2 * max 1 n) start
+            other -> other
       k <-
         xpubTrees m pin r n' False [] [x] >>= \case
           [k] -> return k
@@ -1766,7 +1707,7 @@ walletRead m pin r pool p xs loose0 = do
       return (if used then range 0 ext k.root.external <> range 1 chg k.root.change else [])
     -- the addresses past the cuts of a key that the scan reaches because
     -- the pool uses addresses of the last gap, with their balances and the
-    -- pool applied, those that are used; the pool's summaries of those that
+    -- pool applied, the unused ones too; the pool's summaries of those that
     -- read two had, and of the others read from the pool
     extension ki x k found = do
       Derived ext chg <- derivedAddrs r x
@@ -1783,7 +1724,7 @@ walletRead m pin r pool p xs loose0 = do
                     bals <- balancesWith found (map snd these)
                     let used = [(i, a, b) | ((i, a), b) <- zip these bals, not (nullBalance b)]
                         newest' = foldl (\u (i, _, _) -> Just (maybe i (max i) u)) newest used
-                    go c ds end newest' (acc <> [(a, OfKey ki c i, b) | (i, a, b) <- used])
+                    go c ds end newest' (acc <> [(a, OfKey ki c i, b) | ((i, a), b) <- zip these bals])
           lastOf c t = foldl (\u i -> Just (maybe i (max i) u)) (T.chainSummary t).lastUsed (usedBy c)
       if not (chainUsed || poolUsed)
         then return []
@@ -1871,7 +1812,7 @@ addrListBytes = 64 * 1024 * 1024
 
 -- | Read one of a tree made in memory, as the script reads one in the
 -- cache.
-treeRead :: Member -> Int -> Bool -> [Address] -> T.Tree -> IO T.KeyRead
+treeRead :: Member -> T.Want -> Bool -> [Address] -> T.Tree -> IO T.KeyRead
 treeRead m p touch loose t = do
   got <- T.descend (return . (`HashMap.lookup` t.fields)) list p t.root
   (pages, bound) <- either (\e -> fail ("A tree made in memory: " <> e)) return got
@@ -1976,47 +1917,6 @@ pinnedBlock r pin = case decode pin.tip of
     Q.getBlock r hash >>= \case
       Just b -> return b
       Nothing -> fail ("A pinned block that the database does not have: " <> show (hash :: BlockHash))
-
--- | What a page of a key knows of each of its addresses in the chain
--- without reading the index ('Known'): the heads of the key at the block
--- of the request, from the cache, or else made here and offered to it.
---
--- Heads are a function of the key, the gaps and the block, written once
--- next to the layer ("Haskoin.Store.XPub.Heads"). Heads that do not fit
--- the layer, or that cannot be read, are as none. If there are none, they
--- are made from those of the block that the layer was made from, if the
--- cache has them, reading the index only for the addresses that the blocks
--- since touched, and else from the index of every address with
--- transactions, in one pass.
-xpubKnown :: Member -> Pin -> DatabaseReader -> XPubSpec -> Cached -> IO (HashMap Address Known)
-xpubKnown m pin r x c = do
-  got <- headsFetch m.redis m.keys.prefix name pin.tip
-  heads <- case got >>= headsIn of
-    Just h | headsFit c.layer h -> return h
-    _ -> do
-      h <- made
-      when m.config.xpubCache . void $ headsPut m.redis m.keys.prefix name pin.tip (encodeHeads h)
-      return h
-  return (knownOf c.layer heads c.summaries)
-  where
-    name = layerId r.initGap r.maxGap x
-    headsIn = either (const Nothing) Just . decodeHeads
-    index = Q.getTxHeads r headSize
-    made = do
-      base <- case c.base of
-        Just b -> return b
-        Nothing -> do
-          block <- pinnedBlock r pin
-          baseOf m.steps r (headerHash block.header) block.height c.written
-      old <- case base of
-        Nothing -> return Nothing
-        Just b -> fmap (b.touched,) . (>>= headsIn) <$> headsFetch m.redis m.keys.prefix name b.block
-      delta <- case old of
-        Just (touched, h) -> Just <$> advancedHeads (`HashSet.member` touched) index h c.layer
-        Nothing -> return Nothing
-      case delta of
-        Just h | headsFit c.layer h -> return h
-        _ -> readHeads index c.layer
 
 -- | A block as a log names it.
 blockName :: ByteString -> Text

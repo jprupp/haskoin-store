@@ -105,8 +105,10 @@ module Haskoin.Store.Database.Types
     HistoryRow (..),
     Entry (..),
     spanOf,
+    maxSpan,
     encodeEntries,
     decodeEntries,
+    countEntries,
     NumberKey (..),
     NumberVal (..),
     AddrOutKey (..),
@@ -338,6 +340,23 @@ decodeEntries bits sp = runGet (go Nothing)
           s <- amount <$> getBytes sl
           (Entry {number = base .|. fromIntegral l, paid = p, spent = s} :) <$> go (Just l)
     amount = BS.foldl' (\n b -> n `shiftL` 8 .|. fromIntegral b) 0
+
+-- | How many entries the row of a span holds, as 'encodeEntries' wrote
+-- them, found from the lengths of their amounts without reading the
+-- amounts: for an offset that passes over whole rows. 'Left' for bytes that
+-- do not end where an entry ends.
+countEntries :: ByteString -> Either String Int
+countEntries bytes = go 0 0
+  where
+    size = BS.length bytes
+    go :: Int -> Int -> Either String Int
+    go n at
+      | at == size = Right n
+      | at + 3 > size = Left "entry of a history cut short"
+      | otherwise =
+          let lengths = BS.index bytes (at + 2)
+              next = at + 3 + fromIntegral (lengths `shiftR` 4) + fromIntegral (lengths .&. 0x0f)
+           in if next > size then Left "entry of a history cut short" else go (n + 1) next
 
 -- | Key of the block that holds a number, in the column family @number@:
 -- the number of the first transaction of a block of the main chain, in

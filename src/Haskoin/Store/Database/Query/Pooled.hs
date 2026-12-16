@@ -52,6 +52,7 @@ module Haskoin.Store.Database.Query.Pooled
     Touch (..),
     Group (..),
     withJoin,
+    joinFrom,
     groupRefs,
     CoinPart (..),
     withCoinJoin,
@@ -69,6 +70,7 @@ import Conduit
     await,
     awaitForever,
     concatMapC,
+    dropC,
     filterC,
     lift,
     liftIO,
@@ -93,7 +95,7 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortOn, zip4)
+import Data.List (nub, sortOn, zip4)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, maybeToList)
@@ -128,6 +130,8 @@ import Haskoin.Store.Common
     scanXPubBals,
     txRefKey,
     unspentKey,
+    xPubSummary,
+    xPubTxCount,
   )
 import Haskoin.Store.Data
   ( Balance (..),
@@ -258,6 +262,7 @@ pooledRead r pool =
       xPubBals = \xpub -> do
         Derived ext chg <- derivedAddrs r xpub
         scanXPubBals (getBalances r pool) r.initGap r.maxGap ext chg,
+      xPubTotals = \xpub -> (\bs -> (xPubSummary bs, xPubTxCount bs)) <$> (pooledRead r pool).xPubBals xpub,
       xPubUnspents = \_ -> xPubUnspents r pool,
       xPubTxs = \_ xbals -> getAddressesTxs r pool (Q.usedAddresses xbals),
       getAddressTokens = getAddressTokens r pool,
@@ -330,6 +335,7 @@ chainRead r =
       getAddressTxs = \a l -> one (\q -> q.getAddressTxs a l),
       getAddressUnspents = \a l -> one (\q -> q.getAddressUnspents a l),
       xPubBals = \x -> one (\q -> q.xPubBals x),
+      xPubTotals = \x -> one (\q -> q.xPubTotals x),
       xPubUnspents = \x bs l -> one (\q -> q.xPubUnspents x bs l),
       xPubTxs = \x bs l -> one (\q -> q.xPubTxs x bs l),
       getAddressTokens = \a -> one (\q -> q.getAddressTokens a),
@@ -1095,9 +1101,9 @@ data Group = Group {at :: !GroupAt, touches :: ![Touch]}
 type JoinKey = Either Word64 (UnixTime, Down TxHash)
 
 -- | The entries of a set of members, newest first, as a stream of groups,
--- one for each transaction, given to an action: the members of the pages
--- of the keys, the loose ones and those that the pool touches, and for each
--- key what its pages leave out.
+-- one for each transaction, given to an action, after so many groups
+-- passed over: the members of the pages of the keys, the loose ones and
+-- those that the pool touches, and for each key what its pages leave out.
 --
 -- The lists of the members are merged from the newest down
 -- ('mergeDescBounded'). A member of a page is bounded by its newest entry,
@@ -1106,17 +1112,23 @@ type JoinKey = Either Word64 (UnixTime, Down TxHash)
 -- transaction; a member's postings in the pool are in memory. The members
 -- of a key past its pages come when the merge reaches the bound of the
 -- key. Nothing reads a body, nor turns a number into a place: an offset
--- skips groups at the cost of the entries alone.
+-- passes over groups at the cost of the entries alone. When every member
+-- is of one address and nothing is left out, each group is one entry, and
+-- the offset passes over whole rows of its history by their counts
+-- ('Haskoin.Store.Database.Query.historySkipC').
 --
 -- From a number, the head of a member counts only below it, and the
 -- history is read from the row of its span; from a place in the pool, the
 -- postings below it.
-withJoin :: DatabaseReader -> JoinStart -> [Part] -> [More] -> (ConduitT () Group IO () -> IO a) -> IO a
-withJoin r start parts mores action = do
+withJoin ::
+  DatabaseReader -> JoinStart -> Int -> [Part] -> [More] -> (ConduitT () Group IO () -> IO a) -> IO a
+withJoin r start skip parts mores action = do
   balances <- Q.getBalances r [p.address | p@Part {history = NoHead} <- parts]
   let counts = HashMap.fromList [(b.address, b.txs) | b <- balances]
   Q.withLazyIters r (addrTxCF r.db) $ \open ->
-    action (merged open counts parts mores .| grouped)
+    action $ case (nub (map (.address) parts), mores) of
+      ([_], []) | skip > 0 -> alone open counts .| grouped
+      _ -> merged open counts parts mores .| grouped .| (dropC skip >> awaitForever yield)
   where
     merged open counts ps ms =
       mergeDescBounded
@@ -1124,6 +1136,12 @@ withJoin r start parts mores action = do
         (\(_, t) -> Down (t.origin, t.address))
         Nothing
         (concatMap (partStreams open counts) ps <> map (moreStream open counts) ms)
+    -- one address: its postings in memory, then its history, each a group
+    alone open counts = do
+      let ps = sortOn (Down . fst) (concatMap postings parts)
+      yieldMany (drop skip ps)
+      let left = skip - min skip (length ps)
+      sequence_ [s | p <- parts, (_, s) <- chainStream open counts left p]
     cap = case start of
       FromNumber s -> min s
       _ -> id
@@ -1133,10 +1151,11 @@ withJoin r start parts mores action = do
           (ps, m') <- liftIO m.next
           merged open counts ps (maybeToList m')
       )
-    partStreams open counts p = poolStream p <> chainStream open counts p
-    poolStream p = case filter inStart p.posted of
+    partStreams open counts p = poolStream p <> chainStream open counts 0 p
+    postings p = [(Right (q.time, Down q.txid), touch p q.paid q.spent) | q <- p.posted, inStart q]
+    poolStream p = case postings p of
       [] -> []
-      ps -> [(Nothing, yieldMany [(Right (q.time, Down q.txid), touch p q.paid q.spent) | q <- ps])]
+      ps -> [(Nothing, yieldMany ps)]
     inStart q = case start of
       FromTop -> True
       FromPool t h -> (q.time, Down q.txid) <= (t, Down h)
@@ -1146,27 +1165,29 @@ withJoin r start parts mores action = do
     from = case start of
       FromNumber s -> Just s
       _ -> Nothing
-    chainStream open counts p = case p.history of
+    -- the history of a member in the chain, after so many entries
+    chainStream open counts k p = case p.history of
       NoHead -> case HashMap.lookup p.address counts of
-        Just n | n > 0 -> [(Nothing, history open p from)]
+        Just n | n > 0 -> [(Nothing, history open p from k)]
         _ -> []
       Head n es -> case es of
         [] | n > 0 -> error ("No head for the transactions of " <> show p.address)
         [] -> []
         newest : _ ->
-          [ ( Just (Left (cap newest.number)),
-              do
-                yieldMany [e | e <- es, maybe True (e.number <=) from] .| entries p
-                case reverse es of
-                  oldest : _
-                    | n > fromIntegral (length es) && oldest.number > 0 ->
-                        history open p (Just (cap (oldest.number - 1)))
-                  _ -> return ()
-            )
-          ]
-    history open p at = do
+          let shown = [e | e <- es, maybe True (e.number <=) from]
+           in [ ( Just (Left (cap newest.number)),
+                  do
+                    yieldMany (drop k shown) .| entries p
+                    case reverse es of
+                      oldest : _
+                        | n > fromIntegral (length es) && oldest.number > 0 ->
+                            history open p (Just (cap (oldest.number - 1))) (k - min k (length shown))
+                      _ -> return ()
+                )
+              ]
+    history open p at k = do
       it <- liftIO (open (AddrTxKeyA p.address))
-      Q.historyC r it p.address at .| entries p
+      Q.historySkipC r it p.address at k .| entries p
     grouped = await >>= maybe (return ()) (uncurry gather . fmap pure)
     gather :: JoinKey -> [Touch] -> ConduitT (JoinKey, Touch) Group IO ()
     gather k ts =
@@ -1175,6 +1196,21 @@ withJoin r start parts mores action = do
         other -> do
           yield Group {at = either ChainAt (\(t, Down h) -> PoolAt t h) k, touches = reverse ts}
           maybe (return ()) (\(k', t) -> gather k' [t]) other
+
+-- | Where the page of a query of a join starts (@pageStart@): as a t'From'
+-- for the join of unspent outputs, and as a t'JoinStart' for that of
+-- entries, where a place in the chain is the number of the last
+-- transaction at or before it ('Haskoin.Store.Database.Query.startNumber'), and a place above the
+-- best block is above every number. 'Nothing' if it starts at a
+-- transaction that neither the pool nor the chain has.
+joinFrom :: DatabaseReader -> PoolReads -> Maybe Start -> IO (Maybe (From, JoinStart))
+joinFrom r pool s =
+  pageStart r pool s >>= mapM (\f -> (f,) <$> joinStart f)
+  where
+    joinStart = \case
+      Top -> return FromTop
+      InMempool t h -> return (FromPool t h)
+      InChain b -> maybe (FromNumber maxBound) FromNumber <$> Q.startNumber r b
 
 -- | The transactions of groups of a join, in their order: the numbers of
 -- the chain turned into places, and the ids read from the rows of their

@@ -67,6 +67,7 @@ local function tops(root)
         cut = cut,
         name = string.sub(root, at + 4, at + 19),
         newest = u64(root, at + 56),
+        coins = u64(root, at + 28),
         level = levels(cut),
         first = 0,
       }
@@ -85,6 +86,7 @@ local function children(node, level, chain, first)
       chain = chain,
       name = string.sub(node, at, at + 15),
       newest = u64(node, at + 52),
+      coins = u64(node, at + 24),
       level = level - 1,
       first = first + j * span,
     }
@@ -101,14 +103,37 @@ local function blocks(order)
   return found
 end
 
+-- A page as an answer gives it, appended to a list: its chain, first index,
+-- bytes and addresses, four strings. The address lists read so far are
+-- kept in addrs. False if a field is missing.
+local function take(key, width, addrs, pages, f, bytes)
+  local count = string.byte(bytes, 2)
+  local field = 'a' .. f.chain
+  if not addrs[field] then
+    addrs[field] = redis.call('HGET', key, field) or ''
+  end
+  local list = string.sub(addrs[field], f.first * width + 1, (f.first + count) * width)
+  if #list ~= count * width then
+    return false
+  end
+  pages[#pages + 1] = tostring(f.chain)
+  pages[#pages + 1] = tostring(f.first)
+  pages[#pages + 1] = bytes
+  pages[#pages + 1] = list
+  return true
+end
+
 -- The newest pages of a tree: down from the tops by the newest number,
 -- the greatest first (on a tie, external before change, a lower index
 -- first), until the pages taken hold p addresses with a number above the
 -- newest number left out, or nothing with a transaction is left out.
+-- From a start (top: the start plus one, math.huge for none): every page
+-- with a number above the start is taken, and only the addresses whose
+-- newest number is at or below the start count towards p.
 -- Each page with its chain, first index, bytes and addresses; and the
 -- bound, the newest plus one left out (0 for none), as 8 bytes. False if
 -- a field is missing.
-local function newest(key, root, p)
+local function newest(key, root, p, top)
   local width = string.byte(root, 2)
   local frontier = {}
   for _, t in ipairs(tops(root)) do
@@ -137,13 +162,15 @@ local function newest(key, root, p)
     local still = {}
     for _, n in ipairs(pending) do
       if n > bound then
-        counted = counted + 1
+        if n <= top then
+          counted = counted + 1
+        end
       else
         still[#still + 1] = n
       end
     end
     pending = still
-    if bound == 0 or counted >= p then
+    if bound == 0 or (counted >= p and bound <= top) then
       break
     end
     local f = table.remove(frontier, best)
@@ -152,22 +179,12 @@ local function newest(key, root, p)
       return false
     end
     if f.level == 0 then
-      local count = string.byte(bytes, 2)
-      for i = 0, count - 1 do
+      for i = 0, string.byte(bytes, 2) - 1 do
         pending[#pending + 1] = u64(bytes, 3 + i * 8)
       end
-      local field = 'a' .. f.chain
-      if not addrs[field] then
-        addrs[field] = redis.call('HGET', key, field) or ''
-      end
-      local list = string.sub(addrs[field], f.first * width + 1, (f.first + count) * width)
-      if #list ~= count * width then
+      if not take(key, width, addrs, pages, f, bytes) then
         return false
       end
-      pages[#pages + 1] = tostring(f.chain)
-      pages[#pages + 1] = tostring(f.first)
-      pages[#pages + 1] = bytes
-      pages[#pages + 1] = list
     else
       for _, c in ipairs(children(bytes, f.level, f.chain, f.first)) do
         if c.newest > 0 then
@@ -184,29 +201,65 @@ local function newest(key, root, p)
   return {pages, b}
 end
 
+-- Every page of a tree, or (funded) every page below a child whose sum of
+-- coins is not zero, external chain first, by index; as 'newest' gives
+-- them, with a bound of 0. False if a field is missing.
+local function every(key, root, funded)
+  local width = string.byte(root, 2)
+  local addrs = {}
+  local pages = {}
+  local function down(f)
+    if funded and f.coins == 0 then
+      return true
+    end
+    local bytes = redis.call('HGET', key, 'n' .. f.name)
+    if not bytes then
+      return false
+    end
+    if f.level == 0 then
+      return take(key, width, addrs, pages, f, bytes)
+    end
+    for _, c in ipairs(children(bytes, f.level, f.chain, f.first)) do
+      if not down(c) then
+        return false
+      end
+    end
+    return true
+  end
+  for _, t in ipairs(tops(root)) do
+    if not down(t) then
+      return false
+    end
+  end
+  return {pages, string.rep('\0', 8)}
+end
+
 -- 'wallet': the prefix of the hashes, the key of the set of addresses of
--- the pool, the block, p, whether to test the pool ('1' or '0'), how many
--- addresses a call of SMISMEMBER takes, the count of keys, their ids,
--- then the loose addresses of the request. For each key: {'miss', o} if
+-- the pool, the block, which pages ('n' the newest, 'c' those with coins,
+-- 'a' all), p and the start ('' for none) of the newest, whether to test
+-- the pool ('1' or '0'), how many addresses a call of SMISMEMBER takes,
+-- the count of keys, their ids, then the loose addresses of the request. For each key: {'miss', o} if
 -- the hash has no tree at the block; or {'hit', o, root, bound, pages,
 -- pooled, loose}: pages as above, four strings each; pooled, for each
 -- address below a cut that the set has, its chain, index and bytes; loose,
 -- for each loose address that is one of the key's below a cut, its place
 -- among the loose ones (from 0), chain and index.
 if cmd == 'wallet' then
-  local base, poolAddrs, block = ARGV[2], ARGV[3], ARGV[4]
-  local p, touch, chunk, count = tonumber(ARGV[5]), ARGV[6] == '1', tonumber(ARGV[7]), tonumber(ARGV[8])
+  local base, poolAddrs, block, mode = ARGV[2], ARGV[3], ARGV[4], ARGV[5]
+  local p, top = tonumber(ARGV[6]), ARGV[7] == '' and math.huge or tonumber(ARGV[7]) + 1
+  local touch, chunk, count = ARGV[8] == '1', tonumber(ARGV[9]), tonumber(ARGV[10])
   local loose = {}
-  for i = 9 + count, #ARGV do
-    loose[ARGV[i]] = i - 9 - count
+  for i = 11 + count, #ARGV do
+    loose[ARGV[i]] = i - 11 - count
   end
   local answer = {}
   for k = 1, count do
-    local key = base .. ARGV[8 + k]
+    local key = base .. ARGV[10 + k]
     local got = redis.call('HMGET', key, block, 'o')
     local order = got[2] or ''
     local root = got[1] and redis.call('HGET', key, 'n' .. got[1])
-    local found = root and newest(key, root, p)
+    local found = root
+      and (mode == 'n' and newest(key, root, p, top) or (mode ~= 'n' and every(key, root, mode == 'c')))
     if not found then
       answer[k] = {'miss', order}
     else

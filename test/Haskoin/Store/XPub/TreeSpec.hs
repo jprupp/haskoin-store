@@ -63,20 +63,24 @@ spec = do
             pooled = [fakeAddr 0 5, fakeAddr 0 100, fakeAddr 1 3, fakeAddr 1 60, fakeAddr 7 7]
         _ <- Redis.runRedis conn (Redis.sadd (keys.prefix <> "pool:addrs") (NonEmpty.fromList (map encode pooled)))
         treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state w))) `shouldReturn` Stored
-        [Right f] <- treeWallet conn keys.prefix (block 10) 5 True ["k"] [fakeAddr 0 5, fakeAddr 7 7, fakeAddr 0 99]
+        let loose = [fakeAddr 0 5, fakeAddr 7 7, fakeAddr 0 99]
+        [Right f] <- treeWallet conn keys.prefix (block 10) (Newest 5 Nothing) True ["k"] loose
         fmap (.pooled) f.keyRead `shouldBe` Just [(0, 5, fakeAddr 0 5), (1, 3, fakeAddr 1 3)]
         fmap (.loose) f.keyRead `shouldBe` Just [(fakeAddr 0 5, 0, 5)]
-      it "finds the pages and bound that the descent in memory finds" $ \(conn, fresh) -> do
+      it "finds the pages and bound of the descent in memory, from any start, and with coins" $ \(conn, fresh) -> do
         keys <- fresh
         let wide = Wallet {igap = 20, gap = 32, ext = [0, 20 .. 5000], chg = [0, 7 .. 300], newExt = [], newChg = []}
         forM_ (zip [0 :: Int ..] [wide, small1, small2]) $ \(n, w) -> do
           let t = treeOf (state w)
               i = C8.pack (show n)
           treePut conn keys.prefix i 2 60 10 (block 10) (offerAll t) `shouldReturn` Stored
-          forM_ [1, 2, 5, 64, 100, 1000, 100000] $ \p -> do
-            [Right f] <- treeWallet conn keys.prefix (block 10) p False [i] []
+          let wants =
+                [Newest p s | p <- [1, 2, 5, 64, 100, 1000, 100000], s <- [Nothing, Just 0, Just 1, Just 50, Just 200]]
+                  <> [Funded, EveryPage]
+          forM_ wants $ \want -> do
+            [Right f] <- treeWallet conn keys.prefix (block 10) want False [i] []
             let field k = Identity (HashMap.lookup k t.fields)
-                (pages, bound) = ok (runIdentity (descend field (addrsOf t) p t.root))
+                (pages, bound) = ok (runIdentity (descend field (addrsOf t) want t.root))
             fmap (\k -> (k.pages, k.bound)) f.keyRead `shouldBe` Just (pages, bound)
       it "writes nothing when a node is missing, and takes the tree built again" $ \(conn, fresh) -> do
         keys <- fresh
@@ -135,12 +139,12 @@ spec = do
         let a = treeOf (state big)
             b = ok (advanceOf (state big) (touch (state big) [3] [1]) a)
         treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a) `shouldReturn` Stored
-        [Right was] <- treeWallet conn keys.prefix (block 10) 5 False ["k"] []
+        [Right was] <- treeWallet conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
         treePut conn keys.prefix "k" 2 60 11 (block 11) b `shouldReturn` Stored
-        [Right now] <- treeWallet conn keys.prefix (block 10) 5 False ["k"] []
+        [Right now] <- treeWallet conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
         fmap (.root) now.keyRead `shouldBe` Just a.root
         now.keyRead `shouldBe` was.keyRead
-        [Right next] <- treeWallet conn keys.prefix (block 11) 5 False ["k"] []
+        [Right next] <- treeWallet conn keys.prefix (block 11) (Newest 5 Nothing) False ["k"] []
         fmap (.root) next.keyRead `shouldBe` Just b.tree.root
 
 -------------------------------------------------------------------------------
@@ -292,7 +296,7 @@ hash conn key = Redis.runRedis conn (Redis.hgetall key) >>= either (error . show
 
 written :: Redis.Connection -> B.ByteString -> B.ByteString -> B.ByteString -> IO [Written]
 written conn prefix i b =
-  treeWallet conn prefix b 1 False [i] [] >>= \case
+  treeWallet conn prefix b (Newest 1 Nothing) False [i] [] >>= \case
     [Right f] -> return f.written
     other -> error (show other)
 

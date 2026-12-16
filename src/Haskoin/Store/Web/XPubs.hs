@@ -42,17 +42,29 @@ handleXPub ::
 handleXPub st p (GetXPub xpub deriv) =
   withMetrics st (.xpub) $
     let xs = XPubSpec xpub deriv
-     in xPubSummary <$> xPubBalsChecked st p xs
+     in do
+          derivableOr400 xs
+          xPubChecked st p xs
 
--- | Balances of the addresses of an extended public key ('xPubBals'),
--- refusing a key that cannot derive its addresses ('derivableOr400') and a
--- wrong kind of address ('checkDerive').
-xPubBalsChecked :: WebState -> Pinned -> XPubSpec -> IO [XPubBal]
-xPubBalsChecked st p xs = do
+-- | The summary of an extended public key ('xPubTotals'), refusing a wrong
+-- kind of address ('checkDerive'): a key with no transaction whose
+-- addresses of another kind have some. The caller refuses first a key that
+-- cannot derive its addresses ('derivableOr400').
+xPubChecked :: WebState -> Pinned -> XPubSpec -> IO XPubSummary
+xPubChecked st p xs = do
+  (summary, txs) <- p.query.xPubTotals xs
+  checkDerive st p xs (txs > 0)
+  return summary
+
+-- | Read something of an extended public key: refuse a key that cannot
+-- derive its addresses, read, then refuse a wrong kind of address
+-- ('xPubChecked'), whose totals the read of a key in the fleet keeps.
+xPubRead :: WebState -> Pinned -> XPubSpec -> IO a -> IO a
+xPubRead st p xs act = do
   derivableOr400 xs
-  bals <- p.query.xPubBals xs
-  checkDerive st p xs (any (\b -> b.balance.txs > 0) bals)
-  return bals
+  a <- act
+  _ <- xPubChecked st p xs
+  return a
 
 -- | Transactions of an extended public key.
 getXPubTxs ::
@@ -65,8 +77,7 @@ getXPubTxs ::
 getXPubTxs st p xpub deriv plimits = do
   limits <- paramToLimits st p False plimits
   let xs = XPubSpec xpub deriv
-  _ <- xPubBalsChecked st p xs
-  p.query.xPubTxs xs [] limits
+  xPubRead st p xs (p.query.xPubTxs xs [] limits)
 
 -- | Handler for @GET \/xpub\/:xpub\/transactions@: transactions of an extended public key.
 handleXPubTxs ::
@@ -84,7 +95,8 @@ handleXPubTxsFull st p (GetXPubTxsFull xpub deriv plimits) =
   transactionPieces p.query . map (.txid)
     <$> getXPubTxs st p xpub deriv plimits
 
--- | Handler for @GET \/xpub\/:xpub\/balances@: balances of the used addresses of an extended public key.
+-- | Handler for @GET \/xpub\/:xpub\/balances@: balances of the addresses of an extended public
+-- key that the scan reaches ('scanXPubBals'), the unused ones of the gaps too.
 handleXPubBalances ::
   WebState ->
   Pinned ->
@@ -92,7 +104,8 @@ handleXPubBalances ::
   IO [XPubBal]
 handleXPubBalances st p (GetXPubBalances xpub deriv) =
   withMetrics st (.xpubBalance) $
-    xPubBalsChecked st p (XPubSpec xpub deriv)
+    let xs = XPubSpec xpub deriv
+     in xPubRead st p xs (p.query.xPubBals xs)
 
 -- | Handler for @GET \/xpub\/:xpub\/unspent@: unspent outputs of an extended public key.
 handleXPubUnspent ::
@@ -104,5 +117,4 @@ handleXPubUnspent st p (GetXPubUnspent xpub deriv pLimits) =
   withMetrics st (.xpubUnspent) $ do
     limits <- paramToLimits st p False pLimits
     let xspec = XPubSpec xpub deriv
-    _ <- xPubBalsChecked st p xspec
-    p.query.xPubUnspents xspec [] limits
+    xPubRead st p xspec (p.query.xPubUnspents xspec [] limits)

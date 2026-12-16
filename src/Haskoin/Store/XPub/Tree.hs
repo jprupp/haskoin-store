@@ -75,6 +75,7 @@ module Haskoin.Store.XPub.Tree
     offerAll,
     advance,
     PageAt (..),
+    Want (..),
     descend,
     pageSize,
 
@@ -613,61 +614,101 @@ advance igap gap touched balances heads fetch extAs chgAs old = do
 data PageAt = PageAt {chain :: !Word32, first :: !Word32, slots :: ![Slot]}
   deriving (Eq, Show)
 
--- | The newest pages of a tree, as the script @wallet@ finds them: down
--- from the tops by the newest number, the greatest first (on a tie,
--- external before change, a lower index first), until the pages taken
--- hold @p@ addresses whose newest number is above that of everything left
--- out, or nothing with a transaction is left out. With the bound: the
--- newest number left out, 'Nothing' for none. 'Left' if a field is
--- missing or does not decode.
+-- | Which pages a read of a tree takes.
+data Want
+  = -- | the newest pages for so many addresses, from a start if there is
+    -- one: every page with a number above the start, and then so many
+    -- addresses whose newest number is at or below it
+    Newest !Int !(Maybe Word64)
+  | -- | every page below a child whose sum of coins is not zero
+    Funded
+  | -- | every page
+    EveryPage
+  deriving (Eq, Show)
+
+-- | The pages of a tree that a t'Want' asks for, as the script @wallet@
+-- finds them. The newest: down from the tops by the newest number, the
+-- greatest first (on a tie, external before change, a lower index first),
+-- until the pages taken hold @p@ addresses whose newest number is above
+-- that of everything left out, or nothing with a transaction is left out;
+-- from a start, every page with a number above it is taken first, and
+-- only the addresses at or below it count. With the bound: the newest
+-- number left out, 'Nothing' for none. The others: external chain first,
+-- by index, without a bound. 'Left' if a field is missing or does not
+-- decode.
 descend ::
   (Monad m) =>
   -- | a field by name
   (Name -> m (Maybe ByteString)) ->
   -- | the addresses of a chain from an index, so many
   (Word32 -> Word32 -> Int -> [Address]) ->
-  Int ->
+  Want ->
   Root ->
   m (Either String ([PageAt], Maybe Word64))
-descend field addrs p root = go (tops root) [] [] 0
+descend field addrs want root = case want of
+  Newest p start -> go p (maybe maxBound (+ 1) start) (tops root) [] [] 0
+  Funded -> every True
+  EveryPage -> every False
   where
+    -- the numbers below are the newest plus one, as the script has them
     tops r =
       [ (n, c, 0 :: Word32, levelsOf t.cut, ch.name)
       | (c, t) <- [(0, r.external), (1, r.change)],
         Just ch <- [t.top],
-        Just n <- [ch.summary.newest]
+        Just n <- [plusOne ch.summary.newest]
       ]
+    plusOne = fmap (+ 1)
     pick fs = case sortOn (\(n, c, f, _, _) -> (Down n, c, f)) fs of
       [] -> Nothing
       b : _ -> Just b
-    go frontier taken pending counted =
+    page c first bytes = PageAt c first <$> decodePage (addrs c first (pageCount bytes)) bytes
+    go p top frontier taken pending counted =
       let bound = fmap (\(n, _, _, _, _) -> n) (pick frontier)
           (now, still) = span' (\n -> Just n > bound) pending
-          counted' = counted + length now
+          counted' = counted + length (filter (<= top) now)
        in case pick frontier of
             Nothing -> return (Right (reverse taken, Nothing))
-            Just f@(_, c, first, level, name)
-              | counted' >= p -> return (Right (reverse taken, bound))
+            Just f@(n, c, first, level, name)
+              | counted' >= p && n <= top -> return (Right (reverse taken, fmap (subtract 1) bound))
               | otherwise -> do
                   let rest = filter (/= f) frontier
                   field name >>= \case
                     Nothing -> return (Left "a field that is missing")
                     Just bytes
-                      | level == 0 -> case decodePage (addrs c first (pageCount bytes)) bytes of
+                      | level == 0 -> case page c first bytes of
                           Left e -> return (Left e)
-                          Right ss ->
-                            let news = [e.number | s <- ss, e <- take 1 s.entries]
-                             in go rest (PageAt c first ss : taken) (still <> news) counted'
+                          Right pg ->
+                            let news = [e.number + 1 | s <- pg.slots, e <- take 1 s.entries]
+                             in go p top rest (pg : taken) (still <> news) counted'
                       | otherwise -> case decodeNode bytes of
                           Left e -> return (Left e)
                           Right cs ->
                             let span64 = 64 ^ level :: Word32
                                 kids =
-                                  [ (n, c, first + j * span64, level - 1, ch.name)
+                                  [ (m, c, first + j * span64, level - 1, ch.name)
                                   | (j, ch) <- zip [0 ..] cs,
-                                    Just n <- [ch.summary.newest]
+                                    Just m <- [plusOne ch.summary.newest]
                                   ]
-                             in go (rest <> kids) taken still counted'
+                             in go p top (rest <> kids) taken still counted'
+    every funded =
+      fmap (fmap (,Nothing) . fmap concat . sequence) . mapM (down funded) $
+        [ (c, 0, levelsOf t.cut, ch)
+        | (c, t) <- [(0, root.external), (1, root.change)],
+          Just ch <- [t.top]
+        ]
+    down funded (c, first, level, ch)
+      | funded && ch.summary.utxo == 0 = return (Right [])
+      | otherwise =
+          field ch.name >>= \case
+            Nothing -> return (Left "a field that is missing")
+            Just bytes
+              | level == 0 -> return ((: []) <$> page c first bytes)
+              | otherwise -> case decodeNode bytes of
+                  Left e -> return (Left e)
+                  Right cs -> do
+                    let span64 = 64 ^ level :: Word32
+                    got <- mapM (down funded) [(c, first + j * span64, level - 1, k) | (j, k) <- zip [0 ..] cs]
+                    return (concat <$> sequence got)
     span' f xs = (filter f xs, filter (not . f) xs)
     pageCount bytes = if B.length bytes > 1 then fromIntegral (B.index bytes 1) else 0
 
@@ -715,7 +756,7 @@ treeScript = script $(makeRelativeToProject "src/Haskoin/Store/XPub/lua/tree.lua
 -- cache or from a tree made in memory.
 data KeyRead = KeyRead
   { root :: !Root,
-    -- | the newest pages ('descend')
+    -- | the pages asked for ('descend')
     pages :: ![PageAt],
     -- | the newest number of what the pages leave out, 'Nothing' if they
     -- leave out nothing with a transaction
@@ -763,7 +804,7 @@ writtenOf bytes
        in Written {height = B.foldl' (\n b -> n * 256 + fromIntegral b) 0 h, block} : writtenOf rest
 
 -- | Read one: for each key, by its id, what the cache has at a block
--- as a t'Found', with the newest pages for @p@ addresses, and if @touch@, the
+-- as a t'Found', with the pages that a t'Want' asks for, and if @touch@, the
 -- test of the pool and the loose addresses of the request. One call.
 treeWallet ::
   Connection ->
@@ -771,13 +812,13 @@ treeWallet ::
   ByteString ->
   -- | the block, 32 bytes
   ByteString ->
-  Int ->
+  Want ->
   Bool ->
   [ByteString] ->
   [Address] ->
   IO [Either String Found]
 treeWallet _ _ _ _ _ [] _ = return []
-treeWallet conn prefix block p touch ids loose = do
+treeWallet conn prefix block want touch ids loose = do
   reply <-
     R.runRedis conn (evalScript treeScript [] args) >>= redisError "wallet"
   case reply of
@@ -785,7 +826,13 @@ treeWallet conn prefix block p touch ids loose = do
     other -> fail ("Redis, wallet: an answer of another shape: " <> show other)
   where
     args =
-      ["wallet", treeBase prefix, prefix <> "pool:addrs", block, num p, if touch then "1" else "0", "4000"]
+      ["wallet", treeBase prefix, prefix <> "pool:addrs", block]
+        <> ( case want of
+               Newest p start -> ["n", num p, maybe "" num start]
+               Funded -> ["c", "0", ""]
+               EveryPage -> ["a", "0", ""]
+           )
+        <> [if touch then "1" else "0", "4000"]
         <> [num (length ids)]
         <> ids
         <> map encode loose
