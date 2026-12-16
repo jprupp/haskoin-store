@@ -73,14 +73,14 @@ lingering. The files then go to `/etc/containers/systemd/`.
 
 `podman-auto-update.timer` keeps the image up to date, and rolls a container back when the new image fails to
 start ([pod.md](pod.md#updates)). To remove a pod, stop it and remove its files; the volumes, and so the data,
-stay until `podman volume rm`:
+stay until `podman volume rm` (`--force` because the volume units stay active after the pod stops):
 
 ```sh
 systemctl --user stop haskoin-btc-pod
-podman quadlet rm --recursive haskoin-btc
+podman quadlet rm --force --recursive haskoin-btc
 ```
 
-Podman older than 6 takes the files instead: `podman quadlet rm haskoin-btc.pod haskoin-btc-node.container` and
+Podman older than 6 takes the files instead: `podman quadlet rm --force haskoin-btc.pod haskoin-btc-node.container` and
 so on for each file of the folder.
 
 [pod.md](pod.md) has the rest: logs, data, drop-ins, the node's RPC. [fleet.md](fleet.md) runs several stores on

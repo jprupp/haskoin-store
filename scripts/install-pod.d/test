@@ -178,7 +178,7 @@ check "redis.conf gone" hasnt "$Q/haskoin-btcreg-store.container.d/redis.conf"
 check "secret gone" hasnt "$HOME/.podman-stub/secret-haskoin-btcreg-redis"
 check "password file gone" hasnt "$XDG_CONFIG_HOME/haskoin-store/btcreg-node-rpc.secret"
 check "the user's drop-in kept" has "$Q/haskoin-btcreg-node.container.d/mine.conf"
-check "recursive" grep -qx 'podman quadlet rm --recursive haskoin-btcreg' <(changes)
+check "recursive" grep -qx 'podman quadlet rm --force --recursive haskoin-btcreg' <(changes)
 check "no volume removed" eval '! grep -q "volume rm" "$STUB_LOG"'
 check "the volume lines printed" grep -q 'podman volume rm haskoin-btcreg-node' "$T/out"
 
@@ -229,7 +229,7 @@ check "flat files" [ "$(installed "$Q" | wc -w)" = 7 ]
 check "flat files: the pod's" has "$Q/haskoin-btcreg.pod"
 run --mode user --networks btcreg
 check "Podman 6 after 5: status" ok
-check "Podman 6 after 5: old files out one by one" grep -qx 'podman quadlet rm haskoin-btcreg.pod' <(changes)
+check "Podman 6 after 5: old files out one by one" grep -qx 'podman quadlet rm --force haskoin-btcreg.pod' <(changes)
 check "Podman 6 after 5: in the application's folder" [ "$(installed "$Q/haskoin-btcreg" | wc -w)" = 7 ]
 check "Podman 6 after 5: nothing flat" hasnt "$Q/haskoin-btcreg.pod"
 run --remove --mode user --networks btcreg
@@ -237,7 +237,7 @@ check "Podman 6 remove: status" ok
 fresh 10-podman5-remove
 STUB_PODMAN=5.7.0 run --mode user --networks btcreg
 STUB_PODMAN=5.7.0 run --remove --mode user --networks btcreg
-check "Podman 5 remove of flat files: one by one" [ "$(changes | grep -c '^podman quadlet rm haskoin-')" = 7 ]
+check "Podman 5 remove of flat files: one by one" [ "$(changes | grep -c '^podman quadlet rm --force haskoin-')" = 7 ]
 check "Podman 5 remove: none left" [ -z "$(installed "$Q")" ]
 
 # 11. --dry-run
@@ -290,7 +290,7 @@ check "Valkey back" has "$Q/haskoin-btcreg/haskoin-btcreg-valkey.container"
 check "redis.conf gone" hasnt "$Q/haskoin-btcreg-store.container.d/redis.conf"
 check "secret gone" hasnt "$HOME/.podman-stub/secret-haskoin-btcreg-redis"
 check "stopped, removed, installed" [ "$(changes | grep -E 'stop|quadlet' | cut -d ' ' -f 1-4 | tr '\n' ,)" = \
-  "systemctl --user stop haskoin-btcreg-pod,podman quadlet rm --recursive,podman quadlet install --application," ]
+  "systemctl --user stop haskoin-btcreg-pod,podman quadlet rm --force,podman quadlet install --application," ]
 run --mode user --networks btcreg "${fleet[@]}"
 check "status" ok
 check "Valkey out again" hasnt "$Q/haskoin-btcreg/haskoin-btcreg-valkey.container"

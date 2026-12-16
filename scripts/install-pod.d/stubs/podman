@@ -42,6 +42,9 @@ case "$1 ${2-}" in
       cp "$f" "$d/"
     done ;;
   "quadlet rm")
+    # a volume unit stays active after its pod stops: Podman refuses to remove it without --force
+    [ "$3" = --force ] || { echo "Error: unable to remove Quadlet: is running and force is not set, refusing to remove" >&2; exit 125; }
+    shift
     if [ "$3" = --recursive ]; then rm -rf "${q:?}/$4"
     elif [ -e "$q/$3" ]; then rm "$q/$3"
     else echo "Error: $3: recursive option is not set" >&2; exit 125; fi ;;

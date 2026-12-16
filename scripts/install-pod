@@ -190,11 +190,11 @@ host_ok() {
 port_ok() { [[ $rport =~ ^[0-9]+$ ]] && [ "$rport" -ge 1 ] && [ "$rport" -le 65535 ]; }
 
 # rm_files N: removes the Quadlet files of network N, those of an application at once (Podman 6 cannot
-# remove one of them), others one by one
+# remove one of them), others one by one; --force, as the volume units stay active after the pod stops
 rm_files() {
   local p
-  if paths "$1" | grep -q "^$qdir/haskoin-$1/"; then act podman quadlet rm --recursive "haskoin-$1"; fi
-  for p in $(paths "$1" | grep -v "^$qdir/haskoin-$1/" || true); do act podman quadlet rm "${p##*/}"; done
+  if paths "$1" | grep -q "^$qdir/haskoin-$1/"; then act podman quadlet rm --force --recursive "haskoin-$1"; fi
+  for p in $(paths "$1" | grep -v "^$qdir/haskoin-$1/" || true); do act podman quadlet rm --force "${p##*/}"; done
 }
 
 # install_net N: the files, drop-ins and secrets of network N; what to start is left in todo[N]
