@@ -11,7 +11,7 @@ A store needs three programs on one machine:
 - **the store** itself, `haskoin-store`, which reads the node's blocks, builds its own database and serves the
   HTTP API.
 
-Every way below, except the last, installs and starts all three for you.
+Every way below installs and starts all three for you; the last builds the store on the machine.
 
 ## Which way?
 
@@ -20,7 +20,7 @@ Every way below, except the last, installs and starts all three for you.
 | [Podman](#podman) | Most people: Ubuntu or Fedora on x86-64. One command; updates itself. |
 | [Nix, on any Linux](#nix-on-any-linux) | Nix users on a distribution other than NixOS; no containers. |
 | [NixOS](#nixos) | Machines that run NixOS. A few lines of the system's configuration. |
-| [From source](#from-source-stack-or-cabal) | Developers, and those who run the node and Valkey their own way. |
+| [From source](#from-source-stack-or-cabal) | Ubuntu or Fedora, with Stack: you build the store. Developers. |
 
 ## What the machine needs
 
@@ -631,20 +631,157 @@ go, and its data stays in `/var/lib/haskoin-store/NETWORK` until you delete it.
 
 ## From source (Stack or Cabal)
 
-Build the store from a checkout with Stack or Cabal: [development.md](development.md) has the set-up. Nothing
-else is set up for you. The store then needs, on the same machine:
+For Ubuntu 26.04 or 26.10, or Fedora 45, with Stack (a Haskell build tool) and the system's own libraries. You
+build the store yourself and install it in `/usr/local/bin`. Bitcoin Core comes from its release archive, and
+Valkey from the distribution. The services are the Nix recipe's, so that its steps hold here unchanged where
+this recipe says so. The recipe is for Bitcoin (`btc`); [Another network](#another-network) applies as well.
 
-- **Valkey or Redis**, with `maxmemory` and `maxmemory-policy volatile-lru` set
-  ([configuration.md](configuration.md#redis-the-fleet)). The store looks on port 6379, or where `--redis-url`
-  says.
-- **A full node**, Bitcoin Core or Bitcoin Cash Node, set up as in step 5 of the
-  [Nix recipe](#nix-on-any-linux): its RPC on, its ZeroMQ topics published, `coinstatsindex=1`, no pruning, no
-  wallet. The store must be able to read the node's block files: run it as the node's user, or see
-  [shared-files.md](shared-files.md#file-permissions).
+### Recipe
 
-Then run `haskoin-store` as the node's user: it finds the node in `~/.bitcoin` and the Redis on port 6379. Other
-layouts take `--node-rpc`, `--node-blocks` and `--net` ([configuration.md](configuration.md)). One node can serve
-several stores ([fleet.md](fleet.md)).
+Until 3.0.0 is released, write `master` in place of `v3.0.0` below. The build takes an hour or more: Stack
+compiles the store and every library it uses.
+
+1. **Install the system packages**: a C compiler and Git, the libraries that the build links (RocksDB,
+   libsecp256k1, zlib, GMP, ncurses), and `jq` for the check at the end.
+
+   On Ubuntu:
+
+   ```sh
+   sudo apt-get update
+   sudo apt-get install -y build-essential curl git gnupg netbase xz-utils jq pkg-config \
+     libffi-dev libgmp-dev libncurses-dev libnuma-dev zlib1g-dev librocksdb-dev libsecp256k1-dev
+   ```
+
+   On Fedora:
+
+   ```sh
+   sudo dnf install -y gcc gcc-c++ make perl git gnupg2 xz tar jq pkgconf-pkg-config \
+     gmp-devel libffi-devel ncurses-devel numactl-devel zlib-ng-compat-devel rocksdb-devel libsecp256k1-devel
+   ```
+
+2. **Install Stack**, with its official script. It puts `stack` in `/usr/local/bin`:
+
+   ```sh
+   curl -sSfL https://get.haskellstack.org/ | sh
+   ```
+
+3. **Build the store** and copy it to `/usr/local/bin`. Stack downloads the right GHC (the Haskell compiler) by
+   itself, into `~/.stack`:
+
+   ```sh
+   git clone --branch v3.0.0 https://github.com/jprupp/haskoin-store.git
+   cd haskoin-store
+   stack install
+   sudo install -m 0755 ~/.local/bin/haskoin-store /usr/local/bin/haskoin-store
+   ```
+
+4. **Install Bitcoin Core**, version 32.1, the one that this repository's flake pins. Download its archive for
+   x86-64 and the list of checksums from bitcoincore.org, check the archive against the list, and copy the two
+   programs that the store needs:
+
+   ```sh
+   cd /tmp
+   curl -sSfLO https://bitcoincore.org/bin/bitcoin-core-32.1/bitcoin-32.1-x86_64-linux-gnu.tar.gz
+   curl -sSfLO https://bitcoincore.org/bin/bitcoin-core-32.1/SHA256SUMS
+   sha256sum --ignore-missing --check SHA256SUMS
+   tar -xzf bitcoin-32.1-x86_64-linux-gnu.tar.gz
+   sudo install -m 0755 bitcoin-32.1/bin/bitcoind bitcoin-32.1/bin/bitcoin-cli /usr/local/bin/
+   ```
+
+   `sha256sum` must print `bitcoin-32.1-x86_64-linux-gnu.tar.gz: OK`. The list is signed
+   (`SHA256SUMS.asc`); bitcoincore.org says how to check that too.
+
+5. **Install Valkey**, and turn off the service that its package starts, since the store's own comes in step 9
+   and uses its own settings. The package is `valkey-server` on Ubuntu and `valkey` on Fedora.
+
+   On Ubuntu:
+
+   ```sh
+   sudo apt-get install -y valkey-server
+   sudo systemctl disable --now valkey-server
+   ```
+
+   On Fedora:
+
+   ```sh
+   sudo dnf install -y valkey
+   sudo systemctl disable --now valkey
+   ```
+
+6. **Make a user and its folders**: step 4 of the [Nix recipe](#nix-on-any-linux), as it is.
+
+7. **Write the node's settings**: step 5 of the Nix recipe, as it is.
+
+8. **Write Valkey's settings**: step 6 of the Nix recipe, as it is.
+
+9. **Write the systemd units**: step 7 of the Nix recipe, with these three `ExecStart=` lines in place of its
+   own. The node's, in `haskoin-btc-node.service`:
+
+   ```ini
+   ExecStart=/usr/local/bin/bitcoind -datadir=/var/lib/haskoin-store/btc/.bitcoin
+   ```
+
+   Valkey's, in `haskoin-btc-valkey.service`:
+
+   ```ini
+   ExecStart=/usr/bin/valkey-server /etc/haskoin-store/btc-valkey.conf
+   ```
+
+   The store's, in `haskoin-btc-store.service`:
+
+   ```ini
+   ExecStart=/usr/local/bin/haskoin-store
+   ```
+
+10. **Start them, now and at every boot**: step 8 of the Nix recipe, as it is.
+
+11. **Check that it runs**: step 9 of the Nix recipe, with `/usr/local/bin/bitcoin-cli` in place of
+    `/nix/var/nix/profiles/haskoin-bitcoind/bin/bitcoin-cli`.
+
+For another network, the changes of [Another network](#another-network) apply, and its `bitcoin-cli` line takes
+`/usr/local/bin/bitcoin-cli` too. For Bitcoin Cash, install Bitcoin Cash Node in step 4 from its own release
+archive instead.
+
+### Updating and removing, from source
+
+To update the store, build the new tag and copy it over, then restart. `v3.0.1` stands for the new tag:
+
+```sh
+cd haskoin-store
+git fetch --tags
+git checkout v3.0.1
+stack install
+sudo install -m 0755 ~/.local/bin/haskoin-store /usr/local/bin/haskoin-store
+sudo systemctl restart haskoin-btc.target
+```
+
+To go back, check out the old tag and build again. To update Bitcoin Core, do step 4 again with the new version
+(its number is in the address and the file name) and restart. Valkey comes with the distribution's updates
+(`sudo apt-get upgrade` or `sudo dnf upgrade`); restart `haskoin-btc-valkey` after one.
+
+To remove, stop and delete the units, then the programs:
+
+```sh
+sudo systemctl disable --now haskoin-btc-store haskoin-btc-valkey haskoin-btc-node haskoin-btc.target
+sudo rm /etc/systemd/system/haskoin-btc-*.service /etc/systemd/system/haskoin-btc.target
+sudo systemctl daemon-reload
+sudo rm /usr/local/bin/haskoin-store /usr/local/bin/bitcoind /usr/local/bin/bitcoin-cli
+```
+
+The data stays in `/var/lib/haskoin-store/btc` until you delete it (`sudo rm -rf /var/lib/haskoin-store/btc`).
+Stack, the `haskoin-store` folder, `~/.stack` and the distribution's Valkey stay too; remove Valkey with
+`sudo apt-get remove valkey-server` or `sudo dnf remove valkey`.
+
+### With Cabal
+
+Cabal builds the same package. Take step 1, a GHC of the version in `tested-with` of `package.yaml` and
+`cabal-install` (for instance from GHCup), and run
+`cabal install --installdir=$HOME/.local/bin --install-method=copy` where step 3 has `stack install`. Stack is the
+tested way: its `stack.yaml` pins what the snapshot lacks (`extra-deps`), and until those are on Hackage a Cabal
+build needs the same pins in a `cabal.project` of your own.
+
+Other layouts, with your own node or Valkey, take `--node-rpc`, `--node-blocks`, `--redis-url` and `--net` on the
+command line ([configuration.md](configuration.md)). One node can serve several stores ([fleet.md](fleet.md)).
 
 ## Upgrading and removing
 
@@ -653,7 +790,7 @@ several stores ([fleet.md](fleet.md)).
 | Podman | Automatic, daily ([Updating the pod](#updating-the-pod)) | [`--remove`](#removing-the-pod) |
 | Nix | Build the profiles with the new tag ([Nix](#updating-and-removing-with-nix)) | Delete the units and profiles |
 | NixOS | New tag, `nix flake update`, rebuild ([NixOS](#updating-and-removing-on-nixos)) | Delete the lines, rebuild |
-| From source | Build again, restart | Stop it |
+| From source | Build the new tag, copy it ([how](#updating-and-removing-from-source)) | Delete units and programs |
 
 Removing never deletes the data. A new store usually converts the database of an older one by itself. When it
 cannot, it refuses the database, exits with status 78 and changes nothing. Then let it build the database again
