@@ -35,6 +35,7 @@ module Haskoin.Store.Web.Pinned
     Once,
     newOnce,
     once,
+    onceEnded,
   )
 where
 
@@ -138,3 +139,13 @@ once (Once ref) action =
       Just x -> return x
       Nothing -> throwIO (userError "A write of a request gave a result of another type when answered again")
     Begun -> throwIO (userError "A write of a request began and did not end: it is not done again")
+
+-- | Whether the effect of a t'Once' has ended, with a result kept: a
+-- request answered again then has its result, and need not read what the
+-- effect would need (the rules of @POST \/transactions?protect=true@).
+onceEnded :: Once -> IO Bool
+onceEnded (Once ref) =
+  readIORef ref >>= \case
+    Ended _ -> return True
+    NotBegun -> return False
+    Begun -> return False

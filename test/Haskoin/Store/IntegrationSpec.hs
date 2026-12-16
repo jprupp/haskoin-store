@@ -336,6 +336,7 @@ chainSpec kind = do
   -- what each node's error code says of what it has already ('nodeSaid'),
   -- and the longest body of each chain
   it "gives what it is posted to its node, and answers what the node said" publishTest
+  it "refuses under protect=true a payment that shows a key, and takes it exempt or without protect" protectTest
   onCore $
     it "publishes over the RPC of its node, refuses what the node refuses, and answers 500 without it" askTest
   when (kind == BitcoinCashNode) $
@@ -2410,6 +2411,76 @@ withScript script i = TxIn i.outpoint script i.sequence
 publishTx :: Env -> Tx -> IO (Int, Value)
 publishTx env tx = publishBody env (cs (encodeHex (encode tx)))
 
+-- | Post a transaction to publish to a server, with a query string.
+publishAt :: Server -> Text -> Tx -> IO (Int, Value)
+publishAt server query tx = do
+  let bytes = cs (encodeHex (encode tx)) :: C8.ByteString
+  r <- Wreq.postWith (through server) (server.url <> "/transactions?" <> cs query) bytes
+  return (r ^. Wreq.responseStatus . Wreq.statusCode, body (r ^. Wreq.responseBody))
+
+-- | Protection against key exposure (@protect=true@), with the node's
+-- wallet: a payment to an address that has spent is refused, and the node
+-- does not get it; the same payment is taken when the address is exempt,
+-- and another without the parameter; a sweep of an address is taken. An
+-- answer says @checked@ when the rules ran, and has no such field
+-- otherwise.
+protectTest :: Env -> IO ()
+protectTest env = do
+  -- an address that has spent: two coins, and one of them sent away
+  spender <- getNewAddress env.node
+  replicateM_ 2 (sendTo env.node spender 1000000)
+  void $ mine env 1
+  coin <-
+    coinsOf spender >>= \case
+      c : _ -> return c
+      [] -> fail "No coin of the address"
+  away <- getNewAddress env.node
+  paying coin [(away, 990000)] >>= publishTx env >>= \(c, _) -> c `shouldBe` 202
+  void $ mine env 1
+  -- three addresses of one coin each
+  owners <- replicateM 3 (getNewAddress env.node)
+  mapM_ (\a -> sendTo env.node a 1000000) owners
+  void $ mine env 1
+  coins <-
+    forM owners $ \a ->
+      coinsOf a >>= \case
+        [c] -> return c
+        other -> fail ("Not one coin of the address: " <> show (length other))
+  (first, second, third) <- case coins of
+    [c1, c2, c3] -> return (c1, c2, c3)
+    _ -> fail "Not three coins"
+  let payment c = do
+        change <- getNewAddress env.node
+        paying c [(spender, 500000), (change, 490000)]
+  pay1 <- payment first
+  (code, v) <- publishAt env.plain "protect=true" pay1
+  (code, textField "error" v, textField "message" v)
+    `shouldBe` (400, Just "key-exposure", Just (paysSpent spender))
+  rawMempool env.node >>= (`shouldNotSatisfy` elem (txHashToHex (txHash pay1)))
+  -- exempt, it goes to the node, checked
+  (exempted, ev) <- publishAt env.plain ("protect=true&exempt=" <> spender) pay1
+  (exempted, field "checked" ev) `shouldBe` (202, Just (Bool True))
+  -- without the parameter, no rule runs
+  (unprotected, uv) <- publishAt env.plain "" =<< payment second
+  (unprotected, field "checked" uv) `shouldBe` (202, Nothing)
+  -- a sweep of an address, to a new one, is taken under protection
+  to <- getNewAddress env.node
+  (swept, sv) <- publishAt env.plain "protect=true" =<< paying third [(to, 990000)]
+  (swept, field "checked" sv) `shouldBe` (202, Just (Bool True))
+  where
+    paysSpent a = "Not sent: the transaction pays " <> a <> ", which has spent before"
+    coinsOf a = arr <$> rpc env.node "listunspent" [Number 1, Number 9999999, toJSON [a]]
+    -- a transaction that spends a coin of the wallet and pays so many
+    -- satoshis to addresses, signed by the node
+    paying c outs =
+      rpc
+        env.node
+        "createrawtransaction"
+        [ toJSON [object ["txid" .= (c ! "txid"), "vout" .= (c ! "vout")]],
+          object [Key.fromText a .= btc s | (a, s) <- outs]
+        ]
+        >>= signed env Nothing
+
 publishBody :: Env -> C8.ByteString -> IO (Int, Value)
 publishBody env bytes = do
   r <- Wreq.postWith (through env.plain) (env.plain.url <> "/transactions") bytes
@@ -3280,6 +3351,29 @@ capsTest env = withTestLogger $ \logger -> do
     -- a history of three transactions, at the cap
     h <- getJSON server history
     fmap (length . arr) h `shouldBe` (200, 3)
+    -- the reads of protection against key exposure: a parent for each
+    -- input, a balance for each address
+    let script t = maybe (fail ("No script for " <> cs t)) return (textToAddr env.net t >>= addressToScriptBS)
+        nowhere i = OutPoint (TxHash (sha256 ("nowhere" :: C8.ByteString))) i
+    payee <- script a
+    parent <- maybe (fail "No transaction id") return (hexToTxHash txid)
+    payees <- mapM (\i -> script (at env x [0, i])) [1 .. 4]
+    let manyInputs = Tx 2 [TxIn (nowhere i) "" maxBound | i <- [0 .. 3]] [TxOut 1000 payee] [] 0
+        manyPayees = Tx 2 [TxIn (OutPoint parent 0) "" maxBound] [TxOut 1000 p | p <- payees] [] 0
+    inputs <- publishAt server "protect=true" manyInputs
+    fmap (textField "message") inputs `shouldBe` (400, Just "inputs exceeded: 4 > 3")
+    -- the address of the coin spent, and the four paid
+    addresses <- publishAt server "protect=true" manyPayees
+    fmap (textField "message") addresses `shouldBe` (400, Just "addresses exceeded: 5 > 3")
+    -- the exempt list has a cap of its own; past what the head of a
+    -- request can hold (50 KiB), Warp refuses it before the store reads
+    -- it: 400 in plain text, and the connection closed, often before the
+    -- client has read the answer
+    exempt <- publishAt server ("protect=true&exempt=" <> many 501 a) manyInputs
+    fmap (textField "message") exempt `shouldBe` (400, Just "exempt exceeded: 501 > 500")
+    tryAny (publishAt server ("protect=true&exempt=" <> many 2000 a) manyInputs) >>= \case
+      Right (overLong, _) -> overLong `shouldBe` 400
+      Left _ -> return ()
   withCapped logger def {maxFullItemCount = 2} $ \server -> do
     (code, v) <- getJSON server history
     (code, textField "message" v) `shouldBe` (400, Just "transactions exceeded: 3 > 2")

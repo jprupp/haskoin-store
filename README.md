@@ -322,7 +322,9 @@ curl -N localhost:3000/events                                    # new blocks an
 
 The store gives the posted transaction to its node and answers 202 with its
 id once the node took it, or 400 with the node's reason; posting it again is
-safe ([docs/publishing.md](docs/publishing.md)). `/events` keeps a stream
+safe ([docs/publishing.md](docs/publishing.md)). With `?protect=true` it
+refuses, before the node sees it, a transaction that would leave a coin on
+an address whose key is already shown (400 `key-exposure`). `/events` keeps a stream
 open, so a wallet refreshes when something happens instead of polling; after
 a lost connection, `?after=HASH` takes up from the last event heard. The same
 path over a WebSocket lets a client watch addresses or an xpub. The API

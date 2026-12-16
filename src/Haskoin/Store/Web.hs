@@ -108,6 +108,7 @@ module Haskoin.Store.Web
     BlockLimit (..),
     readBlockLimit,
     Cost (..),
+    protectAsked,
     AfterMove (..),
     afterMove,
     untilBodyEnds,
@@ -474,7 +475,7 @@ withWebApplication config serve = do
           }
   readAhead <- encoders
   let warpyRoutes = webRoutes config feeds st readAhead
-      longNames = [r.info.name | r <- warpyRoutes, r.meta.cost == Long]
+      longNames = [r.info.name | r <- warpyRoutes, r.meta.cost == Long || isJust r.meta.longWhen]
   -- the metrics of each long route, by its name
   capStats <- case config.stats of
     Nothing -> return HashMap.empty
@@ -495,7 +496,7 @@ withWebApplication config serve = do
       -- or told that the server is full.
       aroundWeb :: W.Around Ctx Meta
       aroundWeb meta info req respond next0 =
-        case meta.cost of
+        case costOf meta req of
           -- a report of the store's own state: no pinned state
           Light -> do
             handled <- newIORef False
@@ -1127,6 +1128,12 @@ fmtStatus s = cs (show (statusCode s)) <> " " <> cs (statusMessage s)
 -- to have one item, and is 'Long' all the same. Telling by the request
 -- would mean reading what it asks for before deciding to, which is the
 -- work that a full server is trying not to do.
+--
+-- One exception, which reads no parameter: a route may say when a request
+-- to it is long from its raw query string (@longWhen@ of the route's @Meta@). A post
+-- of a transaction is 'Short', and long with @protect=true@, which reads
+-- as many transactions and balances as the transaction has inputs and
+-- addresses.
 data Cost
   = -- | answered from memory alone, like a health check
     Light
@@ -1293,8 +1300,25 @@ afterMove started tries
 data Meta = Meta
   { cost :: !Cost,
     timing :: !(Maybe (WebMetrics -> StatTiming)),
-    events :: !Bool
+    events :: !Bool,
+    -- | when a request to a route that is not 'Long' is long all the
+    -- same, told from its raw query string before its parameters are read
+    -- (@POST \/transactions?protect=true@): see 'Cost'
+    longWhen :: !(Maybe (Request -> Bool))
   }
+
+-- | The cost of a request to a route: that of the route, or 'Long' when
+-- its 'longWhen' says so.
+costOf :: Meta -> Request -> Cost
+costOf meta req = case meta.longWhen of
+  Just long | long req -> Long
+  _ -> meta.cost
+
+-- | A request that asks for protection (@protect=true@, in the words that
+-- its codec reads: exactly @true@), which reads the parents of the inputs
+-- and the balances of the addresses of its transaction.
+protectAsked :: Request -> Bool
+protectAsked req = ("protect", Just "true") `elem` queryString req
 
 -- | What 'W.around' gives the handler of a route of warpy: the settings of
 -- the server, the state that it answers from (for a route that is not
@@ -1427,7 +1451,7 @@ webRoutes config feeds st n =
     short (Api.getBlock net) handleBlock,
     short (Api.getTx net) handleTx,
     short (Api.getTxRaw net) handleTxRaw,
-    write (Api.postTx net) publishTx,
+    write protectAsked (Api.postTx net) publishTx,
     longList (Api.getAddrTxs net lims) handleAddrTxs,
     short (Api.getAddrBalance net) handleAddrBalance,
     longList (Api.getAddrUnspent net lims) handleAddrUnspent,
@@ -1504,18 +1528,19 @@ webRoutes config feeds st n =
     -- a report of the store's own state, answered at once, with no pinned
     -- state ('handleHealth', 'dbStats', given what they read of the store)
     light :: Warpy.Endpoint i o -> (WebState -> i -> IO o) -> W.Route Ctx Meta
-    light e h = W.withMeta (Meta Light Nothing False) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
+    light e h = W.withMeta (Meta Light Nothing False Nothing) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
     -- routes of a whole answer from the pinned state, by their cost
     short, long :: Warpy.Endpoint i o -> (WebState -> Pinned -> i -> IO o) -> W.Route Ctx Meta
-    short = whole Short
-    long = whole Long
-    whole c e h =
-      W.withMeta (Meta c Nothing False) $
+    short = whole Short Nothing
+    long = whole Long Nothing
+    whole c l e h =
+      W.withMeta (Meta c Nothing False l) $
         W.serveWith e (\ctx i -> guardW ctx (pinnedOf ctx >>= \p -> h ctx.state p i))
     -- a route that writes: its handler does its effect through the t'Once'
-    -- of its t'Pinned', and a request answered again does it no more
-    write :: Warpy.Endpoint i o -> (WebState -> Pinned -> i -> IO o) -> W.Route Ctx Meta
-    write = whole Short
+    -- of its t'Pinned', and a request answered again does it no more; it
+    -- is short, and long when its request says so
+    write :: (Request -> Bool) -> Warpy.Endpoint i o -> (WebState -> Pinned -> i -> IO o) -> W.Route Ctx Meta
+    write l = whole Short (Just l)
     -- a route of a sum that reads nothing, such as an address of a hash:
     -- answered as the short ones, and given no state to read
     computed :: Warpy.Endpoint i o -> (WebState -> i -> IO o) -> W.Route Ctx Meta
@@ -1529,7 +1554,7 @@ webRoutes config feeds st n =
       (WebState -> Pinned -> i -> IO (Stream o)) ->
       W.Route Ctx Meta
     streamed c df e h =
-      W.withMeta (Meta c (Just df) False) $
+      W.withMeta (Meta c (Just df) False Nothing) $
         W.serveWith e (\ctx i -> guardStream ctx (pinnedOf ctx >>= \p -> readingAhead n <$> h ctx.state p i))
     -- routes of lists of transactions read a part at a time
     listed ::
@@ -1547,7 +1572,7 @@ webRoutes config feeds st n =
     -- transactions), or in hexadecimal, as the request chooses; warpy sets
     -- the content type of each
     binfoBlockRoute =
-      W.withMeta (Meta Long (Just (.binfoBlockRaw)) False) $
+      W.withMeta (Meta Long (Just (.binfoBlockRaw)) False Nothing) $
         W.serveWith
           (Api.getBinfoBlock net)
           ( \ctx i ->
@@ -1559,12 +1584,12 @@ webRoutes config feeds st n =
     -- headers are sent at once, and then each event as it comes
     eventsRoute =
       let e = Api.getEvents net
-       in W.withMeta (Meta Light Nothing True) (W.serveWith e (eventLines config feeds))
+       in W.withMeta (Meta Light Nothing True Nothing) (W.serveWith e (eventLines config feeds))
     -- the events over a WebSocket, refused before it opens
     -- ('serveEventsSocket')
     eventsSocketRoute =
       let e = Api.eventsSocket net
-       in W.withMeta (Meta Light Nothing True) $
+       in W.withMeta (Meta Light Nothing True Nothing) $
             withAction
               ( W.Socket $ \ctx inc ->
                   (\r -> return (serveEventsSocket config feeds ctx.state ctx.request (eventsOpenWith config feeds r)))

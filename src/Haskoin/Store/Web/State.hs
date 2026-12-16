@@ -538,6 +538,7 @@ errStatus TxIndexConflict {} = status409
 errStatus ServerTimeout = status500
 errStatus RequestTooLarge = status413
 errStatus BehindFleet = status503
+errStatus KeyExposure {} = status400
 
 -- | How many pieces of a response are read and encoded at once: one for
 -- each core, so that a long answer is encoded on all of them, but no more

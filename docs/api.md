@@ -70,6 +70,12 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   nothing when it lets a transaction expire (after 336 hours) or evicts one
   (mempool full); the store finds out when it takes its next block. Bitcoin
   Core says it, and the store follows at once.
+- **`POST /transactions?protect=true` refuses key exposure.** With it, the
+  store refuses, before its node sees it, a transaction that would leave a
+  coin on an address whose key is shown, with 400 `key-exposure`; `exempt`
+  names the payees that no rule looks at. An answer with `"checked": true`
+  was checked; one without the field was not
+  ([publishing.md](publishing.md#refusing-key-exposure-when-asked)).
 - Parameters are checked: a parameter that an endpoint does not accept, or
   a value it cannot read, gives 400 with a message that names it, instead of
   being ignored. The Blockchain.info endpoints accept `format=json`, which
