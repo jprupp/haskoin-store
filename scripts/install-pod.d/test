@@ -229,15 +229,21 @@ check "flat files" [ "$(installed "$Q" | wc -w)" = 7 ]
 check "flat files: the pod's" has "$Q/haskoin-btcreg.pod"
 run --mode user --networks btcreg
 check "Podman 6 after 5: status" ok
-check "Podman 6 after 5: old files out one by one" grep -qx 'podman quadlet rm --force haskoin-btcreg.pod' <(changes)
+check "Podman 6 after 5: old files out in one call" grep -q '^podman quadlet rm --force --ignore .*haskoin-btcreg.pod' <(changes)
 check "Podman 6 after 5: in the application's folder" [ "$(installed "$Q/haskoin-btcreg" | wc -w)" = 7 ]
 check "Podman 6 after 5: nothing flat" hasnt "$Q/haskoin-btcreg.pod"
 run --remove --mode user --networks btcreg
 check "Podman 6 remove: status" ok
 fresh 10-podman5-remove
 STUB_PODMAN=5.7.0 run --mode user --networks btcreg
+STUB_PODMAN=5.7.0 run --mode user --networks btcreg "${fleet[@]}"
+check "Podman 5 to an outside Valkey: status" ok
+check "Podman 5 to an outside Valkey: six files" [ "$(installed "$Q" | wc -w)" = 6 ]
+STUB_PODMAN=5.7.0 run --mode user --networks btcreg --pod-valkey
+check "Podman 5 back to the pod's Valkey: status" ok
+check "Podman 5 back to the pod's Valkey: seven files" [ "$(installed "$Q" | wc -w)" = 7 ]
 STUB_PODMAN=5.7.0 run --remove --mode user --networks btcreg
-check "Podman 5 remove of flat files: one by one" [ "$(changes | grep -c '^podman quadlet rm --force haskoin-')" = 7 ]
+check "Podman 5 remove of flat files: one call" [ "$(changes | grep -c '^podman quadlet rm --force --ignore haskoin-')" = 1 ]
 check "Podman 5 remove: none left" [ -z "$(installed "$Q")" ]
 
 # 11. --dry-run

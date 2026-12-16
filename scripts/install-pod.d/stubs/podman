@@ -42,11 +42,26 @@ case "$1 ${2-}" in
       cp "$f" "$d/"
     done ;;
   "quadlet rm")
+    shift 2
+    force='' ignore='' recursive=''
+    while [ "${1#--}" != "$1" ]; do
+      case $1 in --force) force=1 ;; --ignore) ignore=1 ;; --recursive) recursive=1 ;;
+        *) echo "stub podman: unexpected $1" >&2; exit 2 ;; esac
+      shift
+    done
     # a volume unit stays active after its pod stops: Podman refuses to remove it without --force
-    [ "$3" = --force ] || { echo "Error: unable to remove Quadlet: is running and force is not set, refusing to remove" >&2; exit 125; }
-    shift
-    if [ "$3" = --recursive ]; then rm -rf "${q:?}/$4"
-    elif [ -e "$q/$3" ]; then rm "$q/$3"
-    else echo "Error: $3: recursive option is not set" >&2; exit 125; fi ;;
+    [ -n "$force" ] || { echo "Error: unable to remove Quadlet $1: is running and force is not set, refusing to remove" >&2; exit 125; }
+    for f in "$@"; do
+      if [ -n "$recursive" ]; then rm -rf "${q:?}/$f"
+      elif [ -e "$q/$f" ]; then
+        # Podman 5 removes every file installed with the one named: here, all the flat files of its network
+        if [ "${v%%.*}" -lt 6 ]; then n=${f%.*} n=${n%-node} n=${n%-store} n=${n%-valkey} n=${n%-sockets}
+          find "$q" -maxdepth 1 -type f -regextype posix-extended -regex ".*/$n(-[a-z]+)?\.(pod|container|volume)" -delete
+        else rm "$q/$f"; fi
+      elif [ -n "$ignore" ]; then :
+      elif [ "${v%%.*}" -ge 6 ] && find "$q" -mindepth 2 -name "$f" | grep -q .; then
+        echo "Error: $f: recursive option is not set" >&2; exit 125
+      else echo "Error: unable to remove Quadlet $f: could not locate quadlet \"$f\" in any supported quadlet directory" >&2; exit 125; fi
+    done ;;
   *) echo "stub podman: unexpected $*" >&2; exit 2 ;;
 esac
