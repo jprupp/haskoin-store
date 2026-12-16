@@ -371,6 +371,7 @@ scanFromNothing plan folders node chain doubts files report = do
   settled <- newIORef []
   createFlat (txsFile folders) (8 * transactions)
   createFlat (txIdsFile folders) (8 * transactions)
+  createFlat (feesFile folders) (8 * transactions)
   mapM_ (createDirectoryIfMissing True . takeDirectory) [fundingsFile folders 0, factsFile folders 0]
   withBucketFiles Spends $ \spends -> withBucketFiles Txs $ \txFiles -> withArena $ \arena -> do
     let run =
@@ -501,31 +502,33 @@ scanner run nextLoaded freed told =
   withBuckets (bucketsOf run.plan Spends) run.plan.bufferBytes $ \spendBuffers ->
     withBuckets (bucketsOf run.plan Txs) run.plan.bufferBytes $ \txBuffers ->
       withFlat (txsFile run.folders) $ \txs ->
-        withFlat (txIdsFile run.folders) $ \txIds -> do
-          cost <- newIORef mempty
-          let task = Task {spendBuffers, txBuffers, txs, txIds, cost}
-              go =
-                nextLoaded >>= \case
-                  Nothing -> pure ()
-                  Just loaded -> do
-                    scanLoaded run task loaded `finally` freed loaded
-                    told loaded
-                    go
-          go
-          ((), writing) <- timed $ do
-            drain spendBuffers (appendTo run.spends)
-            drain txBuffers (appendTo run.txFiles)
-          (<> mempty {writing}) <$> readIORef cost
+        withFlat (txIdsFile run.folders) $ \txIds ->
+          withFlat (feesFile run.folders) $ \fees -> do
+            cost <- newIORef mempty
+            let task = Task {spendBuffers, txBuffers, txs, txIds, fees, cost}
+                go =
+                  nextLoaded >>= \case
+                    Nothing -> pure ()
+                    Just loaded -> do
+                      scanLoaded run task loaded `finally` freed loaded
+                      told loaded
+                      go
+            go
+            ((), writing) <- timed $ do
+              drain spendBuffers (appendTo run.spends)
+              drain txBuffers (appendTo run.txFiles)
+            (<> mempty {writing}) <$> readIORef cost
   where
     withFlat path = bracket (openFd path WriteOnly defaultFileFlags) closeFd . (. (path,))
 
 -- | What one scan holds: its buffers for the buckets of each kind, its
--- own descriptors of the two flat files, and its cost so far.
+-- own descriptors of the three flat files, and its cost so far.
 data Task = Task
   { spendBuffers :: !Buckets,
     txBuffers :: !Buckets,
     txs :: !(FilePath, Fd),
     txIds :: !(FilePath, Fd),
+    fees :: !(FilePath, Fd),
     cost :: !(IORef ScanCost)
   }
 
@@ -594,6 +597,8 @@ storeBatch run task (fundings, facts) blocks batch = do
         uncurry writeAt task.txs (8 * firstTx) (places `plusPtr` (8 * from)) (8 * count)
       VS.unsafeWith batch.txIds $ \ids ->
         uncurry writeAt task.txIds (8 * firstTx) (ids `plusPtr` (8 * from)) (8 * count)
+      VS.unsafeWith batch.txFees $ \fees ->
+        uncurry writeAt task.fees (8 * firstTx) (fees `plusPtr` (8 * from)) (8 * count)
     forM_ blocks $ \(job, result) -> VSM.write run.totals (fromIntegral job.height) result
   flushed <- readIORef writes
   pure mempty {routing = routes - flushed, writing = flushed + placed}

@@ -349,11 +349,11 @@ turn by what it counted since the last, and each gauge is set then.
 
 | Metric | Kind | Meaning |
 | --- | --- | --- |
-| `fleet.cache.hits` | counter | Requests about an xpub whose balances the cache gave |
+| `fleet.cache.hits` | counter | Requests about an xpub whose tree the cache gave |
 | `fleet.cache.misses` | counter | Requests about an xpub that the cache did not have for the fleet tip and the gaps, which the store made on the spot |
-| `fleet.cache.advanced` | counter | Of those, the ones that the store made from the entry of an earlier block and what the blocks between touched, without a full scan |
+| `fleet.cache.advanced` | counter | Of those, the ones that the store made from the tree of an earlier block and what the blocks between touched, without a full scan |
 
-Each new block makes every entry stale, so the first request for a key after a block is a miss; the share of hits
+Each new block makes every tree stale, so the first request for a key after a block is a miss; the share of hits
 says how much of the load the cache takes.
 
 The metrics of the garbage collector, sent once a second:

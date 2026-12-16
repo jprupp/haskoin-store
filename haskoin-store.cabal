@@ -58,7 +58,7 @@ extra-source-files:
     src/Haskoin/Store/Fleet/lua/pool.lua
     src/Haskoin/Store/Fleet/lua/read.lua
     src/Haskoin/Store/Fleet/lua/spent.lua
-    src/Haskoin/Store/XPub/lua/layer.lua
+    src/Haskoin/Store/XPub/lua/tree.lua
 extra-doc-files:
     README.md
     CHANGELOG.md
@@ -202,9 +202,8 @@ library
       Haskoin.Store.Web.ToNode
       Haskoin.Store.Web.Transactions
       Haskoin.Store.Web.XPubs
-      Haskoin.Store.XPub.Heads
-      Haskoin.Store.XPub.Layer
       Haskoin.Store.XPub.Steps
+      Haskoin.Store.XPub.Tree
   other-modules:
       Paths_haskoin_store
   autogen-modules:
@@ -506,6 +505,7 @@ test-suite spec
       Haskoin.Store.CommandLineSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.Database.DbStatsSpec
+      Haskoin.Store.Database.HistorySpec
       Haskoin.Store.Database.KeysSpec
       Haskoin.Store.Database.MergeSpec
       Haskoin.Store.Database.StallsSpec
@@ -596,6 +596,7 @@ test-suite spec
       Haskoin.Store.StartupSpec
       Haskoin.Store.TestBlocks
       Haskoin.Store.Web.AdmissionSpec
+      Haskoin.Store.Web.AnswersSpec
       Haskoin.Store.Web.CertificatesSpec
       Haskoin.Store.Web.CongestionSpec
       Haskoin.Store.Web.EventsSpec
@@ -606,8 +607,7 @@ test-suite spec
       Haskoin.Store.Web.PublishSpec
       Haskoin.Store.WebSpec
       Haskoin.Store.Wire
-      Haskoin.Store.XPub.HeadsSpec
-      Haskoin.Store.XPub.LayerSpec
+      Haskoin.Store.XPub.TreeSpec
       Spec
       NodeFilesTool
       Paths_haskoin_store
@@ -695,6 +695,7 @@ benchmark haskoin-store-bench
       PoolBlock
       PoolReads
       RawBlock
+      WalletJoin
       XPubBig
       XPubDepth
       XPubLoad

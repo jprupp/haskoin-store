@@ -127,18 +127,35 @@ int haskoin_store_table_txs(
  * records of the spread, sorted by their first 52 bytes: the compact
  * address, then the place of the funding transaction.
  *
- *   addr-tx key   0x05 . address . 0x01 . ~height . ~position
- *           value nothing
+ *   addr-tx key   0x05 . address . ~span                 3 bytes of span
+ *           value entries, in the order of their numbers
  *   balance key   0x04 . address
  *           value confirmed, unconfirmed (0), utxo, txs, received:
  *                 8 bytes each, most significant first (BalVal)
  *
  * "address" is the serialisation of haskoin-core: the compact address
  * with the one byte of the length of a program of tag 0x04 written as 8.
- * The transactions of an address are those of its fundings and of their
- * spenders, each once, however many of its outputs it funds or spends;
- * "txs" counts them. "received" sums the amounts of the fundings;
- * "confirmed" and "utxo" those that nothing spends.
+ * A transaction is named by its number, the count of transactions before
+ * it in the chain: "chain_first_txs" has the number of the first
+ * transaction of each height ("chain_heights" numbers), then the count of
+ * the chain. The span of a number is the number shifted right by
+ * "span_bits"; an address has a row for each span that holds one of its
+ * numbers, the newest span first, which is the order of the keys, and
+ * in a row the newest entry first.
+ *
+ * An entry is what one transaction does at the address: the low
+ * "span_bits" bits of its number (2 bytes), one byte with the length of
+ * the amount paid in its high four bits and of the amount spent in its low
+ * four, then the two amounts, most significant byte first, without leading
+ * zeros, then, when the amount spent is not 0, the fee of the transaction:
+ * one byte of its length, and the fee in the same way
+ * (Haskoin.Store.Database.Types.encodeEntries). "fees_path" is the file of
+ * the fees of the scan: 8 bytes for each transaction of the chain, by
+ * number, least significant byte first. The amount paid sums
+ * the fundings of the transaction to the address, the amount spent the
+ * fundings that it spends; "txs" counts the entries. "received" sums the
+ * amounts of the fundings; "confirmed" and "utxo" those that nothing
+ * spends.
  *
  * Gives 0, and the rows written in "rows" (addr-tx) and "balances";
  * else 1 and "error".
@@ -146,7 +163,8 @@ int haskoin_store_table_txs(
 int haskoin_store_table_addresses(
     const char *addr_tx_path, const struct haskoin_store_table_options *addr_tx_options,
     const char *balance_path, const struct haskoin_store_table_options *balance_options,
-    const uint8_t *records, size_t count,
+    const uint8_t *records, size_t count, const char *fees_path,
+    const uint64_t *chain_first_txs, size_t chain_heights, uint32_t span_bits,
     size_t *rows, size_t *balances, char **error);
 
 /*

@@ -23,7 +23,8 @@ spec = describe "the keys of the database" $ do
     decode (encode BestKey) `shouldBe` Right BestKey
   prop "read back what they write, for every full key" $
     conjoin
-      [ back (AddrTxKey <$> address <*> block),
+      [ back (AddrTxKey <$> address <*> choose (0, 0xffffff)),
+        back (NumberKey <$> choose (0, 0xffffffffff)),
         back (AddrOutKey <$> address <*> block <*> arbitraryOutPoint),
         back (TxKey <$> arbitraryTxHash),
         back (UnspentKey <$> arbitraryOutPoint),
@@ -42,6 +43,9 @@ spec = describe "the keys of the database" $ do
         back (pure BestKey),
         back (pure VersionKey)
       ]
+  prop "make the key of a row of a span from the bytes of an address as its encoder does" $
+    forAll ((,) <$> address <*> choose (0, 0xffffff)) $ \(a, sp) ->
+      addrTxKeyBytes sp (encode a) === encode (AddrTxKey a sp)
   where
     address = arbitraryAddress btcRegTest
     block = BlockRef <$> arbitrary <*> arbitrary

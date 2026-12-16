@@ -28,7 +28,7 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), spenderCF)
-import Haskoin.Store.Database.Types (BalVal (..), SpenderKey (..), SpenderVal (..))
+import Haskoin.Store.Database.Types (BalVal (..), entryOf, SpenderKey (..), SpenderVal (..))
 import Haskoin.Store.Database.Writer
 import Haskoin.Store.Histories (dump, openLayered)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -170,7 +170,7 @@ spec = describe "a batch of writes" $ do
               concat
                 [ [ \w -> insertUnspent w (coin i),
                     \w -> setBalance w (balanceOf i i),
-                    \w -> insertAddrTx w (address i) (BlockRef 7 i),
+                    \w -> addEntry w (address i) (entryOf (fromIntegral i) (fromIntegral i) 0 0),
                     \w -> insertAddrUnspent w (address i) (coin i),
                     \w -> insertTxRef w (txHash (payment i)) (BlockRef 7 i)
                   ]

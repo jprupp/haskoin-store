@@ -230,7 +230,7 @@ import Haskoin.Store.WebCommon
     OffsetParam (..),
   )
 import Haskoin.Store.Wire
-import Haskoin.Store.XPub.Layer (layerId)
+import Haskoin.Store.XPub.Tree (layerId, treeKey)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
@@ -1259,7 +1259,7 @@ countsTest env = do
 -- second, touching the same addresses several times, one of them paying
 -- three addresses of the xpub. The store orders those of the same second by
 -- hash, and lists each once. Then page through the transactions one
--- at a time, as 'streamThings' does, and check that the pages add up.
+-- at a time, as a client that pages does, and check that the pages add up.
 tiesTest :: Env -> IO ()
 tiesTest env = do
   let x = newXPub env "ties" DeriveNormal
@@ -1987,7 +1987,7 @@ waitCached env x = waitFor ("xpub " <> x.text <> " to be cached") (isCached env 
 isCached :: Env -> XPub -> IO Bool
 isCached env x =
   (== Right True)
-    <$> Redis.runRedis env.redis (Redis.exists (cachePrefix env.net <> "xl:" <> layerId initGap gap x.spec))
+    <$> Redis.runRedis env.redis (Redis.exists (treeKey (cachePrefix env.net) (layerId initGap gap x.spec)))
 
 -- | Run Redis commands of a test.
 redisRun :: Env -> Redis.Redis (Either Redis.Reply a) -> IO a
@@ -3156,7 +3156,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
           xpub <> "/transactions/full" <> q,
           xpub <> "/unspent" <> q
         ]
-      cachedKey = cachePrefix env.net <> "xl:" <> layerId initGap gap x.spec
+      cachedKey = treeKey (cachePrefix env.net) (layerId initGap gap x.spec)
       -- the cache has the key, at the fleet tip, and each store answers
       -- about it as the other store does
       throughCache what = do

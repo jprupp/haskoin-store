@@ -313,13 +313,16 @@ Each of these invariants is true in every state that the fleet reaches.
 - **I5**: `prune` decides what to keep in the STM transaction that lets views go, and a block joins the recent
   ones before its view is taken.
 
-### The cache of xpubs: entries that never change
+### The cache of xpubs: trees that never change
 
-A request answers from one block (its pin). The cache of xpubs follows the same rule: an entry is a function of
-the key, the gaps and the block; it is written once (`HSETNX`, inside one script), so a second writer changes
-nothing; a reader reads the field of its own block, which is there or not, and makes the entry itself when it is
-not. So no order of blocks, writes, evictions and reads gives a request balances of another block. The rules X1
-to X7 are in [xpub-indexing.md](xpub-indexing.md).
+A request answers from one block (its pin). The cache of xpubs follows the same rule: the tree of a key is a
+function of the key, the gaps and the block. A page or a node is named by its bytes and written once (`HSETNX`);
+the version of a block is a field that names its root, and a root is a function of its block. Every store that
+makes a tree makes the same bytes and the same names, so a second writer changes nothing and no lock is needed.
+The put runs alone, as one script, so it sees its own checks and its writes together. A reader reads the root of
+its own block, which is there or not, and builds the tree in memory itself when something is gone. So no order
+of blocks, writes, evictions and reads gives a request balances of another block
+([xpub-indexing.md](xpub-indexing.md), "What it does not do").
 
 ### The member's own state
 

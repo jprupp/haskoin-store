@@ -27,6 +27,7 @@ module Haskoin.Store.Database.Table
     new,
     lookup,
     insert,
+    alter,
     delete,
     toList,
   )
@@ -35,7 +36,7 @@ where
 import Data.Coerce (coerce)
 import Data.HashTable.IO qualified as H
 import Data.Hashable (Hashable (..))
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Haskoin (Address (..), BlockHash, OutPoint (..), TxHash)
 import Haskoin.Store.Data (BlockRef, TxRef (..))
 import Prelude hiding (lookup)
@@ -85,9 +86,12 @@ instance TableKey Address where
 instance TableKey (BlockRef, Word32) where
   tableHash salt (b, i) = salt `hashWithSalt` b `hashWithSalt` i
 
--- | The address and the place of a transaction in the chain.
-instance TableKey (Address, BlockRef) where
-  tableHash salt (a, b) = tableHash salt a `hashWithSalt` b
+-- | The address and a span of numbers: a row of its history.
+instance TableKey (Address, Word32) where
+  tableHash salt (a, sp) = tableHash salt a `hashWithSalt` sp
+
+instance TableKey Word64 where
+  tableHash = hashWithSalt
 
 -- | The address and the output, without the position of its transaction.
 instance TableKey (Address, BlockRef, OutPoint) where
@@ -116,6 +120,12 @@ lookup (Table t) k = H.lookup t (Key k)
 -- | Set the value of a key.
 insert :: (TableKey k) => Table k v -> k -> v -> IO ()
 insert (Table t) k = H.insert t (Key k)
+
+-- | Set the value of a key from what the table has of it, with one
+-- lookup of the key. The value is evaluated, not left as a thunk that
+-- holds the one before it.
+alter :: (TableKey k) => Table k v -> k -> (Maybe v -> v) -> IO ()
+alter (Table t) k f = H.mutate t (Key k) (\m -> let v = f m in v `seq` (Just v, ()))
 
 -- | Take a key out of the table, if it is there.
 delete :: (TableKey k) => Table k v -> k -> IO ()

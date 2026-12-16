@@ -44,7 +44,14 @@ script :: ByteString -> Script
 script s = unsafePerformIO (Script s <$> newIORef Nothing)
 {-# NOINLINE script #-}
 
--- | Run a script by its digest, as @EVAL@ runs one by its source.
+-- | Run a script by its digest, as @EVAL@ runs one by its source. A
+-- Redis with no memory left refuses to load a script (@OOM@) and still runs
+-- one that only reads: the script is then run by its source, and loaded
+-- by a later call once there is room.
+--
+-- The answer is taken as a t'Reply' first: for a caller that asks for a
+-- t'Reply', an error of Redis is an answer, and @NOSCRIPT@ would reach it
+-- instead of loading the script.
 evalScript :: (RedisResult a) => Script -> [ByteString] -> [ByteString] -> Redis (Either Reply a)
 evalScript sc keys args =
   liftIO (readIORef sc.digest) >>= \case
@@ -52,10 +59,12 @@ evalScript sc keys args =
     Just sha ->
       R.evalsha sha keys args >>= \case
         Left (Error e) | "NOSCRIPT" `B.isPrefixOf` e -> load
-        r -> return r
+        Right (Error e) | "NOSCRIPT" `B.isPrefixOf` e -> load
+        r -> return (r >>= R.decode)
   where
     load =
       R.scriptLoad sc.source >>= \case
+        Left (Error e) | "OOM" `B.isPrefixOf` e -> R.eval sc.source keys args
         Left e -> return (Left e)
         Right sha -> do
           liftIO (writeIORef sc.digest (Just sha))

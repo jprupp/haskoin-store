@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* The numbers of a balance. */
 #define BALANCE_FIELDS 5
@@ -186,4 +187,87 @@ char *haskoin_store_token_partial_merge(
     (void)key;
     (void)key_length;
     return sum_balances(1, NULL, 0, operands_list, operands_list_length, num_operands, success, new_value_length);
+}
+
+/*
+ * Some records, the newest first, followed by a first value if there is
+ * one: a row of a history with the entries of its merge records in front
+ * of it. The records come oldest first, as RocksDB gives them, and each
+ * holds the entries of a batch newest first, as the row does.
+ */
+static char *prepend_entries(
+    const char *first,
+    size_t first_length,
+    const char *const *list,
+    const size_t *lengths,
+    int count,
+    unsigned char *success,
+    size_t *new_value_length)
+{
+    size_t total = first != NULL ? first_length : 0;
+    char *joined;
+    size_t at = 0;
+    int i;
+
+    for (i = 0; i < count; i++) {
+        total += lengths[i];
+    }
+    /* one byte at least: malloc(0) may give NULL, which says failure */
+    joined = malloc(total > 0 ? total : 1);
+    if (joined == NULL) {
+        return fail(success, new_value_length);
+    }
+    for (i = count - 1; i >= 0; i--) {
+        if (lengths[i] > 0) {
+            memcpy(joined + at, list[i], lengths[i]);
+            at += lengths[i];
+        }
+    }
+    if (first != NULL && first_length > 0) {
+        memcpy(joined + at, first, first_length);
+    }
+    *success = 1;
+    *new_value_length = total;
+    return joined;
+}
+
+char *haskoin_store_history_full_merge(
+    void *state,
+    const char *key,
+    size_t key_length,
+    const char *existing_value,
+    size_t existing_value_length,
+    const char *const *operands_list,
+    const size_t *operands_list_length,
+    int num_operands,
+    unsigned char *success,
+    size_t *new_value_length)
+{
+    (void)state;
+    (void)key;
+    (void)key_length;
+    return prepend_entries(
+        existing_value,
+        existing_value_length,
+        operands_list,
+        operands_list_length,
+        num_operands,
+        success,
+        new_value_length);
+}
+
+char *haskoin_store_history_partial_merge(
+    void *state,
+    const char *key,
+    size_t key_length,
+    const char *const *operands_list,
+    const size_t *operands_list_length,
+    int num_operands,
+    unsigned char *success,
+    size_t *new_value_length)
+{
+    (void)state;
+    (void)key;
+    (void)key_length;
+    return prepend_entries(NULL, 0, operands_list, operands_list_length, num_operands, success, new_value_length);
 }

@@ -42,7 +42,7 @@ others, entry included) are in [README.md](README.md). This page adds:
    The pool in Redis is the only mempool that any answer reads.
 4. **The chain lives only in RocksDB.** Each store imports blocks into its
    own database, which holds confirmed data and nothing else.
-5. **The balances of xpubs live only in Redis.** A store makes the entry of
+5. **The balances of xpubs live only in Redis.** A store makes the tree of
    an xpub when it has none, and every store answers from it.
 
 ## Why
@@ -65,7 +65,7 @@ test, not two: a store alone runs exactly the code that a fleet of ten runs.
 node ──tx──▶ keeper ──reads at tip + pool──▶ put ──▶ pool, events
 node ──block──▶ block store ──▶ RocksDB (chain only) ──▶ report ──▶ tip move
 request ──▶ RocksDB view at the fleet tip + pool (Query.Pooled) ──▶ answer
-xpub request ──▶ entry in Redis (made at once if missing) + pool ──▶ answer
+xpub request ──▶ tree in Redis (made at once if missing) + pool ──▶ answer
 ```
 
 - **Transactions** come from the node, through the keeper, which puts them in the pool with nothing judged: the
@@ -88,14 +88,14 @@ xpub request ──▶ entry in Redis (made at once if missing) + pool ──▶
   (`untilBodyEnds` of `Haskoin.Store.Web`). A request that writes (a post of a transaction)
   does it once, however many times it is answered (`Once`). A request that finds the tip at a block that its
   store has not imported yet waits for it (`memberAwaitTip`, "At each block").
-- **Xpubs** are answered at once by any store, from the entry in Redis, with the pool laid over it. A miss makes
-  the entry in the request ([xpub-indexing.md](xpub-indexing.md)).
+- **Xpubs** are answered at once by any store, from its tree in Redis, with the pool laid over it. A miss makes
+  the tree in the request ([xpub-indexing.md](xpub-indexing.md)).
 
 ## One state for a request
 
 **What is guaranteed.** Every answer of a route that reads (all but the reports: `/health`, `/dbstats`, the
 events) is the answer of one state of the fleet, whole: the chain at the fleet tip that the request took, the pool
-at the version that its first read of Redis pinned, and the entries of the xpubs, which are of the fleet tip.
+at the version that its first read of Redis pinned, and the trees of the xpubs, which are of the fleet tip.
 Never a mixture of two states, and never an answer cut short. A request whose state is gone before it ends (the
 tip moved before its first read of Redis, or is no longer one of the three that stay readable) is answered again
 from the start, from a new state; once its first byte is sent, it fails loudly instead.
@@ -203,14 +203,14 @@ not unhealthy. The checks and their texts are in [monitoring.md](monitoring.md#h
 ## When Redis goes away
 
 Redis is a hard dependency: a store that loses its connection to it stops, and whatever runs it starts it again. What
-a fleet does when Redis loses its data is in [fleet-mempool.md](fleet-mempool.md#when-redis-goes-away). Xpub entries
+a fleet does when Redis loses its data is in [fleet-mempool.md](fleet-mempool.md#when-redis-goes-away). Xpub trees
 are built again on demand.
 
 ## What this design gives up
 
 - **A Redis on every install**, even for one store on a laptop.
 - **Redis must never evict** the pool or the fleet's keys. Run it with a `volatile-` policy and a `maxmemory`
-  (`volatile-lru`): the store gives an expiry to the xpub entries and to no other key, so Redis evicts entries only.
+  (`volatile-lru`): the store gives an expiry to the xpub trees and to no other key, so Redis evicts trees only.
   The store refuses to start on a Redis that would not.
 - **A store behind the fleet does not answer** until it catches up, even where its own database could.
 - **A store holds its requests at each block** from the move of the tip to the end of its own import, and for as long

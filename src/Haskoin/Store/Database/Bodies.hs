@@ -57,6 +57,10 @@ module Haskoin.Store.Database.Bodies
     chainTxBytes,
     blockTxData,
     blockTxDataOrKeys,
+
+    -- * Counting
+    bodiesRead,
+    bodyBatches,
   )
 where
 
@@ -68,12 +72,13 @@ import Data.ByteString qualified as B
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
 import Data.Functor ((<&>))
-import Data.IORef (readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (decode, encode)
 import Data.Set qualified as Set
+import Data.Word (Word64)
 import Database.RocksDB (multiGetCF)
 import Haskoin
   ( Block (..),
@@ -109,6 +114,7 @@ import Haskoin.Store.Database.Types
     txPlaces,
   )
 import Haskoin.Store.NodeFiles (Place (..), UndoError (..), Utxo (..), decodeUndo, decodeUndoCoins, undoListOffsets)
+import System.IO.Unsafe (unsafePerformIO)
 
 -------------------------------------------------------------------------------
 -- Writing
@@ -187,7 +193,7 @@ held r height = do
 -- says. The blocks that they are in are each looked up once.
 chainTxData :: DatabaseReader -> [(TxHash, BlockRef)] -> IO [TxData]
 chainTxData r txs = do
-  blocks <- heldBlocks r (map snd txs)
+  blocks <- batchOf r txs
   forM txs $ \(h, ref) ->
     readTx r blocks True True h ref >>= \case
       Right (_, tx, coins) -> return (txData blocks ref tx coins)
@@ -199,7 +205,7 @@ chainTxData r txs = do
 -- is what finds that out.
 chainTxDataHere :: DatabaseReader -> [(TxHash, BlockRef)] -> IO [Maybe TxData]
 chainTxDataHere r txs = do
-  blocks <- heldBlocks r (map snd txs)
+  blocks <- batchOf r txs
   forM txs $ \(h, ref) ->
     readTx r blocks False True h ref <&> \case
       Right (_, tx, coins) -> Just (txData blocks ref tx coins)
@@ -217,11 +223,19 @@ txData blocks ref tx coins = TxData ref tx prevs False False time IntMap.empty
 -- 'chainTxData' reads them, without their coins.
 chainTxBytes :: DatabaseReader -> [(TxHash, BlockRef)] -> IO [ByteString]
 chainTxBytes r txs = do
-  blocks <- heldBlocks r (map snd txs)
+  blocks <- batchOf r txs
   forM txs $ \(h, ref) ->
     readTx r blocks True False h ref >>= \case
       Right (bytes, _, _) -> return bytes
       Left e -> throwIO (BodyMissing h ref e)
+
+-- | The blocks of the main chain at the places of the transactions of a
+-- batch, as 'heldBlocks' gives them, counting the batch ('bodyBatches') if
+-- it holds a transaction.
+batchOf :: DatabaseReader -> [(TxHash, BlockRef)] -> IO (Map.Map BlockHeight Held)
+batchOf r txs = do
+  unless (null txs) (atomicModifyIORef' batchCount (\n -> (n + 1, ())))
+  heldBlocks r (map snd txs)
 
 -- | The blocks of the main chain at the heights of some places in the
 -- chain, each looked up once: the blocks at the heights in one multi-get,
@@ -252,6 +266,33 @@ blockOf :: Map.Map BlockHeight Held -> BlockRef -> Held
 blockOf blocks ref = case ref of
   BlockRef {height} | Just b <- Map.lookup height blocks -> b
   _ -> error ("No block of the main chain for " <> show ref)
+
+-- | How many bodies of confirmed transactions this process has read from
+-- the block files of its node, one by one, since it started:
+-- what a benchmark reads before and after a request to count the bodies
+-- that the request read. Whole blocks read at once are not counted.
+bodiesRead :: IO Word64
+bodiesRead = readIORef bodyCount
+
+-- | The count of 'bodiesRead'.
+bodyCount :: IORef Word64
+bodyCount = unsafePerformIO (newIORef 0)
+{-# NOINLINE bodyCount #-}
+
+-- | How many batches of bodies this process has read since it started:
+-- calls of 'chainTxData', 'chainTxDataHere' and 'chainTxBytes' with at
+-- least one transaction. Each reads the records of its blocks in two
+-- multi-gets, whatever its size, so a page of an answer, which the web
+-- reads with one call, is one batch: what a benchmark reads before and
+-- after a request, beside 'bodiesRead', to see that the bodies of a page
+-- are not read one by one.
+bodyBatches :: IO Word64
+bodyBatches = readIORef batchCount
+
+-- | The count of 'bodyBatches'.
+batchCount :: IORef Word64
+batchCount = unsafePerformIO (newIORef 0)
+{-# NOINLINE batchCount #-}
 
 -- | The bytes of a confirmed transaction, the transaction, and, if asked
 -- (the second flag), the coins that it spends, read at the places of its
@@ -291,6 +332,7 @@ readTx r blocks relocating coins h ref = case ref of
       Just (start, coinStart) -> do
         let end = maybe files.block.size (fromIntegral . fst) (txPlace places (i + 1))
             at = files.block {offset = files.block.offset + fromIntegral start, size = end - fromIntegral start}
+        atomicModifyIORef' bodyCount (\n -> (n + 1, ()))
         readBlockBytes bf at >>= \case
           Nothing -> return (Left "the block file does not hold it")
           Just bytes -> case decode bytes of

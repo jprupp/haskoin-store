@@ -31,6 +31,17 @@ module Haskoin.Store.Database.Query
     txIdPages,
     txIdsFrom,
 
+    -- * Histories of addresses
+    getHistoryRow,
+    rowEntries,
+    Places,
+    withPlaces,
+    placeOf,
+    startNumber,
+    historyC,
+    historySkipC,
+    chainRefsC,
+
     -- * Transactions
     getTxRef,
     getTxRefs,
@@ -58,9 +69,13 @@ module Haskoin.Store.Database.Query
     withManyIters,
     withLazyIters,
     getTxHeads,
+    getEntryHeads,
+    getEntriesFrom,
+    getSpanEntries,
     retrieveManyCF,
     scan,
     scanFrom,
+    scanPast,
     joinConduits,
     usedAddresses,
   )
@@ -68,25 +83,29 @@ where
 
 import Conduit
   ( ConduitT,
+    await,
     concatMapC,
     liftIO,
+    mapMC,
     runConduit,
     sinkList,
+    takeWhileC,
     yield,
     (.|),
   )
 import Control.Exception (Exception (..), mask_, throwIO)
-import Control.Monad (forM, forM_, when, (>=>))
+import Control.Monad (forM, forM_, replicateM_, when, (>=>))
+import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.Default (def)
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Serialize (Serialize, decode, encode)
 import Data.Set qualified as Set
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Database.RocksDB
   ( ChunkConfig (..),
     ColumnFamily,
@@ -95,6 +114,9 @@ import Database.RocksDB
     createIteratorConfig,
     getCF,
     iterChunk,
+    iterEntry,
+    iterNext,
+    iterPrev,
     iterSeek,
     multiGetCF,
     prefixUpperBound,
@@ -118,7 +140,7 @@ import Haskoin.Store.BlockHead (BlockHead (..), txIdChunk, withTxIds)
 import Haskoin.Store.Common
   ( Limits (..),
     applyLimitsC,
-    joinDescStreams,
+    mergeDescGroups,
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Reader
@@ -158,6 +180,145 @@ getBlockHead r h = do
   found <- retrieveCF r.db (blockCF r.db) (BlockKey h)
   forM_ found $ \_ -> count r $ \s -> incrementCounter s.dataBlockCount 1
   return found
+
+-- | The entries of the row of the history of an address in a span, newest
+-- first, with the merge records that RocksDB has for it applied; none for
+-- a row that is not there. A row that does not decode is an error: the
+-- database contradicts itself.
+getHistoryRow :: DatabaseReader -> Address -> Word32 -> IO [Entry]
+getHistoryRow r a sp =
+  retrieveCF r.db (addrTxCF r.db) (AddrTxKey a sp) >>= \case
+    Nothing -> return []
+    Just row -> rowEntries r a sp row
+
+-- | The entries of a row of the history of an address, as 'getHistoryRow'
+-- reads them: an error when they do not decode.
+rowEntries :: DatabaseReader -> Address -> Word32 -> HistoryRow -> IO [Entry]
+rowEntries r a sp (HistoryRow bytes) =
+  case decodeEntries r.spanBits sp bytes of
+    Right es -> return es
+    Left e -> throwIO (userError ("row of the history of " <> show a <> ", span " <> show sp <> ": " <> e))
+
+-- | What finds the block of numbers (see t'NumberKey'): an iterator on the
+-- column family @number@, and the blocks that it found, by the number of
+-- their first transaction, each with the first number after it and its
+-- height. For the numbers of the rows of a page, which are mostly of a few
+-- blocks.
+data Places = Places
+  { iter :: !Iterator,
+    known :: !(IORef (Map.Map Word64 (Word64, BlockHeight)))
+  }
+
+-- | Run an action with a t'Places' of the database of a reader.
+withPlaces :: DatabaseReader -> (Places -> IO a) -> IO a
+withPlaces r f =
+  bracket_ (gauge r 1) (gauge r (-1)) $
+    withIterConfig r.db (Just (numberCF r.db)) def $ \it -> do
+      known <- newIORef Map.empty
+      f Places {iter = it, known}
+
+-- | The place in the chain of the transaction of a number: the block of
+-- the main chain that holds it, found with one seek in the column family
+-- @number@ (the key of the number, every bit turned, lands on the newest
+-- block whose first number is not above it), and its position there. A
+-- number of no block is an error: the database contradicts itself.
+placeOf :: Places -> Word64 -> IO BlockRef
+placeOf p n =
+  readIORef p.known >>= \known -> case Map.lookupLE n known of
+    Just (first, (end, height)) | n < end -> return (at first height)
+    _ -> do
+      iterSeek p.iter (encode (NumberKey n))
+      (first, NumberVal {height}) <- entry >>= maybe (throwIO (NumberUnknown n)) return
+      -- the block after it, if any, starts the next number that it does not
+      -- hold
+      iterPrev p.iter
+      end <- maybe maxBound fst <$> entry
+      modifyIORef' p.known (Map.insert first (end, height))
+      return (at first height)
+  where
+    at first height = BlockRef {height, position = fromIntegral (n - first)}
+    entry =
+      iterEntry p.iter >>= \case
+        Nothing -> return Nothing
+        Just (k, v) -> case (decode k, decode v) of
+          (Right (NumberKey first), Right val) -> return (Just (first, val))
+          _ -> throwIO (NumberUnknown n)
+
+-- | A number of a history that the column family @number@ has no block
+-- for: the database contradicts itself.
+newtype NumberUnknown = NumberUnknown Word64
+  deriving (Eq, Show)
+
+instance Exception NumberUnknown where
+  displayException (NumberUnknown n) =
+    "The database has a row of a history with the number " <> show n <> ", which no block of the main chain holds"
+
+-- | The number of the last transaction of the main chain at or before a
+-- place: where a list that starts at the place starts in the histories.
+-- 'Nothing' when the main chain has no block at its height, which is then
+-- above the best block: the whole history is below the place. A place of
+-- the pool is above every number.
+startNumber :: DatabaseReader -> BlockRef -> IO (Maybe Word64)
+startNumber r = \case
+  BlockRef {height, position} -> do
+    heads <- catMaybes <$> (getBlocksAtHeight r height >>= mapM (getBlockHead r))
+    return $ case filter (.main) heads of
+      b : _
+        | b.count > 0 -> Just (b.first + fromIntegral (min (fromIntegral position) (b.count - 1)))
+        | otherwise -> Just b.first
+      [] -> Nothing
+  MemRef {} -> return Nothing
+
+-- | The entries of the history of an address, newest first, from a number
+-- down, or from its newest if none: the rows of the address in the order
+-- of their keys, newest span first, each from its front.
+historyC :: DatabaseReader -> Iterator -> Address -> Maybe Word64 -> ConduitT i Entry IO ()
+historyC r it a start = historySkipC r it a start 0
+
+-- | The entries of the history of an address as 'historyC' gives them,
+-- after so many are passed over: a row whose entries are all passed over
+-- is counted ('countEntries'), not decoded, and the row where the offset
+-- ends is the first that is decoded.
+historySkipC :: DatabaseReader -> Iterator -> Address -> Maybe Word64 -> Int -> ConduitT i Entry IO ()
+historySkipC r it a start skip = rows .| go skip
+  where
+    rows = case start of
+      Nothing -> scan it (AddrTxKeyA a)
+      -- a number past every span (a start above the best block) is above
+      -- the whole history
+      Just n
+        | n `shiftR` r.spanBits > fromIntegral maxSpan -> scan it (AddrTxKeyA a)
+        | otherwise -> scanFrom it (AddrTxKeyA a) (AddrTxKey a (spanOf r.spanBits n))
+    go n =
+      await >>= \case
+        Nothing -> return ()
+        Just row@(AddrTxKey _ sp, HistoryRow bytes)
+          | n > 0,
+            maybe True ((/= sp) . spanOf r.spanBits) start,
+            Right c <- countEntries bytes,
+            c <= n ->
+              go (n - c)
+          | otherwise -> entries row n >>= go
+        Just _ -> go n
+    -- the entries of a row after so many, decoded as they are taken: what
+    -- is left to pass over after the row
+    entries (AddrTxKey _ sp, HistoryRow bytes) n = each (newestEntries r.spanBits sp bytes) n
+      where
+        each [] k = return k
+        each (Left e : _) _ =
+          liftIO (throwIO (userError ("row of the history of " <> show a <> ", span " <> show sp <> ": " <> e)))
+        each (Right e : es) k
+          | not (keep e) = each es k
+          | k > 0 = each es (k - 1)
+          | otherwise = yield e >> each es 0
+    entries _ n = return n
+    keep :: Entry -> Bool
+    keep e = maybe True (e.number <=) start
+
+-- | The places of the transactions of the history of an address, newest
+-- first, from a number down ('historyC').
+chainRefsC :: DatabaseReader -> Places -> Iterator -> Address -> Maybe Word64 -> ConduitT i BlockRef IO ()
+chainRefsC r p it a start = historyC r it a start .| mapMC (placeOf p . (.number))
 
 -- | Data of a block, with the ids of all its transactions: its head, and
 -- all the chunks of its ids in one multi-get ('blockTxIds'). For the
@@ -237,8 +398,8 @@ instance Exception PlaceUnknown where
     "The database has a row of the chain at " <> show ref <> ", where no block of the main chain has a transaction"
 
 -- | The ids of the transactions of the main chain at some places, in the
--- same order: the rows of the history of an address and of the spenders
--- name a transaction by its place alone (under t'AddrTxKey'). Each block is read
+-- same order: the spenders name a transaction by its place alone, and so
+-- do the histories once their numbers are placed ('placeOf'). Each block is read
 -- once, and only the chunks of its ids that hold the places asked for.
 -- Throws @PlaceUnknown@ for a place where the main chain has no
 -- transaction.
@@ -514,8 +675,8 @@ withLazyIters r cf f =
 
 -- | The places in the chain of the newest transactions of each of some
 -- addresses, at most so many of each, newest first, in the order of the
--- addresses (a place is where the index under t'AddrTxKey' has the
--- transaction).
+-- addresses: the newest entries of their histories (under t'AddrTxKey'),
+-- each number turned into its place ('placeOf').
 --
 -- One iterator serves all the addresses, which are visited in the order of
 -- their keys so that it only moves forward: opening one iterator for each
@@ -524,14 +685,59 @@ withLazyIters r cf f =
 getTxHeads :: DatabaseReader -> Int -> [Address] -> IO [[BlockRef]]
 getTxHeads _ _ [] = return []
 getTxHeads r n as =
+  withPlaces r $ \places -> getEntryHeads r n as >>= mapM (mapM (placeOf places . (.number)))
+
+-- | The newest entries of the history of each address, at most so many,
+-- newest first, in the order of the addresses: the heads of the tree of
+-- an xpub ("Haskoin.Store.XPub.Tree"). One iterator, as 'getTxHeads'.
+getEntryHeads :: DatabaseReader -> Int -> [Address] -> IO [[Entry]]
+getEntryHeads _ _ [] = return []
+getEntryHeads r n as =
   withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
     found <- forM keyed $ \(i, key, a) -> do
       iterSeek it key
-      (entries, _) <- iterChunk it def {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
-      return (i, [b | (k, _) <- entries, AddrTxKey _ b <- [either error id (decode k)]])
+      -- every row has an entry at least: n rows have the n newest
+      (rows, _) <- iterChunk it def {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
+      entries <- fmap concat . forM rows $ \(k, v) -> case (decode k, decode v) of
+        (Right (AddrTxKey _ sp), Right row) -> rowEntries r a sp row
+        _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decode"))
+      return (i, take n entries)
     return (map snd (sortOn fst found))
   where
     keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
+
+-- | The entries of the history of each address with a number at or
+-- above one, newest first, in the order of the addresses: the whole
+-- history from 0. The entries of the ranges of a key
+-- ("Haskoin.Store.XPub.Tree"). One iterator, as 'getTxHeads'.
+getEntriesFrom :: DatabaseReader -> Word64 -> [Address] -> IO [[Entry]]
+getEntriesFrom _ _ [] = return []
+getEntriesFrom r lo as =
+  withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
+    found <- forM keyed $ \(i, _, a) ->
+      (i,) <$> runConduit (historyC r it a Nothing .| takeWhileC ((>= lo) . (.number)) .| sinkList)
+    return (map snd (sortOn fst found))
+  where
+    keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
+
+-- | The entries of each address in one span of numbers, in the order of
+-- the addresses, each given by its bytes ('encode', as the address lists
+-- of a key hold them): the row of each, read with one multi-get, none for
+-- an address without one. What a range of a key holds
+-- ("Haskoin.Store.XPub.Tree"): a multi-get costs a lookup for each address,
+-- where a scan would cost an iterator. The keys are made from the bytes
+-- ('addrTxKeyBytes'), not encoded.
+getSpanEntries :: DatabaseReader -> Word32 -> [ByteString] -> IO [[Entry]]
+getSpanEntries _ _ [] = return []
+getSpanEntries r sp as = do
+  rows <- multiGetCF r.db (addrTxCF r.db) (map (addrTxKeyBytes sp) as)
+  forM (zip as rows) $ \case
+    (_, Nothing) -> return []
+    (a, Just bytes) -> case decodeEntries r.spanBits sp bytes of
+      Right es -> return es
+      Left e -> throwIO (userError ("row of the history of " <> named a <> ", span " <> show sp <> ": " <> e))
+  where
+    named a = either (const (show a)) show (decode a :: Either String Address)
 
 -- | Change the gauge of open iterators.
 gauge :: DatabaseReader -> Int -> IO ()
@@ -570,8 +776,19 @@ scanFrom ::
   key ->
   key ->
   ConduitT i (key, value) IO ()
-scanFrom it base start = do
-  liftIO (iterSeek it (encode start))
+scanFrom it base start = scanPast it base start 0
+
+-- | Like 'scanFrom', after so many entries passed over: the iterator steps
+-- over them, and neither copies nor decodes them.
+scanPast ::
+  (Serialize key, Serialize value) =>
+  Iterator ->
+  key ->
+  key ->
+  Int ->
+  ConduitT i (key, value) IO ()
+scanPast it base start skip = do
+  liftIO (iterSeek it (encode start) >> replicateM_ skip (iterNext it))
   go 16
   where
     prefix = encode base
@@ -585,4 +802,11 @@ scanFrom it base start = do
 -- and limit.
 joinConduits :: (Ord k) => (o -> k) -> [ConduitT () o IO ()] -> Limits -> IO [o]
 joinConduits key cs l =
-  runConduit $ joinDescStreams key cs .| applyLimitsC l .| sinkList
+  runConduit $ mergeDescGroups key key Nothing cs .| distinct Nothing .| applyLimitsC l .| sinkList
+  where
+    distinct seen =
+      await >>= \case
+        Nothing -> return ()
+        Just x
+          | seen == Just (key x) -> distinct seen
+          | otherwise -> yield x >> distinct (Just (key x))

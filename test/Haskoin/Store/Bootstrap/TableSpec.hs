@@ -12,7 +12,7 @@ import Data.ByteString.Unsafe (unsafeUseAsCString)
 import Data.Function ((&))
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Serialize (encode, putWord32be, putWord32le, putWord64be, runPut)
+import Data.Serialize (encode, putWord32be, putWord32le, putWord64be, putWord64le, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Database.RocksDB (ColumnFamily, DB, ingestFilesCF, iterFirst, iterKey, iterNext, iterValue, withIterCF)
@@ -26,9 +26,13 @@ import Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     BalKey (..),
     BalVal (..),
+    Entry (..),
+    entryOf,
     SpenderKey (..),
     SpenderVal (..),
     TxKey (..),
+    encodeEntries,
+    spanOf,
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTxHash)
@@ -55,7 +59,7 @@ spec = describe "Haskoin.Store.Bootstrap.Table" $ do
           rows <- spenderRows chain part
           pure (rows === expectedSpenders chain part)
   describe "spreadFundings and addressTables" $
-    it "write the transactions and the balance of each address, as the import does" $
+    it "write the history of each address, a row for each span with the amounts, and its balance, as the import does" $
       property $
         forAll chainOf $ \chain -> forAll (spendsOf chain) $ \part -> forAll (fundingsOf chain) $ \fundings ->
           ioProperty $ do
@@ -218,17 +222,43 @@ compact a = B.take 44 (body <> B.replicate 44 0)
       WitnessAddress v d -> B.pack [0x04, v, fromIntegral (B.length d)] <> d
       _ -> encode a
 
+-- | The bits of the spans of the histories in these tests: 8 numbers a
+-- span, so that the histories of a chain of a few blocks cross spans.
+bits :: Int
+bits = 3
+
+-- | The fee of a transaction by its number: 0 for the first, and from 1
+-- byte to 8 bytes for the others.
+feeOf :: Word64 -> Word64
+feeOf number = number * number * 6700417 * (2 ^ (8 * (number `mod` 7)))
+
 expectedAddresses :: Chain -> [Maybe (Word32, Word32)] -> [Funding] -> [(ByteString, ByteString)]
 expectedAddresses chain part fundings =
   sort $
-    [(encode (AddrTxKey a ref), B.empty) | (a, refs) <- Map.toList txs, ref <- refs]
+    -- a row for each address and span, with the entries of its numbers,
+    -- newest first
+    [ (encode (AddrTxKey a sp), encodeEntries bits es)
+    | (a, numbers) <- Map.toList entries,
+      (sp, es) <- Map.toList (Map.fromListWith (<>) [(spanOf bits e.number, [e]) | e <- numbers])
+    ]
       <> [(encode (BalKey a), encode b) | (a, b) <- Map.toList balances]
   where
     outputs = outputsOf chain
-    spenderOf n = (\(s, _) -> placeOf chain s) <$> (part !! n)
-    txs =
-      Map.map (map fst . Map.toList . Map.fromList . map (,())) . Map.fromListWith (<>) $
-        [(a, [fst (outputs !! n)] <> maybe [] pure (spenderOf n)) | (n, a, _) <- fundings]
+    firsts = txStarts chain
+    numberOf (BlockRef h p) = firsts !! fromIntegral h + fromIntegral p
+    numberOf _ = error "a place of the pool"
+    spenderOf n = fst <$> (part !! n)
+    -- what each transaction pays to and spends from each address, in the
+    -- order of their numbers
+    entries =
+      Map.map (\m -> [entryOf number paid spent (feeOf number) | (number, (paid, spent)) <- Map.toList m])
+        . Map.fromListWith (Map.unionWith add2)
+        $ concat
+          [ (a, Map.singleton (numberOf (fst (outputs !! n))) (v, 0))
+              : [(a, Map.singleton (fromIntegral s) (0, v)) | Just s <- [spenderOf n]]
+          | (n, a, v) <- fundings
+          ]
+    add2 (p1, s1) (p2, s2) = (p1 + p2, s1 + s2)
     balances =
       Map.fromListWith
         add
@@ -236,7 +266,7 @@ expectedAddresses chain part fundings =
         | (n, a, v) <- fundings,
           let unspent x = maybe x (const 0) (spenderOf n)
         ]
-        & Map.mapWithKey (\a b -> b {txs = fromIntegral (length (Map.findWithDefault [] a txs))})
+        & Map.mapWithKey (\a b -> b {txs = fromIntegral (length (Map.findWithDefault [] a entries))})
     add x y =
       BalVal
         { confirmed = x.confirmed + y.confirmed,
@@ -287,8 +317,18 @@ addressRows chain part fundings =
           B.concat (sort [B.take addressRecordSize (B.drop (k * addressRecordSize) spread) | k <- [0 .. count - 1]])
         txPath = dir </> "addr-tx.sst"
         balancePath = dir </> "balance.sst"
+        feesPath = dir </> "fees.dat"
+    B.writeFile feesPath . runPut $
+      forM_ [0 .. last (txStarts chain) - 1] (putWord64le . feeOf)
     (rows, balances) <- unsafeUseAsCString sorted $ \p ->
-      addressTables (txPath, options "addr-tx") (balancePath, options "balance") (castPtr p) count
+      addressTables
+        (txPath, options "addr-tx")
+        (balancePath, options "balance")
+        feesPath
+        (VS.fromList (txStarts chain))
+        bits
+        (castPtr p)
+        count
     withDatabase dir $ \db -> do
       ingest db addrTxCF [txPath | rows > 0]
       ingest db balanceCF [balancePath | balances > 0]

@@ -6,8 +6,8 @@
 -- > haskoin-store-bench xpub-depth [--OPTION VALUE ...] +RTS -N8 -A64m
 --
 -- The web server answers a request about a wallet from the database alone:
--- the balances of the wallet's addresses come from its chain layer in the
--- cache of xpubs ("Haskoin.Store.XPub.Layer") or are scanned, and the
+-- the balances of the wallet's addresses come from its tree in the
+-- cache of xpubs ("Haskoin.Store.XPub.Tree") or are scanned, and the
 -- transactions and unspent outputs of each address are read from RocksDB
 -- at each request. This measures that on a made-up chain with a store as
 -- the load test builds it ("XPubLoad", "BenchStore"):
@@ -61,7 +61,7 @@
 module XPubDepth (xpubDepthBench) where
 
 import BenchStore (benchStore, quiet, scriptOf, storeConfig)
-import Conduit (concatMapC, runConduit, sinkList, (.|))
+import Conduit (runConduit, sinkList, (.|))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.STM (atomically)
@@ -289,19 +289,15 @@ deriveScanned net gap w = do
   return (concat chains)
 
 -- | The places in the chain of the history of an address, newest first, as
--- the scan of its rows of the index gives them (no ids): what the build's
+-- the rows of its history give them, numbers placed (no ids): what the build's
 -- read of the history does before it asks for the ids.
 positionsOf :: DatabaseReader -> Address -> IO [BlockRef]
 positionsOf db a =
   Q.withManyIters db (addrTxCF db.db) [AddrTxKeyA a] $ \case
-    [it] -> do
-      refs <- runConduit (Q.scan it (AddrTxKeyA a) .| concatMapC place .| sinkList)
+    [it] -> Q.withPlaces db $ \places -> do
+      refs <- runConduit (Q.chainRefsC db places it a Nothing .| sinkList)
       evaluate (foldl' (\n b -> b `seq` n + 1) (0 :: Int) refs) >> return refs
     its -> fail ("xpub-depth: one iterator wanted, not " <> show (length its))
-  where
-    place :: (AddrTxKey, ()) -> Maybe BlockRef
-    place (AddrTxKey _ b, ()) = Just b
-    place _ = Nothing
 
 -- | One read, as it is repeated: its name and what it runs, which gives
 -- how many rows it returned.

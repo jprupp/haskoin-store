@@ -181,9 +181,9 @@ spec = describe "the merge operator of the database" $ do
     prop "give the token balances that the same writes give when each is read and written whole" $
       forAll (listOf (genStep genTokBalVal)) $
         \steps -> ioProperty (withTokenDB (`tokensAgree` steps))
-    it "has the operator on its column families, the one that keeps older stores out, and those of the tokens" $
+    it "has the operator on its column families, the one that keeps older stores out, those of tokens, and numbers" $
       withDB $
-        \db -> length (columnFamilies db.db) `shouldBe` 13
+        \db -> length (columnFamilies db.db) `shouldBe` 14
 
 -- | The steps written to the column family of balances, then read through
 -- the database and from the family, after a flush, and after compaction:

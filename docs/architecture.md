@@ -95,7 +95,7 @@ flowchart LR
   mirror -- "puts, withdrawals" --> member
   member -- "decisions" --> redis
   rocks -- "view at the fleet tip" --> web
-  redis -- "pool, xpub balances, tip" --> web
+  redis -- "pool, xpub trees, tip" --> web
   web <--> client
 ```
 
@@ -204,8 +204,8 @@ from a block older than its newest. A store answers 503 (Service Unavailable) wi
 Redis has no fleet tip yet, or when it has no view of that block: it has just started, or it is still building its
 database (`Web.Preparing`), or the tip moved past its views between two tries.
 
-Requests about an xpub are answered by any store, at once, from the balances of its addresses that Redis keeps (the
-keys `xl:*`), with the pool laid over them ([xpub-indexing.md](xpub-indexing.md)). The routes are values of
+Requests about an xpub are answered by any store, at once, from the tree of its addresses that Redis keeps (the
+keys `xt*`), with the pool laid over it ([xpub-indexing.md](xpub-indexing.md)). The routes are values of
 `Haskoin.Store.Api` in haskoin-core, served by warpy-server, the HTTP framework of the project (`webRoutes` of
 `Haskoin.Store.Web`): the server, the Haskell client and the API reference at `/` are made from the same values.
 The endpoints under `/blockchain/` keep the JSON shape of the Blockchain.info API, an older public API that some
@@ -216,7 +216,7 @@ How many heavy requests run at once, and what waits: see [congestion-control.md]
 ### The fleet
 
 A **fleet** is the stores that share one Redis; a single store is a fleet of one and runs the same code. Redis
-holds what must be the same for every store: the fleet tip, the pool, the balances of xpubs (`xl:*`), and the
+holds what must be the same for every store: the fleet tip, the pool, the trees of xpubs (`xt*`), and the
 stream of events (`fleet:events`) that `/events` sends to its clients, a message for each new block and each new
 transaction. Each store keeps its own RocksDB, built from its own node. The design and its cost:
 [one-fleet.md](one-fleet.md). Why nothing that runs at once can break it: [concurrency.md](concurrency.md). What
@@ -239,14 +239,54 @@ a bracket.
 
 ### The place of a transaction
 
-Most keys name a transaction by where it is in the chain. A place is 9 bytes where an id is 32, and its bytes sort
-the newest transaction first, so a page of a history is one seek and a short scan:
+Most keys name a transaction by where it is in the chain, except the histories of addresses, which use its number
+(next section). A place is 9 bytes where an id is 32, and its bytes sort
+the newest transaction first, so a page of the coins of an address is one seek and a short scan:
 
 ![The bytes of a BlockRef](figures/blockref.svg)
 
-The rows of an address hold places, not ids. A place names a transaction only through the block at that height,
-whose row lists the ids of its transactions. So the store first cuts a page of places, then reads the ids from the
-rows of the blocks involved, each block once (`getTxIdsAt` of `Database.Query`).
+A place names a transaction only through the block at that height, whose row lists the ids of its transactions.
+So the store first cuts a page of places or numbers, then reads the ids from the rows of the blocks involved, each
+block once (`getTxIdsAt` of `Database.Query`).
+
+### The number of a transaction
+
+The history of an address must answer three questions fast: which are its newest transactions, how many to skip,
+and how much each moved, all without reading a transaction. So every transaction of the chain has a **number**:
+how many transactions come before it. The first transaction of block 0 is number 0, and the number of
+the first transaction of a block is stored with the block (`first` of its head).
+
+- **The history of an address** is one row for each **span** of 65,536 numbers, about twenty Bitcoin blocks of
+  today (`addr-tx`): the key is `0x05`, the address and the span with every bit turned, so that the newest span
+  sorts first. The value is the **entries** of the address in that span, the newest first. An entry
+  is the low 16 bits of the number, one byte with the lengths of two amounts, and the amount that the transaction
+  pays to the address and the amount that it spends from it, each in as many bytes as it needs; an entry that
+  spends adds one byte with the length of the fee of the transaction and the fee (`encodeEntries` of
+  `Database.Types`). So the amounts and the fees are in the history, and the count of a span is one pass over
+  the lengths. A page of the newest entries of a long row decodes only the front of the row (`newestEntries`).
+- **The block of a number** is in the family `number`: the key is `0x1f` and the number of the first transaction
+  of a block, with every bit turned; the value is the height and the hash. One seek to the key of any number lands
+  on the block that holds it. The family has no prefix and no Bloom filter, since a seek crosses keys. It is the
+  last of the families, and is the one that keeps a store of an older layout out: RocksDB refuses to open a
+  database without all of its families.
+- **A number names a transaction only together with a block.** A reverted block's `number` row is deleted, and
+  its numbers are used again by the block that replaces it. So every reader has the block: its RocksDB view, or
+  the block hash of a tree in Redis.
+- **Spenders, coins and the other rows keep their places.** Only the histories and the heads use numbers.
+
+**The history merge operator.** A block adds entries to rows that it does not read. The import gathers them in a
+table, for each address and span, in the way of the balances: an entry for a row that the batch holds whole goes
+into that value; otherwise it joins a list of pending entries. At the end of the batch, a pending list is sorted
+by number, newest first, and written as one merge record, and RocksDB puts it in front of the row, with a
+function in C (`haskoin-store-history-1`, `Database.Merge`, `cbits/haskoin_store_merge.c`). Both functions join
+bytes and cannot fail. A row stays newest first, since every number of a block is above those of the blocks
+before it. The import runs the transactions in the order of their dependencies, which on Bitcoin Cash is not
+the order of the block, so entries are not written as they come. A revert reads the rows of the spans of the
+block and writes them whole, without the entries at or after the first number of the block.
+
+**The join.** The history of one address is read from the newest span down. The history of a wallet is the join of
+many such streams, and of the pool, newest first ([xpub-indexing.md](xpub-indexing.md#the-join)). A page of 50
+transactions of a wallet reads the rows of its newest spans, and the ids of 50 transactions.
 
 ### Addresses
 
@@ -297,7 +337,7 @@ names that kind: an empty answer would look like a wallet with no money. These e
 that look empty.
 
 On a network without SegWit, such as Bitcoin Cash, `derive` is accepted and ignored everywhere: every kind is the
-legacy one, so the cache keeps one entry for a key. Blockchain.info's own parameters (`active`, `activeP2SH`,
+legacy one, so the cache keeps one tree for a key. Blockchain.info's own parameters (`active`, `activeP2SH`,
 `activeBech32`) name no Taproot kind, and the store adds none: read a Taproot wallet there with `rawaddr` and
 `derive=taproot`.
 
@@ -414,9 +454,9 @@ between the two tips: the member starts the pool again from the new tip ([fleet-
 
 The pool gives none of the abandoned transactions back itself: the node puts them back in its mempool, and the
 mirror reads them from there. What spent from them is missing from the pool for the time of one reading of the
-node's mempool ([mempool-mirror.md, "After a reorganisation"](mempool-mirror.md#after-a-reorganisation)). An entry
-of an xpub is of one block. After the move it is of another block than the tip, so the next request that asks for
-it makes it again.
+node's mempool ([mempool-mirror.md, "After a reorganisation"](mempool-mirror.md#after-a-reorganisation)). A tree of
+an xpub is of one block. After the move the tip is at another block, so the next request that finds no tree of
+that block makes it, from the tree of an earlier block when the cache has one.
 
 Why requests go on: each request reads the store's view of its database at the fleet tip, which the store's own
 walk does not change, and the pool at the one version that was published with that tip, which is valid on top of
@@ -441,7 +481,7 @@ flowchart TD
   coins["8. read the block files again for the unspent outputs"] --> check
   check{"9. their count and amount = the node's, from gettxoutsetinfo?"}
   check -- "no" --> stop["stop, nothing written to the database"]
-  check -- "yes" --> rest["10-11. write the unspent, addr-out, block and height tables"]
+  check -- "yes" --> rest["10-11. write the unspent, addr-out, block, height and number tables"]
   rest --> load["12. ingest every table into RocksDB; CashTokens families, best block"]
   load --> follow(["the store follows the node from the end"])
 ```
@@ -464,7 +504,7 @@ The steps, what is checked and what is trusted, what it costs, and how much disk
   mirror of the node's mempool, indexed by address and ordered before confirmed history. A wallet sees a payment
   the moment the node takes it.
 - **Extended public keys are first class.** Wallets are mostly xpubs, so the store derives their addresses up to an
-  exact gap, and keeps the balances of their addresses in a cache in the Redis that the stores of a fleet share.
+  exact gap, and keeps a tree of the balances of their addresses in the Redis that the stores of a fleet share.
   Any store answers at once.
 - **Bounded resources.** API limits stop one request from monopolising the server, slow event clients are dropped,
   and RocksDB memory has a budget.

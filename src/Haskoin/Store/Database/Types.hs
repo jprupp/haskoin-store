@@ -29,7 +29,7 @@
 -- +-----------+---------------+----------------------------------------+
 -- | 0x04      | t'BalKey'     | t'BalVal'                              |
 -- +-----------+---------------+----------------------------------------+
--- | 0x05      | t'AddrTxKey'  | nothing                                |
+-- | 0x05      | t'AddrTxKey'  | t'HistoryRow': entries of an address   |
 -- +-----------+---------------+----------------------------------------+
 -- | 0x06      | t'AddrOutKey' | t'OutVal'                              |
 -- +-----------+---------------+----------------------------------------+
@@ -70,11 +70,19 @@
 -- | 0x1e      | t'BlockTxsKey'   | t'TxIdChunk': the ids of a chunk of the   |
 -- |           |                  | transactions of a block                   |
 -- +-----------+------------------+-------------------------------------------+
+-- | 0x1f      | t'NumberKey'     | t'NumberVal': the block that holds a      |
+-- |           |                  | number                                    |
+-- +-----------+------------------+-------------------------------------------+
 --
 -- The values of t'BalKey' can also be written as merge records, which
 -- RocksDB combines into the value: "Haskoin.Store.Database.Merge". So can
 -- those of t'TokBalKey' and t'HolderKey', with an operator of the same
--- format whose amount received stops at 2^64 - 1 ('addTokBalVal').
+-- format whose amount received stops at 2^64 - 1 ('addTokBalVal'), and
+-- those of t'AddrTxKey', whose operator puts entries in front of the row.
+--
+-- A transaction of the chain has a number: how many transactions came
+-- before it. The history of an address keeps numbers, a row for each span
+-- of @2^spanBits@ of them, and t'NumberKey' gives the block of a number.
 --
 -- The database says where each block is in the node's block files:
 -- t'BlockFileKey' in the column family of the blocks, written in the batch
@@ -90,10 +98,25 @@
 -- outputs that it spends are read in the node's block and undo files,
 -- where t'TxPlacesKey' says that they start
 -- ("Haskoin.Store.Database.Bodies"). The history of an address (under
--- t'AddrTxKey') and the spenders (under t'SpenderKey') name a transaction
--- by its place in the chain alone.
+-- t'AddrTxKey') names a transaction by its number, and the spenders (under
+-- t'SpenderKey') by its place in the chain.
 module Haskoin.Store.Database.Types
   ( AddrTxKey (..),
+    addrTxKeyBytes,
+    HistoryRow (..),
+    Entry (..),
+    spanOf,
+    maxSpan,
+    entryOf,
+    plusEntry,
+    encodeEntries,
+    putEntries,
+    decodeEntries,
+    newestEntries,
+    newerBytes,
+    countEntries,
+    NumberKey (..),
+    NumberVal (..),
     AddrOutKey (..),
     BestKey (..),
     BlockKey (..),
@@ -144,21 +167,32 @@ where
 import Control.DeepSeq (NFData)
 import Control.Monad (forM_, guard, replicateM)
 import Data.Bits
-  ( shift,
+  ( complement,
+    countLeadingZeros,
+    shift,
+    shiftL,
+    shiftR,
     (.&.),
+    (.|.),
   )
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder.Prim (BoundedPrim, primBounded)
+import Data.ByteString.Builder.Prim.Internal (boundedPrim)
+import Data.ByteString.Unsafe qualified as BU
 import Data.Default (Default (..))
 import Data.Hashable (Hashable)
 import Data.Serialize
-  ( Serialize (..),
+  ( Put,
+    Serialize (..),
     getByteString,
     getBytes,
     getWord16be,
     getWord32be,
     getWord8,
+    putBuilder,
     putByteString,
+    putWord16be,
     putWord32be,
     putWord64be,
     putWord8,
@@ -170,6 +204,8 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Data.Word (Word16, Word32, Word64, Word8)
 import Database.RocksDB.Query (Key, KeyValue)
+import Foreign.Ptr (Ptr, plusPtr)
+import Foreign.Storable (pokeByteOff)
 import GHC.Generics (Generic)
 import Haskoin
   ( Address,
@@ -190,29 +226,36 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.NodeFiles (Place (..))
 
--- | Key of a transaction of the chain that touches an address, in the
--- @addr-tx@ column family: the address and where the transaction is in
--- the chain, with no value. Newest first, as the block reference sorts.
+-- | Key of a row of the history of an address, in the @addr-tx@ column
+-- family: the address and a span, the number of a transaction shifted
+-- right by the span bits ('Haskoin.Store.Database.Reader.spanBits'). The
+-- span is written in three bytes with every bit turned, so that the newest
+-- span of an address sorts first. Its value is a t'HistoryRow': the
+-- entries of the address in that span.
 --
--- The key has no id of the transaction: a block reference names one
--- transaction of the main chain, and the id is in the row of its block
--- ('Haskoin.Store.Database.Query.getTxIdsAt'), so a page of a history
--- reads the ids of its own rows only, after it is cut.
+-- The key has no id of a transaction: a number names one transaction of
+-- the main chain, found by the block that holds it (under t'NumberKey'), and the
+-- id is in the row of that block
+-- ('Haskoin.Store.Database.Query.getTxIdsAt').
 data AddrTxKey
-  = -- | key for a transaction affecting an address, which is also where a
-    -- scan of the address starts at a position in the chain
-    AddrTxKey !Address !BlockRef
-  | -- | short key that matches all entries
+  = -- | the row of an address and a span, which is also where a scan of
+    -- the address starts at a span; a span is below 2^24
+    AddrTxKey !Address !Word32
+  | -- | short key that matches all rows of an address
     AddrTxKeyA !Address
-  | -- | short key that matches the entries of every address
+  | -- | short key that matches the rows of every address
     AddrTxKeyS
   deriving (Show, Eq, Ord, Generic, Hashable)
 
 instance Serialize AddrTxKey where
-  -- 0x05 · Address · BlockRef
-  put (AddrTxKey a b) = do
-    put (AddrTxKeyA a)
-    put b
+  -- 0x05 · Address · ~span (3 bytes)
+  put (AddrTxKey a sp)
+    | sp > maxSpan = error ("AddrTxKey: span " <> show sp <> " needs more than three bytes")
+    | otherwise = do
+        put (AddrTxKeyA a)
+        let t = complement sp .&. maxSpan
+        putWord8 (fromIntegral (t `shiftR` 16))
+        putWord16be (fromIntegral (t .&. 0xffff))
   -- 0x05 · Address
   put (AddrTxKeyA a) = do
     put AddrTxKeyS
@@ -221,11 +264,271 @@ instance Serialize AddrTxKey where
   put AddrTxKeyS = putWord8 0x05
   get = do
     guard . (== 0x05) =<< getWord8
-    AddrTxKey <$> get <*> get
+    a <- get
+    hi <- getWord8
+    lo <- getWord16be
+    let t = (fromIntegral hi `shiftL` 16) .|. fromIntegral lo :: Word32
+    return (AddrTxKey a (complement t .&. maxSpan))
 
 instance Key AddrTxKey
 
-instance KeyValue AddrTxKey ()
+instance KeyValue AddrTxKey HistoryRow
+
+-- | The bytes of the key of the rows of a span (@encode@ of an t'AddrTxKey'),
+-- for an address given by its bytes (@encode@ of the address, as the
+-- address lists of a key hold them), made with one copy. A @Put@ starts a
+-- buffer of kilobytes for each key, which costs more than the lookup of
+-- the key in a multi-get of the thousands of addresses of a key
+-- ('Haskoin.Store.Database.Query.getSpanEntries').
+addrTxKeyBytes :: Word32 -> ByteString -> ByteString
+addrTxKeyBytes sp
+  | sp > maxSpan = error ("AddrTxKey: span " <> show sp <> " needs more than three bytes")
+  | otherwise = \a -> BS.concat [BS.singleton 0x05, a, suffix]
+  where
+    t = complement sp .&. maxSpan
+    suffix = BS.pack [fromIntegral (t `shiftR` 16), fromIntegral (t `shiftR` 8), fromIntegral t]
+
+-- | The largest span that a key holds: three bytes.
+maxSpan :: Word32
+maxSpan = 0xffffff
+
+-- | The value of a row of a history (under t'AddrTxKey'): its entries as
+-- 'encodeEntries' writes them, and as the merge operator of @addr-tx@
+-- joins them ("Haskoin.Store.Database.Merge"). Kept as bytes, since only
+-- the span of the key says what numbers they are: 'decodeEntries'.
+newtype HistoryRow = HistoryRow ByteString
+  deriving stock (Show, Eq, Ord, Generic)
+
+instance Serialize HistoryRow where
+  put (HistoryRow b) = putByteString b
+  get = HistoryRow <$> (remaining >>= getBytes)
+
+-- | What one transaction does at one address: its number in the chain
+-- (how many transactions came before it), the amount that it pays to the
+-- address, the amount that it spends from it, and its fee if it spends
+-- from it, in satoshis. The fee is kept with a spend only, and is 0
+-- otherwise ('entryOf'): with it a wallet tells whether a transaction that
+-- takes from it sent or received, as the filters of Blockchain.info count
+-- the fee, without reading the transaction.
+data Entry = Entry
+  { number :: !Word64,
+    paid :: !Word64,
+    spent :: !Word64,
+    fee :: !Word64
+  }
+  deriving (Show, Eq, Ord, Generic, NFData)
+
+-- | An entry as a row keeps it: the fee only with a spend.
+entryOf :: Word64 -> Word64 -> Word64 -> Word64 -> Entry
+entryOf number paid spent fee = Entry {number, paid, spent, fee = if spent > 0 then fee else 0}
+
+-- | Two entries of one transaction at one address as one: the amounts
+-- added up, and the fee of the transaction.
+plusEntry :: Entry -> Entry -> Entry
+plusEntry a b = entryOf a.number (a.paid + b.paid) (a.spent + b.spent) (max a.fee b.fee)
+
+-- | The span of a number: the row of a history that holds it.
+spanOf :: Int -> Word64 -> Word32
+spanOf bits n = fromIntegral (n `shiftR` bits)
+
+-- | The bytes of entries of one span, in the order given, which must be
+-- newest first: a page of the newest entries of a row reads only its
+-- front, and the merge operator of @addr-tx@ puts the entries of a new
+-- block in front of a row ("Haskoin.Store.Database.Merge"). Each entry is
+-- the low @bits@ bits of its number (2 bytes, most significant first); one
+-- byte, the length of the amount paid in its high four bits and of the
+-- amount spent in the low four; and the two amounts, most significant byte
+-- first, without leading zeros (none for zero). An entry that spends, an
+-- amount spent of one byte or more, then has one byte, the length of the
+-- fee, and the fee, as the amounts.
+encodeEntries :: Int -> [Entry] -> ByteString
+encodeEntries bits = runPut . putEntries bits
+
+-- | 'encodeEntries' as a @Put@, for a batch that writes a row with the
+-- bytes of the other changes of the batch, without a buffer of its own:
+-- the import writes a row for each address of a block.
+putEntries :: Int -> [Entry] -> Put
+putEntries bits = putBuilder . foldMap (primBounded (entryPrim bits))
+
+-- | One entry of a row, as 'encodeEntries' writes it, in one write of at
+-- most 28 bytes: a row has an entry for each transaction of its address.
+entryPrim :: Int -> BoundedPrim Entry
+entryPrim bits = boundedPrim 28 $ \e at -> do
+  let l = e.number .&. low
+      p = amountLength e.paid
+      s = amountLength e.spent
+  pokeByteOff at 0 (fromIntegral (l `shiftR` 8) :: Word8)
+  pokeByteOff at 1 (fromIntegral l :: Word8)
+  pokeByteOff at 2 (fromIntegral (p `shiftL` 4 .|. s) :: Word8)
+  next <- pokeAmount (at `plusPtr` 3) p e.paid >>= \q -> pokeAmount q s e.spent
+  if s == 0
+    then return next
+    else do
+      let f = amountLength e.fee
+      pokeByteOff next 0 (fromIntegral f :: Word8)
+      pokeAmount (next `plusPtr` 1) f e.fee
+  where
+    low = (1 `shiftL` bits) - 1 :: Word64
+
+-- | Bytes of an amount without leading zeros: none for zero.
+amountLength :: Word64 -> Int
+amountLength n = (64 - countLeadingZeros n + 7) `shiftR` 3
+
+-- | The low bytes of an amount, as many as given, most significant first;
+-- the place after them.
+pokeAmount :: Ptr Word8 -> Int -> Word64 -> IO (Ptr Word8)
+pokeAmount at len n = do
+  forM_ [0 .. len - 1] $ \i -> pokeByteOff at i (fromIntegral (n `shiftR` (8 * (len - 1 - i))) :: Word8)
+  return (at `plusPtr` len)
+
+-- | The entries of the row of a span, newest first, as 'encodeEntries'
+-- wrote them. Fails on bytes that are not entries of numbers in
+-- decreasing order, of fewer than @bits@ low bits, with amounts of eight
+-- bytes at most.
+decodeEntries :: Int -> Word32 -> ByteString -> Either String [Entry]
+decodeEntries bits sp = sequence . newestEntries bits sp
+
+-- | The entries of a row as 'decodeEntries' gives them, each decoded only
+-- when it is used: a page of the newest entries of a long row reads only
+-- the front of the row. Bytes that 'decodeEntries' refuses end the list
+-- with a 'Left', where they are found.
+newestEntries :: Int -> Word32 -> ByteString -> [Either String Entry]
+newestEntries bits sp bytes = go Nothing 0
+  where
+    size = BS.length bytes
+    base = fromIntegral sp `shiftL` bits :: Word64
+    byte at = BU.unsafeIndex bytes at
+    amount :: Int -> Int -> Word64
+    amount at len = BS.foldl' (\n b -> n `shiftL` 8 .|. fromIntegral b) 0 (BU.unsafeTake len (BU.unsafeDrop at bytes))
+    go :: Maybe Int -> Int -> [Either String Entry]
+    go after at
+      | at == size = []
+      | at + 3 > size = [Left "entry of a history cut short"]
+      | l `shiftR` bits /= 0 =
+          [Left ("entry of a history: low bits " <> show l <> " outside a span of " <> show bits <> " bits")]
+      | pl > 8 || sl > 8 = [Left ("entry of a history: amounts of " <> show pl <> " and " <> show sl <> " bytes")]
+      | maybe False (<= l) after = [Left "entries of a history out of order"]
+      | sl > 0 && amounts < size && fl > 8 = [Left ("entry of a history: a fee of " <> show fl <> " bytes")]
+      | next > size = [Left "entry of a history cut short"]
+      | otherwise = Right e : go (Just l) next
+      where
+        l = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1)) :: Int
+        lengths = byte (at + 2)
+        pl = fromIntegral (lengths `shiftR` 4) :: Int
+        sl = fromIntegral (lengths .&. 0x0f) :: Int
+        amounts = at + 3 + pl + sl
+        fl = fromIntegral (byte amounts) :: Int
+        next = entryEnd bytes at
+        e =
+          Entry
+            { number = base .|. fromIntegral l,
+              paid = amount (at + 3) pl,
+              spent = amount (at + 3 + pl) sl,
+              fee = if sl == 0 then 0 else amount (amounts + 1) fl
+            }
+
+-- | How many bytes at the front of the row of a span hold its entries
+-- numbered at or after a number: the row without those entries is the
+-- rest of its bytes, for the row is newest first. Only the head of each
+-- of those entries is read, not its amounts: the revert of a block takes
+-- its entries off the front of every row that it touched. Fails on a row
+-- cut short.
+newerBytes :: Int -> Word32 -> Word64 -> ByteString -> Either String Int
+newerBytes bits sp n bytes = go 0
+  where
+    size = BS.length bytes
+    base = fromIntegral sp `shiftL` bits :: Word64
+    byte at = BU.unsafeIndex bytes at
+    go at
+      | at == size = Right at
+      | at + 3 > size = Left "entry of a history cut short"
+      | base .|. low < n = Right at
+      | next > size = Left "entry of a history cut short"
+      | otherwise = go next
+      where
+        low = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1)) :: Word64
+        next = entryEnd bytes at
+
+-- | Where the entry at a place of a row ends: the place of the next one,
+-- past the end of the row if the row cuts it short. The three bytes of its
+-- head are in the row.
+entryEnd :: ByteString -> Int -> Int
+entryEnd bytes at
+  | spentLen == 0 = amounts
+  | amounts >= BS.length bytes = amounts + 1
+  | otherwise = amounts + 1 + fromIntegral (BU.unsafeIndex bytes amounts)
+  where
+    lengths = BU.unsafeIndex bytes (at + 2)
+    spentLen = fromIntegral (lengths .&. 0x0f)
+    amounts = at + 3 + fromIntegral (lengths `shiftR` 4) + spentLen
+
+-- | How many entries the row of a span holds, as 'encodeEntries' wrote
+-- them, found from the lengths of their amounts without reading the
+-- amounts: for an offset that passes over whole rows. 'Left' for bytes that
+-- do not end where an entry ends.
+countEntries :: ByteString -> Either String Int
+countEntries bytes = go 0 0
+  where
+    size = BS.length bytes
+    go :: Int -> Int -> Either String Int
+    go n at
+      | at == size = Right n
+      | at + 3 > size = Left "entry of a history cut short"
+      | otherwise =
+          let lengths = BS.index bytes (at + 2)
+              spentLen = fromIntegral (lengths .&. 0x0f)
+              amounts = at + 3 + fromIntegral (lengths `shiftR` 4) + spentLen
+              next
+                | spentLen == 0 = amounts
+                | amounts < size = amounts + 1 + fromIntegral (BS.index bytes amounts)
+                | otherwise = size + 1
+           in if next > size then Left "entry of a history cut short" else go (n + 1) next
+
+-- | Key of the block that holds a number, in the column family @number@:
+-- the number of the first transaction of a block of the main chain, in
+-- five bytes with every bit turned, so that the newest block sorts first.
+-- A seek to the key of any number lands on the block that holds it. The
+-- value is a t'NumberVal'.
+newtype NumberKey = NumberKey Word64
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize NumberKey where
+  -- 0x1f · ~first (5 bytes)
+  put (NumberKey n)
+    | n > maxNumber = error ("NumberKey: number " <> show n <> " needs more than five bytes")
+    | otherwise = do
+        putWord8 0x1f
+        let t = complement n .&. maxNumber
+        putWord8 (fromIntegral (t `shiftR` 32))
+        putWord32be (fromIntegral (t .&. 0xffffffff))
+  get = do
+    guard . (== 0x1f) =<< getWord8
+    hi <- getWord8
+    lo <- getWord32be
+    let t = (fromIntegral hi `shiftL` 32) .|. fromIntegral lo :: Word64
+    return (NumberKey (complement t .&. maxNumber))
+
+instance Key NumberKey
+
+instance KeyValue NumberKey NumberVal
+
+-- | The largest number that a key of the @number@ family holds: five bytes.
+maxNumber :: Word64
+maxNumber = 0xffffffffff
+
+-- | The block of the main chain whose first transaction has the number of
+-- the key (see t'NumberKey'): its height and its hash.
+data NumberVal = NumberVal
+  { height :: !BlockHeight,
+    hash :: !BlockHash
+  }
+  deriving (Show, Eq, Ord, Generic, NFData)
+
+instance Serialize NumberVal where
+  -- height (4) · block hash (32)
+  put v = putWord32be v.height >> put v.hash
+  get = NumberVal <$> getWord32be <*> get
 
 -- | Database key for an address output.
 data AddrOutKey

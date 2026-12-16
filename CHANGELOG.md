@@ -45,7 +45,7 @@ Three words used below:
    user, or give its user read access to the block and undo files,
    `xor.dat`, and every folder above them. With `-blocksdir`, name the folder
    with `--node-blocks` ([docs/shared-files.md](docs/shared-files.md)).
-4. **Build the database again.** Its format is new (version 32; 2.2.0 wrote
+4. **Build the database again.** Its format is new (version 33; 2.2.0 wrote
    24) and nothing converts it. The store refuses another version and says
    what to do: delete the folder, give a new `--dir`, or start with
    `--replace-old-database`. An empty database is built from the node's
@@ -59,7 +59,7 @@ Three words used below:
    keys (`hs3:<network>:*`) or use a fresh Redis. **Set the memory of that
    Redis**: `maxmemory <size>` and `maxmemory-policy volatile-lru` (any
    `volatile-` policy), in its configuration or with `CONFIG SET`. Redis then
-   evicts entries of the xpub cache when it needs room, and nothing else. A
+   evicts trees of the xpub cache when it needs room, and nothing else. A
    Redis with an `allkeys-` policy, with `noeviction`, or with no `maxmemory`
    is refused at the store's start, with the two lines to set. The pod and
    the NixOS module ship `maxmemory 2gb`, changed by a drop-in or by
@@ -235,10 +235,24 @@ names (README, "Using it from Haskell").
 - **The database holds the chain and no transaction bodies**: a confirmed
   transaction is read from the node's files.
 - **Every store answers an xpub at once**: Redis keeps the balances of an
-  xpub's addresses at the last two blocks. Each entry has an expiry of 30
-  days, renewed at each block that the xpub is asked at, and Redis evicts
-  entries when it reaches its `maxmemory`, so the cache takes the memory
-  that the pool leaves ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
+  xpub's addresses at the last two blocks, as one tree for each key. Each
+  tree has an expiry of 30 days, renewed at each block that the xpub is
+  asked at, and Redis evicts trees when it reaches its `maxmemory`, so the
+  cache takes the memory that the pool leaves
+  ([docs/xpub-indexing.md](docs/xpub-indexing.md)).
+- **Faster answers for wallets and busy addresses.** Every transaction has
+  a number (how many transactions come before it), and the history of an
+  address is one row for each run of 65,536 numbers, with the amounts and
+  the fee of each spend in it. A page of a wallet merges those rows with the
+  pool, and Redis answers a wallet in two reads, whatever its size. The tree
+  of a key counts its transactions in each such run, received and sent as
+  Blockchain.info counts them, and what they move, so an offset into the
+  transactions of an xpub, and the lists and filters of `multiaddr` and
+  `rawaddr` for one xpub, pass over whole runs and read only the addresses
+  that the run they show has touched. An offset into the unspent outputs of
+  one address steps over them in the index. The JSON of every route is the
+  same, byte for byte. The database is of version 33 and is built again by
+  the bootstrap ([docs/architecture.md](docs/architecture.md#the-number-of-a-transaction)).
 - **Long answers are streamed**, and raw blocks are read a slice at a time.
 - **An idle store wakes far less often**: its loops wait for events.
 - **Log lines carry their priority** for the journal under systemd or

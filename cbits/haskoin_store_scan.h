@@ -213,11 +213,12 @@ struct haskoin_store_scan_block {
 /*
  * The scan of the bootstrap. For each block, with its undo record:
  *
- *   - for each transaction, four records in four arrays with the same
+ *   - for each transaction, five records in five arrays with the same
  *     indices: its place (struct haskoin_store_scan_tx_place), the start
  *     of its id (struct haskoin_store_scan_tx_id), its id with where it
- *     is in the chain (struct haskoin_store_scan_tx_row), and where its
- *     coins start in the undo data (struct haskoin_store_scan_undo_offset);
+ *     is in the chain (struct haskoin_store_scan_tx_row), where its
+ *     coins start in the undo data (struct haskoin_store_scan_undo_offset),
+ *     and its fee (struct haskoin_store_scan_tx_fee);
  *   - for each input but the one of the coinbase, a spend record;
  *   - for each output whose script has an address, an address record;
  *   - the totals of the block, with its fees.
@@ -474,6 +475,12 @@ struct haskoin_store_scan_undo_offset {
     uint8_t offset[HASKOIN_STORE_SCAN_NUMBER];
 };
 
+/* The fee of a transaction: what it spends less what it pays, 0 for the
+ * coinbase. 8 bytes, least significant byte first. */
+struct haskoin_store_scan_tx_fee {
+    uint8_t fee[8];
+};
+
 /*
  * An input that spends an output: which output, and who spends it. 24
  * bytes, with no gap between the fields, and each number with its most
@@ -524,16 +531,16 @@ struct haskoin_store_scan_address {
 
 /* A count of records for each array of a scan with records. */
 struct haskoin_store_scan_counts {
-    /* the records of the transactions: in each of the four arrays */
+    /* the records of the transactions: in each of the five arrays */
     size_t txs;
     size_t spends;
     size_t addresses;
 };
 
 /*
- * The arrays that a scan with records fills. 12 fields of the size of a
+ * The arrays that a scan with records fills. 13 fields of the size of a
  * pointer, with no gap between them. tx_places, tx_ids, txs and
- * undo_offsets all have room for capacity.txs records. A pointer may be
+ * undo_offsets and tx_fees all have room for capacity.txs records. A pointer may be
  * NULL when its capacity is 0.
  */
 struct haskoin_store_scan_records {
@@ -541,6 +548,7 @@ struct haskoin_store_scan_records {
     struct haskoin_store_scan_tx_id *tx_ids;
     struct haskoin_store_scan_tx_row *txs;
     struct haskoin_store_scan_undo_offset *undo_offsets;
+    struct haskoin_store_scan_tx_fee *tx_fees;
     struct haskoin_store_scan_spend *spends;
     struct haskoin_store_scan_address *addresses;
     /* the room of each array, from the caller */

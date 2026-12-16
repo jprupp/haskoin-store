@@ -66,6 +66,7 @@
 module Haskoin.Store.Database.Merge
   ( balanceOperator,
     tokenOperator,
+    historyOperator,
   )
 where
 
@@ -79,6 +80,10 @@ foreign import ccall "&haskoin_store_balance_partial_merge" balancePartialMerge 
 foreign import ccall "&haskoin_store_token_full_merge" tokenFullMerge :: FunPtr FullMerge
 
 foreign import ccall "&haskoin_store_token_partial_merge" tokenPartialMerge :: FunPtr PartialMerge
+
+foreign import ccall "&haskoin_store_history_full_merge" historyFullMerge :: FunPtr FullMerge
+
+foreign import ccall "&haskoin_store_history_partial_merge" historyPartialMerge :: FunPtr PartialMerge
 
 -- | The merge operator of the column family of address balances. A merge
 -- record is a 'Haskoin.Store.Database.Types.BalVal' of five differences,
@@ -117,4 +122,24 @@ tokenOperator =
     { mergeName = "haskoin-store-token-1",
       fullMerge = tokenFullMerge,
       partialMerge = tokenPartialMerge
+    }
+
+-- | The merge operator of the column family of address histories
+-- (@addr-tx@). A value is a row of the history of an address, its entries
+-- newest first ('Haskoin.Store.Database.Types.encodeEntries'), so that a
+-- page of the newest reads only the front of a row, and a merge record is
+-- entries newer than all those of the row: the full merge puts the
+-- records in front of the value, the newest first, and the partial merge
+-- puts records one after another, the newest first. It reads nothing of
+-- what it joins, and so refuses nothing.
+--
+-- The import of a block writes the entries that it adds to a row as one
+-- merge record, and does not read the row. Every other change, such as a
+-- revert, reads the row and writes it whole.
+historyOperator :: MergeOperator
+historyOperator =
+  MergeFunctions
+    { mergeName = "haskoin-store-history-1",
+      fullMerge = historyFullMerge,
+      partialMerge = historyPartialMerge
     }

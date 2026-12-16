@@ -67,6 +67,8 @@ module Haskoin.Store.Database.Reader
     holderCF,
     catTxCF,
     catOutCF,
+    numberCF,
+    productionSpanBits,
 
     -- * Snapshots
     snapshotReader,
@@ -89,7 +91,7 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader)
 import Haskoin.Store.Common
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Merge (balanceOperator, tokenOperator)
+import Haskoin.Store.Database.Merge (balanceOperator, historyOperator, tokenOperator)
 import Haskoin.Store.Database.Properties (Properties (..), properties, summed)
 import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
 import Haskoin.Store.Database.Types (BlockFileVal)
@@ -129,7 +131,13 @@ data DatabaseReader = DatabaseReader
     -- | the bytes of the block cache that every column family shares;
     -- 'Nothing' when the store set none, and each column family has a
     -- cache of RocksDB's default size of its own
-    blockCacheSize :: !(Maybe Int)
+    blockCacheSize :: !(Maybe Int),
+    -- | bits of the number of a transaction that its row of the history
+    -- of an address leaves out: a row holds the entries of @2^spanBits@
+    -- numbers, its span ('Haskoin.Store.Database.Types.AddrTxKey').
+    -- 'productionSpanBits' wherever the store opens a database; the
+    -- tests set fewer, so that a few blocks cross spans
+    spanBits :: !Int
   }
 
 -- | Addresses of an xpub, external then change, in order of index. Each
@@ -269,7 +277,8 @@ withReader families check net gap dir blockCache stats m = do
               blockFiles = Nothing,
               relocate,
               familyNames = map (T.pack . fst) (families False),
-              blockCacheSize = blockCache
+              blockCacheSize = blockCache,
+              spanBits = productionSpanBits
             }
     check bdb
     m bdb
@@ -291,6 +300,11 @@ withReader families check net gap dir blockCache stats m = do
           cacheIndexAndFilterBlocks = False,
           partitionIndexAndFilters = False
         }
+
+-- | The bits of a number that a row of a history leaves out where the
+-- store runs: a row holds the entries of 65536 numbers.
+productionSpanBits :: Int
+productionSpanBits = 16
 
 -- | The bytes of the memtables of all the column families together, 256
 -- MiB: with the block cache, what the memory of RocksDB fills up to and
@@ -424,11 +438,11 @@ readDbStats r = do
 -- A scan of an address that has nothing is far slower with filters on
 -- these indices than without. Filters are on for everything else.
 --
--- = The one that merges
+-- = The ones that merge
 --
--- The column family of the balances has a merge operator
--- ("Haskoin.Store.Database.Merge"): the import
--- of a block writes merge records to it, and RocksDB works out the values.
+-- The column families of the balances and of the histories have merge
+-- operators ("Haskoin.Store.Database.Merge"): the import
+-- of a block writes merge records to them, and RocksDB works out the values.
 -- It is set here, in the one place that every way of opening the database
 -- goes through, because a database with merge records must never be
 -- opened without it.
@@ -437,7 +451,7 @@ readDbStats r = do
 -- history, the place of a transaction (ten bytes) for its spenders.
 columnFamilyConfig :: Bool -> [(String, Config)]
 columnFamilyConfig cached =
-  [ ("addr-tx", scanned (Just 22)),
+  [ ("addr-tx", (scanned (Just 22)) {mergeOperator = Just historyOperator}),
     ("addr-out", scanned (Just 22)),
     ("tx", c (Just 33)),
     ("spender", c (Just 10)),
@@ -474,11 +488,28 @@ columnFamilyConfig cached =
 -- the layout has a column family that those versions do not know of,
 -- 'mergeGuardFamily', with nothing in it. They fail to open the database,
 -- with an error that names it, and leave the database as it was.
+--
+-- = The last one
+--
+-- @number@ comes after all the others, since the families are found by
+-- their place ('numberCF'): the block of each number
+-- (see t'Haskoin.Store.Database.Types.NumberKey'). Its keys are read by a seek
+-- to the nearest one, never by a whole key or a prefix, so it has neither
+-- a prefix nor a Bloom filter.
 layeredFamilyConfig :: Bool -> [(String, Config)]
 layeredFamilyConfig cached =
   columnFamilyConfig cached
     <> [(mergeGuardFamily, def)]
     <> tokenFamilyConfig cached
+    <> [ ( "number",
+           def
+             { prefixLength = Nothing,
+               bloomFilter = False,
+               cacheIndexAndFilterBlocks = cached,
+               partitionIndexAndFilters = cached
+             }
+         )
+       ]
 
 -- | The column families of the tokens of Bitcoin Cash (@docs\/cashtokens.md@): token balances by address and by
 -- category, with a merge operator of the format of the balances, since their
@@ -572,6 +603,12 @@ catTxCF db = columnFamilies db !! 11
 -- t'Haskoin.Store.Database.Types.CatOutKey'.
 catOutCF :: DB -> ColumnFamily
 catOutCF db = columnFamilies db !! 12
+
+-- | Column family of the block of each number, keyed by
+-- t'Haskoin.Store.Database.Types.NumberKey': the last of
+-- 'layeredFamilyConfig'.
+numberCF :: DB -> ColumnFamily
+numberCF db = columnFamilies db !! 13
 
 -- | A reader of a snapshot of the database of another reader: the same
 -- in everything, but that it reads the snapshot.

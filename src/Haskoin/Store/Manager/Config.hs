@@ -42,7 +42,7 @@ data StoreConfig = StoreConfig
     -- | gap for extended public keys
     gap :: !Word32,
     -- | whether the store uses the fleet's cache of extended public keys
-    -- ("Haskoin.Store.XPub.Layer"). Valkey bounds the cache by its
+    -- ("Haskoin.Store.XPub.Tree"). Valkey bounds the cache by its
     -- @maxmemory@; this store, off, makes every key for each request that
     -- asks about it
     xpubCache :: !Bool,

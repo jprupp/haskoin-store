@@ -224,9 +224,10 @@ copyRecords records = do
   txIds <- copy records.txIds
   txs <- copy records.txs
   undoOffsets <- copy records.undoOffsets
+  txFees <- copy records.txFees
   spends <- copy records.spends
   addresses <- copy records.addresses
-  pure BlockRecords {totals = records.totals, txPlaces, txIds, txs, undoOffsets, spends, addresses}
+  pure BlockRecords {totals = records.totals, txPlaces, txIds, txs, undoOffsets, txFees, spends, addresses}
   where
     copy :: (Storable a) => VS.Vector a -> IO (VS.Vector a)
     copy array = VS.thaw array >>= VS.unsafeFreeze
@@ -299,6 +300,7 @@ data Batch = Batch
     txIds :: !(VS.Vector IdPrefix),
     txs :: !(VS.Vector TxRow),
     undoOffsets :: !(VS.Vector UndoOffset),
+    txFees :: !(VS.Vector TxFee),
     spends :: !(VS.Vector SpendRecord),
     addresses :: !(VS.Vector AddressRecord)
   }
@@ -324,6 +326,7 @@ batchBlocks batch = snd (mapAccumL block (Capacity 0 0 0) batch.blocks)
                 txIds = VS.slice before.txs totals.txCount batch.txIds,
                 txs = VS.slice before.txs totals.txCount batch.txs,
                 undoOffsets = VS.slice before.txs totals.txCount batch.undoOffsets,
+                txFees = VS.slice before.txs totals.txCount batch.txFees,
                 spends = VS.slice before.spends totals.spendCount batch.spends,
                 addresses = VS.slice before.addresses totals.addressCount batch.addresses
               }
@@ -332,7 +335,7 @@ batchBlocks batch = snd (mapAccumL block (Capacity 0 0 0) batch.blocks)
 -- | A count of records for each array of a scan: the room of the arrays,
 -- or the records that they hold. @struct haskoin_store_scan_counts@.
 data Capacity = Capacity
-  { -- | the records of the transactions, in each of the four arrays of
+  { -- | the records of the transactions, in each of the five arrays of
     -- the transactions
     txs :: !Int,
     spends :: !Int,
@@ -356,15 +359,16 @@ roomFor blockSize = unsafePerformIO $
     [txs, spends, addresses] <- map fromIntegral <$> peekArray 3 room
     pure Capacity {txs, spends, addresses}
 
--- | The memory, in bytes, of arrays with this capacity: 60 bytes for a
--- transaction (8 of place, 8 of the start of its id, 40 of row and 4 of
--- offset), 24 for a spend record and 68 for an address record.
+-- | The memory, in bytes, of arrays with this capacity: 68 bytes for a
+-- transaction (8 of place, 8 of the start of its id, 40 of row, 4 of
+-- offset and 8 of fee), 24 for a spend record and 68 for an address record.
 capacityBytes :: Capacity -> Int
 capacityBytes capacity =
   ( sizeOf (undefined :: TxPlace)
       + sizeOf (undefined :: IdPrefix)
       + sizeOf (undefined :: TxRow)
       + sizeOf (undefined :: UndoOffset)
+      + sizeOf (undefined :: TxFee)
   )
     * capacity.txs
     + sizeOf (undefined :: SpendRecord) * capacity.spends
@@ -376,6 +380,7 @@ data Buffers = Buffers
     txIds :: !(Ptr IdPrefix),
     txs :: !(Ptr TxRow),
     undoOffsets :: !(Ptr UndoOffset),
+    txFees :: !(Ptr TxFee),
     spends :: !(Ptr SpendRecord),
     addresses :: !(Ptr AddressRecord),
     capacity :: !Capacity
@@ -388,9 +393,10 @@ withBuffers capacity action =
     array capacity.txs $ \txIds ->
       array capacity.txs $ \txs ->
         array capacity.txs $ \undoOffsets ->
-          array capacity.spends $ \spends ->
-            array capacity.addresses $ \addresses ->
-              action Buffers {txPlaces, txIds, txs, undoOffsets, spends, addresses, capacity}
+          array capacity.txs $ \txFees ->
+            array capacity.spends $ \spends ->
+              array capacity.addresses $ \addresses ->
+                action Buffers {txPlaces, txIds, txs, undoOffsets, txFees, spends, addresses, capacity}
   where
     array :: (Storable a) => Int -> (Ptr a -> IO b) -> IO b
     array size = bracket (mallocArray size) free
@@ -399,12 +405,12 @@ withBuffers capacity action =
 -- the call did, and the records that it wrote to each array.
 --
 -- The kernel takes the arrays as @struct haskoin_store_scan_records@,
--- 12 numbers of the size of a pointer: the six arrays, their three
+-- 13 numbers of the size of a pointer: the seven arrays, their three
 -- capacities, and the three counts, which the call writes. The C compiler
 -- checks that layout.
 callKernel :: Buffers -> (Ptr KernelRecords -> IO CSize) -> IO (Int, Capacity)
 callKernel buffers call =
-  allocaArray 12 $ \fields -> do
+  allocaArray 13 $ \fields -> do
     pokeArray fields $
       map
         ptrToWordPtr
@@ -412,13 +418,14 @@ callKernel buffers call =
           castPtr buffers.txIds,
           castPtr buffers.txs,
           castPtr buffers.undoOffsets,
+          castPtr buffers.txFees,
           castPtr buffers.spends,
           castPtr buffers.addresses
         ]
         <> map fromIntegral [buffers.capacity.txs, buffers.capacity.spends, buffers.capacity.addresses]
         <> [0, 0, 0 :: WordPtr]
     done <- call (castPtr fields)
-    [txs, spends, addresses] <- map fromIntegral <$> peekArray 3 (fields `advancePtr` 9)
+    [txs, spends, addresses] <- map fromIntegral <$> peekArray 3 (fields `advancePtr` 10)
     pure (fromIntegral done, Capacity {txs, spends, addresses})
 
 -- | @struct haskoin_store_scan_records@, which only 'callKernel' fills.
@@ -432,11 +439,12 @@ batchOf buffers counts results = do
   txIds <- filled buffers.txIds counts.txs
   txs <- filled buffers.txs counts.txs
   undoOffsets <- filled buffers.undoOffsets counts.txs
+  txFees <- filled buffers.txFees counts.txs
   spends <- filled buffers.spends counts.spends
   addresses <- filled buffers.addresses counts.addresses
   -- Evaluated here: a result that waits would keep the hash of its block
   blocks <- mapM (evaluate . blockResult) results
-  pure Batch {blocks, txPlaces, txIds, txs, undoOffsets, spends, addresses}
+  pure Batch {blocks, txPlaces, txIds, txs, undoOffsets, txFees, spends, addresses}
   where
     -- No finalizer: the scan frees the arrays
     filled :: Ptr a -> Int -> IO (VS.Vector a)

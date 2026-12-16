@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1470" viewBox="0 0 1240 1470" role="img" aria-label="The keys and values of each column family of the RocksDB database">
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1570" viewBox="0 0 1240 1570" role="img" aria-label="The keys and values of each column family of the RocksDB database">
 <title>The keys and values of each column family of the RocksDB database</title>
-<rect width="1240" height="1470" fill="#ffffff"/>
+<rect width="1240" height="1570" fill="#ffffff"/>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#424242"/></marker></defs>
-<text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">The RocksDB database: each column family, its keys and its values (database version 32)</text>
+<text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">The RocksDB database: each column family, its keys and its values (database version 33)</text>
 <text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">Haskoin.Store.Database.Types and Database.Reader. Each box is a field; a dashed box has no fixed size.</text>
 <text x="20" y="68" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">The bracket under a key is the prefix of its family: what its Bloom filter and its seeks look at.</text>
 <rect x="20" y="83" width="16" height="14" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
@@ -36,15 +36,16 @@
 <rect x="194" y="152" width="103" height="30" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2" stroke-dasharray="5,3"/>
 <text x="245.5" y="165.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">address hash</text>
 <text x="245.5" y="179.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">20 or 32 bytes</text>
-<rect x="297" y="152" width="99" height="30" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
-<text x="346.5" y="165.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
-<text x="346.5" y="179.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">9 bytes</text>
+<rect x="297" y="152" width="99" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="346.5" y="165.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">~span</text>
+<text x="346.5" y="179.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">3 bytes</text>
 <path d="M110,184 L110,190 L297,190 L297,184" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
 <text x="203.5" y="205" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 22 bytes</text>
 <line x1="400" y1="167.0" x2="634" y2="167.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
-<rect x="640" y="152" width="92" height="30" rx="3" fill="#ffffff" stroke="#9e9e9e" stroke-width="1.2" stroke-dasharray="5,3"/>
-<text x="686.0" y="171.0" text-anchor="middle" fill="#9e9e9e" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">no value</text>
-<text x="640" y="196" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">newest first; a page is cut, then its ids are read in the rows of their blocks</text>
+<rect x="640" y="152" width="150" height="30" rx="3" fill="#dde3ea" stroke="#455a64" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="715.0" y="165.0" text-anchor="middle" fill="#455a64" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">entries</text>
+<text x="715.0" y="179.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">low bits, lengths, amounts</text>
+<text x="640" y="196" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">a row for each span of 65,536 numbers, newest first; merge records append entries</text>
 <text x="20" y="220" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">addr-out</text>
 <text x="110" y="220" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">the unspent outputs of an address</text>
 <rect x="110" y="228" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
@@ -348,4 +349,19 @@
 <text x="862.0" y="1371.0" text-anchor="middle" fill="#a32a2c" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">script</text>
 <text x="20" y="1424" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">layout-27: an empty family. A version of the store that does not know the merge operator of the balances does not know this family either,</text>
 <text x="20" y="1440" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">and so refuses to open the database, instead of losing the merge records (mergeGuardFamily of Database.Reader).</text>
+<text x="20" y="1486" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">number</text>
+<text x="110" y="1486" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">the block that holds a transaction number; the last family, with no prefix and no Bloom filter</text>
+<rect x="110" y="1494" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="1513.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x1f</text>
+<rect x="152" y="1494" width="130" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="217.0" y="1507.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">~first</text>
+<text x="217.0" y="1521.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">5 bytes</text>
+<line x1="286" y1="1509.0" x2="634" y2="1509.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="1494" width="76" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="678.0" y="1507.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">height</text>
+<text x="678.0" y="1521.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4 bytes</text>
+<rect x="716" y="1494" width="111" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="771.5" y="1507.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">block hash</text>
+<text x="771.5" y="1521.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<text x="640" y="1540" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">first: number of the block's first transaction, every bit turned; a seek lands on the block of a number</text>
 </svg>

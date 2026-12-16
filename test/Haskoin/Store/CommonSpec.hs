@@ -5,7 +5,7 @@
 -- descending sequences, and of the scan of the balances of an xpub.
 module Haskoin.Store.CommonSpec (spec) where
 
-import Conduit (runConduit, runConduitPure, sinkList, takeC, yieldMany, (.|))
+import Conduit (runConduitPure, sinkList, takeC, yieldMany, (.|))
 import Data.ByteString.Char8 qualified as C8
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
@@ -20,12 +20,9 @@ import Haskoin.Store.Common
     Limits (..),
     applyLimitsC,
     deOffset,
-    joinDescBounded,
-    joinDescStreams,
     mergeDescBounded,
     mergeDescGroups,
     scanXPubBals,
-    streamThings,
     txRefKey,
     unspentKey,
   )
@@ -43,17 +40,6 @@ import Test.QuickCheck
 
 spec :: Spec
 spec = do
-  describe "streamThings" $ do
-    it "streams every item in order when paging by offset" $
-      property $ \(NonNegative n) (Positive page) ->
-        let xs = [1 .. n :: Int]
-            (ys, _) = paged (fromIntegral (page `mod` 50 + 1 :: Int)) xs Nothing
-         in ys === xs
-    it "reads a number of rows in proportion to the rows taken" $
-      property $ \(NonNegative n) ->
-        let xs = [1 .. 100000 :: Int]
-            (ys, rowsRead) = paged 16 xs (Just n)
-         in ys === take n xs .&&. counterexample (show rowsRead) (rowsRead <= 4 * n + 2048)
   describe "mergeDescGroups" $ do
     it "pages like sorting the first offset plus limit items of every stream" $
       property $ \(Streams ss) ->
@@ -95,20 +81,6 @@ spec = do
             ]
        in runConduitPure (mergeDescBounded fst id (Just (2 :: Word32)) streams .| takeC 2 .| sinkList)
             `shouldBe` [(9, 1 :: Int), (8 :: Int, 2)]
-  describe "joinDescBounded" $ do
-    it "gives what the merge without bounds gives, whatever true bounds some streams have" $
-      property $ \(Descending ss) ->
-        forAll (bounds ss) $ \bs ->
-          runConduitPure (joinDescBounded id (zip bs (map yieldMany ss)) .| sinkList)
-            === runConduitPure (joinDescStreams id (map yieldMany ss) .| sinkList)
-    it "does not open a stream whose bound is below the end of the page" $
-      let streams =
-            [ (Just 9, yieldMany [9, 8, 7]),
-              (Just 6, error "a stream below the page was opened"),
-              (Nothing, yieldMany [8, 5])
-            ]
-       in runConduitPure (joinDescBounded id streams .| takeC 3 .| sinkList) `shouldBe` [9, 8, 7 :: Int]
-
   describe "scanXPubBals" $ do
     it "keeps exactly the gap after the last used address of each chain, and the initial block" $
       property $ \(Wallet igap gap ext chg) ->
@@ -161,11 +133,11 @@ spec = do
                 Unspent {block = BlockRef 7 1, outpoint = OutPoint h i, value = 1, script = "", address = Nothing}
               us = map unspent (nub is)
            in map (.outpoint) (sortOn (Down . unspentKey) us) === map (.outpoint) (sortOn (encode . (.outpoint)) us)
-  describe "joinDescStreams with txRefKey" $ do
-    it "merges without duplicates mempool transactions of the same second" $
+  describe "mergeDescGroups with txRefKey" $ do
+    it "merges in order mempool transactions of the same second" $
       property $ \(TxStreams all' ss) ->
-        let merged' = runConduitPure $ joinDescStreams txRefKey (map yieldMany ss) .| sinkList
-            want = sortOn (Down . txRefKey) (nub (concat ss))
+        let merged' = runConduitPure $ mergeDescGroups txRefKey txRefKey Nothing (map yieldMany ss) .| sinkList
+            want = sortOn (Down . txRefKey) (concat ss)
          in counterexample (show (length all')) (merged' === want)
 
 -- | Streams of numbers that never increase, with repeats within a stream
@@ -315,18 +287,3 @@ instance Arbitrary Streams where
     -- number the items so that they are unique across streams
     return . Streams $
       zipWith (\i -> map (\(k, x) -> (k, x * 10 + i))) [0 ..] ss
-
--- | Stream a list through 'streamThings' paging by offset, taking at most
--- the given number of items. Also gives the rows that the store read,
--- counting those it skipped to reach the offset of each page.
-paged :: Word32 -> [Int] -> Maybe Int -> ([Int], Int)
-paged page xs n =
-  flip runExplicit 0 . runConduit $
-    streamThings getit Nothing (Limits page 0 Nothing)
-      .| maybe sinkList (\k -> takeC k .| sinkList) n
-  where
-    getit :: Limits -> Explicit Int [Int]
-    getit l = do
-      let ys = applyLimits l xs
-      modifyExplicit (+ (fromIntegral l.offset + length ys))
-      return ys

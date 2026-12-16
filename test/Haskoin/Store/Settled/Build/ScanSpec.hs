@@ -14,10 +14,12 @@
 module Haskoin.Store.Settled.Build.ScanSpec (spec) where
 
 import Control.Monad (forM, forM_)
+import Data.Bits (shiftR)
 import Data.ByteString qualified as BS
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
+import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
@@ -83,6 +85,17 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
         BS.readFile (txIdsFile folders)
           `shouldReturn` BS.concat
             [BS.take 8 (BS.reverse (hex tx.txid)) | node <- reference.nodes, tx <- node.transactions]
+  it
+    "writes to fees.dat, at 8 times its number, the fee of each transaction of chain.json, 0 for a coinbase"
+    $ \reference ->
+      scanned plain blocksFolder $ \folders _ ->
+        BS.readFile (feesFile folders)
+          `shouldReturn` BS.concat
+            [ BS.pack [fromIntegral (fee `shiftR` (8 * k)) | k <- [0 .. 7]]
+            | node <- reference.nodes,
+              tx <- node.transactions,
+              let fee = fromMaybe 0 tx.fee
+            ]
   it
     "writes to totals.dat, at 52 times its height, what chain.json gives each block: its transactions, its weight, \
     \its fees, the amount of its outputs, its inputs and its outputs"
@@ -331,6 +344,7 @@ doubtSpec = describe "a block of a doubt" $ do
         map fst written
           `shouldBe` sort
             ( ["build/scan/facts/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
+                <> ["build/scan/fees.dat"]
                 <> ["build/scan/fundings/0000" <> show n <> ".dat" | n <- [0 .. 4 :: Int]]
                 <> [ "build/scan/settled.dat",
                      "build/scan/spends/00000.dat",

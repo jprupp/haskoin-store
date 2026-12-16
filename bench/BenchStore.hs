@@ -14,6 +14,7 @@
 -- web server and the same readers as in a store that follows a node.
 module BenchStore
   ( benchStore,
+    benchStoreWith,
     storeConfig,
     webConfig,
     quiet,
@@ -77,8 +78,22 @@ noNode cfg folder =
 -- of its events, as one that the follower imports.
 benchStore :: FilePath -> StoreConfig -> (Store -> (Block -> IO ()) -> IO a) -> IO a
 benchStore folder cfg action = do
-  redis <- mapM connectRedis cfg.redis
   writer <- newChainWriter cfg.net folder maxBlockFileSize
+  benchStoreWith folder cfg (writeChainBlock writer) action
+
+-- | 'benchStore' with the writing of each block left to the caller: a
+-- function that writes the block of a height where the store's reader will
+-- find it, in the folder given or linked into it, and gives its places.
+-- A benchmark whose folder holds a chain written before, which a fresh
+-- writer would write over, uses it.
+benchStoreWith ::
+  FilePath ->
+  StoreConfig ->
+  (BlockHeight -> Block -> IO BlockFileVal) ->
+  (Store -> (Block -> IO ()) -> IO a) ->
+  IO a
+benchStoreWith folder cfg write action = do
+  redis <- mapM connectRedis cfg.redis
   connectDB cfg SharedFolder {blocks = folder, index = folder </> "index"} $ \db ->
     withStalls cfg db $ \writes ->
       withPublisher $ \pub -> do
@@ -97,7 +112,7 @@ benchStore folder cfg action = do
                   >>= maybe (fail "The database lacks its best block") return
               let node = Store.BlockNode b.header (best.height + 1) (best.work + Store.headerWork b.header)
                   h = headerHash b.header
-              places <- writeChainBlock writer node.height b
+              places <- write node.height b
               _ <- runWriterReport cfg.net db cfg.logger (\w -> importBlockAt w b node places)
               atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
               forM_ member (`noteBest` h)

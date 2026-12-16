@@ -100,7 +100,8 @@ in the folder `bootstrap` of the network, which is deleted at the end.
    they spend; the row of each transaction, by its id; for each block
    file, the outputs that pay an address (the fundings) and the facts of
    each block (its size, weight, fees, the ids and places of its
-   transactions).
+   transactions), and the fee of each transaction by its number, 8 bytes
+   each, which the history rows of the addresses carry.
 4. **The join** (`Haskoin.Store.Settled.Build.Spenders`): each spend is
    placed at its output, which gives the spender of every output in one
    flat file, 8 bytes an output, and one bit for each output that nothing
@@ -112,7 +113,10 @@ in the folder `bootstrap` of the network, which is deleted at the end.
 6. **The addresses**: the fundings of each block file are spread, each
    with its spender read from the flat file, to the buckets of their
    addresses; each bucket is sorted and written as table files of
-   `addr-tx` (the history of each address) and `balance`.
+   `addr-tx` and `balance`. The step knows how many transactions the chain has before each block, so it turns
+   the place of each funding and of each spend into a transaction number. For each address it sums what each
+   number paid and spent, and writes one row for each span of 65,536 numbers, the newest span first, with the
+   entries and their amounts ([architecture.md](architecture.md#the-number-of-a-transaction)).
 7. **The spenders**: the flat file of the join, by range of heights, as
    table files of `spender`.
 8. **The coins** (`Haskoin.Store.Bootstrap.Coins`): the block files are
@@ -130,9 +134,9 @@ in the folder `bootstrap` of the network, which is deleted at the end.
    database.
 10. **The tables of the coins**: `unspent`, and `addr-out` (the unspent
     outputs of each address), from buckets of the coins sorted in memory.
-11. **The blocks**: the rows of each block (its data, its places in the
-    node's files, the places of its transactions) and of each height
-    (`Haskoin.Store.Bootstrap.Blocks`).
+11. **The blocks**: the rows of each block (its data with the number of its first transaction, its places in
+    the node's files, the places of its transactions), of each height, and the table of numbers (`number`: the
+    block that holds each first number) (`Haskoin.Store.Bootstrap.Blocks`).
 12. **The load**: every table file into its family, then the indexes of
     the tokens of Bitcoin Cash (`Haskoin.Store.Bootstrap.Tokens`, from the
     blocks where tokens may exist, a few million rows written through
@@ -146,7 +150,7 @@ level. A table file is written with the options of its family (`familyTable` of
 `Haskoin.Store.Bootstrap.Table`): its prefix, Bloom filter, partitioned index, and RocksDB's default
 compression, which the database uses too.
 
-**Why the large tables are written in C.** A Bitcoin bootstrap writes some 13 billion rows, most of them of
+**Why the large tables are written in C.** A Bitcoin bootstrap writes billions of rows, most of them of
 `addr-tx` and `spender`. Written one by one from Haskell, each would cost a foreign call and two pinned
 strings. The C writer makes each row where its record is, and Haskell works once for each file. The coins and
 the blocks, a few hundred million rows, are written row by row from Haskell, with their bytes made at their
@@ -171,7 +175,8 @@ The check compares a count and an amount, not a hash of every coin: a hash would
 files, so a coin lost, doubled or mangled shows in one of the two numbers.
 
 `Haskoin.Store.Bootstrap.EqualSpec` builds a database both ways from made-up chains of both networks and
-compares every key and value. `haskoin-store-bench bootstrap 2000 500 4 4096` (`bench/Bootstrap.hs`) times
+compares every key and value, which proves the C writer of the histories against the merge operator of the
+import. `haskoin-store-bench bootstrap 2000 500 4 4096` (`bench/Bootstrap.hs`) times
 each step on a made-up chain. The database comes out near 37 bytes a row.
 
 ## What it needs
@@ -185,8 +190,9 @@ step deletes the files it has read, and writes table files about as large
 as their buckets or smaller. The database of Bitcoin, at the 37 bytes a
 row measured here, is some 500 to 700 GB; with the files that stay to the
 last step (the facts, the spenders and the places of the transactions,
-some 90 GB), **the peak is some 0.6 to 0.8 TB on Bitcoin**, beside the
-node's own files.
+some 90 GB, and the fee of each transaction, which the history of each
+address keeps with a spend: 8 bytes for each, some 10 GB), **the peak is
+some 0.6 to 0.8 TB on Bitcoin**, beside the node's own files.
 
 **Memory.** The bootstrap plans every step within a budget: half the
 memory that the system has available when it starts, or half of what the

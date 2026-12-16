@@ -48,6 +48,11 @@ data BlockHead = BlockHead
     weight :: !Word32,
     -- | how many transactions the block has
     count :: !Int,
+    -- | the number of its first transaction: how many transactions the
+    -- blocks before it in its chain have, 0 for the genesis block. The
+    -- histories of the addresses name transactions by number
+    -- ("Haskoin.Store.Database.Types", t'Haskoin.Store.Database.Types.AddrTxKey')
+    first :: !Word64,
     -- | sum of the outputs of its transactions
     outputs :: !Word64,
     -- | sum of the fees of its transactions
@@ -58,7 +63,8 @@ data BlockHead = BlockHead
   deriving stock (Show, Eq, Generic)
 
 -- | The encoding of a t'BlockData' in haskoin-core, with a count of 64
--- bits in place of the list of ids.
+-- bits in place of the list of ids, and the number of the first
+-- transaction (64 bits) after it.
 instance Serialize BlockHead where
   put b = do
     putWord32be b.height
@@ -68,6 +74,7 @@ instance Serialize BlockHead where
     putWord32be b.size
     putWord32be b.weight
     putWord64be (fromIntegral b.count)
+    putWord64be b.first
     putWord64be b.outputs
     putWord64be b.fee
     putWord64be b.subsidy
@@ -83,14 +90,16 @@ instance Serialize BlockHead where
       if n <= fromIntegral (maxBound :: Int)
         then return (fromIntegral n)
         else fail "BlockHead: count too large"
+    first <- getWord64be
     outputs <- getWord64be
     fee <- getWord64be
     subsidy <- getWord64be
     return BlockHead {..}
 
--- | What the database keeps of a block under its key.
-headOf :: BlockData -> BlockHead
-headOf BlockData {..} = BlockHead {count = length txs, ..}
+-- | What the database keeps of a block under its key, given the number of
+-- its first transaction.
+headOf :: Word64 -> BlockData -> BlockHead
+headOf first BlockData {..} = BlockHead {count = length txs, ..}
 
 -- | A block whole, from its head and the ids of its transactions, in the
 -- order of the block.

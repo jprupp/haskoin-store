@@ -140,14 +140,42 @@ txTable options path records count =
 
 -- | Writes the rows of @addr-tx@ and @balance@ from this many address
 -- records of the spread ('spreadFundings'), sorted by their first 52
--- bytes (@haskoin_store_table_addresses@). Gives the count of the rows of
--- each. Throws a t'TableError'.
-addressTables :: (FilePath, TableOptions) -> (FilePath, TableOptions) -> Ptr Word8 -> Int -> IO (Int, Int)
-addressTables (txPath, txOptions) (balancePath, balanceOptions) records count =
-  withCString txPath $ \ctx -> withCString balancePath $ \cbal ->
-    with txOptions $ \otx -> with balanceOptions $ \obal ->
+-- bytes (@haskoin_store_table_addresses@): a row of the history of an
+-- address for each span of the bits given
+-- ('Haskoin.Store.Database.Types.AddrTxKey'), with its entries, whose
+-- numbers come from the number of the first transaction of each height,
+-- then the count of the chain, and whose spends keep the fee of their
+-- transaction, which the file of the fees of the scan gives (8 bytes for
+-- each transaction of the chain, by number). Gives the count of the rows
+-- of each. Throws a t'TableError'.
+addressTables ::
+  (FilePath, TableOptions) ->
+  (FilePath, TableOptions) ->
+  FilePath ->
+  VS.Vector Word64 ->
+  Int ->
+  Ptr Word8 ->
+  Int ->
+  IO (Int, Int)
+addressTables (txPath, txOptions) (balancePath, balanceOptions) feesPath chainFirsts bits records count = do
+  when (VS.null chainFirsts) $ throwIO (TableError txPath "no count of the transactions of the chain")
+  withCString txPath $ \ctx -> withCString balancePath $ \cbal -> withCString feesPath $ \cfees ->
+    with txOptions $ \otx -> with balanceOptions $ \obal -> VS.unsafeWith chainFirsts $ \firsts ->
       alloca $ \rows -> alloca $ \balances -> do
-        checked txPath (c_addresses ctx otx cbal obal records (fromIntegral count) rows balances)
+        checked txPath $
+          c_addresses
+            ctx
+            otx
+            cbal
+            obal
+            records
+            (fromIntegral count)
+            cfees
+            firsts
+            (fromIntegral (VS.length chainFirsts - 1))
+            (fromIntegral bits)
+            rows
+            balances
         (,) <$> (fromIntegral <$> peek rows) <*> (fromIntegral <$> peek balances)
 
 -- | Where the spread finds what it needs of the chain and of the join.
@@ -295,6 +323,10 @@ foreign import ccall safe "haskoin_store_table.h haskoin_store_table_addresses"
     Ptr TableOptions ->
     Ptr Word8 ->
     CSize ->
+    CString ->
+    Ptr Word64 ->
+    CSize ->
+    Word32 ->
     Ptr CSize ->
     Ptr CSize ->
     Ptr CString ->

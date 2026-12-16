@@ -35,6 +35,7 @@ module Haskoin.Store.Fleet.CacheSpec
   )
 where
 
+import Conduit (runConduit, sinkList, (.|))
 import Control.Concurrent.Async (async, link, poll, wait, withAsync)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Concurrent.STM qualified as STM
@@ -52,8 +53,9 @@ import Data.Default (def)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
-import Data.List (sortOn)
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe)
+import Data.List (nub, sortOn)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Serialize (decode, encode)
 import Data.Text qualified as T
 import Data.Time (utctDay)
@@ -61,7 +63,8 @@ import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
 import Data.Word (Word32, Word64, Word8)
 import Database.Redis qualified as Redis
 import Haskoin
-  ( Block (..),
+  ( Address,
+    Block (..),
     BlockHash,
     BlockHeader (..),
     NFToken (..),
@@ -94,7 +97,7 @@ import Haskoin.Store.Api.Binfo qualified as Api
 import Haskoin.Store.Api.Blocks qualified as Api
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
-import Haskoin.Store.Common (Limits (..), Start (..), StoreRead (..), sortTxs, xPubTxCount)
+import Haskoin.Store.Common (Limits (..), Start (..), StoreRead (..), sortTxs, xPubSummary, xPubTxCount)
 import Haskoin.Store.Data
   ( Balance (..),
     BinfoAddr (..),
@@ -108,11 +111,22 @@ import Haskoin.Store.Data
     Unspent (..),
     XPubBal (..),
     XPubSpec (..),
+    XPubSummary (..),
     XPubUnspent (..),
     confirmed,
   )
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (PoolReads (..), pooledRead)
+import Haskoin.Store.Database.Query.Pooled
+  ( From (..),
+    Group (..),
+    GroupAt (..),
+    JoinStart (..),
+    PoolReads (..),
+    groupRefs,
+    pooledRead,
+    withCoinJoin,
+    withJoin,
+  )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
@@ -140,9 +154,8 @@ import Haskoin.Store.WebCommon
     TimeParam (TimeParam),
   )
 import Haskoin.Store.Wire (Ask (..), Probe (..), Samples (..), fetchAsk, mutations, probe, probesOf)
-import Haskoin.Store.XPub.Heads (decodeHeads, headSize, headsFit, readHeads)
-import Haskoin.Store.XPub.Layer (Written (..), decodeLayer, headsFetch, layerFetch, layerId)
 import Haskoin.Store.XPub.Steps (Base (..), baseOf)
+import Haskoin.Store.XPub.Tree (Ranges (..), Root (..), Want (..), Written (..), decodeRoot, layerId, treeKey)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
@@ -166,7 +179,6 @@ spec = do
       (`withBed` poolChangeTest)
     it "answers a key from the new tip after a move of the tip, and one request from its own" (`withBed` tipMoveTest)
     it "makes the layer of a block from that of a block before it, the same as a scan makes it" (`withBed` advanceTest)
-    it "keeps the heads of the addresses of a key beside its layers, made by page requests only" (`withBed` headsTest)
     it "answers a key and writes no entry of the cache, with the cache off" (`withBed` cacheOffTest)
   cache "at a move of the tip, and in the pool" $ do
     it
@@ -206,6 +218,26 @@ spec = do
       (`withBed` oneStateTest)
     it "reads every body of the list of the pool that it read, whatever leaves the pool meanwhile" $
       (`withBed` bodiesTest)
+  -- The join of a wallet: the histories of the addresses of its keys and of
+  -- its loose addresses, and the postings of the pool, merged in one stream
+  -- ('withJoin', 'withCoinJoin'), from two reads of Redis ('walletRead').
+  describe "the join of a wallet" $ sequential $ aroundAll withRedis $ do
+    it "gives the transactions, coins and totals that the scan of the chain and the pool gives" $
+      (`withBed` joinTest)
+    it "starts at any of its transactions, whatever the number of pages read at first" $
+      (`withBed` joinStartTest)
+    it "passes over as many transactions as an offset says, for a wallet and for one address" $
+      (`withBed` joinSkipTest)
+    it "answers the native queries of addresses and keys as the scan does" $
+      (`withBed` joinQueryTest)
+    it
+      "passes over the ranges of a key as the scan passes over its transactions, before and after a block, \
+      \joining its whole history once"
+      $ (`withNarrowBed` joinRangesTest)
+    it "makes as many calls to Redis for one key and one address as for three keys and 200" $
+      (`withBed` joinCallsTest)
+    it "gives the same answer when the trees of the keys leave Redis in the middle of a request" $
+      (`withBed` joinGoneTest)
 
 -------------------------------------------------------------------------------
 -- The tests
@@ -372,7 +404,7 @@ cacheOffTest :: Bed -> IO ()
 cacheOffTest bed = do
   let x = xpub 43
       off = bed.a {config = (bed.a.config) {xpubCache = False} :: MemberConfig} :: Member
-      entries = filter ((bed.prefix <> "xl:") `B.isPrefixOf`) <$> keysOf bed
+      entries = filter ((bed.prefix <> "xt") `B.isPrefixOf`) <$> keysOf bed
   payKey bed x [0, 2] True
   sameAsChain bed off x
   sameAsChain bed off x
@@ -380,51 +412,6 @@ cacheOffTest bed = do
   -- the same request of a member that uses the cache leaves an entry
   sameAsChain bed bed.a x
   entries >>= (`shouldSatisfy` ((== 1) . length))
-
--- | The heads of the addresses of a key ("Haskoin.Store.XPub.Heads") are in
--- the cache beside its layer, and only a request for a page puts them
--- there: a request for balances alone leaves the layer and no heads. They
--- are written once for a block, fit the layer, are what the index gives
--- (for the newest block, whether made by a read or from the heads of the
--- block before), and go with the layer of their block when the cache keeps
--- no more of them.
-headsTest :: Bed -> IO ()
-headsTest bed = do
-  let x = xpub 81
-  payKey bed x [0, 2] True
-  payKey bed x [1] True
-  first <- fleetTipOf bed
-  _ <- answeringWith bed.a first $ \pin r pool _ -> fleetQuery bed.a pin r pool >>= \q -> q.xPubBals x
-  cachedAt bed x first >>= (`shouldSatisfy` isJust)
-  headsAt bed x first `shouldReturn` Nothing
-  sameAsChain bed bed.a x
-  made <- headsAt bed x first
-  made `shouldSatisfy` isJust
-  sameAsChain bed bed.b x
-  headsAt bed x first `shouldReturn` made
-  fits x first
-  -- a block, and a request for pages: the layer and heads of the new block,
-  -- the heads made from the old ones
-  let next = payKey bed x [3] True >> sameAsChain bed bed.a x >> fleetTipOf bed
-  second <- next
-  third <- next
-  forM_ [second, third] $ \t -> headsAt bed x t >>= (`shouldSatisfy` isJust) >> fits x t
-  -- of the heads of the first block, none: its layer went, and they with it
-  cachedAt bed x first `shouldReturn` Nothing
-  headsAt bed x first `shouldReturn` Nothing
-  indexed <- do
-    layer <- cachedAt bed x third >>= maybe (fail "No layer") (either fail return . decodeLayer)
-    readHeads (Q.getTxHeads bed.db headSize) layer
-  (headsAt bed x third >>= maybe (fail "No heads") (either fail return . decodeHeads)) `shouldReturn` indexed
-  where
-    fits x t = do
-      layer <- cachedAt bed x t >>= maybe (fail "No layer") (either fail return . decodeLayer)
-      heads <- headsAt bed x t >>= maybe (fail "No heads") (either fail return . decodeHeads)
-      headsFit layer heads `shouldBe` True
-
--- | The heads of a key that the cache has for a block, as bytes.
-headsAt :: Bed -> XPubSpec -> ByteString -> IO (Maybe ByteString)
-headsAt bed x = headsFetch bed.conn bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap x)
 
 -- | A transaction that a replacement pushed out of the pool, and that the
 -- node offers again, takes its place back: a member does not refuse it as
@@ -708,10 +695,20 @@ withBed = withBedOn btcRegTest
 
 -- | 'withBed' on a network.
 withBedOn :: Network -> (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
-withBedOn net (conn, fresh) go = do
+withBedOn net = withBedOf net id
+
+-- | 'withBed' whose database rows hold 8 numbers each, so that the ranges
+-- of a key are 8 numbers wide ("Haskoin.Store.XPub.Tree").
+withNarrowBed :: (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
+withNarrowBed = withBedOf btcRegTest (\db -> db {spanBits = 3})
+
+-- | 'withBed' on a network, with a change to its database.
+withBedOf :: Network -> (DatabaseReader -> DatabaseReader) -> (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
+withBedOf net change (conn, fresh) go = do
   keys <- fresh
   withSystemTempDirectory "haskoin-store-fleet-cache" $ \dir ->
-    openLayered net dir $ \db -> do
+    openLayered net dir $ \db0 -> do
+      let db = change db0
       startChain db
       a <- newMember (config db keys.prefix "a") conn db
       b <- newMember (config db keys.prefix "b") conn db
@@ -760,7 +757,7 @@ onlyEntriesExpire bed = do
     ttl <- Redis.runRedis bed.conn (Redis.pttl k) >>= either (fail . show) pure
     -- -2: the key went since; -1: no expiry
     return (k, ttl >= 0)
-  let entry k = (bed.prefix <> "xl:") `B.isPrefixOf` k
+  let entry k = any (`B.isPrefixOf` k) [bed.prefix <> "xl:", bed.prefix <> "xt"]
   [k | (k, m) <- marked, m /= entry k] `shouldBe` []
 
 -- | A key of the tests.
@@ -775,11 +772,14 @@ best bed = Q.getBestBlock bed.db >>= maybe (fail "No best block") return
 fleetTipOf :: Bed -> IO ByteString
 fleetTipOf bed = memberTip bed.a >>= maybe (fail "No fleet tip") return
 
--- | The layer of a key that the cache has for a block, as bytes.
+-- | The tree of a key that the cache has for a block
+-- ("Haskoin.Store.XPub.Tree"): the name of its root, which its content gives.
 cachedAt :: Bed -> XPubSpec -> ByteString -> IO (Maybe ByteString)
-cachedAt bed x = layerFetch bed.conn bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap x)
+cachedAt bed x block =
+  Redis.runRedis bed.conn (Redis.hget (treeKey bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap x)) block)
+    >>= either (fail . show) return
 
--- | The layer of a key that the cache has for the fleet tip.
+-- | The tree of a key that the cache has for the fleet tip.
 cachedNow :: Bed -> XPubSpec -> IO (Maybe ByteString)
 cachedNow bed x = fleetTipOf bed >>= cachedAt bed x
 
@@ -1795,3 +1795,266 @@ withBedWebWith change bed go = withTestLog $ \logger _ -> do
           reorganising = return False,
           walkedFrom = return Nothing
         }
+
+-------------------------------------------------------------------------------
+-- The join of a wallet
+-------------------------------------------------------------------------------
+
+-- | What a wallet gives: its transactions, its coins and the totals of its
+-- keys, with their counts of transactions.
+data Joined = Joined {refs :: ![TxRef], outs :: ![Unspent], sums :: ![(XPubSummary, Word64)]}
+  deriving (Eq, Show)
+
+-- | Keys and loose addresses with history in blocks and in the pool: two
+-- addresses of a key paid in one transaction, a transaction that pays two
+-- keys and a loose address, a payment in the pool and a spend in the pool of
+-- an output of a key. The loose addresses are one of nobody's and one of the
+-- first key's.
+joinWallet :: Bed -> IO ([XPubSpec], [Address])
+joinWallet bed = do
+  let k1 = xpub 61
+      k2 = xpub 62
+      k3 = xpub 63
+  payKey bed k1 [0, 3] True
+  payKey bed k2 [0] True
+  payKey bed k3 [2] True
+  nobody <- externalAddress bed (xpub 64) 0
+  shared <- mapM (\(x, i) -> addressScript bed x i) [(k1, 2), (k2, 1)]
+  loose <- maybe (fail "No script") return (addressToScriptBS nobody)
+  coins bed >>= \case
+    [] -> fail "No coin"
+    c : _ -> mineBlock bed [spend [c] [(d, 100000) | d <- loose : shared]] >> settle bed
+  payKey bed k1 [1] False
+  payKey bed k2 [5] False
+  outs <- atTip bed $ \q -> q.xPubBals k1 >>= \bals -> q.xPubUnspents k1 bals def
+  case [u.unspent | u <- outs, confirmed u.unspent.block] of
+    [] -> fail "No coin of the key"
+    u : _ -> offer bed (spend [u] [(script, 1000)]) >> settle bed
+  own <- externalAddress bed k1 0
+  return ([k1, k2, k3], [nobody, own])
+
+-- | An address of the external chain of a key.
+externalAddress :: Bed -> XPubSpec -> Word32 -> IO Address
+externalAddress bed x i = do
+  Derived ext _ <- derivedAddrs bed.db x
+  maybe (fail "No address") return (lookup i ext)
+
+-- | Read a wallet at the fleet tip with read one giving the pages wanted, do
+-- something between, then read with the reader of the request.
+withWallet :: Bed -> Want -> [XPubSpec] -> [Address] -> IO () -> (DatabaseReader -> Wallet -> IO a) -> IO a
+withWallet bed p xs loose between k = do
+  tip <- fleetTipOf bed
+  answeringWith bed.a tip (\pin r pool _ -> walletRead bed.a pin r pool p xs loose >>= \w -> between >> k r w)
+    >>= maybe (fail "No view of the fleet tip") return
+
+-- | The groups of a join from a start, after so many.
+groupsOf :: DatabaseReader -> JoinStart -> Int -> Wallet -> IO [Group]
+groupsOf r start skip w = withJoin r start skip w.parts w.more (\c -> runConduit (c .| sinkList))
+
+-- | What the join gives of a wallet.
+joined :: DatabaseReader -> Wallet -> IO Joined
+joined r w = do
+  txs <- groupsOf r FromTop 0 w >>= groupRefs r
+  us <- withCoinJoin r Top w.coinParts (\c -> runConduit (c .| sinkList))
+  return (Joined txs (map snd us) [(t.summary, t.txs) | t <- w.totals])
+
+-- | What the scan of the chain at the fleet tip and of the pool gives of a
+-- wallet: master's answer.
+scanned :: Bed -> [XPubSpec] -> [Address] -> IO Joined
+scanned bed xs loose = atTip bed $ \q -> do
+  bals <- mapM q.xPubBals xs
+  let addrs = nub (concatMap (map (.balance.address)) bals <> loose)
+  Joined
+    <$> q.getAddressesTxs addrs def
+    <*> q.getAddressesUnspents addrs def
+    <*> pure [(xPubSummary b, xPubTxCount b) | b <- bals]
+
+-- | The join gives what the scan gives, for keys alone, addresses alone and
+-- both, with read one giving every page or one; the coins of the pages with
+-- coins are those of the scan, and every page gives the balances of the
+-- scan.
+joinTest :: Bed -> IO ()
+joinTest bed = do
+  (xs, loose) <- joinWallet bed
+  forM_ [(xs, loose), (xs, []), ([], loose), (take 1 xs, drop 1 loose)] $ \(ks, as) -> do
+    want <- scanned bed ks as
+    want.refs `shouldSatisfy` (\t -> null ks && null as || not (null t))
+    withWallet bed (Newest 100000 Nothing) ks as (return ()) joined `shouldReturn` want
+    -- one page at first: the rest of the pages come as the join reaches
+    -- them, and the coins need every page
+    got <- withWallet bed (Newest 1 Nothing) ks as (return ()) joined
+    (got.refs, got.sums) `shouldBe` (want.refs, want.sums)
+    funded <- withWallet bed Funded ks as (return ()) joined
+    funded.outs `shouldBe` want.outs
+    bals <- atTip bed (\q -> mapM q.xPubBals ks)
+    withWallet bed EveryPage ks as (return ()) (\_ w -> return w.balances) `shouldReturn` bals
+
+-- | A join from the place of any of its groups gives the groups from there.
+joinStartTest :: Bed -> IO ()
+joinStartTest bed = do
+  (xs, loose) <- joinWallet bed
+  forM_ [1, 100000] $ \p -> withWallet bed (Newest p Nothing) xs loose (return ()) $ \r w -> do
+    gs <- groupsOf r FromTop 0 w
+    length gs `shouldSatisfy` (> 3)
+    whole <- groupRefs r gs
+    forM_ (zip [0 ..] gs) $ \(n, g) -> do
+      let start = case g.at of
+            PoolAt t h -> FromPool t h
+            ChainAt i -> FromNumber i
+      from <- groupsOf r start 0 w >>= groupRefs r
+      from `shouldBe` drop n whole
+      -- read one from the number: the pages with a number at or below it
+      case g.at of
+        ChainAt i -> do
+          at <- withWallet bed (Newest p (Just i)) xs loose (return ()) $ \r' w' ->
+            groupsOf r' start 0 w' >>= groupRefs r'
+          at `shouldBe` drop n whole
+        PoolAt _ _ -> return ()
+
+-- | An offset passes over as many groups as it says, for keys and loose
+-- addresses, and for one address alone, whose rows it passes over by their
+-- counts.
+joinSkipTest :: Bed -> IO ()
+joinSkipTest bed = do
+  (xs, loose) <- joinWallet bed
+  busy <- atTip bed $ \q -> do
+    bals <- concat <$> mapM q.xPubBals (take 1 xs)
+    return [b.balance.address | b <- bals, b.balance.txs > 0]
+  forM_ [(xs, loose), ([], take 1 busy), ([], loose)] $ \(ks, as) ->
+    withWallet bed (Newest 100000 Nothing) ks as (return ()) $ \r w -> do
+      whole <- groupsOf r FromTop 0 w >>= groupRefs r
+      forM_ [0 .. length whole + 1] $ \k ->
+        (groupsOf r FromTop k w >>= groupRefs r) `shouldReturn` drop k whole
+
+-- | The native queries of addresses and keys that the join answers
+-- ('fleetQuery') give what the scan gives ('pooledRead'), with offsets,
+-- limits and starts.
+joinQueryTest :: Bed -> IO ()
+joinQueryTest bed = do
+  (xs, loose) <- joinWallet bed
+  tip <- fleetTipOf bed
+  answeringWith
+    bed.a
+    tip
+    ( \pin r pool _ -> forM_ (zip xs loose) $ \(k, a) -> do
+        let plain = pooledRead r pool
+            same got want = (,) <$> got <*> want >>= uncurry shouldBe
+        q <- fleetQuery bed.a pin r pool
+        bals <- plain.xPubBals k
+        q.xPubBals k `shouldReturn` bals
+        q.xPubTotals k `shouldReturn` (xPubSummary bals, xPubTxCount bals)
+        let addrs = nub (map (.balance.address) bals <> loose)
+        whole <- plain.getAddressesTxs addrs def
+        let limits =
+              [def {limit = l, offset = o} | l <- [0, 1, 2], o <- [0, 1, 3]]
+                <> [def {limit = 2, start = Just (AtTx t.txid)} | t <- whole]
+        forM_ limits $ \l -> do
+          same (q.getAddressesTxs addrs l) (plain.getAddressesTxs addrs l)
+          same (q.getAddressTxs a l) (plain.getAddressTxs a l)
+          same (q.xPubTxs k bals l) (plain.xPubTxs k bals l)
+          same (q.getAddressesUnspents addrs l) (plain.getAddressesUnspents addrs l)
+          same (q.getAddressUnspents a l) (plain.getAddressUnspents a l)
+          same (q.xPubUnspents k bals l) (plain.xPubUnspents k bals l)
+    )
+    >>= maybe (fail "No view of the fleet tip") return
+
+-- | The transactions of a key after offsets across the edges of its
+-- ranges, 8 numbers wide, are those of the scan, with the pool and
+-- without: the first request past the pool builds the ranges, which the
+-- cache then has, the next use them, and a block advances them.
+joinRangesTest :: Bed -> IO ()
+joinRangesTest bed = do
+  let k = xpub 65
+  -- a block for each, two numbers each with its coinbase: one address,
+  -- two, and one paid again
+  forM_ [0 .. 11] $ \n -> payKey bed k ([n] <> [n + 1 | even n] <> [0 | n `mod` 3 == 0]) True
+  let check = do
+        tip <- fleetTipOf bed
+        answeringWith
+          bed.a
+          tip
+          ( \pin r pool _ -> do
+              let plain = pooledRead r pool
+              q <- fleetQuery bed.a pin r pool
+              bals <- plain.xPubBals k
+              whole <- plain.xPubTxs k bals def
+              length whole `shouldSatisfy` (>= 12)
+              let pass = forM_ [(l, o) | o <- [1 .. fromIntegral (length whole) + 1], l <- [0, 1, 3]] $ \(l, o) -> do
+                    let limits = def {limit = l, offset = o}
+                    want <- plain.xPubTxs k bals limits
+                    q.xPubTxs k bals limits `shouldReturn` want
+              pass
+              -- with the ranges built, the same offsets again: no join of
+              -- the whole history
+              joins <- readIORef bed.a.wholeJoins
+              pass
+              readIORef bed.a.wholeJoins `shouldReturn` joins
+          )
+          >>= maybe (fail "No view of the fleet tip") return
+        root <- cachedNow bed k >>= maybe (fail "No tree of the key") return
+        let tree = treeKey bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap k)
+        bytes <-
+          Redis.runRedis bed.conn (Redis.hget tree ("n" <> root))
+            >>= either (fail . show) (maybe (fail "No root of the key") return)
+        fmap (.ranges) (decodeRoot bytes) `shouldSatisfy` either (const False) (/= NotBuilt)
+  check
+  payKey bed k [3] False
+  payKey bed k [13] False
+  check
+  payKey bed k [2, 14] True
+  check
+  -- the ranges, built once, move on with the blocks
+  readIORef bed.a.wholeJoins `shouldReturn` 1
+
+-- | The calls of scripts that Redis has run: what a read of the store
+-- costs in round trips, as its reads are scripts ('INFO' counts the
+-- commands that scripts call too, so the other counts are no measure).
+commandsRun :: Bed -> IO Integer
+commandsRun bed = do
+  info <- Redis.runRedis bed.conn (Redis.sendRequest ["INFO", "commandstats"]) >>= either (fail . show) return
+  let calls l = case C8.break (== ':') l of
+        (name, rest)
+          | name `elem` ["cmdstat_evalsha", "cmdstat_eval", "cmdstat_evalsha_ro", "cmdstat_eval_ro"] ->
+              read . C8.unpack . C8.takeWhile (/= ',') <$> B.stripPrefix ":calls=" rest
+        _ -> Nothing
+  return (sum (mapMaybe calls (C8.lines info)))
+
+-- | A wallet read of keys whose trees are in Redis takes two calls of
+-- Redis whatever the number of keys and of loose addresses: read one and read
+-- two (Test 7).
+joinCallsTest :: Bed -> IO ()
+joinCallsTest bed = do
+  (xs, loose) <- joinWallet bed
+  let many = unGen (vectorOf 200 (arbitraryAddress bed.net)) (mkQCGen 7) 30
+      calls ks as = do
+        -- the first read builds the trees
+        _ <- withWallet bed (Newest 100000 Nothing) ks as (return ()) (\_ _ -> return ())
+        tip <- fleetTipOf bed
+        answeringWith
+          bed.a
+          tip
+          ( \pin r pool _ -> do
+              ran <- commandsRun bed
+              _ <- walletRead bed.a pin r pool (Newest 100000 Nothing) ks as
+              done <- commandsRun bed
+              return (done - ran)
+          )
+          >>= maybe (fail "No view of the fleet tip") return
+  one <- calls (take 1 xs) (take 1 loose)
+  others <- mapM (uncurry calls) [(xs, take 1 loose), (take 1 xs, take 200 many), (xs, many)]
+  others `shouldBe` map (const one) others
+  one `shouldBe` 2
+
+-- | The trees of the keys leave Redis after read one: the pages that the
+-- join reads next are built in memory, and the answer is the same.
+joinGoneTest :: Bed -> IO ()
+joinGoneTest bed = do
+  (xs, loose) <- joinWallet bed
+  want <- scanned bed xs loose
+  let gone = do
+        ks <- Redis.runRedis bed.conn (Redis.keys (bed.a.keys.prefix <> "xt*")) >>= either (fail . show) return
+        case ks of
+          [] -> expectationFailure "No tree in Redis"
+          k : rest -> void (Redis.runRedis bed.conn (Redis.del (k :| rest)))
+  got <- withWallet bed (Newest 1 Nothing) xs loose gone joined
+  (got.refs, got.sums) `shouldBe` (want.refs, want.sums)

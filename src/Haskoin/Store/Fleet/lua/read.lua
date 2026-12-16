@@ -34,6 +34,14 @@
 -- change of the field, and dropped otherwise: it would be of a state that
 -- no reader reads any more.
 --
+-- 'ranges': the letter of a fold, as for 'sums', how many postings, 0 for
+-- all, then addresses: 'sums' of the addresses, and for each whose fold
+-- is kept, after it, how many of its newest postings follow and those,
+-- as 'range' gives them from the newest. Where the fold is not kept the
+-- postings that 'sums' gives are all of them, newest first. For the
+-- members of a wallet, which a request reads in one call
+-- (poolWallet in Haskoin.Store.Fleet.Redis).
+--
 -- 'range': 'a' for an address or 'c' for a category, the address or the
 -- category, where to start, after its bytes in a posting (the time upside
 -- down and a transaction), or '', and how many, 0 for all. Its postings
@@ -92,10 +100,9 @@ local function posted(m)
   return pool.posted(m, tsize)
 end
 
-if what == 'sums' then
-  local kind, fold = ARGV[7], ARGV[8]
-  -- the version at which the tip of the request began: the newest start
-  -- of a tip at or below it, or 0 before the first move of a tip
+-- the version at which the tip of the request began: the newest start of
+-- a tip at or below it, or 0 before the first move of a tip
+local function tipStart()
   local start = 0
   for w in string.gmatch(redis.call('GET', k.tips) or '', '%d+') do
     local t = tonumber(w)
@@ -103,50 +110,79 @@ if what == 'sums' then
       start = t
     end
   end
+  return start
+end
+-- the addresses of ARGV from a place on that no posting was ever put for,
+-- by their place (a call takes few arguments: at most 4,000 at a time)
+local function absentFrom(first)
+  local absent = {}
+  local step = 4000
+  for from = first, #ARGV, step do
+    local members = redis.call('SMISMEMBER', k.addrs, unpack(ARGV, from, math.min(from + step - 1, #ARGV)))
+    for j, m in ipairs(members) do
+      if m == 0 then
+        absent[from + j - 1] = true
+      end
+    end
+  end
+  return absent
+end
+-- the answer of 'sums' for one key, its place given: true if its fold is
+-- kept and was given
+local function sumsOf(place, kind, fold, key, zkey, start)
+  answer[#answer + 1] = tostring(place)
+  -- the fold is the same at every version of one tip from the last
+  -- change on: a transaction dies unmarked only where a tip begins
+  local last = redis.call('HGET', k.changed, kind .. key)
+  if last and tonumber(last) <= v then
+    last = last .. ' ' .. start
+  else
+    last = ''
+  end
+  local kept = false
+  if fold ~= '' and last ~= '' then
+    kept = redis.call('HGET', k.memo, fold .. kind .. key)
+  end
+  if kept and string.sub(kept, 1, #last + 1) == last .. ' ' then
+    answer[#answer + 1] = '='
+    answer[#answer + 1] = string.sub(kept, #last + 2)
+    return true
+  end
+  local found = pool.postings(k, zkey, key, v, tsize)
+  answer[#answer + 1] = last
+  answer[#answer + 1] = tostring(#found)
+  for _, m in ipairs(found) do
+    answer[#answer + 1] = m
+  end
+  return false
+end
+if what == 'sums' then
+  local kind, fold = ARGV[7], ARGV[8]
+  local start = tipStart()
   local zkey = k.addr
   if kind == 'c' then
     zkey = k.cat
   end
-  -- the addresses that no posting was ever put for, by their place in
-  -- ARGV (a call takes few arguments: at most 4,000 at a time)
   local absent = {}
   if kind == 'a' then
-    local step = 4000
-    for from = 9, #ARGV, step do
-      local members = redis.call('SMISMEMBER', k.addrs, unpack(ARGV, from, math.min(from + step - 1, #ARGV)))
-      for j, m in ipairs(members) do
-        if m == 0 then
-          absent[from + j - 1] = true
-        end
-      end
-    end
+    absent = absentFrom(9)
   end
   for i = 9, #ARGV do
-    local key = ARGV[i]
     if not absent[i] then
-      answer[#answer + 1] = tostring(i - 9)
-      -- the fold is the same at every version of one tip from the last
-      -- change on: a transaction dies unmarked only where a tip begins
-      local last = redis.call('HGET', k.changed, kind .. key)
-      if last and tonumber(last) <= v then
-        last = last .. ' ' .. start
-      else
-        last = ''
-      end
-      local kept = false
-      if fold ~= '' and last ~= '' then
-        kept = redis.call('HGET', k.memo, fold .. kind .. key)
-      end
-      if kept and string.sub(kept, 1, #last + 1) == last .. ' ' then
-        answer[#answer + 1] = '='
-        answer[#answer + 1] = string.sub(kept, #last + 2)
-      else
-        local found = pool.postings(k, zkey, key, v, tsize)
-        answer[#answer + 1] = last
-        answer[#answer + 1] = tostring(#found)
-        for _, m in ipairs(found) do
-          answer[#answer + 1] = m
-        end
+      sumsOf(i - 9, kind, fold, ARGV[i], zkey, start)
+    end
+  end
+elseif what == 'ranges' then
+  local fold, many = ARGV[7], tonumber(ARGV[8])
+  local start = tipStart()
+  local absent = absentFrom(9)
+  for i = 9, #ARGV do
+    if not absent[i] and sumsOf(i - 9, 'a', fold, ARGV[i], k.addr, start) then
+      local p = pool.prefix(ARGV[i])
+      local found = pool.range(k, k.addr, '[' .. p, pool.upto(p), many, v, posted)
+      answer[#answer + 1] = tostring(#found)
+      for _, m in ipairs(found) do
+        answer[#answer + 1] = m
       end
     end
   end
