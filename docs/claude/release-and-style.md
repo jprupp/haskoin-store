@@ -134,10 +134,7 @@ obvious, and no long chains of commands joined with `&&` or `;` on one line.
 
 Build the documentation with `haskell-dev docs` and make sure it has no
 warnings about broken markup. The command ends with a check of the comments:
-a change must add nothing to what that check reports. It has nothing to
-fix but three types that exported signatures name and their modules do
-not export (`Limit` and `DeriveAddr` of `Haskoin.Store.Common`,
-`DerivedCache` of `Haskoin.Store.Database.Reader`). A real problem is
+a change must add nothing to what that check reports. A real problem is
 fixed in the comment. CI builds the documentation
 too, with `stack haddock`, on Ubuntu 26.04 with its packaged libraries.
 

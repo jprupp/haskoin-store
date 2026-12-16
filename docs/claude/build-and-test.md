@@ -59,7 +59,7 @@ Read this when you build, run or write tests.
   `XDG_CONFIG_HOME` (Podman then makes a missing HOME); the VM has no
   slirp4netns. The image of `ci-local` without `--vm` has both programs.
   A child of the test program runs `podman info` while it builds the specs
-  (`podmanReady` of `Integration.Image`).
+  (`engineReady` of `Integration.Image`).
 - A change of the pod's Quadlet files: check what Quadlet writes with
   `scripts/generate-quadlet`, then the flake checks `quadlet-generated` and
   `quadlet-dryrun`; try them for real in `scripts/release-tests pod-vm`.
@@ -106,8 +106,8 @@ Read this when you build, run or write tests.
   was on its way (`leftN`): `normal` sees only the states between steps.
   The property pins 300 cases, so `--qc-max-success` does nothing: run
   the release `spec` over many `--seed`s.
-- `fetchConnections`: keep it at 4. Eight take a little more, but not
-  enough to leave room for another call of the store at the same moment.
+- `fetchConnections`: keep it at 4, so that room is left for another call of
+  the store at the same moment.
 - A new call of the node's RPC: make it a typed method (core's, or one of
   `Haskoin.Store.Node.Rpc`), add it to `followMethods` and to the
   README's whitelist. The nodes of the tests
