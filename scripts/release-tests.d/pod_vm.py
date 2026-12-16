@@ -228,7 +228,7 @@ class PodVm:
                                     f"haskoin-{net}-node.volume haskoin-{net}-store.volume "
                                     f"haskoin-{net}-sockets.volume"))
         self.sh(self.systemctl("daemon-reload"))
-        if self.sh(self.podman("quadlet list --format '{{.Path}}'"), echo=True).strip():
+        if self.sh(self.podman("quadlet list --format '{{.Path}}'") + " | grep / || true", echo=True).strip():
             raise RuntimeError("Quadlet files left")
         volumes = self.sh(self.podman("volume ls -q"), echo=True).split()
         for net in NETS:
