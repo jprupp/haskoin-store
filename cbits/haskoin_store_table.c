@@ -365,7 +365,7 @@ static int map_fees(const char *path, size_t size, const uint8_t **fees, char **
 
 /* The rows of one address: its entries, one for each number with the
  * amounts of that number added up, a row for each span, the newest span
- * first; then its balance. Gives 0; 1 when a sink failed, whose error
+ * first and in a row the newest entry first; then its balance. Gives 0; 1 when a sink failed, whose error
  * its close gives; or 2 and "error". */
 static int put_address(struct sink *txs, struct sink *bals, const uint8_t *address, size_t size,
                        struct entries *e, struct balance *b, uint32_t span_bits, char **error)
@@ -407,7 +407,9 @@ static int put_address(struct sink *txs, struct sink *bals, const uint8_t *addre
             e->value = value;
             e->value_room = room;
         }
-        for (size_t k = start; k < end; k++) {
+        /* the newest entry first, as the merge operator puts a block in
+         * front of the row */
+        for (size_t k = end; k-- > start;) {
             uint8_t *at = e->value + length;
             size_t paid, spent;
             at[0] = (uint8_t)((e->at[k].number & low) >> 8);

@@ -140,7 +140,8 @@ int haskoin_store_table_txs(
  * transaction of each height ("chain_heights" numbers), then the count of
  * the chain. The span of a number is the number shifted right by
  * "span_bits"; an address has a row for each span that holds one of its
- * numbers, the newest span first, which is the order of the keys.
+ * numbers, the newest span first, which is the order of the keys, and
+ * in a row the newest entry first.
  *
  * An entry is what one transaction does at the address: the low
  * "span_bits" bits of its number (2 bytes), one byte with the length of

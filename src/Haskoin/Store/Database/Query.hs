@@ -91,7 +91,6 @@ import Conduit
     sinkList,
     takeWhileC,
     yield,
-    yieldMany,
     (.|),
   )
 import Control.Exception (Exception (..), mask_, throwIO)
@@ -182,7 +181,7 @@ getBlockHead r h = do
   forM_ found $ \_ -> count r $ \s -> incrementCounter s.dataBlockCount 1
   return found
 
--- | The entries of the row of the history of an address in a span, oldest
+-- | The entries of the row of the history of an address in a span, newest
 -- first, with the merge records that RocksDB has for it applied; none for
 -- a row that is not there. A row that does not decode is an error: the
 -- database contradicts itself.
@@ -272,7 +271,7 @@ startNumber r = \case
 
 -- | The entries of the history of an address, newest first, from a number
 -- down, or from its newest if none: the rows of the address in the order
--- of their keys, newest span first, each read backwards.
+-- of their keys, newest span first, each from its front.
 historyC :: DatabaseReader -> Iterator -> Address -> Maybe Word64 -> ConduitT i Entry IO ()
 historyC r it a start = historySkipC r it a start 0
 
@@ -299,15 +298,21 @@ historySkipC r it a start skip = rows .| go skip
             Right c <- countEntries bytes,
             c <= n ->
               go (n - c)
-          | otherwise -> do
-              es <- liftIO (entries row)
-              yieldMany (drop n es)
-              go (n - min n (length es))
+          | otherwise -> entries row n >>= go
         Just _ -> go n
-    entries (AddrTxKey _ sp, HistoryRow bytes) = case newestEntries r.spanBits sp bytes of
-      Right es -> return (filter keep es)
-      Left e -> throwIO (userError ("row of the history of " <> show a <> ", span " <> show sp <> ": " <> e))
-    entries _ = return []
+    -- the entries of a row after so many, decoded as they are taken: what
+    -- is left to pass over after the row
+    entries (AddrTxKey _ sp, HistoryRow bytes) n = each (newestEntries r.spanBits sp bytes) n
+      where
+        each [] k = return k
+        each (Left e : _) _ =
+          liftIO (throwIO (userError ("row of the history of " <> show a <> ", span " <> show sp <> ": " <> e)))
+        each (Right e : es) k
+          | not (keep e) = each es k
+          | k > 0 = each es (k - 1)
+          | otherwise = yield e >> each es 0
+    entries _ n = return n
+    keep :: Entry -> Bool
     keep e = maybe True (e.number <=) start
 
 -- | The places of the transactions of the history of an address, newest
@@ -694,7 +699,7 @@ getEntryHeads r n as =
       -- every row has an entry at least: n rows have the n newest
       (rows, _) <- iterChunk it def {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
       entries <- fmap concat . forM rows $ \(k, v) -> case (decode k, decode v) of
-        (Right (AddrTxKey _ sp), Right row) -> reverse <$> rowEntries r a sp row
+        (Right (AddrTxKey _ sp), Right row) -> rowEntries r a sp row
         _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decode"))
       return (i, take n entries)
     return (map snd (sortOn fst found))

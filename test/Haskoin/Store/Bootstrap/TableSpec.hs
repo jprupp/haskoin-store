@@ -235,10 +235,11 @@ feeOf number = number * number * 6700417 * (2 ^ (8 * (number `mod` 7)))
 expectedAddresses :: Chain -> [Maybe (Word32, Word32)] -> [Funding] -> [(ByteString, ByteString)]
 expectedAddresses chain part fundings =
   sort $
-    -- a row for each address and span, with the entries of its numbers
+    -- a row for each address and span, with the entries of its numbers,
+    -- newest first
     [ (encode (AddrTxKey a sp), encodeEntries bits es)
     | (a, numbers) <- Map.toList entries,
-      (sp, es) <- Map.toList (Map.fromListWith (flip (<>)) [(spanOf bits e.number, [e]) | e <- numbers])
+      (sp, es) <- Map.toList (Map.fromListWith (<>) [(spanOf bits e.number, [e]) | e <- numbers])
     ]
       <> [(encode (BalKey a), encode b) | (a, b) <- Map.toList balances]
   where

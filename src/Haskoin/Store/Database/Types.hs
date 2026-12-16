@@ -78,7 +78,7 @@
 -- RocksDB combines into the value: "Haskoin.Store.Database.Merge". So can
 -- those of t'TokBalKey' and t'HolderKey', with an operator of the same
 -- format whose amount received stops at 2^64 - 1 ('addTokBalVal'), and
--- those of t'AddrTxKey', whose operator appends entries to the row.
+-- those of t'AddrTxKey', whose operator puts entries in front of the row.
 --
 -- A transaction of the chain has a number: how many transactions came
 -- before it. The history of an address keeps numbers, a row for each span
@@ -163,7 +163,7 @@ module Haskoin.Store.Database.Types
 where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (forM_, guard, replicateM, unless, when)
+import Control.Monad (forM_, guard, replicateM, unless)
 import Data.Bits
   ( complement,
     shift,
@@ -195,7 +195,6 @@ import Data.Serialize
   )
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
-import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word16, Word32, Word64, Word8)
 import Database.RocksDB.Query (Key, KeyValue)
 import GHC.Generics (Generic)
@@ -324,13 +323,15 @@ spanOf :: Int -> Word64 -> Word32
 spanOf bits n = fromIntegral (n `shiftR` bits)
 
 -- | The bytes of entries of one span, in the order given, which must be
--- that of their numbers. Each entry is the low @bits@ bits of its number
--- (2 bytes, most significant first); one byte, the length of the amount
--- paid in its high four bits and of the amount spent in the low four; and
--- the two amounts, most significant byte first, without leading zeros
--- (none for zero). An entry that spends, an amount spent of one byte or
--- more, then has one byte, the length of the fee, and the fee, as the
--- amounts.
+-- newest first: a page of the newest entries of a row reads only its
+-- front, and the merge operator of @addr-tx@ puts the entries of a new
+-- block in front of a row ("Haskoin.Store.Database.Merge"). Each entry is
+-- the low @bits@ bits of its number (2 bytes, most significant first); one
+-- byte, the length of the amount paid in its high four bits and of the
+-- amount spent in the low four; and the two amounts, most significant byte
+-- first, without leading zeros (none for zero). An entry that spends, an
+-- amount spent of one byte or more, then has one byte, the length of the
+-- fee, and the fee, as the amounts.
 encodeEntries :: Int -> [Entry] -> ByteString
 encodeEntries bits = runPut . mapM_ entry
   where
@@ -354,76 +355,50 @@ amountBytes = BS.pack . reverse . go
     go 0 = []
     go n = fromIntegral (n .&. 0xff) : go (n `shiftR` 8)
 
--- | The entries of the row of a span, as 'encodeEntries' wrote them. Fails
--- on bytes that are not entries of numbers in increasing order, of fewer
--- than @bits@ low bits, with amounts of eight bytes at most.
+-- | The entries of the row of a span, newest first, as 'encodeEntries'
+-- wrote them. Fails on bytes that are not entries of numbers in
+-- decreasing order, of fewer than @bits@ low bits, with amounts of eight
+-- bytes at most.
 decodeEntries :: Int -> Word32 -> ByteString -> Either String [Entry]
-decodeEntries bits sp = runGet (go Nothing)
-  where
-    base = fromIntegral sp `shiftL` bits :: Word64
-    go before = do
-      left <- remaining
-      if left == 0
-        then return []
-        else do
-          l <- getWord16be
-          lengths <- getWord8
-          let pl = fromIntegral (lengths `shiftR` 4)
-              sl = fromIntegral (lengths .&. 0x0f)
-          when (fromIntegral l `shiftR` bits /= (0 :: Word64)) $
-            fail ("entry of a history: low bits " <> show l <> " outside a span of " <> show bits <> " bits")
-          when (pl > 8 || sl > 8) $
-            fail ("entry of a history: amounts of " <> show pl <> " and " <> show sl <> " bytes")
-          when (maybe False (>= l) before) $
-            fail "entries of a history out of order"
-          p <- amount <$> getBytes pl
-          s <- amount <$> getBytes sl
-          f <-
-            if sl == 0
-              then return 0
-              else do
-                fl <- fromIntegral <$> getWord8
-                when (fl > 8) $ fail ("entry of a history: a fee of " <> show fl <> " bytes")
-                amount <$> getBytes fl
-          (Entry {number = base .|. fromIntegral l, paid = p, spent = s, fee = f} :) <$> go (Just l)
-    amount = BS.foldl' (\n b -> n `shiftL` 8 .|. fromIntegral b) 0
+decodeEntries bits sp = sequence . newestEntries bits sp
 
--- | The entries of a row as 'decodeEntries' gives them, newest first, each
--- decoded only when it is used: the places of the entries are found in one
--- pass from the lengths of their amounts, and an entry is read at its
--- place. A page of the newest entries of a long row reads only them.
-newestEntries :: Int -> Word32 -> ByteString -> Either String [Entry]
-newestEntries bits sp bytes
-  | VU.null places || VU.last places /= size = Left "entry of a history cut short"
-  | otherwise = Right [entryAt (VU.unsafeIndex places k) | k <- [n - 1, n - 2 .. 0]]
+-- | The entries of a row as 'decodeEntries' gives them, each decoded only
+-- when it is used: a page of the newest entries of a long row reads only
+-- the front of the row. Bytes that 'decodeEntries' refuses end the list
+-- with a 'Left', where they are found.
+newestEntries :: Int -> Word32 -> ByteString -> [Either String Entry]
+newestEntries bits sp bytes = go Nothing 0
   where
     size = BS.length bytes
-    -- the place of each entry and, last, the end of the last one, as far as
-    -- the bytes hold whole entries
-    places = VU.cons 0 (VU.unfoldr step 0)
-    step at
-      | at + 3 > size = Nothing
-      | otherwise = let next = entryEnd bytes at in if next > size then Nothing else Just (next, next)
-    n = VU.length places - 1
     base = fromIntegral sp `shiftL` bits :: Word64
     byte at = BU.unsafeIndex bytes at
     amount :: Int -> Int -> Word64
-    amount at len = go 0 at
+    amount at len = BS.foldl' (\n b -> n `shiftL` 8 .|. fromIntegral b) 0 (BU.unsafeTake len (BU.unsafeDrop at bytes))
+    go :: Maybe Int -> Int -> [Either String Entry]
+    go after at
+      | at == size = []
+      | at + 3 > size = [Left "entry of a history cut short"]
+      | l `shiftR` bits /= 0 =
+          [Left ("entry of a history: low bits " <> show l <> " outside a span of " <> show bits <> " bits")]
+      | pl > 8 || sl > 8 = [Left ("entry of a history: amounts of " <> show pl <> " and " <> show sl <> " bytes")]
+      | maybe False (<= l) after = [Left "entries of a history out of order"]
+      | sl > 0 && amounts < size && fl > 8 = [Left ("entry of a history: a fee of " <> show fl <> " bytes")]
+      | next > size = [Left "entry of a history cut short"]
+      | otherwise = Right e : go (Just l) next
       where
-        go v k
-          | k == at + len = v
-          | otherwise = go (v `shiftL` 8 .|. fromIntegral (byte k)) (k + 1)
-    entryAt at =
-      let lengths = byte (at + 2)
-          pl = fromIntegral (lengths `shiftR` 4)
-          sl = fromIntegral (lengths .&. 0x0f)
-          s = at + 3 + pl
-          low = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1))
-       in Entry
-            { number = base .|. low,
+        l = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1)) :: Int
+        lengths = byte (at + 2)
+        pl = fromIntegral (lengths `shiftR` 4) :: Int
+        sl = fromIntegral (lengths .&. 0x0f) :: Int
+        amounts = at + 3 + pl + sl
+        fl = fromIntegral (byte amounts) :: Int
+        next = entryEnd bytes at
+        e =
+          Entry
+            { number = base .|. fromIntegral l,
               paid = amount (at + 3) pl,
-              spent = amount s sl,
-              fee = if sl == 0 then 0 else amount (s + sl + 1) (fromIntegral (byte (s + sl)))
+              spent = amount (at + 3 + pl) sl,
+              fee = if sl == 0 then 0 else amount (amounts + 1) fl
             }
 
 -- | Where the entry at a place of a row ends: the place of the next one,

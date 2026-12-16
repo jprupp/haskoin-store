@@ -1,5 +1,5 @@
 -- | Tests of the histories of addresses ("Haskoin.Store.Database.Types",
--- t'HistoryRow'): the codec of a row, the merge of rows appended to, and
+-- t'HistoryRow'): the codec of a row, the merge of rows added to, and
 -- the rows that the import of blocks writes, in spans of 8 numbers, so
 -- that a few blocks cross spans: a number at the edge of a span, a block
 -- that crosses one, a block of Bitcoin Cash whose child stands before its
@@ -56,14 +56,19 @@ spec = describe "the histories of addresses" $ do
     forAll (choose (3, 16)) $ \bits ->
       forAll (entriesOf bits) $ \(sp, es) ->
         decodeEntries bits sp (encodeEntries bits es) === Right es
-  prop "read the entries of a row newest first, as they were written" $
+  prop "read the newest entries of a row without the rest of it" $
     forAll (choose (3, 16)) $ \bits ->
-      forAll (entriesOf bits) $ \(sp, es) ->
-        newestEntries bits sp (encodeEntries bits es) === Right (reverse es)
+      forAll (entriesOf bits `suchThat` (not . null . snd)) $ \(sp, es) ->
+        -- a row cut after its first entry still gives that entry
+        let cut = B.take (B.length (encodeEntries bits (take 1 es)) + 1) (encodeEntries bits es)
+         in take 1 (newestEntries bits sp cut) === map Right (take 1 es)
   it "refuse a row whose entries are out of order" $
-    decodeEntries 3 0 (encodeEntries 3 [Entry 2 1 0 0] <> encodeEntries 3 [Entry 1 1 0 0])
+    decodeEntries 3 0 (encodeEntries 3 [Entry 1 1 0 0] <> encodeEntries 3 [Entry 2 1 0 0])
       `shouldSatisfy` either (const True) (const False)
-  prop "are the row written whole when the entries are appended one by one" $
+  it "refuse a row cut short, or with an entry of a number outside the span" $ do
+    decodeEntries 3 0 (B.take 4 (encodeEntries 3 [Entry 2 1000 0 0])) `shouldSatisfy` either (const True) (const False)
+    decodeEntries 3 0 (encodeEntries 4 [Entry 9 1 0 0]) `shouldSatisfy` either (const True) (const False)
+  prop "are the row written whole when the entries are merged one by one, the oldest first" $
     forAll (entriesOf 3 `suchThat` (not . null . snd)) $ \(sp, es) ->
       forAll (vectorOf (length es) arbitrary) $ \flushes ->
         ioProperty . withDB btcRegTest $ \db -> do
@@ -71,7 +76,7 @@ spec = describe "the histories of addresses" $ do
               whole = AddrTxKey (address 0x22) sp
               appended = AddrTxKey (address 0x33) sp
           putCF db.db cf (encode whole) (encodeEntries 3 es)
-          forM_ (zip es flushes) $ \(e, toFile) -> do
+          forM_ (zip (reverse es) flushes) $ \(e, toFile) -> do
             mergeCF db.db cf (encode appended) (encodeEntries 3 [e])
             when toFile (flush db.db (Just cf))
           merged <- retrieveCF db.db cf appended
@@ -92,10 +97,10 @@ spec = describe "the histories of addresses" $ do
         -- first span, then two in the second
         top <- mine db [payment, child]
         Q.getBlockHead db top >>= (`shouldBe` Just 7) . fmap (.first)
-        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 0 | n <- [1 .. 7]]
+        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 0 | n <- [7, 6 .. 1]]
         Q.getHistoryRow db miner 1 `shouldReturn` [Entry 8 (5000000000 - 2000) 5000000000 1000]
         Q.getHistoryRow db payee 0 `shouldReturn` []
-        Q.getHistoryRow db payee 1 `shouldReturn` [Entry 8 1000 0 0, Entry 9 500 1000 500]
+        Q.getHistoryRow db payee 1 `shouldReturn` [Entry 9 500 1000 500, Entry 8 1000 0 0]
         -- the places of the numbers, newest first, from the top or from one
         refs db payee Nothing `shouldReturn` [BlockRef 7 2, BlockRef 7 1]
         refs db payee (Just 8) `shouldReturn` [BlockRef 7 1]
@@ -109,7 +114,7 @@ spec = describe "the histories of addresses" $ do
         _ <- mine db []
         -- numbers 2 to 4: the coinbase, the child, then its parent
         _ <- mine db [child, payment]
-        Q.getHistoryRow db (payeeOn bchRegTest) 0 `shouldReturn` [Entry 3 500 1000 500, Entry 4 1000 0 0]
+        Q.getHistoryRow db (payeeOn bchRegTest) 0 `shouldReturn` [Entry 4 1000 0 0, Entry 3 500 1000 500]
         refs db (payeeOn bchRegTest) Nothing `shouldReturn` [BlockRef 2 2, BlockRef 2 1]
     it "give a coinbase that is in the chain already its new number, and the old one no entry" $
       withDB btcRegTest $ \db -> do
@@ -123,8 +128,8 @@ spec = describe "the histories of addresses" $ do
         importWritten db.net db twice node >>= either (fail . show) return
         Q.getBlockHead db (headerHash header) >>= (`shouldBe` Just 10) . fmap (.first)
         Q.getTxRef db (txHash (coinbaseTx 1)) `shouldReturn` Just (BlockRef 10 0)
-        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 0 | n <- [2 .. 7]]
-        Q.getHistoryRow db miner 1 `shouldReturn` [Entry n 5000000000 0 0 | n <- [8 .. 10]]
+        Q.getHistoryRow db miner 0 `shouldReturn` [Entry n 5000000000 0 0 | n <- [7, 6 .. 2]]
+        Q.getHistoryRow db miner 1 `shouldReturn` [Entry n 5000000000 0 0 | n <- [10, 9, 8]]
         refs db miner Nothing `shouldReturn` BlockRef 10 0 : [BlockRef h 0 | h <- [9, 8 .. 2]]
   where
     miner = either error id (scriptToAddressBS btcRegTest script)
@@ -151,12 +156,12 @@ refs db a start =
       [iter] -> runConduit (Q.chainRefsC db places iter a start .| sinkList)
       _ -> fail "one iterator wanted"
 
--- | A span and the entries of a row of it, in spans of so many bits: any of
--- its numbers, with any amounts.
+-- | A span and the entries of a row of it, newest first, in spans of so
+-- many bits: any of its numbers, with any amounts.
 entriesOf :: Int -> Gen (Word32, [Entry])
 entriesOf bits = do
   sp <- choose (0, 0xffffff)
-  lows <- nub . sort <$> listOf (choose (0, 1 `shiftL` bits - 1 :: Word64))
+  lows <- reverse . nub . sort <$> listOf (choose (0, 1 `shiftL` bits - 1 :: Word64))
   es <- mapM (\l -> entryOf (fromIntegral sp `shiftL` bits + l) <$> amount <*> amount <*> amount) lows
   return (sp, es)
   where

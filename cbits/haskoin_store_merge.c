@@ -190,10 +190,12 @@ char *haskoin_store_token_partial_merge(
 }
 
 /*
- * A first value, if there is one, followed by some more: a row of a
- * history with the entries of its merge records after it.
+ * Some records, the newest first, followed by a first value if there is
+ * one: a row of a history with the entries of its merge records in front
+ * of it. The records come oldest first, as RocksDB gives them, and each
+ * holds the entries of a batch newest first, as the row does.
  */
-static char *append_entries(
+static char *prepend_entries(
     const char *first,
     size_t first_length,
     const char *const *list,
@@ -215,15 +217,14 @@ static char *append_entries(
     if (joined == NULL) {
         return fail(success, new_value_length);
     }
-    if (first != NULL && first_length > 0) {
-        memcpy(joined, first, first_length);
-        at = first_length;
-    }
-    for (i = 0; i < count; i++) {
+    for (i = count - 1; i >= 0; i--) {
         if (lengths[i] > 0) {
             memcpy(joined + at, list[i], lengths[i]);
             at += lengths[i];
         }
+    }
+    if (first != NULL && first_length > 0) {
+        memcpy(joined + at, first, first_length);
     }
     *success = 1;
     *new_value_length = total;
@@ -245,7 +246,7 @@ char *haskoin_store_history_full_merge(
     (void)state;
     (void)key;
     (void)key_length;
-    return append_entries(
+    return prepend_entries(
         existing_value,
         existing_value_length,
         operands_list,
@@ -268,5 +269,5 @@ char *haskoin_store_history_partial_merge(
     (void)state;
     (void)key;
     (void)key_length;
-    return append_entries(NULL, 0, operands_list, operands_list_length, num_operands, success, new_value_length);
+    return prepend_entries(NULL, 0, operands_list, operands_list_length, num_operands, success, new_value_length);
 }

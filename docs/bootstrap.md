@@ -190,8 +190,9 @@ step deletes the files it has read, and writes table files about as large
 as their buckets or smaller. The database of Bitcoin, at the 37 bytes a
 row measured here, is some 500 to 700 GB; with the files that stay to the
 last step (the facts, the spenders and the places of the transactions,
-some 90 GB), **the peak is some 0.6 to 0.8 TB on Bitcoin**, beside the
-node's own files.
+some 90 GB, and the fee of each transaction, which the history of each
+address keeps with a spend: 8 bytes for each, some 10 GB), **the peak is
+some 0.6 to 0.8 TB on Bitcoin**, beside the node's own files.
 
 **Memory.** The bootstrap plans every step within a budget: half the
 memory that the system has available when it starts, or half of what the

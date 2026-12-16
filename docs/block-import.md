@@ -139,8 +139,8 @@ So the block writes how they change, and reads neither.
   touches: there is nothing to read and nothing to merge.
 - **RocksDB works out the balances** when they are read, and when a
   compaction brings the records and the value together. It uses a merge
-  operator written in C (`Haskoin.Store.Database.Merge`). The operator of a history appends the records to the
-  value, and a record is sorted: the numbers of a block are above those of every block before it.
+  operator written in C (`Haskoin.Store.Database.Merge`). The operator of a history puts the records in front of
+  the value, and a record is sorted newest first: the numbers of a block are above those of every block before it.
 - **A revert reads.** Taking a block out checks that nothing goes below
   zero, and deletes a balance that goes back to nothing. It reads the rows of the histories of the spans of the
   block, one or two for each address, drops the entries at or after the `first` of the block, and writes the

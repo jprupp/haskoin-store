@@ -126,11 +126,12 @@ tokenOperator =
 
 -- | The merge operator of the column family of address histories
 -- (@addr-tx@). A value is a row of the history of an address, its entries
--- oldest first ('Haskoin.Store.Database.Types.encodeEntries'), and a merge
--- record is entries that come after all those of the row: the full merge
--- puts the records after the value, in order, and the partial merge puts
--- records one after another. It reads nothing of what it joins, and so
--- refuses nothing.
+-- newest first ('Haskoin.Store.Database.Types.encodeEntries'), so that a
+-- page of the newest reads only the front of a row, and a merge record is
+-- entries newer than all those of the row: the full merge puts the
+-- records in front of the value, the newest first, and the partial merge
+-- puts records one after another, the newest first. It reads nothing of
+-- what it joins, and so refuses nothing.
 --
 -- The import of a block writes the entries that it adds to a row as one
 -- merge record, and does not read the row. Every other change, such as a

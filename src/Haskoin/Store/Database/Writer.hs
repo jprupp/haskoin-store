@@ -267,8 +267,8 @@ type Entries = Map Word64 Entry
 -- * 'Whole': the row as it is to be, read and changed in the batch, and
 --   put whole at its end, or deleted when it has no entry;
 -- * 'Pending': entries for a row that the batch did not read, all of them
---   after those of the row, written at the end as one merge record, which
---   RocksDB appends to the row ("Haskoin.Store.Database.Merge").
+--   newer than those of the row, written at the end as one merge record,
+--   which RocksDB puts in front of the row ("Haskoin.Store.Database.Merge").
 --
 -- In both, entries of the same number are one, their amounts added up.
 data History
@@ -379,7 +379,7 @@ insertTxRef w h ref = T.insert w.memory.txTable h (Just ref)
 -- its number pays to the address and spends from it. Into the row of the
 -- batch, if it has the row whole; else with the entries that are pending
 -- for the row, written at the end of the batch as one merge record, which
--- must then come after every entry of the row in the database. Amounts of
+-- must then be newer than every entry of the row in the database. Amounts of
 -- an entry of the same number are added up.
 addEntry :: Writer -> Address -> Entry -> IO ()
 addEntry w a e = do
@@ -390,14 +390,14 @@ addEntry w a e = do
     Just (Pending es) -> T.insert w.memory.historyTable k (Pending (add es))
     Nothing -> T.insert w.memory.historyTable k (Pending (add Map.empty))
 
--- | The row of the history of an address in a span, oldest first, with the
+-- | The row of the history of an address in a span, newest first, with the
 -- changes of the batch applied: the row of the database with the pending
--- entries after it, or the row that the batch has whole.
+-- entries in front of it, or the row that the batch has whole.
 getHistory :: Writer -> Address -> Word32 -> IO [Entry]
 getHistory w a sp =
   T.lookup w.memory.historyTable (a, sp) >>= \case
     Just (Whole es) -> return (toEntries es)
-    Just (Pending es) -> (<> toEntries es) <$> Q.getHistoryRow w.reader a sp
+    Just (Pending es) -> (toEntries es <>) <$> Q.getHistoryRow w.reader a sp
     Nothing -> Q.getHistoryRow w.reader a sp
 
 -- | The rows of the history of many addresses in spans, as 'getHistory'
@@ -412,7 +412,7 @@ getHistories w keys = do
       db = w.reader.db
   found <- readMany db (addrTxCF db) (uncurry AddrTxKey . fst) row stored
   rows <- forM found $ \((k, pending), got) -> case got of
-    Right es -> return (k, es <> pending)
+    Right es -> return (k, pending <> es)
     Left e -> throwIO (userError ("row of the history of " <> show (fst k) <> ", span " <> show (snd k) <> ": " <> e))
   return (whole <> rows)
   where
@@ -430,9 +430,10 @@ setHistory w a sp es =
   T.insert w.memory.historyTable (a, sp) . Whole $
     Map.fromListWith plusEntry [(e.number, e) | e <- es]
 
--- | Entries of a row by number, as a list in the order of their numbers.
+-- | Entries of a row by number, as a list newest first, the order of a
+-- row ('encodeEntries').
 toEntries :: Entries -> [Entry]
-toEntries = Map.elems
+toEntries = map snd . Map.toDescList
 
 -- | Record the block of the main chain whose first transaction has a
 -- number (see t'NumberKey').
@@ -1135,7 +1136,7 @@ catOutOps db t = map (uncurry f) <$> T.toList t
 
 -- | Operations for the rows of histories that the batch changed: a whole
 -- row put, or deleted when empty; pending entries written as one merge
--- record, in the order of their numbers.
+-- record, newest first.
 historyOps :: DB -> Int -> HistoryTable -> IO [Change]
 historyOps db bits t = concatMap (uncurry f) <$> T.toList t
   where

@@ -114,13 +114,14 @@ char *haskoin_store_token_partial_merge(
  * Address histories: the values of the "addr-tx" column family.
  *
  * A value is the entries of a row of the history of an address, one span
- * of numbers, oldest first (Haskoin.Store.Database.Types.encodeEntries). A
- * merge record has the same format: the entries that a batch of blocks
- * adds to the row, all of them after those already there.
+ * of numbers, newest first (Haskoin.Store.Database.Types.encodeEntries), so
+ * that a page of the newest reads only the front of a row. A merge record
+ * has the same format: the entries that a batch of blocks adds to the row,
+ * all of them newer than those already there.
  *
- * The full merge is the value followed by the records, in order, and the
- * partial merge is the records one after another. No input is refused: the
- * functions fail only when malloc() does.
+ * The full merge is the records, the newest first, followed by the value,
+ * and the partial merge is the records, the newest first. No input is
+ * refused: the functions fail only when malloc() does.
  */
 char *haskoin_store_history_full_merge(
     void *state,

@@ -258,13 +258,12 @@ the first transaction of a block is stored with the block (`first` of its head).
 
 - **The history of an address** is one row for each **span** of 65,536 numbers, about twenty Bitcoin blocks of
   today (`addr-tx`): the key is `0x05`, the address and the span with every bit turned, so that the newest span
-  sorts first. The value is the **entries** of the address in that span, in the order of their numbers. An entry
+  sorts first. The value is the **entries** of the address in that span, the newest first. An entry
   is the low 16 bits of the number, one byte with the lengths of two amounts, and the amount that the transaction
   pays to the address and the amount that it spends from it, each in as many bytes as it needs; an entry that
   spends adds one byte with the length of the fee of the transaction and the fee (`encodeEntries` of
   `Database.Types`). So the amounts and the fees are in the history, and the count of a span is one pass over
-  the lengths. A page of the newest entries of a long row finds their places from the lengths and decodes only
-  them (`newestEntries`).
+  the lengths. A page of the newest entries of a long row decodes only the front of the row (`newestEntries`).
 - **The block of a number** is in the family `number`: the key is `0x1f` and the number of the first transaction
   of a block, with every bit turned; the value is the height and the hash. One seek to the key of any number lands
   on the block that holds it. The family has no prefix and no Bloom filter, since a seek crosses keys. It is the
@@ -278,10 +277,10 @@ the first transaction of a block is stored with the block (`first` of its head).
 **The history merge operator.** A block adds entries to rows that it does not read. The import gathers them in a
 table, for each address and span, in the way of the balances: an entry for a row that the batch holds whole goes
 into that value; otherwise it joins a list of pending entries. At the end of the batch, a pending list is sorted
-by number and written as one merge record, and RocksDB appends it to the row, with a function in C
-(`haskoin-store-history-1`, `Database.Merge`, `cbits/haskoin_store_merge.c`). Both functions append and cannot
-fail. A row stays in the order of its numbers, since every number of a block is above those of the blocks before
-it. The import runs the transactions in the order of their dependencies, which on Bitcoin Cash is not the order of
+by number, newest first, and written as one merge record, and RocksDB puts it in front of the row, with a
+function in C (`haskoin-store-history-1`, `Database.Merge`, `cbits/haskoin_store_merge.c`). Both functions join
+bytes and cannot fail. A row stays newest first, since every number of a block is above those of the blocks
+before it. The import runs the transactions in the order of their dependencies, which on Bitcoin Cash is not the order of
 the block, so entries are not written as they come. A revert reads the rows of the spans of the block and
 writes them whole, without the entries at or after the first number of the block.
 
