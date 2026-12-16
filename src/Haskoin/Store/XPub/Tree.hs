@@ -258,8 +258,8 @@ data RangeGroup = RangeGroup
 -- transactions counted once each however many addresses of the key they
 -- touch; those received and those sent, as the filters of Blockchain.info
 -- count them: by what a transaction moves at the key, and when that is
--- not above 0, with its fee added, which the entries of its spends have
--- ('Entry'); those whose direction needs their bodies, which move nothing
+-- not above 0, with its fee added, which each t'Entry' of its spends
+-- has; those whose direction needs their bodies, which move nothing
 -- at the key and spend nothing from it, so their fee is not known; what
 -- they all move at the key; and the indices of the addresses of each
 -- chain that a transaction of the range touches. The indices are decoded

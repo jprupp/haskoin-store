@@ -368,8 +368,9 @@ data WalletJoin = WalletJoin
     refs :: [Group] -> IO [TxRef],
     -- | for a wallet of one key alone, read from the newest: its groups in
     -- the chain after so many, given to an action, the whole spans of its
-    -- transactions passed over by what each counts of them ('Counted' to
-    -- the count, 'Nothing' for a span that must be read). 'Nothing' given
+    -- transactions passed over by what each counts of them: from a
+    -- t'Counted' to the count, or 'Nothing' for a span that must be read.
+    -- 'Nothing' given
     -- when the key has no spans to pass over by
     past :: Maybe ((Counted -> Maybe Word64) -> Word64 -> (Maybe Skipped -> IO ()) -> IO ())
   }

@@ -1709,7 +1709,7 @@ rangeGroup m pin i g =
     _ -> return Nothing
 
 -- | The groups of the chain of a key after an offset, the whole ranges of
--- its tree passed over by what each counts ('WalletJoin' @past@), given to
+-- its tree passed over by what each counts, as @past@ of a t'WalletJoin', given to
 -- an action: 'Nothing' if the key has members past its cuts, whose entries
 -- the ranges do not count, or the cache dropped a group of ranges. A root
 -- without ranges has them built ('buildRanges'). The join starts at the
