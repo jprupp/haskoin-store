@@ -95,6 +95,10 @@ check "no lingering" eval '! grep -q loginctl "$STUB_LOG"'
 check "both pods started" [ "$(grep -c '^root systemctl start haskoin-.*reg-pod$' "$STUB_LOG")" = 2 ]
 check "files in /etc, through sudo" [ "$(installed "$QR/haskoin-bchreg" | wc -w)" = 7 ]
 check "drop-in in /etc" has "$QR/haskoin-btcreg-node.container.d/rpcauth.conf"
+check "a pod of the machine is not on pasta" eval '! grep -q "^Network=" "$QR/haskoin-btcreg/haskoin-btcreg.pod"'
+check "and says so" grep -q "bridge network" "$QR/haskoin-btcreg/haskoin-btcreg.pod"
+check "its RPC on the bridge, from Podman's network" \
+  grep -q -- '-rpcbind=0.0.0.0 -rpcallowip=10.88.0.0/16$' "$QR/haskoin-btcreg-node.container.d/rpcauth.conf"
 check "password in /etc/haskoin-store" has "$STUB_ROOT/etc/haskoin-store/bchreg-node-rpc.secret"
 check "summary reads the file with sudo" grep -q 'sudo cat /etc/haskoin-store/btcreg-node-rpc.secret' "$T/out"
 
@@ -104,6 +108,8 @@ fresh 3-rpc
 run --mode user --networks btcreg --rpc-user bob
 check "status" ok
 conf=$Q/haskoin-btcreg-node.container.d/rpcauth.conf
+check "a pod of the user is on pasta" grep -qx 'Network=pasta:--host-lo-to-ns-lo' "$Q/haskoin-btcreg/haskoin-btcreg.pod"
+check "its RPC on the loopback alone" eval '! grep -q rpcbind "$conf"'
 secret=$XDG_CONFIG_HOME/haskoin-store/btcreg-node-rpc.secret
 pw=$(cat "$secret")
 exec_line=$(grep '^Exec=' "$quadlet/btcreg/haskoin-btcreg-node.container")

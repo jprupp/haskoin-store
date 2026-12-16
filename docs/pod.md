@@ -9,7 +9,7 @@ One pod serves one network (`btc`, `bch`, `btctest4`, `bchtest4`, `btcreg`, `bch
 store, three containers of one image, `ghcr.io/jprupp/haskoin-store:3`, run by systemd from Quadlet files. Each
 network has its own volumes and ports, so all six can run at once, for yourself (rootless) or for the whole machine
 (with `sudo`). The files of a network are in `quadlet/NET/` of this repository; the script `scripts/install-pod`
-installs them ([installing.md](installing.md#podman)). They need Podman 5.6 or newer and pasta (`passt`).
+installs them ([installing.md](installing.md#podman)). They need Podman 5.6 or newer, and pasta (`passt`) for a pod of a user.
 
 ## Words used here
 
@@ -62,8 +62,13 @@ A port without an address is published on every address of the machine, IPv4 and
 sockets inside the pod. The node listens for peers on the published port itself, since it tells its peers where
 to reach it.
 
-The pod reaches the network through pasta, rootless or not, so a firewall (`firewalld`, `ufw`) treats its ports as
-any port of the machine: open the peer port, and the store's port to whom you serve.
+A pod of a user reaches the network through pasta, so a firewall (`firewalld`, `ufw`) treats its ports as any port
+of the machine: open the peer port, and the store's port to whom you serve. Podman runs pasta only for pods that
+are not root's, so a pod of the machine is on Podman's bridge network (`podman`), and its published ports reach the
+pod's address there rather than its loopback. The install script writes it that way: it takes the `Network=` line
+out of the pod's file, and with `--rpc-user` has the node's RPC listen on the bridge too, open only to the
+subnets of Podman's network (`-rpcbind=0.0.0.0 -rpcallowip=…`), the user's password still required. Without
+`--rpc-user`, the RPC of a pod of the machine answers only inside the pod (`podman exec`).
 
 On regtest you mine the blocks when you like; a store waits for the first one:
 

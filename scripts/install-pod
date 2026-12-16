@@ -114,8 +114,14 @@ checks() {
   major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]}
   [ "$major" -gt 5 ] || { [ "$major" -eq 5 ] && [ "$minor" -ge 6 ]; } \
     || die "Podman $v is too old: 5.6 or newer is needed ($pkgs)"
-  command -v pasta > /dev/null || die "pasta is not installed ($pkgs)"
+  # pasta serves only pods that are not root's: a pod of the machine is on Podman's bridge
+  [ "$mode" = system ] || command -v pasta > /dev/null || die "pasta is not installed ($pkgs)"
   d=$(R podman info --format '{{.Store.VolumePath}}') || die "podman info fails in $mode mode"
+  if [ "$mode" = system ]; then
+    subnets=$(R podman network inspect podman --format '{{range .Subnets}}{{.Subnet}} {{end}}' \
+      | tr ' ' '\n' | grep -E '^[0-9.]+/[0-9]+$' | tr '\n' ' ') || true
+    [ -n "$subnets" ] || die "cannot read the IPv4 subnet of Podman's network \"podman\" (podman network inspect podman)"
+  fi
   [ "$mode" = system ] || systemctl --user show-environment > /dev/null 2>&1 \
     || die "your user's systemd does not answer (systemctl --user): log in with a full session, not su"
   # the other mode's pod of a network would take the same ports
@@ -209,6 +215,13 @@ install_net() {
   done
   case $redis in set) fleet=yes ;; pod) ;; *) R test -e "$(redis_conf "$n")" && fleet=yes ;; esac
   [ "$fleet" = no ] || rm "$src/haskoin-$n-valkey.container"
+  # Podman runs pasta only for pods that are not root's: a pod of the machine is on Podman's bridge
+  # network, and a published port reaches the pod's address on it, not its loopback
+  if [ "$mode" = system ]; then
+    sed -i -e '/^# The machine.s IPv4 and IPv6/,/^Network=pasta/d' \
+      -e 's/^\[Pod\]$/&\n# On Podman'"'"'s bridge network: written by install-pod for the whole machine./' \
+      "$src/haskoin-$n.pod"
+  fi
   step="installing the files of $n"
   dir=$qdir app=()
   [ "$major" -lt 6 ] || dir=$qdir/haskoin-$n app=(--application "haskoin-$n")
@@ -243,6 +256,9 @@ install_net() {
     [ -z "$pw" ] || hash=$(printf '%s' "$pw" | openssl dgst -sha256 -hmac "$salt" -r | cut -d ' ' -f 1)
     conf="# Written by install-pod at each run (docs/pod.md): the node's RPC user $user."
     conf+=$'\n[Container]\n'"$(sed -n 's/^Exec=/&/p' "$src/haskoin-$n-node.container") -rpcauth=$user:$salt\$$hash"
+    # on the bridge, the published RPC port reaches the pod's address there, from Podman's network
+    [ "$mode" != system ] || conf+=" -rpcbind=0.0.0.0 $(for s in $subnets; do printf -- '-rpcallowip=%s ' "$s"; done)"
+    conf=${conf% }
     if [ "$old" != "$conf" ]; then
       printf '%s\n' "$conf" | wr "$(rpc_conf "$n")" 644
       [ "$state" = new ] || state=changed

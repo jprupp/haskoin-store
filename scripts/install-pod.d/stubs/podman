@@ -9,6 +9,7 @@ v=${STUB_PODMAN:-6.2.1}
 case "$1 ${2-}" in
   "version "*) echo "$v" ;;
   "info "*) echo "$s/volumes" ;;
+  "network inspect") echo "10.88.0.0/16 fd00::/64 " ;;
   "pull "*) [ -z "${STUB_PULL_FAILS-}" ] && touch "$s/image" ;;
   "image exists") [ -e "$s/image" ] ;;
   "image inspect") echo "${STUB_REVISION:-0123456789abcdef0123456789abcdef01234567}" ;;
