@@ -241,7 +241,7 @@ class PodInstallVm(PodVm):
         state = self.sh(self.systemctl(f"show -p LoadState --value {self.unit('pod')}"), echo=False).strip()
         if state != "not-found":
             raise RuntimeError(f"the pod's unit is {state}")
-        if self.sh(self.podman("quadlet list -q"), echo=True).strip():
+        if self.sh(self.podman("quadlet list --format '{{.Path}}'"), echo=True).strip():
             raise RuntimeError("Quadlet files left")
         if self.sh(self.podman("ps -q")).strip():
             raise RuntimeError("containers still run")
