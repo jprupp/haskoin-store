@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# A stand-in for podman (scripts/install-pod.d/test): it records its call in $STUB_LOG and copies Quadlet
+# files as Podman 6 does (or Podman 5 when $STUB_PODMAN is 5.x), under the test's own folders.
+printf '%s\n' "${STUB_ROOTFUL:+root }podman $*" >> "$STUB_LOG"
+if [ -n "${STUB_ROOTFUL-}" ]; then q=$STUB_ROOT/etc/containers/systemd s=$STUB_ROOT/podman
+else q=${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd s=$HOME/.podman-stub; fi
+mkdir -p "$s"
+v=${STUB_PODMAN:-6.2.1}
+case "$1 ${2-}" in
+  "version "*) echo "$v" ;;
+  "info "*) echo "$s/volumes" ;;
+  "pull "*) [ -z "${STUB_PULL_FAILS-}" ] && touch "$s/image" ;;
+  "image exists") [ -e "$s/image" ] ;;
+  "image inspect") echo "${STUB_REVISION:-0123456789abcdef0123456789abcdef01234567}" ;;
+  "volume exists") [ -e "$s/volume-$3" ] ;;
+  "secret exists") [ -e "$s/secret-$3" ] ;;
+  "secret inspect") [ -e "$s/secret-${*: -1}" ] && cat "$s/secret-${*: -1}" ;;
+  "secret rm") rm "$s/secret-$3" ;;
+  "secret create")
+    [ "$3" = --replace ] && [ "$5" = - ] || { echo "stub podman: unexpected $*" >&2; exit 2; }
+    cat > "$s/secret-$4" ;;
+  "quadlet list")
+    [ -d "$q" ] || exit 0
+    find "$q" -type f \( -name '*.pod' -o -name '*.container' -o -name '*.volume' \) -not -path '*.d/*' \
+      | sed "s|^${STUB_ROOTFUL:+$STUB_ROOT}||" ;;
+  "quadlet install")
+    shift 2
+    replace='' app=''
+    while [ $# -gt 1 ]; do
+      case $1 in
+        --replace) replace=1 ;;
+        --application) [ "${v%%.*}" -ge 6 ] || { echo "Error: unknown flag: --application" >&2; exit 125; }
+                       app=$2; shift ;;
+        *) echo "stub podman: unexpected $1" >&2; exit 2 ;;
+      esac
+      shift
+    done
+    d=$q${app:+/$app}
+    mkdir -p "$d"
+    for f in "$1"/*; do
+      [ -z "$replace" ] && [ -e "$d/${f##*/}" ] && { echo "Error: ${f##*/} already exists" >&2; exit 125; }
+      cp "$f" "$d/"
+    done ;;
+  "quadlet rm")
+    if [ "$3" = --recursive ]; then rm -rf "${q:?}/$4"
+    elif [ -e "$q/$3" ]; then rm "$q/$3"
+    else echo "Error: $3: recursive option is not set" >&2; exit 125; fi ;;
+  *) echo "stub podman: unexpected $*" >&2; exit 2 ;;
+esac

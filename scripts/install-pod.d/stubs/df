@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+printf '%s\n' "${STUB_ROOTFUL:+root }df $*" >> "$STUB_LOG"
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/stub 9999999999 1 ${STUB_DF_KB:-9999999999} 1% /"
