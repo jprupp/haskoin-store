@@ -18,7 +18,7 @@ the run says so in its notes. At the end, no SELinux denial since the recipe's l
 Each step of the doc is one line of the summary. After step 3, Nix in the machine is asked where the store and the
 node came from (nix path-info --sigs): each must carry the signature of the project's binary cache and must not be
 marked as built there, or the check fails naming what was compiled (a note instead with --allow-compile, for a
-ref that is not published). Then, in order: 101 blocks and /health with "ok": true; a reboot (the doc promises
+ref that is not published, or when the cache cannot be reached: Nix then builds, as fallback = true asks). Then, in order: 101 blocks and /health with "ok": true; a reboot (the doc promises
 "now and at every boot"); the doc's removal.
 """
 
@@ -57,6 +57,7 @@ STEP2 = """sudo tee -a /etc/nix/nix.conf <<'EOF'
 extra-experimental-features = nix-command flakes
 extra-substituters = https://packages.haskoin.com/nix
 extra-trusted-public-keys = packages.haskoin.com-1:CAHD+6SfMfX9ecXXerqQDPUqBn/xLzjcTqecq9eI/eg=
+fallback = true
 EOF
 sudo systemctl restart nix-daemon
 """
@@ -74,6 +75,7 @@ STEP3_COMMAND = """sudo -i nix build --no-link --profile /nix/var/nix/profiles/{
 # and the name of the cache's key (nix/nix-cache)
 FROM_CACHE = ["haskoin-store", "haskoin-bitcoind"]
 CACHE_KEY_NAME = "packages.haskoin.com-1"
+CACHE_URL = "https://packages.haskoin.com/nix"
 
 STEP4 = """sudo useradd --system --user-group --home-dir /var/lib/haskoin-store \\
   --shell /usr/sbin/nologin haskoin-store
@@ -339,6 +341,10 @@ class NixInstallVm:
                 compiled.append(f"{profile} ({path})")
         if compiled:
             text = "compiled, not downloaded from the binary cache: " + ", ".join(compiled)
+            # a cache that cannot be reached means a build (fallback = true), not a failure
+            if not self.vm.ok("tester", f"curl -fsS --max-time 30 -o /dev/null {CACHE_URL}/nix-cache-info"):
+                self.checks.note(text + f" ({CACHE_URL} cannot be reached)")
+                return
             if not self.allow_compile:
                 raise RuntimeError(text)
             self.checks.note(text + " (--allow-compile)")

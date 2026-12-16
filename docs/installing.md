@@ -211,13 +211,15 @@ nodes come from the binary cache (see [nix.md](nix.md), "The binary cache").
 
 2. **Turn on flakes and the project's binary cache.** The cache holds the store and the nodes ready built, so Nix
    downloads them rather than compiles them for hours. Nix checks each file against the key
-   ([nix.md](nix.md#the-binary-cache)).
+   ([nix.md](nix.md#the-binary-cache)). If the cache cannot be reached, Nix compiles instead
+   (`fallback = true`): an outage only means a longer build.
 
    ```sh
    sudo tee -a /etc/nix/nix.conf <<'EOF'
    extra-experimental-features = nix-command flakes
    extra-substituters = https://packages.haskoin.com/nix
    extra-trusted-public-keys = packages.haskoin.com-1:CAHD+6SfMfX9ecXXerqQDPUqBn/xLzjcTqecq9eI/eg=
+fallback = true
    EOF
    sudo systemctl restart nix-daemon
    ```

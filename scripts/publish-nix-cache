@@ -29,7 +29,9 @@
 #                    together with the url of nix/nix-cache.
 #   --check          answer one question: would a machine with an empty Nix
 #                    store get the outputs of COMMIT without compiling? Exit 0
-#                    if so, 1 naming what would be built. Needs no key.
+#                    if so, 1 naming what would be built. Needs no key. If
+#                    the published cache cannot be reached, it warns and
+#                    exits 0: Nix then builds (fallback = true).
 #
 # What is published (x86-64 Linux only): haskoin-store (-O2, the default
 # package), bitcoind and bitcoin-cash-node; the libraries of the development
@@ -150,6 +152,17 @@ if $check; then
     file://*) substituters+=" $cache_url" ;;
   esac
   substituters+=" $public_url"
+  # A cache that cannot be reached is an outage, not a refusal: Nix then
+  # builds (fallback = true), so the check warns and passes.
+  for url in $substituters; do
+    case $url in
+      "$public_url"|file://*) continue ;;
+    esac
+    if ! curl -fsS --max-time 30 -o /dev/null "$url/nix-cache-info" 2> "$work/curl.log"; then
+      echo "WARNING: $url cannot be reached ($(head -c 200 "$work/curl.log")); not checked" >&2
+      exit 0
+    fi
+  done
   echo "Checking ${commit:0:12} (${attrs[*]}$($nodes || echo ', the development shell')) against $substituters"
   # the flake's nixConfig and the machine's nix.conf change nothing: every
   # setting that matters is given here

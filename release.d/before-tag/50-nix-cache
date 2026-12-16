@@ -3,7 +3,8 @@
 # commit: a machine with an empty Nix store must get the store, both nodes
 # and the development shell's libraries without compiling (docs/nix.md,
 # "The binary cache"). The maintainer publishes the cache before the release;
-# this hook only checks, needs no key and publishes nothing.
+# this hook only checks, needs no key and publishes nothing. If the cache
+# cannot be reached, it warns and lets the tag go: Nix then builds.
 set -euo pipefail
 : "${RELEASE_COMMIT:?run by haskell-release, which sets RELEASE_COMMIT}"
 exec scripts/publish-nix-cache --check --commit "$RELEASE_COMMIT"

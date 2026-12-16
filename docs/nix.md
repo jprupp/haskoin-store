@@ -141,7 +141,7 @@ are in `nix/nix-cache`, their one home.
 It is published:
 
 - **at each release**, for the release commit, before the tag: the hook `release.d/before-tag/50-nix-cache`
-  refuses to tag a commit that the cache does not serve;
+  refuses to tag a commit that the cache does not serve (if the cache cannot be reached, it warns and tags);
 - **on master**, after each pre-release image (`scripts/publish-images --pre-release`), for its commit. Between
   two images a build of master compiles the store only: the libraries and the nodes are served;
 - **the nodes alone** (`--nodes`), for a branch that changes them: the tests fetch the nodes from the cache.
@@ -158,9 +158,12 @@ multi-user install takes a new substituter only from its own settings, or from a
 ```
 extra-substituters = https://packages.haskoin.com/nix
 extra-trusted-public-keys = packages.haskoin.com-1:CAHD+6SfMfX9ecXXerqQDPUqBn/xLzjcTqecq9eI/eg=
+fallback = true
 ```
 
-A trusted user, or a single-user install, can give both as `--option` on the command line instead. On NixOS,
+`fallback = true` makes Nix compile what the cache cannot deliver: if the server cannot be reached, Nix builds the
+packages as it would without the cache, and an outage only means a longer build. A trusted user, or a single-user
+install, can give these as `--option` on the command line instead. On NixOS,
 the module adds them with one option ([nixos.md](nixos.md), "The binary cache"). The cache serves a package only
 to a build that asks for the same store path: a release's tag, or a commit whose files of the store's source
 (`storeSource` of `flake.nix`) and `flake.lock` are those of a release.
