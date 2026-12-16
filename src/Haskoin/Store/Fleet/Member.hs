@@ -134,7 +134,7 @@ import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
@@ -379,6 +379,10 @@ data Member = Member
     -- | the address lists of the keys whose trees this store read last
     -- ("Haskoin.Store.XPub.Tree"), at most @addrListBytes@
     addrLists :: !T.AddrLists,
+    -- | how many reads of the transactions of a key after an offset this
+    -- store answered by a join of its whole history, to build its ranges
+    -- ('rangesPast'): what a read by ranges spares
+    wholeJoins :: !(IORef Int),
     -- | how many moves of the tip in a row this store tried and did not
     -- make: what it warns of ('moveTip')
     refused :: !(TVar Int),
@@ -458,6 +462,7 @@ newMember config redis db = do
   parents <- newIORef (0, HashMap.empty)
   steps <- newSteps stepsKept
   addrLists <- T.newAddrLists addrListBytes
+  wholeJoins <- newIORef 0
   return Member {keys = fleetKeys config.prefix 32, ..}
 
 -- | Take a view of the database for its best block. The block store calls
@@ -1597,15 +1602,17 @@ data Wallet = Wallet
 
 -- | The transactions of the chain of a key after an offset into them, at
 -- most a limit (0 for all), by the ranges of its root, or 'Nothing' if the
--- cache dropped the group of ranges where the offset ends.
+-- cache dropped a group of ranges that the answer needs.
 --
--- Whole ranges are passed over by their counts; in the range where the
--- offset ends, the join of the addresses of its marked pages, from the
--- top of the range, passes over the rest by entries. Each older range
--- brings the addresses of the pages that it marks and no newer one did,
--- as a t'More'. A root without ranges has them built here, by a join of the
--- whole history of the key (entries alone), which answers too; they take
--- the place of its root in the cache ('T.treeRanges').
+-- Whole ranges are passed over by their counts. From the range where the
+-- offset ends, each range is read whole and alone: the rows of its span
+-- of the addresses of the pages that it marks, with one multi-get, no
+-- join and no iterator; the rest of the offset passes over its numbers,
+-- and older ranges are read until the limit is reached. A root without
+-- ranges has them built here, by the whole history of the key (entries
+-- alone), which answers too; they take the place of its root in the cache
+-- ('T.treeRanges'). That is the only join of the whole history that an
+-- offset makes ('Member.wholeJoins').
 rangesPast :: Member -> Pin -> DatabaseReader -> XPubSpec -> T.KeyRead -> Word64 -> Word32 -> IO (Maybe [TxRef])
 rangesPast m pin r x k c limit = case k.root.ranges of
   T.NotBuilt -> Just <$> whole
@@ -1616,15 +1623,11 @@ rangesPast m pin r x k c limit = case k.root.ranges of
           groupOf g >>= \case
             Nothing -> return Nothing
             Just rs -> case dropCounted (.distinct) c1 rs of
-              (c2, rg : rest) -> do
+              (c2, rs'@(_ : _)) -> do
                 (ext, chg) <- keyAddresses m r x i k.root
-                let seen = marked rg
-                    top = (fromIntegral rg.range + 1) * 2 ^ r.spanBits - 1
-                    mores = moreBelow ext chg seen rg rest older
-                gs' <-
-                  withJoin r (FromNumber top) (fromIntegral c2) (partsOf ext chg seen) mores $ \j ->
-                    runConduit (j .| applyLimitC limit .| sinkList)
-                Just <$> groupRefs r gs'
+                numbersFrom ext chg (fromIntegral c2) (fromIntegral limit) rs' older >>= \case
+                  Nothing -> return Nothing
+                  Just ns -> Just <$> groupRefs r [Group {at = ChainAt n, touches = []} | n <- ns]
               _ -> fail "A group of ranges whose counts do not add up"
         _ -> fail "Ranges whose counts do not add up"
   where
@@ -1636,44 +1639,37 @@ rangesPast m pin r x k c limit = case k.root.ranges of
           Left e -> fail ("A group of ranges in the cache: " <> e)
           Right rs -> return (Just rs)
         _ -> return Nothing
-    marked rg = pagesOf (IntSet.toList rg.external) (IntSet.toList rg.change)
-    pagesOf es cs = HashSet.fromList ([(0 :: Word32, p) | p <- es] <> [(1, p) | p <- cs])
-    -- the addresses of pages, each a member with no head
-    partsOf ext chg pages =
-      [ Part {address = a, origin = OfKey 0 ch (fromIntegral j), posted = [], history = NoHead}
-      | (ch, p) <- HashSet.toList pages,
-        (j, a) <- take 64 (drop (p * 64) (zip [0 :: Int ..] (if ch == 0 then ext else chg)))
-      ]
-    -- below a range, the members of the pages that the older ranges mark
-    -- and none of those above did: each range when the join comes down
-    -- to it; with every address left if the cache dropped a group
-    moreBelow ext chg seen rg rest older
-      | rg.range == 0 = []
-      | otherwise =
-          [ More
-              { bound = fromIntegral rg.range * 2 ^ r.spanBits - 1,
-                next = case rest of
-                  rg' : rest' -> do
-                    let new = HashSet.difference (marked rg') seen
-                        seen' = HashSet.union seen new
-                    return (partsOf ext chg new, listToMaybe (moreBelow ext chg seen' rg' rest' older))
-                  [] -> case older of
-                    g : older' ->
-                      groupOf g >>= \case
-                        Just (rg' : rest') -> do
-                          let new = HashSet.difference (marked rg') seen
-                              seen' = HashSet.union seen new
-                          return (partsOf ext chg new, listToMaybe (moreBelow ext chg seen' rg' rest' older'))
-                        Just [] -> fail "A group of no ranges"
-                        Nothing -> return (partsOf ext chg (HashSet.difference (allPages ext chg) seen), Nothing)
-                    [] -> return ([], Nothing)
-              }
-          ]
-    allPages ext chg =
-      pagesOf [0 .. (length ext - 1) `div` 64] [0 .. (length chg - 1) `div` 64]
+    -- the numbers of ranges, newest first, past a skip and up to a limit
+    -- (0 for all): each range read alone, the groups of older ones as the
+    -- answer comes down to them
+    numbersFrom ext chg skip n rs older = case rs of
+      rg : rest -> do
+        here <- rangeNumbers ext chg rg
+        let taken = (if n == 0 then id else take n) (drop skip here)
+        if n > 0 && length taken == n
+          then return (Just taken)
+          else fmap (taken <>) <$> numbersFrom ext chg 0 (if n == 0 then 0 else n - length taken) rest older
+      [] -> case older of
+        g : older' ->
+          groupOf g >>= \case
+            Just rs' -> numbersFrom ext chg skip n rs' older'
+            Nothing -> return Nothing
+        [] -> return (Just [])
+    -- the numbers of one range, newest first: the rows of its span of the
+    -- addresses of the pages that it marks
+    rangeNumbers ext chg rg = do
+      let as = pageAddrs ext rg.external <> pageAddrs chg rg.change
+      es <- Q.getSpanEntries r rg.range as
+      return (Set.toDescList (Set.fromList [e.number | e <- concat es]))
+    -- the addresses of pages of a chain, in one walk of its addresses
+    pageAddrs as ps = go 0 as (IntSet.toAscList ps)
+      where
+        go q xs (p : rest) = let xs' = drop ((p - q) * 64) xs in take 64 xs' <> go (p + 1) (drop 64 xs') rest
+        go _ _ [] = []
     -- the history of every address of the key: the answer, and the
     -- ranges, written in the cache if it still has the root read
     whole = do
+      atomicModifyIORef' m.wholeJoins (\w -> (w + 1, ()))
       (ext, chg) <- keyAddresses m r x i k.root
       hs <- Q.getEntriesFrom r 0 (ext <> chg)
       let placed = zip ([(0, j) | j <- [0 .. length ext - 1]] <> [(1, j) | j <- [0 .. length chg - 1]]) hs

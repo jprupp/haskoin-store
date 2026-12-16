@@ -71,6 +71,7 @@ module Haskoin.Store.Database.Query
     getTxHeads,
     getEntryHeads,
     getEntriesFrom,
+    getSpanEntries,
     retrieveManyCF,
     scan,
     scanFrom,
@@ -709,6 +710,18 @@ getEntriesFrom r lo as =
     return (map snd (sortOn fst found))
   where
     keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
+
+-- | The entries of each address in one span of numbers, in the order of
+-- the addresses: the row of each, read with one multi-get, none for an
+-- address without one. What a range of a key holds
+-- ("Haskoin.Store.XPub.Tree"): a multi-get costs a lookup for each address,
+-- where a scan would cost an iterator.
+getSpanEntries :: DatabaseReader -> Word32 -> [Address] -> IO [[Entry]]
+getSpanEntries r sp as = do
+  rows <- retrieveManyBytesCF r (addrTxCF r.db) [AddrTxKey a sp | a <- as]
+  forM (zip as rows) $ \case
+    (_, Nothing) -> return []
+    (a, Just bytes) -> rowEntries r a sp (HistoryRow bytes)
 
 -- | Change the gauge of open iterators.
 gauge :: DatabaseReader -> Int -> IO ()

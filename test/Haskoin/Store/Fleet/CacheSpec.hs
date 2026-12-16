@@ -230,7 +230,7 @@ spec = do
       (`withBed` joinSkipTest)
     it "answers the native queries of addresses and keys as the scan does" $
       (`withBed` joinQueryTest)
-    it "passes over the ranges of a key as the scan passes over its transactions, before and after a block" $
+    it "passes over the ranges of a key as the scan passes over its transactions, before and after a block, joining its whole history once" $
       (`withNarrowBed` joinRangesTest)
     it "makes as many calls to Redis for one key and one address as for three keys and 200" $
       (`withBed` joinCallsTest)
@@ -1977,10 +1977,16 @@ joinRangesTest bed = do
               bals <- plain.xPubBals k
               whole <- plain.xPubTxs k bals def
               length whole `shouldSatisfy` (>= 12)
-              forM_ [(l, o) | o <- [1 .. fromIntegral (length whole) + 1], l <- [0, 1, 3]] $ \(l, o) -> do
-                let limits = def {limit = l, offset = o}
-                want <- plain.xPubTxs k bals limits
-                q.xPubTxs k bals limits `shouldReturn` want
+              let pass = forM_ [(l, o) | o <- [1 .. fromIntegral (length whole) + 1], l <- [0, 1, 3]] $ \(l, o) -> do
+                    let limits = def {limit = l, offset = o}
+                    want <- plain.xPubTxs k bals limits
+                    q.xPubTxs k bals limits `shouldReturn` want
+              pass
+              -- with the ranges built, the same offsets again: no join of
+              -- the whole history
+              joins <- readIORef bed.a.wholeJoins
+              pass
+              readIORef bed.a.wholeJoins `shouldReturn` joins
           )
           >>= maybe (fail "No view of the fleet tip") return
         root <- cachedNow bed k >>= maybe (fail "No tree of the key") return
@@ -1995,6 +2001,8 @@ joinRangesTest bed = do
   check
   payKey bed k [2, 14] True
   check
+  -- the ranges, built once, move on with the blocks
+  readIORef bed.a.wholeJoins `shouldReturn` 1
 
 -- | The calls of scripts that Redis has run: what a read of the store
 -- costs in round trips, as its reads are scripts ('INFO' counts the
