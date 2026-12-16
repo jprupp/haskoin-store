@@ -596,6 +596,7 @@ test-suite spec
       Haskoin.Store.StartupSpec
       Haskoin.Store.TestBlocks
       Haskoin.Store.Web.AdmissionSpec
+      Haskoin.Store.Web.AnswersSpec
       Haskoin.Store.Web.CertificatesSpec
       Haskoin.Store.Web.CongestionSpec
       Haskoin.Store.Web.EventsSpec

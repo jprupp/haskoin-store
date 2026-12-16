@@ -1,0 +1,1 @@
+{"error":"user-error","message":"This xpub has no transactions with derive=segwit, but has some with derive=legacy; ask with derive=legacy."}

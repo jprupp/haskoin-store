@@ -1,0 +1,1064 @@
+-- | The answers of the web server, stored.
+--
+-- A made-up chain (fixed keys, fixed block times), a pool whose transactions
+-- carry fixed first-seen times, and a list of requests are served through
+-- the store's own web application, for every endpoint that reads the
+-- history of addresses and keys: the Blockchain.info ones (@multiaddr@,
+-- @rawaddr@, @unspent@, @export-history@) and the native ones of
+-- @\/address@ and @\/xpub@. Each answer, its status and its body byte for
+-- byte, is kept under @test\/data\/answers@.
+--
+-- Run with @HASKOIN_STORE_WRITE_ANSWERS=1@ the module writes the files
+-- again: the answers of the code at hand become the stored ones. Run
+-- without it, the module compares every answer with the stored one and
+-- fails on any difference, naming the request. So a change of how the
+-- store reads (an index, a cache, a page size) that must leave its
+-- answers as they are is held to it.
+--
+-- Nothing here comes from the clock or from chance: the keys come from
+-- fixed seeds, the blocks have fixed times, and the transactions of the
+-- pool are put with fixed first-seen times.
+module Haskoin.Store.Web.AnswersSpec (spec) where
+
+import Codec.Compression.GZip qualified as GZip
+import Control.Concurrent.Async (link, withAsync)
+import Control.Concurrent.STM (newTVarIO, readTVar)
+import Control.Monad (forM, forM_, unless, when)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.ByteString.Lazy qualified as BL
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.Int (Int64)
+import Data.List (sort, (\\))
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
+import Data.Serialize (encode)
+import Data.String.Conversions (cs)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Word (Word32, Word64)
+import Haskoin
+  ( Address,
+    Block (..),
+    BlockHash,
+    BlockHeader (..),
+    OutPoint (..),
+    Tx (..),
+    TxHash,
+    TxIn (..),
+    TxOut (..),
+    addrToText,
+    addressToScriptBS,
+    blockHashToHex,
+    buildMerkleRoot,
+    headerHash,
+    nullOutPoint,
+    txHash,
+    txHashToHex,
+    xPubExport,
+  )
+import Haskoin.Store (HealthReads (..), Store (..), runWebSocket)
+import Haskoin.Store.BlockNode (BlockNode (..))
+import Haskoin.Store.ChainView (ChainHeader)
+import Haskoin.Store.Common (sortTxs)
+import Haskoin.Store.Data
+  ( BlockData (..),
+    DatabaseHealth (..),
+    DeriveType (..),
+    NodeHealth (..),
+    Unspent (..),
+    XPubSpec (..),
+  )
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (Derived (..), derivedAddrs)
+import Haskoin.Store.Fleet.CacheSpec (Bed (..), coins, settle, withBed, xpub)
+import Haskoin.Store.Fleet.Member
+import Haskoin.Store.Fleet.Redis (fleetKeys)
+import Haskoin.Store.Fleet.RedisSpec (keeperTenure, withRedis)
+import Haskoin.Store.Histories (importWritten)
+import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.IntegrationSpec (Server (..), listening, webConfig, withTestLog)
+import Haskoin.Store.NodeHealth (MirrorHealth (..))
+import Haskoin.Store.TestBlocks (script)
+import NQE (withPublisher)
+import Network.HTTP.Client qualified as HTTP
+import Network.HTTP.Types.Status qualified as HTTP
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removePathForcibly)
+import System.Environment (lookupEnv)
+import Test.Hspec
+import Text.Read (readMaybe)
+
+-- | Where the stored answers are, from the folder of the package.
+answersDir :: FilePath
+answersDir = "test/data/answers"
+
+-- | The variable that makes the module write the answers, not compare.
+writeVariable :: String
+writeVariable = "HASKOIN_STORE_WRITE_ANSWERS"
+
+spec :: Spec
+spec =
+  describe "the answers of the web server to address and key requests" . sequential . aroundAll withRedis $
+    it "are, byte for byte, the stored answers" (`withBed` answersTest)
+
+--------------------------------------------------------------------------------
+-- The world
+--------------------------------------------------------------------------------
+
+-- | An output that a later transaction may spend.
+data Coin = Coin {point :: !OutPoint, amount :: !Word64}
+
+-- | The chain and the pool being built, and what the requests name.
+data World = World
+  { bed :: !Bed,
+    -- | outputs to the script of the coinbases, which pay for everything
+    bank :: !(IORef [Coin]),
+    -- | outputs to the wallets' addresses, by the label of the address, the
+    -- latest first
+    stock :: !(IORef (Map Text [Coin])),
+    -- | the transactions that the requests name
+    tags :: !(IORef (Map Text TxHash)),
+    -- | the blocks that the requests name: hash and time, by height
+    blocks :: !(IORef (Map Word32 (BlockHash, Word32)))
+  }
+
+-- | An address of the wallets, by its place.
+data Dest
+  = -- | a key's external address
+    E Text Word32
+  | -- | a key's change address
+    C Text Word32
+  | -- | an address that belongs to no key that the requests name
+    L Word32
+
+-- | The name of an address in a request: @KA.e3@ is the fourth external
+-- address of the key KA, @KA.c0@ its first change address, and @L5@ the sixth
+-- address of the one that no request names.
+label :: Dest -> Text
+label (E k i) = k <> ".e" <> tshow i
+label (C k i) = k <> ".c" <> tshow i
+label (L i) = "L" <> tshow i
+
+tshow :: (Show a) => a -> Text
+tshow = T.pack . show
+
+-- | The keys of the requests, from fixed seeds. KG derives SegWit
+-- addresses, the others legacy ones; the last is the key whose addresses are
+-- the loose ones.
+keyTable :: Map Text XPubSpec
+keyTable =
+  Map.fromList
+    [ ("KA", xpub 1),
+      ("KB", xpub 2),
+      ("KC", xpub 3),
+      ("KD", xpub 4),
+      ("KD2", xpub 5),
+      ("KE", xpub 6),
+      ("KF", xpub 7),
+      ("KG", let k = xpub 8 in XPubSpec {key = k.key, deriv = DeriveP2WPKH}),
+      ("LOOSE", xpub 90)
+    ]
+
+keyOf :: Text -> IO XPubSpec
+keyOf name = maybe (fail ("No key " <> T.unpack name)) return (Map.lookup name keyTable)
+
+addressOf :: Bed -> Dest -> IO Address
+addressOf bed dest = do
+  let (name, change, i) = case dest of
+        E k n -> (k, False, n)
+        C k n -> (k, True, n)
+        L n -> ("LOOSE", False, n)
+  x <- keyOf name
+  Derived ext chg <- derivedAddrs bed.db x
+  maybe (fail ("No address " <> T.unpack (label dest))) return (lookup i (if change then chg else ext))
+
+scriptOf :: Bed -> Dest -> IO ByteString
+scriptOf bed dest = do
+  a <- addressOf bed dest
+  maybe (fail ("No script of " <> T.unpack (label dest))) return (addressToScriptBS a)
+
+-- | Take the coin that pays for a transaction: the next of the bank, or the
+-- latest output to the address with this label.
+takeCoin :: World -> Text -> IO Coin
+takeCoin w "bank" =
+  atomicModifyIORef' w.bank (\case [] -> ([], Nothing); c : cs' -> (cs', Just c))
+    >>= maybe (fail "The bank is empty") return
+takeCoin w name =
+  atomicModifyIORef' w.stock pop
+    >>= maybe (fail ("No coin at " <> T.unpack name)) return
+  where
+    pop m = case Map.lookup name m of
+      Just (c : rest) -> (Map.insert name rest m, Just c)
+      _ -> (m, Nothing)
+
+-- | A transaction that spends coins (the bank's, or those at the addresses
+-- with these labels) and pays amounts to addresses, with what is left after
+-- a fee of 1000 as the change to the bank, if any. Its outputs become coins
+-- for the transactions after it.
+mkTx :: World -> [Text] -> [(Dest, Word64)] -> IO Tx
+mkTx w ins outs = do
+  spent <- mapM (takeCoin w) ins
+  scripts <- mapM (scriptOf w.bed . fst) outs
+  let total = sum (map (.amount) spent)
+      paid = sum (map snd outs)
+  when (total < paid + 1000) $ fail ("Not enough to pay " <> show (map label (map fst outs)))
+  -- the change of a transaction that the bank pays for goes back to the bank;
+  -- what the others leave is a fee
+  let change = if "bank" `elem` ins then total - paid - 1000 else 0
+      txOuts = [TxOut v s | (s, (_, v)) <- zip scripts outs] <> [TxOut change script | change > 0]
+      tx = Tx 1 [TxIn c.point "" maxBound | c <- spent] txOuts [] 0
+      h = txHash tx
+  forM_ (zip3 [0 :: Word32 ..] outs scripts) $ \(i, (d, v), _) ->
+    modifyIORef' w.stock (Map.insertWith (<>) (label d) [Coin (OutPoint h i) v])
+  when (change > 0) $
+    modifyIORef' w.bank (<> [Coin (OutPoint h (fromIntegral (length outs))) change])
+  return tx
+
+-- | Remember a transaction under a name that the requests use.
+tag :: World -> Text -> Tx -> IO Tx
+tag w name tx = modifyIORef' w.tags (Map.insert name (txHash tx)) >> return tx
+
+-- | A block of these transactions, at this time, on the best block of the
+-- database. Both members know it, and the fleet tip moves to it.
+mineAt :: World -> Word32 -> [Tx] -> IO ()
+mineAt w stampOf txs = do
+  let bed = w.bed
+  n <- atomicModifyIORef' bed.salt (\s -> (s + 1, s))
+  h <- Q.getBestBlock bed.db >>= maybe (fail "No best block") return
+  parent <- Q.getBlock bed.db h >>= maybe (fail "No data for the best block") return
+  let height = parent.height + 1
+      coinbase = Tx 1 [TxIn nullOutPoint (encode height <> encode n) maxBound] [TxOut 5000000000 script] [] 0
+      included = coinbase : map snd (sortTxs txs)
+      merkle = either error id (buildMerkleRoot (map txHash included))
+      header = mineHeader (BlockHeader 0x20000000 h merkle stampOf parent.header.bits)
+  importWritten bed.net bed.db (Block header included) (BlockNode header height 0)
+    >>= either (fail . show) return
+  mapM_ (`noteBest` headerHash header) [bed.a, bed.b]
+  modifyIORef' w.blocks (Map.insert height (headerHash header, stampOf))
+  settle bed
+
+-- | Put a transaction in the pool as first seen at this time, through
+-- member a, as the mirror does.
+offerAt :: Bed -> Word64 -> Tx -> IO ()
+offerAt bed time tx = go (5 :: Int)
+  where
+    go n = do
+      t <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
+      memberPut bed.a t [(time, tx)] >>= \case
+        [Again] | n > 0 -> settle bed >> go (n - 1)
+        [Again] -> expectationFailure "The member could not put a transaction"
+        _ -> return ()
+
+-- | A time of the chain: 3 February 2011, 00:00 UTC, plus days and seconds.
+stamp :: Word32 -> Word32 -> Word32
+stamp days secs = 1296691200 + days * 86400 + secs
+
+-- | The made-up chain and pool.
+--
+-- * KA: a key with external addresses 0, 1, 2, 5, 6, 9 and change addresses
+--   0, 1 used, a sent and a moved transaction, and in the pool an unused
+--   address (3) and a change address (4) of the key, a transaction that
+--   spends the first.
+-- * KB: a key with 72 used addresses on each chain (36 transactions that pay
+--   four each), then more, so that a request pages past the first 64
+--   addresses of a chain.
+-- * KC: a key that nothing pays.
+-- * KD: the key whose address 32, the last of its gap, the pool pays.
+-- * KD2: the key whose address 33, the first past the gap, the pool pays.
+-- * KE: the key that has a confirmed output at 50, past the gap.
+-- * KF: the key that has one at 33, and the pool pays an address in its gap.
+-- * KG: a key of SegWit addresses.
+-- * L1 to L9, L30: addresses of no key; L30 is the one that the wallets
+--   pay to.
+--
+-- One transaction in a block and one in the pool touch many of them.
+buildWorld :: Bed -> IO World
+buildWorld bed = do
+  start <- coins bed
+  bank <- newIORef [Coin u.outpoint u.value | u <- start]
+  stock <- newIORef Map.empty
+  tags <- newIORef Map.empty
+  blocks <- newIORef Map.empty
+  let w = World {bed, bank, stock, tags, blocks}
+      pay ins outs = mkTx w ins outs
+      payTag name ins outs = pay ins outs >>= tag w name
+  -- 4 February 2011
+  ka1 <- payTag "ka1" ["bank"] [(E "KA" 0, 1000000), (E "KA" 1, 2000000), (L 1, 500000)]
+  ka2 <- pay ["bank"] [(E "KA" 2, 300000), (E "KA" 5, 400000), (C "KA" 0, 700000)]
+  l9 <- pay ["bank"] [(L 9, 800000), (L 30, 1000)]
+  mineAt w (stamp 1 3600) [ka1, ka2, l9]
+  ka3 <- payTag "ka3" ["bank"] [(E "KA" 9, 100000), (C "KA" 1, 200000), (E "KA" 1, 3000), (L 30, 5000)]
+  -- a sent transaction (to an address of no wallet, with change to the key)
+  sent1 <- payTag "sent1" ["KA.e0"] [(L 30, 400000), (C "KA" 0, 500000)]
+  -- a transaction among the addresses of the key alone
+  moved1 <- payTag "moved1" ["KA.e2"] [(E "KA" 6, 299000)]
+  mineAt w (stamp 1 72000) [ka3, sent1, moved1]
+  -- KB: 36 transactions in six blocks, each paying addresses 2i and 2i+1 of
+  -- both chains
+  let kbTimes = [(2, 3600), (3, 7200), (3, 50000), (5, 3600), (6, 3600), (8, 3600)]
+  forM_ (zip [0 :: Word32 ..] kbTimes) $ \(b, (day, secs)) -> do
+    txs <- forM [6 * b .. 6 * b + 5] $ \i -> do
+      let name = if i == 0 then "kb0" else if i == 17 then "kbmid" else "kb" <> tshow i
+          outs = [(d, 50000) | d <- [E "KB" (2 * i), E "KB" (2 * i + 1), C "KB" (2 * i), C "KB" (2 * i + 1)]]
+      payTag name ["bank"] outs
+    mineAt w (stamp day secs) txs
+  -- 12 February 2011: more of KB and the keys of the gaps
+  kbs1 <- pay ["bank"] [(E "KB" 3, 20000), (E "KB" 40, 30000), (C "KB" 40, 40000)]
+  kbs2 <- pay ["KB.e5"] [(L 30, 10000)]
+  kd <- pay ["bank"] [(E "KD" 0, 1000000)]
+  kd2 <- pay ["bank"] [(E "KD2" 0, 1000000)]
+  ke1 <- pay ["bank"] [(E "KE" 0, 1000000)]
+  ke2 <- pay ["bank"] [(E "KE" 50, 600000)]
+  kf1 <- pay ["bank"] [(E "KF" 0, 1000000)]
+  kf2 <- pay ["bank"] [(E "KF" 33, 600000)]
+  kg <- pay ["bank"] [(E "KG" 0, 100000), (C "KG" 0, 50000), (E "KG" 1, 25000)]
+  mineAt w (stamp 9 3600) [kbs1, kbs2, kd, kd2, ke1, ke2, kf1, kf2, kg]
+  -- one transaction that touches many addresses of the wallets
+  big1 <-
+    payTag
+      "big1"
+      ["KA.e5", "KA.c0", "KB.e0", "L1"]
+      [ (E "KA" 4, 100000),
+        (C "KA" 2, 100000),
+        (E "KA" 7, 50000),
+        (E "KB" 3, 100000),
+        (C "KB" 5, 100000),
+        (L 5, 100000),
+        (L 30, 100000)
+      ]
+  mineAt w (stamp 10 3600) [big1]
+  -- an address of no wallet spends
+  l9s <- pay ["L9"] [(L 30, 500000)]
+  mineAt w (stamp 11 3600) [l9s]
+  -- the pool: first seen at fixed times, two at the same time
+  let t0 = 1900000000
+  p1 <- payTag "p1" ["bank"] [(E "KA" 3, 10000), (C "KA" 4, 10000), (L 2, 10000)]
+  p2 <- pay ["bank"] [(E "KD" 32, 200000)]
+  p3 <- pay ["bank"] [(E "KD2" 33, 100000)]
+  p4 <- pay ["bank"] [(E "KF" 1, 100000)]
+  p5 <- payTag "p5" ["KA.e3"] [(E "KA" 8, 5000), (L 30, 3000)]
+  p6 <-
+    payTag
+      "p6"
+      ["KB.e1", "KB.c1", "KA.e9", "KA.c1"]
+      [ (C "KA" 5, 10000),
+        (E "KA" 11, 10000),
+        (C "KB" 6, 10000),
+        (E "KB" 7, 10000),
+        (L 2, 10000),
+        (L 5, 10000),
+        (E "KD" 5, 10000),
+        (L 30, 10000)
+      ]
+  p7 <- payTag "p7" ["KB.c0"] [(L 30, 5000), (C "KB" 7, 5000)]
+  forM_ [(t0, p1), (t0, p2), (t0 + 5, p3), (t0 + 7, p4), (t0 + 10, p5), (t0 + 20, p6), (t0 + 20, p7)] $ \(t, tx) ->
+    offerAt bed t tx
+  settle bed
+  return w
+
+--------------------------------------------------------------------------------
+-- The requests
+--------------------------------------------------------------------------------
+
+-- | Fill the names between braces: keys, addresses, transaction ids, blocks
+-- and times. @{time.5+1}@ is a second after the time of block 5.
+expand :: World -> Text -> IO Text
+expand w t = case T.breakOn "{" t of
+  (front, rest)
+    | T.null rest -> return front
+    | otherwise -> do
+        let (name, tailText) = T.breakOn "}" (T.drop 1 rest)
+        v <- resolve w name
+        ((front <> v) <>) <$> expand w (T.drop 1 tailText)
+
+resolve :: World -> Text -> IO Text
+resolve w name
+  | name == "noTx" = return (T.replicate 64 "ab")
+  | Just k <- T.stripPrefix "tx." name =
+      readIORef w.tags >>= maybe (fail ("No transaction " <> T.unpack k)) (return . txHashToHex) . Map.lookup k
+  | Just k <- T.stripPrefix "block." name = at k (\(h, _) -> blockHashToHex h)
+  | Just k <- T.stripPrefix "time." name = do
+      let (n, plus) = T.break (`elem` ("+-" :: String)) k
+          shift = if T.null plus then Just 0 else readMaybe (T.unpack (T.dropWhile (== '+') plus)) :: Maybe Int64
+      d <- maybe (fail ("No shift in " <> T.unpack name)) return shift
+      at n (\(_, s) -> tshow (fromIntegral s + d))
+  | Just x <- Map.lookup name keyTable = return (cs (xPubExport w.bed.net x.key))
+  | otherwise = do
+      dest <- maybe (fail ("No name " <> T.unpack name)) return (parseDest name)
+      a <- addressOf w.bed dest
+      maybe (fail "No address text") return (addrToText w.bed.net a)
+  where
+    at k f = do
+      n <- maybe (fail ("No number in " <> T.unpack name)) return (readMaybe (T.unpack k))
+      readIORef w.blocks >>= maybe (fail ("No block " <> T.unpack k)) (return . f) . Map.lookup n
+
+parseDest :: Text -> Maybe Dest
+parseDest name = case T.breakOn "." name of
+  (k, rest)
+    | Just n <- T.stripPrefix ".e" rest >>= num -> Just (E k n)
+    | Just n <- T.stripPrefix ".c" rest >>= num -> Just (C k n)
+  _ -> T.stripPrefix "L" name >>= num >>= Just . L
+  where
+    num = readMaybe . T.unpack
+
+-- | A path with parameters, which are added to those it has.
+withParams :: Text -> Text -> Text
+withParams base ps
+  | T.null ps = base
+  | "?" `T.isInfixOf` base = base <> "&" <> ps
+  | otherwise = base <> "?" <> ps
+
+-- | The pages of a list of transactions of the native API, from every kind
+-- of start: a transaction id of the chain, one of the pool and one that no
+-- transaction has, a block hash, a height, and a time; the limit at 0 and at
+-- its largest, and offsets.
+pagesOf :: Text -> Text -> Text -> Word32 -> [Text]
+pagesOf base conf pool blk =
+  [ withParams base q
+  | q <-
+      [ "",
+        "limit=1",
+        "limit=0",
+        "limit=200000",
+        "limit=200001",
+        "offset=1",
+        "offset=2&limit=1",
+        "offset=50000",
+        "offset=50001",
+        "height=" <> conf,
+        "height=" <> conf <> "&limit=1",
+        "height=" <> conf <> "&offset=1&limit=1",
+        "height=" <> pool,
+        "height={noTx}",
+        "height={block." <> b <> "}",
+        "height={block." <> b <> "}&limit=2",
+        "height=" <> b,
+        "height=" <> b <> "&limit=1&offset=1",
+        "height={time." <> b <> "}",
+        "height={time." <> b <> "+1}",
+        "height={time." <> b <> "-1}",
+        "height=0",
+        "height=1230768000",
+        "height=1230768001",
+        "height=99"
+      ]
+  ]
+  where
+    b = tshow blk
+
+-- | The pages of a list of full transactions.
+fullPagesOf :: Text -> Text -> [Text]
+fullPagesOf base conf =
+  [ withParams base q
+  | q <-
+      [ "",
+        "limit=1",
+        "limit=0",
+        "limit=5000",
+        "limit=5001",
+        "offset=1&limit=1",
+        "offset=50001",
+        "height=" <> conf <> "&limit=2",
+        "height={noTx}"
+      ]
+  ]
+
+-- | The pages of a list of unspent outputs.
+unspentPagesOf :: Text -> [Text]
+unspentPagesOf base =
+  [ withParams base q
+  | q <-
+      [ "",
+        "limit=1",
+        "limit=0",
+        "limit=200000",
+        "limit=200001",
+        "offset=1&limit=1",
+        "offset=50001",
+        "height=99",
+        "height={noTx}"
+      ]
+  ]
+
+-- | Every request, as a template: the names between braces are filled in
+-- before the request is made ('expand').
+requests :: [Text]
+requests =
+  concat
+    [ multiAddr,
+      rawAddr,
+      unspent,
+      exportHistory,
+      addressTransactions,
+      addressesTransactions,
+      addressFull,
+      addressBalance,
+      addressBalances,
+      addressUnspent,
+      addressesUnspent,
+      xpubSummary,
+      xpubBalances,
+      xpubTransactions,
+      xpubFull,
+      xpubUnspent
+    ]
+
+multiAddr :: [Text]
+multiAddr =
+  map
+    ("/blockchain/multiaddr?" <>)
+    $ [ -- keys
+        "active={KA}",
+        "active={KA}&n=0",
+        "active={KA}&n=1",
+        "active={KA}&n=2&offset=1",
+        "active={KA}&n=3&offset=3",
+        "active={KA}&n=5000",
+        "active={KA}&n=5001",
+        "active={KA}&offset=4",
+        "active={KA}&offset=100",
+        "active={KA}&n=3&offset=50000",
+        "active={KA}&n=3&offset=50001",
+        "active={KC}",
+        "active={KB}&n=3",
+        "active={KB}&n=3&offset=1",
+        "active={KB}&n=3&offset=20",
+        "active={KB}&n=3&offset=40",
+        "active={KB}&n=3&offset=43",
+        "active={KB}&n=3&offset=44",
+        "active={KB}&n=3&offset=100",
+        "active={KB}&n=0",
+        "active={KD}",
+        "active={KD2}",
+        "active={KE}",
+        "active={KF}",
+        "active={KA}|{KB}&n=4",
+        "active={KA}|{KB}|{KC}|{KD}&n=4&offset=2",
+        -- loose addresses
+        "active={L1}",
+        "active={L2}",
+        "active={L3}",
+        "active={L1}|{L2}|{L3}",
+        "active={L9}|{L30}",
+        "active={KA.e1}",
+        "active={KA.e3}",
+        "active={KD.e32}",
+        "active={KD2.e33}",
+        "active={KE.e50}",
+        "active={KF.e33}",
+        "active={KB.e3}&n=3",
+        -- an address both loose and in a key
+        "active={KA}|{KA.e1}",
+        "active={KA}|{KA.e3}&n=4",
+        "active={KB}|{KB.e3}&n=3",
+        "active={KA}|{KA.e1}&n=3&offset=2",
+        "active={KE}|{KE.e50}",
+        "active={KD}|{KD.e32}",
+        "active={KD2}|{KD2.e33}",
+        "active={KF}|{KF.e33}",
+        -- active against onlyShow
+        "active={KA}&onlyShow={KA.e1}",
+        "active={KA}&onlyShow={KA}&n=3",
+        "active={KA}|{L1}&onlyShow={L1}",
+        "active={KA}|{L1}&onlyShow={KA}",
+        "active={KA}|{KB}&onlyShow={KA}&n=4",
+        "active={KA}|{KB}&onlyShow={KB}&n=3&offset=40",
+        "active={KA}|{KB}|{L1}&onlyShow={KB}|{L1}&n=4",
+        "active={KA}|{KB}&onlyShow={KA}&filter=1&n=3",
+        "active={KA}|{KB}&onlyShow={KA}&filter=2&n=3",
+        "active={KA}|{KB}&onlyShow={KB}&filter=3&n=3",
+        "active={KB}&onlyShow={KB.e3}&n=3",
+        "active={KA}&onlyShow={KB}",
+        "active={KA}&onlyShow={KC}",
+        "active={KA}&onlyShow={L3}",
+        "active={KA}|{L2}&onlyShow={L2}",
+        -- the other kinds of active
+        "activeBech32={KG}",
+        "activeBech32={KG.e0}",
+        "active={KA}&activeBech32={KG}",
+        "activeP2SH={KA}",
+        "active={KG}",
+        "active={KA}|{KB}&activeBech32={KG}&onlyShow={KG}",
+        -- the flags
+        "active={KA}&n=3&noCompact=true",
+        "active={KA}&n=3&noCompact=1",
+        "active={KA}&n=3&no_compact=true",
+        "active={KA}&n=3&cashaddr=true",
+        "active={KA}&n=3&txidindex=true",
+        "active={KA}&n=3&currency=USD",
+        "active={KA}&n=3&format=json",
+        -- refused
+        "",
+        "active=notanaddress",
+        "active={KA}&n=-1",
+        "active={KA}&n=abc",
+        "active={KA}&offset=-1",
+        "active={KA}&filter=9"
+      ]
+      -- every filter, with and without an offset
+      <> concat
+        [ [ "active={KA}&n=4&filter=" <> f,
+            "active={KA}&n=2&offset=1&filter=" <> f,
+            "active={KB}&n=3&filter=" <> f,
+            "active={KA}|{L1}|{L30}&n=3&filter=" <> f
+          ]
+        | f <- ["0", "1", "2", "3", "4", "5", "6", "7"]
+        ]
+
+rawAddr :: [Text]
+rawAddr =
+  map
+    ("/blockchain/rawaddr/" <>)
+    [ "{KA}",
+      "{KA}?derive=legacy",
+      "{KA}?derive=segwit",
+      "{KA}?limit=3",
+      "{KA}?limit=0",
+      "{KA}?limit=3&offset=2",
+      "{KA}?limit=5000",
+      "{KA}?limit=5001",
+      "{KA}?limit=2&offset=50000",
+      "{KA}?limit=2&offset=50001",
+      "{KA}?limit=3&txidindex=true",
+      "{KB}?limit=3",
+      "{KB}?limit=3&offset=1",
+      "{KB}?limit=3&offset=40",
+      "{KB}?limit=3&offset=43",
+      "{KB}?limit=3&offset=44",
+      "{KB}?limit=3&offset=100",
+      "{KB}?limit=0",
+      "{KC}",
+      "{KD}",
+      "{KD2}",
+      "{KE}",
+      "{KF}",
+      "{KG}?derive=segwit&limit=3",
+      "{KG}",
+      "{KG.e0}",
+      "{L1}",
+      "{L2}",
+      "{L3}",
+      "{L1}?limit=1&offset=1",
+      "{L30}?limit=3",
+      "{L30}?limit=3&offset=2",
+      "{KA.e1}",
+      "{KA.e1}?limit=2&offset=1",
+      "{KA.e3}",
+      "{KD.e32}",
+      "{KD2.e33}",
+      "{KE.e50}",
+      "{KF.e33}",
+      "{KB.e3}?limit=3",
+      "notanaddress"
+    ]
+
+unspent :: [Text]
+unspent =
+  map
+    ("/blockchain/unspent?" <>)
+    [ "active={KA}",
+      "active={KA}&limit=0",
+      "active={KA}&limit=1",
+      "active={KA}&limit=3",
+      "active={KA}&limit=250",
+      "active={KA}&limit=1000",
+      "active={KA}&limit=1001",
+      "active={KA}&confirmations=1",
+      "active={KA}&confirmations=2",
+      "active={KA}&confirmations=3",
+      "active={KA}&confirmations=5",
+      "active={KA}&confirmations=8",
+      "active={KA}&confirmations=20",
+      "active={KA}&confirmations=3&limit=2",
+      "active={KA}&txidindex=true&limit=3",
+      "active={KB}&limit=3",
+      "active={KB}&limit=70",
+      "active={KB}&limit=3&confirmations=2",
+      "active={KC}",
+      "active={KD}",
+      "active={KD2}",
+      "active={KE}",
+      "active={KF}",
+      "active={KG}&limit=3",
+      "activeBech32={KG}",
+      "active={L1}|{L2}",
+      "active={L2}",
+      "active={L2}&confirmations=1",
+      "active={L3}",
+      "active={L30}&limit=2",
+      "active={KA}|{KA.e1}",
+      "active={KA}|{KA.e3}",
+      "active={KA}|{KB}&limit=5",
+      "active={KE}|{KE.e50}",
+      "active={KE.e50}",
+      "active={KF.e33}",
+      "active={KD.e32}",
+      "active={KD2.e33}",
+      "active={KA}&limit=-1",
+      ""
+    ]
+
+exportHistory :: [Text]
+exportHistory =
+  map
+    ("/blockchain/export-history?" <>)
+    [ "active={KA}&start=04-02-2011&end=15-02-2011",
+      "active={KA}&start=04-02-2011&end=04-02-2011",
+      "active={KA}&start=05-02-2011&end=06-02-2011",
+      "active={KA}&start=15-02-2011&end=01-02-2011",
+      "active={KA}&start=04-02-2011",
+      "active={KA}&start=04-02-2011&end=15-02-2011&currency=USD",
+      "active={KB}&start=05-02-2011&end=12-02-2011",
+      "active={KC}&start=04-02-2011&end=15-02-2011",
+      "active={L1}|{L2}&start=04-02-2011&end=15-02-2011",
+      "active={KA}|{L1}&start=04-02-2011&end=15-02-2011",
+      "active={KA}|{KA.e1}&start=04-02-2011&end=05-02-2011",
+      "active={KD}&start=04-02-2011&end=15-02-2011",
+      "active={KG}&start=04-02-2011&end=15-02-2011",
+      "active={KA}&start=xx&end=15-02-2011"
+    ]
+
+addressTransactions :: [Text]
+addressTransactions =
+  pagesOf "/address/{KA.e1}/transactions" "{tx.ka3}" "{tx.p1}" 5
+    <> pagesOf "/address/{L2}/transactions" "{tx.p1}" "{tx.p1}" 5
+    <> [ "/address/{L3}/transactions",
+         "/address/{L1}/transactions",
+         "/address/{L30}/transactions?limit=3",
+         "/address/{KD.e32}/transactions",
+         "/address/{KD2.e33}/transactions",
+         "/address/{KE.e50}/transactions",
+         "/address/{KA.e1}/transactions?limit=notanumber",
+         "/address/notanaddress/transactions"
+       ]
+
+addressesTransactions :: [Text]
+addressesTransactions =
+  pagesOf "/address/transactions?addresses={KA.e1},{L1},{L2}" "{tx.ka3}" "{tx.p1}" 5
+    <> [ "/address/transactions?addresses={L3}",
+         "/address/transactions?addresses={KA.e1},{KA.e1}",
+         "/address/transactions?addresses={KA.e0},{KA.e1},{KA.e2},{KA.e5},{KA.e9},{KB.e3},{L1},{L30}&limit=4",
+         "/address/transactions?addresses={KD.e32},{KD2.e33},{KE.e50},{KF.e33}",
+         "/address/transactions?addresses=notanaddress",
+         "/address/transactions"
+       ]
+
+addressFull :: [Text]
+addressFull =
+  fullPagesOf "/address/{KA.e1}/transactions/full" "{tx.ka3}"
+    <> fullPagesOf "/address/transactions/full?addresses={KA.e1},{L1},{L2}" "{tx.ka3}"
+    <> [ "/address/{L2}/transactions/full",
+         "/address/{L3}/transactions/full",
+         "/address/{KD.e32}/transactions/full",
+         "/address/transactions/full?addresses={KE.e50},{KF.e33},{KD2.e33}",
+         "/address/transactions/full"
+       ]
+
+addressBalance :: [Text]
+addressBalance =
+  [ "/address/{KA.e1}/balance",
+    "/address/{L1}/balance",
+    "/address/{L2}/balance",
+    "/address/{L3}/balance",
+    "/address/{L30}/balance",
+    "/address/{KD.e32}/balance",
+    "/address/{KD2.e33}/balance",
+    "/address/{KE.e50}/balance",
+    "/address/{KG.e0}/balance",
+    "/address/notanaddress/balance"
+  ]
+
+addressBalances :: [Text]
+addressBalances =
+  [ "/address/balances?addresses={KA.e1}",
+    "/address/balances?addresses={KA.e1},{L1},{L2},{L3},{L30}",
+    "/address/balances?addresses={L3},{L2},{L1}",
+    "/address/balances?addresses={KA.e1},{KA.e1}",
+    "/address/balances?addresses={KD.e32},{KD2.e33},{KE.e50},{KF.e33},{KG.e0}",
+    "/address/balances?addresses={KA.e1},notanaddress",
+    "/address/balances?addresses=",
+    "/address/balances"
+  ]
+
+addressUnspent :: [Text]
+addressUnspent =
+  unspentPagesOf "/address/{KA.e1}/unspent"
+    <> unspentPagesOf "/address/{L2}/unspent"
+    <> [ "/address/{L3}/unspent",
+         "/address/{L1}/unspent",
+         "/address/{L30}/unspent?limit=2",
+         "/address/{KD.e32}/unspent",
+         "/address/{KE.e50}/unspent",
+         "/address/{KA.e1}/unspent?height={tx.ka3}",
+         "/address/{KA.e1}/unspent?height={block.5}",
+         "/address/{KA.e1}/unspent?height={time.5}",
+         "/address/notanaddress/unspent"
+       ]
+
+addressesUnspent :: [Text]
+addressesUnspent =
+  unspentPagesOf "/address/unspent?addresses={KA.e1},{L1},{L2}"
+    <> [ "/address/unspent?addresses={L3}",
+         "/address/unspent?addresses={KA.e1},{KA.e1}",
+         "/address/unspent?addresses={KA.e0},{KA.e1},{KA.e2},{KA.e5},{KA.e9},{KB.e3},{L1},{L30}&limit=4",
+         "/address/unspent?addresses={KD.e32},{KD2.e33},{KE.e50},{KF.e33}",
+         "/address/unspent?addresses={KA.e1},{L1},{L2}&height={time.5}",
+         "/address/unspent",
+         "/address/unspent?addresses=notanaddress"
+       ]
+
+xpubSummary :: [Text]
+xpubSummary =
+  [ "/xpub/{KA}",
+    "/xpub/{KA}?derive=legacy",
+    "/xpub/{KA}?derive=segwit",
+    "/xpub/{KB}",
+    "/xpub/{KC}",
+    "/xpub/{KD}",
+    "/xpub/{KD2}",
+    "/xpub/{KE}",
+    "/xpub/{KF}",
+    "/xpub/{KG}",
+    "/xpub/{KG}?derive=segwit",
+    "/xpub/notakey"
+  ]
+
+xpubBalances :: [Text]
+xpubBalances =
+  [ "/xpub/{KA}/balances",
+    "/xpub/{KA}/balances?derive=segwit",
+    "/xpub/{KB}/balances",
+    "/xpub/{KC}/balances",
+    "/xpub/{KD}/balances",
+    "/xpub/{KD2}/balances",
+    "/xpub/{KE}/balances",
+    "/xpub/{KF}/balances",
+    "/xpub/{KG}/balances?derive=segwit",
+    "/xpub/{KG}/balances"
+  ]
+
+xpubTransactions :: [Text]
+xpubTransactions =
+  pagesOf "/xpub/{KA}/transactions" "{tx.ka3}" "{tx.p5}" 5
+    <> pagesOf "/xpub/{KB}/transactions" "{tx.kbmid}" "{tx.p6}" 8
+    <> [ "/xpub/{KB}/transactions?offset=40",
+         "/xpub/{KB}/transactions?offset=43&limit=2",
+         "/xpub/{KB}/transactions?offset=44",
+         "/xpub/{KB}/transactions?offset=60&limit=5",
+         "/xpub/{KB}/transactions?height={tx.kb0}",
+         "/xpub/{KB}/transactions?height={tx.big1}&limit=3",
+         "/xpub/{KB}/transactions?height={tx.p7}&limit=3",
+         "/xpub/{KC}/transactions",
+         "/xpub/{KD}/transactions",
+         "/xpub/{KD2}/transactions",
+         "/xpub/{KE}/transactions",
+         "/xpub/{KF}/transactions",
+         "/xpub/{KG}/transactions",
+         "/xpub/{KG}/transactions?derive=segwit",
+         "/xpub/{KA}/transactions?derive=segwit",
+         "/xpub/notakey/transactions"
+       ]
+
+xpubFull :: [Text]
+xpubFull =
+  fullPagesOf "/xpub/{KA}/transactions/full" "{tx.ka3}"
+    <> [ "/xpub/{KB}/transactions/full?limit=2",
+         "/xpub/{KB}/transactions/full?limit=3&offset=40",
+         "/xpub/{KB}/transactions/full?limit=3&offset=43",
+         "/xpub/{KB}/transactions/full?limit=2&height={tx.kbmid}",
+         "/xpub/{KB}/transactions/full?limit=2&height={tx.p6}",
+         "/xpub/{KB}/transactions/full?limit=2&height={noTx}",
+         "/xpub/{KB}/transactions/full?limit=2&offset=50001",
+         "/xpub/{KC}/transactions/full",
+         "/xpub/{KD}/transactions/full",
+         "/xpub/{KD2}/transactions/full",
+         "/xpub/{KE}/transactions/full",
+         "/xpub/{KF}/transactions/full",
+         "/xpub/{KG}/transactions/full?derive=segwit"
+       ]
+
+xpubUnspent :: [Text]
+xpubUnspent =
+  unspentPagesOf "/xpub/{KA}/unspent"
+    <> [ "/xpub/{KA}/unspent?derive=segwit",
+         "/xpub/{KB}/unspent?limit=3",
+         "/xpub/{KB}/unspent?limit=3&offset=60",
+         "/xpub/{KB}/unspent?limit=3&offset=140",
+         "/xpub/{KB}/unspent?limit=70",
+         "/xpub/{KB}/unspent?height={tx.kbmid}&limit=3",
+         "/xpub/{KC}/unspent",
+         "/xpub/{KD}/unspent",
+         "/xpub/{KD2}/unspent",
+         "/xpub/{KE}/unspent",
+         "/xpub/{KF}/unspent",
+         "/xpub/{KG}/unspent?derive=segwit",
+         "/xpub/{KG}/unspent"
+       ]
+
+--------------------------------------------------------------------------------
+-- The answers
+--------------------------------------------------------------------------------
+
+-- | What a request got.
+data Answer = Answer
+  { template :: !Text,
+    path :: !Text,
+    status :: !Int,
+    -- | the coding that the server gave the body, if any
+    encoding :: !Text,
+    body :: !BL.ByteString
+  }
+
+-- | Ask the server and keep the answer as it came: the status and the body
+-- byte for byte. A body that the server compressed (the export of history
+-- is, whatever the request offers) is kept after decompression, so that
+-- the stored answer does not depend on the compressor; the coding goes
+-- beside it in the index.
+ask :: Server -> Text -> IO (Int, Text, BL.ByteString)
+ask server path = do
+  req <- HTTP.parseRequest (server.url <> T.unpack (T.replace "|" "%7C" path))
+  let plain = req {HTTP.requestHeaders = [], HTTP.decompress = const False, HTTP.checkResponse = \_ _ -> return ()}
+  r <- HTTP.httpLbs plain server.manager
+  let status = HTTP.statusCode (HTTP.responseStatus r)
+  return $ case lookup "Content-Encoding" (HTTP.responseHeaders r) of
+    Nothing -> (status, "", HTTP.responseBody r)
+    Just "gzip" -> (status, "gzip", GZip.decompress (HTTP.responseBody r))
+    Just other -> (status, cs other, HTTP.responseBody r)
+
+-- | The line of the index that a request has.
+indexLine :: Int -> Answer -> Text
+indexLine i a = T.intercalate "\t" [number i, tshow a.status, a.encoding, a.template, a.path]
+
+number :: Int -> Text
+number i = T.justifyRight 4 '0' (tshow i)
+
+bodyFile :: Int -> FilePath
+bodyFile i = answersDir <> "/" <> T.unpack (number i) <> ".json"
+
+indexFile :: FilePath
+indexFile = answersDir <> "/index.txt"
+
+answersTest :: Bed -> IO ()
+answersTest bed = do
+  w <- buildWorld bed
+  write <- isJust <$> lookupEnv writeVariable
+  answers <- withBedWeb bed $ \server ->
+    forM (zip [1 :: Int ..] requests) $ \(_, template) -> do
+      path <- expand w template
+      (status, encoding, body) <- ask server path
+      return Answer {template, path, status, encoding, body}
+  let numbered = zip [1 :: Int ..] answers
+  if write
+    then do
+      present <- doesDirectoryExist answersDir
+      when present (removePathForcibly answersDir)
+      createDirectoryIfMissing True answersDir
+      B.writeFile indexFile (cs (T.unlines [indexLine i a | (i, a) <- numbered]))
+      forM_ numbered $ \(i, a) -> BL.writeFile (bodyFile i) a.body
+    else do
+      stored <- readStored
+      failures <- concat <$> mapM (compareOne stored) numbered
+      files <- sort . map (takeWhile (/= '.')) . filter (/= "index.txt") <$> listDirectory answersDir
+      let wanted = sort (map (T.unpack . number . fst) numbered)
+          extra =
+            ["a stored answer that no request makes: " <> T.pack f | f <- files \\ wanted]
+              <> ["a stored line of the index that no request makes: " <> k | k <- Map.keys stored, notWanted wanted k]
+      unless (null (failures <> extra)) $
+        expectationFailure . T.unpack . T.unlines $
+          [ "The answers differ from the stored ones ("
+              <> tshow (length failures + length extra)
+              <> " of "
+              <> tshow (length numbered)
+              <> " requests). Write them again with "
+              <> T.pack writeVariable
+              <> "=1 if the change is meant."
+          ]
+            <> take 30 (failures <> extra)
+  where
+    notWanted wanted k = T.unpack k `notElem` wanted
+    readStored = do
+      index <- T.lines . cs <$> B.readFile indexFile
+      return (Map.fromList [(T.takeWhile (/= '\t') l, l) | l <- index])
+    compareOne stored (i, a) = do
+      let name = number i <> " " <> a.template
+      case Map.lookup (number i) stored of
+        Nothing -> return [name <> ": no stored answer"]
+        Just l
+          | l /= indexLine i a ->
+              return [name <> ": the request, its status or its coding differs from the stored line: " <> l]
+          | otherwise -> do
+              found <- doesFileExist (bodyFile i)
+              if not found
+                then return [name <> ": the stored body is missing"]
+                else do
+                  old <- BL.readFile (bodyFile i)
+                  return [name <> ": the body differs, " <> describeDiff old a.body | old /= a.body]
+
+-- | Where two bodies differ, and what they have there.
+describeDiff :: BL.ByteString -> BL.ByteString -> Text
+describeDiff old new =
+  "stored "
+    <> tshow (BL.length old)
+    <> " bytes, now "
+    <> tshow (BL.length new)
+    <> ", first difference at byte "
+    <> tshow at
+    <> ": stored "
+    <> nearby old
+    <> ", now "
+    <> nearby new
+  where
+    at = length (takeWhile id (BL.zipWith (==) old new))
+    nearby b = tshow (cs (BL.take 60 (BL.drop (fromIntegral (max 0 (at - 20))) b)) :: Text)
+
+-- | A web server of a store made of the bed: its database and member a,
+-- with a node that is always well. Its members take no turn of their own:
+-- the fleet tip moves only when the test moves it.
+withBedWeb :: Bed -> (Server -> IO a) -> IO a
+withBedWeb bed go = withTestLog $ \logger _ -> do
+  heard <- newTVarIO (Nothing :: Maybe (ChainHeader, Int64))
+  writes <- newTVarIO (DatabaseHealth Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing)
+  withPublisher $ \pub -> do
+    let store =
+          Store
+            { db = bed.db,
+              fleet = Just bed.a,
+              events = pub,
+              pub = pub,
+              net = bed.net,
+              writes,
+              nodeHealth = wellNode heard,
+              mirror = Nothing
+            }
+    listening $ \(sock, server) ->
+      withAsync (runWebSocket (webConfig logger store) sock) $ \a -> link a >> go server
+  where
+    wellNode heard =
+      HealthReads
+        { node =
+            return
+              NodeHealth
+                { rpc = True,
+                  zmq = True,
+                  synced = True,
+                  stop = Nothing,
+                  checking = Nothing,
+                  reorganising = False
+                },
+          mempool =
+            return
+              MirrorHealth
+                { dirty = False,
+                  known = 0,
+                  held = 0,
+                  synced = True,
+                  primed = True,
+                  refilling = False
+                },
+          pending = return 0,
+          asked = return (),
+          nodeBest = readTVar heard,
+          reorganising = return False,
+          walkedFrom = return Nothing
+        }
