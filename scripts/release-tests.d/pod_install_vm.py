@@ -222,7 +222,8 @@ class PodInstallVm(PodVm):
         self.typed(self.one_liner(), [MODE, NETWORKS, (RPC_ASK, ""), (REDIS_ASK, "own")])
         if self.vm.ok("tester", self.podman(f"secret exists haskoin-{NET}-redis")):
             raise RuntimeError("the Redis secret is still there")
-        self.sh(self.podman(f"container exists haskoin-{NET}-valkey"))
+        self.until("the pod's own Valkey is back", 120, lambda: self.vm.ok(
+            "tester", self.podman(f"container exists haskoin-{NET}-valkey")))
         self.sh(f"test ! -e $HOME/.config/containers/systemd/haskoin-{NET}-store.container.d/redis.conf")
         self.at(NET, 101)
 
