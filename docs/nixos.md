@@ -93,7 +93,7 @@ network listed as `btc = { };` starts nothing). Each takes these:
 | `node.blocks` | `null` | That node's blocks folder, as this machine sees it (`NODE_BLOCKS`) |
 | `environment` | `{ }` | More of the store's variables ([configuration.md](configuration.md)) |
 | `environmentFile` | `null` | A file of `NAME=value` lines read last, kept out of the Nix store |
-| `replaceOldDatabase` | `false` | The store may rebuild an older database ([installing.md](installing.md#upgrading-and-removing)) |
+| `replaceOldDatabase` | `false` | The store may rebuild an older database ([installing.md](installing.md#when-the-store-refuses-the-database)) |
 
 And for all networks:
 

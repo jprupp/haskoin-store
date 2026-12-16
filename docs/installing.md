@@ -22,6 +22,8 @@ Every way below installs and starts all three for you; the last builds the store
 | [NixOS](#nixos) | Machines that run NixOS. A few lines of the system's configuration. |
 | [From source](#from-source-stack-or-cabal) | Ubuntu or Fedora, with Stack: you build the store. Developers. |
 
+Each recipe ends with the store running. [Updating](#updating) and [Removing](#removing) cover all four ways.
+
 ## What the machine needs
 
 A **network** here is a chain the store follows. Each way can run several at once:
@@ -130,19 +132,6 @@ logged in). If it could not, it says so; then run `sudo loginctl enable-linger "
 A firewall treats the pod's ports as the machine's own. The node works without incoming connections; to serve the
 API to other machines, open its port (Fedora: `sudo firewall-cmd --permanent --add-port=3000/tcp` and
 `sudo firewall-cmd --reload`).
-
-### Updating the pod
-
-Nothing to do: `podman-auto-update.timer`, which the script turns on, checks once a day for a new image of
-Haskoin Store 3, takes it, and rolls a container back if the new one fails to start
-([pod.md](pod.md#updates)). To update now:
-
-```sh
-podman auto-update
-```
-
-When a release says that it changes the pod's files, run the install script again with the same answers. It keeps
-your data and your own changes, and restarts only what changed.
 
 ### Removing the pod
 
@@ -514,19 +503,7 @@ curl -s localhost:3004/health | jq
 The testnet4 sections are named `[testnet4]` on Bitcoin Core and `[test4]` on Bitcoin Cash Node, with
 `testnet4=1` at the top ([nix.md](nix.md#the-settings-as-data)).
 
-### Updating and removing, with Nix
-
-To update, build each profile again with the new release's tag, then restart:
-
-```sh
-sudo -i nix build --no-link --profile /nix/var/nix/profiles/haskoin-store \
-  github:jprupp/haskoin-store/v3.0.1#haskoin-store
-sudo restorecon -R /nix/store  # on Fedora only
-sudo systemctl restart haskoin-btc.target
-```
-
-`v3.0.1` stands for the new tag; do the same for the node and Valkey when the release notes say they changed.
-`sudo -i nix profile rollback --profile /nix/var/nix/profiles/haskoin-store` goes back one version.
+### Removing, with Nix
 
 To remove, stop and delete the units, then the profiles:
 
@@ -617,16 +594,9 @@ takes about an hour, since the binary cache holds release builds only (see [nix.
    Each network has its own port: 3000 for `btc`, 3001 for `bch`, 3004 for `btcreg`
    ([pod.md](pod.md#the-networks-and-their-ports)). The data is in `/var/lib/haskoin-store/btc`.
 
-### Updating and removing, on NixOS
+### Removing, on NixOS
 
-To update, put the new release's tag in the `haskoin-store.url` line, then:
-
-```sh
-sudo nix flake update haskoin-store --flake /etc/nixos
-sudo nixos-rebuild switch --flake /etc/nixos#haskoin
-```
-
-The rebuild restarts only what changed. To remove a network, delete its line and rebuild: its services stop and
+To remove a network, delete its line and rebuild: its services stop and
 go, and its data stays in `/var/lib/haskoin-store/NETWORK` until you delete it.
 
 ## From source (Stack or Cabal)
@@ -742,22 +712,7 @@ For another network, the changes of [Another network](#another-network) apply, a
 `/usr/local/bin/bitcoin-cli` too. For Bitcoin Cash, install Bitcoin Cash Node in step 4 from its own release
 archive instead.
 
-### Updating and removing, from source
-
-To update the store, build the new tag and copy it over, then restart. `v3.0.1` stands for the new tag:
-
-```sh
-cd haskoin-store
-git fetch --tags
-git checkout v3.0.1
-stack install
-sudo install -m 0755 ~/.local/bin/haskoin-store /usr/local/bin/haskoin-store
-sudo systemctl restart haskoin-btc.target
-```
-
-To go back, check out the old tag and build again. To update Bitcoin Core, do step 4 again with the new version
-(its number is in the address and the file name) and restart. Valkey comes with the distribution's updates
-(`sudo apt-get upgrade` or `sudo dnf upgrade`); restart `haskoin-btc-valkey` after one.
+### Removing, from source
 
 To remove, stop and delete the units, then the programs:
 
@@ -783,20 +738,158 @@ build needs the same pins in a `cabal.project` of your own.
 Other layouts, with your own node or Valkey, take `--node-rpc`, `--node-blocks`, `--redis-url` and `--net` on the
 command line ([configuration.md](configuration.md)). One node can serve several stores ([fleet.md](fleet.md)).
 
-## Upgrading and removing
+## Updating
 
-| Way | Upgrade | Remove |
-| --- | --- | --- |
-| Podman | Automatic, daily ([Updating the pod](#updating-the-pod)) | [`--remove`](#removing-the-pod) |
-| Nix | Build the profiles with the new tag ([Nix](#updating-and-removing-with-nix)) | Delete the units and profiles |
-| NixOS | New tag, `nix flake update`, rebuild ([NixOS](#updating-and-removing-on-nixos)) | Delete the lines, rebuild |
-| From source | Build the new tag, copy it ([how](#updating-and-removing-from-source)) | Delete units and programs |
+Updating never deletes your data. Each way below has the same five steps: see what runs, read the release notes,
+update, check, and go back if something is wrong.
 
-Removing never deletes the data. A new store usually converts the database of an older one by itself. When it
-cannot, it refuses the database, exits with status 78 and changes nothing. Then let it build the database again
-from the node's files, which takes as long as the first start: `--replace-old-database` on the command line,
-`REPLACE_OLD_DATABASE=true` in the environment, or `replaceOldDatabase = true;` on NixOS
-([bootstrap.md](bootstrap.md)).
+### Before you update
+
+1. **See which version runs.** `/health` gives it under `service.version` (the port is 3000 for `btc`; see each
+   recipe for the others):
+
+   ```sh
+   curl -s localhost:3000/health | jq .service.version
+   ```
+
+2. **Read the release notes** of each version since yours, in
+   [CHANGELOG.md](https://github.com/jprupp/haskoin-store/blob/master/CHANGELOG.md). They say when a release
+   needs a step of your own: new pod files, a new node, or a database that the new store cannot convert.
+
+After an update, `/health` may say "not ready" for a while: the new store is converting its database. That is
+normal; it says ok again when it has finished. If the new store cannot use the old database at all, it stops
+with status 78: see [When the store refuses the database](#when-the-store-refuses-the-database).
+
+### Updating the pod
+
+Nothing to do: `podman-auto-update.timer`, which the script turns on, checks once a day for a new image of
+Haskoin Store 3, takes it, and rolls a container back to the old image if the new one fails to start
+([pod.md](pod.md#updates)). To update now, and to see what changed:
+
+```sh
+podman auto-update
+curl -s localhost:3000/health | jq .service.version
+```
+
+For a pod of the machine, run them with `sudo`. When the release notes say that a release changes the pod's
+files, run the install script again with the same answers. It keeps your data and your drop-ins, and restarts
+only what changed.
+
+Going back is automatic when a new store fails to start or refuses the database. To go back by hand, name the
+old version's image in a drop-in of the store (`3.0.0` stands for the old version), then reload and restart:
+
+```ini
+# ~/.config/containers/systemd/haskoin-btc-store.container.d/pin.conf
+# (/etc/containers/systemd/... for a pod of the machine)
+[Container]
+Image=ghcr.io/jprupp/haskoin-store:3.0.0
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user restart haskoin-btc-store
+```
+
+Delete the drop-in, reload and restart to follow the releases again.
+
+### Updating with Nix
+
+Build each profile again with the new release's tag, then restart. `v3.0.1` stands for the new tag:
+
+```sh
+sudo -i nix build --no-link --profile /nix/var/nix/profiles/haskoin-store \
+  github:jprupp/haskoin-store/v3.0.1#haskoin-store
+sudo restorecon -R /nix/store  # on Fedora only
+sudo systemctl restart haskoin-btc.target
+curl -s localhost:3000/health | jq .service.version
+```
+
+Do the same for the node (`#bitcoind`, profile `haskoin-bitcoind`) and Valkey (`#valkey`, profile
+`haskoin-valkey`) when the release notes say they changed. To go back one version of a profile:
+
+```sh
+sudo -i nix profile rollback --profile /nix/var/nix/profiles/haskoin-store
+sudo systemctl restart haskoin-btc.target
+```
+
+### Updating on NixOS
+
+Put the new release's tag in the `haskoin-store.url` line of `/etc/nixos/flake.nix`, then:
+
+```sh
+sudo nix flake update haskoin-store --flake /etc/nixos
+sudo nixos-rebuild switch --flake /etc/nixos#haskoin
+curl -s localhost:3000/health | jq .service.version
+```
+
+The rebuild updates the store, the node and Valkey together, and restarts only what changed. To go back, put the
+old tag back and do the same, or go back to the whole previous system with
+`sudo nixos-rebuild switch --rollback`.
+
+### Updating from source
+
+Build the new tag and copy it over, then restart. `v3.0.1` stands for the new tag:
+
+```sh
+cd haskoin-store
+git fetch --tags
+git checkout v3.0.1
+stack install
+sudo install -m 0755 ~/.local/bin/haskoin-store /usr/local/bin/haskoin-store
+sudo systemctl restart haskoin-btc.target
+curl -s localhost:3000/health | jq .service.version
+```
+
+To go back, do the same with the old tag. To update Bitcoin Core, do step 4 of the
+[recipe](#from-source-stack-or-cabal) again with the new version (its number is in the address and the file
+name), then restart. Valkey comes with the distribution's updates (`sudo apt-get upgrade` or `sudo dnf upgrade`);
+restart `haskoin-btc-valkey` after one.
+
+### When the store refuses the database
+
+A new store usually converts the database of an older one by itself. When it cannot, it refuses the database,
+changes nothing and stops with status 78; its log says so. The pod then goes back to the old image by itself; on
+the other ways the store stays stopped. You can stay on the old version, or let the new store build its database
+again from the node's files. That takes as long as the first start, and the API answers "not ready" meanwhile.
+
+To let it rebuild, turn on "replace the old database" once:
+
+- **Pod:** write a drop-in, then update again:
+
+  ```ini
+  # ~/.config/containers/systemd/haskoin-btc-store.container.d/replace.conf
+  # (/etc/containers/systemd/... for a pod of the machine)
+  [Container]
+  Environment=REPLACE_OLD_DATABASE=true
+  ```
+
+  ```sh
+  systemctl --user daemon-reload
+  podman auto-update
+  systemctl --user restart haskoin-btc-store
+  ```
+
+  For a pod of the machine, leave out `--user` and run them with `sudo`.
+
+- **Nix or from source:** `sudo systemctl edit haskoin-btc-store`, add the two lines below, save, and run
+  `sudo systemctl restart haskoin-btc-store`:
+
+  ```ini
+  [Service]
+  Environment=REPLACE_OLD_DATABASE=true
+  ```
+
+- **NixOS:** add `services.haskoin-store.networks.btc.replaceOldDatabase = true;` and rebuild.
+
+When `/health` says ok again, take the setting out (delete the drop-in, run `sudo systemctl revert
+haskoin-btc-store`, or delete the line, and reload or rebuild). Left in, it would let a later update delete the
+database without asking.
+
+## Removing
+
+Removing never deletes the data: it stays in the network's folder until you delete it. See
+[Removing the pod](#removing-the-pod), [Removing, with Nix](#removing-with-nix),
+[Removing, on NixOS](#removing-on-nixos) and [Removing, from source](#removing-from-source).
 
 ## Troubleshooting
 
@@ -814,7 +907,7 @@ from the node's files, which takes as long as the first start: `--replace-old-da
 - **The store's log says the node lacks ZeroMQ topics.** Add the lines that the log gives to `bitcoin.conf`
   ([node.md](node.md#setting-it-up)).
 - **The store stops with status 78.** It found a database of another version: see
-  [Upgrading and removing](#upgrading-and-removing).
+  [When the store refuses the database](#when-the-store-refuses-the-database).
 - **Nix compiles for hours.** The binary cache is not in `/etc/nix/nix.conf`, or the version is not a release
   tag (`master` builds the store itself, about an hour), or the machine is ARM.
 - **On Fedora, `nix-daemon.socket` fails with "Permission denied", or the units fail with `203/EXEC`.** SELinux
