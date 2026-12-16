@@ -129,7 +129,7 @@ import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Either (rights)
+import Data.Either (isRight, rights)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
@@ -1625,7 +1625,7 @@ rangesPast m pin r x k c limit = case k.root.ranges of
             Nothing -> return Nothing
             Just rs -> case dropCounted (.distinct) c1 rs of
               (c2, rs'@(_ : _)) -> do
-                (ext, chg) <- keyAddresses m r x i k.root
+                (ext, chg) <- keyAddressBytes m r x i k.root
                 numbersFrom ext chg (fromIntegral c2) (fromIntegral limit) rs' older >>= \case
                   Nothing -> return Nothing
                   Just ns -> Just <$> groupRefs r [Group {at = ChainAt n, touches = []} | n <- ns]
@@ -1658,19 +1658,24 @@ rangesPast m pin r x k c limit = case k.root.ranges of
         [] -> return (Just [])
     -- the numbers of one range, newest first: the rows of its span of the
     -- addresses of the pages that it marks, in a multi-get on each core
-    -- ('onAllCores'). The addresses have no Bloom filter, so each costs a
-    -- lookup at every level of the database whether it has a row or not
-    -- (about 3.5 microseconds): one multi-get, which reads one key at a
-    -- time, took 50 ms for a range of 14,592 addresses of a key of 16,384.
+    -- ('onAllCores'), the keys made from the bytes of the address lists.
+    -- The addresses have no Bloom filter, so each costs a lookup at every
+    -- level of the database whether it has a row or not (about 3.5
+    -- microseconds): one multi-get, which reads one key at a time, took 50
+    -- ms for a range of 14,592 addresses of a key of 16,384, and encoding
+    -- their keys several more.
     rangeNumbers ext chg rg = do
       let as = pageAddrs ext rg.external <> pageAddrs chg rg.change
       es <- concat <$> onAllCores 1 spanReadLeast (Q.getSpanEntries r rg.range) as
       return (Set.toDescList (Set.fromList [e.number | e <- concat es]))
-    -- the addresses of pages of a chain, in one walk of its addresses
-    pageAddrs as ps = go 0 as (IntSet.toAscList ps)
-      where
-        go q xs (p : rest) = let xs' = drop ((p - q) * 64) xs in take 64 xs' <> go (p + 1) (drop 64 xs') rest
-        go _ _ [] = []
+    -- the bytes of the addresses of pages of a chain
+    pageAddrs bytes ps =
+      [ B.take width (B.drop (j * width) bytes)
+      | p <- IntSet.toAscList ps,
+        j <- [p * T.pageSize .. (p + 1) * T.pageSize - 1],
+        (j + 1) * width <= B.length bytes
+      ]
+    width = fromIntegral k.root.width
     -- the history of every address of the key: the answer, and the
     -- ranges, written in the cache if it still has the root read
     whole = do
@@ -1702,23 +1707,33 @@ dropCounted _ c as = (c, as)
 -- memory, or the cache, or derived, kept in memory for the next request.
 keyAddresses :: Member -> DatabaseReader -> XPubSpec -> ByteString -> T.Root -> IO ([Address], [Address])
 keyAddresses m r x i root = do
-  held <- (>>= decoded) <$> T.addrListGet m.addrLists i
+  (e, c) <- keyAddressBytes m r x i root
+  either (fail . ("The address lists of a key: " <>)) return $
+    (,) <$> T.decodeAddresses root.width e <*> T.decodeAddresses root.width c
+
+-- | The address lists of a key up to the cuts of a root, as their bytes
+-- ('T.addressList'), from where 'keyAddresses' gets them: those that this
+-- store holds, made by it, are not decoded again.
+keyAddressBytes :: Member -> DatabaseReader -> XPubSpec -> ByteString -> T.Root -> IO (ByteString, ByteString)
+keyAddressBytes m r x i root = do
+  held <- T.addrListGet m.addrLists i
   case held of
     Just ls | enough ls -> return (cut ls)
     _ -> do
-      stored <- if m.config.xpubCache then decoded <$> T.treeAddresses m.redis m.keys.prefix i else return Nothing
+      stored <- if m.config.xpubCache then Just <$> T.treeAddresses m.redis m.keys.prefix i else return Nothing
       ls <- case stored of
-        Just ls | enough ls -> return (cut ls)
+        Just ls | enough ls && valid ls -> return (cut ls)
         _ -> do
           Derived e c <- derivedAddrs r x
-          return (cut (map snd e, map snd c))
-      T.addrListPut m.addrLists i (T.addressList (fst ls), T.addressList (snd ls))
+          return (cut (T.addressList (map snd e), T.addressList (map snd c)))
+      T.addrListPut m.addrLists i ls
       return ls
   where
-    cuts = (fromIntegral root.external.cut, fromIntegral root.change.cut)
-    decoded (e, c) = eitherToMaybe ((,) <$> T.decodeAddresses root.width e <*> T.decodeAddresses root.width c)
-    enough (e, c) = length (take (fst cuts) e) == fst cuts && length (take (snd cuts) c) == snd cuts
-    cut (e, c) = (take (fst cuts) e, take (snd cuts) c)
+    w = fromIntegral root.width
+    cuts = (fromIntegral root.external.cut * w, fromIntegral root.change.cut * w)
+    valid (e, c) = isRight (T.decodeAddresses root.width e) && isRight (T.decodeAddresses root.width c)
+    enough (e, c) = B.length e >= fst cuts && B.length c >= snd cuts
+    cut (e, c) = (B.take (fst cuts) e, B.take (snd cuts) c)
 
 -- | Read a wallet of keys and loose addresses at the state of a request,
 -- with the pages of each key that a t'Haskoin.Store.XPub.Tree.Want' asks for: read one of every

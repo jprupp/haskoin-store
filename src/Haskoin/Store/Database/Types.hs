@@ -102,6 +102,7 @@
 -- t'SpenderKey') by its place in the chain.
 module Haskoin.Store.Database.Types
   ( AddrTxKey (..),
+    addrTxKeyBytes,
     HistoryRow (..),
     Entry (..),
     spanOf,
@@ -259,6 +260,20 @@ instance Serialize AddrTxKey where
 instance Key AddrTxKey
 
 instance KeyValue AddrTxKey HistoryRow
+
+-- | The bytes of the key of the rows of a span ('encode' of an 'AddrTxKey'),
+-- for an address given by its bytes ('encode' of the address, as the
+-- address lists of a key hold them), made with one copy. A 'Put' starts a
+-- buffer of kilobytes for each key, which costs more than the lookup of
+-- the key in a multi-get of the thousands of addresses of a key
+-- ('Haskoin.Store.Database.Query.getSpanEntries').
+addrTxKeyBytes :: Word32 -> ByteString -> ByteString
+addrTxKeyBytes sp
+  | sp > maxSpan = error ("AddrTxKey: span " <> show sp <> " needs more than three bytes")
+  | otherwise = \a -> BS.concat [BS.singleton 0x05, a, suffix]
+  where
+    t = complement sp .&. maxSpan
+    suffix = BS.pack [fromIntegral (t `shiftR` 16), fromIntegral (t `shiftR` 8), fromIntegral t]
 
 -- | The largest span that a key holds: three bytes.
 maxSpan :: Word32

@@ -712,16 +712,23 @@ getEntriesFrom r lo as =
     keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
 
 -- | The entries of each address in one span of numbers, in the order of
--- the addresses: the row of each, read with one multi-get, none for an
--- address without one. What a range of a key holds
+-- the addresses, each given by its bytes ('encode', as the address lists
+-- of a key hold them): the row of each, read with one multi-get, none for
+-- an address without one. What a range of a key holds
 -- ("Haskoin.Store.XPub.Tree"): a multi-get costs a lookup for each address,
--- where a scan would cost an iterator.
-getSpanEntries :: DatabaseReader -> Word32 -> [Address] -> IO [[Entry]]
+-- where a scan would cost an iterator. The keys are made from the bytes
+-- ('addrTxKeyBytes'), not encoded.
+getSpanEntries :: DatabaseReader -> Word32 -> [ByteString] -> IO [[Entry]]
+getSpanEntries _ _ [] = return []
 getSpanEntries r sp as = do
-  rows <- retrieveManyBytesCF r (addrTxCF r.db) [AddrTxKey a sp | a <- as]
+  rows <- multiGetCF r.db (addrTxCF r.db) (map (addrTxKeyBytes sp) as)
   forM (zip as rows) $ \case
     (_, Nothing) -> return []
-    (a, Just bytes) -> rowEntries r a sp (HistoryRow bytes)
+    (a, Just bytes) -> case decodeEntries r.spanBits sp bytes of
+      Right es -> return es
+      Left e -> throwIO (userError ("row of the history of " <> named a <> ", span " <> show sp <> ": " <> e))
+  where
+    named a = either (const (show a)) show (decode a :: Either String Address)
 
 -- | Change the gauge of open iterators.
 gauge :: DatabaseReader -> Int -> IO ()
