@@ -140,14 +140,32 @@ txTable options path records count =
 
 -- | Writes the rows of @addr-tx@ and @balance@ from this many address
 -- records of the spread ('spreadFundings'), sorted by their first 52
--- bytes (@haskoin_store_table_addresses@). Gives the count of the rows of
--- each. Throws a t'TableError'.
-addressTables :: (FilePath, TableOptions) -> (FilePath, TableOptions) -> Ptr Word8 -> Int -> IO (Int, Int)
-addressTables (txPath, txOptions) (balancePath, balanceOptions) records count =
+-- bytes (@haskoin_store_table_addresses@): a row of the history of an
+-- address for each span of the bits given
+-- ('Haskoin.Store.Database.Types.AddrTxKey'), with its entries, whose
+-- numbers come from the number of the first transaction of each height,
+-- then the count of the chain. Gives the count of the rows of each.
+-- Throws a t'TableError'.
+addressTables ::
+  (FilePath, TableOptions) -> (FilePath, TableOptions) -> VS.Vector Word64 -> Int -> Ptr Word8 -> Int -> IO (Int, Int)
+addressTables (txPath, txOptions) (balancePath, balanceOptions) chainFirsts bits records count = do
+  when (VS.null chainFirsts) $ throwIO (TableError txPath "no count of the transactions of the chain")
   withCString txPath $ \ctx -> withCString balancePath $ \cbal ->
-    with txOptions $ \otx -> with balanceOptions $ \obal ->
+    with txOptions $ \otx -> with balanceOptions $ \obal -> VS.unsafeWith chainFirsts $ \firsts ->
       alloca $ \rows -> alloca $ \balances -> do
-        checked txPath (c_addresses ctx otx cbal obal records (fromIntegral count) rows balances)
+        checked txPath $
+          c_addresses
+            ctx
+            otx
+            cbal
+            obal
+            records
+            (fromIntegral count)
+            firsts
+            (fromIntegral (VS.length chainFirsts - 1))
+            (fromIntegral bits)
+            rows
+            balances
         (,) <$> (fromIntegral <$> peek rows) <*> (fromIntegral <$> peek balances)
 
 -- | Where the spread finds what it needs of the chain and of the join.
@@ -295,6 +313,9 @@ foreign import ccall safe "haskoin_store_table.h haskoin_store_table_addresses"
     Ptr TableOptions ->
     Ptr Word8 ->
     CSize ->
+    Ptr Word64 ->
+    CSize ->
+    Word32 ->
     Ptr CSize ->
     Ptr CSize ->
     Ptr CString ->

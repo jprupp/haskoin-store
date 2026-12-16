@@ -132,7 +132,7 @@ import Haskoin.Store.Bootstrap.Table (Spread (..), TableOptions, familyTable, sp
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
 import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.BlockIndex (leftForGoodOps, settleBlockMode)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
 import Haskoin.Store.Database.Types (BestKey (..), BlockMode (..))
 import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Log (Logger)
@@ -227,6 +227,7 @@ bootstrap s tell = do
         dbDir = s.dbDir,
         buildDir = s.buildDir,
         cached = s.cached,
+        spanBits = productionSpanBits,
         processors = machine.processors,
         memory = machine.memory,
         checkCoins = \h at ours -> (>>= agrees h ours) <$> nodeCoinsOf s.rpc at,
@@ -256,6 +257,10 @@ data Build = Build
     dbDir :: !FilePath,
     buildDir :: !FilePath,
     cached :: !Bool,
+    -- | the bits of a number that a row of a history leaves out
+    -- ('Haskoin.Store.Database.Reader.spanBits'): those of the store that
+    -- opens the database
+    spanBits :: !Int,
     processors :: !Int,
     -- | the memory, in bytes, that the build may hold
     memory :: !Int,
@@ -310,7 +315,14 @@ buildWith b node = do
     txTables atOnce (options "tx") tables [bucketFile folders Txs n | n <- [0 .. VU.length marker.txCounts - 1]]
   b.tell "writing the history and the balance of each address"
   addressBuckets <- spread atOnce plan.keyBuckets chain firstOutputs firstTxs
-  (addrTxFiles, balanceFiles) <- addressTablesOf atOnce (options "addr-tx", options "balance") tables addressBuckets
+  (addrTxFiles, balanceFiles) <-
+    addressTablesOf
+      atOnce
+      (options "addr-tx", options "balance")
+      firstTxs
+      b.spanBits
+      tables
+      addressBuckets
   b.tell "writing the spender of each output"
   spenderFiles <- spenders atOnce marker firstOutputs firstTxs
   b.tell "reading the coins"

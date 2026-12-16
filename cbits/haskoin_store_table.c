@@ -258,45 +258,133 @@ static int compare_places(const void *a, const void *b)
     return memcmp(a, b, 8);
 }
 
-/* The places of the transactions of one address, funding or spending. */
-struct places {
-    uint8_t *at;
-    size_t count, room;
+/* What one transaction does at one address: its number, and the amounts
+ * that it pays to the address and spends from it. */
+struct entry {
+    uint64_t number, paid, spent;
 };
 
-static int add_place(struct places *p, const uint8_t *place)
+/* The entries of one address, in the order of its records, and the room
+ * for the value of a row. */
+struct entries {
+    struct entry *at;
+    size_t count, room;
+    uint8_t *value;
+    size_t value_room;
+};
+
+static int add_entry(struct entries *e, uint64_t number, uint64_t paid, uint64_t spent)
 {
-    if (p->count == p->room) {
-        size_t room = p->room ? 2 * p->room : 1024;
-        uint8_t *at = realloc(p->at, room * 8);
+    if (e->count == e->room) {
+        size_t room = e->room ? 2 * e->room : 1024;
+        struct entry *at = realloc(e->at, room * sizeof *at);
         if (at == NULL)
             return 1;
-        p->at = at;
-        p->room = room;
+        e->at = at;
+        e->room = room;
     }
-    memcpy(p->at + 8 * p->count++, place, 8);
+    e->at[e->count].number = number;
+    e->at[e->count].paid = paid;
+    e->at[e->count].spent = spent;
+    e->count++;
     return 0;
 }
 
-/* The rows of one address: its transactions in the order of the keys,
- * each once, then its balance. */
-static int put_address(struct sink *txs, struct sink *bals, const uint8_t *address, size_t size,
-                       struct places *p, struct balance *b)
+static int compare_entries(const void *a, const void *b)
 {
-    uint8_t key[1 + 64 + 9];
-    qsort(p->at, p->count, 8, compare_places);
+    uint64_t x = ((const struct entry *)a)->number, y = ((const struct entry *)b)->number;
+    return (x > y) - (x < y);
+}
+
+/* The number of the transaction of an inverted place (height, position):
+ * 0, or 1 for a place that is not in the chain. */
+static int number_of(const uint8_t *place, const uint64_t *chain_first_txs, size_t chain_heights,
+                     uint64_t *number)
+{
+    uint32_t height = 0xffffffffu - get_be32(place);
+    uint32_t position = 0xffffffffu - get_be32(place + 4);
+    if (height >= chain_heights)
+        return 1;
+    *number = chain_first_txs[height] + position;
+    return *number >= chain_first_txs[height + 1];
+}
+
+/* An amount, most significant byte first, without leading zeros: gives
+ * its length, 0 to 8. */
+static size_t put_amount(uint8_t *at, uint64_t amount)
+{
+    size_t length = 0;
+    for (uint64_t rest = amount; rest != 0; rest >>= 8)
+        length++;
+    for (size_t k = 0; k < length; k++)
+        at[k] = (uint8_t)(amount >> (8 * (length - 1 - k)));
+    return length;
+}
+
+/* Bytes of an entry at most: the low bits, the lengths, two amounts. */
+#define ENTRY_BYTES 19
+
+/* The rows of one address: its entries, one for each number with the
+ * amounts of that number added up, a row for each span, the newest span
+ * first; then its balance. Gives 0; 1 when a sink failed, whose error
+ * its close gives; or 2 and "error". */
+static int put_address(struct sink *txs, struct sink *bals, const uint8_t *address, size_t size,
+                       struct entries *e, struct balance *b, uint32_t span_bits, char **error)
+{
+    uint8_t key[1 + 64 + 3];
+    uint64_t low = ((uint64_t)1 << span_bits) - 1;
+    size_t n = 0, end;
+    qsort(e->at, e->count, sizeof *e->at, compare_entries);
+    for (size_t k = 0; k < e->count; k++) {
+        if (n > 0 && e->at[n - 1].number == e->at[k].number) {
+            e->at[n - 1].paid += e->at[k].paid;
+            e->at[n - 1].spent += e->at[k].spent;
+        } else {
+            e->at[n++] = e->at[k];
+        }
+    }
+    b->txs = n;
     key[0] = 0x05;
     memcpy(key + 1, address, size);
-    key[1 + size] = 0x01;
-    for (size_t k = 0; k < p->count; k++) {
-        if (k > 0 && memcmp(p->at + 8 * k, p->at + 8 * (k - 1), 8) == 0)
-            continue;
-        memcpy(key + 2 + size, p->at + 8 * k, 8);
-        if (sink_put(txs, key, 10 + size, NULL, 0))
+    for (end = n; end > 0;) {
+        uint64_t span = e->at[end - 1].number >> span_bits;
+        size_t start = end - 1, length = 0;
+        uint32_t turned;
+        while (start > 0 && e->at[start - 1].number >> span_bits == span)
+            start--;
+        if (span > 0xffffff) {
+            fail(error, "a transaction has a number whose span needs more than three bytes");
+            return 2;
+        }
+        if ((end - start) * ENTRY_BYTES > e->value_room) {
+            size_t room = (end - start) * ENTRY_BYTES;
+            uint8_t *value = realloc(e->value, room);
+            if (value == NULL) {
+                fail(error, "no memory for the history of an address");
+                return 2;
+            }
+            e->value = value;
+            e->value_room = room;
+        }
+        for (size_t k = start; k < end; k++) {
+            uint8_t *at = e->value + length;
+            size_t paid, spent;
+            at[0] = (uint8_t)((e->at[k].number & low) >> 8);
+            at[1] = (uint8_t)(e->at[k].number & low);
+            paid = put_amount(at + 3, e->at[k].paid);
+            spent = put_amount(at + 3 + paid, e->at[k].spent);
+            at[2] = (uint8_t)(paid << 4 | spent);
+            length += 3 + paid + spent;
+        }
+        turned = ~(uint32_t)span & 0xffffff;
+        key[1 + size] = (uint8_t)(turned >> 16);
+        key[2 + size] = (uint8_t)(turned >> 8);
+        key[3 + size] = (uint8_t)turned;
+        if (sink_put(txs, key, 4 + size, e->value, length))
             return 1;
-        b->txs++;
+        end = start;
     }
-    p->count = 0;
+    e->count = 0;
     return put_balance(bals, address, size, b);
 }
 
@@ -304,26 +392,36 @@ int haskoin_store_table_addresses(
     const char *addr_tx_path, const struct haskoin_store_table_options *addr_tx_options,
     const char *balance_path, const struct haskoin_store_table_options *balance_options,
     const uint8_t *records, size_t count,
+    const uint64_t *chain_first_txs, size_t chain_heights, uint32_t span_bits,
     size_t *rows, size_t *balances, char **error)
 {
     static const uint8_t none[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
     struct sink txs, bals;
     struct balance b = {0, 0, 0, 0};
-    struct places places = {NULL, 0, 0};
+    struct entries entries = {NULL, 0, 0, NULL, 0};
     uint8_t address[64];
     size_t size = 0;
-    int failed = 0, stopped = 0;
+    int failed = 0, stopped = 0, status;
     char *closing = NULL;
+    *rows = 0;
+    *balances = 0;
+    /* the low bits of a number take two bytes */
+    if (span_bits > 16)
+        return fail(error, "a span of more than 16 bits");
     sink_init(&txs, addr_tx_path, addr_tx_options);
     sink_init(&bals, balance_path, balance_options);
     for (size_t i = 0; i < count && !failed && !stopped; i++) {
         const uint8_t *r = records + i * HASKOIN_STORE_TABLE_ADDRESS_RECORD;
         const uint8_t *spender = r + HASKOIN_STORE_TABLE_COMPACT + 16;
         uint64_t amount = get_be64(r + HASKOIN_STORE_TABLE_COMPACT + 8);
+        uint64_t number;
         if (i == 0 || memcmp(r, r - HASKOIN_STORE_TABLE_ADDRESS_RECORD, HASKOIN_STORE_TABLE_COMPACT) != 0) {
-            if (i > 0 && put_address(&txs, &bals, address, size, &places, &b)) {
-                stopped = 1;
-                break;
+            if (i > 0) {
+                status = put_address(&txs, &bals, address, size, &entries, &b, span_bits, error);
+                stopped = status == 1;
+                failed = status == 2;
+                if (status != 0)
+                    break;
             }
             memset(&b, 0, sizeof b);
             size = expand_address(r, address);
@@ -332,7 +430,11 @@ int haskoin_store_table_addresses(
                 break;
             }
         }
-        if (add_place(&places, r + HASKOIN_STORE_TABLE_COMPACT)) {
+        if (number_of(r + HASKOIN_STORE_TABLE_COMPACT, chain_first_txs, chain_heights, &number)) {
+            failed = fail(error, "a funding has a place outside the chain");
+            break;
+        }
+        if (add_entry(&entries, number, amount, 0)) {
             failed = fail(error, "no memory for the transactions of an address");
             break;
         }
@@ -340,14 +442,18 @@ int haskoin_store_table_addresses(
         if (memcmp(spender, none, 8) == 0) {
             b.confirmed += amount;
             b.utxo++;
-        } else if (add_place(&places, spender)) {
+        } else if (number_of(spender, chain_first_txs, chain_heights, &number)) {
+            failed = fail(error, "a spender has a place outside the chain");
+            break;
+        } else if (add_entry(&entries, number, 0, amount)) {
             failed = fail(error, "no memory for the transactions of an address");
             break;
         }
     }
     if (count > 0 && !failed && !stopped)
-        put_address(&txs, &bals, address, size, &places, &b);
-    free(places.at);
+        failed = put_address(&txs, &bals, address, size, &entries, &b, span_bits, error) == 2;
+    free(entries.at);
+    free(entries.value);
     *rows = txs.rows;
     *balances = bals.rows;
     /* both files are closed, whatever failed */

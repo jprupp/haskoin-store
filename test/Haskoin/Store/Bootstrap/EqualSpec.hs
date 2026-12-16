@@ -8,8 +8,10 @@
 -- imported one by one, as the follower does. Then a reorganisation of any
 -- depth takes blocks back, those that the bootstrap wrote too, and takes
 -- in a branch: the two databases are still the same, also for an amount
--- of tokens received that passes 2^64 - 1. The tests against
--- real nodes are in "Haskoin.Store.StartSpec".
+-- of tokens received that passes 2^64 - 1. The rows of the histories, with
+-- the amounts of their entries, have spans of 8 numbers, so that a chain
+-- crosses many spans and a block crosses spans. The tests against real
+-- nodes are in "Haskoin.Store.StartSpec".
 module Haskoin.Store.Bootstrap.EqualSpec (spec) where
 
 import Control.Monad (foldM, forM, forM_, replicateM_, void)
@@ -217,6 +219,7 @@ sameDatabases net branchStep txss end back =
             dbDir = dir </> "built",
             buildDir = dir </> "build",
             cached = False,
+            spanBits,
             processors = 2,
             memory = 256 * 1024 * 1024,
             checkCoins = \_ _ _ -> pure (Right ()),
@@ -253,7 +256,7 @@ sameDatabases net branchStep txss end back =
     let open :: FilePath -> (DatabaseReader -> IO a) -> IO a
         open path action =
           withLayeredReader net 20 path Nothing Nothing $ \db ->
-            action db {blockFiles = Just reader}
+            action db {blockFiles = Just reader, spanBits}
     ((followed, paidAtTip), (followedAfter, paidAfter)) <- open (dir </> "followed") $ \db -> do
       _ <- runWriterReport net db quiet initBest
       importAll db written
@@ -270,7 +273,7 @@ sameDatabases net branchStep txss end back =
     closeBlockReader reader
     -- the chain fills every family of the chain, so that none is equal
     -- because both are empty
-    let filled = ["tx", "addr-tx", "addr-out", "balance", "unspent", "spender", "block", "height"]
+    let filled = ["tx", "addr-tx", "addr-out", "balance", "unspent", "spender", "block", "height", "number"]
     let (builtBefore, builtAfter) = built
     pure $
       counterexample
@@ -295,6 +298,9 @@ sameDatabases net branchStep txss end back =
     timesOf nodes = [n.header.timestamp | n <- nodes]
     quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> pure ()}
     pkh = "\x76\xa9\x14" <> B.replicate 20 0x77 <> "\x88\xac"
+    -- spans of 8 numbers, so that the histories of a chain of 8 to 30
+    -- blocks cross many spans, and blocks cross spans
+    spanBits = 3
 
 -- | The subsidy of each block of the main chain of a database, from the
 -- genesis block to its best block, then that of the block after it, which

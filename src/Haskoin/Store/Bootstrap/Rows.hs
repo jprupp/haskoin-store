@@ -40,6 +40,7 @@ import Control.Monad (forM_, unless, when)
 import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.Vector.Storable qualified as VS
+import Data.Word (Word64)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Haskoin.Store.Bootstrap.Survey (pooled)
 import Haskoin.Store.Bootstrap.Table
@@ -90,16 +91,28 @@ txTables atOnce options dir buckets =
 
 -- | The table files of @addr-tx@ and @balance@ from the buckets of the
 -- address records of the spread, in their order, so many at once: sorted
--- by the address, then the place of the funding. Gives the files of each
--- family that have rows.
-addressTablesOf :: Int -> (TableOptions, TableOptions) -> FilePath -> [FilePath] -> IO ([FilePath], [FilePath])
-addressTablesOf atOnce (txOptions, balanceOptions) dir buckets = do
+-- by the address, then the place of the funding. The rows of the
+-- histories number the transactions by the first number of each height,
+-- then the count of the chain, and have spans of the bits given
+-- ('addressTables'). Gives the files of each family that have rows.
+addressTablesOf ::
+  Int ->
+  (TableOptions, TableOptions) ->
+  -- | the number of the first transaction of each height, then the count
+  -- of the chain
+  VS.Vector Word64 ->
+  -- | the bits of a span
+  Int ->
+  FilePath ->
+  [FilePath] ->
+  IO ([FilePath], [FilePath])
+addressTablesOf atOnce (txOptions, balanceOptions) chainFirsts bits dir buckets = do
   written <- pooled atOnce (zip [0 :: Int ..] buckets) $ \(n, bucket) -> do
     let txPath = dir </> printf "addr-tx-%05d.sst" n
         balancePath = dir </> printf "balance-%05d.sst" n
     (rows, balances) <-
       withSortedBucket (Layout addressRecordSize 0 52) bucket $ \records count ->
-        addressTables (txPath, txOptions) (balancePath, balanceOptions) records count
+        addressTables (txPath, txOptions) (balancePath, balanceOptions) chainFirsts bits records count
     pure ([txPath | rows > 0], [balancePath | balances > 0])
   pure (concatMap fst written, concatMap snd written)
 

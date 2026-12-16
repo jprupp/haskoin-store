@@ -30,7 +30,7 @@ import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
@@ -114,6 +114,7 @@ run blocks txs processors memory dir = do
           dbDir = dir </> "db",
           buildDir = dir </> "build",
           cached = False,
+          spanBits = productionSpanBits,
           processors,
           memory = memory * 1024 * 1024,
           checkCoins = \_ _ _ -> pure (Right ()),

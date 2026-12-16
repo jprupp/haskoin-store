@@ -45,7 +45,7 @@ import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockByte
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap (Build (..), build)
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal, getRawBlock)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
 import Haskoin.Store.Database.Reader qualified as Reader
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Database.Writer (runWriterReport)
@@ -488,6 +488,7 @@ withBootstrappedOf count fileSize txsOf action =
             dbDir = dir </> "db",
             buildDir = dir </> "build",
             cached = False,
+            spanBits = productionSpanBits,
             processors = 2,
             memory = 256 * 1024 * 1024,
             checkCoins = \_ _ _ -> pure (Right ()),

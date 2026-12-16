@@ -10,7 +10,8 @@
 -- blocks, each block's head (a t'Haskoin.Store.BlockHead.BlockHead'), the
 -- chunks of the ids of its transactions, its places in the node's files,
 -- the places of its transactions; in the family of the heights, the
--- block of each height. They are the rows that the import of each block
+-- block of each height; in the family of the numbers, the block of the
+-- number of each block's first transaction. They are the rows that the import of each block
 -- writes ("Haskoin.Store.Logic"), made with the same encoders.
 --
 -- = Why apart from the large families
@@ -68,6 +69,8 @@ import Haskoin.Store.Database.Types
     BlockKey (..),
     BlockTxsKey (..),
     HeightKey (..),
+    NumberKey (..),
+    NumberVal (..),
     TxIdChunk (..),
     TxPlacesKey (..),
   )
@@ -168,7 +171,17 @@ blockTables net options dir chain factFiles = do
   let counts = [datas, txidss, files, placess]
   (_, heightRows) <- withTable (options "height") (path "heights") $ \t ->
     V.forM_ chain $ \b -> tablePut t (encode (HeightKey b.block.height)) (encode [b.block.hash])
-  pure ([("block", path k) | (k, n) <- zip kinds counts, n > 0] <> [("height", path "heights") | heightRows > 0])
+  -- the newest block first, the order of the keys, which turn the number
+  (_, numberRows) <- withTable (options "number") (path "numbers") $ \t ->
+    forM_ (reverse (V.toList chain)) $ \b ->
+      tablePut
+        t
+        (encode (NumberKey (firsts V.! fromIntegral b.block.height)))
+        (encode NumberVal {height = b.block.height, hash = b.block.hash})
+  pure $
+    [("block", path k) | (k, n) <- zip kinds counts, n > 0]
+      <> [("height", path "heights") | heightRows > 0]
+      <> [("number", path "numbers") | numberRows > 0]
   where
     -- the work of each block of the chain, up to it
     works = V.postscanl' (\w b -> w + headerWork b.block.header) 0 chain
