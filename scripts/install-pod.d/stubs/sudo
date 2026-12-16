@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# A stand-in for sudo: records its call and runs the command as this user, with /etc/ moved to $STUB_ROOT/etc/.
+printf '%s\n' "sudo $*" >> "$STUB_LOG"
+args=()
+for a; do case $a in /etc/*) a=$STUB_ROOT$a ;; esac; args+=("$a"); done
+STUB_ROOTFUL=1 exec "${args[@]}"

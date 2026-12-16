@@ -197,7 +197,8 @@ cases, and only the files that git tracks.
 
 **What it proves:** the suite passes on the build of Nix. Not the build of Stack, which CI and Hackage use.
 
-On x86-64 the flake has four checks of the pod too ([pod.md](pod.md)), quick once the store is built:
+On x86-64 the flake has seven checks of the pod too ([pod.md](pod.md)), quick once the store is built; the
+last three build neither the store nor the image:
 
 - `quadlet-generated`: the files of `quadlet/` are those that `nix/quadlet.nix` writes from `nix/networks`
   (`scripts/generate-quadlet` writes them again).
@@ -207,6 +208,15 @@ On x86-64 the flake has four checks of the pod too ([pod.md](pod.md)), quick onc
   files of `quadlet/NET/`.
 - `image-contents`: in the image, each program answers `--version`, each network's settings are there, and uid
   1001 owns the data folders.
+- `install-pod-shellcheck`: `scripts/install-pod` and its tests pass shellcheck, with no line of 120 characters
+  or more.
+- `install-pod-stubs`: `scripts/install-pod.d/test` runs the installer against stubs of `podman`, `systemctl`,
+  `sudo`, `curl` and the like (`scripts/install-pod.d/stubs/`), which record their calls and change only a
+  temporary folder: both modes, an RPC user, a fleet, a run again, `--remove`, each check of the machine,
+  `--dry-run`, Podman 5 and 6, the script piped and cut short, and that no password reaches the output.
+  Anyone can run it: `scripts/install-pod.d/test scripts/install-pod quadlet nix/networks`.
+- `install-pod-quadlet`: Podman's Quadlet generator reads the folders that test wrote, for a user and for the
+  machine, with no error or warning, and the node's service carries the drop-in's `-rpcauth=` unchanged.
 
 The suite's `Haskoin.Store.QuadletSpec` checks the same files against the networks table (ports, names, image,
 updates), and `Haskoin.Store.PrepareSpec` that the store tells systemd it is ready before any migration.
@@ -254,6 +264,11 @@ of NixOS, and the Podman pod in virtual machines:
   after a reboot with lingering, `podman auto-update` to a second image and a rollback from a broken one,
   `podman quadlet rm` leaving the volumes.
 - `pod-vm fedora`: the same for the machine (rootful) on Fedora, SELinux enforcing, no denial.
+- `pod-install-vm ubuntu|fedora`: `scripts/install-pod`, the one-liner, fetched with curl from GitHub (`--ref`,
+  default master, or `--url`) and the image pulled from ghcr.io with no login, so both must be pushed and the
+  package public. btcreg for one user on Ubuntu (answers typed on a terminal) and for the machine on Fedora
+  (flags, SELinux enforcing, no denial): healthy at 101, the node's RPC answers, the passwords in no output, a run
+  again restarts nothing, `--remove` keeps the volumes; on Ubuntu also the move to the machine's Valkey and back.
 - `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, set up as [fleet.md](fleet.md#the-stores) says.
 
 1. `scripts/release-tests list` names every test and what it proves.

@@ -52,15 +52,15 @@ PACKAGES = {
 
 
 class PodVm:
-    def __init__(self, mode, distro, repo, cache, keep, cpus, memory):
+    def __init__(self, mode, distro, repo, cache, keep, cpus, memory, prefix="pod"):
         self.mode = mode  # "user", "system" or "valkey"
         self.distro = DISTROS[distro]
         self.repo = repo
         self.keep = keep
-        self.run = cache / "runs" / f"pod-{mode}-{distro}-{time.strftime('%Y%m%d-%H%M%S')}"
+        self.run = cache / "runs" / f"{prefix}-{mode}-{distro}-{time.strftime('%Y%m%d-%H%M%S')}"
         self.vm = Machine(self.distro, cache, self.run, cpus, memory)
         self.root = mode == "system"
-        self.checks = Checks(f"pod-{mode} {distro}: {self.distro.name}", self.diagnostics)
+        self.checks = Checks(f"{prefix}-{mode} {distro}: {self.distro.name}", self.diagnostics)
 
     # -- the commands, as tester types them
 
@@ -228,7 +228,7 @@ class PodVm:
                                     f"haskoin-{net}-node.volume haskoin-{net}-store.volume "
                                     f"haskoin-{net}-sockets.volume"))
         self.sh(self.systemctl("daemon-reload"))
-        if self.sh(self.podman("quadlet list -q"), echo=True).strip():
+        if self.sh(self.podman("quadlet list --format '{{.Path}}'") + " | grep / || true", echo=True).strip():
             raise RuntimeError("Quadlet files left")
         volumes = self.sh(self.podman("volume ls -q"), echo=True).split()
         for net in NETS:

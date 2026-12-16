@@ -13,6 +13,9 @@ alone:
     scripts/release-tests suite-vm ubuntu      the whole suite with Stack, in a VM of the latest Fedora or Ubuntu
     scripts/release-tests pod-vm ubuntu        the pod for one user (rootless), in a VM of Ubuntu 26.04
     scripts/release-tests pod-vm fedora        the pod for the machine (rootful), SELinux enforcing
+    scripts/release-tests pod-install-vm ubuntu  the one-liner (scripts/install-pod) in a VM, for one user, typed answers
+    scripts/release-tests pod-install-vm fedora  the same for the machine, SELinux enforcing, answers as flags
+    scripts/release-tests pod-install-vm ubuntu-latest  the same as ubuntu, on the latest regular Ubuntu
     scripts/release-tests pod-valkey-vm        two pods' stores on the machine's Valkey (docs/fleet.md)
     scripts/release-tests nixos-native         the NixOS module: node, Valkey, store, in a VM of NixOS
     scripts/release-tests all                  every test that is run, one after another
@@ -33,7 +36,10 @@ and --max-jobs, and its machine is its own, 4 processors and 4 GB):
 
 The pod tests build the image and the Quadlet tarballs of this checkout
 with the host's Nix and load them into the machine: nothing is pulled from
-a registry.
+a registry. pod-install-vm is the opposite: the machine fetches scripts/install-pod
+with curl from GitHub (--ref BRANCH, master by default, or --url ADDRESS) and
+pulls the image from ghcr.io with no login, so both must be pushed and the
+package public.
 
 It needs on the host: Python 3, QEMU with KVM (qemu-system-x86_64,
 qemu-img, a usable /dev/kvm), genisoimage, ssh, ssh-keygen, curl, tar and
@@ -59,6 +65,7 @@ sys.path.insert(0, str(HERE / "release-tests.d"))
 
 from checks import Checks, log  # noqa: E402
 from nixos_vm import NixosVm  # noqa: E402
+from pod_install_vm import PodInstallVm  # noqa: E402
 from pod_vm import PodVm  # noqa: E402
 from suite_vm import SuiteVm  # noqa: E402
 
@@ -95,6 +102,16 @@ TESTS = [
          "leaves the volumes"),
     Test("pod-vm fedora", "run", "30 min",
          "the same for the machine (rootful) on the latest Fedora, SELinux enforcing, no denial"),
+    Test("pod-install-vm ubuntu", "run", "15 min",
+         "scripts/install-pod, the one-liner of docs/installing.md, fetched with curl from its address on GitHub "
+         "(--ref, --url) in a fresh machine of Ubuntu 26.04, for one user: the answers typed on a terminal, the "
+         "image pulled from ghcr.io with no login; btcreg healthy at 101, the node's RPC answers with the user and "
+         "the password file; the passwords in no output; a run again says unchanged and restarts nothing; the "
+         "store moves to the machine's Valkey with a password and back; --remove leaves no unit and keeps the "
+         "volumes"),
+    Test("pod-install-vm fedora", "run", "15 min",
+         "the same for the machine on the latest Fedora (system mode, Podman 6, SELinux enforcing, no denial), "
+         "the answers as flags with --no-prompt"),
     Test("pod-valkey-vm", "run", "20 min",
          "docs/fleet.md's outside Valkey on Ubuntu 26.04: two stores of btcreg on the machine's Valkey, each set "
          "up by the documented steps (valkey.container deleted, the drop-in, the podman secret), healthy at "
@@ -126,6 +143,8 @@ ALL = [
     "suite-vm ubuntu-latest",
     "pod-vm ubuntu",
     "pod-vm fedora",
+    "pod-install-vm ubuntu",
+    "pod-install-vm fedora",
     "pod-valkey-vm",
     "nixos-native",
 ]
@@ -165,6 +184,11 @@ def cmd_suite_vm(args):
 def cmd_pod_vm(args):
     mode = "valkey" if args.command == "pod-valkey-vm" else ("user" if args.distro == "ubuntu" else "system")
     return PodVm(mode, args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
+
+
+def cmd_pod_install_vm(args):
+    url = args.url or f"https://raw.githubusercontent.com/jprupp/haskoin-store/{args.ref}/scripts/install-pod"
+    return PodInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, url, args.mode).main()
 
 
 def cmd_nixos(args):
@@ -223,6 +247,16 @@ def make_parser():
     q.add_argument("distro", choices=["ubuntu", "fedora"])
     vm_options(q)
     q.set_defaults(fn=cmd_pod_vm, cpus=4, memory=6)
+    q = sub.add_parser("pod-install-vm", help="scripts/install-pod run for real in a VM: user mode on ubuntu, "
+                                              "system mode on fedora; the script and the image come from the net")
+    q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "fedora"])
+    q.add_argument("--ref", default="master", help="the branch or commit whose scripts/install-pod is fetched "
+                                                    "(default master)")
+    q.add_argument("--url", help="the address of the script, instead of the raw address of --ref")
+    q.add_argument("--mode", choices=["user", "system"],
+                   help="the install's mode, instead of the distribution's own (user on ubuntu, system on fedora)")
+    vm_options(q)
+    q.set_defaults(fn=cmd_pod_install_vm, cpus=4, memory=6)
     q = sub.add_parser("pod-valkey-vm", help="two pods' stores on the machine's Valkey, in a VM of Ubuntu")
     vm_options(q)
     q.set_defaults(fn=cmd_pod_vm, distro="ubuntu", cpus=4, memory=6)

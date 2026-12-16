@@ -182,6 +182,10 @@ names (README, "Using it from Haskell").
   from Quadlet files, one per network in the release's `haskoin-store-quadlet-NET.tar.gz`, on one published image,
   `ghcr.io/jprupp/haskoin-store:3`, kept up to date by `podman auto-update` with a rollback; the NixOS module; Stack
   or Cabal. A pod can follow a Valkey or a node of your own ([docs/fleet.md](docs/fleet.md)).
+- **The pod in one line**: `curl -fsSL .../scripts/install-pod | bash` asks the mode, the networks, an RPC user
+  for the node and an outside Valkey or Redis (or takes flags), checks the machine, installs the Quadlet files of
+  the image's commit and starts the pods; run again, it updates them; `--remove` takes them away, keeping the
+  data ([docs/installing.md](docs/installing.md#podman)).
 - **systemd's ready notice**: under systemd with `Type=notify` (the pod's store), the store says it is ready once it
   has accepted its database, before any migration, so that a slow migration is never taken for a failed start.
 - **A fleet guide**: [docs/fleet.md](docs/fleet.md) installs several stores

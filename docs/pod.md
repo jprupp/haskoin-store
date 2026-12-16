@@ -8,9 +8,9 @@ updates and data, and the few things you may change.
 One pod serves one network (`btc`, `bch`, `btctest4`, `bchtest4`, `btcreg`, `bchreg`): the node, Valkey and the
 store, three containers of one image, `ghcr.io/jprupp/haskoin-store:3`, run by systemd from Quadlet files. Each
 network has its own volumes and ports, so all six can run at once, for yourself (rootless) or for the whole machine
-(with `sudo`). The files of a network are in `quadlet/NET/` of this repository and in the release tarball
-`haskoin-store-quadlet-NET.tar.gz`; `podman quadlet install` installs them. They need Podman 5.7 or newer and
-pasta (`passt`).
+(with `sudo`). The files of a network are in `quadlet/NET/` of this repository; the script `scripts/install-pod`
+installs them ([installing.md](installing.md#podman)). They need Podman 5.6 or newer, and pasta (`passt`) for
+a pod of a user.
 
 ## Words used here
 
@@ -63,8 +63,13 @@ A port without an address is published on every address of the machine, IPv4 and
 sockets inside the pod. The node listens for peers on the published port itself, since it tells its peers where
 to reach it.
 
-The pod reaches the network through pasta, rootless or not, so a firewall (`firewalld`, `ufw`) treats its ports as
-any port of the machine: open the peer port, and the store's port to whom you serve.
+A pod of a user reaches the network through pasta, so a firewall (`firewalld`, `ufw`) treats its ports as any port
+of the machine: open the peer port, and the store's port to whom you serve. Podman runs pasta only for pods that
+are not root's, so a pod of the machine is on Podman's bridge network (`podman`), and its published ports reach the
+pod's address there rather than its loopback. The install script writes it that way: it takes the `Network=` line
+out of the pod's file, and with `--rpc-user` has the node's RPC listen on the bridge too, open only to the
+subnets of Podman's network (`-rpcbind=0.0.0.0 -rpcallowip=…`), the user's password still required. Without
+`--rpc-user`, the RPC of a pod of the machine answers only inside the pod (`podman exec`).
 
 On regtest you mine the blocks when you like; a store waits for the first one:
 
@@ -101,8 +106,8 @@ WantedBy=
 
 Every container has `AutoUpdate=registry`. With `podman-auto-update.timer` on (installing.md says how), Podman
 checks once a day whether `ghcr.io/jprupp/haskoin-store:3` names a newer image, pulls it, and restarts each unit on
-it. `3` follows the newest release of the series 3; a new major series changes the files and is installed by
-hand. `podman auto-update --dry-run` shows what it would do.
+it. `3` follows the newest release of the series 3; a new major series changes the files: run the install
+script again. `podman auto-update --dry-run` shows what it would do.
 
 A unit that fails to start on the new image is **rolled back** to the old one. The store tells systemd that it has
 started once it has opened its database and accepted its version, before any migration of the database. So a new
@@ -112,20 +117,16 @@ The node and Valkey are rolled back only when they fail to start. The three unit
 rollback of the store alone the node and Valkey may run the newer image: they are the same third-party programs
 within one major series, so that is harmless.
 
-A release that changes the Quadlet files says so in its notes; you then install the new tarball over the old one:
-
-```sh
-podman quadlet install --replace --application haskoin-btc haskoin-store-quadlet-btc
-systemctl --user restart haskoin-btc-pod
-```
-
-(`--application` as in [installing.md](installing.md#podman).) Your drop-ins stay.
+A release that changes the Quadlet files says so in its notes. Then run the install script again, with the same
+answers ([installing.md](installing.md#podman)): it fetches the files of the image's commit, keeps your drop-ins
+and restarts only what changed.
 
 ## Your own Valkey or Redis
 
 Valkey is the one container that can be left out: the store wants it but does not require it. A fleet with an
 outside Valkey or Redis deletes the pod's `valkey.container` and gives the store the Redis URL, with its password,
-in a `podman secret`, which no unit file shows. [fleet.md](fleet.md#the-stores) has the steps. That Valkey needs
+in a `podman secret`, which no unit file shows. The install script does this when you answer `outside` to its
+Valkey question, or with `--redis-host HOST` ([fleet.md](fleet.md#the-stores)). That Valkey needs
 `maxmemory` and `maxmemory-policy volatile-lru` too, or the store does not start.
 
 ## The memory of Valkey
@@ -223,7 +224,9 @@ Exec=bitcoind-btc -conf=/etc/haskoin/btc/bitcoin.conf -datadir=/home/haskoin/.bi
 ```
 
 Then `systemctl --user daemon-reload` and `systemctl --user restart haskoin-btc-node`. The store goes on using the
-cookie, which the node still writes.
+cookie, which the node still writes. `scripts/install-pod --rpc-user NAME` writes this drop-in, with a new password
+in `~/.config/haskoin-store/NET-node-rpc.secret`. The drop-in repeats the unit's `Exec=` line: after an update that
+changes that line in the files, the drop-in keeps the old one until the script runs again.
 
 ## Where the data is
 

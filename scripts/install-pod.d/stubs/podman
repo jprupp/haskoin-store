@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# A stand-in for podman (scripts/install-pod.d/test): it records its call in $STUB_LOG and copies Quadlet
+# files as Podman 6 does (or Podman 5 when $STUB_PODMAN is 5.x), under the test's own folders.
+printf '%s\n' "${STUB_ROOTFUL:+root }podman $*" >> "$STUB_LOG"
+if [ -n "${STUB_ROOTFUL-}" ]; then q=$STUB_ROOT/etc/containers/systemd s=$STUB_ROOT/podman
+else q=${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd s=$HOME/.podman-stub; fi
+mkdir -p "$s"
+v=${STUB_PODMAN:-6.2.1}
+case "$1 ${2-}" in
+  "version "*) echo "$v" ;;
+  "info "*) echo "$s/volumes" ;;
+  "network inspect") echo "10.88.0.0/16 fd00::/64 " ;;
+  "pull "*) [ -z "${STUB_PULL_FAILS-}" ] && touch "$s/image" ;;
+  "image exists") [ -e "$s/image" ] ;;
+  "image inspect") echo "${STUB_REVISION:-0123456789abcdef0123456789abcdef01234567}" ;;
+  "volume exists") [ -e "$s/volume-$3" ] ;;
+  "secret exists") [ -e "$s/secret-$3" ] ;;
+  "secret inspect") [ -e "$s/secret-${*: -1}" ] && cat "$s/secret-${*: -1}" ;;
+  "secret rm") rm "$s/secret-$3" ;;
+  "secret create")
+    [ "$3" = --replace ] && [ "$5" = - ] || { echo "stub podman: unexpected $*" >&2; exit 2; }
+    cat > "$s/secret-$4" ;;
+  "quadlet list")
+    [ -d "$q" ] || exit 0
+    find "$q" -type f \( -name '*.pod' -o -name '*.container' -o -name '*.volume' \) -not -path '*.d/*' \
+      | sed "s|^${STUB_ROOTFUL:+$STUB_ROOT}||" ;;
+  "quadlet install")
+    shift 2
+    replace='' app=''
+    while [ $# -gt 1 ]; do
+      case $1 in
+        --replace) replace=1 ;;
+        --application) [ "${v%%.*}" -ge 6 ] || { echo "Error: unknown flag: --application" >&2; exit 125; }
+                       app=$2; shift ;;
+        *) echo "stub podman: unexpected $1" >&2; exit 2 ;;
+      esac
+      shift
+    done
+    d=$q${app:+/$app}
+    mkdir -p "$d"
+    for f in "$1"/*; do
+      [ -z "$replace" ] && [ -e "$d/${f##*/}" ] && { echo "Error: ${f##*/} already exists" >&2; exit 125; }
+      cp "$f" "$d/"
+    done ;;
+  "quadlet rm")
+    shift 2
+    force='' ignore='' recursive=''
+    while [ "${1#--}" != "$1" ]; do
+      case $1 in --force) force=1 ;; --ignore) ignore=1 ;; --recursive) recursive=1 ;;
+        *) echo "stub podman: unexpected $1" >&2; exit 2 ;; esac
+      shift
+    done
+    # a volume unit stays active after its pod stops: Podman refuses to remove it without --force
+    [ -n "$force" ] || { echo "Error: unable to remove Quadlet $1: is running and force is not set, refusing to remove" >&2; exit 125; }
+    for f in "$@"; do
+      if [ -n "$recursive" ]; then rm -rf "${q:?}/$f"
+      elif [ -e "$q/$f" ]; then
+        # Podman 5 removes every file installed with the one named: here, all the flat files of its network
+        if [ "${v%%.*}" -lt 6 ]; then n=${f%.*} n=${n%-node} n=${n%-store} n=${n%-valkey} n=${n%-sockets}
+          find "$q" -maxdepth 1 -type f -regextype posix-extended -regex ".*/$n(-[a-z]+)?\.(pod|container|volume)" -delete
+        else rm "$q/$f"; fi
+      elif [ -n "$ignore" ]; then :
+      elif [ "${v%%.*}" -ge 6 ] && find "$q" -mindepth 2 -name "$f" | grep -q .; then
+        echo "Error: $f: recursive option is not set" >&2; exit 125
+      else echo "Error: unable to remove Quadlet $f: could not locate quadlet \"$f\" in any supported quadlet directory" >&2; exit 125; fi
+    done ;;
+  *) echo "stub podman: unexpected $*" >&2; exit 2 ;;
+esac

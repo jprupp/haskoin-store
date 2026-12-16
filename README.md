@@ -90,13 +90,11 @@ as api.haskoin.com. The principles of its design are in
 ## Installing
 
 Three ways, and nothing else: a Podman pod from Quadlet files, the NixOS
-module, and Stack or Cabal set up by you. The Podman lines, for yourself
-on Bitcoin:
+module, and Stack or Cabal set up by you. The pod, on an x86-64 machine
+with Podman 5.6 or newer, in one line that asks what it needs:
 
 ```sh
-curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoin-store-quadlet-btc.tar.gz | tar -xz
-podman quadlet install --application haskoin-btc haskoin-store-quadlet-btc
-systemctl --user start haskoin-btc-pod
+curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
 ```
 
 [docs/installing.md](docs/installing.md) has all three.
@@ -277,8 +275,8 @@ in [docs/shared-files.md](docs/shared-files.md).
 
 The way this repository recommends is a **pod**: the node, Valkey and the
 store as three containers that Podman runs together and systemd starts at
-boot, one pod for each network, from Quadlet files that
-`podman quadlet install` takes ([Installing](#installing)), for yourself
+boot, one pod for each network, from Quadlet files that the one-line
+install script sets up ([Installing](#installing)), for yourself
 (rootless Podman) or for the whole machine. The Bitcoin pod serves the API
 on port 3000, Bitcoin Cash on 3001. [docs/pod.md](docs/pod.md) has the
 ports, logs, data, updates, Unix sockets and the node's RPC;

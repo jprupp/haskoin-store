@@ -10,13 +10,58 @@
 #                      haskoin-store-quadlet-NET/ with exactly quadlet/NET/
 #   image-contents     each program of the image runs, each network's file
 #                      is there, and the user 1001 owns its folders
-{ lib, runCommand, podman, gnutar, gzip, jq, quadlet, tarballs, image, networks, source }:
+#   install-pod-shellcheck  scripts/install-pod and its tests pass
+#                      shellcheck, with no line of 120 characters or more
+#   install-pod-stubs  scripts/install-pod.d/test: the script against stubs
+#                      of podman, systemctl, sudo and curl
+#   install-pod-quadlet  Quadlet's dry run takes the folders the script
+#                      wrote in that test, and the node's service carries
+#                      its -rpcauth= unchanged
+{ lib, runCommand, podman, gnutar, gzip, jq, shellcheck, openssl, util-linux
+, quadlet, tarballs, image, networks, source, installer }:
 
 let
   nets = lib.attrNames networks;
   quadletBin = "${podman}/libexec/podman/quadlet";
+  installScripts = "scripts/install-pod scripts/install-pod.d/test scripts/install-pod.d/stubs/*";
+  # the script's test, its folders kept for install-pod-quadlet
+  install-pod-stubs = runCommand "install-pod-stubs" { nativeBuildInputs = [ openssl util-linux ]; } ''
+    cp -r ${installer} src && chmod -R u+w src && cd src
+    patchShebangs --build scripts
+    mkdir $out
+    bash scripts/install-pod.d/test scripts/install-pod ${source} nix/networks $out
+  '';
 in
 {
+  inherit install-pod-stubs;
+
+  install-pod-shellcheck = runCommand "install-pod-shellcheck" { nativeBuildInputs = [ shellcheck ]; } ''
+    cd ${installer}
+    shellcheck ${installScripts}
+    if grep -n '.\{120,\}' ${installScripts}; then
+      echo "lines of 120 characters or more" >&2; exit 1
+    fi
+    touch $out
+  '';
+
+  install-pod-quadlet = runCommand "install-pod-quadlet" { } ''
+    export HOME=$TMPDIR
+    ran=0
+    for folder in ${install-pod-stubs}/*/*; do
+      if [ "''${folder##*/}" = user ]; then mode=-user; else mode=; fi
+      if ! QUADLET_UNIT_DIRS=$folder ${quadletBin} $mode -dryrun > out 2> err || grep -qi 'error\|warn' err; then
+        echo "$folder:" >&2; cat err >&2; exit 1
+      fi
+      for conf in $(find $folder -path '*-node.container.d/rpcauth.conf'); do
+        want=$(sed -n 's/^Exec=.* \(-rpcauth=.*\)$/\1/p' $conf)
+        test -n "$want" && grep -qF -- " $want" out || { echo "$folder: the node's service lacks $want" >&2; exit 1; }
+      done
+      ran=$((ran + 1))
+    done
+    test $ran -ge 4 || { echo "only $ran folders from the test" >&2; exit 1; }
+    touch $out
+  '';
+
   quadlet-generated = runCommand "quadlet-generated" { } ''
     if ! diff -r ${quadlet.folder} ${source}; then
       echo "quadlet/ differs from nix/quadlet.nix: run scripts/generate-quadlet" >&2

@@ -290,6 +290,10 @@
         tarballs = quadlet-tarballs;
         inherit (settings) networks;
         source = quadletSource;
+        installer = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [ ./scripts/install-pod ./scripts/install-pod.d ./nix/networks ];
+        };
       }));
       # The NixOS module on a machine with all six networks enabled and the
       # firewall opened, by evaluation alone: nothing is built, the check

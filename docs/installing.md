@@ -14,38 +14,53 @@ Redis) and the store itself. The first two ways bring all three.
 ## Podman
 
 The node, Valkey and the store as three containers of one pod for each network, started by systemd from Quadlet
-files. It needs Podman 5.6 or newer and pasta (Ubuntu 26.04: `sudo apt-get install podman passt uidmap`; Fedora:
-`sudo dnf install podman passt`). For yourself (rootless), on Bitcoin:
+files. It needs an x86-64 machine, Podman 5.6 or newer and, for a pod of your own, pasta (Ubuntu 26.04:
+`sudo apt-get install podman passt uidmap`; Fedora: `sudo dnf install podman passt`). One line installs it:
 
 ```sh
-curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoin-store-quadlet-btc.tar.gz | tar -xz
-podman quadlet install --application haskoin-btc haskoin-store-quadlet-btc
-systemctl --user start haskoin-btc-pod
-systemctl --user enable --now podman-auto-update.timer
-sudo loginctl enable-linger "$USER"     # start at boot, with nobody logged in
+curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
 ```
 
-Podman older than 6 has no `--application`: leave it out. Podman older than 5.6 has no `podman quadlet`: copy the
-files of the folder to `~/.config/containers/systemd/` and run `systemctl --user daemon-reload` (not tested).
+The script asks four questions; a flag answers each, and with flags it runs with no terminal, as in
+`... | bash -s -- --mode user --networks btcreg`:
 
-The first start pulls the image, `ghcr.io/jprupp/haskoin-store:3`. Then `curl -s localhost:3000/health` says how
-the store is. The other networks are `bch`, `btctest4`, `bchtest4`, `btcreg` and `bchreg`: put the name in place
-of `btc`; all six can run at once ([pod.md](pod.md#the-networks-and-their-ports) has their ports).
+| Question | Flag | Enter gives |
+| --- | --- | --- |
+| For the whole machine, or for you alone? | `--mode system` or `--mode user` | `user` |
+| Which networks? (shows each one's disk need) | `--networks "btc bch"` | `btc` |
+| A user and password for the node's RPC, from this machine? | `--rpc-user NAME`, `--no-rpc-user` | no |
+| An outside Valkey or Redis that a fleet shares? | `--redis-host HOST`, `--redis-port`, `--redis-password-file` | no |
 
-For the whole machine, the same commands with `sudo` before `podman` and `systemctl`, without `--user`, and no
-lingering. The files then go to `/etc/containers/systemd/`.
+Run as root, it installs for the whole machine without asking; in system mode otherwise it runs each step that
+needs root through `sudo`. Run again, it updates the files, and Enter keeps what each network has. The other
+flags are `--pod-valkey` (back to the pod's own Valkey), `--no-prompt`, `--dry-run` (shows each command and file,
+and changes nothing), `--remove`, `--ignore-disk-space` and `--help`.
 
-`podman-auto-update.timer` keeps the image up to date, and rolls a container back when the new image fails to
-start ([pod.md](pod.md#updates)). To remove a pod, stop it and remove its files; the volumes, and so the data,
-stay until `podman volume rm`:
+What it does, for each network NET: it checks the machine (x86-64, Podman, pasta for a pod of your own, disk
+space), pulls the image,
+fetches the seven Quadlet files of the image's own commit and installs them with `podman quadlet install`, then
+starts the pod, turns on `podman-auto-update.timer`, and for yourself turns on lingering. It writes, besides the
+Quadlet files (in `~/.config/containers/systemd/` for you, `/etc/containers/systemd/` for the machine):
 
-```sh
-systemctl --user stop haskoin-btc-pod
-podman quadlet rm --recursive haskoin-btc
-```
+- with an RPC user, the drop-in `haskoin-NET-node.container.d/rpcauth.conf` and the password in
+  `~/.config/haskoin-store/NET-node-rpc.secret` or `/etc/haskoin-store/NET-node-rpc.secret` (only its owner reads
+  it; the password is never shown);
+- with an outside Valkey or Redis, the Podman secret `haskoin-NET-redis` and the drop-in
+  `haskoin-NET-store.container.d/redis.conf` ([fleet.md](fleet.md)), and no Valkey container.
 
-Podman older than 6 takes the files instead: `podman quadlet rm haskoin-btc.pod haskoin-btc-node.container` and
-so on for each file of the folder.
+`--remove` takes these away again, and keeps the volumes, and so the data: it prints the `podman volume rm` line.
+
+Then `curl -s localhost:3000/health` says how the store is (Bitcoin Cash: port 3001;
+[pod.md](pod.md#the-networks-and-their-ports) has the ports of every network). `podman-auto-update.timer` keeps
+the image, `ghcr.io/jprupp/haskoin-store:3`, up to date, and rolls a container back when the new image fails to
+start ([pod.md](pod.md#updates)). Run the script again after a release that changes the Quadlet files.
+
+To remove a pod, run the script with `--remove` and the same mode and networks, as in
+`... | bash -s -- --mode user --networks btc --remove`. The volumes, and so the data, stay until
+`podman volume rm`, which the script prints.
+
+The script works on Podman 5.6 or newer. The files it installs are in `quadlet/NET/` of this repository, for
+anyone who wants to read them first.
 
 [pod.md](pod.md) has the rest: logs, data, drop-ins, the node's RPC. [fleet.md](fleet.md) runs several stores on
 one Valkey.
