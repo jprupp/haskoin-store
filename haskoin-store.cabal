@@ -59,6 +59,7 @@ extra-source-files:
     src/Haskoin/Store/Fleet/lua/read.lua
     src/Haskoin/Store/Fleet/lua/spent.lua
     src/Haskoin/Store/XPub/lua/layer.lua
+    src/Haskoin/Store/XPub/lua/tree.lua
 extra-doc-files:
     README.md
     CHANGELOG.md
@@ -205,6 +206,7 @@ library
       Haskoin.Store.XPub.Heads
       Haskoin.Store.XPub.Layer
       Haskoin.Store.XPub.Steps
+      Haskoin.Store.XPub.Tree
   other-modules:
       Paths_haskoin_store
   autogen-modules:
@@ -610,6 +612,7 @@ test-suite spec
       Haskoin.Store.Wire
       Haskoin.Store.XPub.HeadsSpec
       Haskoin.Store.XPub.LayerSpec
+      Haskoin.Store.XPub.TreeSpec
       Spec
       NodeFilesTool
       Paths_haskoin_store

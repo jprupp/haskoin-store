@@ -79,6 +79,7 @@ module Haskoin.Store.Fleet.Member
     -- * Extended public keys
     CacheMetrics (..),
     fleetQuery,
+    xpubTrees,
 
     -- * The parts of a tick
     memberTurn,
@@ -198,14 +199,17 @@ import Haskoin.Store.XPub.Layer
     decodeLayer,
     headsFetch,
     headsPut,
+    layerExpiry,
     layerFetch,
     layerGet,
     layerId,
     layerOf,
     layerPut,
     layered,
+    layersKept,
   )
 import Haskoin.Store.XPub.Steps (Base (..), Steps, baseOf, newSteps, stepsKept)
+import Haskoin.Store.XPub.Tree qualified as T
 import System.Metrics.StatsD
   ( StatCounter,
     Stats,
@@ -345,6 +349,9 @@ data Member = Member
     -- | what each recent block did to addresses, for the cache of extended
     -- public keys ("Haskoin.Store.XPub.Steps")
     steps :: !Steps,
+    -- | the address lists of the keys whose trees this store read last
+    -- ("Haskoin.Store.XPub.Tree"), at most @addrListBytes@
+    addrLists :: !T.AddrLists,
     -- | how many moves of the tip in a row this store tried and did not
     -- make: what it warns of ('moveTip')
     refused :: !(TVar Int),
@@ -423,6 +430,7 @@ newMember config redis db = do
   started <- newTVarIO Nothing
   parents <- newIORef (0, HashMap.empty)
   steps <- newSteps stepsKept
+  addrLists <- T.newAddrLists addrListBytes
   return Member {keys = fleetKeys config.prefix 32, ..}
 
 -- | Take a view of the database for its best block. The block store calls
@@ -1529,6 +1537,162 @@ xpubBalances m pin r pool x = do
     from c known =
       maybe [] (\k -> deriveAddresses (deriveFunction r.net x.deriv) k (fromIntegral (length known))) $
         childKey x.key c
+
+-- | Read one of the trees of some keys (the index redesign, part 3): for
+-- each key, at the block of the request, its root, its newest pages for
+-- @p@ addresses with their bound ('Haskoin.Store.XPub.Tree.descend'), and
+-- if @touch@, which of its addresses below a cut the pool's set of
+-- addresses has and which of the loose addresses of the request are its
+-- own. In the order of the keys. With @touch@ off, a read of more pages of
+-- one key.
+--
+-- One call to the cache for all the keys. A key that it has at the block
+-- is a hit. For one that it lacks, this store makes the tree and offers
+-- it to the cache: from the tree of an earlier block of the chain, if the
+-- cache has one near enough ('baseOf', 'Haskoin.Store.XPub.Tree.advance'),
+-- and then reads it from the cache, which has the pages that the advance
+-- did not change; or else from nothing
+-- ('Haskoin.Store.XPub.Tree.buildFrom'), and reads it in memory. If the
+-- cache lacks a node of the earlier tree when this store offers the new
+-- one, the store advances again from a tree that the cache keeps, and
+-- builds from nothing after @treeTries@. A tree that went from the cache
+-- in between is built in memory from the view of the request: the same
+-- tree, since a tree is a function of the key, the gaps and the block.
+--
+-- The cache of the trees is the one of the layers (@xpubCache@): without
+-- it, every tree is built here and read in memory.
+xpubTrees :: Member -> Pin -> DatabaseReader -> Int -> Bool -> [Address] -> [XPubSpec] -> IO [T.KeyRead]
+xpubTrees _ _ _ _ _ _ [] = return []
+xpubTrees m pin r p touch loose xs = do
+  found <-
+    if m.config.xpubCache
+      then T.treeWallet m.redis m.keys.prefix pin.tip p touch ids loose
+      else return [Right T.Found {written = [], keyRead = Nothing} | _ <- xs]
+  forM (zip3 xs ids found) $ \case
+    (_, _, Right T.Found {keyRead = Just k}) -> tally m (.hits) 1 >> return k
+    (x, i, Right T.Found {written}) -> do
+      tally m (.misses) 1
+      xpubTree m pin r x i written >>= \case
+        Just t -> treeRead m p touch loose t
+        -- stored, advanced: the cache has the pages that it did not
+        -- change; and if it dropped them since, a tree built here
+        Nothing ->
+          T.treeWallet m.redis m.keys.prefix pin.tip p touch [i] loose >>= \case
+            [Right T.Found {keyRead = Just k}] -> return k
+            [Right _] -> xpubTree m pin r x i [] >>= maybe (fail "A tree built that is not") (treeRead m p touch loose)
+            other -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> show other))
+    (_, i, Left e) -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> e))
+  where
+    ids = map (layerId r.initGap r.maxGap) xs
+
+-- | How many times a store offers the tree of a key that it advanced
+-- before it builds the tree from nothing: an offer fails only when the
+-- cache dropped a node of the earlier tree in between.
+treeTries :: Int
+treeTries = 3
+
+-- | The bytes that a store keeps of address lists of keys (t'Haskoin.Store.XPub.Tree.AddrLists').
+addrListBytes :: Int
+addrListBytes = 64 * 1024 * 1024
+
+-- | Read one of a tree made in memory, as the script reads one in the
+-- cache.
+treeRead :: Member -> Int -> Bool -> [Address] -> T.Tree -> IO T.KeyRead
+treeRead m p touch loose t = do
+  got <- T.descend (return . (`HashMap.lookup` t.fields)) list p t.root
+  (pages, bound) <- either (\e -> fail ("A tree made in memory: " <> e)) return got
+  let below = [(c, i, a) | (c, as) <- [(0, t.external), (1, t.change)], (i, a) <- zip [0 ..] as]
+      asked = HashSet.fromList loose
+  pool <- if touch then T.poolMembers m.redis m.keys.prefix [a | (_, _, a) <- below] else return HashSet.empty
+  return
+    T.KeyRead
+      { root = t.root,
+        pages,
+        bound,
+        pooled = [b | b@(_, _, a) <- below, HashSet.member a pool],
+        loose = if touch then [(a, c, i) | (c, i, a) <- below, HashSet.member a asked] else []
+      }
+  where
+    list c start n = take n (drop (fromIntegral start) (if c == 0 then t.external else t.change))
+
+-- | The tree of a key at the block of a request, made here and offered to
+-- the cache, given the blocks whose trees the cache keeps: 'Nothing' if
+-- the store advanced it and the cache took it, for the store has only the
+-- pages that it changed; the whole tree if it built it from nothing.
+xpubTree :: Member -> Pin -> DatabaseReader -> XPubSpec -> ByteString -> [Written] -> IO (Maybe T.Tree)
+xpubTree m pin r x i written0 = do
+  block <- pinnedBlock r pin
+  let hash = headerHash block.header
+  Derived ext0 chg0 <- derivedAddrs r x
+  -- the address lists: from memory, or the cache, and the rest derived
+  held <- T.addrListGet m.addrLists i
+  stored <- case held of
+    Just ls -> return ls
+    Nothing | m.config.xpubCache -> T.treeAddresses m.redis m.keys.prefix i
+    Nothing -> return (B.empty, B.empty)
+  width <- case ext0 of
+    (_, a) : _ -> return (fromIntegral (B.length (encode a)))
+    [] -> fail "A key whose addresses the store cannot derive"
+  (known0, known1) <-
+    either (\e -> fail ("Address lists in the cache: " <> e)) return $
+      (,) <$> T.decodeAddresses width (fst stored) <*> T.decodeAddresses width (snd stored)
+  let extAs = known0 <> drop (length known0) (indexed ext0)
+      chgAs = known1 <> drop (length known1) (indexed chg0)
+      offer o =
+        if m.config.xpubCache
+          then T.treePut m.redis m.keys.prefix i layersKept layerExpiry block.height pin.tip o
+          else return T.Stored
+      fresh = do
+        t <-
+          T.buildFrom (Q.getBalances r) (Q.getEntryHeads r 2) r.initGap r.maxGap (zip [0 ..] extAs) (zip [0 ..] chgAs)
+            >>= either (\e -> fail ("The tree of a key: " <> e)) return
+        _ <- offer (T.offerAll t)
+        T.addrListPut m.addrLists i (T.addressList t.external, T.addressList t.change)
+        return (Just t)
+      from :: Int -> [Written] -> IO (Maybe T.Tree)
+      from tries written = do
+        mbase <-
+          if m.config.xpubCache && tries > 0
+            then baseOf m.steps r hash block.height written
+            else return Nothing
+        made <- maybe (return Nothing) (advanceFrom extAs chgAs) mbase
+        case made of
+          Nothing -> fresh
+          Just o -> do
+            tally m (.advanced) 1
+            offer o >>= \case
+              T.Missing written' -> from (tries - 1) written'
+              T.Refused _ -> fresh
+              T.Stored -> do
+                T.addrListPut m.addrLists i (T.addressList o.tree.external, T.addressList o.tree.change)
+                return Nothing
+  from treeTries written0
+  where
+    -- an address list as derived, with an index for each place: a key
+    -- with an index that has no address cannot be read by its tree
+    indexed ds =
+      [ if i' == j then a else error "A key with an index that has no address"
+      | ((i', a), j) <- zip ds [0 :: Word32 ..]
+      ]
+    -- the offer of the tree advanced from that of a base block, or
+    -- 'Nothing' if the cache dropped a part of the earlier tree
+    advanceFrom extAs chgAs b =
+      T.treeNodes m.redis m.keys.prefix i b.block >>= \case
+        Nothing -> return Nothing
+        Just (rootName, fields) -> case T.oldOf rootName fields of
+          Left _ -> return Nothing
+          Right old ->
+            either (const Nothing) Just
+              <$> T.advance
+                r.initGap
+                r.maxGap
+                (`HashSet.member` b.touched)
+                (Q.getBalances r)
+                (Q.getEntryHeads r 2)
+                (T.treePages m.redis m.keys.prefix i b.block)
+                extAs
+                chgAs
+                old
 
 -- | The block that a request answers from, in its view of the database.
 pinnedBlock :: DatabaseReader -> Pin -> IO BlockData

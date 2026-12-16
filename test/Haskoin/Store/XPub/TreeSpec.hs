@@ -1,0 +1,313 @@
+-- | The tree of an xpub ("Haskoin.Store.XPub.Tree"): that it holds what a
+-- scan of the chain finds, that a tree advanced from an earlier block is
+-- the one built from nothing, and what the script does with trees in
+-- Valkey.
+module Haskoin.Store.XPub.TreeSpec (spec) where
+
+import Control.Monad (forM_)
+import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as C8
+import Data.Functor.Identity (Identity (..))
+import Data.HashMap.Strict qualified as HashMap
+import Data.HashSet qualified as HashSet
+import Data.IntSet qualified as IntSet
+import Data.List (sort)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NonEmpty
+import Data.Serialize (encode)
+import Data.Word (Word32, Word64)
+import Database.Redis qualified as Redis
+import Haskoin (Address (..), ripemd160)
+import Haskoin.Store.Common (scanXPubBals)
+import Haskoin.Store.Data (Balance (..), XPubBal (..), zeroBalance)
+import Haskoin.Store.Database.Types (Entry (..))
+import Haskoin.Store.Fleet.Redis (FleetKeys (..))
+import Haskoin.Store.Fleet.RedisSpec (withRedis)
+import Haskoin.Store.XPub.Layer (Written (..))
+import Haskoin.Store.XPub.Tree
+import Test.Hspec
+import Test.QuickCheck
+
+spec :: Spec
+spec = do
+  describe "the tree of an xpub" $ do
+    it "holds the balances and heads that a scan of the chain finds" $
+      property $ \w ->
+        let t = treeOf (state w)
+            scan = runIdentity (scanXPubBals (Identity . balances (state w)) w.igap w.gap (chain 0) (chain 1))
+            onChain m = [b.balance | b <- scan, take 1 b.path == [m]]
+            slots m = slotsOfChain t m
+         in (map (.balance) (slots 0), map (.balance) (slots 1)) === (onChain 0, onChain 1)
+              .&&. map (.entries) (slots 0 <> slots 1)
+                === heads (state w) (map (.address) (onChain 0 <> onChain 1))
+              .&&. (chainSummary t.root.external).confirmed === sum (map (.confirmed) (onChain 0))
+    it "advanced from an earlier block, is the tree built at the later block" $
+      property $ \w ->
+        let o = advanced w (touchedBy w)
+         in fmap (\x -> (x.tree.rootName, x.tree.root)) o
+              === Right ((treeOf (later w)).rootName, (treeOf (later w)).root)
+    it "moves a cut when a block uses an address of the last gap" $ do
+      let w = Wallet {igap = 20, gap = 32, ext = [0], chg = [], newExt = [30], newChg = [2]}
+      fmap (\o -> (o.tree.root.external.cut, o.tree.root.change.cut)) (advanced w (touchedBy w))
+        `shouldBe` Right (63, 35)
+      fmap (.tree.rootName) (advanced w (touchedBy w)) `shouldBe` Right (treeOf (later w)).rootName
+    it "keeps its root name, and sends nothing, for a key that no block touched" $
+      property $ \w ->
+        let o = advanced w {newExt = [], newChg = []} (const False)
+         in fmap (\x -> (x.tree.rootName, length x.send)) o === Right ((treeOf (state w)).rootName, 0)
+  describe "the trees of an xpub in Valkey" $
+    aroundAll withRedis $ do
+      it "gives the addresses below a cut that the pool's set has, and the key's loose ones" $ \(conn, fresh) -> do
+        keys <- fresh
+        let w = Wallet {igap = 20, gap = 32, ext = [0, 5, 40], chg = [3], newExt = [], newChg = []}
+            pooled = [fakeAddr 0 5, fakeAddr 0 100, fakeAddr 1 3, fakeAddr 1 60, fakeAddr 7 7]
+        _ <- Redis.runRedis conn (Redis.sadd (keys.prefix <> "pool:addrs") (NonEmpty.fromList (map encode pooled)))
+        treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state w))) `shouldReturn` Stored
+        [Right f] <- treeWallet conn keys.prefix (block 10) 5 True ["k"] [fakeAddr 0 5, fakeAddr 7 7, fakeAddr 0 99]
+        fmap (.pooled) f.keyRead `shouldBe` Just [(0, 5, fakeAddr 0 5), (1, 3, fakeAddr 1 3)]
+        fmap (.loose) f.keyRead `shouldBe` Just [(fakeAddr 0 5, 0, 5)]
+      it "finds the pages and bound that the descent in memory finds" $ \(conn, fresh) -> do
+        keys <- fresh
+        let wide = Wallet {igap = 20, gap = 32, ext = [0, 20 .. 5000], chg = [0, 7 .. 300], newExt = [], newChg = []}
+        forM_ (zip [0 :: Int ..] [wide, small1, small2]) $ \(n, w) -> do
+          let t = treeOf (state w)
+              i = C8.pack (show n)
+          treePut conn keys.prefix i 2 60 10 (block 10) (offerAll t) `shouldReturn` Stored
+          forM_ [1, 2, 5, 64, 100, 1000, 100000] $ \p -> do
+            [Right f] <- treeWallet conn keys.prefix (block 10) p False [i] []
+            let field k = Identity (HashMap.lookup k t.fields)
+                (pages, bound) = ok (runIdentity (descend field (addrsOf t) p t.root))
+            fmap (\k -> (k.pages, k.bound)) f.keyRead `shouldBe` Just (pages, bound)
+      it "writes nothing when a node is missing, and takes the tree built again" $ \(conn, fresh) -> do
+        keys <- fresh
+        let key = treeKey keys.prefix "k"
+            s0 = state big
+            -- A1 changes page 0, and C after it page 2; B, on another
+            -- branch from A0, page 1, and needs the page 0 of A0
+            s1 = touch s0 [3] []
+            sB = touch s0 [70] []
+            sC = touch s1 [150] []
+            a0 = treeOf s0
+            a1 = ok (advanceOf s0 s1 (offerAll a0).tree)
+            c = ok (advanceOf s1 sC (grown a0 a1))
+            b = ok (advanceOf s0 sB a0)
+        treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a0) `shouldReturn` Stored
+        treePut conn keys.prefix "k" 2 60 11 (block 11) a1 `shouldReturn` Stored
+        treePut conn keys.prefix "k" 2 60 13 (block 13) c `shouldReturn` Stored
+        was <- hash conn key
+        treePut conn keys.prefix "k" 2 60 12 (block 12) b
+          `shouldReturn` Missing [Written 11 (block 11), Written 13 (block 13)]
+        hash conn key `shouldReturn` was
+        -- the kept blocks are of the other branch: the store builds B
+        -- from nothing, the tree that it advanced
+        let b' = offerAll (treeOf sB)
+        b'.tree.rootName `shouldBe` b.tree.rootName
+        treePut conn keys.prefix "k" 2 60 12 (block 12) b' `shouldReturn` Stored
+        written conn keys.prefix "k" (block 13) `shouldReturn` [Written 12 (block 12), Written 13 (block 13)]
+        unreachable conn key `shouldReturn` []
+      it "leaves the tip when the block is below both kept ones" $ \(conn, fresh) -> do
+        keys <- fresh
+        let key = treeKey keys.prefix "k"
+            a1 = ok (advanceOf (state big) (touch (state big) [3] []) (treeOf (state big)))
+        treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state big))) `shouldReturn` Stored
+        treePut conn keys.prefix "k" 2 60 11 (block 11) a1 `shouldReturn` Stored
+        was <- hash conn key
+        treePut conn keys.prefix "k" 2 60 9 (block 9) (offerAll (treeOf (state small1))) `shouldReturn` Stored
+        hash conn key `shouldReturn` was
+      it "leaves no node that no kept root reaches" $ \(conn, fresh) -> do
+        keys <- fresh
+        let key = treeKey keys.prefix "k"
+            steps = scanl (\s n -> touch s [n * 37 `mod` 233] [n]) (state big) [1 .. 5]
+            trees = treeOf (state big) : [(ok (advanceOf s s' (treeOf s))).tree | (s, s') <- zip steps (drop 1 steps)]
+        forM_ (zip [10 ..] trees) $ \(h, t) -> do
+          treePut conn keys.prefix "k" 2 60 h (block h) (offerAll t) `shouldReturn` Stored
+          unreachable conn key `shouldReturn` []
+      it "builds an entry that the cache dropped again with the same names" $ \(conn, fresh) -> do
+        keys <- fresh
+        let key = treeKey keys.prefix "k"
+        treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state big))) `shouldReturn` Stored
+        was <- hash conn key
+        _ <- Redis.runRedis conn (Redis.del (key :| []))
+        treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state big))) `shouldReturn` Stored
+        hash conn key `shouldReturn` was
+      it "reads the tree of a request's block while the next block arrives" $ \(conn, fresh) -> do
+        keys <- fresh
+        let a = treeOf (state big)
+            b = ok (advanceOf (state big) (touch (state big) [3] [1]) a)
+        treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a) `shouldReturn` Stored
+        [Right was] <- treeWallet conn keys.prefix (block 10) 5 False ["k"] []
+        treePut conn keys.prefix "k" 2 60 11 (block 11) b `shouldReturn` Stored
+        [Right now] <- treeWallet conn keys.prefix (block 10) 5 False ["k"] []
+        fmap (.root) now.keyRead `shouldBe` Just a.root
+        now.keyRead `shouldBe` was.keyRead
+        [Right next] <- treeWallet conn keys.prefix (block 11) 5 False ["k"] []
+        fmap (.root) next.keyRead `shouldBe` Just b.tree.root
+
+-------------------------------------------------------------------------------
+-- A wallet in a chain
+-------------------------------------------------------------------------------
+
+-- | A key with its gaps, its used indices at a block, and those that the
+-- blocks after touch.
+data Wallet = Wallet
+  { igap :: Word32,
+    gap :: Word32,
+    ext :: [Int],
+    chg :: [Int],
+    newExt :: [Int],
+    newChg :: [Int]
+  }
+  deriving (Show)
+
+instance Arbitrary Wallet where
+  arbitrary = do
+    igap <- choose (0, 30)
+    gap <- choose (1, 40)
+    let used = fmap (IntSet.toList . IntSet.fromList) . listOf $ frequency [(4, choose (0, 40)), (1, choose (0, 300))]
+        few =
+          fmap (IntSet.toList . IntSet.fromList) . resize 4 . listOf $
+            frequency [(4, choose (0, 60)), (1, choose (0, 300))]
+    Wallet igap gap
+      <$> oneof [return [], used]
+      <*> oneof [return [], used]
+      <*> oneof [return [], few]
+      <*> oneof [return [], few]
+
+small1, small2, big :: Wallet
+small1 = Wallet {igap = 20, gap = 32, ext = [], chg = [], newExt = [], newChg = []}
+small2 = Wallet {igap = 3, gap = 2, ext = [0, 2, 4, 9], chg = [1], newExt = [], newChg = []}
+big = Wallet {igap = 20, gap = 32, ext = [0, 10 .. 200], chg = [0, 5 .. 40], newExt = [], newChg = []}
+
+fakeAddr :: Word32 -> Word32 -> Address
+fakeAddr m n = PubKeyAddress (ripemd160 (C8.pack (show (m, n))))
+
+chain :: Word32 -> [(Word32, Address)]
+chain m = [(n, fakeAddr m n) | n <- [0 ..]]
+
+-- | The state of the chain: the gaps, and the numbers of the transactions
+-- of each address, newest first.
+data State = State {igap :: Word32, gap :: Word32, numbers :: HashMap.HashMap Address [Word64]}
+
+state :: Wallet -> State
+state w = touch (State w.igap w.gap HashMap.empty) w.ext w.chg
+
+-- | The state once the later blocks are in.
+later :: Wallet -> State
+later w = touch (state w) w.newExt w.newChg
+
+-- | A block that pays some addresses of each chain, numbered after all.
+touch :: State -> [Int] -> [Int] -> State
+touch s e c = s {numbers = foldl add s.numbers (zip [top ..] as)}
+  where
+    as = [fakeAddr 0 (fromIntegral n) | n <- e] <> [fakeAddr 1 (fromIntegral n) | n <- c]
+    top = 1 + maximum (0 : concat (HashMap.elems s.numbers))
+    add m (n, a) = HashMap.insertWith (<>) a [n] m
+
+touchedBy :: Wallet -> Address -> Bool
+touchedBy w a =
+  a `elem` ([fakeAddr 0 (fromIntegral n) | n <- w.newExt] <> [fakeAddr 1 (fromIntegral n) | n <- w.newChg])
+
+balances :: State -> [Address] -> [Balance]
+balances s = map f
+  where
+    f a = case HashMap.lookupDefault [] a s.numbers of
+      [] -> zeroBalance a
+      ns ->
+        let k = fromIntegral (length ns)
+         in Balance {address = a, confirmed = 9 * k, unconfirmed = 0, utxo = k, txs = k, received = 9 * k}
+
+heads :: State -> [Address] -> [[Entry]]
+heads s = map (\a -> [Entry n 9 0 | n <- take 2 (HashMap.lookupDefault [] a s.numbers)])
+
+treeOf :: State -> Tree
+treeOf s =
+  either error id . runIdentity $
+    buildFrom (Identity . balances s) (Identity . heads s) s.igap s.gap (chain 0) (chain 1)
+
+-- | The tree of a later state, advanced from that of an earlier one, the
+-- touched addresses being those whose numbers changed.
+advanceOf :: State -> State -> Tree -> Either String Offer
+advanceOf s s' t = do
+  old <- oldOf t.rootName t.fields
+  runIdentity $
+    advance
+      s.igap
+      s.gap
+      (\a -> HashMap.lookup a s.numbers /= HashMap.lookup a s'.numbers)
+      (Identity . balances s')
+      (Identity . heads s')
+      (\ns -> Identity (mapM (`HashMap.lookup` t.fields) ns))
+      (map snd (chain 0))
+      (map snd (chain 1))
+      old
+
+-- | An advanced tree with the pages that it did not change, which the
+-- cache has: those of the tree that it was advanced from.
+grown :: Tree -> Offer -> Tree
+grown t o = o.tree {fields = HashMap.union o.tree.fields t.fields}
+
+advanced :: Wallet -> (Address -> Bool) -> Either String Offer
+advanced w touched = do
+  let t = treeOf (state w)
+  old <- oldOf t.rootName t.fields
+  runIdentity $
+    advance
+      w.igap
+      w.gap
+      touched
+      (Identity . balances (later w))
+      (Identity . heads (later w))
+      (\ns -> Identity (mapM (`HashMap.lookup` t.fields) ns))
+      (map snd (chain 0))
+      (map snd (chain 1))
+      old
+
+addrsOf :: Tree -> Word32 -> Word32 -> Int -> [Address]
+addrsOf t c first n = take n (drop (fromIntegral first) (if c == 0 then t.external else t.change))
+
+-- | The slots of a chain of a tree, in order.
+slotsOfChain :: Tree -> Word32 -> [Slot]
+slotsOfChain t c =
+  let old = ok (oldOf t.rootName t.fields)
+      pages = if c == 0 then old.external else old.change
+      as = if c == 0 then t.external else t.change
+   in concat
+        [ either error id (decodePage (take 64 (drop (k * 64) as)) bytes)
+        | (k, p) <- zip [0 ..] pages,
+          Just bytes <- [HashMap.lookup p.name t.fields]
+        ]
+
+-------------------------------------------------------------------------------
+-- Valkey
+-------------------------------------------------------------------------------
+
+ok :: Either String a -> a
+ok = either error id
+
+block :: Word32 -> B.ByteString
+block n = B.replicate 32 (fromIntegral n)
+
+hash :: Redis.Connection -> B.ByteString -> IO [(B.ByteString, B.ByteString)]
+hash conn key = Redis.runRedis conn (Redis.hgetall key) >>= either (error . show) (return . sort)
+
+written :: Redis.Connection -> B.ByteString -> B.ByteString -> B.ByteString -> IO [Written]
+written conn prefix i b =
+  treeWallet conn prefix b 1 False [i] [] >>= \case
+    [Right f] -> return f.written
+    other -> error (show other)
+
+-- | The nodes and pages of a hash that no root of a kept block reaches.
+unreachable :: Redis.Connection -> B.ByteString -> IO [B.ByteString]
+unreachable conn key = do
+  fields <- hash conn key
+  let nodes = HashMap.fromList [(Name (B.drop 1 k), v) | (k, v) <- fields, B.length k == 17, B.take 1 k == "n"]
+      order = maybe B.empty id (lookup "o" fields)
+      roots = [Name v | (k, v) <- fields, B.length k == 32, B.isInfixOf k order]
+      reach n = n : maybe [] below (HashMap.lookup n nodes)
+      below bytes = case B.uncons bytes of
+        Just (114, _) ->
+          either error (\r -> concatMap reach [c.name | Just c <- [r.external.top, r.change.top]]) (decodeRoot bytes)
+        Just (110, _) -> either error (concatMap (reach . (.name))) (decodeNode bytes)
+        _ -> []
+      reached = HashSet.fromList (concatMap reach roots)
+  return [n | Name n <- HashMap.keys nodes, not (HashSet.member (Name n) reached)]

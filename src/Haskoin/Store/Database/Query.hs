@@ -68,6 +68,7 @@ module Haskoin.Store.Database.Query
     withManyIters,
     withLazyIters,
     getTxHeads,
+    getEntryHeads,
     retrieveManyCF,
     scan,
     scanFrom,
@@ -644,7 +645,15 @@ withLazyIters r cf f =
 getTxHeads :: DatabaseReader -> Int -> [Address] -> IO [[BlockRef]]
 getTxHeads _ _ [] = return []
 getTxHeads r n as =
-  withPlaces r $ \places -> withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
+  withPlaces r $ \places -> getEntryHeads r n as >>= mapM (mapM (placeOf places . (.number)))
+
+-- | The newest entries of the history of each address, at most so many,
+-- newest first, in the order of the addresses: the heads of the tree of
+-- an xpub ("Haskoin.Store.XPub.Tree"). One iterator, as 'getTxHeads'.
+getEntryHeads :: DatabaseReader -> Int -> [Address] -> IO [[Entry]]
+getEntryHeads _ _ [] = return []
+getEntryHeads r n as =
+  withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
     found <- forM keyed $ \(i, key, a) -> do
       iterSeek it key
       -- every row has an entry at least: n rows have the n newest
@@ -652,7 +661,7 @@ getTxHeads r n as =
       entries <- fmap concat . forM rows $ \(k, v) -> case (decode k, decode v) of
         (Right (AddrTxKey _ sp), Right row) -> reverse <$> rowEntries r a sp row
         _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decode"))
-      (i,) <$> mapM (placeOf places . (.number)) (take n entries)
+      return (i, take n entries)
     return (map snd (sortOn fst found))
   where
     keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
