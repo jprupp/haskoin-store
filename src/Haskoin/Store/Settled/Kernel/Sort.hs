@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- |
 -- Module      : Haskoin.Store.Settled.Kernel.Sort
 -- Copyright   : (c) Haskoin Developers

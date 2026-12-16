@@ -1,6 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- |
 -- Module      : Haskoin.Store.Runtime
 -- Copyright   : (c) Haskoin Developers

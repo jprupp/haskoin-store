@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- |
 -- Module      : Haskoin.Store.Settled.Build.UnspentBits
 -- Copyright   : (c) Haskoin Developers

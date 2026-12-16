@@ -1,5 +1,3 @@
-{-# LANGUAGE LambdaCase #-}
-
 -- |
 -- Module      : Haskoin.Store.Web.Listen
 -- Copyright   : (c) Haskoin Developers
