@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- |
 -- Module      : Haskoin.Store.Settled.Files.Spenders
 -- Copyright   : (c) Haskoin Developers

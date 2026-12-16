@@ -1,5 +1,3 @@
-{-# LANGUAGE LambdaCase #-}
-
 -- |
 -- Module      : Haskoin.Store.Startup
 -- Copyright   : (c) Haskoin Developers

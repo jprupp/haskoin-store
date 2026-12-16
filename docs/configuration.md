@@ -34,7 +34,7 @@ store again. Where they are:
 
 - **RocksDB:** `Haskoin.Store.Database.Reader`: 256 MiB of memtables
   (`writeBufferBytes`), 1 GiB of write-ahead log (`maxWalBytes`), every
-  table file open (`maxOpenFiles`), Bloom filters on what is read by key;
+  table file open (`maxFiles = Nothing`), Bloom filters on what is read by key;
   and `defaultBackgroundJobs` of `Haskoin.Store.Database.Stalls`, one
   background job a core, 2 to 16 ([RocksDB](#rocksdb)).
 - **The cache of xpubs:** `xpubGapInit` of
@@ -85,7 +85,7 @@ store again. Where they are:
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password (its characters other than letters, digits and `-._~` percent-escaped, `@` as `%40`), `unix:PATH` for a Redis on a Unix socket, `unix://:PASSWORD@/PATH` (or `unix://USER:PASSWORD@/PATH`) for one that wants a password. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start ([containers.md](containers.md#which-redis-the-users-or-the-machines)) |
+| `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password (its characters other than letters, digits and `-._~` percent-escaped, `@` as `%40`), `unix:PATH` for a Redis on a Unix socket, `unix://:PASSWORD@/PATH` (or `unix://USER:PASSWORD@/PATH`) for one that wants a password. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start |
 | `--no-xpub-cache` | `NO_XPUB_CACHE` | off | Make each xpub from the database ([xpub-indexing.md](xpub-indexing.md)) |
 
 Redis is how stores agree, and every store is a member of a fleet, even a

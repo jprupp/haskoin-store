@@ -91,7 +91,7 @@
         # not in nixpkgs; from its release tag
         warpy = final.callCabal2nix "warpy" warpy { };
         warpy-server = final.callCabal2nix "warpy-server" warpy-server { };
-        # nixpkgs has 1.5.0; needs >= 3.1.2; from git (haskoin-core's pinned commit excludes 3.2)
+        # nixpkgs has 1.5.0; needs >= 3.1.2; from its release tag
         secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
         # our libraries, newer than nixpkgs' (statsd-rupp 0.5.0.1,
         # rocksdb-haskell-jprupp 2.3.0, rocksdb-query 0.6.0, nqe 0.6.6)

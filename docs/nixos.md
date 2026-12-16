@@ -75,7 +75,7 @@ curl -s http://localhost:3000/health | jq
 
 ## The options
 
-A network that is listed in `services.haskoin-store.networks` runs only when `enable` is true (since 3.0.0; a
+A network that is listed in `services.haskoin-store.networks` runs only when `enable` is true (a
 network listed as `btc = { };` starts nothing). Each takes these:
 
 | Option | Default | What it does |

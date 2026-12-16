@@ -21,7 +21,7 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Fourteen other things are measured without a server, each by its own
+-- Thirteen other things are measured without a server, each by its own
 -- command, @haskoin-store-bench NAME@, and its own module:
 --
 -- * @micro@: the pure functions that encode a response;

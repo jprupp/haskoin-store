@@ -1,5 +1,3 @@
-{-# LANGUAGE ForeignFunctionInterface #-}
-
 -- |
 -- Module      : Haskoin.Store.Settled.Kernel.Coins
 -- Copyright   : (c) Haskoin Developers

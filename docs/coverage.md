@@ -93,7 +93,7 @@ least one test against the node that it concerns:
 
 | What differs | The test against a real node that keeps it | Node |
 | --- | --- | --- |
-| The topics heard: `hashblock` and `sequence`, or `hashblock`, `hashtx` and `hashds` | `MempoolSpec`, "A store that follows its node, on Bitcoin Cash Node" (`alone`), and "from no chain at all" (`noPeerEver`) on Bitcoin Core | both |
+| The topics heard: `hashblock` and `sequence`, or `hashblock`, `hashtx` and `hashds` | `MempoolSpec`, "A store that follows its node, on Bitcoin Cash Node" (`alone`), and "from no chain at all" (`fromNoChain`) on Bitcoin Core | both |
 | `sequence`: removals, numbers, the first message of a subscription, a lost message | `MirrorNodeSpec`, "when a message of ZeroMQ is lost", "when transactions expire" | Bitcoin Core |
 | `hashtx`: every transaction of a block connected or taken back, its coinbase too, with a counter | `NodeAxiomsSpec`, "publishes over ZeroMQ"; `MempoolSpec`, `busy` and `staleCoinbase`; `MirrorNodeSpec`, "when a message of ZeroMQ is lost" | Bitcoin Cash Node |
 | The sign of a block taken back: `D` on `sequence`, or the coinbase on `hashtx` | `NodeAxiomsSpec`, "told to forget a block of a coinbase alone" (`forgets`), with a store that follows the node | both |

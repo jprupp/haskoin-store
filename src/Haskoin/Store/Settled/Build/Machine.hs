@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedRecordDot #-}
-
 -- |
 -- Module      : Haskoin.Store.Settled.Build.Machine
 -- Copyright   : (c) Haskoin Developers

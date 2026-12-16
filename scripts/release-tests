@@ -154,8 +154,7 @@ TESTS = [
 
 
 # The tests of all, in order, each as it is typed alone: `all` runs this
-# list, and `all --list` prints it for release.d/packages/tests, which runs
-# each alone and notes each that passes.
+# list, and `all --list` prints it, one test a line.
 ALL = [
     "pins",
     "mirror-model",
