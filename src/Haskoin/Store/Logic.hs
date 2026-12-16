@@ -636,16 +636,12 @@ revertBlock wr bh = do
   -- out of the chain, each after the transactions that spend it
   forM_ (reverse (sortTxs (map (.tx) (HM.elems tds)))) (leave tds . txHash . snd)
   -- the entries of the block out of the histories, once for each address
-  -- and span: those at or after its first number
+  -- and span: those at or after its first number, at the front of each row
   let bits = (writerReader wr).spanBits
       spans
         | null bd.txs = []
         | otherwise = [spanOf bits first .. spanOf bits (first + fromIntegral (length bd.txs) - 1)]
-  -- and the rows read at once
-  rows <- getHistories wr [(a, sp) | a <- nub' (concatMap (txDataAddresses wr) (HM.elems tds)), sp <- spans]
-  forM_ rows $ \((a, sp), es) -> do
-    let kept = filter (\e -> e.number < first) es
-    when (length kept /= length es) $ setHistory wr a sp kept
+  dropHistoryFrom wr first [(a, sp) | a <- nub' (concatMap (txDataAddresses wr) (HM.elems tds)), sp <- spans]
   where
     -- take a transaction that nothing in the chain spends out of the chain
     leave tds h = do

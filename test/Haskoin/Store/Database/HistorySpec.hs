@@ -41,6 +41,7 @@ import Haskoin.Store.Database.Types
     decodeEntries,
     encodeEntries,
     entryOf,
+    newerBytes,
     newestEntries,
   )
 import Haskoin.Store.Histories (importWritten, mine, openLayered, startChain)
@@ -62,6 +63,21 @@ spec = describe "the histories of addresses" $ do
         -- a row cut after its first entry still gives that entry
         let cut = B.take (B.length (encodeEntries bits (take 1 es)) + 1) (encodeEntries bits es)
          in take 1 (newestEntries bits sp cut) === map Right (take 1 es)
+  it "read back amounts and fees of every length, none to eight bytes" $
+    forM_ [0 .. 8 :: Int] $ \len -> do
+      let n = if len == 0 then 0 else 1 `shiftL` (8 * len - 1) + 0x0102030405060708 `mod` (1 `shiftL` (8 * len - 1))
+          es = [entryOf 7 n 0 0, entryOf 6 0 n n, entryOf 5 n 1 n]
+      decodeEntries 3 0 (encodeEntries 3 es) `shouldBe` Right es
+  prop "take the entries at or after a number off the front of a row, as a filter does" $
+    forAll (choose (3, 16)) $ \bits ->
+      forAll (entriesOf bits) $ \(sp, es) ->
+        let base = fromIntegral sp `shiftL` bits :: Word64
+            row = encodeEntries bits es
+         in forAll (oneof [choose (base, base + 1 `shiftL` bits), pure 0, pure maxBound]) $ \n ->
+              fmap (`B.drop` row) (newerBytes bits sp n row)
+                === Right (encodeEntries bits (filter (\e -> e.number < n) es))
+  it "refuse to cut a row cut short" $
+    newerBytes 3 0 0 (B.take 4 (encodeEntries 3 [Entry 2 1000 0 0])) `shouldSatisfy` either (const True) (const False)
   it "refuse a row whose entries are out of order" $
     decodeEntries 3 0 (encodeEntries 3 [Entry 1 1 0 0] <> encodeEntries 3 [Entry 2 1 0 0])
       `shouldSatisfy` either (const True) (const False)

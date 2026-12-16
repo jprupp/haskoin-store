@@ -103,7 +103,6 @@ module Haskoin.Store.Database.Writer
     getBlock,
     getBlockHead,
     getHistory,
-    getHistories,
     getTxRef,
     getUnspent,
     getBalance,
@@ -115,6 +114,7 @@ module Haskoin.Store.Database.Writer
     insertTxRef,
     addEntry,
     setHistory,
+    dropHistoryFrom,
     insertNumber,
     deleteNumber,
     insertAddrUnspent,
@@ -149,7 +149,7 @@ import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (wait, withAsyncOn)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate, throwIO)
-import Control.Monad (filterM, forM, mfilter)
+import Control.Monad (filterM, forM, forM_, mfilter)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder.Extra (Next (..), runBuilder)
 import Data.ByteString.Internal (ByteString (BS))
@@ -158,7 +158,7 @@ import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Serialize (Put, Serialize, decode, encode, put, runPut)
 import Data.Serialize.Put (execPut, putByteString)
 import Data.Set qualified as Set
@@ -268,12 +268,17 @@ type Entries = Map Word64 Entry
 --   put whole at its end, or deleted when it has no entry;
 -- * 'Pending': entries for a row that the batch did not read, all of them
 --   newer than those of the row, written at the end as one merge record,
---   which RocksDB puts in front of the row ("Haskoin.Store.Database.Merge").
+--   which RocksDB puts in front of the row ("Haskoin.Store.Database.Merge");
+-- * 'Cut': the row as it is to be, as the bytes of a row: what the revert
+--   of a block left of a row of the database ('dropHistoryFrom'), put
+--   whole at the end, or deleted when empty.
 --
--- In both, entries of the same number are one, their amounts added up.
+-- In 'Whole' and 'Pending', entries of the same number are one, their
+-- amounts added up.
 data History
   = Whole !Entries
   | Pending !Entries
+  | Cut !ByteString
 
 -- | Changed blocks of numbers (see t'NumberKey'), by the number of the first
 -- transaction of the block: 'Nothing' for a deletion.
@@ -387,6 +392,7 @@ addEntry w a e = do
   T.alter w.memory.historyTable (a, spanOf w.reader.spanBits e.number) $ \case
     Just (Whole es) -> Whole (add es)
     Just (Pending es) -> Pending (add es)
+    Just (Cut bytes) -> Whole (add (cutEntries w.reader.spanBits a (spanOf w.reader.spanBits e.number) bytes))
     Nothing -> Pending (Map.singleton e.number e)
 
 -- | The row of the history of an address in a span, newest first, with the
@@ -397,29 +403,16 @@ getHistory w a sp =
   T.lookup w.memory.historyTable (a, sp) >>= \case
     Just (Whole es) -> return (toEntries es)
     Just (Pending es) -> (toEntries es <>) <$> Q.getHistoryRow w.reader a sp
+    Just (Cut bytes) -> return (toEntries (cutEntries w.reader.spanBits a sp bytes))
     Nothing -> Q.getHistoryRow w.reader a sp
 
--- | The rows of the history of many addresses in spans, as 'getHistory'
--- gives each, with the rows that the batch does not have whole read from the
--- database with multi-gets, not one key after another. An error
--- when a row does not decode. In no particular order.
-getHistories :: Writer -> [(Address, Word32)] -> IO [((Address, Word32), [Entry])]
-getHistories w keys = do
-  inBatch <- forM keys $ \k -> (k,) <$> T.lookup w.memory.historyTable k
-  let whole = [(k, toEntries es) | (k, Just (Whole es)) <- inBatch]
-      stored = [(k, maybe [] pendingOf h) | (k, h) <- inBatch, not (isWhole h)]
-      db = w.reader.db
-  found <- readMany db (addrTxCF db) (uncurry AddrTxKey . fst) row stored
-  rows <- forM found $ \((k, pending), got) -> case got of
-    Right es -> return (k, pending <> es)
-    Left e -> throwIO (userError ("row of the history of " <> show (fst k) <> ", span " <> show (snd k) <> ": " <> e))
-  return (whole <> rows)
-  where
-    isWhole (Just (Whole _)) = True
-    isWhole _ = False
-    pendingOf (Pending es) = toEntries es
-    pendingOf (Whole es) = toEntries es
-    row ((_, sp), _) = maybe (Right []) (decodeEntries w.reader.spanBits sp)
+-- | The entries of what a revert left of a row ('Cut'), which it read from
+-- the database and checked the front of. An error if the rest does not
+-- decode: the database is not what the store wrote.
+cutEntries :: Int -> Address -> Word32 -> ByteString -> Entries
+cutEntries bits a sp bytes = case decodeEntries bits sp bytes of
+  Right es -> Map.fromList [(e.number, e) | e <- es]
+  Left e -> error ("row of the history of " <> show a <> ", span " <> show sp <> ": " <> e)
 
 -- | Set the row of the history of an address in a span, whole: put at the
 -- end of the batch, or deleted if it has no entry. Every entry must be of
@@ -428,6 +421,43 @@ setHistory :: Writer -> Address -> Word32 -> [Entry] -> IO ()
 setHistory w a sp es =
   T.insert w.memory.historyTable (a, sp) . Whole $
     Map.fromListWith plusEntry [(e.number, e) | e <- es]
+
+-- | Take the entries numbered at or after a number out of the rows of the
+-- histories of many addresses in spans: the revert of a block, whose
+-- entries are the newest of each row. A row that the batch does not have
+-- is read from the database with multi-gets, not one key after another,
+-- and cut at its first older entry without decoding the rest
+-- ('newerBytes'). An error when a row is cut short.
+dropHistoryFrom :: Writer -> Word64 -> [(Address, Word32)] -> IO ()
+dropHistoryFrom w n keys = do
+  inBatch <- forM keys $ \k -> (k,) <$> T.lookup w.memory.historyTable k
+  -- entries of the batch older than the number; a row of the database
+  -- under pending entries is older than all of them
+  let older = fst . Map.split n
+      inMemory k = \case
+        Whole es -> Just (Whole (older es))
+        Pending es | not (Map.null (older es)) -> Just (Pending (older es))
+        Cut bytes -> Just (cut k bytes (newerBytes bits (snd k) n bytes))
+        Pending _ -> Nothing
+      kept = [(k, h') | (k, Just h) <- inBatch, Just h' <- [inMemory k h]]
+      stored = [k | (k, h) <- inBatch, isNothing (h >>= inMemory k)]
+      db = w.reader.db
+  forM_ kept $ \(k, h) -> T.insert w.memory.historyTable k h
+  found <- readMany db (addrTxCF db) (uncurry AddrTxKey) front stored
+  forM_ found $ \(k, got) -> case got of
+    Right Nothing -> return ()
+    Right (Just (bytes, at)) -> T.insert w.memory.historyTable k (Cut (B.drop at bytes))
+    Left e -> throwIO (userError (rowError k e))
+  where
+    bits = w.reader.spanBits
+    -- the length of the front to take off a row of the database, if any
+    front (_, sp) = \case
+      Nothing -> Right Nothing
+      Just bytes -> newerBytes bits sp n bytes <&> \at -> if at == 0 then Nothing else Just (bytes, at)
+    cut k bytes = \case
+      Right at -> Cut (B.drop at bytes)
+      Left e -> error (rowError k e)
+    rowError (a, sp) e = "row of the history of " <> show a <> ", span " <> show sp <> ": " <> e
 
 -- | Entries of a row by number, as a list newest first, the order of a
 -- row ('encodeEntries').
@@ -1147,6 +1177,9 @@ historyOps db bits t = concatMap (uncurry f) <$> T.toList t
     f (a, sp) (Pending es)
       | Map.null es = []
       | otherwise = [Join (addrTxCF db) (put (AddrTxKey a sp)) (row es)]
+    f (a, sp) (Cut bytes)
+      | B.null bytes = [dropOpCF (addrTxCF db) (AddrTxKey a sp)]
+      | otherwise = [Set (addrTxCF db) (put (AddrTxKey a sp)) (putByteString bytes)]
     row = putEntries bits . toEntries
 
 -- | Operations for the changed blocks of numbers.

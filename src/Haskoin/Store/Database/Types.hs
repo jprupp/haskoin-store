@@ -113,6 +113,7 @@ module Haskoin.Store.Database.Types
     putEntries,
     decodeEntries,
     newestEntries,
+    newerBytes,
     countEntries,
     NumberKey (..),
     NumberVal (..),
@@ -361,9 +362,23 @@ putEntries bits = mapM_ entry
 amountLength :: Word64 -> Int
 amountLength n = (64 - countLeadingZeros n + 7) `shiftR` 3
 
--- | The low bytes of an amount, as many as given, most significant first.
+-- | The low bytes of an amount, as many as given, most significant first:
+-- in at most three writes, not one a byte.
 putAmount :: Int -> Word64 -> Put
-putAmount len n = mapM_ (\i -> putWord8 (fromIntegral (n `shiftR` (8 * i)))) [len - 1, len - 2 .. 0]
+putAmount len n = case len of
+  0 -> pure ()
+  1 -> w8 0
+  2 -> w16 0
+  3 -> w8 16 >> w16 0
+  4 -> w32 0
+  5 -> w8 32 >> w32 0
+  6 -> w16 32 >> w32 0
+  7 -> w8 48 >> w16 32 >> w32 0
+  _ -> putWord64be n
+  where
+    w8 i = putWord8 (fromIntegral (n `shiftR` i))
+    w16 i = putWord16be (fromIntegral (n `shiftR` i))
+    w32 i = putWord32be (fromIntegral (n `shiftR` i))
 
 -- | The entries of the row of a span, newest first, as 'encodeEntries'
 -- wrote them. Fails on bytes that are not entries of numbers in
@@ -410,6 +425,28 @@ newestEntries bits sp bytes = go Nothing 0
               spent = amount (at + 3 + pl) sl,
               fee = if sl == 0 then 0 else amount (amounts + 1) fl
             }
+
+-- | How many bytes at the front of the row of a span hold its entries
+-- numbered at or after a number: the row without those entries is the
+-- rest of its bytes, for the row is newest first. Only the head of each
+-- of those entries is read, not its amounts: the revert of a block takes
+-- its entries off the front of every row that it touched. Fails on a row
+-- cut short.
+newerBytes :: Int -> Word32 -> Word64 -> ByteString -> Either String Int
+newerBytes bits sp n bytes = go 0
+  where
+    size = BS.length bytes
+    base = fromIntegral sp `shiftL` bits :: Word64
+    byte at = BU.unsafeIndex bytes at
+    go at
+      | at == size = Right at
+      | at + 3 > size = Left "entry of a history cut short"
+      | base .|. low < n = Right at
+      | next > size = Left "entry of a history cut short"
+      | otherwise = go next
+      where
+        low = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1)) :: Word64
+        next = entryEnd bytes at
 
 -- | Where the entry at a place of a row ends: the place of the next one,
 -- past the end of the row if the row cuts it short. The three bytes of its
