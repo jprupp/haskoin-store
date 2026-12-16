@@ -54,6 +54,7 @@ import Conduit
     await,
     awaitForever,
     concatMapC,
+    filterC,
     lift,
     liftIO,
     mapC,
@@ -624,16 +625,14 @@ rowTxs r rows = do
     go (Chained b : _) [] = error ("No id read for " <> show b)
 
 -- | Transactions of an address in the chain, newest first, from where a
--- page starts, streamed from the index of the address.
-chainTxsC :: From -> Address -> Iterator -> ConduitT i Row IO ()
-chainTxsC from a it = chain .| concatMapC row
-  where
-    chain = case from of
-      InChain position -> Q.scanFrom it (AddrTxKeyA a) (AddrTxKey a position)
-      _ -> Q.scan it (AddrTxKeyA a)
-    row :: (AddrTxKey, ()) -> Maybe Row
-    row (AddrTxKey _ b, ()) = Just (Chained b)
-    row _ = Nothing
+-- page starts, streamed from the history of the address, each number
+-- turned into its place ('Q.chainRefsC').
+chainTxsC :: DatabaseReader -> Q.Places -> From -> Address -> Iterator -> ConduitT i Row IO ()
+chainTxsC r places from a it = do
+  start <- case from of
+    InChain position -> liftIO (Q.startNumber r position)
+    _ -> return Nothing
+  Q.chainRefsC r places it a start .| mapC Chained
 
 -- | Unspent outputs of an address in the chain, newest first, from where a
 -- page starts, streamed from the index of the address. Those that the
@@ -722,11 +721,13 @@ getAddressesTxs _ _ [] _ = return []
 getAddressesTxs r pool as limits = paged r pool limits $ \from -> do
   touched <- touchedBy pool from as
   rows <-
-    Q.withManyIters r (addrTxCF r.db) (map AddrTxKeyA as) $ \its ->
-      Q.joinConduits rowKey (zipWith3 (stream from) as touched its) limits
+    Q.withPlaces r $ \places ->
+      Q.withManyIters r (addrTxCF r.db) (map AddrTxKeyA as) $ \its ->
+        Q.joinConduits rowKey (zipWith3 (stream places from) as touched its) limits
   rowTxs r rows
   where
-    stream from a t it = (poolTxsC pool from (firstPage limits) a t .| mapC Pooled) >> chainTxsC from a it
+    stream places from a t it =
+      (poolTxsC pool from (firstPage limits) a t .| mapC Pooled) >> chainTxsC r places from a it
 
 -- | The stream of unspent outputs of each address, from where a page
 -- starts, given the iterators on the chain's index: the outputs that the
@@ -870,14 +871,16 @@ knownBound from k = case (k.places, from) of
 -- rest are read from the index of the address, below the head, with an
 -- iterator that is opened only when the consumer asks past the head. An
 -- address with no more transactions than its head holds is never read.
-headTxsC :: From -> (AddrTxKey -> IO Iterator) -> Address -> Known -> ConduitT i Row IO ()
-headTxsC from open a k = do
+headTxsC ::
+  DatabaseReader -> Q.Places -> From -> (AddrTxKey -> IO Iterator) -> Address -> Known -> ConduitT i Row IO ()
+headTxsC r places from open a k = do
   yieldMany [Chained b | b <- k.places, inPage b]
   case reverse k.places of
     oldest : _
       | k.txs > fromIntegral (length k.places) -> do
           it <- liftIO (open (AddrTxKeyA a))
-          Q.scanFrom it (AddrTxKeyA a) (AddrTxKey a (start oldest)) .| concatMapC (row oldest)
+          from' <- liftIO (Q.startNumber r (start oldest))
+          Q.chainRefsC r places it a from' .| filterC (< oldest) .| mapC Chained
     [] | k.txs > 0 -> error ("No head for the transactions of " <> show a)
     _ -> return ()
   where
@@ -890,9 +893,6 @@ headTxsC from open a k = do
     start oldest = case from of
       InChain p -> min p oldest
       _ -> oldest
-    row :: BlockRef -> (AddrTxKey, ()) -> Maybe Row
-    row oldest (AddrTxKey _ b, ()) | b < oldest = Just (Chained b)
-    row _ _ = Nothing
 
 -- | Transactions of an extended public key, newest first, given the
 -- balance of each of its addresses with the pool applied, and, for the
@@ -909,15 +909,16 @@ headTxsC from open a k = do
 xPubKnownTxs :: DatabaseReader -> PoolReads -> [(XPubBal, Maybe Known)] -> Limits -> IO [TxRef]
 xPubKnownTxs r pool parts limits = paged r pool limits $ \from -> do
   rows <-
-    Q.withLazyIters r (addrTxCF r.db) $ \open ->
-      runConduit $
-        joinDescBounded rowKey [stream from open b k | (b, k) <- used]
-          .| applyLimitsC limits
-          .| sinkList
+    Q.withPlaces r $ \places ->
+      Q.withLazyIters r (addrTxCF r.db) $ \open ->
+        runConduit $
+          joinDescBounded rowKey [stream places from open b k | (b, k) <- used]
+            .| applyLimitsC limits
+            .| sinkList
   rowTxs r rows
   where
     used = [(b, k) | (b, k) <- parts, not (nullBalance b.balance)]
-    stream from open b = \case
+    stream places from open b = \case
       Just k ->
         let pooled = isJust k.summary
          in ( case (from, pooled) of
@@ -925,12 +926,12 @@ xPubKnownTxs r pool parts limits = paged r pool limits $ \from -> do
                 (_, True) -> Nothing
                 _ -> rowKey . Chained <$> knownBound from k,
               (poolTxsC pool from (firstPage limits) b.balance.address pooled .| mapC Pooled)
-                >> headTxsC from open b.balance.address k
+                >> headTxsC r places from open b.balance.address k
             )
       Nothing ->
         ( Nothing,
           (poolTxsC pool from (firstPage limits) b.balance.address True .| mapC Pooled)
-            >> (liftIO (open (AddrTxKeyA b.balance.address)) >>= chainTxsC from b.balance.address)
+            >> (liftIO (open (AddrTxKeyA b.balance.address)) >>= chainTxsC r places from b.balance.address)
         )
 
 -- | Unspent outputs of an extended public key, newest first, given the

@@ -35,7 +35,7 @@ where
 import Data.Coerce (coerce)
 import Data.HashTable.IO qualified as H
 import Data.Hashable (Hashable (..))
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Haskoin (Address (..), BlockHash, OutPoint (..), TxHash)
 import Haskoin.Store.Data (BlockRef, TxRef (..))
 import Prelude hiding (lookup)
@@ -85,9 +85,12 @@ instance TableKey Address where
 instance TableKey (BlockRef, Word32) where
   tableHash salt (b, i) = salt `hashWithSalt` b `hashWithSalt` i
 
--- | The address and the place of a transaction in the chain.
-instance TableKey (Address, BlockRef) where
-  tableHash salt (a, b) = tableHash salt a `hashWithSalt` b
+-- | The address and a span of numbers: a row of its history.
+instance TableKey (Address, Word32) where
+  tableHash salt (a, sp) = tableHash salt a `hashWithSalt` sp
+
+instance TableKey Word64 where
+  tableHash = hashWithSalt
 
 -- | The address and the output, without the position of its transaction.
 instance TableKey (Address, BlockRef, OutPoint) where

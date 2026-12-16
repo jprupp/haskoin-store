@@ -21,10 +21,10 @@ spec :: Spec
 spec = describe "the row of a block" $ do
   it "reads back, and is the block with the ids of its chunks" $
     forAll arbitraryBlockData $ \b -> do
-      decode (encode (headOf b)) `shouldBe` Right (headOf b)
+      decode (encode (headOf 7 b)) `shouldBe` Right (headOf 7 b)
       let chunks = txIdChunks b.txs
       ids <- either fail (return . concat) (mapM (chunkTxIds . snd) chunks)
-      withTxIds (headOf b) ids `shouldBe` b
+      withTxIds (headOf 7 b) ids `shouldBe` b
   it "has its ids in chunks of 256, numbered from 0, the last one shorter" $ do
     let ids n = take n (unGen (infiniteListOf arbitraryTxHash) (mkQCGen 8) 30)
     [length (txIdChunks (ids n)) | n <- [0, 1, 255, 256, 257, 600]] `shouldBe` [0, 1, 1, 1, 2, 3]

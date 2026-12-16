@@ -130,8 +130,8 @@ spec = describe "the rules of the chain" $ do
   describe "a revert of any depth" $
     forM_ [btcRegTest, bchRegTest] $ \net ->
       it ("takes back every key that the blocks put in, from the node's files alone, on " <> net.name) $
-        property . forAll history $
-          \(plans, k) -> ioProperty (revertedProperty net plans k)
+        property . forAll ((,) <$> history <*> others) $
+          \((plans, k), extra) -> ioProperty (revertedProperty net plans k extra)
 
   it "index the tokens of Bitcoin Cash, and take out with a revert exactly what they put in" $
     withSystemTempDirectory "haskoin-store-tokens-" $ \dir ->
@@ -405,9 +405,17 @@ type Plan = [([Int], [Int])]
 history :: Gen ([Plan], Int)
 history = do
   n <- choose (1, 40)
-  plans <- vectorOf n (choose (0, 3) >>= \m -> vectorOf m payment)
+  plans <- vectorOf n plan
   k <- choose (1, n)
   return (plans, k)
+
+-- | Up to 8 blocks to import after a revert.
+others :: Gen [Plan]
+others = choose (0, 8) >>= (`vectorOf` plan)
+
+-- | The payments of a block: up to three.
+plan :: Gen Plan
+plan = choose (0, 3) >>= \m -> vectorOf m payment
   where
     payment = (,) <$> few <*> few
     few = choose (1, 3) >>= (`vectorOf` choose (0, 1000))
@@ -418,14 +426,20 @@ history = do
 -- column family is as it was before those blocks, but for what the import
 -- of a block keeps of a block taken back, as any reorganisation keeps it:
 -- its data, marked off the main chain, its places in the files, and its
--- name in the list of the blocks at its height.
-revertedProperty :: Network -> [Plan] -> Int -> IO Property
-revertedProperty net plans k =
+-- name in the list of the blocks at its height. Then import other blocks:
+-- the database is the one that imported them in place of those taken
+-- back, and never saw those.
+--
+-- The histories of addresses are in spans of 8 numbers, so that the blocks
+-- cross many spans, and the revert cuts rows inside a span.
+revertedProperty :: Network -> [Plan] -> Int -> [Plan] -> IO Property
+revertedProperty net plans k extra =
   withSystemTempDirectory "haskoin-store-revert-" $ \dir ->
-    openLayered net dir $ \db -> do
+    openLayered net dir $ \db0 -> do
+      let db = db0 {spanBits = 3}
       startChain db
       first <- allFamilies db
-      (_, snapshots, hashes) <- foldM (block db) ([], [first], []) (zip [1 :: Int ..] plans)
+      (coins, snapshots, hashes) <- foldM (block db) ([[]], [first], []) (zip [1 :: Int ..] plans)
       let n = length plans
           gone = drop (n - k) hashes
       replicateM_ k (revert db)
@@ -433,22 +447,38 @@ revertedProperty net plans k =
       mains <- forM gone $ \h -> fmap (.main) <$> Q.getBlock db h
       reverted <- without gone <$> allFamilies db
       let expected = snapshots !! (n - k)
+      (_, _, again) <- foldM (block db) ([coins !! (n - k)], [], []) (zip [n - k + 1 ..] extra)
+      later <- allFamilies db
+      fresh <- withSystemTempDirectory "haskoin-store-revert-" $ \dir' ->
+        openLayered net dir' $ \other0 -> do
+          let other = other0 {spanBits = 3}
+          startChain other
+          _ <- foldM (block other) ([[]], [], []) (zip [1 :: Int ..] (take (n - k) plans <> extra))
+          allFamilies other
+      -- where the blocks are in the files of the node differs: those of
+      -- the first database hold the blocks taken back too
+      let seen = placeless (without [h | h <- gone, h `notElem` again] later)
+          wanted = placeless fresh
+          placeless = map (fmap (filter (\(key, _) -> B.take 1 key `notElem` ["\x17", "\x1b"])))
       return $
         mains === map (const (Just False)) gone
           .&&. counterexample (firstDifference expected reverted) (reverted == expected)
+          .&&. counterexample ("after the others: " <> firstDifference wanted seen) (seen == wanted)
   where
     scripts = case net.bech32Prefix of
       Just _ ->
         [script, p2sh 0x33, "\x00\x14" <> B.replicate 20 0x44, "\x51\x20" <> B.replicate 32 0x55, "\x6a\x01\x01"]
       Nothing -> [script, p2sh 0x33, "\x76\xa9\x14" <> B.replicate 20 0x66 <> "\x88\xac", "\x6a\x01\x01"]
     p2sh b = "\xa9\x14" <> B.replicate 20 b <> "\x87"
-    block db (coins, snapshots, hashes) (height, plan) = do
-      let (txs, left) = paying coins plan
+    -- the coins left after each block, the families after each, and the
+    -- hashes of the blocks
+    block db (coins, snapshots, hashes) (height, pays) = do
+      let (txs, left) = paying (last coins) pays
       h <- mine db txs
       snapshot <- allFamilies db
       let coinbase = coinbaseTx (fromIntegral height)
           made = [(OutPoint (txHash coinbase) 0, 5000000000)]
-      return (left <> made, snapshots <> [snapshot], hashes <> [h])
+      return (coins <> [left <> made], snapshots <> [snapshot], hashes <> [h])
     -- the payments of a plan, from the coins that are left, and the coins
     -- that are left after them
     paying coins [] = ([], coins)

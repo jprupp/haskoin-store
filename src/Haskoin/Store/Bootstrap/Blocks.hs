@@ -172,6 +172,9 @@ blockTables net options dir chain factFiles = do
   where
     -- the work of each block of the chain, up to it
     works = V.postscanl' (\w b -> w + headerWork b.block.header) 0 chain
+    -- the number of the first transaction of each block of the chain: how
+    -- many transactions the blocks before it have
+    firsts = V.prescanl' (\n b -> n + fromIntegral b.block.txCount) (0 :: Word64) chain
     -- the height at which the chain switched to blocks of one minute, on
     -- Bitcoin Cash, from the times of its headers: that of the import of
     -- each block, which reads the chain up to the block before it, since
@@ -192,6 +195,7 @@ blockTables net options dir chain factFiles = do
           size = f.size,
           weight = f.weight,
           count = B.length f.txids `div` 32,
+          first = firsts V.! fromIntegral f.height,
           outputs = f.outputs,
           fee = f.fee,
           subsidy = blockSubsidy net switched f.height

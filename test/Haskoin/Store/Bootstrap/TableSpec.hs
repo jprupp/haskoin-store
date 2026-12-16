@@ -221,7 +221,9 @@ compact a = B.take 44 (body <> B.replicate 44 0)
 expectedAddresses :: Chain -> [Maybe (Word32, Word32)] -> [Funding] -> [(ByteString, ByteString)]
 expectedAddresses chain part fundings =
   sort $
-    [(encode (AddrTxKey a ref), B.empty) | (a, refs) <- Map.toList txs, ref <- refs]
+    -- the bootstrap writes the index of version 32 yet: a key for each
+    -- transaction of an address, by its place
+    [(encode (AddrTxKeyA a) <> encode ref, B.empty) | (a, refs) <- Map.toList txs, ref <- refs]
       <> [(encode (BalKey a), encode b) | (a, b) <- Map.toList balances]
   where
     outputs = outputsOf chain

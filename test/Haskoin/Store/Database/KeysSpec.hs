@@ -23,7 +23,8 @@ spec = describe "the keys of the database" $ do
     decode (encode BestKey) `shouldBe` Right BestKey
   prop "read back what they write, for every full key" $
     conjoin
-      [ back (AddrTxKey <$> address <*> block),
+      [ back (AddrTxKey <$> address <*> choose (0, 0xffffff)),
+        back (NumberKey <$> choose (0, 0xffffffffff)),
         back (AddrOutKey <$> address <*> block <*> arbitraryOutPoint),
         back (TxKey <$> arbitraryTxHash),
         back (UnspentKey <$> arbitraryOutPoint),

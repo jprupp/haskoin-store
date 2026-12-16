@@ -31,6 +31,16 @@ module Haskoin.Store.Database.Query
     txIdPages,
     txIdsFrom,
 
+    -- * Histories of addresses
+    getHistoryRow,
+    rowEntries,
+    Places,
+    withPlaces,
+    placeOf,
+    startNumber,
+    historyC,
+    chainRefsC,
+
     -- * Transactions
     getTxRef,
     getTxRefs,
@@ -69,7 +79,9 @@ where
 import Conduit
   ( ConduitT,
     concatMapC,
+    concatMapMC,
     liftIO,
+    mapMC,
     runConduit,
     sinkList,
     yield,
@@ -79,14 +91,14 @@ import Control.Exception (Exception (..), mask_, throwIO)
 import Control.Monad (forM, forM_, when, (>=>))
 import Data.ByteString (ByteString)
 import Data.Default (def)
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Serialize (Serialize, decode, encode)
 import Data.Set qualified as Set
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Database.RocksDB
   ( ChunkConfig (..),
     ColumnFamily,
@@ -95,6 +107,8 @@ import Database.RocksDB
     createIteratorConfig,
     getCF,
     iterChunk,
+    iterEntry,
+    iterPrev,
     iterSeek,
     multiGetCF,
     prefixUpperBound,
@@ -158,6 +172,112 @@ getBlockHead r h = do
   found <- retrieveCF r.db (blockCF r.db) (BlockKey h)
   forM_ found $ \_ -> count r $ \s -> incrementCounter s.dataBlockCount 1
   return found
+
+-- | The entries of the row of the history of an address in a span, oldest
+-- first, with the merge records that RocksDB has for it applied; none for
+-- a row that is not there. A row that does not decode is an error: the
+-- database contradicts itself.
+getHistoryRow :: DatabaseReader -> Address -> Word32 -> IO [Entry]
+getHistoryRow r a sp =
+  retrieveCF r.db (addrTxCF r.db) (AddrTxKey a sp) >>= \case
+    Nothing -> return []
+    Just row -> rowEntries r a sp row
+
+-- | The entries of a row of the history of an address, as 'getHistoryRow'
+-- reads them: an error when they do not decode.
+rowEntries :: DatabaseReader -> Address -> Word32 -> HistoryRow -> IO [Entry]
+rowEntries r a sp (HistoryRow bytes) =
+  case decodeEntries r.spanBits sp bytes of
+    Right es -> return es
+    Left e -> throwIO (userError ("row of the history of " <> show a <> ", span " <> show sp <> ": " <> e))
+
+-- | What finds the block of numbers (see t'NumberKey'): an iterator on the
+-- column family @number@, and the blocks that it found, by the number of
+-- their first transaction, each with the first number after it and its
+-- height. For the numbers of the rows of a page, which are mostly of a few
+-- blocks.
+data Places = Places
+  { iter :: !Iterator,
+    known :: !(IORef (Map.Map Word64 (Word64, BlockHeight)))
+  }
+
+-- | Run an action with a t'Places' of the database of a reader.
+withPlaces :: DatabaseReader -> (Places -> IO a) -> IO a
+withPlaces r f =
+  bracket_ (gauge r 1) (gauge r (-1)) $
+    withIterConfig r.db (Just (numberCF r.db)) def $ \it -> do
+      known <- newIORef Map.empty
+      f Places {iter = it, known}
+
+-- | The place in the chain of the transaction of a number: the block of
+-- the main chain that holds it, found with one seek in the column family
+-- @number@ (the key of the number, every bit turned, lands on the newest
+-- block whose first number is not above it), and its position there. A
+-- number of no block is an error: the database contradicts itself.
+placeOf :: Places -> Word64 -> IO BlockRef
+placeOf p n =
+  readIORef p.known >>= \known -> case Map.lookupLE n known of
+    Just (first, (end, height)) | n < end -> return (at first height)
+    _ -> do
+      iterSeek p.iter (encode (NumberKey n))
+      (first, NumberVal {height}) <- entry >>= maybe (throwIO (NumberUnknown n)) return
+      -- the block after it, if any, starts the next number that it does not
+      -- hold
+      iterPrev p.iter
+      end <- maybe maxBound fst <$> entry
+      modifyIORef' p.known (Map.insert first (end, height))
+      return (at first height)
+  where
+    at first height = BlockRef {height, position = fromIntegral (n - first)}
+    entry =
+      iterEntry p.iter >>= \case
+        Nothing -> return Nothing
+        Just (k, v) -> case (decode k, decode v) of
+          (Right (NumberKey first), Right val) -> return (Just (first, val))
+          _ -> throwIO (NumberUnknown n)
+
+-- | A number of a history that the column family @number@ has no block
+-- for: the database contradicts itself.
+newtype NumberUnknown = NumberUnknown Word64
+  deriving (Eq, Show)
+
+instance Exception NumberUnknown where
+  displayException (NumberUnknown n) =
+    "The database has a row of a history with the number " <> show n <> ", which no block of the main chain holds"
+
+-- | The number of the last transaction of the main chain at or before a
+-- place: where a list that starts at the place starts in the histories.
+-- 'Nothing' when the main chain has no block at its height, which is then
+-- above the best block: the whole history is below the place. A place of
+-- the pool is above every number.
+startNumber :: DatabaseReader -> BlockRef -> IO (Maybe Word64)
+startNumber r = \case
+  BlockRef {height, position} -> do
+    heads <- catMaybes <$> (getBlocksAtHeight r height >>= mapM (getBlockHead r))
+    return $ case filter (.main) heads of
+      b : _
+        | b.count > 0 -> Just (b.first + fromIntegral (min (fromIntegral position) (b.count - 1)))
+        | otherwise -> Just b.first
+      [] -> Nothing
+  MemRef {} -> return Nothing
+
+-- | The entries of the history of an address, newest first, from a number
+-- down, or from its newest if none: the rows of the address in the order
+-- of their keys, newest span first, each read backwards.
+historyC :: DatabaseReader -> Iterator -> Address -> Maybe Word64 -> ConduitT i Entry IO ()
+historyC r it a start = rows .| concatMapMC entries
+  where
+    rows = case start of
+      Nothing -> scan it (AddrTxKeyA a)
+      Just n -> scanFrom it (AddrTxKeyA a) (AddrTxKey a (spanOf r.spanBits n))
+    entries (AddrTxKey _ sp, row) = filter keep . reverse <$> rowEntries r a sp row
+    entries _ = return []
+    keep e = maybe True (e.number <=) start
+
+-- | The places of the transactions of the history of an address, newest
+-- first, from a number down ('historyC').
+chainRefsC :: DatabaseReader -> Places -> Iterator -> Address -> Maybe Word64 -> ConduitT i BlockRef IO ()
+chainRefsC r p it a start = historyC r it a start .| mapMC (placeOf p . (.number))
 
 -- | Data of a block, with the ids of all its transactions: its head, and
 -- all the chunks of its ids in one multi-get ('blockTxIds'). For the
@@ -237,8 +357,8 @@ instance Exception PlaceUnknown where
     "The database has a row of the chain at " <> show ref <> ", where no block of the main chain has a transaction"
 
 -- | The ids of the transactions of the main chain at some places, in the
--- same order: the rows of the history of an address and of the spenders
--- name a transaction by its place alone (under t'AddrTxKey'). Each block is read
+-- same order: the spenders name a transaction by its place alone, and so
+-- do the histories once their numbers are placed ('placeOf'). Each block is read
 -- once, and only the chunks of its ids that hold the places asked for.
 -- Throws @PlaceUnknown@ for a place where the main chain has no
 -- transaction.
@@ -514,8 +634,8 @@ withLazyIters r cf f =
 
 -- | The places in the chain of the newest transactions of each of some
 -- addresses, at most so many of each, newest first, in the order of the
--- addresses (a place is where the index under t'AddrTxKey' has the
--- transaction).
+-- addresses: the newest entries of their histories (under t'AddrTxKey'),
+-- each number turned into its place ('placeOf').
 --
 -- One iterator serves all the addresses, which are visited in the order of
 -- their keys so that it only moves forward: opening one iterator for each
@@ -524,11 +644,15 @@ withLazyIters r cf f =
 getTxHeads :: DatabaseReader -> Int -> [Address] -> IO [[BlockRef]]
 getTxHeads _ _ [] = return []
 getTxHeads r n as =
-  withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
+  withPlaces r $ \places -> withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
     found <- forM keyed $ \(i, key, a) -> do
       iterSeek it key
-      (entries, _) <- iterChunk it def {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
-      return (i, [b | (k, _) <- entries, AddrTxKey _ b <- [either error id (decode k)]])
+      -- every row has an entry at least: n rows have the n newest
+      (rows, _) <- iterChunk it def {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
+      entries <- fmap concat . forM rows $ \(k, v) -> case (decode k, decode v) of
+        (Right (AddrTxKey _ sp), Right row) -> reverse <$> rowEntries r a sp row
+        _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decode"))
+      (i,) <$> mapM (placeOf places . (.number)) (take n entries)
     return (map snd (sortOn fst found))
   where
     keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]

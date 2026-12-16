@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* The numbers of a balance. */
 #define BALANCE_FIELDS 5
@@ -186,4 +187,86 @@ char *haskoin_store_token_partial_merge(
     (void)key;
     (void)key_length;
     return sum_balances(1, NULL, 0, operands_list, operands_list_length, num_operands, success, new_value_length);
+}
+
+/*
+ * A first value, if there is one, followed by some more: a row of a
+ * history with the entries of its merge records after it.
+ */
+static char *append_entries(
+    const char *first,
+    size_t first_length,
+    const char *const *list,
+    const size_t *lengths,
+    int count,
+    unsigned char *success,
+    size_t *new_value_length)
+{
+    size_t total = first != NULL ? first_length : 0;
+    char *joined;
+    size_t at = 0;
+    int i;
+
+    for (i = 0; i < count; i++) {
+        total += lengths[i];
+    }
+    /* one byte at least: malloc(0) may give NULL, which says failure */
+    joined = malloc(total > 0 ? total : 1);
+    if (joined == NULL) {
+        return fail(success, new_value_length);
+    }
+    if (first != NULL && first_length > 0) {
+        memcpy(joined, first, first_length);
+        at = first_length;
+    }
+    for (i = 0; i < count; i++) {
+        if (lengths[i] > 0) {
+            memcpy(joined + at, list[i], lengths[i]);
+            at += lengths[i];
+        }
+    }
+    *success = 1;
+    *new_value_length = total;
+    return joined;
+}
+
+char *haskoin_store_history_full_merge(
+    void *state,
+    const char *key,
+    size_t key_length,
+    const char *existing_value,
+    size_t existing_value_length,
+    const char *const *operands_list,
+    const size_t *operands_list_length,
+    int num_operands,
+    unsigned char *success,
+    size_t *new_value_length)
+{
+    (void)state;
+    (void)key;
+    (void)key_length;
+    return append_entries(
+        existing_value,
+        existing_value_length,
+        operands_list,
+        operands_list_length,
+        num_operands,
+        success,
+        new_value_length);
+}
+
+char *haskoin_store_history_partial_merge(
+    void *state,
+    const char *key,
+    size_t key_length,
+    const char *const *operands_list,
+    const size_t *operands_list_length,
+    int num_operands,
+    unsigned char *success,
+    size_t *new_value_length)
+{
+    (void)state;
+    (void)key;
+    (void)key_length;
+    return append_entries(NULL, 0, operands_list, operands_list_length, num_operands, success, new_value_length);
 }

@@ -24,8 +24,10 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Text.Encoding (encodeUtf8)
+import Data.Word (Word64)
 import Haskoin
-  ( OutPoint (..),
+  ( BlockHash,
+    OutPoint (..),
     Tx (..),
     TxHash,
     TxIn (..),
@@ -81,6 +83,8 @@ data World = World
   { db :: DatabaseReader,
     -- | the blocks of the database, by height, from 1
     blocks :: [BlockData],
+    -- | the number of the first transaction of each block, by its hash
+    firsts :: Map.Map BlockHash Word64,
     pool :: PoolReads
   }
 
@@ -89,13 +93,13 @@ spec = sequential $ aroundAll withWorld $ do
   describe "a block" $ do
     it "is the same as read by key" $ \w -> do
       wrong <- forM w.blocks $ \b -> do
-        same <- sameAnswers (pooledRead w.db w.pool) b
+        same <- sameAnswers (pooledRead w.db w.pool) (headIn w b) b
         pure [b.height | not same]
       concat wrong `shouldBe` []
     it "is read from the block files, and not by key" $ \w -> do
       let poisoned = (pooledRead w.db w.pool) {getManyTxData = \_ -> fail "read by key"}
       forM_ w.blocks $ \b -> do
-        pieces <- tipBlockTransactions w.db w.pool poisoned 100 (headOf b)
+        pieces <- tipBlockTransactions w.db w.pool poisoned 100 (headIn w b)
         n <- length . concat <$> mapM snd pieces
         n `shouldBe` length b.txs
     it "has blocks with only a coinbase, of more than a piece, spent in the pool" $ \w ->
@@ -112,13 +116,13 @@ spec = sequential $ aroundAll withWorld $ do
           hole h x = if h == lost then Nothing else x
           written r = fmap (B.concat . concat) . sequence <=< rawBlock r
       -- made from its transactions, it is the block of the files
-      whole <- written q (headOf b)
+      whole <- written q (headIn w b)
       getRawBlock w.db (headerHash b.header) `shouldReturn` Just whole
-      written scattered (headOf b) `shouldReturn` whole
-      void (written holed (headOf b)) `shouldThrow` anyIOException
+      written scattered (headIn w b) `shouldReturn` whole
+      void (written holed (headIn w b)) `shouldThrow` anyIOException
     it "with outputs spent in the pool, has those spenders" $ \w -> do
       let q = pooledRead w.db w.pool
-      found <- concat <$> forM w.blocks (\b -> concat <$> (mapM snd =<< q.getBlockTransactions 100 (headOf b)))
+      found <- concat <$> forM w.blocks (\b -> concat <$> (mapM snd =<< q.getBlockTransactions 100 (headIn w b)))
       let json = L.toStrict (mconcat (map (encodingToLazyByteString . marshalEncoding btcRegTest) found))
       encodeUtf8 (txHashToHex poolSpender) `B.isInfixOf` json `shouldBe` True
   describe "the ids of a block" $ do
@@ -129,12 +133,12 @@ spec = sequential $ aroundAll withWorld $ do
         pages <- sequence (Q.txIdPages w.db h n size)
         map length pages `shouldBe` map snd (pageSpans size n)
         concat pages `shouldBe` b.txs
-        chained <- sequence ((chainRead w.db).getBlockTxIds size (headOf b))
+        chained <- sequence ((chainRead w.db).getBlockTxIds size (headIn w b))
         concat chained `shouldBe` b.txs
     it "are the ids of the row of the block, which has their count only" $ \w ->
       forM_ w.blocks $ \b -> do
-        Q.getBlockHead w.db (headerHash b.header) `shouldReturn` Just (headOf b)
-        (.count) (headOf b) `shouldBe` length b.txs
+        Q.getBlockHead w.db (headerHash b.header) `shouldReturn` Just (headIn w b)
+        (.count) (headIn w b) `shouldBe` length b.txs
   describe "a raw block" $ do
     it "is read in slices that make the whole record" $ \w ->
       forM_ w.blocks $ \b -> do
@@ -160,7 +164,7 @@ spec = sequential $ aroundAll withWorld $ do
           taken = readIORef seen <* writeIORef seen []
       -- the block is many slices; the first page reads a few of them
       v.block.size `shouldSatisfy` (> 10 * step)
-      Just pages <- blockTxDataPagesWith counted w.db (headOf b) 10
+      Just pages <- blockTxDataPagesWith counted w.db (headIn w b) 10
       length pages `shouldBe` 26
       first <- taken
       firstPage <- concat <$> sequence (take 1 pages)
@@ -172,19 +176,19 @@ spec = sequential $ aroundAll withWorld $ do
       all (<= step) (first <> read1 <> later) `shouldBe` True
       sum (first <> read1 <> later) `shouldBe` v.block.size + undoSize
       -- the same transactions as read in slices of the store
-      Just plain <- blockTxDataPages w.db (headOf b) 10
+      Just plain <- blockTxDataPages w.db (headIn w b) 10
       whole <- concat <$> sequence plain
       firstPage <> rest `shouldBe` whole
       -- and the raw transactions the same
       void taken
-      Just raw <- blockTxBytePagesWith counted w.db (headOf b) 10
+      Just raw <- blockTxBytePagesWith counted w.db (headIn w b) 10
       void (sequence raw)
       rawReads <- taken
       all (<= step) rawReads `shouldBe` True
       sum rawReads `shouldBe` v.block.size
     it "fails a page read twice" $ \w -> do
       let b = w.blocks !! 4
-      Just (page : _) <- blockTxDataPages w.db (headOf b) 100
+      Just (page : _) <- blockTxDataPages w.db (headIn w b) 100
       void page
       void page `shouldThrow` \(PageFailure _ e) -> e == "a page was read twice"
 
@@ -192,14 +196,14 @@ spec = sequential $ aroundAll withWorld $ do
 -- byte for byte: the JSON of the transactions as the store and as
 -- Blockchain.info write them, with ids as hashes and as numbers, their
 -- raw bytes, and the count of each piece.
-sameAnswers :: StoreRead -> BlockData -> IO Bool
-sameAnswers q b = do
+sameAnswers :: StoreRead -> BlockHead -> BlockData -> IO Bool
+sameAnswers q h b = do
   let oldPieces = pieced 100 (fmap catMaybes . getTransactions q) b.txs
-  newPieces <- q.getBlockTransactions 100 (headOf b)
+  newPieces <- q.getBlockTransactions 100 h
   old <- mapM snd oldPieces
   new <- mapM snd newPieces
   oldRaw <- mapM snd (pieced 100 (fmap catMaybes . q.getManyTxBytes) b.txs)
-  newRaw <- mapM snd =<< q.getBlockTxBytes 100 (headOf b)
+  newRaw <- mapM snd =<< q.getBlockTxBytes 100 h
   -- each item as warpy encodes it in a page
   let json = map (encodingToLazyByteString . marshalEncoding btcRegTest) :: [Transaction] -> [L.ByteString]
       binfo numeric = map (encodingToLazyByteString . marshalEncoding btcRegTest . toBinfoTxSimple numeric)
@@ -234,6 +238,10 @@ tipChain = [[], [t1], [t2, t3], [payout], spends, [t4, t5]]
     t4 = pay [OutPoint (txHash s) 0 | s <- take 3 spends] [6]
     t5 = pay [OutPoint (txHash t3) 0] [5]
 
+-- | The head of a block of the world, as the database has it.
+headIn :: World -> BlockData -> BlockHead
+headIn w b = headOf (Map.findWithDefault (error "a block not of the world") (headerHash b.header) w.firsts) b
+
 -- | The world of the tests: see the head of the module.
 withWorld :: (World -> IO ()) -> IO ()
 withWorld action =
@@ -259,7 +267,11 @@ withWorld action =
             emptyPool
               { bodies = \hs -> pure [(Nothing, Map.findWithDefault IntMap.empty h inPool) | h <- hs]
               }
-      action World {db, blocks, pool}
+      -- the genesis block of regtest has one transaction, number 0
+      let firsts =
+            Map.fromList
+              (zip (map (headerHash . (.header)) blocks) (scanl (\n b -> n + fromIntegral (length b.txs)) 1 blocks))
+      action World {db, blocks, firsts, pool}
         `finally` closeBlockReader files
   where
     blockOf db h = Q.getBlock db h >>= maybe (fail "a mined block is not in the database") pure

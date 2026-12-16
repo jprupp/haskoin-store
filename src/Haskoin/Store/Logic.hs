@@ -114,7 +114,8 @@ import Data.HashMap.Strict qualified as HM
 import Data.HashSet qualified as H
 import Data.IntMap.Strict qualified as I
 import Data.List (nub, zip4)
-import Data.Maybe (catMaybes, fromMaybe, isNothing, mapMaybe)
+import Data.Map.Strict qualified as M
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Serialize (encode)
 import Data.Set qualified as S
 import Data.String.Conversions (cs)
@@ -147,6 +148,7 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin.Store.BlockFiles (readUndoData)
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, isGenesis)
 import Haskoin.Store.Common (mainBlockTime, nub', sortTxs, sortTxsWith)
 import Haskoin.Store.Data
@@ -156,9 +158,12 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types
   ( BalVal (..),
     BlockFileVal (..),
+    Entry (..),
+    NumberVal (..),
     SpenderVal (..),
     TokBalVal (..),
     addTokBalVal,
+    spanOf,
   )
 import Haskoin.Store.Database.Writer
 import Haskoin.Store.Log (LogLevel (..), logAt)
@@ -442,10 +447,20 @@ applyBlock wr b n pb coinOf = do
       then return Nothing
       else fasterBlocksHeight net (mainBlockTime (getBlocksAtHeight wr) (getBlock wr)) (n.height - 1)
   let subsidy = blockSubsidy net switched n.height
+  -- the number of the first transaction: after those of the parent
+  first <-
+    if isGenesis n
+      then return 0
+      else
+        getBlockHead wr n.header.prev >>= \case
+          Just h -> return (h.first + fromIntegral h.count)
+          Nothing -> do
+            logError wr $ "No head for the parent of block " <> blockHashToHex (headerHash n.header)
+            throwIO BestBlockNotFound
   bs <- getBlocksAtHeight wr n.height
   setBlocksAtHeight wr (nub (headerHash n.header : bs)) n.height
   setBest wr (headerHash n.header)
-  tds <- importTxs wr n pb.ordered coinOf
+  tds <- importTxs wr n first pb.ordered coinOf
   let bd =
         BlockData
           { height = n.height,
@@ -459,25 +474,29 @@ applyBlock wr b n pb coinOf = do
             fee = sum $ map txDataFee tds,
             outputs = sum $ map (sum . map (.value) . (.outputs)) (drop 1 b.txs)
           }
-  insertBlock wr bd
+  insertBlock wr first bd
+  insertNumber wr first NumberVal {height = n.height, hash = headerHash n.header}
   logDebug wr $ "Finished importing block: " <> blockHashToHex (headerHash n.header)
   return (bd, tds)
 
--- | Import the transactions of a block, in dependency order.
+-- | Import the transactions of a block, in dependency order, given the
+-- number of its first transaction: that of each is the first and its
+-- position.
 importTxs ::
-  Writer -> BlockNode -> [(Word32, PreparedTx)] -> (OutPoint -> IO (Maybe Unspent)) -> IO [TxData]
-importTxs wr bn ordered coinOf = mapM (uncurry action) ordered
+  Writer -> BlockNode -> Word64 -> [(Word32, PreparedTx)] -> (OutPoint -> IO (Maybe Unspent)) -> IO [TxData]
+importTxs wr bn first ordered coinOf = mapM (uncurry action) ordered
   where
     br i = BlockRef {height = bn.height, position = i}
+    number i = first + fromIntegral i
     blockTime = fromIntegral bn.header.timestamp
     action i p
       -- only a transaction without inputs can be in the chain already:
       -- the inputs of any other would be spent
       | null p.spends =
           getTxRef wr p.txid >>= \case
-            Just old -> moveChainTx wr p old (br i) blockTime
-            Nothing -> importChainTx wr (br i) blockTime p coinOf
-      | otherwise = importChainTx wr (br i) blockTime p coinOf
+            Just old -> moveChainTx wr p old (br i) (number i) blockTime
+            Nothing -> importChainTx wr (br i) (number i) blockTime p coinOf
+      | otherwise = importChainTx wr (br i) (number i) blockTime p coinOf
 
 -- | Import a transaction of a block into the chain, with the time of the
 -- block. Throws 'Orphan' if an output that it spends is not unspent in the
@@ -495,8 +514,8 @@ importTxs wr bn ordered coinOf = mapM (uncurry action) ordered
 -- store. The time of first sight is what a transaction has while it is in
 -- the pool.
 importChainTx ::
-  Writer -> BlockRef -> Word64 -> PreparedTx -> (OutPoint -> IO (Maybe Unspent)) -> IO TxData
-importChainTx wr br time p coinOf = do
+  Writer -> BlockRef -> Word64 -> Word64 -> PreparedTx -> (OutPoint -> IO (Maybe Unspent)) -> IO TxData
+importChainTx wr br number time p coinOf = do
   us <- forM p.spends $ \o ->
     coinOf o >>= \case
       Just u -> return u
@@ -504,7 +523,7 @@ importChainTx wr br time p coinOf = do
         logError wr $ "Attempted to import a tx missing UTXO: " <> txHashToHex p.txid
         throwIO Orphan
   let td = prepareTxData br time p.tx us
-  addChainTx wr p td us
+  addChainTx wr number p td us
   return td
 
 -- | Give a confirmed transaction a new position in the chain: a block has a
@@ -513,11 +532,22 @@ importChainTx wr br time p coinOf = do
 -- earlier, with the outputs that are still unspent, and the time of the
 -- later block. A coinbase spends nothing, and one of the same id is the
 -- same transaction, so the one of the block is the one moved.
-moveChainTx :: Writer -> PreparedTx -> BlockRef -> BlockRef -> Word64 -> IO TxData
-moveChainTx wr p old new time = do
-  forM_ (nub' (catMaybes p.paid)) $ \a -> do
-    deleteAddrTx wr a old
-    insertAddrTx wr a new
+--
+-- In the histories of its addresses, the earlier keeps its number and has
+-- no entry, and the later has the entry, with what it pays to each: the
+-- rows of the two numbers are read and written whole, as a bootstrap
+-- writes them, which leaves the outputs of the earlier out
+-- ('Haskoin.Store.NodeFiles.Coin.isBip30Unspendable').
+moveChainTx :: Writer -> PreparedTx -> BlockRef -> BlockRef -> Word64 -> Word64 -> IO TxData
+moveChainTx wr p old new number time = do
+  before <- numberOf wr old
+  let bits = (writerReader wr).spanBits
+  forM_ (M.toList (paidTo p)) $ \(a, paid) -> do
+    let oldSpan = spanOf bits before
+        newSpan = spanOf bits number
+    getHistory wr a oldSpan >>= setHistory wr a oldSpan . filter (\e -> e.number /= before)
+    getHistory wr a newSpan >>= \es ->
+      setHistory wr a newSpan (filter (\e -> e.number /= number) es <> [Entry {number, paid, spent = 0}])
   let made = [(Nothing, k) | o <- p.tx.outputs, Just k <- [scriptTokens' wr o.script]]
   forM_ (tokenCategories [] made) $ \c -> do
     deleteCatTx wr c TxRef {block = old, txid = h}
@@ -533,6 +563,27 @@ moveChainTx wr p old new time = do
       insertUnspent wr u'
       forM_ u.address $ \a -> deleteAddrUnspent wr a u >> insertAddrUnspent wr a u'
       forM_ (unspentTokens wr u) $ \k -> deleteCatUnspent wr k.category u >> insertCatUnspent wr k.category u'
+
+-- | The number of a transaction of the main chain, by its place: the
+-- number of the first transaction of the block of the main chain at its
+-- height, and its position. A place of no block of the main chain is an
+-- error: the database contradicts itself.
+numberOf :: Writer -> BlockRef -> IO Word64
+numberOf wr = \case
+  BlockRef {height, position} -> do
+    heads <- catMaybes <$> (getBlocksAtHeight wr height >>= mapM (getBlockHead wr))
+    case filter (.main) heads of
+      h : _ -> return (h.first + fromIntegral position)
+      [] -> do
+        logError wr $ "No block of the main chain at height " <> cs (show height)
+        throwIO TxNotFound
+  MemRef {} -> do
+    logError wr "A transaction of the chain has the place of the pool"
+    throwIO TxNotFound
+
+-- | What a transaction pays to each of its addresses.
+paidTo :: PreparedTx -> M.Map Address Word64
+paidTo p = M.fromListWith (+) [(a, o.value) | (Just a, o) <- zip p.paid p.tx.outputs]
 
 -- | Revert the best block: make its parent the best block, mark it as not in
 -- the main chain, and take its transactions out of the chain, each after
@@ -572,10 +623,28 @@ revertBlock wr bh = do
       Nothing -> do
         logError wr $ "Cannot read the transactions of block " <> blockHashToHex bh <> " in the node's files"
         throwIO BlockNotInFiles
+  first <-
+    getBlockHead wr bh >>= \case
+      Just h -> return h.first
+      Nothing -> do
+        logError wr $ "No head for block " <> blockHashToHex bh
+        throwIO BestBlockNotFound
   setBest wr bd.header.prev
-  insertBlock wr bd {main = False}
+  insertBlock wr first bd {main = False}
+  deleteNumber wr first
   -- out of the chain, each after the transactions that spend it
   forM_ (reverse (sortTxs (map (.tx) (HM.elems tds)))) (leave tds . txHash . snd)
+  -- the entries of the block out of the histories, once for each address
+  -- and span: those at or after its first number
+  let bits = (writerReader wr).spanBits
+      spans
+        | null bd.txs = []
+        | otherwise = [spanOf bits first .. spanOf bits (first + fromIntegral (length bd.txs) - 1)]
+  forM_ (nub' (concatMap (txDataAddresses wr) (HM.elems tds))) $ \a ->
+    forM_ spans $ \sp -> do
+      es <- getHistory wr a sp
+      let kept = filter (\e -> e.number < first) es
+      when (length kept /= length es) $ setHistory wr a sp kept
   where
     -- take a transaction that nothing in the chain spends out of the chain
     leave tds h = do
@@ -725,10 +794,10 @@ lessReceived x y = x - min x y
 -- count of transactions of every address that the transaction touches
 -- goes up by one, so none of them comes to nothing. Taking a block out
 -- reads each value and writes it whole ('removeChainTx').
-addChainTx :: Writer -> PreparedTx -> TxData -> [Unspent] -> IO ()
-addChainTx wr p td us = do
-  forM_ (S.toList (S.fromList (mapMaybe (.address) us <> catMaybes p.paid))) $ \a -> do
-    insertAddrTx wr a td.block
+addChainTx :: Writer -> Word64 -> PreparedTx -> TxData -> [Unspent] -> IO ()
+addChainTx wr number p td us = do
+  forM_ (M.toList amounts) $ \(a, (paid, out)) -> do
+    addEntry wr a Entry {number, paid, spent = out}
     mergeBalance wr a (def :: BalVal) {txs = 1}
   forM_ (tokenCategories spent made) $ \c -> insertCatTx wr c TxRef {block = td.block, txid = h}
   forM_ (tokenHolders spent made) $ \(a, c) -> mergeTokBal wr a c (def :: TokBalVal) {count = 1}
@@ -751,6 +820,13 @@ addChainTx wr p td us = do
       BlockRef {height} -> height /= 0
       MemRef {} -> False
     h = p.txid
+    -- what the transaction pays to and spends from each of its addresses
+    amounts =
+      M.fromListWith
+        (\(p1, s1) (p2, s2) -> (p1 + p2, s1 + s2))
+        ( [(a, (o.value, 0)) | (Just a, o) <- zip p.paid td.tx.outputs]
+            <> [(a, (0, u.value)) | u <- us, Just a <- [u.address]]
+        )
     spent = [(u.address, t) | u <- us, Just t <- [unspentTokens wr u]]
     made = [(a, t) | (a, Just t) <- zip p.paid p.tokens]
     spend ix o = do
@@ -779,8 +855,7 @@ addChainTx wr p td us = do
 -- tokens received, which stops at zero ('lessReceived').
 removeChainTx :: Writer -> TxData -> IO ()
 removeChainTx wr td = do
-  forM_ (txDataAddresses wr td) $ \a -> do
-    deleteAddrTx wr a td.block
+  forM_ (txDataAddresses wr td) $ \a ->
     modifyBalance wr a $ \b -> (b :: Balance) {txs = less "count of transactions" b.txs 1}
   let spent = [(scriptAddress wr pv.script, t) | pv <- I.elems td.prevs, Just t <- [scriptTokens' wr pv.script]]
       made = [(scriptAddress wr o.script, t) | o <- td.tx.outputs, Just t <- [scriptTokens' wr o.script]]

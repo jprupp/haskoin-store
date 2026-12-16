@@ -289,19 +289,15 @@ deriveScanned net gap w = do
   return (concat chains)
 
 -- | The places in the chain of the history of an address, newest first, as
--- the scan of its rows of the index gives them (no ids): what the build's
+-- the rows of its history give them, numbers placed (no ids): what the build's
 -- read of the history does before it asks for the ids.
 positionsOf :: DatabaseReader -> Address -> IO [BlockRef]
 positionsOf db a =
   Q.withManyIters db (addrTxCF db.db) [AddrTxKeyA a] $ \case
-    [it] -> do
-      refs <- runConduit (Q.scan it (AddrTxKeyA a) .| concatMapC place .| sinkList)
+    [it] -> Q.withPlaces db $ \places -> do
+      refs <- runConduit (Q.chainRefsC db places it a Nothing .| sinkList)
       evaluate (foldl' (\n b -> b `seq` n + 1) (0 :: Int) refs) >> return refs
     its -> fail ("xpub-depth: one iterator wanted, not " <> show (length its))
-  where
-    place :: (AddrTxKey, ()) -> Maybe BlockRef
-    place (AddrTxKey _ b, ()) = Just b
-    place _ = Nothing
 
 -- | One read, as it is repeated: its name and what it runs, which gives
 -- how many rows it returned.

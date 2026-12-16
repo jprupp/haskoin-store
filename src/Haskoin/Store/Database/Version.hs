@@ -61,10 +61,18 @@
 -- ("Haskoin.Store.Manager.Fleet", "Haskoin.Store.Bootstrap"): it gives a
 -- new database its version, and refuses any other there too.
 --
--- = Version 32
+-- = Version 33
 --
 -- The database holds the chain alone, merge records and the tokens of
 -- Bitcoin Cash:
+--
+-- * The history of an address is one row for each span of numbers of
+--   transactions, with what each transaction paid to the address and spent
+--   from it ('Haskoin.Store.Database.Types.AddrTxKey'), and the column
+--   family @number@ gives the block of a number
+--   ('Haskoin.Store.Database.Types.NumberKey'); the head of a block has the
+--   number of its first transaction. A store of version 32 cannot open it:
+--   it is not given the family @number@.
 --
 -- * It records the places of the blocks in the node's block files
 --   (the key t'Haskoin.Store.Database.Types.BlockModeKey', @docs\/shared-files.md@).
@@ -117,7 +125,7 @@ import System.FilePath ((</>))
 
 -- | The version that the store runs on: see the head of the module.
 currentVersion :: Word32
-currentVersion = 32
+currentVersion = 33
 
 -- | What a store does with the database that it finds at its start: see
 -- the head of the module.

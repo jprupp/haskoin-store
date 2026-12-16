@@ -1,7 +1,7 @@
 /*
  * The merge operator of haskoin-store: the C functions that RocksDB calls
- * to work out an address balance from the merge records that the import of
- * a block writes.
+ * to work out an address balance, or a row of the history of an address,
+ * from the merge records that the import of a block writes.
  *
  * Why: importing a block changes the balance of every address that it pays
  * or spends from. Reading each balance, changing it and writing it back
@@ -101,6 +101,40 @@ char *haskoin_store_token_full_merge(
     size_t *new_value_length);
 
 char *haskoin_store_token_partial_merge(
+    void *state,
+    const char *key,
+    size_t key_length,
+    const char *const *operands_list,
+    const size_t *operands_list_length,
+    int num_operands,
+    unsigned char *success,
+    size_t *new_value_length);
+
+/*
+ * Address histories: the values of the "addr-tx" column family.
+ *
+ * A value is the entries of a row of the history of an address, one span
+ * of numbers, oldest first (Haskoin.Store.Database.Types.encodeEntries). A
+ * merge record has the same format: the entries that a batch of blocks
+ * adds to the row, all of them after those already there.
+ *
+ * The full merge is the value followed by the records, in order, and the
+ * partial merge is the records one after another. No input is refused: the
+ * functions fail only when malloc() does.
+ */
+char *haskoin_store_history_full_merge(
+    void *state,
+    const char *key,
+    size_t key_length,
+    const char *existing_value,
+    size_t existing_value_length,
+    const char *const *operands_list,
+    const size_t *operands_list_length,
+    int num_operands,
+    unsigned char *success,
+    size_t *new_value_length);
+
+char *haskoin_store_history_partial_merge(
     void *state,
     const char *key,
     size_t key_length,
