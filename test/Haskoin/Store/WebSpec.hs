@@ -571,21 +571,28 @@ spec = do
   describe "the reports of the gauges" $
     -- sent when they change, at most once a gap, and never while they stay
     it "gives the first value at once, a change after the gap, and nothing while it stays" $ do
+      -- waits on the reports themselves, and checks their times, not reads at
+      -- fixed delays: a loaded machine may sleep past a short margin
+      let gap = 500000
       v <- newTVarIO (0 :: Int)
-      sent <- newIORef []
-      withAsync (onChange 200000 (readTVar v) (\x -> modifyIORef' sent (x :))) $ \_ -> do
-        threadDelay 100000
-        first <- readIORef sent
+      sent <- newTVarIO []
+      let send x = do
+            t <- getMonotonicTime
+            atomically (modifyTVar' sent ((t, x) :))
+          reports = length <$> readTVar sent
+      withAsync (onChange gap (readTVar v) send) $ \_ -> do
+        atomically (reports >>= check . (== 1))
         -- two changes within the gap are one, given at its end
         atomically (writeTVar v 1)
         atomically (writeTVar v 2)
-        threadDelay 50000
-        within <- readIORef sent
-        threadDelay 300000
-        after' <- readIORef sent
-        threadDelay 500000
-        still <- readIORef sent
-        (first, within, after', still) `shouldBe` ([0], [0], [2, 0], [2, 0])
+        atomically (reports >>= check . (== 2))
+        threadDelay (2 * gap)
+        rs <- readTVarIO sent
+        case rs of
+          [(t2, x2), (t1, x1)] -> do
+            (x1, x2) `shouldBe` (0, 2)
+            (t2 - t1) `shouldSatisfy` (>= 0.5)
+          _ -> expectationFailure ("reports: " <> show (map snd (reverse rs)) <> ", expected [0, 2]")
   describe "the Date header" $
     -- no thread makes it: the first response of each second does
     it "is the date of the response's second, made again in the next second" $ do
