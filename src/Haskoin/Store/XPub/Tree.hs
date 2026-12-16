@@ -26,10 +26,11 @@
 -- * The __root__ holds the two chains, each with its cut and its top,
 --   and the ranges of the key once they are built ('Ranges').
 -- * A __range__ is the transactions of the key whose numbers share all
---   but their last bits (16 in production): their distinct, received and
---   sent counts, and a bitmap of the pages that they touch, in a t'Range'.
+--   but their last bits (16 in production): how many there are, how many
+--   received and sent as the filters of Blockchain.info count them, what
+--   they move in all, and the addresses that they touch, in a t'Range'.
 --   Ranges are kept in __groups__ of 64, counted from the oldest, each a
---   field named by its hash; the root holds each group's name and counts.
+--   field named by its hash; the root holds each group's name and sums.
 -- * The __name__ of a page, node, root or group is the first 16 bytes of
 --   the SHA-256 of its bytes ('nameOf').
 -- * The __address lists__ @a0@ and @a1@ hold the addresses of each chain,
@@ -88,6 +89,8 @@ module Haskoin.Store.XPub.Tree
     -- * Ranges
     rangesOf,
     mergeRanges,
+    encodeMarks,
+    decodeMarks,
     groupsOf,
     Upkeep (..),
 
@@ -135,7 +138,7 @@ where
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar)
 import Control.Monad (forM, replicateM, unless, when)
-import Data.Bits (setBit, shiftR, testBit)
+import Data.Bits (setBit, shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -158,6 +161,7 @@ import Data.Serialize.Get (getByteString, getWord32be, getWord64be, getWord8, is
 import Data.Serialize.Put (putByteString, putWord32be, putWord64be, putWord8)
 import Data.Set qualified as Set
 import Data.Text.Encoding (encodeUtf8)
+import Data.Int (Int64)
 import Data.Word (Word32, Word64, Word8)
 import Database.Redis (Connection, Reply (..))
 import Database.Redis qualified as R
@@ -242,25 +246,33 @@ data RangeGroup = RangeGroup
   { name :: !Name,
     distinct :: !Word32,
     received :: !Word32,
-    sent :: !Word32
+    sent :: !Word32,
+    unknown :: !Word32,
+    net :: !Int64
   }
   deriving (Eq, Show)
 
 -- | The transactions of a key with a number in a range: the numbers with
 -- the same bits above the width of a range (16 bits, @spanBits@ of the
--- database, so a range is a span of the histories). Its index, its
+-- database, so a range is a span of the histories). Its index; its
 -- transactions counted once each however many addresses of the key they
--- touch, those that pay the key more than they take from it, and those
--- that take more than they pay; and the pages of each chain (64
--- addresses, as the tree has them) with an address that a transaction of
--- the range touches.
+-- touch; those received and those sent, as the filters of Blockchain.info
+-- count them: by what a transaction moves at the key, and when that is
+-- not above 0, with its fee added, which the entries of its spends have
+-- ('Entry'); those whose direction needs their bodies, which move nothing
+-- at the key and spend nothing from it, so their fee is not known; what
+-- they all move at the key; and the indices of the addresses of each
+-- chain that a transaction of the range touches. The indices are decoded
+-- when they are used.
 data Range = Range
   { range :: !Word32,
     distinct :: !Word32,
     received :: !Word32,
     sent :: !Word32,
-    external :: !IntSet,
-    change :: !IntSet
+    unknown :: !Word32,
+    net :: !Int64,
+    external :: IntSet,
+    change :: IntSet
   }
   deriving (Eq, Show)
 
@@ -357,8 +369,8 @@ decodeNode = runGet $ do
 
 -- | The bytes of a root: @r@, the width, then each chain's cut and child
 -- (zeros if the cut is 0); then 0 if the ranges are not built, or 1, the
--- count of the groups (4 bytes) and each: its name and its three sums (4
--- bytes each).
+-- count of the groups (4 bytes) and each: its name, its four counts (4
+-- bytes each) and what it moves (8 bytes, two's complement).
 encodeRoot :: Root -> ByteString
 encodeRoot r = runPut $ do
   putWord8 114 >> putWord8 r.width >> chain r.external >> chain r.change
@@ -375,7 +387,8 @@ encodeRoot r = runPut $ do
     group g = do
       let Name n = g.name
       putByteString n
-      mapM_ putWord32be [g.distinct, g.received, g.sent]
+      mapM_ putWord32be [g.distinct, g.received, g.sent, g.unknown]
+      putWord64be (fromIntegral g.net)
 
 -- | A root, or why it is none.
 decodeRoot :: ByteString -> Either String Root
@@ -402,13 +415,14 @@ decodeRoot = runGet $ do
       return Top {cut, top = if cut == 0 then Nothing else Just c}
     group = do
       name <- Name <$> getByteString 16
-      [distinct, received, sent] <- replicateM 3 getWord32be
-      return RangeGroup {name, distinct, received, sent}
+      [distinct, received, sent, unknown] <- replicateM 4 getWord32be
+      net <- fromIntegral <$> getWord64be
+      return RangeGroup {name, distinct, received, sent, unknown, net}
 
 -- | The bytes of a group of ranges: @g@, the count of its ranges (1
--- byte), and each, newest first: its index, its three counts (4 bytes
--- each), and the bitmap of the pages of each chain, its length (4 bytes)
--- and its bytes, page @j@ at bit @j mod 8@ of byte @j div 8@.
+-- byte), and each, newest first: its index and its four counts (4 bytes
+-- each), what it moves (8 bytes, two's complement), and the indices of
+-- each chain ('encodeMarks'): their length (4 bytes) and their bytes.
 encodeGroup :: [Range] -> ByteString
 encodeGroup rs = runPut $ do
   putWord8 103
@@ -416,15 +430,48 @@ encodeGroup rs = runPut $ do
   mapM_ one rs
   where
     one x = do
-      mapM_ putWord32be [x.range, x.distinct, x.received, x.sent]
-      bitmap x.external >> bitmap x.change
-    bitmap s = do
-      let bytes
-            | IntSet.null s = B.empty
-            | otherwise = B.pack [byte k | k <- [0 .. IntSet.findMax s `div` 8]]
-          byte k = foldl setBit 0 [j `mod` 8 | j <- [8 * k .. 8 * k + 7], IntSet.member j s]
+      mapM_ putWord32be [x.range, x.distinct, x.received, x.sent, x.unknown]
+      putWord64be (fromIntegral x.net)
+      marks x.external >> marks x.change
+    marks m = do
+      let bytes = encodeMarks m
       putWord32be (fromIntegral (B.length bytes))
       putByteString bytes
+
+-- | The bytes of a set of indices, the shorter of two forms: 0 and a
+-- bitmap, index @j@ at bit @j mod 8@ of byte @j div 8@; or 1 and the gaps
+-- from each index to the next, from -1, each in 7 bits a byte, least
+-- significant first, the high bit set on all bytes but the last.
+encodeMarks :: IntSet -> ByteString
+encodeMarks m
+  | IntSet.null m = B.empty
+  | B.length gaps < B.length bitmap = B.cons 1 gaps
+  | otherwise = B.cons 0 bitmap
+  where
+    bitmap = B.pack [byte k | k <- [0 .. IntSet.findMax m `div` 8]]
+    byte k = foldl setBit 0 [j `mod` 8 | j <- [8 * k .. 8 * k + 7], IntSet.member j m]
+    is = IntSet.toAscList m
+    gaps = B.pack (concat (zipWith (\a b -> varint (b - a)) (-1 : is) is))
+    varint n
+      | n < 128 = [fromIntegral n]
+      | otherwise = (fromIntegral (n .&. 127) .|. 128) : varint (n `shiftR` 7)
+
+-- | The indices of 'encodeMarks', or why they are none.
+decodeMarks :: ByteString -> Either String IntSet
+decodeMarks bytes = case B.uncons bytes of
+  Nothing -> Right IntSet.empty
+  Just (0, bitmap) ->
+    Right (IntSet.fromDistinctAscList [8 * k + j | (k, b) <- zip [0 ..] (B.unpack bitmap), j <- [0 .. 7], testBit b j])
+  Just (1, gaps) -> IntSet.fromDistinctAscList <$> go (-1) 0 0 (B.unpack gaps)
+  Just (k, _) -> Left ("indices of an unknown form: " <> show k)
+  where
+    go _ _ 0 [] = Right []
+    go _ _ _ [] = Left "indices cut short"
+    go before n sh (b : rest)
+      | testBit b 7 = go before (n .|. (fromIntegral (b .&. 127) `shiftL` sh)) (sh + 7) rest
+      | otherwise =
+          let i = before + (n .|. (fromIntegral b `shiftL` sh))
+           in (i :) <$> go i 0 0 rest
 
 -- | The ranges of a group, newest first, or why it is none.
 decodeGroup :: ByteString -> Either String [Range]
@@ -438,15 +485,15 @@ decodeGroup = runGet $ do
   return rs
   where
     one = do
-      [range, distinct, received, sent] <- replicateM 4 getWord32be
-      external <- bitmap
-      change <- bitmap
-      return Range {range, distinct, received, sent, external, change}
-    bitmap = do
+      [range, distinct, received, sent, unknown] <- replicateM 5 getWord32be
+      net <- fromIntegral <$> getWord64be
+      external <- marks
+      change <- marks
+      return Range {range, distinct, received, sent, unknown, net, external, change}
+    -- decoded when used: a request reads the indices of few ranges
+    marks = do
       bytes <- getWord32be >>= getByteString . fromIntegral
-      return $
-        IntSet.fromList
-          [8 * k + j | (k, b) <- zip [0 ..] (B.unpack bytes), j <- [0 .. 7], testBit b j]
+      return (either (\e -> error ("The indices of a range: " <> e)) id (decodeMarks bytes))
 
 -- | The levels of nodes above the pages of a chain of a cut.
 levelsOf :: Word32 -> Int
@@ -581,21 +628,28 @@ rangesOf bits placed =
   where
     txs =
       Map.fromListWith
-        (\(a, p) (b, q) -> (a + b, Set.union p q))
-        [ (e.number, (toInteger e.paid - toInteger e.spent, Set.singleton (c, i `div` pageSize)))
+        (\(a, f, s, p) (b, g, t, q) -> (a + b, max f g, s || t, Set.union p q))
+        [ (e.number, (toInteger e.paid - toInteger e.spent, e.fee, e.spent > 0, Set.singleton (c, i)))
         | ((c, i), es) <- placed,
           e <- es
         ]
-    one (n, (result, pages)) =
+    one (n, (result, fee, spends, at)) =
       let k = fromIntegral (n `shiftR` bits)
+          -- as the filters count it: the fee added when the result is not
+          -- above 0
+          r = if result > 0 then result else result + toInteger fee
+          known = result > 0 || spends
+          flag b = if b then 1 else 0
        in ( k,
             Range
               { range = k,
                 distinct = 1,
-                received = if result > 0 then 1 else 0,
-                sent = if result < 0 then 1 else 0,
-                external = IntSet.fromList [j | (0, j) <- Set.toList pages],
-                change = IntSet.fromList [j | (1, j) <- Set.toList pages]
+                received = flag (known && r > 0),
+                sent = flag (known && r < 0),
+                unknown = flag (not known),
+                net = fromInteger result,
+                external = IntSet.fromList [i | (0, i) <- Set.toList at],
+                change = IntSet.fromList [i | (1, i) <- Set.toList at]
               }
           )
 
@@ -606,6 +660,8 @@ addRange a b =
     { distinct = a.distinct + b.distinct,
       received = a.received + b.received,
       sent = a.sent + b.sent,
+      unknown = a.unknown + b.unknown,
+      net = a.net + b.net,
       external = IntSet.union a.external b.external,
       change = IntSet.union a.change b.change
     }
@@ -623,13 +679,20 @@ mergeRanges a b =
 groupsOf :: [Range] -> [(RangeGroup, ByteString)]
 groupsOf rs =
   reverse
-    [ (group bytes (total (.distinct)) (total (.received)) (total (.sent)), bytes)
+    [ ( RangeGroup
+          { name = nameOf bytes,
+            distinct = total (.distinct),
+            received = total (.received),
+            sent = total (.sent),
+            unknown = total (.unknown),
+            net = sum (map (.net) g)
+          },
+        bytes
+      )
     | g <- chunks (reverse rs),
       let bytes = encodeGroup (reverse g)
           total f = sum (map f g)
     ]
-  where
-    group bytes d r s = RangeGroup {name = nameOf bytes, distinct = d, received = r, sent = s}
 
 -- | What an advance needs to keep the ranges of a tree: the width of a
 -- range in bits, the count of the transactions of the chain up to the old

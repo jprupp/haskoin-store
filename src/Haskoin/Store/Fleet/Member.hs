@@ -1658,22 +1658,17 @@ rangesPast m pin r x k c limit = case k.root.ranges of
             Nothing -> return Nothing
         [] -> return (Just [])
     -- the numbers of one range, newest first: the rows of its span of the
-    -- addresses of the pages that it marks, in a multi-get on each core
-    -- ('onAllCores'), the keys made from the bytes of the address lists.
-    -- The addresses have no Bloom filter, so each costs a lookup at every
-    -- level of the database whether it has a row or not (about 3.5
-    -- microseconds): one multi-get, which reads one key at a time, took 50
-    -- ms for a range of 14,592 addresses of a key of 16,384, and encoding
-    -- their keys several more.
+    -- addresses that it marks, each of which has one, in a multi-get on
+    -- each core ('onAllCores'), the keys made from the bytes of the address
+    -- lists
     rangeNumbers ext chg rg = do
-      let as = pageAddrs ext rg.external <> pageAddrs chg rg.change
+      let as = marked ext rg.external <> marked chg rg.change
       es <- concat <$> onAllCores 1 spanReadLeast (Q.getSpanEntries r rg.range) as
       return (Set.toDescList (Set.fromList [e.number | e <- concat es]))
-    -- the bytes of the addresses of pages of a chain
-    pageAddrs bytes ps =
+    -- the bytes of the addresses of a chain at some indices
+    marked bytes is =
       [ B.take width (B.drop (j * width) bytes)
-      | p <- IntSet.toAscList ps,
-        j <- [p * T.pageSize .. (p + 1) * T.pageSize - 1],
+      | j <- IntSet.toAscList is,
         (j + 1) * width <= B.length bytes
       ]
     width = fromIntegral k.root.width
