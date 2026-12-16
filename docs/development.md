@@ -29,8 +29,8 @@ git clone https://github.com/jprupp/tools.git ~/Source/tools
 echo 'export PATH="$HOME/Source/tools:$PATH"' >> ~/.bashrc
 ```
 
-`scripts/install-system-libraries.sh` installs the libraries of a Stack build
-on Ubuntu, Debian or Fedora. The development shell of the flake
+The Stack recipe of [installing.md](installing.md#from-source-stack-or-cabal) lists the system packages of a
+Stack build on Ubuntu and Fedora. The development shell of the flake
 (`nix develop`) has GHC, every dependency and the three test programs
 (Bitcoin Core, Bitcoin Cash Node, Valkey).
 
