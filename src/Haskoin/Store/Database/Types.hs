@@ -261,9 +261,9 @@ instance Key AddrTxKey
 
 instance KeyValue AddrTxKey HistoryRow
 
--- | The bytes of the key of the rows of a span ('encode' of an 'AddrTxKey'),
--- for an address given by its bytes ('encode' of the address, as the
--- address lists of a key hold them), made with one copy. A 'Put' starts a
+-- | The bytes of the key of the rows of a span (@encode@ of an t'AddrTxKey'),
+-- for an address given by its bytes (@encode@ of the address, as the
+-- address lists of a key hold them), made with one copy. A @Put@ starts a
 -- buffer of kilobytes for each key, which costs more than the lookup of
 -- the key in a multi-get of the thousands of addresses of a key
 -- ('Haskoin.Store.Database.Query.getSpanEntries').
