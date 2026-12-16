@@ -220,6 +220,7 @@ import Haskoin.Store.Database.Query.Pooled
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withSnapshotReader)
 import Haskoin.Store.Database.Types (Entry (..), MemSummary (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
+import Haskoin.Store.Database.Writer (onAllCores)
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Fleet (farthest)
 import Haskoin.Store.Fleet qualified as F
@@ -1606,8 +1607,8 @@ data Wallet = Wallet
 --
 -- Whole ranges are passed over by their counts. From the range where the
 -- offset ends, each range is read whole and alone: the rows of its span
--- of the addresses of the pages that it marks, with one multi-get, no
--- join and no iterator; the rest of the offset passes over its numbers,
+-- of the addresses of the pages that it marks, with a multi-get on each
+-- core, no join and no iterator; the rest of the offset passes over its numbers,
 -- and older ranges are read until the limit is reached. A root without
 -- ranges has them built here, by the whole history of the key (entries
 -- alone), which answers too; they take the place of its root in the cache
@@ -1656,10 +1657,14 @@ rangesPast m pin r x k c limit = case k.root.ranges of
             Nothing -> return Nothing
         [] -> return (Just [])
     -- the numbers of one range, newest first: the rows of its span of the
-    -- addresses of the pages that it marks
+    -- addresses of the pages that it marks, in a multi-get on each core
+    -- ('onAllCores'). The addresses have no Bloom filter, so each costs a
+    -- lookup at every level of the database whether it has a row or not
+    -- (about 3.5 microseconds): one multi-get, which reads one key at a
+    -- time, took 50 ms for a range of 14,592 addresses of a key of 16,384.
     rangeNumbers ext chg rg = do
       let as = pageAddrs ext rg.external <> pageAddrs chg rg.change
-      es <- Q.getSpanEntries r rg.range as
+      es <- concat <$> onAllCores 1 spanReadLeast (Q.getSpanEntries r rg.range) as
       return (Set.toDescList (Set.fromList [e.number | e <- concat es]))
     -- the addresses of pages of a chain, in one walk of its addresses
     pageAddrs as ps = go 0 as (IntSet.toAscList ps)
@@ -1680,6 +1685,11 @@ rangesPast m pin r x k c limit = case k.root.ranges of
           root = old {T.ranges = T.Built (map fst gs)}
       _ <- T.treeRanges m.redis m.keys.prefix i pin.tip (T.nameOf (T.encodeRoot old)) root [(g.name, b) | (g, b) <- gs]
       groupRefs r [Group {at = ChainAt n, touches = []} | n <- page]
+
+-- | Fewest addresses of a range worth a multi-get on a core of their own
+-- ('rangesPast'): a page of the tree is 64.
+spanReadLeast :: Int
+spanReadLeast = 512
 
 -- | Pass over whole items of a list, newest first, by their counts: what
 -- is left of the count and the items from the one where it ends.
