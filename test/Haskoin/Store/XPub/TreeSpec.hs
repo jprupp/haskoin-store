@@ -56,6 +56,45 @@ spec = do
          in fmap (\x -> (x.tree.rootName, length x.send)) o === Right ((treeOf (state w)).rootName, 0)
   describe "the trees of an xpub in Valkey" $
     aroundAll withRedis $ do
+      it "reads as many pages as the addresses asked need, whatever the size of the key" $ \(conn, fresh) -> do
+        keys <- fresh
+        -- the newest transactions at the last addresses: the pages of p
+        -- addresses are the last p / 64, for 1,024 addresses as for 16,384
+        forM_ [1024, 16384] $ \n -> do
+          let i = C8.pack (show n)
+              nums =
+                HashMap.fromList $
+                  [(fakeAddr 0 a, [fromIntegral a + 100]) | a <- [0 .. n - 1]]
+                    <> [(fakeAddr 1 a, [fromIntegral a + 1]) | a <- [0 .. 15]]
+          treePut conn keys.prefix i 2 60 10 (block 10) (offerAll (treeOf (State 20 32 nums))) `shouldReturn` Stored
+          forM_ [51, 551] $ \p -> do
+            [Right f] <- treeWallet conn keys.prefix (block 10) (Newest p Nothing) True [i] []
+            fmap (length . (.pages)) f.keyRead `shouldBe` Just ((p + 63) `div` 64)
+      it "reads below the bound of an earlier read none of the pages that it sent" $ \(conn, fresh) -> do
+        keys <- fresh
+        -- the newest transactions of the addresses all over the key, each
+        -- number of one address only
+        let nums =
+              HashMap.fromList $
+                [ (fakeAddr 0 a, map fromIntegral (spend <> [1 + (a * 1237) `mod` 4099]))
+                | a <- [0 .. 4095],
+                  let spend = [5000 + (a * 911) `mod` 4099 | a `mod` 4 == 0]
+                ]
+                  <> [(fakeAddr 1 a, [9200 + fromIntegral a]) | a <- [0 .. 15]]
+            follow p want = do
+              [Right f] <- treeWallet conn keys.prefix (block 10) want (p == 5) ["k"] []
+              k <- maybe (expectationFailure "no tree" >> return []) (return . pure) f.keyRead
+              case k of
+                [r] -> (r.pages :) <$> maybe (return []) (follow (2 * p) . Below (2 * p) Nothing) r.bound
+                _ -> return []
+            pageKey pg = (pg.chain, pg.first)
+        treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (State 20 32 nums))) `shouldReturn` Stored
+        rounds <- follow 5 (Newest 5 Nothing)
+        [Right f] <- treeWallet conn keys.prefix (block 10) (Newest maxBound Nothing) False ["k"] []
+        length rounds `shouldSatisfy` (> 2)
+        let sent = map pageKey (concat rounds)
+        length (HashSet.fromList sent) `shouldBe` length sent
+        sort sent `shouldBe` sort (maybe [] (map pageKey . (.pages)) f.keyRead)
       it "gives the addresses below a cut that the pool's set has, and the key's loose ones" $ \(conn, fresh) -> do
         keys <- fresh
         let w = Wallet {igap = 20, gap = 32, ext = [0, 5, 40], chg = [3], newExt = [], newChg = []}
@@ -75,6 +114,7 @@ spec = do
           treePut conn keys.prefix i 2 60 10 (block 10) (offerAll t) `shouldReturn` Stored
           let wants =
                 [Newest p s | p <- [1, 2, 5, 64, 100, 1000, 100000], s <- [Nothing, Just 0, Just 1, Just 50, Just 200]]
+                  <> [Below p s b | p <- [1, 5, 100], s <- [Nothing, Just 50], b <- [0, 3, 40, 1000]]
                   <> [Funded, EveryPage]
           forM_ wants $ \want -> do
             [Right f] <- treeWallet conn keys.prefix (block 10) want False [i] []

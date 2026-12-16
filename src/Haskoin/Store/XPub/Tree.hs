@@ -121,8 +121,8 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.Hashable (Hashable)
-import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Ord (Down (..))
 import Data.Sequence (Seq, ViewL (..), viewl, (|>))
@@ -130,6 +130,7 @@ import Data.Sequence qualified as Seq
 import Data.Serialize (Get, Put, decode, encode, runGet, runPut)
 import Data.Serialize.Get (getByteString, getWord32be, getWord64be, getWord8, isEmpty)
 import Data.Serialize.Put (putByteString, putWord32be, putWord64be, putWord8)
+import Data.Set qualified as Set
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word32, Word64, Word8)
 import Database.Redis (Connection, Reply (..))
@@ -626,6 +627,11 @@ data Want
     -- one: every page with a number above the start, and then so many
     -- addresses whose newest number is at or below it
     Newest !Int !(Maybe Word64)
+  | -- | the pages that a read of 'Newest' from the same start left out,
+    -- whose bound is the last number: as 'Newest', for so many more
+    -- addresses, without the pages with a number above the bound, which
+    -- that read gave
+    Below !Int !(Maybe Word64) !Word64
   | -- | every page below a child whose sum of coins is not zero
     Funded
   | -- | every page
@@ -638,10 +644,13 @@ data Want
 -- until the pages taken hold @p@ addresses whose newest number is above
 -- that of everything left out, or nothing with a transaction is left out;
 -- from a start, every page with a number above it is taken first, and
--- only the addresses at or below it count. With the bound: the newest
--- number left out, 'Nothing' for none. The others: external chain first,
--- by index, without a bound. 'Left' if a field is missing or does not
--- decode.
+-- only the addresses at or below it count. 'Below' passes over the pages
+-- above its bound unread. With the bound: the newest number left out,
+-- 'Nothing' for none. The others: external chain first, by index, without
+-- a bound. 'Left' if a field is missing or does not decode.
+--
+-- The frontier and the numbers of the pages taken are ordered sets, so
+-- that a descent costs in proportion to what it reads.
 descend ::
   (Monad m) =>
   -- | a field by name
@@ -652,50 +661,55 @@ descend ::
   Root ->
   m (Either String ([PageAt], Maybe Word64))
 descend field addrs want root = case want of
-  Newest p start -> go p (maybe maxBound (+ 1) start) (tops root) [] [] 0
+  Newest p start -> newest p start maxBound
+  Below p start b -> newest p start (b + 1)
   Funded -> every True
   EveryPage -> every False
   where
-    -- the numbers below are the newest plus one, as the script has them
+    -- the numbers below are the newest plus one, as the script has them;
+    -- the frontier is ordered as the descent takes it
+    newest p start below =
+      go p (maybe maxBound (+ 1) start) below (Set.fromList (tops root)) [] Map.empty 0
     tops r =
-      [ (n, c, 0 :: Word32, levelsOf t.cut, ch.name)
+      [ (Down n, c, 0 :: Word32, levelsOf t.cut, ch.name)
       | (c, t) <- [(0, r.external), (1, r.change)],
         Just ch <- [t.top],
         Just n <- [plusOne ch.summary.newest]
       ]
     plusOne = fmap (+ 1)
-    pick fs = case sortOn (\(n, c, f, _, _) -> (Down n, c, f)) fs of
-      [] -> Nothing
-      b : _ -> Just b
     page c first bytes = PageAt c first <$> decodePage (addrs c first (pageCount bytes)) bytes
-    go p top frontier taken pending counted =
-      let bound = fmap (\(n, _, _, _, _) -> n) (pick frontier)
-          (now, still) = span' (\n -> Just n > bound) pending
-          counted' = counted + length (filter (<= top) now)
-       in case pick frontier of
+    go p top below frontier taken pending counted =
+      let next = Set.lookupMin frontier
+          bound = fmap (\(Down n, _, _, _, _) -> n) next
+          -- the numbers of the pages taken that are above the bound now
+          (still, now) = maybe (Map.empty, pending) (\b -> Map.spanAntitone (<= b) pending) bound
+          counted' = counted + sum [k | (n, k) <- Map.toList now, n <= top]
+       in case next of
             Nothing -> return (Right (reverse taken, Nothing))
-            Just f@(n, c, first, level, name)
+            Just f@(Down n, c, first, level, name)
               | counted' >= p && n <= top -> return (Right (reverse taken, fmap (subtract 1) bound))
+              | level == 0 && n > below -> go p top below (Set.delete f frontier) taken still counted'
               | otherwise -> do
-                  let rest = filter (/= f) frontier
+                  let rest = Set.delete f frontier
                   field name >>= \case
                     Nothing -> return (Left "a field that is missing")
                     Just bytes
                       | level == 0 -> case page c first bytes of
                           Left e -> return (Left e)
                           Right pg ->
-                            let news = [e.number + 1 | s <- pg.slots, e <- take 1 s.entries]
-                             in go p top rest (pg : taken) (still <> news) counted'
+                            let news =
+                                  Map.fromListWith (+) [(e.number + 1, 1 :: Int) | s <- pg.slots, e <- take 1 s.entries]
+                             in go p top below rest (pg : taken) (Map.unionWith (+) still news) counted'
                       | otherwise -> case decodeNode bytes of
                           Left e -> return (Left e)
                           Right cs ->
                             let span64 = 64 ^ level :: Word32
                                 kids =
-                                  [ (m, c, first + j * span64, level - 1, ch.name)
+                                  [ (Down m, c, first + j * span64, level - 1, ch.name)
                                   | (j, ch) <- zip [0 ..] cs,
                                     Just m <- [plusOne ch.summary.newest]
                                   ]
-                             in go p top (rest <> kids) taken still counted'
+                             in go p top below (foldr Set.insert rest kids) taken still counted'
     every funded =
       fmap (fmap (,Nothing) . fmap concat . sequence) . mapM (down funded) $
         [ (c, 0, levelsOf t.cut, ch)
@@ -715,7 +729,6 @@ descend field addrs want root = case want of
                     let span64 = 64 ^ level :: Word32
                     got <- mapM (down funded) [(c, first + j * span64, level - 1, k) | (j, k) <- zip [0 ..] cs]
                     return (concat <$> sequence got)
-    span' f xs = (filter f xs, filter (not . f) xs)
     pageCount bytes = if B.length bytes > 1 then fromIntegral (B.index bytes 1) else 0
 
 -------------------------------------------------------------------------------
@@ -861,9 +874,10 @@ treeWallet conn prefix block want touch ids loose = do
     args =
       ["wallet", treeBase prefix, prefix <> "pool:addrs", block]
         <> ( case want of
-               Newest p start -> ["n", num p, maybe "" num start]
-               Funded -> ["c", "0", ""]
-               EveryPage -> ["a", "0", ""]
+               Newest p start -> ["n", num p, maybe "" num start, ""]
+               Below p start b -> ["n", num p, maybe "" num start, num b]
+               Funded -> ["c", "0", "", ""]
+               EveryPage -> ["a", "0", "", ""]
            )
         <> [if touch then "1" else "0", "4000"]
         <> [num (length ids)]

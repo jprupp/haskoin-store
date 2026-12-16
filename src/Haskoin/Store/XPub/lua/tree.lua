@@ -37,11 +37,8 @@ local function u32(s, at)
 end
 
 local function u64(s, at)
-  local n = 0
-  for i = at, at + 7 do
-    n = n * 256 + string.byte(s, i)
-  end
-  return n
+  local a, b, c, d, e, f, g, h = string.byte(s, at, at + 7)
+  return ((((((a * 256 + b) * 256 + c) * 256 + d) * 256 + e) * 256 + f) * 256 + g) * 256 + h
 end
 
 -- the levels of nodes above the pages of a chain of a cut
@@ -123,22 +120,116 @@ local function take(key, width, addrs, pages, f, bytes)
   return true
 end
 
+-- A binary heap in a list, the first by 'first' at its head.
+local function push(heap, x, first)
+  local i = #heap + 1
+  heap[i] = x
+  while i > 1 do
+    local up = math.floor(i / 2)
+    if not first(heap[i], heap[up]) then
+      break
+    end
+    heap[i], heap[up] = heap[up], heap[i]
+    i = up
+  end
+end
+
+local function pop(heap, first)
+  local top, n = heap[1], #heap
+  heap[1] = heap[n]
+  heap[n] = nil
+  n = n - 1
+  local i = 1
+  while true do
+    local l, r, m = 2 * i, 2 * i + 1, i
+    if l <= n and first(heap[l], heap[m]) then
+      m = l
+    end
+    if r <= n and first(heap[r], heap[m]) then
+      m = r
+    end
+    if m == i then
+      break
+    end
+    heap[i], heap[m] = heap[m], heap[i]
+    i = m
+  end
+  return top
+end
+
+-- the order of the descent: the greatest newest number first, then
+-- external before change, then a lower index
+local function sooner(a, b)
+  if a.newest ~= b.newest then
+    return a.newest > b.newest
+  end
+  if a.chain ~= b.chain then
+    return a.chain < b.chain
+  end
+  return a.first < b.first
+end
+
+-- the same for numbers, the greatest at the head, with the comparisons
+-- written out: a descent pushes and pops one for each address it takes
+local function pushNumber(heap, x)
+  local i = #heap + 1
+  while i > 1 do
+    local up = math.floor(i / 2)
+    if heap[up] >= x then
+      break
+    end
+    heap[i] = heap[up]
+    i = up
+  end
+  heap[i] = x
+end
+
+local function popNumber(heap)
+  local top, n = heap[1], #heap
+  local x = heap[n]
+  heap[n] = nil
+  n = n - 1
+  if n == 0 then
+    return top
+  end
+  local i = 1
+  while true do
+    local m = 2 * i
+    if m > n then
+      break
+    end
+    if m < n and heap[m + 1] > heap[m] then
+      m = m + 1
+    end
+    if x >= heap[m] then
+      break
+    end
+    heap[i] = heap[m]
+    i = m
+  end
+  heap[i] = x
+  return top
+end
+
 -- The newest pages of a tree: down from the tops by the newest number,
 -- the greatest first (on a tie, external before change, a lower index
 -- first), until the pages taken hold p addresses with a number above the
 -- newest number left out, or nothing with a transaction is left out.
 -- From a start (top: the start plus one, math.huge for none): every page
 -- with a number above the start is taken, and only the addresses whose
--- newest number is at or below the start count towards p.
+-- newest number is at or below the start count towards p. Below a bound
+-- of an earlier read (below: the bound plus one, math.huge for none), a
+-- page with a greater number is passed over unread: that read gave it.
 -- Each page with its chain, first index, bytes and addresses; and the
 -- bound, the newest plus one left out (0 for none), as 8 bytes. False if
--- a field is missing.
-local function newest(key, root, p, top)
+-- a field is missing. The frontier and the numbers of the pages taken are
+-- heaps, so that a descent costs in proportion to what it reads.
+local function newest(key, root, p, top, below)
   local width = string.byte(root, 2)
   local frontier = {}
   for _, t in ipairs(tops(root)) do
     if t.newest > 0 then
-      frontier[#frontier + 1] = t
+      push(frontier, t, sooner)
     end
   end
   local addrs = {}
@@ -147,49 +238,40 @@ local function newest(key, root, p, top)
   local counted = 0
   local bound = 0
   while true do
-    local best = nil
-    for i, f in ipairs(frontier) do
-      local b = best and frontier[best]
-      if
-        not b
-        or f.newest > b.newest
-        or (f.newest == b.newest and (f.chain < b.chain or (f.chain == b.chain and f.first < b.first)))
-      then
-        best = i
-      end
+    local f = frontier[1]
+    bound = f and f.newest or 0
+    while #pending > 0 and pending[1] > bound do
+      popNumber(pending)
+      counted = counted + 1
     end
-    bound = best and frontier[best].newest or 0
-    local still = {}
-    for _, n in ipairs(pending) do
-      if n > bound then
-        if n <= top then
-          counted = counted + 1
-        end
-      else
-        still[#still + 1] = n
-      end
-    end
-    pending = still
     if bound == 0 or (counted >= p and bound <= top) then
       break
     end
-    local f = table.remove(frontier, best)
-    local bytes = redis.call('HGET', key, 'n' .. f.name)
-    if not bytes then
-      return false
-    end
-    if f.level == 0 then
+    pop(frontier, sooner)
+    if f.level > 0 then
+      local bytes = redis.call('HGET', key, 'n' .. f.name)
+      if not bytes then
+        return false
+      end
+      for _, c in ipairs(children(bytes, f.level, f.chain, f.first)) do
+        if c.newest > 0 then
+          push(frontier, c, sooner)
+        end
+      end
+    elseif f.newest <= below then
+      local bytes = redis.call('HGET', key, 'n' .. f.name)
+      if not bytes then
+        return false
+      end
       for i = 0, string.byte(bytes, 2) - 1 do
-        pending[#pending + 1] = u64(bytes, 3 + i * 8)
+        -- a number above the start never counts
+        local n = u64(bytes, 3 + i * 8)
+        if n > 0 and n <= top then
+          pushNumber(pending, n)
+        end
       end
       if not take(key, width, addrs, pages, f, bytes) then
         return false
-      end
-    else
-      for _, c in ipairs(children(bytes, f.level, f.chain, f.first)) do
-        if c.newest > 0 then
-          frontier[#frontier + 1] = c
-        end
       end
     end
   end
@@ -236,9 +318,10 @@ end
 
 -- 'wallet': the prefix of the hashes, the key of the set of addresses of
 -- the pool, the block, which pages ('n' the newest, 'c' those with coins,
--- 'a' all), p and the start ('' for none) of the newest, whether to test
--- the pool ('1' or '0'), how many addresses a call of SMISMEMBER takes,
--- the count of keys, their ids, then the loose addresses of the request. For each key: {'miss', o} if
+-- 'a' all), p, the start and the bound of an earlier read ('' for none)
+-- of the newest, whether to test the pool ('1' or '0'), how many
+-- addresses a call of SMISMEMBER takes, the count of keys, their ids,
+-- then the loose addresses of the request. For each key: {'miss', o} if
 -- the hash has no tree at the block; or {'hit', o, root, bound, pages,
 -- pooled, loose}: pages as above, four strings each; pooled, for each
 -- address below a cut that the set has, its chain, index and bytes; loose,
@@ -247,19 +330,20 @@ end
 if cmd == 'wallet' then
   local base, poolAddrs, block, mode = ARGV[2], ARGV[3], ARGV[4], ARGV[5]
   local p, top = tonumber(ARGV[6]), ARGV[7] == '' and math.huge or tonumber(ARGV[7]) + 1
-  local touch, chunk, count = ARGV[8] == '1', tonumber(ARGV[9]), tonumber(ARGV[10])
+  local below = ARGV[8] == '' and math.huge or tonumber(ARGV[8]) + 1
+  local touch, chunk, count = ARGV[9] == '1', tonumber(ARGV[10]), tonumber(ARGV[11])
   local loose = {}
-  for i = 11 + count, #ARGV do
-    loose[ARGV[i]] = i - 11 - count
+  for i = 12 + count, #ARGV do
+    loose[ARGV[i]] = i - 12 - count
   end
   local answer = {}
   for k = 1, count do
-    local key = base .. ARGV[10 + k]
+    local key = base .. ARGV[11 + k]
     local got = redis.call('HMGET', key, block, 'o')
     local order = got[2] or ''
     local root = got[1] and redis.call('HGET', key, 'n' .. got[1])
     local found = root
-      and (mode == 'n' and newest(key, root, p, top) or (mode ~= 'n' and every(key, root, mode == 'c')))
+      and (mode == 'n' and newest(key, root, p, top, below) or (mode ~= 'n' and every(key, root, mode == 'c')))
     if not found then
       answer[k] = {'miss', order}
     else

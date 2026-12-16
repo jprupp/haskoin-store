@@ -1476,7 +1476,7 @@ fleetQuery m pin r pool = do
               w <- wallet (T.Newest 0 Nothing) xs as
               action (joined w (return ()))
             Just (_, js) -> do
-              w <- wallet (T.Newest (fromIntegral hint) (above js)) xs as
+              w <- wallet (T.Newest (lookahead (fromIntegral hint)) (above js)) xs as
               low <- mapM (\h -> fromMaybe maxBound <$> Q.startNumber r (BlockRef h 0)) stop
               let down = maybe (awaitForever yield) (\n -> takeWhileC (atOrAbove n)) low
               withJoin r js 0 w.parts w.more (\c -> action (joined w (c .| down))),
@@ -1491,7 +1491,11 @@ fleetQuery m pin r pool = do
       PoolAt _ _ -> True
     -- the addresses that the pages of a key are read for: the offset and
     -- the page, or all of them without a limit
-    most l = if l.limit == 0 then maxBound else fromIntegral l.offset + fromIntegral l.limit
+    most l = if l.limit == 0 then maxBound else lookahead (fromIntegral l.offset + fromIntegral l.limit)
+    -- and one more: the join reads the entry after the last group shown to
+    -- know that the group ended, which must not take it below the bound of
+    -- a key and so to a second read of its tree
+    lookahead n = if n == maxBound then n else n + 1
     above = \case
       FromNumber n | n < maxBound -> Just n
       _ -> Nothing
@@ -1635,7 +1639,7 @@ walletRead m pin r pool p xs loose0 = do
       chainParts = concat [concatMap (pageParts ki) k.pages | (ki, k) <- zip [0 ..] keyReads]
       looseParts = [Part {address = a, origin = Loose, posted = [], history = NoHead} | a <- loose]
       more =
-        [ More {bound = b, next = moreOf ki x (map pageKey k.pages) p}
+        [ More {bound = b, next = moreOf ki x (map pageKey k.pages) p b}
         | (ki, x, k) <- zip3 [0 ..] xs keyReads,
           Just b <- [k.bound]
         ]
@@ -1700,11 +1704,14 @@ walletRead m pin r pool p xs loose0 = do
       | (i, s) <- zip [pg.first ..] pg.slots,
         s.balance.txs > 0
       ]
-    -- the next pages of a key, read from the top (or the start) with twice
-    -- as many addresses, without those that the join opened already
-    moreOf ki x seen w = do
+    -- the next pages of a key, below the bound of the read before, for
+    -- twice as many addresses: the script passes over the pages above the
+    -- bound unread, and of those at it (a tie), the join keeps the ones it
+    -- has not opened
+    moreOf ki x seen w b = do
       let n' = case w of
-            T.Newest n start -> T.Newest (2 * max 1 n) start
+            T.Newest n start -> T.Below (2 * max 1 n) start b
+            T.Below n start _ -> T.Below (2 * max 1 n) start b
             other -> other
       k <-
         xpubTrees m pin r n' False [] [x] >>= \case
@@ -1713,7 +1720,7 @@ walletRead m pin r pool p xs loose0 = do
       let fresh = [pg | pg <- k.pages, pageKey pg `notElem` seen]
       return
         ( concatMap (pageParts ki) fresh,
-          (\b -> More {bound = b, next = moreOf ki x (seen <> map pageKey fresh) n'}) <$> k.bound
+          (\b' -> More {bound = b', next = moreOf ki x (seen <> map pageKey fresh) n' b'}) <$> k.bound
         )
     -- the addresses past the cuts of a key that a scan from the pool's uses
     -- that read one gives reaches, without going on from what it finds there

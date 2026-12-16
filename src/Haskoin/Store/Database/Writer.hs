@@ -103,6 +103,7 @@ module Haskoin.Store.Database.Writer
     getBlock,
     getBlockHead,
     getHistory,
+    getHistories,
     getTxRef,
     getUnspent,
     getBalance,
@@ -147,7 +148,7 @@ where
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (wait, withAsyncOn)
 import Control.DeepSeq (NFData, force)
-import Control.Exception (evaluate)
+import Control.Exception (evaluate, throwIO)
 import Control.Monad (filterM, forM, mfilter)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder.Extra (Next (..), runBuilder)
@@ -400,6 +401,28 @@ getHistory w a sp =
     Just (Whole es) -> return (toEntries es)
     Just (Pending es) -> (<> toEntries es) <$> Q.getHistoryRow w.reader a sp
     Nothing -> Q.getHistoryRow w.reader a sp
+
+-- | The rows of the history of many addresses in spans, as 'getHistory'
+-- gives each, with the rows that the batch does not have whole read from the
+-- database with multi-gets, not one key after another. An error
+-- when a row does not decode. In no particular order.
+getHistories :: Writer -> [(Address, Word32)] -> IO [((Address, Word32), [Entry])]
+getHistories w keys = do
+  inBatch <- forM keys $ \k -> (k,) <$> T.lookup w.memory.historyTable k
+  let whole = [(k, toEntries es) | (k, Just (Whole es)) <- inBatch]
+      stored = [(k, maybe [] pendingOf h) | (k, h) <- inBatch, not (isWhole h)]
+      db = w.reader.db
+  found <- readMany db (addrTxCF db) (uncurry AddrTxKey . fst) row stored
+  rows <- forM found $ \((k, pending), got) -> case got of
+    Right es -> return (k, es <> pending)
+    Left e -> throwIO (userError ("row of the history of " <> show (fst k) <> ", span " <> show (snd k) <> ": " <> e))
+  return (whole <> rows)
+  where
+    isWhole (Just (Whole _)) = True
+    isWhole _ = False
+    pendingOf (Pending es) = toEntries es
+    pendingOf (Whole es) = toEntries es
+    row ((_, sp), _) = maybe (Right []) (decodeEntries w.reader.spanBits sp)
 
 -- | Set the row of the history of an address in a span, whole: put at the
 -- end of the batch, or deleted if it has no entry. Every entry must be of

@@ -640,11 +640,11 @@ revertBlock wr bh = do
       spans
         | null bd.txs = []
         | otherwise = [spanOf bits first .. spanOf bits (first + fromIntegral (length bd.txs) - 1)]
-  forM_ (nub' (concatMap (txDataAddresses wr) (HM.elems tds))) $ \a ->
-    forM_ spans $ \sp -> do
-      es <- getHistory wr a sp
-      let kept = filter (\e -> e.number < first) es
-      when (length kept /= length es) $ setHistory wr a sp kept
+  -- and the rows read at once
+  rows <- getHistories wr [(a, sp) | a <- nub' (concatMap (txDataAddresses wr) (HM.elems tds)), sp <- spans]
+  forM_ rows $ \((a, sp), es) -> do
+    let kept = filter (\e -> e.number < first) es
+    when (length kept /= length es) $ setHistory wr a sp kept
   where
     -- take a transaction that nothing in the chain spends out of the chain
     leave tds h = do
