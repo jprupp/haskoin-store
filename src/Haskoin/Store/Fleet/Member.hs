@@ -122,7 +122,7 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (handle, throwIO, try)
-import Control.Monad (filterM, forM, forM_, unless, void, when)
+import Control.Monad (filterM, forM, forM_, join, unless, void, when)
 import Data.Bifunctor (first)
 import Data.Bits (complement)
 import Data.ByteString (ByteString)
@@ -1617,13 +1617,13 @@ data Wallet = Wallet
     trees :: ![T.KeyRead],
     -- | the totals of each key, in the same order
     totals :: ![KeyTotals],
-    -- | the members of the join ('withJoin')
+    -- | the members of the join ('Haskoin.Store.Database.Query.Pooled.withJoin')
     parts :: ![Part],
     -- | for each key whose pages leave something out, the rest
     more :: ![More],
     -- | the members of the join of unspent outputs that the pages of the
     -- keys hold, the loose addresses and those that the pool touches
-    -- ('withCoinJoin'); all of a key's are there only if read one was asked
+    -- ('Haskoin.Store.Database.Query.Pooled.withCoinJoin'); all of a key's are there only if read one was asked
     -- for all its pages
     coinParts :: ![CoinPart]
   }
@@ -1654,10 +1654,18 @@ walletRead m pin r pool p xs loose0 = do
       pooled = nub [(a, OfKey ki c i) | (ki, k) <- zip [0 ..] keyReads, (c, i, a) <- k.pooled]
       loose = [a | a <- loose1, not (HashMap.member a owned)]
       asked = pooled <> [(a, Loose) | a <- loose]
-  sums <- readTwo [a | (a, _) <- asked]
-  let found = HashMap.fromList [(a, s) | ((a, _), s) <- zip asked sums]
+  -- the first addresses past the cuts that the scan reaches go in read two
+  -- as well: the scan goes on past them only in a rare case
+  reached <- concat <$> mapM (uncurry reach) (zip xs keyReads)
+  let two = nub ([a | (a, _) <- asked] <> reached)
+  sums <- readTwo two
+  let found = HashMap.fromList (zip two sums)
   extended <- forM (zip3 [0 ..] xs keyReads) $ \(ki, x, k) -> extension ki x k found
-  later <- readTwo [a | (a, _, _) <- concat extended]
+  let extAddrs = [a | (a, _, _) <- concat extended]
+      missing = nub [a | a <- extAddrs, not (HashMap.member a found)]
+  further <- if null missing then return [] else readTwo missing
+  let found' = HashMap.union found (HashMap.fromList (zip missing further))
+      later = [fromMaybe (Nothing, []) (HashMap.lookup a found') | a <- extAddrs]
   let byKey =
         [ [(a, o, b, s) | ((a, o, b), s) <- zip ext ss]
         | (ext, ss) <- zip extended (splitPlaces (map length extended) later)
@@ -1742,9 +1750,24 @@ walletRead m pin r pool p xs loose0 = do
         ( concatMap (pageParts ki) fresh,
           (\b -> More {bound = b, next = moreOf ki x (seen <> map pageKey fresh) n'}) <$> k.bound
         )
+    -- the addresses past the cuts of a key that a scan from the pool's uses
+    -- that read one gives reaches, without going on from what it finds there
+    reach x k = do
+      Derived ext chg <- derivedAddrs r x
+      let lastOf c t = foldl (\u i -> Just (maybe i (max i) u)) (T.chainSummary t).lastUsed (pooledAt c)
+          pooledAt c = [i | (c', i, _) <- k.pooled, c' == c]
+          range c ds t =
+            let end = maybe (if c == 0 then r.initGap else r.maxGap) (\u -> u + 1 + r.maxGap) (lastOf c t)
+             in if end <= t.cut then [] else map snd (take (fromIntegral (end - t.cut)) (drop (fromIntegral t.cut) ds))
+          used =
+            (T.chainSummary k.root.external).txs > 0
+              || (T.chainSummary k.root.change).txs > 0
+              || not (null k.pooled)
+      return (if used then range 0 ext k.root.external <> range 1 chg k.root.change else [])
     -- the addresses past the cuts of a key that the scan reaches because
     -- the pool uses addresses of the last gap, with their balances and the
-    -- pool applied, those that are used
+    -- pool applied, those that are used; the pool's summaries of those that
+    -- read two had, and of the others read from the pool
     extension ki x k found = do
       Derived ext chg <- derivedAddrs r x
       let poolTxs a = maybe 0 (.txs) (HashMap.lookup a found >>= fst)
@@ -1757,7 +1780,7 @@ walletRead m pin r pool p xs loose0 = do
                   then return acc
                   else do
                     let these = take (fromIntegral (end - cut)) (drop (fromIntegral cut) ds)
-                    bals <- getBalancesWith pool (map snd these)
+                    bals <- balancesWith found (map snd these)
                     let used = [(i, a, b) | ((i, a), b) <- zip these bals, not (nullBalance b)]
                         newest' = foldl (\u (i, _, _) -> Just (maybe i (max i) u)) newest used
                     go c ds end newest' (acc <> [(a, OfKey ki c i, b) | (i, a, b) <- used])
@@ -1768,7 +1791,15 @@ walletRead m pin r pool p xs loose0 = do
           e <- go 0 ext k.root.external.cut (lastOf 0 k.root.external) []
           c <- go 1 chg k.root.change.cut (lastOf 1 k.root.change) []
           return (e <> c)
-    getBalancesWith pl as = zipWith (\c s -> maybe c (applySummary c) s) <$> Q.getBalances r as <*> pl.summaries as
+    balancesWith found as = do
+      chain <- Q.getBalances r as
+      let missing = [a | a <- as, not (HashMap.member a found)]
+      others <-
+        if null missing
+          then return HashMap.empty
+          else HashMap.fromList . zip missing <$> pool.summaries missing
+      let summaryOf a = maybe (join (HashMap.lookup a others)) fst (HashMap.lookup a found)
+      return (zipWith (\c a -> maybe c (applySummary c) (summaryOf a)) chain as)
     keyTotals k found extra =
       let ext = T.chainSummary k.root.external
           chg = T.chainSummary k.root.change
