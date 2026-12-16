@@ -14,33 +14,30 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # The owner's libraries, at the commits that stack.yaml pins (flake.lock
-    # holds them; scripts/check-nix-pins checks that it does): haskoin-core,
-    # warpy, warpy-server, testbed and secp256k1-haskell. To move one:
-    # `nix flake update NAME`, after the commit of stack.yaml.
+    # The owner's libraries that nixpkgs lacks: haskoin-core at the commit
+    # that stack.yaml pins, and warpy, warpy-server and testbed at the release
+    # tags that stack.yaml names; secp256k1-haskell stays at a commit (see
+    # stack.yaml). flake.lock holds the commits. To move one: `nix flake update NAME`, after the
+    # commit of stack.yaml.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
       url = "github:jprupp/haskoin-core";
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy";
+      url = "github:jprupp/warpy/v0.1.0";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server";
+      url = "github:jprupp/warpy-server/v0.1.0";
       flake = false;
     };
-    # testbed after 0.2.0 (Docker support) is not on Hackage yet: its
-    # commit stands in for it
     testbed = {
-      url = "github:jprupp/testbed";
+      url = "github:jprupp/testbed/v0.3.0";
       flake = false;
     };
-    # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must
-    # replace this input by `hackage "secp256k1-haskell" "3.1.2"` below
     secp256k1-haskell = {
-      url = "github:jprupp/secp256k1-haskell";
+      url = "github:jprupp/secp256k1-haskell/86f03dbf5494f6be22ba083a9ee38788076dace3";
       flake = false;
     };
   };
@@ -91,22 +88,22 @@
         in {
         # tests off: haskoin-core runs its own in its CI
         haskoin-core = hl.dontCheck (final.callCabal2nix "haskoin-core" haskoin-core { });
-        # not in nixpkgs; from git until released
+        # not in nixpkgs; from its release tag
         warpy = final.callCabal2nix "warpy" warpy { };
         warpy-server = final.callCabal2nix "warpy-server" warpy-server { };
-        # nixpkgs has 1.5.0; needs >= 3.1.2; from git until released
+        # nixpkgs has 1.5.0; needs >= 3.1.2; from git (haskoin-core's pinned commit excludes 3.2)
         secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
         # our libraries, newer than nixpkgs' (statsd-rupp 0.5.0.1,
         # rocksdb-haskell-jprupp 2.3.0, rocksdb-query 0.6.0, nqe 0.6.6)
-        statsd-rupp = hackage "statsd-rupp" "0.6.0"
-          "sha256-2h5rpryiLeTrwBxwUKBFjhim+mvRseJTlDmfzxI+vXM=";
-        rocksdb-haskell-jprupp = hackage "rocksdb-haskell-jprupp" "2.8.1"
-          "sha256-nJSUTBRnpUCUoESBUfMzT3HJrWQdaaMGawin3PdrzZI=";
-        rocksdb-query = hackage "rocksdb-query" "0.7.0"
-          "sha256-rpj6kg9BMrkBGeOdkTD75ziaW2QU+XVaoWrCF2xTn5M=";
-        nqe = hackage "nqe" "0.7.0"
-          "sha256-JiVBMRnRuRZhgzSuWm01O2dq+se01SpMZJf4mNMvl+k=";
-        # not on Hackage yet (the test suite only); its own tests run in
+        statsd-rupp = hackage "statsd-rupp" "0.7.0"
+          "sha256-0i3LI4e1lDrFIzYByjaJfLTPE/HY7aZ7EihUCurTaak=";
+        rocksdb-haskell-jprupp = hackage "rocksdb-haskell-jprupp" "2.9.0"
+          "sha256-iybj+Ewj4+1SJX7g6xkHIiLLetZhbQWBR7HZkBjY+E0=";
+        rocksdb-query = hackage "rocksdb-query" "0.8.0"
+          "sha256-WT0X+wqLJe7amU/6ktPxw9rwchGM72K6K+rZlu29XC0=";
+        nqe = hackage "nqe" "0.7.1"
+          "sha256-wc4KB+WJj1vr/IIFyH9M4gNcMupOFxXL6lYR2w2PMOY=";
+        # not in nixpkgs, from its release tag (the test suite only); its own tests run in
         # its own flake, and some need Podman, which the sandbox lacks
         testbed = hl.dontCheck (final.callCabal2nix "testbed" testbed { });
         # time-manager 0.4 and later, which package.yaml requires: nixpkgs

@@ -12,12 +12,12 @@ packages:
   original:
     hackage: hashtables-1.4.2
 - completed:
-    hackage: statsd-rupp-0.6.0@sha256:50f07fdc10ad8da355f8e63b30a9af21de13b7818b58cd0a1722967bb73cb093,2011
+    hackage: statsd-rupp-0.7.0@sha256:56c9ad69c2baadbf4ed9024681e52bcd448809fbfa0bcfcee6bf21c288ba8dd3,2001
     pantry-tree:
-      sha256: 1427ac8f65924738d0dabe324f01fb0bc0db7d09722d517ca5de089206ebdddb
-      size: 461
+      sha256: 54f82a6f2a1f977b9d4541cb800d731a7bbaa1e53a7a94179cb7001582b8600a
+      size: 415
   original:
-    hackage: statsd-rupp-0.6.0
+    hackage: statsd-rupp-0.7.0
 - completed:
     commit: 86f03dbf5494f6be22ba083a9ee38788076dace3
     git: https://github.com/jprupp/secp256k1-haskell.git
@@ -30,37 +30,47 @@ packages:
     commit: 86f03dbf5494f6be22ba083a9ee38788076dace3
     git: https://github.com/jprupp/secp256k1-haskell.git
 - completed:
-    hackage: rocksdb-haskell-jprupp-2.8.1@sha256:c3ad129b25ff04885afa321d6601b968e3b8f5b98addc6158301ce1b3cf5a414,2475
+    hackage: rocksdb-haskell-jprupp-2.9.0@sha256:faf3ac832066bee75835278538545faa7223f1b5bf143f8ad91047482364d579,2515
     pantry-tree:
-      sha256: 6bf898c484843663d2edbdfc9df45db49dfbb2f1240d3152f3f4001fa9c525dc
-      size: 1021
+      sha256: 4ed9e9f5c91c5eb02427c0da5fced139ca9cf520065edd5b6205d665eba8eaf7
+      size: 975
   original:
-    hackage: rocksdb-haskell-jprupp-2.8.1
+    hackage: rocksdb-haskell-jprupp-2.9.0
 - completed:
-    hackage: rocksdb-query-0.7.0@sha256:e5240d85206d4a466ef98db6d205f4e3e5aba530dd09d4f2e5b371a92fdce2b2,1496
+    hackage: rocksdb-query-0.8.0@sha256:ba2dbc5bbe78c3a792dc5454d52526f650181ed4fe5330189bec81ca0bc8ab67,1529
     pantry-tree:
-      sha256: 58a0745fc2bf76af519975ea969518d6ddc209b1449d9cd61447a55ce35ab8e9
-      size: 385
+      sha256: d6f0f9731b0db23cc3a62fe3acb3d170182f7fd4c09d40079b36ee3e6759a81a
+      size: 338
   original:
-    hackage: rocksdb-query-0.7.0
+    hackage: rocksdb-query-0.8.0
 - completed:
-    hackage: nqe-0.7.0@sha256:23e04e49a8ff2026047c045cda4b4cc4e80f59ff5fac11a17c6e85b8f604ecc7,1514
+    hackage: nqe-0.7.1@sha256:37fd6d3cdc2df5675f31eef8c9ef95bb8cdc966a942dfc3a5ed286ba42b30d8c,1444
     pantry-tree:
-      sha256: 6654ac81c10241078ec4a63b6eeb727320f90e0c1c91409838790ff392c76d9b
-      size: 672
+      sha256: 74f576e7fb9b28426fc223a5c4e81b8cd1676f3160fdc35c480007f5b68045bd
+      size: 626
   original:
-    hackage: nqe-0.7.0
+    hackage: nqe-0.7.1
 - completed:
-    commit: 972bdf57ac959c61ed60fdf07fcb6f3e12a8846f
-    git: https://github.com/jprupp/testbed.git
-    name: testbed
+    hackage: testbed-0.3.0@sha256:59c1b8a7736352414bf25c4f94247062344ff4522ba28630634ed1e8f5cacb07,3291
     pantry-tree:
-      sha256: 9e45898af41e7f06e076282c34177076f88e8b5da045d246c5660f4ffae32ea5
-      size: 1859
-    version: 0.2.0
+      sha256: 3fae96a1e73bd4bb66e24c868283dacdd170ced7644b07c06acc7006f93e90b7
+      size: 1384
   original:
-    commit: 972bdf57ac959c61ed60fdf07fcb6f3e12a8846f
-    git: https://github.com/jprupp/testbed.git
+    hackage: testbed-0.3.0
+- completed:
+    hackage: warpy-0.1.0@sha256:0e234a496e132aa82bda385287ec06a5886a62f238748236fd4f2f84a43830e3,4181
+    pantry-tree:
+      sha256: d922700904b166f3d8edb362a577fae90fa9c231b7a09b8579adea0d7017189f
+      size: 2658
+  original:
+    hackage: warpy-0.1.0
+- completed:
+    hackage: warpy-server-0.1.0@sha256:127f70ac11870f25b2db9f9849df6b7063a051482f801506ad51329794d7bb19,4658
+    pantry-tree:
+      sha256: 4a16f3330a1c4deaeeab71eb75f3f02cb80536b1154a34844fd8b654adfb310c
+      size: 1880
+  original:
+    hackage: warpy-server-0.1.0
 - completed:
     commit: f7234f8263c0cc54fc38bf0e06587be2f5ae9c12
     git: https://github.com/jprupp/haskoin-core.git
@@ -72,28 +82,6 @@ packages:
   original:
     commit: f7234f8263c0cc54fc38bf0e06587be2f5ae9c12
     git: https://github.com/jprupp/haskoin-core.git
-- completed:
-    commit: ecf9999aa5687b0750b343c04104128814e901d2
-    git: https://github.com/jprupp/warpy.git
-    name: warpy
-    pantry-tree:
-      sha256: 01a3d0d46eba05e08a7395f4bc50371d3617ad2192fa29ee232017aa689faa3b
-      size: 3152
-    version: 0.1.0
-  original:
-    commit: ecf9999aa5687b0750b343c04104128814e901d2
-    git: https://github.com/jprupp/warpy.git
-- completed:
-    commit: ee69c8fe046daecc19893d2b0f2980248484face
-    git: https://github.com/jprupp/warpy-server.git
-    name: warpy-server
-    pantry-tree:
-      sha256: 6709e74d011b9384debbf939707bfaa7a0c8a7cf4409416a44d587cc7237bac6
-      size: 2308
-    version: 0.1.0
-  original:
-    commit: ee69c8fe046daecc19893d2b0f2980248484face
-    git: https://github.com/jprupp/warpy-server.git
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550
     pantry-tree:

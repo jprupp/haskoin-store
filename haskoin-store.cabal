@@ -258,12 +258,12 @@ library
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.0 && <0.8
+    , nqe >=0.7.1 && <0.8
     , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.8.1 && <2.9
-    , rocksdb-query >=0.7.0 && <0.8
+    , rocksdb-haskell-jprupp >=2.9.0 && <2.10
+    , rocksdb-query >=0.8.0 && <0.9
     , secp256k1-haskell >=3.1.2 && <3.2
-    , statsd-rupp >=0.6.0 && <0.7
+    , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
@@ -335,16 +335,16 @@ library integration
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.0 && <0.8
+    , nqe >=0.7.1 && <0.8
     , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.8.1 && <2.9
-    , rocksdb-query >=0.7.0 && <0.8
+    , rocksdb-haskell-jprupp >=2.9.0 && <2.10
+    , rocksdb-query >=0.8.0 && <0.9
     , secp256k1-haskell >=3.1.2 && <3.2
-    , statsd-rupp >=0.6.0 && <0.7
+    , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
     , temporary ==1.3.*
-    , testbed >=0.2.0 && <0.3
+    , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
@@ -401,12 +401,12 @@ executable haskoin-node-files
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.0 && <0.8
+    , nqe >=0.7.1 && <0.8
     , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.8.1 && <2.9
-    , rocksdb-query >=0.7.0 && <0.8
+    , rocksdb-haskell-jprupp >=2.9.0 && <2.10
+    , rocksdb-query >=0.8.0 && <0.9
     , secp256k1-haskell >=3.1.2 && <3.2
-    , statsd-rupp >=0.6.0 && <0.7
+    , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
@@ -463,13 +463,13 @@ executable haskoin-store
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.0 && <0.8
+    , nqe >=0.7.1 && <0.8
     , optparse-applicative >=0.19.0.0 && <0.20
     , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.8.1 && <2.9
-    , rocksdb-query >=0.7.0 && <0.8
+    , rocksdb-haskell-jprupp >=2.9.0 && <2.10
+    , rocksdb-query >=0.8.0 && <0.9
     , secp256k1-haskell >=3.1.2 && <3.2
-    , statsd-rupp >=0.6.0 && <0.7
+    , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
@@ -649,16 +649,16 @@ test-suite spec
     , integration
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.0 && <0.8
+    , nqe >=0.7.1 && <0.8
     , process >=1.6.26.1 && <1.7
     , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.8.1 && <2.9
-    , rocksdb-query >=0.7.0 && <0.8
+    , rocksdb-haskell-jprupp >=2.9.0 && <2.10
+    , rocksdb-query >=0.8.0 && <0.9
     , secp256k1-haskell >=3.1.2 && <3.2
-    , statsd-rupp >=0.6.0 && <0.7
+    , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
-    , testbed >=0.2.0 && <0.3
+    , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
@@ -732,16 +732,16 @@ benchmark haskoin-store-bench
     , integration
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.0 && <0.8
+    , nqe >=0.7.1 && <0.8
     , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.8.1 && <2.9
-    , rocksdb-query >=0.7.0 && <0.8
+    , rocksdb-haskell-jprupp >=2.9.0 && <2.10
+    , rocksdb-query >=0.8.0 && <0.9
     , secp256k1-haskell >=3.1.2 && <3.2
-    , statsd-rupp >=0.6.0 && <0.7
+    , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
-    , testbed >=0.2.0 && <0.3
+    , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
