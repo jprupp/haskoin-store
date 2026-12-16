@@ -436,13 +436,13 @@ dropHistoryFrom w n keys during =
   withAsync (readMany db (addrTxCF db) (uncurry AddrTxKey) front keys) $ \reading -> do
     x <- during
     found <- wait reading
-    forM_ found $ \(k, stored) ->
+    forM_ found $ \(k@(_, sp), stored) ->
       T.lookup w.memory.historyTable k >>= \inBatch -> case (inBatch, stored) of
         -- entries of the batch older than the number; the row of the
         -- database under pending entries is older than all of them
         (Just (Whole es), _) -> T.insert w.memory.historyTable k (Whole (older es))
         (Just (Pending es), _) | not (Map.null (older es)) -> T.insert w.memory.historyTable k (Pending (older es))
-        (Just (Cut bytes), _) -> either (throwIO . userError . rowError k) (cut k bytes) (newerBytes bits (snd k) n bytes)
+        (Just (Cut bytes), _) -> either (throwIO . userError . rowError k) (cut k bytes) (newerBytes bits sp n bytes)
         (_, Right Nothing) -> return ()
         (_, Right (Just (bytes, at))) -> cut k bytes at
         (_, Left e) -> throwIO (userError (rowError k e))
