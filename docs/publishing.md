@@ -1,8 +1,8 @@
 # Publishing a transaction
 
 What `POST /transactions` does to get a transaction to the network, and
-why. The code is `Haskoin.Store.Web.Publish`, with `publishTx` and
-`sendNode` of `Haskoin.Store.Web.ToNode`. This page describes the code; it is not
+why. The code is `Haskoin.Store.Web.Publish`, with `publishTx` of
+`Haskoin.Store.Web.Transactions` and `sendNode` of `Haskoin.Store.Web.ToNode`. This page describes the code; it is not
 part of the package.
 
 ## In short
