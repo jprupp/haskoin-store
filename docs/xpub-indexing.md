@@ -253,4 +253,6 @@ is the least recently used.
 `haskoin-store-bench xpub-load`, `xpub-depth`, `xpub-big` and `wallet-join` measure it (the header of
 `bench/Main.hs` says how). The metrics are `fleet.cache.hits`, `fleet.cache.misses` and `fleet.cache.advanced`
 ([monitoring.md](monitoring.md#statsd)): keys that the cache answered, keys that it did not, and, among those, the
-ones made from the tree of an earlier block.
+ones made from the tree of an earlier block. `wallet-join` shows, for each request, the pages of trees that it
+fetched from Redis (`pagesRead` of `Haskoin.Store.XPub.Tree`), the bodies that it read from the node's files and the
+batches in which it read them (`bodiesRead` and `bodyBatches` of `Haskoin.Store.Database.Bodies`).

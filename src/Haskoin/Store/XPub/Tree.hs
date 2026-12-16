@@ -123,6 +123,7 @@ module Haskoin.Store.XPub.Tree
     treePut,
     treeAddresses,
     poolMembers,
+    pagesRead,
 
     -- * In memory
     AddrLists,
@@ -143,6 +144,7 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.Hashable (Hashable)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List.NonEmpty (NonEmpty (..))
@@ -164,6 +166,7 @@ import Haskoin.Store.Common (scanXPubBals)
 import Haskoin.Store.Data (Balance (..), XPubBal (..), XPubSpec, nullBalance, zeroBalance)
 import Haskoin.Store.Database.Types (Entry (..))
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
+import System.IO.Unsafe (unsafePerformIO)
 
 -------------------------------------------------------------------------------
 -- Parts
@@ -1104,7 +1107,11 @@ treeWallet conn prefix block want touch ids loose = do
   reply <-
     R.runRedis conn (evalScript treeScript [] args) >>= redisError "wallet"
   case reply of
-    MultiBulk (Just ks) | length ks == length ids -> return (map key ks)
+    MultiBulk (Just ks) | length ks == length ids -> do
+      let found = map key ks
+          pages = sum [length k.pages | Right Found {keyRead = Just k} <- found]
+      atomicModifyIORef' pagesCounter (\n -> (n + fromIntegral pages, ()))
+      return found
     other -> fail ("Redis, wallet: an answer of another shape: " <> show other)
   where
     args =
@@ -1162,6 +1169,19 @@ treeWallet conn prefix block want touch ids loose = do
       (PageAt {chain, first, slots} :) <$> pagesOf w rest
     pagesOf _ [] = Right []
     pagesOf _ _ = Left "a list of pages that is not one"
+
+-- | How many pages of trees the reads of wallets ('treeWallet') have
+-- fetched from Redis in this process since it started: what a benchmark
+-- reads before and after a request to count the pages that the request
+-- read. The reads of an advance, and the groups of ranges, are not pages
+-- of a wallet and are not counted.
+pagesRead :: IO Word64
+pagesRead = readIORef pagesCounter
+
+-- | The count of 'pagesRead'.
+pagesCounter :: IORef Word64
+pagesCounter = unsafePerformIO (newIORef 0)
+{-# NOINLINE pagesCounter #-}
 
 -- | The root and every node of the tree of a key at a block, by name, the
 -- root among them; 'Nothing' if the cache has none at the block.
