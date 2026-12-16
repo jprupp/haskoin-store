@@ -397,7 +397,8 @@ in
       description = ''
         Add the binary cache of haskoin-store (nix/nix-cache) to the
         machine's Nix, so that a rebuild downloads the store and the nodes
-        rather than compiles them. It takes effect from the next rebuild.
+        rather than compiles them; if the cache cannot be reached, Nix
+        compiles them (fallback). It takes effect from the next rebuild.
       '';
     };
   };
@@ -407,6 +408,8 @@ in
     nix.settings = {
       substituters = [ cache.url ];
       trusted-public-keys = [ cache.key ];
+      # a cache that cannot be reached means a build, not a failure
+      fallback = lib.mkDefault true;
     };
   })
   (lib.mkIf (enabled != { }) {

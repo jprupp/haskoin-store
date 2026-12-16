@@ -10,6 +10,8 @@
   nixConfig = {
     extra-substituters = [ "https://packages.haskoin.com/nix" ];
     extra-trusted-public-keys = [ "packages.haskoin.com-1:CAHD+6SfMfX9ecXXerqQDPUqBn/xLzjcTqecq9eI/eg=" ];
+    # a cache that cannot be reached means a build, not a failure
+    fallback = true;
   };
 
   inputs = {

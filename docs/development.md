@@ -100,6 +100,12 @@ wire format is made in haskoin-core, released, and then picked up here.
 bumped, its CHANGELOG entry written and the commit pushed. `--dry-run` builds
 and checks everything and uploads nothing.
 
+Before it, publish the Nix binary cache of the release commit
+(`scripts/publish-nix-cache`, then the upload): the hook
+`release.d/before-tag/50-nix-cache` runs `scripts/publish-nix-cache --check`
+and refuses the tag if a machine with an empty Nix store would compile
+anything ([nix.md](nix.md), "The binary cache").
+
 ## Contributing
 
 Pull requests are welcome.

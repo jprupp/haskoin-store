@@ -166,7 +166,8 @@ sudo rm -rf /var/lib/haskoin-store/btc
 ## The binary cache
 
 Without the project's binary cache, a build compiles what `cache.nixos.org` lacks: the store, its Haskell libraries
-and the nodes. What the cache holds and how Nix trusts it are in [nix.md](nix.md), "The binary cache". On NixOS one
+and the nodes. What the cache holds, for which commits, and how Nix trusts it are in [nix.md](nix.md), "The binary
+cache". On NixOS one
 line adds it:
 
 ```nix
@@ -174,7 +175,9 @@ services.haskoin-store.binaryCache.enable = true;
 ```
 
 It adds the address and the public key of `nix/nix-cache` to `nix.settings.substituters` and
-`nix.settings.trusted-public-keys`; `cache.nixos.org` stays. Off, the default, the module does not touch the
+`nix.settings.trusted-public-keys`, and sets `nix.settings.fallback` (a default the machine can override), so
+that a cache that cannot be reached means a longer build, not a failed one; `cache.nixos.org` stays.
+Off, the default, the module does not touch the
 machine's Nix settings. Nix reads its settings at the start of a build, so the cache serves the rebuilds after the
 one that adds it: turn it on in one rebuild, and enable the networks in the next. A `nixConfig` in a flake does not
 reach a system's rebuild ([nix.md](nix.md), "The binary cache for development"). The module exists for

@@ -204,6 +204,10 @@ names (README, "Using it from Haskell").
 - **`haskoin-node-files`**, which maps the chain in a node's `blocks` folder
   and compares it with the node.
 - **The development shell of the flake** (`nix develop`).
+- **The Nix binary cache follows master and every release**: published for each release commit before its tag
+  (a hook refuses the tag otherwise) and after each pre-release image of master, with the development shell's
+  libraries; `scripts/publish-nix-cache --check` says whether a commit installs without compiling, and the Nix
+  install test fails when Nix compiled ([docs/nix.md](docs/nix.md), "The binary cache").
 - **Documentation of the design** in [docs/](docs/README.md), starting with
   [docs/architecture.md](docs/architecture.md).
 
