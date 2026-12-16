@@ -8,7 +8,7 @@ It proves that the repository still builds and passes with `stack.yaml`, as
 a developer who uses Stack on those systems has it: a build that compiles
 is not enough, since the suite runs the store against real nodes and a real
 Valkey, in rootless Podman. A release passes it on all three before it goes
-ahead (release.d/before-tag/40-release-tests, docs/testing.md).
+ahead (scripts/release-tests all).
 
 In order:
 
