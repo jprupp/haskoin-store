@@ -76,7 +76,7 @@ Three words used below:
    variable is ignored: look for them. A variable whose value does not parse
    now stops the store, naming it.
 9. **Tell whoever reads `/health`**: its format is new (below).
-10. **The Dockerfile is gone.** Install with a Podman pod from the Quadlet files, the NixOS module, or Stack or
+10. **The Dockerfile is gone.** Install with a Podman pod from the Quadlet files, Nix, the NixOS module, or Stack or
     Cabal ([docs/installing.md](docs/installing.md)). Use this release's `hsq`.
 
 ### Options
@@ -180,8 +180,8 @@ names (README, "Using it from Haskell").
 
 - **Ways to install** ([docs/installing.md](docs/installing.md)): a Podman pod of the node, Valkey and the store
   from Quadlet files, one per network in the release's `haskoin-store-quadlet-NET.tar.gz`, on one published image,
-  `ghcr.io/jprupp/haskoin-store:3`, kept up to date by `podman auto-update` with a rollback; the NixOS module; Stack
-  or Cabal. A pod can follow a Valkey or a node of your own ([docs/fleet.md](docs/fleet.md)).
+  `ghcr.io/jprupp/haskoin-store:3`, kept up to date by `podman auto-update` with a rollback; Nix on any Linux; the
+  NixOS module; Stack or Cabal. A pod can follow a Valkey or a node of your own ([docs/fleet.md](docs/fleet.md)).
 - **The pod in one line**: `curl -fsSL .../scripts/install-pod | bash` asks the mode, the networks, an RPC user
   for the node and an outside Valkey or Redis (or takes flags), checks the machine, installs the Quadlet files of
   the image's commit and starts the pods; run again, it updates them; `--remove` takes them away, keeping the
@@ -250,9 +250,9 @@ names (README, "Using it from Haskell").
 
 ### Removed
 
-- **Distribution packages, the APT/DNF repository, the install script, immutable-system examples, the pod helper,
-  the Nix services for non-NixOS Linux, static builds and the fleet examples.** The supported ways are a Podman pod
-  from Quadlet files, the NixOS module, and Stack or Cabal.
+- **Distribution packages, the APT/DNF repository, the old install script, immutable-system examples, the pod helper,
+  the old Nix services for non-NixOS Linux, static builds and the fleet examples.** The supported ways are a Podman
+  pod from Quadlet files, Nix on any Linux, the NixOS module, and Stack or Cabal.
 - **The peer-to-peer mode**: peers, discovery and the store's own mempool.
 - **A Unix socket for the node's RPC** (`--node-rpc-socket`): the RPC is TCP
   only; Unix sockets stay for Redis, ZeroMQ and the store's own listener.

@@ -352,7 +352,7 @@ The rules behind it, decisions of the project:
 
 - **The store starts no program.** It depends on a node and a Redis, and follows those that it is told of or finds
   running; it never runs one of its own. Both refusals name the README's section "Running in a Podman pod". The
-  repository has the images of the nodes and of Valkey ([containers.md](containers.md)).
+  repository has the one image of the pods, with both nodes and Valkey ([pod.md](pod.md)).
 - **A Redis that is there is used.** A Redis that answers on the default port is used; anything else there is an
   error, never a guess.
 - **The network is the node's.** A store given no `--net` runs the network of the node that it follows.
