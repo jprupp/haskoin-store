@@ -96,13 +96,13 @@
         # our libraries, newer than nixpkgs' (statsd-rupp 0.5.0.1,
         # rocksdb-haskell-jprupp 2.3.0, rocksdb-query 0.6.0, nqe 0.6.6)
         statsd-rupp = hackage "statsd-rupp" "0.7.0"
-          "sha256-0i3LI4e1lDrFIzYByjaJfLTPE/HY7aZ7EihUCurTaak=";
+          "sha256-B9jfqGLnncppuuSBcEo3YIMwlOyhEtVZywrWdBy3yTU=";
         rocksdb-haskell-jprupp = hackage "rocksdb-haskell-jprupp" "2.9.0"
-          "sha256-iybj+Ewj4+1SJX7g6xkHIiLLetZhbQWBR7HZkBjY+E0=";
+          "sha256-GvkkiKKxVbaH0LeB4HZoXNQhhynuR51cZBo8P2R3uS4=";
         rocksdb-query = hackage "rocksdb-query" "0.8.0"
-          "sha256-WT0X+wqLJe7amU/6ktPxw9rwchGM72K6K+rZlu29XC0=";
+          "sha256-cagqsc39fKJtwgde9J+nIJsyGeKRuuEFFg84C/KdNQ4=";
         nqe = hackage "nqe" "0.7.1"
-          "sha256-wc4KB+WJj1vr/IIFyH9M4gNcMupOFxXL6lYR2w2PMOY=";
+          "sha256-2Y3lxxIBD79qxgsXWwpbjjtPj3OsYwc57gPmRApF6GI=";
         # not in nixpkgs, from its release tag (the test suite only); its own tests run in
         # its own flake, and some need Podman, which the sandbox lacks
         testbed = hl.dontCheck (final.callCabal2nix "testbed" testbed { });
