@@ -6,5 +6,5 @@ printf '%s\n' "curl $*" >> "$STUB_LOG"
 rev=${STUB_REVISION:-0123456789abcdef0123456789abcdef01234567}
 path=${4#"https://raw.githubusercontent.com/jprupp/haskoin-store/$rev/quadlet/"}
 [ "$path" != "$4" ] && [ -e "$STUB_QUADLET/$path" ] || { echo "curl: (22) 404: $4" >&2; exit 22; }
-cp "$STUB_QUADLET/$path" "$3"
+cat "$STUB_QUADLET/$path" > "$3"
 [ -z "${STUB_CHANGED-}" ] || echo "# changed" >> "$3"

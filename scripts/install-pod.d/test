@@ -3,13 +3,16 @@
 # systemctl, loginctl, sudo, curl, df and uname are the stand-ins of stubs/, which record their calls and
 # change only files of a temporary folder. The flake's check install-pod-stubs runs it; so can anyone:
 #
-#   scripts/install-pod.d/test scripts/install-pod quadlet nix/networks
+#   scripts/install-pod.d/test scripts/install-pod quadlet nix/networks [KEEP]
+#
+# With KEEP, the Quadlet folders that cases 1 to 4 wrote are copied there, as KEEP/CASE/user or
+# KEEP/CASE/root, for the check install-pod-quadlet to run Podman's generator on them.
 #
 # It needs bash, coreutils, findutils, diffutils, gawk, sed, grep, openssl and util-linux (setsid, script).
 # shellcheck disable=SC2016 # eval's arguments expand when they run
 set -euo pipefail
 
-script=$(realpath "$1") quadlet=$(realpath "$2") networks=$(realpath "$3")
+script=$(realpath "$1") quadlet=$(realpath "$2") networks=$(realpath "$3") keep=${4-}
 stubs=$(cd "$(dirname "$0")/stubs" && pwd)
 top=$(mktemp -d)
 trap 'rm -rf "$top"' EXIT
@@ -53,6 +56,12 @@ ok() { [ "$rc" = 0 ] || { cat "$T/out" >&2; false; }; }
 refused() { [ "$rc" != 0 ] && grep -q -- "$1" "$T/out"; }
 has() { [ -e "$1" ]; }
 hasnt() { [ ! -e "$1" ]; }
+# kept: copy the case's Quadlet folders to KEEP
+kept() {
+  [ -n "$keep" ] || return 0
+  if [ -d "$Q" ]; then mkdir -p "$keep/$case/user" && cp -r "$Q"/. "$keep/$case/user/"; fi
+  if [ -d "$QR" ]; then mkdir -p "$keep/$case/root" && cp -r "$QR"/. "$keep/$case/root/"; fi
+}
 installed() { (cd "$1" && find . -type f -not -path '*.d/*' | sort | tr '\n' ' '); }
 
 pwfile=$top/redis-password
@@ -76,6 +85,7 @@ check "no drop-in" [ -z "$(find "$Q" -path '*.d/*')" ]
 check "no secret" hasnt "$HOME/.podman-stub/secret-haskoin-btcreg-redis"
 
 # 2. system mode, two networks, not root
+kept
 fresh 2-system
 run --mode system --networks "btcreg,bchreg" --rpc-user alice
 check "status" ok
@@ -89,6 +99,7 @@ check "password in /etc/haskoin-store" has "$STUB_ROOT/etc/haskoin-store/bchreg-
 check "summary reads the file with sudo" grep -q 'sudo cat /etc/haskoin-store/btcreg-node-rpc.secret' "$T/out"
 
 # 3. an RPC user; 5. its password nowhere
+kept
 fresh 3-rpc
 run --mode user --networks btcreg --rpc-user bob
 check "status" ok
@@ -106,6 +117,7 @@ check "the port and file named" grep -q "127.0.0.1:18443, user bob, the password
 check "the drop-in at the top" hasnt "$Q/haskoin-btcreg/haskoin-btcreg-node.container.d"
 
 # 4. a fleet; 5. its password nowhere
+kept
 fresh 4-fleet
 run --mode user --networks btcreg "${fleet[@]}"
 check "status" ok
@@ -122,6 +134,7 @@ for h in 127.0.0.1 ::1 localhost; do
   check "$h: no stub called" [ ! -s "$STUB_LOG" ]
 done
 
+kept
 # 6. run again: nothing restarted; then a changed file: --replace and one restart
 fresh 6-again
 run --mode user --networks btcreg --rpc-user bob "${fleet[@]}"
