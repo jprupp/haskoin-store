@@ -124,6 +124,9 @@ let
         Volume=${name}-store.volume:/home/haskoin/.haskoin-store
         Volume=${name}-sockets.volume:/sockets
         Environment=REDIS_URL=unix:/sockets/valkey.sock
+        # an update that changes the database's layout builds it again from
+        # the node's files, instead of being rolled back (docs/pod.md)
+        Environment=REPLACE_OLD_DATABASE=true
         Exec=haskoin-store --net ${net}
         # ready once it has accepted its database, before any migration
         Notify=true

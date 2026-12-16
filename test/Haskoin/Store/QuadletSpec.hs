@@ -101,7 +101,7 @@ spec = beforeAll pods $ describe "The Quadlet files of the pods" $ do
       values "Container" "Exec" (file r fs "-valkey.container") `shouldBe` ["valkey-server /etc/haskoin/valkey.conf"]
       values "Container" "Exec" (file r fs "-store.container") `shouldBe` ["haskoin-store --net " <> r.name]
       values "Container" "Environment" (file r fs "-store.container")
-        `shouldBe` ["REDIS_URL=unix:/sockets/valkey.sock"]
+        `shouldBe` ["REDIS_URL=unix:/sockets/valkey.sock", "REPLACE_OLD_DATABASE=true"]
   it "start the store once it accepts its database, and never restart it once it refuses one" $ \ps ->
     forM_ ps $ \(r, fs) -> do
       let store = file r fs "-store.container"
