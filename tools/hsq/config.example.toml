@@ -1,5 +1,5 @@
 # hsq configuration for a server that runs haskoin-store for several networks
-# under systemd, each with a socket unit (see "Unix sockets" in the README).
+# under systemd, each with a socket unit (see docs/hsq.md).
 # Install it as /etc/hsq/config.toml for everyone; each user can override any
 # of it in ~/.config/hsq/config.toml. The sockets need membership of the group
 # that owns them; others can use `hsq -u URL`, or the url.
