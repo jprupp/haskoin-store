@@ -23,6 +23,7 @@
 --   for the table of transactions.
 -- * t'UndoOffset': where the coins that each transaction spends start in
 --   the undo data of its block, so that they are a read of their own.
+-- * t'TxFee': the fee of each transaction, for the histories.
 -- * t'SpendRecord': which output each input spends, for the spenders.
 -- * t'AddressRecord': which outputs pay to each address, for the
 --   histories, the balances and the unspent outputs. The transactions
@@ -71,7 +72,7 @@
 -- ("Haskoin.Store.Settled.Kernel.Route"). A pass over billions of
 -- records that only turned their bytes is what this layout saves.
 --
--- A t'TxPlace' and a t'UndoOffset' are not sorted: they are read back by
+-- A t'TxPlace', a t'UndoOffset' and a t'TxFee' are not sorted: they are read back by
 -- the number of their transaction, with their numbers least significant
 -- byte first, as the node writes its own.
 --
@@ -86,6 +87,7 @@ module Haskoin.Store.Settled.Scan.BuildRecord
     idPrefixSize,
     TxRow (..),
     UndoOffset (..),
+    TxFee (..),
 
     -- * The records of an input or an output
     SpendRecord (..),
@@ -216,6 +218,18 @@ instance Storable UndoOffset where
   alignment _ = 1
   peek p = UndoOffset <$> peekNumber LeastFirst p 0 4
   poke p (UndoOffset offset) = pokeNumber LeastFirst p 0 4 offset
+
+-- | The fee of a transaction: what it spends less what it pays, 0 for the
+-- coinbase. @struct haskoin_store_scan_tx_fee@, 8 bytes, the least
+-- significant first.
+newtype TxFee = TxFee Word64
+  deriving (Eq, Show)
+
+instance Storable TxFee where
+  sizeOf _ = 8
+  alignment _ = 1
+  peek p = TxFee <$> peekNumber LeastFirst p 0 8
+  poke p (TxFee fee) = pokeNumber LeastFirst p 0 8 fee
 
 -- | An input that spends an output: which output, and who spends it.
 -- @struct haskoin_store_scan_spend@, 24 bytes: the height, the start of
@@ -493,6 +507,8 @@ data BlockRecords = BlockRecords
     txs :: !(VS.Vector TxRow),
     -- | one for each transaction, in the order of the block
     undoOffsets :: !(VS.Vector UndoOffset),
+    -- | one for each transaction, in the order of the block
+    txFees :: !(VS.Vector TxFee),
     -- | one for each input but the one of the coinbase
     spends :: !(VS.Vector SpendRecord),
     -- | one for each output that has an address

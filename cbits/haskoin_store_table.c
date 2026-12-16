@@ -2,9 +2,13 @@
 
 #include "haskoin_store_table.h"
 
+#include <fcntl.h>
 #include <rocksdb/c.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* A file that is opened at its first row, so that nothing is created for
  * a bucket or a range with no row. */
@@ -133,6 +137,11 @@ static uint32_t get_le32(const uint8_t *at)
     return (uint32_t)at[3] << 24 | (uint32_t)at[2] << 16 | (uint32_t)at[1] << 8 | at[0];
 }
 
+static uint64_t get_le64(const uint8_t *at)
+{
+    return (uint64_t)get_le32(at + 4) << 32 | get_le32(at);
+}
+
 /* ---- Rows one by one ---- */
 
 struct haskoin_store_table_writer {
@@ -258,10 +267,11 @@ static int compare_places(const void *a, const void *b)
     return memcmp(a, b, 8);
 }
 
-/* What one transaction does at one address: its number, and the amounts
- * that it pays to the address and spends from it. */
+/* What one transaction does at one address: its number, the amounts
+ * that it pays to the address and spends from it, and its fee when it
+ * spends. */
 struct entry {
-    uint64_t number, paid, spent;
+    uint64_t number, paid, spent, fee;
 };
 
 /* The entries of one address, in the order of its records, and the room
@@ -273,7 +283,7 @@ struct entries {
     size_t value_room;
 };
 
-static int add_entry(struct entries *e, uint64_t number, uint64_t paid, uint64_t spent)
+static int add_entry(struct entries *e, uint64_t number, uint64_t paid, uint64_t spent, uint64_t fee)
 {
     if (e->count == e->room) {
         size_t room = e->room ? 2 * e->room : 1024;
@@ -286,6 +296,7 @@ static int add_entry(struct entries *e, uint64_t number, uint64_t paid, uint64_t
     e->at[e->count].number = number;
     e->at[e->count].paid = paid;
     e->at[e->count].spent = spent;
+    e->at[e->count].fee = fee;
     e->count++;
     return 0;
 }
@@ -321,8 +332,36 @@ static size_t put_amount(uint8_t *at, uint64_t amount)
     return length;
 }
 
-/* Bytes of an entry at most: the low bits, the lengths, two amounts. */
-#define ENTRY_BYTES 19
+/* Bytes of an entry at most: the low bits, the lengths, two amounts, the
+ * length of the fee and the fee. */
+#define ENTRY_BYTES 28
+
+/* Maps the file of the fees of the transactions, 8 bytes for each of them,
+ * least significant byte first, read only: "size" bytes, which it must
+ * have. Gives 0 and the bytes in "fees" (NULL for no byte), or 1 and
+ * "error". */
+static int map_fees(const char *path, size_t size, const uint8_t **fees, char **error)
+{
+    struct stat info;
+    void *memory;
+    int fd;
+    *fees = NULL;
+    if (size == 0)
+        return 0;
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return fail(error, "the file of the fees cannot be opened");
+    if (fstat(fd, &info) != 0 || (uint64_t)info.st_size != size) {
+        close(fd);
+        return fail(error, "the file of the fees is not 8 bytes for each transaction");
+    }
+    memory = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (memory == MAP_FAILED)
+        return fail(error, "the file of the fees cannot be mapped");
+    *fees = memory;
+    return 0;
+}
 
 /* The rows of one address: its entries, one for each number with the
  * amounts of that number added up, a row for each span, the newest span
@@ -339,6 +378,8 @@ static int put_address(struct sink *txs, struct sink *bals, const uint8_t *addre
         if (n > 0 && e->at[n - 1].number == e->at[k].number) {
             e->at[n - 1].paid += e->at[k].paid;
             e->at[n - 1].spent += e->at[k].spent;
+            if (e->at[k].fee > e->at[n - 1].fee)
+                e->at[n - 1].fee = e->at[k].fee;
         } else {
             e->at[n++] = e->at[k];
         }
@@ -375,6 +416,12 @@ static int put_address(struct sink *txs, struct sink *bals, const uint8_t *addre
             spent = put_amount(at + 3 + paid, e->at[k].spent);
             at[2] = (uint8_t)(paid << 4 | spent);
             length += 3 + paid + spent;
+            /* the fee, with a spend only */
+            if (spent > 0) {
+                size_t fee = put_amount(e->value + length + 1, e->at[k].fee);
+                e->value[length] = (uint8_t)fee;
+                length += 1 + fee;
+            }
         }
         turned = ~(uint32_t)span & 0xffffff;
         key[1 + size] = (uint8_t)(turned >> 16);
@@ -391,7 +438,7 @@ static int put_address(struct sink *txs, struct sink *bals, const uint8_t *addre
 int haskoin_store_table_addresses(
     const char *addr_tx_path, const struct haskoin_store_table_options *addr_tx_options,
     const char *balance_path, const struct haskoin_store_table_options *balance_options,
-    const uint8_t *records, size_t count,
+    const uint8_t *records, size_t count, const char *fees_path,
     const uint64_t *chain_first_txs, size_t chain_heights, uint32_t span_bits,
     size_t *rows, size_t *balances, char **error)
 {
@@ -403,11 +450,15 @@ int haskoin_store_table_addresses(
     size_t size = 0;
     int failed = 0, stopped = 0, status;
     char *closing = NULL;
+    const uint8_t *fees = NULL;
+    size_t fees_size = 8 * (size_t)chain_first_txs[chain_heights];
     *rows = 0;
     *balances = 0;
     /* the low bits of a number take two bytes */
     if (span_bits > 16)
         return fail(error, "a span of more than 16 bits");
+    if (map_fees(fees_path, fees_size, &fees, error))
+        return 1;
     sink_init(&txs, addr_tx_path, addr_tx_options);
     sink_init(&bals, balance_path, balance_options);
     for (size_t i = 0; i < count && !failed && !stopped; i++) {
@@ -434,7 +485,7 @@ int haskoin_store_table_addresses(
             failed = fail(error, "a funding has a place outside the chain");
             break;
         }
-        if (add_entry(&entries, number, amount, 0)) {
+        if (add_entry(&entries, number, amount, 0, 0)) {
             failed = fail(error, "no memory for the transactions of an address");
             break;
         }
@@ -445,7 +496,7 @@ int haskoin_store_table_addresses(
         } else if (number_of(spender, chain_first_txs, chain_heights, &number)) {
             failed = fail(error, "a spender has a place outside the chain");
             break;
-        } else if (add_entry(&entries, number, 0, amount)) {
+        } else if (add_entry(&entries, number, 0, amount, get_le64(fees + 8 * number))) {
             failed = fail(error, "no memory for the transactions of an address");
             break;
         }
@@ -454,6 +505,8 @@ int haskoin_store_table_addresses(
         failed = put_address(&txs, &bals, address, size, &entries, &b, span_bits, error) == 2;
     free(entries.at);
     free(entries.value);
+    if (fees_size > 0)
+        munmap((void *)fees, fees_size);
     *rows = txs.rows;
     *balances = bals.rows;
     /* both files are closed, whatever failed */

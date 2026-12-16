@@ -146,7 +146,11 @@ int haskoin_store_table_txs(
  * "span_bits" bits of its number (2 bytes), one byte with the length of
  * the amount paid in its high four bits and of the amount spent in its low
  * four, then the two amounts, most significant byte first, without leading
- * zeros (Haskoin.Store.Database.Types.encodeEntries). The amount paid sums
+ * zeros, then, when the amount spent is not 0, the fee of the transaction:
+ * one byte of its length, and the fee in the same way
+ * (Haskoin.Store.Database.Types.encodeEntries). "fees_path" is the file of
+ * the fees of the scan: 8 bytes for each transaction of the chain, by
+ * number, least significant byte first. The amount paid sums
  * the fundings of the transaction to the address, the amount spent the
  * fundings that it spends; "txs" counts the entries. "received" sums the
  * amounts of the fundings; "confirmed" and "utxo" those that nothing
@@ -158,7 +162,7 @@ int haskoin_store_table_txs(
 int haskoin_store_table_addresses(
     const char *addr_tx_path, const struct haskoin_store_table_options *addr_tx_options,
     const char *balance_path, const struct haskoin_store_table_options *balance_options,
-    const uint8_t *records, size_t count,
+    const uint8_t *records, size_t count, const char *fees_path,
     const uint64_t *chain_first_txs, size_t chain_heights, uint32_t span_bits,
     size_t *rows, size_t *balances, char **error);
 

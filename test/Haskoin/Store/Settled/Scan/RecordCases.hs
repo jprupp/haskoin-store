@@ -214,6 +214,7 @@ recordsAgainstTheNode scan = do
                 txs = VS.fromList [TxRow "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b" 0 0],
                 -- No undo record: the coinbase has 0
                 undoOffsets = VS.fromList [UndoOffset 0],
+                txFees = VS.fromList [TxFee 0],
                 spends = VS.empty,
                 addresses = VS.empty
               }
@@ -249,6 +250,8 @@ recordsAgainstTheNode scan = do
               -- one byte: the list of transaction 1 is at offset 1, and
               -- the coinbase gets the same offset
               undoOffsets = VS.fromList [UndoOffset 1, UndoOffset 1],
+              -- The coinbase has none, the second transaction 10,000
+              txFees = VS.fromList [TxFee 0, TxFee 10000],
               -- Output 0 of the coinbase of block 1, by input 0
               spends = VS.fromList [SpendRecord "a91df09c9aacb4d6" 1 0 122 0],
               -- Outputs 1, 2 and 3 of transaction 122 pay to a public

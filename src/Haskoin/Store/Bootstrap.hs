@@ -157,6 +157,7 @@ import Haskoin.Store.Settled.Build.ScanFiles
     ScanSettings (..),
     bucketFile,
     factsFile,
+    feesFile,
     fundingsFile,
     txsFile,
   )
@@ -319,6 +320,7 @@ buildWith b node = do
     addressTablesOf
       atOnce
       (options "addr-tx", options "balance")
+      (feesFile folders)
       firstTxs
       b.spanBits
       tables

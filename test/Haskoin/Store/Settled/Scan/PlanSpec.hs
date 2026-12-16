@@ -110,11 +110,11 @@ spec = do
 
   describe "recordsPeak"
     $ it
-      "holds for blk00004.dat its 3,426 bytes, the 533 of its undo file, 27,264,456 bytes of arrays and 1,024 for \
+      "holds for blk00004.dat its 3,426 bytes, the 533 of its undo file, 27,797,784 bytes of arrays and 1,024 for \
       \each of its 13 blocks"
     $ do
       files <- filesOf blocksFolder
-      -- The arrays: 60 × 66,666 + 24 × 97,560 + 68 × 307,692 =
-      -- 3,999,960 + 2,341,440 + 20,923,056 = 27,264,456. In all: 3,426 +
-      -- 533 + 27,264,456 + 13,312
-      recordsPeak (files !! 4) `shouldBe` 27281727
+      -- The arrays: 68 × 66,666 + 24 × 97,560 + 68 × 307,692 =
+      -- 3,999,960 + 2,341,440 + 20,923,056 = 27,797,784. In all: 3,426 +
+      -- 533 + 27,797,784 + 13,312
+      recordsPeak (files !! 4) `shouldBe` 27815055

@@ -16,6 +16,7 @@
 --
 -- > INDEX/txs.dat                 the place of each transaction
 -- > BUILD/scan/txids.dat          the start of the id of each transaction
+-- > BUILD/scan/fees.dat           the fee of each transaction
 -- > BUILD/scan/totals.dat         the totals of each block
 -- > BUILD/scan/spends/00000.dat   the spend records of a range of heights
 -- > BUILD/scan/txs/00000.dat      the rows of the transactions of a bucket
@@ -23,10 +24,11 @@
 -- > BUILD/scan/facts/00000.dat    what the blocks of a block file need for their rows
 -- > BUILD/scan/settled.dat        the undo records of the blocks of doubts
 --
--- * @txs.dat@ and @txids.dat@ are flat: the record of a transaction is
---   at 8 times its number. A record of @txs.dat@ is a
---   t'Haskoin.Store.Settled.Scan.BuildRecord.TxPlace', and one of @txids.dat@
---   the first 8 bytes of an id.
+-- * @txs.dat@, @txids.dat@ and @fees.dat@ are flat: the record of a
+--   transaction is at 8 times its number. A record of @txs.dat@ is a
+--   t'Haskoin.Store.Settled.Scan.BuildRecord.TxPlace', one of @txids.dat@
+--   the first 8 bytes of an id, and one of @fees.dat@ a
+--   t'Haskoin.Store.Settled.Scan.BuildRecord.TxFee'.
 -- * @totals.dat@ is flat too: the record of a block is at 52 times its
 --   height, a t'Haskoin.Store.Settled.Scan.BuildRecord.BlockResult'.
 -- * A bucket file holds whole records of its kind, in no order: 24 bytes
@@ -64,6 +66,7 @@ module Haskoin.Store.Settled.Build.ScanFiles
     scanFolder,
     txsFile,
     txIdsFile,
+    feesFile,
     totalsFile,
     fundingsFile,
     factsFile,
@@ -139,6 +142,10 @@ txsFile folders = folders.index </> "txs.dat"
 -- | The starts of the ids, by transaction number.
 txIdsFile :: ScanFolders -> FilePath
 txIdsFile folders = scanFolder folders </> "txids.dat"
+
+-- | The fees of the transactions, by transaction number.
+feesFile :: ScanFolders -> FilePath
+feesFile folders = scanFolder folders </> "fees.dat"
 
 -- | The totals of the blocks, by height.
 totalsFile :: ScanFolders -> FilePath
@@ -260,8 +267,8 @@ data Marker = Marker
     -- | The hash of that block: the chain that the files describe. A
     -- later step works on the chain that ends there, and on no other.
     tipHash :: !BlockHash,
-    -- | the transactions of the chain: the records of @txs.dat@ and of
-    -- @txids.dat@
+    -- | the transactions of the chain: the records of @txs.dat@, of
+    -- @txids.dat@ and of @fees.dat@
     transactions :: !Int,
     -- | the inputs of the chain, those of the coinbases too
     inputs :: !Int,

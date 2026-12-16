@@ -98,6 +98,8 @@ txTables atOnce options dir buckets =
 addressTablesOf ::
   Int ->
   (TableOptions, TableOptions) ->
+  -- | the file of the fees of the transactions, by number
+  FilePath ->
   -- | the number of the first transaction of each height, then the count
   -- of the chain
   VS.Vector Word64 ->
@@ -106,13 +108,13 @@ addressTablesOf ::
   FilePath ->
   [FilePath] ->
   IO ([FilePath], [FilePath])
-addressTablesOf atOnce (txOptions, balanceOptions) chainFirsts bits dir buckets = do
+addressTablesOf atOnce (txOptions, balanceOptions) feesPath chainFirsts bits dir buckets = do
   written <- pooled atOnce (zip [0 :: Int ..] buckets) $ \(n, bucket) -> do
     let txPath = dir </> printf "addr-tx-%05d.sst" n
         balancePath = dir </> printf "balance-%05d.sst" n
     (rows, balances) <-
       withSortedBucket (Layout addressRecordSize 0 52) bucket $ \records count ->
-        addressTables (txPath, txOptions) (balancePath, balanceOptions) chainFirsts bits records count
+        addressTables (txPath, txOptions) (balancePath, balanceOptions) feesPath chainFirsts bits records count
     pure ([txPath | rows > 0], [balancePath | balances > 0])
   pure (concatMap fst written, concatMap snd written)
 

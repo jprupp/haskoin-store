@@ -144,13 +144,22 @@ txTable options path records count =
 -- address for each span of the bits given
 -- ('Haskoin.Store.Database.Types.AddrTxKey'), with its entries, whose
 -- numbers come from the number of the first transaction of each height,
--- then the count of the chain. Gives the count of the rows of each.
--- Throws a t'TableError'.
+-- then the count of the chain, and whose spends keep the fee of their
+-- transaction, which the file of the fees of the scan gives (8 bytes for
+-- each transaction of the chain, by number). Gives the count of the rows
+-- of each. Throws a t'TableError'.
 addressTables ::
-  (FilePath, TableOptions) -> (FilePath, TableOptions) -> VS.Vector Word64 -> Int -> Ptr Word8 -> Int -> IO (Int, Int)
-addressTables (txPath, txOptions) (balancePath, balanceOptions) chainFirsts bits records count = do
+  (FilePath, TableOptions) ->
+  (FilePath, TableOptions) ->
+  FilePath ->
+  VS.Vector Word64 ->
+  Int ->
+  Ptr Word8 ->
+  Int ->
+  IO (Int, Int)
+addressTables (txPath, txOptions) (balancePath, balanceOptions) feesPath chainFirsts bits records count = do
   when (VS.null chainFirsts) $ throwIO (TableError txPath "no count of the transactions of the chain")
-  withCString txPath $ \ctx -> withCString balancePath $ \cbal ->
+  withCString txPath $ \ctx -> withCString balancePath $ \cbal -> withCString feesPath $ \cfees ->
     with txOptions $ \otx -> with balanceOptions $ \obal -> VS.unsafeWith chainFirsts $ \firsts ->
       alloca $ \rows -> alloca $ \balances -> do
         checked txPath $
@@ -161,6 +170,7 @@ addressTables (txPath, txOptions) (balancePath, balanceOptions) chainFirsts bits
             obal
             records
             (fromIntegral count)
+            cfees
             firsts
             (fromIntegral (VS.length chainFirsts - 1))
             (fromIntegral bits)
@@ -313,6 +323,7 @@ foreign import ccall safe "haskoin_store_table.h haskoin_store_table_addresses"
     Ptr TableOptions ->
     Ptr Word8 ->
     CSize ->
+    CString ->
     Ptr Word64 ->
     CSize ->
     Word32 ->

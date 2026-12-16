@@ -12,7 +12,7 @@ import Data.ByteString.Unsafe (unsafeUseAsCString)
 import Data.Function ((&))
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Serialize (encode, putWord32be, putWord32le, putWord64be, runPut)
+import Data.Serialize (encode, putWord32be, putWord32le, putWord64be, putWord64le, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Database.RocksDB (ColumnFamily, DB, ingestFilesCF, iterFirst, iterKey, iterNext, iterValue, withIterCF)
@@ -227,6 +227,11 @@ compact a = B.take 44 (body <> B.replicate 44 0)
 bits :: Int
 bits = 3
 
+-- | The fee of a transaction by its number: 0 for the first, and from 1
+-- byte to 8 bytes for the others.
+feeOf :: Word64 -> Word64
+feeOf number = number * number * 6700417 * (2 ^ (8 * (number `mod` 7)))
+
 expectedAddresses :: Chain -> [Maybe (Word32, Word32)] -> [Funding] -> [(ByteString, ByteString)]
 expectedAddresses chain part fundings =
   sort $
@@ -245,7 +250,7 @@ expectedAddresses chain part fundings =
     -- what each transaction pays to and spends from each address, in the
     -- order of their numbers
     entries =
-      Map.map (\m -> [entryOf number paid spent 0 | (number, (paid, spent)) <- Map.toList m])
+      Map.map (\m -> [entryOf number paid spent (feeOf number) | (number, (paid, spent)) <- Map.toList m])
         . Map.fromListWith (Map.unionWith add2)
         $ concat
           [ (a, Map.singleton (numberOf (fst (outputs !! n))) (v, 0))
@@ -311,10 +316,14 @@ addressRows chain part fundings =
           B.concat (sort [B.take addressRecordSize (B.drop (k * addressRecordSize) spread) | k <- [0 .. count - 1]])
         txPath = dir </> "addr-tx.sst"
         balancePath = dir </> "balance.sst"
+        feesPath = dir </> "fees.dat"
+    B.writeFile feesPath . runPut $
+      forM_ [0 .. last (txStarts chain) - 1] (putWord64le . feeOf)
     (rows, balances) <- unsafeUseAsCString sorted $ \p ->
       addressTables
         (txPath, options "addr-tx")
         (balancePath, options "balance")
+        feesPath
         (VS.fromList (txStarts chain))
         bits
         (castPtr p)

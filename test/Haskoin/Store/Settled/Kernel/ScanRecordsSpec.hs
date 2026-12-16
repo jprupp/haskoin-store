@@ -108,6 +108,7 @@ spec = do
                 -- The list of the second transaction follows the count of
                 -- lists, at offset 1
                 undoOffsets = VS.fromList [UndoOffset 1, UndoOffset 1],
+                txFees = VS.fromList [TxFee 0, TxFee 2000000000],
                 -- The block is given transaction number 10 for its first
                 spends = VS.fromList [SpendRecord "1122334455667788" 3 2 11 0],
                 -- The script hash bb...bb, in the class of script hashes
@@ -137,6 +138,9 @@ spec = do
       it "writes the offsets of the undo data as 4 bytes each, least significant byte first" $
         fmap (bytesOf . (.undoOffsets)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("01000000" <> "01000000"))
+      it "writes the fees as 8 bytes each, least significant byte first: 0 for the coinbase, then 20 coins" $
+        fmap (bytesOf . (.txFees)) (kernelRecords btc (spending spentOutput))
+          `shouldBe` Right (hex ("0000000000000000" <> "0094357700000000"))
       it
         "writes a spend record as 24 bytes: the height, the start of the id, the index of the output, the spender \
         \and the index of its input, each number most significant byte first"
@@ -440,10 +444,10 @@ spec = do
           $ \batch ->
             pure
               ( [VS.length batch.txPlaces, VS.length batch.txIds, VS.length batch.txs, VS.length batch.undoOffsets]
-                  <> [VS.length batch.spends, VS.length batch.addresses],
+                  <> [VS.length batch.txFees, VS.length batch.spends, VS.length batch.addresses],
                 let totals = [one | Right one <- batch.blocks]
                     txs = sum (map (.txCount) totals)
-                 in [txs, txs, txs, txs, sum (map (.spendCount) totals), sum (map (.addressCount) totals)]
+                 in [txs, txs, txs, txs, txs, sum (map (.spendCount) totals), sum (map (.addressCount) totals)]
               )
       map fst sizes `shouldBe` map snd sizes
 
@@ -456,9 +460,9 @@ spec = do
       (roomFor 59).txs `shouldBe` 0
 
   describe "capacityBytes" $
-    it "counts 60 bytes for a transaction, 24 for a spend record and 68 for an address record" $
-      -- 60 × 1 + 24 × 10 + 68 × 100 = 60 + 240 + 6,800
-      capacityBytes (Capacity 1 10 100) `shouldBe` 7100
+    it "counts 68 bytes for a transaction, 24 for a spend record and 68 for an address record" $
+      -- 68 × 1 + 24 × 10 + 68 × 100 = 68 + 240 + 6,800
+      capacityBytes (Capacity 1 10 100) `shouldBe` 7108
 
   describe "compactAddress" $ do
     compactsOfExamples (compactAddress . addressKinds)
