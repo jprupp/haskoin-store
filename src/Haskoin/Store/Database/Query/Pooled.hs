@@ -931,8 +931,9 @@ type JoinKey = Either Word64 (UnixTime, Down TxHash)
 -- member is read at once, from its newest row, if its balance has a
 -- transaction; a member's postings in the pool are in memory. The members
 -- of a key past its pages come when the merge reaches the bound of the
--- key. Nothing reads a body, nor turns a number into a place: an offset
--- passes over groups at the cost of the entries alone. When every member
+-- key; those of them with no head have their balances read then. Nothing
+-- reads a body, nor turns a number into a place: an offset passes over
+-- groups at the cost of the entries alone. When every member
 -- is of one address and nothing is left out, each group is one entry, and
 -- the offset passes over whole rows of its history by their counts
 -- ('Haskoin.Store.Database.Query.historySkipC').
@@ -943,8 +944,7 @@ type JoinKey = Either Word64 (UnixTime, Down TxHash)
 withJoin ::
   DatabaseReader -> JoinStart -> Int -> [Part] -> [More] -> (ConduitT () Group IO () -> IO a) -> IO a
 withJoin r start skip parts mores action = do
-  balances <- Q.getBalances r [p.address | p@Part {history = NoHead} <- parts]
-  let counts = HashMap.fromList [(b.address, b.txs) | b <- balances]
+  counts <- countsOf HashMap.empty parts
   Q.withLazyIters r (addrTxCF r.db) $ \open ->
     action $ case (nub (map (.address) parts), mores) of
       ([_], []) | skip > 0 -> alone open counts .| grouped
@@ -969,8 +969,13 @@ withJoin r start skip parts mores action = do
       ( Just (Left (cap m.bound)),
         do
           (ps, m') <- liftIO m.next
-          merged open counts ps (maybeToList m')
+          counts' <- liftIO (countsOf counts ps)
+          merged open counts' ps (maybeToList m')
       )
+    -- the counts of the members with no head, read in one multi-get
+    countsOf counts ps = do
+      balances <- Q.getBalances r [p.address | p@Part {history = NoHead} <- ps]
+      return (HashMap.union counts (HashMap.fromList [(b.address, b.txs) | b <- balances]))
     partStreams open counts p = poolStream p <> chainStream open counts 0 p
     postings p = [(Right (q.time, Down q.txid), touch p q.paid q.spent) | q <- p.posted, inStart q]
     poolStream p = case postings p of

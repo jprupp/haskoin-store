@@ -244,7 +244,10 @@ names (README, "Using it from Haskell").
   a number (how many transactions come before it), and the history of an
   address is one row for each run of 65,536 numbers, with the amounts in
   it. A page of a wallet merges those rows with the pool, and Redis answers
-  a wallet in two reads, whatever its size. The JSON of every route is the
+  a wallet in two reads, whatever its size. The tree of a key counts its
+  transactions in each such run, so an offset into the transactions of an
+  xpub passes over whole runs and reads only the addresses that the run it
+  shows has touched. The JSON of every route is the
   same, byte for byte. The database is of version 33 and is built again by
   the bootstrap ([docs/architecture.md](docs/architecture.md#the-number-of-a-transaction)).
 - **Long answers are streamed**, and raw blocks are read a slice at a time.

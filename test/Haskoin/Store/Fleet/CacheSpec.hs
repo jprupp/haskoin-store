@@ -155,7 +155,7 @@ import Haskoin.Store.WebCommon
   )
 import Haskoin.Store.Wire (Ask (..), Probe (..), Samples (..), fetchAsk, mutations, probe, probesOf)
 import Haskoin.Store.XPub.Steps (Base (..), baseOf)
-import Haskoin.Store.XPub.Tree (Want (..), Written (..), layerId, treeKey)
+import Haskoin.Store.XPub.Tree (Ranges (..), Root (..), Want (..), Written (..), decodeRoot, layerId, treeKey)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
@@ -230,6 +230,8 @@ spec = do
       (`withBed` joinSkipTest)
     it "answers the native queries of addresses and keys as the scan does" $
       (`withBed` joinQueryTest)
+    it "passes over the ranges of a key as the scan passes over its transactions, before and after a block" $
+      (`withNarrowBed` joinRangesTest)
     it "makes as many calls to Redis for one key and one address as for three keys and 200" $
       (`withBed` joinCallsTest)
     it "gives the same answer when the trees of the keys leave Redis in the middle of a request" $
@@ -691,10 +693,20 @@ withBed = withBedOn btcRegTest
 
 -- | 'withBed' on a network.
 withBedOn :: Network -> (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
-withBedOn net (conn, fresh) go = do
+withBedOn net = withBedOf net id
+
+-- | 'withBed' whose database rows hold 8 numbers each, so that the ranges
+-- of a key are 8 numbers wide ("Haskoin.Store.XPub.Tree").
+withNarrowBed :: (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
+withNarrowBed = withBedOf btcRegTest (\db -> db {spanBits = 3})
+
+-- | 'withBed' on a network, with a change to its database.
+withBedOf :: Network -> (DatabaseReader -> DatabaseReader) -> (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
+withBedOf net change (conn, fresh) go = do
   keys <- fresh
   withSystemTempDirectory "haskoin-store-fleet-cache" $ \dir ->
-    openLayered net dir $ \db -> do
+    openLayered net dir $ \db0 -> do
+      let db = change db0
       startChain db
       a <- newMember (config db keys.prefix "a") conn db
       b <- newMember (config db keys.prefix "b") conn db
@@ -1943,6 +1955,46 @@ joinQueryTest bed = do
           same (q.xPubUnspents k bals l) (plain.xPubUnspents k bals l)
     )
     >>= maybe (fail "No view of the fleet tip") return
+
+-- | The transactions of a key after offsets across the edges of its
+-- ranges, 8 numbers wide, are those of the scan, with the pool and
+-- without: the first request past the pool builds the ranges, which the
+-- cache then has, the next use them, and a block advances them.
+joinRangesTest :: Bed -> IO ()
+joinRangesTest bed = do
+  let k = xpub 65
+  -- a block for each, two numbers each with its coinbase: one address,
+  -- two, and one paid again
+  forM_ [0 .. 11] $ \n -> payKey bed k ([n] <> [n + 1 | even n] <> [0 | n `mod` 3 == 0]) True
+  let check = do
+        tip <- fleetTipOf bed
+        answeringWith
+          bed.a
+          tip
+          ( \pin r pool _ -> do
+              let plain = pooledRead r pool
+              q <- fleetQuery bed.a pin r pool
+              bals <- plain.xPubBals k
+              whole <- plain.xPubTxs k bals def
+              length whole `shouldSatisfy` (>= 12)
+              forM_ [(l, o) | o <- [1 .. fromIntegral (length whole) + 1], l <- [0, 1, 3]] $ \(l, o) -> do
+                let limits = def {limit = l, offset = o}
+                want <- plain.xPubTxs k bals limits
+                q.xPubTxs k bals limits `shouldReturn` want
+          )
+          >>= maybe (fail "No view of the fleet tip") return
+        root <- cachedNow bed k >>= maybe (fail "No tree of the key") return
+        let tree = treeKey bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap k)
+        bytes <-
+          Redis.runRedis bed.conn (Redis.hget tree ("n" <> root))
+            >>= either (fail . show) (maybe (fail "No root of the key") return)
+        fmap (.ranges) (decodeRoot bytes) `shouldSatisfy` either (const False) (/= NotBuilt)
+  check
+  payKey bed k [3] False
+  payKey bed k [13] False
+  check
+  payKey bed k [2, 14] True
+  check
 
 -- | The calls of scripts that Redis has run: what a read of the store
 -- costs in round trips, as its reads are scripts ('INFO' counts the

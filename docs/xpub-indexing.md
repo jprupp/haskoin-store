@@ -151,6 +151,13 @@ Every endpoint that lists the transactions of addresses or keys uses it.
   that key. This is a rule on data that cannot change.
 - An offset is skipped by adding up the counts of whole rows and the amounts of entries, so that no body of a
   skipped transaction is read. Numbers become places and ids once, for the page shown.
+- **An offset into the chain of one key** (`/xpub/X/transactions` past the key's transactions in the pool, with
+  no start, and no address of the key past its cuts) passes over whole ranges by their counts. In the range where
+  it ends, the join starts at the top of the range with the addresses of the pages that the range marks, and goes
+  entry by entry; each older range brings the addresses of the pages that it marks and no newer one did. So such a
+  request reads the pages of the ranges it shows, whatever the size of the key. A root whose ranges are not built
+  has them built by this request, from the whole history of the key, which answers it too. The lists of
+  Blockchain.info, whose filters depend on fees, and wallets of several members do not skip by ranges.
 
 The same function over unspent outputs is the join of coins. The script goes down only where the sum of coins is
 not zero, and every funded address of a key is opened: coins have no head.
