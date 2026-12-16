@@ -1778,8 +1778,11 @@ walletRead m pin r pool p xs loose0 = do
           Just b <- [k.bound]
         ]
       chainBals = HashMap.fromList [(s.balance.address, s.balance) | k <- keyReads, pg <- k.pages, s <- pg.slots]
+      chainNewest =
+        HashMap.fromList
+          [(s.balance.address, e.number) | k <- keyReads, pg <- k.pages, s <- pg.slots, e <- take 1 s.entries]
   looseBals <- Q.getBalances r loose
-  let coinOf (a, o, chain, (_, ps)) = coinPart a o chain ps
+  let coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
       coins =
         filter
           (\c -> c.chain || not (null c.made))
@@ -1800,7 +1803,8 @@ walletRead m pin r pool p xs loose0 = do
                        origin = OfKey ki pg.chain i,
                        made = [],
                        spentByPool = [],
-                       chain = True
+                       chain = True,
+                       newest = (.number) <$> listToMaybe s.entries
                      }
                  | (ki, k) <- zip [0 ..] keyReads,
                    pg <- k.pages,
@@ -1950,7 +1954,7 @@ walletRead m pin r pool p xs loose0 = do
         }
     -- the coins of a member from its postings: the outputs that the pool
     -- pays to it and does not spend, and those of the chain that it spends
-    coinPart a o chain ps =
+    coinPart a o chain newest ps =
       let outOf b = either (error . ("An output of a posting that does not read: " <>)) id (decode b)
           spentHere = HashSet.fromList [outOf ob | q <- ps, PoolSpends _ ob _ <- q.entries]
           made =
@@ -1966,7 +1970,8 @@ walletRead m pin r pool p xs loose0 = do
               origin = o,
               made = sortOn (Down . unspentKey) made,
               spentByPool = [op | op <- HashSet.toList spentHere, not (HashSet.member op paidSet)],
-              chain
+              chain,
+              newest
             }
 
 -- | How many times a store offers the tree of a key that it advanced

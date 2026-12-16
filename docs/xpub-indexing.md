@@ -161,7 +161,9 @@ Every endpoint that lists the transactions of addresses or keys uses it.
   Blockchain.info, whose filters depend on fees, and wallets of several members do not skip by ranges.
 
 The same function over unspent outputs is the join of coins. The script goes down only where the sum of coins is
-not zero, and every funded address of a key is opened: coins have no head.
+not zero. Coins have no head, but no coin of an address is newer than its newest transaction, which its page holds:
+a funded address that the pool pays nothing is bounded by the place of that transaction, and opened only when the
+join comes down to it. So a page of coins opens about as many addresses as it shows.
 
 | Request | How it reads |
 | --- | --- |

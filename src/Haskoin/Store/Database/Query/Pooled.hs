@@ -1052,27 +1052,38 @@ groupRefs r gs = do
 -- | A member of the join of unspent outputs: an address, where it comes
 -- from, the outputs that the pool pays to it and does not spend, newest
 -- first ('unspentKey'), the outputs of the chain at it that the pool
--- spends, and whether it has unspent outputs in the chain.
+-- spends, whether it has unspent outputs in the chain, and the number of
+-- its newest transaction in the chain if it is known (the head of its
+-- page): no output of the chain at it is newer.
 data CoinPart = CoinPart
   { address :: !Address,
     origin :: !Origin,
     made :: ![Unspent],
     spentByPool :: ![OutPoint],
-    chain :: !Bool
+    chain :: !Bool,
+    newest :: !(Maybe Word64)
   }
   deriving (Eq, Show)
 
 -- | The unspent outputs of a set of members, newest first ('unspentKey'),
 -- each with where its address comes from, from where a page starts, given
--- to an action. Every member with unspent outputs in the chain is opened,
--- as coins have no head; what the pool does comes with the members, so
--- nothing more is asked of it.
+-- to an action. A member whose newest transaction in the chain is known,
+-- and to which the pool pays nothing, is bounded by the place of that
+-- transaction: it is opened only when the join comes down to it, so a
+-- page of a key opens about as many members as it shows. Every other
+-- member with unspent outputs in the chain is opened at once. What the
+-- pool does comes with the members, so nothing more is asked of it.
 withCoinJoin :: DatabaseReader -> From -> [CoinPart] -> (ConduitT () (Origin, Unspent) IO () -> IO a) -> IO a
-withCoinJoin r from parts action =
+withCoinJoin r from parts action = do
+  bounds <- Q.withPlaces r $ \places -> mapM (boundOf places) parts
   Q.withLazyIters r (addrOutCF r.db) $ \open ->
-    action (mergeDescGroups key key Nothing (map (stream open) parts))
+    action (mergeDescBounded key key Nothing (zip bounds (map (stream open) parts)))
   where
     key = unspentKey . snd
+    -- no output of the member is above the place of its newest transaction
+    boundOf places p = case p.newest of
+      Just n | null p.made -> (\b -> Just (b, Down BS.empty)) <$> Q.placeOf places n
+      _ -> return Nothing
     stream open p = do
       yieldMany [(p.origin, u) | u <- p.made, fresh u]
       when p.chain $ do
