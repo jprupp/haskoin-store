@@ -40,8 +40,8 @@
 --   the tip ('memberAwaitTip').
 --
 -- * __It answers about extended public keys__ ('fleetQuery'): the balances
---   of a key are its chain layer in Redis ("Haskoin.Store.XPub.Tree")
---   with the pool on top, made by this store when Redis has no layer of
+--   of a key are its tree in Redis ("Haskoin.Store.XPub.Tree")
+--   with the pool on top, made by this store when Redis has no tree of
 --   this block for the key.
 --
 -- = Who decides that a transaction leaves the pool
@@ -257,7 +257,7 @@ data MemberConfig = MemberConfig
     depth :: !Int,
     -- | whether this store uses the cache of extended public keys
     -- ("Haskoin.Store.XPub.Tree"). Off, it reads and writes none of its
-    -- keys and makes every layer from the database. The cache is Valkey's
+    -- keys and makes every tree from the database. The cache is Valkey's
     -- to bound, by its @maxmemory@; other stores of the fleet may use it.
     xpubCache :: !Bool,
     -- | StatsD client, to report what the cache of extended public keys
@@ -1517,7 +1517,7 @@ fleetQuery m pin r pool = do
 -- in between is built in memory from the view of the request: the same
 -- tree, since a tree is a function of the key, the gaps and the block.
 --
--- The cache of the trees is the one of the layers (@xpubCache@): without
+-- The cache of the trees is @xpubCache@: without
 -- it, every tree is built here and read in memory.
 xpubTrees :: Member -> Pin -> DatabaseReader -> T.Want -> Bool -> [Address] -> [XPubSpec] -> IO [T.KeyRead]
 xpubTrees _ _ _ _ _ _ [] = return []

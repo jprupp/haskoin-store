@@ -34,6 +34,9 @@ The shared words (store, node, the chain, the pool, the tip) are in
 | **read ahead** | To read with multi-gets, before the rules run, the keys that the rules will ask for. |
 | **read cache** | What a batch has read from the database, kept in memory until the batch is written. It remembers "not there" too. |
 | **spender** | The transaction and input that spend an output. Each spent output has a key of its own: the place in the chain of its transaction and its number. The value is the place of the spending transaction and the number of its input. |
+| **number** | How many transactions come before a transaction in the chain. A block stores the number of its first transaction (`first`). See [architecture.md](architecture.md#the-number-of-a-transaction). |
+| **span** | A run of 65,536 numbers. The history of an address is one row for each span. |
+| **entry** | One transaction in the history of an address: the low bits of its number and the amounts that it paid to the address and spent from it. |
 | **merge record** | A note in RocksDB that says how a value changes ("5,000 more"), not what it becomes. Writing one needs no read. |
 | **merge operator** | The function that RocksDB runs to turn a value and its merge records into the new value. |
 | **compaction** | RocksDB's own tidying of its files, in the background. |
@@ -60,6 +63,10 @@ The store works out what the block alone tells, on all cores
 - if the transaction has a witness, it serialises it once more for its
   full length;
 - it works out the address of each output.
+
+The number of the first transaction of the block is the `first` of its parent plus the count of the parent
+(0 for the genesis block). The import reads the head of the parent for it, and gives each transaction its number
+from that, in the order of the block.
 
 The size and weight of the block are sums of those lengths. This stage also works out the order of the
 transactions from the hashes: each is applied after those it spends. Bitcoin blocks already come in such an
@@ -123,13 +130,21 @@ So the block writes how they change, and reads neither.
   pays 5,000 satoshis to an address writes: 5,000 more confirmed, one
   more unspent output, one more transaction. All that a block does to an
   address is summed into that record.
+- **A history** gets one merge record for each address and span that the block touches: the entries of the
+  block, sorted by number. The writer holds the histories of a batch in a table of two kinds of value, as it
+  does the balances. A row that the batch holds whole takes the entry into its value. Otherwise the entry joins
+  a list of pending entries, written as one merge record, and nothing is read. The entries of one number are
+  summed: a transaction that pays an address twice has one entry.
 - **A spender** is a put of the key of its output, which no other spend
   touches: there is nothing to read and nothing to merge.
 - **RocksDB works out the balances** when they are read, and when a
   compaction brings the records and the value together. It uses a merge
-  operator written in C (`Haskoin.Store.Database.Merge`).
+  operator written in C (`Haskoin.Store.Database.Merge`). The operator of a history appends the records to the
+  value, and a record is sorted: the numbers of a block are above those of every block before it.
 - **A revert reads.** Taking a block out checks that nothing goes below
-  zero, and deletes a balance that goes back to nothing.
+  zero, and deletes a balance that goes back to nothing. It reads the rows of the histories of the spans of the
+  block, one or two for each address, drops the entries at or after the `first` of the block, and writes the
+  rows whole (or deletes a row that is empty). It deletes the `number` row of the block.
 
 The cost: a reader pays a few microseconds for a key whose merge records are not compacted yet. The formats
 are in the Haddock of `Haskoin.Store.Database.Merge`.
@@ -200,4 +215,5 @@ compacted.
   threads gains little if the threads must find a core.
 
 The specs are `Haskoin.Store.LogicSpec`, `Haskoin.Store.Database.WriterSpec` and
-`Haskoin.Store.Database.MergeSpec` ([testing.md](testing.md)).
+`Haskoin.Store.Database.MergeSpec` ([testing.md](testing.md)). `Haskoin.Store.Database.HistorySpec` checks the
+rows of the histories and the cut of a revert.

@@ -132,7 +132,7 @@ Valkey question, or with `--redis-host HOST` ([fleet.md](fleet.md#the-stores)). 
 ## The memory of Valkey
 
 The pod's Valkey runs with `maxmemory 2gb` and `maxmemory-policy volatile-lru`. The pool of the mempool comes
-first. When Valkey needs room, it evicts entries of the xpub cache, the only keys with an expiry, and the cache takes
+first. When Valkey needs room, it evicts trees of the xpub cache, the only keys with an expiry, and the cache takes
 all that the pool leaves ([configuration.md](configuration.md#redis-the-fleet) says how to size it). The size is a
 ceiling, not a reservation: Valkey uses memory only for what it holds. To change it, a drop-in repeats the unit's
 `Exec=` and adds the option, as for the node:

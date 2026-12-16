@@ -316,8 +316,8 @@ awaitTip m b = do
 
 -- | Forget the addresses of the wallet that the store derived, by pushing
 -- more than twice the size of its cache of derived addresses behind them.
--- | Take the layers of a key out of Valkey, so that a run starts cold: the
--- hash of its layers is deleted, whether it was there. The library no
+-- | Take the tree of a key out of Valkey, so that a run starts cold: the
+-- hash of its tree is deleted, whether it was there. The library no
 -- longer has this command; the benchmark sends it itself.
 layerDrop :: R.Connection -> ByteString -> ByteString -> IO Bool
 layerDrop conn prefix name =
@@ -325,7 +325,7 @@ layerDrop conn prefix name =
     Right n -> return (n == 1)
     Left e -> fail ("Redis error: " <> show e)
 
--- | 'layerDrop' of the layers of a key, with the gaps of the member's database.
+-- | 'layerDrop' of the tree of a key, with the gaps of the member's database.
 forgetXPub :: R.Connection -> Member -> XPubSpec -> IO Bool
 forgetXPub conn m x = layerDrop conn m.config.prefix (layerId m.db.initGap m.db.maxGap x)
 

@@ -86,12 +86,12 @@ store again. Where they are:
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--redis-url` | `REDIS_URL` | the Redis on port 6379 | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `redis://:PASSWORD@HOST:6379` for one with a password (its characters other than letters, digits and `-._~` percent-escaped, `@` as `%40`), `unix:PATH` for a Redis on a Unix socket, `unix://:PASSWORD@/PATH` (or `unix://USER:PASSWORD@/PATH`) for one that wants a password. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store does not start |
-| `--no-xpub-cache` | `NO_XPUB_CACHE` | off | Make each xpub from the database ([xpub-indexing.md](xpub-indexing.md)) |
+| `--no-xpub-cache` | `NO_XPUB_CACHE` | off | Build the tree of each xpub in memory, from the database ([xpub-indexing.md](xpub-indexing.md)) |
 
 Redis is how stores agree, and every store is a member of a fleet, even a
 fleet of one. Every key starts with `hs3:<network>:`. The store sets an
-expiry on every entry of the xpub cache and on no other key, and leaves
-the memory to Redis: when Redis needs room, it evicts entries of the
+expiry on every tree of the xpub cache and on no other key, and leaves
+the memory to Redis: when Redis needs room, it evicts trees of the
 cache, and never the pool or the fleet's other keys. That works only with
 a `volatile-` policy, which evicts keys that have an expiry, and a
 `maxmemory` above 0, the bound at which it starts. So the store reads
@@ -125,13 +125,13 @@ a tenth for the rest of the fleet (the tip, the leases, the stream of
 events, the double-spend proofs) and for what Redis needs to work. The pool
 follows the node's mempool, and so is bounded by the node's own limit
 (`maxmempool`, 300 MB by default): about 300 MB of Redis for each 100,000
-transactions. All the rest goes to the xpub cache by itself: each entry
-takes about 22 bytes for an address never used and 62 for a used one, some
-16 KB for a wallet of 100 used addresses ([xpub-indexing.md](xpub-indexing.md),
+transactions. All the rest goes to the xpub cache by itself: the tree of a
+key takes about 31 bytes for an address never used and up to 119 for a used
+one, some 14 KB for a wallet of 100 used addresses ([xpub-indexing.md](xpub-indexing.md),
 "What it costs Redis"). Leave room on the machine above `maxmemory`: it
 bounds the data, and the process takes somewhat more. Give the stores a
 Redis of their own: the keys of another application that have an expiry
-compete with the entries, and its other keys take room from them. Several
+compete with the trees, and its other keys take room from them. Several
 networks on one Redis share its `maxmemory`; their pools must fit together.
 
 A Redis that reaches its `maxmemory` with no entry left to evict refuses
@@ -148,7 +148,7 @@ the pool, is in [one-fleet.md](one-fleet.md) and
   (systemd, Kubernetes) starts it again. Nothing keeps a store running
   without Redis. A store that starts with an empty Redis works: the first
   store of a fleet sets the tip, the keeper fills the pool from its node,
-  and the entries of the xpub cache are made as requests ask for them.
+  and the trees of the xpub cache are made as requests ask for them.
 - **A Redis that lost its data, or was restored from an older copy,** can
   make the stores answer from an older state than they already showed,
   and they cannot tell

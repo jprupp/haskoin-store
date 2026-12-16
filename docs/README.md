@@ -74,7 +74,7 @@ section of the home.
 | Finding the node's files, their permissions, which undo record, what a crash of the node does | [shared-files.md](shared-files.md) |
 | Building an empty database from the node's files | [bootstrap.md](bootstrap.md) |
 | Importing a block | [block-import.md](block-import.md) |
-| The cache of xpubs: the balances kept in Redis, and what it costs | [xpub-indexing.md](xpub-indexing.md) |
+| The cache of xpubs: the trees kept in Redis, and what it costs | [xpub-indexing.md](xpub-indexing.md) |
 | How many heavy requests are answered at once | [congestion-control.md](congestion-control.md) |
 | The limit of the age of the best block, from the real gaps between blocks | [block-gaps.md](block-gaps.md) |
 | Installing: the Podman pod, the NixOS module, Stack or Cabal | [installing.md](installing.md) |
@@ -118,7 +118,7 @@ A page lists the words of its own subject. These are the ones they share.
 | **work** | The amount of computing that a chain of blocks proves, as the node counts it (`chainwork`). The chain of the most work is the best chain. |
 | **view** | A store's database as it was at one block. A request reads the view at the tip, and lays the pool on top. |
 | **xpub** | An extended public key: one key from which a wallet derives all its addresses. |
-| **the cache** | The answers about xpubs that the fleet keeps in Redis. Each cached xpub has an **entry**. |
+| **the cache** | The answers about xpubs that the fleet keeps in Redis. Each cached xpub has a **tree**. |
 | **decision** | One change to what Redis holds, worked out in Haskell and then applied in one step, only if nothing it depended on has changed meanwhile. |
 | **script** | A small Lua program that Redis runs in one go, without doing anything else meanwhile. |
 | **turn** | One round of a store's upkeep, every two seconds and at each new block: it reports its newest blocks, takes or renews the keeping, moves the tip if it keeps and it should, and cleans up. |

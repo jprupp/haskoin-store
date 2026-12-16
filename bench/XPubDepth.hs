@@ -6,7 +6,7 @@
 -- > haskoin-store-bench xpub-depth [--OPTION VALUE ...] +RTS -N8 -A64m
 --
 -- The web server answers a request about a wallet from the database alone:
--- the balances of the wallet's addresses come from its chain layer in the
+-- the balances of the wallet's addresses come from its tree in the
 -- cache of xpubs ("Haskoin.Store.XPub.Tree") or are scanned, and the
 -- transactions and unspent outputs of each address are read from RocksDB
 -- at each request. This measures that on a made-up chain with a store as

@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- What each recent block did to addresses: its \/step\/. The cache of
--- extended public keys makes the layer of a block from that of an earlier
+-- extended public keys makes the tree of a block from that of an earlier
 -- block with it ("Haskoin.Store.XPub.Tree").
 --
 -- A step is a function of its block and of nothing else: the block before
@@ -64,7 +64,7 @@ data Steps = Steps
   }
 
 -- | Of how many blocks a store keeps the steps, which is also how far back
--- a layer may be for the layer of a block to be made from it. Past that,
+-- a tree may be for the tree of a block to be made from it. Past that,
 -- the balances of the whole key are read again.
 stepsKept :: Int
 stepsKept = 16
@@ -114,19 +114,19 @@ touchedAddresses net td =
   where
     address = eitherToMaybe . scriptToAddressBS net
 
--- | A block to make a layer from: one of those that the cache has a layer
+-- | A block to make a tree from: one of those that the cache has a tree
 -- of, with the addresses that the blocks after it touched, up to the block
--- of the layer to make.
+-- of the tree to make.
 data Base = Base
   { -- | its hash, as its 32 bytes
     block :: !ByteString,
     touched :: !(HashSet Address)
   }
 
--- | Of the blocks that the cache has a layer of, the nearest one that is
+-- | Of the blocks that the cache has a tree of, the nearest one that is
 -- before a block in its chain, as a view of the database at that block has
 -- the chain, and at most as far back as the steps that the store keeps.
--- 'Nothing' if there is none: the layers are of blocks too far back, or of
+-- 'Nothing' if there is none: the trees are of blocks too far back, or of
 -- another chain. It reads the steps of the blocks on the way, and none if
 -- no block of the list can be reached.
 baseOf :: Steps -> DatabaseReader -> BlockHash -> Word32 -> [Written] -> IO (Maybe Base)
