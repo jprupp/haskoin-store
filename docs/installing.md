@@ -204,10 +204,18 @@ takes about an hour, since the binary cache holds release builds only (see [nix.
 
    Then open a new terminal, so that `nix` is on your `PATH`.
 
-   On Fedora, from its own packages:
+   On Fedora, from its own packages. SELinux knows nothing of `/nix`, so first tell it what the folders hold: the
+   daemon's socket, and the programs, libraries and files that Nix installs. Without these labels, systemd can
+   neither start Nix's daemon nor the programs:
 
    ```sh
-   sudo dnf install -y nix nix-daemon jq
+   sudo dnf install -y nix nix-daemon jq policycoreutils-python-utils
+   sudo semanage fcontext -a -t var_run_t '/nix/var/nix/daemon-socket(/.*)?'
+   sudo semanage fcontext -a -t bin_t '/nix/store/[^/]+/s?bin(/.*)?'
+   sudo semanage fcontext -a -t lib_t '/nix/store/[^/]+/lib(/.*)?'
+   sudo semanage fcontext -a -t etc_t '/nix/store/[^/]+/etc(/.*)?'
+   sudo semanage fcontext -a -t usr_t '/nix/store/[^/]+/share(/.*)?'
+   sudo restorecon -R /nix
    sudo systemctl enable --now nix-daemon.socket
    ```
 
@@ -234,6 +242,13 @@ takes about an hour, since the binary cache holds release builds only (see [nix.
      github:jprupp/haskoin-store/v3.0.0#bitcoind
    sudo -i nix build --no-link --profile /nix/var/nix/profiles/haskoin-valkey \
      github:jprupp/haskoin-store/v3.0.0#valkey
+   ```
+
+   On Fedora, label the programs just installed, as step 1 told SELinux to (files that Nix adds later are not
+   labelled by themselves):
+
+   ```sh
+   sudo restorecon -R /nix/store
    ```
 
    For Bitcoin Cash, take `#bitcoin-cash-node` in place of `#bitcoind`, in the profile `haskoin-bitcoin-cash-node`
@@ -506,6 +521,7 @@ To update, build each profile again with the new release's tag, then restart:
 ```sh
 sudo -i nix build --no-link --profile /nix/var/nix/profiles/haskoin-store \
   github:jprupp/haskoin-store/v3.0.1#haskoin-store
+sudo restorecon -R /nix/store  # on Fedora only
 sudo systemctl restart haskoin-btc.target
 ```
 
@@ -664,14 +680,9 @@ from the node's files, which takes as long as the first start: `--replace-old-da
   [Upgrading and removing](#upgrading-and-removing).
 - **Nix compiles for hours.** The binary cache is not in `/etc/nix/nix.conf`, or the version is not a release
   tag (`master` builds the store itself, about an hour), or the machine is ARM.
-- **On Fedora, the Nix units fail with `203/EXEC`.** SELinux refuses programs in `/nix/store`; see below.
-
-If SELinux stops systemd from starting the programs that Nix installed, label their folders as programs:
-
-```sh
-sudo semanage fcontext -a -t bin_t '/nix/store/[^/]+/bin(/.*)?'
-sudo restorecon -R /nix/store
-```
+- **On Fedora, `nix-daemon.socket` fails with "Permission denied", or the units fail with `203/EXEC`.** SELinux
+  refuses what has no label in `/nix`. Run the `semanage` lines of step 1 of [Nix, on any Linux](#nix-on-any-linux)
+  if you skipped them, then `sudo restorecon -R /nix`.
 
 [monitoring.md](monitoring.md#health) explains each check of `/health`; [pod.md](pod.md#logs-and-health) has
 more commands for a pod.

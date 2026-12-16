@@ -37,7 +37,13 @@ STEP1 = {
 sudo apt-get install -y curl xz-utils jq
 sh <(curl --proto '=https' --tlsv1.2 -L https://nixos.org/nix/install) --daemon --yes
 """,
-    "fedora": """sudo dnf install -y nix nix-daemon jq
+    "fedora": """sudo dnf install -y nix nix-daemon jq policycoreutils-python-utils
+sudo semanage fcontext -a -t var_run_t '/nix/var/nix/daemon-socket(/.*)?'
+sudo semanage fcontext -a -t bin_t '/nix/store/[^/]+/s?bin(/.*)?'
+sudo semanage fcontext -a -t lib_t '/nix/store/[^/]+/lib(/.*)?'
+sudo semanage fcontext -a -t etc_t '/nix/store/[^/]+/etc(/.*)?'
+sudo semanage fcontext -a -t usr_t '/nix/store/[^/]+/share(/.*)?'
+sudo restorecon -R /nix
 sudo systemctl enable --now nix-daemon.socket
 """,
 }
@@ -228,10 +234,9 @@ sudo rm /nix/var/nix/profiles/haskoin-{store,bitcoind,valkey}*  # and haskoin-bi
 sudo -i nix-collect-garbage
 """
 
-# the doc's Troubleshooting, for Fedora
-SELINUX_FIX = """sudo semanage fcontext -a -t bin_t '/nix/store/[^/]+/bin(/.*)?'
-sudo restorecon -R /nix/store
-"""
+# step 3 on Fedora, and the doc's Troubleshooting
+RELABEL = "sudo restorecon -R /nix/store"
+SELINUX_FIX = "sudo restorecon -R /nix"
 
 
 class NixInstallVm:
@@ -293,13 +298,23 @@ class NixInstallVm:
         self.vm.boot()
 
     def install_nix(self):
-        self.sh(STEP1[self.distro.key], timeout=HOURS)
+        try:
+            self.sh(STEP1[self.distro.key], timeout=HOURS)
+        except CommandFailed:
+            # why the daemon did not start, for the log
+            self.sh("sudo systemctl status --no-pager nix-daemon.socket nix-daemon.service; "
+                    "sudo journalctl --no-pager -n 40 -u nix-daemon.socket -u nix-daemon.service; "
+                    "ls -ldZ /nix /nix/var /nix/var/nix /nix/var/nix/daemon-socket; "
+                    "sudo ausearch -m avc -ts recent || true", check=False)
+            raise
         # "open a new terminal": each command here is a new login shell
         self.sh("nix --version")
 
     def build(self):
         for profile, package, limit in STEP3:
             self.sh(STEP3_COMMAND.format(profile=profile, package=package, ref=self.ref), timeout=limit)
+        if self.fedora:
+            self.sh(RELABEL, timeout=1800)
         self.sh("ls -l /nix/var/nix/profiles/haskoin-*")
 
     def start(self):
