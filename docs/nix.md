@@ -23,7 +23,8 @@ A developer needs Nix with flakes on ([nixos.org/download](https://nixos.org/dow
 
 Someone who already uses Nix may run an output of the flake, such as
 `nix run github:jprupp/haskoin-store/v3.0.0#haskoin-store -- --help`, beside a node and a Redis of their own.
-It is not a supported way to install.
+For a full install on a machine with Nix but not NixOS, see
+[installing.md](installing.md#nix-on-any-linux).
 
 ## Words used here
 

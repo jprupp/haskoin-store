@@ -89,7 +89,7 @@ as api.haskoin.com. The principles of its design are in
 
 ## Installing
 
-Three ways, and nothing else: a Podman pod from Quadlet files, the NixOS
+Four ways: a Podman pod from Quadlet files, Nix on any Linux, the NixOS
 module, and Stack or Cabal set up by you. The pod, on an x86-64 machine
 with Podman 5.6 or newer, in one line that asks what it needs:
 
@@ -97,7 +97,7 @@ with Podman 5.6 or newer, in one line that asks what it needs:
 curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
 ```
 
-[docs/installing.md](docs/installing.md) has all three.
+[docs/installing.md](docs/installing.md) has all four.
 
 ### Building and testing
 
@@ -129,7 +129,7 @@ the [tutorial](#tutorial-following-a-wallet) follows a wallet.
 
 Build the program with Stack or Cabal, or take `haskoin-store` from the Nix
 flake (`nix build github:jprupp/haskoin-store`). The node is yours to
-procure ([docs/installing.md](docs/installing.md), "Stack or Cabal"). Then:
+procure ([docs/installing.md](docs/installing.md), "From source (Stack or Cabal)"). Then:
 
 ```sh
 haskoin-store
