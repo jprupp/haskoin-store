@@ -36,7 +36,8 @@ needs root through `sudo`. Run again, it updates the files, and Enter keeps what
 flags are `--pod-valkey` (back to the pod's own Valkey), `--no-prompt`, `--dry-run` (shows each command and file,
 and changes nothing), `--remove`, `--ignore-disk-space` and `--help`.
 
-What it does, for each network NET: it checks the machine (x86-64, Podman, pasta for a pod of your own, disk space), pulls the image,
+What it does, for each network NET: it checks the machine (x86-64, Podman, pasta for a pod of your own, disk
+space), pulls the image,
 fetches the seven Quadlet files of the image's own commit and installs them with `podman quadlet install`, then
 starts the pod, turns on `podman-auto-update.timer`, and for yourself turns on lingering. It writes, besides the
 Quadlet files (in `~/.config/containers/systemd/` for you, `/etc/containers/systemd/` for the machine):

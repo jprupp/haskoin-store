@@ -9,7 +9,8 @@ One pod serves one network (`btc`, `bch`, `btctest4`, `bchtest4`, `btcreg`, `bch
 store, three containers of one image, `ghcr.io/jprupp/haskoin-store:3`, run by systemd from Quadlet files. Each
 network has its own volumes and ports, so all six can run at once, for yourself (rootless) or for the whole machine
 (with `sudo`). The files of a network are in `quadlet/NET/` of this repository; the script `scripts/install-pod`
-installs them ([installing.md](installing.md#podman)). They need Podman 5.6 or newer, and pasta (`passt`) for a pod of a user.
+installs them ([installing.md](installing.md#podman)). They need Podman 5.6 or newer, and pasta (`passt`) for
+a pod of a user.
 
 ## Words used here
 
@@ -105,7 +106,8 @@ WantedBy=
 
 Every container has `AutoUpdate=registry`. With `podman-auto-update.timer` on (installing.md says how), Podman
 checks once a day whether `ghcr.io/jprupp/haskoin-store:3` names a newer image, pulls it, and restarts each unit on
-it. `3` follows the newest release of the series 3; a new major series changes the files: run the install script again. `podman auto-update --dry-run` shows what it would do.
+it. `3` follows the newest release of the series 3; a new major series changes the files: run the install
+script again. `podman auto-update --dry-run` shows what it would do.
 
 A unit that fails to start on the new image is **rolled back** to the old one. The store tells systemd that it has
 started once it has opened its database and accepted its version, before any migration of the database. So a new
