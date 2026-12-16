@@ -146,7 +146,7 @@ module Haskoin.Store.Database.Writer
 where
 
 import Control.Concurrent (getNumCapabilities)
-import Control.Concurrent.Async (wait, withAsyncOn)
+import Control.Concurrent.Async (wait, withAsync, withAsyncOn)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate, throwIO)
 import Control.Monad (filterM, forM, forM_, mfilter)
@@ -158,7 +158,7 @@ import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Serialize (Put, Serialize, decode, encode, put, runPut)
 import Data.Serialize.Put (execPut, putByteString)
 import Data.Set qualified as Set
@@ -423,40 +423,39 @@ setHistory w a sp es =
     Map.fromListWith plusEntry [(e.number, e) | e <- es]
 
 -- | Take the entries numbered at or after a number out of the rows of the
--- histories of many addresses in spans: the revert of a block, whose
--- entries are the newest of each row. A row that the batch does not have
--- is read from the database with multi-gets, not one key after another,
--- and cut at its first older entry without decoding the rest
--- ('newerBytes'). An error when a row is cut short.
-dropHistoryFrom :: Writer -> Word64 -> [(Address, Word32)] -> IO ()
-dropHistoryFrom w n keys = do
-  inBatch <- forM keys $ \k -> (k,) <$> T.lookup w.memory.historyTable k
-  -- entries of the batch older than the number; a row of the database
-  -- under pending entries is older than all of them
-  let older = fst . Map.split n
-      inMemory k = \case
-        Whole es -> Just (Whole (older es))
-        Pending es | not (Map.null (older es)) -> Just (Pending (older es))
-        Cut bytes -> Just (cut k bytes (newerBytes bits (snd k) n bytes))
-        Pending _ -> Nothing
-      kept = [(k, h') | (k, Just h) <- inBatch, Just h' <- [inMemory k h]]
-      stored = [k | (k, h) <- inBatch, isNothing (h >>= inMemory k)]
-      db = w.reader.db
-  forM_ kept $ \(k, h) -> T.insert w.memory.historyTable k h
-  found <- readMany db (addrTxCF db) (uncurry AddrTxKey) front stored
-  forM_ found $ \(k, got) -> case got of
-    Right Nothing -> return ()
-    Right (Just (bytes, at)) -> T.insert w.memory.historyTable k (Cut (B.drop at bytes))
-    Left e -> throwIO (userError (rowError k e))
+-- histories of many addresses in spans, while an action runs: the revert
+-- of a block, whose entries are the newest of each row. The rows are read
+-- from the database with multi-gets, not one key after another, at the
+-- same time as the action, which may change anything of the batch: the
+-- database does not change while a batch is made. A row is cut at its
+-- first older entry without decoding the rest ('newerBytes'), after the
+-- action, the changes of the batch applied. An error when a row is cut
+-- short.
+dropHistoryFrom :: Writer -> Word64 -> [(Address, Word32)] -> IO a -> IO a
+dropHistoryFrom w n keys during =
+  withAsync (readMany db (addrTxCF db) (uncurry AddrTxKey) front keys) $ \reading -> do
+    x <- during
+    found <- wait reading
+    forM_ found $ \(k, stored) ->
+      T.lookup w.memory.historyTable k >>= \inBatch -> case (inBatch, stored) of
+        -- entries of the batch older than the number; the row of the
+        -- database under pending entries is older than all of them
+        (Just (Whole es), _) -> T.insert w.memory.historyTable k (Whole (older es))
+        (Just (Pending es), _) | not (Map.null (older es)) -> T.insert w.memory.historyTable k (Pending (older es))
+        (Just (Cut bytes), _) -> either (throwIO . userError . rowError k) (cut k bytes) (newerBytes bits (snd k) n bytes)
+        (_, Right Nothing) -> return ()
+        (_, Right (Just (bytes, at))) -> cut k bytes at
+        (_, Left e) -> throwIO (userError (rowError k e))
+    return x
   where
+    db = w.reader.db
     bits = w.reader.spanBits
+    older = fst . Map.split n
     -- the length of the front to take off a row of the database, if any
     front (_, sp) = \case
       Nothing -> Right Nothing
       Just bytes -> newerBytes bits sp n bytes <&> \at -> if at == 0 then Nothing else Just (bytes, at)
-    cut k bytes = \case
-      Right at -> Cut (B.drop at bytes)
-      Left e -> error (rowError k e)
+    cut k bytes at = T.insert w.memory.historyTable k (Cut (B.drop at bytes))
     rowError (a, sp) e = "row of the history of " <> show a <> ", span " <> show sp <> ": " <> e
 
 -- | Entries of a row by number, as a list newest first, the order of a

@@ -630,18 +630,20 @@ revertBlock wr bh = do
       Nothing -> do
         logError wr $ "No head for block " <> blockHashToHex bh
         throwIO BestBlockNotFound
-  setBest wr bd.header.prev
-  insertBlock wr first bd {main = False}
-  deleteNumber wr first
-  -- out of the chain, each after the transactions that spend it
-  forM_ (reverse (sortTxs (map (.tx) (HM.elems tds)))) (leave tds . txHash . snd)
   -- the entries of the block out of the histories, once for each address
-  -- and span: those at or after its first number, at the front of each row
+  -- and span: those at or after its first number, at the front of each
+  -- row, read while the transactions leave
   let bits = (writerReader wr).spanBits
       spans
         | null bd.txs = []
         | otherwise = [spanOf bits first .. spanOf bits (first + fromIntegral (length bd.txs) - 1)]
-  dropHistoryFrom wr first [(a, sp) | a <- nub' (concatMap (txDataAddresses wr) (HM.elems tds)), sp <- spans]
+      rows = [(a, sp) | a <- nub' (concatMap (txDataAddresses wr) (HM.elems tds)), sp <- spans]
+  dropHistoryFrom wr first rows $ do
+    setBest wr bd.header.prev
+    insertBlock wr first bd {main = False}
+    deleteNumber wr first
+    -- out of the chain, each after the transactions that spend it
+    forM_ (reverse (sortTxs (map (.tx) (HM.elems tds)))) (leave tds . txHash . snd)
   where
     -- take a transaction that nothing in the chain spends out of the chain
     leave tds h = do
