@@ -8,9 +8,8 @@ updates and data, and the few things you may change.
 One pod serves one network (`btc`, `bch`, `btctest4`, `bchtest4`, `btcreg`, `bchreg`): the node, Valkey and the
 store, three containers of one image, `ghcr.io/jprupp/haskoin-store:3`, run by systemd from Quadlet files. Each
 network has its own volumes and ports, so all six can run at once, for yourself (rootless) or for the whole machine
-(with `sudo`). The files of a network are in `quadlet/NET/` of this repository and in the release tarball
-`haskoin-store-quadlet-NET.tar.gz`; `podman quadlet install` installs them, or the script `scripts/install-pod`
-does it all ([installing.md](installing.md#podman)). They need Podman 5.6 or newer and pasta (`passt`).
+(with `sudo`). The files of a network are in `quadlet/NET/` of this repository; the script `scripts/install-pod`
+installs them ([installing.md](installing.md#podman)). They need Podman 5.6 or newer and pasta (`passt`).
 
 ## Words used here
 
@@ -101,8 +100,7 @@ WantedBy=
 
 Every container has `AutoUpdate=registry`. With `podman-auto-update.timer` on (installing.md says how), Podman
 checks once a day whether `ghcr.io/jprupp/haskoin-store:3` names a newer image, pulls it, and restarts each unit on
-it. `3` follows the newest release of the series 3; a new major series changes the files and is installed by
-hand. `podman auto-update --dry-run` shows what it would do.
+it. `3` follows the newest release of the series 3; a new major series changes the files: run the install script again. `podman auto-update --dry-run` shows what it would do.
 
 A unit that fails to start on the new image is **rolled back** to the old one. The store tells systemd that it has
 started once it has opened its database and accepted its version, before any migration of the database. So a new
@@ -112,23 +110,16 @@ The node and Valkey are rolled back only when they fail to start. The three unit
 rollback of the store alone the node and Valkey may run the newer image: they are the same third-party programs
 within one major series, so that is harmless.
 
-A release that changes the Quadlet files says so in its notes; you then install the new tarball over the old one:
-
-```sh
-podman quadlet install --replace --application haskoin-btc haskoin-store-quadlet-btc
-systemctl --user restart haskoin-btc-pod
-```
-
-(`--application` as in [installing.md](installing.md#podman).) Your drop-ins stay. If `scripts/install-pod`
-installed the pod, run it again instead: it fetches the files of the image's commit and restarts only what
-changed.
+A release that changes the Quadlet files says so in its notes. Then run the install script again, with the same
+answers ([installing.md](installing.md#podman)): it fetches the files of the image's commit, keeps your drop-ins
+and restarts only what changed.
 
 ## Your own Valkey or Redis
 
 Valkey is the one container that can be left out: the store wants it but does not require it. A fleet with an
 outside Valkey or Redis deletes the pod's `valkey.container` and gives the store the Redis URL, with its password,
-in a `podman secret`, which no unit file shows. [fleet.md](fleet.md#the-stores) has the steps;
-`scripts/install-pod --redis-host HOST` does them. That Valkey needs
+in a `podman secret`, which no unit file shows. The install script does this when you answer `outside` to its
+Valkey question, or with `--redis-host HOST` ([fleet.md](fleet.md#the-stores)). That Valkey needs
 `maxmemory` and `maxmemory-policy volatile-lru` too, or the store does not start.
 
 ## The memory of Valkey

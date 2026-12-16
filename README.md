@@ -275,8 +275,8 @@ in [docs/shared-files.md](docs/shared-files.md).
 
 The way this repository recommends is a **pod**: the node, Valkey and the
 store as three containers that Podman runs together and systemd starts at
-boot, one pod for each network, from Quadlet files that
-`podman quadlet install` takes ([Installing](#installing)), for yourself
+boot, one pod for each network, from Quadlet files that the one-line
+install script sets up ([Installing](#installing)), for yourself
 (rootless Podman) or for the whole machine. The Bitcoin pod serves the API
 on port 3000, Bitcoin Cash on 3001. [docs/pod.md](docs/pod.md) has the
 ports, logs, data, updates, Unix sockets and the node's RPC;

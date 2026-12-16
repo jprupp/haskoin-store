@@ -49,39 +49,17 @@ Quadlet files (in `~/.config/containers/systemd/` for you, `/etc/containers/syst
 
 `--remove` takes these away again, and keeps the volumes, and so the data: it prints the `podman volume rm` line.
 
-### By hand
+Then `curl -s localhost:3000/health` says how the store is (Bitcoin Cash: port 3001;
+[pod.md](pod.md#the-networks-and-their-ports) has the ports of every network). `podman-auto-update.timer` keeps
+the image, `ghcr.io/jprupp/haskoin-store:3`, up to date, and rolls a container back when the new image fails to
+start ([pod.md](pod.md#updates)). Run the script again after a release that changes the Quadlet files.
 
-The same pod with no script, for yourself (rootless), on Bitcoin:
+To remove a pod, run the script with `--remove` and the same mode and networks, as in
+`... | bash -s -- --mode user --networks btc --remove`. The volumes, and so the data, stay until
+`podman volume rm`, which the script prints.
 
-```sh
-curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoin-store-quadlet-btc.tar.gz | tar -xz
-podman quadlet install --application haskoin-btc haskoin-store-quadlet-btc
-systemctl --user start haskoin-btc-pod
-systemctl --user enable --now podman-auto-update.timer
-sudo loginctl enable-linger "$USER"     # start at boot, with nobody logged in
-```
-
-Podman older than 6 has no `--application`: leave it out. Podman older than 5.6 has no `podman quadlet`: copy the
-files of the folder to `~/.config/containers/systemd/` and run `systemctl --user daemon-reload` (not tested).
-
-The first start pulls the image, `ghcr.io/jprupp/haskoin-store:3`. Then `curl -s localhost:3000/health` says how
-the store is. The other networks are `bch`, `btctest4`, `bchtest4`, `btcreg` and `bchreg`: put the name in place
-of `btc`; all six can run at once ([pod.md](pod.md#the-networks-and-their-ports) has their ports).
-
-For the whole machine, the same commands with `sudo` before `podman` and `systemctl`, without `--user`, and no
-lingering. The files then go to `/etc/containers/systemd/`.
-
-`podman-auto-update.timer` keeps the image up to date, and rolls a container back when the new image fails to
-start ([pod.md](pod.md#updates)). To remove a pod, stop it and remove its files; the volumes, and so the data,
-stay until `podman volume rm` (`--force` because the volume units stay active after the pod stops):
-
-```sh
-systemctl --user stop haskoin-btc-pod
-podman quadlet rm --force --recursive haskoin-btc
-```
-
-Podman older than 6 takes the files instead: `podman quadlet rm --force haskoin-btc.pod haskoin-btc-node.container` and
-so on for each file of the folder.
+The script works on Podman 5.6 or newer. The files it installs are in `quadlet/NET/` of this repository, for
+anyone who wants to read them first.
 
 [pod.md](pod.md) has the rest: logs, data, drop-ins, the node's RPC. [fleet.md](fleet.md) runs several stores on
 one Valkey.

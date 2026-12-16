@@ -74,30 +74,19 @@ internet.
 
 ## The stores
 
-Each machine of a store runs the Podman pod of the network, installed as [installing.md](installing.md#podman)
-says, here for the whole machine (`sudo`) and the network `btc`. A fleet's stores share one Valkey that is not
-the pod's own, so before `podman quadlet install`, delete the pod's Valkey from the unpacked folder:
+Each machine of a store runs the Podman pod of the network, installed by the script of
+[installing.md](installing.md#podman), here for the whole machine and the network `btc`. A fleet's stores share
+one Valkey that is not the pod's own, so the script is told where it is, with a file that holds its password:
 
 ```sh
-curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoin-store-quadlet-btc.tar.gz | tar -xz
-rm haskoin-store-quadlet-btc/haskoin-btc-valkey.container
+curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod \
+  | bash -s -- --mode system --networks btc --redis-host 192.0.2.10 --redis-password-file /etc/haskoin-store/valkey.secret
 ```
 
-The store is given the Valkey's URL, with its password, in a Podman secret, which no unit file shows, and a
-drop-in that hands the secret to the store as `REDIS_URL`:
-
-```sh
-printf 'redis://:%s@192.0.2.10:6379' "$(sudo cat /etc/haskoin-store/valkey.secret)" \
-  | sudo podman secret create haskoin-btc-redis -
-sudo mkdir -p /etc/containers/systemd/haskoin-btc-store.container.d
-printf '[Container]\nSecret=haskoin-btc-redis,type=env,target=REDIS_URL\n' \
-  | sudo tee /etc/containers/systemd/haskoin-btc-store.container.d/redis.conf > /dev/null
-sudo systemctl daemon-reload
-sudo systemctl restart haskoin-btc-pod
-```
-
-`scripts/install-pod --mode system --networks btc --redis-host 192.0.2.10 --redis-password-file FILE` does all
-of this, the deletion of the Valkey file included. The secret's value wins over the unit's own `REDIS_URL`.
+Asked on a terminal instead, the same answers are `system`, `btc` and `outside`. The script leaves out the pod's
+Valkey, puts the Valkey's URL, with its password, in the Podman secret `haskoin-btc-redis`, which no unit file
+shows, and adds the drop-in `haskoin-btc-store.container.d/redis.conf`, which hands the secret to the store as
+`REDIS_URL`. The secret's value wins over the unit's own `REDIS_URL`.
 A Valkey on the store's own machine is reached at
 `host.containers.internal`, the machine's address as the pod sees it, not at `127.0.0.1`, which is the pod's own:
 Valkey must then listen on the machine's address too, with its password, as below. Settings of the store that
