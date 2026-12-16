@@ -9,8 +9,8 @@ One pod serves one network (`btc`, `bch`, `btctest4`, `bchtest4`, `btcreg`, `bch
 store, three containers of one image, `ghcr.io/jprupp/haskoin-store:3`, run by systemd from Quadlet files. Each
 network has its own volumes and ports, so all six can run at once, for yourself (rootless) or for the whole machine
 (with `sudo`). The files of a network are in `quadlet/NET/` of this repository and in the release tarball
-`haskoin-store-quadlet-NET.tar.gz`; `podman quadlet install` installs them. They need Podman 5.7 or newer and
-pasta (`passt`).
+`haskoin-store-quadlet-NET.tar.gz`; `podman quadlet install` installs them, or the script `scripts/install-pod`
+does it all ([installing.md](installing.md#podman)). They need Podman 5.6 or newer and pasta (`passt`).
 
 ## Words used here
 
@@ -119,13 +119,16 @@ podman quadlet install --replace --application haskoin-btc haskoin-store-quadlet
 systemctl --user restart haskoin-btc-pod
 ```
 
-(`--application` as in [installing.md](installing.md#podman).) Your drop-ins stay.
+(`--application` as in [installing.md](installing.md#podman).) Your drop-ins stay. If `scripts/install-pod`
+installed the pod, run it again instead: it fetches the files of the image's commit and restarts only what
+changed.
 
 ## Your own Valkey or Redis
 
 Valkey is the one container that can be left out: the store wants it but does not require it. A fleet with an
 outside Valkey or Redis deletes the pod's `valkey.container` and gives the store the Redis URL, with its password,
-in a `podman secret`, which no unit file shows. [fleet.md](fleet.md#the-stores) has the steps. That Valkey needs
+in a `podman secret`, which no unit file shows. [fleet.md](fleet.md#the-stores) has the steps;
+`scripts/install-pod --redis-host HOST` does them. That Valkey needs
 `maxmemory` and `maxmemory-policy volatile-lru` too, or the store does not start.
 
 ## The memory of Valkey
@@ -223,7 +226,9 @@ Exec=bitcoind-btc -conf=/etc/haskoin/btc/bitcoin.conf -datadir=/home/haskoin/.bi
 ```
 
 Then `systemctl --user daemon-reload` and `systemctl --user restart haskoin-btc-node`. The store goes on using the
-cookie, which the node still writes.
+cookie, which the node still writes. `scripts/install-pod --rpc-user NAME` writes this drop-in, with a new password
+in `~/.config/haskoin-store/NET-node-rpc.secret`. The drop-in repeats the unit's `Exec=` line: after an update that
+changes that line in the files, the drop-in keeps the old one until the script runs again.
 
 ## Where the data is
 

@@ -96,7 +96,9 @@ sudo systemctl daemon-reload
 sudo systemctl restart haskoin-btc-pod
 ```
 
-The secret's value wins over the unit's own `REDIS_URL`. A Valkey on the store's own machine is reached at
+`scripts/install-pod --mode system --networks btc --redis-host 192.0.2.10 --redis-password-file FILE` does all
+of this, the deletion of the Valkey file included. The secret's value wins over the unit's own `REDIS_URL`.
+A Valkey on the store's own machine is reached at
 `host.containers.internal`, the machine's address as the pod sees it, not at `127.0.0.1`, which is the pod's own:
 Valkey must then listen on the machine's address too, with its password, as below. Settings of the store that
 case 2 adds, `NODE_RPC` and `NODE_BLOCKS`, go the same way.

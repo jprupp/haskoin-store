@@ -90,13 +90,11 @@ as api.haskoin.com. The principles of its design are in
 ## Installing
 
 Three ways, and nothing else: a Podman pod from Quadlet files, the NixOS
-module, and Stack or Cabal set up by you. The Podman lines, for yourself
-on Bitcoin:
+module, and Stack or Cabal set up by you. The pod, on an x86-64 machine
+with Podman 5.6 or newer, in one line that asks what it needs:
 
 ```sh
-curl -sL https://github.com/jprupp/haskoin-store/releases/latest/download/haskoin-store-quadlet-btc.tar.gz | tar -xz
-podman quadlet install --application haskoin-btc haskoin-store-quadlet-btc
-systemctl --user start haskoin-btc-pod
+curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
 ```
 
 [docs/installing.md](docs/installing.md) has all three.
