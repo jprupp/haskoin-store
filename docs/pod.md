@@ -113,6 +113,9 @@ A unit that fails to start on the new image is **rolled back** to the old one. T
 started once it has opened its database and accepted its version, before any migration of the database. So a new
 store that crashes at start, or refuses the database (status 78), is rolled back; a migration, however long, is
 never rolled back (the old store could not read a migrated database), and `/health` says "not ready" meanwhile.
+The store of the pod is given `REPLACE_OLD_DATABASE=true`: a new image whose database layout is newer deletes the
+older database and builds it again from the node's files, like a first start ([bootstrap.md](bootstrap.md)), instead
+of refusing it and being rolled back. A database newer than the store is still refused.
 The node and Valkey are rolled back only when they fail to start. The three units share one image, so after a
 rollback of the store alone the node and Valkey may run the newer image: they are the same third-party programs
 within one major series, so that is harmless.
