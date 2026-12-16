@@ -35,7 +35,7 @@
 --
 -- = Modules
 --
--- * "Haskoin.Store.Data": types of the data returned by the store and the API.
+-- * "Haskoin.Store.Data" (haskoin-core): types of the data returned by the store and the API.
 -- * "Haskoin.Store.Common": helpers for paging, ordering and deriving
 --   addresses, and t'StoreRead', the queries of a store as a record of
 --   functions in 'IO'.
