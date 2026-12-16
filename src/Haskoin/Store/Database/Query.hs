@@ -75,6 +75,7 @@ module Haskoin.Store.Database.Query
     retrieveManyCF,
     scan,
     scanFrom,
+    scanPast,
     joinConduits,
     usedAddresses,
   )
@@ -94,7 +95,7 @@ import Conduit
     (.|),
   )
 import Control.Exception (Exception (..), mask_, throwIO)
-import Control.Monad (forM, forM_, when, (>=>))
+import Control.Monad (forM, forM_, replicateM_, when, (>=>))
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.Default (def)
@@ -115,6 +116,7 @@ import Database.RocksDB
     getCF,
     iterChunk,
     iterEntry,
+    iterNext,
     iterPrev,
     iterSeek,
     multiGetCF,
@@ -302,7 +304,9 @@ historySkipC r it a start skip = rows .| go skip
               yieldMany (drop n es)
               go (n - min n (length es))
         Just _ -> go n
-    entries (AddrTxKey _ sp, row) = filter keep . reverse <$> rowEntries r a sp row
+    entries (AddrTxKey _ sp, HistoryRow bytes) = case newestEntries r.spanBits sp bytes of
+      Right es -> return (filter keep es)
+      Left e -> throwIO (userError ("row of the history of " <> show a <> ", span " <> show sp <> ": " <> e))
     entries _ = return []
     keep e = maybe True (e.number <=) start
 
@@ -767,8 +771,19 @@ scanFrom ::
   key ->
   key ->
   ConduitT i (key, value) IO ()
-scanFrom it base start = do
-  liftIO (iterSeek it (encode start))
+scanFrom it base start = scanPast it base start 0
+
+-- | Like 'scanFrom', after so many entries passed over: the iterator steps
+-- over them, and neither copies nor decodes them.
+scanPast ::
+  (Serialize key, Serialize value) =>
+  Iterator ->
+  key ->
+  key ->
+  Int ->
+  ConduitT i (key, value) IO ()
+scanPast it base start skip = do
+  liftIO (iterSeek it (encode start) >> replicateM_ skip (iterNext it))
   go 16
   where
     prefix = encode base

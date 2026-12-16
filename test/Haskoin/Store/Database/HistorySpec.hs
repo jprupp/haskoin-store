@@ -41,6 +41,7 @@ import Haskoin.Store.Database.Types
     HistoryRow (..),
     decodeEntries,
     encodeEntries,
+    newestEntries,
   )
 import Haskoin.Store.Histories (importWritten, mine, openLayered, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -55,6 +56,10 @@ spec = describe "the histories of addresses" $ do
     forAll (choose (3, 16)) $ \bits ->
       forAll (entriesOf bits) $ \(sp, es) ->
         decodeEntries bits sp (encodeEntries bits es) === Right es
+  prop "read the entries of a row newest first, as they were written" $
+    forAll (choose (3, 16)) $ \bits ->
+      forAll (entriesOf bits) $ \(sp, es) ->
+        newestEntries bits sp (encodeEntries bits es) === Right (reverse es)
   it "refuse a row whose entries are out of order" $
     decodeEntries 3 0 (encodeEntries 3 [Entry 2 1 0 0] <> encodeEntries 3 [Entry 1 1 0 0])
       `shouldSatisfy` either (const True) (const False)

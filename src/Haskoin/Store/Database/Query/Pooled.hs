@@ -53,6 +53,7 @@ module Haskoin.Store.Database.Query.Pooled
     groupRefs,
     CoinPart (..),
     withCoinJoin,
+    withCoinJoinPast,
     holdsTokens,
     tokenBalance,
 
@@ -665,11 +666,16 @@ chainTxsC r places from a it = do
 -- page starts, streamed from the index of the address. Those that the
 -- pool spends are among them.
 chainUnspentsC :: DatabaseReader -> From -> Address -> Iterator -> ConduitT i Unspent IO ()
-chainUnspentsC r from a it = chain .| concatMapC output
+chainUnspentsC r from a it = chainUnspentsPastC r from a it 0
+
+-- | The unspent outputs of 'chainUnspentsC' after so many, which are passed
+-- over without being read.
+chainUnspentsPastC :: DatabaseReader -> From -> Address -> Iterator -> Int -> ConduitT i Unspent IO ()
+chainUnspentsPastC r from a it skip = chain .| concatMapC output
   where
     chain = case from of
-      InChain position -> Q.scanFrom it (AddrOutKeyA a) (AddrOutKeyB a position)
-      _ -> Q.scan it (AddrOutKeyA a)
+      InChain position -> Q.scanPast it (AddrOutKeyA a) (AddrOutKeyB a position) skip
+      _ -> Q.scanPast it (AddrOutKeyA a) (AddrOutKeyA a) skip
     output :: (AddrOutKey, OutVal) -> Maybe Unspent
     output = uncurry (toUnspent r.net)
 
@@ -1074,10 +1080,21 @@ data CoinPart = CoinPart
 -- member with unspent outputs in the chain is opened at once. What the
 -- pool does comes with the members, so nothing more is asked of it.
 withCoinJoin :: DatabaseReader -> From -> [CoinPart] -> (ConduitT () (Origin, Unspent) IO () -> IO a) -> IO a
-withCoinJoin r from parts action = do
-  bounds <- Q.withPlaces r $ \places -> mapM (boundOf places) parts
-  Q.withLazyIters r (addrOutCF r.db) $ \open ->
-    action (mergeDescBounded key key Nothing (zip bounds (map (stream open) parts)))
+withCoinJoin r from parts = withCoinJoinPast r from 0 parts
+
+-- | The join of 'withCoinJoin' after so many outputs. A join of one member
+-- in the chain that the pool does not touch passes over them in its index,
+-- without reading them; any other drops them from the join.
+withCoinJoinPast :: DatabaseReader -> From -> Int -> [CoinPart] -> (ConduitT () (Origin, Unspent) IO () -> IO a) -> IO a
+withCoinJoinPast r from skip parts action = case parts of
+  [p] | p.chain && null p.made && null p.spentByPool ->
+    Q.withLazyIters r (addrOutCF r.db) $ \open -> do
+      it <- open (AddrOutKeyA p.address)
+      action (chainUnspentsPastC r from p.address it skip .| mapC (p.origin,))
+  _ -> do
+    bounds <- Q.withPlaces r $ \places -> mapM (boundOf places) parts
+    Q.withLazyIters r (addrOutCF r.db) $ \open ->
+      action (mergeDescBounded key key Nothing (zip bounds (map (stream open) parts)) .| dropC skip)
   where
     key = unspentKey . snd
     -- no output of the member is above the place of its newest transaction

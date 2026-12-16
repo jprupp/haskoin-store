@@ -111,6 +111,7 @@ module Haskoin.Store.Database.Types
     plusEntry,
     encodeEntries,
     decodeEntries,
+    newestEntries,
     countEntries,
     NumberKey (..),
     NumberVal (..),
@@ -173,6 +174,7 @@ import Data.Bits
   )
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Unsafe qualified as BU
 import Data.Default (Default (..))
 import Data.Hashable (Hashable)
 import Data.Serialize
@@ -193,6 +195,7 @@ import Data.Serialize
   )
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word16, Word32, Word64, Word8)
 import Database.RocksDB.Query (Key, KeyValue)
 import GHC.Generics (Generic)
@@ -384,6 +387,48 @@ decodeEntries bits sp = runGet (go Nothing)
                 amount <$> getBytes fl
           (Entry {number = base .|. fromIntegral l, paid = p, spent = s, fee = f} :) <$> go (Just l)
     amount = BS.foldl' (\n b -> n `shiftL` 8 .|. fromIntegral b) 0
+
+-- | The entries of a row as 'decodeEntries' gives them, newest first, each
+-- decoded only when it is used: the places of the entries are found from
+-- the lengths of their amounts ('countEntries'), and an entry is read at
+-- its place. A page of the newest entries of a long row reads only them.
+newestEntries :: Int -> Word32 -> ByteString -> Either String [Entry]
+newestEntries bits sp bytes = do
+  n <- countEntries bytes
+  let places = VU.unfoldrExactN n (\at -> (at, entryEnd bytes at)) 0
+  return [entryAt (VU.unsafeIndex places k) | k <- [n - 1, n - 2 .. 0]]
+  where
+    base = fromIntegral sp `shiftL` bits :: Word64
+    byte at = BU.unsafeIndex bytes at
+    amount :: Int -> Int -> Word64
+    amount at len = go 0 at
+      where
+        go v k
+          | k == at + len = v
+          | otherwise = go (v `shiftL` 8 .|. fromIntegral (byte k)) (k + 1)
+    entryAt at =
+      let lengths = byte (at + 2)
+          pl = fromIntegral (lengths `shiftR` 4)
+          sl = fromIntegral (lengths .&. 0x0f)
+          s = at + 3 + pl
+          low = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1))
+       in Entry
+            { number = base .|. low,
+              paid = amount (at + 3) pl,
+              spent = amount s sl,
+              fee = if sl == 0 then 0 else amount (s + sl + 1) (fromIntegral (byte (s + sl)))
+            }
+
+-- | Where the entry at a place of a row ends: the place of the next one.
+-- The row was checked to end where an entry ends ('countEntries').
+entryEnd :: ByteString -> Int -> Int
+entryEnd bytes at
+  | spentLen == 0 = amounts
+  | otherwise = amounts + 1 + fromIntegral (BU.unsafeIndex bytes amounts)
+  where
+    lengths = BU.unsafeIndex bytes (at + 2)
+    spentLen = fromIntegral (lengths .&. 0x0f)
+    amounts = at + 3 + fromIntegral (lengths `shiftR` 4) + spentLen
 
 -- | How many entries the row of a span holds, as 'encodeEntries' wrote
 -- them, found from the lengths of their amounts without reading the
