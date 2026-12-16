@@ -380,8 +380,8 @@ data Member = Member
     -- ("Haskoin.Store.XPub.Tree"), at most @addrListBytes@
     addrLists :: !T.AddrLists,
     -- | how many reads of the transactions of a key after an offset this
-    -- store answered by a join of its whole history, to build its ranges
-    -- ('rangesPast'): what a read by ranges spares
+    -- store answered by a join of its whole history, which builds its
+    -- ranges: what a read by its ranges spares
     wholeJoins :: !(IORef Int),
     -- | how many moves of the tip in a row this store tried and did not
     -- make: what it warns of ('moveTip')
@@ -1612,7 +1612,7 @@ data Wallet = Wallet
 -- ranges has them built here, by the whole history of the key (entries
 -- alone), which answers too; they take the place of its root in the cache
 -- ('T.treeRanges'). That is the only join of the whole history that an
--- offset makes ('Member.wholeJoins').
+-- offset makes (counted by the field @wholeJoins@ of a t'Member').
 rangesPast :: Member -> Pin -> DatabaseReader -> XPubSpec -> T.KeyRead -> Word64 -> Word32 -> IO (Maybe [TxRef])
 rangesPast m pin r x k c limit = case k.root.ranges of
   T.NotBuilt -> Just <$> whole
