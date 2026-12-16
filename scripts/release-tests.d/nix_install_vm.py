@@ -18,7 +18,8 @@ the run says so in its notes. At the end, no SELinux denial since the recipe's l
 Each step of the doc is one line of the summary. After step 3, Nix in the machine is asked where the store and the
 node came from (nix path-info --sigs): each must carry the signature of the project's binary cache and must not be
 marked as built there, or the check fails naming what was compiled (a note instead with --allow-compile, for a
-ref that is not published, or when the cache cannot be reached: Nix then builds, as fallback = true asks). Then, in order: 101 blocks and /health with "ok": true; a reboot (the doc promises
+ref that is not published, or when the cache cannot be reached: Nix then builds, as fallback = true
+asks). Then, in order: 101 blocks and /health with "ok": true; a reboot (the doc promises
 "now and at every boot"); the doc's removal.
 """
 

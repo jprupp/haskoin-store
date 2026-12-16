@@ -188,7 +188,8 @@ if $check; then
   status=0
   dry_run "$work/store" true "$work/check.log" "${installables[@]}" || status=$?
   if [ $status -ne 0 ]; then
-    grep -v "untrusted flake configuration\|accept-flake-config\|^copying path\|during evaluation" "$work/check.log" >&2 || true
+    noise="untrusted flake configuration\|accept-flake-config\|^copying path\|during evaluation"
+    grep -v "$noise" "$work/check.log" >&2 || true
     if grep -q "local builds are disabled\|unable to start any build" "$work/check.log"; then
       echo "FAIL: to read the flake, Nix must build what no cache serves (an import from derivation):" >&2
       grep -o "Cannot build '[^']*'" "$work/check.log" | cut -d "'" -f 2 | sed 's/^/  /' >&2
@@ -234,7 +235,8 @@ if $check; then
   fi
   echo "OK: $fetched, nothing to build"
   [ ${#ifds[@]} -eq 0 ] \
-    || echo "    (with default settings, Nix runs ${#ifds[@]} imports from derivations itself: cabal2nix, no compiling)"
+    || echo "    (with default settings, Nix runs ${#ifds[@]} imports from derivations itself:" \
+         "cabal2nix, no compiling)"
   exit 0
 fi
 
