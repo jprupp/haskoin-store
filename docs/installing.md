@@ -671,11 +671,13 @@ compiles the store and every library it uses.
    sudo systemctl disable --now valkey-server
    ```
 
-   On Fedora:
+   On Fedora, SELinux keeps the distribution's Valkey to the folders of Redis and Valkey. The label below lets it
+   make its socket in the folder that the unit of step 9 gives it, `/run/haskoin-NETWORK-valkey`:
 
    ```sh
-   sudo dnf install -y valkey
+   sudo dnf install -y valkey policycoreutils-python-utils
    sudo systemctl disable --now valkey
+   sudo semanage fcontext -a -t redis_var_run_t '/run/haskoin-[^/]+-valkey(/.*)?'
    ```
 
 6. **Make a user and its folders**: step 4 of the [Nix recipe](#nix-on-any-linux), as it is.

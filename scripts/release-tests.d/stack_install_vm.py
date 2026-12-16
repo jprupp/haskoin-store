@@ -84,8 +84,9 @@ STEP5 = {
     "ubuntu": """sudo apt-get install -y valkey-server
 sudo systemctl disable --now valkey-server
 """,
-    "fedora": """sudo dnf install -y valkey
+    "fedora": """sudo dnf install -y valkey policycoreutils-python-utils
 sudo systemctl disable --now valkey
+sudo semanage fcontext -a -t redis_var_run_t '/run/haskoin-[^/]+-valkey(/.*)?'
 """,
 }
 STEP5["ubuntu-latest"] = STEP5["ubuntu"]
