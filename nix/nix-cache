@@ -1,10 +1,11 @@
 # The binary cache of haskoin-store: the Haskell libraries, the store and the
-# nodes that the flake builds, at -O2, built at each release and signed, which
-# the recipes of docs/installing.md, the NixOS module and the flake give to
-# Nix so that a build downloads them rather than compiles them (docs/nix.md,
-# "The binary cache"). Nix checks every file that it takes from the cache
-# against the public key below, so the server need not be trusted.
-# scripts/publish-nix-cache writes the folder of the cache.
+# nodes that the flake builds, at -O2, signed, which the recipes of
+# docs/installing.md, the NixOS module and the flake give to Nix so that a
+# build downloads them rather than compiles them (docs/nix.md, "The binary
+# cache"). Nix checks every file that it takes from the cache against the
+# public key below, so the server need not be trusted.
+# scripts/publish-nix-cache writes the folder of the cache for a commit, at
+# each release and after each pre-release image, and checks what it serves.
 #
 #   url  the root of the cache, where Nix finds nix-cache-info, a .narinfo
 #        file for each package and the archives of nar/

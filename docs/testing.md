@@ -270,6 +270,10 @@ of NixOS, and the Podman pod in virtual machines:
   (flags, SELinux enforcing, no denial): healthy at 101, the node's RPC answers, the passwords in no output, a run
   again restarts nothing, `--remove` keeps the volumes; on Ubuntu also the move to the machine's Valkey and back.
 - `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, set up as [fleet.md](fleet.md#the-stores) says.
+- `nix-install-vm ubuntu|fedora`: the Nix recipe of [installing.md](installing.md) typed as written, with `--ref`
+  in place of the version. It fails if Nix compiled the store or the node instead of downloading them signed from
+  the binary cache (`--allow-compile` makes that a note). At the code freeze, give `--ref` the freeze commit,
+  published first ([nix.md](nix.md), "The binary cache"); the release commit is checked by the hook before the tag.
 
 1. `scripts/release-tests list` names every test and what it proves.
 2. `scripts/release-tests all` runs every test that passes or fails by itself, one after the other; `all --list` names

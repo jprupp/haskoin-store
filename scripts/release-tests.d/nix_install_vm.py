@@ -5,8 +5,9 @@ its btcreg bitcoin.conf, PORT=3004, HOST=127.0.0.1).
 THE COMMANDS BELOW MIRROR docs/installing.md AND MUST CHANGE WITH IT. What differs from the doc, and why:
 
   - `btc` is replaced by `btcreg` everywhere, the settings and the unit are the doc's btcreg ones, and
-    `v3.0.0` is replaced by --ref (master by default), so that before a release the build compiles: it takes
-    hours (the timeout is 3 h) and the machine has 8 processors, 16 GB and an 80 GB disk;
+    `v3.0.0` is replaced by --ref (master by default; a published commit to test the binary cache). A ref
+    that the cache does not serve compiles: it takes hours (the timeout is 3 h), hence 8 processors, 16 GB
+    and an 80 GB disk;
   - the official installer is given --yes, as no one is at the keyboard to confirm; with Fedora's own packages
     it is not needed;
   - `journalctl -f` is run as `journalctl --no-pager -n 20`, as a follow never ends.
@@ -14,8 +15,11 @@ THE COMMANDS BELOW MIRROR docs/installing.md AND MUST CHANGE WITH IT. What diffe
 On Fedora, if a unit fails with 203/EXEC the doc's Troubleshooting lines (semanage, restorecon) are applied, and
 the run says so in its notes. At the end, no SELinux denial since the recipe's last step.
 
-Each step of the doc is one line of the summary; then, in order: 101 blocks and /health with "ok": true; a reboot
-(the doc promises "now and at every boot"); the doc's removal.
+Each step of the doc is one line of the summary. After step 3, Nix in the machine is asked where the store and the
+node came from (nix path-info --sigs): each must carry the signature of the project's binary cache and must not be
+marked as built there, or the check fails naming what was compiled (a note instead with --allow-compile, for a
+ref that is not published). Then, in order: 101 blocks and /health with "ok": true; a reboot (the doc promises
+"now and at every boot"); the doc's removal.
 """
 
 import json
@@ -66,6 +70,10 @@ STEP3 = [
 STEP3_COMMAND = """sudo -i nix build --no-link --profile /nix/var/nix/profiles/{profile} \\
   github:jprupp/haskoin-store/{ref}#{package}
 """
+# the profiles of step 3 that must come from the project's binary cache (valkey comes from cache.nixos.org),
+# and the name of the cache's key (nix/nix-cache)
+FROM_CACHE = ["haskoin-store", "haskoin-bitcoind"]
+CACHE_KEY_NAME = "packages.haskoin.com-1"
 
 STEP4 = """sudo useradd --system --user-group --home-dir /var/lib/haskoin-store \\
   --shell /usr/sbin/nologin haskoin-store
@@ -240,11 +248,12 @@ SELINUX_FIX = "sudo restorecon -R /nix"
 
 
 class NixInstallVm:
-    def __init__(self, distro, repo, cache, keep, cpus, memory, ref):
+    def __init__(self, distro, repo, cache, keep, cpus, memory, ref, allow_compile=False):
         self.distro = DISTROS[distro]
         self.repo = repo
         self.keep = keep
         self.ref = ref
+        self.allow_compile = allow_compile
         run = cache / "runs" / f"nix-install-{distro}-{time.strftime('%Y%m%d-%H%M%S')}"
         self.vm = Machine(self.distro, cache, run, cpus, memory)
         self.checks = Checks(f"nix-install {distro}: {self.distro.name}, {ref}", self.diagnostics)
@@ -276,7 +285,8 @@ class NixInstallVm:
             c.run("machine: image verified, disk, boot", self.machine)
             c.run("1. install Nix", self.install_nix)
             c.run("2. flakes and the binary cache", lambda: self.sh(STEP2))
-            c.run("3. the programs: nix build, one profile each (compiles before a release)", self.build)
+            c.run("3. the programs: nix build, one profile each", self.build)
+            c.run("3. downloaded from the binary cache, not compiled", self.downloaded)
             c.run("4. the user and its folders", lambda: self.sh(STEP4))
             c.run("5. bitcoin.conf of btcreg", lambda: self.sh(STEP5))
             c.run("6. Valkey's settings", lambda: self.sh(STEP6))
@@ -316,6 +326,22 @@ class NixInstallVm:
         if self.fedora:
             self.sh(RELABEL, timeout=1800)
         self.sh("ls -l /nix/var/nix/profiles/haskoin-*")
+
+    def downloaded(self):
+        """Whether the store and the node of step 3 came signed from the binary cache, not built here."""
+        compiled = []
+        for profile in FROM_CACHE:
+            # "PATH<tab>[ultimate] SIGNATURE...": ultimate marks a path built on this machine
+            line = self.sh(f"nix path-info --sigs \"$(readlink -f /nix/var/nix/profiles/{profile})\"").strip()
+            path, _, sigs = line.partition("\t")
+            words = sigs.split()
+            if "ultimate" in words or not any(w.startswith(CACHE_KEY_NAME + ":") for w in words):
+                compiled.append(f"{profile} ({path})")
+        if compiled:
+            text = "compiled, not downloaded from the binary cache: " + ", ".join(compiled)
+            if not self.allow_compile:
+                raise RuntimeError(text)
+            self.checks.note(text + " (--allow-compile)")
 
     def start(self):
         try:

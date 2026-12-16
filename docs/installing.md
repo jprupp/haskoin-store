@@ -178,8 +178,9 @@ module, which are tested.
 
 ### Recipe
 
-Until 3.0.0 is released, write `master` in place of `v3.0.0` below. Nix then builds the store itself, which
-takes about an hour, since the binary cache holds release builds only (see [nix.md](nix.md), "The binary cache").
+Until 3.0.0 is released, write `master` in place of `v3.0.0` below. Nix then downloads everything if the commit
+has a pre-release image, and otherwise builds the store itself, which takes about an hour; the libraries and the
+nodes come from the binary cache (see [nix.md](nix.md), "The binary cache").
 
 1. **Install Nix.**
 
@@ -524,8 +525,9 @@ a few lines of its configuration. [nixos.md](nixos.md) has every option.
 
 ### Recipe
 
-Until 3.0.0 is released, write `master` in place of `v3.0.0` below. Nix then builds the store itself, which
-takes about an hour, since the binary cache holds release builds only (see [nix.md](nix.md), "The binary cache").
+Until 3.0.0 is released, write `master` in place of `v3.0.0` below. Nix then downloads everything if the commit
+has a pre-release image, and otherwise builds the store itself, which takes about an hour; the libraries and the
+nodes come from the binary cache (see [nix.md](nix.md), "The binary cache").
 
 1. **Turn on flakes**, if the machine does not use them yet. Add this line inside
    `/etc/nixos/configuration.nix`, then rebuild:
@@ -910,8 +912,8 @@ Removing never deletes the data: it stays in the network's folder until you dele
   ([node.md](node.md#setting-it-up)).
 - **The store stops with status 78.** It found a database of another version: see
   [When the store refuses the database](#when-the-store-refuses-the-database).
-- **Nix compiles for hours.** The binary cache is not in `/etc/nix/nix.conf`, or the version is not a release
-  tag (`master` builds the store itself, about an hour), or the machine is ARM.
+- **Nix compiles for hours.** The binary cache is not in `/etc/nix/nix.conf`, or the machine is ARM. A commit of
+  `master` without a pre-release image builds the store itself, about an hour, and nothing else.
 - **On Fedora, `nix-daemon.socket` fails with "Permission denied", or the units fail with `203/EXEC`.** SELinux
   refuses what has no label in `/nix`. Run the `semanage` lines of step 1 of [Nix, on any Linux](#nix-on-any-linux)
   if you skipped them, then `sudo restorecon -R /nix`.

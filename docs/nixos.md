@@ -166,7 +166,8 @@ sudo rm -rf /var/lib/haskoin-store/btc
 ## The binary cache
 
 Without the project's binary cache, a build compiles what `cache.nixos.org` lacks: the store, its Haskell libraries
-and the nodes. What the cache holds and how Nix trusts it are in [nix.md](nix.md), "The binary cache". On NixOS one
+and the nodes. What the cache holds, for which commits, and how Nix trusts it are in [nix.md](nix.md), "The binary
+cache". On NixOS one
 line adds it:
 
 ```nix

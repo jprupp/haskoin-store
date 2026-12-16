@@ -16,7 +16,7 @@ alone:
     scripts/release-tests pod-install-vm ubuntu  the one-liner (scripts/install-pod) in a VM, for one user, typed answers
     scripts/release-tests pod-install-vm fedora  the same for the machine, SELinux enforcing, answers as flags
     scripts/release-tests pod-install-vm ubuntu-latest  the same as ubuntu, on the latest regular Ubuntu
-    scripts/release-tests nix-install-vm ubuntu  the Nix recipe of docs/installing.md, on btcreg (hours)
+    scripts/release-tests nix-install-vm ubuntu  the Nix recipe of docs/installing.md, on btcreg, from the cache
     scripts/release-tests nix-install-vm fedora  the same on the latest Fedora, SELinux enforcing
     scripts/release-tests stack-install-vm ubuntu  the Stack recipe of docs/installing.md, on btcreg (hours)
     scripts/release-tests stack-install-vm fedora  the same on the latest Fedora, SELinux enforcing
@@ -120,9 +120,10 @@ TESTS = [
          "the answers as flags with --no-prompt"),
     Test("nix-install-vm ubuntu", "run", "1-4 h",
          "the recipe \"Nix, on any Linux\" of docs/installing.md, its commands as written, as the ordinary user of "
-         "a fresh machine of Ubuntu 26.04 (--ref, master by default; before a release nix build compiles, with 8 "
-         "processors and 16 GB), on btcreg: healthy at 101 blocks, back after a reboot, the doc's removal leaves "
-         "no unit and keeps the data; not in all"),
+         "a fresh machine of Ubuntu 26.04 (--ref, master by default; with 8 processors and 16 GB, for a ref that "
+         "compiles), on btcreg: the store and the node downloaded from the binary cache, not compiled (unless "
+         "--allow-compile), healthy at 101 blocks, back after a reboot, the doc's removal leaves no unit and keeps "
+         "the data; not in all"),
     Test("nix-install-vm fedora", "run", "1-4 h",
          "the same on the latest Fedora (its packages of Nix, SELinux enforcing, no denial; the doc's "
          "Troubleshooting lines are applied if a unit fails with 203/EXEC, and said in the notes)"),
@@ -213,7 +214,8 @@ def cmd_pod_install_vm(args):
 
 
 def cmd_nix_install_vm(args):
-    return NixInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.ref).main()
+    return NixInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.ref,
+                        args.allow_compile).main()
 
 
 def cmd_stack_install_vm(args):
@@ -286,11 +288,14 @@ def make_parser():
                    help="the install's mode, instead of the distribution's own (user on ubuntu, system on fedora)")
     vm_options(q)
     q.set_defaults(fn=cmd_pod_install_vm, cpus=4, memory=6)
-    q = sub.add_parser("nix-install-vm", help="the Nix recipe of docs/installing.md in a VM, on btcreg; compiles "
-                                              "before a release")
+    q = sub.add_parser("nix-install-vm", help="the Nix recipe of docs/installing.md in a VM, on btcreg; fails "
+                                              "if Nix compiled the store or the node")
     q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "fedora"])
-    q.add_argument("--ref", default="master", help="the tag or branch that replaces v3.0.0 in the flake "
-                                                    "reference (default master)")
+    q.add_argument("--ref", default="master", help="the tag, branch or commit that replaces v3.0.0 in the flake "
+                                                    "reference (default master; a published commit to test the "
+                                                    "binary cache)")
+    q.add_argument("--allow-compile", action="store_true",
+                   help="a note, not a failure, when Nix compiled the store or the node (a ref not published)")
     vm_options(q)
     q.set_defaults(fn=cmd_nix_install_vm, cpus=8, memory=16)
     q = sub.add_parser("stack-install-vm", help="the Stack recipe of docs/installing.md in a VM, on btcreg; "

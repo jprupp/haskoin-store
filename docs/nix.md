@@ -132,10 +132,25 @@ several processes. `--stack` runs one of them with Stack instead. As above, Nix 
 
 ## The binary cache
 
-At each release `scripts/publish-nix-cache` writes the cache of the project and uploads it. In short: the store,
-both nodes and the Haskell libraries that the flake builds itself, at `-O2`, for x86-64. Every file is signed;
-Nix checks it against the public key, so the server need not be trusted. The store at `-O1` is not in it. The
-address and the key are in `nix/nix-cache`, their one home.
+The project's binary cache holds, for x86-64: the store, both nodes, the Haskell libraries that the flake builds
+itself at `-O2`, the libraries of the development shell, and the files that Nix builds to read the flake (the
+`cabal2nix` outputs). What `cache.nixos.org` serves is not copied, and the store at `-O1` is not in it. Every
+file is signed; Nix checks it against the public key, so the server need not be trusted. The address and the key
+are in `nix/nix-cache`, their one home.
+
+It is published:
+
+- **at each release**, for the release commit, before the tag: the hook `release.d/before-tag/50-nix-cache`
+  refuses to tag a commit that the cache does not serve;
+- **on master**, after each pre-release image (`scripts/publish-images --pre-release`), for its commit. Between
+  two images a build of master compiles the store only: the libraries and the nodes are served;
+- **the nodes alone** (`--nodes`), for a branch that changes them: the tests fetch the nodes from the cache.
+
+`scripts/publish-nix-cache --key FILE --out DIR --commit COMMIT` writes the folder of a commit, signed; it uploads
+nothing, and the maintainer uploads the folder. `scripts/publish-nix-cache --check --commit COMMIT` answers
+whether a machine with an empty Nix store would get the commit's outputs from the published cache without
+compiling, and names what it would build otherwise; it needs no key. Nothing is deleted from the cache, so every
+release stays installable without compiling. `--help` has the details.
 
 To use it with the machine's Nix, put them in `/etc/nix/nix.conf` and restart `nix-daemon` (the daemon of a
 multi-user install takes a new substituter only from its own settings, or from a trusted user):
