@@ -84,6 +84,7 @@ module Haskoin.Store.Fleet.Redis
     poolRead,
     poolIds,
     poolFolds,
+    poolWallet,
     TipMoved (..),
 
     -- * The keeper
@@ -110,6 +111,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (Serialize, decode, encode)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
+import Haskoin.Store.Database.Types (MemSummary)
 import Haskoin.Store.Fleet (Held (..), Time, nextBlock)
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transactTelling)
@@ -511,6 +513,64 @@ poolFolds conn keys tsize p above kind fold f ks = do
     each _ = throwIO (userError "Not an answer of the folds of the pool")
     posting m = either (throwIO . userError) return (readPosting tsize m)
     readPosting = if kind == "c" then L.readCategoryPosting else L.readAddressPosting
+
+-- | Read two of a wallet ("Haskoin.Store.XPub.Tree"): for each of some
+-- addresses, at the version of the state of a request, in their order,
+-- what the pool does at it and its newest postings, at most so many (all
+-- for 0), newest first; given the size of a transaction id. One call of
+-- @read.lua@ (@ranges@) for all of them: the summary of an address is its
+-- kept fold if there is one, with its newest postings beside it, and
+-- otherwise the fold of all its postings, which the call gives. An
+-- address that the pool never touched is not answered: no summary and no
+-- posting. A fold of many postings read here is kept for the next
+-- readers, as 'poolFolds' keeps it, in a call after the answer.
+poolWallet ::
+  Connection -> FleetKeys -> Int -> Pin -> Int -> [ByteString] -> IO [(Maybe MemSummary, [L.Posting])]
+poolWallet _ _ _ _ _ [] = return []
+poolWallet conn keys tsize p many as = do
+  rows <- poolRead conn keys tsize p "ranges" ("s" : num many : as)
+  answers <- each rows
+  let results = fill (0 :: Int) as answers
+      fill _ [] [] = []
+      fill _ [] _ = misplaced
+      fill n (_ : more) ((m, r) : rest)
+        | m == n = r : fill (n + 1) more rest
+        | m < n = misplaced
+      fill n (_ : more) rest = Right ("", 0, []) : fill (n + 1) more rest
+      misplaced = error "An answer of read two of the pool that is out of its place"
+      kept =
+        concat
+          [ ["a" <> a, last', "sa" <> a, encode (L.summarise ps)]
+          | (a, Right (last', n, ps)) <- zip as results,
+            not (B.null last'),
+            n >= L.memoAbove
+          ]
+  unless (null kept) $
+    void (run conn (evalScript readScript [] ("remember" : keys.prefix : num tsize : kept)) :: IO [ByteString])
+  return
+    [ case r of
+        Left (s, ps) -> (s, ps)
+        Right (_, _, ps) -> (L.summarise ps, newest ps)
+    | r <- results
+    ]
+  where
+    newest ps = if many > 0 then take many ps else ps
+    each (place : "=" : bytes : count : rest)
+      | Just (m, "") <- C.readInt place,
+        Just (n, "") <- C.readInt count = do
+          s <- either (throwIO . userError . ("A kept fold of the pool that does not read: " <>)) return (decode bytes)
+          let (these, after) = splitAt n rest
+          ps <- mapM posting these
+          ((m, Left (s, ps)) :) <$> each after
+    each (place : last' : count : rest)
+      | Just (m, "") <- C.readInt place,
+        Just (n, "") <- C.readInt count = do
+          let (these, after) = splitAt n rest
+          ps <- mapM posting these
+          ((m, Right (last', n, ps)) :) <$> each after
+    each [] = return []
+    each _ = throwIO (userError "Not an answer of read two of the pool")
+    posting m = either (throwIO . userError) return (L.readAddressPosting tsize m)
 
 -- | Something that happened to the fleet, as every store of it tells its
 -- clients.

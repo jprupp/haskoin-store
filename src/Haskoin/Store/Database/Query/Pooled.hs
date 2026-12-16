@@ -40,6 +40,21 @@ module Haskoin.Store.Database.Query.Pooled
     xPubKnownTxs,
     xPubKnownUnspents,
     holdersPage,
+
+    -- * The join of a wallet
+    Origin (..),
+    Posted (..),
+    History (..),
+    Part (..),
+    More (..),
+    JoinStart (..),
+    GroupAt (..),
+    Touch (..),
+    Group (..),
+    withJoin,
+    groupRefs,
+    CoinPart (..),
+    withCoinJoin,
     holdsTokens,
     tokenBalance,
 
@@ -76,11 +91,12 @@ import Data.Default (def)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
+import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn, zip4)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Ord (Down (..))
 import Data.Serialize (Serialize, encode)
 import Data.Word (Word16, Word32, Word64)
@@ -149,6 +165,7 @@ import Haskoin.Store.Database.Types
     CatOutKey (..),
     CatTxKey (..),
     CategorySummary (..),
+    Entry (..),
     MemSummary (..),
     OutVal (..),
     PoolTokens (..),
@@ -997,6 +1014,216 @@ xPubKnownUnspents r pool parts limits = paged r pool limits $ \from -> do
       (InChain _, Just cached) -> knownBound from cached
       (_, Just _) | makes summary -> Nothing
       (_, Just cached) -> knownBound from cached
+
+-------------------------------------------------------------------------------
+-- The join of a wallet
+-------------------------------------------------------------------------------
+
+-- | Where an address of a wallet comes from: a loose address of the
+-- request, or an address of a key of the request, by the place of the key
+-- among the keys of the request, its chain (0 external, 1 change) and its
+-- index. The address book of a transaction shown.
+data Origin
+  = Loose
+  | OfKey !Int !Word32 !Word32
+  deriving (Eq, Ord, Show)
+
+-- | What the pool does at an address, one transaction: when it entered,
+-- its id, and the amounts that it pays to the address and spends from it.
+data Posted = Posted {time :: !UnixTime, txid :: !TxHash, paid :: !Word64, spent :: !Word64}
+  deriving (Eq, Show)
+
+-- | What a member of a join brings of its history in the chain.
+data History
+  = -- | its number of transactions in the chain and its head: its newest
+    -- entries, newest first; the rest is read only if the join goes below
+    -- them
+    Head !Word64 ![Entry]
+  | -- | nothing: the join reads the balance of each such member, all in one
+    -- multi-get, and the history of one that has transactions, with one
+    -- seek at its newest row (a loose address)
+    NoHead
+  deriving (Eq, Show)
+
+-- | A member of a join: an address, where it comes from, what the pool
+-- does at it, newest first, and its history in the chain. One address can
+-- be two members, one for the pool and one for the chain, so long as each
+-- transaction comes from one of them.
+data Part = Part
+  { address :: !Address,
+    origin :: !Origin,
+    posted :: ![Posted],
+    history :: !History
+  }
+  deriving (Eq, Show)
+
+-- | The members of a key that its pages left out: nothing of them is above
+-- the bound, the newest number that the pages leave out. When the join
+-- comes down to it, it asks for the next pages: the members that they
+-- bring and what they leave out in turn.
+data More = More {bound :: !Word64, next :: IO ([Part], Maybe More)}
+
+-- | Where a join starts.
+data JoinStart
+  = -- | at the newest
+    FromTop
+  | -- | in the pool, at the transaction that entered at this time with this
+    -- id, or where it would be
+    FromPool !UnixTime !TxHash
+  | -- | in the chain, at this number: the pool is left out
+    FromNumber !Word64
+  deriving (Eq, Show)
+
+-- | Where a transaction of a join is: in the pool, entered at a time, with
+-- its id, or in the chain at a number, whose place and id are read only
+-- for what is shown ('groupRefs').
+data GroupAt = PoolAt !UnixTime !TxHash | ChainAt !Word64
+  deriving (Eq, Show)
+
+-- | A member that a transaction touches, with the amounts that it pays to
+-- the address and spends from it.
+data Touch = Touch {address :: !Address, origin :: !Origin, paid :: !Word64, spent :: !Word64}
+  deriving (Eq, Show)
+
+-- | One transaction of a join and the members that it touches.
+data Group = Group {at :: !GroupAt, touches :: ![Touch]}
+  deriving (Eq, Show)
+
+-- | The order of a join, newest first when decreasing: the pool above the
+-- chain, newest first by time and then by id, lowest first, as
+-- 'txRefKey'; the chain by number.
+type JoinKey = Either Word64 (UnixTime, Down TxHash)
+
+-- | The entries of a set of members, newest first, as a stream of groups,
+-- one for each transaction, given to an action: the members of the pages
+-- of the keys, the loose ones and those that the pool touches, and for each
+-- key what its pages leave out.
+--
+-- The lists of the members are merged from the newest down
+-- ('mergeDescBounded'). A member of a page is bounded by its newest entry,
+-- so its history is read only if the merge comes below its head; a loose
+-- member is read at once, from its newest row, if its balance has a
+-- transaction; a member's postings in the pool are in memory. The members
+-- of a key past its pages come when the merge reaches the bound of the
+-- key. Nothing reads a body, nor turns a number into a place: an offset
+-- skips groups at the cost of the entries alone.
+--
+-- From a number, the head of a member counts only below it, and the
+-- history is read from the row of its span; from a place in the pool, the
+-- postings below it.
+withJoin :: DatabaseReader -> JoinStart -> [Part] -> [More] -> (ConduitT () Group IO () -> IO a) -> IO a
+withJoin r start parts mores action = do
+  balances <- Q.getBalances r [p.address | p@Part {history = NoHead} <- parts]
+  let counts = HashMap.fromList [(b.address, b.txs) | b <- balances]
+  Q.withLazyIters r (addrTxCF r.db) $ \open ->
+    action (merged open counts parts mores .| grouped)
+  where
+    merged open counts ps ms =
+      mergeDescBounded
+        fst
+        (\(_, t) -> Down (t.origin, t.address))
+        Nothing
+        (concatMap (partStreams open counts) ps <> map (moreStream open counts) ms)
+    cap = case start of
+      FromNumber s -> min s
+      _ -> id
+    moreStream open counts m =
+      ( Just (Left (cap m.bound)),
+        do
+          (ps, m') <- liftIO m.next
+          merged open counts ps (maybeToList m')
+      )
+    partStreams open counts p = poolStream p <> chainStream open counts p
+    poolStream p = case filter inStart p.posted of
+      [] -> []
+      ps -> [(Nothing, yieldMany [(Right (q.time, Down q.txid), touch p q.paid q.spent) | q <- ps])]
+    inStart q = case start of
+      FromTop -> True
+      FromPool t h -> (q.time, Down q.txid) <= (t, Down h)
+      FromNumber _ -> False
+    touch p paid spent = Touch {address = p.address, origin = p.origin, paid, spent}
+    entries p = mapC (\e -> (Left e.number, touch p e.paid e.spent))
+    from = case start of
+      FromNumber s -> Just s
+      _ -> Nothing
+    chainStream open counts p = case p.history of
+      NoHead -> case HashMap.lookup p.address counts of
+        Just n | n > 0 -> [(Nothing, history open p from)]
+        _ -> []
+      Head n es -> case es of
+        [] | n > 0 -> error ("No head for the transactions of " <> show p.address)
+        [] -> []
+        newest : _ ->
+          [ ( Just (Left (cap newest.number)),
+              do
+                yieldMany [e | e <- es, maybe True (e.number <=) from] .| entries p
+                case reverse es of
+                  oldest : _
+                    | n > fromIntegral (length es) && oldest.number > 0 ->
+                        history open p (Just (cap (oldest.number - 1)))
+                  _ -> return ()
+            )
+          ]
+    history open p at = do
+      it <- liftIO (open (AddrTxKeyA p.address))
+      Q.historyC r it p.address at .| entries p
+    grouped = await >>= maybe (return ()) (uncurry gather . fmap pure)
+    gather :: JoinKey -> [Touch] -> ConduitT (JoinKey, Touch) Group IO ()
+    gather k ts =
+      await >>= \case
+        Just (k', t) | k' == k -> gather k (t : ts)
+        other -> do
+          yield Group {at = either ChainAt (\(t, Down h) -> PoolAt t h) k, touches = reverse ts}
+          maybe (return ()) (\(k', t) -> gather k' [t]) other
+
+-- | The transactions of groups of a join, in their order: the numbers of
+-- the chain turned into places, and the ids read from the rows of their
+-- blocks, all at once. For the groups shown, after an offset.
+groupRefs :: DatabaseReader -> [Group] -> IO [TxRef]
+groupRefs r gs = do
+  rows <- Q.withPlaces r $ \places -> mapM (row places) gs
+  rowTxs r rows
+  where
+    row places g = case g.at of
+      PoolAt t h -> return (Pooled TxRef {block = MemRef t, txid = h})
+      ChainAt n -> Chained <$> Q.placeOf places n
+
+-- | A member of the join of unspent outputs: an address, where it comes
+-- from, the outputs that the pool pays to it and does not spend, newest
+-- first ('unspentKey'), the outputs of the chain at it that the pool
+-- spends, and whether it has unspent outputs in the chain.
+data CoinPart = CoinPart
+  { address :: !Address,
+    origin :: !Origin,
+    made :: ![Unspent],
+    spentByPool :: ![OutPoint],
+    chain :: !Bool
+  }
+  deriving (Eq, Show)
+
+-- | The unspent outputs of a set of members, newest first ('unspentKey'),
+-- each with where its address comes from, from where a page starts, given
+-- to an action. Every member with unspent outputs in the chain is opened,
+-- as coins have no head; what the pool does comes with the members, so
+-- nothing more is asked of it.
+withCoinJoin :: DatabaseReader -> From -> [CoinPart] -> (ConduitT () (Origin, Unspent) IO () -> IO a) -> IO a
+withCoinJoin r from parts action =
+  Q.withLazyIters r (addrOutCF r.db) $ \open ->
+    action (mergeDescGroups key key Nothing (map (stream open) parts))
+  where
+    key = unspentKey . snd
+    stream open p = do
+      yieldMany [(p.origin, u) | u <- p.made, fresh u]
+      when p.chain $ do
+        it <- liftIO (open (AddrOutKeyA p.address))
+        let spent = HashSet.fromList p.spentByPool
+        chainUnspentsC r from p.address it
+          .| filterC (\u -> not (HashSet.member u.outpoint spent))
+          .| mapC (p.origin,)
+    fresh u = case from of
+      Top -> True
+      InMempool t h -> unspentKey u <= (MemRef t, Down (encode (OutPoint h 0)))
+      InChain _ -> False
 
 -------------------------------------------------------------------------------
 -- Tokens

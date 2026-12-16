@@ -80,6 +80,9 @@ module Haskoin.Store.Fleet.Member
     CacheMetrics (..),
     fleetQuery,
     xpubTrees,
+    Wallet (..),
+    KeyTotals (..),
+    walletRead,
 
     -- * The parts of a tick
     memberTurn,
@@ -104,7 +107,7 @@ module Haskoin.Store.Fleet.Member
 where
 
 import Control.Applicative ((<|>))
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Concurrent.MVar (MVar, newMVar, readMVar, withMVar)
 import Control.Concurrent.STM
   ( STM,
     TVar,
@@ -133,8 +136,9 @@ import Data.HashSet qualified as HashSet
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (nub, partition)
+import Data.List (nub, partition, sortOn)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Ord (Down (..))
 import Data.Serialize (Serialize, decode, encode, putWord64be, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -162,7 +166,7 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
-import Haskoin.Store.Common (StoreRead (..), childKey, deriveAddresses, deriveFunction, scanXPubBals)
+import Haskoin.Store.Common (StoreRead (..), childKey, deriveAddresses, deriveFunction, scanXPubBals, unspentKey)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
@@ -174,13 +178,28 @@ import Haskoin.Store.Data
     Unspent (..),
     XPubBal (..),
     XPubSpec (..),
+    XPubSummary (..),
+    nullBalance,
     scriptTokens,
   )
 import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (Known, PoolReads (..), pooledRead, xPubKnownTxs, xPubKnownUnspents)
+import Haskoin.Store.Database.Query.Pooled
+  ( CoinPart (..),
+    History (..),
+    Known,
+    More (..),
+    Origin (..),
+    Part (..),
+    PoolReads (..),
+    Posted (..),
+    applySummary,
+    pooledRead,
+    xPubKnownTxs,
+    xPubKnownUnspents,
+  )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withSnapshotReader)
-import Haskoin.Store.Database.Types (MemSummary, TxKey (..))
+import Haskoin.Store.Database.Types (MemSummary (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Fleet (farthest)
@@ -1359,14 +1378,18 @@ answeringWith m tip action = case decode tip of
   Right block -> withViewAt m.views block $ \r -> do
     -- whether a read of Redis since the request began found the tip there
     checked <- newIORef False
+    pin <- newPin tip
+    -- a read of the pool that pinned its version found the tip too
     let confirm =
           readIORef checked >>= \case
             True -> return ()
-            False -> do
-              now <- memberTip m
-              if now == Just tip then writeIORef checked True else throwIO TipMoved
+            False ->
+              readMVar pin.taken >>= \case
+                Just _ -> writeIORef checked True
+                Nothing -> do
+                  now <- memberTip m
+                  if now == Just tip then writeIORef checked True else throwIO TipMoved
         found = writeIORef checked True
-    pin <- newPin tip
     action pin r (redisPool m.db.net m.redis m.keys pin found) confirm
 
 -------------------------------------------------------------------------------
@@ -1584,6 +1607,226 @@ xpubTrees m pin r p touch loose xs = do
     (_, i, Left e) -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> e))
   where
     ids = map (layerId r.initGap r.maxGap) xs
+
+-- | A wallet of a request as read one and read two give it (the index
+-- redesign, part 4): for each key, its read of the tree and its totals;
+-- the members of the join of its transactions and what the pages of each
+-- key leave out; and what the pool does at each member that it touches.
+data Wallet = Wallet
+  { -- | read one of each key, in the order of the keys
+    trees :: ![T.KeyRead],
+    -- | the totals of each key, in the same order
+    totals :: ![KeyTotals],
+    -- | the members of the join ('withJoin')
+    parts :: ![Part],
+    -- | for each key whose pages leave something out, the rest
+    more :: ![More],
+    -- | the members of the join of unspent outputs that the pages of the
+    -- keys hold, the loose addresses and those that the pool touches
+    -- ('withCoinJoin'); all of a key's are there only if read one was asked
+    -- for all its pages
+    coinParts :: ![CoinPart]
+  }
+
+-- | The totals of a key: its summary, as the balances of its addresses
+-- with the pool applied give it ('Haskoin.Store.Common.xPubSummary'), and
+-- the sum of their counts of transactions.
+data KeyTotals = KeyTotals {summary :: !XPubSummary, txs :: !Word64}
+  deriving (Eq, Show)
+
+-- | Read a wallet of keys and loose addresses at the state of a request,
+-- with the newest pages of each key for @p@ addresses: read one of every
+-- key and read two of every address that the pool touches and every loose
+-- one, two calls to Redis for any number of keys and addresses (besides
+-- the tip and the pin). A loose address that a key has below a cut is that
+-- key's member.
+--
+-- The totals of a key are its root sums with what the pool does at its
+-- addresses below a cut. A posting of the pool at an address of the last
+-- gap of a chain makes the scan go on past the cut, for this request only
+-- (as @layered@ does): the balances past it are then read with the pool,
+-- and the addresses that the pool uses there join as members.
+walletRead :: Member -> Pin -> DatabaseReader -> PoolReads -> Int -> [XPubSpec] -> [Address] -> IO Wallet
+walletRead m pin r pool p xs loose0 = do
+  let loose1 = nub loose0
+  keyReads <- xpubTrees m pin r p True loose1 xs
+  let owned = HashMap.fromList [(a, OfKey ki c i) | (ki, k) <- zip [0 ..] keyReads, (a, c, i) <- k.loose]
+      pooled = nub [(a, OfKey ki c i) | (ki, k) <- zip [0 ..] keyReads, (c, i, a) <- k.pooled]
+      loose = [a | a <- loose1, not (HashMap.member a owned)]
+      asked = pooled <> [(a, Loose) | a <- loose]
+  sums <- readTwo [a | (a, _) <- asked]
+  let found = HashMap.fromList [(a, s) | ((a, _), s) <- zip asked sums]
+  extended <- forM (zip3 [0 ..] xs keyReads) $ \(ki, x, k) -> extension ki x k found
+  later <- readTwo [a | (a, _, _) <- concat extended]
+  let byKey =
+        [ [(a, o, b, s) | ((a, o, b), s) <- zip ext ss]
+        | (ext, ss) <- zip extended (splitPlaces (map length extended) later)
+        ]
+      totals = [keyTotals k found e | (k, e) <- zip keyReads byKey]
+      poolParts =
+        [ Part {address = a, origin = o, posted = map posted ps, history = Head 0 []}
+        | (a, o, (_, ps)) <- [(a, o, s) | ((a, o), s) <- zip asked sums] <> [(a, o, s) | (a, o, _, s) <- concat byKey],
+          not (null ps)
+        ]
+      chainParts = concat [concatMap (pageParts ki) k.pages | (ki, k) <- zip [0 ..] keyReads]
+      looseParts = [Part {address = a, origin = Loose, posted = [], history = NoHead} | a <- loose]
+      more =
+        [ More {bound = b, next = moreOf ki x (map pageKey k.pages) p}
+        | (ki, x, k) <- zip3 [0 ..] xs keyReads,
+          Just b <- [k.bound]
+        ]
+      chainBals = HashMap.fromList [(s.balance.address, s.balance) | k <- keyReads, pg <- k.pages, s <- pg.slots]
+  looseBals <- Q.getBalances r loose
+  let coinOf (a, o, chain, (_, ps)) = coinPart a o chain ps
+      coins =
+        filter
+          (\c -> c.chain || not (null c.made))
+          ( map
+              coinOf
+              ( [ (a, o, maybe False ((> 0) . (.utxo)) (HashMap.lookup a chainBals), s)
+                | ((a, o), s) <- zip pooled sums
+                ]
+                  <> [(a, o, False, s) | (a, o, _, s) <- concat byKey]
+                  <> [ (a, Loose, b.utxo > 0, fromMaybe (Nothing, []) (HashMap.lookup a found))
+                     | (a, b) <- zip loose looseBals
+                     ]
+              )
+              <> [ CoinPart
+                     { address = s.balance.address,
+                       origin = OfKey ki pg.chain i,
+                       made = [],
+                       spentByPool = [],
+                       chain = True
+                     }
+                 | (ki, k) <- zip [0 ..] keyReads,
+                   pg <- k.pages,
+                   (i, s) <- zip [pg.first ..] pg.slots,
+                   s.balance.utxo > 0,
+                   not (HashMap.member s.balance.address pooledSet)
+                 ]
+          )
+      pooledSet = HashMap.fromList [(a, ()) | (a, _) <- pooled]
+  return
+    Wallet
+      { trees = keyReads,
+        totals,
+        parts = poolParts <> chainParts <> looseParts,
+        more,
+        coinParts = coins
+      }
+  where
+    readTwo as = poolWallet m.redis m.keys 32 pin 0 (map encode as)
+    splitPlaces [] _ = []
+    splitPlaces (n : ns) xs' = let (a, b) = splitAt n xs' in a : splitPlaces ns b
+    pageKey pg = (pg.chain, pg.first)
+    pageParts ki pg =
+      [ Part
+          { address = s.balance.address,
+            origin = OfKey ki pg.chain i,
+            posted = [],
+            history = Head s.balance.txs s.entries
+          }
+      | (i, s) <- zip [pg.first ..] pg.slots,
+        s.balance.txs > 0
+      ]
+    -- the next pages of a key, read from the top with twice as many
+    -- addresses, without those that the join opened already
+    moreOf ki x seen n = do
+      let n' = 2 * n
+      k <-
+        xpubTrees m pin r n' False [] [x] >>= \case
+          [k] -> return k
+          _ -> throwIO (userError "Not one read of the tree of a key")
+      let fresh = [pg | pg <- k.pages, pageKey pg `notElem` seen]
+      return
+        ( concatMap (pageParts ki) fresh,
+          (\b -> More {bound = b, next = moreOf ki x (seen <> map pageKey fresh) n'}) <$> k.bound
+        )
+    -- the addresses past the cuts of a key that the scan reaches because
+    -- the pool uses addresses of the last gap, with their balances and the
+    -- pool applied, those that are used
+    extension ki x k found = do
+      Derived ext chg <- derivedAddrs r x
+      let poolTxs a = maybe 0 (.txs) (HashMap.lookup a found >>= fst)
+          usedBy c = [i | (c', i, a) <- k.pooled, c' == c, poolTxs a > 0]
+          chainUsed = (T.chainSummary k.root.external).txs > 0 || (T.chainSummary k.root.change).txs > 0
+          poolUsed = not (null (usedBy 0 <> usedBy 1))
+          go c ds cut newest acc =
+            let end = maybe (if c == 0 then r.initGap else r.maxGap) (\u -> u + 1 + r.maxGap) newest
+             in if end <= cut
+                  then return acc
+                  else do
+                    let these = take (fromIntegral (end - cut)) (drop (fromIntegral cut) ds)
+                    bals <- getBalancesWith pool (map snd these)
+                    let used = [(i, a, b) | ((i, a), b) <- zip these bals, not (nullBalance b)]
+                        newest' = foldl (\u (i, _, _) -> Just (maybe i (max i) u)) newest used
+                    go c ds end newest' (acc <> [(a, OfKey ki c i, b) | (i, a, b) <- used])
+          lastOf c t = foldl (\u i -> Just (maybe i (max i) u)) (T.chainSummary t).lastUsed (usedBy c)
+      if not (chainUsed || poolUsed)
+        then return []
+        else do
+          e <- go 0 ext k.root.external.cut (lastOf 0 k.root.external) []
+          c <- go 1 chg k.root.change.cut (lastOf 1 k.root.change) []
+          return (e <> c)
+    getBalancesWith pl as = zipWith (\c s -> maybe c (applySummary c) s) <$> Q.getBalances r as <*> pl.summaries as
+    keyTotals k found extra =
+      let ext = T.chainSummary k.root.external
+          chg = T.chainSummary k.root.change
+          mine = [(c, i, s) | (c, i, a) <- k.pooled, Just s <- [HashMap.lookup a found >>= fst]]
+          pick f = sum (map (\(_, _, s) -> f s) mine)
+          extraSum f = sum (map (f . snd) extraB)
+          extraB = [(o, b) | (_, o, b, _) <- extra]
+          indexOf c t =
+            foldl
+              max
+              (fromMaybe 0 (T.chainSummary t).lastUsed)
+              ([i | (c', i, s) <- mine, c' == c, s.txs > 0] <> [i | (OfKey _ c' i, _) <- extraB, c' == c])
+       in KeyTotals
+            { summary =
+                XPubSummary
+                  { confirmed =
+                      ext.confirmed + chg.confirmed - pick (\s -> s.spent - s.both) + extraSum (.confirmed),
+                    unconfirmed = pick (\s -> s.paid - s.both) + sum [b.unconfirmed | (_, b) <- extraB],
+                    received =
+                      ext.received + sum [s.paid | (0, _, s) <- mine] + sum [b.received | (OfKey _ 0 _, b) <- extraB],
+                    utxo =
+                      ext.utxo
+                        + chg.utxo
+                        + pick (\s -> s.paidCount - s.bothCount)
+                        - pick (\s -> s.spentCount - s.bothCount)
+                        + sum [b.utxo | (_, b) <- extraB],
+                    external = indexOf 0 k.root.external,
+                    change = indexOf 1 k.root.change
+                  },
+              txs = ext.txs + chg.txs + pick (.txs) + sum [b.txs | (_, b) <- extraB]
+            }
+    posted q =
+      Posted
+        { time = q.time,
+          txid = either (error . ("A posting of the pool with an id that does not read: " <>)) id (decode q.txid),
+          paid = sum [v | PoolPays _ _ v _ <- q.entries],
+          spent = sum [v | PoolSpends _ _ v <- q.entries]
+        }
+    -- the coins of a member from its postings: the outputs that the pool
+    -- pays to it and does not spend, and those of the chain that it spends
+    coinPart a o chain ps =
+      let outOf b = either (error . ("An output of a posting that does not read: " <>)) id (decode b)
+          spentHere = HashSet.fromList [outOf ob | q <- ps, PoolSpends _ ob _ <- q.entries]
+          made =
+            [ Unspent {block = MemRef q.time, outpoint = op, value = v, script = s, address = Just a}
+            | q <- ps,
+              PoolPays _ ob v s <- q.entries,
+              let op = outOf ob,
+              not (HashSet.member op spentHere)
+            ]
+          paidSet = HashSet.fromList [outOf ob | q <- ps, PoolPays _ ob _ _ <- q.entries]
+       in CoinPart
+            { address = a,
+              origin = o,
+              made = sortOn (Down . unspentKey) made,
+              spentByPool = [op | op <- HashSet.toList spentHere, not (HashSet.member op paidSet)],
+              chain
+            }
 
 -- | How many times a store offers the tree of a key that it advanced
 -- before it builds the tree from nothing: an offer fails only when the
