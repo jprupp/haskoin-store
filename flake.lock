@@ -3,11 +3,11 @@
     "haskoin-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1797371167,
-        "narHash": "sha256-6UMXCIwq8oSd7+ZcFvCDWC/SUmVlg0CoYfsVZ8x6bfM=",
+        "lastModified": 1797380221,
+        "narHash": "sha256-UgzzqgE7lc3mRHyeEvqAvYb8dZqXiAfQpywoRX4WnNQ=",
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "f7234f8263c0cc54fc38bf0e06587be2f5ae9c12",
+        "rev": "d668e7aa7945507d9896757117b2bca02c17a0d6",
         "type": "github"
       },
       "original": {
@@ -45,17 +45,17 @@
     "secp256k1-haskell": {
       "flake": false,
       "locked": {
-        "lastModified": 1797182279,
-        "narHash": "sha256-bsaSynOMBKKwmM9EWHpKmQLr69bvULHu9vbvGddGwpQ=",
+        "lastModified": 1797375133,
+        "narHash": "sha256-mn0Eod0ccESz0je/siBUiZSvlgqvCrVyqza6oTq4MME=",
         "owner": "jprupp",
         "repo": "secp256k1-haskell",
-        "rev": "86f03dbf5494f6be22ba083a9ee38788076dace3",
+        "rev": "92ba6375bfd31dc4895d289075387ba07ecd9fc3",
         "type": "github"
       },
       "original": {
         "owner": "jprupp",
+        "ref": "v3.2.0",
         "repo": "secp256k1-haskell",
-        "rev": "86f03dbf5494f6be22ba083a9ee38788076dace3",
         "type": "github"
       }
     },

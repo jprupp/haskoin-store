@@ -262,7 +262,7 @@ library
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.9.0 && <2.10
     , rocksdb-query >=0.8.0 && <0.9
-    , secp256k1-haskell >=3.1.2 && <3.2
+    , secp256k1-haskell >=3.2.0 && <3.3
     , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
@@ -339,7 +339,7 @@ library integration
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.9.0 && <2.10
     , rocksdb-query >=0.8.0 && <0.9
-    , secp256k1-haskell >=3.1.2 && <3.2
+    , secp256k1-haskell >=3.2.0 && <3.3
     , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
@@ -405,7 +405,7 @@ executable haskoin-node-files
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.9.0 && <2.10
     , rocksdb-query >=0.8.0 && <0.9
-    , secp256k1-haskell >=3.1.2 && <3.2
+    , secp256k1-haskell >=3.2.0 && <3.3
     , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
@@ -468,7 +468,7 @@ executable haskoin-store
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.9.0 && <2.10
     , rocksdb-query >=0.8.0 && <0.9
-    , secp256k1-haskell >=3.1.2 && <3.2
+    , secp256k1-haskell >=3.2.0 && <3.3
     , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , streaming-commons >=0.2.3 && <0.3
@@ -654,7 +654,7 @@ test-suite spec
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.9.0 && <2.10
     , rocksdb-query >=0.8.0 && <0.9
-    , secp256k1-haskell >=3.1.2 && <3.2
+    , secp256k1-haskell >=3.2.0 && <3.3
     , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
@@ -736,7 +736,7 @@ benchmark haskoin-store-bench
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.9.0 && <2.10
     , rocksdb-query >=0.8.0 && <0.9
-    , secp256k1-haskell >=3.1.2 && <3.2
+    , secp256k1-haskell >=3.2.0 && <3.3
     , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , streaming-commons >=0.2.3 && <0.3

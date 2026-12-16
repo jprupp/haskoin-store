@@ -15,9 +15,9 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # The owner's libraries that nixpkgs lacks: haskoin-core at the commit
-    # that stack.yaml pins, and warpy, warpy-server and testbed at the release
-    # tags that stack.yaml names; secp256k1-haskell stays at a commit (see
-    # stack.yaml). flake.lock holds the commits. To move one: `nix flake update NAME`, after the
+    # that stack.yaml pins, and warpy, warpy-server, testbed and
+    # secp256k1-haskell at the release tags of the versions that stack.yaml
+    # takes from Hackage. flake.lock holds the commits. To move one: `nix flake update NAME`, after the
     # commit of stack.yaml.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
@@ -37,7 +37,7 @@
       flake = false;
     };
     secp256k1-haskell = {
-      url = "github:jprupp/secp256k1-haskell/86f03dbf5494f6be22ba083a9ee38788076dace3";
+      url = "github:jprupp/secp256k1-haskell/v3.2.0";
       flake = false;
     };
   };

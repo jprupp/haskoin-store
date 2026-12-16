@@ -23,11 +23,7 @@ packages:
 extra-deps:
   - hashtables-1.4.2
   - statsd-rupp-0.7.0
-  # haskoin-core's pinned commit below requires secp256k1-haskell < 3.2, so
-  # 3.2.0 cannot be used until that pin moves to a haskoin-core that admits
-  # it: taken by commit (3.1.2) meanwhile
-  - git: https://github.com/jprupp/secp256k1-haskell.git
-    commit: 86f03dbf5494f6be22ba083a9ee38788076dace3
+  - secp256k1-haskell-3.2.0
   - rocksdb-haskell-jprupp-2.9.0
   - rocksdb-query-0.8.0
   - nqe-0.7.1
@@ -40,7 +36,7 @@ extra-deps:
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
   - git: https://github.com/jprupp/haskoin-core.git
-    commit: f7234f8263c0cc54fc38bf0e06587be2f5ae9c12
+    commit: d668e7aa7945507d9896757117b2bca02c17a0d6
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every
