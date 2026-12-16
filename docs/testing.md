@@ -264,6 +264,11 @@ of NixOS, and the Podman pod in virtual machines:
   after a reboot with lingering, `podman auto-update` to a second image and a rollback from a broken one,
   `podman quadlet rm` leaving the volumes.
 - `pod-vm fedora`: the same for the machine (rootful) on Fedora, SELinux enforcing, no denial.
+- `pod-install-vm ubuntu|fedora`: `scripts/install-pod`, the one-liner, fetched with curl from GitHub (`--ref`,
+  default master, or `--url`) and the image pulled from ghcr.io with no login, so both must be pushed and the
+  package public. btcreg for one user on Ubuntu (answers typed on a terminal) and for the machine on Fedora
+  (flags, SELinux enforcing, no denial): healthy at 101, the node's RPC answers, the passwords in no output, a run
+  again restarts nothing, `--remove` keeps the volumes; on Ubuntu also the move to the machine's Valkey and back.
 - `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, set up as [fleet.md](fleet.md#the-stores) says.
 
 1. `scripts/release-tests list` names every test and what it proves.
