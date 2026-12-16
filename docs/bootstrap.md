@@ -100,7 +100,8 @@ in the folder `bootstrap` of the network, which is deleted at the end.
    they spend; the row of each transaction, by its id; for each block
    file, the outputs that pay an address (the fundings) and the facts of
    each block (its size, weight, fees, the ids and places of its
-   transactions).
+   transactions), and the fee of each transaction by its number, 8 bytes
+   each, which the history rows of the addresses carry.
 4. **The join** (`Haskoin.Store.Settled.Build.Spenders`): each spend is
    placed at its output, which gives the spender of every output in one
    flat file, 8 bytes an output, and one bit for each output that nothing

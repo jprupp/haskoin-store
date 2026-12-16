@@ -230,8 +230,10 @@ spec = do
       (`withBed` joinSkipTest)
     it "answers the native queries of addresses and keys as the scan does" $
       (`withBed` joinQueryTest)
-    it "passes over the ranges of a key as the scan passes over its transactions, before and after a block, joining its whole history once" $
-      (`withNarrowBed` joinRangesTest)
+    it
+      "passes over the ranges of a key as the scan passes over its transactions, before and after a block, \
+      \joining its whole history once"
+      $ (`withNarrowBed` joinRangesTest)
     it "makes as many calls to Redis for one key and one address as for three keys and 200" $
       (`withBed` joinCallsTest)
     it "gives the same answer when the trees of the keys leave Redis in the middle of a request" $

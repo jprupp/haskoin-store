@@ -148,6 +148,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.Hashable (Hashable)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.Int (Int64)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List.NonEmpty (NonEmpty (..))
@@ -161,7 +162,6 @@ import Data.Serialize.Get (getByteString, getWord32be, getWord64be, getWord8, is
 import Data.Serialize.Put (putByteString, putWord32be, putWord64be, putWord8)
 import Data.Set qualified as Set
 import Data.Text.Encoding (encodeUtf8)
-import Data.Int (Int64)
 import Data.Word (Word32, Word64, Word8)
 import Database.Redis (Connection, Reply (..))
 import Database.Redis qualified as R
@@ -999,8 +999,8 @@ descend field addrs want root = case want of
                       | level == 0 -> case page c first bytes of
                           Left e -> return (Left e)
                           Right pg ->
-                            let news =
-                                  Map.fromListWith (+) [(e.number + 1, 1 :: Int) | s <- pg.slots, e <- take 1 s.entries]
+                            let heads = [e.number + 1 | s <- pg.slots, e <- take 1 s.entries]
+                                news = Map.fromListWith (+) [(n, 1 :: Int) | n <- heads]
                              in go p top below rest (pg : taken) (Map.unionWith (+) still news) counted'
                       | otherwise -> case decodeNode bytes of
                           Left e -> return (Left e)

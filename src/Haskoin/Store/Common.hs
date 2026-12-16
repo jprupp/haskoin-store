@@ -39,6 +39,8 @@ module Haskoin.Store.Common
     Group (..),
     KeyTotals (..),
     WalletJoin (..),
+    Counted (..),
+    Skipped (..),
     StoreEvent (..),
     getDefaultBalance,
     getTransaction,
@@ -95,6 +97,7 @@ import Data.Graph qualified as G
 import Data.HashMap.Strict qualified as M
 import Data.HashSet qualified as H
 import Data.Hashable (Hashable)
+import Data.Int (Int64)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe, maybeToList)
@@ -362,7 +365,35 @@ data WalletJoin = WalletJoin
     groups :: ConduitT () Group IO (),
     -- | the transactions of some groups, in their order: the numbers of the
     -- chain turned into places, and the ids read
-    refs :: [Group] -> IO [TxRef]
+    refs :: [Group] -> IO [TxRef],
+    -- | for a wallet of one key alone, read from the newest: its groups in
+    -- the chain after so many, given to an action, the whole spans of its
+    -- transactions passed over by what each counts of them ('Counted' to
+    -- the count, 'Nothing' for a span that must be read). 'Nothing' given
+    -- when the key has no spans to pass over by
+    past :: Maybe ((Counted -> Maybe Word64) -> Word64 -> (Maybe Skipped -> IO ()) -> IO ())
+  }
+
+-- | What a span of the transactions of a key in the chain counts: all of
+-- them, those received and sent as the filters of Blockchain.info count
+-- them (with the fee when what they move is not above 0), those whose
+-- direction needs their bodies, and what they move at the key.
+data Counted = Counted
+  { distinct :: !Word32,
+    received :: !Word32,
+    sent :: !Word32,
+    unknown :: !Word32,
+    net :: !Int64
+  }
+  deriving (Eq, Show)
+
+-- | The groups of the chain of a key after an offset, passed over by
+-- whole spans: what is left of the offset, what the spans passed over
+-- moved at the key, and the groups from the newest that is left.
+data Skipped = Skipped
+  { left :: !Word64,
+    net :: !Int64,
+    groups :: ConduitT () Group IO ()
   }
 
 -- | Balance of an address, or a zero balance if the address was never used.

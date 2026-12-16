@@ -52,13 +52,16 @@ import Conduit
     concatMapMC,
     dropWhileC,
     filterC,
+    fuseBoth,
     headC,
+    leftover,
     lift,
     mapC,
     runConduit,
     sinkList,
     takeC,
     yield,
+    yieldMany,
     (.|),
   )
 import Control.Applicative ((<|>))
@@ -393,7 +396,10 @@ data TxView = TxView
     offset :: !Int,
     count :: !Int,
     -- | the balance of the members shown, before the newest transaction
-    balance :: !Int64
+    balance :: !Int64,
+    -- | whether every member of the join is shown: then the chain of a
+    -- wallet of one key can be passed over by whole ranges
+    whole :: !Bool
   }
 
 -- | The touches of a transaction, one for each address, those of a key
@@ -413,14 +419,58 @@ moved ts = sum [fromIntegral t.paid - fromIntegral t.spent | t <- ts]
 -- first, with the running balance of the members shown after each, those
 -- that pass the filter after the offset; from the join ('walletJoin'). A
 -- transaction is read only to be shown, or for its fee when the filter
--- needs it: the offset passes over the others by what they move.
+-- needs it: the offset passes over the others by what they move. A wallet
+-- of one key, all shown, passes over whole ranges of its chain after the
+-- pool, by what they count for the filter and what they move (@past@ of
+-- t'WalletJoin'), when it has an offset or a filter other than all.
 binfoTxs :: StoreRead -> TxView -> WalletJoin -> IO [BinfoTx]
-binfoTxs q v w =
-  runConduit $
-    w.groups
-      .| filterC (any v.shown . (.touches))
-      .| (loop v.balance v.offset v.count .| sinkList)
+binfoTxs q v w = case (w.past, counter) of
+  (Just past, Just by)
+    | v.whole && (v.offset > 0 || v.filter /= BinfoFilterAll) ->
+        runConduit (w.groups .| skipping past by)
+  _ -> snd <$> runConduit (w.groups .| shownC .| fuseBoth (loop v.balance v.offset v.count) sinkList)
   where
+    shownC = filterC (any v.shown . (.touches))
+    -- the groups of the pool first, then those of the chain, passed over
+    -- by whole ranges or read from the join if the ranges cannot say
+    skipping past by = do
+      pool <- poolGroups
+      (state, pooled) <- lift (runConduit (yieldMany pool .| shownC .| fuseBoth (loop v.balance v.offset v.count) sinkList))
+      case state of
+        Nothing -> return pooled
+        Just (b, left, n) -> do
+          let counts = v.filter `notElem` [BinfoFilterAll, BinfoFilterConfirmed]
+              rest = snd <$> (shownC .| fuseBoth (loop b left n) sinkList)
+          -- with nothing left to pass over, a filter that every
+          -- transaction passes reads from the newest
+          chained <-
+            if left == 0 && not counts
+              then rest
+              else
+                lift (withResult (past by (fromIntegral left)) (traverse (afterSkip b n))) >>= \case
+                  Just txs -> return txs
+                  Nothing -> rest
+          return (pooled <> chained)
+    afterSkip b n sk = snd <$> runConduit (sk.groups .| shownC .| fuseBoth (loop (b - sk.net) (fromIntegral sk.left) n) sinkList)
+    poolGroups =
+      await >>= \case
+        Just g | inPool g -> (g :) <$> poolGroups
+        Just g -> leftover g >> return []
+        Nothing -> return []
+    inPool g = case g.at of
+      PoolAt _ _ -> True
+      ChainAt _ -> False
+    -- what a range counts for the filter, 'Nothing' for one that must be
+    -- read; 'Nothing' for a filter that ranges do not count
+    counter :: Maybe (Counted -> Maybe Word64)
+    counter = case v.filter of
+      BinfoFilterAll -> Just (Just . fromIntegral . (.distinct))
+      BinfoFilterConfirmed -> Just (Just . fromIntegral . (.distinct))
+      BinfoFilterReceived -> Just (decided (.received))
+      BinfoFilterSent -> Just (decided (.sent))
+      BinfoFilterMoved -> Just (decided (\c -> c.distinct - c.received - c.sent))
+      BinfoFilterMempool -> Nothing
+    decided f c = if c.unknown == 0 then Just (fromIntegral (f c)) else Nothing
     page = max 16 (min 1000 (v.offset + v.count))
     book g = [t | t <- HashMap.elems (touchesOf g), inBook t]
     inBook t = case t.origin of
@@ -433,17 +483,19 @@ binfoTxs q v w =
     -- result above 0 is above 0 with any fee
     needsFee g = feeFilter && result g <= 0
     loop b left n
-      | n <= 0 = return ()
+      | n <= 0 = return Nothing
       | otherwise = do
           gs <- takeC page .| sinkList
-          unless (null gs) $ do
-            fees <- lift (bodies [g | g <- gs, needsFee g])
-            let (b', left', picked, stop) = walk b left n (zip gs (map (`lookupBody` fees) gs))
-            shown <- lift (bodies [g | (g, _) <- picked])
-            mapM_
-              yield
-              [toBinfoTx v.numtxid (abook g) v.prune bb t | (g, bb) <- picked, Just t <- [lookupBody g shown]]
-            unless stop (loop b' left' (n - length picked))
+          if null gs
+            then return (Just (b, left, n))
+            else do
+              fees <- lift (bodies [g | g <- gs, needsFee g])
+              let (b', left', picked, stop) = walk b left n (zip gs (map (`lookupBody` fees) gs))
+              shown <- lift (bodies [g | (g, _) <- picked])
+              mapM_
+                yield
+                [toBinfoTx v.numtxid (abook g) v.prune bb t | (g, bb) <- picked, Just t <- [lookupBody g shown]]
+              if stop then return Nothing else loop b' left' (n - length picked)
     -- the groups of a chunk that pass the filter after the offset, each with
     -- the balance before it, and whether the list ends in the chunk
     walk b left n [] = (b, left, [], n <= 0)
@@ -649,7 +701,10 @@ binfoMultiAddr st p r =
                 filter = r.filter,
                 offset,
                 count = n,
-                balance = fromIntegral sbal
+                balance = fromIntegral sbal,
+                whole = case keys of
+                  [x] -> shownKey x && HashSet.null addrs && null extra
+                  _ -> False
               }
       ftxs <- binfoTxs p.query view w
       -- n_tx and n_tx_filtered of the wallet are the number of transactions
@@ -829,7 +884,8 @@ binfoRawAddr st p r =
           filter = BinfoFilterAll,
           offset = off,
           count = n,
-          balance
+          balance,
+          whole = True
         }
 
 -- | What an address received.

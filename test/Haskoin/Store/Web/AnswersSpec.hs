@@ -84,7 +84,13 @@ import Haskoin.Store.TestBlocks (script)
 import NQE (withPublisher)
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types.Status qualified as HTTP
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removePathForcibly)
+import System.Directory
+  ( createDirectoryIfMissing,
+    doesDirectoryExist,
+    doesFileExist,
+    listDirectory,
+    removePathForcibly,
+  )
 import System.Environment (lookupEnv)
 import Test.Hspec
 import Text.Read (readMaybe)

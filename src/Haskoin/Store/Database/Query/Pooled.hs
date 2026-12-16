@@ -1085,7 +1085,13 @@ withCoinJoin r from parts = withCoinJoinPast r from 0 parts
 -- | The join of 'withCoinJoin' after so many outputs. A join of one member
 -- in the chain that the pool does not touch passes over them in its index,
 -- without reading them; any other drops them from the join.
-withCoinJoinPast :: DatabaseReader -> From -> Int -> [CoinPart] -> (ConduitT () (Origin, Unspent) IO () -> IO a) -> IO a
+withCoinJoinPast ::
+  DatabaseReader ->
+  From ->
+  Int ->
+  [CoinPart] ->
+  (ConduitT () (Origin, Unspent) IO () -> IO a) ->
+  IO a
 withCoinJoinPast r from skip parts action = case parts of
   [p] | p.chain && null p.made && null p.spentByPool ->
     Q.withLazyIters r (addrOutCF r.db) $ \open -> do
@@ -1094,7 +1100,7 @@ withCoinJoinPast r from skip parts action = case parts of
   _ -> do
     bounds <- Q.withPlaces r $ \places -> mapM (boundOf places) parts
     Q.withLazyIters r (addrOutCF r.db) $ \open ->
-      action (mergeDescBounded key key Nothing (zip bounds (map (stream open) parts)) .| dropC skip)
+      action (mergeDescBounded key key Nothing (zip bounds (map (stream open) parts)) .| (dropC skip >> mapC id))
   where
     key = unspentKey . snd
     -- no output of the member is above the place of its newest transaction

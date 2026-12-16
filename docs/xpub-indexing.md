@@ -36,7 +36,7 @@ The shared words (store, fleet, the chain, the pool, the tip, xpub, the cache) a
 | **node** | Up to 64 children, each a page or a node, each with its name and its summary. |
 | **summary** | The sums of confirmed balance, unspent outputs, transactions and amount received below a child, the last used index and the newest transaction number. |
 | **root** | The top of a tree: the two branches, each with its cut and its top node, and the ranges of the key once they are built. |
-| **range** | The transactions of a key whose numbers share all but their last 16 bits: 65,536 numbers in a row. For each range in which the key has a transaction, the tree counts them and marks the pages that they touch. |
+| **range** | The transactions of a key whose numbers share all but their last 16 bits: 65,536 numbers in a row. For each range in which the key has a transaction, the tree counts them, sums what they move, and marks the addresses that they touch. |
 | **name** | The first 16 bytes of the SHA-256 of the bytes of a page, node or root. It is also the name of its field. |
 | **version** | The field named by the hash of a block, which holds the name of the root of the tree at that block. |
 | **address list** | The addresses of a branch, in the order of their indices. They follow from the key alone. |
@@ -78,11 +78,13 @@ tells Redis that the key may be evicted when memory is short, and no other key o
 and answers the reads.
 
 **Ranges.** A root holds the ranges of the key, or says that they are not built. For each range in which an
-address of the key has a transaction, newest first, it counts the distinct transactions, those that pay the key
-more than they take from it (received) and those that take more than they pay (sent), and marks in a bitmap, one
-bit for each page of each branch, the pages whose addresses have a transaction in the range. The ranges are cut in
-groups of 64, counted from the oldest, each a field of its own named by its hash as a page is; the root holds,
-for each group, its name and its three counts. So a new block changes only the newest group, and a key with a
+address of the key has a transaction, newest first, it counts the distinct transactions; those that Blockchain.info
+counts as received and as sent (the result of the key, and the fee for one that takes from the key, which the
+history rows carry); those whose fee no row of the key holds (unknown), which make the range count for no
+direction; and it sums what the transactions move (net). It marks the indices of the addresses of each branch
+that have a transaction in the range, as a bitmap or as gaps between indices, whichever is shorter. The ranges are
+cut in groups of 64, counted from the oldest, each a field of its own named by its hash as a page is; the root
+holds, for each group, its name, its counts and its net. So a new block changes only the newest group, and a key with a
 long history keeps a small root. The ranges of a root at a block count the transactions of that block and of the
 blocks before, and nothing after.
 
@@ -152,13 +154,19 @@ Every endpoint that lists the transactions of addresses or keys uses it.
 - An offset is skipped by adding up the counts of whole rows and the amounts of entries, so that no body of a
   skipped transaction is read. Numbers become places and ids once, for the page shown.
 - **An offset into the chain of one key** (`/xpub/X/transactions` past the key's transactions in the pool, with
-  no start, and no address of the key past its cuts) passes over whole ranges by their counts. From the range where
-  it ends, each range is read alone: the row of that range of each address of the pages that it marks, by
-  multi-gets split over the cores, with no join and no iterator; the rest of the offset passes over its numbers, and older ranges are read
-  the same way until the limit is reached. So such a request reads no page and no row outside the ranges it shows,
-  whatever the size of the key. A root whose ranges are not built has them built by this request, from the whole
-  history of the key, which answers it too; it is the only request at an offset that joins the whole history. The lists of
-  Blockchain.info, whose filters depend on fees, and wallets of several members do not skip by ranges.
+  no start, and no address of the key past its cuts) passes over whole ranges by their counts. From the range
+  where it ends, each range is read alone: the row of that range of each address that it marks, by multi-gets
+  split over the cores, with no join and no iterator; the rest of the offset passes over its numbers, and older
+  ranges are read the same way until the limit is reached. So such a request reads no page and no row outside the
+  ranges it shows, whatever the size of the key. A root whose ranges are not built has them built by this
+  request, from the whole history of the key, which answers it too; it is the only request at an offset that
+  joins the whole history.
+- **The lists of Blockchain.info** (`/blockchain/multiaddr`, `/blockchain/rawaddr`) of one key, all shown, pass
+  over whole ranges of its chain after its transactions in the pool, at an offset or under a filter other than
+  all: by the distinct count, or by the received, sent or moved count of a range with no unknown fee. The running
+  balance goes back by the net of each range passed over, and the join starts at the top of the range where the
+  offset ends. Wallets of several members, and a range with an unknown fee under a direction filter, are read
+  through the join.
 
 The same function over unspent outputs is the join of coins. The script goes down only where the sum of coins is
 not zero. Coins have no head, but no coin of an address is newer than its newest transaction, which its page holds:

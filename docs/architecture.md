@@ -260,9 +260,11 @@ the first transaction of a block is stored with the block (`first` of its head).
   today (`addr-tx`): the key is `0x05`, the address and the span with every bit turned, so that the newest span
   sorts first. The value is the **entries** of the address in that span, in the order of their numbers. An entry
   is the low 16 bits of the number, one byte with the lengths of two amounts, and the amount that the transaction
-  pays to the address and the amount that it spends from it, each in as many bytes as it needs: three bytes
-  and the amounts (`encodeEntries` of `Database.Types`). So the amounts are in the history, and the count of a
-  span is one pass over the lengths.
+  pays to the address and the amount that it spends from it, each in as many bytes as it needs; an entry that
+  spends adds one byte with the length of the fee of the transaction and the fee (`encodeEntries` of
+  `Database.Types`). So the amounts and the fees are in the history, and the count of a span is one pass over
+  the lengths. A page of the newest entries of a long row finds their places from the lengths and decodes only
+  them (`newestEntries`).
 - **The block of a number** is in the family `number`: the key is `0x1f` and the number of the first transaction
   of a block, with every bit turned; the value is the height and the hash. One seek to the key of any number lands
   on the block that holds it. The family has no prefix and no Bloom filter, since a seek crosses keys. It is the

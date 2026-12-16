@@ -37,10 +37,10 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), addrTxCF)
 import Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     Entry (..),
-    entryOf,
     HistoryRow (..),
     decodeEntries,
     encodeEntries,
+    entryOf,
     newestEntries,
   )
 import Haskoin.Store.Histories (importWritten, mine, openLayered, startChain)
