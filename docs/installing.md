@@ -1,104 +1,677 @@
 # Installing Haskoin Store
 
-Three ways to run Haskoin Store, and no others:
+This page takes you from a Linux machine that you have just installed to Haskoin Store 3 running on it, and
+answering `curl -s localhost:3000/health`. Pick a way, then follow its recipe from the top.
 
-| Way | Who sets up the services |
+A store needs three programs on one machine:
+
+- **a full node**: Bitcoin Core for Bitcoin, Bitcoin Cash Node for Bitcoin Cash. It downloads and checks the
+  chain;
+- **Valkey**, a small in-memory database (an open-source fork of Redis). The store keeps its shared state there;
+- **the store** itself, `haskoin-store`, which reads the node's blocks, builds its own database and serves the
+  HTTP API.
+
+Every way below, except the last, installs and starts all three for you.
+
+## Which way?
+
+| Way | Suits |
 | --- | --- |
-| [Podman](#podman) | Quadlet files of a pod, one for each network |
-| [NixOS](#nixos) | the module of this repository's flake |
-| [Stack or Cabal](#stack-or-cabal) | you |
+| [Podman](#podman) | Most people: Ubuntu or Fedora on x86-64. One command; updates itself. |
+| [Nix, on any Linux](#nix-on-any-linux) | Nix users on a distribution other than NixOS; no containers. |
+| [NixOS](#nixos) | Machines that run NixOS. A few lines of the system's configuration. |
+| [From source](#from-source-stack-or-cabal) | Developers, and those who run the node and Valkey their own way. |
 
-A store needs three programs on one machine: a full node (Bitcoin Core or Bitcoin Cash Node), Valkey (or
-Redis) and the store itself. The first two ways bring all three.
+## What the machine needs
+
+A **network** here is a chain the store follows. Each way can run several at once:
+
+| Network | What it is | Disk |
+| --- | --- | --- |
+| `btc` | Bitcoin | 1975 GB |
+| `bch` | Bitcoin Cash | 547 GB |
+| `btctest4` | Bitcoin testnet4, a public test chain | 30 GB |
+| `bchtest4` | Bitcoin Cash testnet4 | 3 GB |
+| `btcreg` | Bitcoin regtest: a private chain on this machine, where you make the blocks | 2 GB |
+| `bchreg` | Bitcoin Cash regtest | 2 GB |
+
+The disk figures are those that the Podman install script checks: the node's files and the store's database, with
+a third added for growth. During its first build the store needs more room for a while
+([bootstrap.md](bootstrap.md#what-it-needs)).
+
+- **Processor:** x86-64 (64-bit Intel or AMD). Nix and NixOS also offer ARM (`aarch64`), untested, and there
+  everything is compiled on the machine, which takes hours.
+- **Memory:** for `btc`, 16 GB is comfortable and 8 GB is the least. The store's first build plans to use half
+  the free memory and wants that half to be 4 GB or more ([bootstrap.md](bootstrap.md#what-it-needs)); Valkey
+  takes up to 2 GB. The test networks run in a few GB.
+- **Time:** the node downloads the whole chain first: hours on a test network, a day or more on Bitcoin. Then the
+  store builds its database from the node's files (hours on Bitcoin). Until then `/health` answers 503 and says
+  what it is waiting for. That is normal.
+
+**For a first try**, take `btcreg`: it needs 2 GB and no download, and is ready in minutes. `bchtest4` is the
+smallest public network.
 
 ## Podman
 
-The node, Valkey and the store as three containers of one pod for each network, started by systemd from Quadlet
-files. It needs an x86-64 machine, Podman 5.6 or newer and, for a pod of your own, pasta (Ubuntu 26.04:
-`sudo apt-get install podman passt uidmap`; Fedora: `sudo dnf install podman passt`). One line installs it:
+The node, Valkey and the store run as three containers of one **pod** (a group of containers that Podman runs
+together), one pod for each network. systemd starts the pod at boot. A script installs it: it asks four
+questions, writes the files and starts the pod. [pod.md](pod.md) has the details.
+
+### Recipe
+
+1. **Install Podman, pasta and curl.**
+
+   On Ubuntu 26.04 or 26.10:
+
+   ```sh
+   sudo apt-get update
+   sudo apt-get install -y podman passt uidmap curl jq
+   ```
+
+   On Fedora:
+
+   ```sh
+   sudo dnf install -y podman passt curl jq
+   ```
+
+   The script needs Podman 5.6 or newer; `podman --version` shows yours. `jq` is only to read the answers below.
+
+2. **Log in as the user who will run the store**, directly or over SSH. Do not use `su` or `sudo -u` to become
+   that user: the pod runs under that user's own systemd, which a `su` session lacks.
+
+3. **Run the install script:**
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
+   ```
+
+4. **Answer its questions.** For a pod of your own on Bitcoin, press Enter at each:
+
+   | It asks | Type | What it means |
+   | --- | --- | --- |
+   | `For the whole machine (system) or for you alone (user)?` | Enter (`user`) | `system`: as root, by `sudo` |
+   | `Which networks? (Enter: btc)` | Enter, or `btcreg` for a first try | It lists each network's disk need first |
+   | `A user and password for the node's RPC, from this machine?` | Enter (no) | Only to call the node yourself |
+   | `The pod's own Valkey, or an outside Valkey or Redis ...?` | Enter (`own`) | `outside`: [fleet.md](fleet.md) |
+
+   When the disk looks too small, it asks whether to go on. It then downloads the image and starts the pod, and
+   ends with a summary: the store's port, and the commands for its health, its log and its removal.
+
+5. **Check that it runs:**
+
+   ```sh
+   curl -s localhost:3000/health | jq
+   ```
+
+   Bitcoin's store answers on port 3000, Bitcoin Cash on 3001, `btcreg` on 3004
+   ([pod.md](pod.md#the-networks-and-their-ports) has them all). While the node downloads the chain, the answer
+   has `"ok": false` and a `text` that says what the store waits for.
+
+6. **Read the logs:**
+
+   ```sh
+   journalctl --user -f -u haskoin-btc-store   # the store; haskoin-btc-node for the node
+   podman ps --pod                             # the containers and the node's health
+   ```
+
+   For a pod of the whole machine, use `sudo journalctl -u ...` and `sudo podman ps --pod`.
+
+On `btcreg` you make the blocks. The store waits for the first ones; make 101:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
+podman exec haskoin-btcreg-node bitcoin-cli-btc -conf=/etc/haskoin/btcreg/bitcoin.conf \
+  -datadir=/home/haskoin/.bitcoin generatetoaddress 101 mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn
+curl -s localhost:3004/health | jq
 ```
 
-The script asks four questions; a flag answers each, and with flags it runs with no terminal, as in
-`... | bash -s -- --mode user --networks btcreg`:
+The pod starts at boot. For a pod of your own, the script turns on **lingering** (your systemd runs with nobody
+logged in). If it could not, it says so; then run `sudo loginctl enable-linger "$USER"`.
 
-| Question | Flag | Enter gives |
-| --- | --- | --- |
-| For the whole machine, or for you alone? | `--mode system` or `--mode user` | `user` |
-| Which networks? (shows each one's disk need) | `--networks "btc bch"` | `btc` |
-| A user and password for the node's RPC, from this machine? | `--rpc-user NAME`, `--no-rpc-user` | no |
-| An outside Valkey or Redis that a fleet shares? | `--redis-host HOST`, `--redis-port`, `--redis-password-file` | no |
+A firewall treats the pod's ports as the machine's own. The node works without incoming connections; to serve the
+API to other machines, open its port (Fedora: `sudo firewall-cmd --permanent --add-port=3000/tcp` and
+`sudo firewall-cmd --reload`).
 
-Run as root, it installs for the whole machine without asking; in system mode otherwise it runs each step that
-needs root through `sudo`. Run again, it updates the files, and Enter keeps what each network has. The other
-flags are `--pod-valkey` (back to the pod's own Valkey), `--no-prompt`, `--dry-run` (shows each command and file,
-and changes nothing), `--remove`, `--ignore-disk-space` and `--help`.
+### Updating the pod
 
-What it does, for each network NET: it checks the machine (x86-64, Podman, pasta for a pod of your own, disk
-space), pulls the image,
-fetches the seven Quadlet files of the image's own commit and installs them with `podman quadlet install`, then
-starts the pod, turns on `podman-auto-update.timer`, and for yourself turns on lingering. It writes, besides the
-Quadlet files (in `~/.config/containers/systemd/` for you, `/etc/containers/systemd/` for the machine):
+Nothing to do: `podman-auto-update.timer`, which the script turns on, checks once a day for a new image of
+Haskoin Store 3, takes it, and rolls a container back if the new one fails to start
+([pod.md](pod.md#updates)). To update now:
 
-- with an RPC user, the drop-in `haskoin-NET-node.container.d/rpcauth.conf` and the password in
-  `~/.config/haskoin-store/NET-node-rpc.secret` or `/etc/haskoin-store/NET-node-rpc.secret` (only its owner reads
-  it; the password is never shown);
-- with an outside Valkey or Redis, the Podman secret `haskoin-NET-redis` and the drop-in
-  `haskoin-NET-store.container.d/redis.conf` ([fleet.md](fleet.md)), and no Valkey container.
+```sh
+podman auto-update
+```
 
-`--remove` takes these away again, and keeps the volumes, and so the data: it prints the `podman volume rm` line.
+When a release says that it changes the pod's files, run the install script again with the same answers. It keeps
+your data and your own changes, and restarts only what changed.
 
-Then `curl -s localhost:3000/health` says how the store is (Bitcoin Cash: port 3001;
-[pod.md](pod.md#the-networks-and-their-ports) has the ports of every network). `podman-auto-update.timer` keeps
-the image, `ghcr.io/jprupp/haskoin-store:3`, up to date, and rolls a container back when the new image fails to
-start ([pod.md](pod.md#updates)). Run the script again after a release that changes the Quadlet files.
+### Removing the pod
 
-To remove a pod, run the script with `--remove` and the same mode and networks, as in
-`... | bash -s -- --mode user --networks btc --remove`. The volumes, and so the data, stay until
-`podman volume rm`, which the script prints.
+```sh
+curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod \
+  | bash -s -- --remove --mode user --networks btc
+```
 
-The script works on Podman 5.6 or newer. The files it installs are in `quadlet/NET/` of this repository, for
-anyone who wants to read them first.
+It stops the pod and removes its files. The data stays, in Podman volumes. To delete it as well:
 
-[pod.md](pod.md) has the rest: logs, data, drop-ins, the node's RPC. [fleet.md](fleet.md) runs several stores on
-one Valkey.
+```sh
+podman volume rm haskoin-btc-node haskoin-btc-store haskoin-btc-sockets
+```
+
+### The script's flags
+
+Each flag answers a question, which is then not asked. With all the answers given, the script runs with no
+terminal: `... | bash -s -- --mode user --networks btcreg`.
+
+| Flag | What it does |
+| --- | --- |
+| `--mode system` or `--mode user` | For the whole machine, or for you alone (default `user`; root: `system`) |
+| `--networks "btc bch"` | The networks (default `btc`) |
+| `--rpc-user NAME`, `--no-rpc-user` | An RPC user, or none ([pod.md](pod.md#the-nodes-rpc-from-this-machine)) |
+| `--redis-host HOST`, `--redis-port PORT`, `--redis-password-file FILE` | An outside Valkey ([fleet.md](fleet.md)) |
+| `--pod-valkey` | Back to the pod's own Valkey |
+| `--remove` | Remove the pods; the volumes, and the data, stay |
+| `--dry-run` | Print what it would write and run; change nothing |
+| `--no-prompt` | Ask nothing: a missing answer is an error |
+| `--ignore-disk-space` | Go on when the disk looks too small |
+| `--help` | The list of flags |
+
+Run again, the script updates the files, and Enter keeps what each network has. It writes the Quadlet files
+(Podman's unit files, from `quadlet/NET/` of this repository) to `~/.config/containers/systemd/`, or to
+`/etc/containers/systemd/` for the whole machine, and the RPC password, when you ask for one, to
+`~/.config/haskoin-store/NET-node-rpc.secret` (or `/etc/haskoin-store/`), readable by its owner only.
+
+## Nix, on any Linux
+
+For a machine with Nix but not NixOS. Nix downloads the three programs, built by this repository's flake (its Nix
+build recipe), and you run them as systemd services of the machine. The recipe below is for Bitcoin (`btc`); the
+end of this section says what changes for another network. The settings are those of the pod and of the NixOS
+module, which are tested.
+
+### Recipe
+
+Until 3.0.0 is released, write `master` in place of `v3.0.0` below. Nix then builds the store itself, which
+takes about an hour, since the binary cache holds release builds only (see [nix.md](nix.md), "The binary cache").
+
+1. **Install Nix.**
+
+   On Ubuntu 26.04 or 26.10, with the official installer, for all users:
+
+   ```sh
+   sudo apt-get update
+   sudo apt-get install -y curl xz-utils jq
+   sh <(curl --proto '=https' --tlsv1.2 -L https://nixos.org/nix/install) --daemon
+   ```
+
+   Then open a new terminal, so that `nix` is on your `PATH`.
+
+   On Fedora, from its own packages:
+
+   ```sh
+   sudo dnf install -y nix nix-daemon jq
+   sudo systemctl enable --now nix-daemon.socket
+   ```
+
+2. **Turn on flakes and the project's binary cache.** The cache holds the store and the nodes ready built, so Nix
+   downloads them rather than compiles them for hours. Nix checks each file against the key
+   ([nix.md](nix.md#the-binary-cache)).
+
+   ```sh
+   sudo tee -a /etc/nix/nix.conf <<'EOF'
+   extra-experimental-features = nix-command flakes
+   extra-substituters = https://packages.haskoin.com/nix
+   extra-trusted-public-keys = packages.haskoin.com-1:CAHD+6SfMfX9ecXXerqQDPUqBn/xLzjcTqecq9eI/eg=
+   EOF
+   sudo systemctl restart nix-daemon
+   ```
+
+3. **Get the programs.** Each goes into a Nix profile of its own, a fixed path that systemd can name and that a
+   later update moves to the new version:
+
+   ```sh
+   sudo -i nix build --no-link --profile /nix/var/nix/profiles/haskoin-store \
+     github:jprupp/haskoin-store/v3.0.0#haskoin-store
+   sudo -i nix build --no-link --profile /nix/var/nix/profiles/haskoin-bitcoind \
+     github:jprupp/haskoin-store/v3.0.0#bitcoind
+   sudo -i nix build --no-link --profile /nix/var/nix/profiles/haskoin-valkey \
+     github:jprupp/haskoin-store/v3.0.0#valkey
+   ```
+
+   For Bitcoin Cash, take `#bitcoin-cash-node` in place of `#bitcoind`, in the profile `haskoin-bitcoin-cash-node`
+   (and use that path in the node's unit). Nix may print "ignoring untrusted flake configuration setting": that is
+   harmless, as step 2 gave it the cache.
+
+4. **Make a user and its folders.** All three programs run as the system user `haskoin-store`, so that the store
+   can read the node's files ([shared-files.md](shared-files.md#file-permissions)):
+
+   ```sh
+   sudo useradd --system --user-group --home-dir /var/lib/haskoin-store \
+     --shell /usr/sbin/nologin haskoin-store
+   sudo install -d -m 0755 /var/lib/haskoin-store
+   sudo install -d -o haskoin-store -g haskoin-store -m 0750 \
+     /var/lib/haskoin-store/btc /var/lib/haskoin-store/btc/.bitcoin
+   ```
+
+5. **Write the node's settings.** The store finds its node as `bitcoin-cli` does, in `~/.bitcoin` of its user:
+
+   ```sh
+   sudo tee /var/lib/haskoin-store/btc/.bitcoin/bitcoin.conf <<'EOF'
+   [main]
+   server=1
+   listen=1
+   port=8333
+   rpcport=8332
+   coinstatsindex=1
+   disablewallet=1
+   printtoconsole=1
+   zmqpubhashblock=unix:/run/haskoin-btc-node/zmq.sock
+   zmqpubsequence=unix:/run/haskoin-btc-node/zmq.sock
+   txindex=0
+   blockfilterindex=0
+   txospenderindex=0
+   peerbloomfilters=0
+   peerblockfilters=0
+   rest=0
+   natpmp=0
+   listenonion=0
+   i2pacceptincoming=0
+   cjdnsreachable=0
+   EOF
+   ```
+
+   What the store needs of its node, line by line:
+
+   - `server=1`: the RPC, which the store calls with the node's cookie (a password that the node writes in its
+     folder at each start).
+   - `zmqpub...`: the messages that the node publishes for each new block and transaction (ZeroMQ), here on a Unix
+     socket. Bitcoin Core must publish `hashblock` and `sequence` ([node.md](node.md#setting-it-up)).
+   - `coinstatsindex=1`: an index that the store checks its first build against
+     ([bootstrap.md](bootstrap.md)).
+   - No `prune` line: the node keeps every block, which the store reads from the node's files.
+   - `disablewallet=1`: the store needs no wallet.
+
+   The other lines turn off what the store does not use. To add your own, such as `dbcache=4000`, put them under
+   `[main]` too ([pod.md](pod.md#what-the-pods-node-has-on-and-off) says what each is).
+
+6. **Write Valkey's settings.** Valkey listens on a Unix socket only, and keeps nothing on disk; the store
+   refuses a Valkey without the two `maxmemory` lines ([configuration.md](configuration.md#redis-the-fleet)):
+
+   ```sh
+   sudo install -d -m 0755 /etc/haskoin-store
+   sudo tee /etc/haskoin-store/btc-valkey.conf <<'EOF'
+   port 0
+   unixsocket /run/haskoin-btc-valkey/valkey.sock
+   unixsocketperm 700
+   protected-mode yes
+   supervised systemd
+   daemonize no
+   appendonly no
+   save ""
+   logfile ""
+   dir /tmp
+   maxmemory 2gb
+   maxmemory-policy volatile-lru
+   EOF
+   ```
+
+7. **Write the systemd units.** Three services and a target (a unit that starts and stops the three together):
+
+   ```sh
+   sudo tee /etc/systemd/system/haskoin-btc.target <<'EOF'
+   [Unit]
+   Description=haskoin-store on Bitcoin
+
+   [Install]
+   WantedBy=multi-user.target
+   EOF
+
+   sudo tee /etc/systemd/system/haskoin-btc-node.service <<'EOF'
+   [Unit]
+   Description=haskoin-store on Bitcoin: Bitcoin Core
+   PartOf=haskoin-btc.target
+   Wants=network-online.target
+   After=network-online.target
+
+   [Service]
+   User=haskoin-store
+   Group=haskoin-store
+   ExecStart=/nix/var/nix/profiles/haskoin-bitcoind/bin/bitcoind -datadir=/var/lib/haskoin-store/btc/.bitcoin
+   RuntimeDirectory=haskoin-btc-node
+   RuntimeDirectoryMode=0750
+   TimeoutStopSec=600
+   Restart=on-failure
+   PrivateTmp=yes
+   ProtectSystem=full
+   ProtectHome=yes
+   NoNewPrivileges=yes
+   PrivateDevices=yes
+   MemoryDenyWriteExecute=yes
+
+   [Install]
+   WantedBy=haskoin-btc.target
+   EOF
+
+   sudo tee /etc/systemd/system/haskoin-btc-valkey.service <<'EOF'
+   [Unit]
+   Description=haskoin-store on Bitcoin: Valkey
+   PartOf=haskoin-btc.target
+
+   [Service]
+   Type=notify
+   User=haskoin-store
+   Group=haskoin-store
+   ExecStart=/nix/var/nix/profiles/haskoin-valkey/bin/valkey-server /etc/haskoin-store/btc-valkey.conf
+   RuntimeDirectory=haskoin-btc-valkey
+   RuntimeDirectoryMode=0750
+   Restart=on-failure
+   PrivateTmp=yes
+   ProtectSystem=full
+   ProtectHome=yes
+   NoNewPrivileges=yes
+   PrivateDevices=yes
+   MemoryDenyWriteExecute=yes
+
+   [Install]
+   WantedBy=haskoin-btc.target
+   EOF
+
+   sudo tee /etc/systemd/system/haskoin-btc-store.service <<'EOF'
+   [Unit]
+   Description=haskoin-store on Bitcoin: the store
+   PartOf=haskoin-btc.target
+   Wants=network-online.target
+   After=network-online.target haskoin-btc-node.service haskoin-btc-valkey.service
+
+   [Service]
+   User=haskoin-store
+   Group=haskoin-store
+   Environment=NET=btc
+   Environment=HOME=/var/lib/haskoin-store/btc
+   Environment=LANG=C.UTF-8
+   Environment=REDIS_URL=unix:/run/haskoin-btc-valkey/valkey.sock
+   Environment=PORT=3000
+   ExecStart=/nix/var/nix/profiles/haskoin-store/bin/haskoin-store
+   RuntimeDirectory=haskoin-btc
+   RuntimeDirectoryMode=0750
+   Restart=always
+   RestartSec=5
+   RestartPreventExitStatus=78
+   PrivateTmp=yes
+   ProtectSystem=full
+   ProtectHome=yes
+   NoNewPrivileges=yes
+   PrivateDevices=yes
+
+   [Install]
+   WantedBy=haskoin-btc.target
+   EOF
+   ```
+
+   The store keeps its database in `~/.haskoin-store` of its user, here `/var/lib/haskoin-store/btc/.haskoin-store`.
+   Other settings go in more `Environment=` lines ([configuration.md](configuration.md)).
+
+8. **Start them, now and at every boot:**
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now haskoin-btc-node haskoin-btc-valkey haskoin-btc-store haskoin-btc.target
+   ```
+
+9. **Check that it runs:**
+
+   ```sh
+   curl -s localhost:3000/health | jq
+   sudo journalctl -f -u haskoin-btc-store     # the store; haskoin-btc-node for the node
+   sudo -u haskoin-store /nix/var/nix/profiles/haskoin-bitcoind/bin/bitcoin-cli \
+     -datadir=/var/lib/haskoin-store/btc/.bitcoin getblockchaininfo
+   ```
+
+### Another network
+
+Replace `btc` everywhere (folders, file names, units, `NET=`) with the network's name, and change:
+
+| Network | Node (step 3) | `bitcoin.conf` (step 5) | `PORT` |
+| --- | --- | --- | --- |
+| `bch` | `#bitcoin-cash-node`, profile `haskoin-bitcoin-cash-node` | below | 3001 |
+| `btcreg` | `#bitcoind` | below | 3004 |
+| others | by chain | as `btcreg`, ports of [pod.md](pod.md#the-networks-and-their-ports) | 3002, 3003, 3005 |
+
+A different `PORT` for each network lets several run on one machine. For Bitcoin Cash, Bitcoin Cash Node writes
+its socket as `ipc://` and publishes other messages:
+
+```ini
+[main]
+server=1
+listen=1
+port=8433
+rpcport=8432
+coinstatsindex=1
+disablewallet=1
+printtoconsole=1
+doublespendproof=1
+zmqpubhashblock=ipc:///run/haskoin-bch-node/zmq.sock
+zmqpubhashtx=ipc:///run/haskoin-bch-node/zmq.sock
+zmqpubhashds=ipc:///run/haskoin-bch-node/zmq.sock
+txindex=0
+peerbloomfilters=0
+rest=0
+natpmp=0
+upnp=0
+listenonion=0
+```
+
+For `btcreg`, the network's flag goes at the top and the rest in its section, listening on this machine only; add
+`Environment=HOST=127.0.0.1` to the store's unit too:
+
+```ini
+regtest=1
+
+[regtest]
+server=1
+listen=1
+bind=127.0.0.1
+port=18444
+rpcport=18443
+coinstatsindex=1
+disablewallet=1
+printtoconsole=1
+zmqpubhashblock=unix:/run/haskoin-btcreg-node/zmq.sock
+zmqpubsequence=unix:/run/haskoin-btcreg-node/zmq.sock
+txindex=0
+blockfilterindex=0
+txospenderindex=0
+peerbloomfilters=0
+peerblockfilters=0
+rest=0
+natpmp=0
+listenonion=0
+i2pacceptincoming=0
+cjdnsreachable=0
+```
+
+On `btcreg`, make 101 blocks so that the store starts:
+
+```sh
+sudo -u haskoin-store /nix/var/nix/profiles/haskoin-bitcoind/bin/bitcoin-cli \
+  -datadir=/var/lib/haskoin-store/btcreg/.bitcoin generatetoaddress 101 mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn
+curl -s localhost:3004/health | jq
+```
+
+The testnet4 sections are named `[testnet4]` on Bitcoin Core and `[test4]` on Bitcoin Cash Node, with
+`testnet4=1` at the top ([nix.md](nix.md#the-settings-as-data)).
+
+### Updating and removing, with Nix
+
+To update, build each profile again with the new release's tag, then restart:
+
+```sh
+sudo -i nix build --no-link --profile /nix/var/nix/profiles/haskoin-store \
+  github:jprupp/haskoin-store/v3.0.1#haskoin-store
+sudo systemctl restart haskoin-btc.target
+```
+
+`v3.0.1` stands for the new tag; do the same for the node and Valkey when the release notes say they changed.
+`sudo -i nix profile rollback --profile /nix/var/nix/profiles/haskoin-store` goes back one version.
+
+To remove, stop and delete the units, then the profiles:
+
+```sh
+sudo systemctl disable --now haskoin-btc-store haskoin-btc-valkey haskoin-btc-node haskoin-btc.target
+sudo rm /etc/systemd/system/haskoin-btc-*.service /etc/systemd/system/haskoin-btc.target
+sudo systemctl daemon-reload
+sudo rm /nix/var/nix/profiles/haskoin-{store,bitcoind,valkey}*  # and haskoin-bitcoin-cash-node*
+sudo -i nix-collect-garbage
+```
+
+The data stays in `/var/lib/haskoin-store/btc` until you delete it (`sudo rm -rf /var/lib/haskoin-store/btc`).
 
 ## NixOS
 
-The store, its node and Valkey are services of the machine, from the module of the flake. Enabling the network
-`btc` (`services.haskoin-store.networks.btc.enable = true;`) gives the units `haskoin-btc-node`,
-`haskoin-btc-valkey` and `haskoin-btc-store`, grouped by `haskoin-btc.target`, run as the user `haskoin-store`,
-with their data in `/var/lib/haskoin-store/btc`. The module and its options are in [nixos.md](nixos.md).
-`sudo nixos-rebuild switch` builds and starts the services;
-an upgrade is `nix flake update haskoin-store` and a rebuild.
+On NixOS, a module of this repository's flake makes the node, Valkey and the store services of the machine, from
+a few lines of its configuration. [nixos.md](nixos.md) has every option.
 
-## Stack or Cabal
+### Recipe
 
-We configure nothing here. Build the store with Stack or Cabal ([development.md](development.md)), then set up
-what it needs, as the system you run it on does. The store needs:
+Until 3.0.0 is released, write `master` in place of `v3.0.0` below. Nix then builds the store itself, which
+takes about an hour, since the binary cache holds release builds only (see [nix.md](nix.md), "The binary cache").
 
-**Valkey** (or Redis), either private to one store, or shared by a fleet of stores. What the store keeps in it
-and how a fleet uses it are in [configuration.md](configuration.md) ("Redis: the fleet") and
-[one-fleet.md](one-fleet.md).
+1. **Turn on flakes**, if the machine does not use them yet. Add this line inside
+   `/etc/nixos/configuration.nix`, then rebuild:
 
-**A full node**, Bitcoin Core or Bitcoin Cash Node, with:
+   ```nix
+   nix.settings.experimental-features = [ "nix-command" "flakes" ];
+   ```
 
-- **JSON-RPC** on, which the store calls with the node's cookie or with `--node-rpc`.
-- **ZeroMQ** publishing the topics the store hears: `hashblock` on both nodes, `sequence` on Bitcoin Core,
-  `hashtx` and `hashds` on Bitcoin Cash Node. The store refuses a node that lacks one, and says which lines
-  to add ([node.md](node.md), "Setting it up").
-- **Read-only access to its block files** for the store, on the same machine or through a shared folder:
-  the store reads each block from them and does not start without them ([shared-files.md](shared-files.md)).
-- **`coinstatsindex=1`**, which the store's bootstrap checks its coins against ([bootstrap.md](bootstrap.md)).
-- **No pruning**, since the store reads every block.
-- **No wallet** (`disablewallet=1`): the store needs none.
+   ```sh
+   sudo nixos-rebuild switch
+   ```
 
-One node may serve several stores ([fleet.md](fleet.md)).
+2. **Write `/etc/nixos/flake.nix`.** If the machine has none, this is a complete one. It keeps your
+   `configuration.nix`, adds the store's flake, and turns on the binary cache (the store and nodes ready built):
+
+   ```nix
+   {
+     inputs = {
+       nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+       haskoin-store.url = "github:jprupp/haskoin-store/v3.0.0";
+     };
+     outputs = { nixpkgs, haskoin-store, ... }: {
+       nixosConfigurations.haskoin = nixpkgs.lib.nixosSystem {
+         system = "x86_64-linux";
+         modules = [
+           ./configuration.nix
+           haskoin-store.nixosModules.default
+           {
+             services.haskoin-store.binaryCache.enable = true;
+           }
+         ];
+       };
+     };
+   }
+   ```
+
+   If the machine has a flake already, add the `haskoin-store` input, the module and the block to it. Do not
+   write `inputs.haskoin-store.inputs.nixpkgs.follows`: the store must keep its own nixpkgs to match the cache.
+
+3. **Rebuild once, to add the binary cache.** Nix reads it only from the next rebuild on:
+
+   ```sh
+   sudo nixos-rebuild switch --flake /etc/nixos#haskoin
+   ```
+
+4. **Turn on a network.** In the block of step 2, add a line beside the cache's (`btcreg` for a first try):
+
+   ```nix
+   services.haskoin-store.networks.btc.enable = true;
+   ```
+
+   Then rebuild again:
+
+   ```sh
+   sudo nixos-rebuild switch --flake /etc/nixos#haskoin
+   ```
+
+5. **Check that it runs:**
+
+   ```sh
+   curl -s localhost:3000/health
+   sudo systemctl status haskoin-btc.target
+   sudo journalctl -f -u haskoin-btc-store     # the store; haskoin-btc-node for the node
+   ```
+
+   Each network has its own port: 3000 for `btc`, 3001 for `bch`, 3004 for `btcreg`
+   ([pod.md](pod.md#the-networks-and-their-ports)). The data is in `/var/lib/haskoin-store/btc`.
+
+### Updating and removing, on NixOS
+
+To update, put the new release's tag in the `haskoin-store.url` line, then:
+
+```sh
+sudo nix flake update haskoin-store --flake /etc/nixos
+sudo nixos-rebuild switch --flake /etc/nixos#haskoin
+```
+
+The rebuild restarts only what changed. To remove a network, delete its line and rebuild: its services stop and
+go, and its data stays in `/var/lib/haskoin-store/NETWORK` until you delete it.
+
+## From source (Stack or Cabal)
+
+Build the store from a checkout with Stack or Cabal: [development.md](development.md) has the set-up. Nothing
+else is set up for you. The store then needs, on the same machine:
+
+- **Valkey or Redis**, with `maxmemory` and `maxmemory-policy volatile-lru` set
+  ([configuration.md](configuration.md#redis-the-fleet)). The store looks on port 6379, or where `--redis-url`
+  says.
+- **A full node**, Bitcoin Core or Bitcoin Cash Node, set up as in step 5 of the
+  [Nix recipe](#nix-on-any-linux): its RPC on, its ZeroMQ topics published, `coinstatsindex=1`, no pruning, no
+  wallet. The store must be able to read the node's block files: run it as the node's user, or see
+  [shared-files.md](shared-files.md#file-permissions).
+
+Then run `haskoin-store` as the node's user: it finds the node in `~/.bitcoin` and the Redis on port 6379. Other
+layouts take `--node-rpc`, `--node-blocks` and `--net` ([configuration.md](configuration.md)). One node can serve
+several stores ([fleet.md](fleet.md)).
 
 ## Upgrading and removing
 
-Each way has its own: a new image for Podman, a rebuild for NixOS, a new build for Stack or Cabal. A store
-that finds a database of a version it does not open refuses it, exits with status 78 and changes nothing;
-`--replace-old-database` builds it again ([bootstrap.md](bootstrap.md)). Removing the services keeps the data.
+| Way | Upgrade | Remove |
+| --- | --- | --- |
+| Podman | Automatic, daily ([Updating the pod](#updating-the-pod)) | [`--remove`](#removing-the-pod) |
+| Nix | Build the profiles with the new tag ([Nix](#updating-and-removing-with-nix)) | Delete the units and profiles |
+| NixOS | New tag, `nix flake update`, rebuild ([NixOS](#updating-and-removing-on-nixos)) | Delete the lines, rebuild |
+| From source | Build again, restart | Stop it |
+
+Removing never deletes the data. A new store usually converts the database of an older one by itself. When it
+cannot, it refuses the database, exits with status 78 and changes nothing. Then let it build the database again
+from the node's files, which takes as long as the first start: `--replace-old-database` on the command line,
+`REPLACE_OLD_DATABASE=true` in the environment, or `replaceOldDatabase = true;` on NixOS
+([bootstrap.md](bootstrap.md)).
+
+## Troubleshooting
+
+- **`/health` answers 503 for hours.** Normal at first: the node downloads the chain, then the store builds its
+  database. The answer's `text` says which.
+- **The install script says "your user's systemd does not answer".** Log in as that user directly or over SSH,
+  not with `su` or `sudo -u`.
+- **The script says Podman is too old.** It needs 5.6 or newer: update the distribution, or use
+  [Nix](#nix-on-any-linux).
+- **A pod of your own does not start at boot.** Run `sudo loginctl enable-linger "$USER"`.
+- **The store's log says Redis has no `maxmemory`, or the wrong policy.** Add the two lines of
+  [configuration.md](configuration.md#redis-the-fleet) to Valkey's settings.
+- **The store's log says it cannot read the node's files.** Run the store as the node's user
+  ([shared-files.md](shared-files.md#file-permissions)).
+- **The store's log says the node lacks ZeroMQ topics.** Add the lines that the log gives to `bitcoin.conf`
+  ([node.md](node.md#setting-it-up)).
+- **The store stops with status 78.** It found a database of another version: see
+  [Upgrading and removing](#upgrading-and-removing).
+- **Nix compiles for hours.** The binary cache is not in `/etc/nix/nix.conf`, or the version is not a release
+  tag (`master` builds the store itself, about an hour), or the machine is ARM.
+- **On Fedora, the Nix units fail with `203/EXEC`.** SELinux refuses programs in `/nix/store`; see below.
+
+If SELinux stops systemd from starting the programs that Nix installed, label their folders as programs:
+
+```sh
+sudo semanage fcontext -a -t bin_t '/nix/store/[^/]+/bin(/.*)?'
+sudo restorecon -R /nix/store
+```
+
+[monitoring.md](monitoring.md#health) explains each check of `/health`; [pod.md](pod.md#logs-and-health) has
+more commands for a pod.

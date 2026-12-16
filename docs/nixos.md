@@ -11,9 +11,8 @@ few lines of the system's configuration.
    starts
    them, at boot too. Each network has three units and a target that starts and stops them
    (`haskoin-btc-node`, `haskoin-btc-valkey`, `haskoin-btc-store`, `haskoin-btc.target`), all running as the
-   system user `haskoin-store`, with their data in `/var/lib/haskoin-store/btc`. ## The three layouts
-
-The layouts are those of the pod:
+   system user `haskoin-store`, with their data in `/var/lib/haskoin-store/btc`.
+   The layouts are those of the pod:
    all three here, or a Redis or Valkey elsewhere (`redis`), or the store alone (`node.rpc`, `node.blocks`).
 2. `nix flake check` evaluates the module with all six networks enabled; `scripts/release-tests nixos-native` runs it
    in a NixOS 26.11 machine of NixOS's own test framework.
@@ -94,14 +93,14 @@ network listed as `btc = { };` starts nothing). Each takes these:
 | `node.blocks` | `null` | That node's blocks folder, as this machine sees it (`NODE_BLOCKS`) |
 | `environment` | `{ }` | More of the store's variables ([configuration.md](configuration.md)) |
 | `environmentFile` | `null` | A file of `NAME=value` lines read last, kept out of the Nix store |
-| `replaceOldDatabase` | `false` | The store may delete a database of an older version and build it again ([installing.md](installing.md), "Upgrading") |
+| `replaceOldDatabase` | `false` | The store may rebuild an older database ([installing.md](installing.md#upgrading-and-removing)) |
 
 And for all networks:
 
 | Option | Default | What it does |
 | --- | --- | --- |
 | `package` | the flake's store | The store |
-| `valkeyPackage` | the flake's Valkey | The Valkey of the networks that run one |
+| `valkeyPackage` | `pkgs.valkey` of the machine's nixpkgs | The Valkey of the networks that run one |
 | `openFirewall` | `false` | Open the peer port of the node and the HTTP port of the store of btc, bch, btctest4 and bchtest4 |
 | `binaryCache.enable` | `false` | Add the project's binary cache to the machine's Nix (below, "The binary cache") |
 
@@ -114,7 +113,7 @@ password, of a Redis or of a node elsewhere, goes in `environmentFile` (as `REDI
 
 ## The three layouts
 
-The layouts are those of the pod ([installing.md](installing.md), "The three layouts of a pod"): all three here, the
+The layouts are those of the pod: all three here, the
 node and the store here with a Redis or Valkey elsewhere, or the store alone with its node elsewhere. In the module:
 
 ```nix

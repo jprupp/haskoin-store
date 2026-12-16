@@ -16,6 +16,8 @@ alone:
     scripts/release-tests pod-install-vm ubuntu  the one-liner (scripts/install-pod) in a VM, for one user, typed answers
     scripts/release-tests pod-install-vm fedora  the same for the machine, SELinux enforcing, answers as flags
     scripts/release-tests pod-install-vm ubuntu-latest  the same as ubuntu, on the latest regular Ubuntu
+    scripts/release-tests nix-install-vm ubuntu  the Nix recipe of docs/installing.md, on btcreg (hours)
+    scripts/release-tests nix-install-vm fedora  the same on the latest Fedora, SELinux enforcing
     scripts/release-tests pod-valkey-vm        two pods' stores on the machine's Valkey (docs/fleet.md)
     scripts/release-tests nixos-native         the NixOS module: node, Valkey, store, in a VM of NixOS
     scripts/release-tests all                  every test that is run, one after another
@@ -64,6 +66,7 @@ REPO = HERE.parent
 sys.path.insert(0, str(HERE / "release-tests.d"))
 
 from checks import Checks, log  # noqa: E402
+from nix_install_vm import NixInstallVm  # noqa: E402
 from nixos_vm import NixosVm  # noqa: E402
 from pod_install_vm import PodInstallVm  # noqa: E402
 from pod_vm import PodVm  # noqa: E402
@@ -112,6 +115,14 @@ TESTS = [
     Test("pod-install-vm fedora", "run", "15 min",
          "the same for the machine on the latest Fedora (system mode, Podman 6, SELinux enforcing, no denial), "
          "the answers as flags with --no-prompt"),
+    Test("nix-install-vm ubuntu", "run", "1-4 h",
+         "the recipe \"Nix, on any Linux\" of docs/installing.md, its commands as written, as the ordinary user of "
+         "a fresh machine of Ubuntu 26.04 (--ref, master by default; before a release nix build compiles, with 8 "
+         "processors and 16 GB), on btcreg: healthy at 101 blocks, back after a reboot, the doc's removal leaves "
+         "no unit and keeps the data; not in all"),
+    Test("nix-install-vm fedora", "run", "1-4 h",
+         "the same on the latest Fedora (its packages of Nix, SELinux enforcing, no denial; the doc's "
+         "Troubleshooting lines are applied if a unit fails with 203/EXEC, and said in the notes)"),
     Test("pod-valkey-vm", "run", "20 min",
          "docs/fleet.md's outside Valkey on Ubuntu 26.04: two stores of btcreg on the machine's Valkey, each set "
          "up by the documented steps (valkey.container deleted, the drop-in, the podman secret), healthy at "
@@ -191,6 +202,10 @@ def cmd_pod_install_vm(args):
     return PodInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, url, args.mode).main()
 
 
+def cmd_nix_install_vm(args):
+    return NixInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.ref).main()
+
+
 def cmd_nixos(args):
     return NixosVm(args.command, REPO, cache_dir(args), args.keep, args.max_jobs).main()
 
@@ -257,6 +272,13 @@ def make_parser():
                    help="the install's mode, instead of the distribution's own (user on ubuntu, system on fedora)")
     vm_options(q)
     q.set_defaults(fn=cmd_pod_install_vm, cpus=4, memory=6)
+    q = sub.add_parser("nix-install-vm", help="the Nix recipe of docs/installing.md in a VM, on btcreg; compiles "
+                                              "before a release")
+    q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "fedora"])
+    q.add_argument("--ref", default="master", help="the tag or branch that replaces v3.0.0 in the flake "
+                                                    "reference (default master)")
+    vm_options(q)
+    q.set_defaults(fn=cmd_nix_install_vm, cpus=8, memory=16)
     q = sub.add_parser("pod-valkey-vm", help="two pods' stores on the machine's Valkey, in a VM of Ubuntu")
     vm_options(q)
     q.set_defaults(fn=cmd_pod_vm, distro="ubuntu", cpus=4, memory=6)
