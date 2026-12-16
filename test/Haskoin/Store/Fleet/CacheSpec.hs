@@ -154,9 +154,8 @@ import Haskoin.Store.WebCommon
     TimeParam (TimeParam),
   )
 import Haskoin.Store.Wire (Ask (..), Probe (..), Samples (..), fetchAsk, mutations, probe, probesOf)
-import Haskoin.Store.XPub.Layer (Written (..), layerId)
 import Haskoin.Store.XPub.Steps (Base (..), baseOf)
-import Haskoin.Store.XPub.Tree (Want (..), treeKey)
+import Haskoin.Store.XPub.Tree (Want (..), Written (..), layerId, treeKey)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)

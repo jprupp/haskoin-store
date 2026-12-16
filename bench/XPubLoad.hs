@@ -7,7 +7,7 @@
 --
 -- The store answers an xpub request at once: the balances of the wallet's
 -- addresses come from its chain layer in the cache of xpubs
--- ("Haskoin.Store.XPub.Layer") or, when the wallet has none, from a scan of
+-- ("Haskoin.Store.XPub.Tree") or, when the wallet has none, from a scan of
 -- its addresses that then writes the layer. This benchmark is the yardstick
 -- for that path. It runs in one process, which
 --

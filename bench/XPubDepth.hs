@@ -7,7 +7,7 @@
 --
 -- The web server answers a request about a wallet from the database alone:
 -- the balances of the wallet's addresses come from its chain layer in the
--- cache of xpubs ("Haskoin.Store.XPub.Layer") or are scanned, and the
+-- cache of xpubs ("Haskoin.Store.XPub.Tree") or are scanned, and the
 -- transactions and unspent outputs of each address are read from RocksDB
 -- at each request. This measures that on a made-up chain with a store as
 -- the load test builds it ("XPubLoad", "BenchStore"):

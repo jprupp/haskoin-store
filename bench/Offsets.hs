@@ -34,10 +34,8 @@
 --    shallow ones;
 -- 3. the two wallets as xpubs: the database path of 'xPubTxs' and
 --    'xPubUnspents', which is how the web server answers them;
--- 4. Blockchain.info: 'getBinfoTxs', which @rawaddr@ and @multiaddr@ call
---    with a page size of @min 1000 (offset + count)@ and then drop the
---    offset ('Haskoin.Store.Web.Binfo'), with a count of 50, for one
---    address, and for the wallets from the path of 3;
+-- 4. (gone: it measured the old streams of Blockchain.info, which read
+--    the wallets' joins now; the benchmark of the join measures them);
 -- 5. list 1 with 1,000 unconfirmed transactions of the pool at A, from a
 --    pool kept in memory (not Redis: it shows the walk, not a round trip).
 --
@@ -52,14 +50,11 @@
 module Offsets (offsetsBench) where
 
 import BenchStore (benchStore, mine, quiet, scriptOf, storeConfig)
-import Conduit (dropC, runConduit, sinkList, takeC, (.|))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (atomically)
 import Control.Exception (evaluate)
 import Control.Monad (forM, forM_, unless)
 import Data.ByteString.Char8 qualified as C
-import Data.HashMap.Strict qualified as HashMap
-import Data.HashSet qualified as HashSet
 import Data.List (sort, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
@@ -75,7 +70,6 @@ import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
-import Haskoin.Store.Web.Binfo (getBinfoTxs)
 import System.Environment (getArgs, getProgName)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hSetBuffering, stdout)
@@ -427,39 +421,6 @@ offsetsBench args = do
             named "deep wallet unspent outputs" (dbOuts deepW deepBals),
             named "shallow wallet transactions" (dbTxs shallowW shallowBals),
             named "shallow wallet unspent outputs" (dbOuts shallowW shallowBals)
-          ]
-        -- 4: Blockchain.info, count 50: what the handlers of rawaddr and
-        -- multiaddr call, over the database path for wallets
-        let count = 50 :: Word32
-            binfo as bals specs = List "" $ \l -> do
-              let off = fromIntegral l.offset :: Int
-                  size = fromIntegral (max 16 (min 1000 (off + fromIntegral count))) :: Word32
-                  xb = HashMap.fromList [(s, bals) | s <- specs]
-                  addrs = HashSet.fromList as
-                  book = HashMap.fromList [(a, Nothing) | a <- as <> map (.balance.address) bals]
-              txs <-
-                runConduit $
-                  getBinfoTxs
-                    chain
-                    size
-                    xb
-                    book
-                    (HashSet.fromList specs)
-                    addrs
-                    (HashSet.fromList (as <> map (.balance.address) bals))
-                    BinfoFilterAll
-                    True
-                    False
-                    0
-                    .| (dropC off >> takeC (fromIntegral count) .| sinkList)
-              return (length txs)
-        run
-          "4. Blockchain.info (rawaddr/multiaddr: getBinfoTxs, count 50, database path)"
-          [ named "rawaddr A" (binfo [aA] [] []),
-            named "rawaddr B" (binfo [aB] [] []),
-            named "rawaddr deep wallet (xpub)" (binfo [] deepBals [specOf deepW]),
-            named "rawaddr shallow wallet (xpub)" (binfo [] shallowBals [specOf shallowW]),
-            named "multiaddr A + B" (binfo [aA, aB] [] [])
           ]
         -- 5: 1,000 unconfirmed transactions of the pool at A
         let pending =

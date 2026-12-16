@@ -136,7 +136,7 @@ import Haskoin.Store.BlockHead (BlockHead (..), txIdChunk, withTxIds)
 import Haskoin.Store.Common
   ( Limits (..),
     applyLimitsC,
-    joinDescStreams,
+    mergeDescGroups,
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Reader
@@ -746,4 +746,11 @@ scanFrom it base start = do
 -- and limit.
 joinConduits :: (Ord k) => (o -> k) -> [ConduitT () o IO ()] -> Limits -> IO [o]
 joinConduits key cs l =
-  runConduit $ joinDescStreams key cs .| applyLimitsC l .| sinkList
+  runConduit $ mergeDescGroups key key Nothing cs .| distinct Nothing .| applyLimitsC l .| sinkList
+  where
+    distinct seen =
+      await >>= \case
+        Nothing -> return ()
+        Just x
+          | seen == Just (key x) -> distinct seen
+          | otherwise -> yield x >> distinct (Just (key x))

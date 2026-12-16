@@ -49,7 +49,13 @@
 -- a key in one hash ('treeKey'), with the versions of its two highest
 -- blocks, and answers the reads of a request ('treeWallet').
 module Haskoin.Store.XPub.Tree
-  ( -- * Parts
+  ( -- * Keys in the cache
+    layerId,
+    Written (..),
+    layersKept,
+    layerExpiry,
+
+    -- * Parts
     Name (..),
     nameOf,
     Summary (..),
@@ -124,15 +130,15 @@ import Data.Sequence qualified as Seq
 import Data.Serialize (Get, Put, decode, encode, runGet, runPut)
 import Data.Serialize.Get (getByteString, getWord32be, getWord64be, getWord8, isEmpty)
 import Data.Serialize.Put (putByteString, putWord32be, putWord64be, putWord8)
+import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word32, Word64, Word8)
 import Database.Redis (Connection, Reply (..))
 import Database.Redis qualified as R
-import Haskoin (Address, sha256)
+import Haskoin (Address, encodeHex, sha256)
 import Haskoin.Store.Common (scanXPubBals)
-import Haskoin.Store.Data (Balance (..), XPubBal (..), nullBalance, zeroBalance)
+import Haskoin.Store.Data (Balance (..), XPubBal (..), XPubSpec, nullBalance, zeroBalance)
 import Haskoin.Store.Database.Types (Entry (..))
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
-import Haskoin.Store.XPub.Layer (Written (..))
 
 -------------------------------------------------------------------------------
 -- Parts
@@ -734,6 +740,34 @@ decodeAddresses w bytes
 -- Redis
 -------------------------------------------------------------------------------
 
+-- | The id of a key in the cache: 16 bytes of the hash of the key, the
+-- kind of its addresses and the gaps of the scan, in hexadecimal. The hash
+-- of its trees is named by it ('treeKey').
+layerId :: Word32 -> Word32 -> XPubSpec -> ByteString
+layerId initGap gap x = encodeUtf8 . encodeHex . B.take 16 . encode . sha256 $ encode x <> encode (initGap, gap)
+
+-- | Of how many blocks the cache keeps the versions of the tree of a key:
+-- the two highest, so that the version of a new block does not take away
+-- the one that requests answering from the block before it still read.
+layersKept :: Int
+layersKept = 2
+
+-- | A block whose version of the tree of a key the cache has, with its
+-- height.
+data Written = Written
+  { height :: !Word32,
+    -- | the hash of the block, as its 32 bytes
+    block :: !ByteString
+  }
+  deriving (Eq, Show)
+
+-- | How long the hash of the trees of a key lives after the last put of
+-- one of its versions, in seconds: 30 days. A key that is asked about at
+-- each block is put at each block and does not run out. The expiry marks
+-- the hash as one that Valkey may evict; it does not choose which.
+layerExpiry :: Int
+layerExpiry = 30 * 24 * 3600
+
 -- | The format of the hashes of trees: in their key, so that a release
 -- that writes other bytes never shares a hash with this one.
 treeFormat :: ByteString
@@ -743,8 +777,7 @@ treeFormat = "1"
 treeBase :: ByteString -> ByteString
 treeBase prefix = prefix <> "xt" <> treeFormat <> ":"
 
--- | The hash of the trees of a key: its id is
--- 'Haskoin.Store.XPub.Layer.layerId'.
+-- | The hash of the trees of a key: its id is 'layerId'.
 treeKey :: ByteString -> ByteString -> ByteString
 treeKey prefix i = treeBase prefix <> i
 

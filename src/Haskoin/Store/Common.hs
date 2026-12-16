@@ -33,6 +33,12 @@ module Haskoin.Store.Common
     DeriveAddr,
     Start (..),
     StoreRead (..),
+    Origin (..),
+    Touch (..),
+    GroupAt (..),
+    Group (..),
+    KeyTotals (..),
+    WalletJoin (..),
     StoreEvent (..),
     getDefaultBalance,
     getTransaction,
@@ -64,11 +70,8 @@ module Haskoin.Store.Common
     sortTxs,
     sortTxsWith,
     nub',
-    streamThings,
-    joinDescStreams,
     mergeDescGroups,
     mergeDescBounded,
-    joinDescBounded,
     loopForever,
   )
 where
@@ -85,7 +88,7 @@ import Conduit
     ($$++),
   )
 import Control.Exception (throwIO)
-import Control.Monad (foldM, unless, when)
+import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.Default (Default (..))
 import Data.Graph qualified as G
@@ -290,7 +293,76 @@ data StoreRead = StoreRead
     -- | transactions that moved tokens of a category, newest first
     getTokenTxs :: TxHash -> Limits -> IO [TxRef],
     -- | unspent outputs that hold tokens of a category, newest first
-    getTokenUnspents :: TxHash -> Limits -> IO [Unspent]
+    getTokenUnspents :: TxHash -> Limits -> IO [Unspent],
+    -- | the join of a wallet, its keys and its loose addresses, given to an
+    -- action: from a start, down to the first transaction of a block if
+    -- one is given, read for about so many transactions at first. The
+    -- join reads more when it is asked for more
+    walletJoin ::
+      [XPubSpec] ->
+      [Address] ->
+      Maybe Start ->
+      Maybe BlockHeight ->
+      Word32 ->
+      (WalletJoin -> IO ()) ->
+      IO (),
+    -- | the unspent outputs of a wallet, its keys and its loose addresses,
+    -- newest first ('unspentKey'), each with where its address comes from,
+    -- given to an action
+    walletCoins :: [XPubSpec] -> [Address] -> (ConduitT () (Origin, Unspent) IO () -> IO ()) -> IO ()
+  }
+
+-- | Where an address of a wallet comes from: a loose address of the
+-- request, or an address of a key of the request, by the place of the key
+-- among the keys of the request, its chain (0 external, 1 change) and its
+-- index. The address book of a transaction shown.
+data Origin
+  = Loose
+  | OfKey !Int !Word32 !Word32
+  deriving (Eq, Ord, Show)
+
+-- | Where a transaction of a join is: in the pool, entered at a time, with
+-- its id, or in the chain at a number, whose place and id are read only
+-- for what is shown.
+data GroupAt = PoolAt !UnixTime !TxHash | ChainAt !Word64
+  deriving (Eq, Show)
+
+-- | A member that a transaction touches, with the amounts that it pays to
+-- the address and spends from it.
+data Touch = Touch {address :: !Address, origin :: !Origin, paid :: !Word64, spent :: !Word64}
+  deriving (Eq, Show)
+
+-- | One transaction of a join and the members that it touches.
+data Group = Group {at :: !GroupAt, touches :: ![Touch]}
+  deriving (Eq, Show)
+
+-- | The totals of a key: its summary, as the balances of its addresses
+-- with the pool applied give it ('xPubSummary'), the sum of their counts
+-- of transactions ('xPubTxCount'), and the last used index of each chain,
+-- 'Nothing' for a chain with no used address, which the summary writes as
+-- 0.
+data KeyTotals = KeyTotals
+  { summary :: !XPubSummary,
+    txs :: !Word64,
+    lastExternal :: !(Maybe Word32),
+    lastChange :: !(Maybe Word32)
+  }
+  deriving (Eq, Show)
+
+-- | A wallet of a request, as 'walletJoin' gives it: the totals of its
+-- keys, which of its loose addresses are a key's, and its transactions.
+data WalletJoin = WalletJoin
+  { -- | the totals of each key, in the order of the keys
+    totals :: ![KeyTotals],
+    -- | the loose addresses that a key reaches, with their place in it:
+    -- such an address is a member of its key, never loose
+    owned :: !(M.HashMap Address Origin),
+    -- | the transactions of the wallet, newest first, one group each,
+    -- without reading a body
+    groups :: ConduitT () Group IO (),
+    -- | the transactions of some groups, in their order: the numbers of the
+    -- chain turned into places, and the ids read
+    refs :: [Group] -> IO [TxRef]
   }
 
 -- | Balance of an address, or a zero balance if the address was never used.
@@ -676,96 +748,6 @@ loopForever action = go
     go = action >>= \_ -> go
 {-# INLINE loopForever #-}
 
--- | Stream every result of a paged query, fetching one page at a time.
---
--- If a function to get the transaction of a result is given, each page starts
--- at the last transaction of the previous one. Otherwise pages are fetched by
--- offset, doubling their size each time up to 1024 results.
---
--- This is how endpoints that combine many sources, such as the transactions of
--- every address of an xpub, avoid loading everything: each source is read page by
--- page, only as far as the merged output needs.
-streamThings ::
-  (Monad m) =>
-  (Limits -> m [a]) ->
-  Maybe (a -> TxHash) ->
-  Limits ->
-  ConduitT () a m ()
-streamThings getit gettx limits =
-  lift (getit limits) >>= \case
-    [] -> return ()
-    ls -> mapM_ yield ls >> go limits (last ls)
-  where
-    -- Without a transaction to start the next page from, the next page
-    -- starts at an offset, which the store reads and drops. Double the
-    -- page each time, up to 'maxPage', so that the rows read and dropped
-    -- stay in proportion to the rows streamed, instead of growing with
-    -- their square.
-    h l x = case gettx of
-      Just g -> Just l {offset = 1, start = Just (AtTx (g x))}
-      Nothing -> case l.limit of
-        0 -> Nothing
-        _ -> Just l {offset = l.offset + l.limit, limit = max l.limit (min maxPage (2 * l.limit))}
-    maxPage = 1024
-    go l x = case h l x of
-      Nothing -> return ()
-      Just l' ->
-        lift (getit l') >>= \case
-          [] -> return ()
-          ls -> mapM_ yield ls >> go l' (last ls)
-
--- | Merge streams sorted in decreasing order of a key into one stream sorted
--- in decreasing order of that key, dropping items whose key is the same as
--- the one before. The key must be the order the streams are really sorted
--- in: an item that comes out of order in its stream can be emitted twice.
---
--- Use 'txRefKey' for transactions and 'unspentKey' for unspent outputs: they
--- are the order the database and the cache both keep, including the order of
--- ties between mempool transactions that arrived in the same second.
-joinDescStreams ::
-  (Monad m, Ord k) =>
-  (a -> k) ->
-  [ConduitT () a m ()] ->
-  ConduitT () a m ()
-joinDescStreams key xs = joinDescBounded key [(Nothing, x) | x <- xs]
-
--- | 'joinDescStreams' over streams of which some are known not to hold
--- anything above a key, their bound: such a stream is not asked for its
--- first item until the merge has come down to its bound. So a merge of
--- many streams that stops after a few items runs only the streams that
--- have the newest items, and a stream that costs a read to start, such as
--- a scan of the index of an address, costs nothing if the page ends above
--- it. A stream without a bound is asked at once.
---
--- A bound must be true: at least the key of every item of its stream. An
--- item above its bound can come out late, out of order.
-joinDescBounded ::
-  (Monad m, Ord k) =>
-  (a -> k) ->
-  [(Maybe k, ConduitT () a m ())] ->
-  ConduitT () a m ()
-joinDescBounded key xs = do
-  open <- lift (foldM pull Map.empty [sealConduitT s | (Nothing, s) <- xs])
-  go Nothing open (sortOn (Down . fst) [(b, sealConduitT s) | (Just b, s) <- xs])
-  where
-    -- the next item of a stream, among the streams that have one waiting
-    pull mp s = do
-      (s', mx) <- s $$++ await
-      return (maybe mp (\x -> Map.insertWith (++) (key x) [(x, s')] mp) mx)
-    -- seen: the key last given; open: the streams that were asked, by the
-    -- key of the item that each has waiting; waiting: those that were not,
-    -- highest bound first
-    go seen open waiting = case (Map.lookupMax open, waiting) of
-      (top, (b, s) : rest)
-        | maybe True (\(k, _) -> b >= k) top -> do
-            open' <- lift (pull open s)
-            go seen open' rest
-      (Nothing, _) -> return ()
-      (Just (k, vss), _) -> do
-        unless (seen == Just k) (yield (fst (last vss)))
-        open' <- lift (foldM pull (Map.deleteMax open) (map snd vss))
-        go (Just k) open' waiting
-
 -- | Order of transaction references, newest first when sorted in decreasing
 -- order: by block position, and between mempool transactions that arrived in
 -- the same second, by the bytes of their hashes in increasing order.
@@ -804,10 +786,13 @@ mergeDescGroups ::
 mergeDescGroups key order quota streams =
   mergeDescBounded key order quota [(Nothing, s) | s <- streams]
 
--- | 'mergeDescGroups' over streams of which some have a bound, as in
--- 'joinDescBounded': a stream is not asked for its first item until the
--- merge has come down to its bound, which must be at least the key of
--- every item of the stream.
+-- | 'mergeDescGroups' over streams of which some have a bound: such a
+-- stream is not asked for its first item until the merge has come down to
+-- its bound, which must be at least the key of every item of the stream.
+-- So a merge of many streams that stops after a few items runs only the
+-- streams that have the newest items, and a stream that costs a read to
+-- start, such as a scan of the index of an address, costs nothing if the
+-- page ends above it.
 mergeDescBounded ::
   (Monad m, Ord o, Ord k) =>
   (a -> k) ->

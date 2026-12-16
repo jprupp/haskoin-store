@@ -170,7 +170,7 @@ import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Startup (connectRedis)
-import Haskoin.Store.XPub.Layer (layerId)
+import Haskoin.Store.XPub.Tree (layerId, treeKey)
 import Network.HTTP.Client qualified as H
 import Network.HTTP.Types (statusCode)
 import System.Directory
@@ -879,7 +879,7 @@ runCase env c = do
 -- | Take the layers of a key out of Valkey, so that a run starts cold.
 forgetXPub :: R.Connection -> Member -> XPubSpec -> IO ()
 forgetXPub conn m x =
-  R.runRedis conn (R.del (NE.singleton (m.config.prefix <> "xl:" <> layerId m.db.initGap m.db.maxGap x))) >>= \case
+  R.runRedis conn (R.del (NE.singleton (treeKey m.config.prefix (layerId m.db.initGap m.db.maxGap x)))) >>= \case
     Right (_ :: Integer) -> return ()
     Left e -> fail ("wallet-join: Redis error: " <> show e)
 

@@ -7,8 +7,8 @@
 --
 -- The store answers a request about an xpub at once: it derives the
 -- addresses, reads their balances from RocksDB, and keeps one record for
--- each xpub and block in Valkey ("Haskoin.Store.XPub.Layer", key
--- @xl:\<id\>@). This measures that for one wallet of 'addresses' used
+-- each xpub and block in Valkey ("Haskoin.Store.XPub.Tree", key
+-- @xt…:\<id\>@, 'treeKey'). This measures that for one wallet of 'addresses' used
 -- addresses (65,536 by default) on a made-up chain ("BenchStore"):
 --
 -- 1. the first request ever (nothing derived, nothing in Valkey), and
@@ -51,11 +51,11 @@ import Control.Exception (evaluate, try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson qualified as Aeson
 import Data.ByteString (ByteString)
-import Data.List.NonEmpty qualified as NE
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (sort)
+import Data.List.NonEmpty qualified as NE
 import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Data.Streaming.Network (bindRandomPortTCP)
@@ -81,7 +81,7 @@ import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisURL)
 import Haskoin.Store.Startup (connectRedis)
-import Haskoin.Store.XPub.Layer (encodeLayer, layerId, layerOf, layerPut)
+import Haskoin.Store.XPub.Tree (layerId, treeKey)
 import Network.HTTP.Client qualified as H
 import Network.HTTP.Types (statusCode)
 import System.Environment (getArgs, getProgName)
@@ -321,7 +321,7 @@ awaitTip m b = do
 -- longer has this command; the benchmark sends it itself.
 layerDrop :: R.Connection -> ByteString -> ByteString -> IO Bool
 layerDrop conn prefix name =
-  R.runRedis conn (R.del (NE.singleton (prefix <> "xl:" <> name))) >>= \case
+  R.runRedis conn (R.del (NE.singleton (treeKey prefix name))) >>= \case
     Right n -> return (n == 1)
     Left e -> fail ("Redis error: " <> show e)
 
@@ -340,8 +340,7 @@ evictDerived store =
 -- memory that Valkey uses for its key.
 recordSize :: Env -> IO ()
 recordSize env = do
-  let k = name <> layerId env.store.db.initGap env.store.db.maxGap env.spec
-      name = env.member.config.prefix <> "xl:"
+  let k = treeKey env.member.config.prefix (layerId env.store.db.initGap env.store.db.maxGap env.spec)
   len <- R.runRedis env.redis (R.hlen k)
   mem <- R.runRedis env.redis (R.sendRequest ["MEMORY", "USAGE", k]) :: IO (Either R.Reply Integer)
   printf
@@ -382,20 +381,9 @@ components env = do
   row "derive the addresses (external + gap, change + gap)" d
   (ext, chg) <- evaluate (force derived)
   let scan = timed (scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg)
-  (bals, firstScan) <- scan
+  (_, firstScan) <- scan
   scans <- forM [2 .. env.cfg.reps] (const (snd <$> scan))
   row "read the balances and scan (derived addresses given)" (firstScan : scans)
-  tip <- memberTip env.member >>= maybe (fail "xpub-big: the fleet has no tip") return
-  layer <- maybe (fail "xpub-big: no layer of the scan") return (layerOf tip r.initGap r.maxGap bals)
-  encs <- forM [1 .. env.cfg.reps] $ \_ -> timed (evaluate (C.length (encodeLayer layer)))
-  row "encode the record" (map snd encs)
-  let name = layerId r.initGap r.maxGap env.spec
-  puts <- forM [1 .. env.cfg.reps] $ \_ -> do
-    -- a layer is written once, so each run starts without it
-    _ <- layerDrop env.redis env.member.config.prefix name
-    timed (layerPut env.redis env.member.config.prefix name 0 layer)
-  row "offer the record to Valkey (encode and write, one script)" (map snd puts)
-  printf "  (the record is %d bytes)\n" (C.length (encodeLayer layer))
   where
     row :: String -> [Double] -> IO ()
     row label ts = printf "  %-60s %9.1f %9.1f\n" label (median ts) (worst ts)

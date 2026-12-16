@@ -40,7 +40,7 @@
 --   the tip ('memberAwaitTip').
 --
 -- * __It answers about extended public keys__ ('fleetQuery'): the balances
---   of a key are its chain layer in Redis ("Haskoin.Store.XPub.Layer")
+--   of a key are its chain layer in Redis ("Haskoin.Store.XPub.Tree")
 --   with the pool on top, made by this store when Redis has no layer of
 --   this block for the key.
 --
@@ -106,7 +106,7 @@ module Haskoin.Store.Fleet.Member
   )
 where
 
-import Conduit (runConduit, sinkList, (.|))
+import Conduit (awaitForever, runConduit, sinkList, takeWhileC, yield, (.|))
 import Control.Applicative ((<|>))
 import Control.Concurrent.MVar (MVar, newMVar, readMVar, withMVar)
 import Control.Concurrent.STM
@@ -138,7 +138,7 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub, partition, sortOn)
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.Serialize (Serialize, decode, encode, putWord64be, runPut)
 import Data.Text (Text)
@@ -168,8 +168,11 @@ import Haskoin
     txHash,
   )
 import Haskoin.Store.Common
-  ( Limits (..),
+  ( Group (..),
+    KeyTotals (..),
+    Limits (..),
     StoreRead (..),
+    WalletJoin (..),
     applyLimitC,
     applyLimitsC,
     unspentKey,
@@ -194,6 +197,8 @@ import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( CoinPart (..),
+    From (..),
+    GroupAt (..),
     History (..),
     JoinStart (..),
     More (..),
@@ -220,13 +225,13 @@ import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Log (LogLevel (..))
-import Haskoin.Store.XPub.Layer
+import Haskoin.Store.XPub.Steps (Base (..), Steps, baseOf, newSteps, stepsKept)
+import Haskoin.Store.XPub.Tree
   ( Written (..),
     layerExpiry,
     layerId,
     layersKept,
   )
-import Haskoin.Store.XPub.Steps (Base (..), Steps, baseOf, newSteps, stepsKept)
 import Haskoin.Store.XPub.Tree qualified as T
 import System.Metrics.StatsD
   ( StatCounter,
@@ -251,7 +256,7 @@ data MemberConfig = MemberConfig
     -- once; each view keeps the files that it reads from being deleted.
     depth :: !Int,
     -- | whether this store uses the cache of extended public keys
-    -- ("Haskoin.Store.XPub.Layer"). Off, it reads and writes none of its
+    -- ("Haskoin.Store.XPub.Tree"). Off, it reads and writes none of its
     -- keys and makes every layer from the database. The cache is Valkey's
     -- to bound, by its @maxmemory@; other stores of the fleet may use it.
     xpubCache :: !Bool,
@@ -1091,7 +1096,7 @@ poolTx net td =
   where
     h = txHash td.tx
     -- never 0, which in an entry is the chain's layer
-    -- ("Haskoin.Store.XPub.Layer")
+    -- ("Haskoin.Store.XPub.Tree")
     time = case td.block of
       MemRef t -> max 1 t
       BlockRef {} -> max 1 td.timestamp
@@ -1464,9 +1469,26 @@ fleetQuery m pin r pool = do
             _ -> throwIO (userError "Not one list of balances of a key"),
         xPubTotals = fmap (\t -> (t.summary, t.txs)) . totalsOf,
         xPubTxs = \x _ -> txs [x] [],
-        xPubUnspents = \x _ l -> map keyed <$> coins [x] [] l
+        xPubUnspents = \x _ l -> map keyed <$> coins [x] [] l,
+        walletJoin = \xs as start stop hint action ->
+          joinFrom r pool start >>= \case
+            Nothing -> do
+              w <- wallet (T.Newest 0 Nothing) xs as
+              action (joined w (return ()))
+            Just (_, js) -> do
+              w <- wallet (T.Newest (fromIntegral hint) (above js)) xs as
+              low <- mapM (\h -> fromMaybe maxBound <$> Q.startNumber r (BlockRef h 0)) stop
+              let down = maybe (awaitForever yield) (\n -> takeWhileC (atOrAbove n)) low
+              withJoin r js 0 w.parts w.more (\c -> action (joined w (c .| down))),
+        walletCoins = \xs as action -> do
+          w <- wallet T.Funded xs as
+          withCoinJoin r Top w.coinParts action
       }
   where
+    joined w c = WalletJoin {totals = w.totals, owned = w.owned, groups = c, refs = groupRefs r}
+    atOrAbove n g = case g.at of
+      ChainAt k -> k >= n
+      PoolAt _ _ -> True
     -- the addresses that the pages of a key are read for: the offset and
     -- the page, or all of them without a limit
     most l = if l.limit == 0 then maxBound else fromIntegral l.offset + fromIntegral l.limit
@@ -1543,14 +1565,12 @@ data Wallet = Wallet
     -- keys hold, the loose addresses and those that the pool touches
     -- ('Haskoin.Store.Database.Query.Pooled.withCoinJoin'); all of a key's are there only if read one was asked
     -- for all its pages
-    coinParts :: ![CoinPart]
+    coinParts :: ![CoinPart],
+    -- | the loose addresses that a key has, with their place: those below
+    -- a cut, members of their key, not loose; and those past a cut that
+    -- the scan reaches and that are used
+    owned :: !(HashMap Address Origin)
   }
-
--- | The totals of a key: its summary, as the balances of its addresses
--- with the pool applied give it ('Haskoin.Store.Common.xPubSummary'), and
--- the sum of their counts of transactions.
-data KeyTotals = KeyTotals {summary :: !XPubSummary, txs :: !Word64}
-  deriving (Eq, Show)
 
 -- | Read a wallet of keys and loose addresses at the state of a request,
 -- with the pages of each key that a t'Haskoin.Store.XPub.Tree.Want' asks for: read one of every
@@ -1659,7 +1679,11 @@ walletRead m pin r pool p xs loose0 = do
         balances,
         parts = poolParts <> chainParts <> looseParts,
         more,
-        coinParts = coins
+        coinParts = coins,
+        owned =
+          HashMap.union
+            owned
+            (HashMap.fromList [(a, o) | (a, o, _, _) <- concat byKey, a `elem` loose])
       }
   where
     readTwo as = poolWallet m.redis m.keys 32 pin 0 (map encode as)
@@ -1748,11 +1772,13 @@ walletRead m pin r pool p xs loose0 = do
           pick f = sum (map (\(_, _, s) -> f s) mine)
           extraSum f = sum (map (f . snd) extraB)
           extraB = [(o, b) | (_, o, b, _) <- extra]
-          indexOf c t =
-            foldl
-              max
-              (fromMaybe 0 (T.chainSummary t).lastUsed)
-              ([i | (c', i, s) <- mine, c' == c, s.txs > 0] <> [i | (OfKey _ c' i, _) <- extraB, c' == c])
+          lastOf c t =
+            case maybeToList (T.chainSummary t).lastUsed
+              <> [i | (c', i, s) <- mine, c' == c, s.txs > 0]
+              <> [i | (OfKey _ c' i, _) <- extraB, c' == c] of
+              [] -> Nothing
+              is -> Just (maximum is)
+          indexOf c t = fromMaybe 0 (lastOf c t)
        in KeyTotals
             { summary =
                 XPubSummary
@@ -1770,7 +1796,9 @@ walletRead m pin r pool p xs loose0 = do
                     external = indexOf 0 k.root.external,
                     change = indexOf 1 k.root.change
                   },
-              txs = ext.txs + chg.txs + pick (.txs) + sum [b.txs | (_, b) <- extraB]
+              txs = ext.txs + chg.txs + pick (.txs) + sum [b.txs | (_, b) <- extraB],
+              lastExternal = lastOf 0 k.root.external,
+              lastChange = lastOf 1 k.root.change
             }
     posted q =
       Posted

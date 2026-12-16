@@ -8,7 +8,7 @@
 --
 -- What each recent block did to addresses: its \/step\/. The cache of
 -- extended public keys makes the layer of a block from that of an earlier
--- block with it ("Haskoin.Store.XPub.Layer").
+-- block with it ("Haskoin.Store.XPub.Tree").
 --
 -- A step is a function of its block and of nothing else: the block before
 -- it, and the addresses of the outputs that its transactions spend and
@@ -45,7 +45,7 @@ import Haskoin.Store.Data (BlockData (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.XPub.Layer (Written (..))
+import Haskoin.Store.XPub.Tree (Written (..))
 
 -- | What a block did to addresses.
 data Step = Step

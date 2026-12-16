@@ -23,7 +23,6 @@ import Haskoin.Store.Data (Balance (..), XPubBal (..), zeroBalance)
 import Haskoin.Store.Database.Types (Entry (..))
 import Haskoin.Store.Fleet.Redis (FleetKeys (..))
 import Haskoin.Store.Fleet.RedisSpec (withRedis)
-import Haskoin.Store.XPub.Layer (Written (..))
 import Haskoin.Store.XPub.Tree
 import Test.Hspec
 import Test.QuickCheck

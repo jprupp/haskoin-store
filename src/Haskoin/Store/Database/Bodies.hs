@@ -57,6 +57,9 @@ module Haskoin.Store.Database.Bodies
     chainTxBytes,
     blockTxData,
     blockTxDataOrKeys,
+
+    -- * Counting
+    bodiesRead,
   )
 where
 
@@ -68,12 +71,13 @@ import Data.ByteString qualified as B
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
 import Data.Functor ((<&>))
-import Data.IORef (readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (decode, encode)
 import Data.Set qualified as Set
+import Data.Word (Word64)
 import Database.RocksDB (multiGetCF)
 import Haskoin
   ( Block (..),
@@ -109,6 +113,7 @@ import Haskoin.Store.Database.Types
     txPlaces,
   )
 import Haskoin.Store.NodeFiles (Place (..), UndoError (..), Utxo (..), decodeUndo, decodeUndoCoins, undoListOffsets)
+import System.IO.Unsafe (unsafePerformIO)
 
 -------------------------------------------------------------------------------
 -- Writing
@@ -253,6 +258,18 @@ blockOf blocks ref = case ref of
   BlockRef {height} | Just b <- Map.lookup height blocks -> b
   _ -> error ("No block of the main chain for " <> show ref)
 
+-- | How many bodies of confirmed transactions this process has read from
+-- the block files of its node, one by one, since it started:
+-- what a benchmark reads before and after a request to count the bodies
+-- that the request read. Whole blocks read at once are not counted.
+bodiesRead :: IO Word64
+bodiesRead = readIORef bodyCount
+
+-- | The count of 'bodiesRead'.
+bodyCount :: IORef Word64
+bodyCount = unsafePerformIO (newIORef 0)
+{-# NOINLINE bodyCount #-}
+
 -- | The bytes of a confirmed transaction, the transaction, and, if asked
 -- (the second flag), the coins that it spends, read at the places of its
 -- block, or, if asked (the first flag), where the block is now if those
@@ -291,6 +308,7 @@ readTx r blocks relocating coins h ref = case ref of
       Just (start, coinStart) -> do
         let end = maybe files.block.size (fromIntegral . fst) (txPlace places (i + 1))
             at = files.block {offset = files.block.offset + fromIntegral start, size = end - fromIntegral start}
+        atomicModifyIORef' bodyCount (\n -> (n + 1, ()))
         readBlockBytes bf at >>= \case
           Nothing -> return (Left "the block file does not hold it")
           Just bytes -> case decode bytes of
