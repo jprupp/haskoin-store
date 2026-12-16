@@ -110,6 +110,7 @@ module Haskoin.Store.Database.Types
     entryOf,
     plusEntry,
     encodeEntries,
+    putEntries,
     decodeEntries,
     newestEntries,
     countEntries,
@@ -163,9 +164,10 @@ module Haskoin.Store.Database.Types
 where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (forM_, guard, replicateM, unless)
+import Control.Monad (forM_, guard, replicateM, when)
 import Data.Bits
   ( complement,
+    countLeadingZeros,
     shift,
     shiftL,
     shiftR,
@@ -178,7 +180,8 @@ import Data.ByteString.Unsafe qualified as BU
 import Data.Default (Default (..))
 import Data.Hashable (Hashable)
 import Data.Serialize
-  ( Serialize (..),
+  ( Put,
+    Serialize (..),
     getByteString,
     getBytes,
     getWord16be,
@@ -333,27 +336,34 @@ spanOf bits n = fromIntegral (n `shiftR` bits)
 -- amount spent of one byte or more, then has one byte, the length of the
 -- fee, and the fee, as the amounts.
 encodeEntries :: Int -> [Entry] -> ByteString
-encodeEntries bits = runPut . mapM_ entry
+encodeEntries bits = runPut . putEntries bits
+
+-- | 'encodeEntries' as a @Put@, for a batch that writes a row with the
+-- bytes of the other changes of the batch, without a buffer of its own:
+-- the import writes a row for each address of a block.
+putEntries :: Int -> [Entry] -> Put
+putEntries bits = mapM_ entry
   where
     low = (1 `shiftL` bits) - 1 :: Word64
     entry e = do
-      let p = amountBytes e.paid
-          s = amountBytes e.spent
-          f = amountBytes e.fee
+      let p = amountLength e.paid
+          s = amountLength e.spent
       putWord16be (fromIntegral (e.number .&. low))
-      putWord8 (fromIntegral (BS.length p `shiftL` 4 .|. BS.length s))
-      putByteString p
-      putByteString s
-      unless (BS.null s) $ do
-        putWord8 (fromIntegral (BS.length f))
-        putByteString f
+      putWord8 (fromIntegral (p `shiftL` 4 .|. s))
+      putAmount p e.paid
+      putAmount s e.spent
+      when (s > 0) $ do
+        let f = amountLength e.fee
+        putWord8 (fromIntegral f)
+        putAmount f e.fee
 
--- | An amount, most significant byte first, without leading zeros.
-amountBytes :: Word64 -> ByteString
-amountBytes = BS.pack . reverse . go
-  where
-    go 0 = []
-    go n = fromIntegral (n .&. 0xff) : go (n `shiftR` 8)
+-- | Bytes of an amount without leading zeros: none for zero.
+amountLength :: Word64 -> Int
+amountLength n = (64 - countLeadingZeros n + 7) `shiftR` 3
+
+-- | The low bytes of an amount, as many as given, most significant first.
+putAmount :: Int -> Word64 -> Put
+putAmount len n = mapM_ (\i -> putWord8 (fromIntegral (n `shiftR` (8 * i)))) [len - 1, len - 2 .. 0]
 
 -- | The entries of the row of a span, newest first, as 'encodeEntries'
 -- wrote them. Fails on bytes that are not entries of numbers in

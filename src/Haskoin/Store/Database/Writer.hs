@@ -383,12 +383,11 @@ insertTxRef w h ref = T.insert w.memory.txTable h (Just ref)
 -- an entry of the same number are added up.
 addEntry :: Writer -> Address -> Entry -> IO ()
 addEntry w a e = do
-  let k = (a, spanOf w.reader.spanBits e.number)
-      add = Map.insertWith plusEntry e.number e
-  T.lookup w.memory.historyTable k >>= \case
-    Just (Whole es) -> T.insert w.memory.historyTable k (Whole (add es))
-    Just (Pending es) -> T.insert w.memory.historyTable k (Pending (add es))
-    Nothing -> T.insert w.memory.historyTable k (Pending (add Map.empty))
+  let add = Map.insertWith plusEntry e.number e
+  T.alter w.memory.historyTable (a, spanOf w.reader.spanBits e.number) $ \case
+    Just (Whole es) -> Whole (add es)
+    Just (Pending es) -> Pending (add es)
+    Nothing -> Pending (Map.singleton e.number e)
 
 -- | The row of the history of an address in a span, newest first, with the
 -- changes of the batch applied: the row of the database with the pending
@@ -1136,17 +1135,19 @@ catOutOps db t = map (uncurry f) <$> T.toList t
 
 -- | Operations for the rows of histories that the batch changed: a whole
 -- row put, or deleted when empty; pending entries written as one merge
--- record, newest first.
+-- record, newest first. The entries are put straight into the bytes of
+-- the batch ('putEntries'), for the import of a block writes a row for
+-- each of its addresses.
 historyOps :: DB -> Int -> HistoryTable -> IO [Change]
 historyOps db bits t = concatMap (uncurry f) <$> T.toList t
   where
     f (a, sp) (Whole es)
       | Map.null es = [dropOpCF (addrTxCF db) (AddrTxKey a sp)]
-      | otherwise = [setOpCF (addrTxCF db) (AddrTxKey a sp) (row es)]
+      | otherwise = [Set (addrTxCF db) (put (AddrTxKey a sp)) (row es)]
     f (a, sp) (Pending es)
       | Map.null es = []
-      | otherwise = [joinOpCF (addrTxCF db) (AddrTxKey a sp) (row es)]
-    row = HistoryRow . encodeEntries bits . toEntries
+      | otherwise = [Join (addrTxCF db) (put (AddrTxKey a sp)) (row es)]
+    row = putEntries bits . toEntries
 
 -- | Operations for the changed blocks of numbers.
 numberOps :: DB -> NumberTable -> IO [Change]

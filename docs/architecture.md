@@ -280,9 +280,9 @@ into that value; otherwise it joins a list of pending entries. At the end of the
 by number, newest first, and written as one merge record, and RocksDB puts it in front of the row, with a
 function in C (`haskoin-store-history-1`, `Database.Merge`, `cbits/haskoin_store_merge.c`). Both functions join
 bytes and cannot fail. A row stays newest first, since every number of a block is above those of the blocks
-before it. The import runs the transactions in the order of their dependencies, which on Bitcoin Cash is not the order of
-the block, so entries are not written as they come. A revert reads the rows of the spans of the block and
-writes them whole, without the entries at or after the first number of the block.
+before it. The import runs the transactions in the order of their dependencies, which on Bitcoin Cash is not
+the order of the block, so entries are not written as they come. A revert reads the rows of the spans of the
+block and writes them whole, without the entries at or after the first number of the block.
 
 **The join.** The history of one address is read from the newest span down. The history of a wallet is the join of
 many such streams, and of the pool, newest first ([xpub-indexing.md](xpub-indexing.md#the-join)). A page of 50

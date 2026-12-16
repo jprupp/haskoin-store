@@ -27,6 +27,7 @@ module Haskoin.Store.Database.Table
     new,
     lookup,
     insert,
+    alter,
     delete,
     toList,
   )
@@ -119,6 +120,12 @@ lookup (Table t) k = H.lookup t (Key k)
 -- | Set the value of a key.
 insert :: (TableKey k) => Table k v -> k -> v -> IO ()
 insert (Table t) k = H.insert t (Key k)
+
+-- | Set the value of a key from what the table has of it, with one
+-- lookup of the key. The value is evaluated, not left as a thunk that
+-- holds the one before it.
+alter :: (TableKey k) => Table k v -> k -> (Maybe v -> v) -> IO ()
+alter (Table t) k f = H.mutate t (Key k) (\m -> let v = f m in v `seq` (Just v, ()))
 
 -- | Take a key out of the table, if it is there.
 delete :: (TableKey k) => Table k v -> k -> IO ()
