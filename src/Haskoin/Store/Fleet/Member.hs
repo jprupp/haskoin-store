@@ -167,6 +167,7 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common
   ( Group (..),
     KeyTotals (..),
@@ -1931,7 +1932,8 @@ xpubTree m pin r x i written0 = do
         Nothing -> return Nothing
         Just (rootName, fields) -> case T.oldOf rootName fields of
           Left _ -> return Nothing
-          Right old ->
+          Right old -> do
+            next <- nextNumber b.block
             either (const Nothing) Just
               <$> T.advance
                 r.initGap
@@ -1940,9 +1942,17 @@ xpubTree m pin r x i written0 = do
                 (Q.getBalances r)
                 (Q.getEntryHeads r 2)
                 (T.treePages m.redis m.keys.prefix i b.block)
+                T.Upkeep {bits = r.spanBits, from = next, entriesFrom = Q.getEntriesFrom r}
                 extAs
                 chgAs
                 old
+    -- the number of the first transaction after a block of the chain
+    nextNumber bytes = case decode bytes of
+      Left e -> fail ("A base block that is not a hash: " <> e)
+      Right h ->
+        Q.getBlockHead r h >>= \case
+          Just bh -> return (bh.first + fromIntegral bh.count)
+          Nothing -> fail ("A base block that the database does not have: " <> show (h :: BlockHash))
 
 -- | The block that a request answers from, in its view of the database.
 pinnedBlock :: DatabaseReader -> Pin -> IO BlockData

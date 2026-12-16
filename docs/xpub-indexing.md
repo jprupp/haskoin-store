@@ -35,7 +35,8 @@ The shared words (store, fleet, the chain, the pool, the tip, xpub, the cache) a
 | **page** | 64 addresses of one branch in a row, by index, with the balance of each and its head. The last page of a branch stops at the cut. |
 | **node** | Up to 64 children, each a page or a node, each with its name and its summary. |
 | **summary** | The sums of confirmed balance, unspent outputs, transactions and amount received below a child, the last used index and the newest transaction number. |
-| **root** | The top of a tree: the two branches, each with its cut and its top node. |
+| **root** | The top of a tree: the two branches, each with its cut and its top node, and the ranges of the key once they are built. |
+| **range** | The transactions of a key whose numbers share all but their last 16 bits: 65,536 numbers in a row. For each range in which the key has a transaction, the tree counts them and marks the pages that they touch. |
 | **name** | The first 16 bytes of the SHA-256 of the bytes of a page, node or root. It is also the name of its field. |
 | **version** | The field named by the hash of a block, which holds the name of the root of the tree at that block. |
 | **address list** | The addresses of a branch, in the order of their indices. They follow from the key alone. |
@@ -59,7 +60,7 @@ releases that share a Redis never read each other's hashes. The fields are of fo
 | Field | What it holds |
 | --- | --- |
 | `a0`, `a1` | The address list of the receiving and of the change branch, 21 bytes an address (the width of an address). A field is only appended to, and a reader takes it up to the cut of its root, so the bytes that a reader takes never change. |
-| `n` and a name | A page, a node or a root, written once with `HSETNX`. A page starts with its balances and heads; a node and a root hold children, each with its name and summary. |
+| `n` and a name | A page, a node, a root or a group of ranges, written once with `HSETNX`. A page starts with its balances and heads; a node and a root hold children, each with its name and summary. |
 | a block hash | The version: the name of the root at that block. |
 | `o` | The versions that are kept, by height. |
 
@@ -75,6 +76,23 @@ request for the xpub after each block. A wallet in use is renewed about once a b
 tells Redis that the key may be evicted when memory is short, and no other key of the store has one. The code is
 `Haskoin.Store.XPub.Tree`; one Redis script (`XPub/lua/tree.lua`) puts a tree, drops what no kept version reaches,
 and answers the reads.
+
+**Ranges.** A root holds the ranges of the key, or says that they are not built. For each range in which an
+address of the key has a transaction, newest first, it counts the distinct transactions, those that pay the key
+more than they take from it (received) and those that take more than they pay (sent), and marks in a bitmap, one
+bit for each page of each branch, the pages whose addresses have a transaction in the range. The ranges are cut in
+groups of 64, counted from the oldest, each a field of its own named by its hash as a page is; the root holds,
+for each group, its name and its three counts. So a new block changes only the newest group, and a key with a
+long history keeps a small root. The ranges of a root at a block count the transactions of that block and of the
+blocks before, and nothing after.
+
+A tree is made without its ranges: a first request does not pay for them. The first request that must skip past
+the newest transactions of a key reads the whole history of its addresses (entries only, no transaction), counts
+the ranges, and writes them in place of the root of its block (command `ranges` of `tree.lua`, which does it only
+if the version still names the root that the request read). An advance keeps them: the touched addresses bring
+their entries of the new blocks, which go into the newest range or a new one. If a cut that grows brings in an
+address with older transactions, which the old ranges did not count, the advance drops the ranges, and a later
+request builds them again.
 
 **In each store's memory.** A store keeps the address lists of the keys that it served last, by key, bounded in
 bytes, as it keeps the touched addresses of recent blocks (`Haskoin.Store.XPub.Steps`). A list follows from the key

@@ -23,9 +23,15 @@
 --   It holds no address: the address lists have them.
 -- * A __node__ holds up to 64 children, pages or nodes, each with its
 --   name and its t'Summary'.
--- * The __root__ holds the two chains, each with its cut and its top.
--- * The __name__ of a page, node or root is the first 16 bytes of the
---   SHA-256 of its bytes ('nameOf').
+-- * The __root__ holds the two chains, each with its cut and its top,
+--   and the ranges of the key once they are built ('Ranges').
+-- * A __range__ is the transactions of the key whose numbers share all
+--   but their last bits (16 in production): their distinct, received and
+--   sent counts, and a bitmap of the pages that they touch, in a t'Range'.
+--   Ranges are kept in __groups__ of 64, counted from the oldest, each a
+--   field named by its hash; the root holds each group's name and counts.
+-- * The __name__ of a page, node, root or group is the first 16 bytes of
+--   the SHA-256 of its bytes ('nameOf').
 -- * The __address lists__ @a0@ and @a1@ hold the addresses of each chain,
 --   in the order of their indices: they follow from the key alone, and
 --   only grow.
@@ -41,7 +47,10 @@
 -- the same chain: it reads again only the addresses that the blocks
 -- between touched, rebuilds their pages and the nodes above them, and
 -- moves a cut by the rule of the scan where a touched address of the last
--- gap is now used. The result is the tree that 'build' makes from nothing.
+-- gap is now used. The result is the tree that 'build' makes from nothing,
+-- with the ranges of the earlier tree carried forward when it had them:
+-- 'build' makes none, and the first request that needs them builds them
+-- from the whole history and swaps them in ('treeRanges').
 --
 -- = In Redis
 --
@@ -63,6 +72,9 @@ module Haskoin.Store.XPub.Tree
     Slot (..),
     Top (..),
     Root (..),
+    Ranges (..),
+    RangeGroup (..),
+    Range (..),
     chainSummary,
     encodePage,
     decodePage,
@@ -70,6 +82,14 @@ module Haskoin.Store.XPub.Tree
     decodeNode,
     encodeRoot,
     decodeRoot,
+    encodeGroup,
+    decodeGroup,
+
+    -- * Ranges
+    rangesOf,
+    mergeRanges,
+    groupsOf,
+    Upkeep (..),
 
     -- * A tree
     Tree (..),
@@ -98,6 +118,7 @@ module Haskoin.Store.XPub.Tree
     treeWallet,
     treeNodes,
     treePages,
+    treeRanges,
     Stored (..),
     treePut,
     treeAddresses,
@@ -113,6 +134,7 @@ where
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar)
 import Control.Monad (forM, replicateM, unless, when)
+import Data.Bits (setBit, shiftR, testBit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -121,6 +143,8 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.Hashable (Hashable)
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
@@ -196,9 +220,45 @@ data Slot = Slot {balance :: !Balance, entries :: ![Entry]}
 data Top = Top {cut :: !Word32, top :: !(Maybe Child)}
   deriving (Eq, Show)
 
--- | The root of a tree: the width of an address in the address lists, and
--- the external and change chains.
-data Root = Root {width :: !Word8, external :: !Top, change :: !Top}
+-- | The root of a tree: the width of an address in the address lists, the
+-- external and change chains, and the ranges of its transactions.
+data Root = Root {width :: !Word8, external :: !Top, change :: !Top, ranges :: !Ranges}
+  deriving (Eq, Show)
+
+-- | The ranges of the transactions of a key in the chain at the block of
+-- its tree: not built until a request needs them, which builds them once
+-- for the block, and kept by an advance from then on. Built, the groups,
+-- newest first: the ranges in groups of 64 counted from the oldest, so a
+-- block changes only the newest group, or adds one.
+data Ranges = NotBuilt | Built ![RangeGroup]
+  deriving (Eq, Show)
+
+-- | A group of ranges in the root: the name of its field and the sums of
+-- its ranges.
+data RangeGroup = RangeGroup
+  { name :: !Name,
+    distinct :: !Word32,
+    received :: !Word32,
+    sent :: !Word32
+  }
+  deriving (Eq, Show)
+
+-- | The transactions of a key with a number in a range: the numbers with
+-- the same bits above the width of a range (16 bits, @spanBits@ of the
+-- database, so a range is a span of the histories). Its index, its
+-- transactions counted once each however many addresses of the key they
+-- touch, those that pay the key more than they take from it, and those
+-- that take more than they pay; and the pages of each chain (64
+-- addresses, as the tree has them) with an address that a transaction of
+-- the range touches.
+data Range = Range
+  { range :: !Word32,
+    distinct :: !Word32,
+    received :: !Word32,
+    sent :: !Word32,
+    external :: !IntSet,
+    change :: !IntSet
+  }
   deriving (Eq, Show)
 
 -- | The summary of a chain of a root.
@@ -293,13 +353,26 @@ decodeNode = runGet $ do
   return cs
 
 -- | The bytes of a root: @r@, the width, then each chain's cut and child
--- (zeros if the cut is 0).
+-- (zeros if the cut is 0); then 0 if the ranges are not built, or 1, the
+-- count of the groups (4 bytes) and each: its name and its three sums (4
+-- bytes each).
 encodeRoot :: Root -> ByteString
-encodeRoot r = runPut (putWord8 114 >> putWord8 r.width >> chain r.external >> chain r.change)
+encodeRoot r = runPut $ do
+  putWord8 114 >> putWord8 r.width >> chain r.external >> chain r.change
+  case r.ranges of
+    NotBuilt -> putWord8 0
+    Built gs -> do
+      putWord8 1
+      putWord32be (fromIntegral (length gs))
+      mapM_ group gs
   where
     chain t = do
       putWord32be t.cut
       putChild (fromMaybe (Child (Name (B.replicate 16 0)) mempty) t.top)
+    group g = do
+      let Name n = g.name
+      putByteString n
+      mapM_ putWord32be [g.distinct, g.received, g.sent]
 
 -- | A root, or why it is none.
 decodeRoot :: ByteString -> Either String Root
@@ -309,14 +382,68 @@ decodeRoot = runGet $ do
   width <- getWord8
   external <- chain
   change <- chain
+  ranges <-
+    getWord8 >>= \case
+      0 -> return NotBuilt
+      1 -> do
+        n <- getWord32be
+        Built <$> replicateM (fromIntegral n) group
+      k -> fail ("ranges of an unknown kind: " <> show k)
   done <- isEmpty
   unless done (fail "bytes after the root")
-  return Root {width, external, change}
+  return Root {width, external, change, ranges}
   where
     chain = do
       cut <- getWord32be
       c <- getChild
       return Top {cut, top = if cut == 0 then Nothing else Just c}
+    group = do
+      name <- Name <$> getByteString 16
+      [distinct, received, sent] <- replicateM 3 getWord32be
+      return RangeGroup {name, distinct, received, sent}
+
+-- | The bytes of a group of ranges: @g@, the count of its ranges (1
+-- byte), and each, newest first: its index, its three counts (4 bytes
+-- each), and the bitmap of the pages of each chain, its length (4 bytes)
+-- and its bytes, page @j@ at bit @j mod 8@ of byte @j div 8@.
+encodeGroup :: [Range] -> ByteString
+encodeGroup rs = runPut $ do
+  putWord8 103
+  putWord8 (fromIntegral (length rs))
+  mapM_ one rs
+  where
+    one x = do
+      mapM_ putWord32be [x.range, x.distinct, x.received, x.sent]
+      bitmap x.external >> bitmap x.change
+    bitmap s = do
+      let bytes
+            | IntSet.null s = B.empty
+            | otherwise = B.pack [byte k | k <- [0 .. IntSet.findMax s `div` 8]]
+          byte k = foldl setBit 0 [j `mod` 8 | j <- [8 * k .. 8 * k + 7], IntSet.member j s]
+      putWord32be (fromIntegral (B.length bytes))
+      putByteString bytes
+
+-- | The ranges of a group, newest first, or why it is none.
+decodeGroup :: ByteString -> Either String [Range]
+decodeGroup = runGet $ do
+  kind <- getWord8
+  when (kind /= 103) (fail "not a group of ranges")
+  n <- getWord8
+  rs <- replicateM (fromIntegral n) one
+  done <- isEmpty
+  unless done (fail "bytes after the group")
+  return rs
+  where
+    one = do
+      [range, distinct, received, sent] <- replicateM 4 getWord32be
+      external <- bitmap
+      change <- bitmap
+      return Range {range, distinct, received, sent, external, change}
+    bitmap = do
+      bytes <- getWord32be >>= getByteString . fromIntegral
+      return $
+        IntSet.fromList
+          [8 * k + j | (k, b) <- zip [0 ..] (B.unpack bytes), j <- [0 .. 7], testBit b j]
 
 -- | The levels of nodes above the pages of a chain of a cut.
 levelsOf :: Word32 -> Int
@@ -393,7 +520,7 @@ build ext chg = do
          in (t, [(c.name, b) | (c, b) <- pages] <> nodes)
       (te, fe) = side ext
       (tc, fc) = side chg
-      root = Root {width, external = te, change = tc}
+      root = Root {width, external = te, change = tc, ranges = NotBuilt}
       rootBytes = encodeRoot root
       rootName = nameOf rootBytes
   return
@@ -440,6 +567,77 @@ slotsOf heads bs = do
   hs <- if null used then return [] else heads used
   let found = HashMap.fromList (zip used hs)
   return [Slot b (take 2 (HashMap.findWithDefault [] b.address found)) | b <- bs]
+
+-- | The ranges of the entries of addresses of a key, newest first, given
+-- the width of a range in bits and, for each address, its chain, its
+-- index and its entries. The entries of one transaction at several
+-- addresses count once, by the sum of what it pays and takes at them.
+rangesOf :: Int -> [((Word32, Int), [Entry])] -> [Range]
+rangesOf bits placed =
+  reverse (Map.elems (Map.fromListWith addRange (map one (Map.toAscList txs))))
+  where
+    txs =
+      Map.fromListWith
+        (\(a, p) (b, q) -> (a + b, Set.union p q))
+        [ (e.number, (toInteger e.paid - toInteger e.spent, Set.singleton (c, i `div` pageSize)))
+        | ((c, i), es) <- placed,
+          e <- es
+        ]
+    one (n, (result, pages)) =
+      let k = fromIntegral (n `shiftR` bits)
+       in ( k,
+            Range
+              { range = k,
+                distinct = 1,
+                received = if result > 0 then 1 else 0,
+                sent = if result < 0 then 1 else 0,
+                external = IntSet.fromList [j | (0, j) <- Set.toList pages],
+                change = IntSet.fromList [j | (1, j) <- Set.toList pages]
+              }
+          )
+
+-- | Two counts of one range, of transactions apart, as one.
+addRange :: Range -> Range -> Range
+addRange a b =
+  a
+    { distinct = a.distinct + b.distinct,
+      received = a.received + b.received,
+      sent = a.sent + b.sent,
+      external = IntSet.union a.external b.external,
+      change = IntSet.union a.change b.change
+    }
+
+-- | Ranges of transactions apart, as one list, newest first: those of a
+-- range in both add up.
+mergeRanges :: [Range] -> [Range] -> [Range]
+mergeRanges a b =
+  reverse (Map.elems (Map.unionWith addRange (byIndex a) (byIndex b)))
+  where
+    byIndex rs = Map.fromList [(x.range, x) | x <- rs]
+
+-- | The groups of ranges, newest first, each with its bytes: groups of 64
+-- counted from the oldest, so all but the newest are full.
+groupsOf :: [Range] -> [(RangeGroup, ByteString)]
+groupsOf rs =
+  reverse
+    [ (group bytes (total (.distinct)) (total (.received)) (total (.sent)), bytes)
+    | g <- chunks (reverse rs),
+      let bytes = encodeGroup (reverse g)
+          total f = sum (map f g)
+    ]
+  where
+    group bytes d r s = RangeGroup {name = nameOf bytes, distinct = d, received = r, sent = s}
+
+-- | What an advance needs to keep the ranges of a tree: the width of a
+-- range in bits, the count of the transactions of the chain up to the old
+-- block (the number of the next one), and the entries at the later block
+-- of addresses with a number at or above one, newest first, in the order
+-- of the addresses.
+data Upkeep m = Upkeep
+  { bits :: !Int,
+    from :: !Word64,
+    entriesFrom :: Word64 -> [Address] -> m [[Entry]]
+  }
 
 -- | What an earlier version of a tree gives to an advance: its root, the
 -- pages of each chain in order, and the names of its nodes.
@@ -491,6 +689,14 @@ offerAll t = Offer {tree = t, send = HashMap.toList t.fields, fromExternal = 0, 
 -- initial gap for the external chain if that is more. A key unused at
 -- the old block (no used address within the initial gap) had no change
 -- chain; once used, its change chain is read from index 0.
+--
+-- Built ranges stay built: the entries of the blocks between, at the
+-- touched addresses below the old cuts and at those past them, go in the
+-- newest range or new ones, and the newest group is fetched and written
+-- again. An address past an old cut with an entry of an earlier block
+-- (a payment past the gap that a later one brings in) makes them not
+-- built: the old ranges do not count it, nor know which of its
+-- transactions they counted at other addresses.
 advance ::
   (Monad m) =>
   -- | initial gap and gap
@@ -502,14 +708,16 @@ advance ::
   ([Address] -> m [Balance]) ->
   -- | heads in the chain at the later block
   ([Address] -> m [[Entry]]) ->
-  -- | pages of the old version by name, or 'Nothing' if it is gone
+  -- | pages and groups of the old version by name, or 'Nothing' if it is
+  -- gone
   ([Name] -> m (Maybe [ByteString])) ->
+  Upkeep m ->
   -- | the addresses of each chain from index 0, at least to the new cut
   [Address] ->
   [Address] ->
   Old ->
   m (Either String Offer)
-advance igap gap touched balances heads fetch extAs chgAs old = do
+advance igap gap touched balances heads fetch upkeep extAs chgAs old = do
   (extLast, extRead) <- lastUsed True extAs old.root.external
   let extCut = maybe igap (\l -> max igap (l + 1 + gap)) extLast
   (chgCut, chgRead) <- case extLast of
@@ -519,19 +727,21 @@ advance igap gap touched balances heads fetch extAs chgAs old = do
       return (maybe gap (\i -> i + 1 + gap) l, got)
   e <- chainAt extAs old.root.external old.external extCut extRead
   c <- chainAt chgAs old.root.change old.change chgCut chgRead
+  rs <- keepRanges extCut chgCut
   return $ do
     (te, pe) <- e
     (tc, pc) <- c
+    (ranges, pr) <- rs
     let ext = take (fromIntegral extCut) extAs
         chg = take (fromIntegral chgCut) chgAs
     width <-
       if old.root.width /= 0
         then Right old.root.width
         else maybe (Left "addresses of two widths") Right (addressWidth (ext <> chg))
-    let root = Root {width, external = te, change = tc}
+    let root = Root {width, external = te, change = tc, ranges}
         rootBytes = encodeRoot root
         rootName = nameOf rootBytes
-        fields = HashMap.fromList ((rootName, rootBytes) : pe <> pc)
+        fields = HashMap.fromList ((rootName, rootBytes) : pe <> pc <> pr)
     return
       Offer
         { tree = Tree {root, rootName, fields, external = ext, change = chg},
@@ -541,6 +751,32 @@ advance igap gap touched balances heads fetch extAs chgAs old = do
         }
   where
     g = fromIntegral gap :: Int
+    -- the ranges at the later block, and the fields of the groups changed
+    keepRanges extCut chgCut = case old.root.ranges of
+      NotBuilt -> return (Right (NotBuilt, []))
+      Built gs -> do
+        let placed ch as t nc =
+              let oc = fromIntegral t.cut
+               in ( [((ch, i), a) | (i, a) <- zip [0 ..] (take oc as), touched a],
+                    [((ch, i), a) | (i, a) <- zip [oc ..] (take (fromIntegral nc - oc) (drop oc as))]
+                  )
+            (be, pe) = placed 0 extAs old.root.external extCut
+            (bc, pc) = placed 1 chgAs old.root.change chgCut
+            below = be <> bc
+            past = pe <> pc
+        newer <- if null below then return [] else upkeep.entriesFrom upkeep.from (map snd below)
+        whole <- if null past then return [] else upkeep.entriesFrom 0 (map snd past)
+        let fresh = rangesOf upkeep.bits (zip (map fst below) newer <> zip (map fst past) whole)
+            built rs rest = let ns = groupsOf rs in (Built (map fst ns <> rest), [(n.name, b) | (n, b) <- ns])
+        if any (\x -> x.number < upkeep.from) (concat whole)
+          then return (Right (NotBuilt, []))
+          else case (fresh, gs) of
+            ([], _) -> return (Right (Built gs, []))
+            (_, []) -> return (Right (built fresh []))
+            (_, newest : rest) ->
+              fetch [newest.name] >>= \case
+                Just [bytes] -> return (fmap (\olds -> built (mergeRanges fresh olds) rest) (decodeGroup bytes))
+                _ -> return (Left "a group of ranges that is gone")
     -- The last used index of a chain at the later block, with the
     -- balances read past the old cut and those of the touched addresses
     -- below it, by index. Untouched addresses below the old cut keep
@@ -784,7 +1020,7 @@ layerExpiry = 30 * 24 * 3600
 -- | The format of the hashes of trees: in their key, so that a release
 -- that writes other bytes never shares a hash with this one.
 treeFormat :: ByteString
-treeFormat = "1"
+treeFormat = "2"
 
 -- | The prefix of the hashes of trees under the prefix of a fleet.
 treeBase :: ByteString -> ByteString
@@ -951,6 +1187,24 @@ treePages conn prefix i block ns = do
     Just ("ok" : rest) | length rest == length ns -> return (Just rest)
     Just ["gone"] -> return Nothing
     _ -> fail ("Redis, pages: an answer of another shape: " <> show reply)
+
+-- | Put the ranges of the tree of a key at a block: its root with them in
+-- place of its root without (named), and the groups. 'True' if the cache
+-- had that root at the block and has the new one now; 'False' and nothing
+-- written if it had another, or none.
+treeRanges :: Connection -> ByteString -> ByteString -> ByteString -> Name -> Root -> [(Name, ByteString)] -> IO Bool
+treeRanges conn prefix i block (Name old) root groups = do
+  let bytes = encodeRoot root
+      Name new = nameOf bytes
+  reply <-
+    R.runRedis conn (evalScript treeScript [] (["ranges", treeKey prefix i, block, old, new, bytes] <> args))
+      >>= redisError "ranges"
+  case bulks reply of
+    Just ["1"] -> return True
+    Just ["0"] -> return False
+    _ -> fail ("Redis, ranges: an answer of another shape: " <> show reply)
+  where
+    args = concat [[n, b] | (Name n, b) <- groups]
 
 -- | What a put did.
 data Stored

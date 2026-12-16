@@ -70,6 +70,7 @@ module Haskoin.Store.Database.Query
     withLazyIters,
     getTxHeads,
     getEntryHeads,
+    getEntriesFrom,
     retrieveManyCF,
     scan,
     scanFrom,
@@ -86,6 +87,7 @@ import Conduit
     mapMC,
     runConduit,
     sinkList,
+    takeWhileC,
     yield,
     yieldMany,
     (.|),
@@ -690,6 +692,20 @@ getEntryHeads r n as =
         (Right (AddrTxKey _ sp), Right row) -> reverse <$> rowEntries r a sp row
         _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decode"))
       return (i, take n entries)
+    return (map snd (sortOn fst found))
+  where
+    keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
+
+-- | The entries of the history of each address with a number at or
+-- above one, newest first, in the order of the addresses: the whole
+-- history from 0. The entries of the ranges of a key
+-- ("Haskoin.Store.XPub.Tree"). One iterator, as 'getTxHeads'.
+getEntriesFrom :: DatabaseReader -> Word64 -> [Address] -> IO [[Entry]]
+getEntriesFrom _ _ [] = return []
+getEntriesFrom r lo as =
+  withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
+    found <- forM keyed $ \(i, _, a) ->
+      (i,) <$> runConduit (historyC r it a Nothing .| takeWhileC ((>= lo) . (.number)) .| sinkList)
     return (map snd (sortOn fst found))
   where
     keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]

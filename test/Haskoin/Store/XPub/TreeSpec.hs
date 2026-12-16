@@ -4,16 +4,17 @@
 -- Valkey.
 module Haskoin.Store.XPub.TreeSpec (spec) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM, forM_)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.Functor.Identity (Identity (..))
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntSet qualified as IntSet
-import Data.List (sort)
+import Data.List (nub, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
+import Data.Map.Strict qualified as Map
 import Data.Serialize (encode)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
@@ -54,8 +55,92 @@ spec = do
       property $ \w ->
         let o = advanced w {newExt = [], newChg = []} (const False)
          in fmap (\x -> (x.tree.rootName, length x.send)) o === Right ((treeOf (state w)).rootName, 0)
+  describe "the ranges of an xpub" $ do
+    it "counts each transaction of a range once, by what it does to the key, as a join of its histories does" $
+      property $
+        \(Txs txs) -> rangesOf 3 (placedOf txs) === bruteRanges 3 txs
+    it "counts a transaction that pays one address and takes as much from another, at the edges of ranges" $ do
+      -- 7 is in range 0, 8 and 9 in range 1; 8 pays 9 to index 3 and
+      -- takes 5 from index 70 (page 1) and 4 from change 0: neither
+      -- received nor sent; 9 takes from index 70: sent
+      let txs = [(7, [((0, 3), 9, 0)]), (8, [((0, 3), 9, 0), ((0, 70), 0, 5), ((1, 0), 0, 4)]), (9, [((0, 70), 0, 9)])]
+          range k d r s e c = Range k d r s (IntSet.fromList e) (IntSet.fromList c)
+      rangesOf 3 (placedOf txs) `shouldBe` [range 1 2 0 1 [0, 1] [0], range 0 1 1 0 [0] []]
+      rangesOf 3 (placedOf txs) `shouldBe` bruteRanges 3 txs
+    it "writes groups of 64 ranges counted from the oldest, which read back as they were" $
+      property $ \(Txs txs) ->
+        let rs = rangesOf 0 (placedOf txs)
+            gs = groupsOf rs
+            root = (treeOf (state small2)).root {ranges = Built (map fst gs)}
+         in map (length . ok . decodeGroup . snd) (drop 1 gs) === map (const 64) (drop 1 gs)
+              .&&. concatMap (ok . decodeGroup . snd) gs === rs
+              .&&. map ((.distinct) . fst) gs === map (sum . map (.distinct) . ok . decodeGroup . snd) gs
+              .&&. decodeRoot (encodeRoot root) === Right root
+    it "has no ranges built from nothing, and keeps none through an advance" $
+      property $ \w ->
+        (treeOf (state w)).root.ranges === NotBuilt
+          .&&. fmap (.tree.root.ranges) (advanced w (touchedBy w)) === Right NotBuilt
+    it "keeps built ranges through an advance as a build at the later block counts them" $
+      property $ \w ->
+        let t = withRanges (state w) (treeOf (state w))
+            o = ok (advanceOf (state w) (later w) t)
+            want = withRanges (later w) (treeOf (later w))
+            -- an address that the new cuts bring in, with a transaction of
+            -- before: the old ranges do not count it
+            brought = drop (length t.external) o.tree.external <> drop (length t.change) o.tree.change
+            revealed = any (\a -> HashMap.member a (state w).numbers) brought
+            groups = case o.tree.root.ranges of
+              Built gs -> map (.name) gs
+              NotBuilt -> []
+         in if revealed
+              then o.tree.root.ranges === NotBuilt
+              else
+                o.tree.root === want.root
+                  .&&. conjoin [HashMap.member n o.tree.fields || HashMap.member n t.fields | n <- groups]
+    it "drops the ranges when a cut brings in an address paid before" $ do
+      -- 40 is past the cut of 33; 30 moves it to 63
+      let w = Wallet {igap = 20, gap = 32, ext = [0, 40], chg = [], newExt = [30], newChg = []}
+          t = withRanges (state w) (treeOf (state w))
+      t.root.ranges `shouldNotBe` NotBuilt
+      fmap (.tree.root.ranges) (advanceOf (state w) (later w) t) `shouldBe` Right NotBuilt
   describe "the trees of an xpub in Valkey" $
     aroundAll withRedis $ do
+      it "puts the ranges in place of the root of a block, keeps them through advances, and sweeps the old" $
+        \(conn, fresh) -> do
+          keys <- fresh
+          let key = treeKey keys.prefix "k"
+              s0 = state big
+              s1 = touch s0 [3, 70] [1]
+              s2 = touch s1 [10] []
+              a0 = treeOf s0
+              b0 = withRanges s0 a0
+              groupsOfRoot t = [(n, b) | n <- groupNames t.root, Just b <- [HashMap.lookup n t.fields]]
+              step s s' b = do
+                Just (rn, nodes) <- treeNodes conn keys.prefix "k" (block b)
+                fmap ok $
+                  advance
+                    s.igap
+                    s.gap
+                    (\a -> HashMap.lookup a s.numbers /= HashMap.lookup a s'.numbers)
+                    (return . balances s')
+                    (return . heads s')
+                    (treePages conn keys.prefix "k" (block b))
+                    Upkeep {bits = 3, from = nextOf s, entriesFrom = \lo -> return . entriesAt s' lo}
+                    (map snd (chain 0))
+                    (map snd (chain 1))
+                    (ok (oldOf rn nodes))
+          treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a0) `shouldReturn` Stored
+          treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` True
+          treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` False
+          [Right f] <- treeWallet conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
+          fmap (.root) f.keyRead `shouldBe` Just b0.root
+          o1 <- step s0 s1 10
+          o1.tree.root `shouldBe` (withRanges s1 (treeOf s1)).root
+          treePut conn keys.prefix "k" 2 60 11 (block 11) o1 `shouldReturn` Stored
+          o2 <- step s1 s2 11
+          o2.tree.root `shouldBe` (withRanges s2 (treeOf s2)).root
+          treePut conn keys.prefix "k" 2 60 12 (block 12) o2 `shouldReturn` Stored
+          unreachable conn key `shouldReturn` []
       it "reads as many pages as the addresses asked need, whatever the size of the key" $ \(conn, fresh) -> do
         keys <- fresh
         -- the newest transactions at the last addresses: the pages of p
@@ -280,6 +365,7 @@ advanceOf s s' t = do
       (Identity . balances s')
       (Identity . heads s')
       (\ns -> Identity (mapM (`HashMap.lookup` t.fields) ns))
+      (upkeep s s')
       (map snd (chain 0))
       (map snd (chain 1))
       old
@@ -301,9 +387,39 @@ advanced w touched = do
       (Identity . balances (later w))
       (Identity . heads (later w))
       (\ns -> Identity (mapM (`HashMap.lookup` t.fields) ns))
+      (upkeep (state w) (later w))
       (map snd (chain 0))
       (map snd (chain 1))
       old
+
+-- | What an advance from one state to a later one needs to keep the
+-- ranges, with ranges of 8 numbers.
+upkeep :: State -> State -> Upkeep Identity
+upkeep s s' = Upkeep {bits = 3, from = nextOf s, entriesFrom = \lo -> Identity . entriesAt s' lo}
+
+-- | The number of the next transaction of a state.
+nextOf :: State -> Word64
+nextOf s = 1 + maximum (0 : concat (HashMap.elems s.numbers))
+
+-- | The entries of addresses in a state at or above a number, newest
+-- first: as 'heads', a transaction pays 9 to each address that it has.
+entriesAt :: State -> Word64 -> [Address] -> [[Entry]]
+entriesAt s lo = map (\a -> [Entry n 9 0 | n <- HashMap.lookupDefault [] a s.numbers, n >= lo])
+
+-- | A tree with its ranges built from the whole histories in a state, of
+-- 8 numbers each, as a request builds them: its root with them, and the
+-- groups among its fields.
+withRanges :: State -> Tree -> Tree
+withRanges s t =
+  t {root = root, rootName = name, fields = HashMap.insert name bytes (HashMap.union groups others)}
+  where
+    placed = [((c, i), es) | (c, as) <- [(0, t.external), (1, t.change)], (i, es) <- zip [0 ..] (entriesAt s 0 as)]
+    gs = groupsOf (rangesOf 3 placed)
+    root = t.root {ranges = Built (map fst gs)}
+    bytes = encodeRoot root
+    name = nameOf bytes
+    groups = HashMap.fromList [(g.name, b) | (g, b) <- gs]
+    others = HashMap.delete t.rootName t.fields
 
 addrsOf :: Tree -> Word32 -> Word32 -> Int -> [Address]
 addrsOf t c first n = take n (drop (fromIntegral first) (if c == 0 then t.external else t.change))
@@ -319,6 +435,45 @@ slotsOfChain t c =
         | (k, p) <- zip [0 ..] pages,
           Just bytes <- [HashMap.lookup p.name t.fields]
         ]
+
+-- | Transactions of a key: each with its number, and what it pays to and
+-- takes from addresses of the key, by chain and index.
+newtype Txs = Txs [(Word64, [((Word32, Int), Word64, Word64)])]
+  deriving (Show)
+
+instance Arbitrary Txs where
+  arbitrary = do
+    ns <- IntSet.toList . IntSet.fromList <$> listOf (choose (0, 200))
+    fmap Txs . forM ns $ \n -> do
+      k <- choose (1, 4)
+      at <- vectorOf k ((,) <$> elements [0, 1] <*> frequency [(4, choose (0, 20)), (1, choose (0, 300))])
+      vs <- forM (nub at) $ \m -> (m,,) <$> elements [0, 5, 9] <*> elements [0, 5, 9]
+      return (fromIntegral n, vs)
+
+-- | The histories of the addresses of transactions, newest first.
+placedOf :: [(Word64, [((Word32, Int), Word64, Word64)])] -> [((Word32, Int), [Entry])]
+placedOf txs =
+  Map.toList (Map.fromListWith (<>) [(m, [Entry n p q]) | (n, vs) <- sortOn fst txs, (m, p, q) <- vs])
+
+-- | The ranges of transactions counted one transaction at a time.
+bruteRanges :: Int -> [(Word64, [((Word32, Int), Word64, Word64)])] -> [Range]
+bruteRanges bits txs =
+  [ Range
+      { range = k,
+        distinct = fromIntegral (length these),
+        received = count (> 0),
+        sent = count (< 0),
+        external = pages 0,
+        change = pages 1
+      }
+  | k <- reverse (nub (sort (map (rangeOf . fst) txs))),
+    let these = [vs | (n, vs) <- txs, rangeOf n == k]
+        result vs = sum [toInteger p - toInteger q | (_, p, q) <- vs]
+        count f = fromIntegral (length (filter (f . result) these))
+        pages c = IntSet.fromList [i `div` 64 | vs <- these, ((c', i), _, _) <- vs, c' == c]
+  ]
+  where
+    rangeOf n = fromIntegral (n `div` (2 ^ bits)) :: Word32
 
 -------------------------------------------------------------------------------
 -- Valkey
@@ -339,6 +494,12 @@ written conn prefix i b =
     [Right f] -> return f.written
     other -> error (show other)
 
+-- | The names of the groups of ranges of a root.
+groupNames :: Root -> [Name]
+groupNames r = case r.ranges of
+  NotBuilt -> []
+  Built gs -> map (.name) gs
+
 -- | The nodes and pages of a hash that no root of a kept block reaches.
 unreachable :: Redis.Connection -> B.ByteString -> IO [B.ByteString]
 unreachable conn key = do
@@ -349,7 +510,8 @@ unreachable conn key = do
       reach n = n : maybe [] below (HashMap.lookup n nodes)
       below bytes = case B.uncons bytes of
         Just (114, _) ->
-          either error (\r -> concatMap reach [c.name | Just c <- [r.external.top, r.change.top]]) (decodeRoot bytes)
+          let tops r = [c.name | Just c <- [r.external.top, r.change.top]]
+           in either error (\r -> concatMap reach (tops r <> groupNames r)) (decodeRoot bytes)
         Just (110, _) -> either error (concatMap (reach . (.name))) (decodeNode bytes)
         _ -> []
       reached = HashSet.fromList (concatMap reach roots)

@@ -21,7 +21,10 @@
 -- count of its addresses (1 byte), the newest number plus one of each (8
 -- bytes each), then what only the store reads. A root is 'r', the width of
 -- an address (1 byte), then for each chain its cut (4 bytes) and a child
--- (zeros if the cut is 0).
+-- (zeros if the cut is 0), then 0 if its ranges are not built, or 1, the
+-- count of their groups (4 bytes) and each group's name and three counts
+-- (28 bytes). A group of ranges is a field named as a page is, starting
+-- with 'g', which only the store reads.
 --
 -- The shape follows from the cut: a chain of P pages has L levels of
 -- nodes, the least L with 64^L >= P, so a child of a node of level L
@@ -69,6 +72,27 @@ local function tops(root)
         first = 0,
       }
     end
+  end
+  return found
+end
+
+-- the groups of ranges of a root, as tops of level 0 that no descent
+-- reads: their names, for the walks of the nodes
+local function groups(root)
+  local found = {}
+  if #root > 130 and string.byte(root, 131) == 1 then
+    for g = 0, u32(root, 132) - 1 do
+      found[#found + 1] = {name = string.sub(root, 136 + g * 28, 151 + g * 28), level = 0}
+    end
+  end
+  return found
+end
+
+-- the tops of a root and its groups of ranges
+local function reached(root)
+  local found = tops(root)
+  for _, g in ipairs(groups(root)) do
+    found[#found + 1] = g
   end
   return found
 end
@@ -384,7 +408,7 @@ end
 -- the nodes and pages of a tree: every name below a root, with its level,
 -- by the walk of the nodes; false if a node is missing
 local function walk(key, root, give)
-  local stack = tops(root)
+  local stack = reached(root)
   local names = {}
   while #stack > 0 do
     local f = table.remove(stack)
@@ -444,6 +468,23 @@ if cmd == 'pages' then
   return answer
 end
 
+-- 'ranges': the hash, a block, the name of its root without ranges, the
+-- name and bytes of the root with them, then names and bytes of their
+-- groups. {1} if the hash had the root without at the block: the root with
+-- them takes its place; {0} and nothing written if not.
+if cmd == 'ranges' then
+  local key, block, old, name = ARGV[2], ARGV[3], ARGV[4], ARGV[5]
+  if redis.call('HGET', key, block) ~= old then
+    return {0}
+  end
+  for i = 7, #ARGV - 1, 2 do
+    redis.call('HSETNX', key, 'n' .. ARGV[i], ARGV[i + 1])
+  end
+  redis.call('HSETNX', key, 'n' .. name, ARGV[6])
+  redis.call('HSET', key, block, name)
+  return {1}
+end
+
 -- 'put': the hash, how many versions to keep, the seconds of the expiry,
 -- the height and hash of the block (36 bytes), the name of the root, the
 -- index from which the addresses of each chain are given and those bytes
@@ -484,7 +525,7 @@ if cmd == 'put' then
   -- with all below it, since a put writes a node only when all below it is
   -- there, and no reachable name is deleted
   local write = {}
-  local stack = tops(root)
+  local stack = reached(root)
   while #stack > 0 do
     local f = table.remove(stack)
     local bytes = given[f.name]
