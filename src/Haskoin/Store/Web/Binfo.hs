@@ -428,14 +428,18 @@ binfoTxs q v w = case (w.past, counter) of
   (Just past, Just by)
     | v.whole && (v.offset > 0 || v.filter /= BinfoFilterAll) ->
         runConduit (w.groups .| skipping past by)
-  _ -> snd <$> runConduit (w.groups .| shownC .| fuseBoth (loop v.balance v.offset v.count) sinkList)
+  _ -> snd <$> listed w.groups v.balance v.offset v.count
   where
     shownC = filterC (any v.shown . (.touches))
+    -- the transactions of the groups of a stream that are shown and pass
+    -- the filter after the offset, and the state at its end, 'Nothing' if
+    -- the list is full
+    listed src b left n = runConduit (src .| shownC .| fuseBoth (loop b left n) sinkList)
     -- the groups of the pool first, then those of the chain, passed over
     -- by whole ranges or read from the join if the ranges cannot say
     skipping past by = do
       pool <- poolGroups
-      (state, pooled) <- lift (runConduit (yieldMany pool .| shownC .| fuseBoth (loop v.balance v.offset v.count) sinkList))
+      (state, pooled) <- lift (listed (yieldMany pool) v.balance v.offset v.count)
       case state of
         Nothing -> return pooled
         Just (b, left, n) -> do
@@ -451,7 +455,7 @@ binfoTxs q v w = case (w.past, counter) of
                   Just txs -> return txs
                   Nothing -> rest
           return (pooled <> chained)
-    afterSkip b n sk = snd <$> runConduit (sk.groups .| shownC .| fuseBoth (loop (b - sk.net) (fromIntegral sk.left) n) sinkList)
+    afterSkip b n sk = snd <$> listed sk.groups (b - sk.net) (fromIntegral sk.left) n
     poolGroups =
       await >>= \case
         Just g | inPool g -> (g :) <$> poolGroups

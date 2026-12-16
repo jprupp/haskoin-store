@@ -1000,7 +1000,7 @@ descend field addrs want root = case want of
                           Left e -> return (Left e)
                           Right pg ->
                             let heads = [e.number + 1 | s <- pg.slots, e <- take 1 s.entries]
-                                news = Map.fromListWith (+) [(n, 1 :: Int) | n <- heads]
+                                news = Map.fromListWith (+) [(h, 1 :: Int) | h <- heads]
                              in go p top below rest (pg : taken) (Map.unionWith (+) still news) counted'
                       | otherwise -> case decodeNode bytes of
                           Left e -> return (Left e)

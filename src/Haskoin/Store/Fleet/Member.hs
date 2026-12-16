@@ -1730,12 +1730,12 @@ rangesSkip m pin r wallet x hint by c0 action = do
   w0 <- wallet (T.Newest 0 Nothing)
   case w0.trees of
     [k] | all (\p -> p.history /= NoHead) w0.parts -> do
-      built <- case k.root.ranges of
-        T.NotBuilt -> Just . (\(_, gs) -> (map fst gs, HashMap.fromList [(g.name, b) | (g, b) <- gs])) <$> buildRanges m pin r x k
-        T.Built gs -> return (Just (gs, HashMap.empty))
-      case built of
-        Nothing -> action Nothing
-        Just (gs, held) -> groups held c0 0 gs
+      (gs, held) <- case k.root.ranges of
+        T.NotBuilt -> do
+          (_, made) <- buildRanges m pin r x k
+          return (map fst made, HashMap.fromList [(g.name, b) | (g, b) <- made])
+        T.Built gs -> return (gs, HashMap.empty)
+      groups held c0 0 gs
     _ -> action Nothing
   where
     i = layerId r.initGap r.maxGap x
