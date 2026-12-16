@@ -137,6 +137,9 @@ data Reason
   | -- | the store could not verify it, and no node of the operator named
     -- it
     NotVouched
+  | -- | the pool has a transaction that spends the same, and this one
+    -- does not pay more than it
+    LostConflict
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- What Liquid Haskell is told of maps: their keys and their size, and

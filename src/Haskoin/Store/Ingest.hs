@@ -377,6 +377,11 @@ data Verdict h
   | -- | not offered: the store cannot verify it, and no node of the
     -- operator named it
     Unverified
+  | -- | not taken: the pool has a transaction that spends the same, and
+    -- this one does not pay more than it and all that spends it. Only
+    -- where a node replaces transactions by fee is that a reason; where
+    -- none does, what came first stays.
+    Outbid
   deriving (Eq, Ord, Show)
 
 -- | A machine with nothing in it and no peer, at a time. It is at the
@@ -742,11 +747,14 @@ forget why h acc =
     -- A node may have what was given up for any reason but these. It
     -- said itself that it has it not; no node takes what is forged; and
     -- what was not vouched for is named again by a node of the operator
-    -- that has it, at its next reading, with no need to ask for one.
+    -- that has it, at its next reading, with no need to ask for one. What
+    -- lost to a rival in the pool is in the node, and nothing read again
+    -- changes that.
     mayHave = \case
       NodeHasNot -> False
       IsForged -> False
       NotVouched -> False
+      LostConflict -> False
       _ -> True
 
 -- | The one way out of the machine: the id loses its place, the indexes
@@ -1000,6 +1008,7 @@ offered h v acc@(s, said) = case Map.lookup h (places s) of
             | otherwise -> forget NoRoom h acc
     Again -> again
     Forged -> disown IsForged h acc
+    Outbid -> disown LostConflict h acc
     Unverified
       -- a node of the operator named it since it was offered: offered
       -- again, as vouched for

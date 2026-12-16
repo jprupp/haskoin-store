@@ -1396,7 +1396,7 @@ The metrics of the fleet's cache:
 | Metric | Kind | Meaning |
 | --- | --- | --- |
 | `ingest.settled` | counter | Transactions that peers named and that the pool decided on, or already had |
-| `ingest.given_up.REASON` | counter | Transactions given up on their way to the pool, by reason: `node_has_not`, `unanswered`, `no_room`, `peer_gone`, `waited_too_long`, `unjudged`, `forged`, `not_vouched` (`docs/mempool-ingestion.md`). All but the first and the last two make the server read its sources again |
+| `ingest.given_up.REASON` | counter | Transactions given up on their way to the pool, by reason: `node_has_not`, `unanswered`, `no_room`, `peer_gone`, `waited_too_long`, `unjudged`, `forged`, `not_vouched`, `outbid` (`docs/mempool-ingestion.md`). All but the first and the last three make the server read its sources again |
 | `ingest.dropped` | counter | Messages of peers dropped because the path into the pool was behind; the sources are read again |
 | `ingest.ids` | gauge | Transaction ids on their way to the pool: wanted, asked for, or held |
 | `ingest.pending` | gauge | Transactions asked of peers and not received, what `/health` counts |
