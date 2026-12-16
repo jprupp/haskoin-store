@@ -37,7 +37,6 @@ import Haskoin.Bitcoind.Zmq (Topic (..))
 import Haskoin.Store
 import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Types (BlockFileVal)
 import Haskoin.Store.Database.Writer (runWriterReport)
 import Haskoin.Store.Fleet.Member (noteBest)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)

@@ -60,8 +60,10 @@
 -- themselves take), and the time that Valkey says it spent in the commands
 -- (@usec@ of @INFO commandstats@). The store's own background traffic to
 -- Valkey is in them too; a median over many requests leaves it out unless
--- it is every request's. Seeks and bodies read in RocksDB and in the
--- block files are @n/a@: the store keeps no such counter.
+-- it is every request's. The bodies read from the block files are the
+-- median, per request, of the process-wide counter 'bodiesRead' (the web
+-- server runs in this process); RocksDB seeks are @n/a@: the store keeps no
+-- such counter.
 --
 -- = The cases
 --
@@ -147,6 +149,7 @@ import Haskoin.Store
 import Haskoin.Store.BlockFiles (Kind (..), fileName)
 import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
 import Haskoin.Store.Common (childKey)
+import Haskoin.Store.Database.Bodies (bodiesRead)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Writer (runWriterReport)
 import Haskoin.Store.Fleet.Member
@@ -324,7 +327,9 @@ hotScript = scriptOf (PubKeyAddress (ripemd160 ("wallet-join hot" :: ByteString)
 
 -- | The key of a group of wallets.
 keyOf :: String -> Int -> XPubKey
-keyOf group k = deriveXPubKey (either error id (makeXPrvKey (C.pack ("haskoin-store wallet-join " <> group <> " " <> show k))))
+keyOf group k =
+  deriveXPubKey . either error id . makeXPrvKey . C.pack $
+    unwords ["haskoin-store wallet-join", group, show k]
 
 smallKeys, largeKeys :: [XPubKey]
 smallKeys = [keyOf "small" k | k <- [0 .. 2]]
@@ -374,9 +379,13 @@ fixturesOf cfg sz = do
   when (sz.heavy + perSpan + spanSize `div` perBlock > spanSize - spanSize `div` 32) $
     fail "wallet-join: too many transactions for the heavy address of one span"
   paid <- concat <$> forConcurrently (chunksOf 2048 wanted) (\c -> evaluate (force [(scriptOf a, s) | (a, s) <- c]))
-  let (one, u1) = place 1 (at half, at (half + 1)) IntSet.empty (replicate sz.heavy (Pay (scriptOf (heavyAddr "one"))))
+  let (one, u1) =
+        place 1 (at half, at (half + 1)) IntSet.empty $
+          replicate sz.heavy (Pay (scriptOf (heavyAddr "one")))
       spreadAt (acc, u) sp =
-        let (r, u') = place (100 + fromIntegral sp) (at sp, at (sp + 1)) u (replicate perSpan (Pay (scriptOf (heavyAddr "spread"))))
+        let (r, u') =
+              place (100 + fromIntegral sp) (at sp, at (sp + 1)) u $
+                replicate perSpan (Pay (scriptOf (heavyAddr "spread")))
          in (acc <> r, u')
       (spread, u2) = foldl' spreadAt ([], u1) [0 .. cfg.spans - 1]
       (pays, u3) = place 2 (at 1, at half) u2 paid
@@ -397,8 +406,10 @@ place salt (lo, hi) used0 items = go used0 0 items []
       let n = pick used i 0
        in go (IntSet.insert n used) (i + 1) xs ((n, x) : acc)
     pick used i att =
-      let c = lo + fromIntegral (mix64 (salt * 0x9e3779b97f4a7c15 + i * 0x100000001b3 + att) `mod` fromIntegral (hi - lo))
-       in if c < perBlock || c `mod` perBlock == 0 || IntSet.member c used then pick used i (att + 1 :: Word64) else c
+      let h = mix64 (salt * 0x9e3779b97f4a7c15 + i * 0x100000001b3 + att)
+          c = lo + fromIntegral (h `mod` fromIntegral (hi - lo))
+          taken = c < perBlock || c `mod` perBlock == 0 || IntSet.member c used
+       in if taken then pick used i (att + 1 :: Word64) else c
 
 -- | What the blocks are made from.
 data Gen = Gen
@@ -431,7 +442,12 @@ makeBlock g parent h
       let pcb = txHash (coinbaseTx (h - 1))
           one p =
             let n = (h - 1) * perBlock + p
-                cbCoin = Utxo {output = TxOut cbValue (cbScript (h - 1) (p - 1)), height = fromIntegral (h - 1), coinbase = True}
+                cbCoin =
+                  Utxo
+                    { output = TxOut cbValue (cbScript (h - 1) (p - 1)),
+                      height = fromIntegral (h - 1),
+                      coinbase = True
+                    }
                 fromCoinbase s = Tx 1 [TxIn (OutPoint pcb (fromIntegral (p - 1))) "" maxBound] [TxOut payValue s] [] 0
              in case IntMap.lookup n g.fixtures of
                   Just (Pay s) ->
@@ -448,7 +464,8 @@ makeBlock g parent h
           txs = [t | (t, _, _) <- made]
           block = mine parent (coinbaseTx h : txs)
       _ <- evaluate (length (show (headerHash block.header)))
-      atomicModifyIORef' g.madePays $ \m -> (foldl' (\acc (n, v) -> IntMap.insert n v acc) m [x | (_, _, Just x) <- made], ())
+      atomicModifyIORef' g.madePays $ \m ->
+        (foldl' (\acc (n, v) -> IntMap.insert n v acc) m [x | (_, _, Just x) <- made], ())
       return (block, [u | (_, u, _) <- made])
 
 -- | What the files of the chain say about it.
@@ -641,7 +658,10 @@ answerCount :: L.ByteString -> String
 answerCount body = case Aeson.decode body of
   Just (Aeson.Array a) -> printf "%d entries" (length a)
   Just (Aeson.Object o) ->
-    case [(k, length a) | (k, Aeson.Array a) <- [(k, v) | (k, v) <- KeyMap.toList o], k `elem` ["txs", "unspent_outputs"]] of
+    case [ (k, length a)
+         | (k, Aeson.Array a) <- KeyMap.toList o,
+           k `elem` ["txs", "unspent_outputs"]
+         ] of
       (_, n) : _ -> printf "%d results" n
       [] -> "an object"
   _ -> "?"
@@ -779,11 +799,15 @@ steps env =
       | (off, flt) <- [(0, FilterAll), (500, FilterAll), (0, FilterReceived)]
       ]
     heavyAddresses =
-      [ hit (printf "hit native %s transactions limit=50 off=%d" nm off) (Get (printf "/address/%s/transactions?limit=50&offset=%d" (addrText net a) off))
+      [ hit
+          (printf "hit native %s transactions limit=50 off=%d" nm off)
+          (Get (printf "/address/%s/transactions?limit=50&offset=%d" (addrText net a) off))
       | (nm, a) <- [("spread" :: String, heavyAddr "spread"), ("one", heavyAddr "one")],
         off <- [0, 50000 `min` (sz.heavy - 50) :: Int]
       ]
-        <> [ hit (printf "hit native %s unspent limit=50 off=%d" nm off) (Get (printf "/address/%s/unspent?limit=50&offset=%d" (addrText net a) off))
+        <> [ hit
+               (printf "hit native %s unspent limit=50 off=%d" nm off)
+               (Get (printf "/address/%s/unspent?limit=50&offset=%d" (addrText net a) off))
            | (nm, a) <- [("spread" :: String, heavyAddr "spread"), ("one", heavyAddr "one")],
              off <- [0, 50000 `min` (sz.heavy - 50) :: Int]
            ]
@@ -793,7 +817,9 @@ steps env =
           (Post "/blockchain/unspent" [("active", activeOf net w), ("limit", "50")])
       | w <- four <> [(walletOf sz Small 0 1000)]
       ]
-        <> [ hit (printf "hit native xpub %s %s limit=50" k.tag what) (Get (printf "/xpub/%s/%s?limit=50" (T.unpack (xPubExport net (head' k.keys))) what))
+        <> [ hit
+               (printf "hit native xpub %s %s limit=50" k.tag what)
+               (Get (printf "/xpub/%s/%s?limit=50" (T.unpack (xPubExport net (head' k.keys))) what))
            | k <- [walletOf sz Large 1 0, hugeW],
              what <- ["transactions", "unspent" :: String]
            ]
@@ -817,7 +843,9 @@ steps env =
           Case
             { label = name "miss" w 0 FilterAll 0,
               req = multiaddr w 0 FilterAll,
-              prep = forM_ w.keys (\k -> forgetXPub env.redis env.member XPubSpec {key = k, deriv = DeriveNormal}) >> evictDerived env.store,
+              prep =
+                forM_ w.keys (\k -> forgetXPub env.redis env.member XPubSpec {key = k, deriv = DeriveNormal})
+                  >> evictDerived env.store,
               warm = 2,
               count = if g == Huge then 8 else 20
             }
@@ -843,7 +871,8 @@ steps env =
 
 data Sample = Sample
   { ms :: !Double,
-    used :: !Snap
+    used :: !Snap,
+    bodies :: !Word64
   }
 
 runCase :: Env -> Case -> IO ()
@@ -855,16 +884,19 @@ runCase env c = do
   samples <- forM [1 .. c.count] $ \_ -> do
     c.prep
     a <- snap env.redis
+    n <- bodiesRead
     (t, body) <- fetch env.manager r
+    m <- bodiesRead
     b <- snap env.redis
-    return (Sample {ms = t, used = delta a b}, body)
+    return (Sample {ms = t, used = delta a b, bodies = m - n}, body)
   let ts = [s.ms | (s, _) <- samples]
       ds = [s.used | (s, _) <- samples]
+      bs = [s.bodies | (s, _) <- samples]
       clamp = max 0
       bodyLast = snd (last samples)
   env.emit $
     printf
-      "| %s | %d | %.2f | %.2f | %d | %d | %d | %d | n/a | n/a | %s, %d B |"
+      "| %s | %d | %.2f | %.2f | %d | %d | %d | %d | n/a | %d | %s, %d B |"
       c.label
       c.count
       (med ts)
@@ -873,6 +905,7 @@ runCase env c = do
       (clamp (med (map (.bytesIn) ds) - env.tare.bytesIn))
       (clamp (med (map (.bytesOut) ds) - env.tare.bytesOut))
       (clamp (med (map (.usec) ds) - env.tare.usec))
+      (med bs)
       (answerCount bodyLast)
       (L.length bodyLast)
 
@@ -984,7 +1017,8 @@ walletJoinBench args = do
   names <- listDirectory (dataDir </> "blocks")
   forM_ names $ \f -> createFileLink (dataDir </> "blocks" </> f) (wblocks </> f)
   let chainFiles = length [() | f <- names, "blk" == take 3 f, ".dat" `isExtensionOf` f]
-  when (chainFiles /= meta.files) $ fail "wallet-join: the block files in the data folder are not those of its meta file"
+  when (chainFiles /= meta.files) $
+    fail "wallet-join: the block files in the data folder are not those of its meta file"
   redis <- connectRedis cfg.redisURL
   _ <- R.runRedis redis R.flushall
   serverInfo <- info redis "server"
@@ -995,16 +1029,48 @@ walletJoinBench args = do
   mem <- C.readFile "/proc/meminfo"
   cores <- getNumProcessors
   caps <- getNumCapabilities
-  let cpuName = C.unpack (C.strip (C.drop 1 (C.dropWhile (/= ':') (headOr "" [l | l <- C.lines cpu, "model name" `C.isPrefixOf` l]))))
-      memKB = C.unpack (C.strip (C.drop 1 (C.dropWhile (/= ':') (headOr "" [l | l <- C.lines mem, "MemTotal" `C.isPrefixOf` l]))))
+  let cpuName = fieldOf "model name" cpu
+      memKB = fieldOf "MemTotal" mem
       headOr d = fromMaybe d . listToMaybe
+      -- the value after the colon of the first line that starts with a name
+      fieldOf name file =
+        C.unpack . C.strip . C.drop 1 . C.dropWhile (/= ':') $
+          headOr "" [l | l <- C.lines file, name `C.isPrefixOf` l]
   maybe (return ()) (\p -> writeFile p "") cfg.out
   let emit s = putStrLn s >> maybe (return ()) (\p -> appendFile p (s <> "\n")) cfg.out
   emit "# wallet-join: the baseline of the index redesign\n"
-  emit $ printf "- commit: %s\n- valkey: %s (%s)\n- machine: %s, %d processors, %d capabilities, %s\n" cfg.commit version cfg.redisURL cpuName cores caps memKB
-  emit $ printf "- chain: %s, %d blocks of %d transactions, %d block files, end %s\n" meta.layout meta.height perBlock meta.files (T.unpack (blockHashToHex meta.end))
-  emit $ printf "- sizes: small key %d, large key %d, huge key %d, heavy address %d, loose %d (shrink %d)\n" sz.small sz.large sz.huge sz.heavy sz.looseAll cfg.shrink
-  emit "- one request at a time; time in ms of a request over HTTP on the same machine, answer read; Valkey figures are medians per request\n"
+  emit $
+    printf
+      (unlines ["- commit: %s", "- valkey: %s (%s)", "- machine: %s, %d processors, %d capabilities, %s"])
+      cfg.commit
+      version
+      cfg.redisURL
+      cpuName
+      cores
+      caps
+      memKB
+  emit $
+    printf
+      "- chain: %s, %d blocks of %d transactions, %d block files, end %s\n"
+      meta.layout
+      meta.height
+      perBlock
+      meta.files
+      (T.unpack (blockHashToHex meta.end))
+  emit $
+    printf
+      "- sizes: small key %d, large key %d, huge key %d, heavy address %d, loose %d (shrink %d)\n"
+      sz.small
+      sz.large
+      sz.huge
+      sz.heavy
+      sz.looseAll
+      cfg.shrink
+  emit $
+    unwords
+      [ "- one request at a time; time in ms of a request over HTTP on the same machine,",
+        "answer read; Valkey figures are medians per request\n"
+      ]
   -- the bootstrap
   t0 <- nanos
   done <-
@@ -1016,6 +1082,7 @@ walletJoinBench args = do
           dbDir = work </> "db",
           buildDir = work </> "build",
           cached = False,
+          spanBits = productionSpanBits,
           processors = cfg.procs,
           memory = cfg.memoryMiB * 1024 * 1024,
           checkCoins = \_ _ _ -> pure (Right ()),
@@ -1027,8 +1094,21 @@ walletJoinBench args = do
   let bootSeconds = fromIntegral (t1 - t0) / 1e9 :: Double
       txsInChain = meta.height * perBlock
   emit "\n## Chain, bootstrap, import\n\n| item | value |\n|---|---|"
-  emit $ printf "| bootstrap, %d blocks (about %d transactions), %d processors, %d MiB | %.1f s (%.0f blocks/s), %d coins |" done.height (txsInChain :: Int) cfg.procs cfg.memoryMiB bootSeconds (fromIntegral done.height / bootSeconds) done.coins
-  emit $ printf "| database size after the bootstrap | %.2f GiB (%d bytes) |" (fromIntegral dbBytes / 1073741824 :: Double) dbBytes
+  emit $
+    printf
+      "| bootstrap, %d blocks (about %d transactions), %d processors, %d MiB | %.1f s (%.0f blocks/s), %d coins |"
+      done.height
+      (txsInChain :: Int)
+      cfg.procs
+      cfg.memoryMiB
+      bootSeconds
+      (fromIntegral done.height / bootSeconds)
+      done.coins
+  emit $
+    printf
+      "| database size after the bootstrap | %.2f GiB (%d bytes) |"
+      (fromIntegral dbBytes / 1073741824 :: Double)
+      dbBytes
   tailW <- newTail net work wblocks chainFiles
   let scfg = storeConfig net (work </> "db") (Just cfg.redisURL) quiet 1024
   benchStoreWith wblocks scfg (writeTail tailW) $ \store add -> do
@@ -1079,11 +1159,13 @@ walletJoinBench args = do
         spend script = do
           k <- atomicModifyIORef' spareRef (\n -> (n + 1, n))
           when (k >= spareCount) $ fail "wallet-join: the spare outputs of the first coinbase are used up"
-          return (Tx 1 [TxIn (OutPoint cb1 (fromIntegral (perBlock - 1 + k))) "" maxBound] [TxOut (cbValue - 10000) script] [] 0)
+          let spare = OutPoint cb1 (fromIntegral (perBlock - 1 + k))
+          return (Tx 1 [TxIn spare "" maxBound] [TxOut (cbValue - 10000) script] [] 0)
         newBlock touch = do
           (parent, h0) <- readIORef tipRef
           let h = h0 + 1
-              cb = Tx 1 [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound] [TxOut 5000000000 hotScript] [] 0
+              cbIn = TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound
+              cb = Tx 1 [cbIn] [TxOut 5000000000 hotScript] [] 0
           txs <- case touch of
             Nothing -> return []
             Just a -> (: []) <$> spend (scriptOf a)
@@ -1123,11 +1205,20 @@ walletJoinBench args = do
                 poolPay
               }
       emit "\n## Requests\n"
-      emit "| case | requests | median ms | worst ms | Valkey commands | bytes in | bytes out | Valkey us | RocksDB seeks | bodies read | answer |"
+      emit $
+        "| case | requests | median ms | worst ms | Valkey commands | bytes in | bytes out | Valkey us "
+          <> "| RocksDB seeks | bodies read | answer |"
       emit "|---|---|---|---|---|---|---|---|---|---|---|"
       forM_ (steps env) $ \case
         Run c
           | null cfg.only || any (`isInfixOf` c.label) cfg.only -> runCase env c
           | otherwise -> return ()
         Do act -> when (null cfg.only || any (`isInfixOf` "pool=1") cfg.only) act
-      emit "\nValkey figures: commands counted are all but INFO (a script's own commands count); bytes are Valkey's totals less the two INFO requests that read them; microseconds are Valkey's own time in commands. Seeks and bodies read: the store has no counter."
+      emit $
+        unwords
+          [ "\nValkey figures: commands counted are all but INFO (a script's own commands count);",
+            "bytes are Valkey's totals less the two INFO requests that read them;",
+            "microseconds are Valkey's own time in commands.",
+            "Bodies read: from the block files, by the store's counter.",
+            "Seeks: the store has no counter."
+          ]

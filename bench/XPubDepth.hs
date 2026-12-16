@@ -61,7 +61,7 @@
 module XPubDepth (xpubDepthBench) where
 
 import BenchStore (benchStore, quiet, scriptOf, storeConfig)
-import Conduit (concatMapC, runConduit, sinkList, (.|))
+import Conduit (runConduit, sinkList, (.|))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.STM (atomically)
