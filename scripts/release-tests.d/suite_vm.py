@@ -8,14 +8,15 @@ It proves that the repository still builds and passes with `stack.yaml`, as
 a developer who uses Stack on those systems has it: a build that compiles
 is not enough, since the suite runs the store against real nodes and a real
 Valkey, in rootless Podman. A release passes it on all three before it goes
-ahead (release.d/before-tag/40-release-tests, docs/testing.md).
+ahead (scripts/release-tests all).
 
 In order:
 
   1. The source, git archive of HEAD, copied in and made a git repository
      with no commit (haskell-dev needs one).
-  2. The libraries of the build (scripts/install-system-libraries.sh), and
-     Podman from the distribution, as tester, an ordinary user with sudo.
+  2. The system packages of the build (step 1 of the Stack recipe of
+     docs/installing.md, STEP1 of stack_install_vm.py), and Podman from the
+     distribution, as tester, an ordinary user with sudo.
   3. The pinned Stack (STACK_VERSION and STACK_SHA256 below: downloaded
      from the project and checked), and haskell-dev of jprupp/tools, from
      the PATH of the host.
@@ -30,6 +31,7 @@ import subprocess
 import time
 
 from checks import Checks, log
+from stack_install_vm import STEP1
 from vm import DISTROS, Machine
 
 # The pinned Stack, the one place that names it: the release of the project
@@ -44,6 +46,7 @@ PODMAN_DNF = "sudo dnf install -y podman"
 
 class SuiteVm:
     def __init__(self, distro, repo, cache, keep, cpus, memory, stack=None):
+        self.name = distro
         self.distro = DISTROS[distro]
         self.repo = repo
         self.keep = keep
@@ -98,7 +101,7 @@ class SuiteVm:
         self.vm.copy_in("tester", self.run / "tools", ".local/bin")
 
     def libraries(self):
-        self.vm.sh("tester", "cd haskoin-store && scripts/install-system-libraries.sh", timeout=1800)
+        self.vm.sh("tester", STEP1[self.name], timeout=1800)
         self.vm.sh("tester", PODMAN_APT if self.distro.apt else PODMAN_DNF, timeout=1800)
         # Rootless Podman asks tester's own systemd for each container's
         # scope, over tester's D-Bus. The user manager of tester started at

@@ -3,14 +3,14 @@
 
 The store is built two ways: by Stack (stack.yaml, stack.yaml.lock), for
 development, the tests and the release build, and by Nix (flake.nix,
-flake.lock, nix/), for the image of the pod, the static build and
-`nix run .#test`.
+flake.lock, nix/), for the image of the pod and the NixOS module.
 Each names the same dependencies in its own files, and nothing but this
 check keeps them in step. It compares:
 
-  1. the commits of haskoin-core, warpy, warpy-server, testbed and
-     secp256k1-haskell (by commit until their release on Hackage):
-     stack.yaml, the URLs of flake.nix and flake.lock must name the same;
+  1. haskoin-core (not on Hackage yet): the commit of stack.yaml and that of
+     flake.lock must be the same; warpy, warpy-server, testbed and
+     secp256k1-haskell: the version of stack.yaml and the tag of the URL in
+     flake.nix must be the same;
   2. each Hackage version that flake.nix builds (`hackage "NAME" "VER"`)
      with the version of Stack's plan (stack ls dependencies); one that
      Stack does not use at all is reported, not refused (the tests of a
@@ -40,8 +40,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-# secp256k1-haskell leaves the list when both sides take it from Hackage
-GIT_INPUTS = ["haskoin-core", "warpy", "warpy-server", "testbed", "secp256k1-haskell"]
+# the libraries that flake.nix takes from a tag of their repository (v + version) and Stack from Hackage
+TAG_INPUTS = ["warpy", "warpy-server", "testbed", "secp256k1-haskell"]
 
 
 def cannot(message):
@@ -122,18 +122,18 @@ def main():
     problems = []
     notes = []
 
-    # 1. the commits of the owner's libraries
-    commits = stack_commits(stack_yaml)
-    for name in GIT_INPUTS:
-        in_stack = commits.get(name)
-        m = re.search(rf'url = "github:jprupp/{name}/([0-9a-f]{{40}})"', flake)
+    # 1. the owner's libraries: the commit of haskoin-core, the version of the others
+    extra = stack_extra_deps(stack_yaml)
+    in_stack = stack_commits(stack_yaml).get("haskoin-core")
+    in_lock = lock.get("haskoin-core", {}).get("locked", {}).get("rev")
+    if not (in_stack and in_stack == in_lock):
+        problems.append(f"haskoin-core: stack.yaml has {in_stack}, flake.lock {in_lock} "
+                        f"(nix flake update haskoin-core after changing stack.yaml)")
+    for name in TAG_INPUTS:
+        m = re.search(rf'url = "github:jprupp/{name}/v([\d.]+)"', flake)
         in_flake = m.group(1) if m else None
-        in_lock = lock.get(name, {}).get("locked", {}).get("rev")
-        if not (in_stack and in_stack == in_flake == in_lock):
-            problems.append(
-                f"{name}: stack.yaml has {in_stack}, flake.nix {in_flake}, flake.lock {in_lock} "
-                f"(nix flake update {name} after changing flake.nix)"
-            )
+        if not (extra.get(name) and extra[name] == in_flake):
+            problems.append(f"{name}: stack.yaml pins {extra.get(name)}, flake.nix the tag v{in_flake}")
 
     # 2. what flake.nix builds from Hackage, against Stack's plan
     built = dict(re.findall(r'hackage\s+"([\w-]+)"\s+"([\d.]+)"', flake))
@@ -145,8 +145,7 @@ def main():
             problems.append(f"{name}: Stack builds {plan[name]}, flake.nix {version}")
 
     # 3. the extra-deps of stack.yaml, against what Nix builds
-    extra = stack_extra_deps(stack_yaml)
-    unnamed = sorted(n for n in extra if n not in built)
+    unnamed = sorted(n for n in extra if n not in built and n not in TAG_INPUTS)
     nixpkgs = lock["nixpkgs"]["locked"]
     theirs = nixpkgs_versions(nixpkgs["rev"], nixpkgs["narHash"], unnamed)
     for name in unnamed:
@@ -172,8 +171,9 @@ def main():
     expected = dict(re.findall(r'(\w+Program) -> "([^"]+)"', services))
     programs = {"bitcoind": "BitcoindProgram", "bitcoin-cash-node": "BchnProgram", "valkey": "ValkeyProgram"}
     out = subprocess.run(
-        ["nix", "eval", "--json", f"{REPO}#legacyPackages.x86_64-linux.test-programs",
-         "--apply", "ps: builtins.mapAttrs (_: p: p.version) ps"],
+        ["nix", "eval", "--json", f"{REPO}#packages.x86_64-linux",
+         "--apply", "ps: builtins.mapAttrs (_: n: ps.${n}.version) "
+                    "{ bitcoind = \"bitcoind\"; bitcoin-cash-node = \"bitcoin-cash-node\"; valkey = \"valkey\"; }"],
         capture_output=True, text=True,
     )
     if out.returncode != 0:
