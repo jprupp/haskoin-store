@@ -21,7 +21,7 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Thirteen other things are measured without a server, each by its own
+-- Fourteen other things are measured without a server, each by its own
 -- command, @haskoin-store-bench NAME@, and its own module:
 --
 -- * @micro@: the pure functions that encode a response;
@@ -44,7 +44,10 @@
 -- * @xpub-load@: a store driven with requests for many wallets, most of which
 --   its cache does not have, in four phases that end in an overload; it
 --   drives itself ("XPubLoad");
--- * @xpub-big@: one wallet with a long chain of used addresses ("XPubBig").
+-- * @xpub-big@: one wallet with a long chain of used addresses ("XPubBig");
+-- * @wallet-join@: the join of the addresses of a wallet over HTTP, on a chain
+--   of 3.9 million transactions, with the work of Valkey of each request
+--   ("WalletJoin").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store.
 --
@@ -111,6 +114,7 @@ import RawBlock (rawBlockBench)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
 import System.IO (hFlush, isEOF, stdout)
+import WalletJoin (walletJoinBench)
 import XPubBig (xpubBigBench)
 import XPubDepth (xpubDepthBench)
 import XPubLoad (xpubLoadBench)
@@ -129,6 +133,7 @@ main = do
     "xpub-load" : more -> xpubLoadBench more
     "xpub-depth" : more -> xpubDepthBench more
     "xpub-big" : more -> xpubBigBench more
+    "wallet-join" : more -> walletJoinBench more
     "offsets" : more -> offsetsBench more
     "pool-reads" : more -> poolReadsBench more
     "pool-block" : more -> poolBlockBench more

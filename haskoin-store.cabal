@@ -696,6 +696,7 @@ benchmark haskoin-store-bench
       PoolBlock
       PoolReads
       RawBlock
+      WalletJoin
       XPubBig
       XPubDepth
       XPubLoad
