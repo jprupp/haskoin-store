@@ -29,6 +29,7 @@ import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
+import GHC.Clock (getMonotonicTime)
 import Haskoin
   ( Address (..),
     BlockHeader (..),
@@ -553,17 +554,20 @@ spec = do
         threadDelay 300000
         readTVarIO runs `shouldReturn` 2
     it "runs at the deadline that it gave, with nothing changed" $ do
-      runs <- newTVarIO (0 :: Int)
+      -- the times of the runs, not reads at fixed delays: a loaded machine
+      -- may sleep past the deadline before a read
+      times <- newTVarIO []
       let run = do
-            n <- atomically (modifyTVar' runs (+ 1) >> readTVar runs)
+            t <- getMonotonicTime
+            n <- atomically (modifyTVar' times (t :) >> length <$> readTVar times)
             return (if n == 1 then Just 200000 else Nothing)
       withAsync (rerunOn (return ()) run) $ \_ -> do
-        threadDelay 50000
-        early <- readTVarIO runs
-        atomically (readTVar runs >>= check . (== 2))
+        atomically (readTVar times >>= check . (== 2) . length)
         threadDelay 300000
-        late <- readTVarIO runs
-        (early, late) `shouldBe` (1, 2)
+        ts <- readTVarIO times
+        case ts of
+          [t2, t1] -> (t2 - t1) `shouldSatisfy` (>= 0.2)
+          _ -> expectationFailure ("runs: " <> show (length ts) <> ", expected 2")
   describe "the reports of the gauges" $
     -- sent when they change, at most once a gap, and never while they stay
     it "gives the first value at once, a change after the gap, and nothing while it stays" $ do
