@@ -27,6 +27,7 @@ import Haskoin.Store.Database.Types
     BalKey (..),
     BalVal (..),
     Entry (..),
+    entryOf,
     SpenderKey (..),
     SpenderVal (..),
     TxKey (..),
@@ -244,7 +245,7 @@ expectedAddresses chain part fundings =
     -- what each transaction pays to and spends from each address, in the
     -- order of their numbers
     entries =
-      Map.map (\m -> [Entry {number, paid, spent} | (number, (paid, spent)) <- Map.toList m])
+      Map.map (\m -> [entryOf number paid spent 0 | (number, (paid, spent)) <- Map.toList m])
         . Map.fromListWith (Map.unionWith add2)
         $ concat
           [ (a, Map.singleton (numberOf (fst (outputs !! n))) (v, 0))

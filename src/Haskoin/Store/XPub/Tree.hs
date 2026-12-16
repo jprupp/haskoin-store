@@ -311,7 +311,7 @@ encodePage ss = runPut $ do
           let b = s.balance
           mapM_ putWord64be [b.confirmed, b.unconfirmed, b.utxo, b.txs, b.received]
       putWord8 (fromIntegral (length s.entries))
-      mapM_ (\e -> mapM_ putWord64be [e.number, e.paid, e.spent]) s.entries
+      mapM_ (\e -> mapM_ putWord64be [e.number, e.paid, e.spent, e.fee]) s.entries
 
 -- | The slots of a page, given its addresses, or why it is none.
 decodePage :: [Address] -> ByteString -> Either String [Slot]
@@ -337,7 +337,7 @@ decodePage as = runGet $ do
           k -> fail ("a balance of an unknown kind: " <> show k)
       k <- getWord8
       when (k > 2) (fail ("a head of " <> show k <> " entries"))
-      entries <- replicateM (fromIntegral k) (Entry <$> getWord64be <*> getWord64be <*> getWord64be)
+      entries <- replicateM (fromIntegral k) (Entry <$> getWord64be <*> getWord64be <*> getWord64be <*> getWord64be)
       return Slot {balance, entries}
 
 -- | The bytes of a node: @n@, the count of its children, and each.
@@ -1023,7 +1023,7 @@ layerExpiry = 30 * 24 * 3600
 -- | The format of the hashes of trees: in their key, so that a release
 -- that writes other bytes never shares a hash with this one.
 treeFormat :: ByteString
-treeFormat = "2"
+treeFormat = "3"
 
 -- | The prefix of the hashes of trees under the prefix of a fleet.
 treeBase :: ByteString -> ByteString

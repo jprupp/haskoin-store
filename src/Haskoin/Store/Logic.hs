@@ -163,6 +163,7 @@ import Haskoin.Store.Database.Types
     SpenderVal (..),
     TokBalVal (..),
     addTokBalVal,
+    entryOf,
     spanOf,
   )
 import Haskoin.Store.Database.Writer
@@ -547,7 +548,7 @@ moveChainTx wr p old new number time = do
         newSpan = spanOf bits number
     getHistory wr a oldSpan >>= setHistory wr a oldSpan . filter (\e -> e.number /= before)
     getHistory wr a newSpan >>= \es ->
-      setHistory wr a newSpan (filter (\e -> e.number /= number) es <> [Entry {number, paid, spent = 0}])
+      setHistory wr a newSpan (filter (\e -> e.number /= number) es <> [entryOf number paid 0 0])
   let made = [(Nothing, k) | o <- p.tx.outputs, Just k <- [scriptTokens' wr o.script]]
   forM_ (tokenCategories [] made) $ \c -> do
     deleteCatTx wr c TxRef {block = old, txid = h}
@@ -797,7 +798,7 @@ lessReceived x y = x - min x y
 addChainTx :: Writer -> Word64 -> PreparedTx -> TxData -> [Unspent] -> IO ()
 addChainTx wr number p td us = do
   forM_ (M.toList amounts) $ \(a, (paid, out)) -> do
-    addEntry wr a Entry {number, paid, spent = out}
+    addEntry wr a (entryOf number paid out fee)
     mergeBalance wr a (def :: BalVal) {txs = 1}
   forM_ (tokenCategories spent made) $ \c -> insertCatTx wr c TxRef {block = td.block, txid = h}
   forM_ (tokenHolders spent made) $ \(a, c) -> mergeTokBal wr a c (def :: TokBalVal) {count = 1}
@@ -820,6 +821,8 @@ addChainTx wr number p td us = do
       BlockRef {height} -> height /= 0
       MemRef {} -> False
     h = p.txid
+    -- the fee of a spend, as the transaction's body gives it
+    fee = txDataFee td
     -- what the transaction pays to and spends from each of its addresses
     amounts =
       M.fromListWith

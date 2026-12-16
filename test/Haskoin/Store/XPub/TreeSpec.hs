@@ -345,7 +345,7 @@ balances s = map f
          in Balance {address = a, confirmed = 9 * k, unconfirmed = 0, utxo = k, txs = k, received = 9 * k}
 
 heads :: State -> [Address] -> [[Entry]]
-heads s = map (\a -> [Entry n 9 0 | n <- take 2 (HashMap.lookupDefault [] a s.numbers)])
+heads s = map (\a -> [Entry n 9 0 0 | n <- take 2 (HashMap.lookupDefault [] a s.numbers)])
 
 treeOf :: State -> Tree
 treeOf s =
@@ -404,7 +404,7 @@ nextOf s = 1 + maximum (0 : concat (HashMap.elems s.numbers))
 -- | The entries of addresses in a state at or above a number, newest
 -- first: as 'heads', a transaction pays 9 to each address that it has.
 entriesAt :: State -> Word64 -> [Address] -> [[Entry]]
-entriesAt s lo = map (\a -> [Entry n 9 0 | n <- HashMap.lookupDefault [] a s.numbers, n >= lo])
+entriesAt s lo = map (\a -> [Entry n 9 0 0 | n <- HashMap.lookupDefault [] a s.numbers, n >= lo])
 
 -- | A tree with its ranges built from the whole histories in a state, of
 -- 8 numbers each, as a request builds them: its root with them, and the
@@ -453,7 +453,7 @@ instance Arbitrary Txs where
 -- | The histories of the addresses of transactions, newest first.
 placedOf :: [(Word64, [((Word32, Int), Word64, Word64)])] -> [((Word32, Int), [Entry])]
 placedOf txs =
-  Map.toList (Map.fromListWith (<>) [(m, [Entry n p q]) | (n, vs) <- sortOn fst txs, (m, p, q) <- vs])
+  Map.toList (Map.fromListWith (<>) [(m, [Entry n p q 0]) | (n, vs) <- sortOn fst txs, (m, p, q) <- vs])
 
 -- | The ranges of transactions counted one transaction at a time.
 bruteRanges :: Int -> [(Word64, [((Word32, Int), Word64, Word64)])] -> [Range]

@@ -258,9 +258,8 @@ type BalanceMergeTable = Table Address BalVal
 -- and span.
 type HistoryTable = Table (Address, Word32) History
 
--- | Entries of a row of a history, by number: the amounts paid to the
--- address and spent from it.
-type Entries = Map Word64 (Word64, Word64)
+-- | Entries of a row of a history, by number.
+type Entries = Map Word64 Entry
 
 -- | What the batch has of a row of a history. The rules are those of the
 -- balances ('mergeBalance', 'setBalance'):
@@ -385,8 +384,7 @@ insertTxRef w h ref = T.insert w.memory.txTable h (Just ref)
 addEntry :: Writer -> Address -> Entry -> IO ()
 addEntry w a e = do
   let k = (a, spanOf w.reader.spanBits e.number)
-      add = Map.insertWith plus e.number (e.paid, e.spent)
-      plus (p, s) (p', s') = (p + p', s + s')
+      add = Map.insertWith plusEntry e.number e
   T.lookup w.memory.historyTable k >>= \case
     Just (Whole es) -> T.insert w.memory.historyTable k (Whole (add es))
     Just (Pending es) -> T.insert w.memory.historyTable k (Pending (add es))
@@ -430,11 +428,11 @@ getHistories w keys = do
 setHistory :: Writer -> Address -> Word32 -> [Entry] -> IO ()
 setHistory w a sp es =
   T.insert w.memory.historyTable (a, sp) . Whole $
-    Map.fromListWith (\(p, s) (p', s') -> (p + p', s + s')) [(e.number, (e.paid, e.spent)) | e <- es]
+    Map.fromListWith plusEntry [(e.number, e) | e <- es]
 
 -- | Entries of a row by number, as a list in the order of their numbers.
 toEntries :: Entries -> [Entry]
-toEntries es = [Entry {number, paid, spent} | (number, (paid, spent)) <- Map.toAscList es]
+toEntries = Map.elems
 
 -- | Record the block of the main chain whose first transaction has a
 -- number (see t'NumberKey').
