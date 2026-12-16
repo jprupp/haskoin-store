@@ -165,7 +165,7 @@ module Haskoin.Store.Database.Types
 where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (forM_, guard, replicateM, when)
+import Control.Monad (forM_, guard, replicateM)
 import Data.Bits
   ( complement,
     countLeadingZeros,
@@ -177,6 +177,8 @@ import Data.Bits
   )
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder.Prim (BoundedPrim, primBounded)
+import Data.ByteString.Builder.Prim.Internal (boundedPrim)
 import Data.ByteString.Unsafe qualified as BU
 import Data.Default (Default (..))
 import Data.Hashable (Hashable)
@@ -188,6 +190,7 @@ import Data.Serialize
     getWord16be,
     getWord32be,
     getWord8,
+    putBuilder,
     putByteString,
     putWord16be,
     putWord32be,
@@ -201,6 +204,8 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Data.Word (Word16, Word32, Word64, Word8)
 import Database.RocksDB.Query (Key, KeyValue)
+import Foreign.Ptr (Ptr, plusPtr)
+import Foreign.Storable (pokeByteOff)
 import GHC.Generics (Generic)
 import Haskoin
   ( Address,
@@ -343,42 +348,38 @@ encodeEntries bits = runPut . putEntries bits
 -- bytes of the other changes of the batch, without a buffer of its own:
 -- the import writes a row for each address of a block.
 putEntries :: Int -> [Entry] -> Put
-putEntries bits = mapM_ entry
+putEntries bits = putBuilder . foldMap (primBounded (entryPrim bits))
+
+-- | One entry of a row, as 'encodeEntries' writes it, in one write of at
+-- most 28 bytes: a row has an entry for each transaction of its address.
+entryPrim :: Int -> BoundedPrim Entry
+entryPrim bits = boundedPrim 28 $ \e at -> do
+  let l = e.number .&. low
+      p = amountLength e.paid
+      s = amountLength e.spent
+  pokeByteOff at 0 (fromIntegral (l `shiftR` 8) :: Word8)
+  pokeByteOff at 1 (fromIntegral l :: Word8)
+  pokeByteOff at 2 (fromIntegral (p `shiftL` 4 .|. s) :: Word8)
+  next <- pokeAmount (at `plusPtr` 3) p e.paid >>= \q -> pokeAmount q s e.spent
+  if s == 0
+    then return next
+    else do
+      let f = amountLength e.fee
+      pokeByteOff next 0 (fromIntegral f :: Word8)
+      pokeAmount (next `plusPtr` 1) f e.fee
   where
     low = (1 `shiftL` bits) - 1 :: Word64
-    entry e = do
-      let p = amountLength e.paid
-          s = amountLength e.spent
-      putWord16be (fromIntegral (e.number .&. low))
-      putWord8 (fromIntegral (p `shiftL` 4 .|. s))
-      putAmount p e.paid
-      putAmount s e.spent
-      when (s > 0) $ do
-        let f = amountLength e.fee
-        putWord8 (fromIntegral f)
-        putAmount f e.fee
 
 -- | Bytes of an amount without leading zeros: none for zero.
 amountLength :: Word64 -> Int
 amountLength n = (64 - countLeadingZeros n + 7) `shiftR` 3
 
--- | The low bytes of an amount, as many as given, most significant first:
--- in at most three writes, not one a byte.
-putAmount :: Int -> Word64 -> Put
-putAmount len n = case len of
-  0 -> pure ()
-  1 -> w8 0
-  2 -> w16 0
-  3 -> w8 16 >> w16 0
-  4 -> w32 0
-  5 -> w8 32 >> w32 0
-  6 -> w16 32 >> w32 0
-  7 -> w8 48 >> w16 32 >> w32 0
-  _ -> putWord64be n
-  where
-    w8 i = putWord8 (fromIntegral (n `shiftR` i))
-    w16 i = putWord16be (fromIntegral (n `shiftR` i))
-    w32 i = putWord32be (fromIntegral (n `shiftR` i))
+-- | The low bytes of an amount, as many as given, most significant first;
+-- the place after them.
+pokeAmount :: Ptr Word8 -> Int -> Word64 -> IO (Ptr Word8)
+pokeAmount at len n = do
+  forM_ [0 .. len - 1] $ \i -> pokeByteOff at i (fromIntegral (n `shiftR` (8 * (len - 1 - i))) :: Word8)
+  return (at `plusPtr` len)
 
 -- | The entries of the row of a span, newest first, as 'encodeEntries'
 -- wrote them. Fails on bytes that are not entries of numbers in
