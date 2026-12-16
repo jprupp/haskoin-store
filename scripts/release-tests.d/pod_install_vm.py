@@ -45,8 +45,8 @@ REDIS_ASK = "[own/outside]"
 
 
 class PodInstallVm(PodVm):
-    def __init__(self, distro, repo, cache, keep, cpus, memory, url):
-        super().__init__("user" if distro == "ubuntu" else "system", distro, repo, cache, keep, cpus, memory,
+    def __init__(self, distro, repo, cache, keep, cpus, memory, url, mode=None):
+        super().__init__(mode or ("user" if distro == "ubuntu" else "system"), distro, repo, cache, keep, cpus, memory,
                          prefix="pod-install")
         self.url = url
         # everything the script printed, to look for the passwords in

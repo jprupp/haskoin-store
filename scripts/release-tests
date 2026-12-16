@@ -187,7 +187,7 @@ def cmd_pod_vm(args):
 
 def cmd_pod_install_vm(args):
     url = args.url or f"https://raw.githubusercontent.com/jprupp/haskoin-store/{args.ref}/scripts/install-pod"
-    return PodInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, url).main()
+    return PodInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, url, args.mode).main()
 
 
 def cmd_nixos(args):
@@ -252,6 +252,8 @@ def make_parser():
     q.add_argument("--ref", default="master", help="the branch or commit whose scripts/install-pod is fetched "
                                                     "(default master)")
     q.add_argument("--url", help="the address of the script, instead of the raw address of --ref")
+    q.add_argument("--mode", choices=["user", "system"],
+                   help="the install's mode, instead of the distribution's own (user on ubuntu, system on fedora)")
     vm_options(q)
     q.set_defaults(fn=cmd_pod_install_vm, cpus=4, memory=6)
     q = sub.add_parser("pod-valkey-vm", help="two pods' stores on the machine's Valkey, in a VM of Ubuntu")
