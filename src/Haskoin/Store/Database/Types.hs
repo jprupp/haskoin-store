@@ -389,15 +389,22 @@ decodeEntries bits sp = runGet (go Nothing)
     amount = BS.foldl' (\n b -> n `shiftL` 8 .|. fromIntegral b) 0
 
 -- | The entries of a row as 'decodeEntries' gives them, newest first, each
--- decoded only when it is used: the places of the entries are found from
--- the lengths of their amounts ('countEntries'), and an entry is read at
--- its place. A page of the newest entries of a long row reads only them.
+-- decoded only when it is used: the places of the entries are found in one
+-- pass from the lengths of their amounts, and an entry is read at its
+-- place. A page of the newest entries of a long row reads only them.
 newestEntries :: Int -> Word32 -> ByteString -> Either String [Entry]
-newestEntries bits sp bytes = do
-  n <- countEntries bytes
-  let places = VU.unfoldrExactN n (\at -> (at, entryEnd bytes at)) 0
-  return [entryAt (VU.unsafeIndex places k) | k <- [n - 1, n - 2 .. 0]]
+newestEntries bits sp bytes
+  | VU.null places || VU.last places /= size = Left "entry of a history cut short"
+  | otherwise = Right [entryAt (VU.unsafeIndex places k) | k <- [n - 1, n - 2 .. 0]]
   where
+    size = BS.length bytes
+    -- the place of each entry and, last, the end of the last one, as far as
+    -- the bytes hold whole entries
+    places = VU.cons 0 (VU.unfoldr step 0)
+    step at
+      | at + 3 > size = Nothing
+      | otherwise = let next = entryEnd bytes at in if next > size then Nothing else Just (next, next)
+    n = VU.length places - 1
     base = fromIntegral sp `shiftL` bits :: Word64
     byte at = BU.unsafeIndex bytes at
     amount :: Int -> Int -> Word64
@@ -419,11 +426,13 @@ newestEntries bits sp bytes = do
               fee = if sl == 0 then 0 else amount (s + sl + 1) (fromIntegral (byte (s + sl)))
             }
 
--- | Where the entry at a place of a row ends: the place of the next one.
--- The row was checked to end where an entry ends ('countEntries').
+-- | Where the entry at a place of a row ends: the place of the next one,
+-- past the end of the row if the row cuts it short. The three bytes of its
+-- head are in the row.
 entryEnd :: ByteString -> Int -> Int
 entryEnd bytes at
   | spentLen == 0 = amounts
+  | amounts >= BS.length bytes = amounts + 1
   | otherwise = amounts + 1 + fromIntegral (BU.unsafeIndex bytes amounts)
   where
     lengths = BU.unsafeIndex bytes (at + 2)
