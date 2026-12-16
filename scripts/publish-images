@@ -5,6 +5,7 @@
 # in CI.
 #
 #   scripts/publish-images
+#   scripts/publish-images --pre-release [COMMIT]
 #
 # From the commit of the checkout, which must have no change and be the
 # release's tag:
@@ -18,6 +19,14 @@
 #   2. the six tarballs haskoin-store-quadlet-NET.tar.gz (nix build
 #      .#quadlet-tarballs) are uploaded to the GitHub release vVERSION as
 #      assets, with gh; one already there is replaced.
+#
+# With --pre-release, before the release of the series 3, it publishes the
+# image of COMMIT (by default the head of origin/master, fetched first) for
+# scripts/install-pod: as master-COMMIT12 (its first 12 digits), and moves 3
+# to it. It never pushes VERSION or latest and uploads no tarball. It refuses
+# a commit that is not on origin/master, whose files the installer fetches
+# from GitHub, and it refuses once the tag vVERSION is on GitHub: from then
+# on only a release moves 3.
 #
 # The content ID of an image is the SHA-256 of its configuration as
 # canonical JSON (jq -S -c): the same for the image that Nix built and the
@@ -40,18 +49,37 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 
 die() { echo "publish-images: $*" >&2; exit 1; }
 
-[ $# -eq 0 ] || die "usage: scripts/publish-images"
+usage="usage: scripts/publish-images [--pre-release [COMMIT]]"
+pre=
+case ${1-} in
+  '') [ $# -eq 0 ] || die "$usage" ;;
+  --pre-release) pre=yes; [ $# -le 2 ] || die "$usage" ;;
+  *) die "$usage" ;;
+esac
 for p in nix skopeo gh jq git; do
   command -v "$p" > /dev/null || die "$p is not installed"
 done
 
-version=$(sed -n 's/^version: *//p' "$here/package.yaml")
+if [ -n "$pre" ]; then
+  git -C "$here" fetch -q origin master || die "cannot fetch origin/master"
+  commit=$(git -C "$here" rev-parse -q --verify "${2:-origin/master}^{commit}") || die "no commit ${2-}"
+  git -C "$here" merge-base --is-ancestor "$commit" origin/master \
+    || die "$commit is not on origin/master, so the installer cannot fetch its files from GitHub"
+  version=$(git -C "$here" show "$commit:package.yaml" | sed -n 's/^version: *//p')
+else
+  version=$(sed -n 's/^version: *//p' "$here/package.yaml")
+fi
 [ -n "$version" ] || die "no version in package.yaml"
 case $version in "$major".*) ;; *) die "version $version is not of the series $major" ;; esac
-[ -z "$(git -C "$here" status --porcelain)" ] || die "the checkout has changes"
-commit=$(git -C "$here" rev-parse HEAD)
-[ "$(git -C "$here" rev-parse -q --verify "refs/tags/v$version^{commit}" || true)" = "$commit" ] \
-  || die "HEAD is not the release's tag v$version"
+if [ -n "$pre" ]; then
+  tags=$(git -C "$here" ls-remote --tags origin "refs/tags/v$version") || die "cannot list the tags of origin"
+  [ -z "$tags" ] || die "v$version is released: only a release moves $major now"
+else
+  [ -z "$(git -C "$here" status --porcelain)" ] || die "the checkout has changes"
+  commit=$(git -C "$here" rev-parse HEAD)
+  [ "$(git -C "$here" rev-parse -q --verify "refs/tags/v$version^{commit}" || true)" = "$commit" ] \
+    || die "HEAD is not the release's tag v$version"
+fi
 
 # content ARGS: the content ID of an image (above), without sha256:
 content() {
@@ -67,6 +95,31 @@ chmod 600 "$auth"
 token=$(gh auth token) || die "gh has no token: gh auth login"
 printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > "$auth"
 unset token
+
+# the package's visibility, and where to change it (GitHub has no API for that)
+visibility() {
+  local v
+  v=$(gh api "/users/$owner/packages/container/haskoin-store" --jq .visibility 2> /dev/null) || v="not known"
+  echo "the package is $v; its settings: https://github.com/users/$owner/packages/container/haskoin-store/settings" >&2
+}
+
+if [ -n "$pre" ]; then
+  tag=master-${commit:0:12}
+  echo "building the image of $commit" >&2
+  image=$(nix build --no-link --print-out-paths --no-write-lock-file "git+file://$here?rev=$commit#image")
+  archive=$work/image.tar
+  "$image" > "$archive" 2> /dev/null
+  echo "$repo:$tag: pushing" >&2
+  skopeo copy --quiet --authfile "$auth" --format oci --dest-compress-format zstd --dest-compress-level 19 \
+    "docker-archive:$archive" "docker://$repo:$tag"
+  digest=$(skopeo inspect --authfile "$auth" --format '{{.Digest}}' "docker://$repo:$tag")
+  skopeo copy --quiet --authfile "$auth" --preserve-digests "docker://$repo@$digest" "docker://$repo:$major"
+  [ "$(skopeo inspect --authfile "$auth" --format '{{.Digest}}' "docker://$repo:$major")" = "$digest" ] \
+    || die "$repo:$major does not name $digest"
+  echo "$repo:$major: $digest ($tag)" >&2
+  visibility
+  exit 0
+fi
 
 # from the commit, not the working tree, which may change meanwhile
 echo "building the image and the tarballs of $version" >&2
@@ -100,3 +153,4 @@ mapfile -t files < <(find "$tarballs" -name 'haskoin-store-quadlet-*.tar.gz' | s
 [ "${#files[@]}" -eq 6 ] || die "${#files[@]} tarballs, not 6"
 gh release upload "v$version" "${files[@]}" --clobber --repo "$owner/haskoin-store"
 echo "v$version: ${#files[@]} tarballs uploaded" >&2
+visibility
