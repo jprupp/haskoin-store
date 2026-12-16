@@ -2,10 +2,10 @@
 
 How a store follows its full node through the node's RPC and ZeroMQ sockets. Read it to set a node up for a
 store, or to learn what the store asks the node, when, and what makes it stop following. The node is the
-operator's: given with `--node-rpc`, or found where `bitcoin-cli` finds it. The store never starts one
-([containers.md](containers.md) has the node images). The code is `Haskoin.Store.Node.Link` (the link),
-`Haskoin.Store.Follow` (the plan, pure) and `Haskoin.Store.Follower` (the follower), on the clients of
-haskoin-core (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`) and `Haskoin.Store.Node.Rpc`.
+operator's: given with `--node-rpc`, or found where `bitcoin-cli` finds it. The store never starts one. The code is
+`Haskoin.Store.Node.Link` (the link), `Haskoin.Store.Follow` (the plan, pure) and `Haskoin.Store.Follower` (the
+follower), on the clients of haskoin-core (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`) and
+`Haskoin.Store.Node.Rpc`.
 
 ## In short
 
