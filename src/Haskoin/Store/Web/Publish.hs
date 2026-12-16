@@ -30,10 +30,23 @@
 --
 -- = Why it is this way
 --
--- * __The node judges.__ The store checks nothing of a transaction itself:
---   a check of its own could only disagree with the node, and the node's
---   answer is the one that counts. Its refusal reaches the client in the
---   node's words.
+-- * __The node judges.__ The store checks nothing of a transaction itself,
+--   unless the request asks: a check of its own could only disagree with
+--   the node, and the node's answer is the one that counts. Its refusal
+--   reaches the client in the node's words.
+--
+-- * __Unless the request asks for protection__ (@protect=true@): then a
+--   transaction that the store does not have is held to the rules of
+--   "Haskoin.Store.Web.Exposure" before it goes to the node ('judge'), and
+--   one that would make or leave a coin on an address whose key is shown
+--   is not sent ('Exposed'). One that the store has in a block or in its
+--   pool is public already, and is not checked: refusing it protects
+--   nothing. The verdict is taken inside the t'Haskoin.Store.Web.Pinned.Once'
+--   of the request, with the send ('decide'): a request answered again
+--   repeats its first verdict, a refusal as much as a send, and never
+--   refuses what it sent. The reads of the rules come before, outside it,
+--   so that a moved tip makes the request answered again instead of
+--   leaving its t'Haskoin.Store.Web.Pinned.Once' begun.
 --
 -- * __No waiting for the echo.__ The request does not wait for the
 --   transaction to come back into the pool of the fleet: the node took it,
@@ -44,15 +57,20 @@
 module Haskoin.Store.Web.Publish
   ( Publishing (..),
     Answer (..),
+    Checked (..),
+    Decision (..),
     Direct (..),
     Held (..),
+    Verdict (..),
     publish,
   )
 where
 
 import Data.Text (Text)
+import Data.Text qualified as T
 import Haskoin (Tx, TxHash, txHash, txHashToHex)
 import Haskoin.Store.Log (LogLevel (..))
+import Haskoin.Store.Web.Exposure (Exposure)
 
 -- | Whether the store has a transaction, and where.
 data Held
@@ -78,17 +96,48 @@ data Direct
     Unavailable
   deriving (Eq, Show)
 
+-- | Whether the rules of "Haskoin.Store.Web.Exposure" ran on a transaction
+-- that was sent: the answer says so (@\"checked\": true@).
+data Checked
+  = -- | they did not: no protection was asked, or the store had the
+    -- transaction already
+    Unchecked
+  | -- | they ran, and the transaction kept to every one
+    Checked
+  deriving (Eq, Show)
+
 -- | The answer to a request to publish.
 data Answer
   = -- | the store has it in a block, and nothing was sent, or the node
     -- has it in a block
-    InBlock
+    InBlock !Checked
   | -- | the node took it
-    ToNode
+    ToNode !Checked
   | -- | the node refused it, and said why
     Refused !Text
   | -- | not sent: the node did not answer
     NodeDown
+  | -- | not sent: it breaks a rule of "Haskoin.Store.Web.Exposure"
+    Exposed !Exposure
+  deriving (Eq, Show)
+
+-- | What the rules said of a transaction ('judge').
+data Verdict
+  = -- | they were not asked for, or were taken already in the request
+    Unjudged
+  | -- | they ran, and the transaction keeps to every one
+    Passed
+  | -- | they ran, and it breaks this one
+    Exposes !Exposure
+  deriving (Eq, Show)
+
+-- | What a request decided, once ('decide'): to send the transaction, and
+-- what the node said, or to keep it back.
+data Decision
+  = -- | given to the node, after the rules or without them
+    Given !Checked !Direct
+  | -- | not sent: it breaks a rule
+    Withheld !Exposure
   deriving (Eq, Show)
 
 -- | What publishing needs: functions, so that the rules can be tested
@@ -99,28 +148,53 @@ data Publishing = Publishing
     -- | whether the store has the transaction, and where, from the
     -- queries of the request
     holds :: !(TxHash -> IO Held),
+    -- | the rules of "Haskoin.Store.Web.Exposure", with their reads, for a
+    -- transaction that the store does not have: 'Unjudged' without
+    -- protection, doing no reads
+    judge :: !(Tx -> IO Verdict),
+    -- | take the decision once in the request, however many times it is
+    -- answered: the t'Haskoin.Store.Web.Pinned.Once' of the request
+    decide :: !(IO Decision -> IO Decision),
+    -- | whether the request has decided already, so that an answer given
+    -- again reads nothing for the rules
+    decided :: !(IO Bool),
     note :: !(LogLevel -> Text -> IO ())
   }
 
 -- | Publish a transaction, and say what came of it. See the module header.
+--
+-- In this order: where the store has it ('holds'); for one that it does
+-- not have, the rules ('judge'), unless the request has decided already
+-- ('decided'); then, once in the request ('decide'), the verdict and the
+-- send.
 publish :: Publishing -> Tx -> IO Answer
 publish p tx =
   p.holds txid >>= \case
-    Confirmed -> return InBlock
-    _ ->
-      p.direct tx >>= \case
-        Sent -> do
-          p.note LevelDebug ("The node took " <> name)
-          return ToNode
-        InChain -> do
-          p.note LevelDebug ("The node has " <> name <> " in a block")
-          return InBlock
-        Declined why -> do
-          p.note LevelInfo ("The node refused " <> name <> ": " <> why)
-          return (Refused why)
-        Unavailable -> do
-          p.note LevelWarn ("The node did not answer for " <> name)
-          return NodeDown
+    Confirmed -> return (InBlock Unchecked)
+    Pending -> p.decide (Given Unchecked <$> p.direct tx) >>= answer
+    Absent -> do
+      v <- p.decided >>= \ended -> if ended then return Unjudged else p.judge tx
+      answer =<< p.decide (decision v)
   where
     txid = txHash tx
     name = txHashToHex txid
+    decision = \case
+      Unjudged -> Given Unchecked <$> p.direct tx
+      Passed -> Given Checked <$> p.direct tx
+      Exposes e -> return (Withheld e)
+    answer = \case
+      Given c Sent -> do
+        p.note LevelDebug ("The node took " <> name)
+        return (ToNode c)
+      Given c InChain -> do
+        p.note LevelDebug ("The node has " <> name <> " in a block")
+        return (InBlock c)
+      Given _ (Declined why) -> do
+        p.note LevelInfo ("The node refused " <> name <> ": " <> why)
+        return (Refused why)
+      Given _ Unavailable -> do
+        p.note LevelWarn ("The node did not answer for " <> name)
+        return NodeDown
+      Withheld e -> do
+        p.note LevelInfo ("Not sent, by the rules of protection: " <> name <> ": " <> T.pack (show e))
+        return (Exposed e)

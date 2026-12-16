@@ -20,6 +20,7 @@ handlers =
     "Binfo",
     "Blocks",
     "Events",
+    "Exposure",
     "Mempool",
     "Paging",
     "Pieces",

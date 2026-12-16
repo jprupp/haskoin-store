@@ -24,10 +24,12 @@ module Haskoin.Store.Web.Transactions
 where
 
 import Control.Exception (throwIO)
+import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.List (nub)
 import Data.Maybe (catMaybes)
 import Data.Text qualified as T
+import Haskoin.Address (Address)
 import Haskoin.Block qualified as H
 import Haskoin.Store.Api.Transactions qualified as Api
 import Haskoin.Store.BlockHead (BlockHead)
@@ -43,6 +45,7 @@ import Haskoin.Store.Common hiding
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Log (logAt, withSource)
+import Haskoin.Store.Web.Exposure (exposureText, parentIds, toRead, verdict)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
@@ -166,33 +169,72 @@ cbAfterHeight q height txid =
         MemRef _ -> True
 
 -- | Publish a transaction: 'Haskoin.Store.Api.Transactions.Published' without a message if the store
--- has it in a block, with what the store says if a node took it.
+-- has it in a block, with what the store says if a node took it, and
+-- @checked@ when the rules of "Haskoin.Store.Web.Exposure" ran
+-- (@protect=true@, for a transaction that the store did not have).
 publishTx :: WebState -> Pinned -> PostTx -> IO Api.Published
-publishTx st p (PostTx tx) =
-  withMetrics st (.txPost) $
-    Publish.publish (publishing st p) tx >>= \case
-      Publish.InBlock -> return (Api.Published txid Nothing)
-      Publish.ToNode -> return (Api.Published txid (Just "A full node took the transaction."))
+publishTx st p (PostTxWith tx protection) =
+  withMetrics st (.txPost) $ do
+    mapM_ (checkExempt . length) protection
+    Publish.publish (publishing st p protection) tx >>= \case
+      Publish.InBlock c -> return (Api.Published txid Nothing (c == Publish.Checked))
+      Publish.ToNode c ->
+        return (Api.Published txid (Just "A full node took the transaction.") (c == Publish.Checked))
       Publish.Refused why ->
         throwIO (UserError ("A node refused the transaction: " <> T.unpack why))
       Publish.NodeDown -> throwIO ServerError
+      Publish.Exposed e -> throwIO (KeyExposure (T.unpack (exposureText st.net e)))
   where
     txid = txHash tx
+    checkExempt n
+      | n <= maxExempt = return ()
+      | otherwise = throwIO . UserError $ "exempt exceeded: " <> show n <> " > " <> show maxExempt
+
+-- | The most addresses in @exempt@: a list of 500 of the longest addresses
+-- is some 31 KB of the query string, which fits in the head of a request
+-- that the web server takes (50 KiB) with room for the rest.
+maxExempt :: Int
+maxExempt = 500
 
 -- | What "Haskoin.Store.Web.Publish" needs, for a request.
 --
--- The node is asked through the t'Once' of the request: a request answered
--- again gives the node nothing more, and has what it said the first time.
--- How to ask it ('toNode') is all that the handler has of the node.
-publishing :: WebState -> Pinned -> Publish.Publishing
-publishing st p =
+-- The node is asked through the t'Once' of the request, with the verdict
+-- of the rules: a request answered again gives the node nothing more, and
+-- has what was decided the first time. How to ask it ('toNode') is all
+-- that the handler has of the node.
+--
+-- With protection, the rules read the parents of the inputs and the
+-- balances of the addresses, both in the view of the request, and both
+-- capped by the limit on full lists; they read nothing once the request
+-- has decided, when its t'Once' has ended ('onceEnded').
+publishing :: WebState -> Pinned -> Maybe [Address] -> Publish.Publishing
+publishing st p protection =
   Publish.Publishing
-    { direct = once p.effect . st.toNode,
+    { direct = st.toNode,
       holds = fmap heldOf . p.query.getTxData,
+      judge = maybe (const (return Publish.Unjudged)) judged protection,
+      decide = once p.effect,
+      decided = onceEnded p.effect,
       note = \level -> logAt level (withSource "Publish" logger)
     }
   where
     logger = st.logger
+    net = st.net
+    judged exempt tx = do
+      checkNamed st "inputs" (length tx.inputs)
+      let ids = parentIds tx
+      found <- p.query.getManyTxData ids
+      let parents = HashMap.fromList [(h, td) | (h, Just td) <- zip ids found, not td.deleted]
+      case toRead net exempt tx parents of
+        Left e -> return (Publish.Exposes e)
+        Right addrs -> do
+          checkNamed st "addresses" (length addrs)
+          balances <- p.query.getBalances addrs
+          let byAddress = HashMap.fromList [(b.address, b) | b <- balances]
+          case verdict net exempt tx parents byAddress of
+            Left why -> throwIO (userError ("The rules of protection: " <> why))
+            Right Nothing -> return Publish.Passed
+            Right (Just e) -> return (Publish.Exposes e)
     heldOf = \case
       Just td
         | td.deleted -> Publish.Absent

@@ -49,6 +49,7 @@ import Haskoin
     decodeHex,
     headerHash,
     ripemd160,
+    textToAddr,
     txHash,
     txHashToHex,
   )
@@ -86,6 +87,7 @@ import Haskoin.Store.Web
     logIt,
     newDated,
     onChange,
+    protectAsked,
     rerunOn,
     shortBalNetwork,
     untilBodyEnds,
@@ -134,6 +136,7 @@ import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (choose, forAll, listOf1)
 import Warpy.Endpoint qualified as Warpy
+import Warpy.Error (describeParamError)
 import Warpy.Request qualified as Warpy
 import Warpy.Tree (toYaml)
 
@@ -854,6 +857,32 @@ spec = do
       let ok _ respond = respond (responseLBS status200 [] "ok")
       withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
         get "/" `shouldReturn` (200, "ok")
+  describe "the protection of a transaction posted" $ do
+    let posted query =
+          either (Left . describeParamError) (\(PostTxWith _ p) -> Right p)
+            . Warpy.parseRequest (postTx btc).request
+            $ Warpy.Incoming [] query [] (Just (BL.fromStrict plainTxHex))
+        payee = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"
+        payeeAddr = fromJust (textToAddr btc payee)
+    it "reads protect and exempt" $ do
+      posted [] `shouldBe` Right Nothing
+      posted [("protect", "false")] `shouldBe` Right Nothing
+      posted [("protect", "true")] `shouldBe` Right (Just [])
+      posted [("protect", "true"), ("exempt", payee)] `shouldBe` Right (Just [payeeAddr])
+    it "refuses exempt without protect=true, in its own words" $ do
+      posted [("exempt", payee)] `shouldBe` Left "exempt needs protect=true"
+      posted [("protect", "false"), ("exempt", payee)] `shouldBe` Left "exempt needs protect=true"
+    it "refuses a protect that is not a boolean, whatever exempt is" $
+      posted [("protect", "yes"), ("exempt", payee)]
+        `shouldBe` Left "Invalid value for parameter protect: yes"
+    -- a post with protect=true reads for each input and address: it is
+    -- long, and waits for a slot of admission; one without is short
+    it "counts a post as long only with protect=true" $ do
+      let asked q = protectAsked defaultRequest {queryString = q}
+      asked [("protect", Just "true")] `shouldBe` True
+      asked [("protect", Just "true"), ("exempt", Just "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2")] `shouldBe` True
+      asked [("protect", Just "false")] `shouldBe` False
+      asked [] `shouldBe` False
   describe "the body of a transaction posted" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,
@@ -861,7 +890,7 @@ spec = do
     let txid = "deca6f028918fa8d8c0efc66f2015cd5a2b5d42c8352a7e07468983f988900c9"
         idOf = fmap (txHashToHex . txHash)
         decodeTxBody net body =
-          (\(PostTx t) -> t)
+          (\(PostTxWith t _) -> t)
             <$> Warpy.parseRequest (postTx net).request (Warpy.Incoming [] [] [] (Just (BL.fromStrict body)))
     it "reads a transaction given as hex" $
       idOf (decodeTxBody btc plainTxHex) `shouldBe` Right txid

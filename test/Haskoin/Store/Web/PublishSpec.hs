@@ -5,12 +5,14 @@ module Haskoin.Store.Web.PublishSpec (spec) where
 
 import Control.Exception (throwIO)
 import Data.ByteString qualified as B
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Data.Word (Word32, Word64)
 import Haskoin
+import Haskoin.Store.Web.Exposure (Exposure (..))
 import Haskoin.Store.Web.Publish
-import Haskoin.Store.Web.State (newOnce, once)
+import Haskoin.Store.Web.State (newOnce, once, onceEnded)
 import Haskoin.Store.Web.ToNode (nodeSaid)
 import Test.Hspec
 
@@ -29,8 +31,9 @@ spending ins v =
       locktime = 0
     }
 
--- | A desk to publish at: the store has no transaction, and the node
--- answers as it is told. It keeps what the node was given.
+-- | A desk to publish at: the store has no transaction, the node answers
+-- as it is told, and no protection was asked. It keeps what the node was
+-- given.
 desk :: Direct -> (Publishing -> IO [TxHash] -> IO a) -> IO a
 desk says go = do
   given <- newIORef []
@@ -38,12 +41,34 @@ desk says go = do
         Publishing
           { direct = \tx -> modifyIORef' given (txHash tx :) >> return says,
             holds = \_ -> return Absent,
+            judge = \_ -> return Unjudged,
+            decide = id,
+            decided = return False,
             note = \_ _ -> return ()
           }
   go p (reverse <$> readIORef given)
 
+-- | Rules that say these verdicts in turn, one at each call, and count
+-- their calls: the reads that they would make.
+ruling :: [Verdict] -> IO (Tx -> IO Verdict, IO Int)
+ruling verdicts = do
+  left <- newIORef verdicts
+  calls <- newIORef (0 :: Int)
+  let judge _ = do
+        modifyIORef' calls (+ 1)
+        readIORef left >>= \case
+          v : rest -> writeIORef left rest >> return v
+          [] -> fail "The rules were called more often than the test says"
+  return (judge, readIORef calls)
+
+-- | A rule broken, for the tests.
+broken :: Exposure
+broken = PaysSpent (pubKeyAddr (derivePublicKey (wrapSecKey True secret)))
+  where
+    secret = fromMaybe (error "no key") (decodeSecKey (B.replicate 32 7))
+
 spec :: Spec
-spec =
+spec = do
   -- The node judges every transaction ("Haskoin.Store.Web.Publish"): here
   -- is what the store does with its answer. The integration tests post
   -- transactions to stores that follow real nodes.
@@ -51,17 +76,17 @@ spec =
     let tx = spending [output 1] 900
     it "gives every transaction to the node, and answers what it said" $ do
       desk Sent $ \p given -> do
-        publish p tx `shouldReturn` ToNode
+        publish p tx `shouldReturn` ToNode Unchecked
         given `shouldReturn` [txHash tx]
       desk (Declined "min relay fee not met") $ \p _ ->
         publish p tx `shouldReturn` Refused "min relay fee not met"
     it "gives the node again what the store has unconfirmed" $
       desk Sent $ \p given -> do
-        publish p {holds = \_ -> return Pending} tx `shouldReturn` ToNode
+        publish p {holds = \_ -> return Pending} tx `shouldReturn` ToNode Unchecked
         given `shouldReturn` [txHash tx]
     it "sends nothing for what the store has in a block" $
       desk Sent $ \p given -> do
-        publish p {holds = \_ -> return Confirmed} tx `shouldReturn` InBlock
+        publish p {holds = \_ -> return Confirmed} tx `shouldReturn` InBlock Unchecked
         given `shouldReturn` []
     it "says that the node is down when it does not answer" $
       desk Unavailable $ \p _ ->
@@ -70,7 +95,7 @@ spec =
     -- is one that the fleet tip has not reached yet
     it "answers what the node has in a block as confirmed, not as refused" $
       desk InChain $ \p _ ->
-        publish p tx `shouldReturn` InBlock
+        publish p tx `shouldReturn` InBlock Unchecked
     it "reads the error of the node by its code, not by its words" $ do
       map
         (uncurry nodeSaid)
@@ -106,9 +131,9 @@ spec =
     it "gives the node a transaction once in a request, however many times it is answered" $
       desk Sent $ \p given -> do
         o <- newOnce
-        let answered = publish p {direct = once o . p.direct} tx
-        answered `shouldReturn` ToNode
-        answered `shouldReturn` ToNode
+        let answered = publish p {decide = once o, decided = onceEnded o} tx
+        answered `shouldReturn` ToNode Unchecked
+        answered `shouldReturn` ToNode Unchecked
         given `shouldReturn` [txHash tx]
     it "does not begin again a write that began and did not end" $ do
       o <- newOnce
@@ -117,3 +142,62 @@ spec =
       (once o failing :: IO ()) `shouldThrow` anyIOException
       (once o failing :: IO ()) `shouldThrow` anyIOException
       readIORef tries `shouldReturn` 1
+  -- With protect=true ("Haskoin.Store.Web.Exposure"): the rules run for
+  -- a transaction that the store does not have, before the node gets it,
+  -- and their verdict is part of what the request decides once.
+  describe "publishing with protection" $ do
+    let tx = spending [output 1] 900
+    -- without protect=true the rules are 'Unjudged' at once, with no
+    -- read ("Haskoin.Store.Web.Transactions"), as in the examples above
+    it "sends unchecked what the rules did not judge" $
+      desk Sent $ \p given -> do
+        (judge, _) <- ruling [Unjudged]
+        publish p {judge = judge} tx `shouldReturn` ToNode Unchecked
+        given `shouldReturn` [txHash tx]
+    it "says that the rules ran when the transaction keeps to them" $
+      desk Sent $ \p given -> do
+        (judge, calls) <- ruling [Passed]
+        publish p {judge = judge} tx `shouldReturn` ToNode Checked
+        calls `shouldReturn` 1
+        given `shouldReturn` [txHash tx]
+    it "says that the rules ran when the node has the transaction in a block" $
+      desk InChain $ \p _ -> do
+        (judge, _) <- ruling [Passed]
+        publish p {judge = judge} tx `shouldReturn` InBlock Checked
+    it "never gives the node a transaction that breaks a rule" $
+      desk Sent $ \p given -> do
+        (judge, _) <- ruling [Exposes broken]
+        publish p {judge = judge} tx `shouldReturn` Exposed broken
+        given `shouldReturn` []
+    it "keeps the first verdict of a request answered twice, and sends once" $
+      desk Sent $ \p given -> do
+        o <- newOnce
+        (judge, calls) <- ruling [Passed, Exposes broken]
+        let answered = publish p {judge = judge, decide = once o, decided = onceEnded o} tx
+        answered `shouldReturn` ToNode Checked
+        answered `shouldReturn` ToNode Checked
+        calls `shouldReturn` 1
+        given `shouldReturn` [txHash tx]
+    it "gives the same refusal to a request answered twice, and the node gets nothing" $
+      desk Sent $ \p given -> do
+        o <- newOnce
+        (judge, calls) <- ruling [Exposes broken, Passed]
+        let answered = publish p {judge = judge, decide = once o, decided = onceEnded o} tx
+        answered `shouldReturn` Exposed broken
+        answered `shouldReturn` Exposed broken
+        calls `shouldReturn` 1
+        given `shouldReturn` []
+    it "sends a transaction that the store has in its pool with no check" $
+      desk Sent $ \p given -> do
+        (judge, calls) <- ruling []
+        publish p {holds = \_ -> return Pending, judge = judge} tx `shouldReturn` ToNode Unchecked
+        calls `shouldReturn` 0
+        given `shouldReturn` [txHash tx]
+    it "reads nothing for the rules once the request has decided" $
+      desk Sent $ \p given -> do
+        o <- newOnce
+        (judge, calls) <- ruling [Passed]
+        _ <- once o (return (Given Checked Sent))
+        publish p {judge = judge, decide = once o, decided = onceEnded o} tx `shouldReturn` ToNode Checked
+        calls `shouldReturn` 0
+        given `shouldReturn` []

@@ -17,7 +17,8 @@ transaction that the store has in a block is answered 200, and nothing is
 sent.
 
 The node judges, and relays what it takes to its own peers. The store
-checks nothing itself. The pool, which mirrors the node's mempool
+checks nothing itself, unless the client asks for protection against key
+exposure (`protect=true`, [below](#refusing-key-exposure-when-asked)). The pool, which mirrors the node's mempool
 ([mempool-mirror.md](mempool-mirror.md)), has the transaction a moment
 after the node took it, when the node says so over ZeroMQ. The cost: a 202
 says that the node took the transaction, and not that the network did.
@@ -64,6 +65,10 @@ own rules could only disagree with its node:
    node would refuse it as one it already has, and the client wants to
    hear that it is confirmed. Any other goes on. That includes one that
    the pool has, since the node may have forgotten it.
+   With `protect=true`, one that the store has in neither is held to
+   the rules of [key exposure](#refusing-key-exposure-when-asked) first;
+   one that breaks a rule is answered 400 `key-exposure`, and the node
+   does not get it.
 3. **Give it to the node** (`sendNode`): `sendrawtransaction` over the
    RPC, with the node's limit on a fee left at its default, as it guards
    a client from a mistake. The node runs every script and holds the
@@ -89,6 +94,9 @@ own rules could only disagree with its node:
    moved is answered again from the start (a read is), and its second
    answer has what the node said the first time (`Once` of
    `Haskoin.Store.Web.Pinned`, the routes that write of `webRoutes`).
+   The verdict of the rules is part of what is decided once: a second
+   answer repeats the first verdict, a refusal as much as a send, and
+   reads nothing.
 4. **Answer** with what the node said:
 
    | Answer | When |
@@ -96,6 +104,7 @@ own rules could only disagree with its node:
    | 200 and the id | `InBlock`: the store has it in a block, and nothing was sent, or the node has it in a block |
    | 202, the id and "A full node took the transaction." | `ToNode`: the node took it, or had it |
    | 400 `user-error`, "A node refused the transaction: " and the reason | `Refused`: the node refused it |
+   | 400 `key-exposure`, "Not sent: " and the rule | `Exposed`: with `protect=true`, it breaks a rule, and the node did not get it |
    | 413 `request-too-large` | The body is longer than a transaction can be |
    | 500 `server-error` | `NodeDown`: the node did not answer, or answered what cannot be read; the log has a warning |
 
@@ -107,14 +116,116 @@ own rules could only disagree with its node:
 Posting the same transaction again is always safe. Each time the node is
 asked again, and says that it has it. One request asks it once.
 
+## Refusing key exposure, when asked
+
+**The threat.** The longer a public key is shown, the more likely someone
+works out its private key. So a coin should not sit on a key that is
+already public. One exposure cannot be avoided: the key of a coin being
+spent is public from the broadcast to the block. Everything longer is what
+the rules refuse.
+
+**The switch.** A wallet adds `protect=true` to `POST /transactions`. The
+store then refuses, before the node sees it, a transaction that would make
+or leave a coin on an address whose key is already shown, or that the
+transaction itself shows. The wallet names in `exempt` (a list of
+addresses, comma-separated) the addresses that are not its own: its
+payees. No rule looks at an exempt address. Without `protect`, the
+endpoint does what it did, with not one read more. `exempt` without
+`protect=true` is refused ("exempt needs protect=true"): an ignored list
+would look like protection.
+
+**Words.** *Shown*: anyone can read the key, in a block, in the mempool or
+in an output. *Spend from an address*: an input spends a coin locked to it,
+and carries the key. *Pay an address*: an output is locked to it (on
+Bitcoin Cash, with or without tokens). *Parent*: the transaction that made
+a coin that an input spends. *The view*: the chain and the pool of one
+moment, which a request reads (`Pinned.query`).
+
+**The rules** (`Haskoin.Store.Web.Exposure`), checked in this order; the
+first broken refuses, and names the first address that breaks it (inputs
+in input order, then outputs in output order):
+
+| Rule | Refused when | Message, after "Not sent: " |
+| --- | --- | --- |
+| 5 | an input's parent is not in the view: the store cannot tell whose coin it spends | `the store does not have the output TXID:N that the transaction spends` |
+| 1, spend all or nothing | the transaction spends from A, and pays A, or leaves a coin on A | `the transaction spends from A and leaves coins on it` |
+| 2 | it pays A, and A has spent before, in a block or in the pool | `the transaction pays A, which has spent before` |
+| 3 | it pays A more than once | `the transaction pays A more than once` |
+| 4 | it has a P2PK or a Taproot output: its key is shown at once | `the transaction pays A with an output that shows its key` |
+
+"A has spent" is read from its balance: it received more than it holds.
+"Every coin of A" is its count of coins against the distinct unspent
+outpoints that the inputs take from A. Two inputs of one outpoint count
+once; a coin that the pool has spent already (a replacement, or a sweep
+the pool has) is not counted. Each refusal is 400 with the code
+`key-exposure`, so that a client tells it from the node's refusal.
+
+**By kind of address:**
+
+| Kind | The key is shown | Rules |
+| --- | --- | --- |
+| P2PKH (and its token-aware address and outputs with tokens on Bitcoin Cash), P2WPKH | at the first spend | 1 to 3 |
+| P2SH (with P2SH-P2WPKH), P2SH32 (Bitcoin Cash), P2WSH | the script and its keys, at the first spend | 1 to 3 |
+| P2PK: pays a key itself, with or without tokens | in the output, at once | 4 as an output; 1 as an input |
+| P2TR (Taproot) | in the output, at once | 4 as an output; 1 as an input |
+| pay-to-anchor, and outputs with no address (bare multisig, data) | | not looked at |
+
+P2PK has no address, so it borrows one: the P2PKH address of its key.
+It is exempt when that address is, and an input that spends a P2PK coin
+holds that address to rule 1. A token-aware address of Bitcoin Cash
+counts as its plain address.
+
+**Tokens (Bitcoin Cash).** A sweep must spend the coins of the address
+that hold tokens too, or rule 1 refuses it. A wallet that does not know
+tokens would burn them, as with any spend of such coins.
+
+**`checked`.** A 200 or 202 answer has `"checked": true` when the rules
+ran, and no such field otherwise: without `protect`, and for a
+transaction that the store has already in a block or the pool, which is
+sent with no check. No field means no check: a 2.x store ignores
+`protect` and answers 202 as before.
+
+**Limits.** With `protect=true` the request reads the parents of the
+inputs and the balances of the addresses, in one batch each, so it is a
+long request: it takes a slot of admission and can be answered 429 under
+load. At most as many inputs, and as many addresses to look up, as the
+limit on full lists (`inputs exceeded: 5001 > 5000`, `addresses exceeded:
+5001 > 5000`), and at most 500 exempt addresses (`exempt exceeded: 501 >
+500`). The list travels in the query string, and Warp takes a head of
+50 KiB. A longer head is refused by Warp before the store reads it, with
+400 in plain text and the connection closed, often before the client has
+read the answer.
+
+**As fresh as the store.** The pool trails the node by a moment, and the
+chain of the fleet can trail it by a block. Two transactions posted one
+right after the other may not see each other, and a payee that spent in a
+block the fleet has not reached passes rule 2.
+
+**What it does not protect:**
+
+- the coins being spent, from the broadcast to the block;
+- coins that others send to an address after it has spent, and coins
+  already on a P2PK or Taproot output;
+- keys shown where the store does not look: by a P2PK output in the
+  past, by another address of the same key (P2PKH, P2WPKH and nested
+  addresses are not linked), by a spend on the other chain, by a signed
+  message, by an xpub given to a server, or by a spend dropped from the
+  mempool;
+- outputs with no address other than P2PK, such as bare multisig;
+- exempt addresses: a wallet that exempts everything has no protection;
+- the signed transaction itself: a refused transaction is still valid,
+  and the store's operator, or anyone on plain HTTP, has it;
+- transactions published any other way.
+
 ## What it cannot do
 
 - **It does not know whether the network took a transaction.** The node
   took it into its mempool and relays it. Another node may refuse it by
   its own rules.
-- **The store has no word of its own.** A transaction that the node
-  refuses is refused in the node's words, and one that it takes is taken
-  whatever the store would have said. A store whose node does not answer
+- **The store has no word of its own, unless the client asked.** A
+  transaction that the node refuses is refused in the node's words, and
+  one that it takes is taken whatever the store would have said. The one
+  exception is `protect=true`, above. A store whose node does not answer
   publishes nothing.
 - **A child posted before its parent is in the pool** is the node's to
   judge. If the node has the parent, it takes the child, and the pool
@@ -136,5 +247,7 @@ asked again, and says that it has it. One request asks it once.
 
 ## How it is tested
 
-`Haskoin.Store.Web.PublishSpec` holds the rules of `publish` against a node that does as it is told, and the
-integration tests publish to Bitcoin Core and Bitcoin Cash Node. The list of tests is in [coverage.md](coverage.md).
+`Haskoin.Store.Web.PublishSpec` holds the rules of `publish` against a node that does as it is told,
+`Haskoin.Store.Web.ExposureSpec` the rules of key exposure on transactions made in the test, and the
+integration tests publish to Bitcoin Core and Bitcoin Cash Node, with and without `protect=true`.
+The list of tests is in [coverage.md](coverage.md).

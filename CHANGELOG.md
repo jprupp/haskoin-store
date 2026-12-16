@@ -132,6 +132,12 @@ Three words used below:
 - **`POST /transactions` gives the transaction to the node**: 202 when the
   node took it, 400 with the node's reason when it refused it, 500 when it
   did not answer, 200 for one already in a block.
+- **`POST /transactions?protect=true` refuses key exposure**: the store
+  refuses, before the node sees it, a transaction that would make or leave
+  a coin on an address whose key is already shown, or shown by the
+  transaction itself, with 400 `key-exposure` and the rule broken;
+  `exempt` names the payees that no rule looks at. An answer that was
+  checked has `"checked": true` ([docs/publishing.md](docs/publishing.md#refusing-key-exposure-when-asked)).
 - **`n_tx` and `n_tx_filtered` in `wallet` of `/blockchain/multiaddr` count
   the transactions of the answer**, not of the wallet: page until a page
   comes back short. `n_tx` of an xpub's entry is the sum of its addresses'
