@@ -55,7 +55,12 @@
 #
 # The check is a dry-run build in a new, empty store (a temporary folder),
 # with exactly the published cache and cache.nixos.org as substituters,
-# both their keys, and builds refused (max-jobs 0, no builders). Nix keeps
+# both their keys, and builds refused (max-jobs 0, no builders). The files
+# that Nix builds to read the flake (cabal2nix) say allowSubstitutes = false:
+# a machine with Nix's default settings builds them itself, which runs
+# cabal2nix and compiles nothing. So the check is two dry runs: the outputs,
+# with those files taken from the caches (always-allow-substitutes), then in
+# a second empty store those files alone, which must need no other build. Nix keeps
 # "not found" answers in the user's ~/.cache/nix for an hour whatever the
 # store, so every query of a cache here sets narinfo-cache-negative-ttl 0:
 # a check right after an upload sees the upload.
@@ -148,18 +153,29 @@ if $check; then
   echo "Checking ${commit:0:12} (${attrs[*]}$($nodes || echo ', the development shell')) against $substituters"
   # the flake's nixConfig and the machine's nix.conf change nothing: every
   # setting that matters is given here
+  dry_run() { # STORE ALWAYS-ALLOW-SUBSTITUTES LOG INSTALLABLE...
+    local store=$1 always=$2 log=$3
+    shift 3
+    nix build --dry-run --no-link --no-write-lock-file --no-eval-cache \
+      --store "$store" \
+      --option accept-flake-config false \
+      --option substituters "$substituters" \
+      --option trusted-public-keys "$cache_key $public_key" \
+      --option max-jobs 0 \
+      --option builders '' \
+      --option always-allow-substitutes "$always" \
+      --option trace-import-from-derivation true \
+      "${fresh[@]}" \
+      "$@" > "$log" 2>&1
+  }
+  # the paths under "will be built" in a dry run's log
+  to_build() {
+    sed -n '/will be built/,/will be fetched/p' "$1" | grep -o '^  /nix/store/[^ ]*' | sed 's/^  //' || true
+  }
   status=0
-  nix build --dry-run --no-link --no-write-lock-file --no-eval-cache \
-    --store "$work/store" \
-    --option accept-flake-config false \
-    --option substituters "$substituters" \
-    --option trusted-public-keys "$cache_key $public_key" \
-    --option max-jobs 0 \
-    --option builders '' \
-    "${fresh[@]}" \
-    "${installables[@]}" > "$work/check.log" 2>&1 || status=$?
+  dry_run "$work/store" true "$work/check.log" "${installables[@]}" || status=$?
   if [ $status -ne 0 ]; then
-    grep -v "untrusted flake configuration\|accept-flake-config\|^copying path" "$work/check.log" >&2 || true
+    grep -v "untrusted flake configuration\|accept-flake-config\|^copying path\|during evaluation" "$work/check.log" >&2 || true
     if grep -q "local builds are disabled\|unable to start any build" "$work/check.log"; then
       echo "FAIL: to read the flake, Nix must build what no cache serves (an import from derivation):" >&2
       grep -o "Cannot build '[^']*'" "$work/check.log" | cut -d "'" -f 2 | sed 's/^/  /' >&2
@@ -168,12 +184,44 @@ if $check; then
     fi
     exit 1
   fi
-  if grep -q "will be built" "$work/check.log"; then
+  mapfile -t built < <(to_build "$work/check.log")
+  if [ ${#built[@]} -gt 0 ]; then
     echo "FAIL: a machine with an empty store would compile:" >&2
-    sed -n '/will be built/,/will be fetched/p' "$work/check.log" | grep '^  /nix/store/' >&2
+    printf '  %s\n' "${built[@]}" >&2
     exit 1
   fi
-  echo "OK: $(grep -m 1 'will be fetched' "$work/check.log" || echo 'nothing to fetch'), nothing to build"
+  fetched=$(grep -m 1 'will be fetched' "$work/check.log" || echo 'nothing to fetch')
+  # The imports from derivations, as a machine with default settings makes
+  # them: built here, from what the caches serve.
+  mapfile -t ifds < <(grep -o "built '/nix/store/[^']*\.drv^out' during evaluation" "$work/check.log" \
+    | cut -d "'" -f 2 | sort -u)
+  if [ ${#ifds[@]} -gt 0 ]; then
+    nix copy --quiet --no-check-sigs --from "$work/store" --to "$work/store2" "${ifds[@]%^out}"
+    status=0
+    dry_run "$work/store2" false "$work/ifd.log" "${ifds[@]}" || status=$?
+    if [ $status -ne 0 ]; then
+      grep -v "^copying path" "$work/ifd.log" >&2 || true
+      echo "FAIL: the dry run of the imports from derivations did not end well (exit $status)" >&2
+      exit 1
+    fi
+    declare -A ifd
+    for drv in "${ifds[@]%^out}"; do
+      ifd[$drv]=1
+    done
+    mapfile -t built < <(to_build "$work/ifd.log")
+    other=()
+    for drv in "${built[@]}"; do
+      [ -n "${ifd[$drv]:-}" ] || other+=("$drv")
+    done
+    if [ ${#other[@]} -gt 0 ]; then
+      echo "FAIL: to read the flake, a machine with an empty store would compile:" >&2
+      printf '  %s\n' "${other[@]}" >&2
+      exit 1
+    fi
+  fi
+  echo "OK: $fetched, nothing to build"
+  [ ${#ifds[@]} -eq 0 ] \
+    || echo "    (with default settings, Nix runs ${#ifds[@]} imports from derivations itself: cabal2nix, no compiling)"
   exit 0
 fi
 
