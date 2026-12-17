@@ -198,7 +198,7 @@ class PodVm:
             self.at(net, 101)
 
     def image_of(self, net):
-        return self.sh(self.podman(f"inspect -f '{{{{.Image}}}}' haskoin-{net}-store"), echo=False).strip()
+        return self.sh(self.podman(f"container inspect -f '{{{{.Image}}}}' haskoin-{net}-store"), echo=False).strip()
 
     def updates(self):
         before = self.image_of("btcreg")

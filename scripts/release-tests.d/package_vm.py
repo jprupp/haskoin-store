@@ -244,7 +244,7 @@ class PackageVm(PodVm):
         if got != self.ids[n]:
             raise RuntimeError(f"{tag} has ID {got}, the checkout's image {self.ids[n]}")
         for net in NETS:
-            used = self.sh(self.podman(f"inspect -f '{{{{.ImageName}}}}' {self.pkg('store', net)}"),
+            used = self.sh(self.podman(f"container inspect -f '{{{{.ImageName}}}}' {self.pkg('store', net)}"),
                            echo=False).strip()
             if tag not in used:
                 raise RuntimeError(f"{net}'s store runs {used}, not {tag}")
@@ -317,7 +317,7 @@ class PackageVm(PodVm):
                          echo=False).strip()
         conf = (f"regtest=1\\nserver=1\\ndisablewallet=0\\nlisten=0\\nlistenonion=0\\n[regtest]\\n"
                 f"rpcbind={gateway}\\nrpcbind=127.0.0.1\\nrpcallowip=127.0.0.1\\nrpcallowip=10.0.0.0/8\\n"
-                f"rpcauth={RPC_USER}:{salt}\\${digest}\\nzmqpubhashblock=tcp://{gateway}:28332\\n"
+                f"rpcauth={RPC_USER}:{salt}${digest}\\nzmqpubhashblock=tcp://{gateway}:28332\\n"
                 f"zmqpubsequence=tcp://{gateway}:28332\\n")
         self.sh(f"printf '{conf}' | sudo tee {folder}/node/bitcoin.conf > /dev/null && sudo chown 1001:1001 "
                 f"{folder}/node/bitcoin.conf")

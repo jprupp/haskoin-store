@@ -31,6 +31,8 @@ from vm import Distro, Machine, die_with_parent, free_port
 
 RPC_USER = "rpctest"
 NETS = ("btcreg", "bchreg")
+# an SELinux denial of ours: a container's process or file, Podman and its helpers, or our programs and files
+OURS = re.compile(r"container_|spc_t|podman|conmon|netavark|aardvark|crun|quadlet|haskoin|bitcoin|valkey")
 
 
 class CoreosMachine(Machine):
@@ -204,8 +206,11 @@ class CoreosVm(PodVm):
     def selinux(self):
         self.sh("test \"$(getenforce)\" = Enforcing")
         out = self.sh("sudo journalctl -b --no-pager -g 'avc: +denied' || true", echo=False)
-        if "denied" in out:
-            raise RuntimeError("SELinux denials:\n" + "\n".join(out.splitlines()[:10]))
+        # Fedora CoreOS's own boot services (coreos-sshd-gen) cause denials of their own: only those that
+        # touch our pods count, and every one of those does
+        ours = [line for line in out.splitlines() if "denied" in line and OURS.search(line)]
+        if ours:
+            raise RuntimeError("SELinux denials:\n" + "\n".join(ours[:10]))
 
     def step_reboot(self):
         self.vm.reboot()
