@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# A stand-in for systemctl: records its call; a pod is "loaded" in the other mode when $STUB_OTHER_MODE is set.
+# A stand-in for systemctl: records its call; a unit is "loaded" when $STUB_LOADED names it, as system:UNIT or
+# user:UNIT.
 printf '%s\n' "${STUB_ROOTFUL:+root }systemctl $*" >> "$STUB_LOG"
 case " $* " in
-  *" show -p LoadState "*) if [ -n "${STUB_OTHER_MODE-}" ]; then echo loaded; else echo not-found; fi ;;
+  *" show -p LoadState "*)
+    m=system
+    [ "$1" != --user ] || { m=user; shift; }
+    shift 4
+    for u; do if [[ " ${STUB_LOADED-} " == *" $m:$u "* ]]; then echo loaded; else echo not-found; fi; done ;;
   *" show-environment "*) [ -z "${STUB_NO_USER_SYSTEMD-}" ] ;;
 esac

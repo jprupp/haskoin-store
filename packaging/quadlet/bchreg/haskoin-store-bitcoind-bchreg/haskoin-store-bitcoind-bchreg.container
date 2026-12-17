@@ -1,0 +1,31 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's distribution packages, docs/packages.md.
+
+[Unit]
+Description=haskoin-store on Bitcoin Cash regtest: Bitcoin Cash Node
+
+[Container]
+ContainerName=haskoin-store-bitcoind-bchreg
+Image=haskoin-store.image
+Pod=haskoin-store-bchreg.pod
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+Volume=haskoin-store-bitcoind-bchreg.volume:/home/haskoin/.bitcoin
+Volume=haskoin-store-bchreg-sockets.volume:/sockets
+Exec=bitcoind-bch -conf=/etc/haskoin/bchreg/bitcoin.conf -datadir=/home/haskoin/.bitcoin
+# ready when its RPC answers; the store starts after that
+HealthStartupCmd=["bitcoin-cli-bch", "-conf=/etc/haskoin/bchreg/bitcoin.conf", "-datadir=/home/haskoin/.bitcoin", "getrpcinfo"]
+HealthStartupInterval=2s
+HealthCmd=["bitcoin-cli-bch", "-conf=/etc/haskoin/bchreg/bitcoin.conf", "-datadir=/home/haskoin/.bitcoin", "getrpcinfo"]
+HealthInterval=5m
+Notify=healthy
+# the node writes its caches when it stops: as long as Bitcoin Core's own unit gives it
+StopTimeout=600
+
+[Service]
+Restart=always
+RestartSec=5s
+# loading the index of the blocks takes minutes on a large chain
+TimeoutStartSec=infinity
+TimeoutStopSec=630

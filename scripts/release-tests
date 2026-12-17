@@ -14,8 +14,9 @@ alone:
     scripts/release-tests pod-vm ubuntu        the pod for one user (rootless), in a VM of Ubuntu 26.04
     scripts/release-tests pod-vm fedora        the pod for the machine (rootful), SELinux enforcing
     scripts/release-tests pod-install-vm ubuntu  the one-liner (scripts/install-pod) in a VM, for one user, typed answers
-    scripts/release-tests pod-install-vm fedora  the same for the machine, SELinux enforcing, answers as flags
     scripts/release-tests pod-install-vm ubuntu-latest  the same as ubuntu, on the latest regular Ubuntu
+    scripts/release-tests package-vm TARGET    the distribution packages of one target of packaging/targets, in a VM
+    scripts/release-tests coreos-vm            Fedora CoreOS booted by Ignition: the Butane example and the script
     scripts/release-tests nix-install-vm ubuntu  the Nix recipe of docs/installing.md, on btcreg, from the cache
     scripts/release-tests nix-install-vm fedora  the same on the latest Fedora, SELinux enforcing
     scripts/release-tests stack-install-vm ubuntu  the Stack recipe of docs/installing.md, on btcreg (hours)
@@ -37,6 +38,10 @@ and --max-jobs, and its machine is its own, 4 processors and 4 GB):
     --cpus N       virtual processors of the machine (default 8)
     --memory G     its memory in GB (default 10: GHC needs several GB for
                    the store at -O2)
+
+package-vm builds the packages of this commit (packaging/build, the checkout's own image) and serves them from
+this computer, signed by a throwaway key (packaging/repo): nothing comes from groot or a registry. coreos-vm
+turns coreos/haskoin-btcreg.bu into Ignition with Butane (from Nix); its pods pull the image from ghcr.io.
 
 The pod tests build the image and the Quadlet tarballs of this checkout
 with the host's Nix and load them into the machine: nothing is pulled from
@@ -70,6 +75,8 @@ sys.path.insert(0, str(HERE / "release-tests.d"))
 from checks import Checks, log  # noqa: E402
 from nix_install_vm import NixInstallVm  # noqa: E402
 from nixos_vm import NixosVm  # noqa: E402
+from package_vm import PackageVm  # noqa: E402
+from coreos_vm import CoreosVm  # noqa: E402
 from pod_install_vm import PodInstallVm  # noqa: E402
 from pod_vm import PodVm  # noqa: E402
 from stack_install_vm import StackInstallVm  # noqa: E402
@@ -115,9 +122,19 @@ TESTS = [
          "the password file; the passwords in no output; a run again says unchanged and restarts nothing; the "
          "store moves to the machine's Valkey with a password and back; --remove leaves no unit and keeps the "
          "volumes"),
-    Test("pod-install-vm fedora", "run", "15 min",
-         "the same for the machine on the latest Fedora (system mode, Podman 6, SELinux enforcing, no denial), "
-         "the answers as flags with --no-prompt"),
+    Test("package-vm TARGET", "run", "40 min",
+         "the distribution packages (docs/packages.md) of a target of packaging/targets in a fresh machine of it: "
+         "built from this commit with the checkout's image, in a signed repository on this computer (throwaway "
+         "key); btcreg by the recipe, bchreg by scripts/install-pod; Debian and Ubuntu start both pods, Fedora "
+         "starts bchreg and btcreg only after the boot drop-in; healthy at 101 over IPv4 (no IPv6 on the "
+         "bridge); the image's ID; a reboot; upgrades by the package manager and by the script, one restart "
+         "each; outside Valkey and node; --remove keeps the volumes; purge deletes them (Debian, Ubuntu), dnf "
+         "remove keeps them (Fedora); SELinux no denial"),
+    Test("coreos-vm", "run", "30 min",
+         "Fedora CoreOS (stable) booted by Ignition from the Butane example of btcreg: the pod runs with no "
+         "command; scripts/install-pod as core in system mode (image-based, no package manager) for bchreg and "
+         "again for btcreg over Ignition's files, then --rpc-user; no layered package; ports over IPv4; "
+         "reboot; --remove keeps the volumes; SELinux no denial"),
     Test("nix-install-vm ubuntu", "run", "1-4 h",
          "the recipe \"Nix, on any Linux\" of docs/installing.md, its commands as written, as the ordinary user of "
          "a fresh machine of Ubuntu 26.04 (--ref, master by default; with 8 processors and 16 GB, for a ref that "
@@ -166,7 +183,10 @@ ALL = [
     "pod-vm ubuntu",
     "pod-vm fedora",
     "pod-install-vm ubuntu",
-    "pod-install-vm fedora",
+    "package-vm trixie",
+    "package-vm resolute",
+    "package-vm fedora45",
+    "coreos-vm",
     "pod-valkey-vm",
     "nixos-native",
 ]
@@ -211,6 +231,14 @@ def cmd_pod_vm(args):
 def cmd_pod_install_vm(args):
     url = args.url or f"https://raw.githubusercontent.com/jprupp/haskoin-store/{args.ref}/scripts/install-pod"
     return PodInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, url, args.mode).main()
+
+
+def cmd_package_vm(args):
+    return PackageVm(args.target, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.stop_after).main()
+
+
+def cmd_coreos_vm(args):
+    return CoreosVm(REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
 
 
 def cmd_nix_install_vm(args):
@@ -278,9 +306,9 @@ def make_parser():
     q.add_argument("distro", choices=["ubuntu", "fedora"])
     vm_options(q)
     q.set_defaults(fn=cmd_pod_vm, cpus=4, memory=6)
-    q = sub.add_parser("pod-install-vm", help="scripts/install-pod run for real in a VM: user mode on ubuntu, "
-                                              "system mode on fedora; the script and the image come from the net")
-    q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "fedora"])
+    q = sub.add_parser("pod-install-vm", help="scripts/install-pod run for real in a VM, in user mode on ubuntu; the "
+                                              "script and the image come from the net")
+    q.add_argument("distro", choices=["ubuntu", "ubuntu-latest"])
     q.add_argument("--ref", default="master", help="the branch or commit whose scripts/install-pod is fetched "
                                                     "(default master)")
     q.add_argument("--url", help="the address of the script, instead of the raw address of --ref")
@@ -288,6 +316,15 @@ def make_parser():
                    help="the install's mode, instead of the distribution's own (user on ubuntu, system on fedora)")
     vm_options(q)
     q.set_defaults(fn=cmd_pod_install_vm, cpus=4, memory=6)
+    q = sub.add_parser("package-vm", help="the distribution packages of one target, in a VM; a repository of "
+                                          "this computer, a throwaway key")
+    q.add_argument("target", choices=["trixie", "forky", "sid", "resolute", "stonking", "fedora45", "rawhide"])
+    q.add_argument("--stop-after", type=int, help="stop after this many steps (for trying the test)")
+    vm_options(q)
+    q.set_defaults(fn=cmd_package_vm, cpus=4, memory=6)
+    q = sub.add_parser("coreos-vm", help="Fedora CoreOS booted by Ignition: the Butane example and the script")
+    vm_options(q)
+    q.set_defaults(fn=cmd_coreos_vm, cpus=4, memory=6)
     q = sub.add_parser("nix-install-vm", help="the Nix recipe of docs/installing.md in a VM, on btcreg; fails "
                                               "if Nix compiled the store or the node")
     q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "fedora"])

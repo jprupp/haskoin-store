@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# packages-hooks (docs/packages.md, "Tests"): the two release hooks with a
+# settings file in a scratch home and stand-ins for packaging/build, repo,
+# check and publish. No file: stops and names it; a missing setting: stops and
+# names it; PACKAGES=off: ends well, builds nothing; a bad key path: stops;
+# the hook before the tag builds, signs, tests and checks, and never
+# publishes; the hook after the upload publishes the release and builds
+# nothing; the key's contents appear in no output.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$(dirname "$0")/lib.sh"
+MARKER=DPMARKER$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+repo=$t/repo calls=$t/calls home=$t/home
+mkdir -p "$repo/release.d/before-tag" "$repo/release.d/after-upload" "$repo/packaging" "$home/.config/haskoin-store"
+for f in packages-settings before-tag/60-packages after-upload/60-packages; do
+  cp "$PKG_REPO/release.d/$f" "$repo/release.d/$f"
+done
+printf 'Comment: %s\n' "$MARKER" > "$home/key.asc"
+# stand-ins: each logs its name and arguments
+for n in build repo check publish; do
+  cat > "$repo/packaging/$n" << EOS
+#!/bin/bash
+echo "$n \$*" >> $calls
+if [ $n = build ]; then
+  while [ \$# -gt 0 ]; do
+    case \$1 in --out) out=\$2 ;; --commit) commit=\$2 ;; esac
+    shift
+  done
+  mkdir -p "\$out"
+  printf 'version=3.0.0-1\nchannel=release\ncommit=%s\n' "\$commit" > "\$out/build.info"
+fi
+exit 0
+EOS
+  chmod +x "$repo/packaging/$n"
+done
+env_file=$home/.config/haskoin-store/release.env
+export HOME=$home RELEASE_VERSION=3.0.0 RELEASE_COMMIT=abc123 RELEASE_WORK=$t/work
+before=$repo/release.d/before-tag/60-packages after=$repo/release.d/after-upload/60-packages
+: > "$calls"
+# hook HOOK: run it; its output in $t/run, its status in $rc
+rc=0
+run() {
+  rc=0
+  "$1" > "$t/run" 2>&1 < /dev/null || rc=$?
+  cat "$t/run" >> "$t/all"
+}
+: > "$t/all"
+good() { printf 'PACKAGES=on\nPACKAGES_REPO_KEY=%s/key.asc\nPACKAGES_SITE=%s/site\n' "$home" "$t" > "$env_file"
+  printf 'PACKAGES_PUBLISH=%s/groot\nPACKAGES_URL=http://127.0.0.1:1\n' "$t" >> "$env_file"
+}
+
+# no file
+rm -f "$env_file"
+for h in "$before" "$after"; do
+  run "$h"
+  [ "$rc" -ne 0 ] || fail "no settings file: a hook ended well"
+  grep -q 'no settings file' "$t/run" || fail "no settings file: not named"
+done
+# a missing setting, each in turn
+for missing in PACKAGES PACKAGES_REPO_KEY PACKAGES_SITE PACKAGES_PUBLISH PACKAGES_URL; do
+  good
+  grep -v "^$missing=" "$env_file" > "$t/e" || true
+  mv "$t/e" "$env_file"
+  for h in "$before" "$after"; do
+    run "$h"
+    [ "$rc" -ne 0 ] || fail "$missing missing: a hook ended well"
+    grep -q "$missing" "$t/run" || fail "$missing missing: not named"
+  done
+done
+ok "no file, and each missing setting: the hook stops and names it"
+# off
+good
+sed -i 's/^PACKAGES=on/PACKAGES=off/' "$env_file"
+for h in "$before" "$after"; do
+  run "$h"
+  [ "$rc" -eq 0 ] || fail "PACKAGES=off: a hook failed"
+  grep -q 'packages are off' "$t/run" || fail "PACKAGES=off: not said"
+done
+[ ! -s "$calls" ] || fail "PACKAGES=off: a program ran"
+# a bad key path, and a setting that is neither
+good
+sed -i "s|^PACKAGES_REPO_KEY=.*|PACKAGES_REPO_KEY=$t/none.asc|" "$env_file"
+run "$before"
+if [ "$rc" -eq 0 ] || ! grep -q 'no file' "$t/run"; then fail "a bad key path was not refused"; fi
+good
+sed -i 's/^PACKAGES=on/PACKAGES=maybe/' "$env_file"
+run "$before"
+[ "$rc" -ne 0 ] || fail "PACKAGES=maybe was accepted"
+[ ! -s "$calls" ] || fail "a refused hook ran a program"
+ok "PACKAGES=off ends well and runs nothing; a bad key path and a bad value stop"
+
+# the hook before the tag
+good
+run "$before"
+[ "$rc" -eq 0 ] || { cat "$t/run"; fail "the hook before the tag failed"; }
+grep -q "^build .*--commit abc123 --release 3.0.0 --out $t/work/packages" "$calls" ||
+  fail "no build of the release commit"
+grep -q "^repo --key $home/key.asc --sign-rpms --add $t/work/packages" "$calls" ||
+  fail "the .rpm files were not signed"
+grep -q '^check .*--commit abc123 .*packages-repo' "$calls" || fail "the tests did not run"
+if grep -q '^check .*packages-install' "$calls"; then fail "the slow install tests ran in the hook"; fi
+grep -q "^publish --check --key $home/key.asc --site $t/site --to $t/groot --url http://127.0.0.1:1" "$calls" ||
+  fail "publishing was not checked"
+if [ -n "$(grep '^publish ' "$calls" | grep -v -e '--check' || true)" ]; then
+  fail "the hook before the tag published"
+fi
+# a second run builds nothing again
+: > "$calls"
+run "$before"
+[ "$rc" -eq 0 ] || fail "the second run failed"
+if grep -q '^build' "$calls"; then fail "the second run built again"; fi
+ok "before the tag: build, sign, test, check; nothing published; a second run builds nothing"
+
+# the hook after the upload
+: > "$calls"
+run "$after"
+[ "$rc" -eq 0 ] || { cat "$t/run"; fail "the hook after the upload failed"; }
+want="--site $t/site --to $t/groot --url http://127.0.0.1:1 --channel release --add $t/work/packages"
+grep -q "^publish --key $home/key.asc $want" "$calls" || fail "the release was not published"
+if grep -q '^build\|^check' "$calls"; then fail "the hook after the upload built or tested"; fi
+rm -rf "$t/work"
+if run "$after"; [ "$rc" -eq 0 ]; then fail "after the upload with no packages: ended well"; fi
+ok "after the upload: the release is published, nothing is built; no packages: it stops"
+
+if grep -q "$MARKER" "$t/all" "$calls"; then fail "the key's marker string appears in an output"; fi
+echo "all packages-hooks cases passed"

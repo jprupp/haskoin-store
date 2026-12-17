@@ -12,6 +12,9 @@ network has its own volumes and ports, so all six can run at once, for yourself 
 installs them ([installing.md](installing.md#podman)). They need Podman 5.6 or newer, and pasta (`passt`) for
 a pod of a user.
 
+A pod installed from the [packages](packages.md) has other names (`haskoin-store-btc-pod`, `haskoin-store-btc`, ...):
+read [packages.md](packages.md#the-packages) for them, and the rest of this page with them.
+
 ## Words used here
 
 | Word | What it means here |
@@ -58,9 +61,10 @@ waits for it. It exits with status 78 (`EX_CONFIG`) when it refuses a database, 
 | Bitcoin regtest | `haskoin-btcreg` | 127.0.0.1:18444 | 127.0.0.1:18443 | 127.0.0.1:3004 |
 | Bitcoin Cash regtest | `haskoin-bchreg` | 127.0.0.1:18544 | 127.0.0.1:18543 | 127.0.0.1:3005 |
 
-A port without an address is published on every address of the machine, IPv4 and IPv6. Regtest pods publish on
-`127.0.0.1` only. The table is [nix/networks](../nix/networks). Nothing else is published: Valkey and ZeroMQ are
-sockets inside the pod. The node listens for peers on the published port itself, since it tells its peers where
+A port without an address is published on every address of the machine: IPv4 and IPv6 for a pod of a user, IPv4
+only for a pod of the machine (Podman's bridge network has no IPv6). Regtest pods publish on `127.0.0.1` only.
+The table is [nix/networks](../nix/networks). Nothing else is published: Valkey and ZeroMQ are sockets inside the
+pod. The node listens for peers on the published port itself, since it tells its peers where
 to reach it.
 
 A pod of a user reaches the network through pasta, so a firewall (`firewalld`, `ufw`) treats its ports as any port

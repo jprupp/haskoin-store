@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# packaging/scripts/render FAMILY SCRIPT PACKAGE: print the package script
+# SCRIPT of PACKAGE for FAMILY: deb (preinst, postinst, prerm, postrm) or
+# rpm (post, preun, postun). It is packaging/scripts/package-script with
+# the package's name, kind and network above it.
+set -euo pipefail
+die() { echo "render: $*" >&2; exit 1; }
+[ $# -eq 3 ] || die "usage: render FAMILY SCRIPT PACKAGE"
+family=$1 script=$2 package=$3
+case $family:$script in
+  deb:preinst|deb:postinst|deb:prerm|deb:postrm|rpm:post|rpm:preun|rpm:postun) ;;
+  *) die "no script $script for $family" ;;
+esac
+case $package in
+  haskoin-store-container) kind=container net= ;;
+  haskoin-store-valkey-*) kind=valkey net=${package#haskoin-store-valkey-} ;;
+  haskoin-store-bitcoind-*) kind=bitcoind net=${package#haskoin-store-bitcoind-} ;;
+  haskoin-store-*) kind=store net=${package#haskoin-store-} ;;
+  *) die "not a package of ours: $package" ;;
+esac
+case $net in *[!a-z0-9]*) die "not a network: $net" ;; esac
+cat <<HEAD
+#!/bin/bash
+# The $script script of $package ($family), written by packaging/scripts/render.
+PACKAGE=$package
+KIND=$kind
+NET=$net
+FAMILY=$family
+SCRIPT=$script
+HEAD
+cat "$(dirname "$0")/package-script"

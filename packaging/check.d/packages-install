@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# packages-install TARGET (docs/packages.md, "Tests"): in a container of the
+# target (a line of packaging/targets), with the repositories of a throwaway
+# key added as the keys/ files say; the steps are in install-in-container.
+# TARGET: trixie, forky, sid, resolute, stonking, fedora45 or rawhide.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$(dirname "$0")/lib.sh"
+MARKER=DPMARKERINSTALL
+target=${1:?packages-install TARGET}
+line=$(grep -v '^#' "$PKG_HERE/targets" | awk -v t="$target" '$1 == t' | head -1)
+[ -n "$line" ] || fail "$target is not in packaging/targets"
+read -r _ family image _ <<< "$line"
+pre_set
+release_set 1
+release_set 2
+site=$PKG_WORK/install-site
+(
+  flock 9
+  if [ ! -f "$site/.done" ]; then
+    rm -rf "$site"
+    mkdir -p "$site" "$PKG_WORK/install-key"
+    throwaway_key "$PKG_WORK/install-key" k
+    cp -R "$PKG_WORK/release-1" "$PKG_WORK/install-add1"
+    cp -R "$PKG_WORK/release-2" "$PKG_WORK/install-add2"
+    cp -R "$PKG_WORK/packages" "$PKG_WORK/install-addp"
+    export PACKAGING_REPO_PREFIX=dp-install-repo
+    for c in "release install-add1" "release install-add2" "pre install-addp"; do
+      read -r ch dir <<< "$c"
+      "$PKG_HERE/repo" --key "$PKG_WORK/install-key/k.key" --other-key --site "$site" --channel "$ch" \
+        --add "$PKG_WORK/$dir" --url http://127.0.0.1:1 > /dev/null
+    done
+    touch "$site/.done"
+  fi
+) 9> "$PKG_WORK/install-site.lock"
+val() { sed -n "s/^version=//p" "$1/build.info"; }
+v1=$(val "$PKG_WORK/release-1") v2=$(val "$PKG_WORK/release-2") vp=$(val "$PKG_WORK/packages")
+# the site is served over HTTP from this computer (APT reads indexes by hash only there)
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 -m http.server "$port" --bind 127.0.0.1 -d "$site" > /dev/null 2>&1 &
+server=$!
+trap 'kill $server 2> /dev/null || true' EXIT
+for _ in $(seq 20); do curl -fs "http://127.0.0.1:$port/keys/haskoin-store.asc" > /dev/null && break; sleep 0.5; done
+run() { # run OLD
+  local name=dp-install-$target-$1
+  podman rm -f "$name" > /dev/null 2>&1 || true
+  podman run --rm --name "$name" --security-opt label=disable --memory 4g --network=host \
+    -e SITEURL="http://127.0.0.1:$port" -e FAMILY="$family" -e V1="$v1" -e V2="$v2" -e VPRE="$vp" -e OLD="$1" \
+    -v "$site:/site:ro" -v "$PKG_HERE/check.d/install-in-container:/test:ro" "$image" /test
+}
+run no || fail "$target: steps 1-5 and 7"
+run yes || fail "$target: step 6"
+ok "$target: the packages install, upgrade, remove and replace the old ones"

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# A stub of podman for packaging/refresh.d/test: it logs each call to $LOG.
+# Volumes and secrets are the files of $STATE/volumes/ and $STATE/secrets/;
+# images, the lines of $STATE/images. With $STATE/podman-fails every call
+# fails as a Podman that cannot run does.
+echo "podman $*" >> "$LOG"
+[ ! -e "$STATE/podman-fails" ] || exit 125
+case $1:$2 in
+  volume:exists) [ -e "$STATE/volumes/$3" ] ;;
+  volume:rm) [ -e "$STATE/volumes/$3" ] && rm "$STATE/volumes/$3" ;;
+  secret:exists) [ -e "$STATE/secrets/$3" ] ;;
+  secret:rm) [ -e "$STATE/secrets/$3" ] && rm "$STATE/secrets/$3" ;;
+  images:*) cat "$STATE/images" 2> /dev/null; true ;;
+  image:rm) grep -qx "$3" "$STATE/images" && grep -vx "$3" "$STATE/images" > "$STATE/images.new"
+            mv "$STATE/images.new" "$STATE/images" ;;
+  *) echo "podman stub: $*" >&2; exit 1 ;;
+esac

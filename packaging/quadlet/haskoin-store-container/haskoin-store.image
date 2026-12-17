@@ -1,0 +1,13 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's distribution packages, docs/packages.md.
+
+[Unit]
+Description=haskoin-store: the image of the packages
+
+[Image]
+Image=oci-archive:/usr/lib/haskoin-store/image.tar
+ImageTag=localhost/haskoin-store:@VERSION@
+
+[Service]
+# importing the archive at boot on a slow disk
+TimeoutStartSec=900

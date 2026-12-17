@@ -76,8 +76,8 @@ Three words used below:
    variable is ignored: look for them. A variable whose value does not parse
    now stops the store, naming it.
 9. **Tell whoever reads `/health`**: its format is new (below).
-10. **The Dockerfile is gone.** Install with a Podman pod from the Quadlet files, Nix, the NixOS module, or Stack or
-    Cabal ([docs/installing.md](docs/installing.md)). Use this release's `hsq`.
+10. **The Dockerfile is gone.** Install with the packages, a Podman pod from the Quadlet files, Nix, the NixOS module,
+    or Stack or Cabal ([docs/installing.md](docs/installing.md)). Use this release's `hsq`.
 
 ### Options
 
@@ -192,6 +192,20 @@ names (README, "Using it from Haskell").
   for the node and an outside Valkey or Redis (or takes flags), checks the machine, installs the Quadlet files of
   the image's commit and starts the pods; run again, it updates them; `--remove` takes them away, keeping the
   data ([docs/installing.md](docs/installing.md#podman)).
+- **Packages for Debian, Ubuntu and Fedora** ([docs/packages.md](docs/packages.md)): `.deb` and `.rpm` files in
+  signed repositories at `packages.haskoin.com`, for Debian 13, testing and unstable, Ubuntu 26.04 and 26.10, and
+  Fedora 45 and Rawhide, on x86-64. `apt install haskoin-store-btc` or `dnf install haskoin-store-btc` gives the
+  pod of a network: the store, its Valkey (`haskoin-store-valkey-btc`), its node (`haskoin-store-bitcoind-btc`) and
+  the image (`haskoin-store-container`), with the services named like the packages. Debian and Ubuntu start the pod
+  and start it at boot; Fedora starts nothing until you say so. Another Valkey or node is a drop-in
+  ([docs/packages.md](docs/packages.md#another-valkey-another-node)). Releases only, in the main repository;
+  pre-releases are in repositories of their own that you add on purpose (`install-pod --pre-release`). **`apt purge`
+  deletes the data** (the store's database and the node's chain), and purging `haskoin-store-container` or `podman`
+  purges every network on the machine: `apt remove` keeps it. The install script installs these packages on those
+  distributions in system mode, and the Quadlet files elsewhere.
+- **Fedora CoreOS** ([docs/installing.md](docs/installing.md#fedora-coreos)): the script knows image-based systems and
+  installs the Quadlet files there, never a package. `coreos/haskoin-NET.bu`, one for each network, is a Butane
+  file that starts the pod at the machine's first boot.
 - **systemd's ready notice**: under systemd with `Type=notify` (the pod's store), the store says it is ready once it
   has accepted its database, before any migration, so that a slow migration is never taken for a failed start.
 - **A fleet guide**: [docs/fleet.md](docs/fleet.md) installs several stores
@@ -274,9 +288,12 @@ names (README, "Using it from Haskell").
 
 ### Removed
 
-- **Distribution packages, the APT/DNF repository, the old install script, immutable-system examples, the pod helper,
-  the old Nix services for non-NixOS Linux, static builds and the fleet examples.** The supported ways are a Podman
-  pod from Quadlet files, Nix on any Linux, the NixOS module, and Stack or Cabal.
+- **The old distribution packages (`haskoin-store-pod-*`), the old install script, the pod helper, the old Nix
+  services for non-NixOS Linux, static builds and the fleet examples.** The new packages replace them, and APT or
+  DNF removes the old ones when `haskoin-store-container` is installed; their volumes stay. On Debian and Ubuntu, an
+  old package that was removed and not purged still has a purge script that force-deletes the volumes of a pod made
+  by the install script: do not purge it ([docs/packages.md](docs/packages.md#the-old-pod-packages)). The supported
+  ways are the packages, a Podman pod from Quadlet files, Nix on any Linux, the NixOS module, and Stack or Cabal.
 - **The peer-to-peer mode**: peers, discovery and the store's own mempool.
 - **A Unix socket for the node's RPC** (`--node-rpc-socket`): the RPC is TCP
   only; Unix sockets stay for Redis, ZeroMQ and the store's own listener.

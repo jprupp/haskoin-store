@@ -1,0 +1,10 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's distribution packages, docs/packages.md.
+
+[Unit]
+Description=haskoin-store on Bitcoin regtest: the pod
+
+[Pod]
+PodName=haskoin-store-btcreg-pod
+# the store's HTTP API (3000 inside); the node's package adds its ports
+PublishPort=127.0.0.1:3004:3000

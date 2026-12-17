@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# For packages-build and packages-repo, inside a container of Debian (for
+# .deb files) or Fedora (for .rpm): writes /lists/PACKAGE.txt for each package
+# of /pkgs, one line for each file: its path and its SHA-256. A folder has
+# none. Arguments: deb or rpm.
+set -euo pipefail
+mkdir -p /lists
+case $1 in
+  deb)
+    for f in /pkgs/*.deb; do
+      p=$(dpkg-deb -f "$f" Package)
+      d=$(mktemp -d)
+      dpkg-deb -x "$f" "$d"
+      (cd "$d" && find . -type f -exec sha256sum {} + |
+        awk '{ print substr($2, 2), $1 }' | LC_ALL=C sort) > "/lists/$p.txt"
+      rm -rf "$d"
+    done ;;
+  rpm)
+    for f in /pkgs/*.rpm; do
+      p=$(rpm -qp --qf '%{NAME}' "$f")
+      rpm -qp --qf '[%{FILENAMES} %{FILEDIGESTS}\n]' "$f" | LC_ALL=C sort > "/lists/$p.txt"
+    done ;;
+esac

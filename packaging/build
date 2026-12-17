@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# packaging/build: build the distribution packages of haskoin-store from a
+# commit (docs/packages.md, "Build"): 19 .deb files in a container of Debian
+# stable, with dpkg-deb, and the same 19 as .rpm files in a container of
+# Fedora, with rpmbuild. One set of each serves every target. Nothing is
+# compiled; the files come from the commit (git archive), never from the
+# working tree.
+#
+#   packaging/build --commit COMMIT [--release X.Y.Z] [--revision N]
+#                   [--image FILE] --out DIR [--cpus N] [--memory SIZE] [--prefix P]
+#
+#   --commit COMMIT   what to build
+#   --release X.Y.Z   a release, X.Y.Z-N, channel release (packaging/version);
+#                     without it the pre-release X.Y.Z~DATE.TIME.COMMIT8-1,
+#                     channel pre
+#   --revision N      the revision, 1 by default: a published file never
+#                     changes under its name, so a rebuild that differs needs
+#                     another one
+#   --image FILE      the image's archive, in place of one built from the
+#                     commit (the tests give a stand-in). It must carry the
+#                     name localhost/haskoin-store:TAG inside.
+#   --out DIR         where the packages go (*.deb, *.rpm), with reports/ and
+#                     build.info (version, channel, tag, commit)
+#   --prefix P        the names of the containers: P-deb and P-rpm
+#                     (haskoin-pkg by default)
+#
+# The image, without --image: `nix build .#image` at the commit, then the
+# skopeo copy of scripts/publish-images with the same options, written to an
+# oci-archive: file whose name inside is the tag (docs/packages.md, section 2).
+# The containers run with capped processors and memory.
+set -euo pipefail
+die() { echo "packaging/build: $*" >&2; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(dirname "$here")
+commit="" release="" revision="" image="" out="" cpus=8 memory=8g prefix=haskoin-pkg
+while [ $# -gt 0 ]; do
+  case $1 in
+    --commit) commit=${2:?}; shift 2 ;;
+    --release) release=${2:?}; shift 2 ;;
+    --revision) revision=${2:?}; shift 2 ;;
+    --image) image=${2:?}; shift 2 ;;
+    --out) out=${2:?}; shift 2 ;;
+    --cpus) cpus=${2:?}; shift 2 ;;
+    --memory) memory=${2:?}; shift 2 ;;
+    --prefix) prefix=${2:?}; shift 2 ;;
+    -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+[ -n "$commit" ] || die "--commit COMMIT is needed"
+[ -n "$out" ] || die "--out DIR is needed"
+sha=$(git -C "$repo" rev-parse --verify -q "$commit^{commit}") || die "no commit $commit"
+
+vopts=(--commit "$sha")
+if [ -n "$release" ]; then vopts+=(--release "$release"); fi
+if [ -n "$revision" ]; then vopts+=(--revision "$revision"); fi
+version=$("$here/version" "${vopts[@]}")
+channel=$("$here/version" --channel "$version")
+tag=$("$here/version" --tag "$version")
+upstream=${version%-*} rev=${version##*-}
+echo "packaging/build: version $version, channel $channel, image localhost/haskoin-store:$tag"
+
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+case $out in /tmp | /tmp/*) die "not under /tmp: give --out another folder" ;; esac
+work=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/packaging-build.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/src"
+git -C "$repo" archive "$sha" | tar -x -C "$work/src"
+
+# has_name FILE NAME: the archive carries NAME as the name of its image
+has_name() { local j; j=$(tar -xOf "$1" index.json 2> /dev/null) || return 1; grep -qF "\"$2\"" <<< "$j"; }
+name=localhost/haskoin-store:$tag
+if [ -n "$image" ]; then
+  [ -f "$image" ] || die "--image $image: no such file"
+  has_name "$image" "$name" || die "--image $image: its image is not named $name inside"
+  cp "$image" "$work/image.tar"
+else
+  for p in nix skopeo; do command -v "$p" > /dev/null || die "$p is not installed"; done
+  echo "packaging/build: building the image of ${sha:0:8}" >&2
+  stream=$(nix build --no-link --print-out-paths --no-write-lock-file "git+file://$repo?rev=$sha#image")
+  "$stream" > "$work/stream.tar" 2> /dev/null
+  skopeo copy --quiet --format oci --dest-compress-format zstd --dest-compress-level 19 \
+    "docker-archive:$work/stream.tar" "oci-archive:$work/image.tar:$name"
+  rm -f "$work/stream.tar"
+  has_name "$work/image.tar" "$name" || die "the archive built does not carry the name $name"
+fi
+
+rm -rf "$out/reports"
+rm -f "$out"/*.deb "$out"/*.rpm "$out/build.info"
+mkdir -p "$out/reports"
+run() { # run KIND IMAGE SCRIPT [env]
+  local kind=$1 img=$2 script=$3
+  shift 3
+  podman run --rm --name "$prefix-$kind" --security-opt label=disable --cpus "$cpus" --memory "$memory" \
+    -v "$work/src:/src:ro" -v "$work/image.tar:/image.tar:ro" -v "$out:/out" \
+    -e TAG="$tag" "$@" "$img" "/src/packaging/in-container/$script" > "$out/reports/build-$kind.log" 2>&1 ||
+    { tail -20 "$out/reports/build-$kind.log" >&2; die "the $kind build failed: $out/reports/build-$kind.log"; }
+}
+# one container at a time writes to reports/ and out/: the names differ
+run deb docker.io/library/debian:stable build-deb -e VERSION="$version" &
+deb=$!
+run rpm docker.io/library/fedora:45 build-rpm -e UPSTREAM="$upstream" -e REVISION="$rev" &
+rpm=$!
+status=0
+wait "$deb" || status=1
+wait "$rpm" || status=1
+[ "$status" = 0 ] || exit 1
+cat > "$out/build.info" << EOF2
+version=$version
+channel=$channel
+tag=$tag
+commit=$sha
+EOF2
+ndeb=$(find "$out" -maxdepth 1 -name '*.deb' | wc -l) nrpm=$(find "$out" -maxdepth 1 -name '*.rpm' | wc -l)
+echo "packaging/build: $ndeb .deb and $nrpm .rpm in $out"

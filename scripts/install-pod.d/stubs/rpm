@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# A stand-in for rpm -q P: the packages that stubs/dnf installed.
+printf '%s\n' "rpm $*" >> "$STUB_LOG"
+[ "$1" = -q ] || { echo "stub rpm: unexpected $*" >&2; exit 2; }
+[ -e "$STUB_ROOT/var/pkgs/$2" ] || { echo "package $2 is not installed"; exit 1; }
+echo "$2-1.0-1.x86_64"

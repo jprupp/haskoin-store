@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# packaging/check: the fast tests of the distribution packages that need
+# Podman and build no store (docs/packages.md, "Tests"): the scripts of
+# packaging/check.d/, run one after the other, each against the commit.
+#
+#   packaging/check [--commit COMMIT] [--work DIR] [NAME...]
+#
+# NAME is a script of check.d/ (packages-build, packages-repo, packages-install,
+# packages-publish, packages-hooks), with its argument if it has one
+# ("packages-install trixie"; with none named, packages-install runs once for
+# each of the seven targets); with no name, all of them. The work folder
+# (default ~/.cache/haskoin-work/packaging-check) keeps
+# the packages that packages-build made, for the tests after it. Long: run
+# it as a job (scripts/job run packaging-check -- packaging/check).
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(dirname "$here")
+commit=HEAD work=${XDG_CACHE_HOME:-$HOME/.cache}/haskoin-work/packaging-check names=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --commit) commit=${2:?}; shift 2 ;;
+    --work) work=${2:?}; shift 2 ;;
+    -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "packaging/check: unknown argument $1" >&2; exit 1 ;;
+    *) names+=("$1"); shift ;;
+  esac
+done
+if [ ${#names[@]} -eq 0 ]; then
+  for f in "$here"/check.d/packages-*; do
+    n=$(basename "$f")
+    if [ "$n" = packages-install ]; then
+      while read -r t _; do names+=("$n $t"); done < <(grep -v '^#' "$here/targets" | grep .)
+    else
+      names+=("$n")
+    fi
+  done
+fi
+mkdir -p "$work"
+export PKG_COMMIT PKG_WORK PKG_REPO PKG_HERE
+PKG_COMMIT=$(git -C "$repo" rev-parse --verify "$commit^{commit}")
+PKG_WORK=$(cd "$work" && pwd) PKG_REPO=$repo PKG_HERE=$here
+failed=()
+for n in "${names[@]}"; do
+  read -ra words <<< "$n"
+  [ -x "$here/check.d/${words[0]}" ] || { echo "packaging/check: no test $n" >&2; exit 1; }
+  echo "== $n"
+  if "$here/check.d/${words[0]}" "${words[@]:1}"; then echo "PASS $n"; else echo "FAIL $n"; failed+=("$n"); fi
+done
+if [ ${#failed[@]} -gt 0 ]; then echo "failed: ${failed[*]}" >&2; exit 1; fi
+echo "all passed"

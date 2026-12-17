@@ -97,7 +97,10 @@ with Podman 5.6 or newer, in one line that asks what it needs:
 curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
 ```
 
-[docs/installing.md](docs/installing.md) has all four.
+On Debian, Ubuntu and Fedora the script installs `.deb` or `.rpm` packages
+([docs/packages.md](docs/packages.md)); on Fedora CoreOS it installs the pod
+as Quadlet files and the documents give a Butane example.
+[docs/installing.md](docs/installing.md) has all four ways.
 
 ### Building and testing
 

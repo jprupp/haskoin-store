@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# A stand-in for apt-get (and dnf, through stubs/dnf): records its call. An install marks each package in
+# $STUB_ROOT/var/pkgs and copies its Quadlet files from packaging/quadlet ($STUB_PACKAGED) to
+# $STUB_ROOT/usr/share/containers/systemd; haskoin-store-NET brings what it recommends, unless left out. A removal
+# takes them out again. $STUB_PM_FAILS makes every install fail.
+pm=${STUB_PM:-apt-get}
+printf '%s\n' "${STUB_ROOTFUL:+root }$pm $*" >> "$STUB_LOG"
+[ -n "${STUB_ROOTFUL-}" ] || { echo "$pm: must be root" >&2; exit 100; }
+m=$STUB_ROOT/var/pkgs u=$STUB_ROOT/usr/share/containers/systemd
+mkdir -p "$m" "$u"
+# add P: the package P, its files and, for the store's, what it recommends
+add() {
+  local n=${1##*-} d
+  touch "$m/$1"
+  case $1 in haskoin-store-*) ;; *) return 0 ;; esac
+  d=$STUB_PACKAGED/$n/$1
+  [ -d "$d" ] || { echo "E: Unable to locate package $1" >&2; exit 100; }
+  cp -r --no-preserve=mode "$d"/. "$u/"
+  [ "$pm" = dnf ] || [ "$1" != "haskoin-store-$n" ] || cp -r --no-preserve=mode "$STUB_PACKAGED/$n/boot"/. "$u/"
+  if [ "$1" = "haskoin-store-$n" ] && [ -z "$lean" ]; then
+    add "haskoin-store-valkey-$n"; add "haskoin-store-bitcoind-$n"
+  fi
+}
+# del P: the package P, its files and the packages that need it
+del() {
+  local n=${1##*-} f
+  [ -e "$m/$1" ] || { echo "E: package $1 is not installed" >&2; exit 100; }
+  rm "$m/$1"
+  [ -d "$STUB_PACKAGED/$n/$1" ] && (cd "$STUB_PACKAGED/$n/$1" && find . -type f) \
+    | while read -r f; do rm -f "$u/$f"; done
+  [ "$1" != "haskoin-store-$n" ] || rm -f "$u/haskoin-store-$n.pod.d/10-boot.conf"
+  if [ "$1" = "haskoin-store-$n" ]; then
+    for f in valkey bitcoind; do [ ! -e "$m/haskoin-store-$f-$n" ] || del "haskoin-store-$f-$n"; done
+  fi
+}
+cmd=$1 lean='' up=''
+shift
+pkgs=()
+for a; do
+  case $a in
+    -y) ;;
+    --no-install-recommends | --setopt=install_weak_deps=False) lean=1 ;;
+    --only-upgrade | --refresh) up=1 ;;
+    -*) echo "stub $pm: unexpected $a" >&2; exit 2 ;;
+    *) pkgs+=("$a") ;;
+  esac
+done
+case $cmd in
+  update) ;;
+  install | upgrade)
+    [ -z "${STUB_PM_FAILS-}" ] || { echo "E: the stub fails" >&2; exit 100; }
+    for p in "${pkgs[@]}"; do
+      if [ -n "$up$([ "$cmd" = upgrade ] && echo 1)" ]; then
+        [ -e "$m/$p" ] || { echo "stub $pm: upgrade of $p, not installed" >&2; exit 2; }
+      else add "$p"; fi
+    done ;;
+  remove) for p in "${pkgs[@]}"; do del "$p"; done ;;
+  *) echo "stub $pm: unexpected $cmd" >&2; exit 2 ;;
+esac

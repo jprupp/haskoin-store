@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# packaging/publish: send packages to the server and make them visible
+# (docs/packages.md, "Publishing"). It is the only step that touches groot.
+#
+#   packaging/publish --key FILE --site DIR --to ADDRESS --url URL
+#                     --channel release|pre --add DIR [options]
+#
+#   --key FILE       the secret key (see packaging/repo)
+#   --site DIR       the site folder on this computer: a copy of what the
+#                    server holds, to which this adds. A lock on it keeps
+#                    two runs apart.
+#   --to ADDRESS     where rsync sends: with the server, user@host: (the
+#                    folders debian/, ubuntu/, fedora/, fedora-pre/, keys/
+#                    are below it, as the account's rrsync sees them); a
+#                    folder on this computer works too (for the tests)
+#   --url URL        the public address, read back at the end
+#   --channel C      release or pre
+#   --add DIR        the packages of packaging/build
+#   --other-key      the key is not the published one: for the tests
+#   --check          change nothing, and say whether a publish can work (the
+#                    hook before the tag): the key signs, rsync lists --to
+#                    with no question asked, URL/keys/haskoin-store.asc is
+#                    served and is our key, and --site holds every package
+#                    that the server holds. Needs only --key --site --to --url.
+#   --ssh-key FILE   the upload key (default ~/.ssh/pkgupload_ed25519)
+#   --ssh-options O  options of ssh (default "-o IdentitiesOnly=yes -o BatchMode=yes":
+#                    no question is ever asked, the run fails instead)
+#
+# Steps (what a client may see changes only in step 5):
+#   1  fetch what the site folder lacks (nothing is deleted on either side)
+#   2  packaging/repo
+#   3  send the packages (rsync --ignore-existing, never --delete)
+#   4  send the index files that carry their checksum in the name
+#   5  send the signed top files, last and together (--delay-updates), then keys/
+#   6  read the top files back from the URL with a changing query string,
+#      check their signatures and that they are the files sent; try again with
+#      growing waits for six minutes before the publish is called failed
+# The same command again sends what is missing, and nothing when all is sent.
+# For the tests: PACKAGES_READBACK_FIRST (seconds of the first wait, 5) and
+# PACKAGES_READBACK_TOTAL (seconds before giving up, 360).
+set -euo pipefail
+set +x
+die() { echo "packaging/publish: $*" >&2; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+key="" site="" to="" url="" channel="" add="" other=false check=false
+ssh_key=$HOME/.ssh/pkgupload_ed25519 ssh_opts="-o IdentitiesOnly=yes -o BatchMode=yes"
+while [ $# -gt 0 ]; do
+  case $1 in
+    --key) key=${2:?}; shift 2 ;;
+    --site) site=${2:?}; shift 2 ;;
+    --to) to=${2:?}; shift 2 ;;
+    --url) url=${2%/}; shift 2 ;;
+    --channel) channel=${2:?}; shift 2 ;;
+    --add) add=${2:?}; shift 2 ;;
+    --other-key) other=true; shift ;;
+    --check) check=true; shift ;;
+    --ssh-key) ssh_key=${2:?}; shift 2 ;;
+    --ssh-options) ssh_opts=${2:?}; shift 2 ;;
+    -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+needed="key site to url"
+$check || needed="$needed channel add"
+for v in $needed; do [ -n "${!v}" ] || die "--${v//_/-} is needed"; done
+$check || case $channel in release | pre) ;; *) die "--channel release or pre" ;; esac
+mkdir -p "$site"
+site=$(cd "$site" && pwd)
+
+# the upload: over ssh when the address names a host, a plain copy otherwise
+rs=(rsync)
+case $to in
+  *:*) rs+=(-e "ssh -i $ssh_key $ssh_opts") ;;
+esac
+case $to in */ | *:) ;; *) to=$to/ ;; esac
+send_opts=(-rlt "--chmod=D755,F644")
+folders="debian ubuntu fedora fedora-pre keys"
+
+if $check; then
+  ropts=(--key "$key" --check-key)
+  if $other; then ropts+=(--other-key); fi
+  "$here/repo" "${ropts[@]}" || die "the key does not work"
+  # Only the package folders: the server may hold others this account cannot read.
+  top=$("${rs[@]}" --list-only "$to") ||
+    die "cannot list $to with no question asked (no key, no network, or no such folder)"
+  listing=
+  for d in $folders; do
+    if echo "$top" | awk '$1 ~ /^d/ { print $NF }' | grep -qx "$d"; then
+      listing+=$("${rs[@]}" -r --list-only --include='*/' --include='*.deb' --include='*.rpm' --exclude='*' \
+        "$to$d/" | awk -v d="$d" '$1 ~ /^-/ { print $1, d "/" $NF }')$'\n' ||
+        die "cannot list $to$d/ with no question asked"
+    fi
+  done
+  missing=$(echo "$listing" | awk '$1 ~ /^-/ { print $NF }' | while IFS= read -r f; do
+    [ -f "$site/$f" ] || echo "$f"
+  done)
+  if [ -n "$missing" ]; then
+    die "the site folder $site lacks packages the server has: $(echo "$missing" | head -3 | tr '\n' ' ')"
+  fi
+  pub=$here/haskoin-store.asc
+  if $other; then pub=$site/keys/haskoin-store.asc; fi
+  served=$(mktemp)
+  trap 'rm -f "$served"' EXIT
+  curl -fsS --max-time 30 -o "$served" "$url/keys/haskoin-store.asc?cb=$RANDOM" 2> /dev/null ||
+    die "$url/keys/haskoin-store.asc is not served"
+  cmp -s "$served" "$pub" || die "$url/keys/haskoin-store.asc is not our key"
+  echo "packaging/publish: a publish can work: the key signs, $to is listed, the key is served, the site is complete"
+  exit 0
+fi
+
+exec 9> "$site/.publish.lock"
+flock -n 9 || die "another publish holds the lock of $site"
+
+# 1. what the site folder lacks: every folder the server has
+echo "packaging/publish: 1 fetching what $site lacks"
+remote=$("${rs[@]}" --list-only "$to" 2> /dev/null | awk '$1 ~ /^d/ { print $NF }') ||
+  die "cannot list $to (no key, no network, or no such folder): nothing was sent"
+for d in $folders; do
+  case " $(echo "$remote" | tr '\n' ' ') " in
+    *" $d "*) "${rs[@]}" "${send_opts[@]}" --ignore-existing "$to$d/" "$site/$d/" ||
+      die "cannot fetch $d from $to" ;;
+  esac
+done
+
+# 2. the repositories
+echo "packaging/publish: 2 building the repositories"
+ropts=(--key "$key" --site "$site" --channel "$channel" --add "$add" --url "$url")
+if $other; then ropts+=(--other-key); fi
+"$here/repo" "${ropts[@]}"
+
+# 3. the packages
+echo "packaging/publish: 3 sending the packages"
+sync() { # sync FOLDER FILTER...: send what the filters pick of a folder of the site
+  local d=$1
+  shift
+  [ -d "$site/$d" ] || return 0
+  "${rs[@]}" "${send_opts[@]}" -m "$@" "$site/$d/" "$to$d/"
+}
+for d in debian ubuntu fedora fedora-pre; do
+  sync "$d" --ignore-existing --include='*/' --include='*.deb' --include='*.rpm' --exclude='*'
+done
+# the link rawhide, once
+for d in fedora fedora-pre; do
+  if [ -L "$site/$d/rawhide" ]; then
+    "${rs[@]}" "${send_opts[@]}" --ignore-existing --include=rawhide --exclude='*' "$site/$d/" "$to$d/"
+  fi
+done
+
+# 4. the index files with a checksum in the name
+echo "packaging/publish: 4 sending the index files"
+for d in debian ubuntu; do
+  sync "$d" --ignore-existing --include='*/' --include='dists/***' --exclude='InRelease' --exclude='Release' \
+    --exclude='Release.gpg' --exclude='*'
+done
+for d in fedora fedora-pre; do
+  sync "$d" --ignore-existing --include='*/' --include='repodata/*' --exclude='repomd.xml' --exclude='repomd.xml.asc' \
+    --exclude='*'
+done
+
+# 5. the signed top files, last and together, then keys/
+echo "packaging/publish: 5 sending the signed top files"
+tops=()
+is_pre() { case $1 in */dists/*-pre/* | fedora-pre/*) return 0 ;; *) return 1 ;; esac; }
+for d in debian ubuntu fedora fedora-pre; do
+  [ -d "$site/$d" ] || continue
+  case $d in debian | ubuntu) pat='InRelease|Release|Release.gpg' ;; *) pat='repomd.xml|repomd.xml.asc' ;; esac
+  while IFS= read -r f; do
+    rel=$d/${f#"$site/$d/"}
+    # a release changes the suites without -pre, a pre-release only the -pre ones
+    if is_pre "$rel"; then [ "$channel" = pre ] || continue; else [ "$channel" = release ] || continue; fi
+    tops+=("$rel")
+  done < <(find "$site/$d" -type f -regextype posix-extended -regex ".*/($pat)" | LC_ALL=C sort)
+done
+[ ${#tops[@]} -gt 0 ] || die "the repositories have no top files"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+printf '%s\n' "${tops[@]}" > "$tmp/tops"
+"${rs[@]}" "${send_opts[@]}" --delay-updates --files-from="$tmp/tops" "$site/" "$to"
+"${rs[@]}" "${send_opts[@]}" "$site/keys/" "${to}keys/"
+
+# 6. read back
+echo "packaging/publish: 6 reading the top files back from $url"
+pub=$here/haskoin-store.asc
+if $other; then pub=$site/keys/haskoin-store.asc; fi
+gnupg=$tmp/gnupg
+mkdir -m 700 "$gnupg"
+GNUPGHOME=$gnupg gpg --batch --quiet --import "$pub" 2> /dev/null
+GNUPGHOME=$gnupg gpg --batch --export > "$tmp/ring.gpg" 2> /dev/null
+wait=${PACKAGES_READBACK_FIRST:-5} total=${PACKAGES_READBACK_TOTAL:-360} waited=0 n=0
+while :; do
+  bad=""
+  n=$((n + 1))
+  for f in "${tops[@]}"; do
+    got=$tmp/got/$f
+    mkdir -p "$(dirname "$got")"
+    if ! curl -fsS --max-time 30 -o "$got" "$url/$f?cb=$RANDOM$n" 2> /dev/null || ! cmp -s "$got" "$site/$f"; then
+      bad="$f"
+      break
+    fi
+  done
+  if [ -z "$bad" ]; then
+    for f in "${tops[@]}"; do
+      case $f in
+        */InRelease) gpgv --keyring "$tmp/ring.gpg" "$tmp/got/$f" > /dev/null 2>&1 || bad=$f ;;
+        */Release) gpgv --keyring "$tmp/ring.gpg" "$tmp/got/$f.gpg" "$tmp/got/$f" > /dev/null 2>&1 || bad=$f ;;
+        */repomd.xml) gpgv --keyring "$tmp/ring.gpg" "$tmp/got/$f.asc" "$tmp/got/$f" > /dev/null 2>&1 || bad=$f ;;
+      esac
+    done
+  fi
+  if [ -z "$bad" ]; then
+    echo "packaging/publish: published: ${#tops[@]} top files read back from $url, signed by the key"
+    exit 0
+  fi
+  if [ "$waited" -ge "$total" ]; then
+    die "the server does not serve $bad as sent after ${waited}s: everything is sent;" \
+      "run the same command again to read back"
+  fi
+  echo "packaging/publish: $bad is not served as sent yet; waiting ${wait}s"
+  sleep "$wait"
+  waited=$((waited + wait))
+  wait=$((wait * 2))
+  if [ $((waited + wait)) -gt "$total" ]; then wait=$((total - waited)); [ "$wait" -gt 0 ] || wait=1; fi
+done

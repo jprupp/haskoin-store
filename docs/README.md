@@ -27,6 +27,7 @@ far as you need:
 | Page | The question it answers |
 | --- | --- |
 | [installing.md](installing.md) | How do I install a store: with the Podman pod, on NixOS, or from a checkout with Stack or Cabal? |
+| [packages.md](packages.md) | How do I install the pod from `.deb` and `.rpm` packages on Debian, Ubuntu and Fedora, change it, remove it without losing data, and how are the packages made and published? |
 | [pod.md](pod.md) | How do I run, watch and adjust the Podman pod of a network: its ports, logs, a Redis of my own, a Unix socket, its node's settings, where the data is? |
 | [configuration.md](configuration.md) | Which options and environment variables does a store take, and which values are fixed? |
 | [api.md](api.md) | How is the HTTP API served (HTTP, HTTPS, Unix sockets), where is its reference, and how are CashTokens answered? |
@@ -81,6 +82,7 @@ section of the home.
 | The packages of Nix, the checks of the flake, the pins of Nix and Stack | [nix.md](nix.md) |
 | The NixOS module, `default.nix` | [nixos.md](nixos.md) |
 | Every way the repository is tested, the gate, CI, the tests before a release | [testing.md](testing.md) |
+| Installing from `.deb` and `.rpm` packages, and publishing them | [packages.md](packages.md) |
 | Running and adjusting a pod | [pod.md](pod.md) |
 | Options and environment variables | [configuration.md](configuration.md) |
 | How the API is served, the endpoints in full | [api.md](api.md) |

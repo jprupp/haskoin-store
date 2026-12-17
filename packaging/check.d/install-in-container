@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# packages-install, inside the container of one target (packaging/check.d/
+# packages-install runs it). Environment: FAMILY (debian, ubuntu, fedora),
+# V1 and V2 (two release versions), VPRE (a pre-release version), OLD (yes
+# for the step with the old pod packages), SITEURL (where the repositories
+# are served; the files of keys/ name http://127.0.0.1:1 and are rewritten).
+set -eu
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok: $*"; }
+net=btcreg
+deb=true
+if [ "$FAMILY" = fedora ]; then deb=false; fi
+export DEBIAN_FRONTEND=noninteractive
+
+if $deb; then
+  apt-get update -qq > /dev/null
+  mkdir -p /etc/apt/keyrings
+  cp /site/keys/haskoin-store.asc /etc/apt/keyrings/haskoin-store.asc
+  # the files of keys/ name the suite of the main release; the target's own code name goes in
+  # shellcheck disable=SC1091
+  codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+  src() {
+    sed "s|^Suites: .*|Suites: $codename$1|; s|http://127.0.0.1:1|$SITEURL|" "/site/keys/$FAMILY$1.sources" \
+      > "/etc/apt/sources.list.d/haskoin-store$1.sources"
+  }
+  src ""
+  apt-get update -qq > /dev/null
+  inst() { apt-get install -y -qq "$@" > /dev/null; }
+  inst_nr() { apt-get install -y -qq --no-install-recommends "$@" > /dev/null; }
+  installed() { dpkg-query -W -f '${Status}' "$1" 2> /dev/null | grep -q '^install ok installed'; }
+  ver() { dpkg-query -W -f '${Version}' "$1"; }
+  pin() { echo "$1=$2"; }
+  remove() { apt-get remove -y -qq "$@" > /dev/null; }
+else
+  sed "s|http://127.0.0.1:1|$SITEURL|g" /site/keys/haskoin-store.repo > /etc/yum.repos.d/haskoin-store.repo
+  dnf -y -q makecache > /dev/null 2>&1 || true
+  inst() { dnf install -y -q "$@" > /dev/null; }
+  inst_nr() { dnf install -y -q --setopt=install_weak_deps=False "$@" > /dev/null; }
+  installed() { rpm -q "$1" > /dev/null 2>&1; }
+  ver() { rpm -q --qf '%{VERSION}-%{RELEASE}' "$1"; }
+  pin() { echo "$1-$2"; }
+  remove() { dnf remove -y -q "$@" > /dev/null; }
+fi
+# set_at VERSION: the packages of the store at one version (apt needs each named
+# when two versions are in the repository)
+set_at() {
+  for p in haskoin-store-$net haskoin-store-container; do pin "$p" "$1"; done
+  if [ "${2:-recs}" = recs ]; then
+    for p in haskoin-store-valkey-$net haskoin-store-bitcoind-$net; do pin "$p" "$1"; done
+  fi
+}
+ours() {
+  find /usr/share/containers/systemd /etc/containers/systemd /usr/lib/haskoin-store \
+    -name 'haskoin*' -o -path '*haskoin-store/*' 2> /dev/null
+}
+
+if [ "${OLD:-no}" = yes ]; then
+  # step 6: stand-ins of the old design's packages
+  mkdir -p /tmp/old
+  if $deb; then
+    for p in common btcreg; do
+      d=/tmp/old/haskoin-store-pod-$p
+      mkdir -p "$d/DEBIAN" "$d/usr/share/containers/systemd"
+      echo "old $p" > "$d/usr/share/containers/systemd/haskoin-store-pod-$p.old"
+      {
+        echo "Package: haskoin-store-pod-$p"; echo "Version: 1.0-1"; echo "Architecture: all"
+        echo "Maintainer: test <t@example.org>"; echo "Description: old stand-in"
+        if [ "$p" = btcreg ]; then echo "Depends: haskoin-store-pod-common"; fi
+      } > "$d/DEBIAN/control"
+      dpkg-deb -b "$d" "/tmp/old/$p.deb" > /dev/null
+    done
+    apt-get install -y -qq /tmp/old/common.deb /tmp/old/btcreg.deb > /dev/null
+  else
+    dnf install -y -q rpm-build > /dev/null
+    for p in common btcreg; do
+      cat > "/tmp/old/$p.spec" << SPEC
+Name: haskoin-store-pod-$p
+Version: 1.0
+Release: 1
+Summary: old stand-in
+License: Expat
+BuildArch: noarch
+%description
+old stand-in
+%install
+mkdir -p %{buildroot}/usr/share/containers/systemd
+echo old > %{buildroot}/usr/share/containers/systemd/haskoin-store-pod-$p.old
+%files
+/usr/share/containers/systemd/haskoin-store-pod-$p.old
+SPEC
+      rpmbuild -bb --define "_topdir /tmp/old/top" "/tmp/old/$p.spec" > /dev/null 2>&1
+    done
+    dnf install -y -q /tmp/old/top/RPMS/noarch/*.rpm > /dev/null
+  fi
+  # shellcheck disable=SC2046
+inst $(set_at "$V1") || fail "installing over the old pod packages"
+  installed haskoin-store-pod-common && fail "the old haskoin-store-pod-common is still installed"
+  installed haskoin-store-pod-btcreg && fail "the old haskoin-store-pod-btcreg is still installed"
+  [ -z "$(find /usr/share/containers/systemd -name '*.old')" ] || fail "a file of the old packages is left"
+  installed haskoin-store-container || fail "the image package is not installed"
+  ok "step 6: the old pod packages are gone, the new ones are in"
+  exit 0
+fi
+
+# 1. the store, its image package and the two recommended ones
+# shellcheck disable=SC2046
+inst $(set_at "$V1")
+for p in haskoin-store-$net haskoin-store-container haskoin-store-valkey-$net haskoin-store-bitcoind-$net; do
+  installed "$p" || fail "$p is not installed after the install of haskoin-store-$net"
+done
+[ "$(ver haskoin-store-container)" = "$V1" ] || fail "the image package is not at $V1"
+ok "1. haskoin-store-$net brings the image package and the two recommended ones"
+# the notes the package scripts leave are consumed by refresh, run by the trigger of the
+# image package at the end of the run (dpkg) or by the file trigger (rpm)
+left=$(find /run/haskoin-store -type f 2> /dev/null || true)
+if [ -n "$left" ]; then
+  echo "$left"
+  fail "1: notes are left in /run/haskoin-store: the trigger did not run refresh"
+fi
+ok "1. refresh ran by its trigger and consumed the notes"
+
+# 3. the target's own Podman reads the installed units
+gen=$(find /usr/lib/systemd/system-generators/podman-system-generator \
+  /usr/libexec/podman/quadlet 2> /dev/null | head -1)
+[ -n "$gen" ] || fail "no Quadlet generator found"
+out=$("$gen" --dryrun 2>&1) || { echo "$out" | tail -20; fail "Podman's dry run failed with status $?"; }
+bad=$(echo "$out" | grep -iE 'error|unsupported|invalid|failed' || true)
+if [ -n "$bad" ]; then echo "$bad"; fail "the dry run reports errors"; fi
+for u in haskoin-store-$net haskoin-store-valkey-$net haskoin-store-bitcoind-$net; do
+  echo "$out" | grep -q "$u" || fail "the dry run does not show $u"
+done
+ok "3. Podman ($(podman --version)) reads the units with no error"
+
+# 4. an upgrade to a second version replaces every file
+find /usr/share/containers/systemd /usr/lib/haskoin-store -type f -exec sha256sum {} + | LC_ALL=C sort > /tmp/files1
+# shellcheck disable=SC2046
+inst $(set_at "$V2")
+[ "$(ver haskoin-store-$net)" = "$V2" ] && [ "$(ver haskoin-store-container)" = "$V2" ] ||
+  fail "the upgrade did not reach $V2"
+if $deb; then
+  bad=$(dpkg -V haskoin-store-container haskoin-store-$net 2> /dev/null || true)
+  [ -z "$bad" ] || fail "files differ from the package after the upgrade"
+fi
+find /usr/share/containers/systemd /usr/lib/haskoin-store -type f | grep -q . || fail "no files after the upgrade"
+if ! $deb; then
+  bad=$(rpm -V haskoin-store-container haskoin-store-$net | grep -v '^\.\.\.\.\.\.\.\.\.  c ' || true)
+  [ -z "$bad" ] || fail "files differ after the upgrade"
+fi
+ok "4. the upgrade to $V2 replaced the packages"
+
+# 5. removal leaves no file of ours
+remove "haskoin-store-$net" haskoin-store-valkey-$net haskoin-store-bitcoind-$net haskoin-store-container
+if [ -n "$(ours)" ]; then ours; fail "files of ours are left after the removal"; fi
+if $deb; then
+  apt-get purge -y -qq "haskoin-store-$net" haskoin-store-valkey-$net haskoin-store-bitcoind-$net \
+    haskoin-store-container > /dev/null || fail "purge"
+  left=$(dpkg -l 'haskoin-store*' 2> /dev/null | grep '^[a-z][a-z] ' || true)
+  [ -z "$left" ] || { echo "$left"; fail "a package of ours is still on dpkg's list"; }
+  ok "5. removal and purge leave nothing"
+else
+  ok "5. removal leaves nothing"
+fi
+
+# 2. without the recommended packages
+# shellcheck disable=SC2046
+inst_nr $(set_at "$V1" norecs)
+if ! installed haskoin-store-$net || ! installed haskoin-store-container; then
+  fail "2: the store or the image package is missing"
+fi
+installed haskoin-store-valkey-$net && fail "2: a recommended package came in"
+installed haskoin-store-bitcoind-$net && fail "2: a recommended package came in"
+ok "2. with no recommended packages only the store and the image package install"
+remove haskoin-store-$net haskoin-store-container
+
+# 7. the pre-release repository
+if $deb; then
+  vers=$(apt-cache madison "haskoin-store-$net" | awk '{ print $3 }')
+  case $vers in *"~"*) fail "the main repository alone offers a pre-release" ;; esac
+  src -pre
+  apt-get update -qq > /dev/null
+  vers=$(apt-cache madison "haskoin-store-$net" | awk '{ print $3 }')
+  case $vers in *"~"*) ;; *) fail "the pre repository does not offer its version" ;; esac
+else
+  vers=$(dnf -y -q list --showduplicates "haskoin-store-$net" 2> /dev/null || true)
+  case $vers in *"~"*) fail "the main repository alone offers a pre-release" ;; esac
+  sed "s|http://127.0.0.1:1|$SITEURL|g" /site/keys/haskoin-store-pre.repo > /etc/yum.repos.d/haskoin-store-pre.repo
+  dnf -y -q makecache > /dev/null 2>&1 || true
+  vers=$(dnf -y -q list --showduplicates "haskoin-store-$net" 2> /dev/null || true)
+  case $vers in *"~"*) ;; *) fail "the pre repository does not offer its version" ;; esac
+fi
+# shellcheck disable=SC2046
+inst $(set_at "$VPRE")
+[ "$(ver haskoin-store-$net)" = "$VPRE" ] || fail "the pre-release did not install"
+ok "7. the pre-release repository offers and installs its version; the main one alone did not"
+if $deb; then
+  # the start at boot off: an empty 10-boot.conf in /etc, the pod is wanted by nothing
+  d=/etc/containers/systemd/haskoin-store-$net.pod.d
+  mkdir -p "$d"
+  : > "$d/10-boot.conf"
+  out=$("$gen" --dryrun 2>&1) || fail "the dry run with the start at boot off failed"
+  wanted=$(echo "$out" | grep -E 'WantedBy=(multi-user|default)\.target' || true)
+  [ -z "$wanted" ] || fail "the pod is still wanted at boot"
+  ok "7. with an empty 10-boot.conf, nothing wants the pod"
+fi

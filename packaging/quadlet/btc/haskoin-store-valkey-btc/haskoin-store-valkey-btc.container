@@ -1,0 +1,23 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's distribution packages, docs/packages.md.
+
+[Unit]
+Description=haskoin-store on Bitcoin: Valkey
+
+[Container]
+ContainerName=haskoin-store-valkey-btc
+Image=haskoin-store.image
+Pod=haskoin-store-btc.pod
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+Volume=haskoin-store-btc-sockets.volume:/sockets
+# on a socket of /sockets, nothing kept on disk; it tells systemd when it is ready
+Exec=valkey-server /etc/haskoin/valkey.conf
+Notify=true
+
+[Service]
+Restart=always
+RestartSec=5s
+# the first start may pull the image
+TimeoutStartSec=900

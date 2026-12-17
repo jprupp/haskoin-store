@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Publishes the packages that release.d/before-tag/60-packages built, signed
+# and tested: packaging/publish --channel release on $RELEASE_WORK/packages.
+# It builds nothing, so the files published are the files tested. Run again
+# after a failure, it sends only what is missing (docs/packages.md,
+# "Release hooks"). Settings: ~/.config/haskoin-store/release.env.
+set -euo pipefail
+set +x
+die() { echo "60-packages: $*" >&2; exit 1; }
+: "${RELEASE_VERSION:?run by haskell-release, which sets RELEASE_VERSION}"
+: "${RELEASE_WORK:?run by haskell-release, which sets RELEASE_WORK}"
+root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=../packages-settings
+. "$root/release.d/packages-settings"
+
+out=$RELEASE_WORK/packages
+[ -f "$out/build.info" ] || die "no packages in $out: the hook before the tag builds them"
+[ "$(sed -n 's/^channel=//p' "$out/build.info")" = release ] || die "$out holds no release"
+"$root/packaging/publish" --key "$pkg_key" --site "$pkg_site" --to "$pkg_publish" --url "$pkg_url" \
+  --channel release --add "$out"
+echo "60-packages: the packages of $RELEASE_VERSION are published"

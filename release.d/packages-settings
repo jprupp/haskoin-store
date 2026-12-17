@@ -1,0 +1,33 @@
+# shellcheck shell=bash disable=SC2034
+# Sourced by release.d/before-tag/60-packages and release.d/after-upload/60-packages.
+# Reads the five PACKAGES settings from ~/.config/haskoin-store/release.env
+# (docs/packages.md, "Release hooks") without running the file. A missing
+# file or setting stops the hook and says which; there is no default.
+# PACKAGES=off says so and ends the hook well. Sets pkg_key pkg_site
+# pkg_publish pkg_url; a caller must have set `die`.
+env_file=$HOME/.config/haskoin-store/release.env
+[ -f "$env_file" ] || die "no settings file $env_file: it needs PACKAGES=on or PACKAGES=off, PACKAGES_REPO_KEY," \
+  "PACKAGES_SITE, PACKAGES_PUBLISH and PACKAGES_URL (release.d/README.md)"
+# setting NAME: the last NAME=value line of the file, with one pair of quotes taken off
+setting() {
+  sed -n "s/^$1=//p" "$env_file" | tail -n 1 | sed "s/^\"\(.*\)\"$/\1/; s/^'\(.*\)'$/\1/"
+}
+pkg_on=$(setting PACKAGES)
+[ -n "$pkg_on" ] || die "PACKAGES is not set in $env_file (on or off)"
+case $pkg_on in
+  off)
+    echo "packages are off (PACKAGES=off in $env_file): no packages for this release"
+    exit 0 ;;
+  on) ;;
+  *) die "PACKAGES in $env_file is '$pkg_on': on or off" ;;
+esac
+for n in PACKAGES_REPO_KEY PACKAGES_SITE PACKAGES_PUBLISH PACKAGES_URL; do
+  [ -n "$(setting "$n")" ] || die "$n is not set in $env_file"
+done
+pkg_key=$(setting PACKAGES_REPO_KEY)
+pkg_site=$(setting PACKAGES_SITE)
+pkg_publish=$(setting PACKAGES_PUBLISH)
+pkg_url=$(setting PACKAGES_URL)
+case $pkg_key in \~/*) pkg_key=$HOME/${pkg_key#\~/} ;; esac
+case $pkg_site in \~/*) pkg_site=$HOME/${pkg_site#\~/} ;; esac
+[ -f "$pkg_key" ] || die "PACKAGES_REPO_KEY: no file $pkg_key"

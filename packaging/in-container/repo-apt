@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# packaging/repo, the APT repositories, inside a container of Debian with no
+# network: the .deb files of /add go into the pool of each family of
+# /site, one folder for all suites; then, for each target of the family and
+# the channel, the index of the suite (the release's name; CODENAME-pre for
+# the pre-releases) is written again from the files of the pool that fit the
+# channel, and signed. Environment: CHANNEL (release or pre), TARGETS (the
+# lines of packaging/targets), URL, OTHER_KEY.
+#
+# Each index file is written under a name that holds its checksum
+# (main/binary-amd64/by-hash/SHA256/HASH, Acquire-By-Hash: yes). The plain
+# Packages files are not kept. Only the signed top files keep their names:
+# InRelease, Release, Release.gpg. The suites' aliases (stable, testing,
+# unstable) are copies of the release's folder. When no package was added
+# and a suite has its index, the suite is left as it is.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=key.sh
+. /ic/key.sh
+import_key
+mkdir -p /site/keys
+public_key /tmp/public.asc
+cmp -s /tmp/public.asc /site/keys/haskoin-store.asc || cp /tmp/public.asc /site/keys/haskoin-store.asc
+chmod 644 /site/keys/haskoin-store.asc
+
+# filter: the files of the channel among those of the pool (stdin to stdout)
+filter() { if [ "$CHANNEL" = pre ]; then grep '~'; else grep -v '~'; fi; }
+
+declare -A first
+for family in debian ubuntu; do
+  grep -qE "^[^ ]+ +$family " <<< "$TARGETS" || continue
+  site=/site/$family
+  added=0
+  for f in /add/*.deb; do
+    [ -e "$f" ] || continue
+    pkg=$(dpkg-deb -f "$f" Package)
+    if put "$f" "$site/pool/main/h/$pkg/$(basename "$f")"; then added=1; fi
+  done
+  while read -r _ fam _ release alias; do
+    [ "$fam" = "$family" ] || continue
+    [ -n "${first[$family]:-}" ] || first[$family]=$release
+    suite=$release
+    if [ "$CHANNEL" = pre ]; then suite=$release-pre alias=-; fi
+    if [ "$added" = 0 ] && [ -e "$site/dists/$suite/InRelease" ]; then
+      echo "unchanged: $family/dists/$suite"
+      continue
+    fi
+    cd "$site"
+    tmp=$(mktemp -d)
+    mkdir -p "$tmp/main/binary-amd64"
+    # a folder of links to the files of the channel: apt-ftparchive reads folders
+    mkdir "$tmp/view"
+    find pool/main -name '*.deb' | LC_ALL=C sort | filter > "$tmp/list" || true
+    while IFS= read -r f; do
+      mkdir -p "$tmp/view/$(dirname "$f")"
+      ln -s "$site/$f" "$tmp/view/$f"
+    done < "$tmp/list"
+    (cd "$tmp/view" && mkdir -p pool && apt-ftparchive packages pool) > "$tmp/main/binary-amd64/Packages"
+    xz -k "$tmp/main/binary-amd64/Packages"
+    dists=dists/$suite
+    mkdir -p "$dists/main/binary-amd64/by-hash/SHA256"
+    for i in Packages Packages.xz; do
+      h=$(sha256sum < "$tmp/main/binary-amd64/$i" | cut -d' ' -f1)
+      cp -n "$tmp/main/binary-amd64/$i" "$dists/main/binary-amd64/by-hash/SHA256/$h"
+      chmod 644 "$dists/main/binary-amd64/by-hash/SHA256/$h"
+    done
+    rs=$suite
+    if [ "$alias" != - ]; then rs=$alias; fi
+    # SHA-256 only: apt takes the strongest hash a Release lists, and by-hash holds that one
+    apt-ftparchive -o APT::FTPArchive::MD5=false -o APT::FTPArchive::SHA1=false -o APT::FTPArchive::SHA512=false \
+      -o APT::FTPArchive::Release::Origin=packages.haskoin.com \
+      -o APT::FTPArchive::Release::Label=haskoin-store \
+      -o APT::FTPArchive::Release::Suite="$rs" \
+      -o APT::FTPArchive::Release::Codename="$suite" \
+      -o APT::FTPArchive::Release::Architectures=amd64 \
+      -o APT::FTPArchive::Release::Components=main \
+      -o APT::FTPArchive::Release::Acquire-By-Hash=yes \
+      -o APT::FTPArchive::Release::Description="haskoin-store for $family $suite" \
+      release "$tmp" > "$tmp.release"
+    rm -f "$dists/Release" "$dists/InRelease" "$dists/Release.gpg"
+    cp "$tmp.release" "$dists/Release"
+    gpg --batch --yes --pinentry-mode error --local-user "$KEY_FPR" --clearsign -o "$dists/InRelease" "$dists/Release"
+    gpg --batch --yes --pinentry-mode error --local-user "$KEY_FPR" --armor --detach-sign \
+      -o "$dists/Release.gpg" "$dists/Release"
+    chmod 644 "$dists/Release" "$dists/InRelease" "$dists/Release.gpg"
+    if [ "$alias" != - ]; then
+      # APT takes a Release whose Suite or Codename is the name the sources file gives
+      mkdir -p "dists/$alias"
+      cp -a "$dists/." "dists/$alias/"
+    fi
+    echo "indexed: $family/$dists ($(grep -c '^Package:' "$tmp/main/binary-amd64/Packages") packages)"
+    rm -rf "$tmp" "$tmp.release"
+  done <<< "$TARGETS"
+done
+
+# the files of keys/ that name the suites: the release's own; the reader sets his
+while read -r fam name; do
+  r=${first[$fam]:-}
+  [ -n "$r" ] || continue
+  for pre in "" -pre; do
+    {
+      echo "# haskoin-store for ${fam^}: docs/packages.md of haskoin-store."
+      echo "# Suites: the code name of your release$pre, among those of $URL/$fam/dists/."
+      echo "Types: deb"
+      echo "URIs: $URL/$fam/"
+      echo "Suites: $r$pre"
+      echo "Components: main"
+      echo "Architectures: amd64"
+      echo "Signed-By: /etc/apt/keyrings/haskoin-store.asc"
+    } > /tmp/sources
+    cmp -s /tmp/sources "/site/keys/$name$pre.sources" || cp /tmp/sources "/site/keys/$name$pre.sources"
+    chmod 644 "/site/keys/$name$pre.sources"
+  done
+done << 'EOF2'
+debian debian
+ubuntu ubuntu
+EOF2
+gpgconf --kill all

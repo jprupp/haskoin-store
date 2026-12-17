@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# packaging/build, inside a container of Fedora: the .rpm files of the 19
+# packages, with rpmbuild, from the same folders of files as the .deb files
+# (meta.sh); nothing is compiled. It works as root of the container on what
+# packaging/build mounts:
+#
+#   /src          the source of the commit (git archive)
+#   /image.tar    the image's archive
+#   /out          where the packages and the reports go
+#
+# and the environment UPSTREAM (the version, with a "~" for a pre-release),
+# REVISION, TAG (the image's tag). rpmlint runs on every package, and an
+# error of it fails the build.
+set -euo pipefail
+SRC=/src IMAGE=/image.tar
+# shellcheck source-path=SCRIPTDIR source=meta.sh
+. "$SRC/packaging/in-container/meta.sh"
+: "${UPSTREAM:?}" "${REVISION:?}" "${TAG:?}"
+
+dnf install -y -q rpm-build rpmlint rpm-sign systemd-rpm-macros > /dev/null
+
+top=/tmp/rpmbuild
+mkdir -p "$top/SPECS" /out/reports
+for pkg in $(packages); do
+  root=$top/stage/$pkg
+  stage "$pkg" "$root" rpm
+  spec=$top/SPECS/$pkg.spec
+  arch=noarch
+  if is_arch_specific "$pkg"; then arch=x86_64; fi
+  {
+    echo '%global debug_package %{nil}'
+    echo '%global _build_id_links none'
+    echo '%global __os_install_post %{nil}'
+    echo "Name: $pkg"
+    echo "Version: $UPSTREAM"
+    echo "Release: $REVISION"
+    echo "Summary: $(summary "$pkg")"
+    echo "License: MIT"
+    echo "URL: https://github.com/jprupp/haskoin-store"
+    echo "BuildArch: $arch"
+    if [ "$arch" = x86_64 ]; then
+      echo "ExclusiveArch: x86_64"
+      # the archive is zstd inside already: compressed as lightly as rpm allows
+      echo '%define _binary_payload w1.zstdio'
+    fi
+    if [ "$(kind "$pkg")" = container ]; then
+      echo "Requires: podman >= 5.4"
+      echo "Requires: systemd"
+      echo "Obsoletes: haskoin-store-pod-common"
+    fi
+    for r in $(requires "$pkg"); do echo "Requires: $r = $UPSTREAM-$REVISION"; done
+    for r in $(recommends "$pkg"); do echo "Recommends: $r = $UPSTREAM-$REVISION"; done
+    if [ "$(kind "$pkg")" = store ]; then echo "Obsoletes: haskoin-store-pod-$(net "$pkg")"; fi
+    echo
+    echo "%description"
+    description "$pkg" | fmt -w 76 -s
+    echo
+    echo "%install"
+    echo "cp -a $root/. %{buildroot}/"
+    echo
+    # every script of the package is the body of packaging/scripts/package-script
+    for s in post preun postun; do
+      echo "%$s -p /bin/bash"
+      bash "$SRC/packaging/scripts/render" rpm "$s" "$pkg" | sed 's/%/%%/g'
+      echo
+    done
+    if [ "$(kind "$pkg")" = container ]; then
+      # run refresh once at the end of a transaction that added or removed a
+      # file of /usr/share/containers/systemd
+      for t in transfiletriggerin transfiletriggerpostun; do
+        echo "%$t -p /bin/bash -- /usr/share/containers/systemd"
+        echo "[ -x /usr/lib/haskoin-store/refresh ] && /usr/lib/haskoin-store/refresh || :"
+        echo
+      done
+    fi
+    echo "%files"
+    (cd "$root" && find . -mindepth 1 | sort | while read -r f; do
+      f=${f#.}
+      if [ -d "$root$f" ]; then
+        case $f in /usr | /usr/share | /usr/lib | /usr/share/containers | /usr/share/containers/systemd) ;;
+          *) echo "%dir $f" ;;
+        esac
+      else
+        echo "$f"
+      fi
+    done)
+    echo
+    echo "%changelog"
+    echo "* $(LC_ALL=C date -u '+%a %b %d %Y') JP Rupp <jprupp@protonmail.ch> - $UPSTREAM-$REVISION"
+    echo "- The distribution packages of haskoin-store."
+  } > "$spec"
+  rpmbuild --quiet --define "_topdir $top" -bb "$spec" > /dev/null
+done
+cp "$top"/RPMS/*/*.rpm /out/
+
+{
+  for f in /out/*.rpm; do
+    rpm -qpi "$f"
+    rpm -qpl "$f"
+    rpm -qp --requires "$f"
+    rpm -qp --scripts "$f"
+  done
+} > /out/reports/rpm-info.txt
+rpmlint --rpmlintrc "$SRC/packaging/in-container/rpmlintrc" /out/*.rpm > /out/reports/rpmlint.txt 2>&1 || true
+cat /out/reports/rpmlint.txt
+if grep -q ' E: ' /out/reports/rpmlint.txt; then
+  echo "rpmlint reports errors" >&2
+  exit 1
+fi

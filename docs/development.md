@@ -106,6 +106,15 @@ Before it, publish the Nix binary cache of the release commit
 and refuses the tag if a machine with an empty Nix store would compile
 anything ([nix.md](nix.md), "The binary cache").
 
+The hooks `release.d/before-tag/60-packages` and `release.d/after-upload/60-packages` build, sign, test and publish
+the `.deb` and `.rpm` packages ([packages.md](packages.md#for-maintainers)). They read `PACKAGES`,
+`PACKAGES_REPO_KEY`, `PACKAGES_SITE`, `PACKAGES_PUBLISH` and `PACKAGES_URL` from
+`~/.config/haskoin-store/release.env`, which is not in the repository, and stop and say which one is missing;
+`PACKAGES=off` makes a release without packages, chosen in the open. If the second hook stops, the tag and Hackage
+stay: run the same release again, and only what the server lacks is sent
+([release.d/README.md](../release.d/README.md)). A pre-release goes to the `-pre` repositories by hand, on
+Jean-Pierre's word ([packages.md](packages.md#for-maintainers)).
+
 ## Contributing
 
 Pull requests are welcome.

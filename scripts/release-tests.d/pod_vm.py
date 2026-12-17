@@ -32,12 +32,13 @@ containers reach the machine's Valkey at host.containers.internal, the machine's
 binds besides its loopback.
 """
 
+import json
 import shlex
 import subprocess
 import time
 
 from checks import Checks, log
-from vm import DISTROS, Machine
+from vm import DISTROS, Distro, Machine
 
 NETS = ("btcreg", "bchreg")
 # (P2P, HTTP, chain of the node's programs) of each regtest, from nix/networks
@@ -54,13 +55,13 @@ PACKAGES = {
 class PodVm:
     def __init__(self, mode, distro, repo, cache, keep, cpus, memory, prefix="pod"):
         self.mode = mode  # "user", "system" or "valkey"
-        self.distro = DISTROS[distro]
+        self.distro = distro if isinstance(distro, Distro) else DISTROS[distro]
         self.repo = repo
         self.keep = keep
-        self.run = cache / "runs" / f"{prefix}-{mode}-{distro}-{time.strftime('%Y%m%d-%H%M%S')}"
+        self.run = cache / "runs" / f"{prefix}-{mode}-{self.distro.key}-{time.strftime('%Y%m%d-%H%M%S')}"
         self.vm = Machine(self.distro, cache, self.run, cpus, memory)
         self.root = mode == "system"
-        self.checks = Checks(f"{prefix}-{mode} {distro}: {self.distro.name}", self.diagnostics)
+        self.checks = Checks(f"{prefix}-{mode} {self.distro.key}: {self.distro.name}", self.diagnostics)
 
     # -- the commands, as tester types them
 
@@ -157,10 +158,14 @@ class PodVm:
                             f"-datadir=/home/haskoin/.bitcoin generatetoaddress {blocks} {ADDRESS}"), echo=False)
 
     def height(self, port, host="127.0.0.1"):
-        out = self.sh(f"curl -sf --max-time 10 'http://{host}:{port}/block/best?notx=true' | "
-                      "python3 -I -c 'import json, sys; print(json.load(sys.stdin)[\"height\"])'",
-                      check=False, echo=False).strip()
-        return int(out) if out.isdigit() else None
+        # parsed here, not in the machine: Fedora CoreOS has no Python
+        out = self.sh(f"curl -sf --max-time 10 'http://{host}:{port}/block/best?notx=true'", check=False,
+                      echo=False)
+        try:
+            height = json.loads(out)["height"]
+        except (ValueError, KeyError, TypeError):
+            return None
+        return height if isinstance(height, int) else None
 
     def until(self, what, limit, test):
         deadline = time.monotonic() + limit
@@ -193,7 +198,7 @@ class PodVm:
             self.at(net, 101)
 
     def image_of(self, net):
-        return self.sh(self.podman(f"inspect -f '{{{{.Image}}}}' haskoin-{net}-store"), echo=False).strip()
+        return self.sh(self.podman(f"container inspect -f '{{{{.Image}}}}' haskoin-{net}-store"), echo=False).strip()
 
     def updates(self):
         before = self.image_of("btcreg")
