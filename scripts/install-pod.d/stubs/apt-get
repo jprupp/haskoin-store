@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# A stand-in for apt-get (and dnf, through stubs/dnf): records its call. An install marks each package in
-# $STUB_ROOT/var/pkgs and copies its Quadlet files from packaging/quadlet ($STUB_PACKAGED) to
-# $STUB_ROOT/usr/share/containers/systemd; haskoin-store-NET brings what it recommends, unless left out. A removal
-# takes them out again. $STUB_PM_FAILS makes every install fail.
+# A stand-in for apt-get (and dnf, zypper, pacman): records its call. Podman and passt bring stubs/podman and
+# stubs/pasta ($STUB_SRC) beside it. An install marks each package in $STUB_ROOT/var/pkgs and copies its Quadlet
+# files from packaging/quadlet ($STUB_PACKAGED) to $STUB_ROOT/usr/share/containers/systemd; haskoin-store-NET
+# brings what it recommends, unless left out. A removal takes them out again. $STUB_PM_FAILS makes every install fail.
 pm=${STUB_PM:-apt-get}
 printf '%s\n' "${STUB_ROOTFUL:+root }$pm $*" >> "$STUB_LOG"
 [ -n "${STUB_ROOTFUL-}" ] || { echo "$pm: must be root" >&2; exit 100; }
@@ -12,6 +12,7 @@ mkdir -p "$m" "$u"
 add() {
   local n=${1##*-} d
   touch "$m/$1"
+  case $1 in podman | passt) cp "$STUB_SRC/${1/passt/pasta}" "${STUB_BIN:-${0%/*}}/" ;; esac
   case $1 in haskoin-store-*) ;; *) return 0 ;; esac
   d=$STUB_PACKAGED/$n/$1
   [ -d "$d" ] || { echo "E: Unable to locate package $1" >&2; exit 100; }
@@ -35,10 +36,12 @@ del() {
 }
 cmd=$1 lean='' up=''
 shift
+[ "$cmd" != -n ] || { cmd=$1; shift; }
+[ "$cmd" != -S ] || cmd=install
 pkgs=()
 for a; do
   case $a in
-    -y) ;;
+    -y | -n | -S | --noconfirm | --needed) ;;
     --no-install-recommends | --setopt=install_weak_deps=False) lean=1 ;;
     --only-upgrade | --refresh) up=1 ;;
     -*) echo "stub $pm: unexpected $a" >&2; exit 2 ;;

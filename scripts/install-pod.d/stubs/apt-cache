@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# A stand-in for apt-cache policy podman: the candidate is $STUB_CANDIDATE.
+printf '%s\n' "apt-cache $*" >> "$STUB_LOG"
+printf 'podman:\n  Installed: (none)\n  Candidate: %s\n' "${STUB_CANDIDATE:-5.8.0+ds1-1}"

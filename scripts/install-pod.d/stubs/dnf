@@ -1,3 +1,6 @@
 #!/usr/bin/env bash
-# A stand-in for dnf: stubs/apt-get, in dnf's words.
-STUB_PM=dnf exec "$(dirname "$0")/apt-get" "$@"
+# A stand-in for dnf: repoquery gives $STUB_CANDIDATE; the rest is stubs/apt-get, in dnf's words.
+if [ "$1 $2" = "-q repoquery" ]; then
+  printf '%s\n' "dnf $*" >> "$STUB_LOG"; echo "${STUB_CANDIDATE:-5.8.0}"; exit 0
+fi
+STUB_BIN=${0%/*} STUB_PM=dnf exec "$STUB_SRC/apt-get" "$@"

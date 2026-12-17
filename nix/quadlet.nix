@@ -367,7 +367,7 @@ let
       # or merge it into a configuration of your own (Butane's ignition.config.merge).
       # The pod starts at the first boot. Users, SSH keys, disks and update
       # hours are yours to add. The script can take over later (--rpc-user,
-      # --redis-host, --remove): the first time, it installs these files again.
+      # --outside, --remove): the first time, it installs these files again.
       variant: fcos
       version: 1.6.0
       storage:
