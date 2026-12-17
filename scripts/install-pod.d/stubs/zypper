@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# A stand-in for zypper: info podman gives $STUB_CANDIDATE; install goes through stubs/apt-get.
+case "$1 $2" in
+  "-n info") printf '%s\n' "zypper $*" >> "$STUB_LOG"; printf 'Name : podman\nVersion : %s\n' \
+    "${STUB_CANDIDATE:-5.8.0-1.1}" ;;
+  *) STUB_BIN=${0%/*} STUB_PM=zypper exec "$STUB_SRC/apt-get" "$@" ;;
+esac

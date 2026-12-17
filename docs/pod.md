@@ -1,6 +1,6 @@
 # Running in a Podman pod
 
-How to run and look after the Podman pod of [installing.md](installing.md#podman): its containers, ports, logs,
+How to run and look after the Podman pod of [installing.md](installing.md#the-installer): its containers, ports, logs,
 updates and data, and the few things you may change.
 
 ## In short
@@ -9,7 +9,7 @@ One pod serves one network (`btc`, `bch`, `btctest4`, `bchtest4`, `btcreg`, `bch
 store, three containers of one image, `ghcr.io/jprupp/haskoin-store:3`, run by systemd from Quadlet files. Each
 network has its own volumes and ports, so all six can run at once, for yourself (rootless) or for the whole machine
 (with `sudo`). The files of a network are in `quadlet/NET/` of this repository; the script `scripts/install-pod`
-installs them ([installing.md](installing.md#podman)). They need Podman 5.6 or newer, and pasta (`passt`) for
+installs them ([installing.md](installing.md#the-installer)). They need Podman 5.6 or newer, and pasta (`passt`) for
 a pod of a user.
 
 A pod installed from the [packages](packages.md) has other names (`haskoin-store-btc-pod`, `haskoin-store-btc`, ...):
@@ -70,7 +70,7 @@ to reach it.
 A pod of a user reaches the network through pasta, so a firewall (`firewalld`, `ufw`) treats its ports as any port
 of the machine: open the peer port, and the store's port to whom you serve. Podman runs pasta only for pods that
 are not root's, so a pod of the machine is on Podman's bridge network (`podman`), and its published ports reach the
-pod's address there rather than its loopback. The install script writes it that way: it takes the `Network=` line
+pod's address there rather than its loopback. The installer writes it that way: it takes the `Network=` line
 out of the pod's file, and with `--rpc-user` has the node's RPC listen on the bridge too, open only to the
 subnets of Podman's network (`-rpcbind=0.0.0.0 -rpcallowip=…`), the user's password still required. Without
 `--rpc-user`, the RPC of a pod of the machine answers only inside the pod (`podman exec`).
@@ -124,16 +124,18 @@ The node and Valkey are rolled back only when they fail to start. The three unit
 rollback of the store alone the node and Valkey may run the newer image: they are the same third-party programs
 within one major series, so that is harmless.
 
-A release that changes the Quadlet files says so in its notes. Then run the install script again, with the same
-answers ([installing.md](installing.md#podman)): it fetches the files of the image's commit, keeps your drop-ins
-and restarts only what changed.
+A release that changes the Quadlet files says so in its notes. Then run the installer again, with the same
+networks ([installing.md](installing.md#the-installer)): it fetches the files of the image's commit, keeps your
+drop-ins and restarts only what changed.
 
-## Your own Valkey or Redis
+## Your own Valkey or node
 
-Valkey is the one container that can be left out: the store wants it but does not require it. A fleet with an
-outside Valkey or Redis deletes the pod's `valkey.container` and gives the store the Redis URL, with its password,
-in a `podman secret`, which no unit file shows. The install script does this when you answer `outside` to its
-Valkey question, or with `--redis-host HOST` ([fleet.md](fleet.md#the-stores)). That Valkey needs
+The pod's Valkey and node can be left out, for a Valkey or a node that you run yourself, on this machine or another
+one ([installing.md, "An outside Valkey or node"](installing.md#an-outside-valkey-or-node)). Their addresses and
+passwords go in `/etc/haskoin-store/NET.env` (a pod of your own: `~/.config/haskoin-store/NET.env`), and
+`install-pod --outside` does the rest: it deletes the pod's `valkey.container`, or the node's container and volume,
+and gives the store the addresses in `podman secret`s, which no unit file shows. For a node it also mounts the
+node's blocks folder, read only. `install-pod --no-outside` gives the pod its own again. That Valkey needs
 `maxmemory` and `maxmemory-policy volatile-lru` too, or the store does not start.
 
 ## The memory of Valkey

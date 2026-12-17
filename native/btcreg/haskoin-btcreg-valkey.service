@@ -1,0 +1,22 @@
+# Written by scripts/install-native from native/ of haskoin-store (nix/native.nix).
+[Unit]
+Description=haskoin-store on Bitcoin regtest: Valkey
+PartOf=haskoin-btcreg.target
+
+[Service]
+ExecStart=@VALKEY@ /etc/haskoin-store/btcreg-valkey.conf
+Group=haskoin-store
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+Restart=on-failure
+RuntimeDirectory=haskoin-btcreg-valkey
+RuntimeDirectoryMode=0750
+Type=notify
+User=haskoin-store
+
+[Install]
+WantedBy=haskoin-btcreg.target

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# A stand-in for apt-get and dnf ($STUB_PM): records its call; install marks each package in $STUB_ROOT/var/pkgs;
+# Nix's packages bring stubs/nix ($STUB_SRC) to the PATH, Valkey's a valkey-server.
+printf '%s\n' "${STUB_PM:-apt-get} $*" >> "$STUB_LOG"
+[ "$1" = install ] || exit 0
+mkdir -p "$STUB_ROOT/var/pkgs"
+for p in "${@:2}"; do
+  case $p in
+    -*) continue ;;
+    nix | nix-setup-systemd) cp "$STUB_SRC/nix" "${0%/*}/" ;;
+    valkey | valkey-server) printf '#!/bin/sh\necho valkey-server\n' > "${0%/*}/valkey-server"
+      chmod 755 "${0%/*}/valkey-server" ;;
+  esac
+  touch "$STUB_ROOT/var/pkgs/$p"
+done

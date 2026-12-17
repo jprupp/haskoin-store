@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# A stand-in for systemctl: records its call.
+printf '%s\n' "systemctl $*" >> "$STUB_LOG"

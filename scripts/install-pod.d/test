@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # The tests of scripts/install-pod against stubs (docs/testing.md): the script runs for real, but podman,
-# systemctl, loginctl, sudo, curl, df, uname, apt-get, dnf, dpkg-query and rpm are the stand-ins of stubs/,
+# systemctl, loginctl, sudo, curl, df, uname, the package managers, setpriv, stat and selinuxenabled are the stand-ins
+# of stubs/,
 # which record their calls and change only files of a temporary folder; each case has an os-release of its own.
 # The flake's check install-pod-stubs runs it; so can anyone:
 #
 #   scripts/install-pod.d/test scripts/install-pod quadlet nix/networks packaging/quadlet [KEEP]
 #
-# With KEEP, the Quadlet folders that cases 1 to 4 and C-coreos wrote are copied there, as KEEP/CASE/user or
+# With KEEP, the Quadlet folders that cases 1 to 4b and C-coreos wrote are copied there, as KEEP/CASE/user or
 # KEEP/CASE/root, for the checks install-pod-quadlet and coreos-butane.
 #
 # It needs bash, coreutils, findutils, diffutils, gawk, sed, grep, openssl and util-linux (setsid, script).
@@ -32,13 +33,15 @@ fresh() {
   mkdir -p "$T/home" "$T/bin" "$T/root/etc"
   cp "$stubs"/* "$T/bin/"
   export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config STUB_LOG=$T/log STUB_ROOT=$T/root STUB_QUADLET=$quadlet
-  export PATH=$T/bin:$base_path TMPDIR=$T HASKOIN_INSTALL_ROOT=$T/root STUB_PACKAGED=$packaged
+  export PATH=$T/bin:$base_path TMPDIR=$T HASKOIN_INSTALL_ROOT=$T/root STUB_PACKAGED=$packaged STUB_SRC=$stubs
   : > "$STUB_LOG"
   unset STUB_PODMAN STUB_CHANGED STUB_DF_KB STUB_ARCH STUB_LOADED STUB_RC STUB_NO_RELEASE STUB_OFFLINE STUB_PM_FAILS
+  unset STUB_CANDIDATE STUB_UNREADABLE STUB_SELINUX
   unset HASKOIN_PACKAGES_KEY
   os ID=arch
   Q=$XDG_CONFIG_HOME/containers/systemd
   QR=$STUB_ROOT/etc/containers/systemd
+  UF=$XDG_CONFIG_HOME/haskoin-store/btcreg.env SF=$STUB_ROOT/etc/haskoin-store/btcreg.env
 }
 
 # os KEY=VALUE...: the case's /etc/os-release
@@ -69,11 +72,32 @@ kept() {
   if [ -d "$QR" ]; then mkdir -p "$keep/$case/root" && cp -r "$QR"/. "$keep/$case/root/"; fi
 }
 installed() { (cd "$1" && find . -type f -not -path '*.d/*' | sort | tr '\n' ' '); }
+# outfile FILE LINES...: an outside file (section 5), mode 600
+outfile() { mkdir -p "${1%/*}"; local f=$1; shift; printf '%s\n' "$@" > "$f"; chmod 600 "$f"; }
+# bare PMS...: no podman, pasta or package manager on the PATH, but the stubs PMS
+bare() {
+  local d f; local -A seen=(); local links=()
+  mkdir -p "$T/sys"
+  for d in ${base_path//:/ }; do
+    for f in "$d"/*; do
+      case ${f##*/} in podman | pasta | apt-get | apt-cache | dnf | zypper | pacman) continue ;; esac
+      [ -e "$f" ] && [ -z "${seen[${f##*/}]-}" ] || continue
+      seen[${f##*/}]=1 links+=("$f")
+    done
+  done
+  ln -s "${links[@]}" "$T/sys/"
+  rm -f "$T/bin/"{podman,pasta,apt-get,apt-cache,dnf,zypper,pacman}
+  for f; do cp "$stubs/$f" "$T/bin/"; done
+  PATH=$T/bin:$T/sys
+}
 
-pwfile=$top/redis-password
-printf 'p@ss:w/rd%% x\n' > "$pwfile"
 url='redis://:p%40ss%3Aw%2Frd%25%20x@db.example:6380'
-fleet=(--redis-host db.example --redis-port 6380 --redis-password-file "$pwfile")
+node='http://alice:n0de-pw@host.containers.internal:8332'
+blk=$top/blocks
+mkdir -p "$blk" && touch "$blk/blk00000.dat"
+hidden() { ! grep -qF -e "p@ss" -e "p%40ss" -e n0de-pw "$T/out" "$STUB_LOG"; }
+
+check "install-pod is 600 lines at most" [ "$(wc -l < "$script")" -le 600 ]
 
 # 1. user mode, one network, plain
 fresh 1-user-plain
@@ -89,6 +113,8 @@ check "files fetched from the image's commit" grep -q "$raw/btcreg/haskoin-btcre
 check "seven files in the application's folder" [ "$(installed "$Q/haskoin-btcreg" | wc -w)" = 7 ]
 check "no drop-in" [ -z "$(find "$Q" -path '*.d/*')" ]
 check "no secret" hasnt "$HOME/.podman-stub/secret-haskoin-btcreg-redis"
+check "the regtest hint" grep -q 'podman exec haskoin-btcreg-node bitcoin-cli-btc .*' "$T/out"
+check "its 101 blocks" grep -q 'generatetoaddress 101 ' "$T/out"
 
 # 2. system mode, two networks, not root
 kept
@@ -129,29 +155,108 @@ check "the password in no output" eval '! grep -qF "$pw" "$T/out" "$STUB_LOG"'
 check "the port and file named" grep -q "127.0.0.1:18443, user bob, the password in $secret" "$T/out"
 check "the drop-in at the top" hasnt "$Q/haskoin-btcreg/haskoin-btcreg-node.container.d"
 
-# 4. a fleet; 5. its password nowhere
+# 4. an outside Valkey; 5. its password nowhere
 kept
-fresh 4-fleet
-run --mode user --networks btcreg "${fleet[@]}"
+fresh 4-outside
+outfile "$UF" "# the fleet's Valkey" "" "REDIS_URL=$url"
+run --mode user --networks btcreg --outside
 check "status" ok
 check "the secret holds the URL" [ "$(cat "$HOME/.podman-stub/secret-haskoin-btcreg-redis")" = "$url" ]
 check "no Valkey file" hasnt "$Q/haskoin-btcreg/haskoin-btcreg-valkey.container"
 check "six files" [ "$(installed "$Q/haskoin-btcreg" | wc -w)" = 6 ]
-check "the drop-in" grep -qx 'Secret=haskoin-btcreg-redis,type=env,target=REDIS_URL' \
-  "$Q/haskoin-btcreg-store.container.d/redis.conf"
-check "the password in no output" eval '! grep -qF -e "p@ss" -e "p%40ss" "$T/out" "$STUB_LOG"'
-check "the server's settings told" grep -q 'maxmemory-policy volatile-lru' "$T/out"
-for h in 127.0.0.1 ::1 localhost; do
-  run --mode user --networks btcreg --redis-host "$h" --redis-password-file "$pwfile"
+check "the store's secret" grep -qx 'Secret=haskoin-btcreg-redis,type=env,target=REDIS_URL' \
+  "$Q/haskoin-btcreg/haskoin-btcreg-store.container"
+check "no Valkey address" eval '! grep -q "^Environment=REDIS_URL" "$Q/haskoin-btcreg/haskoin-btcreg-store.container"'
+check "no drop-in" [ -z "$(find "$Q" -path '*.d/*')" ]
+check "the password in no output" hidden
+for h in 127.0.0.1:6379 localhost '[::1]:6379'; do
+  outfile "$UF" "REDIS_URL=redis://$h"
+  run --mode user --networks btcreg --outside
   check "$h refused" refused host.containers.internal
-  check "$h: no stub called" [ ! -s "$STUB_LOG" ]
+  check "$h: nothing changed" nothing_changed
 done
 
+# 4b. an outside node: its blocks folder read only, its RPC in a secret, no node of the pod
 kept
+fresh 4b-node
+outfile "$UF" "NODE_RPC=$node" "NODE_BLOCKS=$blk"
+run --mode user --networks btcreg --outside
+check "status" ok
+kept
+st=$Q/haskoin-btcreg/haskoin-btcreg-store.container
+check "five files" [ "$(installed "$Q/haskoin-btcreg" | wc -w)" = 5 ]
+check "no node" hasnt "$Q/haskoin-btcreg/haskoin-btcreg-node.container"
+check "the blocks, read only" grep -qx "Volume=$blk:$blk:ro" "$st"
+check "NODE_BLOCKS" grep -qx "Environment=NODE_BLOCKS=$blk" "$st"
+check "NODE_RPC's secret" grep -qx 'Secret=haskoin-btcreg-node-rpc,type=env,target=NODE_RPC' "$st"
+check "the mount waited for" grep -qx "RequiresMountsFor=$blk" "$st"
+check "no node volume" eval '! grep -q "node.volume" "$st"'
+check "the secret" [ "$(cat "$HOME/.podman-stub/secret-haskoin-btcreg-node-rpc")" = "$node" ]
+check "the API port alone" [ "$(grep '^PublishPort=' "$Q/haskoin-btcreg/haskoin-btcreg.pod")" = \
+  "PublishPort=127.0.0.1:3004:3000" ]
+check "read as the container's user" grep -q "^podman unshare setpriv --reuid 1001 .* $blk" "$STUB_LOG"
+check "no regtest hint" eval '! grep -q generatetoaddress "$T/out"'
+check "the password in no output" hidden
+run --mode user --networks btcreg --rpc-user bob
+check "--rpc-user refused" refused "--rpc-user is for the pod's own node"
+check "--rpc-user: nothing changed" nothing_changed
+# a node of the pod again while the store has a database: the store stops, nothing is deleted
+touch "$HOME/.podman-stub/volume-haskoin-btcreg-store"
+run --mode user --networks btcreg --no-outside
+check "back: status" ok
+check "back: the store stopped" grep -qx 'systemctl --user stop haskoin-btcreg-store' <(changes)
+check "back: not started" eval '! changes | grep -qE " (start|restart) "'
+check "back: the commands" grep -q 'podman volume rm haskoin-btcreg-store && systemctl --user restart' "$T/out"
+check "back: no volume removed" eval '! grep -q "volume rm" "$STUB_LOG"'
+check "back: the node's files" has "$Q/haskoin-btcreg/haskoin-btcreg-node.container"
+check "back: the secret gone" hasnt "$HOME/.podman-stub/secret-haskoin-btcreg-node-rpc"
+
+# 4c. the outside file's rules, and the blocks folder's checks
+fresh 4c-rules
+r4() { : > "$STUB_LOG"; outfile "$UF" "$@"; run --mode user --networks btcreg --outside; }
+run --mode user --networks btcreg --outside
+check "no file" refused "no file $UF"
+r4 "REDIS_HOST=db"
+check "an unknown key" refused "a line is not REDIS_URL="
+r4 "NODE_RPC=$node"
+check "NODE_RPC alone" refused "NODE_RPC and NODE_BLOCKS go together"
+r4 "NODE_BLOCKS=$blk"
+check "NODE_BLOCKS alone" refused "names no REDIS_URL and no NODE_RPC"
+r4 "NODE_RPC=http://u:p@localhost:8332" "NODE_BLOCKS=$blk"
+check "a node on the loopback" refused host.containers.internal
+r4 "REDIS_URL=$url"
+chmod 644 "$UF"
+run --mode user --networks btcreg --outside
+check "a file others read" refused "chmod 600"
+check "the rules: nothing changed" nothing_changed
+check "the rules: the password in no output" hidden
+r4 "NODE_RPC=$node" "NODE_BLOCKS=$blk"
+check "the rules: the file is read" ok
+STUB_UNREADABLE=1 run --mode user --networks btcreg --outside
+check "an unreadable folder" refused "cannot read $blk"
+STUB_SELINUX=unlabeled_t run --mode user --networks btcreg --outside
+check "a folder SELinux keeps out" refused "of type unlabeled_t, not container_ro_file_t"
+STUB_SELINUX=container_ro_file_t run --mode user --networks btcreg --outside
+check "container_ro_file_t" ok
+check "never changes the folder" eval '! grep -qE "chcon|semanage|chmod|chown|setfacl" "$STUB_LOG"'
+# two networks, two files; the same node twice refused
+fresh 4c-two
+outfile "$UF" "REDIS_URL=$url"
+outfile "$XDG_CONFIG_HOME/haskoin-store/bchreg.env" "REDIS_URL=redis://other.example:6379"
+run --mode user --networks "btcreg bchreg" --outside
+check "two files: status" ok
+check "two files: two secrets" [ "$(cat "$HOME/.podman-stub/secret-haskoin-bchreg-redis")" = \
+  "redis://other.example:6379" ]
+outfile "$UF" "NODE_RPC=$node" "NODE_BLOCKS=$blk"
+outfile "$XDG_CONFIG_HOME/haskoin-store/bchreg.env" "NODE_RPC=$node" "NODE_BLOCKS=$blk"
+run --mode user --networks "btcreg bchreg" --outside
+check "one node for two" refused "name the same node"
+
 # 6. run again: nothing restarted; then a changed file: --replace and one restart
 fresh 6-again
-run --mode user --networks btcreg --rpc-user bob "${fleet[@]}"
-run --mode user --networks btcreg --rpc-user bob "${fleet[@]}"
+outfile "$UF" "REDIS_URL=$url"
+run --mode user --networks btcreg --rpc-user bob --outside
+run --mode user --networks btcreg --rpc-user bob --outside
 check "status" ok
 check "unchanged" grep -qx 'btcreg: unchanged' "$T/out"
 check "nothing restarted" eval '! changes | grep -qE "restart|stop|quadlet install|secret create"'
@@ -162,22 +267,22 @@ check "says it" grep -qx 'btcreg: its files changed: replacing them' "$T/out"
 check "one restart" [ "$(changes | grep -c restart)" = 1 ]
 check "the pod's restart" grep -qx 'systemctl --user restart haskoin-btcreg-pod' <(changes)
 
-# 14. a run again with Enter (no flag) keeps the RPC user and the fleet
+# 14. a run again with no flag keeps the RPC user and the outside Valkey; one question, on a terminal
 run --mode user --networks btcreg
 pw=$(cat "$XDG_CONFIG_HOME/haskoin-store/btcreg-node-rpc.secret")
 run --mode user --networks btcreg
 check "status" ok
 check "RPC user kept" grep -q -- '-rpcauth=bob:' "$Q/haskoin-btcreg-node.container.d/rpcauth.conf"
 check "password kept" [ "$(cat "$XDG_CONFIG_HOME/haskoin-store/btcreg-node-rpc.secret")" = "$pw" ]
-check "fleet kept" has "$Q/haskoin-btcreg-store.container.d/redis.conf"
+check "outside Valkey kept" has "$HOME/.podman-stub/secret-haskoin-btcreg-redis"
 check "still no Valkey" hasnt "$Q/haskoin-btcreg/haskoin-btcreg-valkey.container"
 check "unchanged" grep -qx 'btcreg: unchanged' "$T/out"
 if script -qec true /dev/null > /dev/null 2>&1; then
-  printf '\n\n' | script -qec "bash $script --mode user --networks btcreg" /dev/null > "$T/out" 2>&1 \
-    || fail "Enter on a terminal: status"
-  check "Enter on a terminal: asked" grep -q "Enter keeps what each network has" "$T/out"
-  check "Enter on a terminal: unchanged" grep -q 'btcreg: unchanged' "$T/out"
-  check "Enter on a terminal: kept" has "$Q/haskoin-btcreg-node.container.d/rpcauth.conf"
+  printf 'btcreg\n' | script -qec "bash $script --mode user" /dev/null > "$T/out" 2>&1 \
+    || fail "on a terminal: status"
+  check "on a terminal: one question" [ "$(grep -c '?' "$T/out")" = 1 ]
+  check "on a terminal: the networks" grep -q "Which networks? (Enter: btc)" "$T/out"
+  check "on a terminal: unchanged" grep -q 'btcreg: unchanged' "$T/out"
 else
   echo "note: no pseudo-terminal here, so case 14 ran without one only" >&2
 fi
@@ -188,33 +293,51 @@ run --remove --mode user --networks btcreg
 check "status" ok
 check "no Quadlet file left" [ -z "$(installed "$Q")" ]
 check "drop-ins of the script gone" hasnt "$Q/haskoin-btcreg-node.container.d/rpcauth.conf"
-check "redis.conf gone" hasnt "$Q/haskoin-btcreg-store.container.d/redis.conf"
 check "secret gone" hasnt "$HOME/.podman-stub/secret-haskoin-btcreg-redis"
 check "password file gone" hasnt "$XDG_CONFIG_HOME/haskoin-store/btcreg-node-rpc.secret"
+check "the outside file stays" has "$UF"
 check "the user's drop-in kept" has "$Q/haskoin-btcreg-node.container.d/mine.conf"
 check "recursive" grep -qx 'podman quadlet rm --force --recursive haskoin-btcreg' <(changes)
 check "no volume removed" eval '! grep -q "volume rm" "$STUB_LOG"'
 check "the volume lines printed" grep -q 'podman volume rm haskoin-btcreg-node' "$T/out"
 
-# 8. each check refuses, before anything changes
+# 8. each check refuses, before anything changes; Podman installed by the package manager
 fresh 8-checks
-STUB_PODMAN=5.5.0 run --mode user --networks btcreg
-check "Podman 5.5" refused "5.6 or newer"
-check "Podman 5.5: nothing changed" nothing_changed
-rm "$T/bin/pasta"
-if PATH=$base_path command -v pasta > /dev/null; then
-  echo "note: this machine has pasta of its own, so the case without pasta is left out" >&2
-else
-  run --mode user --networks btcreg
-  check "no pasta" refused "pasta is not installed"
-  check "no pasta: nothing changed" nothing_changed
-fi
-cp "$stubs/pasta" "$T/bin/"
+STUB_PODMAN=5.5.0 STUB_CANDIDATE=5.5.0-1 run --mode user --networks btcreg
+check "Podman 5.5" refused "Podman 5.6 or newer is needed and apt-get offers 5.5.0-1"
+check "Podman 5.5: the native installer named" grep -q "scripts/install-native" "$T/out"
+check "Podman 5.5: nothing changed" eval 'nothing_changed && ! grep -q "install -y" "$STUB_LOG"'
 STUB_DF_KB=1000 run --mode user --networks btcreg
 check "short disk" refused "ignore-disk-space"
 check "short disk: nothing changed" nothing_changed
 STUB_DF_KB=1000 run --mode user --networks btcreg --ignore-disk-space
 check "short disk ignored" ok
+for pm in apt-get dnf zypper pacman; do
+  fresh "8-podman-$pm"
+  if [ "$pm" = apt-get ]; then bare apt-get apt-cache; else bare "$pm"; fi
+  run --mode user --networks btcreg
+  check "$pm: status" ok
+  case $pm in
+    apt-get) want="root apt-get install -y podman passt uidmap" ;;
+    zypper) want="root zypper -n install podman passt" ;;
+    pacman) want="root pacman -S --noconfirm --needed podman passt" ;;
+    *) want="root dnf install -y podman passt" ;;
+  esac
+  check "$pm: Podman installed" grep -qx "$want" "$STUB_LOG"
+  check "$pm: the pod started" grep -qx 'systemctl --user start haskoin-btcreg-pod' <(changes)
+  check "$pm: no SELinux, no relabelling" eval '! grep -q restorecon "$STUB_LOG"'
+done
+# SELinux on: Podman's programs relabelled after the install (zypper loads the policy after them)
+fresh 8-podman-selinux
+bare zypper
+STUB_SELINUX=container_ro_file_t run --mode user --networks btcreg
+check "SELinux: status" ok
+check "SELinux: Podman's programs relabelled" \
+  grep -qx "root restorecon -R /usr/bin /usr/sbin /usr/libexec/podman" "$STUB_LOG"
+fresh 8-podman-none
+bare
+run --mode user --networks btcreg
+check "no package manager" refused "no package manager offers none"
 fresh 8-checks-arm
 STUB_ARCH=aarch64 run --mode user --networks btcreg
 check "ARM" refused "x86-64 only"
@@ -224,12 +347,18 @@ check "the other mode" refused "installed in the other mode"
 check "the other mode: nothing changed" nothing_changed
 STUB_LOADED=user:haskoin-btcreg-pod.service run --mode system --networks btcreg
 check "the other mode, from system" refused "installed in the other mode"
-
-# 9. no terminal and no --mode, or no --networks
-fresh 9-no-terminal
+mkdir -p "$STUB_ROOT/etc/systemd/system" && touch "$STUB_ROOT/etc/systemd/system/haskoin-btcreg.target"
 run --networks btcreg
-check "names --mode" refused "--mode is needed"
-check "no stub called" [ ! -s "$STUB_LOG" ]
+check "the native install" refused "installed by scripts/install-native"
+check "the native install: nothing changed" nothing_changed
+
+# 9. no --mode: system, or user when the user's pod is there; no terminal and no --networks
+fresh 9-default-mode
+run --networks btcreg
+check "system by default" grep -qx 'root systemctl start haskoin-btcreg-pod' <(changes)
+fresh 9-user-kept
+STUB_LOADED=user:haskoin-btcreg-pod.service run --networks btcreg
+check "the user's pod kept in user mode" grep -qx 'systemctl --user start haskoin-btcreg-pod' <(changes)
 run --mode user
 check "names --networks" refused "--networks is needed"
 check "no stub called" [ ! -s "$STUB_LOG" ]
@@ -250,11 +379,12 @@ check "Podman 6 after 5: nothing flat" hasnt "$Q/haskoin-btcreg.pod"
 run --remove --mode user --networks btcreg
 check "Podman 6 remove: status" ok
 fresh 10-podman5-remove
+outfile "$UF" "REDIS_URL=$url"
 STUB_PODMAN=5.7.0 run --mode user --networks btcreg
-STUB_PODMAN=5.7.0 run --mode user --networks btcreg "${fleet[@]}"
+STUB_PODMAN=5.7.0 run --mode user --networks btcreg --outside
 check "Podman 5 to an outside Valkey: status" ok
 check "Podman 5 to an outside Valkey: six files" [ "$(installed "$Q" | wc -w)" = 6 ]
-STUB_PODMAN=5.7.0 run --mode user --networks btcreg --pod-valkey
+STUB_PODMAN=5.7.0 run --mode user --networks btcreg --no-outside
 check "Podman 5 back to the pod's Valkey: status" ok
 check "Podman 5 back to the pod's Valkey: seven files" [ "$(installed "$Q" | wc -w)" = 7 ]
 STUB_PODMAN=5.7.0 run --remove --mode user --networks btcreg
@@ -264,19 +394,19 @@ check "Podman 5 remove: none left" [ -z "$(installed "$Q")" ]
 
 # 11. --dry-run
 fresh 11-dry-run
-run --dry-run --mode user --networks btcreg --rpc-user bob "${fleet[@]}"
+outfile "$UF" "REDIS_URL=$url"
+run --dry-run --mode user --networks btcreg --rpc-user bob --outside
 check "status" ok
 check "first line" [ "$(head -n 1 "$T/out")" = \
   "Dry run: nothing is changed, except that the image is pulled if Podman does not have it." ]
 check "the password file, hidden" eval 'grep -A 1 "would write .*btcreg-node-rpc.secret (mode 600)" "$T/out" \
   | grep -qx "  <hidden>"'
 check "the rpcauth drop-in" grep -q -- "-rpcauth=bob:[0-9a-f]*\\$<hidden>" "$T/out"
-check "the redis drop-in" grep -q 'Secret=haskoin-btcreg-redis,type=env,target=REDIS_URL' "$T/out"
 check "the secret's input hidden" \
   grep -q 'secret create --replace haskoin-btcreg-redis - (its input: <hidden>)' "$T/out"
 check "only the pull" [ "$(changes)" = "podman pull -q ghcr.io/jprupp/haskoin-store:3" ]
-check "no file written" hasnt "$XDG_CONFIG_HOME"
-check "the password in no output" eval '! grep -qF -e "p@ss" -e "p%40ss" "$T/out" "$STUB_LOG"'
+check "no file written" [ "$(cd "$XDG_CONFIG_HOME" && find . -type f)" = ./haskoin-store/btcreg.env ]
+check "the password in no output" hidden
 
 # 12. piped, and cut short at 20 places
 fresh 12-pipe
@@ -303,17 +433,17 @@ for n in $nets; do
   check "the seven files of $n" [ "$want" = "$got" ]
 done
 
-# 15. a fleet, back to the pod's Valkey, a fleet again: no old file left
+# 15. outside, back to the pod's Valkey, outside again: no old file left
 fresh 15-back-and-forth
-run --mode user --networks btcreg "${fleet[@]}"
-run --mode user --networks btcreg --pod-valkey
+outfile "$UF" "REDIS_URL=$url"
+run --mode user --networks btcreg --outside
+run --mode user --networks btcreg --no-outside
 check "status" ok
 check "Valkey back" has "$Q/haskoin-btcreg/haskoin-btcreg-valkey.container"
-check "redis.conf gone" hasnt "$Q/haskoin-btcreg-store.container.d/redis.conf"
 check "secret gone" hasnt "$HOME/.podman-stub/secret-haskoin-btcreg-redis"
 check "stopped, removed, installed" [ "$(changes | grep -E 'stop|quadlet' | cut -d ' ' -f 1-4 | tr '\n' ,)" = \
   "systemctl --user stop haskoin-btcreg-pod,podman quadlet rm --force,podman quadlet install --application," ]
-run --mode user --networks btcreg "${fleet[@]}"
+run --mode user --networks btcreg --outside
 check "status" ok
 check "Valkey out again" hasnt "$Q/haskoin-btcreg/haskoin-btcreg-valkey.container"
 check "six files" [ "$(installed "$Q/haskoin-btcreg" | wc -w)" = 6 ]
@@ -328,16 +458,19 @@ done
 
 # 17. a new Redis password, files unchanged: the store restarts, not the pod
 fresh 17-new-password
-run --mode user --networks btcreg "${fleet[@]}"
-printf 'other\n' > "$T/pw2"
-run --mode user --networks btcreg --redis-host db.example --redis-port 6380 --redis-password-file "$T/pw2"
+outfile "$UF" "REDIS_URL=$url"
+run --mode user --networks btcreg --outside
+outfile "$UF" "REDIS_URL=redis://:other@db.example:6380"
+run --mode user --networks btcreg
 check "status" ok
 check "the store restarted, alone" [ "$(changes | grep -E 'restart|stop')" = \
   "systemctl --user restart haskoin-btcreg-store" ]
 check "the new URL" [ "$(cat "$HOME/.podman-stub/secret-haskoin-btcreg-redis")" = "redis://:other@db.example:6380" ]
 
 # The package path (docs/packages.md): cases P1 to P13 of the spec's install-pod-stubs
-apt_key=etc/apt/keyrings/haskoin-store.asc
+apt_list=etc/apt/sources.list.d/haskoin-store.sources
+# signed_by FILE: the key inside FILE's Signed-By, as the armoured key (packaging/in-container/repo-apt)
+signed_by() { sed -n '/^Signed-By:$/,$p' "$1" | tail -n +2 | sed -e 's/^ //' -e 's/^\.$//'; }
 # target FAMILY RELEASE: the os-release of a target
 target() {
   if [ "$1" = fedora ]; then os ID=fedora "VERSION_ID=$2"; else os "ID=$1" "VERSION_CODENAME=$2"; fi
@@ -365,26 +498,32 @@ for t in debian:trixie debian:forky ubuntu:resolute ubuntu:stonking fedora:45 fe
 root systemctl start haskoin-store-btcreg-pod" ]
     check "dnf upgrade" grep -q 'Updates come with sudo dnf upgrade' "$T/out"
   else
-    key=$STUB_ROOT/$apt_key repo=$STUB_ROOT/etc/apt/sources.list.d/haskoin-store.sources
+    repo=$STUB_ROOT/$apt_list
     check "the install" [ "$(grep -E '^root apt-get' "$STUB_LOG" | paste -sd ,)" = \
       "root apt-get update,root apt-get install -y haskoin-store-btcreg" ]
-    check "the repository" [ "$(grep -v '^#' "$repo")" = "Types: deb
+    check "the repository" [ "$(sed '/^Signed-By:$/q' "$repo")" = "# haskoin-store for ${fam^} $rel: $(:
+      )docs/packages.md of haskoin-store.
+# The key that signs the repository is the one inside Signed-By.
+Types: deb
 URIs: https://packages.haskoin.com/$fam/
 Suites: $rel
 Components: main
 Architectures: amd64
-Signed-By: /etc/apt/keyrings/haskoin-store.asc" ]
+Signed-By:" ]
+    check "the key's empty line written ' .'" grep -qx ' \.' "$repo"
+    check "no key file" hasnt "$STUB_ROOT/etc/apt/keyrings/haskoin-store.asc"
+    check "the key" [ "$(signed_by "$repo")" = "$(sed -n '/BEGIN PGP/,/END PGP/p' "$script")" ]
     check "no boot drop-in" hasnt "$QR/haskoin-store-btcreg.pod.d/10-boot.conf"
     check "no start, no restart" nothing_changed
   fi
-  check "the key" [ "$(cat "$key")" = "$(sed -n '/BEGIN PGP/,/END PGP/p' "$script")" ]
+  [ "$fam" != fedora ] || check "the key" [ "$(cat "$key")" = "$(sed -n '/BEGIN PGP/,/END PGP/p' "$script")" ]
   check "no pre-release file" [ -z "$(find "$STUB_ROOT/etc" -name '*-pre.*')" ]
 done
 fresh P1-key
 target debian trixie
 printf 'another key\n' > "$T/key"
 HASKOIN_PACKAGES_KEY=$T/key run --mode system --networks btcreg
-check "HASKOIN_PACKAGES_KEY" [ "$(cat "$STUB_ROOT/$apt_key")" = "another key" ]
+check "HASKOIN_PACKAGES_KEY" [ "$(signed_by "$STUB_ROOT/$apt_list")" = "another key" ]
 
 # P2. each target, user mode: the Quadlet path, no package manager
 for t in debian:trixie ubuntu:resolute fedora:45; do
@@ -479,59 +618,77 @@ STUB_PODMAN=5.5.0 run --mode system --networks btcreg
 check "CoreOS hint" refused "it comes with the system"
 check "CoreOS hint: no dnf" eval '! grep -q dnf "$T/out"'
 
+# P4b. openSUSE MicroOS: image-based, the Quadlet path in /etc, nothing installed
+fresh P4b-microos
+os ID=opensuse-microos VERSION_ID=20261215
+run --networks btcreg
+check "status" ok
+check "the files in /etc" [ "$(installed "$QR/haskoin-btcreg" | wc -w)" = 7 ]
+check "no package manager" eval '! pm_called && ! grep -q zypper "$STUB_LOG"'
+check "its updates said" grep -q 'openSUSE MicroOS updates itself' "$T/out"
+STUB_PODMAN=5.5.0 run --networks btcreg
+check "MicroOS hint" refused "transactional-update pkg install podman passt"
+
 # C-coreos: CoreOS, every network, system mode: the folders that coreos-butane compares with coreos/
 fresh C-coreos
 os ID=fedora VERSION_ID=45 VARIANT_ID=coreos
-run --mode system --networks "btc bch btctest4 bchtest4 btcreg bchreg" --no-rpc-user --pod-valkey
+run --mode system --networks "btc bch btctest4 bchtest4 btcreg bchreg" --no-rpc-user --no-outside
 check "status" ok
 kept
 
-# P5. a terminal and no --mode: system on CoreOS, user elsewhere
-if script -qec true /dev/null > /dev/null 2>&1; then
-  for o in coreos arch; do
-    fresh "P5-$o"
-    if [ "$o" = coreos ]; then os ID=fedora VERSION_ID=45 VARIANT_ID=coreos; fi
-    printf '\n' | script -qec "bash $script --networks btcreg --no-rpc-user --pod-valkey" /dev/null > "$T/out" 2>&1 \
-      || fail "$o: status"
-    if [ "$o" = coreos ]; then
-      check "CoreOS: Enter is system" grep -q '(Enter: system)' "$T/out"
-      check "CoreOS: system mode" grep -q '^root systemctl start haskoin-btcreg-pod' "$STUB_LOG"
-    else
-      check "Arch: Enter is user" grep -q '(Enter: user)' "$T/out"
-      check "Arch: user mode" grep -q '^systemctl --user start haskoin-btcreg-pod' "$STUB_LOG"
-    fi
-  done
-else
-  echo "note: no pseudo-terminal here, so case P5 is left out" >&2
-fi
-
-# P6. a fleet: the secret and drop-in first, then the store's and node's packages, no recommended ones
-fresh P6-fleet
+# P6. an outside Valkey: the secret and drop-in first, then the store's and node's packages, no recommended ones
+fresh P6-outside
 target debian trixie
-run --mode system --networks btcreg "${fleet[@]}"
+outfile "$SF" "REDIS_URL=$url"
+run --mode system --networks btcreg --outside
 check "status" ok
 check "the secret" [ "$(cat "$STUB_ROOT/podman/secret-haskoin-store-btcreg-redis")" = "$url" ]
 check "the drop-in" grep -qx 'Secret=haskoin-store-btcreg-redis,type=env,target=REDIS_URL' \
   "$QR/haskoin-store-btcreg.container.d/valkey.conf"
 check "the order" [ "$(grep -E '^root (podman secret create|apt-get install)|^sudo sh -c .*valkey.conf' "$STUB_LOG" \
   | sed -E 's/.*(secret create|valkey.conf|apt-get install).*/\1/' | paste -sd ,)" = \
-  "valkey.conf,secret create,apt-get install" ]
+  "secret create,valkey.conf,apt-get install" ]
 check "the packages" grep -qx \
   'root apt-get install -y --no-install-recommends haskoin-store-btcreg haskoin-store-bitcoind-btcreg' "$STUB_LOG"
 check "no Valkey package" hasnt "$STUB_ROOT/var/pkgs/haskoin-store-valkey-btcreg"
-check "the password in no output" eval '! grep -qF -e "p@ss" -e "p%40ss" "$T/out" "$STUB_LOG"'
-run --mode system --networks btcreg --pod-valkey
+check "the password in no output" hidden
+run --mode system --networks btcreg --no-outside
 check "back to the pod's Valkey: status" ok
 check "back: the Valkey package" grep -qx 'root apt-get install -y haskoin-store-valkey-btcreg' "$STUB_LOG"
 check "back: no drop-in" hasnt "$QR/haskoin-store-btcreg.container.d/valkey.conf"
 check "back: no secret" hasnt "$STUB_ROOT/podman/secret-haskoin-store-btcreg-redis"
 check "back: one restart" [ "$(changes | grep -c '^root .*try-restart')" = 1 ]
-fresh P6-fleet-fedora
+fresh P6-outside-fedora
 target fedora 46
-run --mode system --networks btcreg "${fleet[@]}"
+outfile "$SF" "REDIS_URL=$url"
+run --mode system --networks btcreg --outside
 check "Fedora: no weak dependencies" \
   grep -qx "root dnf install -y --setopt=install_weak_deps=False $(:
   )haskoin-store-btcreg haskoin-store-bitcoind-btcreg" "$STUB_LOG"
+# an outside node: its drop-in, no node's package; then the pod's own node: its package, not a purge
+fresh P6-node
+target debian trixie
+outfile "$SF" "NODE_RPC=$node" "NODE_BLOCKS=$blk"
+run --mode system --networks btcreg --outside
+check "node: status" ok
+check "node: the packages" grep -qx \
+  'root apt-get install -y --no-install-recommends haskoin-store-btcreg haskoin-store-valkey-btcreg' "$STUB_LOG"
+check "node: the drop-in" [ "$(grep -v '^#' "$QR/haskoin-store-btcreg.container.d/node.conf")" = "[Unit]
+RequiresMountsFor=$blk
+[Container]
+Secret=haskoin-store-btcreg-node-rpc,type=env,target=NODE_RPC
+Environment=NODE_BLOCKS=$blk
+Volume=$blk:$blk:ro" ]
+check "node: read as the container's user" grep -q "^root setpriv --reuid 1001 .* $blk" "$STUB_LOG"
+check "node: the password in no output" hidden
+run --mode system --networks btcreg --no-outside
+check "own node: status" ok
+check "own node: its package" grep -qx 'root apt-get install -y haskoin-store-bitcoind-btcreg' "$STUB_LOG"
+check "own node: no drop-in" hasnt "$QR/haskoin-store-btcreg.container.d/node.conf"
+run --mode system --networks btcreg --outside
+check "outside again: the node's package removed" \
+  grep -qx 'root apt-get remove -y haskoin-store-bitcoind-btcreg' "$STUB_LOG"
+check "outside again: no purge" eval '! grep -q "apt-get purge" "$STUB_LOG"'
 
 # P7. --rpc-user: the node's drop-in after the install, from the installed unit; one restart
 fresh P7-rpc
@@ -589,7 +746,7 @@ for t in debian:trixie fedora:45; do
   else
     check "the purge command" grep -q 'to delete it: sudo apt purge haskoin-store-btcreg' "$T/out"
     check "the warning" grep -q 'Warning: a purge deletes the data for good' "$T/out"
-    check "the key stays" has "$STUB_ROOT/$apt_key"
+    check "the repository stays" has "$STUB_ROOT/$apt_list"
   fi
 done
 
@@ -613,13 +770,15 @@ check "no Quadlet file" eval '! quadlet_fetched'
 # P13. --dry-run: nothing run or written
 fresh P13-dry-run
 target debian forky
-run --dry-run --mode system --networks btcreg --rpc-user bob "${fleet[@]}"
+outfile "$SF" "REDIS_URL=$url"
+run --dry-run --mode system --networks btcreg --rpc-user bob --outside
 check "status" ok
 check "nothing run" eval '! pm_called && nothing_changed && ! grep -q "secret create" "$STUB_LOG"'
-check "nothing written" [ -z "$(find "$STUB_ROOT" -type f -not -name os-release)" ]
+check "nothing written" [ -z "$(find "$STUB_ROOT" -type f -not -name os-release -not -name btcreg.env)" ]
 check "the install shown" \
   grep -q 'would run: sudo apt-get install -y --no-install-recommends haskoin-store-btcreg' "$T/out"
-check "the key shown" grep -q 'would write /etc/apt/keyrings/haskoin-store.asc' "$T/out"
+check "the source shown, its key inside" eval 'grep -A 12 "would write /etc/apt/sources.list.d/haskoin-store.sources" \
+  "$T/out" | grep -q "^   -----BEGIN PGP PUBLIC KEY BLOCK-----$"'
 
 if [ "$failed" -gt 0 ]; then echo "install-pod: $failed checks failed" >&2; exit 1; fi
 echo "install-pod: every check passed" >&2

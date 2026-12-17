@@ -22,10 +22,15 @@ check keeps them in step. It compares:
   5. the version of each program of the tests that the flake builds (the
      nodes from haskoin-core's nix/ files, Valkey from nixpkgs) with the
      release that the tests expect of it (`release` of
-     test/Haskoin/Store/Services.hs).
+     test/Haskoin/Store/Services.hs);
+  6. the SHA-256 of each node's release archive in native/versions (written
+     by nix/native.nix, for scripts/install-native --store) with the line of
+     that archive in the release's SHA256SUMS, downloaded. The list's
+     signature is not checked here: take the hashes from a list whose
+     signature you checked when a pin changes.
 
-It needs stack and nix on the PATH, and the network the first time Nix
-reads nixpkgs. It exits 0 when everything agrees, 1 with a line for each
+It needs stack and nix on the PATH, the network the first time Nix
+reads nixpkgs, and the network for the lists of 6. It exits 0 when everything agrees, 1 with a line for each
 difference, and 2 when it cannot check. Run it after changing a pin on
 either side (docs/nix.md, "Pins in two places"); CI does not run it.
 
@@ -37,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -183,6 +189,24 @@ def main():
         built = versions.get(attribute)
         if built != expected.get(constructor):
             problems.append(f"{attribute}: the flake builds {built}, Services.hs expects {expected.get(constructor)}")
+
+    # 6. the archives of the nodes for scripts/install-native, against the releases' SHA256SUMS
+    archives = {}
+    for line in read("native/versions").splitlines():
+        if line.strip() and not line.startswith("#"):
+            chain, field, value = line.split()
+            archives.setdefault(chain, {})[field] = value
+    for chain, a in archives.items():
+        sums = f"{a['sums-from']}/{a['sums']}"
+        try:
+            with urllib.request.urlopen(sums, timeout=60) as response:
+                listed = response.read().decode()
+        except OSError as e:
+            cannot(f"cannot download {sums}: {e}")
+        theirs = [d for d, name in re.findall(r"^([0-9a-f]{64}) [ *]?(\S+)$", listed, re.M) if name == a["archive"]]
+        if theirs != [a["sha256"]]:
+            problems.append(f"native/versions: {chain} {a['version']}: {a['archive']} is {a['sha256']}, "
+                            f"its release's SHA256SUMS has {theirs or 'no line for it'}")
 
     for note in notes:
         print(f"note: {note}")

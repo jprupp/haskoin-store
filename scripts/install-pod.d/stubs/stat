@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# A stand-in for stat: -c %C gives the type $STUB_SELINUX; anything else is the real stat.
+if [ "$1 $2" = "-c %C" ]; then echo "system_u:object_r:${STUB_SELINUX:-unlabeled_t}:s0"; exit 0; fi
+PATH=${PATH#*:} exec stat "$@"

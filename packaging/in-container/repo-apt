@@ -13,6 +13,14 @@
 # InRelease, Release, Release.gpg. The suites' aliases (stable, testing,
 # unstable) are copies of the release's folder. When no package was added
 # and a suite has its index, the suite is left as it is.
+#
+# keys/ gets, for each target, ID-CODENAME.sources and ID-CODENAME-pre.sources
+# (debian-trixie.sources...): a whole APT source with the suite filled in and
+# the public key inside Signed-By, each line indented by one space and the
+# armoured key's empty line written " ." (else APT ends the stanza there). One
+# download and nothing else to set up (apt 2.4 and later read it).
+# keys/debian.sources and keys/ubuntu.sources, which name a key file and a
+# suite the reader sets, stay as before for the machines that use them.
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=key.sh
 . /ic/key.sh
@@ -114,4 +122,27 @@ done << 'EOF2'
 debian debian
 ubuntu ubuntu
 EOF2
+
+# the key as the lines of a Signed-By field: one space before each, " ." for an empty one
+awk '{ if ($0 == "") print " ."; else print " " $0 }' /tmp/public.asc > /tmp/key.indented
+# keys/ID-CODENAME.sources and ID-CODENAME-pre.sources for each target of the families that were indexed
+while read -r _ fam _ release _; do
+  [ -n "${first[$fam]:-}" ] || continue
+  for pre in "" -pre; do
+    {
+      echo "# haskoin-store for ${fam^} $release$pre: docs/packages.md of haskoin-store."
+      echo "# The key that signs the repository is the one inside Signed-By."
+      echo "Types: deb"
+      echo "URIs: $URL/$fam/"
+      echo "Suites: $release$pre"
+      echo "Components: main"
+      echo "Architectures: amd64"
+      echo "Signed-By:"
+      cat /tmp/key.indented
+    } > /tmp/sources
+    out=/site/keys/$fam-$release$pre.sources
+    cmp -s /tmp/sources "$out" || cp /tmp/sources "$out"
+    chmod 644 "$out"
+  done
+done <<< "$(grep -E '^[^ ]+ +(debian|ubuntu) ' <<< "$TARGETS")"
 gpgconf --kill all

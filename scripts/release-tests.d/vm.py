@@ -36,7 +36,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from bases import name_of, read_table
+from bases import APPLIANCES, ROLLING, name_of, read_table
 
 
 @dataclass
@@ -49,17 +49,24 @@ class Distro:
     algo: str
     # whether cloud-init reads apt's package lists at the first boot
     apt: bool
+    # openSUSE: zypper, and cloud-init adds sudo (the minimal image has none)
+    zypper: bool = False
 
 
 def from_table():
     """fedora, ubuntu (the LTS) and ubuntu-latest: the three bases of
-    suite-bases, which follow the distributions (bases.py). The Generic image
+    suite-bases, which follow the distributions (bases.py); and the rolling
+    ones, tumbleweed and microos, at their one address. The Generic image
     of Fedora boots on BIOS."""
     table = read_table()
     keys = {"fedora": "fedora", "ubuntu-lts": "ubuntu", "ubuntu-latest": "ubuntu-latest"}
-    return {key: Distro(key, name_of(role, table[role].version), table[role].url, table[role].sums,
-                        table[role].algo, role != "fedora")
-            for role, key in keys.items()}
+    found = {key: Distro(key, name_of(role, table[role].version), table[role].url, table[role].sums,
+                         table[role].algo, role != "fedora")
+             for role, key in keys.items()}
+    for key, (name, image) in ROLLING.items():
+        found[key] = Distro(key, name, APPLIANCES + image, APPLIANCES + image + ".sha256", "sha256", False,
+                            zypper=key == "tumbleweed")
+    return found
 
 
 DISTROS = from_table()
@@ -180,6 +187,10 @@ class Machine:
                 '      DPkg::Lock::Timeout "600";',
                 "package_update: true",
             ]
+        elif self.distro.zypper:
+            # zypper is asked for -n by the guide's commands; cloud-init installs the sudo that they use
+            lines += ["  - path: /etc/release-tests", "    content: zypper", "package_update: false",
+                      "packages:", "  - sudo"]
         else:
             # dnf.conf has only its [main] section: the line joins it
             lines += [

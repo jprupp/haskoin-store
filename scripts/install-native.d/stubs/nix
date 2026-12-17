@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# A stand-in for nix: build --profile P ... REF records its call and points P at a new folder of $STUB_ROOT/nix/store
+# with the package's programs, each a script, unless the package is unchanged (the same REF, and no $STUB_NIX_NEW);
+# path-info --recursive P prints that folder.
+[ "$1" = --extra-experimental-features ] && shift 2
+case $1 in
+  build)
+    printf '%s\n' "nix build ${*:2}" >> "$STUB_LOG"
+    p='' ref=${*: -1}
+    while [ $# -gt 0 ]; do [ "$1" != --profile ] || p=$2; shift; done
+    d=$STUB_ROOT/nix/store/$(printf '%s %s' "$ref" "${STUB_NIX_NEW-}" | sha256sum | cut -c 1-32)-${ref#*#}
+    mkdir -p "$d/bin" "${p%/*}"
+    case ${ref#*#} in
+      haskoin-store) ps=haskoin-store ;; valkey) ps=valkey-server ;; *) ps="bitcoind bitcoin-cli" ;;
+    esac
+    for x in $ps; do printf '#!/bin/sh\necho %s\n' "$x" > "$d/bin/$x"; chmod 755 "$d/bin/$x"; done
+    ln -sfn "$d" "$p" ;;
+  path-info) readlink "${*: -1}" ;;
+  *) echo "stub nix: unexpected $*" >&2; exit 2 ;;
+esac

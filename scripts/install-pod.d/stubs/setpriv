@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# A stand-in for setpriv --reuid U --regid G --clear-groups CMD: runs CMD as this user; $STUB_UNREADABLE: refused.
+printf '%s\n' "${STUB_ROOTFUL:+root }setpriv $*" >> "$STUB_LOG"
+[ -z "${STUB_UNREADABLE-}" ] || exit 1
+shift 5
+exec "$@"

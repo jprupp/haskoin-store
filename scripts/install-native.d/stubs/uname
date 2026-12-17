@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo "${STUB_ARCH:-x86_64}"

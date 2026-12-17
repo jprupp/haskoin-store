@@ -1,15 +1,17 @@
-# A fleet on Ubuntu 26.04
+# A fleet
 
-For an operator who wants several stores of one network to answer as one service behind a load balancer, on servers
-of Ubuntu 26.04. Two ways:
+For an operator who wants several stores of one network to answer as one service behind a load balancer, on several
+servers. The commands are those of Ubuntu 26.04; other distributions name some packages otherwise. Two ways:
 
 1. **[Each store with its own node](#1-each-store-with-its-own-node)**, on a machine of its own, all sharing one
    Valkey.
 2. **[Several stores sharing one node](#2-several-stores-sharing-one-node)** and its block files, over NFS: the
    chain is downloaded, checked and kept once.
 
-The design of a fleet is in [one-fleet.md](one-fleet.md). A machine that installed the [packages](packages.md) uses
-their names, and writes its drop-ins as [packages.md](packages.md#another-valkey-another-node) says.
+The design of a fleet is in [one-fleet.md](one-fleet.md). The setup of an outside Valkey or node on one machine,
+and how the installer takes them, is in
+[installing.md, "An outside Valkey or node"](installing.md#an-outside-valkey-or-node); this page adds what is about
+several machines: the shared Valkey, NFS and the balancer.
 
 ## In short
 
@@ -75,23 +77,22 @@ internet.
 
 ## The stores
 
-Each machine of a store runs the Podman pod of the network, installed by the script of
-[installing.md](installing.md#podman), here for the whole machine and the network `btc`. A fleet's stores share
-one Valkey that is not the pod's own, so the script is told where it is, with a file that holds its password:
+Each machine of a store runs the network's pod, installed by [the installer](installing.md#the-installer) for the
+whole machine, here for the network `btc`. The Valkey that the stores share, and in case 2 the node, are given to it
+by the file `/etc/haskoin-store/btc.env` and `--outside`
+([installing.md](installing.md#an-outside-valkey-or-node), steps 5 and 6):
 
 ```sh
+sudo install -d /etc/haskoin-store
+sudo install -m 600 /dev/null /etc/haskoin-store/btc.env
+printf 'REDIS_URL=redis://:%s@192.0.2.10:6379\n' "$(sudo cat /etc/haskoin-store/valkey.secret)" \
+  | sudo tee /etc/haskoin-store/btc.env > /dev/null
 curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod \
-  | bash -s -- --mode system --networks btc --redis-host 192.0.2.10 --redis-password-file /etc/haskoin-store/valkey.secret
+  | bash -s -- --networks btc --outside
 ```
 
-Asked on a terminal instead, the same answers are `system`, `btc` and `outside`. The script leaves out the pod's
-Valkey, puts the Valkey's URL, with its password, in the Podman secret `haskoin-btc-redis`, which no unit file
-shows, and adds the drop-in `haskoin-btc-store.container.d/redis.conf`, which hands the secret to the store as
-`REDIS_URL`. The secret's value wins over the unit's own `REDIS_URL`.
-A Valkey on the store's own machine is reached at
-`host.containers.internal`, the machine's address as the pod sees it, not at `127.0.0.1`, which is the pod's own:
-Valkey must then listen on the machine's address too, with its password, as below. Settings of the store that
-case 2 adds, `NODE_RPC` and `NODE_BLOCKS`, go the same way.
+The installer leaves out the pod's Valkey and hands the URL, with its password, to the store in a Podman secret,
+which no unit file shows. Case 2 adds the node's lines to the same file.
 
 The node's machine of case 2 needs Bitcoin Core, which you procure yourself, and the node's settings are those
 below. Download the project's release from bitcoincore.org and check it against its SHA-256 and signatures.
@@ -126,10 +127,10 @@ sudo systemctl restart valkey-server
 The password is in `/etc/haskoin-store/valkey.secret`, readable by root alone. Copy that file to the same place on
 each machine of a store (with `scp`, through a root shell).
 
-**On each machine of a store**, the pod without its Valkey, and the secret and drop-in of
-[The stores](#the-stores). On the machine of the Valkey, a store of its own uses
-`redis://:PASSWORD@host.containers.internal:6379` the same way.
-Then the balancer ([below](#the-balancer)), and the fleet is done.
+**On each machine of a store**, the pod without its Valkey, as [The stores](#the-stores) says. A store on the
+machine of the Valkey uses the same address, `192.0.2.10`: its pod reaches it from Podman's network,
+`10.88.0.0/16`, which that machine's firewall lets in too (to 6379, and in case 2 to 8332 and 28332). Then the
+balancer ([below](#the-balancer)), and the fleet is done.
 
 ## 2. Several stores sharing one node
 
@@ -179,6 +180,7 @@ rpcbind=127.0.0.1
 rpcbind=192.0.2.10
 rpcallowip=127.0.0.1
 rpcallowip=192.0.2.0/24
+rpcallowip=10.88.0.0/16
 rpcauth=haskoin-store:$salt\$$hash
 # the node reads an option on one line only, hence the list joined above
 rpcwhitelist=haskoin-store:$methods
@@ -191,7 +193,8 @@ sudo systemctl restart bitcoin.service   # the unit of your own node
 
 - **ZeroMQ on the private address, not on `0.0.0.0`.** The store connects to the address that the node names, and
   takes one on every interface for its own loopback ([README, "The node"](../README.md#the-node)): a store of
-  another machine would never hear the node. A store on the node's machine reaches the private address too.
+  another machine would never hear the node. A store on the node's machine reaches the private address too, from
+  Podman's network `10.88.0.0/16` (hence its `rpcallowip`).
 - **`rpcwhitelist`** is the line of the README for Bitcoin Core; it cannot be split. With `rpcwhitelistdefault=0`,
   the cookie of the node's own machine may still call everything.
 - **The password** is in `/etc/haskoin-store/node-rpc.secret`, readable by root alone: copy it, as the Valkey's, to
@@ -236,25 +239,15 @@ sudo mount /srv/haskoin/btc-blocks
 ls /srv/haskoin/btc-blocks
 ```
 
-The pod of a store's machine has no node: delete `haskoin-btc-node.container` too, before the install. The store
-is told where the node and its files are: the RPC, with the password copied from the node's machine, in a second
-secret, and the blocks folder in a drop-in that mounts it and makes the store wait for the mount, so that it never
-starts on an empty folder:
+The store is told where the node and its files are, in the same file as the Valkey, with the RPC password copied
+from the node's machine. The installer then leaves out the pod's node, mounts the folder read only, and makes the
+store wait for the mount, so that it never starts on an empty folder:
 
 ```sh
-printf 'http://haskoin-store:%s@192.0.2.10:8332/' "$(sudo cat /etc/haskoin-store/node-rpc.secret)" \
-  | sudo podman secret create haskoin-btc-node-rpc -
-sudo tee /etc/containers/systemd/haskoin-btc-store.container.d/node.conf > /dev/null <<'END'
-[Unit]
-RequiresMountsFor=/srv/haskoin/btc-blocks
-
-[Container]
-Secret=haskoin-btc-node-rpc,type=env,target=NODE_RPC
-Environment=NODE_BLOCKS=/srv/haskoin/btc-blocks
-Volume=/srv/haskoin/btc-blocks:/srv/haskoin/btc-blocks:ro
-END
-sudo systemctl daemon-reload
-sudo systemctl restart haskoin-btc-pod
+printf 'NODE_RPC=http://haskoin-store:%s@192.0.2.10:8332/\nNODE_BLOCKS=/srv/haskoin/btc-blocks\n' \
+  "$(sudo cat /etc/haskoin-store/node-rpc.secret)" | sudo tee -a /etc/haskoin-store/btc.env > /dev/null
+curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod \
+  | bash -s -- --networks btc --outside
 ```
 
 The store reads the node's files where they are: it never writes there, and keeps no copy. Its database records the
@@ -325,5 +318,6 @@ cloud's) sends nothing to a store before it is ready.
 
 ## How it is checked
 
-`scripts/release-tests pod-valkey-vm` ([testing.md](testing.md)) runs two stores of one network on one Valkey,
-set up as [The stores](#the-stores) says. Case 2 as a whole, and the balancer, are not run.
+`scripts/release-tests pod-valkey-vm` ([testing.md](testing.md)) runs two stores of one network on one Valkey of
+the same machine, given it as `--outside` gives it. `outside-vm` runs the installer with an outside Valkey and node
+on one machine. Case 2 over NFS, and the balancer, are not run.

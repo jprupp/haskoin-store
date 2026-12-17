@@ -89,17 +89,19 @@ as api.haskoin.com. The principles of its design are in
 
 ## Installing
 
-Four ways: a Podman pod from Quadlet files, Nix on any Linux, the NixOS
-module, and Stack or Cabal set up by you. The pod, on an x86-64 machine
-with Podman 5.6 or newer, in one line that asks what it needs:
+Four ways: the installer, Nix, the NixOS module, and from source. The
+installer, on an x86-64 machine, is one line that asks only which networks:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
 ```
 
-On Debian, Ubuntu and Fedora the script installs `.deb` or `.rpm` packages
-([docs/packages.md](docs/packages.md)); on Fedora CoreOS it installs the pod
-as Quadlet files and the documents give a Butane example.
+It installs Podman if it is missing, then the node, Valkey and the store as
+one Podman pod for each network. On Debian, Ubuntu and Fedora it installs
+`.deb` or `.rpm` packages ([docs/packages.md](docs/packages.md)), which need
+Podman 5.4; elsewhere, Fedora CoreOS and openSUSE MicroOS included, Podman's
+Quadlet files, which need Podman 5.6. Nix and from source have a native
+installer of their own, with no containers.
 [docs/installing.md](docs/installing.md) has all four ways.
 
 ### Building and testing

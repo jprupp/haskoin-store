@@ -34,6 +34,11 @@
 # with the pod on Podman's bridge as the script writes it, and turns on
 # podman-auto-update.timer. The check coreos-butane compares them with the
 # script's own files.
+#
+# microos/haskoin-NET.combustion: the same for openSUSE MicroOS, as a script
+# for Combustion, its first-boot tool (docs/installing.md). It installs
+# Podman if the image has none and writes the same files, and turns on the
+# same timer. The check microos-combustion compares them with the same files.
 { lib, runCommand, settings }:
 
 let
@@ -367,7 +372,8 @@ let
       # or merge it into a configuration of your own (Butane's ignition.config.merge).
       # The pod starts at the first boot. Users, SSH keys, disks and update
       # hours are yours to add. The script can take over later (--rpc-user,
-      # --redis-host, --remove): the first time, it installs these files again.
+      # --outside, --remove): it keeps these files, or replaces them where
+      # its own release has others.
       variant: fcos
       version: 1.6.0
       storage:
@@ -386,6 +392,38 @@ let
 
   butane = lib.mapAttrs' (net: fs: lib.nameValuePair "haskoin-${net}.bu" (butaneOf net fs)) files;
 
+  # Combustion's script runs once, in the first boot's initrd, with
+  # transactional-update's shell for the changes to the root: the files are
+  # written into the first snapshot. Installing a package needs the network.
+  combustionOf = net: fs:
+    let name = "haskoin-${net}"; in ''
+      #!/bin/bash
+      # combustion: network
+      # Written by scripts/generate-quadlet from nix/networks: do not edit.
+      # haskoin-store's pod for ${title settings.networks.${net}}, on openSUSE MicroOS
+      # (docs/installing.md): the Quadlet files that scripts/install-pod writes
+      # in system mode, and Podman's daily update of the image. Save it as
+      # combustion/script on a drive labelled combustion, or give it to the
+      # virtual machine by fw_cfg (Combustion's documentation).
+      # The pod starts at the first boot. Users, SSH keys, disks and update
+      # hours are yours to add. The script can take over later (--rpc-user,
+      # --outside, --remove): it keeps these files, or replaces them where
+      # its own release has others.
+      set -eu
+      if ! command -v podman > /dev/null; then
+        zypper --non-interactive install podman passt
+      fi
+      mkdir -p /etc/containers/systemd/${name}
+    '' + lib.concatStrings (lib.mapAttrsToList (f: text: ''
+      cat > /etc/containers/systemd/${name}/${f} << 'HASKOIN_EOF'
+    '' + (if lib.hasSuffix ".pod" f then systemPod text else text) + ''
+      HASKOIN_EOF
+    '') fs) + ''
+      systemctl enable podman-auto-update.timer
+    '';
+
+  combustion = lib.mapAttrs' (net: fs: lib.nameValuePair "haskoin-${net}.combustion" (combustionOf net fs)) files;
+
   # a folder of the files of an attribute set of paths and texts
   folderOf = drvName: paths: runCommand drvName { } (lib.concatStrings (lib.mapAttrsToList (p: text: ''
     mkdir -p "$(dirname $out/${p})"
@@ -401,4 +439,6 @@ in
   packagedFolder = folderOf "haskoin-store-packaged-quadlet" packaged;
   # coreos/
   butaneFolder = folderOf "haskoin-coreos-butane" butane;
+  # microos/
+  combustionFolder = folderOf "haskoin-microos-combustion" combustion;
 }

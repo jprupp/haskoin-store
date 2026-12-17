@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# A stand-in for semanage fcontext: -l -C lists the rules added, in $STUB_ROOT/var/fcontext; -a -t TYPE PATTERN
+# records its call and adds one.
+f=$STUB_ROOT/var/fcontext
+case "$*" in
+  "fcontext -l -C") cat "$f" 2> /dev/null || true ;;
+  "fcontext -a -t "*) printf '%s\n' "semanage $*" >> "$STUB_LOG"; mkdir -p "${f%/*}"; echo "$5 $4" >> "$f" ;;
+  *) echo "stub semanage: unexpected $*" >&2; exit 2 ;;
+esac

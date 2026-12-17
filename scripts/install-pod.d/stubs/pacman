@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# A stand-in for pacman: -Si podman gives $STUB_CANDIDATE; -S installs through stubs/apt-get.
+case $1 in
+  -Si) printf '%s\n' "pacman $*" >> "$STUB_LOG"; printf 'Name : podman\nVersion : %s\n' "${STUB_CANDIDATE:-5.8.0-1}" ;;
+  *) STUB_BIN=${0%/*} STUB_PM=pacman exec "$STUB_SRC/apt-get" "$@" ;;
+esac

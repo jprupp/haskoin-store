@@ -191,7 +191,7 @@ names (README, "Using it from Haskell").
 - **The pod in one line**: `curl -fsSL .../scripts/install-pod | bash` asks the mode, the networks, an RPC user
   for the node and an outside Valkey or Redis (or takes flags), checks the machine, installs the Quadlet files of
   the image's commit and starts the pods; run again, it updates them; `--remove` takes them away, keeping the
-  data ([docs/installing.md](docs/installing.md#podman)).
+  data ([docs/installing.md](docs/installing.md#the-installer)).
 - **Packages for Debian, Ubuntu and Fedora** ([docs/packages.md](docs/packages.md)): `.deb` and `.rpm` files in
   signed repositories at `packages.haskoin.com`, for Debian 13, testing and unstable, Ubuntu 26.04 and 26.10, and
   Fedora 45 and Rawhide, on x86-64. `apt install haskoin-store-btc` or `dnf install haskoin-store-btc` gives the

@@ -1,0 +1,31 @@
+# Written by scripts/install-native from native/ of haskoin-store (nix/native.nix).
+[Unit]
+After=network-online.target
+After=haskoin-btc-node.service
+After=haskoin-btc-valkey.service
+Description=haskoin-store on Bitcoin: the store
+PartOf=haskoin-btc.target
+Wants=network-online.target
+
+[Service]
+Environment=NET=btc
+Environment=HOME=/var/lib/haskoin-store/btc
+Environment=LANG=C.UTF-8
+Environment=REDIS_URL=unix:/run/haskoin-btc-valkey/valkey.sock
+Environment=PORT=3000
+ExecStart=@STORE@
+Group=haskoin-store
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+Restart=always
+RestartPreventExitStatus=78
+RestartSec=5
+RuntimeDirectory=haskoin-btc
+RuntimeDirectoryMode=0750
+User=haskoin-store
+
+[Install]
+WantedBy=haskoin-btc.target

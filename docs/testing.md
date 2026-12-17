@@ -200,8 +200,8 @@ cases, and only the files that git tracks.
 On x86-64 the flake has seven checks of the pod too ([pod.md](pod.md)), quick once the store is built; the
 last three build neither the store nor the image:
 
-- `quadlet-generated`: the files of `quadlet/`, `packaging/quadlet/` and `coreos/` are those that
-  `nix/quadlet.nix` writes from `nix/networks` (`scripts/generate-quadlet` writes them again).
+- `quadlet-generated`: the files of `quadlet/`, `packaging/quadlet/`, `coreos/` and `microos/` are those
+  that `nix/quadlet.nix` writes from `nix/networks` (`scripts/generate-quadlet` writes them again).
 - `quadlet-dryrun`: Podman's Quadlet generator, from the flake's Podman, reads every network's files, for a user
   and for the machine, with no error or warning, and every `Pod=` and `Volume=` resolves.
 - `quadlet-tarballs`: each release tarball unpacks to one folder `haskoin-store-quadlet-NET/` holding exactly the
@@ -221,6 +221,8 @@ last three build neither the store nor the image:
   (Debian sid left out) and `packaging/haskoin-store.asc`.
 - `coreos-butane`: `butane --strict` takes each Fedora CoreOS example in `coreos/` with no warning, and the
   files of its Ignition result are, by path and bytes, those the installer writes on CoreOS in that test.
+- `microos-combustion`: each openSUSE MicroOS script in `microos/` passes `bash -n` and `shellcheck`, and the
+  files its here-documents write are, by path and bytes, those the installer writes on CoreOS in that test.
 - `install-pod-quadlet`: Podman's Quadlet generator reads the folders that test wrote, for a user and for the
   machine, with no error or warning, and the node's service carries the drop-in's `-rpcauth=` unchanged.
 
@@ -284,11 +286,23 @@ of NixOS, and the Podman pod in virtual machines:
 - `coreos-vm`: Fedora CoreOS (stable stream) booted by Ignition from `coreos/haskoin-btcreg.bu`: the pod runs with
   no command typed, the script takes over (system mode, no package manager, no layered package), a reboot, and
   `--remove` keeping the volumes. SELinux enforcing, no denial.
-- `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, set up as [fleet.md](fleet.md#the-stores) says.
-- `nix-install-vm ubuntu|fedora`: the Nix recipe of [installing.md](installing.md) typed as written, with `--ref`
-  in place of the version. It fails if Nix compiled the store or the node instead of downloading them signed from
-  the binary cache (`--allow-compile` makes that a note). At the code freeze, give `--ref` the freeze commit,
-  published first ([nix.md](nix.md), "The binary cache"); the release commit is checked by the hook before the tag.
+- `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, given it as `install-pod --outside` gives it
+  ([installing.md](installing.md#an-outside-valkey-or-node), [fleet.md](fleet.md#the-stores)).
+- `nix-probe-vm`: a probe, not in `all`: the latest Fedora with SELinux enforcing and no `semanage` rule, its
+  packages of Nix, the store, bitcoind and Valkey built as root with `nix build --profile`, the three units of the Nix
+  recipe unchanged on btcreg, healthy at height 101, `ausearch -m avc` empty. On failure it names the step and
+  prints every denial with what `audit2allow` would add; the answer decides whether `install-native` adds rules.
+- `native-vm fedora|ubuntu|debian --nix|--store`: `scripts/install-native` as [installing.md](installing.md) gives it,
+  in a fresh machine, on btcreg: healthy at 101 blocks, a reboot, the script again (unchanged), `--remove`; Fedora:
+  no AVC. The script and the flake come from this checkout (`--version local`). `--nix` fails if Nix compiled the
+  store or the node instead of downloading them signed from the binary cache (`--allow-compile` makes that a note;
+  the cache has a commit only once it is published, [nix.md](nix.md)). `--store` installs a binary that Stack built on
+  this computer (`--binary DIR` to give one).
+- `outside-vm fedora`: the setup recipe of an outside Valkey and node ([fleet.md](fleet.md)) typed as written on
+  Fedora 45; `install-pod --outside` for btcreg (node and Valkey) and bchreg (the Valkey), the node's new block
+  files read after the store started, `--no-outside`, `--remove`. It prints which address `host.containers.internal`
+  gives, in the pod of the machine and of a user. The Quadlet path needs a pushed commit and is not run.
+
 
 1. `scripts/release-tests list` names every test and what it proves.
 2. `scripts/release-tests all` runs every test that passes or fails by itself, one after the other; `all --list` names

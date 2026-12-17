@@ -9,7 +9,9 @@ label, so that the pods have a new image to restart on). A pre-release sorts bel
 of step 6 goes to the next revisions of the release, not to a pre-release; the -pre suites are packages-install's.
 
 The steps, as the spec numbers them:
-  1 btcreg by the recipe of docs/packages.md; bchreg by scripts/install-pod (system mode, the test variables)
+  1 btcreg by the recipe of docs/packages.md (Debian, Ubuntu: the one file of the release, keys/ID-CODENAME.sources,
+    fetched with one curl); bchreg by scripts/install-pod, the one line with its defaults (system mode), with
+    the test variables
   2 Debian, Ubuntu: both pods run; Fedora: bchreg runs, btcreg is not wanted by anything, and runs after the
     boot drop-in, a daemon-reload and a start
   3 both stores healthy at 101 blocks; P2P and API over IPv4 (the bridge of a pod of the machine has no IPv6)
@@ -178,20 +180,18 @@ class PackageVm(PodVm):
         if self.fedora:
             return (f"sudo curl -fsSLo /etc/yum.repos.d/haskoin-store.repo {self.url}/keys/haskoin-store.repo && "
                     "sudo dnf install -y haskoin-store-btcreg")
-        return (f"sudo install -d /etc/apt/keyrings && "
-                f"sudo curl -fsSLo /etc/apt/keyrings/haskoin-store.asc {self.url}/keys/haskoin-store.asc && "
-                f"sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store.sources "
-                f"{self.url}/keys/{self.family}.sources && "
-                ". /etc/os-release && sudo sed -i \"s/^Suites: .*/Suites: $VERSION_CODENAME/\" "
-                "/etc/apt/sources.list.d/haskoin-store.sources && "
+        # one download of the file of this release, the key inside it
+        return (f"sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store.sources "
+                f"{self.url}/keys/{self.family}-{self.target}.sources && "
                 "sudo apt-get update && sudo apt-get install -y haskoin-store-btcreg")
 
     def script(self, flags):
-        """scripts/install-pod as the one-liner runs it, from this computer, with the test variables."""
+        """scripts/install-pod as the one-liner runs it (its defaults: system mode), from this computer, with the
+        test variables."""
         self.sh(f"curl -fsS -o install-pod {self.url}/test/install-pod && "
                 f"curl -fsS -o packages.key {self.url}/keys/haskoin-store.asc", echo=False)
         out = self.sh(f"HASKOIN_PACKAGES_URL={self.url} HASKOIN_PACKAGES_KEY=$PWD/packages.key "
-                      f"bash install-pod --no-prompt --mode system {flags}", timeout=3600)
+                      f"bash install-pod --no-prompt {flags}", timeout=3600)
         self.said += out
         return out
 

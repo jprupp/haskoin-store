@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# A stand-in for selinuxenabled: SELinux is on when $STUB_SELINUX names the blocks folder's type.
+[ -n "${STUB_SELINUX-}" ]

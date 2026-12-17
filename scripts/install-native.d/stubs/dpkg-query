@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# A stand-in for dpkg-query -W -f FORMAT P: the packages that stubs/apt-get installed, or $STUB_PKGS names, are "ii".
+[ -e "$STUB_ROOT/var/pkgs/$4" ] || [[ " ${STUB_PKGS-} " == *" $4 "* ]] || exit 1
+printf 'ii '

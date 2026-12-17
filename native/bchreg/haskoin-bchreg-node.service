@@ -1,0 +1,24 @@
+# Written by scripts/install-native from native/ of haskoin-store (nix/native.nix).
+[Unit]
+After=network-online.target
+Description=haskoin-store on Bitcoin Cash regtest: Bitcoin Cash Node
+PartOf=haskoin-bchreg.target
+Wants=network-online.target
+
+[Service]
+ExecStart=@NODE@ -datadir=/var/lib/haskoin-store/bchreg/.bitcoin
+Group=haskoin-store
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+Restart=on-failure
+RuntimeDirectory=haskoin-bchreg-node
+RuntimeDirectoryMode=0750
+TimeoutStopSec=600
+User=haskoin-store
+
+[Install]
+WantedBy=haskoin-bchreg.target

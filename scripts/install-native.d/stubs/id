@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# A stand-in for id: -u gives $STUB_UID (0, root, by default); id USER: the users that stubs/useradd made.
+case $1 in
+  -u) echo "${STUB_UID:-0}" ;;
+  *) [ -e "$STUB_ROOT/var/users/$1" ] || { echo "id: '$1': no such user" >&2; exit 1; }; echo "uid=990($1)" ;;
+esac
