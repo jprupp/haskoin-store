@@ -1,7 +1,7 @@
 """coreos-vm: Fedora CoreOS (stable stream), booted by Ignition (spec of the distribution packages, section 10 and
 "Tests"). The configuration of the boot is the Butane example of btcreg (coreos/haskoin-btcreg.bu), merged into
 the test's own (an SSH key for the user core, Zincati masked so that the machine does not reboot under the test),
-turned into Ignition by Butane (from Nix: nixpkgs#butane) and handed to QEMU as firmware configuration. Nothing
+turned into Ignition by Butane (from the flake's pinned nixpkgs) and handed to QEMU as firmware configuration. Nothing
 is installed by hand. The pod's image and the Quadlet files of the script come from ghcr.io and GitHub as for a
 user (the script itself is served from this computer: the checkout's, which GitHub does not have yet).
 
@@ -98,7 +98,12 @@ class CoreosVm(PodVm):
         out.write_bytes(self.butane_run(test.encode(), work, files=work))
 
     def butane_run(self, text, work, files=None):
-        cmd = ["nix", "run", "nixpkgs#butane", "--", "--strict"] + (["--files-dir", str(files)] if files else [])
+        # Butane of the flake's pinned nixpkgs, built apart: Nix's own messages on stderr are not Butane's warnings
+        if not getattr(self, "butane_bin", None):
+            out = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", "--inputs-from", str(self.repo),
+                                  "nixpkgs#butane"], cwd=self.repo, check=True, capture_output=True, text=True)
+            self.butane_bin = out.stdout.split()[-1] + "/bin/butane"
+        cmd = [self.butane_bin, "--strict"] + (["--files-dir", str(files)] if files else [])
         r = subprocess.run(cmd, input=text, capture_output=True, cwd=work)
         if r.returncode != 0 or r.stderr.strip():
             raise RuntimeError(f"butane: {r.stderr.decode()}")
