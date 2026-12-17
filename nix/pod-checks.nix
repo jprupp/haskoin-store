@@ -25,6 +25,11 @@
 #                      shellcheck, with no line of 120 characters or more
 #   install-pod-stubs  scripts/install-pod.d/test: the script against stubs
 #                      of podman, systemctl, sudo, curl, apt-get and dnf
+#   install-native-shellcheck  scripts/install-native and its tests pass
+#                      shellcheck, with no line of 120 characters or more
+#   install-native-stubs  scripts/install-native.d/test: the script against
+#                      stubs of nix, systemctl, useradd, semanage, restorecon,
+#                      curl and the package managers
 #   install-pod-targets  the script's targets and key are those of
 #                      packaging/targets and packaging/haskoin-store.asc
 #   coreos-butane      butane --strict takes each example of coreos/ with no
@@ -38,12 +43,13 @@
 #                      its -rpcauth= unchanged
 { lib, runCommand, podman, gnutar, gzip, jq, shellcheck, openssl, util-linux, butane, python3
 , quadlet, tarballs, image, networks, source, packagedSource, packagingScripts, installer, coreosSource, microosSource
-, nativeFolder, nativeSource }:
+, nativeFolder, nativeSource, nativeInstaller }:
 
 let
   nets = lib.attrNames networks;
   quadletBin = "${podman}/libexec/podman/quadlet";
   installScripts = "scripts/install-pod scripts/install-pod.d/test scripts/install-pod.d/stubs/*";
+  nativeScripts = "scripts/install-native scripts/install-native.d/test scripts/install-native.d/stubs/*";
   # the script's test, its folders kept for install-pod-quadlet
   install-pod-stubs = runCommand "install-pod-stubs" { nativeBuildInputs = [ openssl util-linux ]; } ''
     cp -r ${installer} src && chmod -R u+w src && cd src
@@ -86,6 +92,22 @@ in
     if grep -n '.\{120,\}' ${installScripts}; then
       echo "lines of 120 characters or more" >&2; exit 1
     fi
+    touch $out
+  '';
+
+  install-native-shellcheck = runCommand "install-native-shellcheck" { nativeBuildInputs = [ shellcheck ]; } ''
+    cd ${nativeInstaller}
+    shellcheck ${nativeScripts}
+    if grep -n '.\{120,\}' ${nativeScripts}; then
+      echo "lines of 120 characters or more" >&2; exit 1
+    fi
+    touch $out
+  '';
+
+  install-native-stubs = runCommand "install-native-stubs" { nativeBuildInputs = [ util-linux ]; } ''
+    cp -r ${nativeInstaller} src && chmod -R u+w src && cd src
+    patchShebangs --build scripts
+    bash scripts/install-native.d/test scripts/install-native .
     touch $out
   '';
 

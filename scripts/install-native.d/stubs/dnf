@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# A stand-in for dnf: stubs/apt-get, in dnf's name.
+STUB_PM=dnf exec "${0%/*}/apt-get" "$@"

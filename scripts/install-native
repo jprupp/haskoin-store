@@ -1,0 +1,349 @@
+#!/usr/bin/env bash
+# Installs haskoin-store as services of this machine, with no containers (docs/installing.md); --help lists its flags:
+#   curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-native \
+#     | sudo bash -s -- --nix
+# --nix: the store, the node and Valkey from the flake, in Nix profiles. --store PATH: the store you built, the node
+# from its release archive (hash in native/versions), Valkey from the distribution. The units and settings are
+# native/NET/ of the version installed (nix/native.nix writes them). One block, closed on its last line: a download
+# cut short runs nothing.
+{
+usage() {
+  cat >&2 << 'EOF'
+Usage: install-native --nix|--store PATH [FLAGS]   or: curl -fsSL URL | sudo bash -s -- [FLAGS]
+Installs haskoin-store as systemd services, one target for each network (docs/installing.md). Run it as root.
+  --nix                  the store, the node and Valkey from haskoin-store's flake (Nix installed if missing)
+  --store PATH           the store you built; the node from its release archive, Valkey from the distribution
+  --networks "btc bch"   btc bch btctest4 bchtest4 btcreg bchreg [btc]
+  --version TAG          the release whose files and flake it takes [the latest release]
+  --outside              each network's outside Valkey or node, from /etc/haskoin-store/NET.env;
+                         --no-outside: this machine's own again
+  --remove               removes the services and the programs; the data stays
+  --dry-run              prints what it would write and run; changes nothing
+  --no-prompt            asks nothing: a missing answer is an error
+  --help                 this text
+On a run again it updates: --nix or --store as before, unless given.
+EOF
+}
+say() { printf '%s\n' "$@" >&2; }
+die() { say "install-native: $*"; died=yes; exit 1; }
+finish() {
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  [ "$1" = 0 ] || [ "$died" = yes ] || say "install-native: stopped while $step; running it again finishes the work"
+}
+ask() { local a=; printf '%s ' "$1" > /dev/tty; IFS= read -r a < /dev/tty || true; REPLY=$a; }
+# act CMD...: runs CMD, which changes something; with --dry-run, prints it
+act() { if [ "$dry" = yes ]; then say "would run: $*"; else "$@"; fi; }
+# put FILE MODE TEXT: writes TEXT and a newline to FILE (under $root) when FILE holds anything else; wrote=yes if so
+put() {
+  wrote=no
+  [ "$(cat "$root$1" 2> /dev/null || true)" != "$3" ] || return 0
+  wrote=yes
+  if [ "$dry" = yes ]; then say "would write $1 (mode $2):" "  ${3//$'\n'/$'\n'  }"; return 0; fi
+  mkdir -p "$(dirname "$root$1")" && printf '%s\n' "$3" > "$root$1" && chmod "$2" "$root$1"
+}
+# rmf FILE: removes FILE (under $root) if it is there; says whether it was
+rmf() { [ -e "$root$1" ] || [ -L "$root$1" ] || return 1; act rm -rf "$root$1"; }
+osr() { sed -n "s/^$1=//p" "$root/etc/os-release" 2> /dev/null | tr -d "\"'" | head -n 1; }
+# fetch PATH: the file PATH of the version installed, from GitHub, into $tmp/PATH
+fetch() {
+  mkdir -p "$(dirname "$tmp/$1")"
+  curl -fsSL -o "$tmp/$1" "$raw/$ver/$1" || die "cannot download $1 of $ver: is $ver a tag or branch of haskoin-store?"
+}
+# field CHAIN FIELD: a value of native/versions
+field() { awk -v c="$1" -v f="$2" '$1 == c && $2 == f { print $3 }' "$tmp/native/versions"; }
+# has_pkg P: the distribution's package P is installed
+has_pkg() { if command -v dpkg-query > /dev/null; then dpkg-query -W -f '${db:Status-Abbrev}' "$1" 2> /dev/null \
+  | grep -q '^ii'; else rpm -q "$1" > /dev/null 2>&1; fi; }
+# pm: the package manager, apt-get or dnf, by the system's family; none otherwise
+pm() { case " $(osr ID) $(osr ID_LIKE) " in *" fedora "*) echo dnf ;; *" debian "* | *" ubuntu "*) echo apt-get ;;
+  *) echo none ;; esac; }
+pkg() { local p; p=$(pm); [ "$p" != apt-get ] || act apt-get update -q; act "$p" install -y "$@"; }
+# rule TYPE PATTERN: SELinux labels the files of PATTERN with TYPE (semanage, once)
+rule() {
+  command -v semanage > /dev/null || pkg policycoreutils-python-utils
+  semanage fcontext -l -C 2> /dev/null | grep -qF "$2" && return 0
+  act semanage fcontext -a -t "$1" "$2"
+}
+# outside N: network N's outside services, from its file into ored, orpc and oblk, with --outside or on a run again
+# whose store already reads that file
+outside() {
+  local n=$1 f=/etc/haskoin-store/$1.env l k v h use=$out
+  ored[$n]='' orpc[$n]='' oblk[$n]='' step="reading $f"
+  [ -n "$use" ] || [ ! -e "$root$ud/haskoin-$n-store.service.d/outside.conf" ] || use=yes
+  [ "$use" = yes ] || return 0
+  [ -f "$root$f" ] || die "$n: no file $f (docs/installing.md, \"An outside Valkey or node\")"
+  [[ $(stat -c %a "$root$f") == *00 ]] || die "$f may be read by others than its owner: chmod 600 $f"
+  while IFS= read -r l || [ -n "$l" ]; do
+    [[ ! $l =~ ^(#.*)?$ ]] || continue
+    [[ $l =~ ^(REDIS_URL|NODE_RPC|NODE_BLOCKS)=(.+)$ ]] \
+      || die "$f: a line is not REDIS_URL=, NODE_RPC= or NODE_BLOCKS="
+    k=${BASH_REMATCH[1]} v=${BASH_REMATCH[2]} h=${BASH_REMATCH[2]#*://} h=${h##*@}
+    case $k:$h in
+      NODE_BLOCKS:*) [[ $v =~ ^/[A-Za-z0-9._/-]+$ ]] || die "$f: NODE_BLOCKS is not a plain path"; oblk[$n]=$v ;;
+      *:host.containers.internal*)
+        die "$f: $k names host.containers.internal, which is a pod's name for this machine: here it is 127.0.0.1" ;;
+      REDIS_URL:*) ored[$n]=$v ;;
+      *) orpc[$n]=$v ;;
+    esac
+  done < "$root$f"
+  [ -n "${ored[$n]}${orpc[$n]}" ] || die "$f names no REDIS_URL and no NODE_RPC"
+  [ "${orpc[$n]:+1}" = "${oblk[$n]:+1}" ] || die "$f: NODE_RPC and NODE_BLOCKS go together"
+}
+# getnix: Nix, from the distribution's packages on Fedora, Debian and Ubuntu
+getnix() {
+  command -v nix > /dev/null && return 0
+  step="installing Nix"
+  case $(pm) in
+    dnf) pkg nix nix-daemon; act systemctl enable --now nix-daemon ;;
+    apt-get) pkg nix-setup-systemd ;;
+    *) say "Nix is missing; this script installs it on Fedora, Debian and Ubuntu only. Install it with:" \
+      "  sh <(curl -L https://nixos.org/nix/install) --daemon"; die "no Nix: install it, then run this again" ;;
+  esac
+  [ "$dry" = yes ] || command -v nix > /dev/null || die "Nix was installed, and the command nix is not there"
+}
+# build KEY ATTR: the flake's package ATTR into its profile (profile KEY), from the binary cache when it has it
+build() {
+  local p=$root/nix/var/nix/profiles/${profile[$1]} old
+  old=$(readlink "$p" 2> /dev/null || true) step="building $2 with Nix"
+  act nix --extra-experimental-features 'nix-command flakes' build --no-link --profile "$p" \
+    --option extra-substituters "$(sed -n 's/^url  *//p' "$tmp/nix/nix-cache")" \
+    --option extra-trusted-public-keys "$(sed -n 's/^key  *//p' "$tmp/nix/nix-cache")" \
+    --option fallback true "github:jprupp/haskoin-store/$ver#$2"
+  [ "$(readlink "$p" 2> /dev/null || true)" = "$old" ] || pch[$1]=yes
+  # shellcheck disable=SC2046 # one path a word
+  [ "$selinux" = no ] || [ "$dry" = yes ] || act restorecon -R $(nix --extra-experimental-features nix-command \
+    path-info --recursive "$p")
+}
+# node CHAIN: the node's release archive, checked against native/versions, as /usr/local/bin/*-CHAIN
+node() {
+  local c=$1 v a d=$tmp/node-$1
+  v=$(field "$c" version) a=$(field "$c" archive)
+  [ -n "$v" ] && [ -n "$a" ] || die "native/versions of $ver has no node for $c"
+  if "$root/usr/local/bin/bitcoind-$c" -version 2> /dev/null | head -n 1 | grep -qF "v$v"; then return 0; fi
+  step="downloading $a"
+  mkdir -p "$d"
+  curl -fsSL -o "$d/$a" "$(field "$c" from)/$a" || die "cannot download $(field "$c" from)/$a"
+  [ "$(sha256sum "$d/$a" | cut -d ' ' -f 1)" = "$(field "$c" sha256)" ] \
+    || die "$a is not the archive of native/versions: its SHA-256 differs; nothing installed"
+  tar -xzf "$d/$a" -C "$d"
+  act install -m 0755 "$d/$(field "$c" bin)/bitcoind" "$root/usr/local/bin/bitcoind-$c"
+  act install -m 0755 "$d/$(field "$c" bin)/bitcoin-cli" "$root/usr/local/bin/bitcoin-cli-$c"
+  pch[node-$c]=yes
+}
+# programs: the programs the networks need, by --nix or --store; prog[] holds their paths
+programs() {
+  local n c own_node='' own_valkey=no v=/nix/var/nix/profiles
+  for n in $nets; do [ -n "${orpc[$n]}" ] || [[ " $own_node " == *" ${n:0:3} "* ]] || own_node+=" ${n:0:3}"
+    [ -n "${ored[$n]}" ] || own_valkey=yes; done
+  if [ "$how" = nix ]; then
+    getnix
+    if [ "$selinux" = yes ]; then
+      step="labelling /nix/store for SELinux"
+      rule bin_t '/nix/store/[^/]+/s?bin(/.*)?'; rule lib_t '/nix/store/[^/]+/lib(/.*)?'
+      rule etc_t '/nix/store/[^/]+/etc(/.*)?'; rule usr_t '/nix/store/[^/]+/share(/.*)?'
+    fi
+    build store haskoin-store
+    prog[store]=$v/haskoin-store/bin/haskoin-store
+    for c in $own_node; do
+      if [ "$c" = btc ]; then build node-btc bitcoind; else build node-bch bitcoin-cash-node; fi
+      prog[node-$c]=$v/${profile[node-$c]}/bin/bitcoind prog[cli-$c]=$v/${profile[node-$c]}/bin/bitcoin-cli
+    done
+    [ "$own_valkey" = no ] || { build valkey valkey; prog[valkey]=$v/haskoin-valkey/bin/valkey-server; }
+    return 0
+  fi
+  step="installing the store"
+  prog[store]=/usr/local/bin/haskoin-store
+  if [ "$(realpath "$store")" != "$(realpath -m "$root${prog[store]}")" ] \
+    && ! cmp -s "$store" "$root${prog[store]}"; then
+    act install -m 0755 "$store" "$root${prog[store]}"; pch[store]=yes
+  fi
+  for c in $own_node; do node "$c"; prog[node-$c]=/usr/local/bin/bitcoind-$c prog[cli-$c]=/usr/local/bin/bitcoin-cli-$c
+  done
+  [ "$own_valkey" = yes ] || return 0
+  step="installing Valkey"
+  case $(pm) in
+    apt-get) has_pkg valkey-server || { pkg valkey-server; act systemctl disable --now valkey-server; } ;;
+    dnf) has_pkg valkey || { pkg valkey; act systemctl disable --now valkey; }
+      [ "$selinux" = no ] || rule redis_var_run_t '/run/haskoin-[^/]+-valkey(/.*)?' ;;
+    *) command -v valkey-server > /dev/null || die "Valkey is missing: install valkey-server, then run this again" ;;
+  esac
+  prog[valkey]=$(command -v valkey-server || echo /usr/bin/valkey-server)
+}
+# install_net N: network N's folders, settings and units; chg[N]=yes when one of them or its programs changed
+install_net() {
+  local n=$1 c=${1:0:3} u s t d=/var/lib/haskoin-store/$1 parts=(store) any=no
+  step="installing $n"
+  [ -n "${orpc[$n]}" ] || parts+=(node)
+  [ -n "${ored[$n]}" ] || parts+=(valkey)
+  for u in $d $d/.bitcoin; do [ -d "$root$u" ] || { act install -d -m 0750 "$root$u"
+    act chown haskoin-store:haskoin-store "$root$u"; }; done
+  for u in store node valkey; do
+    s=$ud/haskoin-$n-$u.service
+    if [[ " ${parts[*]} " != *" $u "* ]]; then
+      if [ -e "$root$s" ]; then act systemctl disable --now "haskoin-$n-$u"; rmf "$s"; any=yes reload=yes; fi
+      continue
+    fi
+    t=${prog[$u]-${prog[$u-$c]-}}
+    put "$s" 644 "$(sed -e "s|@STORE@|${prog[store]}|" -e "s|@NODE@|$t|" -e "s|@VALKEY@|$t|" \
+      "$tmp/native/$n/haskoin-$n-$u.service")"
+    [ "$wrote" = no ] || any=yes reload=yes
+    [ -z "${pch[$u]-}${pch[$u-$c]-}" ] || any=yes
+  done
+  put "$ud/haskoin-$n.target" 644 "$(cat "$tmp/native/$n/haskoin-$n.target")"
+  [ "$wrote" = no ] || any=yes reload=yes
+  if [[ " ${parts[*]} " == *" node "* ]]; then
+    put "$d/.bitcoin/bitcoin.conf" 644 "$(cat "$tmp/native/$n/bitcoin.conf")"
+    [ "$wrote" = no ] || any=yes reload=yes
+  fi
+  if [[ " ${parts[*]} " == *" valkey "* ]]; then
+    put "/etc/haskoin-store/$n-valkey.conf" 644 "$(cat "$tmp/native/$n/valkey.conf")"
+    [ "$wrote" = no ] || any=yes reload=yes
+  else rmf "/etc/haskoin-store/$n-valkey.conf" || true; fi
+  s=$ud/haskoin-$n-store.service.d/outside.conf
+  if [ -n "${ored[$n]}${orpc[$n]}" ]; then
+    t="# Written by install-native: the outside services of /etc/haskoin-store/$n.env."
+    t+=$'\n[Service]\nEnvironmentFile=/etc/haskoin-store/'"$n.env"
+    [ -z "${oblk[$n]}" ] || t+=$'\n[Unit]\nRequiresMountsFor='"${oblk[$n]}"
+    put "$s" 644 "$t"
+    [ "$wrote" = no ] || any=yes reload=yes
+  elif rmf "$s"; then any=yes reload=yes; [ "$dry" = yes ] || rmdir "$root${s%/*}" 2> /dev/null || true; fi
+  chg[$n]=$any
+  units[$n]="${parts[*]}"
+}
+# summary N: where network N answers, and how to read its log
+summary() {
+  local n=$1 port cli
+  port=$(sed -n 's/^Environment=PORT=//p' "$tmp/native/$n/haskoin-$n-store.service")
+  say "" "$n: the target haskoin-$n.target, the store's API on port $port" \
+    "  health:  curl -s localhost:$port/health" "  log:     journalctl -u haskoin-$n-store"
+  cli=${prog[cli-${n:0:3}]-}
+  [[ $n != *reg ]] || [ -n "${orpc[$n]}" ] || say "  regtest: make 101 blocks, and the store starts:" \
+    "    sudo -u haskoin-store $cli -datadir=/var/lib/haskoin-store/$n/.bitcoin \\" \
+    "      generatetoaddress 101 mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+  say "  remove:  curl -fsSL $raw/master/scripts/install-native | sudo bash -s -- --remove --networks $n"
+}
+# remove: the networks' units and settings, then the programs that no network left needs; the data stays
+remove() {
+  local n u p left c
+  for n in $nets; do
+    step="removing $n"
+    [ -e "$root$ud/haskoin-$n.target" ] || { say "$n: not installed"; continue; }
+    # shellcheck disable=SC2046 # one unit a word
+    act systemctl disable --now "haskoin-$n.target" $(cd "$root$ud" && ls "haskoin-$n-"*.service 2> /dev/null)
+    for u in "$ud/haskoin-$n".target "$ud/haskoin-$n"-{store,node,valkey}.service "$ud/haskoin-$n-store.service.d" \
+      "/etc/haskoin-store/$n-valkey.conf"; do rmf "$u" || true; done
+  done
+  act systemctl daemon-reload
+  [ "$dry" = no ] || return 0
+  left=$(cd "$root$ud" && ls haskoin-*-store.service 2> /dev/null) || true
+  for p in store valkey node-btc node-bch; do
+    case $p in
+      store) [ -z "$left" ] || continue ;;
+      valkey) ! ls "$root$ud"/haskoin-*-valkey.service > /dev/null 2>&1 || continue ;;
+      node-*) c=${p#node-}; ! ls "$root$ud/haskoin-$c"*-node.service > /dev/null 2>&1 || continue
+        for u in bitcoind bitcoin-cli; do rmf "/usr/local/bin/$u-$c" || true; done ;;
+    esac
+    rmf "/nix/var/nix/profiles/${profile[$p]}" || true
+    for u in "$root/nix/var/nix/profiles/${profile[$p]}"-*-link; do [ ! -L "$u" ] || act rm -f "$u"; done
+  done
+  say "Removed: $nets. Their data stays in /var/lib/haskoin-store, and the user haskoin-store too."
+  [ -n "$left" ] || [ ! -e "$root/usr/local/bin/haskoin-store" ] || say "/usr/local/bin/haskoin-store stays."
+}
+main() {
+  set -euo pipefail
+  umask 022
+  raw=https://raw.githubusercontent.com/jprupp/haskoin-store
+  local all="btc bch btctest4 bchtest4 btcreg bchreg" n ours='' how='' store='' latest reload=no
+  nets='' ver='' out='' step=start tmp='' dry=no noprompt=no remove=no died=no selinux=no tty=no
+  root=${HASKOIN_INSTALL_ROOT-} ud=/etc/systemd/system
+  declare -gA ored=() orpc=() oblk=() prog=() pch=() chg=() units=()
+  # the Nix profiles, as docs/installing.md's recipe names them
+  declare -gA profile=([store]=haskoin-store [valkey]=haskoin-valkey [node-btc]=haskoin-bitcoind
+    [node-bch]=haskoin-bitcoin-cash-node)
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --store | --networks | --version)
+        [ $# -ge 2 ] || die "$1 needs a value"
+        case $1 in --store) how=store store=$2 ;; --networks) nets=$2 ;; --version) ver=$2 ;; esac
+        shift ;;
+      --nix) how=nix ;;
+      --outside) [ "$out" != no ] || die "--outside and --no-outside together"; out=yes ;;
+      --no-outside) [ "$out" != yes ] || die "--outside and --no-outside together"; out=no ;;
+      --remove) remove=yes ;;
+      --dry-run) dry=yes ;;
+      --no-prompt) noprompt=yes ;;
+      --help | -h) usage; return 0 ;;
+      *) die "unknown flag $1 (--help lists them)" ;;
+    esac
+    shift
+  done
+  [ "$(id -u)" = 0 ] || die "run it as root: curl -fsSL URL | sudo bash -s -- FLAGS"
+  [ "$(uname -m)" = x86_64 ] || die "the nodes' archives and the binary cache are for x86-64, and this is $(uname -m)"
+  [ "$remove" = no ] || [ -z "$how$out$ver" ] || die "--remove takes only --networks"
+  [ "$dry" = no ] || say "Dry run: nothing is changed; the files of the version are downloaded to be shown."
+  if [ "$noprompt" = no ] && { : < /dev/tty; } 2> /dev/null; then tty=yes; fi
+  if [ -z "$nets" ]; then
+    [ "$tty" = yes ] || die "--networks is needed: there is no terminal to ask on (or --no-prompt was given)"
+    ask "Which networks? ($all; Enter: btc)"
+    nets=${REPLY:-btc}
+  fi
+  for n in ${nets//,/ }; do
+    [[ " $all " == *" $n "* ]] || die "unknown network $n: the networks are $all"
+    [[ " $ours " == *" $n "* ]] || ours+=" $n"
+  done
+  nets=${ours# }
+  [ -n "$nets" ] || die "no network chosen"
+  trap 'finish $?' EXIT
+  if [ "$remove" = yes ]; then remove; return 0; fi
+  for n in $nets; do
+    if [ -n "$(find "$root/etc/containers/systemd" -maxdepth 1 -name "haskoin-${n}[.-]*" 2> /dev/null)" ] \
+      || has_pkg "haskoin-store-$n"; then
+      die "$n has a pod here (scripts/install-pod or the package haskoin-store-$n), whose services take" \
+        "the same names and ports: remove it first"
+    fi
+  done
+  if [ -z "$how" ]; then
+    for n in $nets; do
+      case $(sed -n 's/^ExecStart=//p' "$root$ud/haskoin-$n-store.service" 2> /dev/null) in
+        /nix/*) how=nix ;;
+        /usr/local/bin/haskoin-store) how=store store=$root/usr/local/bin/haskoin-store ;;
+      esac
+    done
+    [ -n "$how" ] || die "--nix or --store PATH is needed (--help)"
+  fi
+  [ "$how" = nix ] || [ -x "$store" ] || die "--store $store: not a program"
+  if command -v selinuxenabled > /dev/null && selinuxenabled; then selinux=yes; fi
+  tmp=$(mktemp -d)
+  step="finding the latest release"
+  if [ -z "$ver" ]; then
+    latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/jprupp/haskoin-store/releases/latest) \
+      || die "cannot reach GitHub to find the latest release"
+    [[ $latest =~ /releases/tag/([^/]+)$ ]] || die "haskoin-store has no release yet: give --version master"
+    ver=${BASH_REMATCH[1]}
+  fi
+  step="downloading the files of $ver"
+  fetch native/versions
+  fetch nix/nix-cache
+  for n in $nets; do
+    for f in bitcoin.conf valkey.conf "haskoin-$n".target "haskoin-$n"-{store,node,valkey}.service; do
+      fetch "native/$n/$f"; done
+  done
+  for n in $nets; do outside "$n"; done
+  programs
+  step="creating the user haskoin-store"
+  id haskoin-store > /dev/null 2>&1 || act useradd --system --user-group --home-dir /var/lib/haskoin-store \
+    --shell /usr/sbin/nologin haskoin-store
+  [ -d "$root/var/lib/haskoin-store" ] || act install -d -m 0755 "$root/var/lib/haskoin-store"
+  [ -d "$root/etc/haskoin-store" ] || act install -d -m 0755 "$root/etc/haskoin-store"
+  for n in $nets; do install_net "$n"; done
+  step="starting the services"
+  [ "$reload" = no ] || act systemctl daemon-reload
+  for n in $nets; do
+    # shellcheck disable=SC2046,SC2086 # one unit a word
+    act systemctl enable "haskoin-$n.target" $(printf "haskoin-$n-%s.service " ${units[$n]})
+    if [ "${chg[$n]}" = yes ]; then act systemctl restart "haskoin-$n.target"
+    else say "$n: unchanged"; act systemctl start "haskoin-$n.target"; fi
+  done
+  for n in $nets; do summary "$n"; done
+}
+main "$@"; }

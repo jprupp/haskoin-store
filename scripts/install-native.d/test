@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# The tests of scripts/install-native against stubs (docs/testing.md): the script runs for real, but nix, systemctl,
+# useradd, chown, semanage, restorecon, selinuxenabled, curl, id, uname, apt-get, dnf and dpkg-query are the
+# stand-ins of stubs/, which record their calls and change only files of a temporary folder ($HASKOIN_INSTALL_ROOT,
+# where the script writes). Each case has an os-release of its own, and a PATH of the stubs and a few plain tools.
+# The flake's check install-native-stubs runs it; so can anyone:
+#
+#   scripts/install-native.d/test scripts/install-native TREE
+#
+# TREE holds native/ and nix/nix-cache, which the stub curl serves as GitHub's files of any version; the nodes'
+# archives are made here, with their hashes put in a copy of native/versions.
+#
+# It needs bash, coreutils, findutils, diffutils, gawk, sed, grep, gnutar, gzip and util-linux (setsid).
+# shellcheck disable=SC2016 # eval's arguments expand when they run
+set -euo pipefail
+
+script=$(realpath "$1") tree=$(realpath "$2")
+stubs=$(cd "$(dirname "$0")/stubs" && pwd)
+top=$(mktemp -d)
+trap 'rm -rf "$top"' EXIT
+failed=0
+ud=etc/systemd/system
+
+fail() { echo "FAIL $case: $*" >&2; failed=$((failed + 1)); }
+check() { local what=$1; shift; "$@" || fail "$what"; }
+
+# the plain tools of every case, and nothing else of the machine's PATH (no nix, no valkey-server)
+mkdir "$top/sys"
+for t in bash sh env cat sed awk gawk grep diff mkdir rmdir chmod rm cp ln touch mktemp readlink realpath cmp \
+  sha256sum tar gzip head tail cut tr stat ls dirname basename install sort find wc setsid; do
+  ln -s "$(command -v "$t")" "$top/sys/$t"
+done
+
+# the archives of the nodes: a bitcoind and a bitcoin-cli that print the version, and the tree with their hashes
+mkdir -p "$top/archives" "$top/tree/nix" "$top/bad"
+cp -r "$tree/native" "$top/tree/" && cp "$tree/nix/nix-cache" "$top/tree/nix/" && chmod -R u+w "$top/tree"
+versions=$top/tree/native/versions
+field() { awk -v c="$1" -v f="$2" '$1 == c && $2 == f { print $3 }' "$versions"; }
+for c in btc bch; do
+  a=$(field $c archive) b=$(field $c bin) v=$(field $c version)
+  mkdir -p "$top/a/$b"
+  for p in bitcoind bitcoin-cli; do printf '#!/bin/sh\necho "%s version v%s.0"\n' "$p" "$v" > "$top/a/$b/$p"; done
+  chmod 755 "$top/a/$b"/*
+  tar -czf "$top/archives/$a" -C "$top/a" "${b%%/*}"
+  echo changed >> "$top/a/$b/bitcoind"
+  tar -czf "$top/bad/$a" -C "$top/a" "${b%%/*}"
+  sed -i "s/^$c sha256 .*/$c sha256 $(sha256sum "$top/archives/$a" | cut -d ' ' -f 1)/" "$versions"
+done
+printf '#!/bin/sh\necho haskoin-store\n' > "$top/my-store" && chmod 755 "$top/my-store"
+
+# fresh NAME: a new root and log for the case NAME
+fresh() {
+  case=$1
+  T=$top/$case R=$top/$case/root
+  mkdir -p "$T/bin" "$R/etc" "$R/usr/local/bin"
+  cp "$stubs"/* "$T/bin/"
+  export STUB_LOG=$T/log STUB_ROOT=$R STUB_TREE=$top/tree STUB_ARCHIVES=$top/archives STUB_SRC=$stubs
+  export PATH=$T/bin:$top/sys TMPDIR=$T HASKOIN_INSTALL_ROOT=$R
+  : > "$STUB_LOG"
+  unset STUB_UID STUB_ARCH STUB_SELINUX STUB_LATEST STUB_OFFLINE STUB_NIX_NEW STUB_PKGS
+  os ID=fedora VERSION_ID=45
+}
+os() { printf '%s\n' "$@" > "$R/etc/os-release"; }
+# run ARGS...: the script with no terminal; its output in $T/out, its status in rc
+run() { : > "$STUB_LOG"; rc=0; setsid -w bash "$script" "$@" < /dev/null > "$T/out" 2>&1 || rc=$?; }
+ok() { [ "$rc" = 0 ] || { cat "$T/out" >&2; false; }; }
+refused() { [ "$rc" != 0 ] && grep -q -- "$1" "$T/out"; }
+# changes: the recorded calls that change something
+changes() { grep -Ev '^(curl|nix build.*--dry-run)' "$STUB_LOG" | grep -Ev '^$' || true; }
+nothing_changed() { [ -z "$(changes)" ] && [ ! -e "$R/$ud" ] && [ ! -e "$R/var/lib/haskoin-store" ]; }
+logged() { grep -qE -- "$1" "$STUB_LOG"; }
+unit() { cat "$R/$ud/$1"; }
+outfile() { mkdir -p "$R/etc/haskoin-store"; local f=$R/etc/haskoin-store/$1.env; shift
+  printf '%s\n' "$@" > "$f"; chmod 600 "$f"; }
+
+check "install-native is 400 lines at most" [ "$(wc -l < "$script")" -le 400 ]
+
+# 1. --nix on Fedora with SELinux, Nix missing: Nix from dnf, the four rules, the services
+fresh N1-nix-fedora
+rm "$T/bin/nix"
+export STUB_SELINUX=1
+run --nix --networks btcreg --version v3.0.0
+check "it runs" ok
+check "Nix from dnf" logged '^dnf install -y nix nix-daemon$'
+check "the daemon" logged '^systemctl enable --now nix-daemon$'
+for t in bin_t lib_t etc_t usr_t; do check "rule $t" logged "^semanage fcontext -a -t $t '?/nix/store/"; done
+check "not the socket's rule" eval '! logged var_run_t'
+check "labels after each build" [ "$(grep -c '^restorecon -R .*/nix/store/' "$STUB_LOG")" = 3 ]
+check "three builds from the version" \
+  [ "$(grep -c '^nix build .*github:jprupp/haskoin-store/v3.0.0#' "$STUB_LOG")" = 3 ]
+check "the cache on the command line" logged \
+  'extra-substituters https://packages.haskoin.com/nix --option extra-trusted-public-keys packages.haskoin.com-1:'
+check "the user" logged '^useradd --system --user-group --home-dir /var/lib/haskoin-store .* haskoin-store$'
+check "the store's program" eval 'unit haskoin-btcreg-store.service \
+  | grep -qx "ExecStart=/nix/var/nix/profiles/haskoin-store/bin/haskoin-store"'
+check "the node's program" eval 'unit haskoin-btcreg-node.service | grep -qx \
+  "ExecStart=/nix/var/nix/profiles/haskoin-bitcoind/bin/bitcoind -datadir=/var/lib/haskoin-store/btcreg/.bitcoin"'
+check "Valkey's program" eval 'unit haskoin-btcreg-valkey.service | grep -qx \
+  "ExecStart=/nix/var/nix/profiles/haskoin-valkey/bin/valkey-server /etc/haskoin-store/btcreg-valkey.conf"'
+check "no placeholder left" eval '! grep -r @ "$R/$ud"'
+check "the target" diff "$R/$ud/haskoin-btcreg.target" "$tree/native/btcreg/haskoin-btcreg.target"
+check "bitcoin.conf" diff "$R/var/lib/haskoin-store/btcreg/.bitcoin/bitcoin.conf" "$tree/native/btcreg/bitcoin.conf"
+check "valkey.conf" diff "$R/etc/haskoin-store/btcreg-valkey.conf" "$tree/native/btcreg/valkey.conf"
+check "the folders owned" logged "^chown haskoin-store:haskoin-store $R/var/lib/haskoin-store/btcreg/.bitcoin$"
+check "enabled" logged '^systemctl enable haskoin-btcreg.target haskoin-btcreg-store.service'
+check "started" logged '^systemctl restart haskoin-btcreg.target$'
+check "the summary" eval 'grep -q "port 3004" "$T/out" && grep -q "generatetoaddress 101" "$T/out"'
+check "the regtest hint names the cli" grep -q "haskoin-bitcoind/bin/bitcoin-cli -datadir" "$T/out"
+
+# 1b. run again: nothing new, no rule twice, no user twice, started and not restarted
+run --networks btcreg --version v3.0.0
+check "again: it runs" ok
+check "again: Nix kept" eval '! logged "^dnf"'
+check "again: no rule twice" eval '! logged "^semanage"'
+check "again: no user twice" eval '! logged "^useradd"'
+check "again: --nix kept" [ "$(grep -c '^nix build' "$STUB_LOG")" = 3 ]
+check "again: unchanged" eval 'grep -q "btcreg: unchanged" "$T/out" \
+  && logged "^systemctl start haskoin-btcreg.target$"'
+# 1c. a new build of the programs: restarted
+STUB_NIX_NEW=1 run --networks btcreg --version v3.1.0
+check "update: restarted" logged '^systemctl restart haskoin-btcreg.target$'
+check "update: no daemon-reload" eval '! logged daemon-reload'
+
+# 1d. --remove: units, settings and profiles go; the data stays
+run --remove --networks btcreg
+check "remove: it runs" ok
+check "remove: stopped" logged '^systemctl disable --now haskoin-btcreg.target haskoin-btcreg-node.service'
+check "remove: units gone" eval '! ls "$R/$ud"/haskoin-btcreg* 2> /dev/null'
+check "remove: profiles gone" eval '! ls "$R/nix/var/nix/profiles"/haskoin-* 2> /dev/null'
+check "remove: data stays" [ -e "$R/var/lib/haskoin-store/btcreg/.bitcoin/bitcoin.conf" ]
+check "remove: valkey.conf gone" [ ! -e "$R/etc/haskoin-store/btcreg-valkey.conf" ]
+
+# 2. --nix on Debian with no SELinux, Nix missing: nix-setup-systemd, no rule, no label
+fresh N2-nix-debian
+os ID=debian VERSION_CODENAME=trixie
+rm "$T/bin/nix"
+run --nix --networks "bchreg btcreg" --version master
+check "it runs" ok
+check "Nix from apt-get" logged '^apt-get install -y nix-setup-systemd$'
+check "no SELinux step" eval '! logged "^(semanage|restorecon)"'
+check "the two nodes" eval 'logged "#bitcoind$" && logged "#bitcoin-cash-node$"'
+check "BCHN's profile" eval 'unit haskoin-bchreg-node.service \
+  | grep -q "^ExecStart=.*/haskoin-bitcoin-cash-node/bin/bitcoind "'
+check "one store build" [ "$(grep -c '#haskoin-store$' "$STUB_LOG")" = 1 ]
+# 2b. removing one network keeps what the other needs
+run --remove --networks bchreg
+check "remove one: the store's profile stays" [ -L "$R/nix/var/nix/profiles/haskoin-store" ]
+check "remove one: BCHN's profile goes" [ ! -e "$R/nix/var/nix/profiles/haskoin-bitcoin-cash-node" ]
+check "remove one: Core's profile stays" [ -L "$R/nix/var/nix/profiles/haskoin-bitcoind" ]
+
+# 3. Nix missing where the script does not install it: stops with nixos.org's line, changes nothing
+fresh N3-nix-arch
+os ID=arch
+rm "$T/bin/nix" "$T/bin/apt-get" "$T/bin/dnf"
+run --nix --networks btcreg --version master
+check "refused" refused "nixos.org/nix/install"
+check "nothing changed" nothing_changed
+
+# 4. --store on Ubuntu: the archive checked, the node in /usr/local/bin, Valkey from apt-get
+fresh S1-store-ubuntu
+os ID=ubuntu VERSION_CODENAME=resolute
+run --store "$top/my-store" --networks btcreg --version v3.0.0
+check "it runs" ok
+check "the store copied" cmp "$R/usr/local/bin/haskoin-store" "$top/my-store"
+check "the node installed" eval '"$R/usr/local/bin/bitcoind-btc" -version | grep -q v32.1'
+check "the cli installed" [ -x "$R/usr/local/bin/bitcoin-cli-btc" ]
+check "Valkey from apt-get" logged '^apt-get install -y valkey-server$'
+check "its own service off" logged '^systemctl disable --now valkey-server$'
+check "no Nix" eval '! logged "^nix"'
+check "the store's unit" eval 'unit haskoin-btcreg-store.service | grep -qx "ExecStart=/usr/local/bin/haskoin-store"'
+check "the node's unit" eval 'unit haskoin-btcreg-node.service | grep -q "^ExecStart=/usr/local/bin/bitcoind-btc "'
+check "Valkey's unit" eval 'unit haskoin-btcreg-valkey.service | grep -q "^ExecStart=.*/valkey-server /etc/"'
+# 4b. run again with nothing given: --store kept, the archive not downloaded again
+run --networks btcreg --version v3.0.0
+check "again: it runs" ok
+check "again: no archive" eval '! logged "curl .*tar.gz"'
+check "again: unchanged" grep -q "btcreg: unchanged" "$T/out"
+# 4c. a new build of the store: restarted
+echo "# new" >> "$top/my-store"
+run --store "$top/my-store" --networks btcreg --version v3.0.0
+check "new store: restarted" logged '^systemctl restart haskoin-btcreg.target$'
+check "new store: copied" cmp "$R/usr/local/bin/haskoin-store" "$top/my-store"
+run --remove --networks btcreg
+check "remove: the node's programs go" [ ! -e "$R/usr/local/bin/bitcoind-btc" ]
+check "remove: the store stays" eval '[ -e "$R/usr/local/bin/haskoin-store" ] \
+  && grep -q "haskoin-store stays" "$T/out"'
+
+# 5. --store with an archive that is not the one of native/versions: refused, nothing installed
+fresh S2-store-bad-hash
+STUB_ARCHIVES=$top/bad run --store "$top/my-store" --networks btcreg --version v3.0.0
+check "refused" refused "SHA-256 differs"
+check "no node" [ ! -e "$R/usr/local/bin/bitcoind-btc" ]
+check "no unit" [ ! -e "$R/$ud" ]
+
+# 6. --store on Fedora with SELinux: Valkey from dnf, its runtime folder labelled
+fresh S3-store-fedora
+export STUB_SELINUX=1
+run --store "$top/my-store" --networks bchreg --version v3.0.0
+check "it runs" ok
+check "Valkey from dnf" logged '^dnf install -y valkey$'
+check "its own service off" logged '^systemctl disable --now valkey$'
+check "Valkey's runtime folder" logged "^semanage fcontext -a -t redis_var_run_t '?/run/haskoin-"
+check "no /nix/store rule" eval '! logged "/nix/store"'
+check "BCHN installed" eval '"$R/usr/local/bin/bitcoind-bch" -version | grep -q v29.2'
+
+# 7. --outside: host.containers.internal refused; the file's rules; the store alone, reading the file
+fresh O1-outside
+outfile btcreg 'REDIS_URL=redis://:pw@host.containers.internal:6379'
+run --nix --networks btcreg --outside --version master
+check "host.containers.internal refused" refused "127.0.0.1"
+check "nothing changed" nothing_changed
+outfile btcreg 'REDIS_URL=redis://:pw@127.0.0.1:6379' && chmod 644 "$R/etc/haskoin-store/btcreg.env"
+run --nix --networks btcreg --outside --version master
+check "a file others read" refused "chmod 600"
+outfile btcreg 'NODE_RPC=http://u:p@127.0.0.1:18443'
+run --nix --networks btcreg --outside --version master
+check "the node without its blocks" refused "go together"
+outfile btcreg 'REDIS_URL=redis://:pw@127.0.0.1:6379' 'NODE_RPC=http://u:p@127.0.0.1:18443' \
+  'NODE_BLOCKS=/srv/haskoin/btcreg/blocks'
+run --nix --networks btcreg --outside --version master
+check "it runs" ok
+check "no node or Valkey" eval '[ ! -e "$R/$ud/haskoin-btcreg-node.service" ] \
+  && [ ! -e "$R/$ud/haskoin-btcreg-valkey.service" ] && [ ! -e "$R/etc/haskoin-store/btcreg-valkey.conf" ]'
+check "only the store built" eval '[ "$(grep -c "^nix build" "$STUB_LOG")" = 1 ]'
+check "the drop-in" eval 'grep -qx "EnvironmentFile=/etc/haskoin-store/btcreg.env" \
+  "$R/$ud/haskoin-btcreg-store.service.d/outside.conf" && grep -qx "RequiresMountsFor=/srv/haskoin/btcreg/blocks" \
+  "$R/$ud/haskoin-btcreg-store.service.d/outside.conf"'
+check "the secrets not shown" eval '! grep -q "pw\|u:p" "$T/out" "$STUB_LOG"'
+check "no regtest hint" eval '! grep -q generatetoaddress "$T/out"'
+# 7b. run again: the file still read; --no-outside: the machine's own again
+run --networks btcreg --version master
+check "again: still outside" [ -e "$R/$ud/haskoin-btcreg-store.service.d/outside.conf" ]
+run --networks btcreg --no-outside --version master
+check "back: the drop-in gone" [ ! -e "$R/$ud/haskoin-btcreg-store.service.d" ]
+check "back: node and Valkey" eval '[ -e "$R/$ud/haskoin-btcreg-node.service" ] \
+  && [ -e "$R/$ud/haskoin-btcreg-valkey.service" ]'
+check "back: restarted" logged '^systemctl restart haskoin-btcreg.target$'
+
+# 8. the pod has the network: refused, by its Quadlet files or its package
+fresh P1-pod-files
+mkdir -p "$R/etc/containers/systemd" && touch "$R/etc/containers/systemd/haskoin-btcreg.pod"
+run --nix --networks btcreg --version master
+check "refused" refused "has a pod here"
+check "nothing changed" nothing_changed
+fresh P2-pod-package
+STUB_PKGS=haskoin-store-btcreg run --nix --networks btcreg --version master
+check "refused" refused "haskoin-store-btcreg"
+check "nothing changed" nothing_changed
+
+# 9. --dry-run: says what it would do, changes nothing
+fresh D1-dry-run
+run --nix --networks btcreg --version master --dry-run
+check "it runs" ok
+check "says it" eval 'grep -q "would write /etc/systemd/system/haskoin-btcreg-store.service" "$T/out" \
+  && grep -q "would run: nix .* build" "$T/out"'
+check "nothing changed" nothing_changed
+
+# 10. the version: the latest release by default; none yet: --version master
+fresh V1-version
+run --nix --networks btcreg
+check "no release: refused" refused "give --version master"
+STUB_LATEST=v3.2.0 run --nix --networks btcreg
+check "the latest release" logged '#haskoin-store$' && check "its tag" logged 'haskoin-store/v3.2.0#haskoin-store$'
+
+# 11. what it refuses: not root, no --nix or --store, no terminal to ask, another processor
+fresh R1-refusals
+STUB_UID=1000 run --nix --networks btcreg
+check "not root" refused "run it as root"
+run --networks btcreg --version master
+check "no way chosen" refused "--nix or --store"
+run --nix --version master
+check "no networks, no terminal" refused "--networks is needed"
+STUB_ARCH=aarch64 run --nix --networks btcreg
+check "aarch64" refused "x86-64"
+run --store /nowhere --networks btcreg --version master
+check "no store program" refused "not a program"
+check "nothing changed" nothing_changed
+
+if [ "$failed" != 0 ]; then echo "install-native: $failed checks failed" >&2; exit 1; fi
+echo "install-native: every check passed"

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# A stand-in for useradd: records its call and makes the user its last argument.
+printf '%s\n' "useradd $*" >> "$STUB_LOG"
+mkdir -p "$STUB_ROOT/var/users"
+touch "$STUB_ROOT/var/users/${*: -1}"

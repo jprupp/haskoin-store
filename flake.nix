@@ -322,6 +322,11 @@
         };
         nativeFolder = native.folder;
         nativeSource = lib.fileset.toSource { root = ./native; fileset = ./native; };
+        nativeInstaller = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions
+            [ ./scripts/install-native ./scripts/install-native.d ./native ./nix/nix-cache ];
+        };
       }));
       # The NixOS module on a machine with all six networks enabled and the
       # firewall opened, by evaluation alone: nothing is built, the check

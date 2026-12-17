@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# A stand-in for curl. -fsSLI -o /dev/null -w '%{url_effective}' URL: the latest release's page, tag
+# $STUB_LATEST, or the page of releases when it is not set. -fsSL -o FILE URL: GitHub's raw files of any version from
+# the tree $STUB_TREE, and the nodes' archives from $STUB_ARCHIVES, by name. $STUB_OFFLINE: no answer.
+printf '%s\n' "curl $*" >> "$STUB_LOG"
+[ -z "${STUB_OFFLINE-}" ] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
+case $1 in
+  -fsSLI)
+    if [ -n "${STUB_LATEST-}" ]; then echo "https://github.com/jprupp/haskoin-store/releases/tag/$STUB_LATEST"
+    else echo "https://github.com/jprupp/haskoin-store/releases"; fi ;;
+  -fsSL)
+    [ "$2" = -o ] || { echo "stub curl: unexpected $*" >&2; exit 2; }
+    case $4 in
+      https://raw.githubusercontent.com/jprupp/haskoin-store/*)
+        p=${4#https://raw.githubusercontent.com/jprupp/haskoin-store/*/}
+        [ -e "$STUB_TREE/$p" ] || { echo "curl: (22) 404: $4" >&2; exit 22; }
+        cat "$STUB_TREE/$p" > "$3" ;;
+      *) [ -e "$STUB_ARCHIVES/${4##*/}" ] || { echo "curl: (22) 404: $4" >&2; exit 22; }
+        cat "$STUB_ARCHIVES/${4##*/}" > "$3" ;;
+    esac ;;
+  *) echo "stub curl: unexpected $*" >&2; exit 2 ;;
+esac
