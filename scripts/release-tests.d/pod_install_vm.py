@@ -18,7 +18,8 @@ the outside file ~/.config/haskoin-store/btcreg.env (--outside), and back to the
 
 pod-install-vm tumbleweed: openSUSE Tumbleweed, the newest image, for the machine (system mode by default, the
 Quadlet path: openSUSE has no packages of ours; Podman installed by zypper). The answers are flags with
---no-prompt. At the end, no SELinux denial since the boot if SELinux enforces (and a note if it does not).
+--no-prompt. At the end, no SELinux denial since the boot (the journal, and auditd's log where it runs) if
+SELinux enforces (and a note if it does not).
 """
 
 import json
@@ -300,7 +301,18 @@ class PodInstallVm(PodVm):
         # no getenforce on a minimal Tumbleweed: the kernel's own file, and the journal's
         self.sh("test \"$(cat /sys/fs/selinux/enforce)\" = 1")
         out = self.sh("sudo journalctl --no-pager -b -g 'avc: +denied' || true", echo=False)
+        # where auditd runs (Tumbleweed), the denials go to its log, not the journal; ausearch reads its
+        # standard input, not the log, when that is not a terminal: --input-logs
+        if self.vm.ok("tester", "systemctl is-active --quiet auditd"):
+            out += self.sh("sudo ausearch --input-logs -m AVC,USER_AVC -ts boot < /dev/null 2>&1 || true",
+                           echo=False)
         denied = [line for line in out.splitlines() if "denied" in line]
+        # known and harmless: systemd-sysctl may not stat the drop-in where netavark notes the forwarding it
+        # has already turned on (Tumbleweed's policy)
+        known = [d for d in denied if 'comm="systemd-sysctl"' in d and "/run/sysctl.d/10-netavark-" in d]
+        for line in known[:3]:
+            log("  known denial, harmless: " + line[:300])
+        denied = [d for d in denied if d not in known]
         for line in denied[:20]:
             log("  denial: " + line[:300])
         if denied:
