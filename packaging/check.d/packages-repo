@@ -92,6 +92,23 @@ for f in "$site"/fedora/45/x86_64/*.rpm; do
   case $r in *"signatures OK"*) ;; *) fail "rpmkeys: $f" ;; esac
 done
 ok "gpgv accepts every InRelease and repomd.xml.asc; rpmkeys every .rpm"
+# the .sources file of each Debian and Ubuntu target and channel: its suite, its address, the key inside it with
+# the empty line written " ." (the lines after Signed-By, one space taken off, are the published key)
+for tg in debian-trixie debian-forky debian-sid ubuntu-resolute ubuntu-stonking; do
+  for pre in "" -pre; do
+    f=$site/keys/$tg$pre.sources
+    [ -f "$f" ] || fail "no keys/$tg$pre.sources"
+    grep -qx "Suites: ${tg#*-}$pre" "$f" || fail "keys/$tg$pre.sources: wrong suite"
+    grep -qx "URIs: $url/${tg%%-*}/" "$f" || fail "keys/$tg$pre.sources: wrong address"
+    grep -qx ' \.' "$f" || fail "keys/$tg$pre.sources: the key's empty line is not written ' .'"
+    grep -q '^Signed-By:$' "$f" || fail "keys/$tg$pre.sources: no Signed-By"
+    awk '/^Signed-By:$/ { k = 1; next } k { if ($0 == " .") print ""; else print substr($0, 2) }' "$f" \
+      > "$t/back.asc"
+    cmp -s "$t/back.asc" "$site/keys/haskoin-store.asc" || fail "keys/$tg$pre.sources: the key inside is not the key"
+  done
+done
+[ -f "$site/keys/debian.sources" ] && [ -f "$site/keys/ubuntu.sources" ] || fail "the old .sources files went"
+ok "each target has its .sources file, with the suite and the published key inside, empty line as ' .'"
 # no plain Packages file; the index is by hash
 [ -z "$(find "$site/debian/dists" -name 'Packages*' -not -path '*by-hash*')" ] || fail "a plain Packages file"
 grep -q '^Acquire-By-Hash: yes' "$site/debian/dists/trixie/Release" || fail "Acquire-By-Hash"

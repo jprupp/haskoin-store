@@ -14,14 +14,16 @@ export DEBIAN_FRONTEND=noninteractive
 
 if $deb; then
   apt-get update -qq > /dev/null
-  mkdir -p /etc/apt/keyrings
-  cp /site/keys/haskoin-store.asc /etc/apt/keyrings/haskoin-store.asc
-  # the files of keys/ name the suite of the main release; the target's own code name goes in
+  # the file of keys/ for this release holds the suite and the key: no key file, no edit but the address
   # shellcheck disable=SC1091
   codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
   src() {
-    sed "s|^Suites: .*|Suites: $codename$1|; s|http://127.0.0.1:1|$SITEURL|" "/site/keys/$FAMILY$1.sources" \
-      > "/etc/apt/sources.list.d/haskoin-store$1.sources"
+    f=/site/keys/$FAMILY-$codename$1.sources
+    grep -qx "Suites: $codename$1" "$f" || fail "$f does not name the suite $codename$1"
+    grep -qx ' \.' "$f" || fail "$f writes no empty line of the key as ' .'"
+    grep -qx ' -----BEGIN PGP PUBLIC KEY BLOCK-----' "$f" || fail "$f holds no key"
+    [ ! -e /etc/apt/keyrings/haskoin-store.asc ] || fail "a key file is there: the key must come from the file"
+    sed "s|http://127.0.0.1:1|$SITEURL|" "$f" > "/etc/apt/sources.list.d/haskoin-store$1.sources"
   }
   src ""
   apt-get update -qq > /dev/null
