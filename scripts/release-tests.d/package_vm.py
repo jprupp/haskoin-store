@@ -294,8 +294,15 @@ class PackageVm(PodVm):
 
     def outside(self):
         for net in ("btcreg",):
+            since = self.sh("date '+%Y-%m-%d %H:%M:%S'", echo=False).strip()
             self.sh(self.pm_cmd("remove", self.pkg("valkey", net), self.pkg("node", net)), timeout=1800)
-            self.until("btcreg: the pod runs again, without them", 600, lambda: self.running(net))
+            # refresh starts the pod again without them (spec 5); with no node configured yet the store
+            # stops, and with it the pod on Podman 5, until the drop-ins below are in (docs/packages.md)
+            self.until(f"{net}: the pod started again, without them", 300,
+                       lambda: self.restarts_since(net, since) >= 1)
+            self.until(f"{net}: the store says it has no node", 300, lambda: "No node was given" in self.sh(
+                f"sudo journalctl --no-pager -o cat --since {shlex.quote(since)} -u {self.pkg('store', net)}",
+                echo=False))
         gateway = self.sh(self.podman("network inspect podman -f '{{(index .Subnets 0).Gateway}}'"),
                           echo=False).strip()
         self.sh(self.pm_cmd("install", "valkey" if self.fedora else "valkey-server"), timeout=1800)
