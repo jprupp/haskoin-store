@@ -276,7 +276,7 @@ data Follower = Follower
     -- until it first asked
     nodeBest :: !(TVar (Maybe ChainHeader)),
     -- | when, by the store's clock in seconds, the follower first heard of
-    -- the block of 'nodeBest' ('followerNodeBest')
+    -- the block of @nodeBest@ ('followerNodeBest')
     nodeBestSeen :: !(TVar (Maybe Int64)),
     -- | why it stopped, if it did
     stopped :: !(TVar (Maybe Stopped)),
