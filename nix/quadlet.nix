@@ -119,7 +119,7 @@ let
     Volume=${u.sockets}.volume:/sockets
   '' + wiring + ''
     # an update that changes the database's layout builds it again from
-    # the node's files, instead of being rolled back (docs/pod.md)
+    # the node's files (docs/pod.md)
     Environment=REPLACE_OLD_DATABASE=true
     Exec=haskoin-store --net ${net}
     # ready once it has accepted its database, before any migration

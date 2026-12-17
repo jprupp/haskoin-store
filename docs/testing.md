@@ -269,7 +269,7 @@ of NixOS, and the Podman pod in virtual machines:
 
 - `pod-vm ubuntu`: btcreg and bchreg for one user (rootless) on Ubuntu 26.04, from the image and tarballs of the
   checkout: installed by `podman quadlet install`, healthy at 101 blocks, P2P and HTTP over IPv4 and IPv6, back
-  after a reboot with lingering, `podman auto-update` to a second image and a rollback from a broken one,
+  after a reboot with lingering, `podman auto-update` to a second image,
   `podman quadlet rm` leaving the volumes.
 - `pod-vm fedora`: the same for the machine (rootful) on Fedora, SELinux enforcing, no denial.
 - `pod-install-vm ubuntu`: `scripts/install-pod`, the one-liner, fetched with curl from GitHub (`--ref`,

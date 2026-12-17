@@ -117,7 +117,7 @@ TESTS = [
          "the pod for one user (docs/installing.md, docs/pod.md) in a fresh machine of Ubuntu 26.04 with its "
          "Podman: the image and Quadlet tarballs of this checkout, btcreg and bchreg installed by podman quadlet "
          "install, healthy at 101 blocks, P2P and HTTP reached over IPv4 and IPv6; back after a reboot with "
-         "lingering; podman auto-update to a second image, then a rollback from a broken one; podman quadlet rm "
+         "lingering; podman auto-update to a second image; podman quadlet rm "
          "leaves the volumes"),
     Test("pod-vm fedora", "run", "30 min",
          "the same for the machine (rootful) on the latest Fedora, SELinux enforcing, no denial"),

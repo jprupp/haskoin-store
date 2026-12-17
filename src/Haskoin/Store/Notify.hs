@@ -10,15 +10,11 @@
 -- @sd_notify(3)@, one datagram to the Unix socket that the variable
 -- @NOTIFY_SOCKET@ names. A unit of @Type=notify@ (the store's unit of the
 -- Podman pod has @Notify=true@, which hands the socket to the container)
--- counts the store as started when it arrives, and Podman's automatic
--- update rolls an image back when its store fails before it.
+-- counts the store as started when it arrives.
 --
 -- The store sends it once it has accepted its database, before any
--- migration ("Haskoin.Store.Prepare"): a new image that crashes at its
--- start, or refuses the database, is rolled back, while a migration,
--- however long, never is, since the old image could not read the migrated
--- database. Without @NOTIFY_SOCKET@ nothing is sent: a store started by
--- hand, by a plain unit, or in a test.
+-- migration ("Haskoin.Store.Prepare"). Without @NOTIFY_SOCKET@ nothing is
+-- sent: a store started by hand, by a plain unit, or in a test.
 module Haskoin.Store.Notify
   ( notifyReady,
     notifyReadyTo,

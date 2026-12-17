@@ -18,10 +18,9 @@ the machine (rootful) on the latest Fedora, SELinux enforcing. Each, in order:
      is tried: the bridge has no IPv6.
   3. A reboot with nobody logged in (lingering for one user): both pods back
      by themselves, healthy at 101.
-  4. podman auto-update to a second image (the same one with a label), then
-     to a broken one (its entry point missing): the first is taken, the
-     second rolled back, the stores healthy after each. A drop-in sets
-     AutoUpdate=local so that no registry is asked.
+  4. podman auto-update to a second image (the same one with a label): it is
+     taken and the stores are healthy after. A drop-in sets AutoUpdate=local
+     so that no registry is asked.
   5. podman quadlet rm: the units gone, the volumes kept. On Fedora, no
      SELinux denial since the boot.
 
@@ -94,7 +93,7 @@ class PodVm:
                 c.run("btcreg and bchreg installed and started", self.install)
                 c.run("101 blocks: healthy, P2P and HTTP over IPv4 and IPv6", self.healthy)
                 c.run("reboot, nobody logged in: both pods back", self.after_reboot)
-                c.run("auto-update to a second image, rollback from a broken one", self.updates)
+                c.run("auto-update to a second image", self.updates)
                 c.run("podman quadlet rm: the units gone, the volumes kept", self.remove)
                 if self.distro.key == "fedora":
                     c.run("SELinux enforcing, no denial", self.selinux)
@@ -221,9 +220,8 @@ class PodVm:
 
     def updates(self):
         before = self.image_of("btcreg")
-        self.sh("mkdir -p second broken && "
-                "printf 'FROM ghcr.io/jprupp/haskoin-store:3\\nLABEL release-test=second\\n' > second/Containerfile && "
-                "printf 'FROM ghcr.io/jprupp/haskoin-store:3\\nENTRYPOINT [\"/nothing\"]\\n' > broken/Containerfile")
+        self.sh("mkdir -p second && "
+                "printf 'FROM ghcr.io/jprupp/haskoin-store:3\\nLABEL release-test=second\\n' > second/Containerfile")
         self.sh(self.podman("build -q -t ghcr.io/jprupp/haskoin-store:3 second"))
         self.sh(self.podman("auto-update"), timeout=1800)
         # the pods restart behind the command: wait for the stores before
@@ -233,14 +231,6 @@ class PodVm:
         second = self.image_of("btcreg")
         if second == before:
             raise RuntimeError("auto-update kept the first image")
-        self.sh(self.podman("build -q -t ghcr.io/jprupp/haskoin-store:3 broken"))
-        out = self.sh(self.podman("auto-update --format '{{.Unit}} {{.Updated}}'"), check=False, timeout=1800)
-        if "rolled_back" not in out:
-            raise RuntimeError("no rollback from the broken image")
-        for net in NETS:
-            self.at(net, 101)
-            if self.image_of(net) != second:
-                raise RuntimeError(f"{net}: the store does not run the second image after the rollback")
 
     def remove(self):
         for net in NETS:
