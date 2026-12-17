@@ -15,8 +15,10 @@ alone:
     scripts/release-tests pod-vm fedora        the pod for the machine (rootful), SELinux enforcing
     scripts/release-tests pod-install-vm ubuntu  the one-liner (scripts/install-pod) in a VM, for one user, typed answers
     scripts/release-tests pod-install-vm ubuntu-latest  the same as ubuntu, on the latest regular Ubuntu
+    scripts/release-tests pod-install-vm tumbleweed  the same on openSUSE Tumbleweed, system mode, no Podman at first
     scripts/release-tests package-vm TARGET    the distribution packages of one target of packaging/targets, in a VM
     scripts/release-tests coreos-vm            Fedora CoreOS booted by Ignition: the Butane example and the script
+    scripts/release-tests microos-vm           openSUSE MicroOS booted by Combustion: the example and the script
     scripts/release-tests native-vm DISTRO --nix|--store  scripts/install-native on btcreg (fedora, ubuntu, debian)
     scripts/release-tests outside-vm fedora    the setup recipe of an outside Valkey and node, with install-pod
     scripts/release-tests nix-probe-vm         Fedora's Nix, SELinux enforcing, no rule of ours: do the services run
@@ -80,6 +82,7 @@ from nixos_vm import NixosVm  # noqa: E402
 from outside_vm import OutsideVm  # noqa: E402
 from package_vm import PackageVm  # noqa: E402
 from coreos_vm import CoreosVm  # noqa: E402
+from microos_vm import MicroosVm  # noqa: E402
 from pod_install_vm import PodInstallVm  # noqa: E402
 from pod_vm import PodVm  # noqa: E402
 from stack_install_vm import StackInstallVm  # noqa: E402
@@ -133,6 +136,17 @@ TESTS = [
          "bridge); the image's ID; a reboot; upgrades by the package manager and by the script, one restart "
          "each; outside Valkey and node; --remove keeps the volumes; purge deletes them (Debian, Ubuntu), dnf "
          "remove keeps them (Fedora); SELinux no denial"),
+    Test("pod-install-vm tumbleweed", "run", "20 min",
+         "scripts/install-pod in a fresh machine of openSUSE Tumbleweed (the newest image, checksum verified) with "
+         "no Podman: the installer installs it with zypper; system mode, the Quadlet path; btcreg healthy at 101, "
+         "the node's RPC answers; a run again says unchanged; a reboot; --remove keeps the volumes; no SELinux "
+         "denial if SELinux enforces. On ubuntu, --mode user also starts from no Podman and installs podman, "
+         "passt and uidmap"),
+    Test("microos-vm", "run", "30 min",
+         "openSUSE MicroOS booted by Combustion (microos/haskoin-btcreg.combustion, by QEMU's fw_cfg, with the "
+         "test's own user and key): the pod runs with no command typed; then scripts/install-pod as that user "
+         "takes over in system mode, the Quadlet path, installing nothing (no package, no snapshot) and saying "
+         "that MicroOS updates itself; a reboot; --remove keeps the volumes; no SELinux denial"),
     Test("coreos-vm", "run", "30 min",
          "Fedora CoreOS (stable) booted by Ignition from the Butane example of btcreg: the pod runs with no "
          "command; scripts/install-pod as core in system mode (image-based, no package manager) for bchreg and "
@@ -197,10 +211,12 @@ ALL = [
     "pod-vm ubuntu",
     "pod-vm fedora",
     "pod-install-vm ubuntu",
+    "pod-install-vm tumbleweed",
     "package-vm trixie",
     "package-vm resolute",
     "package-vm fedora45",
     "coreos-vm",
+    "microos-vm",
     "pod-valkey-vm",
     "nixos-native",
 ]
@@ -244,11 +260,17 @@ def cmd_pod_vm(args):
 
 def cmd_pod_install_vm(args):
     url = args.url or f"https://raw.githubusercontent.com/jprupp/haskoin-store/{args.ref}/scripts/install-pod"
-    return PodInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, url, args.mode).main()
+    return PodInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, url, args.mode,
+                        args.local).main()
 
 
 def cmd_package_vm(args):
-    return PackageVm(args.target, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.stop_after).main()
+    target = {"ubuntu": "resolute", "fedora": "fedora45"}.get(args.target, args.target)
+    return PackageVm(target, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.stop_after).main()
+
+
+def cmd_microos_vm(args):
+    return MicroosVm(REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
 
 
 def cmd_coreos_vm(args):
@@ -330,7 +352,10 @@ def make_parser():
     q.set_defaults(fn=cmd_pod_vm, cpus=4, memory=6)
     q = sub.add_parser("pod-install-vm", help="scripts/install-pod run for real in a VM, in user mode on ubuntu; the "
                                               "script and the image come from the net")
-    q.add_argument("distro", choices=["ubuntu", "ubuntu-latest"])
+    q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "tumbleweed"])
+    q.add_argument("--local", action="store_true",
+                   help="serve this checkout's scripts/install-pod from this computer instead of fetching it from "
+                        "GitHub (the image still comes from ghcr.io)")
     q.add_argument("--ref", default="master", help="the branch or commit whose scripts/install-pod is fetched "
                                                     "(default master)")
     q.add_argument("--url", help="the address of the script, instead of the raw address of --ref")
@@ -340,10 +365,14 @@ def make_parser():
     q.set_defaults(fn=cmd_pod_install_vm, cpus=4, memory=6)
     q = sub.add_parser("package-vm", help="the distribution packages of one target, in a VM; a repository of "
                                           "this computer, a throwaway key")
-    q.add_argument("target", choices=["trixie", "forky", "sid", "resolute", "stonking", "fedora45", "rawhide"])
+    q.add_argument("target", choices=["trixie", "forky", "sid", "resolute", "stonking", "fedora45", "rawhide",
+                                         "ubuntu", "fedora"])
     q.add_argument("--stop-after", type=int, help="stop after this many steps (for trying the test)")
     vm_options(q)
     q.set_defaults(fn=cmd_package_vm, cpus=4, memory=6)
+    q = sub.add_parser("microos-vm", help="openSUSE MicroOS booted by Combustion: the example and the script")
+    vm_options(q)
+    q.set_defaults(fn=cmd_microos_vm, cpus=4, memory=6)
     q = sub.add_parser("coreos-vm", help="Fedora CoreOS booted by Ignition: the Butane example and the script")
     vm_options(q)
     q.set_defaults(fn=cmd_coreos_vm, cpus=4, memory=6)

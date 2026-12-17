@@ -1,8 +1,9 @@
 """pod-install-vm: scripts/install-pod, the one-liner of docs/installing.md, run for real in a fresh virtual machine
-(spec 2026-12-16-pod-installer, "Tests"). Nothing is loaded from the host: the script is fetched with curl from
-its address on GitHub (--url, or the raw address of --ref, master by default), piped to bash, and the image is
-pulled from ghcr.io with no login, so the package must be public and the script and its image must have been
-pushed. The network is btcreg. Each run then checks:
+with no Podman (spec 2026-12-17-installer-simplify, "Tests"). Nothing is loaded from the host: the script is
+fetched with curl from its address on GitHub (--url, or the raw address of --ref, master by default), piped to bash,
+and the image is pulled from ghcr.io with no login, so the package must be public and the script and its image must
+have been pushed. The machine has no Podman: the installer installs it (Podman, pasta, and uidmap on Ubuntu) with
+the machine's package manager, and the test checks that it did. The network is btcreg. Each run then checks:
 
   - the pod, healthy at 101 blocks mined (/health good at height 101);
   - getblockcount over 127.0.0.1:18443 with the RPC user and the password file (mode 600);
@@ -10,12 +11,14 @@ pushed. The network is btcreg. Each run then checks:
   - a second run says "unchanged" and restarts no unit;
   - --remove: no unit, no Quadlet file, no secret; the volumes and the data stay.
 
-pod-install-vm ubuntu: for one user (user mode, Podman 5.7). The answers are typed on a terminal (a pseudo-terminal
-of ssh, answered when each prompt shows), the second run with Enter to keep what is there. Then the store moves
-to Ubuntu's Valkey with a password (typed on the hidden prompt) and back to the pod's own.
+pod-install-vm ubuntu --mode user: for one user (user mode, Podman 5.7). The one question is typed on a terminal
+(a pseudo-terminal of ssh, answered when it shows), the mode and the RPC user are flags; the second run has no
+--mode at all, which must keep the user mode. Then the store moves to Ubuntu's Valkey with a password, which is in
+the outside file ~/.config/haskoin-store/btcreg.env (--outside), and back to the pod's own (--no-outside).
 
-pod-install-vm fedora: for the machine (system mode, Podman 6, SELinux enforcing). The answers are flags with
---no-prompt. At the end, no SELinux denial since the boot.
+pod-install-vm tumbleweed: openSUSE Tumbleweed, the newest image, for the machine (system mode by default, the
+Quadlet path: openSUSE has no packages of ours; Podman installed by zypper). The answers are flags with
+--no-prompt. At the end, no SELinux denial since the boot if SELinux enforces (and a note if it does not).
 """
 
 import json
@@ -28,28 +31,33 @@ import time
 
 from checks import log
 from pod_vm import PodVm
+from vm import die_with_parent, free_port
 
 NET = "btcreg"
 RPC_USER = "rpctest"
 RPC_PORT = 18443
 IMAGE = "ghcr.io/jprupp/haskoin-store:3"
-PACKAGES = {
-    "fedora": "sudo dnf install podman passt curl openssl",
-    "ubuntu": "sudo apt-get install podman passt uidmap curl openssl",
-    "ubuntu-latest": "sudo apt-get install podman passt uidmap curl openssl",
+# what the installer installs, by the machine's package manager
+INSTALLED = {
+    "ubuntu": "dpkg -s podman passt uidmap",
+    "ubuntu-latest": "dpkg -s podman passt uidmap",
+    "tumbleweed": "rpm -q podman passt",
 }
-# the prompts of scripts/install-pod, as far as they are typed on: a part of each that no other has
-MODE = ("[system/user]", "user")
+# the one prompt of scripts/install-pod, as far as it is typed on: a part of it that no other has
 NETWORKS = ("Which networks?", NET)
-RPC_ASK = "[y/n]"
-REDIS_ASK = "[own/outside]"
+HOST = "host.containers.internal"
 
 
 class PodInstallVm(PodVm):
-    def __init__(self, distro, repo, cache, keep, cpus, memory, url, mode=None):
-        super().__init__(mode or ("system" if distro == "fedora" else "user"), distro, repo, cache, keep, cpus, memory,
-                         prefix="pod-install")
+    def __init__(self, distro, repo, cache, keep, cpus, memory, url, mode=None, local=False):
+        # Ubuntu is tried in user mode unless the mode is given; the installer's own default is system
+        super().__init__(mode or ("user" if distro.startswith("ubuntu") else "system"), distro, repo, cache, keep,
+                         cpus, memory, prefix="pod-install")
         self.url = url
+        # local: the script is the checkout's own, served from this computer, as GitHub has not got it yet
+        self.local = local
+        self.server = None
+        self.enforcing = False
         # everything the script printed, to look for the passwords in
         self.said = ""
         self.secrets = []
@@ -68,8 +76,11 @@ class PodInstallVm(PodVm):
         return f"curl -fsSL {shlex.quote(self.url)} | bash" + (f" -s -- {flags}" if flags else "")
 
     def flags(self):
-        """The answers of the Fedora run, as flags."""
-        return f"--no-prompt --mode system --networks {NET} --rpc-user {RPC_USER}"
+        """The flags of the first run. In user mode the one question is typed on a terminal; otherwise the answer
+        is a flag too, and nothing is asked."""
+        if self.mode == "user":
+            return f"--mode user --rpc-user {RPC_USER}"
+        return f"--no-prompt --networks {NET} --rpc-user {RPC_USER}"
 
     def typed(self, script, answers, timeout=1800):
         """Runs script as tester on a terminal, and types each reply when its prompt shows, in order (a
@@ -117,11 +128,11 @@ class PodInstallVm(PodVm):
             raise RuntimeError(f"exit {status}: {script}\n" + "\n".join(out.splitlines()[-20:]))
         return out
 
-    def install_run(self, answers):
-        """One run of the one-liner: typed on Ubuntu (the answers are a list), with flags on Fedora."""
+    def install_run(self, flags, answers):
+        """One run of the one-liner: in user mode on a terminal, with the one question typed; else with flags."""
         if self.mode == "user":
-            return self.typed(self.one_liner(), answers)
-        out = self.sh(self.one_liner(self.flags()), timeout=1800)
+            return self.typed(self.one_liner(flags), answers)
+        out = self.sh(self.one_liner(flags), timeout=1800)
         self.said += out
         return out
 
@@ -138,17 +149,23 @@ class PodInstallVm(PodVm):
         c = self.checks
         try:
             c.run("machine: image verified, disk, boot", self.machine)
-            c.run("Podman from the distribution", self.setup)
-            c.run("the one-liner: pulled from ghcr.io, no login; the pod up", self.install)
+            c.run("no Podman on the machine", self.setup)
+            c.run("the one-liner installs Podman, pulls from ghcr.io, no login; the pod up", self.install)
             c.run("101 blocks: /health good at 101; RPC with the user and the password file", self.healthy)
-            c.run("run again: unchanged, nothing restarted", self.again)
+            c.run("run again: unchanged, nothing restarted" + (", the mode kept" if self.mode == "user" else ""),
+                  self.again)
             if self.mode == "user":
-                c.run("the store moves to Ubuntu's Valkey with a password, and back", self.fleet_moves)
+                c.run("the store moves to Ubuntu's Valkey (--outside, a file), and back (--no-outside)",
+                      self.fleet_moves)
+            else:
+                c.run("a reboot: the pod is back", self.reboot)
             c.run("the passwords in no output and no journal", self.no_secrets)
             c.run("--remove: no unit, the volumes kept", self.remove)
-            if self.distro.key == "fedora":
+            if self.enforcing:
                 c.run("SELinux enforcing, no denial", self.selinux)
         finally:
+            if self.server:
+                self.server.terminate()
             self.vm.destroy(self.keep)
         log(c.summary())
         return 1 if c.failed else 0
@@ -156,16 +173,29 @@ class PodInstallVm(PodVm):
     def machine(self):
         self.vm.make()
         self.vm.boot()
+        if self.local:
+            site = self.run / "site"
+            site.mkdir()
+            (site / "install-pod").write_bytes((self.repo / "scripts" / "install-pod").read_bytes())
+            port = free_port()
+            self.server = subprocess.Popen(["python3", "-m", "http.server", str(port), "--bind", "127.0.0.1",
+                                            "-d", str(site)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           preexec_fn=die_with_parent)
+            self.url = f"http://10.0.2.2:{port}/install-pod"
+            log(f"  the script is the checkout's, served at {self.url}")
+        self.enforcing = self.vm.ok("tester", "test \"$(cat /sys/fs/selinux/enforce 2> /dev/null)\" = 1")
+        log(f"  SELinux enforcing: {self.enforcing}")
 
     def setup(self):
-        self.sh(PACKAGES[self.distro.key], timeout=1800)
-        self.sh("podman --version")
+        if self.vm.ok("tester", "command -v podman"):
+            raise RuntimeError("the machine has Podman already")
+        self.sh("command -v curl && command -v openssl")
 
     def install(self):
-        if self.vm.ok("tester", self.podman("image exists " + IMAGE)):
-            raise RuntimeError("the machine has the image already")
-        answers = [MODE, NETWORKS, (RPC_ASK, "y"), ("The user's name", RPC_USER), (REDIS_ASK, "own")]
-        self.install_run(answers)
+        self.install_run(self.flags(), [NETWORKS])
+        # the installer installed it, with the machine's package manager
+        self.sh("podman --version")
+        self.sh(INSTALLED[self.distro.key])
         self.sh(self.podman("image exists " + IMAGE))
         # nobody logged in to ghcr.io: the pull needed none
         if self.vm.ok("tester", self.podman("login --get-login ghcr.io")):
@@ -197,21 +227,33 @@ class PodInstallVm(PodVm):
         before = self.ids()
         if len(before) != 3 or len(set(before)) != 3:
             raise RuntimeError(f"the pod's units are not running: {before}")
-        out = self.install_run([MODE, NETWORKS, (RPC_ASK, ""), (REDIS_ASK, "")])
+        # no --mode and no --rpc-user: the mode and the RPC user are kept
+        out = self.install_run("" if self.mode == "user" else f"--no-prompt --networks {NET}", [NETWORKS])
         if f"{NET}: unchanged" not in out:
             raise RuntimeError('the run again did not say "unchanged"')
         if self.ids() != before:
             raise RuntimeError("a unit was restarted by the run again")
+        if self.mode == "user" and self.vm.ok("tester", f"systemctl is-active --quiet {self.unit('pod')}"):
+            raise RuntimeError("the run again put a system pod beside the user's")
         self.at(NET, 101, 60)
+
+    def reboot(self):
+        self.vm.reboot()
+        self.until(f"{NET}: the pod is back", 900, lambda: self.vm.ok("tester", self.systemctl(
+            f"is-active --quiet {self.unit('pod')}")))
+        self.until("node answers", 600, lambda: self.vm.ok("tester", self.podman(
+            f"healthcheck run haskoin-{NET}-node")))
+        self.at(NET, 101, 900)
 
     def fleet_moves(self):
         self.valkey()
-        host = "host.containers.internal"
         password = self.sh("cat valkey.secret", echo=False).strip()
         self.secrets.append(password)
-        self.typed(self.one_liner(), [MODE, NETWORKS, (RPC_ASK, ""), (REDIS_ASK, "outside"),
-                                      ("Its host name or address:", host), ("Its port", ""),
-                                      ("Its password (not shown):", password, True)])
+        env = f"$HOME/.config/haskoin-store/{NET}.env"
+        # the outside file: mode 600, the address of this machine as the pod sees it
+        self.sh(f"umask 077 && printf 'REDIS_URL=redis://:%s@{HOST}:6379\\n' \"$(cat valkey.secret)\" > {env} "
+                f"&& chmod 600 {env}")
+        self.install_run("--outside", [NETWORKS])
         self.sh(self.podman(f"secret exists haskoin-{NET}-redis"))
         self.until("the pod's own Valkey is gone", 120, lambda: not self.vm.ok(
             "tester", self.podman(f"container exists haskoin-{NET}-valkey")))
@@ -220,12 +262,11 @@ class PodInstallVm(PodVm):
         if int(keys.split()[-1]) == 0:
             raise RuntimeError("the store wrote nothing to the machine's Valkey")
         log(f"  the machine's Valkey holds {keys.strip()} keys")
-        self.typed(self.one_liner(), [MODE, NETWORKS, (RPC_ASK, ""), (REDIS_ASK, "own")])
+        self.install_run("--no-outside", [NETWORKS])
         if self.vm.ok("tester", self.podman(f"secret exists haskoin-{NET}-redis")):
             raise RuntimeError("the Redis secret is still there")
         self.until("the pod's own Valkey is back", 120, lambda: self.vm.ok(
             "tester", self.podman(f"container exists haskoin-{NET}-valkey")))
-        self.sh(f"test ! -e $HOME/.config/containers/systemd/haskoin-{NET}-store.container.d/redis.conf")
         self.at(NET, 101)
 
     def no_secrets(self):
@@ -236,7 +277,8 @@ class PodInstallVm(PodVm):
             self.sh(f"! sudo journalctl --no-pager | grep -qF -- \"$({self.sudo()}cat {path})\"")
 
     def remove(self):
-        out = self.sh(self.one_liner(f"--remove --no-prompt --mode {self.mode} --networks {NET}"), timeout=900)
+        flags = f"--remove --no-prompt --networks {NET}" + (" --mode user" if self.mode == "user" else "")
+        out = self.sh(self.one_liner(flags), timeout=900)
         self.said += out
         if f"Removed: {NET}" not in out:
             raise RuntimeError("the script did not say that it removed the network")
@@ -253,6 +295,16 @@ class PodInstallVm(PodVm):
         for part in ("node", "store"):
             if f"haskoin-{NET}-{part}" not in volumes:
                 raise RuntimeError(f"volume haskoin-{NET}-{part} deleted")
+
+    def selinux(self):
+        # no getenforce on a minimal Tumbleweed: the kernel's own file, and the journal's
+        self.sh("test \"$(cat /sys/fs/selinux/enforce)\" = 1")
+        out = self.sh("sudo journalctl --no-pager -b -g 'avc: +denied' || true", echo=False)
+        denied = [line for line in out.splitlines() if "denied" in line]
+        for line in denied[:20]:
+            log("  denial: " + line[:300])
+        if denied:
+            raise RuntimeError(f"{len(denied)} SELinux denial(s) since the boot")
 
     def diagnostics(self):
         super().diagnostics()

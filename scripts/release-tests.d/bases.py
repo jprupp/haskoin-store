@@ -26,6 +26,14 @@ TABLE = Path(__file__).with_name("suite-bases")
 ROLES = ("fedora", "ubuntu-lts", "ubuntu-latest")
 UBUNTU_LIST = "https://changelogs.ubuntu.com/meta-release"
 FEDORA_LIST = "https://fedoraproject.org/releases.json"
+# The rolling distributions: one address, the newest image there, its checksum published beside it. No version
+# to follow, so nothing for check-bases to compare: vm.py makes a Distro of each, verified as every image is.
+APPLIANCES = "https://download.opensuse.org/tumbleweed/appliances/"
+ROLLING = {
+    "tumbleweed": ("openSUSE Tumbleweed", "openSUSE-Tumbleweed-Minimal-VM.x86_64-Cloud.qcow2"),
+    # the image with no container tools: Podman is not in it, which is what microos-vm needs
+    "microos": ("openSUSE MicroOS", "openSUSE-MicroOS.x86_64-kvm-and-xen.qcow2"),
+}
 MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
 
 
