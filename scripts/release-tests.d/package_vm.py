@@ -124,8 +124,9 @@ class PackageVm(PodVm):
         (out / "stream.tar").unlink()
         self.ids[1] = config_digest(first)
         # the next revisions: the same image with a label, so that each has an image of its own
+        # (relative: buildah reads a FROM oci-archive: path inside the build context, never an absolute one)
         for n in (2, 3):
-            (out / f"Containerfile.{n}").write_text(f"FROM oci-archive:{first}\nLABEL release-test=revision-{n}\n")
+            (out / f"Containerfile.{n}").write_text(f"FROM oci-archive:{first.name}\nLABEL release-test=revision-{n}\n")
             tmp = f"localhost/dp-vm-image:{n}"
             run(["podman", "build", "-q", "--format", "oci", "-t", tmp, "-f", out / f"Containerfile.{n}", out])
             archive = out / f"image-{n}.tar"

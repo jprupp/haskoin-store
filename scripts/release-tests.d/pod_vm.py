@@ -32,6 +32,7 @@ containers reach the machine's Valkey at host.containers.internal, the machine's
 binds besides its loopback.
 """
 
+import json
 import shlex
 import subprocess
 import time
@@ -157,10 +158,14 @@ class PodVm:
                             f"-datadir=/home/haskoin/.bitcoin generatetoaddress {blocks} {ADDRESS}"), echo=False)
 
     def height(self, port, host="127.0.0.1"):
-        out = self.sh(f"curl -sf --max-time 10 'http://{host}:{port}/block/best?notx=true' | "
-                      "python3 -I -c 'import json, sys; print(json.load(sys.stdin)[\"height\"])'",
-                      check=False, echo=False).strip()
-        return int(out) if out.isdigit() else None
+        # parsed here, not in the machine: Fedora CoreOS has no Python
+        out = self.sh(f"curl -sf --max-time 10 'http://{host}:{port}/block/best?notx=true'", check=False,
+                      echo=False)
+        try:
+            height = json.loads(out)["height"]
+        except (ValueError, KeyError, TypeError):
+            return None
+        return height if isinstance(height, int) else None
 
     def until(self, what, limit, test):
         deadline = time.monotonic() + limit
