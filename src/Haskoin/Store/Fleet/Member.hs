@@ -274,13 +274,17 @@ data MemberConfig = MemberConfig
     -- | where to say what a log should have: the moves of the tip and why
     -- one did not happen
     note :: !(LogLevel -> Text -> IO ()),
-    -- | what the store's node says of a block, if it has it: its height
-    -- and the work of the chain up to it (@chainwork@ of
-    -- @getblockheader@). The store votes with it on the keeper's next
-    -- block (@ballot@), and never works the figure out itself.
+    -- | what the store's node says of a block, if it has it and is
+    -- linked: its height and the work of the chain up to it (@chainwork@
+    -- of @getblockheader@). The store votes with it on the keeper's next
+    -- block (@ballot@), and never works the figure out itself. A hash
+    -- fixes both, so they may be remembered; it is asked at each turn,
+    -- and should not ask the node each time.
     nodeWork :: !(BlockHash -> IO (Maybe F.Held)),
-    -- | the node's best block, with what 'nodeWork' says of it, if the
-    -- node answers: what the keeper holds next (@propose@)
+    -- | the node's best block as the store last heard it, with what
+    -- 'nodeWork' says of it, if the node is linked: what the keeper
+    -- holds next (@propose@). Read at each turn, so it should not ask
+    -- the node: the turn comes on a clock
     nodeBest :: !(IO (Maybe (BlockHash, F.Held)))
   }
 
@@ -551,9 +555,9 @@ memberTick m = do
   noteRestarts m
   kept <- readTVarIO m.keeping
   -- the steps of the turn, in the order of 'F.nextStep': the node's best
-  -- block, asked once, which the keeper holds next and by which the rules
-  -- judge the store; the turn in Redis; and for the keeper, the move of
-  -- the tip
+  -- block as last heard, read once, which the keeper holds next and by
+  -- which the rules judge the store; the turn in Redis; and for the
+  -- keeper, the move of the tip
   let go step (best, tenure) = do
         now <- case step of
           F.StepLook -> (,tenure) <$> m.config.nodeBest

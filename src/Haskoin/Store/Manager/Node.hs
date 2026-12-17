@@ -38,7 +38,7 @@ module Haskoin.Store.Manager.Node
 where
 
 import Control.Concurrent.Async (link, race_, withAsync)
-import Control.Concurrent.STM (atomically, orElse, readTVar, readTVarIO, retry)
+import Control.Concurrent.STM (atomically, newTVarIO, orElse, readTVar, readTVarIO, retry)
 import Control.Exception (finally, throwIO)
 import Control.Monad (forM_, unless, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -216,8 +216,11 @@ withStoreNode cfg lc files redis db pub action = do
   lk <- newNodeLink lc
   -- the node's files, watched from the start
   shared <- startShared cfg.net files db
-  member <- storeMember cfg lk redis db
-  withFollower (followerCfg lk member shared) $ \follower -> relocating follower shared $
+  -- the node's best block as the follower last heard it: the member
+  -- votes with it, and asks the node nothing on a clock
+  lastBest <- newTVarIO Nothing
+  member <- storeMember cfg lk (fmap (headerHash . (.header)) <$> readTVar lastBest) redis db
+  withFollower (followerCfg lk member shared lastBest) $ \follower -> relocating follower shared $
     withMirror bounds lk member (followerSynced follower) $ \mirror ->
       withAsync (keepLinked lk (session lk mirror follower)) $ \linking ->
         withAsync (probing lk (probed follower)) $ \probe -> do
@@ -245,7 +248,7 @@ withStoreNode cfg lc files redis db pub action = do
         withRunner
           RunConfig {bounds, link = lk, member = m, ready, logger = withSource "Mirror" cfg.logger}
           (go . Just)
-    followerCfg lk member shared =
+    followerCfg lk member shared lastBest =
       FollowerConfig
         { importer =
             ImporterConfig
@@ -259,7 +262,8 @@ withStoreNode cfg lc files redis db pub action = do
           link = lk,
           shared,
           batch = 100,
-          logger = withSource "Follower" cfg.logger
+          logger = withSource "Follower" cfg.logger,
+          nodeBest = lastBest
         }
     session lk mirror follower = do
       (info, problem) <- checkNode lk
