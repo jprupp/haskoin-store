@@ -1,0 +1,18 @@
+# The release archive of each chain's node, for scripts/install-native
+# --store: written by nix/native.nix, checked by scripts/check-nix-pins.
+# A line is CHAIN FIELD VALUE: the archive is FROM/ARCHIVE, its line in
+# SUMS-FROM/SUMS gives SHA256, and BIN is its folder of the programs.
+bch version 29.2.0
+bch from https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v29.2.0
+bch archive bitcoin-cash-node-29.2.0-x86_64-linux-gnu.tar.gz
+bch sha256 23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc
+bch sums-from https://gitlab.com/bitcoin-cash-node/announcements/-/raw/master/release-sigs/29.2.0
+bch sums SHA256SUMS.29.2.0.asc.Calin_Culianu
+bch bin bitcoin-cash-node-29.2.0/bin
+btc version 32.1
+btc from https://bitcoincore.org/bin/bitcoin-core-32.1
+btc archive bitcoin-32.1-x86_64-linux-gnu.tar.gz
+btc sha256 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
+btc sums-from https://bitcoincore.org/bin/bitcoin-core-32.1
+btc sums SHA256SUMS
+btc bin bitcoin-32.1/bin

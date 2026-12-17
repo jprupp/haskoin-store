@@ -1,0 +1,32 @@
+# Written by scripts/install-native from native/ of haskoin-store (nix/native.nix).
+[Unit]
+After=network-online.target
+After=haskoin-btcreg-node.service
+After=haskoin-btcreg-valkey.service
+Description=haskoin-store on Bitcoin regtest: the store
+PartOf=haskoin-btcreg.target
+Wants=network-online.target
+
+[Service]
+Environment=NET=btcreg
+Environment=HOME=/var/lib/haskoin-store/btcreg
+Environment=LANG=C.UTF-8
+Environment=REDIS_URL=unix:/run/haskoin-btcreg-valkey/valkey.sock
+Environment=PORT=3004
+Environment=HOST=127.0.0.1
+ExecStart=@STORE@
+Group=haskoin-store
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+Restart=always
+RestartPreventExitStatus=78
+RestartSec=5
+RuntimeDirectory=haskoin-btcreg
+RuntimeDirectoryMode=0750
+User=haskoin-store
+
+[Install]
+WantedBy=haskoin-btcreg.target

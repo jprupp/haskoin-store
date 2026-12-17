@@ -1,0 +1,6 @@
+# Written by scripts/install-native from native/ of haskoin-store (nix/native.nix).
+[Unit]
+Description=haskoin-store on Bitcoin testnet4
+
+[Install]
+WantedBy=multi-user.target

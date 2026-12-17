@@ -4,6 +4,7 @@
 #
 #   quadlet-generated  quadlet/, packaging/quadlet/, coreos/ and microos/
 #                      hold exactly what nix/quadlet.nix writes
+#   native-generated   native/ holds exactly what nix/native.nix writes
 #   packages-quadlet-dryrun  Quadlet's dry run reads the units of the
 #                      distribution packages laid out as the packages, and
 #                      the administrator's drop-ins, install them
@@ -36,7 +37,8 @@
 #                      wrote in that test, and the node's service carries
 #                      its -rpcauth= unchanged
 { lib, runCommand, podman, gnutar, gzip, jq, shellcheck, openssl, util-linux, butane, python3
-, quadlet, tarballs, image, networks, source, packagedSource, packagingScripts, installer, coreosSource, microosSource }:
+, quadlet, tarballs, image, networks, source, packagedSource, packagingScripts, installer, coreosSource, microosSource
+, nativeFolder, nativeSource }:
 
 let
   nets = lib.attrNames networks;
@@ -208,6 +210,14 @@ in
     fi
     if ! diff -r ${quadlet.combustionFolder} ${microosSource}; then
       echo "microos/ differs from nix/quadlet.nix: run scripts/generate-quadlet" >&2
+      exit 1
+    fi
+    touch $out
+  '';
+
+  native-generated = runCommand "native-generated" { } ''
+    if ! diff -r ${nativeFolder} ${nativeSource}; then
+      echo "native/ differs from nix/native.nix: run scripts/generate-quadlet" >&2
       exit 1
     fi
     touch $out

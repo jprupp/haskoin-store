@@ -267,6 +267,12 @@
       # the release's tarball of each network's files, and their checks.
       settings = pkgs.callPackage ./nix/settings.nix { };
       quadlet = pkgs.callPackage ./nix/quadlet.nix { inherit settings; };
+      # the files of scripts/install-native, which scripts/generate-quadlet
+      # writes into native/: the services of the machine with no pod
+      native = pkgs.callPackage ./nix/native.nix {
+        inherit settings;
+        nodeVersions = { btc = bitcoind.version; bch = bitcoin-cash-node.version; };
+      };
       image = pkgs.callPackage ./nix/image.nix {
         inherit settings haskoin-store bitcoind bitcoin-cash-node;
         revision = self.rev or self.dirtyRev or "unknown";
@@ -298,6 +304,7 @@
         packaged-quadlet = quadlet.packagedFolder;
         coreos-butane-examples = quadlet.butaneFolder;
         microos-combustion-examples = quadlet.combustionFolder;
+        native-files = native.folder;
       };
       # the derivations alone: callPackage adds override functions too
       podChecks = lib.optionalAttrs (system == "x86_64-linux") (lib.filterAttrs (_: lib.isDerivation)
@@ -313,6 +320,8 @@
           root = ./.;
           fileset = lib.fileset.unions [ ./scripts/install-pod ./scripts/install-pod.d ./nix/networks ];
         };
+        nativeFolder = native.folder;
+        nativeSource = lib.fileset.toSource { root = ./native; fileset = ./native; };
       }));
       # The NixOS module on a machine with all six networks enabled and the
       # firewall opened, by evaluation alone: nothing is built, the check
