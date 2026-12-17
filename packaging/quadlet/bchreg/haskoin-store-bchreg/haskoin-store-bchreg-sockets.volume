@@ -1,0 +1,8 @@
+# Written by scripts/generate-quadlet from nix/networks: do not edit.
+# haskoin-store's distribution packages, docs/packages.md.
+
+[Unit]
+Description=haskoin-store on Bitcoin Cash regtest: the sockets of Valkey and ZeroMQ
+
+[Volume]
+VolumeName=haskoin-store-bchreg-sockets

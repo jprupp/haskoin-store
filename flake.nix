@@ -180,6 +180,7 @@
           ./docs/monitoring.md
           # the pods' Quadlet files (Haskoin.Store.QuadletSpec)
           ./quadlet
+          ./packaging/quadlet
           ./nix/networks
           ./flake.nix
           ./flake.lock
@@ -281,9 +282,15 @@
           tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
             -C work -cf - haskoin-store-quadlet-${net} | gzip -9n > $out/haskoin-store-quadlet-${net}.tar.gz
         '') (lib.attrNames settings.networks));
+      # the units of the distribution packages, packaging/quadlet/
+      packagedSource = lib.fileset.toSource {
+        root = ./packaging/quadlet;
+        fileset = ./packaging/quadlet;
+      };
       pods = lib.optionalAttrs (system == "x86_64-linux") {
         inherit image quadlet-tarballs;
         quadlet = quadlet.folder;
+        packaged-quadlet = quadlet.packagedFolder;
       };
       # the derivations alone: callPackage adds override functions too
       podChecks = lib.optionalAttrs (system == "x86_64-linux") (lib.filterAttrs (_: lib.isDerivation)
@@ -292,6 +299,7 @@
         tarballs = quadlet-tarballs;
         inherit (settings) networks;
         source = quadletSource;
+        inherit packagedSource;
         installer = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [ ./scripts/install-pod ./scripts/install-pod.d ./nix/networks ];
