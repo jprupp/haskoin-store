@@ -249,6 +249,8 @@ class OutsideVm(PackageVm):
             raise RuntimeError("the store wrote to the node's block folder")
 
     def back(self):
+        # the pod's own node publishes the same RPC port on the machine's loopback, as installing.md says
+        self.sh("sudo systemctl disable --now bitcoin-btcreg")
         out = self.script("--networks btcreg --no-outside")
         found = re.search(r"^\s*(sudo podman volume rm \S+ && .+)$", out, re.M)
         if not found:

@@ -319,7 +319,8 @@ an outside node alone.
    ```
 
    It checks the file and that the container may read the blocks, then removes the pod's own Valkey or node and
-   gives the store yours. `--no-outside` gives the pod its own again. [Nix](#nix) and
+   gives the store yours. `--no-outside` gives the pod its own again; stop a node of your own on the same
+   machine first, since the pod's node takes the same RPC port there. [Nix](#nix) and
    [from source](#from-source) take the same file and `--outside`, with `127.0.0.1` in place of
    `host.containers.internal`, and no firewall step; there the store runs as user `haskoin-store`, which takes the
    place of 1001 in step 3. On NixOS, the module's options `redis`, `node.rpc`, `node.blocks` and
