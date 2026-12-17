@@ -372,7 +372,8 @@ let
       # or merge it into a configuration of your own (Butane's ignition.config.merge).
       # The pod starts at the first boot. Users, SSH keys, disks and update
       # hours are yours to add. The script can take over later (--rpc-user,
-      # --outside, --remove): the first time, it installs these files again.
+      # --outside, --remove): it keeps these files, or replaces them where
+      # its own release has others.
       variant: fcos
       version: 1.6.0
       storage:
@@ -406,7 +407,8 @@ let
       # virtual machine by fw_cfg (Combustion's documentation).
       # The pod starts at the first boot. Users, SSH keys, disks and update
       # hours are yours to add. The script can take over later (--rpc-user,
-      # --outside, --remove): the first time, it installs these files again.
+      # --outside, --remove): it keeps these files, or replaces them where
+      # its own release has others.
       set -eu
       if ! command -v podman > /dev/null; then
         zypper --non-interactive install podman passt
