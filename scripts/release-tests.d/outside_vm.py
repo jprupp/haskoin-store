@@ -165,7 +165,7 @@ class OutsideVm(PackageVm):
         """The one block of commands of the recipe, as root."""
         self.sh(f"sudo ls -l {BLOCKS}")
         self.sh(f"sudo bash -c {shlex.quote(self.blocks_commands())}")
-        self.sh(f"sudo getfacl -p {BLOCKS} {BLOCKS}/blk00000.dat | grep -v '^#'; ls -dZ {BLOCKS}")
+        self.sh(f"sudo getfacl -p {BLOCKS} {BLOCKS}/blk00000.dat | grep -v '^#'; sudo ls -dZ {BLOCKS}")
 
     def blocks_commands(self):
         return "\n".join([
@@ -240,7 +240,7 @@ class OutsideVm(PackageVm):
         files = self.sh(f"sudo ls {BLOCKS}", echo=False).split()
         if "blk00001.dat" not in files:
             raise RuntimeError(f"the node made no second block file (fastprune): {files}")
-        self.sh(f"sudo getfacl -p {BLOCKS}/blk00001.dat | grep -v '^#'; ls -Z {BLOCKS}/blk00001.dat")
+        self.sh(f"sudo getfacl -p {BLOCKS}/blk00001.dat | grep -v '^#'; sudo ls -Z {BLOCKS}/blk00001.dat")
         if not self.vm.ok("tester", f"sudo setpriv --reuid {UID} --regid {UID} --clear-groups "
                                     f"test -r {BLOCKS}/blk00001.dat"):
             raise RuntimeError("uid 1001 cannot read the file that the node made after the ACL")

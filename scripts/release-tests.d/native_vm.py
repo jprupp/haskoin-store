@@ -216,7 +216,7 @@ class NativeVm:
         compiled = []
         for profile in FROM_CACHE:
             # "PATH<tab>[ultimate] SIGNATURE...": ultimate marks a path built on this machine
-            line = self.sh(f"nix --extra-experimental-features nix-command path-info --sigs "
+            line = self.sh(f"sudo nix --extra-experimental-features nix-command path-info --sigs "
                            f"\"$(readlink -f /nix/var/nix/profiles/{profile})\"").strip()
             path, _, sigs = line.partition("\t")
             words = sigs.split()
