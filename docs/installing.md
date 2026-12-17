@@ -329,9 +329,10 @@ an outside node alone.
 ## Nix
 
 For a machine with Nix but not NixOS, with no containers. The native installer installs Nix on Fedora, Debian and
-Ubuntu, downloads the node, Valkey and the store built by this repository's flake, and runs them as systemd
-services: `haskoin-btc.target` and its units `haskoin-btc-node`, `haskoin-btc-valkey` and `haskoin-btc-store`. The
-data is in `/var/lib/haskoin-store/btc`.
+Ubuntu from their own packages (on Fedora `nix` and `nix-daemon`, with SELinux left on: the installer labels
+`/nix/store` so that systemd may run the services from it). It downloads the node, Valkey and the store built by
+this repository's flake, and runs them as systemd services: `haskoin-btc.target` and its units `haskoin-btc-node`,
+`haskoin-btc-valkey` and `haskoin-btc-store`. The data is in `/var/lib/haskoin-store/btc`.
 
 1. **On another distribution only, install Nix** with its official installer, then open a new terminal:
 
