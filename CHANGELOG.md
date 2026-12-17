@@ -318,6 +318,17 @@ names (README, "Using it from Haskell").
 
 ### Fixed
 
+- **Idle store: less CPU.** A store at rest no longer spends its time
+  collecting garbage, asking its node on a clock, or holding an HTTP client
+  it does not use. The program runs with `-I0`: GHC's idle collection, which
+  copied the whole live heap each time the store woke and slept again (about
+  1.5 times a second), is off, and a collection runs only when new objects
+  fill the allocation area. The fleet's turn no longer calls the node's RPC
+  every 2 seconds: the node's best block comes from what the follower last
+  saw, and the work of a block is remembered once asked; an idle store makes
+  no RPC call, and a new block brings one short burst. With
+  `--no-blockchain-info` the store makes no HTTP session and loads no
+  system certificates (about 2.7 MB less of live heap).
 - **`/health` of a regtest store.** The node check says `synced` and the
   store starts on an empty database whatever the node's initial block
   download flag says, which on regtest only means that the last block is a
