@@ -68,16 +68,12 @@ packages:
   original:
     hackage: warpy-server-0.1.0
 - completed:
-    commit: 7a984341b8970560b13d47a877a6507023ee5321
-    git: https://github.com/jprupp/haskoin-core.git
-    name: haskoin-core
+    hackage: haskoin-core-4.0.0@sha256:e29307d3893581e6462e3fcb6913131d0c8d523fa3dc64ea634673f988807f13,11198
     pantry-tree:
-      sha256: de530ec7988c1a40f8070b158d3f57a1b5371ed13a989e5467a733ace282b0a7
-      size: 18045
-    version: 4.0.0
+      sha256: 70f37c0bee585ef47c0567c8828eed99a99c44e1ceb917a7517fa5341b0cafae
+      size: 16303
   original:
-    commit: 7a984341b8970560b13d47a877a6507023ee5321
-    git: https://github.com/jprupp/haskoin-core.git
+    hackage: haskoin-core-4.0.0
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550
     pantry-tree:
