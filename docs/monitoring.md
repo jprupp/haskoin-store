@@ -76,9 +76,9 @@ Bitcoin Cash, 90 minutes on Bitcoin Cash after its switch to one-minute blocks) 
 
 The checks of the mempool and the prices never fail: a store at the head of the chain answers every request
 rightly from what it has, and a price service that does not answer leaves the prices stale or missing, nothing
-more. A store run with `--no-blockchain-info` asks for no price, makes no HTTP session, and has no check `prices`. `preparation` is the
-only check but `service` of a store that is not ready yet ([Running](../README.md#running)); a ready store has
-none.
+more. A store run with `--no-blockchain-info` asks for no price, makes no HTTP session, and has no check
+`prices`. `preparation` is the only check but `service` of a store that is not ready yet
+([Running](../README.md#running)); a ready store has none.
 
 The options that set the limits:
 
