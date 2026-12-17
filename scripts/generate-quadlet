@@ -2,7 +2,8 @@
 # Write the Quadlet files of the pods from nix/networks, through
 # nix/quadlet.nix: the script's pods into quadlet/NET/, the units of the
 # distribution packages into packaging/quadlet/, the Butane examples of
-# Fedora CoreOS into coreos/. It removes any file there that it no longer
+# Fedora CoreOS into coreos/, the Combustion scripts of openSUSE MicroOS into
+# microos/. It removes any file there that it no longer
 # writes. Run after a change of any; commit the result. The flake's check
 # quadlet-generated fails while any folder differs.
 set -euo pipefail
@@ -21,3 +22,4 @@ write() {
 write quadlet quadlet
 write packaged-quadlet packaging/quadlet
 write coreos-butane-examples coreos
+write microos-combustion-examples microos

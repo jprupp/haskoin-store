@@ -297,6 +297,7 @@
         quadlet = quadlet.folder;
         packaged-quadlet = quadlet.packagedFolder;
         coreos-butane-examples = quadlet.butaneFolder;
+        microos-combustion-examples = quadlet.combustionFolder;
       };
       # the derivations alone: callPackage adds override functions too
       podChecks = lib.optionalAttrs (system == "x86_64-linux") (lib.filterAttrs (_: lib.isDerivation)
@@ -307,6 +308,7 @@
         source = quadletSource;
         inherit packagedSource packagingScripts;
         coreosSource = lib.fileset.toSource { root = ./coreos; fileset = ./coreos; };
+        microosSource = lib.fileset.toSource { root = ./microos; fileset = ./microos; };
         installer = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [ ./scripts/install-pod ./scripts/install-pod.d ./nix/networks ];

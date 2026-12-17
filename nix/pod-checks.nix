@@ -2,8 +2,8 @@
 # fails the flake's check when the pods are wrong, with no Podman running
 # and no network:
 #
-#   quadlet-generated  quadlet/, packaging/quadlet/ and coreos/ hold exactly
-#                      what nix/quadlet.nix writes
+#   quadlet-generated  quadlet/, packaging/quadlet/, coreos/ and microos/
+#                      hold exactly what nix/quadlet.nix writes
 #   packages-quadlet-dryrun  Quadlet's dry run reads the units of the
 #                      distribution packages laid out as the packages, and
 #                      the administrator's drop-ins, install them
@@ -29,11 +29,14 @@
 #   coreos-butane      butane --strict takes each example of coreos/ with no
 #                      warning, and its files are, by path and bytes, those
 #                      that scripts/install-pod writes on CoreOS in the stub test
+#   microos-combustion each script of microos/ passes bash -n and shellcheck,
+#                      and its files are, by path and bytes, those that
+#                      scripts/install-pod writes on CoreOS in the stub test
 #   install-pod-quadlet  Quadlet's dry run takes the folders the script
 #                      wrote in that test, and the node's service carries
 #                      its -rpcauth= unchanged
 { lib, runCommand, podman, gnutar, gzip, jq, shellcheck, openssl, util-linux, butane, python3
-, quadlet, tarballs, image, networks, source, packagedSource, packagingScripts, installer, coreosSource }:
+, quadlet, tarballs, image, networks, source, packagedSource, packagingScripts, installer, coreosSource, microosSource }:
 
 let
   nets = lib.attrNames networks;
@@ -131,6 +134,47 @@ in
     touch $out
   '';
 
+  # microos/ against the same files: the here-documents of each script
+  microos-combustion = runCommand "microos-combustion" { nativeBuildInputs = [ shellcheck python3 ]; } ''
+    work=$TMPDIR/work; mkdir $work
+    for sh in ${microosSource}/*.combustion; do
+      bash -n "$sh" || { echo "$sh: bash -n failed" >&2; exit 1; }
+      shellcheck --shell=bash "$sh" || { echo "$sh: shellcheck failed" >&2; exit 1; }
+      python3 -I - "$sh" "$work/out" << 'PY'
+    import os, re, sys
+    text = open(sys.argv[1]).read()
+    lines = text.split("\n")
+    assert lines[0] == "#!/bin/bash", lines[0]
+    assert lines[1] == "# combustion: network", lines[1]
+    assert "set -eu" in lines
+    assert "  zypper --non-interactive install podman passt" in lines
+    assert lines[-2] == "systemctl enable podman-auto-update.timer", lines[-2]
+    assert lines[-1] == ""
+    prefix = "/etc/containers/systemd/"
+    i = 0
+    n = 0
+    while i < len(lines):
+        m = re.fullmatch(r"cat > (/etc/containers/systemd/\S+) << 'HASKOIN_EOF'", lines[i])
+        if m:
+            path = m.group(1)
+            j = i + 1
+            while lines[j] != "HASKOIN_EOF":
+                j += 1
+            p = os.path.join(sys.argv[2], path[len(prefix):])
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").write("".join(l + "\n" for l in lines[i + 1:j]))
+            n += 1
+            i = j
+        i += 1
+    assert n > 0
+    PY
+    done
+    if ! diff -r "$work/out" ${install-pod-stubs}/C-coreos/root; then
+      echo "microos/ does not hold the files that scripts/install-pod writes on CoreOS" >&2; exit 1
+    fi
+    touch $out
+  '';
+
   install-pod-quadlet = runCommand "install-pod-quadlet" { } ''
     export HOME=$TMPDIR
     ran=0
@@ -160,6 +204,10 @@ in
     fi
     if ! diff -r ${quadlet.butaneFolder} ${coreosSource}; then
       echo "coreos/ differs from nix/quadlet.nix: run scripts/generate-quadlet" >&2
+      exit 1
+    fi
+    if ! diff -r ${quadlet.combustionFolder} ${microosSource}; then
+      echo "microos/ differs from nix/quadlet.nix: run scripts/generate-quadlet" >&2
       exit 1
     fi
     touch $out
