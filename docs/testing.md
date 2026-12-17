@@ -291,10 +291,17 @@ of NixOS, and the Podman pod in virtual machines:
   packages of Nix, the store, bitcoind and Valkey built as root with `nix build --profile`, the three units of the Nix
   recipe unchanged on btcreg, healthy at height 101, `ausearch -m avc` empty. On failure it names the step and
   prints every denial with what `audit2allow` would add; the answer decides whether `install-native` adds rules.
-- `nix-install-vm ubuntu|fedora`: the Nix recipe of [installing.md](installing.md) typed as written, with `--ref`
-  in place of the version. It fails if Nix compiled the store or the node instead of downloading them signed from
-  the binary cache (`--allow-compile` makes that a note). At the code freeze, give `--ref` the freeze commit,
-  published first ([nix.md](nix.md), "The binary cache"); the release commit is checked by the hook before the tag.
+- `native-vm fedora|ubuntu|debian --nix|--store`: `scripts/install-native` as [installing.md](installing.md) gives it,
+  in a fresh machine, on btcreg: healthy at 101 blocks, a reboot, the script again (unchanged), `--remove`; Fedora:
+  no AVC. The script and the flake come from this checkout (`--version local`). `--nix` fails if Nix compiled the
+  store or the node instead of downloading them signed from the binary cache (`--allow-compile` makes that a note;
+  the cache has a commit only once it is published, [nix.md](nix.md)). `--store` installs a binary that Stack built on
+  this computer (`--binary DIR` to give one).
+- `outside-vm fedora`: the setup recipe of an outside Valkey and node ([fleet.md](fleet.md)) typed as written on
+  Fedora 45; `install-pod --outside` for btcreg (node and Valkey) and bchreg (the Valkey), the node's new block
+  files read after the store started, `--no-outside`, `--remove`. It prints which address `host.containers.internal`
+  gives, in the pod of the machine and of a user. The Quadlet path needs a pushed commit and is not run.
+
 
 1. `scripts/release-tests list` names every test and what it proves.
 2. `scripts/release-tests all` runs every test that passes or fails by itself, one after the other; `all --list` names

@@ -3,11 +3,11 @@ virtual machine, as the machine's ordinary user with sudo, on the network btcreg
 table and its btcreg bitcoin.conf, PORT=3004, HOST=127.0.0.1).
 
 THE COMMANDS BELOW MIRROR docs/installing.md AND MUST CHANGE WITH IT. Steps 6 to 11 of the doc are steps 4 to 9 of
-the Nix recipe with other paths, so they are taken from nix_install_vm.py and changed the way the doc says; each
+the Nix recipe with other paths, so they are taken from nix_recipe.py and changed the way the doc says; each
 change must find its text there (swap), or the run stops before the machine is made. What differs from the doc,
 and why:
 
-  - `btc` is replaced by `btcreg` everywhere (as in nix_install_vm.py), the settings and the unit are the doc's
+  - `btc` is replaced by `btcreg` everywhere (as in nix_recipe.py), the settings and the unit are the doc's
     btcreg ones, and `v3.0.0` is replaced by --ref (master by default), so that before a release the build
     compiles: it takes hours (the timeout is 3 h) and the machine has 8 processors, 16 GB and an 80 GB disk;
   - `journalctl -f` is run as `journalctl --no-pager -n 20`, as a follow never ends.
@@ -21,7 +21,7 @@ import json
 import time
 
 from checks import Checks, log
-from nix_install_vm import (
+from nix_recipe import (
     BITCOIN_CLI as NIX_BITCOIN_CLI,
     NET,
     PORT,
@@ -42,7 +42,7 @@ HOURS = 3600
 def swap(text, old, new):
     """text with old replaced by new, which must be there: the doc's changes to the Nix recipe."""
     if old not in text:
-        raise RuntimeError(f"nix_install_vm.py no longer has {old!r}: change stack_install_vm.py with the doc")
+        raise RuntimeError(f"nix_recipe.py no longer has {old!r}: change stack_install_vm.py with the doc")
     return text.replace(old, new)
 
 

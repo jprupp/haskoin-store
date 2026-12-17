@@ -17,8 +17,8 @@ alone:
     scripts/release-tests pod-install-vm ubuntu-latest  the same as ubuntu, on the latest regular Ubuntu
     scripts/release-tests package-vm TARGET    the distribution packages of one target of packaging/targets, in a VM
     scripts/release-tests coreos-vm            Fedora CoreOS booted by Ignition: the Butane example and the script
-    scripts/release-tests nix-install-vm ubuntu  the Nix recipe of docs/installing.md, on btcreg, from the cache
-    scripts/release-tests nix-install-vm fedora  the same on the latest Fedora, SELinux enforcing
+    scripts/release-tests native-vm DISTRO --nix|--store  scripts/install-native on btcreg (fedora, ubuntu, debian)
+    scripts/release-tests outside-vm fedora    the setup recipe of an outside Valkey and node, with install-pod
     scripts/release-tests nix-probe-vm         Fedora's Nix, SELinux enforcing, no rule of ours: do the services run
     scripts/release-tests stack-install-vm ubuntu  the Stack recipe of docs/installing.md, on btcreg (hours)
     scripts/release-tests stack-install-vm fedora  the same on the latest Fedora, SELinux enforcing
@@ -74,9 +74,10 @@ REPO = HERE.parent
 sys.path.insert(0, str(HERE / "release-tests.d"))
 
 from checks import Checks, log  # noqa: E402
-from nix_install_vm import NixInstallVm  # noqa: E402
+from native_vm import NativeVm  # noqa: E402
 from nix_probe_vm import NixProbeVm  # noqa: E402
 from nixos_vm import NixosVm  # noqa: E402
+from outside_vm import OutsideVm  # noqa: E402
 from package_vm import PackageVm  # noqa: E402
 from coreos_vm import CoreosVm  # noqa: E402
 from pod_install_vm import PodInstallVm  # noqa: E402
@@ -137,15 +138,21 @@ TESTS = [
          "command; scripts/install-pod as core in system mode (image-based, no package manager) for bchreg and "
          "again for btcreg over Ignition's files, then --rpc-user; no layered package; ports over IPv4; "
          "reboot; --remove keeps the volumes; SELinux no denial"),
-    Test("nix-install-vm ubuntu", "run", "1-4 h",
-         "the recipe \"Nix, on any Linux\" of docs/installing.md, its commands as written, as the ordinary user of "
-         "a fresh machine of Ubuntu 26.04 (--ref, master by default; with 8 processors and 16 GB, for a ref that "
-         "compiles), on btcreg: the store and the node downloaded from the binary cache, not compiled (unless "
-         "--allow-compile), healthy at 101 blocks, back after a reboot, the doc's removal leaves no unit and keeps "
-         "the data; not in all"),
-    Test("nix-install-vm fedora", "run", "1-4 h",
-         "the same on the latest Fedora (its packages of Nix, SELinux enforcing, no denial; the doc's "
-         "Troubleshooting lines are applied if a unit fails with 203/EXEC, and said in the notes)"),
+    Test("native-vm DISTRO --nix|--store", "run", "30 min to 4 h",
+         "scripts/install-native as docs/installing.md gives it, in a fresh machine of fedora, ubuntu or debian "
+         "(8 GB, the script and the flake served from this checkout with --version local), on btcreg: --nix "
+         "downloads the store and the node from the binary cache (a note, not a failure, with --allow-compile "
+         "when Nix compiled); --store installs a binary that Stack built on this computer (--binary to give "
+         "one). Healthy at 101 blocks, a reboot, the script again (unchanged), --remove: no unit, no profile, "
+         "the data kept; Fedora: no AVC; not in all"),
+    Test("outside-vm fedora", "run", "30 min",
+         "the setup recipe of an outside Valkey and node (docs/fleet.md, spec installer-simplify, section 5), "
+         "typed as written in a machine of Fedora 45 (SELinux enforcing, firewalld): the distribution's Valkey "
+         "and Bitcoin Core as their own units, the blocks folder's ACLs and label, the outside files; "
+         "install-pod --outside for btcreg (the node and the Valkey) and bchreg (the Valkey) from this "
+         "checkout's packages; btcreg healthy, the node's new block files read after the store started, "
+         "--no-outside, --remove; prints which address host.containers.internal gives; the Quadlet path is "
+         "not run; not in all"),
     Test("nix-probe-vm", "run", "30 min to 4 h",
          "a probe of the Nix on Fedora: the latest Fedora (SELinux enforcing, no semanage rule), dnf install nix "
          "nix-daemon, as root nix build --profile of the store, bitcoind and Valkey, the three units of the Nix "
@@ -248,9 +255,13 @@ def cmd_coreos_vm(args):
     return CoreosVm(REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
 
 
-def cmd_nix_install_vm(args):
-    return NixInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.ref,
-                        args.allow_compile).main()
+def cmd_native_vm(args):
+    return NativeVm(args.distro, args.how, REPO, cache_dir(args), args.keep, args.cpus, args.memory,
+                    binary=args.binary, allow_compile=args.allow_compile).main()
+
+
+def cmd_outside_vm(args):
+    return OutsideVm(REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
 
 
 def cmd_nix_probe_vm(args):
@@ -336,16 +347,22 @@ def make_parser():
     q = sub.add_parser("coreos-vm", help="Fedora CoreOS booted by Ignition: the Butane example and the script")
     vm_options(q)
     q.set_defaults(fn=cmd_coreos_vm, cpus=4, memory=6)
-    q = sub.add_parser("nix-install-vm", help="the Nix recipe of docs/installing.md in a VM, on btcreg; fails "
-                                              "if Nix compiled the store or the node")
-    q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "fedora"])
-    q.add_argument("--ref", default="master", help="the tag, branch or commit that replaces v3.0.0 in the flake "
-                                                    "reference (default master; a published commit to test the "
-                                                    "binary cache)")
+    q = sub.add_parser("native-vm", help="scripts/install-native in a VM, on btcreg: --nix or --store")
+    q.add_argument("distro", choices=["fedora", "ubuntu", "debian"])
+    how = q.add_mutually_exclusive_group(required=True)
+    how.add_argument("--nix", dest="how", action="store_const", const="nix", help="the Nix profiles")
+    how.add_argument("--store", dest="how", action="store_const", const="store",
+                     help="a store binary built by Stack on this computer")
+    q.add_argument("--binary", help="--store: the folder of a haskoin-store binary (default: stack build here)")
     q.add_argument("--allow-compile", action="store_true",
-                   help="a note, not a failure, when Nix compiled the store or the node (a ref not published)")
+                   help="a note, not a failure, when Nix compiled the store or the node")
     vm_options(q)
-    q.set_defaults(fn=cmd_nix_install_vm, cpus=8, memory=16)
+    q.set_defaults(fn=cmd_native_vm, cpus=4, memory=8)
+    q = sub.add_parser("outside-vm", help="an outside Valkey and node, set up as the docs say, and install-pod "
+                                          "--outside, on Fedora 45")
+    q.add_argument("distro", choices=["fedora"])
+    vm_options(q)
+    q.set_defaults(fn=cmd_outside_vm, cpus=4, memory=8)
     q = sub.add_parser("nix-probe-vm", help="Fedora's Nix with SELinux enforcing and no rule of ours: do the three "
                                             "services run, with which denials")
     q.add_argument("--ref", default="master", help="the tag, branch or commit of the flake reference (default master)")

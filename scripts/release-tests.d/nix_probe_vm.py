@@ -6,9 +6,9 @@ The machine is the latest Fedora cloud image (suite-bases), SELinux enforcing, w
 Fedora lines of docs/installing.md, step 1, are NOT typed: that is the point). The steps:
 
   1 Fedora's packages: dnf install -y nix nix-daemon; systemctl enable --now nix-daemon (the service, not the socket)
-  2 flakes and the binary cache (step 2 of the Nix recipe of docs/installing.md, as nix-install-vm types it)
+  2 flakes and the binary cache (step 2 of the Nix recipe of docs/installing.md, as native-vm types it)
   3 as root: nix build --profile of the store, bitcoind and Valkey (the recipe's profiles, from the cache)
-  4 the three units of today's recipe, unchanged, on btcreg (nix_install_vm.py's steps 4 to 8, which mirror the doc)
+  4 the three units of today's recipe, unchanged, on btcreg (nix_recipe.py's steps 4 to 8, which mirror the doc)
   5 101 blocks mined; /health says ok and its check "blocks" is at height 101
   6 `ausearch -m avc` since the boot is empty
 
@@ -23,8 +23,8 @@ import shlex
 import time
 
 from checks import Checks, log
-from nix_install_vm import (BITCOIN_CLI, HOURS, PORT, STEP2, STEP3, STEP3_COMMAND, STEP4, STEP5, STEP6, STEP7,
-                            STEP8, STEP10, UNITS)
+from nix_recipe import (BITCOIN_CLI, HOURS, PORT, STEP2, STEP3, STEP3_COMMAND, STEP4, STEP5, STEP6, STEP7,
+                        STEP8, STEP10, UNITS)
 from vm import DISTROS, Machine
 
 STEP1 = """sudo dnf install -y nix nix-daemon jq
