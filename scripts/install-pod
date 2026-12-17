@@ -314,17 +314,19 @@ oldpods() {
   [ -z "$old" ] || say "Warning: do not purge $old: their old script deletes the data of the pods this script" \
     "installs. Delete /var/lib/dpkg/info/PACKAGE.postrm of each first (docs/packages.md)."
 }
-# repo SUFFIX: the path of the repository file of the releases ('') or of the pre-releases (-pre); repo_text: its text
+# repo SUFFIX: the repository file of the releases ('') or pre-releases (-pre); repo_text: its text (APT: repo-apt's)
 repo() { if [ "$fam" = fedora ]; then echo "/etc/yum.repos.d/haskoin-store$1.repo"
   else echo "/etc/apt/sources.list.d/haskoin-store$1.sources"; fi; }
 repo_text() {
-  local d="# haskoin-store's packages (docs/packages.md), written by install-pod."
   if [ "$fam" = fedora ]; then
-    printf '%s\n' "$d" "[haskoin-store$1]" "name=haskoin-store$1 for Fedora \$releasever" \
-      "baseurl=$purl/fedora$1/\$releasever/\$basearch/" enabled=1 gpgcheck=1 repo_gpgcheck=1 "gpgkey=file://$kf"
+    printf '%s\n' "# haskoin-store's packages (docs/packages.md), written by install-pod." "[haskoin-store$1]" \
+      "name=haskoin-store$1 for Fedora \$releasever" "baseurl=$purl/fedora$1/\$releasever/\$basearch/" enabled=1 \
+      gpgcheck=1 repo_gpgcheck=1 "gpgkey=file://$kf"
   else
-    printf '%s\n' "$d" "Types: deb" "URIs: $purl/$fam/" "Suites: $rel$1" "Components: main" \
-      "Architectures: amd64" "Signed-By: $kf"
+    printf '%s\n' "# haskoin-store for ${fam^} $rel$1: docs/packages.md of haskoin-store." \
+      "# The key that signs the repository is the one inside Signed-By." "Types: deb" "URIs: $purl/$fam/" \
+      "Suites: $rel$1" "Components: main" "Architectures: amd64" "Signed-By:"
+    sed -e 's/^$/./' -e 's/^/ /' <<< "$key"
   fi
 }
 # packages: the package path, for each network of pnets (docs/packages.md)
@@ -353,7 +355,7 @@ vmHiL+gqlAj7S9oVrNh/Zc0A/A24u+df1n0ZNCjhXL66csXB2nt04VLahjqZGsU2
 -----END PGP PUBLIC KEY BLOCK-----
 KEY
   )
-  put "$kf" 644 "$key"
+  [ "$fam" != fedora ] || put "$kf" 644 "$key"
   # with no release published, the releases' repository would fail every update: a run again adds it
   [ "$ok" = no ] || put "$(repo '')" 644 "$(repo_text '')"
   if [ "$pre" = yes ]; then put "$(repo -pre)" 644 "$(repo_text -pre)"

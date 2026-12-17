@@ -460,7 +460,9 @@ check "the store restarted, alone" [ "$(changes | grep -E 'restart|stop')" = \
 check "the new URL" [ "$(cat "$HOME/.podman-stub/secret-haskoin-btcreg-redis")" = "redis://:other@db.example:6380" ]
 
 # The package path (docs/packages.md): cases P1 to P13 of the spec's install-pod-stubs
-apt_key=etc/apt/keyrings/haskoin-store.asc
+apt_list=etc/apt/sources.list.d/haskoin-store.sources
+# signed_by FILE: the key inside FILE's Signed-By, as the armoured key (packaging/in-container/repo-apt)
+signed_by() { sed -n '/^Signed-By:$/,$p' "$1" | tail -n +2 | sed -e 's/^ //' -e 's/^\.$//'; }
 # target FAMILY RELEASE: the os-release of a target
 target() {
   if [ "$1" = fedora ]; then os ID=fedora "VERSION_ID=$2"; else os "ID=$1" "VERSION_CODENAME=$2"; fi
@@ -488,26 +490,32 @@ for t in debian:trixie debian:forky ubuntu:resolute ubuntu:stonking fedora:45 fe
 root systemctl start haskoin-store-btcreg-pod" ]
     check "dnf upgrade" grep -q 'Updates come with sudo dnf upgrade' "$T/out"
   else
-    key=$STUB_ROOT/$apt_key repo=$STUB_ROOT/etc/apt/sources.list.d/haskoin-store.sources
+    repo=$STUB_ROOT/$apt_list
     check "the install" [ "$(grep -E '^root apt-get' "$STUB_LOG" | paste -sd ,)" = \
       "root apt-get update,root apt-get install -y haskoin-store-btcreg" ]
-    check "the repository" [ "$(grep -v '^#' "$repo")" = "Types: deb
+    check "the repository" [ "$(sed '/^Signed-By:$/q' "$repo")" = "# haskoin-store for ${fam^} $rel: $(:
+      )docs/packages.md of haskoin-store.
+# The key that signs the repository is the one inside Signed-By.
+Types: deb
 URIs: https://packages.haskoin.com/$fam/
 Suites: $rel
 Components: main
 Architectures: amd64
-Signed-By: /etc/apt/keyrings/haskoin-store.asc" ]
+Signed-By:" ]
+    check "the key's empty line written ' .'" grep -qx ' \.' "$repo"
+    check "no key file" hasnt "$STUB_ROOT/etc/apt/keyrings/haskoin-store.asc"
+    check "the key" [ "$(signed_by "$repo")" = "$(sed -n '/BEGIN PGP/,/END PGP/p' "$script")" ]
     check "no boot drop-in" hasnt "$QR/haskoin-store-btcreg.pod.d/10-boot.conf"
     check "no start, no restart" nothing_changed
   fi
-  check "the key" [ "$(cat "$key")" = "$(sed -n '/BEGIN PGP/,/END PGP/p' "$script")" ]
+  [ "$fam" != fedora ] || check "the key" [ "$(cat "$key")" = "$(sed -n '/BEGIN PGP/,/END PGP/p' "$script")" ]
   check "no pre-release file" [ -z "$(find "$STUB_ROOT/etc" -name '*-pre.*')" ]
 done
 fresh P1-key
 target debian trixie
 printf 'another key\n' > "$T/key"
 HASKOIN_PACKAGES_KEY=$T/key run --mode system --networks btcreg
-check "HASKOIN_PACKAGES_KEY" [ "$(cat "$STUB_ROOT/$apt_key")" = "another key" ]
+check "HASKOIN_PACKAGES_KEY" [ "$(signed_by "$STUB_ROOT/$apt_list")" = "another key" ]
 
 # P2. each target, user mode: the Quadlet path, no package manager
 for t in debian:trixie ubuntu:resolute fedora:45; do
@@ -730,7 +738,7 @@ for t in debian:trixie fedora:45; do
   else
     check "the purge command" grep -q 'to delete it: sudo apt purge haskoin-store-btcreg' "$T/out"
     check "the warning" grep -q 'Warning: a purge deletes the data for good' "$T/out"
-    check "the key stays" has "$STUB_ROOT/$apt_key"
+    check "the repository stays" has "$STUB_ROOT/$apt_list"
   fi
 done
 
@@ -761,7 +769,8 @@ check "nothing run" eval '! pm_called && nothing_changed && ! grep -q "secret cr
 check "nothing written" [ -z "$(find "$STUB_ROOT" -type f -not -name os-release -not -name btcreg.env)" ]
 check "the install shown" \
   grep -q 'would run: sudo apt-get install -y --no-install-recommends haskoin-store-btcreg' "$T/out"
-check "the key shown" grep -q 'would write /etc/apt/keyrings/haskoin-store.asc' "$T/out"
+check "the source shown, its key inside" eval 'grep -A 12 "would write /etc/apt/sources.list.d/haskoin-store.sources" \
+  "$T/out" | grep -q "^   -----BEGIN PGP PUBLIC KEY BLOCK-----$"'
 
 if [ "$failed" -gt 0 ]; then echo "install-pod: $failed checks failed" >&2; exit 1; fi
 echo "install-pod: every check passed" >&2
