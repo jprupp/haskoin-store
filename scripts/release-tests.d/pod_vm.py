@@ -239,7 +239,9 @@ class PodVm:
             if self.vm.ok("tester", "podman quadlet rm --help | grep -q -- --recursive"):
                 self.sh(self.podman(f"quadlet rm --recursive haskoin-{net}"))
             else:
-                self.sh(self.podman(f"quadlet rm haskoin-{net}.pod haskoin-{net}-node.container "
+                # Podman 5 counts the volume units, finished, as running: --force,
+                # as scripts/install-pod has it
+                self.sh(self.podman(f"quadlet rm --force haskoin-{net}.pod haskoin-{net}-node.container "
                                     f"haskoin-{net}-valkey.container haskoin-{net}-store.container "
                                     f"haskoin-{net}-node.volume haskoin-{net}-store.volume "
                                     f"haskoin-{net}-sockets.volume"))
