@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# packages-publish (docs/packages.md, "Tests"): packaging/publish against a
+# folder on this computer that stands for the server, and a local web
+# server for the read-back; throwaway key; nothing leaves this computer.
+#  1 a first publish, then a second version: both there, signed, one site
+#  2 stopped after step 3: the signed top files on the server are as before
+#  3 stopped during step 4: the same
+#  4 a run with nothing new: nothing on the server changes
+#  5 no run deletes or changes a file there; the top files go last
+#  6 a site folder that lacks a package the server has: fetched, kept
+#  7 the read-back tries again when the server serves late, and fails when
+#    it never serves what was sent (the same command then succeeds)
+#  8 a pre-release leaves the signed files of the main suites as they were
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$(dirname "$0")/lib.sh"
+MARKER=DPMARKER$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+pre_set
+release_set 1
+release_set 2
+t=$(mktemp -d)
+srv=""
+cleanup() {
+  if [ -n "$srv" ]; then kill "$srv" 2> /dev/null || true; fi
+  rm -rf "$t"
+}
+trap cleanup EXIT
+cp -R "$PKG_WORK/release-1" "$t/add1"
+cp -R "$PKG_WORK/release-2" "$t/add2"
+cp -R "$PKG_WORK/packages" "$t/addp"
+throwaway_key "$t" ka
+groot=$t/groot site=$t/site log=$t/rsync.log
+mkdir "$groot" "$t/empty" "$t/shim"
+ln -s "$groot" "$t/www"
+
+# the web server of the read-back: its folder is a link that the test moves
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 -m http.server "$port" --bind 127.0.0.1 -d "$t/www" > /dev/null 2>&1 &
+srv=$!
+url=http://127.0.0.1:$port
+serving() { ln -sfn "$1" "$t/www"; }
+
+# an rsync that logs each call and fails when the call holds the text in $t/fail
+cat > "$t/shim/rsync" << EOS
+#!/bin/bash
+echo "\$*" >> $log
+if [ -s $t/fail ] && grep -qF -- "\$(cat $t/fail)" <<< "\$*"; then echo "rsync shim: failing" >&2; exit 23; fi
+exec /usr/bin/rsync "\$@"
+EOS
+chmod +x "$t/shim/rsync"
+export PATH=$t/shim:$PATH PACKAGES_READBACK_FIRST=1 PACKAGES_READBACK_TOTAL=6 PACKAGING_REPO_PREFIX=dp-publish
+: > "$log"
+: > "$t/fail"
+
+# pub CHANNEL ADD [SITE]: one publish; its output in $t/run
+pub() {
+  local rc=0
+  "$PKG_HERE/publish" --key "$t/ka.key" --other-key --site "${3:-$site}" --to "$groot" --url "$url" \
+    --channel "$1" --add "$2" > "$t/run" 2>&1 || rc=$?
+  cat "$t/run" >> "$t/out"
+  return $rc
+}
+: > "$t/out"
+# a listing of the server: file, size, time (what a change would show)
+listing() { (cd "$groot" && find . -type f -printf '%p %s %T@\n' | LC_ALL=C sort); }
+# the signed top files of the server, with their sums
+tops() { (cd "$groot" && find . -type f \( -name InRelease -o -name Release -o -name Release.gpg \
+  -o -name repomd.xml -o -name repomd.xml.asc \) -exec sha256sum {} + | LC_ALL=C sort -k2); }
+# main: the signed files of the suites and releases that are not pre
+main() { (cd "$groot" && find debian/dists ubuntu/dists fedora -type f ! -path '*-pre/*' -exec sha256sum {} + |
+  LC_ALL=C sort -k2); }
+debs() { find "$1" -name '*.deb' | wc -l; }
+ver1=$(value version "$t/add1/build.info")
+ver2=$(value version "$t/add2/build.info")
+
+# 1. a first publish, then a second version
+pub release "$t/add1" || { cat "$t/run"; fail "1: the first publish"; }
+grep -q 'published:' "$t/run" || fail "1: no word of the read-back"
+[ -f "$groot/keys/haskoin-store.asc" ] || fail "1: no key file on the server"
+[ -f "$groot/debian/dists/stable/InRelease" ] || fail "1: no alias suite"
+[ -L "$groot/fedora/rawhide" ] || fail "1: no rawhide link"
+[ -f "$groot/fedora/45/x86_64/repodata/repomd.xml.asc" ] || fail "1: no signed repomd.xml"
+[ -f "$groot/debian/pool/main/h/haskoin-store-container/haskoin-store-container_${ver1}_amd64.deb" ] ||
+  fail "1: the first version's package is not on the server"
+gpg_home=$t/gnupg
+mkdir -m 700 "$gpg_home"
+GNUPGHOME=$gpg_home gpg --batch --quiet --import "$t/ka.pub" 2> /dev/null
+GNUPGHOME=$gpg_home gpg --batch --export > "$t/ring.gpg" 2> /dev/null
+gpgv --keyring "$t/ring.gpg" "$groot/debian/dists/trixie/InRelease" > /dev/null 2>&1 || fail "1: InRelease"
+after1=$(listing)
+tops1=$(tops)
+n1=$(debs "$groot")
+# 2. stopped after step 3 (the call of step 4 for the folders debian and ubuntu fails)
+echo 'dists/***' > "$t/fail"
+: > "$log"
+if pub release "$t/add2"; then fail "2: a failing step 4 was called a success"; fi
+grep -q 'failing' "$t/run" || fail "2: the shim did not fail the call"
+[ "$(tops)" = "$tops1" ] || fail "2: a signed top file changed before step 5"
+[ "$(debs "$groot")" -gt "$n1" ] || fail "2: the packages of step 3 are not on the server"
+ok "1-2: a first publish and a second version; stopped after step 3, the top files are as before"
+# 3. stopped during step 4 (after the folders debian and ubuntu, before fedora's repodata)
+echo 'repodata/*' > "$t/fail"
+if pub release "$t/add2"; then fail "3: a failing step 4 was called a success"; fi
+[ "$(tops)" = "$tops1" ] || fail "3: a signed top file changed before step 5"
+bh=$(find "$groot/debian" -path '*by-hash*' -type f | wc -l)
+[ "$bh" -gt 0 ] || fail "3: no index file went before the failure"
+ok "3: stopped during step 4, the top files are as before"
+# the whole thing, then a run with nothing new
+: > "$t/fail"
+: > "$log"
+pub release "$t/add2" || { cat "$t/run"; fail "3: the repeated publish"; }
+[ "$(tops)" != "$tops1" ] || fail "3: the top files did not change after a complete publish"
+[ -f "$groot/debian/pool/main/h/haskoin-store-container/haskoin-store-container_${ver2}_amd64.deb" ] ||
+  fail "3: the second version's package is not on the server"
+[ -f "$groot/debian/pool/main/h/haskoin-store-container/haskoin-store-container_${ver1}_amd64.deb" ] ||
+  fail "3: the first version's package went"
+# 5. (on this run) nothing deleted or changed; the top files last
+if grep -q -e '--delete' "$log"; then fail "5: a call has --delete"; fi
+LC_ALL=C comm -23 <(echo "$after1" | grep -v -e InRelease -e Release -e repomd) \
+  <(listing | grep -v -e InRelease -e Release -e repomd) > "$t/lost"
+[ ! -s "$t/lost" ] || { cat "$t/lost"; fail "5: a file of the server was changed or deleted"; }
+last_data=$(grep -n -e '\.deb' -e 'dists/\*\*\*' -e 'repodata/\*' "$log" | tail -1 | cut -d: -f1)
+first_top=$(grep -n -e '--delay-updates' "$log" | head -1 | cut -d: -f1)
+[ -n "$first_top" ] && [ "$last_data" -lt "$first_top" ] || fail "5: the top files did not go last"
+[ "$(grep -c -e '--delay-updates' "$log")" = 1 ] || fail "5: the top files did not go in one call"
+ok "5: nothing deleted or changed on the server; the top files went last, in one call"
+# 4. nothing new
+after_all=$(listing)
+: > "$log"
+pub release "$t/add2" || { cat "$t/run"; fail "4: the run with nothing new"; }
+[ "$(listing)" = "$after_all" ] || fail "4: a run with nothing new changed the server"
+ok "4: a run with nothing new changes nothing on the server"
+
+# 6. a site folder that lacks a package the server has
+mkdir "$t/site2"
+chk() {
+  "$PKG_HERE/publish" --check --key "$t/ka.key" --other-key --site "$1" --to "$groot" --url "$url" > "$t/run" 2>&1
+}
+if chk "$t/site2"; then fail "6: --check passed with a site folder that lacks packages"; fi
+grep -q 'lacks packages' "$t/run" || fail "6: --check did not say what is missing"
+chk "$site" || { cat "$t/run"; fail "6: --check failed on a complete site"; }
+pub release "$t/add2" "$t/site2" || { cat "$t/run"; fail "6: the publish from a new site folder"; }
+[ "$(debs "$t/site2/debian")" = "$(debs "$groot/debian")" ] ||
+  fail "6: the new site folder lacks packages of the server"
+[ "$(listing)" = "$after_all" ] || fail "6: the server changed"
+ok "6: the packages the site folder lacked were fetched; the server was not changed"
+
+# 7 and 8. a pre-release, served late; then never served
+main_before=$(main)
+serving "$t/empty"
+# the server starts to serve two seconds after the publish reaches its read-back
+: > "$t/run"
+(
+  for _ in $(seq 1 600); do
+    if grep -q '6 reading' "$t/run" 2> /dev/null; then break; fi
+    sleep 0.5
+  done
+  sleep 2
+  serving "$groot"
+) &
+late=$!
+pub pre "$t/addp" || { cat "$t/run"; fail "7: the pre-release publish with a late server"; }
+wait "$late"
+grep -q 'not served as sent yet' "$t/run" || { cat "$t/run"; fail "7: no retry was needed, the test did not test it"; }
+grep -q 'published:' "$t/run" || fail "7: no success after the retry"
+[ "$(main)" = "$main_before" ] || fail "8: a pre-release changed a signed file of the main suites"
+[ -f "$groot/debian/dists/trixie-pre/InRelease" ] || fail "8: no pre suite"
+ok "7: the read-back tried again; 8: the main suites are byte for byte as they were"
+serving "$t/empty"
+if PACKAGES_READBACK_TOTAL=3 pub pre "$t/addp"; then fail "7: a server that never serves was called a success"; fi
+grep -q 'does not serve' "$t/run" || fail "7: no word of the failure"
+grep -q 'everything is sent' "$t/run" || fail "7: the failure does not say that all was sent"
+serving "$groot"
+pub pre "$t/addp" || { cat "$t/run"; fail "7: the same command after the server serves"; }
+ok "7: a server that never serves fails the run; the same command then succeeds"
+
+if grep -rq "$MARKER" "$t/out" "$groot" "$site"; then fail "the key's marker string appears"; fi
+echo "all packages-publish cases passed"

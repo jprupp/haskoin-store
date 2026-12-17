@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Builds the release's distribution packages, tests them, and checks that
+# publishing can work: it publishes nothing, so a failure stops the release
+# before the tag with nothing public (docs/packages.md, "Release hooks"):
+#   1  build the .deb and .rpm files from $RELEASE_COMMIT into
+#      $RELEASE_WORK/packages, unless they are there, and sign the .rpm files
+#   2  run the fast tests (all but packages-install: that is for the freeze)
+#   3  packaging/publish --check: the key signs, rsync lists the server with
+#      no question asked, the key file is served and is ours, the site folder
+#      holds every package the server holds
+# Settings: ~/.config/haskoin-store/release.env (release.d/README.md).
+set -euo pipefail
+set +x
+die() { echo "60-packages: $*" >&2; exit 1; }
+: "${RELEASE_VERSION:?run by haskell-release, which sets RELEASE_VERSION}"
+: "${RELEASE_COMMIT:?run by haskell-release, which sets RELEASE_COMMIT}"
+: "${RELEASE_WORK:?run by haskell-release, which sets RELEASE_WORK}"
+root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=../packages-settings
+. "$root/release.d/packages-settings"
+
+out=$RELEASE_WORK/packages
+mkdir -p "$RELEASE_WORK"
+built=$(sed -n 's/^commit=//p' "$out/build.info" 2> /dev/null || true)
+if [ "$built" != "$RELEASE_COMMIT" ]; then
+  rm -rf "$out"
+  "$root/packaging/build" --commit "$RELEASE_COMMIT" --release "$RELEASE_VERSION" --out "$out" ||
+    die "the build failed"
+else
+  echo "60-packages: the packages of $RELEASE_COMMIT are built already"
+fi
+"$root/packaging/repo" --key "$pkg_key" --sign-rpms --add "$out" || die "signing the .rpm files failed"
+"$root/packaging/check" --commit "$RELEASE_COMMIT" --work "$RELEASE_WORK/check" \
+  packages-build packages-repo packages-publish packages-hooks || die "the tests failed"
+"$root/packaging/publish" --check --key "$pkg_key" --site "$pkg_site" --to "$pkg_publish" --url "$pkg_url" ||
+  die "publishing would fail"
+echo "60-packages: the packages of $RELEASE_VERSION are built, signed and tested; nothing was published"
