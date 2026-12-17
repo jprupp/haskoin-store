@@ -98,7 +98,8 @@ benchStoreWith folder cfg write action = do
     withStalls cfg db $ \writes ->
       withPublisher $ \pub -> do
         lk <- newNodeLink (noNode cfg folder)
-        member <- storeMember cfg lk redis db
+        -- no node, so no best block heard from it: the member does not vote
+        member <- storeMember cfg lk (pure Nothing) redis db
         _ <- runWriterReport cfg.net db cfg.logger initBest
         own <-
           Q.getBestBlock db
