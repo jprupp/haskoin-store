@@ -1,8 +1,11 @@
 module Haskoin.Store.FleetSpec (spec) where
 
-import Control.Monad (forM_)
+import Control.Exception (ErrorCall (..), throwIO)
+import Control.Monad (forM, forM_)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Haskoin.Store.Data (BlocksHealth (..), blocksCheck)
 import Haskoin.Store.Fleet
+import Haskoin.Store.Manager.Fleet (remembering)
 import Test.Hspec
 
 -- | What happens to a member, for the spec of its turns.
@@ -48,6 +51,7 @@ spec :: Spec
 spec = do
   turns
   votes
+  remembered
 
 turns :: Spec
 turns = describe "turns of a member" $ do
@@ -158,3 +162,48 @@ votes = describe "the vote of a store on the block that the keeper holds next" $
   it "is written as one letter, and read back" $
     forM_ [Agrees, Behind, Conflicts] $
       \v -> readVote (voteText v) `shouldBe` Just v
+
+-- | A question asked through 'remembering', and the questions that reached
+-- it: the work of a block, which its hash fixes, in the store.
+asking :: Int -> IO (Int -> IO (Maybe Int), IO [Int])
+asking n = do
+  asked <- newIORef []
+  ask <- remembering n (\k -> modifyIORef' asked (k :) >> return (Just (k * 10)))
+  return (ask, reverse <$> readIORef asked)
+
+-- | The questions that reach the node when these are asked through
+-- 'remembering' with room for @n@: those not among the last @n@ different
+-- ones asked before.
+reaching :: Int -> [Int] -> [Int]
+reaching n = reverse . snd . foldl step ([], [])
+  where
+    step (kept, reached) k =
+      (take n (k : filter (/= k) kept), if k `elem` kept then reached else k : reached)
+
+remembered :: Spec
+remembered = describe "remembered answers of the node (the work of a block)" $ do
+  it "give the node's answer, and ask it only for what is not kept, in every order of five questions" $
+    forM_ [1 .. 3] $ \n -> forM_ (mapM (const [1 .. 3]) [1 .. 5 :: Int]) $ \ks -> do
+      (ask, reached) <- asking n
+      answers <- mapM ask ks
+      answers `shouldBe` map (Just . (* 10)) ks
+      reached >>= (`shouldBe` reaching n ks)
+  it "keep at most so many, the last asked" $ do
+    (ask, reached) <- asking 2
+    mapM_ ask [1, 2, 1, 3, 1, 2]
+    -- 2 went when 3 came: 1 was asked after it
+    reached >>= (`shouldBe` [1, 2, 3, 2])
+  it "do not keep that the node lacks a block: it may have it later" $ do
+    has <- newIORef False
+    ask <- remembering 4 $ \k -> readIORef has >>= \h -> return (if h then Just (k * 10) else Nothing)
+    ask (1 :: Int) >>= (`shouldBe` Nothing)
+    writeIORef has True
+    ask 1 >>= (`shouldBe` Just 10)
+  it "do not keep a failure: the node is asked again" $ do
+    fails <- newIORef True
+    ask <- remembering 4 $ \k ->
+      readIORef fails >>= \f -> if f then throwIO (ErrorCall "down") else return (Just (k * 10))
+    ask (1 :: Int) `shouldThrow` (== ErrorCall "down")
+    writeIORef fails False
+    answers <- forM [1, 1] ask
+    answers `shouldBe` [Just 10, Just 10]
