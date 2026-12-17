@@ -80,8 +80,17 @@ if $check; then
   ropts=(--key "$key" --check-key)
   if $other; then ropts+=(--other-key); fi
   "$here/repo" "${ropts[@]}" || die "the key does not work"
-  listing=$("${rs[@]}" -r --list-only --include='*/' --include='*.deb' --include='*.rpm' --exclude='*' "$to") ||
+  # Only the package folders: the server may hold others this account cannot read.
+  top=$("${rs[@]}" --list-only "$to") ||
     die "cannot list $to with no question asked (no key, no network, or no such folder)"
+  listing=
+  for d in $folders; do
+    if echo "$top" | awk '$1 ~ /^d/ { print $NF }' | grep -qx "$d"; then
+      listing+=$("${rs[@]}" -r --list-only --include='*/' --include='*.deb' --include='*.rpm' --exclude='*' \
+        "$to$d/" | awk -v d="$d" '$1 ~ /^-/ { print $1, d "/" $NF }')$'\n' ||
+        die "cannot list $to$d/ with no question asked"
+    fi
+  done
   missing=$(echo "$listing" | awk '$1 ~ /^-/ { print $NF }' | while IFS= read -r f; do
     [ -f "$site/$f" ] || echo "$f"
   done)
