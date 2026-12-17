@@ -214,6 +214,8 @@ let
         Volume=${u.nodeVolume}.volume:${datadir}:ro
       '' + storeBody net u ''
         Environment=REDIS_URL=unix:/sockets/valkey.sock
+        # the API on IPv6 too, as pasta publishes it: the default, *, binds IPv4 only
+        Environment=HOST=*6
       '';
 
       "${name}-node.volume" = volume header t "the node's data" u.nodeVolume;

@@ -102,6 +102,8 @@ storage:
           Volume=haskoin-btctest4-store.volume:/home/haskoin/.haskoin-store
           Volume=haskoin-btctest4-sockets.volume:/sockets
           Environment=REDIS_URL=unix:/sockets/valkey.sock
+          # the API on IPv6 too, as pasta publishes it: the default, *, binds IPv4 only
+          Environment=HOST=*6
           # an update that changes the database's layout builds it again from
           # the node's files, instead of being rolled back (docs/pod.md)
           Environment=REPLACE_OLD_DATABASE=true

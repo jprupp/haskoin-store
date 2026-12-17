@@ -226,19 +226,21 @@ class PodVm:
                 "printf 'FROM ghcr.io/jprupp/haskoin-store:3\\nENTRYPOINT [\"/nothing\"]\\n' > broken/Containerfile")
         self.sh(self.podman("build -q -t ghcr.io/jprupp/haskoin-store:3 second"))
         self.sh(self.podman("auto-update"), timeout=1800)
+        # the pods restart behind the command: wait for the stores before
+        # asking which image they run
+        for net in NETS:
+            self.at(net, 101)
         second = self.image_of("btcreg")
         if second == before:
             raise RuntimeError("auto-update kept the first image")
-        for net in NETS:
-            self.at(net, 101)
         self.sh(self.podman("build -q -t ghcr.io/jprupp/haskoin-store:3 broken"))
         out = self.sh(self.podman("auto-update --format '{{.Unit}} {{.Updated}}'"), check=False, timeout=1800)
         if "rolled_back" not in out:
             raise RuntimeError("no rollback from the broken image")
         for net in NETS:
+            self.at(net, 101)
             if self.image_of(net) != second:
                 raise RuntimeError(f"{net}: the store does not run the second image after the rollback")
-            self.at(net, 101)
 
     def remove(self):
         for net in NETS:

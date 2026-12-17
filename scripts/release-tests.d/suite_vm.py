@@ -20,7 +20,7 @@ In order:
   3. The pinned Stack (STACK_VERSION and STACK_SHA256 below: downloaded
      from the project and checked), and haskell-dev of jprupp/tools, from
      the PATH of the host.
-  4. `haskell-dev test --release`: the release build of the suite, every
+  4. `haskell-dev test --stack --release`: the release build of the suite, every
      test run, in processes beside each other as on a developer's machine.
 
 It ends with the machine's disk deleted, unless --keep.
@@ -120,5 +120,5 @@ class SuiteVm:
             self.vm.sh("tester", "rpm -q rocksdb-devel libsecp256k1-devel zlib-ng-compat-devel gmp-devel || true")
 
     def suite(self):
-        script = "cd haskoin-store && git init -q && git add -A && stack --version && haskell-dev test --release"
+        script = "cd haskoin-store && git init -q && git add -A && stack --version && haskell-dev test --stack --release"
         self.vm.sh("tester", script, timeout=4 * 3600)
