@@ -144,13 +144,14 @@ class OutsideVm(PackageVm):
                 "openssl rand -hex 32 | sudo tee /root/node-rpc.secret > /dev/null && "
                 "sudo chmod 600 /root/node-rpc.secret")
         # the lines of fleet.md, for the pod's address (0.0.0.0, since the bridge has none yet) and its subnet
+        machine = self.sh("ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'", echo=False).strip()
         self.sh(f"pw={self.secret('node-rpc')}\nsalt=$(openssl rand -hex 16)\n"
                 "hash=$(printf %s \"$pw\" | openssl dgst -sha256 -hmac \"$salt\" -r | cut -d ' ' -f 1)\n"
                 f"sudo tee {FOLDER}/bitcoin.conf > /dev/null <<EOF\n"
                 "regtest=1\nserver=1\ndisablewallet=1\nlisten=0\nlistenonion=0\nnatpmp=0\nfastprune=1\n[regtest]\n"
                 f"rpcbind=0.0.0.0\nrpcallowip=127.0.0.1\nrpcallowip=10.88.0.0/16\n"
                 f"rpcauth={RPC_USER}:$salt\\$$hash\n"
-                f"zmqpubhashblock=tcp://0.0.0.0:{ZMQ_PORT}\nzmqpubsequence=tcp://0.0.0.0:{ZMQ_PORT}\nEOF\n"
+                f"zmqpubhashblock=tcp://{machine}:{ZMQ_PORT}\nzmqpubsequence=tcp://{machine}:{ZMQ_PORT}\nEOF\n"
                 f"sudo chown bitcoin:bitcoin {FOLDER}/bitcoin.conf && sudo chmod 640 {FOLDER}/bitcoin.conf")
         self.sh("sudo tee /etc/systemd/system/bitcoin-btcreg.service > /dev/null <<'EOF'\n"
                 "[Unit]\nDescription=Bitcoin Core on regtest, for the store\nAfter=network-online.target\n"
@@ -314,4 +315,6 @@ class OutsideVm(PackageVm):
             return
         self.vm.sh("tester", "sudo systemctl status --no-pager valkey bitcoin-btcreg || true; "
                              "sudo journalctl --no-pager -n 40 -u bitcoin-btcreg || true; "
+                             "sudo journalctl --no-pager -n 60 -u haskoin-store-btcreg || true; "
+                             "sudo journalctl --no-pager -n 60 -u haskoin-store-bchreg || true; "
                              "sudo ausearch -m avc -ts boot 2>&1 | tail -30; sudo ss -ltn", check=False)
