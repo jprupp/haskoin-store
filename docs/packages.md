@@ -62,7 +62,8 @@ Debian 13 (trixie), Debian testing and unstable (forky, sid), Ubuntu 26.04 (reso
 sudo install -d -m 755 /etc/apt/keyrings
 sudo curl -fsSLo /etc/apt/keyrings/haskoin-store.asc https://packages.haskoin.com/keys/haskoin-store.asc
 sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store.sources https://packages.haskoin.com/keys/debian.sources
-. /etc/os-release && sudo sed -i "s/^Suites: .*/Suites: $VERSION_CODENAME/" /etc/apt/sources.list.d/haskoin-store.sources
+. /etc/os-release && \
+  sudo sed -i "s/^Suites: .*/Suites: $VERSION_CODENAME/" /etc/apt/sources.list.d/haskoin-store.sources
 sudo apt update && sudo apt install haskoin-store-btc
 ```
 
@@ -105,7 +106,8 @@ A plain `dnf install` starts nothing and enables nothing. To start the pod now a
 
 ```sh
 sudo mkdir -p /etc/containers/systemd/haskoin-store-btc.pod.d
-printf '[Install]\nWantedBy=multi-user.target\n' | sudo tee /etc/containers/systemd/haskoin-store-btc.pod.d/10-boot.conf
+printf '[Install]\nWantedBy=multi-user.target\n' | \
+  sudo tee /etc/containers/systemd/haskoin-store-btc.pod.d/10-boot.conf
 sudo systemctl daemon-reload && sudo systemctl start haskoin-store-btc-pod
 ```
 
@@ -123,12 +125,14 @@ An install of that package then starts nothing. Delete the file to turn the star
 
 ### Pre-releases (opt in)
 
-A pre-release is built from a commit that is not released yet. It is **not tested as a release is**. You add its repository on purpose, once, beside the first
+A pre-release is built from a commit that is not released yet. It is **not tested as a release is**.
+You add its repository on purpose, once, beside the first
 (Ubuntu: `ubuntu-pre.sources`):
 
 ```sh
 sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store-pre.sources https://packages.haskoin.com/keys/debian-pre.sources
-. /etc/os-release && sudo sed -i "s/^Suites: .*/Suites: ${VERSION_CODENAME}-pre/" /etc/apt/sources.list.d/haskoin-store-pre.sources
+. /etc/os-release && \
+  sudo sed -i "s/^Suites: .*/Suites: ${VERSION_CODENAME}-pre/" /etc/apt/sources.list.d/haskoin-store-pre.sources
 sudo apt update && sudo apt install haskoin-store-btc
 ```
 
@@ -194,7 +198,8 @@ node keeps its chain, and `/health` says not ready until it is done.
 To go back, install the earlier version of all our packages at once:
 
 ```sh
-sudo apt install haskoin-store-container=2.2.0-1 haskoin-store-btc=2.2.0-1 ...    # every package of ours that is installed
+# every package of ours that is installed:
+sudo apt install haskoin-store-container=2.2.0-1 haskoin-store-btc=2.2.0-1 ...
 ```
 
 (Fedora: `sudo dnf downgrade ...` with the same list.) Each package needs the others at one version, so name them

@@ -67,7 +67,8 @@ repository, one installs the pod:
 sudo install -d -m 755 /etc/apt/keyrings
 sudo curl -fsSLo /etc/apt/keyrings/haskoin-store.asc https://packages.haskoin.com/keys/haskoin-store.asc
 sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store.sources https://packages.haskoin.com/keys/debian.sources
-. /etc/os-release && sudo sed -i "s/^Suites: .*/Suites: $VERSION_CODENAME/" /etc/apt/sources.list.d/haskoin-store.sources
+. /etc/os-release && \
+  sudo sed -i "s/^Suites: .*/Suites: $VERSION_CODENAME/" /etc/apt/sources.list.d/haskoin-store.sources
 sudo apt update && sudo apt install haskoin-store-btc
 ```
 
@@ -77,7 +78,8 @@ sudo curl -fsSLo /etc/yum.repos.d/haskoin-store.repo https://packages.haskoin.co
 sudo dnf install haskoin-store-btc
 ```
 
-Debian and Ubuntu start the pod and start it at every boot. Fedora starts nothing: [packages.md](packages.md#fedora-the-pod-does-not-start-by-itself)
+Debian and Ubuntu start the pod and start it at every boot. Fedora starts nothing:
+[packages.md](packages.md#fedora-the-pod-does-not-start-by-itself)
 has the three lines that do. Check it as in [the Podman recipe](#recipe), with the new names:
 `sudo journalctl -f -u haskoin-store-btc`. Another network is another package name (`haskoin-store-bch`, ...).
 [packages.md](packages.md) has the rest: pre-releases, another Valkey or node, upgrading, removing, and the
@@ -873,7 +875,9 @@ curl -s localhost:3000/health | jq .service.version
 
 For a pod of the machine, run them with `sudo`. A pod of the [packages](#packages) does not update itself:
 `sudo apt update && sudo apt upgrade` (Fedora: `sudo dnf upgrade`) updates the packages and the image together, and
-restarts the pods that run, once. Pre-releases are in [packages.md](packages.md#pre-releases-opt-in). When the release notes say that a release changes the pod's
+restarts the pods that run, once. Pre-releases are in
+[packages.md](packages.md#pre-releases-opt-in). When the release notes say that a release changes
+the pod's
 files, run the install script again with the same answers. It keeps your data and your drop-ins, and restarts
 only what changed.
 

@@ -211,11 +211,17 @@ packagedSpec = beforeAll packaged $ describe "The units of the distribution pack
       values "Container" "Volume" b `shouldBe` [node <> ".volume:/home/haskoin/.bitcoin:ro"]
       values "Unit" "Wants" b `shouldBe` [node <> ".service"]
       values "Container" "Exec" (unitOf pkgs node (node <> ".container"))
-        `shouldBe` [unwords ["bitcoind-" <> r.chain, "-conf=/etc/haskoin/" <> n <> "/bitcoin.conf", "-datadir=/home/haskoin/.bitcoin"]]
+        `shouldBe` [ unwords
+                       [ "bitcoind-" <> r.chain,
+                         "-conf=/etc/haskoin/" <> n <> "/bitcoin.conf",
+                         "-datadir=/home/haskoin/.bitcoin"
+                       ]
+                   ]
   it "start the pod at boot only with the boot drop-in, which the .deb alone holds" $ \ps ->
     forM_ ps $ \(r, pkgs) -> do
       let store = "haskoin-store-" <> r.name
-      values "Install" "WantedBy" (unitOf pkgs "boot" (store <> ".pod.d/10-boot.conf")) `shouldBe` ["multi-user.target"]
+      values "Install" "WantedBy" (unitOf pkgs "boot" (store <> ".pod.d/10-boot.conf"))
+        `shouldBe` ["multi-user.target"]
       forM_ [(f, e) | (p, fs) <- pkgs, p /= "boot", (f, e) <- fs] $ \(f, e) ->
         (f, [k | ((s, k), _) <- e, s == "Install"]) `shouldBe` (f, [])
 
