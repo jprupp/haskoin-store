@@ -269,7 +269,7 @@ install_net() {
     rm_files "$n"
     act podman quadlet install "${app[@]}" "$src"; state=changed
   else
-    for f in "$src"/*; do R cmp -s "$dir/${f##*/}" "$f" || state=changed; done
+    for f in "$src"/*; do [ "$(R cat "$dir/${f##*/}" 2> /dev/null)" = "$(cat "$f")" ] || state=changed; done
     [ "$state" = same ] || { say "$n: its files changed: replacing them"; act podman quadlet install --replace \
       "${app[@]}" "$src"; }
   fi
