@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# packaging/repo, the DNF repositories, inside a container of Fedora with no
+# network: the .rpm files of /add (signed already: packaging/repo --sign-rpms)
+# go into fedora/VERSION/x86_64 of /site (fedora-pre/ for the pre-release
+# channel) for each Fedora target, the metadata is written again (createrepo_c;
+# its files carry their checksum in their name) and repomd.xml is signed
+# (repomd.xml.asc). The alias rawhide is a symbolic link made once, never
+# moved, in fedora/ and in fedora-pre/ (dnf says $releasever is rawhide
+# there). Then keys/haskoin-store.repo and haskoin-store-pre.repo.
+# Environment: CHANNEL, TARGETS, URL, OTHER_KEY. A tree to which nothing was
+# added and which has its metadata is left as it is.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=key.sh
+. /ic/key.sh
+import_key
+mkdir -p /site/keys
+public_key /tmp/public.asc
+cmp -s /tmp/public.asc /site/keys/haskoin-store.asc || cp /tmp/public.asc /site/keys/haskoin-store.asc
+chmod 644 /site/keys/haskoin-store.asc
+
+top=fedora
+if [ "$CHANNEL" = pre ]; then top=fedora-pre; fi
+while read -r _ family _ release alias; do
+  [ "$family" = fedora ] || continue
+  dir=/site/$top/$release/x86_64
+  added=0
+  for f in /add/*.rpm; do
+    [ -e "$f" ] || continue
+    if put "$f" "$dir/$(basename "$f")"; then added=1; fi
+  done
+  if [ "$added" = 0 ] && [ -e "$dir/repodata/repomd.xml.asc" ]; then
+    echo "unchanged: $top/$release"
+    continue
+  fi
+  mkdir -p "$dir"
+  createrepo_c --quiet --update --retain-old-md 1000 --excludes 'haskoin-store-pod-*' "$dir"
+  rm -f "$dir/repodata/repomd.xml.asc"
+  gpg --batch --yes --pinentry-mode error --local-user "$KEY_FPR" --armor --detach-sign \
+    -o "$dir/repodata/repomd.xml.asc" "$dir/repodata/repomd.xml"
+  chmod -R a+rX "$dir"
+  if [ "$alias" != - ] && [ ! -e "/site/$top/$alias" ]; then
+    ln -s "$release" "/site/$top/$alias"
+  fi
+  echo "indexed: $top/$release ($(find "$dir" -name 'haskoin-store-[!p]*.rpm' | wc -l) packages)"
+done <<< "$TARGETS"
+
+for pre in "" -pre; do
+  {
+    echo "# haskoin-store for Fedora: docs/packages.md of haskoin-store."
+    echo "# The packages and the metadata are signed by the key of gpgkey."
+    echo "[haskoin-store$pre]"
+    echo "name=haskoin-store$pre for Fedora \$releasever"
+    echo "baseurl=$URL/fedora${pre}/\$releasever/\$basearch/"
+    echo "enabled=1"
+    echo "gpgcheck=1"
+    echo "repo_gpgcheck=1"
+    echo "gpgkey=$URL/keys/haskoin-store.asc"
+  } > /tmp/repo
+  cmp -s /tmp/repo "/site/keys/haskoin-store$pre.repo" || cp /tmp/repo "/site/keys/haskoin-store$pre.repo"
+  chmod 644 "/site/keys/haskoin-store$pre.repo"
+done
+gpgconf --kill all

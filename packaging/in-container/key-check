@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# packaging/repo --check-key, inside a container: the key is imported,
+# compared with packaging/haskoin-store.asc, signs a line with no passphrase
+# asked, and its public half verifies it. Environment: OTHER_KEY.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=key.sh
+. /ic/key.sh
+import_key
+echo "a line signed to see that the key signs" > /tmp/line
+gpg --batch --yes --pinentry-mode error --local-user "$KEY_FPR" --armor --detach-sign -o /tmp/line.asc /tmp/line
+public_key /tmp/public.asc
+gpg --batch --dearmor < /tmp/public.asc > /tmp/public.gpg
+gpgv --keyring /tmp/public.gpg /tmp/line.asc /tmp/line 2> /dev/null || {
+  echo "the key does not make signatures that its public half verifies" >&2
+  exit 1
+}
+echo "the key $KEY_FPR signs, with no passphrase, and its public half verifies what it signs"
+gpgconf --kill all

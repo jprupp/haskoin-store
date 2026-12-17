@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# packaging/repo --sign-rpms, inside a container of Fedora: each .rpm of
+# /pkgs that carries no signature is signed (rpmsign --addsign), once. One
+# signed by the key is left as it is; one signed by another key stops the
+# run. Environment: OTHER_KEY.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=key.sh
+. /ic/key.sh
+import_key
+public_key /tmp/public.asc
+rpmkeys --dbpath /tmp/rpmdb --import /tmp/public.asc
+for f in /pkgs/*.rpm; do
+  [ -e "$f" ] || continue
+  r=$(rpmkeys --dbpath /tmp/rpmdb --checksig "$f" 2>&1 || true)
+  # the lines of the signatures that were found (the others say NOTFOUND)
+  found=$(rpmkeys --dbpath /tmp/rpmdb --checksig -v "$f" 2>&1 | grep -i 'signature' | grep -v 'NOTFOUND\|digest' \
+    || true)
+  case $r in
+    *"signatures OK"*) echo "signed already: $(basename "$f")" ;;
+    *)
+      [ -z "$found" ] || { echo "$(basename "$f") is signed by another key: refused" >&2; exit 1; }
+      rpmsign --define "_gpg_path $GNUPGHOME" --define "_openpgp_sign_id $KEY_FPR" --define "_gpg_name $KEY_FPR" \
+        --addsign "$f" > /tmp/rpmsign.log 2>&1 \
+          || { echo "cannot sign $(basename "$f"):" >&2; tail -3 /tmp/rpmsign.log >&2; exit 1; }
+      r=$(rpmkeys --dbpath /tmp/rpmdb --checksig "$f")
+      case $r in *"signatures OK"*) ;; *) echo "signature of $(basename "$f") does not verify" >&2; exit 1 ;; esac
+      echo "signed: $(basename "$f")" ;;
+  esac
+done
+gpgconf --kill all

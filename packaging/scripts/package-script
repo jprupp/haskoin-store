@@ -107,6 +107,14 @@ purge() {
   rm -rf "${folders[@]}" "${files[@]}" || say "cannot delete ${folders[*]} ${files[*]}"
 }
 
+# dpkg drops a file trigger that fires before the image package is configured, and apt
+# configures that package first. Ask for it once more, now that the notes are written.
+trigger() {
+  if [ "$FAMILY:$SCRIPT" = deb:postinst ] && [ "$action" = changed ] && [ -z "$root" ]; then
+    dpkg-trigger --no-await /usr/share/containers/systemd || say "cannot ask for the refresh"
+  fi
+}
+
 case $KIND:$action in
   store:new) note "$NET.new" ;;
   container:changed) note image ;;
@@ -130,4 +138,5 @@ case $KIND:$action in
     fi ;;
   *:purge) purge ;;
 esac
+trigger
 exit 0

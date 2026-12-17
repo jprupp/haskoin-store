@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# packages-repo (docs/packages.md, "Tests"): packaging/repo with throwaway
+# keys. gpgv accepts each APT InRelease, rpmkeys each .rpm, and the
+# signature of repomd.xml verifies; another key than packaging/haskoin-store.asc
+# is refused without --other-key; each .rpm is signed once, and one signed by
+# another key is refused; a version of one channel sent to the other is
+# refused, and each channel's indexes list only its own versions; the key
+# file's SELinux context and modification time are the same after a run, and
+# the key containers ran with --network=none; a second version: both listed
+# and no file of the first run changed (the signed top files apart); the same
+# package twice: kept; same name, other bytes: refused; a file of the old
+# design: neither listed nor deleted; nothing added: no file changes; a
+# marker string in the key file appears in no output.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$(dirname "$0")/lib.sh"
+MARKER=DPMARKER$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+pre_set
+release_set 1
+release_set 2
+pre=$PKG_WORK/packages r1=$PKG_WORK/release-1 r2=$PKG_WORK/release-2
+t=$(mktemp -d)
+# the sets are copied: signing works in place
+cp -R "$r2" "$t/add2"
+cp -R "$pre" "$t/addp"
+trap 'rm -rf "$t"' EXIT
+throwaway_key "$t" ka
+throwaway_key "$t" kb
+site=$t/site log=$t/podman.log out=$t/out
+mkdir "$t/shim"
+# shellcheck disable=SC2016
+printf '#!/bin/bash\na="$*"\necho "${a//$'"'"'\\n'"'"'/ }" >> %s\nexec /usr/bin/podman "$@"\n' \
+  "$log" > "$t/shim/podman"
+chmod +x "$t/shim/podman"
+export PATH=$t/shim:$PATH PACKAGING_REPO_PREFIX=dp-repo
+repo() { "$PKG_HERE/repo" "$@" >> "$out" 2>&1; }
+: > "$out"
+url=http://127.0.0.1:1
+
+# the key's file stays as it was
+# xzhash RELEASE: the SHA-256 of main/binary-amd64/Packages.xz, as the Release file lists it
+xzhash() {
+  awk '/^SHA256:/ { f = 1; next } /^[A-Za-z]/ { f = 0 }
+    f && $3 == "main/binary-amd64/Packages.xz" { print $1; exit }' "$1"
+}
+ctx() { stat -c '%C %Y' "$1"; }
+before=$(ctx "$t/ka.key")
+
+# 1. another key than the published one: refused without --other-key
+if repo --key "$t/ka.key" --site "$site" --channel release --add "$r1" --url "$url"; then
+  fail "a key that is not the published one signed"
+fi
+if repo --key "$t/ka.key" --check-key; then fail "--check-key accepted another key"; fi
+[ ! -e "$site" ] || [ -z "$(find "$site" -type f 2> /dev/null)" ] || fail "a refused run wrote files"
+repo --key "$t/ka.key" --check-key --other-key || fail "--check-key --other-key"
+ok "another key is refused without --other-key; --check-key signs and verifies"
+
+# 2. a version of one channel sent to the other
+if repo --key "$t/ka.key" --other-key --site "$site" --channel pre --add "$r1" --url "$url"; then
+  fail "release to pre"
+fi
+if repo --key "$t/ka.key" --other-key --site "$site" --channel release --add "$t/addp" --url "$url"; then
+  fail "pre-release to release"
+fi
+ok "a pre-release to the release channel, and a release to pre, are refused"
+
+# 3. a first release
+rpm1=$(cp -R "$r1" "$t/add1" && echo "$t/add1")
+repo --key "$t/ka.key" --other-key --site "$site" --channel release --add "$rpm1" --url "$url"
+gpg_home=$(mktemp -d "$t/gpg.XXXX")
+GNUPGHOME=$gpg_home gpg --batch --quiet --import "$site/keys/haskoin-store.asc"
+GNUPGHOME=$gpg_home gpg --batch --quiet --export > "$t/ring.gpg"
+for s in trixie stable forky testing sid unstable; do
+  gpgv --keyring "$t/ring.gpg" "$site/debian/dists/$s/InRelease" > /dev/null 2>&1 || fail "gpgv debian/$s"
+done
+for s in resolute stonking; do
+  gpgv --keyring "$t/ring.gpg" "$site/ubuntu/dists/$s/InRelease" > /dev/null 2>&1 || fail "gpgv ubuntu/$s"
+done
+gpgv --keyring "$t/ring.gpg" "$site/debian/dists/trixie/Release.gpg" \
+  "$site/debian/dists/trixie/Release" > /dev/null 2>&1 ||
+  fail "Release.gpg"
+for r in 45 46; do
+  gpgv --keyring "$t/ring.gpg" "$site/fedora/$r/x86_64/repodata/repomd.xml.asc" \
+    "$site/fedora/$r/x86_64/repodata/repomd.xml" \
+    > /dev/null 2>&1 || fail "repomd.xml of fedora $r"
+done
+[ "$(readlink "$site/fedora/rawhide")" = 46 ] || fail "the rawhide link"
+mkdir "$t/rpmdb"
+rpmkeys --dbpath "$t/rpmdb" --import "$site/keys/haskoin-store.asc"
+for f in "$site"/fedora/45/x86_64/*.rpm; do
+  r=$(rpmkeys --dbpath "$t/rpmdb" --checksig "$f")
+  case $r in *"signatures OK"*) ;; *) fail "rpmkeys: $f" ;; esac
+done
+ok "gpgv accepts every InRelease and repomd.xml.asc; rpmkeys every .rpm"
+# no plain Packages file; the index is by hash
+[ -z "$(find "$site/debian/dists" -name 'Packages*' -not -path '*by-hash*')" ] || fail "a plain Packages file"
+grep -q '^Acquire-By-Hash: yes' "$site/debian/dists/trixie/Release" || fail "Acquire-By-Hash"
+h=$(xzhash "$site/debian/dists/trixie/Release")
+xz -dc "$site/debian/dists/trixie/main/binary-amd64/by-hash/SHA256/$h" > "$t/Packages" || fail "by-hash Packages.xz"
+[ "$(grep -c '^Package:' "$t/Packages")" = 19 ] || fail "19 packages are listed"
+grep -q '~' "$t/Packages" && fail "a pre-release version in the release suite"
+ok "indexes are by hash; the release suite lists the 19 packages, with no pre-release"
+[ -z "$(find "$site/debian/dists" -name '*-pre')" ] || fail "a -pre suite after a release"
+
+# 4. signed once: nothing added, no file changes
+snap() { (cd "$1" && find . \( -type f -o -type l \) -printf '%p %T@ %s\n' | LC_ALL=C sort | sha256sum); }
+sum1=$(snap "$site")
+sleep 1
+repo --key "$t/ka.key" --other-key --site "$site" --channel release --add "$rpm1" --url "$url"
+[ "$(snap "$site")" = "$sum1" ] || fail "a run that added nothing changed files"
+ok "the same packages twice: kept, and no file changes"
+# an .rpm signed by another key is refused
+cp -R "$r1" "$t/addb"
+rm -f "$t"/addb/*.deb
+"$PKG_HERE/repo" --key "$t/kb.key" --other-key --sign-rpms --add "$t/addb" > /dev/null 2>&1
+if repo --key "$t/ka.key" --other-key --sign-rpms --add "$t/addb"; then
+  fail "an .rpm signed by another key was accepted"
+fi
+ok "an .rpm signed by another key is refused"
+# same name, other bytes: refused
+cp -R "$r1" "$t/addc"
+d=$(ls "$t"/addc/haskoin-store-btcreg_*.deb)
+echo extra >> "$d"
+if repo --key "$t/ka.key" --other-key --site "$site" --channel release --add "$t/addc" --url "$url"; then
+  fail "same name with other bytes was accepted"
+fi
+ok "same name, other bytes: refused"
+
+# 5. a file of the old design: not listed, not deleted
+mkdir -p "$site/debian/pool/pod/main/h/haskoin-store-pod-common" "$site/fedora/45/x86_64"
+echo old > "$site/debian/pool/pod/main/h/haskoin-store-pod-common/haskoin-store-pod-common_1.0-1_all.deb"
+echo old > "$site/fedora/45/x86_64/haskoin-store-pod-btc-1.0-1.noarch.rpm"
+
+# 6. a second version: both listed, the first run's files unchanged
+(cd "$site" && find . -type f ! -name InRelease ! -name Release ! -name Release.gpg ! -name 'repomd.xml*' \
+  ! -path './keys/*' -exec sha256sum {} + | LC_ALL=C sort) > "$t/first.sums"
+repo --key "$t/ka.key" --other-key --site "$site" --channel release --add "$t/add2" --url "$url"
+(cd "$site" && find . -type f ! -name InRelease ! -name Release ! -name Release.gpg ! -name 'repomd.xml*' \
+  ! -path './keys/*' -exec sha256sum {} + | LC_ALL=C sort) > "$t/second.sums"
+if comm -23 "$t/first.sums" "$t/second.sums" | grep .; then fail "a file of the first run changed or went"; fi
+h=$(xzhash "$site/debian/dists/trixie/Release")
+[ "$(xz -dc "$site/debian/dists/trixie/main/binary-amd64/by-hash/SHA256/$h" | grep -c '^Package:')" = 38 ] ||
+  fail "both versions are listed (38 packages)"
+xz -dc "$site/debian/dists/trixie/main/binary-amd64/by-hash/SHA256/$h" > "$t/Packages2"
+if grep -q '^Package: haskoin-store-pod' "$t/Packages2"; then fail "a file of the old design is listed"; fi
+[ -f "$site/debian/pool/pod/main/h/haskoin-store-pod-common/haskoin-store-pod-common_1.0-1_all.deb" ] \
+  || fail "an old .deb went"
+[ -f "$site/fedora/45/x86_64/haskoin-store-pod-btc-1.0-1.noarch.rpm" ] || fail "an old .rpm went"
+prim=$(sed -n 's|.*<location href="repodata/\([^"]*primary.xml[^"]*\)".*|\1|p' \
+  "$site/fedora/45/x86_64/repodata/repomd.xml")
+zstd -dcq "$site/fedora/45/x86_64/repodata/$prim" > "$t/primary.xml" || fail "reading the rpm primary index"
+[ "$(grep -c '<name>' "$t/primary.xml")" = 38 ] || fail "the .rpm index does not list 38 packages"
+if grep -q '<name>haskoin-store-pod' "$t/primary.xml"; then fail "the .rpm index lists an old file"; fi
+ok "a second version: both listed; no file of the first run changed; the old design is neither listed nor deleted"
+
+# 7. the pre channel: its suites change, the main ones do not, byte for byte
+mainsum() { # every file and link of the main suites and folders, pools and -pre apart
+  (cd "$site" && find debian ubuntu fedora keys -type f -not -path '*/pool/*' -not -path '*-pre/*' \
+    -exec sha256sum {} + 2> /dev/null | LC_ALL=C sort | sha256sum)
+}
+main1=$(mainsum)
+repo --key "$t/ka.key" --other-key --site "$site" --channel pre --add "$t/addp" --url "$url"
+for s in trixie-pre forky-pre sid-pre; do
+  gpgv --keyring "$t/ring.gpg" "$site/debian/dists/$s/InRelease" > /dev/null 2>&1 || fail "$s"
+done
+for s in resolute-pre stonking-pre; do
+  gpgv --keyring "$t/ring.gpg" "$site/ubuntu/dists/$s/InRelease" > /dev/null 2>&1 || fail "$s"
+done
+[ -f "$site/fedora-pre/45/x86_64/repodata/repomd.xml.asc" ] \
+  && [ -f "$site/fedora-pre/46/x86_64/repodata/repomd.xml.asc" ] ||
+  fail "fedora-pre indexes"
+[ "$(readlink "$site/fedora-pre/rawhide")" = 46 ] || fail "the rawhide link in fedora-pre"
+[ ! -e "$site/debian/dists/stable-pre" ] || fail "stable-pre exists"
+h=$(xzhash "$site/debian/dists/trixie-pre/Release")
+xz -dc "$site/debian/dists/trixie-pre/main/binary-amd64/by-hash/SHA256/$h" > "$t/PackagesPre"
+[ "$(grep -c '^Package:' "$t/PackagesPre")" = 19 ] || fail "trixie-pre lists 19 packages"
+[ "$(grep '^Version:' "$t/PackagesPre" | grep -vc '~')" = 0 ] || fail "trixie-pre lists a release version"
+[ "$(mainsum)" = "$main1" ] || fail "the main suites changed with a pre-release"
+ok "a pre-release: the -pre suites and fedora-pre/ were written, the main ones not changed"
+
+# 8. the key: file untouched, containers with no network, marker nowhere
+[ "$(ctx "$t/ka.key")" = "$before" ] || fail "the key file's context or time changed"
+grep -q -- '--network=none' "$log" || fail "no key container ran with --network=none"
+if grep -v -- '--network=none' "$log" | grep -E 'key\.asc|repo-apt|repo-dnf|sign-rpms|key-check'; then
+  fail "a key container had a network"
+fi
+if grep -rq "$MARKER" "$out" "$log" "$site"; then
+  fail "the key's marker string appears in an output or in the site"
+fi
+if grep -q "$MARKER" <(podman ps -a --format '{{.Command}}'); then fail "marker in a container's command"; fi
+ok "the key file is as it was; the key containers had no network; no marker in any output"
+podman ps -a --filter name=dp- --format '{{.Names}}' | grep . && fail "a dp-* container is left" || true

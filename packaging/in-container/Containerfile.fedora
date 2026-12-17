@@ -1,0 +1,3 @@
+# The tools of packaging/repo for the DNF repositories (built once by it)
+FROM docker.io/library/fedora:45
+RUN dnf install -y -q createrepo_c rpm-sign gnupg2 diffutils > /dev/null && dnf clean all -q

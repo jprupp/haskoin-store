@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# packaging/repo: put the packages that packaging/build made into the signed
+# APT and DNF repositories of the site folder, laid out as the server serves
+# it (docs/packages.md, "Repositories"):
+#
+#   packaging/repo --key FILE --site DIR --channel release|pre --add DIR [options]
+#   packaging/repo --key FILE --sign-rpms --add DIR [--other-key]
+#   packaging/repo --key FILE --check-key [--other-key]
+#
+#   --key FILE      the secret key that signs: an armored export, with no
+#                   passphrase. It is mounted read-only into containers with
+#                   no network, a read-only root and a GnuPG home in memory
+#                   (--tmpfs), which end with the container. It is never
+#                   printed, copied, put on a command line or in a variable;
+#                   the container runs with --security-opt label=disable,
+#                   never :z or :Z, which would relabel the file in place.
+#                   The run stops if its fingerprint is not that of
+#                   packaging/haskoin-store.asc.
+#   --other-key     sign with a key that is not that one: for the tests
+#   --site DIR      the site folder: debian/, ubuntu/, fedora/, fedora-pre/,
+#                   keys/. What it holds is kept: a later run adds beside it.
+#   --channel C     release: the main suites and folders, and only versions
+#                   with no "~"; pre: the -pre suites and fedora-pre/, and
+#                   only versions with one. Another version stops the run.
+#   --add DIR       the packages (*.deb, *.rpm) of packaging/build
+#   --sign-rpms     only sign the .rpm files of DIR, in place, each once
+#                   (the first hook does it, so that the files tested are
+#                   the files published); a run with --site does it too
+#   --url URL       the address the keys/ files name (default
+#                   https://packages.haskoin.com)
+#   --check-key     only import the key, compare its fingerprint, sign a line
+#                   with no passphrase asked, and verify it
+#
+# A published file never changes under its name: a package of the same name
+# and the same bytes is kept, one with other bytes stops the run. When
+# nothing was added, no index changes. The tools run in two images of this
+# computer's Podman (in-container/Containerfile.*), built once.
+set -euo pipefail
+set +x
+die() { echo "packaging/repo: $*" >&2; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+key="" site="" channel="" add="" url=https://packages.haskoin.com other=false sign_only=false check=false
+while [ $# -gt 0 ]; do
+  case $1 in
+    --key) key=${2:?}; shift 2 ;;
+    --site) site=${2:?}; shift 2 ;;
+    --channel) channel=${2:?}; shift 2 ;;
+    --add) add=${2:?}; shift 2 ;;
+    --url) url=${2%/}; shift 2 ;;
+    --other-key) other=true; shift ;;
+    --sign-rpms) sign_only=true; shift ;;
+    --check-key) check=true; shift ;;
+    -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+[ -f "$key" ] && [ -r "$key" ] || die "--key FILE: the armored secret key, a file that can be read"
+key=$(cd "$(dirname "$key")" && pwd)/$(basename "$key")
+
+# the image of a family, built from its Containerfile once: the tag holds the file's checksum
+image() {
+  local f=$here/in-container/Containerfile.$1 tag
+  tag=localhost/haskoin-packaging-$1:$(sha256sum < "$f" | cut -c1-12)
+  if ! podman image exists "$tag"; then
+    echo "packaging/repo: building $tag" >&2
+    podman build --quiet -t "$tag" -f "$f" "$here/in-container" > /dev/null
+  fi
+  echo "$tag"
+}
+# keyrun FAMILY SCRIPT [podman options]: a script of in-container/ with the key
+keyrun() {
+  local img=$1 script=$2
+  shift 2
+  podman run --rm --name "${PACKAGING_REPO_PREFIX:-haskoin-repo}-$script" --network=none --read-only \
+    --security-opt label=disable --memory 2g \
+    --tmpfs /gnupg:rw,size=16m,mode=0700 --tmpfs /tmp:rw,size=512m --tmpfs /var/tmp:rw,size=256m \
+    -e GNUPGHOME=/gnupg -e OTHER_KEY="$other" \
+    -v "$key:/key.asc:ro" -v "$here/haskoin-store.asc:/published.asc:ro" \
+    -v "$here/in-container:/ic:ro" "$@" "$(image "$img")" "/ic/$script"
+}
+
+if $check; then
+  keyrun fedora key-check
+  exit 0
+fi
+[ -d "$add" ] || die "--add DIR: the packages of packaging/build"
+add=$(cd "$add" && pwd)
+shopt -s nullglob
+files=("$add"/*.deb "$add"/*.rpm)
+[ ${#files[@]} -gt 0 ] || die "$add holds no package"
+
+if $sign_only; then
+  [ -n "$channel" ] || channel=$(sed -n 's/^channel=//p' "$add/build.info" 2> /dev/null || true)
+fi
+# the channel and the versions: a "~" only in the pre channel
+case $channel in
+  release | pre) ;;
+  *) if ! $sign_only; then die "--channel release or pre is needed"; fi; channel="" ;;
+esac
+if [ -n "$channel" ]; then
+  for f in "${files[@]}"; do
+    case $(basename "$f") in *"~"*) v=pre ;; *) v=release ;; esac
+    [ "$v" = "$channel" ] || die "$(basename "$f") is a $v version, and the channel is $channel"
+  done
+fi
+
+if ! $sign_only; then
+  [ -n "$site" ] || die "--site DIR is needed"
+  mkdir -p "$site"
+  site=$(cd "$site" && pwd)
+fi
+rpms=("$add"/*.rpm)
+if [ ${#rpms[@]} -gt 0 ]; then
+  keyrun fedora sign-rpms -v "$add:/pkgs"
+fi
+$sign_only && exit 0
+
+targets=$(grep -v '^#' "$here/targets" | grep .)
+common=(-e CHANNEL="$channel" -e TARGETS="$targets" -e URL="$url" -v "$site:/site" -v "$add:/add:ro")
+debs=("$add"/*.deb)
+if [ ${#debs[@]} -gt 0 ]; then keyrun debian repo-apt "${common[@]}"; fi
+if [ ${#rpms[@]} -gt 0 ]; then keyrun fedora repo-dnf "${common[@]}"; fi
+echo "packaging/repo: $site holds $(find "$site" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')"
