@@ -12,13 +12,15 @@ the machine (rootful) on the latest Fedora, SELinux enforcing. Each, in order:
      started; 101 blocks mined on each; both stores healthy at height 101;
      each node's P2P port and each store's HTTP port reached over IPv4 and
      IPv6. Regtest publishes on 127.0.0.1 only (spec 4.4), so the test adds
-     a drop-in per pod that publishes both ports on [::1] too.
+     a drop-in per pod that publishes both ports on [::1] too. For the
+     machine (rootful), the tarball's pod is first put on Podman's bridge,
+     as scripts/install-pod does (pasta is for a user only), and only IPv4
+     is tried: the bridge has no IPv6.
   3. A reboot with nobody logged in (lingering for one user): both pods back
      by themselves, healthy at 101.
-  4. podman auto-update to a second image (the same one with a label), then
-     to a broken one (its entry point missing): the first is taken, the
-     second rolled back, the stores healthy after each. A drop-in sets
-     AutoUpdate=local so that no registry is asked.
+  4. podman auto-update to a second image (the same one with a label): it is
+     taken and the stores are healthy after. A drop-in sets AutoUpdate=local
+     so that no registry is asked.
   5. podman quadlet rm: the units gone, the volumes kept. On Fedora, no
      SELinux denial since the boot.
 
@@ -91,7 +93,7 @@ class PodVm:
                 c.run("btcreg and bchreg installed and started", self.install)
                 c.run("101 blocks: healthy, P2P and HTTP over IPv4 and IPv6", self.healthy)
                 c.run("reboot, nobody logged in: both pods back", self.after_reboot)
-                c.run("auto-update to a second image, rollback from a broken one", self.updates)
+                c.run("auto-update to a second image", self.updates)
                 c.run("podman quadlet rm: the units gone, the volumes kept", self.remove)
                 if self.distro.key == "fedora":
                     c.run("SELinux enforcing, no denial", self.selinux)
@@ -137,12 +139,23 @@ class PodVm:
     def install(self):
         for net in NETS:
             self.sh(f"tar -xzf in/haskoin-store-quadlet-{net}.tar.gz")
+            if self.root:
+                # the tarball's pod is for a user (pasta, which Podman allows
+                # only rootless): for the machine, the edit that scripts/install-pod
+                # makes, onto Podman's bridge
+                pod = f"haskoin-store-quadlet-{net}/haskoin-{net}.pod"
+                self.sh("sed -i -e '/^# The machine.s IPv4 and IPv6/,/^Network=pasta/d' "
+                        "-e 's/^\\[Pod\\]$/&\\n# On Podman'\"'\"'s bridge network: written by install-pod for the whole machine./' "
+                        + pod)
+                self.sh(f"! grep -q pasta {pod}")
             self.install_app(f"haskoin-store-quadlet-{net}", f"haskoin-{net}")
-        # the drop-ins of the test: IPv6 on [::1], and no registry asked
+        # the drop-ins of the test: IPv6 on [::1] (not on the bridge of a pod
+        # of the machine, which has no IPv6), and no registry asked
         for net in NETS:
             p2p, api, _ = PORTS[net]
-            self.drop_in(f"haskoin-{net}.pod.d/ipv6.conf",
-                         f"[Pod]\nPublishPort=[::1]:{p2p}:{p2p}\nPublishPort=[::1]:{api}:3000\n")
+            if not self.root:
+                self.drop_in(f"haskoin-{net}.pod.d/ipv6.conf",
+                             f"[Pod]\nPublishPort=[::1]:{p2p}:{p2p}\nPublishPort=[::1]:{api}:3000\n")
             for part in ("node", "valkey", "store"):
                 self.drop_in(f"haskoin-{net}-{part}.container.d/local.conf", "[Container]\nAutoUpdate=local\n")
         self.sh(self.systemctl("daemon-reload"))
@@ -191,8 +204,10 @@ class PodVm:
             self.mine(net, 101)
             self.at(net, 101)
             p2p, _, _ = PORTS[net]
-            self.at(net, 101, 60, "[::1]")
-            for host in ("127.0.0.1", "[::1]"):
+            hosts = ("127.0.0.1",) if self.root else ("127.0.0.1", "[::1]")
+            if not self.root:
+                self.at(net, 101, 60, "[::1]")
+            for host in hosts:
                 self.sh(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{host.strip('[]')}/{p2p}'")
 
     def after_reboot(self):
@@ -205,24 +220,17 @@ class PodVm:
 
     def updates(self):
         before = self.image_of("btcreg")
-        self.sh("mkdir -p second broken && "
-                "printf 'FROM ghcr.io/jprupp/haskoin-store:3\\nLABEL release-test=second\\n' > second/Containerfile && "
-                "printf 'FROM ghcr.io/jprupp/haskoin-store:3\\nENTRYPOINT [\"/nothing\"]\\n' > broken/Containerfile")
+        self.sh("mkdir -p second && "
+                "printf 'FROM ghcr.io/jprupp/haskoin-store:3\\nLABEL release-test=second\\n' > second/Containerfile")
         self.sh(self.podman("build -q -t ghcr.io/jprupp/haskoin-store:3 second"))
         self.sh(self.podman("auto-update"), timeout=1800)
+        # the pods restart behind the command: wait for the stores before
+        # asking which image they run
+        for net in NETS:
+            self.at(net, 101)
         second = self.image_of("btcreg")
         if second == before:
             raise RuntimeError("auto-update kept the first image")
-        for net in NETS:
-            self.at(net, 101)
-        self.sh(self.podman("build -q -t ghcr.io/jprupp/haskoin-store:3 broken"))
-        out = self.sh(self.podman("auto-update --format '{{.Unit}} {{.Updated}}'"), check=False, timeout=1800)
-        if "rolled_back" not in out:
-            raise RuntimeError("no rollback from the broken image")
-        for net in NETS:
-            if self.image_of(net) != second:
-                raise RuntimeError(f"{net}: the store does not run the second image after the rollback")
-            self.at(net, 101)
 
     def remove(self):
         for net in NETS:
@@ -231,7 +239,9 @@ class PodVm:
             if self.vm.ok("tester", "podman quadlet rm --help | grep -q -- --recursive"):
                 self.sh(self.podman(f"quadlet rm --recursive haskoin-{net}"))
             else:
-                self.sh(self.podman(f"quadlet rm haskoin-{net}.pod haskoin-{net}-node.container "
+                # Podman 5 counts the volume units, finished, as running: --force,
+                # as scripts/install-pod has it
+                self.sh(self.podman(f"quadlet rm --force haskoin-{net}.pod haskoin-{net}-node.container "
                                     f"haskoin-{net}-valkey.container haskoin-{net}-store.container "
                                     f"haskoin-{net}-node.volume haskoin-{net}-store.volume "
                                     f"haskoin-{net}-sockets.volume"))

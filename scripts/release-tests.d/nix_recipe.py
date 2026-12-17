@@ -1,8 +1,7 @@
 """The commands of the old recipe "Nix, on any Linux" of docs/installing.md, on the network btcreg (PORT=3004,
 HOST=127.0.0.1): nine hand-typed steps that scripts/install-native replaced (spec installer-simplify, § 3). The
-test that typed them, nix-install-vm, is replaced by native-vm (native_vm.py); what stays here is text that two
-older tests still build on, nix-probe-vm (the probe of Fedora's Nix) and stack-install-vm (the Stack recipe, whose
-steps 6 to 11 are these with other paths). Nothing here runs a machine.
+test that typed them, nix-install-vm, is replaced by native-vm (native_vm.py); what stays here is text that an
+older test still builds on, nix-probe-vm (the probe of Fedora's Nix). Nothing here runs a machine.
 
 `btc` is replaced by `btcreg` everywhere: the settings and the unit are the btcreg ones.
 """
@@ -12,24 +11,6 @@ DATADIR = f"/var/lib/haskoin-store/{NET}/.bitcoin"
 BITCOIN_CLI = f"sudo -u haskoin-store /nix/var/nix/profiles/haskoin-bitcoind/bin/bitcoin-cli -datadir={DATADIR}"
 UNITS = [f"haskoin-{NET}-{part}" for part in ("store", "valkey", "node")]
 HOURS = 3600
-
-STEP1 = {
-    # --yes: the installer asks for a confirmation on the terminal, and there is none
-    "ubuntu": """sudo apt-get update
-sudo apt-get install -y curl xz-utils jq
-sh <(curl --proto '=https' --tlsv1.2 -L https://nixos.org/nix/install) --daemon --yes
-""",
-    "fedora": """sudo dnf install -y nix nix-daemon jq policycoreutils-python-utils
-sudo semanage fcontext -a -t var_run_t '/nix/var/nix/daemon-socket(/.*)?'
-sudo semanage fcontext -a -t bin_t '/nix/store/[^/]+/s?bin(/.*)?'
-sudo semanage fcontext -a -t lib_t '/nix/store/[^/]+/lib(/.*)?'
-sudo semanage fcontext -a -t etc_t '/nix/store/[^/]+/etc(/.*)?'
-sudo semanage fcontext -a -t usr_t '/nix/store/[^/]+/share(/.*)?'
-sudo restorecon -R /nix
-sudo systemctl enable --now nix-daemon.socket
-""",
-}
-STEP1["ubuntu-latest"] = STEP1["ubuntu"]
 
 STEP2 = """sudo tee -a /etc/nix/nix.conf <<'EOF'
 extra-experimental-features = nix-command flakes

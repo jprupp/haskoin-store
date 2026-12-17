@@ -3,9 +3,12 @@
 # check quadlet-generated fails when the files there differ from these.
 #
 # quadlet/NET/: the pod of the one-line installer (docs/pod.md). One set
-# serves a user (rootless Podman) and root alike: pasta gives the pod the
-# machine's IPv4 and IPv6, and every program of the image runs as its user
-# 1001, which owns the folders where the volumes are mounted.
+# is for a user (rootless Podman): pasta gives the pod the machine's IPv4
+# and IPv6, and Podman allows pasta to no pod of root's. For the machine,
+# scripts/install-pod puts the pod on Podman's bridge (systemPod below), and
+# an administrator who installs a tarball as root does the same. Every
+# program of the image runs as its user 1001, which owns the folders where
+# the volumes are mounted.
 #
 # packaging/quadlet/: the units of the distribution packages
 # (docs/packages.md). One folder for each package, holding what the package
@@ -116,7 +119,7 @@ let
     Volume=${u.sockets}.volume:/sockets
   '' + wiring + ''
     # an update that changes the database's layout builds it again from
-    # the node's files, instead of being rolled back (docs/pod.md)
+    # the node's files (docs/pod.md)
     Environment=REPLACE_OLD_DATABASE=true
     Exec=haskoin-store --net ${net}
     # ready once it has accepted its database, before any migration
@@ -211,6 +214,8 @@ let
         Volume=${u.nodeVolume}.volume:${datadir}:ro
       '' + storeBody net u ''
         Environment=REDIS_URL=unix:/sockets/valkey.sock
+        # the API on IPv6 too, as pasta publishes it: the default, *, binds IPv4 only
+        Environment=HOST=*6
       '';
 
       "${name}-node.volume" = volume header t "the node's data" u.nodeVolume;

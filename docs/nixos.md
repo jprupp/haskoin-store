@@ -16,7 +16,7 @@ few lines of the system's configuration.
    all three here, or a Redis or Valkey elsewhere (`redis`), or the store alone (`node.rpc`, `node.blocks`).
 2. `nix flake check` evaluates the module with all six networks enabled; `scripts/release-tests nixos-native` runs it
    in a NixOS 26.11 machine of NixOS's own test framework.
-3. The module is the NixOS way. On other systems, use the Podman pod or build with Stack or Cabal
+3. The module is the NixOS way. On other systems, use the Podman pod or build with Stack
    ([installing.md](installing.md)).
 
 ## Words used here

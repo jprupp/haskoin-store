@@ -1,4 +1,4 @@
-"""The bases of suite-vm (suite-bases, the table), and the check that they
+"""The bases of the VM tests (suite-bases, the table), and the check that they
 are the current releases of Fedora and Ubuntu.
 
 The table has one line a role: fedora (the newest Fedora), ubuntu-lts (the
@@ -167,12 +167,12 @@ def behind(table, ubuntu_text, fedora_text, today, exists):
         image = fedora_image(fedora_text, version) if role == "fedora" else ubuntu_image(version, codename)
         if image and all(exists(u) for u in image):
             problems.append(f"{head}. Change the line to:\n  {role} {version} {base.algo} {image[0]} {image[1]}\n"
-                            f"and run scripts/release-tests suite-vm {vm_name(role)}.")
+                            f"and run the VM tests of {vm_name(role)} (scripts/release-tests list).")
         else:
             problems.append(f"{head}, but it has no cloud image yet"
                             + (f" at {image[0]}" if image else "")
                             + f": change the line when the image is there, then run scripts/release-tests "
-                              f"suite-vm {vm_name(role)}.")
+                              f"the VM tests of {vm_name(role)}.")
     return problems
 
 

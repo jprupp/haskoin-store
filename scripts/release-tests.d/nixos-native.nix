@@ -77,7 +77,17 @@ pkgs.testers.runNixOSTest {
         enable = true;
         port = 6379;
         bind = "127.0.0.1";
+        # what the store asks of a Redis it shares: a bound, and eviction of
+        # the keys that expire only
+        settings = {
+          maxmemory = "256mb";
+          maxmemory-policy = "volatile-lru";
+        };
       };
+      # the module orders the store after its own Valkey only; one that
+      # starts before this Redis exits and is restarted, and a switch that
+      # sees it exit fails
+      systemd.services.haskoin-btcreg-store.after = [ "redis-elsewhere.service" ];
       services.haskoin-store.networks.btcreg.redis = "redis://127.0.0.1:6379";
     };
     specialisation.alone.configuration = {
@@ -86,7 +96,17 @@ pkgs.testers.runNixOSTest {
         enable = true;
         port = 6379;
         bind = "127.0.0.1";
+        # what the store asks of a Redis it shares: a bound, and eviction of
+        # the keys that expire only
+        settings = {
+          maxmemory = "256mb";
+          maxmemory-policy = "volatile-lru";
+        };
       };
+      # the module orders the store after its own Valkey only; one that
+      # starts before this Redis exits and is restarted, and a switch that
+      # sees it exit fails
+      systemd.services.haskoin-btcreg-store.after = [ "redis-elsewhere.service" ];
       # as user haskoin-store, so that the store reads its block files,
       # which the node makes readable by their owner alone
       systemd.services.external-node = {

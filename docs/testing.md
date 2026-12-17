@@ -14,8 +14,8 @@ haskell-dev test
 haskell-dev docs
 ```
 
-**At the code freeze before a release**, run the deep suite: the release build with Stack, Cabal, and
-`scripts/release-tests` (tiers 3 and 8). Nothing of it runs between releases: no Stack or Cabal tests, and no
+**At the code freeze before a release**, run the deep suite: the release build with Stack and
+`scripts/release-tests` (tiers 3 and 8). Nothing of it runs between releases: no Stack tests, and no
 `nix build` or `nix flake check` (their check phase runs the whole suite again, slowly).
 
 Every tier, with its command and when it runs, is in the table [below](#every-tier-fastest-first). GitHub's CI runs
@@ -76,8 +76,8 @@ with hspec's usual output.
 **What it proves:** the tests you named pass on the development build. Nothing about the rest of the suite, nor about
 the code with optimisation, which is what users run.
 
-**Needs:** Nix with flakes, jprupp/tools on the `PATH`, and rootless Podman for the specs that start a node or Valkey;
-without Podman, those tests fail, never skip.
+**Needs:** Nix with flakes, jprupp/tools on the `PATH`, rootless Podman for the specs that start a node or Valkey,
+and `setfacl` (the package `acl`) for a spec of the node's files; without them, those tests fail, never skip.
 
 To time the examples of one spec, run the built test program itself with `--match "/Haskoin.Store.Paging/" --times`.
 `--qc-max-success 1000` given to that program, not to `haskell-dev`, tries more random cases of each property once;
@@ -113,7 +113,8 @@ timings in tests are those of real use. This is part of the deep suite that runs
 8), not of the checks between releases.
 
 **What it proves:** the code as users run it passes the whole suite on this machine's libraries and Podman. Not
-Ubuntu's libraries (tier 5), nor a virtual machine (tier 8).
+Ubuntu's libraries (tier 5), nor a virtual machine (tier 8). The build from source with Stack is tried once, by CI on
+Ubuntu (tier 5); no virtual machine of tier 8 builds with Stack.
 
 Do not run `stack build` or `stack test` in the same checkout as `haskell-dev`: with no source changed, Stack keeps
 the objects of the other flags ([development.md](development.md)). CI does not run `stack test`: it builds with
@@ -128,7 +129,7 @@ Between releases, before each push to `master`, the maintainer runs, in this ord
 | The suite | `haskell-dev test`, once, in the Nix development shell | tier 2 |
 | The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing |
 
-No Stack or Cabal tests and no `nix build` or `nix flake check` (their check phase runs the whole suite again) are
+No Stack tests and no `nix build` or `nix flake check` (their check phase runs the whole suite again) are
 part of it. A change to the flake or to the pins may add:
 
 | Step | Command | What it proves |
@@ -269,7 +270,7 @@ of NixOS, and the Podman pod in virtual machines:
 
 - `pod-vm ubuntu`: btcreg and bchreg for one user (rootless) on Ubuntu 26.04, from the image and tarballs of the
   checkout: installed by `podman quadlet install`, healthy at 101 blocks, P2P and HTTP over IPv4 and IPv6, back
-  after a reboot with lingering, `podman auto-update` to a second image and a rollback from a broken one,
+  after a reboot with lingering, `podman auto-update` to a second image,
   `podman quadlet rm` leaving the volumes.
 - `pod-vm fedora`: the same for the machine (rootful) on Fedora, SELinux enforcing, no denial.
 - `pod-install-vm ubuntu`: `scripts/install-pod`, the one-liner, fetched with curl from GitHub (`--ref`,

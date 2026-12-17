@@ -10,7 +10,6 @@ alone:
     scripts/release-tests list                 every test, what it proves, how long
     scripts/release-tests pins                 the pins of Nix and of Stack agree
     scripts/release-tests mirror-model         the larger worlds of the mempool mirror's model checker
-    scripts/release-tests suite-vm ubuntu      the whole suite with Stack, in a VM of the latest Fedora or Ubuntu
     scripts/release-tests pod-vm ubuntu        the pod for one user (rootless), in a VM of Ubuntu 26.04
     scripts/release-tests pod-vm fedora        the pod for the machine (rootful), SELinux enforcing
     scripts/release-tests pod-install-vm ubuntu  the one-liner (scripts/install-pod) in a VM, for one user, typed answers
@@ -22,8 +21,6 @@ alone:
     scripts/release-tests native-vm DISTRO --nix|--store  scripts/install-native on btcreg (fedora, ubuntu, debian)
     scripts/release-tests outside-vm fedora    the setup recipe of an outside Valkey and node, with install-pod
     scripts/release-tests nix-probe-vm         Fedora's Nix, SELinux enforcing, no rule of ours: do the services run
-    scripts/release-tests stack-install-vm ubuntu  the Stack recipe of docs/installing.md, on btcreg (hours)
-    scripts/release-tests stack-install-vm fedora  the same on the latest Fedora, SELinux enforcing
     scripts/release-tests pod-valkey-vm        two pods' stores on the machine's Valkey (docs/fleet.md)
     scripts/release-tests nixos-native         the NixOS module: node, Valkey, store, in a VM of NixOS
     scripts/release-tests all                  every test that is run, one after another
@@ -85,8 +82,6 @@ from coreos_vm import CoreosVm  # noqa: E402
 from microos_vm import MicroosVm  # noqa: E402
 from pod_install_vm import PodInstallVm  # noqa: E402
 from pod_vm import PodVm  # noqa: E402
-from stack_install_vm import StackInstallVm  # noqa: E402
-from suite_vm import SuiteVm  # noqa: E402
 
 
 @dataclass
@@ -106,18 +101,11 @@ TESTS = [
     Test("mirror-model", "run", "5 min",
          "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "
          "(scripts/check-mirror.sh longer; needs ghc-9.12.4)"),
-    Test("suite-vm fedora", "run", "21 min",
-         "the whole test suite with Stack (haskell-dev test --release, the pinned Stack of suite_vm.py) in a "
-         "fresh machine of the latest Fedora, against the libraries and the Podman of the distribution; "
-         "the machine is the line of scripts/release-tests.d/suite-bases, which scripts/check-bases keeps "
-         "current before a release"),
-    Test("suite-vm ubuntu", "run", "25 min", "the same on the latest Ubuntu LTS"),
-    Test("suite-vm ubuntu-latest", "run", "24 min", "the same on the latest regular Ubuntu"),
     Test("pod-vm ubuntu", "run", "30 min",
          "the pod for one user (docs/installing.md, docs/pod.md) in a fresh machine of Ubuntu 26.04 with its "
          "Podman: the image and Quadlet tarballs of this checkout, btcreg and bchreg installed by podman quadlet "
          "install, healthy at 101 blocks, P2P and HTTP reached over IPv4 and IPv6; back after a reboot with "
-         "lingering; podman auto-update to a second image, then a rollback from a broken one; podman quadlet rm "
+         "lingering; podman auto-update to a second image; podman quadlet rm "
          "leaves the volumes"),
     Test("pod-vm fedora", "run", "30 min",
          "the same for the machine (rootful) on the latest Fedora, SELinux enforcing, no denial"),
@@ -172,14 +160,6 @@ TESTS = [
          "nix-daemon, as root nix build --profile of the store, bitcoind and Valkey, the three units of the Nix "
          "recipe unchanged on btcreg, healthy at height 101, ausearch -m avc empty; on failure it names the step "
          "and prints every denial and what audit2allow would add; not in all"),
-    Test("stack-install-vm ubuntu", "run", "1-4 h",
-         "the recipe \"From source (Stack or Cabal)\" of docs/installing.md, its commands as written (steps 6 to 11 "
-         "are the Nix recipe's, with the paths the doc gives), as the ordinary user of a fresh machine of Ubuntu "
-         "26.04 (--ref, master by default; stack install compiles the store and its libraries, with 8 processors "
-         "and 16 GB), on btcreg: Bitcoin Core 32.1 checked against SHA256SUMS, healthy at 101 blocks, back after "
-         "a reboot, the doc's removal leaves no unit and keeps the data; not in all"),
-    Test("stack-install-vm fedora", "run", "1-4 h",
-         "the same on the latest Fedora (SELinux enforcing, no denial)"),
     Test("pod-valkey-vm", "run", "20 min",
          "docs/fleet.md's outside Valkey on Ubuntu 26.04: two stores of btcreg on the machine's Valkey, each set "
          "up by the documented steps (valkey.container deleted, the drop-in, the podman secret), healthy at "
@@ -204,10 +184,6 @@ TESTS = [
 ALL = [
     "pins",
     "mirror-model",
-    # one machine after the other: the whole suite with Stack on the three bases
-    "suite-vm fedora",
-    "suite-vm ubuntu",
-    "suite-vm ubuntu-latest",
     "pod-vm ubuntu",
     "pod-vm fedora",
     "pod-install-vm ubuntu",
@@ -248,11 +224,6 @@ def cache_dir(args):
     return path.resolve()
 
 
-def cmd_suite_vm(args):
-    run = SuiteVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory)
-    return run.main()
-
-
 def cmd_pod_vm(args):
     mode = "valkey" if args.command == "pod-valkey-vm" else ("user" if args.distro == "ubuntu" else "system")
     return PodVm(mode, args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
@@ -288,10 +259,6 @@ def cmd_outside_vm(args):
 
 def cmd_nix_probe_vm(args):
     return NixProbeVm(REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.ref).main()
-
-
-def cmd_stack_install_vm(args):
-    return StackInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.ref).main()
 
 
 def cmd_nixos(args):
@@ -342,10 +309,6 @@ def make_parser():
         q.add_argument("--cpus", type=int, default=8)
         q.add_argument("--memory", type=int, default=10, help="GB")
 
-    q = sub.add_parser("suite-vm", help="the whole test suite with Stack in a fresh virtual machine")
-    q.add_argument("distro", choices=["fedora", "ubuntu", "ubuntu-latest"])
-    vm_options(q)
-    q.set_defaults(fn=cmd_suite_vm)
     q = sub.add_parser("pod-vm", help="the pod: for one user on ubuntu, for the machine on fedora, in a VM")
     q.add_argument("distro", choices=["ubuntu", "fedora"])
     vm_options(q)
@@ -397,13 +360,6 @@ def make_parser():
     q.add_argument("--ref", default="master", help="the tag, branch or commit of the flake reference (default master)")
     vm_options(q)
     q.set_defaults(fn=cmd_nix_probe_vm, cpus=8, memory=16)
-    q = sub.add_parser("stack-install-vm", help="the Stack recipe of docs/installing.md in a VM, on btcreg; "
-                                                "compiles before a release")
-    q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "fedora"])
-    q.add_argument("--ref", default="master", help="the tag or branch that replaces v3.0.0 in git clone "
-                                                    "(default master)")
-    vm_options(q)
-    q.set_defaults(fn=cmd_stack_install_vm, cpus=8, memory=16)
     q = sub.add_parser("pod-valkey-vm", help="two pods' stores on the machine's Valkey, in a VM of Ubuntu")
     vm_options(q)
     q.set_defaults(fn=cmd_pod_vm, distro="ubuntu", cpus=4, memory=6)

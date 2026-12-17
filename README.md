@@ -132,9 +132,9 @@ the [tutorial](#tutorial-following-a-wallet) follows a wallet.
 
 ### Beside a node of yours
 
-Build the program with Stack or Cabal, or take `haskoin-store` from the Nix
+Build the program with Stack, or take `haskoin-store` from the Nix
 flake (`nix build github:jprupp/haskoin-store`). The node is yours to
-procure ([docs/installing.md](docs/installing.md), "From source (Stack or Cabal)"). Then:
+procure ([docs/installing.md](docs/installing.md), "From source"). Then:
 
 ```sh
 haskoin-store

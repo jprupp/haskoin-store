@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- What the containers of the integration tests run, when the tests run in
--- Podman (Stack or Cabal without Nix): programs of this package's own
+-- Podman (Stack without Nix): programs of this package's own
 -- flake, its packages @bitcoind@, @bitcoin-cash-node@, @valkey@ and the tools. Nix, in a
 -- container of testbed ("Testbed.Container.Flake"), fetches each once into a
 -- volume of Podman from the binary caches that the flake names, and every
