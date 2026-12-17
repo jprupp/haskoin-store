@@ -192,10 +192,15 @@ executables:
     # and answers more requests (docs/monitoring.md, Memory). The price is 60 MiB more
     # memory for each core. The collector itself is GHC's default, which is
     # not chosen here.
+    # -I0: no collection when the store is idle. GHC's default runs a full
+    # collection each time the store has been idle for 0.3 s, which copies the
+    # whole live heap; the store wakes many times a second (timers, the
+    # fleet's turn, calls), so that would run about once a second all day.
+    # With -I0 a collection runs only when new objects fill the -A area.
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -A64m --disable-delayed-os-memory-return"'
+      - '"-with-rtsopts=-N -T -A64m -I0 --disable-delayed-os-memory-return"'
     dependencies:
       - haskoin-store
       - optparse-applicative ^>= 0.19.0.0
