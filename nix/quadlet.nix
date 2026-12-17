@@ -3,9 +3,12 @@
 # check quadlet-generated fails when the files there differ from these.
 #
 # quadlet/NET/: the pod of the one-line installer (docs/pod.md). One set
-# serves a user (rootless Podman) and root alike: pasta gives the pod the
-# machine's IPv4 and IPv6, and every program of the image runs as its user
-# 1001, which owns the folders where the volumes are mounted.
+# is for a user (rootless Podman): pasta gives the pod the machine's IPv4
+# and IPv6, and Podman allows pasta to no pod of root's. For the machine,
+# scripts/install-pod puts the pod on Podman's bridge (systemPod below), and
+# an administrator who installs a tarball as root does the same. Every
+# program of the image runs as its user 1001, which owns the folders where
+# the volumes are mounted.
 #
 # packaging/quadlet/: the units of the distribution packages
 # (docs/packages.md). One folder for each package, holding what the package

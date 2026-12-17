@@ -12,7 +12,10 @@ the machine (rootful) on the latest Fedora, SELinux enforcing. Each, in order:
      started; 101 blocks mined on each; both stores healthy at height 101;
      each node's P2P port and each store's HTTP port reached over IPv4 and
      IPv6. Regtest publishes on 127.0.0.1 only (spec 4.4), so the test adds
-     a drop-in per pod that publishes both ports on [::1] too.
+     a drop-in per pod that publishes both ports on [::1] too. For the
+     machine (rootful), the tarball's pod is first put on Podman's bridge,
+     as scripts/install-pod does (pasta is for a user only), and only IPv4
+     is tried: the bridge has no IPv6.
   3. A reboot with nobody logged in (lingering for one user): both pods back
      by themselves, healthy at 101.
   4. podman auto-update to a second image (the same one with a label), then
@@ -137,12 +140,23 @@ class PodVm:
     def install(self):
         for net in NETS:
             self.sh(f"tar -xzf in/haskoin-store-quadlet-{net}.tar.gz")
+            if self.root:
+                # the tarball's pod is for a user (pasta, which Podman allows
+                # only rootless): for the machine, the edit that scripts/install-pod
+                # makes, onto Podman's bridge
+                pod = f"haskoin-store-quadlet-{net}/haskoin-{net}.pod"
+                self.sh("sed -i -e '/^# The machine.s IPv4 and IPv6/,/^Network=pasta/d' "
+                        "-e 's/^\\[Pod\\]$/&\\n# On Podman'\"'\"'s bridge network: written by install-pod for the whole machine./' "
+                        + pod)
+                self.sh(f"! grep -q pasta {pod}")
             self.install_app(f"haskoin-store-quadlet-{net}", f"haskoin-{net}")
-        # the drop-ins of the test: IPv6 on [::1], and no registry asked
+        # the drop-ins of the test: IPv6 on [::1] (not on the bridge of a pod
+        # of the machine, which has no IPv6), and no registry asked
         for net in NETS:
             p2p, api, _ = PORTS[net]
-            self.drop_in(f"haskoin-{net}.pod.d/ipv6.conf",
-                         f"[Pod]\nPublishPort=[::1]:{p2p}:{p2p}\nPublishPort=[::1]:{api}:3000\n")
+            if not self.root:
+                self.drop_in(f"haskoin-{net}.pod.d/ipv6.conf",
+                             f"[Pod]\nPublishPort=[::1]:{p2p}:{p2p}\nPublishPort=[::1]:{api}:3000\n")
             for part in ("node", "valkey", "store"):
                 self.drop_in(f"haskoin-{net}-{part}.container.d/local.conf", "[Container]\nAutoUpdate=local\n")
         self.sh(self.systemctl("daemon-reload"))
@@ -191,8 +205,10 @@ class PodVm:
             self.mine(net, 101)
             self.at(net, 101)
             p2p, _, _ = PORTS[net]
-            self.at(net, 101, 60, "[::1]")
-            for host in ("127.0.0.1", "[::1]"):
+            hosts = ("127.0.0.1",) if self.root else ("127.0.0.1", "[::1]")
+            if not self.root:
+                self.at(net, 101, 60, "[::1]")
+            for host in hosts:
                 self.sh(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{host.strip('[]')}/{p2p}'")
 
     def after_reboot(self):
