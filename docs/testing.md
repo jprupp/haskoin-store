@@ -285,6 +285,10 @@ of NixOS, and the Podman pod in virtual machines:
   no command typed, the script takes over (system mode, no package manager, no layered package), a reboot, and
   `--remove` keeping the volumes. SELinux enforcing, no denial.
 - `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, set up as [fleet.md](fleet.md#the-stores) says.
+- `nix-probe-vm`: a probe, not in `all`: the latest Fedora with SELinux enforcing and no `semanage` rule, its
+  packages of Nix, the store, bitcoind and Valkey built as root with `nix build --profile`, the three units of the Nix
+  recipe unchanged on btcreg, healthy at height 101, `ausearch -m avc` empty. On failure it names the step and
+  prints every denial with what `audit2allow` would add; the answer decides whether `install-native` adds rules.
 - `nix-install-vm ubuntu|fedora`: the Nix recipe of [installing.md](installing.md) typed as written, with `--ref`
   in place of the version. It fails if Nix compiled the store or the node instead of downloading them signed from
   the binary cache (`--allow-compile` makes that a note). At the code freeze, give `--ref` the freeze commit,

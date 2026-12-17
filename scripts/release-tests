@@ -19,6 +19,7 @@ alone:
     scripts/release-tests coreos-vm            Fedora CoreOS booted by Ignition: the Butane example and the script
     scripts/release-tests nix-install-vm ubuntu  the Nix recipe of docs/installing.md, on btcreg, from the cache
     scripts/release-tests nix-install-vm fedora  the same on the latest Fedora, SELinux enforcing
+    scripts/release-tests nix-probe-vm         Fedora's Nix, SELinux enforcing, no rule of ours: do the services run
     scripts/release-tests stack-install-vm ubuntu  the Stack recipe of docs/installing.md, on btcreg (hours)
     scripts/release-tests stack-install-vm fedora  the same on the latest Fedora, SELinux enforcing
     scripts/release-tests pod-valkey-vm        two pods' stores on the machine's Valkey (docs/fleet.md)
@@ -74,6 +75,7 @@ sys.path.insert(0, str(HERE / "release-tests.d"))
 
 from checks import Checks, log  # noqa: E402
 from nix_install_vm import NixInstallVm  # noqa: E402
+from nix_probe_vm import NixProbeVm  # noqa: E402
 from nixos_vm import NixosVm  # noqa: E402
 from package_vm import PackageVm  # noqa: E402
 from coreos_vm import CoreosVm  # noqa: E402
@@ -144,6 +146,11 @@ TESTS = [
     Test("nix-install-vm fedora", "run", "1-4 h",
          "the same on the latest Fedora (its packages of Nix, SELinux enforcing, no denial; the doc's "
          "Troubleshooting lines are applied if a unit fails with 203/EXEC, and said in the notes)"),
+    Test("nix-probe-vm", "run", "30 min to 4 h",
+         "a probe of the Nix on Fedora: the latest Fedora (SELinux enforcing, no semanage rule), dnf install nix "
+         "nix-daemon, as root nix build --profile of the store, bitcoind and Valkey, the three units of the Nix "
+         "recipe unchanged on btcreg, healthy at height 101, ausearch -m avc empty; on failure it names the step "
+         "and prints every denial and what audit2allow would add; not in all"),
     Test("stack-install-vm ubuntu", "run", "1-4 h",
          "the recipe \"From source (Stack or Cabal)\" of docs/installing.md, its commands as written (steps 6 to 11 "
          "are the Nix recipe's, with the paths the doc gives), as the ordinary user of a fresh machine of Ubuntu "
@@ -246,6 +253,10 @@ def cmd_nix_install_vm(args):
                         args.allow_compile).main()
 
 
+def cmd_nix_probe_vm(args):
+    return NixProbeVm(REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.ref).main()
+
+
 def cmd_stack_install_vm(args):
     return StackInstallVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.ref).main()
 
@@ -335,6 +346,11 @@ def make_parser():
                    help="a note, not a failure, when Nix compiled the store or the node (a ref not published)")
     vm_options(q)
     q.set_defaults(fn=cmd_nix_install_vm, cpus=8, memory=16)
+    q = sub.add_parser("nix-probe-vm", help="Fedora's Nix with SELinux enforcing and no rule of ours: do the three "
+                                            "services run, with which denials")
+    q.add_argument("--ref", default="master", help="the tag, branch or commit of the flake reference (default master)")
+    vm_options(q)
+    q.set_defaults(fn=cmd_nix_probe_vm, cpus=8, memory=16)
     q = sub.add_parser("stack-install-vm", help="the Stack recipe of docs/installing.md in a VM, on btcreg; "
                                                 "compiles before a release")
     q.add_argument("distro", choices=["ubuntu", "ubuntu-latest", "fedora"])
