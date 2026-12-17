@@ -8,7 +8,8 @@ of Ubuntu 26.04. Two ways:
 2. **[Several stores sharing one node](#2-several-stores-sharing-one-node)** and its block files, over NFS: the
    chain is downloaded, checked and kept once.
 
-The design of a fleet is in [one-fleet.md](one-fleet.md).
+The design of a fleet is in [one-fleet.md](one-fleet.md). A machine that installed the [packages](packages.md) uses
+their names, and writes its drop-ins as [packages.md](packages.md#another-valkey-another-node) says.
 
 ## In short
 

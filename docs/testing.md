@@ -270,11 +270,20 @@ of NixOS, and the Podman pod in virtual machines:
   after a reboot with lingering, `podman auto-update` to a second image and a rollback from a broken one,
   `podman quadlet rm` leaving the volumes.
 - `pod-vm fedora`: the same for the machine (rootful) on Fedora, SELinux enforcing, no denial.
-- `pod-install-vm ubuntu|fedora`: `scripts/install-pod`, the one-liner, fetched with curl from GitHub (`--ref`,
+- `pod-install-vm ubuntu`: `scripts/install-pod`, the one-liner, fetched with curl from GitHub (`--ref`,
   default master, or `--url`) and the image pulled from ghcr.io with no login, so both must be pushed and the
-  package public. btcreg for one user on Ubuntu (answers typed on a terminal) and for the machine on Fedora
-  (flags, SELinux enforcing, no denial): healthy at 101, the node's RPC answers, the passwords in no output, a run
-  again restarts nothing, `--remove` keeps the volumes; on Ubuntu also the move to the machine's Valkey and back.
+  package public. btcreg for one user on Ubuntu (answers typed on a terminal): healthy at 101, the node's RPC
+  answers, the passwords in no output, a run again restarts nothing, `--remove` keeps the volumes, and the move to
+  the machine's Valkey and back. The system mode on Fedora is the package path now, tried by `package-vm`; the
+  Quadlet path in system mode, under SELinux, is tried by `coreos-vm`.
+- `package-vm TARGET`: the packages of [packages.md](packages.md) from a repository served by the host and signed
+  with a throwaway key. `btcreg` by the recipe of the documents and `bchreg` by the script's system mode: healthy
+  at 101 blocks, back after a reboot, an upgrade to a second version, an outside Valkey and node with the drop-ins
+  of packages.md, `--remove` keeping the volumes, and on Debian and Ubuntu a purge that deletes exactly the volumes
+  of the package. SELinux enforcing on Fedora, no denial. The freeze runs every target.
+- `coreos-vm`: Fedora CoreOS (stable stream) booted by Ignition from `coreos/haskoin-btcreg.bu`: the pod runs with
+  no command typed, the script takes over (system mode, no package manager, no layered package), a reboot, and
+  `--remove` keeping the volumes. SELinux enforcing, no denial.
 - `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, set up as [fleet.md](fleet.md#the-stores) says.
 - `nix-install-vm ubuntu|fedora`: the Nix recipe of [installing.md](installing.md) typed as written, with `--ref`
   in place of the version. It fails if Nix compiled the store or the node instead of downloading them signed from
@@ -293,6 +302,21 @@ of NixOS, and the Podman pod in virtual machines:
 on the host, and nothing runs there as root. The cloud images are kept between runs in
 `~/.cache/haskoin-release-tests/images` (or the folder of `--cache`). A run's folder is deleted at its end, unless
 `--keep`. The virtual machines run one at a time.
+
+### The fast checks of the packages
+
+A change to the packages ([packages.md](packages.md)), the install script or the Butane examples has fast checks of
+its own. None builds the store, and none belongs to the deep suite:
+
+- Flake checks, each `nix build .#checks.x86_64-linux.NAME`: `quadlet-generated` (the generated files are what
+  `nix/quadlet.nix` writes), `packages-quadlet-dryrun` (Quadlet reads the packaged units), `packaging-refresh` and
+  `packaging-shellcheck` (the package scripts, against stubs), `install-pod-stubs`, `install-pod-targets` and
+  `install-pod-shellcheck` (the install script), and `coreos-butane` (the Butane examples).
+- `packaging/check`, long, so run it as a job (`scripts/job run packaging-check -- packaging/check`): it builds the
+  packages in containers with a stand-in image and tests `packages-build`, `packages-repo`, `packages-publish`,
+  `packages-hooks` and, for each of the seven targets, `packages-install` (the repository added as the recipe says,
+  install, upgrade, removal, purge). Throwaway keys only. At a release, the hook before the tag runs all of these
+  but `packages-install`, which is for the freeze.
 
 ### What is not covered
 

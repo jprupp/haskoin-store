@@ -12,6 +12,9 @@ network has its own volumes and ports, so all six can run at once, for yourself 
 installs them ([installing.md](installing.md#podman)). They need Podman 5.6 or newer, and pasta (`passt`) for
 a pod of a user.
 
+A pod installed from the [packages](packages.md) has other names (`haskoin-store-btc-pod`, `haskoin-store-btc`, ...):
+read [packages.md](packages.md#the-packages) for them, and the rest of this page with them.
+
 ## Words used here
 
 | Word | What it means here |

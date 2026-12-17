@@ -17,12 +17,14 @@ Every way below installs and starts all three for you; the last builds the store
 
 | Way | Suits |
 | --- | --- |
-| [Podman](#podman) | Most people: Ubuntu or Fedora on x86-64. One command; updates itself. |
+| [Packages](#packages) | Debian, Ubuntu and Fedora on x86-64: `apt install` or `dnf install`; updates with the system. |
+| [Podman](#podman) | Other distributions on x86-64, or one user alone. One command; updates itself. |
+| [Fedora CoreOS](#fedora-coreos) | Machines of Fedora CoreOS: a Butane file, or the same script. |
 | [Nix, on any Linux](#nix-on-any-linux) | Nix users on a distribution other than NixOS; no containers. |
 | [NixOS](#nixos) | Machines that run NixOS. A few lines of the system's configuration. |
 | [From source](#from-source-stack-or-cabal) | Ubuntu or Fedora, with Stack: you build the store. Developers. |
 
-Each recipe ends with the store running. [Updating](#updating) and [Removing](#removing) cover all four ways.
+Each recipe ends with the store running. [Updating](#updating) and [Removing](#removing) cover every way.
 
 ## What the machine needs
 
@@ -53,11 +55,49 @@ a third added for growth. During its first build the store needs more room for a
 **For a first try**, take `btcreg`: it needs 2 GB and no download, and is ready in minutes. `bchtest4` is the
 smallest public network.
 
+## Packages
+
+On Debian 13, Debian testing and unstable, Ubuntu 26.04 and 26.10, and Fedora 45 and Rawhide, `.deb` and `.rpm`
+packages from `packages.haskoin.com` give the same pod as the script below: a package for the store of each
+network, one for its Valkey, one for its node, and one for the image that holds them. Two commands add the
+repository, one installs the pod:
+
+```sh
+# Debian (on Ubuntu: ubuntu.sources)
+sudo install -d -m 755 /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/haskoin-store.asc https://packages.haskoin.com/keys/haskoin-store.asc
+sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store.sources https://packages.haskoin.com/keys/debian.sources
+. /etc/os-release && sudo sed -i "s/^Suites: .*/Suites: $VERSION_CODENAME/" /etc/apt/sources.list.d/haskoin-store.sources
+sudo apt update && sudo apt install haskoin-store-btc
+```
+
+```sh
+# Fedora
+sudo curl -fsSLo /etc/yum.repos.d/haskoin-store.repo https://packages.haskoin.com/keys/haskoin-store.repo
+sudo dnf install haskoin-store-btc
+```
+
+Debian and Ubuntu start the pod and start it at every boot. Fedora starts nothing: [packages.md](packages.md#fedora-the-pod-does-not-start-by-itself)
+has the three lines that do. Check it as in [the Podman recipe](#recipe), with the new names:
+`sudo journalctl -f -u haskoin-store-btc`. Another network is another package name (`haskoin-store-bch`, ...).
+[packages.md](packages.md) has the rest: pre-releases, another Valkey or node, upgrading, removing, and the
+warning about `apt purge`, which deletes the data.
+
 ## Podman
 
 The node, Valkey and the store run as three containers of one **pod** (a group of containers that Podman runs
 together), one pod for each network. systemd starts the pod at boot. A script installs it: it asks four
 questions, writes the files and starts the pod. [pod.md](pod.md) has the details.
+
+On Debian, Ubuntu and Fedora (the targets above), in system mode and on x86-64, the script installs the
+[packages](#packages) in place of Quadlet files: it adds the key and the repository, installs `haskoin-store-NET`
+for each network, and on Fedora starts the pod. A **target** is a release it knows exactly, by `ID` and
+`VERSION_CODENAME` or `VERSION_ID` of `/etc/os-release`: Debian `trixie` and `forky`, Ubuntu `resolute` and
+`stonking`, Fedora `45` and `46`. Mint, Rocky and the like are not targets, and nor is Fedora CoreOS: they get the
+Quadlet files. User mode always gets them. A network that the script's own pod already runs stays on the Quadlet
+path. The script stops and says so if the repository does not answer; it does not fall back to the other path.
+Packaged pods update with `apt upgrade` or `dnf upgrade`, not by themselves, and are named as in
+[packages.md](packages.md#the-packages).
 
 ### Recipe
 
@@ -76,7 +116,8 @@ questions, writes the files and starts the pod. [pod.md](pod.md) has the details
    sudo dnf install -y podman passt curl jq
    ```
 
-   The script needs Podman 5.6 or newer; `podman --version` shows yours. `jq` is only to read the answers below.
+   The Quadlet path needs Podman 5.6 or newer; `podman --version` shows yours. On a target in system mode the
+   packages need 5.4 and install Podman if it is missing. `jq` is only to read the answers below.
 
 2. **Log in as the user who will run the store**, directly or over SSH. Do not use `su` or `sudo -u` to become
    that user: the pod runs under that user's own systemd, which a `su` session lacks.
@@ -146,6 +187,9 @@ It stops the pod and removes its files. The data stays, in Podman volumes. To de
 podman volume rm haskoin-btc-node haskoin-btc-store haskoin-btc-sockets
 ```
 
+On a target in system mode, `--remove` removes the network's packages, never purges them, and prints the purge
+command with its warning: `apt purge` deletes the data ([packages.md](packages.md#removing-and-purging)).
+
 ### The script's flags
 
 Each flag answers a question, which is then not asked. With all the answers given, the script runs with no
@@ -158,6 +202,7 @@ terminal: `... | bash -s -- --mode user --networks btcreg`.
 | `--rpc-user NAME`, `--no-rpc-user` | An RPC user, or none ([pod.md](pod.md#the-nodes-rpc-from-this-machine)) |
 | `--redis-host HOST`, `--redis-port PORT`, `--redis-password-file FILE` | An outside Valkey ([fleet.md](fleet.md)) |
 | `--pod-valkey` | Back to the pod's own Valkey |
+| `--pre-release` | On a target in system mode, also the repository of pre-releases ([packages.md](packages.md#pre-releases-opt-in)); never by itself |
 | `--remove` | Remove the pods; the volumes, and the data, stay |
 | `--dry-run` | Print what it would write and run; change nothing |
 | `--no-prompt` | Ask nothing: a missing answer is an error |
@@ -168,6 +213,55 @@ Run again, the script updates the files, and Enter keeps what each network has. 
 (Podman's unit files, from `quadlet/NET/` of this repository) to `~/.config/containers/systemd/`, or to
 `/etc/containers/systemd/` for the whole machine, and the RPC password, when you ask for one, to
 `~/.config/haskoin-store/NET-node-rpc.secret` (or `/etc/haskoin-store/`), readable by its owner only.
+
+## Fedora CoreOS
+
+Fedora CoreOS is a Fedora made to run containers. Its operating system is one image that updates itself as a
+whole and reboots into the update (**Zincati** is the service that does it, by default as soon as an update is
+ready). `/usr` cannot be written; `/etc` and `/var` can. A machine is set up once, at its first boot, by
+**Ignition**, from a file that you write in **Butane**, a readable form of it. Software runs in containers, and
+CoreOS's own documents show a service as a Quadlet file that Butane writes to `/etc/containers/systemd/`.
+
+**Our packages are not for CoreOS.** Adding a package to the operating system (`rpm-ostree install`) is "strongly
+discouraged" there, takes effect only after a reboot, would tie each update of the system to our repository
+answering, and gives nothing that the Quadlet files do not. The script knows CoreOS (`VARIANT_ID=coreos` in
+`/etc/os-release`, or any system with `/run/ostree-booted`): it never calls `dnf` or `rpm-ostree` there, and
+writes the Quadlet files of the pod to `/etc/containers/systemd/`, with the image from the registry.
+
+**At first boot, with a Butane file.** `coreos/haskoin-NET.bu`, one for each network, holds those Quadlet files
+and turns on `podman-auto-update.timer`. It sets no user, no SSH key, no disk and no update hours: those are
+yours. Make the Ignition file, or merge it into a configuration of your own:
+
+```sh
+butane --pretty --strict coreos/haskoin-btc.bu > haskoin-btc.ign
+```
+
+```yaml
+# your own configuration: variant: fcos, version: 1.6.0
+ignition:
+  config:
+    merge:
+      - local: haskoin-btc.ign        # butane --files-dir DIR finds it
+```
+
+The machine comes up with the pod running, and nobody types a command. The example is written for the Podman of
+CoreOS's stable stream (Podman 6, where a network's files are in a folder `haskoin-NET/`).
+
+**On a machine that runs, with the script:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
+```
+
+On CoreOS the mode question's answer in brackets is `system`. User mode works too, as user `core`. The script
+takes over a pod that the Butane file made: it stops it, removes its files with `podman quadlet rm` and installs
+them again, once, and says so. From then on `--rpc-user`, `--redis-host` and `--remove` work as everywhere.
+
+- The image updates itself from the registry, daily, by `podman-auto-update.timer`. The system updates by Zincati,
+  and **reboots**: the pod starts again with the machine. To choose the hours of the reboots, write a file in
+  `/etc/zincati/config.d/` ([the CoreOS document](https://docs.fedoraproject.org/en-US/fedora-coreos/auto-updates/)).
+- A network's data lives in `/var`: give the machine a large disk for it ([the table above](#what-the-machine-needs)).
+- Do not run Docker beside Podman on CoreOS, as the CoreOS documents say.
 
 ## Nix, on any Linux
 
@@ -777,7 +871,9 @@ podman auto-update
 curl -s localhost:3000/health | jq .service.version
 ```
 
-For a pod of the machine, run them with `sudo`. When the release notes say that a release changes the pod's
+For a pod of the machine, run them with `sudo`. A pod of the [packages](#packages) does not update itself:
+`sudo apt update && sudo apt upgrade` (Fedora: `sudo dnf upgrade`) updates the packages and the image together, and
+restarts the pods that run, once. Pre-releases are in [packages.md](packages.md#pre-releases-opt-in). When the release notes say that a release changes the pod's
 files, run the install script again with the same answers. It keeps your data and your drop-ins, and restarts
 only what changed.
 
@@ -895,7 +991,8 @@ database without asking.
 
 Removing never deletes the data: it stays in the network's folder until you delete it. See
 [Removing the pod](#removing-the-pod), [Removing, with Nix](#removing-with-nix),
-[Removing, on NixOS](#removing-on-nixos) and [Removing, from source](#removing-from-source).
+[Removing, on NixOS](#removing-on-nixos) and [Removing, from source](#removing-from-source). Packages: `apt remove`
+or `dnf remove` keeps the data too; `apt purge` deletes it ([packages.md](packages.md#removing-and-purging)).
 
 ## Troubleshooting
 
@@ -903,8 +1000,10 @@ Removing never deletes the data: it stays in the network's folder until you dele
   database. The answer's `text` says which.
 - **The install script says "your user's systemd does not answer".** Log in as that user directly or over SSH,
   not with `su` or `sudo -u`.
-- **The script says Podman is too old.** It needs 5.6 or newer: update the distribution, or use
+- **The script says Podman is too old.** The Quadlet path needs 5.6 or newer: update the distribution, or use
   [Nix](#nix-on-any-linux).
+- **The script says "no release is published yet".** The repository of the packages has no release. Run it with
+  `--pre-release`, or wait.
 - **A pod of your own does not start at boot.** Run `sudo loginctl enable-linger "$USER"`.
 - **The store's log says Redis has no `maxmemory`, or the wrong policy.** Add the two lines of
   [configuration.md](configuration.md#redis-the-fleet) to Valkey's settings.
