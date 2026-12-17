@@ -109,14 +109,12 @@ dropin() {
 atleast() {
   [[ ${1#*:} =~ ^([0-9]+)\.([0-9]+) ]] || return 1
   [ "${BASH_REMATCH[1]}" -gt "${2%.*}" ] || { [ "${BASH_REMATCH[1]}" -eq "${2%.*}" ] \
-    && [ "${BASH_REMATCH[2]}" -ge "${2#*.}" ]; }
-}
+    && [ "${BASH_REMATCH[2]}" -ge "${2#*.}" ]; }; }
 # getpodman MIN: installs Podman and pasta with the machine's package manager, if it offers Podman MIN or newer
 getpodman() {
   local pm v p=(podman passt) sudo=("${sudo[@]}")
-  case $imaged in
+  case $imaged in no) ;;
     microos) die "Podman is missing or too old: sudo transactional-update pkg install podman passt, then a reboot" ;;
-    no) ;;
     *) die "Podman is missing or too old: it comes with the system, which updates it" ;;
   esac
   [ "$(id -u)" = 0 ] || { command -v sudo > /dev/null || die "sudo is needed to install Podman"; sudo=(sudo); }
@@ -133,6 +131,8 @@ getpodman() {
   case $pm in pacman) p=(-S --noconfirm --needed "${p[@]}") ;; zypper) p=(-n install "${p[@]}") ;;
     *) p=(install -y "${p[@]}") ;; esac
   act "$pm" "${p[@]}"
+  # SELinux: Podman's programs stay bin_t if its policy loads after them (zypper), and its containers cannot notify
+  ! selinuxenabled 2> /dev/null || act restorecon -R /usr/bin /usr/libexec/podman
   [ "$dry" = no ] || die "the rest of the dry run needs Podman"
 }
 checks() {

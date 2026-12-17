@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# A stand-in for restorecon: records its call.
+printf '%s\n' "${STUB_ROOTFUL:+root }restorecon $*" >> "$STUB_LOG"

@@ -325,7 +325,14 @@ for pm in apt-get dnf zypper pacman; do
   esac
   check "$pm: Podman installed" grep -qx "$want" "$STUB_LOG"
   check "$pm: the pod started" grep -qx 'systemctl --user start haskoin-btcreg-pod' <(changes)
+  check "$pm: no SELinux, no relabelling" eval '! grep -q restorecon "$STUB_LOG"'
 done
+# SELinux on: Podman's programs relabelled after the install (zypper loads the policy after them)
+fresh 8-podman-selinux
+bare zypper
+STUB_SELINUX=container_ro_file_t run --mode user --networks btcreg
+check "SELinux: status" ok
+check "SELinux: Podman's programs relabelled" grep -qx "root restorecon -R /usr/bin /usr/libexec/podman" "$STUB_LOG"
 fresh 8-podman-none
 bare
 run --mode user --networks btcreg
