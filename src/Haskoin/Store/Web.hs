@@ -308,7 +308,6 @@ import Network.WebSockets.Connection.PingPong
     defaultPingPongOptions,
     withPingPong,
   )
-import Network.Wreq.Session qualified as Wreq.Session
 import Numeric (showFFloat)
 import System.Metrics.StatsD
 import System.Timeout (timeout)
@@ -425,21 +424,21 @@ withWebApplication config serve = do
   metrics <- mapM createMetrics config.stats
   -- the HTTP client of the prices of Blockchain.info, the only requests
   -- of the store to the outside, and the authorities it trusts
-  -- ("Haskoin.Store.Web.Certificates"); a store without the prices asks
-  -- for none, and logs nothing of them
-  session <-
+  -- ("Haskoin.Store.Web.Certificates"); a store without the prices has no
+  -- client, loads no certificates, asks for nothing and logs nothing of it
+  pricing <-
     if config.noBlockchainInfo
-      then Wreq.Session.newAPISession
-      else newPriceSession config.logger
+      then return Nothing
+      else do
+        session <- newPriceSession config.logger
+        health <- newTVarIO PriceHealth {ticker = PriceNotAsked, history = PriceNotAsked}
+        return (Just Pricing {session, health})
   -- the one thing a handler may do with the node: give it a transaction
   let toNode tx = maybe (return Publish.Unavailable) (\rpc -> sendNode config.logger rpc tx) config.nodeRpc
   -- when the newest transaction entered the pool, in seconds, as the
   -- events of the fleet tell it ('feedEvents'), for the check @mempool@
   newestTx <- newTVarIO Nothing
-  prices <-
-    if config.noBlockchainInfo
-      then return Nothing
-      else Just <$> newTVarIO PriceHealth {ticker = PriceNotAsked, history = PriceNotAsked}
+  let prices = (.health) <$> pricing
   switched <- newIORef Nothing
   eventLog <- newEventLog
   let feeds = Feeds {newestTx, switched, eventLog}
@@ -611,7 +610,7 @@ withWebApplication config serve = do
   -- every loop runs under 'supervised', which logs a failure and starts the
   -- loop again
   let supervise = supervised config.logger
-  withAsync (supervise "Prices" (priceUpdater session prices ticker)) $ \_a1 ->
+  withAsync (supervise "Prices" (priceUpdater pricing ticker)) $ \_a1 ->
     withAsync (supervise "Health" (healthCheckLoop feeds prices saidWell newBlock)) $ \_a2 ->
       withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
         withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
@@ -634,14 +633,14 @@ withWebApplication config serve = do
                           req
               ownedConnections (\settings -> serve (setTimeout config.idleTimeout settings) app)
   where
-    priceUpdater session prices =
-      unless config.noBlockchainInfo
-        . price
+    priceUpdater pricing ticker' =
+      forM_ pricing $ \p ->
+        price
           (withSource "Price" config.logger)
           config.store.net
-          session
-          prices
+          p
           config.tickerURL
+          ticker'
     -- The check that the web server runs by itself, for what it says
     -- without a request: the log of its changes of health ('tellHealth'),
     -- and whether the member of the fleet may take its turns
@@ -1490,11 +1489,12 @@ webRoutes config feeds st n =
     longList (Api.getXPubBalances net) handleXPubBalances,
     longList (Api.getXPubUnspent net lims) handleXPubUnspent
   ]
-    <> (if config.noBlockchainInfo then [] else binfoRoutes)
+    <> maybe [] binfoRoutes st.pricing
   where
     net = st.net
     lims = apiLimits st.limits
-    binfoRoutes =
+    -- the endpoints of Blockchain.info exist only on a store with prices
+    binfoRoutes pricing =
       [ long (Api.getBinfoMultiAddr net) binfoMultiAddr,
         long (Api.getBinfoBalance net) binfoBalances,
         long (Api.getBinfoRawAddr net) binfoRawAddr,
@@ -1507,7 +1507,7 @@ webRoutes config feeds st n =
         long (Api.getBinfoMempool net) binfoMempoolTxs,
         binfoBlocksRoute,
         longList (Api.getBinfoBlocksDay net) binfoBlocksDay,
-        longList (Api.getBinfoHistory net) binfoHistory,
+        longList (Api.getBinfoHistory net) (binfoHistory pricing),
         computed (Api.getAddressHash net) binfoAddressHash,
         computed (Api.getHashAddress net) binfoHashAddress,
         computed (Api.getPubKeyAddress net) binfoPubKeyAddress,
