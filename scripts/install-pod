@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Installs haskoin-store's Podman pods (docs/installing.md, "Podman"); --help lists its flags:
+# Installs haskoin-store's Podman pods (docs/installing.md); --help lists its flags:
 #   curl -fsSL https://raw.githubusercontent.com/jprupp/haskoin-store/master/scripts/install-pod | bash
-# It runs the commands of docs/installing.md and writes the drop-ins of docs/pod.md and docs/fleet.md, with the
-# Quadlet files of the commit that the image was built from. It is one block, closed on its last line: a
-# download cut short is a syntax error, and runs nothing. Secrets are never printed, logged or put on a command
-# line: the node's RPC password lives in a file that only its owner reads, the Redis URL in a Podman secret.
+# In system mode on Debian, Ubuntu and Fedora ("targets" below) it installs the packages of docs/packages.md.
+# Elsewhere, CoreOS too, it installs the Quadlet files of the image's commit and the drop-ins of docs/pod.md and
+# docs/fleet.md. One block, closed on its last line: a download cut short runs nothing. Secrets are never printed,
+# logged or put on a command line: the node's RPC password is in a file that only its owner reads, Redis's in a secret.
 {
 usage() {
   cat >&2 << 'EOF'
@@ -12,7 +12,8 @@ Usage: install-pod [FLAGS]        or: curl -fsSL URL | bash -s -- [FLAGS]
 Installs haskoin-store's Podman pods, one for each network (docs/installing.md).
 Each flag answers a question, which is then not asked. Enter gives the
 answer in brackets on a first install; on a run again it keeps what is there.
-  --mode system|user           for the whole machine, or for you alone [user]
+  --mode system|user           for the whole machine, or for you alone [user; system on CoreOS]
+                               (system on Debian, Ubuntu and Fedora: the packages)
   --networks "btc bch"         btc bch btctest4 bchtest4 btcreg bchreg [btc]
   --rpc-user NAME              a user and password for the node's RPC [none]
   --no-rpc-user                no such user; removes one made before
@@ -20,6 +21,7 @@ answer in brackets on a first install; on a run again it keeps what is there.
   --redis-port PORT            its port [6379]
   --redis-password-file FILE   the file that holds its password
   --pod-valkey                 the pod's own Valkey [the default]
+  --pre-release                the packages' pre-releases too (docs/packages.md)
   --remove                     removes the pods; their volumes, and the data, stay
   --dry-run                    prints what it would write and run; changes nothing
   --no-prompt                  asks nothing: a missing answer is an error
@@ -91,7 +93,57 @@ paths() {
 rpc_conf() { echo "$qdir/haskoin-$1-node.container.d/rpcauth.conf"; }
 redis_conf() { echo "$qdir/haskoin-$1-store.container.d/redis.conf"; }
 rpc_secret() { echo "$secdir/$1-node-rpc.secret"; }
-cur_rpc_user() { R cat "$(rpc_conf "$1")" 2> /dev/null | sed -n 's/.* -rpcauth=\([^:]*\):.*/\1/p' || true; }
+
+# put FILE MODE TEXT: writes TEXT, and a newline, to FILE when FILE holds anything else; wrote=yes if so
+put() {
+  wrote=no
+  [ "$(R cat "$1" 2> /dev/null || true)" != "$3" ] || return 0
+  printf '%s\n' "$3" | wr "$1" "$2"; wrote=yes
+}
+
+# node_rpc N CONF SECRET UNIT: the node's RPC user of network N, from the flags or kept from CONF: the drop-in
+# CONF, which is the Exec= of UNIT with -rpcauth= added, and the password in SECRET; rch=yes when they change
+node_rpc() {
+  local user pw old salt hash conf
+  rch=no
+  user=$(R cat "$2" 2> /dev/null | sed -n 's/.* -rpcauth=\([^:]*\):.*/\1/p' || true)
+  case $rpc in set) user=$rpc_user ;; none) user= ;; esac
+  rpcname[$1]=$user
+  if [ -z "$user" ]; then if rmf "$2"; then rch=yes; fi; rmf "$3" || true; return 0; fi
+  command -v openssl > /dev/null || die "openssl is needed for the RPC password; install it, or drop --rpc-user"
+  pw=$(R cat "$3" 2> /dev/null || true)
+  if [ -z "$pw" ]; then
+    [ "$dry" = yes ] || pw=$(openssl rand -hex 32)
+    printf '%s' "$pw" | wr "$3" 600 hidden
+    rch=yes
+  fi
+  old=$(R cat "$2" 2> /dev/null || true) hash='<hidden>'
+  salt=$(sed -n 's/.* -rpcauth=[^:]*:\([0-9a-f]*\)\$.*/\1/p' <<< "$old")
+  [ -n "$salt" ] || salt=$(openssl rand -hex 16)
+  [ -z "$pw" ] || hash=$(printf '%s' "$pw" | openssl dgst -sha256 -hmac "$salt" -r | cut -d ' ' -f 1)
+  conf="# Written by install-pod at each run (docs/pod.md): the node's RPC user $user."
+  conf+=$'\n[Container]\n'"$(R sed -n 's/^Exec=/&/p' "$4" 2> /dev/null || true) -rpcauth=$user:$salt\$$hash"
+  # on the bridge, the published RPC port reaches the pod's address there, from Podman's network
+  [ "$mode" != system ] || conf+=" -rpcbind=0.0.0.0 $(for s in $subnets; do printf -- '-rpcallowip=%s ' "$s"; done)"
+  put "$2" 644 "${conf% }"
+  [ "$wrote" = no ] || rch=yes
+}
+
+# valkey FILE SECRET ON: the fleet's drop-in FILE and Podman secret SECRET, written if ON is yes, else removed;
+# fch=conf when the drop-in changes, secret when the secret alone does (it reaches only the containers made after)
+valkey() {
+  fch=no
+  if [ "$3" = no ]; then if rmf "$1"; then fch=conf; fi
+    ! R podman secret exists "$2" 2> /dev/null || act podman secret rm "$2"; return 0; fi
+  put "$1" 644 "# Written by install-pod (docs/fleet.md): the store's REDIS_URL, from a Podman secret.
+[Container]
+Secret=$2,type=env,target=REDIS_URL"
+  [ "$wrote" = no ] || fch=conf
+  [ "$redis" = set ] || return 0
+  [ "$url" != "$(R podman secret inspect --showsecret --format '{{.SecretData}}' "$2" 2> /dev/null)" ] || return 0
+  act_in "$url" podman secret create --replace "$2" -
+  [ "$fch" = conf ] || fch=secret
+}
 
 # pct S: S percent-escaped into enc, every character but the unreserved ones of RFC 3986
 pct() {
@@ -105,9 +157,8 @@ pct() {
 checks() {
   step="checking the machine"
   local pkgs="Ubuntu 26.04: sudo apt-get install podman passt uidmap; Fedora: sudo dnf install podman passt"
-  local arch v minor n s free want=0 d
-  arch=$(uname -m)
-  [ "$arch" = x86_64 ] || die "the image is built for x86-64 only, and this machine is $arch"
+  local v minor d
+  [ "$imaged" = no ] || pkgs="it comes with the system, which updates it"
   command -v podman > /dev/null || die "Podman is not installed ($pkgs)"
   v=$(R podman version --format '{{.Client.Version}}') || die "podman does not answer"
   [[ $v =~ ^([0-9]+)\.([0-9]+) ]] || die "cannot read the version of Podman: $v"
@@ -117,31 +168,31 @@ checks() {
   # pasta serves only pods that are not root's: a pod of the machine is on Podman's bridge
   [ "$mode" = system ] || command -v pasta > /dev/null || die "pasta is not installed ($pkgs)"
   d=$(R podman info --format '{{.Store.VolumePath}}') || die "podman info fails in $mode mode"
-  if [ "$mode" = system ]; then
-    subnets=$(R podman network inspect podman --format '{{range .Subnets}}{{.Subnet}} {{end}}' \
-      | tr ' ' '\n' | grep -E '^[0-9.]+/[0-9]+$' | tr '\n' ' ') || true
-    [ -n "$subnets" ] || die "cannot read the IPv4 subnet of Podman's network \"podman\" (podman network inspect podman)"
-  fi
+  [ "$mode" != system ] || bridge
   [ "$mode" = system ] || systemctl --user show-environment > /dev/null 2>&1 \
     || die "your user's systemd does not answer (systemctl --user): log in with a full session, not su"
-  # the other mode's pod of a network would take the same ports
-  [ "$mode" = system ] && [ "$(id -u)" = 0 ] \
-    && say "As root, the script cannot see pods that users installed for themselves: their ports would clash."
-  for n in $nets; do
-    s=
-    if [ "$mode" = user ]; then s=$(systemctl show -p LoadState --value "haskoin-$n-pod.service" 2> /dev/null || true)
-    elif [ "$(id -u)" != 0 ]; then
-      s=$(systemctl --user show -p LoadState --value "haskoin-$n-pod.service" 2> /dev/null || true)
-    fi
-    [ "$s" != loaded ] || die "$n is installed in the other mode already; remove it there first (--remove)"
-  done
   [ "$remove" = no ] || return 0
-  # the disk, where this mode's Podman keeps its volumes; a network whose node's volume exists has its room
-  for n in $nets; do R podman volume exists "haskoin-$n-node" || want=$((want + $(disk "$n"))); done
+  # shellcheck disable=SC2086 # one network a word
+  room "$d" haskoin-NET-node $nets
+}
+
+# bridge: the IPv4 subnets of Podman's bridge network, in subnets
+bridge() {
+  subnets=$(R podman network inspect podman --format '{{range .Subnets}}{{.Subnet}} {{end}}' \
+    | tr ' ' '\n' | grep -E '^[0-9.]+/[0-9]+$' | tr '\n' ' ') || true
+  [ -n "$subnets" ] || die "cannot read the IPv4 subnet of Podman's network \"podman\" (podman network inspect podman)"
+}
+
+# room DIR VOLUME NETS...: the disk of DIR, where Podman keeps its volumes, against what NETS need; a network whose
+# node's volume (VOLUME, NET its name) exists has its room
+room() {
+  local d=$1 v=$2 n free want=0 msg; shift 2
+  step="checking the machine"
+  for n; do R podman volume exists "${v//NET/$n}" 2> /dev/null || want=$((want + $(disk "$n"))); done
   while ! R test -e "$d"; do d=$(dirname "$d"); done
   free=$(R df -Pk "$d" | awk 'NR == 2 { print int($4 / 1048576) }')
   [ "$free" -lt "$want" ] || return 0
-  local msg="$free GB free in $d, and the networks need $want GB"
+  msg="$free GB free in $d, and the networks need $want GB"
   if [ "$ignore_disk" = yes ]; then say "$msg: going on (--ignore-disk-space)"; return 0; fi
   [ "$tty" = yes ] || die "$msg; --ignore-disk-space goes on anyway"
   ask "$msg. Go on? [y/N]"
@@ -207,7 +258,7 @@ rm_files() {
 
 # install_net N: the files, drop-ins and secrets of network N; what to start is left in todo[N]
 install_net() {
-  local n=$1 src=$tmp/$1 f dir want have fleet=no state=same user pw salt hash old conf app=()
+  local n=$1 src=$tmp/$1 f dir want have fleet=no state=same app=()
   step="fetching the files of $n"
   mkdir "$src"
   for f in $(files "$n"); do
@@ -230,7 +281,8 @@ install_net() {
   if [ -z "$have" ]; then
     act podman quadlet install "${app[@]}" "$src"; state=new
   elif [ "$have" != "$want" ]; then
-    # another set of files, or the layout of another Podman: out with the old ones
+    # another set of files, the layout of another Podman, or files that Ignition wrote: out with the old ones
+    say "$n: its files are not those of this script's install (or Ignition wrote them): installing them again"
     act "${sc[@]}" stop "haskoin-$n-pod"
     rm_files "$n"
     act podman quadlet install "${app[@]}" "$src"; state=changed
@@ -239,68 +291,147 @@ install_net() {
     [ "$state" = same ] || act podman quadlet install --replace "${app[@]}" "$src"
   fi
   step="writing the drop-ins and secrets of $n"
-  user=$(cur_rpc_user "$n")
-  case $rpc in set) user=$rpc_user ;; none) user= ;; esac
-  rpcname[$n]=$user
-  if [ -n "$user" ]; then
-    command -v openssl > /dev/null || die "openssl is needed for the RPC password; install it, or drop --rpc-user"
-    pw=$(R cat "$(rpc_secret "$n")" 2> /dev/null || true)
-    if [ -z "$pw" ]; then
-      [ "$dry" = yes ] || pw=$(openssl rand -hex 32)
-      printf '%s' "$pw" | wr "$(rpc_secret "$n")" 600 hidden
-      [ "$state" = new ] || state=changed
-    fi
-    old=$(R cat "$(rpc_conf "$n")" 2> /dev/null || true) hash='<hidden>'
-    salt=$(sed -n 's/.* -rpcauth=[^:]*:\([0-9a-f]*\)\$.*/\1/p' <<< "$old")
-    [ -n "$salt" ] || salt=$(openssl rand -hex 16)
-    [ -z "$pw" ] || hash=$(printf '%s' "$pw" | openssl dgst -sha256 -hmac "$salt" -r | cut -d ' ' -f 1)
-    conf="# Written by install-pod at each run (docs/pod.md): the node's RPC user $user."
-    conf+=$'\n[Container]\n'"$(sed -n 's/^Exec=/&/p' "$src/haskoin-$n-node.container") -rpcauth=$user:$salt\$$hash"
-    # on the bridge, the published RPC port reaches the pod's address there, from Podman's network
-    [ "$mode" != system ] || conf+=" -rpcbind=0.0.0.0 $(for s in $subnets; do printf -- '-rpcallowip=%s ' "$s"; done)"
-    conf=${conf% }
-    if [ "$old" != "$conf" ]; then
-      printf '%s\n' "$conf" | wr "$(rpc_conf "$n")" 644
-      [ "$state" = new ] || state=changed
-    fi
-  else
-    rmf "$(rpc_conf "$n")" && { [ "$state" = new ] || state=changed; }
-    rmf "$(rpc_secret "$n")" || true
-  fi
-  if [ "$fleet" = yes ]; then
-    conf="# Written by install-pod (docs/fleet.md): the store's REDIS_URL, from a Podman secret."
-    conf+=$'\n[Container]\n'"Secret=haskoin-$n-redis,type=env,target=REDIS_URL"
-    if [ "$(R cat "$(redis_conf "$n")" 2> /dev/null || true)" != "$conf" ]; then
-      printf '%s\n' "$conf" | wr "$(redis_conf "$n")" 644
-      [ "$state" = new ] || state=changed
-    fi
-    # the secret reaches only the containers made after it: a new one restarts the store
-    if [ "$redis" = set ] && [ "$url" != "$(R podman secret inspect --showsecret \
-      --format '{{.SecretData}}' "haskoin-$n-redis" 2> /dev/null || true)" ]; then
-      act_in "$url" podman secret create --replace "haskoin-$n-redis" -
-      [ "$state" != same ] || state=store
-    fi
-  else
-    rmf "$(redis_conf "$n")" && { [ "$state" = new ] || state=changed; }
-    ! R podman secret exists "haskoin-$n-redis" || act podman secret rm "haskoin-$n-redis"
-  fi
+  node_rpc "$n" "$(rpc_conf "$n")" "$(rpc_secret "$n")" "$src/haskoin-$n-node.container"
+  [ "$rch" = no ] || [ "$state" = new ] || state=changed
+  valkey "$(redis_conf "$n")" "haskoin-$n-redis" "$fleet"
+  case $fch in conf) [ "$state" = new ] || state=changed ;; secret) [ "$state" != same ] || state=store ;; esac
   todo[$n]=$state
 }
 
-# summary N: how to reach network N's pod
+# summary N POD NAME STORE SECRET: how to reach network N's pod NAME, whose units' PublishPort= lines are in POD
+# (the node's RPC last), whose store's service is STORE and whose node's RPC password is in SECRET
 summary() {
   local n=$1 api rpcport j=journalctl s=${sudo[*]:+sudo }
-  api=$(grep '^PublishPort=.*:3000$' "$tmp/$n/haskoin-$n.pod" | awk -F: '{ print $(NF - 1) }')
-  rpcport=$(grep '^PublishPort=' "$tmp/$n/haskoin-$n.pod" | tail -n 1 | awk -F: '{ print $(NF - 1) }')
+  api=$(grep '^PublishPort=.*:3000$' <<< "$2" | awk -F: '{ print $(NF - 1) }') || true
+  rpcport=$(grep '^PublishPort=' <<< "$2" | tail -n 1 | awk -F: '{ print $(NF - 1) }') || true
   [ "$mode" = system ] || j="journalctl --user"
-  say "" "$n: the pod haskoin-$n, the store's API on port $api" \
-    "  health:  curl -s localhost:$api/health" "  log:     $s$j -u haskoin-$n-store"
+  say "" "$n: the pod $3, the store's API on port $api" \
+    "  health:  curl -s localhost:$api/health" "  log:     $s$j -u $4"
   if [ -n "${rpcname[$n]}" ]; then
-    say "  node RPC on 127.0.0.1:$rpcport, user ${rpcname[$n]}, the password in $(rpc_secret "$n"):" \
-      "    curl --user \"${rpcname[$n]}:\$(${s}cat $(rpc_secret "$n"))\" \\" \
+    say "  node RPC on 127.0.0.1:$rpcport, user ${rpcname[$n]}, the password in $5:" \
+      "    curl --user \"${rpcname[$n]}:\$(${s}cat $5)\" \\" \
       "      --data-binary '{\"method\":\"getblockcount\"}' http://127.0.0.1:$rpcport/"
   fi
   say "  remove:  curl -fsSL $raw/master/scripts/install-pod | bash -s -- --remove --mode $mode --networks $n"
+}
+
+# osr KEY: the value of KEY in os-release
+osr() { sed -n "s/^$1=//p" "$root/etc/os-release" 2> /dev/null | tr -d "\"'" | head -n 1; }
+
+# has_pkg P: the package P is installed
+has_pkg() {
+  if [ "$fam" = fedora ]; then rpm -q "$1" > /dev/null 2>&1
+  else dpkg-query -W -f '${db:Status-Abbrev}' "$1" 2> /dev/null | grep -q '^ii'; fi
+}
+
+# oldpods: old pod packages, removed and not purged: their purge would delete the script's pods' data
+oldpods() {
+  local old
+  # shellcheck disable=SC2016 # dpkg-query's own format
+  old=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'haskoin-store-pod-*' 2> /dev/null \
+    | awk '$1 == "rc" { print $2 }' | paste -sd ' ') || true
+  [ -z "$old" ] || say "Warning: do not purge $old: their old script deletes the data of the pods this script" \
+    "installs. Delete /var/lib/dpkg/info/PACKAGE.postrm of each first (docs/packages.md)."
+}
+
+# repo SUFFIX: the path of the repository file of the releases ('') or of the pre-releases (-pre); repo_text: its text
+repo() { if [ "$fam" = fedora ]; then echo "/etc/yum.repos.d/haskoin-store$1.repo"
+  else echo "/etc/apt/sources.list.d/haskoin-store$1.sources"; fi; }
+repo_text() {
+  local d="# haskoin-store's packages (docs/packages.md), written by install-pod."
+  if [ "$fam" = fedora ]; then
+    printf '%s\n' "$d" "[haskoin-store$1]" "name=haskoin-store$1 for Fedora \$releasever" \
+      "baseurl=$purl/fedora$1/\$releasever/\$basearch/" enabled=1 gpgcheck=1 repo_gpgcheck=1 "gpgkey=file://$kf"
+  else
+    printf '%s\n' "$d" "Types: deb" "URIs: $purl/$fam/" "Suites: $rel$1" "Components: main" \
+      "Architectures: amd64" "Signed-By: $kf"
+  fi
+}
+
+# packages: the package path, for each network of pnets (docs/packages.md)
+packages() {
+  local n p main key ok=yes fresh fleet cf u=/usr/share/containers/systemd e=/etc/containers/systemd cur
+  local pm=apt-get upg=(install -y --only-upgrade) lean=--no-install-recommends psec=/etc/haskoin-store/packages
+  step="adding the repository of the packages"
+  main=$purl/$fam/dists/$rel/Release kf=/etc/apt/keyrings/haskoin-store.asc
+  if [ "$fam" = fedora ]; then
+    pm=dnf upg=(upgrade -y --refresh) lean=--setopt=install_weak_deps=False kf=/etc/pki/rpm-gpg/haskoin-store.asc
+    main=$purl/fedora/$rel/x86_64/repodata/repomd.xml
+  fi
+  curl -fsSL -o /dev/null "$main" 2> /dev/null || case $? in
+    22) [ "$pre" = yes ] || die "no release is published yet; use --pre-release"; ok=no ;;
+    *) die "cannot reach $purl" ;;
+  esac
+  # the key that signs the repository, packaging/haskoin-store.asc
+  key=$(cat "${HASKOIN_PACKAGES_KEY:-/dev/stdin}" << 'KEY'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mDMEaxkY1BYJKwYBBAHaRw8BAQdADx9QI8w/fpbd/Hxs/7iJANrpyYVNMgLSZ8FN
+fIwb0j60J0hhc2tvaW4gUGFja2FnZXMgKHBhY2thZ2VzLmhhc2tvaW4uY29tKYiT
+BBMWCgA7FiEEQcXmM+Fy9fK7FApCEiA7WZ1yZdcFAmsZGNQCGwMFCwkIBwICIgIG
+FQoJCAsCBBYCAwECHgcCF4AACgkQEiA7WZ1yZdfU8QD8D74yKy+Yevd0fnzOt+NT
+vmHiL+gqlAj7S9oVrNh/Zc0A/A24u+df1n0ZNCjhXL66csXB2nt04VLahjqZGsU2
+5Z8F
+=Dn8Q
+-----END PGP PUBLIC KEY BLOCK-----
+KEY
+  )
+  put "$kf" 644 "$key"
+  # with no release published, the releases' repository would fail every update: a run again adds it
+  [ "$ok" = no ] || put "$(repo '')" 644 "$(repo_text '')"
+  if [ "$pre" = yes ]; then put "$(repo -pre)" 644 "$(repo_text -pre)"
+  elif R test -e "$(repo -pre)"; then say "$(repo -pre) adds the pre-releases, and stays: delete it to leave"; fi
+  [ "$fam" = fedora ] || act apt-get update
+  if [ "$redis" = set ] && ! command -v podman > /dev/null; then act "$pm" install -y podman; fi
+  for n in $pnets; do
+    step="installing the packages of $n"
+    fresh=yes fleet=no cf=$e/haskoin-store-$n.container.d/valkey.conf
+    ! has_pkg "haskoin-store-$n" || fresh=no
+    case $redis in set) fleet=yes ;; pod) ;; *) ! R test -e "$cf" || fleet=yes ;; esac
+    valkey "$cf" "haskoin-store-$n-redis" "$fleet"
+    if [ "$fresh" = yes ] && [ "$fleet" = yes ]; then act "$pm" install -y "$lean" haskoin-store-{,bitcoind-}"$n"
+    elif [ "$fresh" = yes ]; then act "$pm" install -y "haskoin-store-$n"
+    else
+      cur=()
+      for p in haskoin-store{,-valkey,-bitcoind}-"$n"; do ! has_pkg "$p" || cur+=("$p"); done
+      act "$pm" "${upg[@]}" "${cur[@]}"
+      p=haskoin-store-valkey-$n
+      if [ "$fleet" = yes ]; then ! has_pkg "$p" || act "$pm" remove -y "$p"
+      elif [ "$redis" = pod ]; then has_pkg "$p" || act "$pm" install -y "$p"; fi
+    fi
+    step="writing the drop-ins of $n"
+    if [ "$rpc" = set ] && [ -z "$subnets" ] && { [ "$dry" = no ] || command -v podman > /dev/null; }; then bridge; fi
+    node_rpc "$n" "$e/haskoin-store-bitcoind-$n.container.d/rpcauth.conf" "$psec/$n-node-rpc.secret" \
+      "$u/haskoin-store-bitcoind-$n.container"
+    step="starting the pod of $n"
+    if [ "$fam" = fedora ] && [ "$fresh" = yes ]; then
+      put "$e/haskoin-store-$n.pod.d/10-boot.conf" 644 \
+        "# Written by install-pod (docs/packages.md): the pod starts at boot.
+[Install]
+WantedBy=multi-user.target"
+      act systemctl daemon-reload
+      act systemctl start "haskoin-store-$n-pod"
+    elif [ "$rch" = yes ] || { [ "$fch" != no ] && [ "$fresh" = no ]; }; then
+      act systemctl daemon-reload
+      act systemctl try-restart "haskoin-store-$n-pod"
+    fi
+    summary "$n" "$(R cat "$u"/haskoin-store-"$n".pod{,.d/50-bitcoind.conf} 2> /dev/null || true)" \
+      "haskoin-store-$n-pod" "haskoin-store-$n" "$psec/$n-node-rpc.secret"
+  done
+  say "" "Updates come with sudo $pm upgrade: the packaged pods do not update themselves."
+}
+
+# premove: removes the package of each network of pnets; never a purge, which deletes the data
+premove() {
+  local n p=apt-get w="sudo apt purge haskoin-store-NET"
+  [ "$fam" != fedora ] || p=dnf w="sudo podman volume rm haskoin-store-NET{,-sockets} haskoin-store-bitcoind-NET"
+  for n in $pnets; do
+    step="removing the packages of $n"
+    if has_pkg "haskoin-store-$n"; then act "$p" remove -y "haskoin-store-$n"; else say "$n: no package installed"; fi
+    say "$n: the data stays; to delete it: ${w//NET/$n}"
+  done
+  [ "$fam" = fedora ] || say "Warning: a purge deletes the data for good: the store's database and the node's chain" \
+    "(btc: about 2 TB, days to sync). Purging haskoin-store-container or podman does so for every network."
 }
 
 main() {
@@ -308,10 +439,13 @@ main() {
   umask 077
   image=ghcr.io/jprupp/haskoin-store:3
   raw=https://raw.githubusercontent.com/jprupp/haskoin-store
-  local all="btc bch btctest4 bchtest4 btcreg bchreg" n f ours reload=no
+  local all="btc bch btctest4 bchtest4 btcreg bchreg" n f s ours="" reload=no mdef=user target=no
+  # the releases of packaging/targets that have packages (docs/packages.md)
+  targets="debian:trixie debian:forky ubuntu:resolute ubuntu:stonking fedora:45 fedora:46"
   units=".pod -node.container -store.container -valkey.container -node.volume -store.volume -sockets.volume"
   mode='' nets='' rpc='' rpc_user='' redis='' rhost='' rport='' rpwfile='' rpw='' url='' step=start tmp=''
-  dry=no noprompt=no remove=no ignore_disk=no sudo=() tty=no died=no
+  dry=no noprompt=no remove=no ignore_disk=no sudo=() tty=no died=no pre=no subnets='' pnets='' fam='' rel=''
+  root=${HASKOIN_INSTALL_ROOT-} purl=${HASKOIN_PACKAGES_URL:-https://packages.haskoin.com} imaged=no coreos=no
   declare -gA todo=() rpcname=()
   while [ $# -gt 0 ]; do
     case $1 in
@@ -328,6 +462,7 @@ main() {
         shift ;;
       --no-rpc-user) [ "$rpc" != set ] || die "--rpc-user and --no-rpc-user together"; rpc=none ;;
       --pod-valkey) [ "$redis" != set ] || die "--redis-host and --pod-valkey together"; redis=pod ;;
+      --pre-release) pre=yes ;;
       --remove) remove=yes ;;
       --dry-run) dry=yes ;;
       --no-prompt) noprompt=yes ;;
@@ -344,14 +479,21 @@ main() {
   [ -z "$rport$rpwfile" ] || [ "$redis" = set ] || die "--redis-port and --redis-password-file need --redis-host"
   [ -z "$rport" ] || port_ok || die "--redis-port $rport is not a port"
   [ "$remove" = no ] || [ -z "$rpc$redis" ] || die "--remove takes only --mode and --networks"
+  [ "$(uname -m)" = x86_64 ] || die "the image is built for x86-64 only, and this machine is $(uname -m)"
+  # an image-based system (CoreOS, Silverblue...) takes no package: the Quadlet path
+  if [ "$(osr ID)" = fedora ] && [ "$(osr VARIANT_ID)" = coreos ]; then coreos=yes imaged=yes mdef=system
+  elif [ -e "$root/run/ostree-booted" ]; then imaged=yes; fi
+  fam=$(osr ID) rel=$(osr VERSION_CODENAME)
+  [ "$fam" != fedora ] || rel=$(osr VERSION_ID)
+  [[ " $targets " != *" $fam:$rel "* ]] || [ "$imaged" = yes ] || target=yes
   if [ "$noprompt" = no ] && { : < /dev/tty; } 2> /dev/null; then tty=yes; fi
   [ "$(id -u)" != 0 ] || [ "$mode" != user ] || die "--mode user installs for one user: run it as that user, not root"
   [ "$(id -u)" != 0 ] || mode=system
   if [ -z "$mode" ]; then
     need --mode
     while [ "$mode" != system ] && [ "$mode" != user ]; do
-      ask "For the whole machine (system) or for you alone (user)? [system/user] (Enter: user)"
-      mode=${REPLY:-user}
+      ask "For the whole machine (system) or for you alone (user)? [system/user] (Enter: $mdef)"
+      mode=${REPLY:-$mdef}
     done
   fi
   [ "$mode" = system ] || [ "$mode" = user ] || die "--mode is system or user, not $mode"
@@ -361,7 +503,6 @@ main() {
     ask "Which networks? (Enter: btc)"
     nets=${REPLY:-btc}
   fi
-  ours=
   for n in ${nets//,/ }; do
     [[ " $all " == *" $n "* ]] || die "unknown network $n: the networks are $all"
     [[ " $ours " == *" $n "* ]] || ours+=" $n"
@@ -375,9 +516,38 @@ main() {
     qdir=${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd sc=(systemctl --user)
     secdir=${XDG_CONFIG_HOME:-$HOME/.config}/haskoin-store
   fi
+  # the other mode's pod of a network would take the same ports
+  [ "$mode" = system ] && [ "$(id -u)" = 0 ] \
+    && say "As root, the script cannot see pods that users installed for themselves: their ports would clash."
+  for n in $nets; do
+    s=''
+    if [ "$mode" = user ]; then
+      s=$(systemctl show -p LoadState --value haskoin{,-store}-"$n"-pod.service 2> /dev/null || true)
+    elif [ "$(id -u)" != 0 ]; then
+      s=$(systemctl --user show -p LoadState --value "haskoin-$n-pod.service" 2> /dev/null || true)
+    fi
+    ! grep -qx loaded <<< "$s" || die "$n is installed in the other mode already; remove it there first (--remove)"
+  done
+  if [ "$mode" = system ] && [ "$target" = yes ]; then
+    # the script's own pod of a network stays on the Quadlet path
+    ours=$nets nets=
+    for n in $ours; do
+      if [ "$(systemctl show -p LoadState --value "haskoin-$n-pod.service" 2> /dev/null || true)" != loaded ]; then
+        pnets+=" $n"; continue; fi
+      nets+=" $n"
+      [ "$remove" = yes ] || say "$n: this script's pod stays; to move to the packages: --remove, then run again"
+    done
+    nets=${nets# } pnets=${pnets# }
+  fi
   trap 'finish $?' EXIT
-  checks
+  if [ -n "$nets" ]; then checks; fi
+  # shellcheck disable=SC2086 # one network a word
+  if [ -n "$pnets" ] && [ "$remove" = no ]; then
+    room /var/lib/containers/storage/volumes haskoin-store-bitcoind-NET $pnets; fi
+  if [ "$mode" = system ] && command -v dpkg-query > /dev/null; then oldpods; fi
   if [ "$remove" = yes ]; then
+    if [ -n "$pnets" ]; then premove; fi
+    [ -n "$nets" ] || return 0
     for n in $nets; do
       step="removing $n"
       [ -z "$(paths "$n")" ] || act "${sc[@]}" stop "haskoin-$n-pod"
@@ -391,10 +561,14 @@ main() {
     return 0
   fi
   questions
+  [ "$redis" != set ] || say "The outside Valkey or Redis needs maxmemory and maxmemory-policy volatile-lru, or the" \
+    "store does not start. A Valkey on this machine must listen on its address too (bind 127.0.0.1 ADDRESS, where" \
+    "ADDRESS is this machine's own, as hostname -I shows), since the pod reaches it at host.containers.internal." ""
+  if [ -n "$pnets" ]; then packages; fi
+  [ -n "$nets" ] || return 0
   step="pulling $image"
   if [ "$dry" = no ] || ! R podman image exists "$image"; then
-    R podman pull -q "$image" > /dev/null \
-      || die "cannot pull $image: the image is not public yet, or ghcr.io cannot be reached"
+    R podman pull -q "$image" > /dev/null || die "cannot pull $image: not public yet, or ghcr.io cannot be reached"
   fi
   rev=$(R podman image inspect --format '{{index .Labels "org.opencontainers.image.revision"}}' "$image")
   [[ $rev =~ ^[0-9a-f]{40}$ ]] || die "the image's revision label is \"$rev\", not a commit"
@@ -412,19 +586,15 @@ main() {
       same) say "$n: unchanged"; act "${sc[@]}" start "haskoin-$n-pod" ;;
     esac
   done
-  if [ "$mode" = user ]; then
-    step="turning on lingering"
-    if [ "$dry" = yes ]; then say "would run: loginctl enable-linger"
-    elif ! loginctl enable-linger 2> /dev/null; then
-      say "To start the pods at boot with nobody logged in: sudo loginctl enable-linger \"\$USER\""
-    fi
+  if [ "$mode" = user ] && [ "$dry" = yes ]; then say "would run: loginctl enable-linger"
+  elif [ "$mode" = user ] && ! loginctl enable-linger 2> /dev/null; then
+    say "To start the pods at boot with nobody logged in: sudo loginctl enable-linger \"\$USER\""
   fi
-  if [ "$redis" = set ]; then
-    say "" "The outside Valkey or Redis needs maxmemory and maxmemory-policy volatile-lru, or the store does not" \
-      "start. A Valkey on this machine must listen on its address too (bind 127.0.0.1 ADDRESS, where ADDRESS" \
-      "is this machine's own, as hostname -I shows), since the pod reaches it at host.containers.internal."
-  fi
-  for n in $nets; do summary "$n"; done
+  for n in $nets; do
+    summary "$n" "$(cat "$tmp/$n/haskoin-$n.pod")" "haskoin-$n" "haskoin-$n-store" "$(rpc_secret "$n")"
+  done
+  [ "$coreos" = no ] || say "" "Fedora CoreOS updates itself and reboots (Zincati); the pods start again after." \
+    "To choose the hours: https://docs.fedoraproject.org/en-US/fedora-coreos/auto-updates/"
 }
 
 main "$@"; }

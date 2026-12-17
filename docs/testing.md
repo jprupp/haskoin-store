@@ -213,8 +213,12 @@ last three build neither the store nor the image:
 - `install-pod-stubs`: `scripts/install-pod.d/test` runs the installer against stubs of `podman`, `systemctl`,
   `sudo`, `curl` and the like (`scripts/install-pod.d/stubs/`), which record their calls and change only a
   temporary folder: both modes, an RPC user, a fleet, a run again, `--remove`, each check of the machine,
-  `--dry-run`, Podman 5 and 6, the script piped and cut short, and that no password reaches the output.
-  Anyone can run it: `scripts/install-pod.d/test scripts/install-pod quadlet nix/networks`.
+  `--dry-run`, Podman 5 and 6, the script piped and cut short, and that no password reaches the output; and
+  the package path (`docs/packages.md`) against stubs of `apt-get`, `dnf`, `dpkg-query` and `rpm`: each target
+  and not-target, `--pre-release`, no release yet, Fedora CoreOS and other image-based systems.
+  Anyone can run it: `scripts/install-pod.d/test scripts/install-pod quadlet nix/networks packaging/quadlet`.
+- `install-pod-targets`: the targets and signing key in `scripts/install-pod` are those of `packaging/targets`
+  (Debian sid left out) and `packaging/haskoin-store.asc`.
 - `install-pod-quadlet`: Podman's Quadlet generator reads the folders that test wrote, for a user and for the
   machine, with no error or warning, and the node's service carries the drop-in's `-rpcauth=` unchanged.
 

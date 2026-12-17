@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# A stand-in for dpkg-query -W -f FORMAT PATTERN: the packages that stubs/apt-get installed are "ii"; the old
+# pod packages named in $STUB_RC are "rc".
+printf '%s\n' "dpkg-query $*" >> "$STUB_LOG"
+[ "$1" = -W ] && [ "$2" = -f ] || { echo "stub dpkg-query: unexpected $*" >&2; exit 2; }
+case $4 in
+  'haskoin-store-pod-*')
+    [ -n "${STUB_RC-}" ] || { echo "dpkg-query: no packages found matching $4" >&2; exit 1; }
+    for p in $STUB_RC; do echo "rc  $p"; done ;;
+  *) [ -e "$STUB_ROOT/var/pkgs/$4" ] || { echo "dpkg-query: no packages found matching $4" >&2; exit 1; }
+     printf 'ii ' ;;
+esac

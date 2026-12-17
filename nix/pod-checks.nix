@@ -23,7 +23,9 @@
 #   install-pod-shellcheck  scripts/install-pod and its tests pass
 #                      shellcheck, with no line of 120 characters or more
 #   install-pod-stubs  scripts/install-pod.d/test: the script against stubs
-#                      of podman, systemctl, sudo and curl
+#                      of podman, systemctl, sudo, curl, apt-get and dnf
+#   install-pod-targets  the script's targets and key are those of
+#                      packaging/targets and packaging/haskoin-store.asc
 #   install-pod-quadlet  Quadlet's dry run takes the folders the script
 #                      wrote in that test, and the node's service carries
 #                      its -rpcauth= unchanged
@@ -39,7 +41,7 @@ let
     cp -r ${installer} src && chmod -R u+w src && cd src
     patchShebangs --build scripts
     mkdir $out
-    bash scripts/install-pod.d/test scripts/install-pod ${source} nix/networks $out
+    bash scripts/install-pod.d/test scripts/install-pod ${source} nix/networks ${packagedSource} $out
   '';
   # every package script: each family's scripts for each kind of package
   renderedScripts = runCommand "package-scripts" { } ''
@@ -75,6 +77,20 @@ in
     shellcheck ${installScripts}
     if grep -n '.\{120,\}' ${installScripts}; then
       echo "lines of 120 characters or more" >&2; exit 1
+    fi
+    touch $out
+  '';
+
+  install-pod-targets = runCommand "install-pod-targets" { } ''
+    awk '!/^#/ && NF { print $2 ":" $4 }' ${packagingScripts}/targets | grep -vx debian:sid | sort > want
+    sed -n 's/^ *targets="\(.*\)"$/\1/p' ${installer}/scripts/install-pod | tr ' ' '\n' | sort > got
+    if ! diff want got; then
+      echo "the targets of scripts/install-pod are not those of packaging/targets (Debian sid left out)" >&2; exit 1
+    fi
+    test -e ${packagingScripts}/haskoin-store.asc || { echo "packaging/haskoin-store.asc is missing" >&2; exit 1; }
+    sed -n '/BEGIN PGP/,/END PGP/p' ${installer}/scripts/install-pod > key
+    if ! diff -q key ${packagingScripts}/haskoin-store.asc; then
+      echo "the key in scripts/install-pod is not packaging/haskoin-store.asc" >&2; exit 1
     fi
     touch $out
   '';
