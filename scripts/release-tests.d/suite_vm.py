@@ -13,7 +13,7 @@ ahead (scripts/release-tests all).
 In order:
 
   1. The source, git archive of HEAD, copied in and made a git repository
-     with no commit (haskell-dev needs one).
+     with no commit and every file added (haskell-dev wants its files tracked).
   2. The system packages of the build (step 1 of the Stack recipe of
      docs/installing.md, STEP1 of stack_install_vm.py), and Podman from the
      distribution, as tester, an ordinary user with sudo.
@@ -120,5 +120,5 @@ class SuiteVm:
             self.vm.sh("tester", "rpm -q rocksdb-devel libsecp256k1-devel zlib-ng-compat-devel gmp-devel || true")
 
     def suite(self):
-        script = "cd haskoin-store && git init -q && stack --version && haskell-dev test --release"
+        script = "cd haskoin-store && git init -q && git add -A && stack --version && haskell-dev test --release"
         self.vm.sh("tester", script, timeout=4 * 3600)

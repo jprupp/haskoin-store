@@ -48,9 +48,12 @@ with subtest("the module gives the node, Valkey and the store, as services"):
     machine.succeed("test -S /run/haskoin-btcreg-valkey/valkey.sock")
     machine.succeed("test -S /run/haskoin-btcreg-node/zmq.sock")
     # the target stops and starts the three
+    # the target is ordered with none of its units: its stop returns at
+    # once, and the units stop behind it, the node last (the store is After
+    # the node, so it stops first); wait for each to be down
     machine.succeed("systemctl stop haskoin-btcreg.target")
     for unit in UNITS:
-        assert not active(unit), unit
+        machine.wait_until_fails(f"systemctl is-active {unit}", timeout=300)
     machine.succeed("systemctl start haskoin-btcreg.target")
     healthy_at(102)
     print("node, Valkey and store as haskoin-store, healthy at 102; the target stops and starts them")
