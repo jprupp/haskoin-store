@@ -332,7 +332,8 @@ fresh 8-podman-selinux
 bare zypper
 STUB_SELINUX=container_ro_file_t run --mode user --networks btcreg
 check "SELinux: status" ok
-check "SELinux: Podman's programs relabelled" grep -qx "root restorecon -R /usr/bin /usr/libexec/podman" "$STUB_LOG"
+check "SELinux: Podman's programs relabelled" \
+  grep -qx "root restorecon -R /usr/bin /usr/sbin /usr/libexec/podman" "$STUB_LOG"
 fresh 8-podman-none
 bare
 run --mode user --networks btcreg

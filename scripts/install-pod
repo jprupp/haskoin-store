@@ -131,8 +131,8 @@ getpodman() {
   case $pm in pacman) p=(-S --noconfirm --needed "${p[@]}") ;; zypper) p=(-n install "${p[@]}") ;;
     *) p=(install -y "${p[@]}") ;; esac
   act "$pm" "${p[@]}"
-  # SELinux: Podman's programs stay bin_t if its policy loads after them (zypper), and its containers cannot notify
-  ! selinuxenabled 2> /dev/null || act restorecon -R /usr/bin /usr/libexec/podman
+  # SELinux (selinuxenabled is in /usr/sbin, outside a user's PATH on openSUSE): zypper leaves Podman bin_t
+  ! PATH=$PATH:/usr/sbin selinuxenabled 2> /dev/null || act restorecon -R /usr/bin /usr/sbin /usr/libexec/podman
   [ "$dry" = no ] || die "the rest of the dry run needs Podman"
 }
 checks() {
@@ -207,7 +207,7 @@ blocks() {
   # shellcheck disable=SC2016 # sh's own argument
   R "${as[@]}" sh -c 'test -r "$1" && test -x "$1" && test -r "$1/blk00000.dat"' sh "$1" 2> /dev/null \
     || die "the store's container (user 1001) cannot read $1 and its blk00000.dat: see $fix"
-  selinuxenabled 2> /dev/null || return 0
+  PATH=$PATH:/usr/sbin selinuxenabled 2> /dev/null || return 0
   t=$(R stat -c %C "$1" | cut -d : -f 3)
   case $t in container_ro_file_t | container_file_t) ;;
     nfs_t) getsebool virt_use_nfs 2> /dev/null | grep -q 'on$' || die "$1 is on NFS: setsebool -P virt_use_nfs 1" ;;
