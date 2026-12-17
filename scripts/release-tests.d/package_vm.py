@@ -279,11 +279,12 @@ class PackageVm(PodVm):
                 != before[net] and self.running(net))
             if (count := self.restarts_since(net, since)) != 1:
                 raise RuntimeError(f"{net}: the pod started {count} times, not once, in the upgrade")
+        # an active pod unit is only its infra container: the store's starts after its node is healthy
+        for net in NETS:
+            self.at(net, 101)
         self.image_is_ours(n)
         old = f"localhost/haskoin-store:{self.tags[n - 1]}"
         self.until("the old image is gone", 300, lambda: not self.vm.ok("tester", self.podman(f"image exists {old}")))
-        for net in NETS:
-            self.at(net, 101)
 
     def upgrades(self):
         self.upgrade_to(2, "package manager")
@@ -343,7 +344,10 @@ class PackageVm(PodVm):
                     "Secret=haskoin-store-btcreg-redis,type=env,target=REDIS_URL\n"
                     f"Environment=NODE_BLOCKS={blocks}\nVolume={blocks}:{blocks}:ro\n")
                 + " | sudo tee /etc/containers/systemd/haskoin-store-btcreg.container.d/outside.conf > /dev/null")
-        self.sh("sudo systemctl daemon-reload && " + self.systemctl(f"restart {self.pod('btcreg')}"), timeout=900)
+        # another node: the store's database names its node's block files, so it starts afresh (docs/packages.md)
+        self.sh(self.systemctl(f"stop {self.pod('btcreg')}") + " && " + self.podman("volume rm haskoin-store-btcreg"),
+                timeout=900)
+        self.sh("sudo systemctl daemon-reload && " + self.systemctl(f"start {self.pod('btcreg')}"), timeout=900)
         self.at("btcreg", 101, 900)
         if self.vm.ok("tester", self.podman(f"exec {self.pkg('store', 'btcreg')} touch {blocks}/dp-write")):
             raise RuntimeError("the store wrote to the node's block folder")

@@ -260,6 +260,17 @@ sudo systemctl daemon-reload
 sudo systemctl restart haskoin-store-btc-pod
 ```
 
+**Moving a network that has run to another node.** The store's database names the place of each block in its
+node's block files, so the store refuses to start on another node's files. Delete its database first, then load the
+drop-in; the store syncs again from the new node:
+
+```sh
+sudo systemctl stop haskoin-store-btc-pod
+sudo podman volume rm haskoin-store-btc
+sudo systemctl daemon-reload
+sudo systemctl start haskoin-store-btc-pod
+```
+
 `install-pod --mode system --redis-host HOST --redis-password-file FILE` does the first by itself, and
 `--rpc-user NAME` gives the pod's own node an RPC user (password in `/etc/haskoin-store/packages/NET-node-rpc.secret`).
 
