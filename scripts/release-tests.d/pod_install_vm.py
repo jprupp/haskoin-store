@@ -310,6 +310,15 @@ class PodInstallVm(PodVm):
         super().diagnostics()
         if self.vm.qemu is None or self.vm.qemu.poll() is not None:
             return
-        self.vm.sh("tester", self.podman("ps -a") + "; " + self.sudo() + "journalctl "
-                   + ("" if self.root else "--user ") + f"--no-pager -n 100 -u 'haskoin-{NET}*' || true",
-                   check=False)
+        j = self.sudo() + "journalctl " + ("" if self.root else "--user ") + "--no-pager"
+        gen = ("sudo /usr/lib/systemd/system-generators/podman-system-generator --dryrun" if self.root
+               else "/usr/lib/systemd/user-generators/podman-user-generator --user --dryrun")
+        self.vm.sh("tester", self.podman("ps -a") + f"; {j} -n 100 -u 'haskoin-{NET}*' || true", check=False)
+        # each unit's state and the jobs waiting: a unit stuck starting holds the ones ordered after it
+        self.vm.sh("tester", self.systemctl(f"list-units --all --no-pager 'haskoin-{NET}*'") + "; "
+                   + self.systemctl("list-jobs --no-pager") + "; "
+                   + self.systemctl("status --no-pager -n 0 " + " ".join(
+                       self.unit(u) for u in ("pod", "node", "valkey", "store"))) + " || true", check=False)
+        for u in ("store", "valkey"):
+            self.vm.sh("tester", f"{j} -n 30 -u {self.unit(u)} || true", check=False)
+        self.vm.sh("tester", f"{gen} 2>&1 > /dev/null | tail -n 20 || true", check=False)
