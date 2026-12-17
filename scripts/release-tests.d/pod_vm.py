@@ -23,13 +23,16 @@ the machine (rootful) on the latest Fedora, SELinux enforcing. Each, in order:
      SELinux denial since the boot.
 
 pod-valkey-vm: the outside Valkey of docs/fleet.md on Ubuntu 26.04, for one
-user: Ubuntu's Valkey with a password, then two stores of btcreg sharing it,
-each set up by the documented steps (valkey.container deleted, the drop-in
-store.container.d/redis.conf, the password in a podman secret). The second
-pod is a copy of the first renamed haskoin-btcregb, its ports moved by 10000,
-whose node is given the first's blocks; both stores healthy at the same block. The
-containers reach the machine's Valkey at host.containers.internal, the machine's own address, which Valkey
-binds besides its loopback.
+user: Ubuntu's Valkey set up as step 1 of docs/installing.md, "An outside
+Valkey or node" (a password, volatile-lru, no save, listening on every
+address), then two stores of btcreg sharing it, each given the Valkey as
+install-pod --outside gives it on the Quadlet path: valkey.container
+deleted, the store's Environment=REDIS_URL line made a Secret= line, the
+URL in a podman secret. The second pod is a copy of the first renamed
+haskoin-btcregb, its ports moved by 10000, whose node is given the first's
+blocks; both stores healthy at the same block. The containers reach the
+machine's Valkey at host.containers.internal (pasta's 169.254.1.2, which
+reaches what listens on the machine's own address).
 """
 
 import json
@@ -252,9 +255,9 @@ class PodVm:
     def valkey(self):
         self.sh("sudo apt-get install -y valkey-server", timeout=900)
         self.sh("openssl rand -hex 32 > valkey.secret && chmod 600 valkey.secret && "
-                "printf 'bind 127.0.0.1 %s\\nrequirepass %s\\nmaxmemory 2gb\\n"
+                "printf 'bind 0.0.0.0\\nrequirepass %s\\nmaxmemory 2gb\\n"
                 "maxmemory-policy volatile-lru\\n"
-                "save \"\"\\nappendonly no\\n' \"$(hostname -I | cut -d ' ' -f 1)\" \"$(cat valkey.secret)\" "
+                "save \"\"\\nappendonly no\\n' \"$(cat valkey.secret)\" "
                 "| sudo tee -a /etc/valkey/valkey.conf > /dev/null && "
                 "sudo systemctl restart valkey-server")
 
@@ -269,9 +272,10 @@ class PodVm:
         for name in ("btcreg", "btcregb"):
             self.sh(f"printf 'redis://:%s@host.containers.internal:6379' \"$(cat valkey.secret)\" | "
                     f"podman secret create haskoin-{name}-redis -")
+            # as install-pod --outside does: the store's REDIS_URL from the secret
+            self.sh(f"sed -i 's|^Environment=REDIS_URL=.*|Secret=haskoin-{name}-redis,type=env,target=REDIS_URL|' "
+                    f"haskoin-store-quadlet-{name}/haskoin-{name}-store.container")
             self.install_app(f"haskoin-store-quadlet-{name}", f"haskoin-{name}")
-            self.drop_in(f"haskoin-{name}-store.container.d/redis.conf",
-                         f"[Container]\nSecret=haskoin-{name}-redis,type=env,target=REDIS_URL\n")
         self.sh(self.systemctl("daemon-reload"))
         for name in ("btcreg", "btcregb"):
             self.sh(self.systemctl(f"start haskoin-{name}-pod"), timeout=1200)

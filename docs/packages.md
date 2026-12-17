@@ -1,15 +1,15 @@
 # Packages for Debian, Ubuntu and Fedora
 
-How to install the pod of [installing.md](installing.md#podman) as `.deb` and `.rpm` packages, from the repositories
-at `packages.haskoin.com`, and how to run, change, remove and purge it. For Debian, Ubuntu and Fedora on x86-64.
-Other distributions use the install script ([installing.md](installing.md#podman)). Fedora CoreOS takes neither a
-package nor a layered one: see [Fedora CoreOS](installing.md#fedora-coreos).
+How to install the pod of [installing.md](installing.md#the-installer) as `.deb` and `.rpm` packages, from the
+repositories at `packages.haskoin.com`, and how to run, change, remove and purge it. For Debian, Ubuntu and Fedora on
+x86-64, where the installer uses these packages. Other distributions, Fedora CoreOS and openSUSE MicroOS get
+Podman's files from the installer instead ([installing.md](installing.md#the-installer)).
 
 ## In short
 
 - `apt install haskoin-store-btc` or `dnf install haskoin-store-btc` installs the whole pod of Bitcoin: the store,
   its Valkey, its node and the image that holds them. Debian and Ubuntu start it and start it at boot. Fedora does
-  neither until you say so ([Fedora](#fedora-the-pod-does-not-start-by-itself)).
+  neither until you say so ([Fedora](#fedora)).
 - A pod is made of small systemd services, one for each part. Every package has the name of its service.
 - **`apt purge` deletes the data**, for good, and the cascade below can reach every network on the machine. Read
   [Purging](#removing-and-purging) before you type it. `apt remove` and `dnf remove` keep the data.
@@ -49,7 +49,7 @@ Every package needs the others at exactly its own version, so an upgrade moves t
 | the node | `haskoin-store-bitcoind-btc.service` | `haskoin-store-bitcoind-btc` | `haskoin-store-bitcoind-btc` |
 
 Ports, health, logs and the settings of the node are those of [pod.md](pod.md), with these names. Only the names
-differ from the pod of the install script (`haskoin-btc-store` and the like). The two never share a name, a
+differ from the installer's pod on other systems (`haskoin-btc-store` and the like). The two never share a name, a
 container or a volume. Both want the same ports, so one network runs in one of the two ways at a time.
 
 ## Install
@@ -58,58 +58,70 @@ container or a volume. Both want the same ports, so one network runs in one of t
 
 Debian 13 (trixie), Debian testing and unstable (forky, sid), Ubuntu 26.04 (resolute) and 26.10 (stonking).
 
-```sh
-sudo install -d -m 755 /etc/apt/keyrings
-sudo curl -fsSLo /etc/apt/keyrings/haskoin-store.asc https://packages.haskoin.com/keys/haskoin-store.asc
-sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store.sources https://packages.haskoin.com/keys/debian.sources
-. /etc/os-release && \
-  sudo sed -i "s/^Suites: .*/Suites: $VERSION_CODENAME/" /etc/apt/sources.list.d/haskoin-store.sources
-sudo apt update && sudo apt install haskoin-store-btc
-```
+1. **Add the repository.** One file, made for your release, holds it and its key:
 
-On Ubuntu, fetch `ubuntu.sources` in place of `debian.sources` on the third line. The file names one release; the
-fourth line sets yours. Debian unstable calls itself `forky` in `/etc/os-release` and gets that suite; the packages
-of `forky` and `sid` are the same.
+   ```sh
+   . /etc/os-release && sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store.sources \
+     "https://packages.haskoin.com/keys/$ID-$VERSION_CODENAME.sources"
+   ```
 
-The pod starts at once, without waiting for the node, and starts again at every boot. A node takes minutes to be
-ready (days to download the chain); the store tries again every five seconds until it is.
+2. **Install the network's package:**
+
+   ```sh
+   sudo apt update && sudo apt install haskoin-store-btc
+   ```
+
+   The pod starts at once, without waiting for the node, and starts again at every boot. A node takes minutes to
+   be ready (days to download the chain); the store tries again every five seconds until it is.
+
+3. **Check:** `curl -s localhost:3000/health`, and the log with `sudo journalctl -f -u haskoin-store-btc`.
+
+Debian unstable calls itself `forky` in `/etc/os-release` and gets that file; the packages of `forky` and `sid` are
+the same.
 
 ### Fedora
 
 Fedora 45 and Rawhide.
 
-```sh
-sudo curl -fsSLo /etc/yum.repos.d/haskoin-store.repo https://packages.haskoin.com/keys/haskoin-store.repo
-sudo dnf install haskoin-store-btc
-```
+1. **Add the repository:**
 
-DNF asks once to trust the key. Check that it is the one below.
+   ```sh
+   sudo curl -fsSLo /etc/yum.repos.d/haskoin-store.repo https://packages.haskoin.com/keys/haskoin-store.repo
+   ```
+
+2. **Install the network's package.** DNF asks once to trust the key: check that it is the one below. A plain
+   `dnf install` starts nothing and enables nothing:
+
+   ```sh
+   sudo dnf install haskoin-store-btc
+   ```
+
+3. **Start the pod, now and at every boot:**
+
+   ```sh
+   sudo mkdir -p /etc/containers/systemd/haskoin-store-btc.pod.d
+   printf '[Install]\nWantedBy=multi-user.target\n' | \
+     sudo tee /etc/containers/systemd/haskoin-store-btc.pod.d/10-boot.conf
+   sudo systemctl daemon-reload && sudo systemctl start haskoin-store-btc-pod
+   ```
+
+4. **Check:** `curl -s localhost:3000/health`, and the log with `sudo journalctl -f -u haskoin-store-btc`.
+
+### The key
 
 The key is `https://packages.haskoin.com/keys/haskoin-store.asc`, a copy of `packaging/haskoin-store.asc` of this
-repository. Its fingerprint:
+repository; the `.sources` files of Debian and Ubuntu hold the same key. Its fingerprint:
 
 ```
 41C5 E633 E172 F5F2 BB14  0A42 1220 3B59 9D72 65D7
 ```
 
-Check it with `gpg --show-keys --with-fingerprint /etc/apt/keyrings/haskoin-store.asc` (on Fedora, download the
-file and run the same command on it).
+Check it with `curl -fsSL https://packages.haskoin.com/keys/haskoin-store.asc | gpg --show-keys --with-fingerprint`.
 
-### The install script does this for you
+### The installer does this for you
 
-`install-pod --mode system`, on one of these distributions, adds the key and the repository, installs the packages
-and, on Fedora, starts the pod. It writes the same files as above. See [installing.md](installing.md#podman).
-
-### Fedora: the pod does not start by itself
-
-A plain `dnf install` starts nothing and enables nothing. To start the pod now and at every boot, three commands:
-
-```sh
-sudo mkdir -p /etc/containers/systemd/haskoin-store-btc.pod.d
-printf '[Install]\nWantedBy=multi-user.target\n' | \
-  sudo tee /etc/containers/systemd/haskoin-store-btc.pod.d/10-boot.conf
-sudo systemctl daemon-reload && sudo systemctl start haskoin-store-btc-pod
-```
+`install-pod`, in system mode (its default) on one of these distributions, writes the same repository file,
+installs the packages and, on Fedora, starts the pod ([installing.md](installing.md#the-installer)).
 
 ### Turning off the start at boot (Debian and Ubuntu)
 
@@ -125,14 +137,12 @@ An install of that package then starts nothing. Delete the file to turn the star
 
 ### Pre-releases (opt in)
 
-A pre-release is built from a commit that is not released yet. It is **not tested as a release is**.
-You add its repository on purpose, once, beside the first
-(Ubuntu: `ubuntu-pre.sources`):
+A pre-release is built from a commit that is not released yet. It is **not tested as a release is**. You add its
+repository on purpose, once, beside the first:
 
 ```sh
-sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store-pre.sources https://packages.haskoin.com/keys/debian-pre.sources
-. /etc/os-release && \
-  sudo sed -i "s/^Suites: .*/Suites: ${VERSION_CODENAME}-pre/" /etc/apt/sources.list.d/haskoin-store-pre.sources
+. /etc/os-release && sudo curl -fsSLo /etc/apt/sources.list.d/haskoin-store-pre.sources \
+  "https://packages.haskoin.com/keys/$ID-$VERSION_CODENAME-pre.sources"
 sudo apt update && sudo apt install haskoin-store-btc
 ```
 
@@ -156,7 +166,7 @@ APT removes them, and DNF replaces them. Their volumes stay.
 On Debian and Ubuntu, a package that was removed and not purged stays in state `rc`. See which with
 `dpkg -l 'haskoin-store-pod-*'`. **Do not purge them.** Their old purge script force-deletes the volumes
 `haskoin-NET-node` and `haskoin-NET-store`, and the folders `haskoin-NET.*.d` and `haskoin-NET-*.d` of
-`/etc/containers/systemd/`. Those are the names of the pod of the install script: `apt purge '~c'` or
+`/etc/containers/systemd/`. Those are the names of the installer's pod: `apt purge '~c'` or
 `apt autoremove --purge` would delete the chain and the settings of a running pod. To clear them safely, delete the
 script first, and dpkg purges them without running it:
 
@@ -192,7 +202,7 @@ sudo apt update && sudo apt upgrade      # Fedora: sudo dnf upgrade
 ```
 
 Each running pod restarts once, on the new image. The old image is removed. A new store that cannot read the old
-database builds it again from the node (`REPLACE_OLD_DATABASE=true`, as in the pod of the install script): the
+database builds it again from the node (`REPLACE_OLD_DATABASE=true`, as in the installer's pod): the
 node keeps its chain, and `/health` says not ready until it is done.
 
 To go back, install the earlier version of all our packages at once:
@@ -205,69 +215,44 @@ sudo apt install haskoin-store-container=2.2.0-1 haskoin-store-btc=2.2.0-1 ...
 (Fedora: `sudo dnf downgrade ...` with the same list.) Each package needs the others at one version, so name them
 all.
 
-### Fedora, an outside node or Valkey
-
-With SELinux enforcing (the default), a folder of blocks that you mount `:ro` needs a label that containers may
-read, and never `:z` on a node's own data:
-
-```sh
-sudo semanage fcontext -a -t container_ro_file_t '/srv/haskoin(/.*)?'
-sudo restorecon -R /srv/haskoin
-```
-
-The distribution's Valkey must listen on the address the pod's bridge reaches (the bridge's gateway,
-`podman network inspect podman`), and firewalld must be opened to it for the `podman` zone.
-
 ## Another Valkey, another node
 
-The pod's own Valkey and node are the packages `haskoin-store-valkey-NET` and `haskoin-store-bitcoind-NET`. To use
-others, in a fleet ([fleet.md](fleet.md)) or on a node you run yourself, leave those packages out
-(`apt install --no-install-recommends haskoin-store-btc`; Fedora: `dnf install --setopt=install_weak_deps=False
-haskoin-store-btc`) or remove them, and write drop-ins in `/etc/containers/systemd/`. The store itself does not
-change. A Valkey or node on the same machine is at `host.containers.internal`.
+The pod's own Valkey and node are the packages `haskoin-store-valkey-NET` and `haskoin-store-bitcoind-NET`. To use a
+Valkey or a node that you run yourself, set them up as
+[installing.md, "An outside Valkey or node"](installing.md#an-outside-valkey-or-node) says, then run
+`install-pod --outside`: it reads `/etc/haskoin-store/NET.env`, writes the secrets and drop-ins below, and leaves
+out or removes the pod's own Valkey or node package. `--no-outside` brings them back. A Valkey or node on the same
+machine is at `host.containers.internal`.
 
-**Another Valkey.** The password goes in a Podman secret, read from a file, so that it is in no shell history:
+By hand, leave those packages out (`apt install --no-install-recommends haskoin-store-btc`; Fedora:
+`dnf install --setopt=install_weak_deps=False haskoin-store-btc`) or remove them, and write:
 
-```sh
-# redis.url holds the one line redis://:PASSWORD@192.0.2.20:6379, readable by root only
-sudo podman secret create haskoin-store-btc-redis redis.url
-```
+- **For a Valkey**, a Podman secret `haskoin-store-btc-redis` that holds `redis://:PASSWORD@HOST:6379`, made with
+  `sudo podman secret create haskoin-store-btc-redis FILE`, and this drop-in:
 
-```ini
-# /etc/containers/systemd/haskoin-store-btc.container.d/valkey.conf
-[Container]
-Secret=haskoin-store-btc-redis,type=env,target=REDIS_URL
-```
+  ```ini
+  # /etc/containers/systemd/haskoin-store-btc.container.d/valkey.conf
+  [Container]
+  Secret=haskoin-store-btc-redis,type=env,target=REDIS_URL
+  ```
 
-**Another node.** It must give JSON-RPC with a user and a password, ZeroMQ over TCP on an address the pod reaches,
-and its block files as a folder of this machine, local or over NFS ([fleet.md](fleet.md) has the node's settings).
-The secret holds the node's RPC address, `http://USER:PASSWORD@192.0.2.10:8332/`:
+- **For a node**, a secret `haskoin-store-btc-node-rpc` that holds `http://USER:PASSWORD@HOST:8332/`, and:
 
-```sh
-sudo podman secret create haskoin-store-btc-node-rpc node-rpc.url
-```
+  ```ini
+  # /etc/containers/systemd/haskoin-store-btc.container.d/node.conf
+  [Unit]
+  RequiresMountsFor=/srv/haskoin/btc/blocks
+  [Container]
+  Secret=haskoin-store-btc-node-rpc,type=env,target=NODE_RPC
+  Environment=NODE_BLOCKS=/srv/haskoin/btc/blocks
+  Volume=/srv/haskoin/btc/blocks:/srv/haskoin/btc/blocks:ro
+  ```
 
-```ini
-# /etc/containers/systemd/haskoin-store-btc.container.d/node.conf
-[Unit]
-RequiresMountsFor=/srv/haskoin/btc-blocks
-
-[Container]
-Secret=haskoin-store-btc-node-rpc,type=env,target=NODE_RPC
-Environment=NODE_BLOCKS=/srv/haskoin/btc-blocks
-Volume=/srv/haskoin/btc-blocks:/srv/haskoin/btc-blocks:ro
-```
-
-Then:
-
-```sh
-sudo systemctl daemon-reload
-sudo systemctl restart haskoin-store-btc-pod
-```
+Then `sudo systemctl daemon-reload && sudo systemctl restart haskoin-store-btc-pod`.
 
 **Moving a network that has run to another node.** The store's database names the place of each block in its
 node's block files, so the store refuses to start on another node's files. Delete its database first, then load the
-drop-in; the store syncs again from the new node:
+drop-in; the store syncs again from the new node. `install-pod --outside` stops the store and prints the commands:
 
 ```sh
 sudo systemctl stop haskoin-store-btc-pod
@@ -276,12 +261,12 @@ sudo systemctl daemon-reload
 sudo systemctl start haskoin-store-btc-pod
 ```
 
-`install-pod --mode system --redis-host HOST --redis-password-file FILE` does the first by itself, and
-`--rpc-user NAME` gives the pod's own node an RPC user (password in `/etc/haskoin-store/packages/NET-node-rpc.secret`).
+`install-pod --rpc-user NAME` gives the pod's own node an RPC user (password in
+`/etc/haskoin-store/packages/NET-node-rpc.secret`).
 
-**A drop-in folder with a short name reaches more units.** Quadlet reads `haskoin-.container.d/` for every unit whose
-name starts with `haskoin-`: the packaged ones and those of the install script alike. A drop-in meant for one pod
-may reach the other. Name the folder after the unit.
+**A drop-in folder with a short name reaches more units.** Quadlet reads `haskoin-.container.d/` for every unit
+whose name starts with `haskoin-`: the packaged ones and the installer's Quadlet files alike. A drop-in meant for
+one pod may reach the other. Name the folder after the unit.
 
 ## Removing and purging
 
@@ -334,7 +319,7 @@ What each purge deletes (the purge of a package deletes the volumes whose `.volu
 - A purge runs a plain `podman volume rm`, never `--force`. If a container of yours uses a volume, or Podman cannot
   run (a chroot), the purge deletes nothing, names each volume it left with the command to delete it, and ends
   well.
-- It touches root's Podman only, only the names above, and never a volume of the install script's pod
+- It touches root's Podman only, only the names above, and never a volume of the installer's pod
   (`haskoin-NET-*`).
 
 `install-pod --remove` is always a plain removal, and prints this warning and the purge command.

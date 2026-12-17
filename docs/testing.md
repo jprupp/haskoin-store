@@ -286,7 +286,8 @@ of NixOS, and the Podman pod in virtual machines:
 - `coreos-vm`: Fedora CoreOS (stable stream) booted by Ignition from `coreos/haskoin-btcreg.bu`: the pod runs with
   no command typed, the script takes over (system mode, no package manager, no layered package), a reboot, and
   `--remove` keeping the volumes. SELinux enforcing, no denial.
-- `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, set up as [fleet.md](fleet.md#the-stores) says.
+- `pod-valkey-vm`: two stores of btcreg on the machine's Valkey, given it as `install-pod --outside` gives it
+  ([installing.md](installing.md#an-outside-valkey-or-node), [fleet.md](fleet.md#the-stores)).
 - `nix-probe-vm`: a probe, not in `all`: the latest Fedora with SELinux enforcing and no `semanage` rule, its
   packages of Nix, the store, bitcoind and Valkey built as root with `nix build --profile`, the three units of the Nix
   recipe unchanged on btcreg, healthy at height 101, `ausearch -m avc` empty. On failure it names the step and
