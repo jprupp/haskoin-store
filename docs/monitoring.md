@@ -76,7 +76,7 @@ Bitcoin Cash, 90 minutes on Bitcoin Cash after its switch to one-minute blocks) 
 
 The checks of the mempool and the prices never fail: a store at the head of the chain answers every request
 rightly from what it has, and a price service that does not answer leaves the prices stale or missing, nothing
-more. A store run with `--no-blockchain-info` asks for no price and has no check `prices`. `preparation` is the
+more. A store run with `--no-blockchain-info` asks for no price, makes no HTTP session, and has no check `prices`. `preparation` is the
 only check but `service` of a store that is not ready yet ([Running](../README.md#running)); a ready store has
 none.
 
@@ -503,12 +503,13 @@ The resident memory of the store is its GHC heap plus RocksDB.
   price is more memory for each core, and longer pauses, though rarer. To change it, set for example
   `GHCRTS=-A16m` in the environment of the store. If you build the store some other way, pass
   `+RTS -A64m --disable-delayed-os-memory-return -RTS` yourself.
-- **A quiet store collects as an idle program.** GHC collects the whole heap of a program that has had nothing to
-  run for 0.3 s (`-I`), and gives back what that frees. Nothing in the store wakes more often than that while it
-  has no request to answer, but a few waits on a clock: the member's turn every two seconds, the renewal of the
-  lease of the mirror, and the poll of RocksDB's stalls every five seconds ([concurrency.md](concurrency.md),
-  "What still waits on a clock"). `+RTS -I0` turns the idle collection off. A store that is never idle for 0.3 s
-  collects its old generation only when that has doubled.
+- **A quiet store does not collect when idle.** GHC collects the whole heap of a program that has had nothing to
+  run for 0.3 s (`-I`). The store wakes more often than that even with no request to answer (the member's turn
+  every two seconds, the renewal of the lease of the mirror, the poll of RocksDB's stalls every five seconds:
+  [concurrency.md](concurrency.md), "What still waits on a clock"), so the idle collection would copy the whole
+  heap about once a second. The executable is built with `-I0`, which turns it off: a collection runs when new
+  objects fill the allocation area. To bring it back, set `GHCRTS=-I0.3` in the environment of the store. If you
+  build the store some other way, pass `+RTS -I0 -RTS` yourself.
 - **A Redis that is gone ends what waits in it.** A Redis that dies closes the connections of the readers of the
   fleet's events and announcements; one whose machine or network vanished is found by TCP keepalive at the
   system's timing (on Linux `net.ipv4.tcp_keepalive_time`, `tcp_keepalive_intvl` and `tcp_keepalive_probes`). The

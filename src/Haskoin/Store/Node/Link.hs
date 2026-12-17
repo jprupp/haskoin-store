@@ -86,7 +86,6 @@ module Haskoin.Store.Node.Link
     seenOf,
     headerAt,
     chainWork,
-    bestWork,
     hashesAt,
     unexpected,
 
@@ -334,16 +333,6 @@ chainWork link h =
       [(work, "")] -> return (Just (i.height, work))
       _ -> fail ("The node's chainwork of " <> T.unpack (blockHashToHex h) <> " is not a number: " <> show i.chainWork)
     Left e -> unexpected "getblockheader" e
-
--- | The node's best block (@getbestblockhash@), with its height and work
--- (@chainWork@). The node may move between the two calls; a block that
--- it named and then forgot is asked for again.
-bestWork :: NodeLink -> IO (BlockHash, (BlockHeight, Integer))
-bestWork link = do
-  best <- result link "getbestblockhash" getBestBlockHash
-  chainWork link best >>= \case
-    Just w -> return (best, w)
-    Nothing -> bestWork link
 
 -- | The header of a block that the node has, if it has it.
 headerAt :: NodeLink -> BlockHash -> IO (Maybe BlockHeader)

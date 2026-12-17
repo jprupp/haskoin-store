@@ -133,7 +133,11 @@ One thread, the follower's, walks the node's chain each time that it is woken
    its node between the end of a session and the end of the check that it owes. Tested: `nodeRestarts` of
    `MempoolSpec`.
 
-`/health` and the mirror read `nodeBest`. `/health` reports `stopped` as `stop` of its check `node`.
+`/health`, the mirror and the member's turn read `nodeBest`. `/health` reports `stopped` as `stop` of its check
+`node`. The member's turn asks the node nothing on a clock: it reads `nodeBest` with `rpcUp` and `zmqUp` in one
+transaction, and gives no block while either is down, so a store whose node is down does not vote. The height and
+work of a block, which its hash fixes, it keeps for the last few blocks asked (`remembering` of
+`Haskoin.Store.Manager.Fleet`), answers only, never that the node lacked a block.
 
 ## The database and the block files
 

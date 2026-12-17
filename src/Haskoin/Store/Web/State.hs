@@ -25,6 +25,7 @@ module Haskoin.Store.Web.State
     blockTimeoutAt,
     blockTimeoutBy,
     WebState (..),
+    Pricing (..),
     module Haskoin.Store.Web.Pinned,
     WebMetrics (..),
     createMetrics,
@@ -292,19 +293,26 @@ data WebState = WebState
     ticker :: !(TVar (HashMap Text BinfoTicker)),
     -- | StatsD metrics, if enabled
     metrics :: !(Maybe WebMetrics),
-    -- | HTTP session for price requests
-    session :: !Wreq.Session,
     -- | give a transaction to the node that the store follows, and say
     -- what it answered (@sendNode@ of "Haskoin.Store.Web.ToNode"):
     -- all that a handler has of the node, which it cannot read
     toNode :: !(Tx -> IO Publish.Direct),
-    -- | what the last request to each part of the price service gave, with
-    -- the times (seconds since 1970) where @\/health@ writes ages
-    -- ('priceOutcome', 'priceAges'); 'Nothing' on a store that serves no
-    -- endpoint of Blockchain.info, and so asks for no price
-    prices :: !(Maybe (TVar PriceHealth)),
+    -- | the price service; 'Nothing' on a store that serves no endpoint of
+    -- Blockchain.info, which has no HTTP session and asks for no price
+    pricing :: !(Maybe Pricing),
     -- | the limit on the long requests answered at once
     admission :: !Admission
+  }
+
+-- | What a store that serves the endpoints of Blockchain.info has to ask
+-- for prices: the HTTP session, and what its requests found.
+data Pricing = Pricing
+  { -- | HTTP session for price requests
+    session :: !Wreq.Session,
+    -- | what the last request to each part of the price service gave, with
+    -- the times (seconds since 1970) where @\/health@ writes ages
+    -- ('priceOutcome', 'priceAges')
+    health :: !(TVar PriceHealth)
   }
 
 -- | A part of the price service after a request to it at a time: up at
@@ -318,7 +326,7 @@ priceOutcome now ok seen
       PriceNotAsked -> Nothing
 
 -- | The price service as @\/health@ writes it, at a time: the times of
--- @prices@ of t'WebState' made ages.
+-- @health@ of t'Pricing' made ages.
 priceAges :: Int64 -> PriceHealth -> PriceHealth
 priceAges now p = PriceHealth {ticker = age p.ticker, history = age p.history}
   where

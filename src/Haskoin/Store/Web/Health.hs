@@ -68,7 +68,7 @@ handleHealth cfg feeds st _ =
     -- a store that follows a node looks at it, without waiting: what the
     -- look finds is in the answers of the next requests
     cfg.store.nodeHealth.asked
-    reportHealth <$> gatherHealth cfg feeds st.prices
+    reportHealth <$> gatherHealth cfg feeds ((.health) <$> st.pricing)
 
 -- | What the checks of a store found, before they are judged: the data of
 -- each check of @\/health@. The fleet is there for a store that has one,

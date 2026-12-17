@@ -119,34 +119,32 @@ import Haskoin.Store.Web.State
 import Haskoin.Transaction
 import Haskoin.Util
 import Network.Wreq qualified as Wreq
-import Network.Wreq.Session as Wreq (Session)
 import Network.Wreq.Session qualified as Wreq.Session
 import Numeric.Natural (Natural)
 import Warpy (Part (..), Stream, stream)
 
 -- | Historical prices of the coin of the network in a currency at several times. Returns an empty list on failure.
 --
--- The outcome is recorded in the history of @prices@ of t'WebState', for @\/health@.
+-- The outcome is recorded in the history of @health@ of t'Pricing', for @\/health@.
 getRates ::
   Logger ->
   Network ->
-  Wreq.Session ->
-  Maybe (TVar PriceHealth) ->
+  Pricing ->
   String ->
   Text ->
   [Word64] ->
   IO [BinfoRate]
-getRates logger net session seen url currency times = do
+getRates logger net pricing url currency times = do
   handleAny err $ do
     r <-
       Wreq.asJSON
-        =<< Wreq.Session.postWith opts session url body
-    notePrice seen (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) True
+        =<< Wreq.Session.postWith opts pricing.session url body
+    notePrice pricing.health (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) True
     return $ r ^. Wreq.responseBody
   where
     err _ = do
       logWarn logger "Could not get historic prices"
-      notePrice seen (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) False
+      notePrice pricing.health (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) False
       return []
     body = toJSON times
     base =
@@ -156,26 +154,25 @@ getRates logger net session seen url currency times = do
 
 -- | Update the prices of the coin of the network every @tickerRefresh@, for
 -- BTC and BCH only, and record the outcome of each request in the ticker
--- of @prices@ of t'WebState', for @\/health@.
+-- of @health@ of t'Pricing', for @\/health@.
 price ::
   Logger ->
   Network ->
-  Wreq.Session ->
-  Maybe (TVar PriceHealth) ->
+  Pricing ->
   String ->
   TVar (HashMap Text BinfoTicker) ->
   IO ()
-price logger net session seen url v = forM_ purl $ \u -> loopForever $ do
+price logger net pricing url v = forM_ purl $ \u -> loopForever $ do
   let err e = do
         logWarn logger $ "Could not get prices: " <> cs (show e)
         noted False
   handleAny err $ do
-    r <- Wreq.asJSON =<< Wreq.Session.get session u
+    r <- Wreq.asJSON =<< Wreq.Session.get pricing.session u
     atomically . writeTVar v $ r ^. Wreq.responseBody
     noted True
   threadDelay tickerRefresh
   where
-    noted = notePrice seen (\f p -> PriceHealth {ticker = f p.ticker, history = p.history})
+    noted = notePrice pricing.health (\f p -> PriceHealth {ticker = f p.ticker, history = p.history})
     purl = case code of
       Nothing -> Nothing
       Just x -> Just (url <> "?base=" <> x)
@@ -191,14 +188,13 @@ tickerRefresh :: Int
 tickerRefresh = 90 * 1000 * 1000
 
 -- | Record the outcome of a request to a part of the price service, now
--- ('priceOutcome'), if the store keeps them.
+-- ('priceOutcome').
 notePrice ::
-  Maybe (TVar PriceHealth) ->
+  TVar PriceHealth ->
   ((PriceService -> PriceService) -> PriceHealth -> PriceHealth) ->
   Bool ->
   IO ()
-notePrice Nothing _ _ = return ()
-notePrice (Just v) part ok = do
+notePrice v part ok = do
   now <- round <$> getPOSIXTime
   atomically (modifyTVar' v (part (priceOutcome now ok)))
 
@@ -556,8 +552,8 @@ groupKey g = case g.at of
 -- one more than that is known, before the body of any transaction is read.
 -- The range is of whole days, @start@ to the end of @end@; one outside the
 -- chain has no transaction.
-binfoHistory :: WebState -> Pinned -> Api.BinfoHistoryRequest -> IO [BinfoHistory]
-binfoHistory st p r =
+binfoHistory :: Pricing -> WebState -> Pinned -> Api.BinfoHistoryRequest -> IO [BinfoHistory]
+binfoHistory pricing st p r =
   withMetrics st (.binfoExportHistory) $ do
     checkWallet st r.wallet
     let (xspecs, addrs) = activeSets st r.wallet
@@ -588,9 +584,8 @@ binfoHistory st p r =
     let times = map (\(_, Transaction {..}) -> timestamp) txs
     let net = st.net
     let url = st.priceHistoryURL
-    let session = st.session
     let logger = st.logger
-    rates <- map (.price) <$> getRates logger net session st.prices url code times
+    rates <- map (.price) <$> getRates logger net pricing url code times
     return (zipWith (\(as, t) -> convert cur as t) txs (rates <> repeat 0.0))
   where
     convert cur addrs tx rate =

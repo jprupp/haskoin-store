@@ -217,7 +217,12 @@ data FollowerConfig = FollowerConfig
     shared :: !Shared,
     -- | the most blocks taken in to a round of the walk
     batch :: !Int,
-    logger :: !Logger
+    logger :: !Logger,
+    -- | where the follower keeps the node's best block as it last heard
+    -- it (the follower's @nodeBest@), which it alone writes: made by
+    -- whoever starts it, so that the member of the fleet, made before the
+    -- follower, reads it too
+    nodeBest :: !(TVar (Maybe ChainHeader))
   }
 
 -- | Why the follower stopped.
@@ -271,7 +276,7 @@ data Follower = Follower
     -- until it first asked
     nodeBest :: !(TVar (Maybe ChainHeader)),
     -- | when, by the store's clock in seconds, the follower first heard of
-    -- the block of 'nodeBest' ('followerNodeBest')
+    -- the block of @nodeBest@ ('followerNodeBest')
     nodeBestSeen :: !(TVar (Maybe Int64)),
     -- | why it stopped, if it did
     stopped :: !(TVar (Maybe Stopped)),
@@ -318,7 +323,7 @@ withFollower :: FollowerConfig -> (Follower -> IO a) -> IO a
 withFollower config action = do
   importer <- newImporter config.importer
   wake <- newTVarIO False
-  nodeBest <- newTVarIO Nothing
+  let nodeBest = config.nodeBest
   nodeBestSeen <- newTVarIO Nothing
   stopped <- newTVarIO Nothing
   recheck <- newTVarIO True

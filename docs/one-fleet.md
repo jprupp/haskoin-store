@@ -23,8 +23,8 @@ others, entry included) are in [README.md](README.md). This page adds:
   by the rules of "When the keeper changes".
 - **close**: a store is close to a block when its newest block is fewer than `closeBlocks` (two) below it
   ("Close to the keeper's block").
-- **next block**: the block that the keeper says it holds next, at each of its turns: its node's best block, with
-  its height and the work of its chain as the node gives them (`fleet:next`).
+- **next block**: the block that the keeper says it holds next, at each of its turns: its node's best block as the
+  store last heard it, with its height and the work of its chain as the node gives them (`fleet:next`).
 - **vote**: what a store says of the next block, with each report: it agrees (the block is on its chain), it is
   behind (its node has not given it the block yet), or it is in conflict (its node follows another branch).
 - **put**: the keeper writes a transaction of its node's mempool into the pool, with nothing judged

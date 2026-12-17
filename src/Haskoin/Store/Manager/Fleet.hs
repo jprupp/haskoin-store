@@ -20,22 +20,24 @@ module Haskoin.Store.Manager.Fleet
     connectDB,
     withStalls,
     storeMember,
+    remembering,
     withStoreFleet,
     withFleetEvents,
   )
 where
 
 import Control.Concurrent.Async (link, withAsync)
-import Control.Concurrent.STM (TVar, newTVarIO)
+import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar)
 import Control.Exception (Exception (..), handle, throwIO)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Serialize (Serialize, decode)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Database.Redis qualified as Redis
-import Haskoin (Network (..))
+import Haskoin (BlockHash, Network (..))
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
@@ -60,7 +62,7 @@ import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (blockModeOf)
-import Haskoin.Store.Node.Link (NodeLink, bestWork, chainWork)
+import Haskoin.Store.Node.Link (NodeLink (..), chainWork)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Settled.Build.Machine (roomForFolder)
 import Haskoin.Store.Startup (StartupError (..))
@@ -78,38 +80,97 @@ cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 -- 'Haskoin.Store.Startup.connectRedis' connected and checked ('Nothing'
 -- only without one, in tests): under a name of its own, with the lease of
 -- its clocks (the @clocks@ of its configuration) and views of its last six
--- blocks.
-storeMember :: StoreConfig -> NodeLink -> Maybe Redis.Connection -> DatabaseReader -> IO (Maybe Member)
-storeMember cfg lk redis db = case redis of
+-- blocks. The node's best block is the one that the follower last heard
+-- (@heard@): the member asks the node nothing on a clock.
+--
+-- Why what the member says of the node is never wrong, though its turn
+-- asks the node nothing:
+--
+-- * The follower's thread alone writes the node's best block, at each
+--   walk, and every move of the node's chain wakes a walk
+--   (@docs\/node.md@), forced ones (@invalidateblock@) and a node's
+--   initial download included. The walk hears the new best block before
+--   it takes a block back or in, and each of those wakes a turn
+--   ('Haskoin.Store.Fleet.Member.noteBest').
+-- * The member reads that block and the state of the link in one
+--   transaction. While the link's RPC or its subscription is down, the
+--   member gives 'Nothing' for every block, remembered or not: a store
+--   whose node is down does not vote.
+-- * At a new session of the link, until its walk hears the node, the
+--   block is the one that the node last said: as an answer that the node
+--   changed right after it gave it. A node that hangs, with the link still
+--   up, leaves the store voting with its last best block until a call
+--   fails ('Haskoin.Store.Node.Link.nodeAsked'): lower than the truth,
+--   never wrong.
+-- * The height and work of a block are fixed by its hash, which fixes its
+--   parents: remembering them is never wrong, whatever the node does
+--   later ('remembering').
+storeMember ::
+  StoreConfig ->
+  NodeLink ->
+  STM (Maybe BlockHash) ->
+  Maybe Redis.Connection ->
+  DatabaseReader ->
+  IO (Maybe Member)
+storeMember cfg lk heard redis db = case redis of
   Just conn -> do
     name <- C.pack . show <$> (randomIO :: IO Word64)
+    -- the store's newest block and its node's best, and a few before them
+    -- in a reorganisation
+    work <- remembering (depth + 2) (fmap (fmap held) . chainWork lk)
     Just
       <$> newMember
         MemberConfig
           { prefix = cachePrefix cfg.net,
             name,
             lease = cfg.clocks.lease,
-            depth = 6,
+            depth,
             xpubCache = cfg.xpubCache,
             stats = cfg.stats,
             note,
-            -- a node that does not answer gives nothing: the store does
-            -- not vote, and the keeper says no block, until it answers
-            nodeWork = \h -> asked (fmap held <$> chainWork lk h),
-            nodeBest = asked (Just . fmap held <$> bestWork lk)
+            -- a node that is down or does not answer gives nothing: the
+            -- store does not vote, and the keeper says no block, until it
+            -- answers
+            nodeWork = \h -> linked >>= \up -> if up then asked (work h) else return Nothing,
+            nodeBest =
+              atomically ((,) <$> linked' <*> heard) >>= \case
+                (True, Just h) -> fmap (h,) <$> asked (work h)
+                _ -> return Nothing
           }
         conn
         db
   -- without Redis the store syncs blocks, but is unhealthy and answers 503
   Nothing -> return Nothing
   where
+    depth = 6
     note level = logAt level (withSource "Fleet" cfg.logger)
     held (height, work) = Held {height, work}
+    linked = atomically linked'
+    linked' = (&&) <$> readTVar lk.rpcUp <*> readTVar lk.zmqUp
     asked :: IO (Maybe a) -> IO (Maybe a)
     asked ask =
       tryAny ask >>= \case
         Right r -> return r
         Left e -> Nothing <$ note LevelDebug ("The node did not say the work of a block: " <> T.pack (show e))
+
+-- | Remember the answers of a question whose answer never changes once
+-- given, as the height and work of a block, fixed by its hash: the last
+-- answers given, at most so many, the newest kept. Only answers are
+-- remembered. 'Nothing' and a failure are asked again the next time: a
+-- block that the node lacks may come later, and a node that was replaced
+-- may lack one that it had.
+--
+-- Threads may ask at once: each change of what is kept is one atomic
+-- step, and two that asked the same block keep one answer of it, the
+-- same.
+remembering :: (Eq k) => Int -> (k -> IO (Maybe v)) -> IO (k -> IO (Maybe v))
+remembering n ask = do
+  kept <- newIORef []
+  let keep k v = atomicModifyIORef' kept (\xs -> (take n ((k, v) : filter ((/= k) . fst) xs), ()))
+  return $ \k ->
+    lookup k <$> readIORef kept >>= \case
+      Just v -> Just v <$ keep k v
+      Nothing -> ask k >>= mapM (\v -> v <$ keep k v)
 
 -- | Watch RocksDB for write stalls while an action runs
 -- ("Haskoin.Store.Database.Stalls"), and give the action the latest state.
