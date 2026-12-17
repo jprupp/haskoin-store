@@ -7,10 +7,12 @@ user (the script itself is served from this computer: the checkout's, which GitH
 
   1 the example only: the pod runs and the store is healthy at 101 blocks, with no command typed
   2 the script as core, system mode, bchreg: image-based, no package manager, healthy at 101
-  3 the script for btcreg, whose files Ignition wrote: takes them through its "another layout" branch, or leaves
-    them as its own; the test says which, and the pod is healthy after; then --rpc-user works
+  3 the script for btcreg, whose files Ignition wrote: takes them through its "another layout" branch, or as its
+    own (Podman 6 lists a folder's files as an application of that name): unchanged, or replaced when they differ
+    from GitHub's at the image's commit; the test says which, and the pod is healthy after; then --rpc-user works
   4 rpm-ostree status shows no layered package
-  5 P2P and API over IPv4 and IPv6; podman auto-update --dry-run lists both pods' containers
+  5 P2P and API over IPv4 (the bridge of a pod of the machine has no IPv6); podman auto-update --dry-run lists
+    both pods' containers
   6 a reboot: both pods are back
   7 --remove for both: the units are gone, the volumes stay
   8 SELinux enforcing throughout, no denial
@@ -152,13 +154,16 @@ class CoreosVm(PodVm):
                          echo=False).strip()
         out = self.script("--networks btcreg")
         again = "installing them again" in out
+        replaced = "btcreg: its files changed: replacing them" in out
         after = self.sh(self.systemctl(f"show -p InvocationID --value {self.unit('btcreg', 'pod')}"),
                         echo=False).strip()
-        if again and after == before:
-            raise RuntimeError("the script reinstalled the files and did not restart the pod")
-        if not again and "btcreg: unchanged" not in out:
-            raise RuntimeError("the script neither reinstalled the files nor said unchanged")
+        if (again or replaced) and after == before:
+            raise RuntimeError("the script installed the files again and did not restart the pod")
+        if not (again or replaced) and "btcreg: unchanged" not in out:
+            raise RuntimeError("the script neither reinstalled the files, nor replaced them, nor said unchanged")
         self.checks.note("btcreg: the script took Ignition's files through its \"another layout\" branch" if again
+                         else "btcreg: the script took Ignition's files as its own and replaced them (GitHub's files "
+                         "at the image's commit differ from the checkout's example)" if replaced
                          else "btcreg: the script took Ignition's files as its own and changed nothing")
         self.until("btcreg: healthy after the script", 900, lambda: self.height(PORTS["btcreg"][1]) is not None)
         self.at("btcreg", 101, 900)
@@ -180,17 +185,11 @@ class CoreosVm(PodVm):
             raise RuntimeError("rpm-ostree status shows layered packages")
 
     def step_ports(self):
+        # IPv4 only: a pod of the machine is on Podman's bridge network, which is IPv4 only (package_vm.py)
         for net in NETS:
-            self.drop_in(f"haskoin-{net}.pod.d/ipv6.conf",
-                         f"[Pod]\nPublishPort=[::1]:{PORTS[net][0]}:{PORTS[net][0]}\n"
-                         f"PublishPort=[::1]:{PORTS[net][1]}:3000\n")
-        self.sh("sudo systemctl daemon-reload")
-        for net in NETS:
-            self.sh(self.systemctl(f"restart {self.unit(net, 'pod')}"), timeout=900)
             self.at(net, 101, 900)
-            self.at(net, 101, 60, "[::1]")
-            for host in ("127.0.0.1", "[::1]"):
-                self.sh(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{host.strip('[]')}/{PORTS[net][0]}'")
+            self.sh(f"timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/{PORTS[net][0]}'")
+        self.checks.note("IPv4 only: a pod of the machine is on Podman's bridge, which is IPv4 only")
         out = self.sh(self.podman("auto-update --dry-run --format '{{.Unit}} {{.Container}}'"), timeout=600)
         for net in NETS:
             for part in ("node", "valkey", "store"):
@@ -230,7 +229,7 @@ class CoreosVm(PodVm):
             c.run("2: the script, bchreg: image-based, no package manager", self.step_script_bchreg)
             c.run("3: the script on Ignition's files for btcreg; --rpc-user", self.step_script_btcreg)
             c.run("4: no layered package", self.step_ostree)
-            c.run("5: ports over IPv4 and IPv6; auto-update lists both pods", self.step_ports)
+            c.run("5: ports over IPv4; auto-update lists both pods", self.step_ports)
             c.run("6: a reboot: both pods back", self.step_reboot)
             c.run("7: --remove for both: the volumes stay", self.step_remove)
             c.run("8: SELinux enforcing, no denial", self.selinux)

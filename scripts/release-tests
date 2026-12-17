@@ -126,14 +126,14 @@ TESTS = [
          "the distribution packages (docs/packages.md) of a target of packaging/targets in a fresh machine of it: "
          "built from this commit with the checkout's image, in a signed repository on this computer (throwaway "
          "key); btcreg by the recipe, bchreg by scripts/install-pod; Debian and Ubuntu start both pods, Fedora "
-         "starts bchreg and btcreg only after the boot drop-in; healthy at 101 over IPv4 and IPv6; the image's "
-         "ID; a reboot; upgrades by the package manager and by the script, one restart each; outside Valkey and "
-         "node; --remove keeps the volumes; purge deletes them (Debian, Ubuntu), dnf remove keeps them "
-         "(Fedora); SELinux no denial"),
+         "starts bchreg and btcreg only after the boot drop-in; healthy at 101 over IPv4 (no IPv6 on the "
+         "bridge); the image's ID; a reboot; upgrades by the package manager and by the script, one restart "
+         "each; outside Valkey and node; --remove keeps the volumes; purge deletes them (Debian, Ubuntu), dnf "
+         "remove keeps them (Fedora); SELinux no denial"),
     Test("coreos-vm", "run", "30 min",
          "Fedora CoreOS (stable) booted by Ignition from the Butane example of btcreg: the pod runs with no "
          "command; scripts/install-pod as core in system mode (image-based, no package manager) for bchreg and "
-         "again for btcreg over Ignition's files, then --rpc-user; no layered package; ports over IPv4 and IPv6; "
+         "again for btcreg over Ignition's files, then --rpc-user; no layered package; ports over IPv4; "
          "reboot; --remove keeps the volumes; SELinux no denial"),
     Test("nix-install-vm ubuntu", "run", "1-4 h",
          "the recipe \"Nix, on any Linux\" of docs/installing.md, its commands as written, as the ordinary user of "
