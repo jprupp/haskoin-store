@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# packaging/version: the version and the channel of the distribution
+# packages (docs/packages.md, "Build").
+#
+#   packaging/version [--commit COMMIT] [--release X.Y.Z] [--revision N]
+#       the package version: with --release, X.Y.Z-N (N is 1 unless
+#       --revision says otherwise); without it the pre-release
+#       X.Y.Z~YYYYMMDD.HHMMSS.COMMIT8-1, where X.Y.Z is the version of
+#       package.yaml at COMMIT (the next release's) and the time is the
+#       commit's, in UTC. The "~" sorts it below X.Y.Z. COMMIT is HEAD of
+#       this checkout by default.
+#   packaging/version --channel VERSION
+#       release for a version with no "~", pre for one with it
+#   packaging/version --tag VERSION
+#       the image tag: the version with "~" written as "-" (a tag cannot
+#       hold "~")
+#
+# --release must name the version of package.yaml at COMMIT, and no tag vX.Y.Z
+# of this clone may name another commit.
+set -euo pipefail
+die() { echo "packaging/version: $*" >&2; exit 1; }
+here=$(cd "$(dirname "$0")/.." && pwd)
+commit=HEAD release="" revision=""
+case ${1:-} in
+  --channel) [ $# -eq 2 ] || die "usage: --channel VERSION"
+    case $2 in *~*) echo pre ;; *) echo release ;; esac; exit 0 ;;
+  --tag) [ $# -eq 2 ] || die "usage: --tag VERSION"
+    echo "${2//\~/-}"; exit 0 ;;
+esac
+while [ $# -gt 0 ]; do
+  case $1 in
+    --commit) commit=${2:?}; shift 2 ;;
+    --release) release=${2:?}; shift 2 ;;
+    --revision) revision=${2:?}; shift 2 ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+n=${revision:-1}
+[[ $n =~ ^[1-9][0-9]*$ ]] || die "--revision takes a number from 1"
+sha=$(git -C "$here" rev-parse --verify -q "$commit^{commit}") || die "no commit $commit"
+version=$(git -C "$here" show "$sha:package.yaml" | sed -n 's/^version: *//p')
+[[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "package.yaml gives the version '$version'"
+if [ -n "$release" ]; then
+  [ "$release" = "$version" ] || die "--release $release, and package.yaml says $version"
+  if tagged=$(git -C "$here" rev-parse -q --verify "refs/tags/v$version^{commit}"); then
+    [ "$tagged" = "$sha" ] || die "v$version is the tag of another commit, ${tagged:0:8}"
+  fi
+  echo "$version-$n"
+else
+  stamp=$(TZ=UTC0 git -C "$here" log -1 --format=%cd --date=format-local:%Y%m%d.%H%M%S "$sha")
+  echo "$version~$stamp.${sha:0:8}-$n"
+fi

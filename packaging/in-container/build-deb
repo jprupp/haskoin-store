@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# packaging/build, inside a container of Debian stable: the .deb files of the
+# 19 packages, with dpkg-deb; nothing is compiled. It works as root of the
+# container on what packaging/build mounts:
+#
+#   /src          the source of the commit (git archive)
+#   /image.tar    the image's archive
+#   /out          where the packages and the reports go
+#
+# and the environment VERSION (with the revision, 3.0.0-1), TAG (the image's
+# tag). lintian runs on every package, and an error of it fails the build.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+SRC=/src IMAGE=/image.tar
+# shellcheck source-path=SCRIPTDIR source=meta.sh
+. "$SRC/packaging/in-container/meta.sh"
+: "${VERSION:?}" "${TAG:?}"
+
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends lintian > /dev/null
+
+work=$(mktemp -d)
+mkdir -p /out/reports
+for pkg in $(packages); do
+  root=$work/$pkg
+  stage "$pkg" "$root" deb
+  mkdir -p "$root/DEBIAN" "$root/usr/share/doc/$pkg"
+  arch=all
+  if is_arch_specific "$pkg"; then arch=amd64; fi
+  {
+    echo "Package: $pkg"
+    echo "Version: $VERSION"
+    echo "Architecture: $arch"
+    echo "Maintainer: JP Rupp <jprupp@protonmail.ch>"
+    echo "Section: net"
+    echo "Priority: optional"
+    echo "Homepage: https://github.com/jprupp/haskoin-store"
+    echo "Installed-Size: $(du -sk "$root" | cut -f1)"
+    deps=()
+    if [ "$(kind "$pkg")" = container ]; then
+      deps=("podman (>= 5.4)" systemd)
+      echo "Conflicts: haskoin-store-pod-common"
+    fi
+    for r in $(requires "$pkg"); do deps+=("$r (= $VERSION)"); done
+    if [ ${#deps[@]} -gt 0 ]; then
+      d=$(printf '%s, ' "${deps[@]}")
+      echo "Depends: ${d%, }"
+    fi
+    rec=()
+    for r in $(recommends "$pkg"); do rec+=("$r (= $VERSION)"); done
+    if [ ${#rec[@]} -gt 0 ]; then
+      d=$(printf '%s, ' "${rec[@]}")
+      echo "Recommends: ${d%, }"
+    fi
+    echo "Description: $(summary "$pkg")"
+    description "$pkg" | fmt -w 76 -s | sed 's/^$/./; s/^/ /'
+  } > "$root/DEBIAN/control"
+  for s in preinst postinst prerm postrm; do
+    bash "$SRC/packaging/scripts/render" deb "$s" "$pkg" > "$root/DEBIAN/$s"
+    chmod 755 "$root/DEBIAN/$s"
+  done
+  if [ "$(kind "$pkg")" = container ]; then
+    # run refresh once at the end of a run that added or removed a file there
+    echo "interest-noawait /usr/share/containers/systemd" > "$root/DEBIAN/triggers"
+  fi
+  # copyright, and a changelog of the one line this build knows
+  sed 's/^/ /; s/^ $/ ./' "$SRC/LICENSE" > "$work/license.indented"
+  {
+    echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
+    echo "Upstream-Name: haskoin-store"
+    echo "Upstream-Contact: JP Rupp <jprupp@protonmail.ch>"
+    echo "Source: https://github.com/jprupp/haskoin-store"
+    echo
+    echo "Files: *"
+    echo "Copyright: 2020 Haskoin Developers"
+    echo "License: Expat"
+    tail -n +3 "$work/license.indented"
+  } > "$root/usr/share/doc/$pkg/copyright"
+  {
+    echo "haskoin-store ($VERSION) unstable; urgency=medium"
+    echo
+    echo "  * The distribution packages of haskoin-store ${VERSION%-*}."
+    echo
+    echo " -- JP Rupp <jprupp@protonmail.ch>  $(date -R -u)"
+  } | gzip -9n > "$root/usr/share/doc/$pkg/changelog.Debian.gz"
+  chmod 644 "$root/usr/share/doc/$pkg/copyright" "$root/usr/share/doc/$pkg/changelog.Debian.gz"
+  # the archive is zstd inside already: compressed as lightly as lintian allows (xz level 0)
+  comp=(-Zxz)
+  if [ "$(kind "$pkg")" = container ]; then comp=(-Zxz -z0); fi
+  dpkg-deb --root-owner-group "${comp[@]}" --build "$root" "/out/${pkg}_${VERSION}_$arch.deb" > /dev/null
+done
+
+{
+  for f in /out/*.deb; do
+    dpkg-deb --info "$f"
+    dpkg-deb --contents "$f"
+  done
+} > /out/reports/deb-info.txt
+lintian --tag-display-limit 0 /out/*.deb > /out/reports/lintian.txt 2>&1 || true
+cat /out/reports/lintian.txt
+if grep -q '^E: ' /out/reports/lintian.txt; then
+  echo "lintian reports errors" >&2
+  exit 1
+fi

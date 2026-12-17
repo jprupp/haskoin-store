@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# packages-build (docs/packages.md, "Tests"): packaging/build with a
+# stand-in image. lintian and rpmlint report no error (the build fails on
+# one); the archive is pulled by rootless Podman under the name of its
+# package's image tag; the version and the channel agree; each package holds
+# exactly its files; the .deb and .rpm of a package hold the same files with
+# the same bytes, but for the boot drop-in. Leaves the packages in
+# $PKG_WORK/packages for the tests after it.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$(dirname "$0")/lib.sh"
+cd "$PKG_REPO"
+out=$PKG_WORK/packages
+rm -rf "$out" "$PKG_WORK/lists"
+
+version=$("$PKG_HERE/version" --commit "$PKG_COMMIT")
+case $version in *"~"*-1) ok "pre-release version $version" ;; *) fail "pre-release version: $version" ;; esac
+[ "$("$PKG_HERE/version" --channel "$version")" = pre ] || fail "channel of $version"
+rel=$("$PKG_HERE/version" --commit "$PKG_COMMIT" --release "$(sed -n 's/^version: *//p' package.yaml)" --revision 2)
+case $rel in *"~"*) fail "release version $rel has a ~" ;; *-2) ok "release version $rel" ;; esac
+[ "$("$PKG_HERE/version" --channel "$rel")" = release ] || fail "channel of $rel"
+tag=$("$PKG_HERE/version" --tag "$version")
+[ "$tag" = "${version//\~/-}" ] || fail "tag $tag"
+
+standin "$PKG_WORK/standin.tar" "$version"
+"$PKG_HERE/build" --commit "$PKG_COMMIT" --image "$PKG_WORK/standin.tar" --out "$out" --prefix dp-build
+[ "$(value channel "$out/build.info")" = pre ] || fail "build.info channel"
+[ "$(value version "$out/build.info")" = "$version" ] || fail "build.info version"
+nd=$(find "$out" -name '*.deb' | wc -l) nr=$(find "$out" -name '*.rpm' | wc -l)
+ok "built $nd .deb and $nr .rpm; lintian and rpmlint: no error"
+
+# a stand-in with another name inside is refused
+standin "$PKG_WORK/wrongname.tar" "9.9.9-1"
+if "$PKG_HERE/build" --commit "$PKG_COMMIT" --image "$PKG_WORK/wrongname.tar" --out "$PKG_WORK/refused" \
+  --prefix dp-build 2> /dev/null; then fail "an archive with another name was accepted"; fi
+rm -rf "$PKG_WORK/refused" "$PKG_WORK/wrongname.tar"
+ok "an image with another name inside is refused"
+
+# the proof of section 2: the archive is pulled, and named as the unit says
+podman image rm -f "localhost/haskoin-store:$tag" > /dev/null 2>&1 || true
+podman image pull --quiet "oci-archive:$PKG_WORK/standin.tar" > /dev/null
+podman image exists "localhost/haskoin-store:$tag" || fail "podman image exists localhost/haskoin-store:$tag"
+podman image rm "localhost/haskoin-store:$tag" > /dev/null
+ok "the archive pulls as localhost/haskoin-store:$tag"
+
+# what each package holds, from the files of both families
+mkdir -p "$PKG_WORK/lists/deb" "$PKG_WORK/lists/rpm"
+podman run --rm --name dp-list-deb --security-opt label=disable -v "$out:/pkgs:ro" \
+  -v "$PKG_WORK/lists/deb:/lists" -v "$PKG_HERE/in-container:/ic:ro" \
+  docker.io/library/debian:stable /ic/list-packages deb
+podman run --rm --name dp-list-rpm --security-opt label=disable -v "$out:/pkgs:ro" \
+  -v "$PKG_WORK/lists/rpm:/lists" -v "$PKG_HERE/in-container:/ic:ro" docker.io/library/fedora:45 /ic/list-packages rpm
+
+# a .deb also holds its copyright and changelog (Debian's policy); they are not compared
+for f in "$PKG_WORK"/lists/*/*.txt; do sed -i -e "\|^/usr/share/doc/|d" -e "/^[^ ]*  *[0-9a-f]\{64\}\$/!d" "$f"; done
+
+# the expectation, from the commit's own files
+src=$(mktemp -d)
+trap 'rm -rf "$src"' EXIT
+git archive "$PKG_COMMIT" | tar -x -C "$src"
+ushare=/usr/share/containers/systemd
+expected() { # expected PKG FAMILY: path and SHA-256 of each file the package must hold
+  local pkg=$1 family=$2 net=${1##*-} q=$src/packaging/quadlet
+  case $pkg in
+    haskoin-store-container)
+      printf '%s %s\n' /usr/lib/haskoin-store/image.tar "$(sha256sum < "$PKG_WORK/standin.tar" | cut -d' ' -f1)"
+      printf '%s %s\n' /usr/lib/haskoin-store/refresh "$(sha256sum < "$src/packaging/refresh" | cut -d' ' -f1)"
+      printf '%s %s\n' "$ushare/haskoin-store.image" \
+        "$(sed "s|@VERSION@|$tag|" "$q/haskoin-store-container/haskoin-store.image" | sha256sum | cut -d' ' -f1)"
+      return ;;
+  esac
+  local dirs=("$q/$net/$pkg")
+  case $pkg in
+    haskoin-store-valkey-* | haskoin-store-bitcoind-*) ;;
+    *) if [ "$family" = deb ]; then dirs+=("$q/$net/boot"); fi ;;
+  esac
+  local d f
+  for d in "${dirs[@]}"; do
+    (cd "$d" && find . -type f | while read -r f; do
+      printf '%s %s\n' "$ushare${f#.}" "$(sha256sum < "$f" | cut -d' ' -f1)"
+    done)
+  done
+}
+networks=$(awk '!/^#/ && NF { print $1 }' "$src/nix/networks")
+count=0
+for net in $networks; do
+  for pkg in haskoin-store-$net haskoin-store-valkey-$net haskoin-store-bitcoind-$net; do
+    for family in deb rpm; do
+      expected "$pkg" "$family" | LC_ALL=C sort > "$PKG_WORK/lists/expected"
+      diff -u "$PKG_WORK/lists/expected" "$PKG_WORK/lists/$family/$pkg.txt" ||
+        fail "$family $pkg: files differ from the commit's"
+    done
+    count=$((count + 1))
+  done
+done
+for family in deb rpm; do
+  expected haskoin-store-container "$family" | LC_ALL=C sort > "$PKG_WORK/lists/expected"
+  diff -u "$PKG_WORK/lists/expected" "$PKG_WORK/lists/$family/haskoin-store-container.txt" ||
+    fail "$family haskoin-store-container: files differ"
+done
+ok "each of the $((count + 1)) packages of each family holds exactly its files"
+# the .deb of a store holds the boot drop-in and the .rpm does not; all else is the same
+for net in $networks; do
+  p=haskoin-store-$net
+  grep -q "$p.pod.d/10-boot.conf" "$PKG_WORK/lists/deb/$p.txt" || fail "$p.deb has no boot drop-in"
+  if grep -q 10-boot.conf "$PKG_WORK/lists/rpm/$p.txt"; then fail "$p.rpm has a boot drop-in"; fi
+  grep -v 10-boot.conf "$PKG_WORK/lists/deb/$p.txt" | diff -q - "$PKG_WORK/lists/rpm/$p.txt" > /dev/null ||
+    fail "$p: .deb and .rpm differ"
+done
+ok ".deb and .rpm hold the same files, but for the boot drop-in"
+podman ps -a --filter name=dp- --format '{{.Names}}' | grep . && fail "a dp-* container is left" || true

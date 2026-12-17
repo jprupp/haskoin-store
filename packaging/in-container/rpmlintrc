@@ -1,0 +1,5 @@
+# rpmlint's filters for the packages of haskoin-store (packaging/build): the
+# words of the descriptions are names (Valkey, bitcoind, regtest), and the
+# image package holds an archive, not a program.
+addFilter("spelling-error")
+addFilter("no-binary")
