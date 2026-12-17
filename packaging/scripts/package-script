@@ -1,0 +1,133 @@
+# shellcheck shell=bash
+# The body of every package script of the distribution packages
+# (docs/packages.md). packaging/scripts/render writes above it the package's
+# name, its kind (container, store, valkey or bitcoind), its network, the
+# family (deb or rpm) and the script (preinst, postinst, prerm, postrm;
+# post, preun, postun), and the result is that script of that package.
+#
+# Most of what a script does is a note in /run/haskoin-store/ for
+# /usr/lib/haskoin-store/refresh, which runs once at the end of the package
+# manager's run (the image package's file triggers on
+# /usr/share/containers/systemd/). Four things act at once:
+#
+#   - removal stops the network's pod (never an upgrade), and notes whether
+#     it was running, so that refresh starts it again without the part
+#     removed;
+#   - removal of the image package stops its service and removes the images
+#     named localhost/haskoin-store:;
+#   - purge (Debian, Ubuntu) deletes the volumes whose .volume file the
+#     package holds, its drop-in folders of /etc/containers/systemd/ and
+#     its secrets, and nothing else. It runs plain `podman volume rm`, never
+#     --force: what it cannot delete it names, with the command, and it
+#     ends well, since a purge that fails leaves the package half removed.
+#
+# A script never fails the package manager's run: a step that fails says so
+# and the script goes on. HASKOIN_STORE_TEST_ROOT is the root of the
+# machine's files, for packaging/refresh.d/test only.
+
+: "${PACKAGE:?}" "${KIND:?}" "${NET?}" "${FAMILY:?}" "${SCRIPT:?}"
+root=${HASKOIN_STORE_TEST_ROOT:-}
+notes=$root/run/haskoin-store
+admin=$root/etc/containers/systemd
+pod=haskoin-store-$NET-pod.service
+
+say() { echo "$PACKAGE: $*" >&2; }
+note() { if ! { mkdir -p "$notes" && : > "$notes/$1"; }; then say "cannot write the note $notes/$1"; fi; }
+systemd_up() { [ -d "$root/run/systemd/system" ]; }
+
+# What this run of the script is, the same words for both families.
+action=
+case $FAMILY:$SCRIPT in
+  deb:preinst) [ "${1:-}" = install ] && action=new ;;
+  deb:postinst)
+    case ${1:-} in
+      configure) action=changed ;;
+      triggered) action=refresh ;;
+    esac ;;
+  deb:prerm) [ "${1:-}" = remove ] && action=stop ;;
+  deb:postrm)
+    case ${1:-} in
+      remove) action=removed ;;
+      purge) action=purge ;;
+    esac ;;
+  # RPM gives the number of copies of the package left after this one
+  rpm:post) action=changed ;;
+  rpm:preun) [ "${1:-1}" = 0 ] && action=stop ;;
+  rpm:postun) [ "${1:-1}" = 0 ] && action=removed ;;
+esac
+
+# The volumes and folders that the package owns (docs/packages.md, "Purge").
+volumes=() folders=() files=() secrets=()
+case $KIND in
+  store)
+    volumes=("haskoin-store-$NET" "haskoin-store-$NET-sockets")
+    folders=("$admin/haskoin-store-$NET.pod.d" "$admin/haskoin-store-$NET.container.d")
+    secrets=("haskoin-store-$NET-redis" "haskoin-store-$NET-node-rpc") ;;
+  bitcoind)
+    volumes=("haskoin-store-bitcoind-$NET")
+    folders=("$admin/haskoin-store-bitcoind-$NET.container.d")
+    files=("$root/etc/haskoin-store/packages/$NET-node-rpc.secret") ;;
+  valkey)
+    folders=("$admin/haskoin-store-valkey-$NET.container.d") ;;
+esac
+
+# the images of the packages, removed when the image package goes; one in
+# use stays
+remove_images() {
+  command -v podman > /dev/null 2>&1 || return 0
+  local i
+  for i in $(podman images --format '{{.Repository}}:{{.Tag}}' \
+             --filter reference=localhost/haskoin-store 2> /dev/null); do
+    case $i in localhost/haskoin-store:*) podman image rm "$i" > /dev/null 2>&1 || say "$i is in use: kept" ;; esac
+  done
+}
+
+purge() {
+  local v s left=()
+  if ! command -v podman > /dev/null 2>&1; then
+    left=("${volumes[@]}")
+  else
+    for v in "${volumes[@]}"; do
+      if podman volume exists "$v" 2> /dev/null; then
+        podman volume rm "$v" > /dev/null 2>&1 || left+=("$v")
+      elif [ $? -ne 1 ]; then
+        # 1 is "no such volume"; anything else is a Podman that cannot run
+        left+=("$v")
+      fi
+    done
+    for s in "${secrets[@]}"; do
+      if podman secret exists "$s" 2> /dev/null; then
+        podman secret rm "$s" > /dev/null 2>&1 || say "the Podman secret $s is left: podman secret rm $s"
+      fi
+    done
+  fi
+  for v in "${left[@]}"; do
+    say "the volume $v is left; to delete it: podman volume rm $v"
+  done
+  rm -rf "${folders[@]}" "${files[@]}" || say "cannot delete ${folders[*]} ${files[*]}"
+}
+
+case $KIND:$action in
+  store:new) note "$NET.new" ;;
+  container:changed) note image ;;
+  *:changed) note "$NET.changed" ;;
+  container:refresh)
+    "$root/usr/lib/haskoin-store/refresh" || say "refresh failed" ;;
+  container:stop)
+    if systemd_up; then
+      systemctl stop haskoin-store-image.service || say "cannot stop haskoin-store-image.service"
+    fi ;;
+  container:removed|container:purge) remove_images ;;
+  *:stop)
+    note "$NET.changed"
+    if systemd_up; then
+      if systemctl is-active --quiet "$pod"; then
+        note "$NET.was-running"
+        systemctl stop "$pod" || say "cannot stop $pod"
+      fi
+      # a later install makes its volumes again
+      for v in "${volumes[@]}"; do systemctl stop "$v-volume.service" 2> /dev/null || true; done
+    fi ;;
+  *:purge) purge ;;
+esac
+exit 0

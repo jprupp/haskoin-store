@@ -1,0 +1,143 @@
+#!/bin/bash
+# /usr/lib/haskoin-store/refresh, of the package haskoin-store-container
+# (docs/packages.md). The package manager runs it once, at the end of a run
+# that added or removed a file in /usr/share/containers/systemd/ (a dpkg
+# file trigger; RPM's %transfiletriggerin and %transfiletriggerpostun).
+#
+# It acts on the notes that the package scripts left in /run/haskoin-store/
+# (packaging/scripts/package-script), then deletes them:
+#
+#   image            the image package was installed or upgraded
+#   NET.changed      a package of the network was installed, upgraded or
+#                    removed
+#   NET.was-running  its pod was running when a package of it was removed
+#                    (the package's prerm stopped it)
+#   NET.new          the store's package of the network was installed (on
+#                    Debian and Ubuntu only: Fedora starts nothing)
+#
+# With no note it does nothing. With notes: one `systemctl daemon-reload`;
+# the image's service restarted if the image changed; each running pod
+# with a note (every running pod if the image changed) restarted once;
+# a pod stopped by a removal started again, without the part removed, if
+# its store's package is still there; a newly installed pod started,
+# without waiting for it, unless systemd is not running, policy-rc.d
+# forbids it, the administrator turned off its start at boot, or the pod of
+# scripts/install-pod holds that network's ports; the images named
+# localhost/haskoin-store: other than the current one removed (one in use
+# stays until the next run).
+#
+# It never fails the package manager's run: a step that fails says so.
+# HASKOIN_STORE_TEST_ROOT is the root of the machine's files, for
+# packaging/refresh.d/test only.
+set -u
+shopt -s nullglob
+root=${HASKOIN_STORE_TEST_ROOT:-}
+notes=$root/run/haskoin-store
+shared=$root/usr/share/containers/systemd
+admin=$root/etc/containers/systemd
+image_unit=haskoin-store-image.service
+
+say() { echo "haskoin-store: $*" >&2; }
+pod() { echo "haskoin-store-$1-pod.service"; }
+installed() { [ -f "$shared/haskoin-store-$1.pod" ]; }
+active() { systemctl is-active --quiet "$(pod "$1")"; }
+
+all=("$notes"/*)
+[ ${#all[@]} -gt 0 ] || exit 0
+# not under systemd (a chroot, the build of a machine image): nothing to do
+if [ ! -d "$root/run/systemd/system" ]; then
+  rm -f "${all[@]}"
+  exit 0
+fi
+
+# Old pod packages that APT removed and did not purge: their purge deletes
+# the volumes of scripts/install-pod's pod with --force (docs/packages.md).
+if command -v dpkg-query > /dev/null 2>&1; then
+  old=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'haskoin-store-pod-*' 2> /dev/null \
+    | awk '$1 ~ /^rc/ { print $2 }')
+  if [ -n "$old" ]; then
+    say "removed, not purged: $(echo "$old" | tr '\n' ' ' | sed 's/ $//')."
+    say "  Purging them runs their old script, which deletes with --force the volumes haskoin-NET-node"
+    say "  and haskoin-NET-store and the folders haskoin-NET.*.d and haskoin-NET-*.d of"
+    say "  /etc/containers/systemd/: the data and settings of the pod of scripts/install-pod."
+    say "  Do not purge them; first delete the file /var/lib/dpkg/info/PACKAGE.postrm of each,"
+    say "  and dpkg then purges them without running it."
+  fi
+fi
+
+image=no changed=() running=() new=()
+for n in "${all[@]}"; do
+  n=${n##*/}
+  case $n in
+    image) image=yes ;;
+    *.changed) changed+=("${n%.changed}") ;;
+    *.was-running) running+=("${n%.was-running}") ;;
+    *.new) new+=("${n%.new}") ;;
+  esac
+done
+
+systemctl daemon-reload || say "systemctl daemon-reload failed"
+
+if [ $image = yes ] && [ -f "$shared/haskoin-store.image" ]; then
+  systemctl restart "$image_unit" || say "cannot load the image: systemctl status $image_unit"
+fi
+
+# the running pods to restart, each once: with a note, or all on a new image
+restart=("${changed[@]}")
+if [ $image = yes ]; then
+  for f in "$shared"/haskoin-store-*.pod; do
+    f=${f##*/haskoin-store-}
+    restart+=("${f%.pod}")
+  done
+fi
+for net in $(printf '%s\n' "${restart[@]}" | sort -u); do
+  if installed "$net" && active "$net"; then
+    systemctl restart "$(pod "$net")" || say "cannot restart $(pod "$net")"
+  fi
+done
+
+for net in "${running[@]}"; do
+  if installed "$net" && ! active "$net"; then
+    systemctl start --no-block "$(pod "$net")" || say "cannot start $(pod "$net")"
+  fi
+done
+
+# May a newly installed pod start? (Debian and Ubuntu only leave this note.)
+may_start() {
+  local net=$1 boot=$admin/haskoin-store-$1.pod.d/10-boot.conf policy=$root/usr/sbin/policy-rc.d rc
+  installed "$net" || return 1
+  ! active "$net" || return 1
+  if [ -x "$policy" ]; then
+    "$policy" "$(pod "$net")" start > /dev/null 2>&1
+    rc=$?
+    [ $rc = 0 ] || [ $rc = 104 ] || return 1
+  fi
+  if [ -f "$boot" ] && [ ! -s "$boot" ]; then
+    say "$(pod "$net") not started: its start at boot is turned off ($boot)"
+    return 1
+  fi
+  if [ "$(systemctl show -p LoadState --value "haskoin-$net-pod.service" 2> /dev/null)" = loaded ]; then
+    say "$(pod "$net") not started: haskoin-$net-pod.service, the pod of scripts/install-pod, holds its ports"
+    return 1
+  fi
+}
+for net in "${new[@]}"; do
+  if may_start "$net"; then
+    systemctl start --no-block "$(pod "$net")" || say "cannot start $(pod "$net")"
+  fi
+done
+
+if [ $image = yes ] && [ -f "$shared/haskoin-store.image" ]; then
+  current=$(sed -n 's/^ImageTag=//p' "$shared/haskoin-store.image")
+  for i in $(podman images --format '{{.Repository}}:{{.Tag}}' \
+               --filter reference=localhost/haskoin-store 2> /dev/null); do
+    case $i in
+      "$current") ;;
+      localhost/haskoin-store:*)
+        podman image rm "$i" > /dev/null 2>&1 || say "$i is in use: kept until the next upgrade" ;;
+    esac
+  done
+fi
+
+rm -f "${all[@]}"
+exit 0

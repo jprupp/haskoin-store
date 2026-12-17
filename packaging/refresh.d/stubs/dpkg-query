@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# A stub of dpkg-query for packaging/refresh.d/test: it logs each call to
+# $LOG and prints $STATE/dpkg, lines of "STATUS PACKAGE".
+echo "dpkg-query $*" >> "$LOG"
+[ -s "$STATE/dpkg" ] || exit 1
+cat "$STATE/dpkg"

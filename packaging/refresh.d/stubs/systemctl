@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# A stub of systemctl for packaging/refresh.d/test: it logs each call to
+# $LOG. A unit is active while $STATE/active/UNIT exists, and loaded while
+# $STATE/loaded/UNIT exists.
+echo "systemctl $*" >> "$LOG"
+args=()
+for a in "$@"; do case $a in --quiet|--no-block) ;; *) args+=("$a") ;; esac; done
+set -- "${args[@]}"
+case $1 in
+  is-active) [ -e "$STATE/active/$2" ] ;;
+  stop) rm -f "$STATE/active/$2" ;;
+  start|restart) mkdir -p "$STATE/active" && : > "$STATE/active/$2" ;;
+  show) if [ -e "$STATE/loaded/${*: -1}" ]; then echo loaded; else echo not-found; fi ;;
+  daemon-reload) ;;
+  *) echo "systemctl stub: $*" >&2; exit 1 ;;
+esac

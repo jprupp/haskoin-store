@@ -287,6 +287,11 @@
         root = ./packaging/quadlet;
         fileset = ./packaging/quadlet;
       };
+      # the scripts of the distribution packages: packaging/ but its units
+      packagingScripts = lib.fileset.toSource {
+        root = ./packaging;
+        fileset = lib.fileset.difference ./packaging ./packaging/quadlet;
+      };
       pods = lib.optionalAttrs (system == "x86_64-linux") {
         inherit image quadlet-tarballs;
         quadlet = quadlet.folder;
@@ -299,7 +304,7 @@
         tarballs = quadlet-tarballs;
         inherit (settings) networks;
         source = quadletSource;
-        inherit packagedSource;
+        inherit packagedSource packagingScripts;
         installer = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [ ./scripts/install-pod ./scripts/install-pod.d ./nix/networks ];

@@ -14,6 +14,12 @@
 #                      haskoin-store-quadlet-NET/ with exactly quadlet/NET/
 #   image-contents     each program of the image runs, each network's file
 #                      is there, and the user 1001 owns its folders
+#   packaging-refresh  packaging/refresh.d/test: refresh and the package
+#                      scripts against stubs of systemctl, podman and
+#                      dpkg-query, as dpkg and RPM run them
+#   packaging-shellcheck  packaging/'s scripts and every package script, as
+#                      rendered, pass shellcheck, with no line of 120
+#                      characters or more
 #   install-pod-shellcheck  scripts/install-pod and its tests pass
 #                      shellcheck, with no line of 120 characters or more
 #   install-pod-stubs  scripts/install-pod.d/test: the script against stubs
@@ -22,7 +28,7 @@
 #                      wrote in that test, and the node's service carries
 #                      its -rpcauth= unchanged
 { lib, runCommand, podman, gnutar, gzip, jq, shellcheck, openssl, util-linux
-, quadlet, tarballs, image, networks, source, packagedSource, installer }:
+, quadlet, tarballs, image, networks, source, packagedSource, packagingScripts, installer }:
 
 let
   nets = lib.attrNames networks;
@@ -35,9 +41,34 @@ let
     mkdir $out
     bash scripts/install-pod.d/test scripts/install-pod ${source} nix/networks $out
   '';
+  # every package script: each family's scripts for each kind of package
+  renderedScripts = runCommand "package-scripts" { } ''
+    mkdir $out
+    for s in deb:preinst deb:postinst deb:prerm deb:postrm rpm:post rpm:preun rpm:postun; do
+      for p in haskoin-store-container haskoin-store-btc haskoin-store-valkey-btc haskoin-store-bitcoind-btc; do
+        bash ${packagingScripts}/scripts/render ''${s%:*} ''${s#*:} $p > $out/''${s/:/-}-$p
+      done
+    done
+  '';
 in
 {
   inherit install-pod-stubs;
+
+  packaging-refresh = runCommand "packaging-refresh" { } ''
+    cp -r ${packagingScripts} src && chmod -R u+w src
+    patchShebangs --build src
+    bash src/refresh.d/test
+    touch $out
+  '';
+
+  packaging-shellcheck = runCommand "packaging-shellcheck" { nativeBuildInputs = [ shellcheck ]; } ''
+    files=$(grep -rlE '^(#!.*(ba)?sh|# shellcheck shell=)' ${packagingScripts} ${renderedScripts})
+    shellcheck $files
+    if grep -n '.\{120,\}' $files; then
+      echo "lines of 120 characters or more" >&2; exit 1
+    fi
+    touch $out
+  '';
 
   install-pod-shellcheck = runCommand "install-pod-shellcheck" { nativeBuildInputs = [ shellcheck ]; } ''
     cd ${installer}

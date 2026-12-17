@@ -1,0 +1,411 @@
+#!/usr/bin/env bash
+# packaging/refresh.d/test: packaging/refresh and the package scripts
+# (packaging/scripts/render) against stubs of systemctl, podman and
+# dpkg-query, in a made-up root (HASKOIN_STORE_TEST_ROOT). A run of the
+# package manager is played as dpkg or RPM plays it: the scripts in their
+# order with their arguments, the files unpacked or removed between them,
+# and the image package's trigger at the end. The flake's check
+# packaging-refresh runs it; anyone can: packaging/refresh.d/test
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+packaging=$(dirname "$here")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+bash=$(type -P bash)
+
+# The PATH: the stubs and plain tools, never the machine's podman or systemctl.
+mkdir "$work/tools" "$work/stubs" "$work/nopodman" "$work/scripts"
+for t in cat mkdir rm grep sed awk sort mv chmod ls dirname touch tr head tail cut find; do
+  ln -s "$(type -P "$t")" "$work/tools/$t"
+done
+ln -s "$bash" "$work/tools/bash"
+for s in systemctl podman dpkg-query; do
+  { echo "#!$bash"; tail -n +2 "$here/stubs/$s"; } > "$work/stubs/$s"
+  chmod +x "$work/stubs/$s"
+  [ $s = podman ] || ln -s "$work/stubs/$s" "$work/nopodman/$s"
+done
+export PATH=$work/stubs:$work/tools
+
+name=
+fail() {
+  echo "FAIL $name: $*" >&2
+  echo "--- calls:" >&2; cat "$LOG" >&2
+  echo "--- messages:" >&2; cat "$ERR" >&2
+  exit 1
+}
+
+# A new machine for a case: systemd running, nothing installed.
+n=0
+fresh() {
+  name=$1 n=$((n + 1))
+  R=$work/root$n STATE=$work/state$n LOG=$work/log$n ERR=$work/err$n
+  export HASKOIN_STORE_TEST_ROOT=$R STATE LOG
+  mkdir -p "$R/run/systemd/system" "$R/usr/share/containers/systemd" "$R/etc/containers/systemd" \
+    "$R/usr/lib/haskoin-store" "$STATE"
+  { echo "#!$bash"; tail -n +2 "$packaging/refresh"; } > "$R/usr/lib/haskoin-store/refresh"
+  chmod +x "$R/usr/lib/haskoin-store/refresh"
+  : > "$LOG"; : > "$ERR"
+  version=1.0.0-1
+}
+quiet() { : > "$LOG"; : > "$ERR"; }
+
+# run FAMILY SCRIPT PACKAGE ARGS...: one package script
+run() {
+  local f=$work/scripts/$1-$2-$3
+  [ -f "$f" ] || bash "$packaging/scripts/render" "$1" "$2" "$3" > "$f"
+  bash "$f" "${@:4}" 2>> "$ERR" || fail "$2 of $3 ended with $?"
+}
+refresh() { "$R/usr/lib/haskoin-store/refresh" 2>> "$ERR" || fail "refresh ended with $?"; }
+
+# The files that a package unpacks: enough of them for refresh to know it.
+unit_of() {
+  case $1 in
+    haskoin-store-container) echo haskoin-store.image ;;
+    haskoin-store-valkey-*|haskoin-store-bitcoind-*) echo "$1.container" ;;
+    haskoin-store-*) echo "$1.pod" ;;
+  esac
+}
+unpack() {
+  local p
+  for p; do
+    if [ "$p" = haskoin-store-container ]; then
+      printf '[Image]\nImageTag=localhost/haskoin-store:%s\n' "$version" \
+        > "$R/usr/share/containers/systemd/haskoin-store.image"
+    else
+      : > "$R/usr/share/containers/systemd/$(unit_of "$p")"
+    fi
+  done
+}
+unfile() { local p; for p; do rm -f "$R/usr/share/containers/systemd/$(unit_of "$p")"; done; }
+container_there() { [ -f "$R/usr/share/containers/systemd/haskoin-store.image" ]; }
+trigger() {
+  if container_there; then run deb postinst haskoin-store-container triggered /usr/share/containers/systemd; fi
+}
+
+# dpkg: install, upgrade, remove and purge; each ends with the trigger
+deb_install() {
+  local p
+  for p; do run deb preinst "$p" install; done
+  unpack "$@"
+  for p; do run deb postinst "$p" configure ""; done
+  trigger
+}
+deb_upgrade() {
+  local p old=$version
+  version=$1; shift
+  for p; do run deb prerm "$p" upgrade "$version"; done
+  for p; do run deb preinst "$p" upgrade "$old"; done
+  unpack "$@"
+  for p; do run deb postrm "$p" upgrade "$version"; done
+  for p; do run deb postinst "$p" configure "$old"; done
+  trigger
+}
+deb_remove() {
+  local p
+  for p; do run deb prerm "$p" remove; done
+  unfile "$@"
+  for p; do run deb postrm "$p" remove; done
+  trigger
+}
+deb_purge() { local p; deb_remove "$@"; for p; do run deb postrm "$p" purge; done; }
+# RPM: the scriptlets, then the file triggers at the end of the transaction
+rpm_install() { local p; unpack "$@"; for p; do run rpm post "$p" 1; done; refresh; }
+rpm_remove() {
+  local p
+  for p; do run rpm preun "$p" 0; done
+  unfile "$@"
+  for p; do run rpm postun "$p" 0; done
+  refresh
+}
+
+calls() { grep -cF -- "$1" "$LOG" || true; }
+want() { [ "$(calls "$1")" = "$2" ] || fail "$2 calls of '$1', not $(calls "$1")"; }
+line() { [ "$(grep -cxF -- "$1" "$LOG" || true)" = 1 ] || fail "not once: '$1'"; }
+none() { want "$1" 0; }
+said() { grep -qF -- "$1" "$ERR" || fail "no message '$1'"; }
+before() {
+  local a b
+  a=$(grep -nF -- "$1" "$LOG" | head -1 | cut -d: -f1)
+  b=$(grep -nF -- "$2" "$LOG" | head -1 | cut -d: -f1)
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] || fail "'$1' is not before '$2'"
+}
+
+net() { echo "haskoin-store-$1" "haskoin-store-valkey-$1" "haskoin-store-bitcoind-$1"; }
+pod=haskoin-store-btcreg-pod.service
+# shellcheck disable=SC2046
+all_btcreg() { echo haskoin-store-container $(net btcreg); }
+
+fresh "1. first install on Debian"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+want "systemctl daemon-reload" 1
+want "systemctl start --no-block $pod" 1
+want "systemctl restart haskoin-store-image.service" 1
+want "systemctl restart $pod" 0
+[ -z "$(ls -A "$R/run/haskoin-store")" ] || fail "notes left"
+
+fresh "2. policy-rc.d forbids"
+mkdir -p "$R/usr/sbin"
+printf '#!%s\nexit 101\n' "$bash" > "$R/usr/sbin/policy-rc.d"
+chmod +x "$R/usr/sbin/policy-rc.d"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+none "systemctl start"
+
+fresh "3. systemd not running"
+rm -r "$R/run/systemd"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+[ ! -s "$LOG" ] || fail "something was called"
+[ -z "$(ls -A "$R/run/haskoin-store")" ] || fail "notes left"
+
+fresh "4. Fedora"
+# shellcheck disable=SC2046
+rpm_install $(all_btcreg)
+want "systemctl daemon-reload" 1
+none "systemctl start"
+
+for layout in 5 6; do
+  fresh "5. the script's pod, Podman $layout layout"
+  if [ $layout = 5 ]; then f=$R/etc/containers/systemd/haskoin-btcreg.pod
+  else
+    mkdir -p "$R/etc/containers/systemd/haskoin-btcreg"
+    f=$R/etc/containers/systemd/haskoin-btcreg/haskoin-btcreg.pod
+  fi
+  : > "$f"
+  mkdir -p "$STATE/loaded"; : > "$STATE/loaded/haskoin-btcreg-pod.service"
+  # shellcheck disable=SC2046
+  deb_install $(all_btcreg)
+  none "systemctl start"
+  said "haskoin-btcreg-pod.service"
+done
+
+fresh "6. upgrade"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg) $(net bchreg)
+rm "$STATE/active/haskoin-store-bchreg-pod.service"
+printf 'localhost/haskoin-store:1.0.0-1\nlocalhost/haskoin-store:2.0.0-1\n' > "$STATE/images"
+quiet
+# shellcheck disable=SC2046
+deb_upgrade 2.0.0-1 $(all_btcreg) $(net bchreg)
+want "systemctl daemon-reload" 1
+want "systemctl restart haskoin-store-image.service" 1
+want "systemctl restart $pod" 1
+none "start haskoin-store-bchreg-pod"
+none "restart haskoin-store-bchreg-pod"
+none "systemctl stop"
+want "podman image rm localhost/haskoin-store:1.0.0-1" 1
+none "podman image rm localhost/haskoin-store:2.0.0-1"
+before "systemctl restart haskoin-store-image.service" "systemctl restart $pod"
+
+fresh "7. no note"
+refresh
+[ ! -s "$LOG" ] || fail "something was called"
+fresh "7. three packages in one run"
+# shellcheck disable=SC2046
+deb_install $(net btcreg) haskoin-store-container
+want "systemctl daemon-reload" 1
+want "systemctl start --no-block $pod" 1
+
+fresh "8. the node's package added to a running pod"
+deb_install haskoin-store-container haskoin-store-btcreg haskoin-store-valkey-btcreg haskoin-store-bchreg
+quiet
+deb_install haskoin-store-bitcoind-btcreg
+want "systemctl restart $pod" 1
+none "haskoin-store-bchreg"
+none "systemctl start"
+
+fresh "9. the node's package removed from a running pod"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+quiet
+deb_remove haskoin-store-bitcoind-btcreg
+want "systemctl stop $pod" 1
+want "systemctl start --no-block $pod" 1
+before "systemctl stop $pod" "systemctl start --no-block $pod"
+want "systemctl stop haskoin-store-bitcoind-btcreg-volume.service" 1
+fresh "9. the store's package removed"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+quiet
+# shellcheck disable=SC2046
+deb_remove $(net btcreg)
+want "systemctl stop $pod" 1
+none "systemctl start"
+none "systemctl restart"
+
+# The volumes, secrets and folders of two networks.
+furnish() {
+  local net
+  mkdir -p "$STATE/volumes" "$STATE/secrets" "$R/etc/haskoin-store/packages"
+  for net; do
+    for v in "haskoin-store-$net" "haskoin-store-$net-sockets" "haskoin-store-bitcoind-$net" \
+             "haskoin-$net-node" "haskoin-$net-store"; do
+      : > "$STATE/volumes/$v"
+    done
+    : > "$STATE/secrets/haskoin-store-$net-redis"
+    : > "$STATE/secrets/haskoin-store-$net-node-rpc"
+    for d in haskoin-store-$net.pod.d haskoin-store-$net.container.d haskoin-store-valkey-$net.container.d \
+             haskoin-store-bitcoind-$net.container.d haskoin-$net-store.container.d; do
+      mkdir -p "$R/etc/containers/systemd/$d"; : > "$R/etc/containers/systemd/$d/x.conf"
+    done
+    : > "$R/etc/haskoin-store/packages/$net-node-rpc.secret"
+  done
+}
+names() { find "$1" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' '; }
+volumes() { names "$STATE/volumes"; }
+folders() { names "$R/etc/containers/systemd"; }
+
+fresh "10. remove deletes no volume"
+furnish btcreg
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+# shellcheck disable=SC2046
+deb_remove $(all_btcreg)
+rpm_remove haskoin-store-btcreg
+none "podman volume rm"
+none "podman secret rm"
+
+fresh "11. purge of the node's package"
+furnish btcreg
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+quiet
+deb_purge haskoin-store-bitcoind-btcreg
+want "podman volume rm" 1
+want "podman volume rm haskoin-store-bitcoind-btcreg" 1
+none "podman secret rm"
+[ "$(volumes)" = "haskoin-btcreg-node haskoin-btcreg-store haskoin-store-btcreg haskoin-store-btcreg-sockets " ] \
+  || fail "volumes left: $(volumes)"
+[ ! -e "$R/etc/haskoin-store/packages/btcreg-node-rpc.secret" ] || fail "the RPC password file is left"
+kept="haskoin-btcreg-store.container.d haskoin-store-btcreg.container.d haskoin-store-btcreg.pod.d"
+[ "$(folders)" = "$kept haskoin-store-valkey-btcreg.container.d " ] \
+  || fail "folders: $(folders)"
+want "systemctl start --no-block $pod" 1
+fresh "11. purge of Valkey's package"
+furnish btcreg
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+quiet
+deb_purge haskoin-store-valkey-btcreg
+none "podman volume rm"
+none "podman secret rm"
+[ ! -e "$R/etc/containers/systemd/haskoin-store-valkey-btcreg.container.d" ] || fail "Valkey's folder is left"
+[ -e "$R/etc/containers/systemd/haskoin-store-btcreg.container.d" ] || fail "the store's folder is gone"
+fresh "11. purge of the store's package (and so of the other two)"
+furnish btcreg
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+quiet
+# shellcheck disable=SC2046
+deb_purge $(net btcreg)
+want "podman volume rm" 3
+for v in haskoin-store-btcreg haskoin-store-btcreg-sockets haskoin-store-bitcoind-btcreg; do
+  line "podman volume rm $v"
+done
+want "podman secret rm" 2
+want "podman secret rm haskoin-store-btcreg-redis" 1
+want "podman secret rm haskoin-store-btcreg-node-rpc" 1
+[ "$(volumes)" = "haskoin-btcreg-node haskoin-btcreg-store " ] || fail "volumes left: $(volumes)"
+[ "$(folders)" = "haskoin-btcreg-store.container.d " ] || fail "folders: $(folders)"
+fresh "11. purge of the image package"
+furnish btcreg
+deb_install haskoin-store-container
+printf 'localhost/haskoin-store:1.0.0-1\nghcr.io/jprupp/haskoin-store:3\n' > "$STATE/images"
+quiet
+deb_purge haskoin-store-container
+none "podman volume rm"
+want "systemctl stop haskoin-store-image.service" 1
+want "podman image rm localhost/haskoin-store:1.0.0-1" 1
+want "podman image rm" 1
+none "--force"
+
+fresh "12. purge with no Podman"
+furnish btcreg
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+PATH=$work/nopodman:$work/tools
+# shellcheck disable=SC2046
+deb_purge $(net btcreg)
+PATH=$work/stubs:$work/tools
+for v in haskoin-store-btcreg haskoin-store-btcreg-sockets haskoin-store-bitcoind-btcreg; do
+  said "the volume $v is left; to delete it: podman volume rm $v"
+done
+fresh "12. purge with a Podman that fails"
+furnish btcreg
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+: > "$STATE/podman-fails"
+# shellcheck disable=SC2046
+deb_purge $(net btcreg)
+for v in haskoin-store-btcreg haskoin-store-btcreg-sockets haskoin-store-bitcoind-btcreg; do
+  said "the volume $v is left; to delete it: podman volume rm $v"
+done
+
+fresh "13. purge of one network"
+furnish btcreg bchreg
+# shellcheck disable=SC2046
+deb_install $(all_btcreg) $(net bchreg)
+quiet
+# shellcheck disable=SC2046
+deb_purge $(net btcreg)
+none "bchreg"
+none "haskoin-btcreg-"
+[ -e "$R/etc/containers/systemd/haskoin-btcreg-store.container.d" ] || fail "the script's pod's folder is gone"
+
+fresh "14. start at boot turned off"
+mkdir -p "$R/etc/containers/systemd/haskoin-store-btcreg.pod.d"
+: > "$R/etc/containers/systemd/haskoin-store-btcreg.pod.d/10-boot.conf"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+none "systemctl start"
+said "turned off"
+fresh "14. a boot drop-in of the administrator's that is not empty"
+mkdir -p "$R/etc/containers/systemd/haskoin-store-btcreg.pod.d"
+echo '[Install]' > "$R/etc/containers/systemd/haskoin-store-btcreg.pod.d/10-boot.conf"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+want "systemctl start --no-block $pod" 1
+
+fresh "15. prerm on upgrade and on removal"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+quiet
+run deb prerm haskoin-store-btcreg upgrade 2.0.0-1
+run rpm preun haskoin-store-btcreg 1
+run rpm postun haskoin-store-btcreg 1
+none "systemctl stop"
+[ ! -e "$R/run/haskoin-store/btcreg.was-running" ] || fail "noted on upgrade"
+run deb prerm haskoin-store-valkey-btcreg remove
+want "systemctl stop $pod" 1
+[ -e "$R/run/haskoin-store/btcreg.was-running" ] || fail "not noted"
+fresh "15. RPM's preun on removal"
+# shellcheck disable=SC2046
+rpm_install $(all_btcreg)
+: > "$STATE/active/$pod"
+quiet
+run rpm preun haskoin-store-valkey-btcreg 0
+want "systemctl stop $pod" 1
+[ -e "$R/run/haskoin-store/btcreg.was-running" ] || fail "not noted"
+
+fresh "16. old pod packages removed, not purged"
+printf 'rc haskoin-store-pod-btc\nrc haskoin-store-pod-common\nii haskoin-store-pod-bch\n' > "$STATE/dpkg"
+furnish btc
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+[ "$(grep -c 'removed, not purged' "$ERR")" = 1 ] || fail "the warning is not printed once"
+said "haskoin-store-pod-btc haskoin-store-pod-common."
+said "--force"
+said "/var/lib/dpkg/info/PACKAGE.postrm"
+grep -q 'haskoin-store-pod-bch' "$ERR" && fail "an installed package is named"
+none "podman volume rm"
+[ -n "$(ls "$STATE/volumes")" ] || fail "a volume is gone"
+fresh "16. none removed"
+printf 'ii haskoin-store-pod-btc\n' > "$STATE/dpkg"
+# shellcheck disable=SC2046
+deb_install $(all_btcreg)
+grep -q 'not purged' "$ERR" && fail "warned"
+
+name="no --force anywhere"
+! grep -l -- --force "$work"/log* || fail "a call with --force"
+echo "packaging/refresh.d/test: all cases passed"
