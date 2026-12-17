@@ -158,6 +158,7 @@ check "nothing restarted" eval '! changes | grep -qE "restart|stop|quadlet insta
 STUB_CHANGED=1 run --mode user --networks btcreg
 check "status" ok
 check "--replace" grep -qx 'podman quadlet install --replace --application haskoin-btcreg DIR/btcreg' <(changes)
+check "says it" grep -qx 'btcreg: its files changed: replacing them' "$T/out"
 check "one restart" [ "$(changes | grep -c restart)" = 1 ]
 check "the pod's restart" grep -qx 'systemctl --user restart haskoin-btcreg-pod' <(changes)
 

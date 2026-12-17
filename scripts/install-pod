@@ -281,14 +281,14 @@ install_net() {
   if [ -z "$have" ]; then
     act podman quadlet install "${app[@]}" "$src"; state=new
   elif [ "$have" != "$want" ]; then
-    # another set of files, the layout of another Podman, or files that Ignition wrote: out with the old ones
     say "$n: its files are not those of this script's install (or Ignition wrote them): installing them again"
     act "${sc[@]}" stop "haskoin-$n-pod"
     rm_files "$n"
     act podman quadlet install "${app[@]}" "$src"; state=changed
   else
     for f in "$src"/*; do R cmp -s "$dir/${f##*/}" "$f" || state=changed; done
-    [ "$state" = same ] || act podman quadlet install --replace "${app[@]}" "$src"
+    [ "$state" = same ] || { say "$n: its files changed: replacing them"; act podman quadlet install --replace \
+      "${app[@]}" "$src"; }
   fi
   step="writing the drop-ins and secrets of $n"
   node_rpc "$n" "$(rpc_conf "$n")" "$(rpc_secret "$n")" "$src/haskoin-$n-node.container"
