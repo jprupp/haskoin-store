@@ -40,8 +40,8 @@ from vm import DISTROS, Machine
 STACK_VERSION = "3.11.1"
 STACK_SHA256 = "1fda71e657cd8d355625cc66b61b352699279dfee2664c014a392163bd19a952"
 
-PODMAN_APT = "sudo apt-get install -y podman passt uidmap dbus-user-session"
-PODMAN_DNF = "sudo dnf install -y podman"
+PODMAN_APT = "sudo apt-get install -y podman passt uidmap dbus-user-session acl"
+PODMAN_DNF = "sudo dnf install -y podman acl"
 
 
 class SuiteVm:
