@@ -8,8 +8,10 @@ installer itself is served from this computer: the checkout's, which GitHub does
 
   1 the Combustion script only: the pod runs and the store is healthy at 101 blocks, with no command typed
   2 scripts/install-pod as tester, defaults (system mode, the Quadlet path), btcreg: it installs no package (the
-    snapshot and the installed packages are those of before), takes the files of Combustion again, says that
-    MicroOS updates itself; the pod is healthy after
+    snapshot and the installed packages are those of before), takes the files of Combustion as its own (Podman 6
+    lists their folder as an application): unchanged, or replaced (and the pod restarted) when GitHub's files at
+    the image's commit differ from the checkout's example; the test says which; it says that MicroOS updates
+    itself; the pod is healthy after
   3 a reboot: the pod is back
   4 --remove: the units and the Quadlet files are gone, the volumes stay
   5 SELinux enforcing throughout; every denial found is printed, and one of ours fails the run
@@ -150,13 +152,23 @@ class MicroosVm(PodVm):
         out = self.script(f"--networks {NET}")
         if "openSUSE MicroOS updates itself" not in out:
             raise RuntimeError("the script did not say that the system is openSUSE MicroOS")
-        if "installing them again" not in out:
-            raise RuntimeError("the script did not install the files of Combustion again")
+        # Podman 6 lists Combustion's folder as an application of that name, so the script takes its files as its
+        # own: unchanged, or replaced when GitHub's at the image's commit differ from the checkout's example (an
+        # image older than the checkout); "installing them again" only for another layout
+        again = "installing them again" in out
+        replaced = f"{NET}: its files changed: replacing them" in out
+        if not (again or replaced) and f"{NET}: unchanged" not in out:
+            raise RuntimeError("the script neither reinstalled the files, nor replaced them, nor said unchanged")
+        self.checks.note(f"{NET}: the script took Combustion's files through its \"another layout\" branch" if again
+                         else f"{NET}: the script took Combustion's files as its own and replaced them (GitHub's "
+                         "files at the image's commit differ from the checkout's example)" if replaced
+                         else f"{NET}: the script took Combustion's files as its own and changed nothing")
         if self.state() != before:
             raise RuntimeError("the script changed the snapshot or the packages of the machine")
         if re.search(r"\b(zypper|dnf|apt-get)\b", out):
             raise RuntimeError("the script names a package manager")
-        if self.sh(self.systemctl(f"show -p InvocationID --value {self.unit('pod')}"), echo=False).strip() == pod:
+        if (again or replaced) and self.sh(self.systemctl(f"show -p InvocationID --value {self.unit('pod')}"),
+                                           echo=False).strip() == pod:
             raise RuntimeError("the script installed the files again and did not restart the pod")
         self.at(NET, 101, 900)
         # a run again: nothing to do
