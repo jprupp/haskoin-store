@@ -596,8 +596,12 @@ deeperThanLag bed = withRamDir $ \dir -> do
 -- of the pool spends an output that neither the chain at the tip nor the
 -- pool has, none is confirmed there, and none spends what the chain
 -- spends. A read that the tip moved under is read again, as a request
--- is. The store's @\/health@ says that it reorganises at some point,
--- and stays healthy. The move counts itself in Redis, so that every
+-- is. The store says that it reorganises, and stays healthy: its flag
+-- @reorganising@, which @\/health@ shows, is raised for the walk and
+-- lowered at its end, which the store's log line "Reorganisation done"
+-- marks (the follower says it only when it lowers a raised flag). The
+-- test waits for that line, not for a sample to fall inside the walk,
+-- which a busy machine can miss. The move counts itself in Redis, so that every
 -- @\/health@ says @restoring@ from that moment ('memberShortfall'), and
 -- the keeper says it restored once the pool holds what the node took
 -- back; @\/health@ then says @restoring@ false.
@@ -610,16 +614,34 @@ reorganisesInView bed = withRamDir $ \dir -> do
   submit bed (map (take 1) chains)
   void (generateTo bed.node 3 bed.miner)
   submit bed (map (drop 1) chains)
-  withMemberWeb id id bed dir $ \store server -> do
+  walked <- newTVarIO False
+  let base = bed.logger
+      watching =
+        base
+          { push = \line -> do
+              when ("Reorganisation done" `B.isInfixOf` fromLogStr line) $
+                atomically (writeTVar walked True)
+              base.push line
+          } ::
+          Logger
+      watched =
+        Bed
+          { control = bed.control,
+            node = bed.node,
+            net = bed.net,
+            miner = bed.miner,
+            redisURL = bed.redisURL,
+            logger = watching,
+            logTail = bed.logTail,
+            mirrors = bed.mirrors
+          }
+  withMemberWeb id id watched dir $ \store server -> do
     converges bed server 120
     member <- maybe (fail "The store has no fleet") return store.fleet
     earlier <- memberShortfall member
     shortByReorganisation earlier `shouldBe` False
     stop <- newTVarIO False
-    sawWalk <- newTVarIO False
     let sample (n, faults, codes) = do
-          walking <- atomically store.nodeHealth.reorganising
-          when walking (atomically (writeTVar sawWalk True))
           read' <- try (answering member poolFaults)
           (best, _) <- getJSON server "/block/best?notx=true"
           (pool, _) <- getJSON server "/mempool?limit=1000000"
@@ -649,7 +671,8 @@ reorganisesInView bed = withRamDir $ \dir -> do
     hPutStrLn stderr ("Read the pool " <> show n <> " times while the store reorganised")
     faults `shouldBe` []
     codes `shouldBe` []
-    readTVarIO sawWalk `shouldReturn` True
+    timeout 60000000 (atomically (readTVar walked >>= check))
+      >>= maybe (expectationFailure "The store did not say that it reorganised") return
     held <- length <$> rawMempool bed.node
     -- the children of the second parent and the two last chains whole
     held `shouldBe` 5 + 2 * 6
