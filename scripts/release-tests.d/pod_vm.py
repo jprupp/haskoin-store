@@ -37,7 +37,7 @@ import subprocess
 import time
 
 from checks import Checks, log
-from vm import DISTROS, Machine
+from vm import DISTROS, Distro, Machine
 
 NETS = ("btcreg", "bchreg")
 # (P2P, HTTP, chain of the node's programs) of each regtest, from nix/networks
@@ -54,13 +54,13 @@ PACKAGES = {
 class PodVm:
     def __init__(self, mode, distro, repo, cache, keep, cpus, memory, prefix="pod"):
         self.mode = mode  # "user", "system" or "valkey"
-        self.distro = DISTROS[distro]
+        self.distro = distro if isinstance(distro, Distro) else DISTROS[distro]
         self.repo = repo
         self.keep = keep
-        self.run = cache / "runs" / f"{prefix}-{mode}-{distro}-{time.strftime('%Y%m%d-%H%M%S')}"
+        self.run = cache / "runs" / f"{prefix}-{mode}-{self.distro.key}-{time.strftime('%Y%m%d-%H%M%S')}"
         self.vm = Machine(self.distro, cache, self.run, cpus, memory)
         self.root = mode == "system"
-        self.checks = Checks(f"{prefix}-{mode} {distro}: {self.distro.name}", self.diagnostics)
+        self.checks = Checks(f"{prefix}-{mode} {self.distro.key}: {self.distro.name}", self.diagnostics)
 
     # -- the commands, as tester types them
 
