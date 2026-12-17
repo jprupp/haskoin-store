@@ -113,7 +113,8 @@ timings in tests are those of real use. This is part of the deep suite that runs
 8), not of the checks between releases.
 
 **What it proves:** the code as users run it passes the whole suite on this machine's libraries and Podman. Not
-Ubuntu's libraries (tier 5), nor a virtual machine (tier 8).
+Ubuntu's libraries (tier 5), nor a virtual machine (tier 8). The build from source with Stack is tried once, by CI on
+Ubuntu (tier 5); no virtual machine of tier 8 builds with Stack.
 
 Do not run `stack build` or `stack test` in the same checkout as `haskell-dev`: with no source changed, Stack keeps
 the objects of the other flags ([development.md](development.md)). CI does not run `stack test`: it builds with

@@ -122,12 +122,12 @@ class Behind(unittest.TestCase):
         self.assertIn("suite-bases line", fedora)
         self.assertIn("(fedora): Fedora 45 is the table's, Fedora 46 is the newest", fedora)
         self.assertIn("\n  fedora 46 sha256 https://dl.fedoraproject.org/", fedora)
-        self.assertIn("suite-vm fedora", fedora)
+        self.assertIn("VM tests of fedora", fedora)
         self.assertIn("(ubuntu-latest): Ubuntu 26.10 is the table's, Ubuntu 27.04 is the newest", ubuntu)
         self.assertIn("\n  ubuntu-latest 27.04 sha256 https://cloud-images.ubuntu.com/releases/zesty2/release/"
                       "ubuntu-27.04-server-cloudimg-amd64.img https://cloud-images.ubuntu.com/releases/zesty2/"
                       "release/SHA256SUMS", ubuntu)
-        self.assertIn("suite-vm ubuntu-latest", ubuntu)
+        self.assertIn("VM tests of ubuntu-latest", ubuntu)
 
     def test_the_lts_and_the_regular_move_together(self):
         problems = self.behind(ubuntu=UBUNTU_28_04_LTS, today=date(2028, 5, 1))
