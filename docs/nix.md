@@ -4,7 +4,7 @@ The store is developed and released with Stack. Nix builds it too, from the flak
 with the files of `nix/`), for what Stack cannot give: packages that name every input by its hash, the image of
 the pod, the NixOS module, and a build that runs the whole test suite. This page is for
 those who change the flake or build with it. A user installs the store with the Podman pod, with the NixOS
-module ([nixos.md](nixos.md)), or builds it with Stack or Cabal on the host ([installing.md](installing.md)).
+module ([nixos.md](nixos.md)), or builds it with Stack on the host ([installing.md](installing.md)).
 
 ## In short
 

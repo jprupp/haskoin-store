@@ -454,10 +454,8 @@ and add `--version master` to the native installer. The build takes an hour or m
 
 5. **Check:** `curl -s localhost:3000/health`, and the log with `sudo journalctl -f -u haskoin-btc-store`.
 
-**With Cabal.** Cabal builds the same package: take a GHC of the version in `tested-with` of `package.yaml` and
-`cabal-install`, and run `cabal install --installdir=$HOME/.local/bin --install-method=copy` in place of
-`stack install`. Stack is the tested way: its `stack.yaml` pins what the snapshot lacks (`extra-deps`), and a Cabal
-build needs the same pins in a `cabal.project` of your own. Other layouts take `--node-rpc`, `--node-blocks`,
+Stack is the supported way to build from source, besides Nix, the packages and the Podman pod. Cabal is not
+supported: whoever builds with it is on their own. Other layouts take `--node-rpc`, `--node-blocks`,
 `--redis-url` and `--net` on the store's command line ([configuration.md](configuration.md)).
 
 ## Updating

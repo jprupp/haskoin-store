@@ -14,7 +14,7 @@
 -- * 'Containers': none of the variables is set; each service is a
 --   container of Podman that runs the same program of the package's flake,
 --   fetched by Nix in a container ("Haskoin.Store.Integration.Image",
---   "Testbed.Container.Flake"). This is the way under Stack or Cabal without Nix.
+--   "Testbed.Container.Flake"). This is the way under Stack without Nix.
 --
 -- If some of the variables are set and some are not, the suite fails and
 -- says which: a mix by accident would run some tests on the flake's

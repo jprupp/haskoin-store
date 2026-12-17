@@ -6,7 +6,7 @@ kind of test proves is in [testing.md](testing.md).
 ## In short
 
 Between releases, one pass of `haskell-dev test` in the Nix development shell,
-and `haskell-dev docs`, is the test of a change. Stack and Cabal tests, and
+and `haskell-dev docs`, is the test of a change. Stack tests, and
 the deep suite on real systems, are for the code freeze before a release.
 `package.yaml` is the source of the package description; the `.cabal` file is
 generated from it.

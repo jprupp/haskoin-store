@@ -1,4 +1,4 @@
-"""stack-install-vm: the recipe "From source (Stack or Cabal)" of docs/installing.md, typed as written in a fresh
+"""stack-install-vm: the recipe "From source" of docs/installing.md, typed as written in a fresh
 virtual machine, as the machine's ordinary user with sudo, on the network btcreg (the doc's "Another network"
 table and its btcreg bitcoin.conf, PORT=3004, HOST=127.0.0.1).
 

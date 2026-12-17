@@ -26,7 +26,7 @@ far as you need:
 
 | Page | The question it answers |
 | --- | --- |
-| [installing.md](installing.md) | How do I install a store: with the Podman pod, on NixOS, or from a checkout with Stack or Cabal? |
+| [installing.md](installing.md) | How do I install a store: with the Podman pod, on NixOS, or from a checkout with Stack? |
 | [packages.md](packages.md) | How do I install the pod from `.deb` and `.rpm` packages on Debian, Ubuntu and Fedora, change it, remove it without losing data, and how are the packages made and published? |
 | [pod.md](pod.md) | How do I run, watch and adjust the Podman pod of a network: its ports, logs, a Redis of my own, a Unix socket, its node's settings, where the data is? |
 | [configuration.md](configuration.md) | Which options and environment variables does a store take, and which values are fixed? |
@@ -78,7 +78,7 @@ section of the home.
 | The cache of xpubs: the trees kept in Redis, and what it costs | [xpub-indexing.md](xpub-indexing.md) |
 | How many heavy requests are answered at once | [congestion-control.md](congestion-control.md) |
 | The limit of the age of the best block, from the real gaps between blocks | [block-gaps.md](block-gaps.md) |
-| Installing: the Podman pod, the NixOS module, Stack or Cabal | [installing.md](installing.md) |
+| Installing: the Podman pod, the NixOS module, Stack | [installing.md](installing.md) |
 | The packages of Nix, the checks of the flake, the pins of Nix and Stack | [nix.md](nix.md) |
 | The NixOS module, `default.nix` | [nixos.md](nixos.md) |
 | Every way the repository is tested, the gate, CI, the tests before a release | [testing.md](testing.md) |

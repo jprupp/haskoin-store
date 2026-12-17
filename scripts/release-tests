@@ -173,7 +173,7 @@ TESTS = [
          "recipe unchanged on btcreg, healthy at height 101, ausearch -m avc empty; on failure it names the step "
          "and prints every denial and what audit2allow would add; not in all"),
     Test("stack-install-vm ubuntu", "run", "1-4 h",
-         "the recipe \"From source (Stack or Cabal)\" of docs/installing.md, its commands as written (steps 6 to 11 "
+         "the recipe \"From source\" of docs/installing.md, its commands as written (steps 6 to 11 "
          "are the Nix recipe's, with the paths the doc gives), as the ordinary user of a fresh machine of Ubuntu "
          "26.04 (--ref, master by default; stack install compiles the store and its libraries, with 8 processors "
          "and 16 GB), on btcreg: Bitcoin Core 32.1 checked against SHA256SUMS, healthy at 101 blocks, back after "

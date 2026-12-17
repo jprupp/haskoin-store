@@ -14,8 +14,8 @@ haskell-dev test
 haskell-dev docs
 ```
 
-**At the code freeze before a release**, run the deep suite: the release build with Stack, Cabal, and
-`scripts/release-tests` (tiers 3 and 8). Nothing of it runs between releases: no Stack or Cabal tests, and no
+**At the code freeze before a release**, run the deep suite: the release build with Stack and
+`scripts/release-tests` (tiers 3 and 8). Nothing of it runs between releases: no Stack tests, and no
 `nix build` or `nix flake check` (their check phase runs the whole suite again, slowly).
 
 Every tier, with its command and when it runs, is in the table [below](#every-tier-fastest-first). GitHub's CI runs
@@ -128,7 +128,7 @@ Between releases, before each push to `master`, the maintainer runs, in this ord
 | The suite | `haskell-dev test`, once, in the Nix development shell | tier 2 |
 | The documentation | `haskell-dev docs` | Haddock builds without broken markup, and the check of comments reports nothing |
 
-No Stack or Cabal tests and no `nix build` or `nix flake check` (their check phase runs the whole suite again) are
+No Stack tests and no `nix build` or `nix flake check` (their check phase runs the whole suite again) are
 part of it. A change to the flake or to the pins may add:
 
 | Step | Command | What it proves |
