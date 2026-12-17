@@ -190,13 +190,18 @@ quiet
 deb_upgrade 2.0.0-1 $(all_btcreg) $(net bchreg)
 want "systemctl daemon-reload" 1
 want "systemctl restart haskoin-store-image.service" 1
-want "systemctl restart $pod" 1
+# the running pod stops before the image's service restarts, and starts
+# after: restarting it under running containers left the pod down
+line "systemctl stop $pod"
+line "systemctl start $pod"
+none "systemctl restart $pod"
 none "start haskoin-store-bchreg-pod"
-none "restart haskoin-store-bchreg-pod"
-none "systemctl stop"
+none "stop haskoin-store-bchreg-pod"
+want "systemctl stop" 1
 want "podman image rm localhost/haskoin-store:1.0.0-1" 1
 none "podman image rm localhost/haskoin-store:2.0.0-1"
-before "systemctl restart haskoin-store-image.service" "systemctl restart $pod"
+before "systemctl stop $pod" "systemctl restart haskoin-store-image.service"
+before "systemctl restart haskoin-store-image.service" "systemctl start $pod"
 
 fresh "7. no note"
 refresh

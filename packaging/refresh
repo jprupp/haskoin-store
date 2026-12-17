@@ -16,8 +16,9 @@
 #                    Debian and Ubuntu only: Fedora starts nothing)
 #
 # With no note it does nothing. With notes: one `systemctl daemon-reload`;
-# the image's service restarted if the image changed; each running pod
-# with a note (every running pod if the image changed) restarted once;
+# each running pod with a note restarted once; if the image changed, every
+# running pod stopped, the image's service restarted, and those pods
+# started again;
 # a pod stopped by a removal started again, without the part removed, if
 # its store's package is still there; a newly installed pod started,
 # without waiting for it, unless systemd is not running, policy-rc.d
@@ -78,10 +79,6 @@ done
 
 systemctl daemon-reload || say "systemctl daemon-reload failed"
 
-if [ $image = yes ] && [ -f "$shared/haskoin-store.image" ]; then
-  systemctl restart "$image_unit" || say "cannot load the image: systemctl status $image_unit"
-fi
-
 # the running pods to restart, each once: with a note, or all on a new image
 restart=("${changed[@]}")
 if [ $image = yes ]; then
@@ -90,11 +87,27 @@ if [ $image = yes ]; then
     restart+=("${f%.pod}")
   done
 fi
+up=()
 for net in $(printf '%s\n' "${restart[@]}" | sort -u); do
-  if installed "$net" && active "$net"; then
-    systemctl restart "$(pod "$net")" || say "cannot restart $(pod "$net")"
-  fi
+  if installed "$net" && active "$net"; then up+=("$net"); fi
 done
+
+if [ $image = yes ] && [ -f "$shared/haskoin-store.image" ]; then
+  # The pods stop first: restarting the image's service while they run
+  # restarts their containers (Requires=), the last one out stops its pod,
+  # and the containers' start then fails on their stopped pod (BindsTo=).
+  for net in "${up[@]}"; do
+    systemctl stop "$(pod "$net")" || say "cannot stop $(pod "$net")"
+  done
+  systemctl restart "$image_unit" || say "cannot load the image: systemctl status $image_unit"
+  for net in "${up[@]}"; do
+    systemctl start "$(pod "$net")" || say "cannot start $(pod "$net")"
+  done
+else
+  for net in "${up[@]}"; do
+    systemctl restart "$(pod "$net")" || say "cannot restart $(pod "$net")"
+  done
+fi
 
 for net in "${running[@]}"; do
   if installed "$net" && ! active "$net"; then
