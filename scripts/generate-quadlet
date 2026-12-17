@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Write the Quadlet files of the pods from nix/networks, through
 # nix/quadlet.nix: the script's pods into quadlet/NET/, the units of the
-# distribution packages into packaging/quadlet/. It removes any file there
-# that it no longer writes. Run after a change of either; commit the result.
-# The flake's check quadlet-generated fails while either folder differs.
+# distribution packages into packaging/quadlet/, the Butane examples of
+# Fedora CoreOS into coreos/. It removes any file there that it no longer
+# writes. Run after a change of any; commit the result. The flake's check
+# quadlet-generated fails while any folder differs.
 set -euo pipefail
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$root"
@@ -19,3 +20,4 @@ write() {
 }
 write quadlet quadlet
 write packaged-quadlet packaging/quadlet
+write coreos-butane-examples coreos

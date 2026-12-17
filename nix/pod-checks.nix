@@ -2,8 +2,8 @@
 # fails the flake's check when the pods are wrong, with no Podman running
 # and no network:
 #
-#   quadlet-generated  quadlet/ and packaging/quadlet/ hold exactly what
-#                      nix/quadlet.nix writes
+#   quadlet-generated  quadlet/, packaging/quadlet/ and coreos/ hold exactly
+#                      what nix/quadlet.nix writes
 #   packages-quadlet-dryrun  Quadlet's dry run reads the units of the
 #                      distribution packages laid out as the packages, and
 #                      the administrator's drop-ins, install them
@@ -26,11 +26,14 @@
 #                      of podman, systemctl, sudo, curl, apt-get and dnf
 #   install-pod-targets  the script's targets and key are those of
 #                      packaging/targets and packaging/haskoin-store.asc
+#   coreos-butane      butane --strict takes each example of coreos/ with no
+#                      warning, and its files are, by path and bytes, those
+#                      that scripts/install-pod writes on CoreOS in the stub test
 #   install-pod-quadlet  Quadlet's dry run takes the folders the script
 #                      wrote in that test, and the node's service carries
 #                      its -rpcauth= unchanged
-{ lib, runCommand, podman, gnutar, gzip, jq, shellcheck, openssl, util-linux
-, quadlet, tarballs, image, networks, source, packagedSource, packagingScripts, installer }:
+{ lib, runCommand, podman, gnutar, gzip, jq, shellcheck, openssl, util-linux, butane, python3
+, quadlet, tarballs, image, networks, source, packagedSource, packagingScripts, installer, coreosSource }:
 
 let
   nets = lib.attrNames networks;
@@ -95,6 +98,39 @@ in
     touch $out
   '';
 
+  # coreos/ against the files that the script wrote on CoreOS, Podman 6
+  coreos-butane = runCommand "coreos-butane" { nativeBuildInputs = [ butane python3 ]; } ''
+    work=$TMPDIR/work; mkdir $work
+    for bu in ${coreosSource}/*.bu; do
+      name=$(basename "$bu" .bu)
+      if ! butane --strict "$bu" > "$work/$name.ign" 2> "$work/err" || [ -s "$work/err" ]; then
+        echo "$bu:" >&2; cat "$work/err" >&2; exit 1
+      fi
+      python3 -I - "$work/$name.ign" "$work/out" << 'PY'
+    import base64, gzip, json, os, sys, urllib.parse
+    ign = json.load(open(sys.argv[1]))
+    for f in ign["storage"]["files"]:
+        src = f["contents"]["source"]
+        head, data = src.split(",", 1)
+        data = base64.b64decode(data) if head.endswith(";base64") else urllib.parse.unquote_to_bytes(data)
+        if f["contents"].get("compression") == "gzip":
+            data = gzip.decompress(data)
+        assert f["mode"] == 0o644, f["path"]
+        prefix = "/etc/containers/systemd/"
+        assert f["path"].startswith(prefix), f["path"]
+        p = os.path.join(sys.argv[2], f["path"][len(prefix):])
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "wb").write(data)
+    units = ign["systemd"]["units"]
+    assert units == [{"enabled": True, "name": "podman-auto-update.timer"}], units
+    PY
+    done
+    if ! diff -r "$work/out" ${install-pod-stubs}/C-coreos/root; then
+      echo "coreos/ does not hold the files that scripts/install-pod writes on CoreOS" >&2; exit 1
+    fi
+    touch $out
+  '';
+
   install-pod-quadlet = runCommand "install-pod-quadlet" { } ''
     export HOME=$TMPDIR
     ran=0
@@ -120,6 +156,10 @@ in
     fi
     if ! diff -r ${quadlet.packagedFolder} ${packagedSource}; then
       echo "packaging/quadlet/ differs from nix/quadlet.nix: run scripts/generate-quadlet" >&2
+      exit 1
+    fi
+    if ! diff -r ${quadlet.butaneFolder} ${coreosSource}; then
+      echo "coreos/ differs from nix/quadlet.nix: run scripts/generate-quadlet" >&2
       exit 1
     fi
     touch $out

@@ -200,8 +200,8 @@ cases, and only the files that git tracks.
 On x86-64 the flake has seven checks of the pod too ([pod.md](pod.md)), quick once the store is built; the
 last three build neither the store nor the image:
 
-- `quadlet-generated`: the files of `quadlet/` are those that `nix/quadlet.nix` writes from `nix/networks`
-  (`scripts/generate-quadlet` writes them again).
+- `quadlet-generated`: the files of `quadlet/`, `packaging/quadlet/` and `coreos/` are those that
+  `nix/quadlet.nix` writes from `nix/networks` (`scripts/generate-quadlet` writes them again).
 - `quadlet-dryrun`: Podman's Quadlet generator, from the flake's Podman, reads every network's files, for a user
   and for the machine, with no error or warning, and every `Pod=` and `Volume=` resolves.
 - `quadlet-tarballs`: each release tarball unpacks to one folder `haskoin-store-quadlet-NET/` holding exactly the
@@ -219,6 +219,8 @@ last three build neither the store nor the image:
   Anyone can run it: `scripts/install-pod.d/test scripts/install-pod quadlet nix/networks packaging/quadlet`.
 - `install-pod-targets`: the targets and signing key in `scripts/install-pod` are those of `packaging/targets`
   (Debian sid left out) and `packaging/haskoin-store.asc`.
+- `coreos-butane`: `butane --strict` takes each Fedora CoreOS example in `coreos/` with no warning, and the
+  files of its Ignition result are, by path and bytes, those the installer writes on CoreOS in that test.
 - `install-pod-quadlet`: Podman's Quadlet generator reads the folders that test wrote, for a user and for the
   machine, with no error or warning, and the node's service carries the drop-in's `-rpcauth=` unchanged.
 

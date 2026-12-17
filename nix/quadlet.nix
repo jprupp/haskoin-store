@@ -26,6 +26,14 @@
 # is on Podman's bridge (a pod of the machine cannot use pasta), and
 # upgrades come from the package manager, not the registry. Every key is
 # one that Podman 5.4 knows (Debian stable's).
+#
+# coreos/haskoin-NET.bu: a Butane example for Fedora CoreOS (docs/installing.md),
+# one for each network. It writes the files of quadlet/NET/ where
+# scripts/install-pod puts them in system mode on Podman 6, the Podman of
+# CoreOS's stable stream (6.2.0 in 45.20261118.3.1, read on 17 Dec 2026),
+# with the pod on Podman's bridge as the script writes it, and turns on
+# podman-auto-update.timer. The check coreos-butane compares them with the
+# script's own files.
 { lib, runCommand, settings }:
 
 let
@@ -328,6 +336,56 @@ let
     '';
   } // lib.concatMapAttrs packagedOf settings.networks;
 
+  # The pod of quadlet/NET/ as scripts/install-pod writes it for the machine:
+  # on Podman's bridge, since a pod of the machine cannot use pasta. The
+  # same edit as the script's sed.
+  systemPod = text:
+    let
+      lines = lib.splitString "\n" text;
+      go = skip: ls: if ls == [ ] then [ ] else
+        let l = builtins.head ls; rest = builtins.tail ls; in
+        if lib.hasPrefix "# The machine's IPv4 and IPv6" l then go true rest
+        else if skip then (if lib.hasPrefix "Network=pasta" l then go false rest else go true rest)
+        else if l == "[Pod]" then [ l "# On Podman's bridge network: written by install-pod for the whole machine." ]
+          ++ go false rest
+        else [ l ] ++ go false rest;
+    in lib.concatStringsSep "\n" (go false lines);
+
+  indent = text: lib.concatMapStrings (l: if l == "" then "\n" else "          ${l}\n")
+    (lib.init (lib.splitString "\n" text));
+
+  butaneOf = net: fs:
+    let name = "haskoin-${net}"; in ''
+      # Written by scripts/generate-quadlet from nix/networks: do not edit.
+      # haskoin-store's pod for ${title settings.networks.${net}}, on Fedora CoreOS
+      # (docs/installing.md): the Quadlet files that scripts/install-pod writes
+      # in system mode, and Podman's daily update of the image. Make the
+      # Ignition file with:
+      #
+      #   butane --pretty --strict ${name}.bu > ${name}.ign
+      #
+      # or merge it into a configuration of your own (Butane's ignition.config.merge).
+      # The pod starts at the first boot. Users, SSH keys, disks and update
+      # hours are yours to add. The script can take over later (--rpc-user,
+      # --redis-host, --remove): the first time, it installs these files again.
+      variant: fcos
+      version: 1.6.0
+      storage:
+        files:
+    '' + lib.concatStrings (lib.mapAttrsToList (f: text: ''
+      ${"  "}  - path: /etc/containers/systemd/${name}/${f}
+      ${"  "}    mode: 0644
+      ${"  "}    contents:
+      ${"  "}      inline: |
+    '' + indent (if lib.hasSuffix ".pod" f then systemPod text else text)) fs) + ''
+      systemd:
+        units:
+          - name: podman-auto-update.timer
+            enabled: true
+    '';
+
+  butane = lib.mapAttrs' (net: fs: lib.nameValuePair "haskoin-${net}.bu" (butaneOf net fs)) files;
+
   # a folder of the files of an attribute set of paths and texts
   folderOf = drvName: paths: runCommand drvName { } (lib.concatStrings (lib.mapAttrsToList (p: text: ''
     mkdir -p "$(dirname $out/${p})"
@@ -341,4 +399,6 @@ in
     (lib.concatMapAttrs (net: fs: lib.mapAttrs' (f: lib.nameValuePair "${net}/${f}") fs) files);
   # packaging/quadlet/
   packagedFolder = folderOf "haskoin-store-packaged-quadlet" packaged;
+  # coreos/
+  butaneFolder = folderOf "haskoin-coreos-butane" butane;
 }
