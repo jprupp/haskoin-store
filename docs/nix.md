@@ -249,8 +249,8 @@ The commits of haskoin-core, warpy, warpy-server and secp256k1-haskell are in `s
 the versions of the programs of the tests in the flake and in `release` of `test/Haskoin/Store/Services.hs`.
 `scripts/check-nix-pins` compares them, and exits 1 with a line for each difference:
 
-1. the four commits, in `stack.yaml`, the URLs of `flake.nix` and
-   `flake.lock` (`GIT_INPUTS` of the script);
+1. the owner's five libraries: the version in `stack.yaml` against the
+   tag in the URL of `flake.nix` (`TAG_INPUTS` of the script);
 2. each Hackage version that `flake.nix` builds, against Stack's plan
    (`stack ls dependencies`, with the lock file read only); one that
    Stack does not build at all, such as network-run, is a note;
@@ -263,8 +263,8 @@ the versions of the programs of the tests in the flake and in `release` of `test
    Cash Node, Valkey), against `release` of `Haskoin.Store.Services`.
 
 It needs `stack` and `nix`. Run it after any change
-of a pin on either side: a new commit of haskoin-core, warpy,
-warpy-server or secp256k1-haskell (then `nix flake update haskoin-core`
-and the like after the URL in `flake.nix`), a new extra-dep, a new node at
+of a pin on either side: a new release of haskoin-core, warpy,
+warpy-server, testbed or secp256k1-haskell (then `nix flake update
+haskoin-core` and the like after the tag in `flake.nix`), a new extra-dep, a new node at
 a release (CLAUDE.md, "The nodes at a release"). CI does not run it: the
 one job of CI has no Nix.

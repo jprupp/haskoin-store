@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html)
 
-## [3.0.0] - Unreleased
+## [3.0.0] - 2026-12-17
 
 **The store now follows a full node instead of being one.** Up to 2.2.0 the
 store spoke Bitcoin's peer-to-peer protocol: it found peers, downloaded

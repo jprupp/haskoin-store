@@ -7,10 +7,9 @@ flake.lock, nix/), for the image of the pod and the NixOS module.
 Each names the same dependencies in its own files, and nothing but this
 check keeps them in step. It compares:
 
-  1. haskoin-core (not on Hackage yet): the commit of stack.yaml and that of
-     flake.lock must be the same; warpy, warpy-server, testbed and
-     secp256k1-haskell: the version of stack.yaml and the tag of the URL in
-     flake.nix must be the same;
+  1. the owner's libraries (haskoin-core, warpy, warpy-server, testbed,
+     secp256k1-haskell): the version of stack.yaml and the tag of the URL
+     in flake.nix must be the same;
   2. each Hackage version that flake.nix builds (`hackage "NAME" "VER"`)
      with the version of Stack's plan (stack ls dependencies); one that
      Stack does not use at all is reported, not refused (the tests of a
@@ -47,7 +46,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 # the libraries that flake.nix takes from a tag of their repository (v + version) and Stack from Hackage
-TAG_INPUTS = ["warpy", "warpy-server", "testbed", "secp256k1-haskell"]
+TAG_INPUTS = ["haskoin-core", "warpy", "warpy-server", "testbed", "secp256k1-haskell"]
 
 
 def cannot(message):
@@ -57,17 +56,6 @@ def cannot(message):
 
 def read(name):
     return (REPO / name).read_text()
-
-
-def stack_commits(stack_yaml):
-    """The commit of each git extra-dep of stack.yaml, by repository name."""
-    commits = {}
-    for repo, commit in re.findall(
-        r"(?:github:\s*jprupp/|git:\s*https://github\.com/jprupp/)([\w-]+?)(?:\.git)?\s*\n\s*commit:\s*([0-9a-f]{40})",
-        stack_yaml,
-    ):
-        commits[repo] = commit
-    return commits
 
 
 def stack_extra_deps(stack_yaml):
@@ -128,13 +116,8 @@ def main():
     problems = []
     notes = []
 
-    # 1. the owner's libraries: the commit of haskoin-core, the version of the others
+    # 1. the owner's libraries: the version of stack.yaml is the tag of flake.nix
     extra = stack_extra_deps(stack_yaml)
-    in_stack = stack_commits(stack_yaml).get("haskoin-core")
-    in_lock = lock.get("haskoin-core", {}).get("locked", {}).get("rev")
-    if not (in_stack and in_stack == in_lock):
-        problems.append(f"haskoin-core: stack.yaml has {in_stack}, flake.lock {in_lock} "
-                        f"(nix flake update haskoin-core after changing stack.yaml)")
     for name in TAG_INPUTS:
         m = re.search(rf'url = "github:jprupp/{name}/v([\d.]+)"', flake)
         in_flake = m.group(1) if m else None

@@ -30,13 +30,7 @@ extra-deps:
   - testbed-0.3.0
   - warpy-0.1.0
   - warpy-server-0.1.0
-  # haskoin-core 4.0.0 (branch master), which holds the data types
-  # and the client of the API and the clients of the node's RPC and ZeroMQ,
-  # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
-  # released on Hackage, and put here in place of the commit, before this
-  # package is released.
-  - git: https://github.com/jprupp/haskoin-core.git
-    commit: 7a984341b8970560b13d47a877a6507023ee5321
+  - haskoin-core-4.0.0
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every
