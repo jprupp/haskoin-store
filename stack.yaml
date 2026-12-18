@@ -27,7 +27,7 @@ extra-deps:
   - rocksdb-haskell-jprupp-2.9.0
   - rocksdb-query-0.8.0
   - nqe-0.7.1
-  - testbed-0.3.0
+  - testbed-0.3.1
   - warpy-0.1.0
   - warpy-server-0.1.0
   - haskoin-core-4.0.0
