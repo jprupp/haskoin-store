@@ -241,9 +241,9 @@ library
     , conduit >=1.3.6.1 && <1.4
     , containers ==0.7.*
     , crypton-connection >=0.4.6 && <0.5
-    , crypton-x509 >=1.9.1 && <1.10
-    , crypton-x509-store >=1.9.0 && <1.10
-    , crypton-x509-system >=1.9.0 && <1.10
+    , crypton-x509 >=1.9.1 && <1.12
+    , crypton-x509-store >=1.9.0 && <1.11
+    , crypton-x509-system >=1.9.0 && <1.11
     , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
@@ -268,8 +268,8 @@ library
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*
-    , time-manager >=0.4.2 && <0.5
-    , tls >=2.4.3 && <2.5
+    , time-manager >=0.4.2 && <0.6
+    , tls >=2.4.3 && <2.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14
@@ -347,7 +347,7 @@ library integration
     , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
     , time ==1.14.*
-    , time-manager >=0.4.2 && <0.5
+    , time-manager >=0.4.2 && <0.6
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14
@@ -411,7 +411,7 @@ executable haskoin-node-files
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*
-    , time-manager >=0.4.2 && <0.5
+    , time-manager >=0.4.2 && <0.6
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14
@@ -475,7 +475,7 @@ executable haskoin-store
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*
-    , time-manager >=0.4.2 && <0.5
+    , time-manager >=0.4.2 && <0.6
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14
@@ -663,7 +663,7 @@ test-suite spec
     , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
     , time ==1.14.*
-    , time-manager >=0.4.2 && <0.5
+    , time-manager >=0.4.2 && <0.6
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14
@@ -747,7 +747,7 @@ benchmark haskoin-store-bench
     , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
     , time ==1.14.*
-    , time-manager >=0.4.2 && <0.5
+    , time-manager >=0.4.2 && <0.6
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14

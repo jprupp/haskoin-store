@@ -94,8 +94,8 @@ dependencies:
   - warpy-server ^>= 0.1.0
   # not imported: a bound on the time-manager that Warp uses. Before 0.4,
   # every fragment of a streaming answer edits GHC's one timer queue, and
-  # under load requests queue up behind each other there (stack.yaml)
-  - time-manager >= 0.4.2 && < 0.5
+  # under load requests queue up behind each other there
+  - time-manager >= 0.4.2 && < 0.6
   - warp-tls ^>= 3.4.14
   - websockets ^>= 0.13.0.0
   - wreq ^>= 0.5.4.5
@@ -152,13 +152,13 @@ library:
     # the authorities that the requests of the prices trust: the system's,
     # or a bundle compiled in (Haskoin.Store.Web.Certificates); the TLS
     # libraries that wreq uses already. tls from 2.4.3, the version of
-    # nixpkgs, where the snapshot has 2.4.6
+    # nixpkgs
     - crypton-connection ^>= 0.4.6
-    - crypton-x509 ^>= 1.9.1
-    - crypton-x509-store ^>= 1.9.0
-    - crypton-x509-system ^>= 1.9.0
+    - crypton-x509 >= 1.9.1 && < 1.12
+    - crypton-x509-store >= 1.9.0 && < 1.11
+    - crypton-x509-system >= 1.9.0 && < 1.11
     - http-client-tls ^>= 0.4.0
-    - tls >= 2.4.3 && < 2.5
+    - tls >= 2.4.3 && < 2.7
   when:
     - condition: flag(fallback-certificates)
       cpp-options: -DFALLBACK_CERTIFICATES
