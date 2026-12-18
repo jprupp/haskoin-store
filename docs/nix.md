@@ -96,8 +96,8 @@ in each. The sandbox has no network and no Podman, so the tests start Bitcoin
 Core, Bitcoin Cash Node and Valkey as plain processes, when three variables name the programs by their full paths:
 `HASKOIN_TEST_BITCOIND`, `HASKOIN_TEST_BCHN` and `HASKOIN_TEST_VALKEY`. The flake sets all three to its own
 programs, and `nix develop` sets them too. With none set, the tests start the programs in the machine's rootless
-Podman, as under Stack; with only some set, they stop at once, saying which are missing. One test needs Podman
-itself (`Haskoin.Store.Node.LocateSpec`) and is pending without it. The passwords of the nodes and of Valkey are in
+Podman, as under Stack; with only some set, they stop at once, saying which are missing. The passwords of the
+nodes and of Valkey are in
 files that only the user can read, never on a command line.
 
 It is a slow build, for the release gate. Between releases, `haskell-dev test` in the development shell is the

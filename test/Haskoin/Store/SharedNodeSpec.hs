@@ -28,13 +28,14 @@ module Haskoin.Store.SharedNodeSpec (spec) where
 import Control.Concurrent.Async (link, race, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically, check)
-import Control.Exception (SomeException, onException, try)
+import Control.Exception (onException)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Foldable (toList)
+import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
@@ -138,15 +139,9 @@ spec = do
   -- the rules of the folder are the same for both nodes, and the check of
   -- a folder of Bitcoin Cash Node's is that of "Haskoin.Store.StartSpec",
   -- which finds that node's folder by its log
-  -- a node in a container has a log that the store cannot reach, which the
-  -- refusals rest on: a plain process of the flake writes its log in a
-  -- folder of this machine, which the store finds, so the test is for the
-  -- container way only (a backend that cannot be chosen fails in the test)
-  ran <- runIO (try backend :: IO (Either SomeException Backend))
-  unless (either (const False) (== Processes) ran) $
-    describe "Where the program reads its blocks, on Bitcoin Core" $
-      it "reads the folder given, refuses without one and says what to do, refuses another folder on its database" $
-        commandLine BitcoinCore
+  describe "Where the program reads its blocks, on Bitcoin Core" $
+    it "reads the folder given, refuses without one and says what to do, refuses another folder on its database" $
+      commandLine BitcoinCore
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -486,41 +481,50 @@ commandLine kind = do
   built <- doesFileExist program
   if not built
     then expectationFailure ("The program is not built at " <> program)
-    else withChain "shared-locate" kind [] $ \chain dir blocks -> do
-      let node = chain.node
-          net = nodeNetwork kind
-          args folder =
-            [ "--net",
-              net.name,
-              "--dir",
-              dir </> folder,
-              "--node-rpc",
-              node.url,
-              "--redis-url",
-              chain.redisUrl,
-              "--noweb"
-            ]
-          says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
-          refused text result@(code, _) = (code `shouldBe` Just (ExitFailure 1)) >> says text result
-      -- a block ends the node's initial download, which a store with an
-      -- empty database waits for ("Haskoin.Store.Prepare")
-      ensureWallet node
-      void (generateTo node 1 =<< getNewAddress node)
-      -- the node is on this machine, and its log path is
-      -- inside its container: no folder of this machine is at it
-      refusal <- runUntil program (args "refused") (const False)
-      refused "Give the folder with --node-blocks DIR" refusal
-      says "and keeps none of its own" refusal
-      doesDirectoryExist (dir </> "refused" </> net.name </> "db") `shouldReturn` False
-      -- the folder given
-      sharing <- runUntil program (args "shared" <> ["--node-blocks", blocks]) (reads' "in the node's block files in")
-      says ("The store reads the node's block files in " <> blocks) sharing
-      -- a copy of the node's folder, which passes every check of a
-      -- node's folder, is not the folder of the database
-      let copy = dir </> "copy"
-      callProcess "cp" ["-r", blocks, copy]
-      refused ("Name " <> blocks <> " with --node-blocks")
-        =<< runUntil program (args "shared" <> ["--node-blocks", copy]) (const False)
+    else withRamDir $ \logDir -> do
+      -- the refusals rest on a log path with no blocks folder beside it,
+      -- where the store's guess finds nothing: a node in a container gives
+      -- a path inside it, and a plain process is given a log of its own
+      moved <-
+        backend <&> \case
+          Processes -> ["-debuglogfile=" <> logDir </> "debug.log"]
+          Containers -> []
+      withChain "shared-locate" kind moved $ \chain dir blocks -> do
+        let node = chain.node
+            net = nodeNetwork kind
+            args folder =
+              [ "--net",
+                net.name,
+                "--dir",
+                dir </> folder,
+                "--node-rpc",
+                node.url,
+                "--redis-url",
+                chain.redisUrl,
+                "--noweb"
+              ]
+            says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
+            refused text result@(code, _) = (code `shouldBe` Just (ExitFailure 1)) >> says text result
+        -- a block ends the node's initial download, which a store with an
+        -- empty database waits for ("Haskoin.Store.Prepare")
+        ensureWallet node
+        void (generateTo node 1 =<< getNewAddress node)
+        -- the node is on this machine, and its log path is
+        -- inside its container: no folder of this machine is at it
+        refusal <- runUntil program (args "refused") (const False)
+        refused "Give the folder with --node-blocks DIR" refusal
+        says "and keeps none of its own" refusal
+        doesDirectoryExist (dir </> "refused" </> net.name </> "db") `shouldReturn` False
+        -- the folder given
+        sharing <-
+          runUntil program (args "shared" <> ["--node-blocks", blocks]) (reads' "in the node's block files in")
+        says ("The store reads the node's block files in " <> blocks) sharing
+        -- a copy of the node's folder, which passes every check of a
+        -- node's folder, is not the folder of the database
+        let copy = dir </> "copy"
+        callProcess "cp" ["-r", blocks, copy]
+        refused ("Name " <> blocks <> " with --node-blocks")
+          =<< runUntil program (args "shared" <> ["--node-blocks", copy]) (const False)
   where
     -- the line of the database that writes the mode
     reads' text line = "The database " `isInfixOf` line && text `isInfixOf` line
