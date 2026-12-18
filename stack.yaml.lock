@@ -83,7 +83,7 @@ packages:
     hackage: time-manager-0.4.2
 snapshots:
 - completed:
-    sha256: 2c234e9f6c9b52dbbd8e0c369dd55e275f1c143474d4a984a000588d37306e2c
-    size: 780950
-    url: https://raw.githubusercontent.com/commercialhaskell/stackage-snapshots/master/nightly/2026/11/7.yaml
-  original: nightly-2026-11-07
+    sha256: cf86d5a01ea6dca9f1d2350e5cfa944ab23a94e0b84fd02e6368861b24c42172
+    size: 850117
+    url: https://raw.githubusercontent.com/commercialhaskell/stackage-snapshots/master/nightly/2026/12/18.yaml
+  original: nightly-2026-12-18

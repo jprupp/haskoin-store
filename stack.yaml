@@ -1,4 +1,4 @@
-resolver: nightly-2026-11-07
+resolver: nightly-2026-12-18
 ghc-options:
   "$everything": -O2
   # Specialise the polymorphic message loops to their concrete monads. The
