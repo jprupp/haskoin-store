@@ -12,7 +12,7 @@ module ([nixos.md](nixos.md)), or builds it with Stack on the host ([installing.
    (`bitcoin-cash-node`) and Valkey (`valkey`) ("The outputs of the flake"). Every output exists for x86-64 and,
    untested, for ARM ("Processors").
 2. `nix build` and `nix flake check` build the store and run its whole test suite in the check phase, in one process;
-   `nix develop -c cabal test` and `haskell-dev test` are the loop of work ("Running the tests").
+   `haskell-dev test` is the loop of work ("Running the tests").
 3. `scripts/check-nix-pins` checks that the flake and `stack.yaml` pin the same dependencies and nodes ("Pins in
    two places").
 4. The packages of a release are in the project's binary cache, from which Nix downloads them rather than
@@ -118,17 +118,12 @@ How it differs from `haskell-dev test` under Stack:
 `nix develop` opens a shell with GHC and the dependencies of the store and of its tests, from the flake's own
 package set (so a machine that trusts the binary cache compiles only the store), `cabal-install`, `hpack`, and
 the three `HASKOIN_TEST_*` variables set. Cabal there downloads nothing: its configuration (`CABAL_CONFIG`) has no
-Hackage, and has `allow-newer`, since the tests use nixpkgs' hspec and QuickCheck. So
-
-    nix develop -c cabal test
-    nix develop -c cabal test --test-options='--match "/Haskoin.Store.Wire/"'
-
-builds and runs the specs on plain processes, compiling only what changed.
-
-`haskell-dev` (jprupp/tools) does the same with `builder = "nix"` in `haskell-dev.toml`, as this repository sets
-it: its build, test and docs commands are those of Cabal, run through `nix develop --command`, the tests in
-several processes. `--stack` runs one of them with Stack instead. As above, Nix sees only what git tracks
-(`haskell-dev` stops on a Haskell source that git does not know: `git add -N` it).
+Hackage, and has `allow-newer`, since the tests use nixpkgs' hspec and QuickCheck. The tests are not run with
+Cabal by hand: `haskell-dev` (jprupp/tools), with `builder = "nix"` in `haskell-dev.toml` as this repository sets
+it, builds through Cabal in that shell, compiling only what changed, and runs the tests in several processes. It
+does not hand the `HASKOIN_TEST_*` variables to the tests, so they start their nodes and Valkey in Podman.
+`--stack` runs one of them with Stack instead. As above, Nix sees only what git tracks (`haskell-dev` stops on
+a Haskell source that git does not know: `git add -N` it).
 
 ## The binary cache
 
