@@ -12,37 +12,37 @@ packages:
   original:
     hackage: hashtables-1.4.2
 - completed:
-    hackage: statsd-rupp-0.7.0@sha256:56c9ad69c2baadbf4ed9024681e52bcd448809fbfa0bcfcee6bf21c288ba8dd3,2001
+    hackage: statsd-rupp-0.7.0@sha256:47abf6e3dd75aec0be7a33d7e4fce79f805cdfe4c195870b5e04b430e64eaaf9,2027
     pantry-tree:
-      sha256: 54f82a6f2a1f977b9d4541cb800d731a7bbaa1e53a7a94179cb7001582b8600a
+      sha256: d0b0361a2851800cdfae4776bd9f20cb6989be0b68e3d14f73f962c4b5f26ce1
       size: 415
   original:
     hackage: statsd-rupp-0.7.0
 - completed:
-    hackage: secp256k1-haskell-3.2.0@sha256:987d686ed427133182b7f79a1612af8f71d5a440f5126a8b2618c494100ed00f,3431
+    hackage: secp256k1-haskell-3.2.0@sha256:aa1fc0c5e3b8c9a7c7f74df135d4c7e0e037fc1daea2f946d930b12523d981c4,3462
     pantry-tree:
-      sha256: 6548257c1cb5ad89e5a0ada627aed452079d3e8716c48904addf1e07b7d815cc
+      sha256: 6e8bbf25f86c5ae6411c149da69c0a8270dcf6a2c8df7d74363059159d815f78
       size: 2052
   original:
     hackage: secp256k1-haskell-3.2.0
 - completed:
-    hackage: rocksdb-haskell-jprupp-2.9.0@sha256:faf3ac832066bee75835278538545faa7223f1b5bf143f8ad91047482364d579,2515
+    hackage: rocksdb-haskell-jprupp-2.9.0@sha256:cf9b699c1d40b7531d7c38fc7d47ec172cf86b99d2faf49b2e0c11ef5543131e,2645
     pantry-tree:
-      sha256: 4ed9e9f5c91c5eb02427c0da5fced139ca9cf520065edd5b6205d665eba8eaf7
+      sha256: 70fadb5715c089c73fa7309ebaa1877b68fd0b8829380fd6959c4cfd4f781c89
       size: 975
   original:
     hackage: rocksdb-haskell-jprupp-2.9.0
 - completed:
-    hackage: rocksdb-query-0.8.0@sha256:ba2dbc5bbe78c3a792dc5454d52526f650181ed4fe5330189bec81ca0bc8ab67,1529
+    hackage: rocksdb-query-0.8.0@sha256:3298291dba86beabf47a34b78ac2acbc647ca52c661ef2a099a40cad86e81479,1614
     pantry-tree:
-      sha256: d6f0f9731b0db23cc3a62fe3acb3d170182f7fd4c09d40079b36ee3e6759a81a
+      sha256: 5ad341827dd240cdca879555755fa7998c9098e8c92d72d0ef519b09e611e7ab
       size: 338
   original:
     hackage: rocksdb-query-0.8.0
 - completed:
-    hackage: nqe-0.7.1@sha256:37fd6d3cdc2df5675f31eef8c9ef95bb8cdc966a942dfc3a5ed286ba42b30d8c,1444
+    hackage: nqe-0.7.1@sha256:cc24063ec0aa512c2d11a45a93aa8c0e21e2f135f74c1023f62de47d5dc0ef0a,1499
     pantry-tree:
-      sha256: 74f576e7fb9b28426fc223a5c4e81b8cd1676f3160fdc35c480007f5b68045bd
+      sha256: 40e18c12d460adeacd90a82b2cbc10f6d01222f0993fc9ab4d93f7efd2ce1b71
       size: 626
   original:
     hackage: nqe-0.7.1
@@ -54,9 +54,9 @@ packages:
   original:
     hackage: testbed-0.3.1
 - completed:
-    hackage: warpy-0.1.0@sha256:0e234a496e132aa82bda385287ec06a5886a62f238748236fd4f2f84a43830e3,4181
+    hackage: warpy-0.1.0@sha256:22747b27be7c0c96b1f634064a57617fb15dace452dda7a6ee8c22d08aa65886,4199
     pantry-tree:
-      sha256: d922700904b166f3d8edb362a577fae90fa9c231b7a09b8579adea0d7017189f
+      sha256: 02d84680654774903e6ec9839e9cca89a83c2fe28806021de5c1048d8b8f2065
       size: 2658
   original:
     hackage: warpy-0.1.0
@@ -68,22 +68,15 @@ packages:
   original:
     hackage: warpy-server-0.1.0
 - completed:
-    hackage: haskoin-core-4.0.0@sha256:e29307d3893581e6462e3fcb6913131d0c8d523fa3dc64ea634673f988807f13,11198
+    hackage: haskoin-core-4.0.0@sha256:75142a498fed06745d9d3a4a9cbf2cebc29b210901795dcf135e02797589ee63,11858
     pantry-tree:
-      sha256: 70f37c0bee585ef47c0567c8828eed99a99c44e1ceb917a7517fa5341b0cafae
+      sha256: 046467406a714a9681d29c8f06a34ed3089e7bdbebb60b4dcb40ed6a452e92c3
       size: 16303
   original:
     hackage: haskoin-core-4.0.0
-- completed:
-    hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550
-    pantry-tree:
-      sha256: 5a0fd2ace4f1defdb9fc4b5f294d193d93671d870fe871b25301d1abf36bb210
-      size: 532
-  original:
-    hackage: time-manager-0.4.2
 snapshots:
 - completed:
-    sha256: 2c234e9f6c9b52dbbd8e0c369dd55e275f1c143474d4a984a000588d37306e2c
-    size: 780950
-    url: https://raw.githubusercontent.com/commercialhaskell/stackage-snapshots/master/nightly/2026/11/7.yaml
-  original: nightly-2026-11-07
+    sha256: cf86d5a01ea6dca9f1d2350e5cfa944ab23a94e0b84fd02e6368861b24c42172
+    size: 850117
+    url: https://raw.githubusercontent.com/commercialhaskell/stackage-snapshots/master/nightly/2026/12/18.yaml
+  original: nightly-2026-12-18
