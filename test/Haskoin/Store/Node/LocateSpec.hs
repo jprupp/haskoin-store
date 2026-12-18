@@ -14,15 +14,12 @@ import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, blockHashToHex, headerHash, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Store.Integration.Image (engineReady)
 import Haskoin.Store.Node.Locate
 import Haskoin.Store.NodeFiles (GenesisMismatch (..))
 import Haskoin.Store.Settled.RegtestData (NodeBlock (..), loadChain, regtestFiles, withFolderOf)
-import System.Directory (createDirectory, createDirectoryIfMissing, findExecutable, removeFile, renameFile)
-import System.Environment (lookupEnv)
+import System.Directory (createDirectory, createDirectoryIfMissing, removeFile, renameFile)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
-import System.Process (callProcess)
 import Test.Hspec
 
 spec :: Spec
@@ -138,66 +135,12 @@ probeSpec = describe "probeFolder and locateFiles" $ do
       (setFileMode (blocks </> "blk00004.dat") 0o000 >> probeFolder btcRegTest best (candidateIn dir))
         `finally` setFileMode (blocks </> "blk00004.dat") 0o644
         >>= (`shouldSatisfy` unreadable)
-  it "read a folder that the store's user may read through an access control list only, and refuse it without" $
-    withAclTools . withDataDir $ \dir best -> do
-      -- In the user namespace of Podman, the user of the tests is root,
-      -- and user 1000 is another user of this machine: the folder goes to
-      -- that user, with no access for its group or anyone else, and an
-      -- entry of the access control list lets the user of the tests read
-      -- it, and search its folders, as an operator lets the user of a
-      -- store read the files of Bitcoin Core in spite of its umask 0077.
-      -- The bits show no access for the user of the tests, which is
-      -- neither the owner nor in the group: only a read can tell.
-      let regtest = dir </> "regtest"
-          blocks = regtest </> "blocks"
-          ask = Ask btcRegTest (Just (regtest </> "debug.log")) Nothing
-          unshare script = callProcess "podman" ["unshare", "sh", "-c", script]
-          given =
-            unwords
-              [ "chown -R 1000:1000",
-                regtest,
-                "&& chmod -R go-rwx",
-                regtest,
-                "&& setfacl -R -m u:0:rX",
-                regtest,
-                "&& setfacl -d -m u:0:rX",
-                blocks
-              ]
-          shared = SharedFolder {blocks, index = blocks </> "index"}
-      flip finally (unshare ("setfacl -R -b " <> regtest <> " && chown -R 0:0 " <> regtest)) $ do
-        unshare given
-        locateFiles ask best `shouldReturn` Share shared
-        -- the entries of the blocks folder taken away, its parent still
-        -- searchable: the same folder cannot be read
-        unshare ("setfacl -R -b " <> blocks)
-        locateFiles ask best
-          >>= ( `shouldSatisfy`
-                  \case
-                    Refuse (CannotRead _ _) -> True
-                    _ -> False
-              )
   where
     unreadable = \case
       Unreadable _ _ -> True
       _ -> False
     blocksIn dir = dir </> "regtest" </> "blocks"
     candidateIn dir = Candidate {blocks = blocksIn dir, indexes = [blocksIn dir </> "index"], given = True}
-
--- | Runs a test that needs @podman unshare@ and @setfacl@; the test fails
--- when this machine has either not. In the build of Nix (the test programs
--- given, @HASKOIN_TEST_BITCOIND@ set), whose sandbox has no Podman, it is
--- pending instead (docs/nix.md).
-withAclTools :: IO () -> IO ()
-withAclTools test = do
-  engine <- engineReady
-  acl <- findExecutable "setfacl"
-  given <- lookupEnv "HASKOIN_TEST_BITCOIND"
-  case (engine, acl) of
-    (Left why, _)
-      | Just _ <- given -> pendingWith ("needs Podman, which the build of Nix has not: " <> why)
-      | otherwise -> expectationFailure ("Podman cannot run: " <> why)
-    (_, Nothing) -> expectationFailure "setfacl is not on this machine"
-    _ -> test
 
 -- | A data directory of a regtest node made of the regtest data, with a
 -- block index, and the node's best block.

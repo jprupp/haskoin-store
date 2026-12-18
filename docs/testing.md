@@ -76,8 +76,8 @@ with hspec's usual output.
 **What it proves:** the tests you named pass on the development build. Nothing about the rest of the suite, nor about
 the code with optimisation, which is what users run.
 
-**Needs:** Nix with flakes, jprupp/tools on the `PATH`, rootless Podman for the specs that start a node or Valkey,
-and `setfacl` (the package `acl`) for a spec of the node's files; without them, those tests fail, never skip.
+**Needs:** Nix with flakes, jprupp/tools on the `PATH`, and rootless Podman for the specs that start a node or
+Valkey; without it, those tests fail, never skip.
 
 To time the examples of one spec, run the built test program itself with `--match "/Haskoin.Store.Paging/" --times`.
 `--qc-max-success 1000` given to that program, not to `haskell-dev`, tries more random cases of each property once;
