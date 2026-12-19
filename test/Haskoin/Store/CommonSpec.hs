@@ -127,8 +127,8 @@ spec = do
         ]
     it "reads only the initial block of an unused xpub" $
       property $ \(NonNegative igap) (Positive gap) ->
-        let scan = scanXPubBals (countReads [] []) (igap `mod` 40) (gap `mod` 40) 0 (chain 0) (chain 1)
-            seen = execExplicit scan []
+        let reads0 = scanXPubBals (countReads [] []) (igap `mod` 40) (gap `mod` 40) 0 (chain 0) (chain 1)
+            seen = execExplicit reads0 []
          in sortOn id seen === [(0, n) | n <- [0 .. fromIntegral (igap `mod` 40) - 1]]
     it "counts the unused addresses at the end of the initial block" $
       -- index 0 used, initial gap 20, gap 32: the store looks at indices 1 to
