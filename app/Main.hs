@@ -268,7 +268,14 @@ defConfig = do
       cores <- getNumCapabilities
       maxRequests <-
         env "MAX_REQUESTS" (fromIntegral (16 * cores)) readMaybe
-      return d {xpubGap = xpubGap, xpubMaxAddresses = xpubMaxAddresses, blockTimeout = blockTimeout, txTimeout = txTimeout, maxRequests = maxRequests}
+      return
+        d
+          { xpubGap = xpubGap,
+            xpubMaxAddresses = xpubMaxAddresses,
+            blockTimeout = blockTimeout,
+            txTimeout = txTimeout,
+            maxRequests = maxRequests
+          }
 
 -- | Names of the supported networks, separated by pipes.
 netNames :: String
@@ -362,7 +369,9 @@ config c = do
           <> long "xpub-max-addresses"
           <> helpEnv
             "XPUB_MAX_ADDRESSES"
-            "Most addresses of an xpub that a request reads, of both chains, used and unused; more is refused with 400 (0 = no limit)"
+            ( "Most addresses of an xpub that a request reads, of both chains, used and unused; "
+                <> "more is refused with 400 (0 = no limit)"
+            )
           <> showDefault
           <> value c.webLimits.xpubMaxAddresses
     blockTimeout <-
@@ -402,7 +411,13 @@ config c = do
           <> showDefault
           <> value c.webLimits.maxRequests
     return
-      c.webLimits {xpubGap = xpubGap, xpubMaxAddresses = xpubMaxAddresses, blockTimeout = blockTimeout, txTimeout = txTimeout, maxRequests = maxRequests}
+      c.webLimits
+        { xpubGap = xpubGap,
+          xpubMaxAddresses = xpubMaxAddresses,
+          blockTimeout = blockTimeout,
+          txTimeout = txTimeout,
+          maxRequests = maxRequests
+        }
   redisURL <-
     fmap (maybe c.redisURL Just) . optional . strOption $
       metavar "URL"

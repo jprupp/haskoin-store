@@ -1709,7 +1709,9 @@ tooManyAddressesTest env = do
     num "confirmed" (v ! "balance") `shouldBe` 31 * 10000
     num "external" (v ! "indices") `shouldBe` 900
   let paths =
-        ["/xpub/" <> big.text <> e <> "?derive=segwit" | e <- ["", "/transactions", "/transactions/full", "/balances", "/unspent"]]
+        [ "/xpub/" <> big.text <> e <> "?derive=segwit"
+        | e <- ["", "/transactions", "/transactions/full", "/balances", "/unspent"]
+        ]
           <> ["/blockchain/" <> e <> "?activeBech32=" <> big.text | e <- ["multiaddr", "balance", "unspent"]]
   forM_ paths $ \p ->
     forM_ [env.plain, env.cached] $ \base -> do

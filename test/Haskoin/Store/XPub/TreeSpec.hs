@@ -35,7 +35,9 @@ spec = do
     it "holds the balances and heads that a scan of the chain finds" $
       property $ \w ->
         let t = treeOf (state w)
-            scan = fromMaybe (error "a scan with no most that passed it") (runIdentity (scanXPubBals (Identity . balances (state w)) w.igap w.gap 0 (chain 0) (chain 1)))
+            scan =
+              fromMaybe (error "a scan with no most that passed it") . runIdentity $
+                scanXPubBals (Identity . balances (state w)) w.igap w.gap 0 (chain 0) (chain 1)
             onChain m = [b.balance | b <- scan, take 1 b.path == [m]]
             slots m = slotsOfChain t m
          in (map (.balance) (slots 0), map (.balance) (slots 1)) === (onChain 0, onChain 1)

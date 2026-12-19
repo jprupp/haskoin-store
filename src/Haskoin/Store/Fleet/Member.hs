@@ -1586,7 +1586,8 @@ xpubTrees m pin r p touch loose xs =
           Nothing ->
             T.treeWallet m.redis m.keys.prefix pin.tip p touch [i] loose >>= \case
               [Right T.Found {keyRead = Just k}] -> return k
-              [Right _] -> xpubTree m pin r x i [] >>= maybe (fail "A tree built that is not") (treeRead m p touch loose)
+              [Right _] ->
+                xpubTree m pin r x i [] >>= maybe (fail "A tree built that is not") (treeRead m p touch loose)
               other -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> show other))
       (_, i, Left e) -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> e))
   where
@@ -2144,7 +2145,14 @@ xpubTree m pin r x i written0 = do
           else return T.Stored
       fresh = do
         t <-
-          T.buildFrom (Q.getBalances r) (Q.getEntryHeads r 2) r.initGap r.maxGap r.maxAddrs (zip [0 ..] extAs) (zip [0 ..] chgAs)
+          T.buildFrom
+            (Q.getBalances r)
+            (Q.getEntryHeads r 2)
+            r.initGap
+            r.maxGap
+            r.maxAddrs
+            (zip [0 ..] extAs)
+            (zip [0 ..] chgAs)
             >>= maybe (throwIO (xPubTooLarge r.maxAddrs)) (either (\e -> fail ("The tree of a key: " <> e)) return)
         _ <- offer (T.offerAll t)
         T.addrListPut m.addrLists i (T.addressList t.external, T.addressList t.change)
