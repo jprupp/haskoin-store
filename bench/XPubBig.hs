@@ -380,7 +380,7 @@ components env = do
     return ms
   row "derive the addresses (external + gap, change + gap)" d
   (ext, chg) <- evaluate (force derived)
-  let scan = timed (scanXPubBals (Q.getBalances r) r.initGap r.maxGap ext chg)
+  let scan = timed (scanXPubBals (Q.getBalances r) r.initGap r.maxGap 0 ext chg)
   (_, firstScan) <- scan
   scans <- forM [2 .. env.cfg.reps] (const (snd <$> scan))
   row "read the balances and scan (derived addresses given)" (firstScan : scans)

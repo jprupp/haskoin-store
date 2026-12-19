@@ -137,6 +137,7 @@ poolBlockBench args = do
                     net = nodeNetwork kind,
                     redis = Just (redisURL redisSecret.password p),
                     gap = 32,
+                    maxAddresses = 0,
                     xpubCache = True,
                     follow = Just (followOf node),
                     stats = Nothing,

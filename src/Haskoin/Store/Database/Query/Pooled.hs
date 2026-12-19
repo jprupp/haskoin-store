@@ -132,6 +132,7 @@ import Haskoin.Store.Common
     txRefKey,
     unspentKey,
     xPubSummary,
+    xPubTooLarge,
     xPubTxCount,
   )
 import Haskoin.Store.Data
@@ -261,7 +262,8 @@ pooledRead r pool =
       getAddressUnspents = \a -> getAddressesUnspents r pool [a],
       xPubBals = \xpub -> do
         Derived ext chg <- derivedAddrs r xpub
-        scanXPubBals (getBalances r pool) r.initGap r.maxGap ext chg,
+        scanXPubBals (getBalances r pool) r.initGap r.maxGap r.maxAddrs ext chg
+          >>= maybe (throwIO (xPubTooLarge r.maxAddrs)) return,
       xPubTotals = \xpub -> (\bs -> (xPubSummary bs, xPubTxCount bs)) <$> (pooledRead r pool).xPubBals xpub,
       xPubUnspents = \_ -> xPubUnspents r pool,
       xPubTxs = \_ xbals -> getAddressesTxs r pool (Q.usedAddresses xbals),

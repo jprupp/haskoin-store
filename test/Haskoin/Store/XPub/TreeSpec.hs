@@ -15,6 +15,7 @@ import Data.List (nub, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
@@ -34,7 +35,7 @@ spec = do
     it "holds the balances and heads that a scan of the chain finds" $
       property $ \w ->
         let t = treeOf (state w)
-            scan = runIdentity (scanXPubBals (Identity . balances (state w)) w.igap w.gap (chain 0) (chain 1))
+            scan = fromMaybe (error "a scan with no most that passed it") (runIdentity (scanXPubBals (Identity . balances (state w)) w.igap w.gap 0 (chain 0) (chain 1)))
             onChain m = [b.balance | b <- scan, take 1 b.path == [m]]
             slots m = slotsOfChain t m
          in (map (.balance) (slots 0), map (.balance) (slots 1)) === (onChain 0, onChain 1)
@@ -356,8 +357,8 @@ heads s = map (\a -> [Entry n 9 0 0 | n <- take 2 (HashMap.lookupDefault [] a s.
 
 treeOf :: State -> Tree
 treeOf s =
-  either error id . runIdentity $
-    buildFrom (Identity . balances s) (Identity . heads s) s.igap s.gap (chain 0) (chain 1)
+  maybe (error "a build with no most that passed it") (either error id) . runIdentity $
+    buildFrom (Identity . balances s) (Identity . heads s) s.igap s.gap 0 (chain 0) (chain 1)
 
 -- | The tree of a later state, advanced from that of an earlier one, the
 -- touched addresses being those whose numbers changed.
