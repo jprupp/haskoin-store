@@ -41,6 +41,10 @@ data StoreConfig = StoreConfig
     redis :: !(Maybe String),
     -- | gap for extended public keys
     gap :: !Word32,
+    -- | the most addresses of an extended public key that a request
+    -- reads, of both chains, used and unused; 0 for no limit
+    -- (@--xpub-max-addresses@, 'Haskoin.Store.Common.scanXPubBals')
+    maxAddresses :: !Word32,
     -- | whether the store uses the fleet's cache of extended public keys
     -- ("Haskoin.Store.XPub.Tree"). Valkey bounds the cache by its
     -- @maxmemory@; this store, off, makes every key for each request that

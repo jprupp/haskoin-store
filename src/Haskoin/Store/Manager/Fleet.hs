@@ -229,7 +229,8 @@ connectDB cfg files f = do
     cfg.db
     cfg.blockCache
     stats
-    $ \db -> do
+    $ \db0 -> do
+      let db = db0 {maxAddrs = cfg.maxAddresses}
       -- a database of another version is a fault of the start, which the
       -- program reports in words
       handle (\(v :: VersionRefused) -> throwIO (StartupError (T.pack (displayException v)))) $

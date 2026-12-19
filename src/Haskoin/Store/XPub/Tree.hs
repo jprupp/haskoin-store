@@ -585,21 +585,30 @@ build ext chg = do
 -- | The tree of a key from nothing: the scan of the chain
 -- ('scanXPubBals'), the heads of its used addresses, and 'build'. 'Left'
 -- for a key with an index that has no address, which no known key has.
+-- 'Nothing' for a key whose scan passes the most addresses, which the scan
+-- stops at.
 buildFrom ::
   (Monad m) =>
   -- | balances in the chain
   ([Address] -> m [Balance]) ->
   -- | heads in the chain: two newest entries, newest first
   ([Address] -> m [[Entry]]) ->
-  -- | initial gap and gap
+  -- | initial gap, gap, and the most addresses (0 for no limit)
+  Word32 ->
   Word32 ->
   Word32 ->
   -- | the addresses of each chain, with their indices, from 0
   [(Word32, Address)] ->
   [(Word32, Address)] ->
-  m (Either String Tree)
-buildFrom balances heads igap gap ext chg = do
-  xbals <- scanXPubBals balances igap gap ext chg
+  m (Maybe (Either String Tree))
+buildFrom balances heads igap gap most ext chg =
+  scanXPubBals balances igap gap most ext chg >>= \case
+    Nothing -> return Nothing
+    Just xbals -> Just <$> fromScan heads xbals
+
+-- | The tree of a key from the balances of its scan.
+fromScan :: (Monad m) => ([Address] -> m [[Entry]]) -> [XPubBal] -> m (Either String Tree)
+fromScan heads xbals = do
   let own m = [(i, b.balance) | b <- xbals, [k, i] <- [b.path], k == (m :: Word32)]
       e = own 0
       c = own 1

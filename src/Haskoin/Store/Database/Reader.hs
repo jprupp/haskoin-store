@@ -105,6 +105,11 @@ data DatabaseReader = DatabaseReader
     maxGap :: !Word32,
     -- | unused addresses to look at for an xpub with no transactions
     initGap :: !Word32,
+    -- | the most addresses of an xpub that a request reads, of both chains,
+    -- used and unused; 0 for no limit ('Haskoin.Store.Common.scanXPubBals').
+    -- The reader opens with none; the store sets its own
+    -- ('Haskoin.Store.Manager.Config.StoreConfig')
+    maxAddrs :: !Word32,
     -- | network constants
     net :: !Network,
     -- | StatsD metrics, if enabled
@@ -272,6 +277,7 @@ withReader families check net gap dir blockCache stats m = do
               maxGap = gap,
               net = net,
               initGap = xpubGapInit,
+              maxAddrs = 0,
               metrics = stats,
               derived = derived,
               blockFiles = Nothing,

@@ -256,6 +256,8 @@ defConfig = do
       let d = def :: WebLimits
       xpubGap <-
         env "XPUB_GAP" d.xpubGap readMaybe
+      xpubMaxAddresses <-
+        env "XPUB_MAX_ADDRESSES" d.xpubMaxAddresses readMaybe
       blockTimeout <-
         envWhy "BLOCK_TIMEOUT" d.blockTimeout readBlockLimit
       txTimeout <-
@@ -266,7 +268,14 @@ defConfig = do
       cores <- getNumCapabilities
       maxRequests <-
         env "MAX_REQUESTS" (fromIntegral (16 * cores)) readMaybe
-      return d {xpubGap = xpubGap, blockTimeout = blockTimeout, txTimeout = txTimeout, maxRequests = maxRequests}
+      return
+        d
+          { xpubGap = xpubGap,
+            xpubMaxAddresses = xpubMaxAddresses,
+            blockTimeout = blockTimeout,
+            txTimeout = txTimeout,
+            maxRequests = maxRequests
+          }
 
 -- | Names of the supported networks, separated by pipes.
 netNames :: String
@@ -354,6 +363,17 @@ config c = do
           <> helpEnv "XPUB_GAP" "Max gap for xpub queries"
           <> showDefault
           <> value c.webLimits.xpubGap
+    xpubMaxAddresses <-
+      option auto $
+        metavar "INT"
+          <> long "xpub-max-addresses"
+          <> helpEnv
+            "XPUB_MAX_ADDRESSES"
+            ( "Most addresses of an xpub that a request reads, of both chains, used and unused; "
+                <> "more is refused with 400 (0 = no limit)"
+            )
+          <> showDefault
+          <> value c.webLimits.xpubMaxAddresses
     blockTimeout <-
       option (eitherReader readBlockLimit) $
         metavar "SECONDS"
@@ -391,7 +411,13 @@ config c = do
           <> showDefault
           <> value c.webLimits.maxRequests
     return
-      c.webLimits {xpubGap = xpubGap, blockTimeout = blockTimeout, txTimeout = txTimeout, maxRequests = maxRequests}
+      c.webLimits
+        { xpubGap = xpubGap,
+          xpubMaxAddresses = xpubMaxAddresses,
+          blockTimeout = blockTimeout,
+          txTimeout = txTimeout,
+          maxRequests = maxRequests
+        }
   redisURL <-
     fmap (maybe c.redisURL Just) . optional . strOption $
       metavar "URL"
@@ -758,6 +784,7 @@ run cfg =
             net = started.network,
             redis = Just started.redis,
             gap = cfg.webLimits.xpubGap,
+            maxAddresses = cfg.webLimits.xpubMaxAddresses,
             xpubCache = not cfg.noXPubCache,
             follow = Just started.follow,
             clocks = defaultClocks,

@@ -56,6 +56,7 @@ module Haskoin.Store.Common
     mainBlockTime,
     nextSubsidy,
     xPubSummary,
+    xPubTooLarge,
     xPubTxCount,
     deriveAddresses,
     deriveFunction,
@@ -112,6 +113,7 @@ import Haskoin.Store.Data
     BlockData (..),
     BlockRef (..),
     DeriveType (..),
+    Except (..),
     Spender,
     TokenBalance (..),
     Transaction (..),
@@ -511,44 +513,73 @@ networkXPubSpec net spec = spec {deriv = networkDerive net spec.deriv}
 -- Reads are still batched: each read asks for as many addresses as are still
 -- needed to complete the gap if all of them turn out unused, so no address
 -- past the gap is ever read, and a run of unused addresses costs one read.
+--
+-- = The most addresses
+--
+-- The last argument but two, @most@, is the most addresses that the scan
+-- reads, of both chains together, used and unused (0 for no limit): the
+-- number of balances of the answer. 'Nothing' when the key has more: the
+-- scan stops before the read that would pass @most@, so the cost of a key
+-- that is too large is that of @most@ addresses, not of all of its own
+-- ('xPubTooLarge').
 scanXPubBals ::
   (Monad m) =>
   ([Address] -> m [Balance]) ->
   Word32 ->
   Word32 ->
+  Word32 ->
   [(Word32, Address)] ->
   [(Word32, Address)] ->
-  m [XPubBal]
-scanXPubBals getBals igap gap ext chg = do
+  m (Maybe [XPubBal])
+scanXPubBals getBals igap gap most ext chg = do
   let (first, rest) = splitAt (fromIntegral igap) ext
-  ext1 <- readChain 0 first
-  if all nullxb ext1
-    then return ext1
+  if over 0 (length first)
+    then return Nothing
     else do
-      ext2 <- go (length ext1) 0 (reverse ext1) rest
-      chg' <- go 0 1 [] chg
-      return (ext2 <> chg')
+      ext1 <- readChain 0 first
+      if all nullxb ext1
+        then return (Just ext1)
+        else
+          go (length ext1) (length ext1) 0 (reverse ext1) rest >>= \case
+            Nothing -> return Nothing
+            Just (n, ext2) ->
+              go n 0 1 [] chg >>= \case
+                Nothing -> return Nothing
+                Just (_, chg') -> return (Just (ext2 <> chg'))
   where
     g = fromIntegral gap :: Int
+    -- whether reading n more addresses after k passes the most
+    over k n = most > 0 && toInteger (k + n) > toInteger most
     nullxb b = nullBalance b.balance
     readChain m as = do
       bs <- getBals (map snd as)
       return $ zipWith (\(n, _) b -> XPubBal {path = [m, n], balance = b}) as bs
-    -- acc holds the balances read so far, newest first; keep is the number
+    -- k counts the addresses read so far, of both chains; acc holds the
+    -- balances of this chain read so far, newest first; keep is the number
     -- of addresses at the start of the chain to return in any case
     trailing = length . takeWhile nullxb
-    go keep m acc as
-      | trailing acc >= g = return (trim keep acc)
+    go k keep m acc as
+      | trailing acc >= g = return (Just (k, trim keep acc))
       | otherwise =
           case splitAt (g - trailing acc) as of
-            ([], _) -> return (trim keep acc)
-            (now, later) -> do
-              bs <- readChain m now
-              go keep m (reverse bs <> acc) later
+            ([], _) -> return (Just (k, trim keep acc))
+            (now, later)
+              | over k (length now) -> return Nothing
+              | otherwise -> do
+                  bs <- readChain m now
+                  go (k + length bs) keep m (reverse bs <> acc) later
     trim keep acc =
       let (ns, ys) = span nullxb acc
           gapped = reverse ys <> take g (reverse ns)
        in if length gapped >= keep then gapped else take keep (reverse acc)
+
+-- | The error of a request about an extended public key whose scan passes
+-- the most addresses of the store (@--xpub-max-addresses@, 'scanXPubBals'):
+-- 400, with the most in the message. The whole request is refused: an
+-- answer about part of a wallet would show too little and not say so.
+xPubTooLarge :: Word32 -> Except
+xPubTooLarge most =
+  UserError ("xpub addresses exceeded: more than " <> show most <> " (the most of the store, used and unused)")
 
 -- | Summary of the balances of an extended public key, from the balances of its
 -- addresses. The received total only counts external addresses, and the

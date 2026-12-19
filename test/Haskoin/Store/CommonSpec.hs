@@ -11,6 +11,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntSet qualified as IntSet
 import Data.List (nub, sortOn)
+import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
 import Data.Serialize (encode)
 import Data.Word (Word32)
@@ -88,7 +89,7 @@ spec = do
          in paths === modelPaths igap gap ext chg
     it "reads no address past the gap, beyond the initial block" $
       property $ \(Wallet igap gap ext chg) ->
-        let seen = execExplicit (scanXPubBals (countReads ext chg) igap gap (chain 0) (chain 1)) []
+        let seen = execExplicit (scanXPubBals (countReads ext chg) igap gap 0 (chain 0) (chain 1)) []
             limit m used
               | m == 0 = max (fromIntegral igap - 1) (lastReached igap gap used + fromIntegral gap)
               | otherwise = lastReached 0 gap used + fromIntegral gap
@@ -102,9 +103,32 @@ spec = do
           ext <- small,
           chg <- small
         ]
+    it "answers a wallet of exactly the most addresses, and refuses one more" $
+      property $ \(Wallet igap gap ext chg) ->
+        let n = fromIntegral (length (scan igap gap ext chg))
+         in conjoin
+              [ fmap (map (.path)) (scanMost igap gap n ext chg) === Just (map (.path) (scan igap gap ext chg)),
+                n > 1 ==> scanMost igap gap (n - 1) ext chg === Nothing
+              ]
+    it "reads no more than the most addresses when it refuses a wallet" $
+      property $ \(Wallet igap gap ext chg) (Positive most) ->
+        let seen = execExplicit (scanXPubBals (countReads ext chg) igap gap most (chain 0) (chain 1)) []
+         in counterexample (show seen) (length seen <= fromIntegral most)
+    it "refuses at the edges of the most: every small wallet, most 1 to 6" $
+      sequence_
+        [ fmap length (scanMost igap gap most ext chg)
+            `shouldBe` (if full <= fromIntegral most then Just full else Nothing)
+        | igap <- [0 .. 3],
+          gap <- [0 .. 3],
+          ext <- small,
+          chg <- small,
+          most <- [1 .. 6],
+          let full = length (scan igap gap ext chg)
+        ]
     it "reads only the initial block of an unused xpub" $
       property $ \(NonNegative igap) (Positive gap) ->
-        let seen = execExplicit (scanXPubBals (countReads [] []) (igap `mod` 40) (gap `mod` 40) (chain 0) (chain 1)) []
+        let reads0 = scanXPubBals (countReads [] []) (igap `mod` 40) (gap `mod` 40) 0 (chain 0) (chain 1)
+            seen = execExplicit reads0 []
          in sortOn id seen === [(0, n) | n <- [0 .. fromIntegral (igap `mod` 40) - 1]]
     it "counts the unused addresses at the end of the initial block" $
       -- index 0 used, initial gap 20, gap 32: the store looks at indices 1 to
@@ -193,7 +217,12 @@ small = [[], [0], [1], [0, 1], [0, 2], [0, 3], [2, 5]]
 
 scan :: Word32 -> Word32 -> [Int] -> [Int] -> [XPubBal]
 scan igap gap ext chg =
-  evalExplicit (scanXPubBals (return . balancesOf ext chg) igap gap (chain 0) (chain 1)) ()
+  fromMaybe (error "a scan with no most that passed it") (scanMost igap gap 0 ext chg)
+
+-- | The scan with a most of addresses.
+scanMost :: Word32 -> Word32 -> Word32 -> [Int] -> [Int] -> Maybe [XPubBal]
+scanMost igap gap most ext chg =
+  evalExplicit (scanXPubBals (return . balancesOf ext chg) igap gap most (chain 0) (chain 1)) ()
 
 -- | Read balances, recording the paths read.
 countReads :: [Int] -> [Int] -> [Address] -> Explicit [(Word32, Int)] [Balance]

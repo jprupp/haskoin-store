@@ -161,6 +161,7 @@ storeConfig net dir redis logger cache =
       net = net,
       redis = redis,
       gap = 32,
+      maxAddresses = 0,
       xpubCache = True,
       clocks = defaultClocks,
       follow = Nothing,

@@ -180,6 +180,7 @@ import Haskoin.Store.Common
     WalletJoin (..),
     applyLimitC,
     unspentKey,
+    xPubTooLarge,
   )
 import Haskoin.Store.Data
   ( Balance (..),
@@ -1560,29 +1561,42 @@ fleetQuery m pin r pool = do
 --
 -- The cache of the trees is @xpubCache@: without
 -- it, every tree is built here and read in memory.
+--
+-- A key with more addresses than the most of the reader ('maxAddrs') is
+-- refused with 'xPubTooLarge', whatever the tree came from: a build from
+-- nothing stops at the most ('Haskoin.Store.XPub.Tree.buildFrom'), and the cuts of any other
+-- tree, from the cache or advanced by a block, are the addresses that its
+-- scan reads.
 xpubTrees :: Member -> Pin -> DatabaseReader -> T.Want -> Bool -> [Address] -> [XPubSpec] -> IO [T.KeyRead]
 xpubTrees _ _ _ _ _ _ [] = return []
-xpubTrees m pin r p touch loose xs = do
-  found <-
-    if m.config.xpubCache
-      then T.treeWallet m.redis m.keys.prefix pin.tip p touch ids loose
-      else return [Right T.Found {written = [], keyRead = Nothing} | _ <- xs]
-  forM (zip3 xs ids found) $ \case
-    (_, _, Right T.Found {keyRead = Just k}) -> tally m (.hits) 1 >> return k
-    (x, i, Right T.Found {written}) -> do
-      tally m (.misses) 1
-      xpubTree m pin r x i written >>= \case
-        Just t -> treeRead m p touch loose t
-        -- stored, advanced: the cache has the pages that it did not
-        -- change; and if it dropped them since, a tree built here
-        Nothing ->
-          T.treeWallet m.redis m.keys.prefix pin.tip p touch [i] loose >>= \case
-            [Right T.Found {keyRead = Just k}] -> return k
-            [Right _] -> xpubTree m pin r x i [] >>= maybe (fail "A tree built that is not") (treeRead m p touch loose)
-            other -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> show other))
-    (_, i, Left e) -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> e))
+xpubTrees m pin r p touch loose xs =
+  mapM sized =<< do
+    found <-
+      if m.config.xpubCache
+        then T.treeWallet m.redis m.keys.prefix pin.tip p touch ids loose
+        else return [Right T.Found {written = [], keyRead = Nothing} | _ <- xs]
+    forM (zip3 xs ids found) $ \case
+      (_, _, Right T.Found {keyRead = Just k}) -> tally m (.hits) 1 >> return k
+      (x, i, Right T.Found {written}) -> do
+        tally m (.misses) 1
+        xpubTree m pin r x i written >>= \case
+          Just t -> treeRead m p touch loose t
+          -- stored, advanced: the cache has the pages that it did not
+          -- change; and if it dropped them since, a tree built here
+          Nothing ->
+            T.treeWallet m.redis m.keys.prefix pin.tip p touch [i] loose >>= \case
+              [Right T.Found {keyRead = Just k}] -> return k
+              [Right _] ->
+                xpubTree m pin r x i [] >>= maybe (fail "A tree built that is not") (treeRead m p touch loose)
+              other -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> show other))
+      (_, i, Left e) -> throwIO (userError ("The tree of a key in the cache, " <> show i <> ": " <> e))
   where
     ids = map (layerId r.initGap r.maxGap) xs
+    sized k
+      | r.maxAddrs > 0
+          && toInteger k.root.external.cut + toInteger k.root.change.cut > toInteger r.maxAddrs =
+          throwIO (xPubTooLarge r.maxAddrs)
+      | otherwise = return k
 
 -- | A wallet of a request as read one and read two give it (the index
 -- redesign, part 4): for each key, its read of the tree and its totals;
@@ -2131,8 +2145,15 @@ xpubTree m pin r x i written0 = do
           else return T.Stored
       fresh = do
         t <-
-          T.buildFrom (Q.getBalances r) (Q.getEntryHeads r 2) r.initGap r.maxGap (zip [0 ..] extAs) (zip [0 ..] chgAs)
-            >>= either (\e -> fail ("The tree of a key: " <> e)) return
+          T.buildFrom
+            (Q.getBalances r)
+            (Q.getEntryHeads r 2)
+            r.initGap
+            r.maxGap
+            r.maxAddrs
+            (zip [0 ..] extAs)
+            (zip [0 ..] chgAs)
+            >>= maybe (throwIO (xPubTooLarge r.maxAddrs)) (either (\e -> fail ("The tree of a key: " <> e)) return)
         _ <- offer (T.offerAll t)
         T.addrListPut m.addrLists i (T.addressList t.external, T.addressList t.change)
         return (Just t)

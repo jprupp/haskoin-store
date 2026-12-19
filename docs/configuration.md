@@ -78,6 +78,7 @@ store again. Where they are:
 | `--no-blockchain-info` | `NO_BLOCKCHAIN_INFO` | off | Disable the `/blockchain/` endpoints and price lookups |
 | `--max-requests` | `MAX_REQUESTS` | 16 a core | Most long requests (lists, whole blocks, xpubs) answered at once, the ceiling of a limit that adapts; see [Overload](monitoring.md#overload) (0 = no limit) |
 | `--xpub-gap` | `XPUB_GAP` | `32` | Unused addresses kept after the last used one of each chain of an xpub; payments further away are not seen |
+| `--xpub-max-addresses` | `XPUB_MAX_ADDRESSES` | `65535` | Most addresses of an xpub that a request reads, both chains together, used and unused (the gaps count); an xpub with more is refused with 400. `0` is no limit |
 | `--ticker-url` | `TICKER_URL` | Blockchain.info ticker | Source of current prices |
 | `--price-history-url` | `PRICE_HISTORY_URL` | Blockchain.info price index | Source of historical prices |
 

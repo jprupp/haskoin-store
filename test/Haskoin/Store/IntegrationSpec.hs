@@ -325,6 +325,7 @@ chainSpec kind = do
   when (kind == BitcoinCore) $ do
     it "derives native and nested SegWit addresses and Taproot addresses" segwitTest
     it "refuses the wrong kind of address for an xpub" deriveTest
+    it "refuses an xpub with more addresses than the most of the store" tooManyAddressesTest
     it "answers each kind of address of an xpub apart" derivationsApartTest
   when (kind == BitcoinCashNode) $
     it "takes the kind of address of an xpub and ignores it, with one entry in the cache" deriveIgnoredTest
@@ -421,6 +422,12 @@ data Env = Env
 initGap, gap :: Word32
 initGap = xpubGapInit
 gap = 32
+
+-- | The most addresses of an xpub of the store under test: small, so that
+-- a wallet of one transaction passes it ('tooManyAddressesTest'), and far
+-- above the wallets of the other tests.
+mostAddresses :: Word32
+mostAddresses = 1000
 
 withEnv :: NodeKind -> (Env -> IO ()) -> IO ()
 withEnv = withEnvAt Nothing
@@ -569,6 +576,7 @@ baseConfig net logger dir redisURL =
       net = net,
       redis = Just redisURL,
       gap = gap,
+      maxAddresses = mostAddresses,
       xpubCache = True,
       follow = Nothing,
       -- the clocks of a store whose node holds a handful of transactions:
@@ -1675,6 +1683,42 @@ deriveTest env = do
         (code, v) <- getJSON base p
         (p, code) `shouldBe` (p, 200)
         num "confirmed" (v ! "balance") `shouldBe` 0
+
+-- | An xpub whose scan passes the most addresses of the store is refused
+-- with 400 on every endpoint of xpubs, cached or not, with the most in
+-- the message; one at the most is answered. One transaction pays the
+-- external chain every 30 addresses: up to index 960 the store reads
+-- 960 + 1 + 32 external and 32 change addresses, 1,025, past 1,000;
+-- the wallet up to index 900, 965, is under it.
+tooManyAddressesTest :: Env -> IO ()
+tooManyAddressesTest env = do
+  let big = newXPub env "too-many" DeriveP2WPKH
+      under = newXPub env "under-most" DeriveP2WPKH
+  refb <- newLedger
+  refu <- newLedger
+  void $ pay env big refb [([0, i], 10000) | i <- [0, 30 .. 960]]
+  void $ pay env under refu [([0, i], 10000) | i <- [0, 30 .. 900]]
+  void $ mine env 1
+  waitSynced env
+  -- the ledger of a test knows the first 121 addresses of each chain
+  -- ('newXPub'), so the answer is checked here
+  forM_ [env.plain, env.cached] $ \base -> do
+    let p = "/xpub/" <> under.text <> "?derive=segwit"
+    (code, v) <- getJSON base p
+    (p, code) `shouldBe` (p, 200)
+    num "confirmed" (v ! "balance") `shouldBe` 31 * 10000
+    num "external" (v ! "indices") `shouldBe` 900
+  let paths =
+        [ "/xpub/" <> big.text <> e <> "?derive=segwit"
+        | e <- ["", "/transactions", "/transactions/full", "/balances", "/unspent"]
+        ]
+          <> ["/blockchain/" <> e <> "?activeBech32=" <> big.text | e <- ["multiaddr", "balance", "unspent"]]
+  forM_ paths $ \p ->
+    forM_ [env.plain, env.cached] $ \base -> do
+      (code, v) <- getJSON base p
+      (p, code) `shouldBe` (p, 400)
+      textField "error" v `shouldBe` Just "user-error"
+      fmap (T.isInfixOf ("more than " <> T.pack (show mostAddresses))) (textField "message" v) `shouldBe` Just True
 
 -- | On Bitcoin the four kinds of address of one key are four wallets:
 -- each answers with the payments to its own addresses.

@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html)
 
+## [Unreleased]
+
+### Added
+
+- **A cap on the addresses of an xpub**, `--xpub-max-addresses`
+  (`XPUB_MAX_ADDRESSES`), 65,535 (2^16 - 1) by default, `0` for none: the addresses
+  that a request reads for an xpub, of both chains, used and unused. A
+  request about an xpub with more is refused with 400, and the store stops
+  reading its addresses at the cap. Until now one request about a public
+  xpub with a million used addresses could take a minute and a half and
+  4 GB of memory.
+
 ## [3.0.0] - 2026-12-17
 
 **The store now follows a full node instead of being one.** Up to 2.2.0 the
