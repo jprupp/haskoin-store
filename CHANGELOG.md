@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Added
 
 - **A cap on the addresses of an xpub**, `--xpub-max-addresses`
-  (`XPUB_MAX_ADDRESSES`), 200,000 by default, `0` for none: the addresses
+  (`XPUB_MAX_ADDRESSES`), 65,535 (2^16 - 1) by default, `0` for none: the addresses
   that a request reads for an xpub, of both chains, used and unused. A
   request about an xpub with more is refused with 400, and the store stops
   reading its addresses at the cap. Until now one request about a public

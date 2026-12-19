@@ -208,13 +208,13 @@ maxFullListItems = 5000
 maxListOffset :: Word32
 maxListOffset = 50000
 
--- | The most addresses of an xpub that a request reads, 200,000, of both
--- chains, used and unused: as many as the balances of the longest list.
--- A wallet's addresses are all derived and read when its tree is built:
--- on the benchmark @xpub-big@ (a chain in memory, 8 cores), 6 s for
--- 200,000 addresses and 94 s, with a heap of 4 GB, for 1,000,000.
+-- | The most addresses of an xpub that a request reads, 65,535 (2^16 - 1),
+-- of both chains, used and unused. A wallet's addresses are all derived
+-- and read when its tree is built: on the benchmark @xpub-big@ (a chain
+-- in memory, 8 cores), 1.4 s with a heap of 0.34 GB for 65,536
+-- addresses, and 94 s with 4.3 GB for 1,000,000.
 defaultXPubMaxAddresses :: Word32
-defaultXPubMaxAddresses = 200000
+defaultXPubMaxAddresses = 65535
 
 -- | The items of a list when the request gives no @limit@, 100.
 defaultListItems :: Word32

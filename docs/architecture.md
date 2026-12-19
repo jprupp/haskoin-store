@@ -330,11 +330,11 @@ good, saying that only a new database mends it ([shared-files.md](shared-files.m
 exactly `--xpub-gap` unused ones, and always the first 20. A payment further away is not seen, as a wallet that
 follows BIP 44 with the same gap would not see it. Raise the gap to see it.
 
-**The most addresses.** A request reads at most `--xpub-max-addresses` addresses of an xpub (200,000), both chains
+**The most addresses.** A request reads at most `--xpub-max-addresses` addresses of an xpub (65,535), both chains
 together, gaps included, and refuses an xpub with more with 400. The scan stops at the cap, so a wallet that is too
 large costs what one at the cap costs, not all of its own. Without a cap, one request about a public xpub with a
-million used addresses held a request slot for 94 s and a heap of 4 GB on the benchmark `xpub-big`; at 200,000,
-6 s and 0.9 GB.
+million used addresses held a request slot for 94 s and a heap of 4 GB on the benchmark `xpub-big`; at 65,536,
+1.4 s and 0.34 GB.
 
 **The kind of address.** An xpub does not record which kind of address its wallet derives, so a request names it
 with `derive` (`legacy`, `compat`, `segwit`, `taproot`). If the xpub has no transactions of that kind, the store

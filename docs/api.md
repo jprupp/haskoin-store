@@ -65,13 +65,13 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   an answer about some of the items named would be wrong without saying
   so. The refusal says which list and the cap:
   `{"error":"user-error","message":"addresses exceeded: 5001 > 5000"}`.
-- **An xpub has at most 200,000 addresses** by default
+- **An xpub has at most 65,535 addresses** by default
   (`--xpub-max-addresses`): those that the store reads for it, of both
   chains, used and unused, which are the entries of `/xpub/:xpub/balances`.
   A request about an xpub with more is refused whole with 400, as is a
   Blockchain.info request that names one, and the store stops reading its
   addresses at the cap: `{"error":"user-error","message":"xpub addresses
-  exceeded: more than 200000 (the most of the store, used and unused)"}`.
+  exceeded: more than 65535 (the most of the store, used and unused)"}`.
   Unconfirmed payments to the last gap can take an answer a few addresses
   past it: the cap counts the addresses at the store's block.
 - **On Bitcoin Cash, a transaction that the node dropped without a word can
