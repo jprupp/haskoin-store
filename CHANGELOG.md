@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   xpub with a million used addresses could take a minute and a half and
   4 GB of memory.
 
+### Changed
+
+- **Fewer dependencies.** The library no longer depends on `wreq`, `lens`
+  and `random`. The requests for prices use `http-client`, as before with
+  the same URLs, timeouts, redirects, JSON checks and errors; the one
+  difference is the `User-Agent` header, now `haskoin-store`. The names of
+  fleet members and the tenures are drawn with `crypton`. The library, the
+  executables, the tests and the benchmark each list the packages that they
+  import and no more (`-Wunused-packages` is on).
+
 ## [3.0.0] - 2026-12-17
 
 **The store now follows a full node instead of being one.** Up to 2.2.0 the

@@ -32,7 +32,7 @@ import Haskoin.Store.Fleet (Held (..), Time, ballotValue, nextValue)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
 import Haskoin.Store.Fleet.Lease (releaseLease)
-import Haskoin.Store.Fleet.Member (changeOfWay)
+import Haskoin.Store.Fleet.Member (changeOfWay, randomNumber)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Layout (Names (..), alive, poolNames, readLife, readRecord)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
@@ -43,7 +43,6 @@ import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Integration.Wait (holdsWithin)
 import Haskoin.Store.Services (Valkey (..), withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
-import System.Random (randomIO)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.QuickCheck
@@ -68,7 +67,7 @@ keeperTenure conn keys =
 holdLease ::
   Redis.Connection -> FleetKeys -> ByteString -> Maybe Tenure -> Word64 -> Maybe (ByteString, Held) -> IO Lease
 holdLease conn keys name mine lease best = do
-  fresh <- C.pack . show <$> (randomIO :: IO Word64)
+  fresh <- randomNumber
   insist conn (D.hold (D.poolKeys keys.prefix) name mine fresh (toInteger lease) Nothing keys.size best)
 
 -- | A store reports its recent blocks, newest first, under a lease of so

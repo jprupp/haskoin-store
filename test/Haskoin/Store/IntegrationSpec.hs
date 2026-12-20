@@ -64,7 +64,6 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically)
 import Control.Concurrent.STM qualified as STM
 import Control.Exception (handle, throwIO)
-import Control.Lens ((&), (.~), (?~), (^.))
 import Control.Monad (forM, forM_, forever, replicateM, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), eitherDecode, object, toJSON, (.=))
 import Data.Aeson qualified as Aeson
@@ -241,12 +240,10 @@ import Network.HTTP.Client (Manager, ManagerSettings (..), defaultManagerSetting
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Client.Internal (socketConnection)
 import Network.HTTP.Types (renderSimpleQuery)
-import Network.HTTP.Types qualified as HTTP (statusCode)
+import Network.HTTP.Types qualified as HTTP (HeaderName, statusCode)
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString (recv, sendAll)
 import Network.WebSockets qualified as WS
-import Network.Wreq qualified as Wreq
-import Network.Wreq.Types (FormParam ((:=)))
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
@@ -632,13 +629,38 @@ data Server = Server
     manager :: !Manager
   }
 
--- | The options of a request to a server, through its socket, that take
--- every status for an answer.
-through :: Server -> Wreq.Options
-through server =
-  Wreq.defaults
-    & Wreq.manager .~ Right server.manager
-    & Wreq.checkResponse ?~ (\_ _ -> return ())
+-- | A request to a server, through its socket, that takes every status for
+-- an answer: the request of the URL and the path, changed by the function
+-- given.
+send :: Server -> String -> (HTTP.Request -> HTTP.Request) -> IO (HTTP.Response BL.ByteString)
+send server path change = do
+  req <- HTTP.parseUrlThrow (server.url <> path)
+  HTTP.httpLbs (change req) {HTTP.checkResponse = \_ _ -> return ()} server.manager
+
+-- | A GET.
+fetch :: Server -> String -> IO (HTTP.Response BL.ByteString)
+fetch server path = send server path id
+
+-- | A POST of a body of the given type.
+post :: Server -> String -> C8.ByteString -> C8.ByteString -> IO (HTTP.Response BL.ByteString)
+post server path kind payload = send server path $ \r ->
+  r
+    { HTTP.method = "POST",
+      HTTP.requestBody = HTTP.RequestBodyBS payload,
+      HTTP.requestHeaders = ("Content-Type", kind) : HTTP.requestHeaders r
+    }
+
+-- | A request of a method other than GET and POST, with no body.
+withMethod :: C8.ByteString -> Server -> String -> IO (HTTP.Response BL.ByteString)
+withMethod method server path = send server path $ \r -> r {HTTP.method = method}
+
+-- | The status code of an answer.
+statusOf :: HTTP.Response a -> Int
+statusOf = HTTP.statusCode . HTTP.responseStatus
+
+-- | A header of an answer: empty if it has none.
+headerOf :: HTTP.HeaderName -> HTTP.Response a -> C8.ByteString
+headerOf name r = fromMaybe "" (lookup name (HTTP.responseHeaders r))
 
 -- | A socket that listens on a Unix socket in a folder of its own, and the
 -- server that it is to a client. Tests that run at once never meet, and no
@@ -672,14 +694,14 @@ unixSocketManager path =
 -- plain-text Blockchain.info queries give, is returned as a string.
 getJSON :: Server -> String -> IO (Int, Value)
 getJSON server path = do
-  r <- Wreq.getWith (through server) (server.url <> path)
-  return (r ^. Wreq.responseStatus . Wreq.statusCode, body (r ^. Wreq.responseBody))
+  r <- fetch server path
+  return (statusOf r, body (HTTP.responseBody r))
 
 -- | Like 'getJSON', posting a form.
 postForm :: Server -> String -> [(C8.ByteString, Text)] -> IO (Int, Value)
 postForm server path params = do
-  r <- Wreq.postWith (through server) (server.url <> path) [k := v | (k, v) <- params]
-  return (r ^. Wreq.responseStatus . Wreq.statusCode, body (r ^. Wreq.responseBody))
+  r <- post server path "application/x-www-form-urlencoded" (renderSimpleQuery False [(k, cs v) | (k, v) <- params])
+  return (statusOf r, body (HTTP.responseBody r))
 
 body :: BL.ByteString -> Value
 body b = either (const (String (cs b))) id (eitherDecode b)
@@ -1395,9 +1417,9 @@ piecesTest env = do
     (p, coding, len) `shouldBe` (p, Just "zstd", Nothing)
     (p, Zstd.decompress packed) `shouldBe` (p, plain)
   plainJSON env ("/block/height/" <> show height <> "/raw") `shouldReturn` toJSON [hex]
-  text <- Wreq.getWith (through env.plain) (env.plain.url <> "/blockchain/rawblock/" <> cs best <> "?format=hex")
-  String (cs (text ^. Wreq.responseBody)) `shouldBe` hex
-  lookup "Content-Length" (text ^. Wreq.responseHeaders) `shouldBe` Nothing
+  text <- fetch env.plain ("/blockchain/rawblock/" <> cs best <> "?format=hex")
+  String (cs (HTTP.responseBody text)) `shouldBe` hex
+  lookup "Content-Length" (HTTP.responseHeaders text) `shouldBe` Nothing
   -- the transactions of a block
   let one i = "/transaction/" <> cs (str i)
       str = \case
@@ -1460,8 +1482,8 @@ endpointsTest env = do
   field "result" raw `shouldBe` Just rawNode
   -- the same bytes as a list of one, and as the text of Blockchain.info
   plainJSON env ("/transactions/raw?txids=" <> cs t1) `shouldReturn` toJSON [rawNode]
-  rawText <- Wreq.getWith (through env.plain) (env.plain.url <> "/blockchain/rawtx/" <> cs t1 <> "?format=hex")
-  String (cs (rawText ^. Wreq.responseBody)) `shouldBe` rawNode
+  rawText <- fetch env.plain ("/blockchain/rawtx/" <> cs t1 <> "?format=hex")
+  String (cs (HTTP.responseBody rawText)) `shouldBe` rawNode
   bal <- plainJSON env ("/address/" <> cs a <> "/balance")
   num "confirmed" bal `shouldBe` 400000
   num "unconfirmed" bal `shouldBe` 50000
@@ -2111,13 +2133,13 @@ errorFormatTest :: Env -> IO ()
 errorFormatTest env = do
   let unknown = "/transaction/" <> replicate 64 'a'
       ask accept = do
-        let opts = through env.plain & maybe id (\a -> Wreq.header "Accept" .~ [a]) accept
-        r <- Wreq.getWith opts (env.plain.url <> unknown)
+        let accepting a r = r {HTTP.requestHeaders = ("Accept", a) : HTTP.requestHeaders r}
+        r <- send env.plain unknown (maybe id accepting accept)
         return
-          ( r ^. Wreq.responseStatus . Wreq.statusCode,
-            r ^. Wreq.responseHeader "Content-Type",
-            r ^. Wreq.responseHeader "Vary",
-            r ^. Wreq.responseBody
+          ( statusOf r,
+            headerOf "Content-Type" r,
+            headerOf "Vary" r,
+            HTTP.responseBody r
           )
   forM_ [Just "application/octet-stream", Nothing] $ \accept -> do
     (code, kind, vary, json) <- ask accept
@@ -2293,16 +2315,14 @@ httpTest :: Env -> IO ()
 httpTest env = do
   let x = newXPub env "http" DeriveNormal
       addresses = T.intercalate "," [at env x [0, i] | i <- [0 .. 2]]
-      quiet = through env.plain
-      statusOf r = r ^. Wreq.responseStatus . Wreq.statusCode
   -- the headers of an answer, without the answer
-  headed <- Wreq.headWith quiet (env.plain.url <> "/block/best")
-  (statusOf headed, headed ^. Wreq.responseHeader "Content-Type") `shouldBe` (200, "application/json")
+  headed <- withMethod "HEAD" env.plain "/block/best"
+  (statusOf headed, headerOf "Content-Type" headed) `shouldBe` (200, "application/json")
   -- what may be asked from another site
-  asked <- Wreq.optionsWith quiet (env.plain.url <> "/transactions")
+  asked <- withMethod "OPTIONS" env.plain "/transactions"
   statusOf asked `shouldBe` 405
-  asked ^. Wreq.responseHeader "Allow" `shouldBe` "POST, GET, HEAD"
-  asked ^. Wreq.responseHeader "Access-Control-Allow-Origin" `shouldBe` "*"
+  headerOf "Allow" asked `shouldBe` "POST, GET, HEAD"
+  headerOf "Access-Control-Allow-Origin" asked `shouldBe` "*"
   -- compressed with zstd for a client that reads it, whatever the order
   -- of its list, with gzip for one that reads only gzip, and the same
   -- answer; as it is for a client that says nothing
@@ -2326,13 +2346,13 @@ httpTest env = do
   inBody `shouldBe` inQuery
   length (arr inBody) `shouldBe` 3
   -- the reference of the API, as a page and as what the page shows
-  page <- Wreq.getWith quiet (env.plain.url <> "/")
-  (statusOf page, page ^. Wreq.responseHeader "Content-Type") `shouldBe` (200, "text/html; charset=utf-8")
-  BL.toStrict (page ^. Wreq.responseBody) `shouldSatisfy` C8.isInfixOf "swagger-ui"
-  reference <- Wreq.getWith quiet (env.plain.url <> "/swagger.yaml")
+  page <- fetch env.plain "/"
+  (statusOf page, headerOf "Content-Type" page) `shouldBe` (200, "text/html; charset=utf-8")
+  BL.toStrict (HTTP.responseBody page) `shouldSatisfy` C8.isInfixOf "swagger-ui"
+  reference <- fetch env.plain "/swagger.yaml"
   statusOf reference `shouldBe` 200
   -- one server, the one that served it, wherever it is mounted
-  let described = BL.toStrict (reference ^. Wreq.responseBody)
+  let described = BL.toStrict (HTTP.responseBody reference)
   described `shouldSatisfy` C8.isInfixOf "servers:\n  - url: \"./\"\n"
   described `shouldNotSatisfy` C8.isInfixOf "api.haskoin.com"
 
@@ -2459,8 +2479,8 @@ publishTx env tx = publishBody env (cs (encodeHex (encode tx)))
 publishAt :: Server -> Text -> Tx -> IO (Int, Value)
 publishAt server query tx = do
   let bytes = cs (encodeHex (encode tx)) :: C8.ByteString
-  r <- Wreq.postWith (through server) (server.url <> "/transactions?" <> cs query) bytes
-  return (r ^. Wreq.responseStatus . Wreq.statusCode, body (r ^. Wreq.responseBody))
+  r <- post server ("/transactions?" <> cs query) "application/octet-stream" bytes
+  return (statusOf r, body (HTTP.responseBody r))
 
 -- | Protection against key exposure (@protect=true@), with the node's
 -- wallet: a payment to an address that has spent is refused, and the node
@@ -2527,8 +2547,8 @@ protectTest env = do
 
 publishBody :: Env -> C8.ByteString -> IO (Int, Value)
 publishBody env bytes = do
-  r <- Wreq.postWith (through env.plain) (env.plain.url <> "/transactions") bytes
-  return (r ^. Wreq.responseStatus . Wreq.statusCode, body (r ^. Wreq.responseBody))
+  r <- post env.plain "/transactions" "application/octet-stream" bytes
+  return (statusOf r, body (HTTP.responseBody r))
 
 -- | The answer to a post is a refusal, 400, whose message holds one of
 -- these pieces. A failure shows the code and the whole message.
@@ -3067,11 +3087,15 @@ eventsTest env = do
 eventLines :: Server -> String -> Int -> IO [C8.ByteString]
 eventLines server path n = do
   got <- newIORef C8.empty
-  let collect () chunk = do
+  let collect chunk = do
         modifyIORef' got (<> chunk)
         enough <- (>= n) . C8.count '\n' <$> readIORef got
         when enough (throwIO (userError "enough"))
-  _ <- tryAny (Wreq.foldGetWith (through server) collect () (server.url <> path))
+  req <- HTTP.parseUrlThrow (server.url <> path)
+  let reading r = do
+        chunk <- HTTP.brRead (HTTP.responseBody r)
+        unless (C8.null chunk) $ collect chunk >> reading r
+  _ <- tryAny (HTTP.withResponse req server.manager reading)
   take n . C8.lines <$> readIORef got
 
 -- | A web server that stops ends the requests that it still serves: a

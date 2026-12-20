@@ -39,7 +39,7 @@
 -- program.) A build with the flag fails if either is missing or the file
 -- holds no certificate. Without the flag,
 -- as every other build, nothing is compiled in and the session is the
--- default one of wreq.
+-- default one of http-client-tls.
 module Haskoin.Store.Web.Certificates
   ( Bundle (..),
     readBundle,
@@ -58,11 +58,10 @@ import Data.X509.CertificateStore (CertificateStore, listCertificates, makeCerti
 import Data.X509.Memory (readSignedObjectFromMemory)
 import Haskoin.Store.Log (Logger, logInfo)
 import Network.Connection (TLSSettings (TLSSettings))
-import Network.HTTP.Client.TLS (mkManagerSettings)
+import Network.HTTP.Client (Manager, newManager)
+import Network.HTTP.Client.TLS (mkManagerSettings, tlsManagerSettings)
 import Network.TLS qualified as TLS
 import Network.TLS.Extra.Cipher qualified as TLS
-import Network.Wreq.Session (Session)
-import Network.Wreq.Session qualified as Wreq.Session
 import System.X509 (getSystemCertificateStore)
 #ifdef FALLBACK_CERTIFICATES
 import Control.Monad (when)
@@ -136,19 +135,19 @@ chooseCertificates system = \case
   Just bundle | null (listCertificates system) -> BundledCertificates bundle
   _ -> SystemCertificates
 
--- | The session of HTTP for the prices of Blockchain.info. Without a
--- bundle compiled in it is wreq's default, which trusts the system's
--- certificates. With one, the program looks at the
+-- | The manager of HTTP for the prices of Blockchain.info. Without a
+-- bundle compiled in it is the default of http-client-tls, which trusts the
+-- system's certificates. With one, the program looks at the
 -- system's certificates first, and takes the bundle only if there are
 -- none ('chooseCertificates'), and then logs it at the level of
 -- information.
-newPriceSession :: Logger -> IO Session
+newPriceSession :: Logger -> IO Manager
 newPriceSession logger = case embeddedBundle of
-  Nothing -> Wreq.Session.newAPISession
+  Nothing -> newManager tlsManagerSettings
   Just _ -> do
     system <- getSystemCertificateStore
     case chooseCertificates system embeddedBundle of
-      SystemCertificates -> Wreq.Session.newAPISession
+      SystemCertificates -> newManager tlsManagerSettings
       BundledCertificates bundle -> do
         logInfo logger $
           T.unwords
@@ -157,11 +156,11 @@ newPriceSession logger = case embeddedBundle of
               bundle.version <> ",",
               "of " <> T.pack (show bundle.count) <> " certificates"
             ]
-        Wreq.Session.newSessionControl Nothing $
+        newManager $
           mkManagerSettings (TLSSettings (clientParams bundle.store)) Nothing
 
--- | What wreq's default session gives TLS, but for the authorities: those
--- of the defaults of crypton-connection (@TLSSettingsSimple@), which take
+-- | What the default manager of http-client-tls gives TLS, but for the
+-- authorities: those of the defaults of crypton-connection (@TLSSettingsSimple@), which take
 -- the system's. The name of the server is set for each connection by
 -- crypton-connection, which replaces the empty one here.
 clientParams :: CertificateStore -> TLS.ClientParams

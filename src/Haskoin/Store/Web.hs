@@ -310,6 +310,8 @@ import Network.WebSockets.Connection.PingPong
   )
 import Numeric (showFFloat)
 import System.Metrics.StatsD
+-- Nothing of it is used: the import is what keeps its version bound (package.yaml)
+import System.TimeManager ()
 import System.Timeout (timeout)
 import Warpy.Compression qualified as Compression
 import Warpy.Cors qualified as Cors
@@ -430,9 +432,9 @@ withWebApplication config serve = do
     if config.noBlockchainInfo
       then return Nothing
       else do
-        session <- newPriceSession config.logger
+        manager <- newPriceSession config.logger
         health <- newTVarIO PriceHealth {ticker = PriceNotAsked, history = PriceNotAsked}
-        return (Just Pricing {session, health})
+        return (Just Pricing {manager, health})
   -- the one thing a handler may do with the node: give it a transaction
   let toNode tx = maybe (return Publish.Unavailable) (\rpc -> sendNode config.logger rpc tx) config.nodeRpc
   -- when the newest transaction entered the pool, in seconds, as the
