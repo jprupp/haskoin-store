@@ -68,10 +68,11 @@ import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', readTVarIO, writeTVar)
 import Control.Exception (throwIO)
-import Control.Lens ((&), (.~), (^.))
 import Control.Monad (forM_, unless, when, (>=>))
-import Data.Aeson (ToJSON (..))
+import Data.Aeson (FromJSON, ToJSON (..), eitherDecode', encode)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.ByteString.Lazy qualified as BL
 import Data.Bytes.Get
 import Data.Bytes.Put
 import Data.Bytes.Serial
@@ -118,8 +119,8 @@ import Haskoin.Store.Web.Paging (countLimit)
 import Haskoin.Store.Web.State
 import Haskoin.Transaction
 import Haskoin.Util
-import Network.Wreq qualified as Wreq
-import Network.Wreq.Session qualified as Wreq.Session
+import Network.HTTP.Client qualified as HTTP
+import Network.HTTP.Types (hContentType, hUserAgent, renderSimpleQuery)
 import Numeric.Natural (Natural)
 import Warpy (Part (..), Stream, stream)
 
@@ -136,21 +137,49 @@ getRates ::
   IO [BinfoRate]
 getRates logger net pricing url currency times = do
   handleAny err $ do
-    r <-
-      Wreq.asJSON
-        =<< Wreq.Session.postWith opts pricing.session url body
+    req <- priceRequest url
+    r <- HTTP.httpLbs (post req) pricing.manager
+    rates <- readJSON r
     notePrice pricing.health (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) True
-    return $ r ^. Wreq.responseBody
+    return rates
   where
     err _ = do
       logWarn logger "Could not get historic prices"
       notePrice pricing.health (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) False
       return []
-    body = toJSON times
-    base =
-      Wreq.defaults
-        & Wreq.param "base" .~ [T.toUpper $ T.pack net.name]
-    opts = base & Wreq.param "quote" .~ [currency]
+    post =
+      addQuery [("base", cs (T.toUpper (T.pack net.name))), ("quote", cs currency)] . \req ->
+        req
+          { HTTP.method = "POST",
+            HTTP.requestBody = HTTP.RequestBodyLBS (encode (toJSON times)),
+            HTTP.requestHeaders = (hContentType, "application/json") : HTTP.requestHeaders req
+          }
+
+-- | The request for a URL of the price service. It names the program, keeps
+-- no cookie, follows up to ten redirects, and fails with an exception on a
+-- status other than 2xx.
+priceRequest :: String -> IO HTTP.Request
+priceRequest url = do
+  req <- HTTP.parseUrlThrow url
+  return req {HTTP.requestHeaders = (hUserAgent, "haskoin-store") : HTTP.requestHeaders req, HTTP.cookieJar = Nothing}
+
+-- | Add parameters to the query string of a request.
+addQuery :: [(ByteString, ByteString)] -> HTTP.Request -> HTTP.Request
+addQuery params req = req {HTTP.queryString = query <> (if B.length query > 1 then "&" else "") <> added}
+  where
+    query = HTTP.queryString req
+    added = renderSimpleQuery (B.null query) params
+
+-- | The JSON of an answer, which must say that it is JSON (a JSON content type) and be valid.
+readJSON :: (FromJSON a) => HTTP.Response BL.ByteString -> IO a
+readJSON r
+  | not json = throwIO . userError $ "content type of response is " <> show kind
+  | otherwise = either (throwIO . userError) return (eitherDecode' (HTTP.responseBody r))
+  where
+    kind = B.takeWhile (/= 59) . fromMaybe "unknown" $ lookup hContentType (HTTP.responseHeaders r)
+    json =
+      "application/json" `B.isPrefixOf` kind
+        || ("application/" `B.isPrefixOf` kind && "+json" `B.isSuffixOf` kind)
 
 -- | Update the prices of the coin of the network every @tickerRefresh@, for
 -- BTC and BCH only, and record the outcome of each request in the ticker
@@ -167,8 +196,8 @@ price logger net pricing url v = forM_ purl $ \u -> loopForever $ do
         logWarn logger $ "Could not get prices: " <> cs (show e)
         noted False
   handleAny err $ do
-    r <- Wreq.asJSON =<< Wreq.Session.get pricing.session u
-    atomically . writeTVar v $ r ^. Wreq.responseBody
+    req <- priceRequest u
+    atomically . writeTVar v =<< readJSON =<< HTTP.httpLbs req pricing.manager
     noted True
   threadDelay tickerRefresh
   where

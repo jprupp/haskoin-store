@@ -35,7 +35,6 @@ import Data.ByteString.Char8 qualified as C
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Serialize (Serialize, decode)
 import Data.Text qualified as T
-import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import Haskoin (BlockHash, Network (..))
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
@@ -57,6 +56,7 @@ import Haskoin.Store.Fleet.Member
     memberEvents,
     memberLoop,
     newMember,
+    randomNumber,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
@@ -67,7 +67,6 @@ import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Settled.Build.Machine (roomForFolder)
 import Haskoin.Store.Startup (StartupError (..))
 import NQE (Publisher, publish, withPublisher)
-import System.Random (randomIO)
 
 -- | What every key of the fleet in Redis starts with. The number is that of
 -- the way the fleet keeps its state: stores that keep it in another way
@@ -114,7 +113,7 @@ storeMember ::
   IO (Maybe Member)
 storeMember cfg lk heard redis db = case redis of
   Just conn -> do
-    name <- C.pack . show <$> (randomIO :: IO Word64)
+    name <- randomNumber
     -- the store's newest block and its node's best, and a few before them
     -- in a reorganisation
     work <- remembering (depth + 2) (fmap (fmap held) . chainWork lk)

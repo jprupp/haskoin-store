@@ -58,6 +58,7 @@ module Haskoin.Store.Fleet.Member
     Member (..),
     MemberConfig (..),
     newMember,
+    randomNumber,
     noteBest,
     memberKeeping,
     memberShortfall,
@@ -124,6 +125,7 @@ import Control.Concurrent.STM
   )
 import Control.Exception (handle, throwIO, try)
 import Control.Monad (filterM, forM, forM_, join, unless, when)
+import Crypto.Random (getRandomBytes)
 import Data.Bifunctor (first)
 import Data.Bits (complement, shiftL)
 import Data.ByteString (ByteString)
@@ -247,7 +249,6 @@ import System.Metrics.StatsD
     incrementCounter,
     newStatCounter,
   )
-import System.Random (randomIO)
 
 -- | How a store takes part in a fleet.
 data MemberConfig = MemberConfig
@@ -444,6 +445,13 @@ startMoved :: Word64 -> BlockHash -> BlockStart -> BlockStart
 startMoved now to s
   | s.block == to = s {moved = Just now}
   | otherwise = s
+
+-- | A random 64-bit number in decimal, drawn from the random source of the
+-- system: the name of a member, or a new tenure.
+randomNumber :: IO ByteString
+randomNumber = do
+  bytes <- getRandomBytes 8
+  either (throwIO . userError) (return . C.pack . show) (decode bytes :: Either String Word64)
 
 -- | A member with no views yet, on a connection to the Redis of the fleet.
 newMember :: MemberConfig -> R.Connection -> DatabaseReader -> IO Member
@@ -697,7 +705,7 @@ memberTurn m best = do
   blocks <- filterM main (filter (`elem` held) recent)
   newest <- Q.getBestBlock m.db >>= maybe (return Nothing) m.config.nodeWork
   seen <- fleetNext m.redis m.keys >>= mapM onMain
-  fresh <- C.pack . show <$> (randomIO :: IO Word64)
+  fresh <- randomNumber
   let k = D.poolKeys m.keys.prefix
       encoded = B.concat (map encode blocks)
   t <-

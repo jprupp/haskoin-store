@@ -215,7 +215,7 @@ library
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
   cc-options: -Wall -Wextra -O2
   include-dirs:
       cbits
@@ -240,6 +240,7 @@ library
     , cereal >=0.5.8.3 && <0.6
     , conduit >=1.3.6.1 && <1.4
     , containers ==0.7.*
+    , crypton >=1.0.0 && <2.4
     , crypton-connection >=0.4.6 && <0.5
     , crypton-x509 >=1.9.1 && <1.12
     , crypton-x509-store >=1.9.0 && <1.11
@@ -254,12 +255,11 @@ library
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , hedis >=0.16.4 && <0.17
+    , http-client >=0.7.19 && <0.8
     , http-client-tls >=0.4.0 && <0.5
     , http-types >=0.12.6 && <0.13
-    , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.1 && <0.8
-    , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.9.0 && <2.10
     , rocksdb-query >=0.8.0 && <0.9
     , secp256k1-haskell >=3.2.0 && <3.3
@@ -281,7 +281,6 @@ library
     , warpy >=0.1.0 && <0.2
     , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
-    , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
   if flag(fallback-certificates)
     cpp-options: -DFALLBACK_CERTIFICATES
@@ -311,55 +310,25 @@ library integration
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages
   build-depends:
       aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
     , bytes >=0.17.5 && <0.18
     , bytestring >=0.12.2.0 && <0.13
     , cereal >=0.5.8.3 && <0.6
-    , conduit >=1.3.6.1 && <1.4
     , containers ==0.7.*
-    , data-default >=0.8.0.2 && <0.9
-    , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.7 && <3.4
-    , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
-    , hashable >=1.5.1.0 && <1.6
-    , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
-    , hedis >=0.16.4 && <0.17
-    , http-types >=0.12.6 && <0.13
-    , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.1 && <0.8
     , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.9.0 && <2.10
-    , rocksdb-query >=0.8.0 && <0.9
     , secp256k1-haskell >=3.2.0 && <3.3
-    , statsd-rupp >=0.7.0 && <0.8
-    , stm >=2.5.3.1 && <2.6
-    , string-conversions >=0.4.0.1 && <0.5
     , temporary ==1.3.*
     , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
-    , time ==1.14.*
-    , time-manager >=0.4.2 && <0.6
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
-    , vector >=0.13.2.0 && <0.14
-    , wai >=3.2.5 && <3.3
-    , wai-extra >=3.1.18 && <3.2
-    , wai-websockets >=3.0.1.2 && <3.1
-    , warp >=3.4.17 && <3.5
-    , warp-tls >=3.4.14 && <3.5
-    , warpy >=0.1.0 && <0.2
-    , warpy-server >=0.1.0 && <0.2
-    , websockets >=0.13.0.0 && <0.14
-    , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
 
 executable haskoin-node-files
@@ -377,53 +346,16 @@ executable haskoin-node-files
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -rtsopts "-with-rtsopts=-T"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -rtsopts "-with-rtsopts=-T"
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
-    , base >=4.21.2.0 && <4.22
-    , bytes >=0.17.5 && <0.18
+      base >=4.21.2.0 && <4.22
     , bytestring >=0.12.2.0 && <0.13
-    , cereal >=0.5.8.3 && <0.6
-    , conduit >=1.3.6.1 && <1.4
-    , containers ==0.7.*
-    , data-default >=0.8.0.2 && <0.9
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.7 && <3.4
-    , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
-    , hashable >=1.5.1.0 && <1.6
-    , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
-    , hedis >=0.16.4 && <0.17
-    , http-types >=0.12.6 && <0.13
-    , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.1 && <0.8
-    , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.9.0 && <2.10
-    , rocksdb-query >=0.8.0 && <0.9
-    , secp256k1-haskell >=3.2.0 && <3.3
-    , statsd-rupp >=0.7.0 && <0.8
-    , stm >=2.5.3.1 && <2.6
-    , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
-    , time ==1.14.*
-    , time-manager >=0.4.2 && <0.6
-    , unix >=2.8.8.0 && <2.9
-    , unordered-containers >=0.2.21 && <0.3
-    , vector >=0.13.2.0 && <0.14
-    , wai >=3.2.5 && <3.3
-    , wai-extra >=3.1.18 && <3.2
-    , wai-websockets >=3.0.1.2 && <3.1
-    , warp >=3.4.17 && <3.5
-    , warp-tls >=3.4.14 && <3.5
-    , warpy >=0.1.0 && <0.2
-    , warpy-server >=0.1.0 && <0.2
-    , websockets >=0.13.0.0 && <0.14
-    , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
 
 executable haskoin-store
@@ -439,55 +371,24 @@ executable haskoin-store
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -A64m -I0 --disable-delayed-os-memory-return"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N -T -A64m -I0 --disable-delayed-os-memory-return"
   build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
+      async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
-    , bytes >=0.17.5 && <0.18
-    , bytestring >=0.12.2.0 && <0.13
-    , cereal >=0.5.8.3 && <0.6
-    , conduit >=1.3.6.1 && <1.4
-    , containers ==0.7.*
     , data-default >=0.8.0.2 && <0.9
-    , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.7 && <3.4
-    , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
-    , hashable >=1.5.1.0 && <1.6
-    , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
     , hedis >=0.16.4 && <0.17
-    , http-types >=0.12.6 && <0.13
-    , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.1 && <0.8
     , optparse-applicative >=0.19.0.0 && <0.20
-    , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.9.0 && <2.10
-    , rocksdb-query >=0.8.0 && <0.9
-    , secp256k1-haskell >=3.2.0 && <3.3
     , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
-    , time ==1.14.*
-    , time-manager >=0.4.2 && <0.6
-    , unix >=2.8.8.0 && <2.9
-    , unordered-containers >=0.2.21 && <0.3
-    , vector >=0.13.2.0 && <0.14
-    , wai >=3.2.5 && <3.3
-    , wai-extra >=3.1.18 && <3.2
-    , wai-websockets >=3.0.1.2 && <3.1
-    , warp >=3.4.17 && <3.5
-    , warp-tls >=3.4.14 && <3.5
-    , warpy >=0.1.0 && <0.2
-    , warpy-server >=0.1.0 && <0.2
-    , websockets >=0.13.0.0 && <0.14
-    , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
 
 test-suite spec
@@ -621,7 +522,7 @@ test-suite spec
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N4 -T -M4g -qg"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-N4 -T -M4g -qg"
   build-depends:
       QuickCheck >=2.16 && <2.18
     , aeson >=2.2.5.1 && <2.3
@@ -637,10 +538,7 @@ test-suite spec
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
     , fast-logger >=3.2.7 && <3.4
-    , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
-    , hashable >=1.5.1.0 && <1.6
-    , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
     , hedis >=0.16.4 && <0.17
@@ -649,33 +547,25 @@ test-suite spec
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , integration
-    , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.1 && <0.8
     , process >=1.6.26.1 && <1.7
-    , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.9.0 && <2.10
     , rocksdb-query >=0.8.0 && <0.9
     , secp256k1-haskell >=3.2.0 && <3.3
-    , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
     , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
     , time ==1.14.*
-    , time-manager >=0.4.2 && <0.6
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14
     , wai >=3.2.5 && <3.3
-    , wai-extra >=3.1.18 && <3.2
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
-    , warp-tls >=3.4.14 && <3.5
     , warpy >=0.1.0 && <0.2
-    , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
-    , wreq >=0.5.4.5 && <0.6
     , zlib >=0.7.1 && <0.8
     , zstd >=0.1.4.0 && <0.2
   default-language: GHC2024
@@ -709,12 +599,11 @@ benchmark haskoin-store-bench
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
   build-depends:
       aeson >=2.2.5.1 && <2.3
     , async >=2.2.6 && <2.3
     , base >=4.21.2.0 && <4.22
-    , bytes >=0.17.5 && <0.18
     , bytestring >=0.12.2.0 && <0.13
     , cereal >=0.5.8.3 && <0.6
     , conduit >=1.3.6.1 && <1.4
@@ -723,41 +612,22 @@ benchmark haskoin-store-bench
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
     , fast-logger >=3.2.7 && <3.4
-    , file-embed >=0.0.16.0 && <0.1
     , filepath >=1.5.5.0 && <1.6
-    , hashable >=1.5.1.0 && <1.6
-    , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , integration
-    , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.1 && <0.8
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.9.0 && <2.10
-    , rocksdb-query >=0.8.0 && <0.9
-    , secp256k1-haskell >=3.2.0 && <3.3
-    , statsd-rupp >=0.7.0 && <0.8
     , stm >=2.5.3.1 && <2.6
     , streaming-commons >=0.2.3 && <0.3
-    , string-conversions >=0.4.0.1 && <0.5
     , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
-    , time ==1.14.*
-    , time-manager >=0.4.2 && <0.6
-    , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14
-    , wai >=3.2.5 && <3.3
-    , wai-extra >=3.1.18 && <3.2
-    , wai-websockets >=3.0.1.2 && <3.1
-    , warp >=3.4.17 && <3.5
-    , warp-tls >=3.4.14 && <3.5
-    , warpy >=0.1.0 && <0.2
     , warpy-server >=0.1.0 && <0.2
-    , websockets >=0.13.0.0 && <0.14
-    , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024

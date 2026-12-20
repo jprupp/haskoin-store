@@ -104,6 +104,7 @@ import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction
 import Haskoin.Util
+import Network.HTTP.Client (Manager)
 import Network.HTTP.Types
   ( Status (..),
     status400,
@@ -113,7 +114,6 @@ import Network.HTTP.Types
     status500,
     status503,
   )
-import Network.Wreq.Session as Wreq (Session)
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
 import Text.Read (readMaybe)
@@ -311,17 +311,17 @@ data WebState = WebState
     -- all that a handler has of the node, which it cannot read
     toNode :: !(Tx -> IO Publish.Direct),
     -- | the price service; 'Nothing' on a store that serves no endpoint of
-    -- Blockchain.info, which has no HTTP session and asks for no price
+    -- Blockchain.info, which has no HTTP manager and asks for no price
     pricing :: !(Maybe Pricing),
     -- | the limit on the long requests answered at once
     admission :: !Admission
   }
 
 -- | What a store that serves the endpoints of Blockchain.info has to ask
--- for prices: the HTTP session, and what its requests found.
+-- for prices: the HTTP manager, and what its requests found.
 data Pricing = Pricing
-  { -- | HTTP session for price requests
-    session :: !Wreq.Session,
+  { -- | HTTP manager for price requests
+    manager :: !Manager,
     -- | what the last request to each part of the price service gave, with
     -- the times (seconds since 1970) where @\/health@ writes ages
     -- ('priceOutcome', 'priceAges')
