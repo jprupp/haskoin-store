@@ -135,6 +135,7 @@ import System.Log.FastLogger (fromLogStr)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (choose, forAll, listOf1)
+import Text.Read (readMaybe)
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error (describeParamError)
 import Warpy.Request qualified as Warpy
@@ -655,7 +656,8 @@ spec = do
     it "counts the time of sending the response" $ do
       slow <- loggedSending (threadDelay 1100000) False ["block", "x", "raw"] 200 0
       levels slow `shouldBe` ["Debug", "Warn"]
-      last slow `shouldSatisfy` T.isInfixOf "Slow request, 1.1 seconds: "
+      -- The sending really sleeps 1.1 s, so a busy machine may log more.
+      slowSeconds (last slow) `shouldSatisfy` maybe False (>= 1.1)
     it "logs a response cut short, and passes the failure on" $ do
       let leave = threadDelay 1100000 >> throwIO (ErrorCall "client left")
       cut <- loggedSending leave False ["block", "x", "raw"] 200 0
@@ -934,3 +936,9 @@ get' manager port path = do
   req <- parseRequest ("http://127.0.0.1:" <> show port <> path)
   r <- httpLbs req manager
   return (statusCode (responseStatus r), responseBody r)
+
+-- | The seconds of a "Slow request" line of the log.
+slowSeconds :: T.Text -> Maybe Double
+slowSeconds t = case T.breakOn "Slow request, " t of
+  (_, r) | not (T.null r) -> readMaybe (T.unpack (T.takeWhile (/= ' ') (T.drop 14 r)))
+  _ -> Nothing
