@@ -7,7 +7,7 @@ import Control.Exception (throwIO)
 import Data.ByteString qualified as B
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (putBE, runPut)
 import Data.Word (Word32, Word64)
 import Haskoin
 import Haskoin.Store.Web.Exposure (Exposure (..))
@@ -18,23 +18,23 @@ import Test.Hspec
 
 -- | An output, told apart by a number.
 output :: Word32 -> OutPoint
-output n = OutPoint (TxHash (doubleSHA256 (encode n))) n
+output n = OutPoint (TxHash (doubleSHA256 (runPut (putBE n)))) n
 
 -- | A transaction that spends outputs and pays a value.
-spending :: [OutPoint] -> Word64 -> Tx
+spending :: [OutPoint] -> Word64 -> Tx n
 spending ins v =
   Tx
     { version = 2,
-      inputs = [TxIn {outpoint = o, script = "", sequence = maxBound} | o <- ins],
-      outputs = [TxOut {value = v, script = B.replicate 25 1}],
+      inputs = [TxIn {outpoint = o, script = "", sequence = Sequence maxBound} | o <- ins],
+      outputs = [TxOut {value = Satoshi v, script = B.replicate 25 1}],
       witness = [],
-      locktime = 0
+      locktime = LockTime 0
     }
 
 -- | A desk to publish at: the store has no transaction, the node answers
 -- as it is told, and no protection was asked. It keeps what the node was
 -- given.
-desk :: Direct -> (Publishing -> IO [TxHash] -> IO a) -> IO a
+desk :: Direct -> (Publishing n -> IO [TxHash] -> IO a) -> IO a
 desk says go = do
   given <- newIORef []
   let p =
@@ -50,7 +50,7 @@ desk says go = do
 
 -- | Rules that say these verdicts in turn, one at each call, and count
 -- their calls: the reads that they would make.
-ruling :: [Verdict] -> IO (Tx -> IO Verdict, IO Int)
+ruling :: [Verdict n] -> IO (Tx n -> IO (Verdict n), IO Int)
 ruling verdicts = do
   left <- newIORef verdicts
   calls <- newIORef (0 :: Int)
@@ -62,7 +62,7 @@ ruling verdicts = do
   return (judge, readIORef calls)
 
 -- | A rule broken, for the tests.
-broken :: Exposure
+broken :: Exposure n
 broken = PaysSpent (pubKeyAddr (derivePublicKey (wrapSecKey True secret)))
   where
     secret = fromMaybe (error "no key") (decodeSecKey (B.replicate 32 7))

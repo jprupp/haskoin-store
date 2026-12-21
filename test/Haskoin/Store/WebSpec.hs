@@ -34,7 +34,12 @@ import Haskoin
   ( Address (..),
     BlockHeader (..),
     ChainFamily (..),
-    Network (..),
+    ChainOf,
+    KnownNetwork,
+    Net (..),
+    Network,
+    Satoshi (..),
+    SomeNetwork (..),
     Tx (..),
     addrToText,
     allNets,
@@ -49,9 +54,13 @@ import Haskoin
     decodeHex,
     headerHash,
     ripemd160,
+    setFasterBlocksTime,
+    sha256,
     textToAddr,
+    tokenAwareAddress,
     txHash,
     txHashToHex,
+    withNetwork,
   )
 import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
 import Haskoin.Store.Api.Transactions (postTx)
@@ -73,6 +82,8 @@ import Haskoin.Store.Data
     PriceHealth (..),
     PriceService (..),
     ServiceHealth (..),
+    binfoAddrForm,
+    binfoAddressText,
     blocksCheck,
     checkType,
     checkingText,
@@ -89,7 +100,6 @@ import Haskoin.Store.Web
     onChange,
     protectAsked,
     rerunOn,
-    shortBalNetwork,
     untilBodyEnds,
   )
 import Haskoin.Store.Web.Health (HealthReport (..), reportHealth, switchedAt)
@@ -224,15 +234,32 @@ blocksAged age maxAge = BlocksHealth {headers = Just 100, blocks = 100, maxLag =
 -- and interval must have: 4 hours for Bitcoin, 8 for Bitcoin Cash, and 90
 -- minutes for Bitcoin Cash once it has switched to one-minute blocks. Said
 -- here in numbers, by the name of the network, and not by 'blockTimeoutBy'.
-limitOf :: Network -> Bool -> Int64
+limitOf :: SomeNetwork -> Bool -> Int64
 limitOf net switched
   | switched = 90 * 60
   | "bch" `L.isPrefixOf` net.name = 8 * 3600
   | otherwise = 4 * 3600
 
+-- | The transaction of a post, read by the endpoint of this network.
+txPosted :: Network n -> PostTx n -> Tx n
+txPosted _ (PostTxWith t _) = t
+
+-- | On a network of Bitcoin Cash, an address that Base58 cannot write (a
+-- P2SH32 and a token-aware one) has no text in the legacy form of the short
+-- balances, and its own text when CashAddr is asked.
+noLegacyForm :: forall n. (KnownNetwork n, ChainOf n ~ 'BitcoinCash) => Network n -> Expectation
+noLegacyForm net =
+  forM_ [p2sh32, aware] $ \a -> do
+    (net.name, binfoAddressText (binfoAddrForm False) a) `shouldBe` (net.name, Nothing)
+    (net.name, binfoAddressText (binfoAddrForm True) a) `shouldBe` (net.name, Just (addrToText a))
+  where
+    p2sh32, aware :: Address n
+    p2sh32 = Script32Address (sha256 ("shortBalNetwork" :: ByteString))
+    aware = fromJust (tokenAwareAddress (PubKeyAddress (ripemd160 ("shortBalNetwork" :: ByteString))))
+
 -- | The blocks of a chain of a network, at heights from 0, with the times
 -- of their headers: the main chain of a store, as 'switchedAt' reads it.
-chainTimed :: Network -> [Word32] -> [BlockData]
+chainTimed :: Network n -> [Word32] -> [BlockData n]
 chainTimed net times =
   [ BlockData
       { height = h,
@@ -242,9 +269,9 @@ chainTimed net times =
         size = 0,
         weight = 0,
         txs = [],
-        outputs = 0,
-        fee = 0,
-        subsidy = 0
+        outputs = Satoshi 0,
+        fee = Satoshi 0,
+        subsidy = Satoshi 0
       }
   | (h, t) <- zip [0 ..] times
   ]
@@ -382,8 +409,8 @@ spec = do
     -- whether its chain has switched at the best block
     -- 'blockTimeoutAt' reads the chain of the network alone: one network
     -- of each chain, and Bitcoin Cash switched and not
-    let cases = [(btc, Nothing), (bch, Nothing), (bch, Just 50)]
-        limitIn limits (net, sw) = blockTimeoutAt limits net sw 100
+    let cases = [(SomeNetwork btc, Nothing), (SomeNetwork bch, Nothing), (SomeNetwork bch, Just 50)]
+        limitIn limits (SomeNetwork net, sw) = blockTimeoutAt limits net sw 100
     forM_ cases $ \(net, sw) ->
       it ("is " <> show (limitOf net (isJust sw) `div` 60) <> " minutes on " <> net.name <> ", " <> how sw) $
         limitIn def (net, sw) `shouldBe` Just (fromIntegral (limitOf net (isJust sw)))
@@ -397,14 +424,14 @@ spec = do
       blockTimeoutAt def bch (Just 50) 50 `shouldBe` Just (90 * 60)
       blockTimeoutAt def bch (Just 50) 49 `shouldBe` Just (8 * 3600)
     it "is none on regtest unless the operator gives a limit" $
-      forM_ [btcRegTest, bchRegTest] $ \net -> do
+      forM_ [SomeNetwork btcRegTest, SomeNetwork bchRegTest] $ \(SomeNetwork net) -> do
         blockTimeoutAt def net Nothing 100 `shouldBe` Nothing
         blockTimeoutAt def {blockTimeout = LimitSeconds 600} net Nothing 100 `shouldBe` Just 600
         blockTimeoutAt def {blockTimeout = NoLimit} net Nothing 100 `shouldBe` Nothing
     it "is none, on any network, for -1 (NoLimit), and the chain's when not given" $
-      forM_ cases $ \(net, sw) -> do
+      forM_ cases $ \(SomeNetwork net, sw) -> do
         blockTimeoutAt def {blockTimeout = NoLimit} net sw 100 `shouldBe` Nothing
-        blockTimeoutAt def {blockTimeout = ChainLimit} net sw 100 `shouldBe` limitIn def (net, sw)
+        blockTimeoutAt def {blockTimeout = ChainLimit} net sw 100 `shouldBe` limitIn def (SomeNetwork net, sw)
     it "is read from the option and the variable by one function: seconds, or -1, nothing else" $ do
       readBlockLimit "600" `shouldBe` Right (LimitSeconds 600)
       readBlockLimit "0" `shouldBe` Right (LimitSeconds 0)
@@ -423,7 +450,7 @@ spec = do
   describe "where the chain switched, for that limit" $ do
     -- 'switchedAt' reads the headers of a chain once for each best block
     -- and keeps what it found with that block's hash
-    let net time = bchRegTest {fasterBlocksTime = Just time}
+    let net time = setFasterBlocksTime time bchRegTest
         -- the reads of a chain, and how many blocks were read
         bed chain = do
           count <- newIORef (0 :: Int)
@@ -615,28 +642,47 @@ spec = do
       (d1, around1) <- within
       d1 `shouldSatisfy` (`elem` around1)
       d1 `shouldNotBe` d0
-  describe "shortBalNetwork" $ do
+  -- What took the place of @shortBalNetwork@: the short balances of
+  -- @\/blockchain\/balance@ write an address with 'binfoAddressText', in the
+  -- form that 'binfoAddrForm' gives for the parameter @cashaddr@.
+  describe "the address of a short balance" $ do
     -- each network of Bitcoin Cash, with a network of Bitcoin that has its
     -- legacy prefixes: every test network has the same
-    let pairs = [(bch, btc), (bchTest3, btcTest4), (bchTest4, btcTest4), (bchChip, btcTest4), (bchRegTest, btcRegTest)]
-        a = PubKeyAddress (ripemd160 ("shortBalNetwork" :: ByteString))
-        written cashaddr net = addrToText (shortBalNetwork cashaddr net) a
+    let pairs =
+          [ (SomeNetwork bch, SomeNetwork btc),
+            (SomeNetwork bchTest3, SomeNetwork btcTest4),
+            (SomeNetwork bchTest4, SomeNetwork btcTest4),
+            (SomeNetwork bchChip, SomeNetwork btcTest4),
+            (SomeNetwork bchRegTest, SomeNetwork btcRegTest)
+          ]
+        a :: Network n -> Address n
+        a _ = PubKeyAddress (ripemd160 ("shortBalNetwork" :: ByteString))
+        -- the address on a network as the short balances write it, and as
+        -- the network does
+        written cashaddr some = withNetwork some (\net -> binfoAddressText (binfoAddrForm cashaddr) (a net))
+        plain some = withNetwork some (\net -> addrToText (a net))
     it "names every network of Bitcoin Cash" $
       map (.name) [n | n <- allNets, n.chain == bch.chain] `shouldMatchList` map ((.name) . fst) pairs
     it "writes the legacy form on every network of Bitcoin Cash, CashAddr when asked" $
       mapM_
         ( \(cash, legacy) -> do
-            (cash.name, written False cash) `shouldBe` (cash.name, addrToText legacy a)
-            (cash.name, written True cash) `shouldBe` (cash.name, addrToText cash a)
+            (cash.name, written False cash) `shouldBe` (cash.name, Just (plain legacy))
+            (cash.name, written True cash) `shouldBe` (cash.name, Just (plain cash))
         )
         pairs
     it "writes the addresses of Bitcoin as they are, whatever is asked" $
       mapM_
         ( \net -> do
-            (net.name, written False net) `shouldBe` (net.name, addrToText net a)
-            (net.name, written True net) `shouldBe` (net.name, addrToText net a)
+            (net.name, written False net) `shouldBe` (net.name, Just (plain net))
+            (net.name, written True net) `shouldBe` (net.name, Just (plain net))
         )
-        [btc, btcTest4, btcRegTest]
+        [SomeNetwork btc, SomeNetwork btcTest4, SomeNetwork btcRegTest]
+    it "has no legacy form for a P2SH32 or a token-aware address of Bitcoin Cash, and CashAddr when asked" $ do
+      noLegacyForm bch
+      noLegacyForm bchTest3
+      noLegacyForm bchTest4
+      noLegacyForm bchChip
+      noLegacyForm bchRegTest
   describe "swagger.yaml" $
     it "has no bare y, n, yes, no, on or off, which YAML 1.1 reads as Booleans" $
       case storeOpenApi btc (ApiLimits (Just 20000) (Just 500) (Just 100) (Just 50000)) True of
@@ -862,10 +908,10 @@ spec = do
   describe "the protection of a transaction posted" $ do
     let posted query =
           either (Left . describeParamError) (\(PostTxWith _ p) -> Right p)
-            . Warpy.parseRequest (postTx btc).request
+            . Warpy.parseRequest (postTx @'Btc).request
             $ Warpy.Incoming [] query [] (Just (BL.fromStrict plainTxHex))
         payee = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"
-        payeeAddr = fromJust (textToAddr btc payee)
+        payeeAddr = fromJust (textToAddr payee) :: Address 'Btc
     it "reads protect and exempt" $ do
       posted [] `shouldBe` Right Nothing
       posted [("protect", "false")] `shouldBe` Right Nothing
@@ -892,8 +938,8 @@ spec = do
     let txid = "deca6f028918fa8d8c0efc66f2015cd5a2b5d42c8352a7e07468983f988900c9"
         idOf = fmap (txHashToHex . txHash)
         decodeTxBody net body =
-          (\(PostTxWith t _) -> t)
-            <$> Warpy.parseRequest (postTx net).request (Warpy.Incoming [] [] [] (Just (BL.fromStrict body)))
+          txPosted net
+            <$> Warpy.parseRequest postTx.request (Warpy.Incoming [] [] [] (Just (BL.fromStrict body)))
     it "reads a transaction given as hex" $
       idOf (decodeTxBody btc plainTxHex) `shouldBe` Right txid
     it "refuses a transaction given as raw bytes" $ do

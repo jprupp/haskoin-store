@@ -12,6 +12,8 @@ import Data.ByteString qualified as B
 import Data.HashMap.Strict qualified as HashMap
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (fromMaybe)
+import Data.Persist (putBE, runPut)
+import Data.Text (Text)
 import Data.Word (Word32, Word64, Word8)
 import Haskoin
 import Haskoin.Store.Data (Balance (..), BlockRef (..), Spender (..), TxData (..))
@@ -26,26 +28,32 @@ key c n =
     fromMaybe (error "not a secret key") (decodeSecKey (B.replicate 31 0 <> B.singleton n))
 
 -- | Addresses of the key of a number, by kind.
-pkh, wpkh, shwpkh :: Word8 -> Address
+pkh :: Word8 -> Address n
 pkh = pubKeyAddr . key True
-wpkh n = fromMaybe (error "no P2WPKH") (pubKeyWitnessAddr (key True n))
-shwpkh n = fromMaybe (error "no P2SH-P2WPKH") (pubKeyCompatWitnessAddr btc (key True n))
+
+wpkh, shwpkh :: (ChainOf n ~ 'Bitcoin) => Word8 -> Address n
+wpkh n = pubKeyWitnessAddr (fromMaybe (error "no P2WPKH") (toCompressed (key True n)))
+shwpkh n = pubKeyCompatWitnessAddr (fromMaybe (error "no P2SH-P2WPKH") (toCompressed (key True n)))
 
 -- | Script addresses: P2SH, P2SH32 and P2WSH of a number.
-sh, sh32, wsh :: Word8 -> Address
+sh :: Word8 -> Address n
 sh n = ScriptAddress (ripemd160 (B.singleton n))
+
+sh32 :: (ChainOf n ~ 'BitcoinCash) => Word8 -> Address n
 sh32 n = Script32Address (doubleSHA256 (B.singleton n))
+
+wsh :: (ChainOf n ~ 'Bitcoin) => Word8 -> Address n
 wsh n = WitnessScriptAddress (sha256 (B.singleton n))
 
 -- | A Taproot address, and the pay-to-anchor address.
-taprootOf :: Word8 -> Address
+taprootOf :: (ChainOf n ~ 'Bitcoin) => Word8 -> Address n
 taprootOf n = fromMaybe (error "no Taproot") (witnessAddress 1 (B.replicate 32 n))
 
-anchorAddr :: Address
+anchorAddr :: (ChainOf n ~ 'Bitcoin) => Address n
 anchorAddr = fromMaybe (error "no anchor") (witnessAddress 1 "\x4e\x73")
 
 -- | The locking script of an address, and of a key itself (P2PK).
-lockTo :: Address -> ByteString
+lockTo :: Address n -> ByteString
 lockTo a = fromMaybe (error ("no script for " <> show a)) (addressToScriptBS a)
 
 p2pk :: PublicKey -> ByteString
@@ -55,7 +63,7 @@ p2pk k = either error encodeSerial (encodeOutput (PayPK k))
 withTokens :: ByteString -> ByteString
 withTokens s = fromMaybe (error "no token prefix") (encodeTokenPrefix tok) <> s
   where
-    tok = TokenData {category = TxHash (sha256 ("category" :: ByteString)), amount = 10, nft = Nothing}
+    tok = TokenData {category = TxHash (sha256 ("category" :: ByteString)), amount = TokenAmount 10, nft = Nothing}
 
 -- | A coin of the view: its locking script, and whether the view has it
 -- spent already (by a transaction of the pool).
@@ -67,17 +75,17 @@ spentCoin s = Held s True
 
 -- | The parent of the tests: a transaction, numbered, that made these
 -- coins.
-parent :: Word32 -> [Held] -> TxData
+parent :: Word32 -> [Held] -> TxData n
 parent n coins =
   TxData
     { block = MemRef 0,
       tx =
         Tx
           2
-          [TxIn (OutPoint (TxHash (sha256 (encodeSerial n))) 0) "" maxBound]
-          [TxOut 1000 s | Held s _ <- coins]
+          [TxIn (OutPoint (TxHash (sha256 (runPut (putBE n)))) 0) "" (Sequence maxBound)]
+          [TxOut (Satoshi 1000) s | Held s _ <- coins]
           []
-          0,
+          (LockTime 0),
       prevs = IntMap.empty,
       deleted = False,
       rbf = False,
@@ -88,12 +96,12 @@ parent n coins =
     }
 
 -- | The outpoint of the coin of a parent at an index.
-coinOf :: TxData -> Word32 -> OutPoint
+coinOf :: TxData n -> Word32 -> OutPoint
 coinOf td = OutPoint (txHash td.tx)
 
 -- | A transaction that spends outpoints and pays scripts.
-txOf :: [OutPoint] -> [ByteString] -> Tx
-txOf ins outs = Tx 2 [TxIn o "" maxBound | o <- ins] [TxOut 500 s | s <- outs] [] 0
+txOf :: [OutPoint] -> [ByteString] -> Tx n
+txOf ins outs = Tx 2 [TxIn o "" (Sequence maxBound) | o <- ins] [TxOut (Satoshi 500) s | s <- outs] [] (LockTime 0)
 
 -- | What an address has in the view: how many coins, all it received, and
 -- what it holds now.
@@ -101,7 +109,8 @@ data Has = Has !Word32 !Word64 !Word64
 
 -- | The verdict on a transaction, with these parents and these balances;
 -- an address not given has never been used.
-judged :: Network -> [Address] -> [TxData] -> [(Address, Has)] -> Tx -> Maybe Exposure
+judged ::
+  (KnownNetwork n) => Network n -> [Address n] -> [TxData n] -> [(Address n, Has)] -> Tx n -> Maybe (Exposure n)
 judged net exempt parents has tx =
   case toRead net exempt tx byId of
     Left e -> Just e
@@ -111,8 +120,8 @@ judged net exempt parents has tx =
   where
     byId = HashMap.fromList [(txHash td.tx, td) | td <- parents]
     balanceOf a = \case
-      Just (Has u r h) -> Balance a h 0 (fromIntegral u) 1 r
-      Nothing -> Balance a 0 0 0 0 0
+      Just (Has u r h) -> Balance a (Satoshi h) (Satoshi 0) (fromIntegral u) 1 (Satoshi r)
+      Nothing -> Balance a (Satoshi 0) (Satoshi 0) 0 0 (Satoshi 0)
 
 -- | An address that has spent: it received 2000 and holds 1000.
 spentBefore :: Has
@@ -121,7 +130,7 @@ spentBefore = Has 1 2000 1000
 -- | The rules 1 to 3 for an address of a kind on a network, two numbers
 -- of that kind: one that breaks each, and its nearest neighbour that
 -- passes.
-rulesOneToThree :: Network -> (Word8 -> Address) -> Spec
+rulesOneToThree :: (KnownNetwork n) => Network n -> (Word8 -> Address n) -> Spec
 rulesOneToThree net addr = do
   let a = addr 1
       b = addr 2
@@ -227,11 +236,13 @@ spec = describe "the rules of protection against key exposure" $ do
       judged bch [] [p] has (paying (withTokens (p2pk k))) `shouldBe` Just (ShowsKey (pubKeyAddr k))
       judged bch [pubKeyAddr k] [p] has (paying (withTokens (p2pk k))) `shouldBe` Nothing
     it "refuses a Taproot output, and passes it when exempt" $ do
-      judged btc [] [p] has (paying (lockTo (taprootOf 5))) `shouldBe` Just (ShowsKey (taprootOf 5))
-      judged btc [taprootOf 5] [p] has (paying (lockTo (taprootOf 5))) `shouldBe` Nothing
+      let t = taprootOf 5 :: Address 'Btc
+      judged btc [] [p] has (paying (lockTo t)) `shouldBe` Just (ShowsKey t)
+      judged btc [t] [p] has (paying (lockTo t)) `shouldBe` Nothing
     it "passes a pay-to-anchor output, and rule 2 does not look at the anchor address" $ do
-      judged btc [] [p] has (paying (lockTo anchorAddr)) `shouldBe` Nothing
-      judged btc [] [p] ((anchorAddr, spentBefore) : has) (paying (lockTo anchorAddr)) `shouldBe` Nothing
+      let anchor = anchorAddr :: Address 'Btc
+      judged btc [] [p] has (paying (lockTo anchor)) `shouldBe` Nothing
+      judged btc [] [p] ((anchor, spentBefore) : has) (paying (lockTo anchor)) `shouldBe` Nothing
 
   describe "rule 5, an input that the store cannot place" $ do
     it "refuses a missing parent, before any other rule" $ do
@@ -257,12 +268,12 @@ spec = describe "the rules of protection against key exposure" $ do
         ( \(plain, aware) -> do
             let q = parent 2 [unspentCoin (lockTo a)]
                 tx = txOf [coinOf q 0] [lockTo plain, withTokens (lockTo plain)]
-                aware' = fromMaybe (error "no address") (textToAddr bch aware)
+                aware' = fromMaybe (error "no address") (textToAddr aware)
             judged bch [] [q] [(a, Has 1 1000 1000), (plain, spentBefore)] tx `shouldBe` Just (PaysSpent plain)
             judged bch [aware'] [q] [(a, Has 1 1000 1000), (plain, spentBefore)] tx `shouldBe` Nothing
         )
-        [ (pkh 2, fromMaybe (error "no text") (tokenAwareAddress (pkh 2) >>= addrToText bch)),
-          (sh32 2, fromMaybe (error "no text") (tokenAwareAddress (sh32 2) >>= addrToText bch))
+        [ (pkh 2, maybe (error "no text") addrToText (tokenAwareAddress (pkh 2 :: Address 'Bch))),
+          (sh32 2, maybe (error "no text") addrToText (tokenAwareAddress (sh32 2 :: Address 'Bch)))
         ]
     it "exempts a P2PK input through the P2PKH address of its key" $ do
       let q = parent 2 [unspentCoin (p2pk (key True 1))]
@@ -314,15 +325,17 @@ spec = describe "the rules of protection against key exposure" $ do
 
   it "words each refusal as the store answers it" $ do
     let o = OutPoint (TxHash (sha256 ("x" :: ByteString))) 2
-    exposureText btc (PaysSpent (pkh 2))
+    exposureText (PaysSpent (pkh 2) :: Exposure 'Btc)
       `shouldBe` "Not sent: the transaction pays " <> addrText (pkh 2) <> ", which has spent before"
-    exposureText btc (Unplaced o)
+    exposureText (Unplaced o :: Exposure 'Btc)
       `shouldBe` "Not sent: the store does not have the output "
         <> txHashToHex o.hash
         <> ":2 that the transaction spends"
   where
-    addrText a = fromMaybe (error "no text") (addrToText btc a)
+    addrText :: Address 'Btc -> Text
+    addrText = addrToText
     -- the addresses of the key of a number, of every kind on Bitcoin
+    kinds :: Word8 -> [Address 'Btc]
     kinds n = [pkh n, wpkh n, shwpkh n, sh n, wsh n, taprootOf n]
     -- a locking script of one of them, or a P2PK script of its key, and
     -- whether the view has it spent

@@ -33,7 +33,7 @@ import Data.List (sort, (\\))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
-import Data.Serialize (encode)
+import Data.Persist (putBE, runPut)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -43,7 +43,11 @@ import Haskoin
     Block (..),
     BlockHash,
     BlockHeader (..),
+    LockTime (..),
+    Net (..),
     OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
     Tx (..),
     TxHash,
     TxIn (..),
@@ -117,7 +121,7 @@ data Coin = Coin {point :: !OutPoint, amount :: !Word64}
 
 -- | The chain and the pool being built, and what the requests name.
 data World = World
-  { bed :: !Bed,
+  { bed :: !(Bed 'BtcRegTest),
     -- | outputs to the script of the coinbases, which pay for everything
     bank :: !(IORef [Coin]),
     -- | outputs to the wallets' addresses, by the label of the address, the
@@ -169,7 +173,7 @@ keyTable =
 keyOf :: Text -> IO XPubSpec
 keyOf name = maybe (fail ("No key " <> T.unpack name)) return (Map.lookup name keyTable)
 
-addressOf :: Bed -> Dest -> IO Address
+addressOf :: Bed 'BtcRegTest -> Dest -> IO (Address 'BtcRegTest)
 addressOf bed dest = do
   let (name, change, i) = case dest of
         E k n -> (k, False, n)
@@ -179,7 +183,7 @@ addressOf bed dest = do
   Derived ext chg <- derivedAddrs bed.db x
   maybe (fail ("No address " <> T.unpack (label dest))) return (lookup i (if change then chg else ext))
 
-scriptOf :: Bed -> Dest -> IO ByteString
+scriptOf :: Bed 'BtcRegTest -> Dest -> IO ByteString
 scriptOf bed dest = do
   a <- addressOf bed dest
   maybe (fail ("No script of " <> T.unpack (label dest))) return (addressToScriptBS a)
@@ -202,7 +206,7 @@ takeCoin w name =
 -- with these labels) and pays amounts to addresses, with what is left after
 -- a fee of 1000 as the change to the bank, if any. Its outputs become coins
 -- for the transactions after it.
-mkTx :: World -> [Text] -> [(Dest, Word64)] -> IO Tx
+mkTx :: World -> [Text] -> [(Dest, Word64)] -> IO (Tx 'BtcRegTest)
 mkTx w ins outs = do
   spent <- mapM (takeCoin w) ins
   scripts <- mapM (scriptOf w.bed . fst) outs
@@ -212,8 +216,9 @@ mkTx w ins outs = do
   -- the change of a transaction that the bank pays for goes back to the bank;
   -- what the others leave is a fee
   let change = if "bank" `elem` ins then total - paid - 1000 else 0
-      txOuts = [TxOut v s | (s, (_, v)) <- zip scripts outs] <> [TxOut change script | change > 0]
-      tx = Tx 1 [TxIn c.point "" maxBound | c <- spent] txOuts [] 0
+      txOuts =
+        [TxOut (Satoshi v) s | (s, (_, v)) <- zip scripts outs] <> [TxOut (Satoshi change) script | change > 0]
+      tx = Tx 1 [TxIn c.point "" (Sequence maxBound) | c <- spent] txOuts [] (LockTime 0)
       h = txHash tx
   forM_ (zip3 [0 :: Word32 ..] outs scripts) $ \(i, (d, v), _) ->
     modifyIORef' w.stock (Map.insertWith (<>) (label d) [Coin (OutPoint h i) v])
@@ -222,19 +227,22 @@ mkTx w ins outs = do
   return tx
 
 -- | Remember a transaction under a name that the requests use.
-tag :: World -> Text -> Tx -> IO Tx
+tag :: World -> Text -> Tx 'BtcRegTest -> IO (Tx 'BtcRegTest)
 tag w name tx = modifyIORef' w.tags (Map.insert name (txHash tx)) >> return tx
 
 -- | A block of these transactions, at this time, on the best block of the
 -- database. Both members know it, and the fleet tip moves to it.
-mineAt :: World -> Word32 -> [Tx] -> IO ()
+mineAt :: World -> Word32 -> [Tx 'BtcRegTest] -> IO ()
 mineAt w stampOf txs = do
   let bed = w.bed
   n <- atomicModifyIORef' bed.salt (\s -> (s + 1, s))
   h <- Q.getBestBlock bed.db >>= maybe (fail "No best block") return
   parent <- Q.getBlock bed.db h >>= maybe (fail "No data for the best block") return
   let height = parent.height + 1
-      coinbase = Tx 1 [TxIn nullOutPoint (encode height <> encode n) maxBound] [TxOut 5000000000 script] [] 0
+      -- the height and the salt, each as four bytes, the highest first
+      coinbaseScript = runPut (putBE height) <> runPut (putBE n)
+      coinbase =
+        Tx 1 [TxIn nullOutPoint coinbaseScript (Sequence maxBound)] [TxOut (Satoshi 5000000000) script] [] (LockTime 0)
       included = coinbase : map snd (sortTxs txs)
       merkle = either error id (buildMerkleRoot (map txHash included))
       header = mineHeader (BlockHeader 0x20000000 h merkle stampOf parent.header.bits)
@@ -246,7 +254,7 @@ mineAt w stampOf txs = do
 
 -- | Put a transaction in the pool as first seen at this time, through
 -- member a, as the mirror does.
-offerAt :: Bed -> Word64 -> Tx -> IO ()
+offerAt :: Bed 'BtcRegTest -> Word64 -> Tx 'BtcRegTest -> IO ()
 offerAt bed time tx = go (5 :: Int)
   where
     go n = do
@@ -279,10 +287,10 @@ stamp days secs = 1296691200 + days * 86400 + secs
 --   pay to.
 --
 -- One transaction in a block and one in the pool touch many of them.
-buildWorld :: Bed -> IO World
+buildWorld :: Bed 'BtcRegTest -> IO World
 buildWorld bed = do
   start <- coins bed
-  bank <- newIORef [Coin u.outpoint u.value | u <- start]
+  bank <- newIORef [Coin u.outpoint u.value.get | u <- start]
   stock <- newIORef Map.empty
   tags <- newIORef Map.empty
   blocks <- newIORef Map.empty
@@ -393,7 +401,7 @@ resolve w name
   | otherwise = do
       dest <- maybe (fail ("No name " <> T.unpack name)) return (parseDest name)
       a <- addressOf w.bed dest
-      maybe (fail "No address text") return (addrToText w.bed.net a)
+      return (addrToText a)
   where
     at k f = do
       n <- maybe (fail ("No number in " <> T.unpack name)) return (readMaybe (T.unpack k))
@@ -945,7 +953,7 @@ bodyFile i = answersDir <> "/" <> T.unpack (number i) <> ".json"
 indexFile :: FilePath
 indexFile = answersDir <> "/index.txt"
 
-answersTest :: Bed -> IO ()
+answersTest :: Bed 'BtcRegTest -> IO ()
 answersTest bed = do
   w <- buildWorld bed
   write <- isJust <$> lookupEnv writeVariable
@@ -1021,7 +1029,7 @@ describeDiff old new =
 -- | A web server of a store made of the bed: its database and member a,
 -- with a node that is always well. Its members take no turn of their own:
 -- the fleet tip moves only when the test moves it.
-withBedWeb :: Bed -> (Server -> IO a) -> IO a
+withBedWeb :: Bed 'BtcRegTest -> (Server -> IO a) -> IO a
 withBedWeb bed go = withTestLog $ \logger _ -> do
   heard <- newTVarIO (Nothing :: Maybe (ChainHeader, Int64))
   writes <- newTVarIO (DatabaseHealth Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing)

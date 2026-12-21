@@ -72,9 +72,6 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (deserialize, serialize)
 import Data.Default (def)
 import Data.Foldable (toList)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -82,8 +79,8 @@ import Data.List (isInfixOf, nub, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
+import Data.Persist (decode, encode)
 import Data.Sequence qualified as Seq
-import Data.Serialize (decode, encode)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -96,8 +93,14 @@ import Database.Redis qualified as Redis
 import Haskoin
   ( Address (..),
     BloomFlags (..),
-    Network (..),
+    KnownNetwork,
+    LockTime (..),
+    Net (..),
+    Network,
     OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
+    TokenAmount (..),
     TokenData (..),
     Tx (..),
     TxHash (..),
@@ -117,7 +120,6 @@ import Haskoin
     hexToBlockHash,
     hexToTxHash,
     makeXPrvKey,
-    marshalJSON,
     pathIndex,
     prvSubKey,
     pubSubKey,
@@ -205,7 +207,7 @@ import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
 import Haskoin.Store.Integration.Wait (holdsWithin, pollWithin)
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
-import Haskoin.Store.Records (anonymous, loggingTo)
+import Haskoin.Store.Records (loggingTo)
 import Haskoin.Store.Services (Backend (..), Valkey (..), backend, withNode, withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.Web (rawAddrAt)
@@ -280,19 +282,19 @@ import Warpy.Stream (Stream, Whole)
 spec :: Spec
 spec = do
   sequential $
-    aroundAll (withEnvAt (Just (30 * 24 * 3600)) BitcoinCore) $
+    aroundAll (withEnvAt (Just (30 * 24 * 3600)) H.btcRegTest) $
       describe "Regtest Bitcoin Core with blocks of a month ago" $
         it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
   -- Bitcoin Core in two environments, so that its examples run in two
   -- processes; Bitcoin Cash Node, with a third of the examples, in one
   sequential $
-    aroundAll (withEnv BitcoinCore) $
+    aroundAll (withEnv H.btcRegTest) $
       describe "Regtest Bitcoin Core" (chainSpec BitcoinCore)
   sequential $
-    aroundAll (withEnv BitcoinCore) $
+    aroundAll (withEnv H.btcRegTest) $
       describe "Regtest Bitcoin Core, the web server and the files" (serverSpec BitcoinCore)
   sequential $
-    aroundAll (withEnv BitcoinCashNode) $
+    aroundAll (withEnv H.bchRegTest) $
       describe "Regtest Bitcoin Cash Node" (chainSpec BitcoinCashNode >> serverSpec BitcoinCashNode)
 
 -- | What a store answers of addresses, wallets, transactions and errors,
@@ -308,7 +310,7 @@ spec = do
 -- Spends, pages of the mempool and the refusals of scripts go through the
 -- same code on both chains, and run on Bitcoin Core; the refusal of
 -- tokens that the node makes is in 'tokenTest'.
-chainSpec :: NodeKind -> SpecWith Env
+chainSpec :: (KnownNetwork n) => NodeKind -> SpecWith (Env n)
 chainSpec kind = do
   onCore $ do
     it "sees payments up to exactly the gap, and those the gap reaches later" gapTest
@@ -341,7 +343,7 @@ chainSpec kind = do
     it "publishes transactions that make and spend tokens" tokenTest
   it "publishes spends of a multisig, signed the old way and with Schnorr signatures" multisigTest
   where
-    onCore :: SpecWith Env -> SpecWith Env
+    onCore :: SpecWith (Env n) -> SpecWith (Env n)
     onCore = when (kind == BitcoinCore)
 
 -- | How the web server speaks, what it tells clients, and what the store
@@ -355,7 +357,7 @@ chainSpec kind = do
 -- them is that of Bitcoin Core, and the reorganisations of
 -- "Haskoin.Store.SharedNodeSpec" read Bitcoin Cash Node's); the refusals,
 -- whose addresses differ. The rest do not depend on the node.
-serverSpec :: NodeKind -> SpecWith Env
+serverSpec :: (KnownNetwork n) => NodeKind -> SpecWith (Env n)
 serverSpec kind = do
   onCore $ do
     it "speaks HTTP as browsers, proxies and long requests need it" httpTest
@@ -382,7 +384,7 @@ serverSpec kind = do
     it "answers the largest requests that the production servers see" productionTest
     it "lists no transaction of a history whose days are outside the chain" historyRangeTest
   where
-    onCore :: SpecWith Env -> SpecWith Env
+    onCore :: SpecWith (Env n) -> SpecWith (Env n)
     onCore = when (kind == BitcoinCore)
 
 -------------------------------------------------------------------------------
@@ -391,11 +393,11 @@ serverSpec kind = do
 
 -- | A node, a store syncing from it with a Redis cache, and three web
 -- servers of the store: cached and plain.
-data Env = Env
+data Env (n :: Net) = Env
   { kind :: !NodeKind,
     node :: !Node,
-    net :: !Network,
-    store :: !Store,
+    net :: !(Network n),
+    store :: !(Store n),
     -- | the first web server
     cached :: !Server,
     -- | the second web server of the same store, which answers xpubs from
@@ -406,7 +408,7 @@ data Env = Env
     -- | connection to Redis, to look at the keys
     redis :: !Redis.Connection,
     -- | the same for a store that is a member of a fleet
-    memberIn :: FilePath -> StoreConfig,
+    memberIn :: FilePath -> StoreConfig n,
     -- | the last lines of the log of the store ('withTestLog')
     logTail :: IO [String],
     -- | the refusals of the web servers, recorded and compared with
@@ -426,13 +428,15 @@ gap = 32
 mostAddresses :: Word32
 mostAddresses = 1000
 
-withEnv :: NodeKind -> (Env -> IO ()) -> IO ()
+withEnv :: (KnownNetwork n) => Network n -> (Env n -> IO ()) -> IO ()
 withEnv = withEnvAt Nothing
 
 -- | The same, with the first blocks made a number of seconds in the past:
 -- the node's clock is set back for them with @setmocktime@, and left so.
-withEnvAt :: Maybe Int -> NodeKind -> (Env -> IO ()) -> IO ()
-withEnvAt ago kind go = do
+withEnvAt :: (KnownNetwork n) => Maybe Int -> Network n -> (Env n -> IO ()) -> IO ()
+withEnvAt ago net go = do
+  -- the node of the chain of the network
+  let kind = H.onChain net BitcoinCore BitcoinCashNode
   -- Valkey and the node of the test, on the services of the suite
   -- ("Haskoin.Store.Services"): tests that run at once each have their own
   withValkey $ \valkey -> withNode kind [] $ \node -> do
@@ -449,8 +453,7 @@ withEnvAt ago kind go = do
     -- long chains of unconfirmed change
     void $ generateTo node 150 miner
     withRamDir $ \dir -> withTestLog $ \logger logTail -> do
-      let net = nodeNetwork kind
-          cfg = storeConfig net logger dir redisURL node
+      let cfg = storeConfig net logger dir redisURL node
       withStore cfg $ \store -> do
         listening $ \(cachedSock, cachedServer) -> listening $ \(plainSock, plainServer) -> do
           wire <- newWire
@@ -484,7 +487,7 @@ withEnvAt ago kind go = do
 -- sync in time. The node gives its chain; the store gives its health, which
 -- has its blocks, the node's headers and its link to the node; and the log
 -- of its follower says which blocks it took and which it had to give back.
-syncDiagnostics :: Env -> IO ()
+syncDiagnostics :: Env n -> IO ()
 syncDiagnostics env = do
   say "--- the store did not sync: what the node and the store say"
   report "the node's chain" (rpc env.node "getblockchaininfo" [])
@@ -558,7 +561,7 @@ tailLines = 400
 -- socket, and reads the node's block files where they are, with the
 -- default gaps, caching every used xpub, with small RocksDB buffers and
 -- caches.
-storeConfig :: Network -> Logger -> FilePath -> String -> Node -> StoreConfig
+storeConfig :: Network n -> Logger -> FilePath -> String -> Node -> StoreConfig n
 storeConfig net logger dir redisURL node =
   (baseConfig net logger dir redisURL)
     { follow = Just (followOf node)
@@ -566,7 +569,7 @@ storeConfig net logger dir redisURL node =
 
 -- | What a store's configuration has in common in every test: a store with
 -- no node to follow.
-baseConfig :: Network -> Logger -> FilePath -> String -> StoreConfig
+baseConfig :: Network n -> Logger -> FilePath -> String -> StoreConfig n
 baseConfig net logger dir redisURL =
   StoreConfig
     { db = dir,
@@ -590,7 +593,7 @@ baseConfig net logger dir redisURL =
 testClocks :: StoreClocks
 testClocks = defaultClocks {lease = 5000}
 
-webConfig :: Logger -> Store -> WebConfig
+webConfig :: Logger -> Store n -> WebConfig n
 webConfig logger store =
   WebConfig
     { -- not used: each server of the tests is given its Unix socket
@@ -617,7 +620,7 @@ webConfig logger store =
 
 -- | A web server that publishes through the RPC of the node of the tests,
 -- as the program's does with @--node-rpc@.
-nodeWeb :: Node -> WebConfig -> WebConfig
+nodeWeb :: Node -> WebConfig n -> WebConfig n
 nodeWeb node c = c {nodeRpc = Just node.rpcConfig}
 
 -- | A web server of the tests, on a Unix socket of its own: the URL that the
@@ -719,7 +722,7 @@ askEncoded server path offered = do
   return (lookup "Content-Encoding" hs, lookup "Content-Length" hs, HTTP.responseBody r)
 
 -- | Body of a successful request to the second web server.
-plainJSON :: Env -> String -> IO Value
+plainJSON :: Env n -> String -> IO Value
 plainJSON env path = do
   (code, v) <- getJSON env.plain path
   unless (code == 200) $
@@ -729,7 +732,7 @@ plainJSON env path = do
 -- | Check that both web servers answer every request in the same way, and
 -- successfully. The cache is updated in the background, so try for up to 30
 -- seconds.
-sameAnswers :: Env -> [String] -> IO ()
+sameAnswers :: Env n -> [String] -> IO ()
 sameAnswers env paths = forM_ paths $ \p -> do
   let both = (,) <$> getJSON env.cached p <*> getJSON env.plain p
       alike (a, b) = a == b && fst a == 200
@@ -770,7 +773,7 @@ difference at' x y = at' <> ": " <> take 1000 (show x) <> " and " <> take 1000 (
 
 -- | Wait until the store has the best block of the node and every
 -- transaction of its mempool, for up to 60 seconds.
-waitSynced :: Env -> IO ()
+waitSynced :: Env n -> IO ()
 waitSynced env = do
   synced <- holdsWithin 60 $ do
     best <- bestBlockHash env.node
@@ -797,7 +800,7 @@ waitSynced env = do
         <> show (filter (`notElem` ours) pool)
 
 -- | Mine blocks and wait for the store to have them.
-mine :: Env -> Int -> IO [Text]
+mine :: Env n -> Int -> IO [Text]
 mine env n = do
   hs <- generateTo env.node n env.miner
   waitSynced env
@@ -818,7 +821,7 @@ data XPub = XPub
   }
 
 -- | Xpub from a seed, different for each chain.
-newXPub :: Env -> String -> DeriveType -> XPub
+newXPub :: Env n -> String -> DeriveType -> XPub
 newXPub env seed deriv =
   XPub
     { prv = prv,
@@ -826,7 +829,7 @@ newXPub env seed deriv =
       text = cs (xPubExport env.net pub),
       scripts =
         Map.fromList
-          [ (scriptHex (addrOf x [m, i]), [m, i])
+          [ (encodeHex (scriptAt x [m, i]), [m, i])
           | m <- [0, 1],
             i <- [0 .. 120]
           ]
@@ -837,32 +840,39 @@ newXPub env seed deriv =
     xspec = XPubSpec {key = pub, deriv = deriv}
     x = XPub {prv = prv, spec = xspec, text = "", scripts = Map.empty}
 
--- | Address at a derivation path, computed with haskoin-core, not the store.
-addrOf :: XPub -> [Word32] -> Address
-addrOf x [m, i] = f (child (child x.spec.key m) i)
+-- | Output script at a derivation path, computed with haskoin-core, not the
+-- store. It is the same on every network: Bitcoin has every kind of address.
+scriptAt :: XPub -> [Word32] -> B.ByteString
+scriptAt x [m, i] = fromMaybe (error "No script for address") (addressToScriptBS (f (child (child x.spec.key m) i)))
   where
     child k n = either error id (pubSubKey k (fromMaybe (error "Hardened index") (pathIndex n)))
+    f :: XPubKey -> Address 'Btc
     f = case x.spec.deriv of
       DeriveNormal -> xPubAddr
-      -- the address is the same on every network that has it
-      DeriveP2SH -> fromMaybe (error "No nested SegWit address") . xPubCompatWitnessAddr H.btc
+      DeriveP2SH -> xPubCompatWitnessAddr
       DeriveP2WPKH -> xPubWitnessAddr
       DeriveP2TR -> either error id . xPubTaprootAddr
-addrOf _ p = error ("Bad path: " <> show p)
+scriptAt _ p = error ("Bad path: " <> show p)
 
-addrText :: Env -> Address -> Text
-addrText env a = fromMaybe (error "Cannot encode address") (addrToText env.net a)
+-- | Address at a derivation path, on the network that reads it: the one of
+-- the script of 'scriptAt'. A network without SegWit has no address for a
+-- SegWit script.
+addrOf :: (KnownNetwork n) => XPub -> [Word32] -> Address n
+addrOf x p = either (\e -> error ("Cannot encode address: " <> e)) id (H.scriptToAddressBS (scriptAt x p))
+
+addrText :: (KnownNetwork n) => Env n -> Address n -> Text
+addrText _ = addrToText
 
 -- | Address at a path of an xpub, as text.
-at :: Env -> XPub -> [Word32] -> Text
+at :: (KnownNetwork n) => Env n -> XPub -> [Word32] -> Text
 at env x = addrText env . addrOf x
 
-scriptHex :: Address -> Text
+scriptHex :: Address n -> Text
 scriptHex a =
   encodeHex (fromMaybe (error "No script for address") (addressToScriptBS a))
 
 -- | Private key of the address at a path, as WIF.
-wifOf :: Env -> XPub -> [Word32] -> Text
+wifOf :: Env n -> XPub -> [Word32] -> Text
 wifOf env x [m, i] = xPrvWif env.net (child (child x.prv m) i)
   where
     child k n = either error id (prvSubKey k (fromMaybe (error "Hardened index") (pathIndex n)))
@@ -901,7 +911,7 @@ newLedger :: IO (IORef Ledger)
 newLedger = newIORef (Ledger [] [] [])
 
 -- | Add a transaction to the ledger of an xpub, reading it from the node.
-record :: Env -> XPub -> IORef Ledger -> Text -> IO ()
+record :: Env n -> XPub -> IORef Ledger -> Text -> IO ()
 record env x ref txid = do
   tx <- getRawTx env.node txid
   let ins =
@@ -1001,7 +1011,7 @@ expect l =
 
 -- | Check what the store says about an xpub against the ledger, then that
 -- the cache says the same on every endpoint, and that the xpub is cached.
-checkXPub :: Env -> XPub -> IORef Ledger -> IO ()
+checkXPub :: Env n -> XPub -> IORef Ledger -> IO ()
 checkXPub env x ref = do
   e <- expect <$> readIORef ref
   let b = "/xpub/" <> x.text
@@ -1128,21 +1138,21 @@ num k v = maybe (error ("No " <> cs k <> " in " <> take 500 (show v))) (fromInte
 
 -- | Send from the wallet of the node to paths of an xpub, in one
 -- transaction, and record it.
-pay :: Env -> XPub -> IORef Ledger -> [([Word32], Word64)] -> IO Text
+pay :: (KnownNetwork n) => Env n -> XPub -> IORef Ledger -> [([Word32], Word64)] -> IO Text
 pay env x ref outs = do
   txid <- sendMany env.node [(at env x p, v) | (p, v) <- outs]
   record env x ref txid
   return txid
 
 -- | Spend outputs of an xpub, signing with its keys, and record it.
-spend :: Env -> XPub -> IORef Ledger -> [Coin] -> [(Text, Word64)] -> IO Text
+spend :: Env n -> XPub -> IORef Ledger -> [Coin] -> [(Text, Word64)] -> IO Text
 spend env x ref cs' outs = do
   let ins = [object ["txid" .= c.txid, "vout" .= c.vout] | c <- cs']
       prevs =
         [ object
             [ "txid" .= c.txid,
               "vout" .= c.vout,
-              "scriptPubKey" .= scriptHex (addrOf x c.path),
+              "scriptPubKey" .= encodeHex (scriptAt x c.path),
               "amount" .= btc c.value
             ]
         | c <- cs'
@@ -1153,7 +1163,7 @@ spend env x ref cs' outs = do
   return txid
 
 -- | Create, sign with keys and send a transaction. Returns its hash.
-signAndSend :: Env -> [Value] -> [(Text, Word64)] -> [Text] -> [Value] -> IO Text
+signAndSend :: Env n -> [Value] -> [(Text, Word64)] -> [Text] -> [Value] -> IO Text
 signAndSend env ins outs wifs prevs = do
   raw <- rpc env.node "createrawtransaction" [toJSON ins, object [Key.fromText a .= btc v | (a, v) <- outs]]
   reply <- rpc env.node "signrawtransactionwithkey" [raw, toJSON wifs, toJSON prevs]
@@ -1173,7 +1183,7 @@ signAndSend env ins outs wifs prevs = do
 -- not. Then a payment to index 69, 32 past index 37, makes index 70 be seen
 -- too: the payment is in the mempool, past the addresses of the entry of the
 -- cache, so the store derives and reads further for that request.
-gapTest :: Env -> IO ()
+gapTest :: (KnownNetwork n) => Env n -> IO ()
 gapTest env = do
   let x = newXPub env "gap" DeriveNormal
   ref <- newLedger
@@ -1197,7 +1207,7 @@ gapTest env = do
 -- | The wallet of the Blockchain.com comparison: receive indices 0 to 35
 -- used, and a payment to index 69, 34 past index 35. With a gap of 32 it is
 -- not seen, as Blockchain.com does not see it.
-noteTest :: Env -> IO ()
+noteTest :: (KnownNetwork n) => Env n -> IO ()
 noteTest env = do
   let x = newXPub env "blockchain.com" DeriveNormal
   ref <- newLedger
@@ -1225,7 +1235,7 @@ noteTest env = do
 
 -- | Spends from two addresses of an xpub at once, with change, then a spend
 -- of the change while it is still in the mempool.
-spendTest :: Env -> IO ()
+spendTest :: (KnownNetwork n) => Env n -> IO ()
 spendTest env = do
   let x = newXPub env "spend" DeriveNormal
   ref <- newLedger
@@ -1257,7 +1267,7 @@ spendTest env = do
 -- transactions in the answer, and those of an address of the wallet are the
 -- sums of its addresses' counts: a transaction that touches several
 -- addresses counts once for each.
-countsTest :: Env -> IO ()
+countsTest :: (KnownNetwork n) => Env n -> IO ()
 countsTest env = do
   let x = newXPub env "counts" DeriveNormal
       xq = newXPub env "counts loose address" DeriveNormal
@@ -1290,7 +1300,7 @@ countsTest env = do
 -- three addresses of the xpub. The store orders those of the same second by
 -- hash, and lists each once. Then page through the transactions one
 -- at a time, as a client that pages does, and check that the pages add up.
-tiesTest :: Env -> IO ()
+tiesTest :: (KnownNetwork n) => Env n -> IO ()
 tiesTest env = do
   let x = newXPub env "ties" DeriveNormal
   ref <- newLedger
@@ -1326,7 +1336,7 @@ tiesTest env = do
 -- | A multiaddr wallet of two xpubs and an address, with a transaction that
 -- touches all three. The wallet counts every transaction once, whatever the
 -- page size, and @onlyShow@ narrows the count.
-multiaddrTest :: Env -> IO ()
+multiaddrTest :: (KnownNetwork n) => Env n -> IO ()
 multiaddrTest env = do
   let xa = newXPub env "multi a" DeriveNormal
       xb = newXPub env "multi b" DeriveNormal
@@ -1391,7 +1401,7 @@ multiaddrTest env = do
 -- that each answer is made of several: the bytes of a block are those that
 -- the node gives, and the transactions are those that the endpoints of one
 -- transaction give, all of them and in order.
-piecesTest :: Env -> IO ()
+piecesTest :: (KnownNetwork n) => Env n -> IO ()
 piecesTest env = do
   let x = newXPub env "pieces" DeriveNormal
       a = at env x [0, 0]
@@ -1451,7 +1461,7 @@ piecesTest env = do
   code `shouldBe` 404
 
 -- | Endpoints that do not involve xpubs, checked against the node.
-endpointsTest :: Env -> IO ()
+endpointsTest :: (KnownNetwork n) => Env n -> IO ()
 endpointsTest env = do
   let x = newXPub env "endpoints" DeriveNormal
       a = at env x [0, 0]
@@ -1510,7 +1520,7 @@ endpointsTest env = do
   -- keyed in the legacy form unless cashaddr is true, on regtest of
   -- Bitcoin Cash too. The legacy prefixes of regtest are those of
   -- Bitcoin's regtest.
-  let legacy = fromMaybe (error "No legacy form") (addrToText H.btcRegTest (addrOf x [0, 0]))
+  let legacy = addrToText (addrOf x [0, 0] :: Address 'BtcRegTest)
       keys = \case
         Object o -> map Key.toText (KeyMap.keys o)
         v -> error ("Not an object: " <> show v)
@@ -1540,7 +1550,7 @@ endpointsTest env = do
 -- @signrawtransactionwithkey@ does not sign a Taproot coin from its key
 -- alone ("Witness program was passed an empty witness"), so the Taproot
 -- wallet is paid, and not spent from.
-segwitTest :: Env -> IO ()
+segwitTest :: (KnownNetwork n) => Env n -> IO ()
 segwitTest env = do
   let xs = newXPub env "segwit" DeriveP2WPKH
       xc = newXPub env "compat" DeriveP2SH
@@ -1568,7 +1578,7 @@ segwitTest env = do
 -- | A parameter that an endpoint does not accept, or a value that it cannot
 -- read, must give 400 with a message that names it, rather than an answer
 -- that ignores it; and a value it can read must still be accepted.
-strictTest :: Env -> IO ()
+strictTest :: (KnownNetwork n) => Env n -> IO ()
 strictTest env = do
   let x = newXPub env "strict" DeriveNormal
       a = at env x [0, 0]
@@ -1671,7 +1681,7 @@ strictTest env = do
 -- A wallet of Taproot addresses is named as one of SegWit is, and asking one
 -- of SegWit with @derive=taproot@ is a wrong kind too. Legacy, the default,
 -- is never a wrong kind: a wallet of SegWit asked about as legacy is empty.
-deriveTest :: Env -> IO ()
+deriveTest :: (KnownNetwork n) => Env n -> IO ()
 deriveTest env = do
   let x = newXPub env "derive" DeriveP2WPKH
       y = newXPub env "derive-taproot" DeriveP2TR
@@ -1712,7 +1722,7 @@ deriveTest env = do
 -- external chain every 30 addresses: up to index 960 the store reads
 -- 960 + 1 + 32 external and 32 change addresses, 1,025, past 1,000;
 -- the wallet up to index 900, 965, is under it.
-tooManyAddressesTest :: Env -> IO ()
+tooManyAddressesTest :: (KnownNetwork n) => Env n -> IO ()
 tooManyAddressesTest env = do
   let big = newXPub env "too-many" DeriveP2WPKH
       under = newXPub env "under-most" DeriveP2WPKH
@@ -1744,7 +1754,7 @@ tooManyAddressesTest env = do
 
 -- | On Bitcoin the four kinds of address of one key are four wallets:
 -- each answers with the payments to its own addresses.
-derivationsApartTest :: Env -> IO ()
+derivationsApartTest :: (KnownNetwork n) => Env n -> IO ()
 derivationsApartTest env = do
   let kinds = [(DeriveNormal, 310000), (DeriveP2SH, 320000), (DeriveP2WPKH, 330000), (DeriveP2TR, 340000)]
   forM_ kinds $ \(d, amount) -> do
@@ -1764,7 +1774,7 @@ derivationsApartTest env = do
 -- an xpub gives one answer whatever the parameter says, the cache holds
 -- one entry for the key, and no SegWit address, nested, native or Taproot,
 -- is ever derived.
-deriveIgnoredTest :: Env -> IO ()
+deriveIgnoredTest :: (KnownNetwork n) => Env n -> IO ()
 deriveIgnoredTest env = do
   let x = newXPub env "ignored" DeriveNormal
       kinds = ["", "?derive=legacy", "?derive=normal", "?derive=compat", "?derive=segwit", "?derive=taproot"]
@@ -1800,7 +1810,7 @@ deriveIgnoredTest env = do
 -- reverted block keeps its places, as its records stay in the node's
 -- files; and the raw blocks that the store serves from the files are those
 -- that the node gives (@getblock HASH 0@).
-blockFilesTest :: Env -> IO ()
+blockFilesTest :: Env n -> IO ()
 blockFilesTest env = do
   -- blocks that spend coins: coinbases, and change of the same block
   forM_ [1 .. 3 :: Int] $ \_ -> do
@@ -1853,7 +1863,7 @@ blockFilesTest env = do
 --
 -- Bitcoin Cash Node cannot mine a chosen transaction (@generateblock@), so
 -- the double spend is set up with coinbase maturity ('youngCoinbase').
-reorgTest :: Env -> IO ()
+reorgTest :: (KnownNetwork n) => Env n -> IO ()
 reorgTest env = do
   let x = newXPub env "reorg" DeriveNormal
       reorganising = env.store.nodeHealth.reorganising
@@ -1897,7 +1907,7 @@ reorgTest env = do
 -- node's best block does not wait for it. The move of the fleet tip goes
 -- through the blocks on both sides up to 50 of them (@farthest@ of
 -- "Haskoin.Store.Fleet"), and starts the shared mempool again beyond.
-deepReorgTest :: Env -> Int -> IO ()
+deepReorgTest :: Env n -> Int -> IO ()
 deepReorgTest env depth = do
   old <- mine env depth
   coinbases <- forM old $ \h ->
@@ -1943,7 +1953,7 @@ forget ref txid = modifyIORef' ref $ \l ->
 -- way to spend it to an address. A spend in that block is dropped by the
 -- node when the parent of the block is invalidated, as the coinbase is
 -- too young again.
-youngCoinbase :: Env -> XPub -> IO (Text -> Word64 -> IO Text, Word64)
+youngCoinbase :: (KnownNetwork n) => Env n -> XPub -> IO (Text -> Word64 -> IO Text, Word64)
 youngCoinbase env k = do
   void $ mine env 1
   [cbBlock] <- generateTo env.node 1 (at env k [0, 0])
@@ -1964,7 +1974,7 @@ youngCoinbase env k = do
           [ object
               [ "txid" .= cbTxid,
                 "vout" .= (0 :: Int),
-                "scriptPubKey" .= scriptHex (addrOf k [0, 0]),
+                "scriptPubKey" .= encodeHex (scriptAt k [0, 0]),
                 "amount" .= btc cbValue
               ]
           ]
@@ -1980,7 +1990,7 @@ youngCoinbase env k = do
 -- again, but the node does not take the payment back by itself: the
 -- store lets go of it, and has it again once it is posted, which is how a
 -- wallet gets it back to the node.
-resendTest :: Env -> IO ()
+resendTest :: (KnownNetwork n) => Env n -> IO ()
 resendTest env = do
   let x = newXPub env "resend" DeriveNormal
   (coinbaseSpend, cbValue) <- youngCoinbase env (newXPub env "resend-coinbase" DeriveNormal)
@@ -2015,7 +2025,7 @@ resendTest env = do
 -- mirrors it. The node's clock is a month back when the test starts
 -- ('withEnvAt'); the new blocks are made with @generateblock@ and no
 -- transactions, so that the node keeps the payment.
-oldBlockTest :: Env -> IO ()
+oldBlockTest :: Env n -> IO ()
 oldBlockTest env = do
   to <- getNewAddress env.node
   txA <- sendTo env.node to 100000
@@ -2046,17 +2056,17 @@ waitFor what check = do
   unless ok $ expectationFailure ("Timed out waiting for " <> what)
 
 -- | Wait until the cache has an xpub.
-waitCached :: Env -> XPub -> IO ()
+waitCached :: Env n -> XPub -> IO ()
 waitCached env x = waitFor ("xpub " <> x.text <> " to be cached") (isCached env x)
 
 -- | Whether an xpub is cached.
-isCached :: Env -> XPub -> IO Bool
+isCached :: Env n -> XPub -> IO Bool
 isCached env x =
   (== Right True)
     <$> Redis.runRedis env.redis (Redis.exists (treeKey (cachePrefix env.net) (layerId initGap gap x.spec)))
 
 -- | Run Redis commands of a test.
-redisRun :: Env -> Redis.Redis (Either Redis.Reply a) -> IO a
+redisRun :: Env n -> Redis.Redis (Either Redis.Reply a) -> IO a
 redisRun env f = Redis.runRedis env.redis f >>= either (fail . show) return
 
 -- | The page of the reference (Swagger UI, at @\/@) sends the example or
@@ -2068,11 +2078,11 @@ redisRun env f = Redis.runRedis env.redis f >>= either (fail . show) return
 -- that has no example is left out, as the page sends nothing for it until
 -- the reader types: they are counted, and named. The stream of events is
 -- read until its status, which the store sends at once.
-trialsTest :: Env -> IO ()
+trialsTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 trialsTest env = do
   let described =
         Api.storeApi env.net (apiLimits def) True
-          <> [document (rawAddrAt n (Api.getBinfoRawAddr env.net)) | n <- ["address", "xpub"]]
+          <> [document (rawAddrAt n (Api.getBinfoRawAddr @n)) | n <- ["address", "xpub"]]
       trials = trialRequests described
   -- the operations tried are those of the reference that the store serves
   (_, reference) <- getJSON env.plain "/openapi.json"
@@ -2129,7 +2139,7 @@ trialsTest env = do
 -- says that its form depends on the codings that the client reads
 -- (@Vary: Accept-Encoding@, which the compression puts on every answer
 -- of JSON), and on nothing else.
-errorFormatTest :: Env -> IO ()
+errorFormatTest :: Env n -> IO ()
 errorFormatTest env = do
   let unknown = "/transaction/" <> replicate 64 'a'
       ask accept = do
@@ -2146,24 +2156,26 @@ errorFormatTest env = do
     (code, kind, vary) `shouldBe` (404, "application/json", "Accept-Encoding")
     (body json ! "error") `shouldBe` String "not-found-or-invalid-arg"
 
--- | A client of the web server of the tests, over its Unix socket. The
--- network has no name, because the server of the tests has none in its
--- paths, as api.haskoin.com has.
-plainClient :: Env -> IO Client.StoreClient
+-- | A client of the web server of the tests, over its Unix socket. Its URL
+-- is without the name of the network that 'Client.storeConfig' adds,
+-- because the server of the tests has none in its paths, as
+-- api.haskoin.com has.
+plainClient :: forall n. (KnownNetwork n) => Env n -> IO (Client.StoreClient n)
 plainClient env =
   Client.newStoreClient
-    (Client.storeConfig (anonymous env.net) (T.pack env.plain.url)) {Client.socket = Just env.plain.socket}
+    (Client.storeConfig url :: Client.StoreConfig n) {Client.url = url, Client.socket = Just env.plain.socket}
     >>= either (fail . T.unpack) return
+  where
+    url = T.pack env.plain.url
 
 -- | The client of haskoin-core reads what the server answers: values
 -- in the JSON of the network, plain JSON, raw transactions, errors, and the
 -- lines of the events.
-clientTest :: Env -> IO ()
+clientTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 clientTest env = do
   let x = newXPub env "client" DeriveNormal
-      -- the client puts the name of the network in the path, as
-      -- api.haskoin.com has it, and the server of the tests has none
-      net = anonymous env.net
+  -- the client puts the name of the network in the path, as
+  -- api.haskoin.com has it, and the server of the tests has none
   sc <- plainClient env
   let call :: (Whole o) => Warpy.Endpoint i o -> i -> IO o
       call e r = Client.storeCall sc e r >>= either (fail . show) return
@@ -2186,16 +2198,16 @@ clientTest env = do
   -- confirm it without it ever entering the mempool of the store
   waitFor "the client to hear of the payment" ((EventTx txid `elem`) <$> readIORef heard)
   [mined] <- mine env 1
-  block <- call (Api.getBlockBest net) (GetBlockBest (NoTx True))
+  block <- call (Api.getBlockBest @n) (GetBlockBest (NoTx True))
   blockHashToHex (headerHash block.header) `shouldBe` mined
-  tx <- call (Api.getTx net) (GetTx txid)
+  tx <- call (Api.getTx @n) (GetTx txid)
   tx.txid `shouldBe` txid
-  raw <- call (Api.getTxRaw net) (GetTxRaw txid)
+  raw <- call (Api.getTxRaw @n) (GetTxRaw txid)
   txHash raw.get `shouldBe` txid
-  balances <- calls (Api.getAddrsBalance net) (GetAddrsBalance [addrOf x [0, 0]])
-  map (.confirmed) balances `shouldBe` [100000]
-  keys <- calls (Api.getXPubBalances net) (GetXPubBalances x.spec.key DeriveNormal)
-  sum (map (.balance.confirmed) keys) `shouldBe` 100000
+  balances <- calls (Api.getAddrsBalance @n) (GetAddrsBalance [addrOf x [0, 0]])
+  map (.confirmed.get) balances `shouldBe` [100000]
+  keys <- calls (Api.getXPubBalances @n) (GetXPubBalances x.spec.key DeriveNormal)
+  sum (map (.balance.confirmed.get) keys) `shouldBe` 100000
   -- the health, as the client of haskoin-core reads it
   health <- call Api.getHealth GetHealth
   health.ok `shouldBe` True
@@ -2218,7 +2230,7 @@ clientTest env = do
   map (.name) stats.families `shouldSatisfy` elem "tx"
   (stats.writeStopped, stats.backgroundErrors) `shouldBe` (Just False, Just 0)
   -- an error comes back as the error that it is
-  unknown <- Client.storeCall sc (Api.getTx net) (GetTx (TxHash (sha256 ("nothing" :: C8.ByteString))))
+  unknown <- Client.storeCall sc (Api.getTx @n) (GetTx (TxHash (sha256 ("nothing" :: C8.ByteString))))
   either (\case Refused _ e -> Just e; _ -> Nothing) (const Nothing) unknown `shouldBe` Just (ApiExcept ThingNotFound)
   hash <- maybe (fail "Not a hash") return (hexToBlockHash mined)
   waitFor "the client to hear of the block" ((EventBlock hash `elem`) <$> readIORef heard)
@@ -2231,13 +2243,13 @@ clientTest env = do
 -- openssl makes the certificate and curl makes the requests ('withTools'),
 -- and curl is told not to mind who signed the certificate. The server
 -- listens on a Unix socket where curl reaches it.
-tlsTest :: Env -> IO ()
+tlsTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 tlsTest env = withTestLogger $ \logger -> withTools $ \tools -> do
   let subject = ["-subj", "/CN=localhost", "-days", "1"]
       files = ["-keyout", tools.there </> "key.pem", "-out", tools.there </> "cert.pem"]
   _ <- tools.run (["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes"] <> files <> subject)
   let config =
-        (webConfig logger env.store) {tls = Just (tools.here </> "cert.pem", tools.here </> "key.pem")} :: WebConfig
+        (webConfig logger env.store) {tls = Just (tools.here </> "cert.pem", tools.here </> "key.pem")} :: WebConfig n
       status scheme = do
         let quietly = ["-sk", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}"]
             url = scheme <> "://localhost/health"
@@ -2311,7 +2323,7 @@ withTools act =
 -- | The parts of HTTP that are not about any one endpoint: a request for
 -- the headers alone, the answer to a request from another site, compression, a list of addresses in the body of a
 -- request, and the reference of the API at the root of the server.
-httpTest :: Env -> IO ()
+httpTest :: (KnownNetwork n) => Env n -> IO ()
 httpTest env = do
   let x = newXPub env "http" DeriveNormal
       addresses = T.intercalate "," [at env x [0, i] | i <- [0 .. 2]]
@@ -2365,7 +2377,7 @@ httpTest env = do
 -- shows. A transaction that the store has in a block is answered 200, and
 -- not sent; given to the node all the same, the node says that it has it
 -- in its chain, in words that the store reads as 'Publish.InChain'.
-publishTest :: Env -> IO ()
+publishTest :: (KnownNetwork n) => Env n -> IO ()
 publishTest env = do
   first <- unsent env
   let firstId = txHashToHex (txHash first)
@@ -2410,7 +2422,7 @@ publishTest env = do
 -- | Post a good transaction: it is answered 202 with its id and the word
 -- that the node took it, and the store has it a moment later, when the
 -- node has said so over ZeroMQ.
-handedOver :: Env -> Tx -> IO ()
+handedOver :: (KnownNetwork n) => Env n -> Tx n -> IO ()
 handedOver env tx = do
   let txid = txHashToHex (txHash tx)
   publishTx env tx >>= \(code, v) -> do
@@ -2420,7 +2432,7 @@ handedOver env tx = do
     (== 200) . fst <$> getJSON env.plain ("/transaction/" <> cs txid)
 
 -- | A transaction of the node's wallet, signed and not sent.
-unsent :: Env -> IO Tx
+unsent :: (KnownNetwork n) => Env n -> IO (Tx n)
 unsent env = do
   to <- getNewAddress env.node
   raw <-
@@ -2433,7 +2445,7 @@ unsent env = do
 
 -- | Sign a raw transaction with the wallet of the node, with a hash type
 -- if one is given.
-signed :: Env -> Maybe Text -> Value -> IO Tx
+signed :: (KnownNetwork n) => Env n -> Maybe Text -> Value -> IO (Tx n)
 signed env hashType raw = do
   let how = maybe [] (\t -> [toJSON ([] :: [Value]), String t]) hashType
   answer <- rpc env.node "signrawtransactionwithwallet" ([raw] <> how)
@@ -2443,7 +2455,7 @@ signed env hashType raw = do
 
 -- | A transaction of the node's wallet that pays no fee: one coin, sent
 -- whole to one address.
-unsentFree :: Env -> IO Tx
+unsentFree :: (KnownNetwork n) => Env n -> IO (Tx n)
 unsentFree env = do
   coins <- arr <$> rpc env.node "listunspent" []
   to <- getNewAddress env.node
@@ -2456,27 +2468,27 @@ unsentFree env = do
 
 -- | The same transaction paying one satoshi less: another transaction,
 -- with signatures that are not of it.
-cheaper :: Tx -> Tx
-cheaper tx = withOutputs tx [TxOut (o.value - 1) o.script | o <- tx.outputs]
+cheaper :: Tx n -> Tx n
+cheaper tx = withOutputs tx [TxOut (Satoshi (o.value.get - 1)) o.script | o <- tx.outputs]
 
 -- | A transaction with other outputs, other inputs, and an input with another
 -- script. Functions and not record updates, because the names of the fields
 -- are also those of other types.
-withOutputs :: Tx -> [TxOut] -> Tx
+withOutputs :: Tx n -> [TxOut] -> Tx n
 withOutputs tx outs = Tx tx.version tx.inputs outs tx.witness tx.locktime
 
-withInputs :: Tx -> [TxIn] -> Tx
+withInputs :: Tx n -> [TxIn] -> Tx n
 withInputs tx ins = Tx tx.version ins tx.outputs tx.witness tx.locktime
 
 withScript :: B.ByteString -> TxIn -> TxIn
 withScript script i = TxIn i.outpoint script i.sequence
 
 -- | Post a transaction to publish.
-publishTx :: Env -> Tx -> IO (Int, Value)
+publishTx :: (KnownNetwork n) => Env n -> Tx n -> IO (Int, Value)
 publishTx env tx = publishBody env (cs (encodeHex (encode tx)))
 
 -- | Post a transaction to publish to a server, with a query string.
-publishAt :: Server -> Text -> Tx -> IO (Int, Value)
+publishAt :: (KnownNetwork n) => Server -> Text -> Tx n -> IO (Int, Value)
 publishAt server query tx = do
   let bytes = cs (encodeHex (encode tx)) :: C8.ByteString
   r <- post server ("/transactions?" <> cs query) "application/octet-stream" bytes
@@ -2488,7 +2500,7 @@ publishAt server query tx = do
 -- and another without the parameter; a sweep of an address is taken. An
 -- answer says @checked@ when the rules ran, and has no such field
 -- otherwise.
-protectTest :: Env -> IO ()
+protectTest :: (KnownNetwork n) => Env n -> IO ()
 protectTest env = do
   -- an address that has spent: two coins, and one of them sent away
   spender <- getNewAddress env.node
@@ -2545,7 +2557,7 @@ protectTest env = do
         ]
         >>= signed env Nothing
 
-publishBody :: Env -> C8.ByteString -> IO (Int, Value)
+publishBody :: Env n -> C8.ByteString -> IO (Int, Value)
 publishBody env bytes = do
   r <- post env.plain "/transactions" "application/octet-stream" bytes
   return (statusOf r, body (HTTP.responseBody r))
@@ -2573,13 +2585,13 @@ scriptFails = ["script-verify-flag"]
 --
 -- 'unjudged' is good. 'misscripted' shows another script than the one
 -- that the coin is locked to, which every node refuses.
-unjudged, misscripted :: Env -> IO Tx
+unjudged, misscripted :: (KnownNetwork n) => Env n -> IO (Tx n)
 unjudged env = spendShowing env "\x51"
 misscripted env = spendShowing env "\x52"
 
 -- | A spend of a coin locked to the script that anyone can spend, which
 -- shows this script.
-spendShowing :: Env -> C8.ByteString -> IO Tx
+spendShowing :: (KnownNetwork n) => Env n -> C8.ByteString -> IO (Tx n)
 spendShowing env shown = do
   let script = "\x51" :: C8.ByteString
       locked
@@ -2594,7 +2606,7 @@ spendShowing env shown = do
 
 -- | A spend, signed by the wallet of the node, of a coin locked to the hash
 -- of a key, whose input script holds the signature and the key.
-legacySpend :: Env -> IO Tx
+legacySpend :: (KnownNetwork n) => Env n -> IO (Tx n)
 legacySpend env = do
   a <- case env.kind of
     BitcoinCore ->
@@ -2620,7 +2632,7 @@ legacySpend env = do
 
 -- | Tokens of Bitcoin Cash made by the node, confirmed, and then a spend of
 -- them, signed by the node, that gives more of them than it spends.
-inflatedTokens :: Env -> IO Tx
+inflatedTokens :: (KnownNetwork n) => Env n -> IO (Tx n)
 inflatedTokens env = do
   coins <- arr <$> rpc env.node "listunspent" []
   to <- getNewAddress env.node
@@ -2654,9 +2666,9 @@ inflatedTokens env = do
 -- (more tokens out than in is in 'tokenTest'). Each that is published is
 -- answered 202, and the node has it. A server whose node does not answer
 -- publishes nothing, and answers 500.
-askTest :: Env -> IO ()
+askTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 askTest env = withTestLogger $ \logger -> listening $ \(deaf, deafServer) -> do
-  let unanswered = env {plain = deafServer} :: Env
+  let unanswered = env {plain = deafServer} :: Env n
       -- an RPC that does not answer: a port that nothing listens on
       silent =
         (webConfig logger env.store)
@@ -2701,9 +2713,9 @@ askTest env = withTestLogger $ \logger -> listening $ \(deaf, deafServer) -> do
 
 -- | Pay a script from the wallet of the node, and give the coin: where it
 -- is, and the output that holds it.
-payScript :: Env -> H.ScriptOutput -> IO (OutPoint, TxOut)
+payScript :: (KnownNetwork n) => Env n -> H.ScriptOutput -> IO (OutPoint, TxOut)
 payScript env so = do
-  payee <- maybe (fail "No payee for the script") return (H.outputAddress env.net so)
+  payee <- maybe (fail "No payee for the script") return (H.outputAddress so)
   txid <- sendMany env.node [(addrText env payee, 300000)]
   waitSynced env
   funding <- getRawTx env.node txid
@@ -2715,11 +2727,11 @@ payScript env so = do
     v : _ -> return v
     [] -> fail "No output to the script"
   spent <- maybe (fail "Not a transaction id") return (hexToTxHash txid)
-  return (OutPoint spent (fromIntegral vout), TxOut 300000 (H.encodeSerial so))
+  return (OutPoint spent (fromIntegral vout), TxOut (Satoshi 300000) (H.encodeSerial so))
 
 -- | A transaction that spends a coin of 300,000 to the wallet of the
 -- node, with nothing in its input yet.
-spendingTo :: Env -> OutPoint -> IO Tx
+spendingTo :: Env n -> OutPoint -> IO (Tx n)
 spendingTo env coin = do
   to <- getNewAddress env.node
   info <- rpc env.node "getaddressinfo" [String to]
@@ -2727,10 +2739,10 @@ spendingTo env coin = do
   return
     Tx
       { version = 2,
-        inputs = [TxIn {outpoint = coin, script = "", sequence = maxBound}],
-        outputs = [TxOut {value = 299000, script = back}],
+        inputs = [TxIn {outpoint = coin, script = "", sequence = Sequence maxBound}],
+        outputs = [TxOut {value = Satoshi 299000, script = back}],
         witness = [],
-        locktime = 0
+        locktime = LockTime 0
       }
 
 -- | A Schnorr signature of Bitcoin Cash, made the plain way: this is a
@@ -2766,7 +2778,7 @@ cashSchnorr k h = case [sig | Just sig <- map attempt [1 ..]] of
 -- signed with Schnorr signatures, where a field of bits says which keys
 -- signed. The same spend paying one satoshi less, which its signatures
 -- are not of, is refused.
-multisigTest :: Env -> IO ()
+multisigTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 multisigTest env = do
   let secret n = fromMaybe (error "Not a secret key") (H.secKey (C8.replicate 31 '\0' <> C8.singleton n))
       (key1, key2, key3) = (secret '\x0b', secret '\x0c', secret '\x0d')
@@ -2790,10 +2802,11 @@ multisigTest env = do
                   sighash = hashType,
                   redeem = Just twoOfThree
                 }
-        right (H.signTx env.net unsigned [input] (take 2 secrets)) >>= published
+        right (H.signTx unsigned [input] (take 2 secrets)) >>= published
   case env.kind of
     BitcoinCore -> do
-      inWitness <- right (H.payToWitnessScriptAddress twoOfThree)
+      -- the script of the address is the same on every network of Bitcoin
+      inWitness <- right (H.payToWitnessScriptAddress twoOfThree :: Either String (Address 'Btc))
       old (fromMaybe (error "No script") (H.addressToOutput inWitness)) H.sigHashAll
       -- Taproot: signed by the first and the third key
       let xOnly = C8.drop 1 . H.exportPubKey True
@@ -2823,16 +2836,16 @@ multisigTest env = do
                   opaqueScript = Nothing
                 }
       witness <- right (H.encodeTaprootWitness scriptSpend)
-      published (unsigned {witness = [witness]} :: Tx)
+      published (unsigned {witness = [witness]} :: Tx n)
     BitcoinCashNode -> do
-      inScript <- right (H.payToScriptAddress twoOfThree)
+      inScript <- right (H.payToScriptAddress twoOfThree :: Either String (Address n))
       let locked = fromMaybe (error "No script") (H.addressToOutput inScript)
       old locked (H.setForkIdFlag H.sigHashAll)
       -- Schnorr signatures of the first and the third key: bits 0 and 2
       (coin, out) <- payScript env locked
       unsigned <- spendingTo env coin
       code <- right (H.encodeOutput twoOfThree)
-      digest <- right (H.txSigHashForkId env.net unsigned code out.value 0 (H.setForkIdFlag H.sigHashAll))
+      digest <- right (H.txSigHashForkId unsigned code out.value 0 (H.setForkIdFlag H.sigHashAll))
       let sign k = cashSchnorr k digest <> "\x41"
           pushed = [sign key1, sign key3, H.encodeSerial twoOfThree]
           items = [H.OP_5] <> map H.opPushData pushed
@@ -2852,7 +2865,7 @@ multisigTest env = do
 --
 -- Before all that, a spend that gives more tokens than it spends, of
 -- another category, is refused with the node's reason ('inflatedTokens').
-tokenTest :: Env -> IO ()
+tokenTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 tokenTest env = do
   -- more tokens out than in: refused with the node's reason, as the
   -- refusals of 'askTest'
@@ -2900,10 +2913,9 @@ tokenTest env = do
   category <- case coin ! "txid" of
     String t | Just c <- hexToTxHash t -> return c
     other -> fail ("Not a category: " <> show other)
-  owner <- maybe (fail "Not an address") return (textToAddr env.net to)
+  owner <- maybe (fail "Not an address") return (textToAddr to)
   sc <- plainClient env
-  let net = anonymous env.net
-      lims = apiLimits def
+  let lims = apiLimits def
       calls :: Warpy.Endpoint i (Stream a) -> i -> IO [a]
       calls e r = Client.storeStrict sc e r >>= either (fail . show) return
       everything = LimitsParam Nothing (OffsetParam 0) Nothing
@@ -2913,18 +2925,18 @@ tokenTest env = do
               TokenBalance
                 { address = owner,
                   category,
-                  confirmedTokens = confirmed,
-                  unconfirmedTokens = unconfirmed,
+                  confirmedTokens = TokenAmount confirmed,
+                  unconfirmedTokens = TokenAmount unconfirmed,
                   nfts = 0,
                   tokenUtxo = 1,
                   tokenTxs = 2,
-                  receivedTokens = 2000
+                  receivedTokens = TokenAmount 2000
                 }
-        calls (Api.getAddrTokens net) (GetAddrTokens owner) `shouldReturn` [expected]
-        calls (Api.getTokenHolders net) (GetTokenHolders category Nothing (OffsetParam 0)) `shouldReturn` [expected]
-        outs <- calls (Api.getTokenUnspent net lims) (GetTokenUnspent category everything)
+        calls (Api.getAddrTokens @n) (GetAddrTokens owner) `shouldReturn` [expected]
+        calls (Api.getTokenHolders @n) (GetTokenHolders category Nothing (OffsetParam 0)) `shouldReturn` [expected]
+        outs <- calls (Api.getTokenUnspent @n lims) (GetTokenUnspent category everything)
         map (.outpoint) outs `shouldBe` [OutPoint (txHash spendTx) 0]
-        map (fmap (\t -> (t.category, t.amount)) . scriptTokens env.net . (.script)) outs
+        map (fmap (\t -> (t.category, t.amount.get)) . scriptTokens env.net . (.script)) outs
           `shouldBe` [Just (category, 1000)]
         refs <- calls (Api.getTokenTxs lims) (GetTokenTxs category everything)
         map (.txid) refs `shouldMatchList` [txHash genesis, txHash spendTx]
@@ -2943,7 +2955,7 @@ tokenTest env = do
 -- back with the hash of an event hears what came after it, and one that
 -- sends what the server cannot read, a binary frame among it, is
 -- disconnected.
-eventsTest :: Env -> IO ()
+eventsTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 eventsTest env = do
   let x = newXPub env "events" DeriveNormal
       y = newXPub env "events-other" DeriveNormal
@@ -2954,7 +2966,8 @@ eventsTest env = do
         bracket (Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol) Socket.close $ \s -> do
           Socket.connect s (Socket.SockAddrUnix env.plain.socket)
           WS.runClientWithSocket s "localhost" path options [] app
-      json = BL.toStrict . marshalJSON env.net
+      json :: EventCommand n -> B.ByteString
+      json = BL.toStrict . Aeson.encode
       -- every event that a client hears after saying something, in order;
       -- the server has done what it was told once it answers a ping sent
       -- after it, since it reads the commands and the ping in their order,
@@ -2993,9 +3006,9 @@ eventsTest env = do
         EventTx h -> txHashToHex h
         EventBlock h -> blockHashToHex h
       element = \case
-        PubKeyAddress h -> runPutS (serialize h)
+        PubKeyAddress h -> encode h
         _ -> error "Not the hash of a key"
-      bloom = bloomInsert (bloomCreate 10 0.0000001 0 BloomUpdateNone) (element (addrOf y [0, 1]))
+      bloom = bloomInsert (bloomCreate 10 0.0000001 0 BloomUpdateNone) (element (addrOf y [0, 1] :: Address n))
   [all', key, addressLog, filtered, quiet, keyFirst, addressFirst] <- mapM (const (newIORef [])) [1 .. 7 :: Int]
   -- The key is indexed before a client names it. Named first, the server
   -- indexes it then, and ends the connection (1013, busy) or refuses to
@@ -3108,7 +3121,7 @@ eventLines server path n = do
 -- The client reads the headers, sent at once, so that the stream is being
 -- served, and then reads until the connection is closed, within a bound
 -- that stands for never.
-stopTest :: Env -> IO ()
+stopTest :: (KnownNetwork n) => Env n -> IO ()
 stopTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
   client <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
   flip finally (Socket.close client) $ do
@@ -3138,7 +3151,7 @@ stopTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
 -- other unless the server pauses that for it. The timeout here is a
 -- second, and the streams wait two and a half: the wait is that of a
 -- timer.
-quietTest :: Env -> IO ()
+quietTest :: (KnownNetwork n) => Env n -> IO ()
 quietTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
   lineClient <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
   wsClient <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
@@ -3183,7 +3196,7 @@ quietTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
 -- answer about the key from the cache as it does when asked to answer from
 -- its database, with the payment in the pool and after the block: the
 -- cache is brought to the block by whichever store moved the tip.
-fleetTest :: Env -> IO ()
+fleetTest :: (KnownNetwork n) => Env n -> IO ()
 fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   one <- maybe (fail "The store is not a member of a fleet") return a.fleet
   let x = newXPub env "fleet" DeriveNormal
@@ -3347,7 +3360,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
             link web >> f s server
 
 -- | Wait until a store has the best block of the node.
-waitStore :: Env -> Store -> IO ()
+waitStore :: Env n -> Store n -> IO ()
 waitStore env st =
   waitFor "the second store to sync" $ do
     best <- bestBlockHash env.node
@@ -3364,7 +3377,7 @@ waitStore env st =
 -- the mempool is cut down to 'maxItemCount'. The caps of a store are
 -- constants ('maxFullListItems'): this server is given small ones, since
 -- a list of 5,001 items does not fit in the head of a request.
-capsTest :: Env -> IO ()
+capsTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 capsTest env = withTestLogger $ \logger -> do
   let x = newXPub env "caps" DeriveNormal
       a = at env x [0, 0]
@@ -3421,13 +3434,17 @@ capsTest env = withTestLogger $ \logger -> do
     fmap (length . arr) h `shouldBe` (200, 3)
     -- the reads of protection against key exposure: a parent for each
     -- input, a balance for each address
-    let script t = maybe (fail ("No script for " <> cs t)) return (textToAddr env.net t >>= addressToScriptBS)
+    let named t = textToAddr t :: Maybe (Address n)
+        script t = maybe (fail ("No script for " <> cs t)) return (named t >>= addressToScriptBS)
         nowhere i = OutPoint (TxHash (sha256 ("nowhere" :: C8.ByteString))) i
     payee <- script a
     parent <- maybe (fail "No transaction id") return (hexToTxHash txid)
     payees <- mapM (\i -> script (at env x [0, i])) [1 .. 4]
-    let manyInputs = Tx 2 [TxIn (nowhere i) "" maxBound | i <- [0 .. 3]] [TxOut 1000 payee] [] 0
-        manyPayees = Tx 2 [TxIn (OutPoint parent 0) "" maxBound] [TxOut 1000 p | p <- payees] [] 0
+    let manyInputs, manyPayees :: Tx n
+        manyInputs =
+          Tx 2 [TxIn (nowhere i) "" (Sequence maxBound) | i <- [0 .. 3]] [TxOut (Satoshi 1000) payee] [] (LockTime 0)
+        manyPayees =
+          Tx 2 [TxIn (OutPoint parent 0) "" (Sequence maxBound)] [TxOut (Satoshi 1000) p | p <- payees] [] (LockTime 0)
     inputs <- publishAt server "protect=true" manyInputs
     fmap (textField "message") inputs `shouldBe` (400, Just "inputs exceeded: 4 > 3")
     -- the address of the coin spent, and the four paid
@@ -3483,7 +3500,7 @@ capsTest env = withTestLogger $ \logger -> do
 
 -- | A history of Blockchain.info for days before the first block, or after
 -- the last, is empty; only the days of the chain list its transactions.
-historyRangeTest :: Env -> IO ()
+historyRangeTest :: Env n -> IO ()
 historyRangeTest env = do
   today <- utctDay <$> getCurrentTime
   let day d = formatTime defaultTimeLocale "%d-%m-%Y" (addDays d today)
@@ -3497,7 +3514,7 @@ historyRangeTest env = do
 -- transaction ids and heights, the addresses of a wallet with a filter, a
 -- large limit and offset) are answered with the limits of a server that
 -- sets none.
-productionTest :: Env -> IO ()
+productionTest :: Env n -> IO ()
 productionTest env = do
   let a = env.miner
       many n t = T.intercalate "," (replicate n t)
@@ -3526,7 +3543,7 @@ productionTest env = do
 -- | Send every request of the corpus ("Haskoin.Store.Wire") to a web
 -- server of the store, and compare what it refused with what was recorded
 -- ('refusalsTest').
-wireTest :: Env -> IO ()
+wireTest :: (KnownNetwork n) => Env n -> IO ()
 wireTest env = do
   samples <- samplesOf env
   let lims = apiLimits def
@@ -3545,7 +3562,7 @@ wireTest env = do
 -- ticker is not asked on a test network, which has no price. Once a request
 -- needs the history, @\/health@ says that the history check is degraded,
 -- and the store stays healthy.
-pricesTest :: Env -> IO ()
+pricesTest :: Env n -> IO ()
 pricesTest env = do
   let part k = do
         (_, h) <- getJSON env.plain "/health"
@@ -3580,7 +3597,7 @@ overCaps = [Ask {verb = "GET", route = ["block", "heights"], params = [("heights
 -- recorded is asked again, and each must be refused as it was recorded; a
 -- request recorded and not asked is named. With HASKOIN_WIRE_RECORD set,
 -- the file is written again from this run instead.
-refusalsTest :: Env -> IO ()
+refusalsTest :: Env n -> IO ()
 refusalsTest env = do
   seen <- consistent <$> readIORef env.wire.refusals
   let file = "test/data/wire/" <> show env.kind <> ".txt"
@@ -3602,11 +3619,11 @@ refusalsTest env = do
       _ -> []
 
 -- | A transaction in hexadecimal, as a node writes it.
-txOfHex :: Text -> Either String Tx
-txOfHex h = maybe (Left "not hexadecimal") (runGetS deserialize) (decodeHex h)
+txOfHex :: (KnownNetwork n) => Text -> Either String (Tx n)
+txOfHex h = maybe (Left "not hexadecimal") decode (decodeHex h)
 
 -- | What the store has to ask about, and what it does not have.
-samplesOf :: Env -> IO Samples
+samplesOf :: forall n. (KnownNetwork n) => Env n -> IO (Samples n)
 samplesOf env = do
   -- blocks that the chain has whatever the other examples of its
   -- environment did before, in any order: the first, and one of the 150
@@ -3624,7 +3641,7 @@ samplesOf env = do
       text = \case
         Just (String t) -> Just t
         _ -> Nothing
-      number :: (Integral n) => Maybe Value -> Maybe n
+      number :: (Integral i) => Maybe Value -> Maybe i
       number = \case
         Just (Number x) -> Just (truncate x)
         _ -> Nothing
@@ -3644,11 +3661,11 @@ samplesOf env = do
           (,,,,,,)
             <$> arbitraryBlockHash
             <*> arbitraryTxHash
-            <*> arbitraryAddress env.net
+            <*> arbitraryAddress
             <*> (arbitraryXPubKey `suchThat` \k -> k.depth < 254)
             <*> replicateM 2 (snd <$> arbitraryKeyPair)
             <*> arbitraryHash160
-            <*> ((\t -> t {witness = []}) <$> arbitraryTx env.net)
+            <*> ((\(t :: Tx n) -> t {witness = []}) <$> arbitraryTx)
   let blocks = mapMaybe (>>= H.hexToBlockHash) [text bh, text oh] <> [randomBlock]
       txids = take 3 (mapMaybe hexToTxHash (hashes btx <> hashes otx)) <> [randomTx]
       height = fromMaybe 0 (number bt)
@@ -3658,7 +3675,7 @@ samplesOf env = do
         heights = [1, height, height + 1000],
         times = maybe [] (\t -> [t, t - 600, 1231006505]) (number btime :: Maybe Word64),
         txids,
-        addresses = mapMaybe (textToAddr env.net) [cs env.miner] <> [randomAddr],
+        addresses = mapMaybe textToAddr [cs env.miner] <> [randomAddr],
         xpubs = [(newXPub env "gap" DeriveNormal).spec.key, randomKey],
         categories = take 1 txids <> [randomTx],
         pubKeys = pubs,
