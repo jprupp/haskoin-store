@@ -124,12 +124,20 @@ class OutsideVm(PackageVm):
     def start_valkey(self):
         self.sh("openssl rand -hex 32 | sudo tee /root/valkey.secret > /dev/null && "
                 "sudo chmod 600 /root/valkey.secret")
-        self.sh("sudo tee -a /etc/valkey/valkey.conf > /dev/null <<EOF\n"
+        self.sh("sudo systemctl disable --now valkey; sudo install -d -m 0755 /etc/haskoin-store && "
+                "sudo install -m 0640 -g valkey /dev/null /etc/haskoin-store/valkey.conf && "
+                "sudo tee /etc/haskoin-store/valkey.conf > /dev/null <<EOF\n"
                 "bind 0.0.0.0\n"
                 f"requirepass {self.secret('valkey')}\n"
                 "maxmemory 2gb\nmaxmemory-policy volatile-lru\n"
-                "save \"\"\nappendonly no\nEOF\n"
-                "sudo systemctl enable --now valkey")
+                "save \"\"\nappendonly no\nsupervised systemd\n"
+                "dir /var/lib/haskoin-store/valkey\nlogfile \"\"\nEOF\n"
+                "sudo tee /etc/systemd/system/haskoin-store-valkey.service > /dev/null <<EOF\n"
+                "[Unit]\nDescription=haskoin-store: Valkey\n[Service]\nType=notify\nUser=valkey\n"
+                "ExecStart=/usr/bin/valkey-server /etc/haskoin-store/valkey.conf\n"
+                "StateDirectory=haskoin-store/valkey\nStateDirectoryMode=0700\n"
+                "Restart=on-failure\n[Install]\nWantedBy=multi-user.target\nEOF\n"
+                "sudo systemctl daemon-reload && sudo systemctl enable --now haskoin-store-valkey")
         self.sh(f"sudo valkey-cli -a \"$(sudo cat /root/valkey.secret)\" --no-auth-warning ping | grep -q PONG && "
                 "sudo ss -ltn | grep ':6379 '")
 
@@ -315,7 +323,7 @@ class OutsideVm(PackageVm):
         super().diagnostics()
         if self.vm.qemu is None or self.vm.qemu.poll() is not None:
             return
-        self.vm.sh("tester", "sudo systemctl status --no-pager valkey bitcoin-btcreg || true; "
+        self.vm.sh("tester", "sudo systemctl status --no-pager haskoin-store-valkey bitcoin-btcreg || true; "
                              "sudo journalctl --no-pager -n 40 -u bitcoin-btcreg || true; "
                              "sudo journalctl --no-pager -n 60 -u haskoin-store-btcreg || true; "
                              "sudo journalctl --no-pager -n 60 -u haskoin-store-bchreg || true; "

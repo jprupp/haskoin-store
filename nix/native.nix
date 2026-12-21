@@ -33,6 +33,9 @@ let
   datadir = net: "${home net}/.bitcoin";
   zmqSocket = net: "/run/haskoin-${net}-node/zmq.sock";
   valkeySocket = net: "/run/haskoin-${net}-valkey/valkey.sock";
+  # Valkey's own folders: nothing of the operating system's Valkey
+  # (/etc/valkey, /var/lib/valkey, /var/log/valkey) is used
+  valkeyData = net: "${root}/${net}-valkey";
   apiSocket = net: "/run/haskoin-${net}/api.sock";
 
   title = n:
@@ -54,13 +57,15 @@ let
       // lib.optionalAttrs (!n.public) { bind = "127.0.0.1"; } // extra);
 
   # Valkey's valkey.conf: the pod's, on a socket of the network alone and
-  # no port. 700: the store, its one client, runs as the same user.
+  # no port, its data in a folder of the store, its log to the journal.
+  # 700: the store, its one client, runs as the same user.
   # `maxmemory` is the network's valkey.maxmemory.
   valkeyConf = net: maxmemory: settings.valkeyConfWith {
     inherit maxmemory;
     port = 0;
     unixsocket = valkeySocket net;
     unixsocketperm = 700;
+    dir = valkeyData net;
   };
 
   # Hardening that every one of the three takes. Not
@@ -122,6 +127,9 @@ let
           ExecStart = "${bin.valkey} ${conf.valkey}";
           RuntimeDirectory = "haskoin-${net}-valkey";
           RuntimeDirectoryMode = "0750";
+          # its data folder (the `dir` of its settings) and the log's
+          StateDirectory = "haskoin-store/${net}-valkey";
+          StateDirectoryMode = "0700";
           Restart = "on-failure";
           MemoryDenyWriteExecute = true;
         };
@@ -169,6 +177,7 @@ let
     "d ${root} 0755 root root -"
     "d ${home net} 0750 ${user} ${user} -"
     "d ${datadir net} 0750 ${user} ${user} -"
+    "d ${valkeyData net} 0700 ${user} ${user} -"
   ] ++ lib.optional (nodeConf != null) "L+ ${datadir net}/bitcoin.conf - - - - ${nodeConf}";
 
   # A unit's sections as the text of a unit file, in systemd's order: a
