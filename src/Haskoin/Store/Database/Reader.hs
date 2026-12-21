@@ -77,7 +77,6 @@ module Haskoin.Store.Database.Reader
 where
 
 import Control.Monad (forM)
-import Data.Default (def)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
@@ -290,7 +289,7 @@ withReader families check net gap dir blockCache stats m = do
     m bdb
   where
     cfg jobs =
-      def
+      defaultConfig
         { createIfMissing = True,
           createMissingColumnFamilies = True,
           -- every table file stays open: a lookup in a file that is not open
@@ -468,7 +467,7 @@ columnFamilyConfig cached =
   ]
   where
     c p =
-      def
+      defaultConfig
         { prefixLength = p,
           bloomFilter = True,
           cacheIndexAndFilterBlocks = cached,
@@ -505,10 +504,10 @@ columnFamilyConfig cached =
 layeredFamilyConfig :: Bool -> [(String, Config)]
 layeredFamilyConfig cached =
   columnFamilyConfig cached
-    <> [(mergeGuardFamily, def)]
+    <> [(mergeGuardFamily, defaultConfig)]
     <> tokenFamilyConfig cached
     <> [ ( "number",
-           def
+           defaultConfig
              { prefixLength = Nothing,
                bloomFilter = False,
                cacheIndexAndFilterBlocks = cached,
@@ -535,7 +534,7 @@ tokenFamilyConfig cached =
     -- the balances are read one key at a time too, when a block is taken
     -- out, as the balances of the addresses are
     c p =
-      def
+      defaultConfig
         { prefixLength = p,
           bloomFilter = True,
           cacheIndexAndFilterBlocks = cached,

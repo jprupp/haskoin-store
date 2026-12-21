@@ -34,9 +34,9 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Persist (putBE, runPut)
-import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
 import Data.Word (Word32, Word64)
 import Haskoin
   ( Address,
@@ -397,7 +397,7 @@ resolve w name
           shift = if T.null plus then Just 0 else readMaybe (T.unpack (T.dropWhile (== '+') plus)) :: Maybe Int64
       d <- maybe (fail ("No shift in " <> T.unpack name)) return shift
       at n (\(_, s) -> tshow (fromIntegral s + d))
-  | Just x <- Map.lookup name keyTable = return (cs (xPubExport w.bed.net x.key))
+  | Just x <- Map.lookup name keyTable = return (xPubExport w.bed.net x.key)
   | otherwise = do
       dest <- maybe (fail ("No name " <> T.unpack name)) return (parseDest name)
       a <- addressOf w.bed dest
@@ -938,7 +938,7 @@ ask server path = do
   return $ case lookup "Content-Encoding" (HTTP.responseHeaders r) of
     Nothing -> (status, "", HTTP.responseBody r)
     Just "gzip" -> (status, "gzip", GZip.decompress (HTTP.responseBody r))
-    Just other -> (status, cs other, HTTP.responseBody r)
+    Just other -> (status, T.decodeUtf8Lenient other, HTTP.responseBody r)
 
 -- | The line of the index that a request has.
 indexLine :: Int -> Answer -> Text
@@ -968,7 +968,7 @@ answersTest bed = do
       present <- doesDirectoryExist answersDir
       when present (removePathForcibly answersDir)
       createDirectoryIfMissing True answersDir
-      B.writeFile indexFile (cs (T.unlines [indexLine i a | (i, a) <- numbered]))
+      B.writeFile indexFile (T.encodeUtf8 (T.unlines [indexLine i a | (i, a) <- numbered]))
       forM_ numbered $ \(i, a) -> BL.writeFile (bodyFile i) a.body
     else do
       stored <- readStored
@@ -992,7 +992,7 @@ answersTest bed = do
   where
     notWanted wanted k = T.unpack k `notElem` wanted
     readStored = do
-      index <- T.lines . cs <$> B.readFile indexFile
+      index <- T.lines . T.decodeUtf8Lenient <$> B.readFile indexFile
       return (Map.fromList [(T.takeWhile (/= '\t') l, l) | l <- index])
     compareOne stored (i, a) = do
       let name = number i <> " " <> a.template
@@ -1024,7 +1024,7 @@ describeDiff old new =
     <> nearby new
   where
     at = length (takeWhile id (BL.zipWith (==) old new))
-    nearby b = tshow (cs (BL.take 60 (BL.drop (fromIntegral (max 0 (at - 20))) b)) :: Text)
+    nearby b = tshow (T.decodeUtf8Lenient (BL.toStrict (BL.take 60 (BL.drop (fromIntegral (max 0 (at - 20))) b))))
 
 -- | A web server of a store made of the bed: its database and member a,
 -- with a node that is always well. Its members take no turn of their own:

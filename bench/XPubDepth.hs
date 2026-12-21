@@ -70,7 +70,6 @@ import Control.Exception (evaluate)
 import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
-import Data.Default (def)
 import Data.List (mapAccumL, sort, transpose)
 import Data.Maybe (fromMaybe)
 import Data.Persist (encode)
@@ -344,7 +343,7 @@ measureA cfg net gap db chain w = do
       probes =
         [ Probe "newest 100 transaction ids" (length <$> chain.getAddressesTxs withTxs newest),
           Probe "100 unspent outputs" (length <$> chain.getAddressesUnspents withOuts newest),
-          Probe "all unspent outputs" (length <$> chain.getAddressesUnspents withOuts def),
+          Probe "all unspent outputs" (length <$> chain.getAddressesUnspents withOuts defaultLimits),
           Probe "scan, xPubBals (derived)" (length <$> chain.xPubBals spec),
           Probe "  derive the scanned addresses" (length <$> deriveScanned net gap w),
           Probe "  getBalances, one multi-get" (length <$> chain.getBalances scanAddrs),
@@ -358,7 +357,7 @@ measureA cfg net gap db chain w = do
     rs <- forM [1 .. cfg.reps] (const (timed p.run))
     return (p.name, (map snd rs, map fst rs))
   let count = fromIntegral (xPubTxCount bals)
-  outs <- length <$> chain.getAddressesUnspents withOuts def
+  outs <- length <$> chain.getAddressesUnspents withOuts defaultLimits
   return
     Known
       { used = length usedAs,

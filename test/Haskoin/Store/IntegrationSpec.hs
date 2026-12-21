@@ -72,7 +72,6 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
-import Data.Default (def)
 import Data.Foldable (toList)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, nub, sort, sortOn)
@@ -81,7 +80,6 @@ import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Persist (decode, encode)
 import Data.Sequence qualified as Seq
-import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -149,6 +147,7 @@ import Haskoin.Store
     apiLimits,
     cachePrefix,
     defaultClocks,
+    defaultWebLimits,
     runWebSocket,
     withStore,
     xpubGapInit,
@@ -500,7 +499,7 @@ syncDiagnostics env = do
     say = hPutStrLn stderr
     report what get =
       tryAny get >>= \case
-        Right v -> say (what <> ": " <> cs (BL.toStrict (Aeson.encode v)))
+        Right v -> say (what <> ": " <> T.unpack (T.decodeUtf8Lenient (BL.toStrict (Aeson.encode v))))
         Left e -> say (what <> ": could not be read: " <> show e)
 
 -- | A logger that prints the log of the store if @HASKOIN_TEST_LOG@ is set,
@@ -540,7 +539,7 @@ withTestLog f = do
             push = \line -> do
               time <- stamp
               let stamped = time <> line
-              keep (cs (fromLogStr stamped))
+              keep (T.unpack (T.decodeUtf8Lenient (fromLogStr stamped)))
               printed stamped
           }
   lookupEnv "HASKOIN_TEST_LOG" >>= \case
@@ -602,7 +601,7 @@ webConfig logger store =
       port = 0,
       store = store,
       maxLaggingBlocks = 100,
-      limits = def,
+      limits = defaultWebLimits,
       version = "test",
       stats = Nothing,
       -- a name that never resolves (RFC 2606): nothing is asked of a
@@ -703,11 +702,16 @@ getJSON server path = do
 -- | Like 'getJSON', posting a form.
 postForm :: Server -> String -> [(C8.ByteString, Text)] -> IO (Int, Value)
 postForm server path params = do
-  r <- post server path "application/x-www-form-urlencoded" (renderSimpleQuery False [(k, cs v) | (k, v) <- params])
+  r <-
+    post
+      server
+      path
+      "application/x-www-form-urlencoded"
+      (renderSimpleQuery False [(k, T.encodeUtf8 v) | (k, v) <- params])
   return (statusOf r, body (HTTP.responseBody r))
 
 body :: BL.ByteString -> Value
-body b = either (const (String (cs b))) id (eitherDecode b)
+body b = either (const (String (T.decodeUtf8Lenient (BL.toStrict b)))) id (eitherDecode b)
 
 -- | A GET that offers the codings given in @Accept-Encoding@ (an empty
 -- value sends no header), and the answer as it came: its
@@ -793,7 +797,7 @@ waitSynced env = do
     syncDiagnostics env
     expectationFailure $
       "The store did not sync to block "
-        <> cs best
+        <> T.unpack best
         <> "; its best block is "
         <> show (textField "hash" b)
         <> " and it lacks these transactions of the mempool of the node: "
@@ -826,7 +830,7 @@ newXPub env seed deriv =
   XPub
     { prv = prv,
       spec = xspec,
-      text = cs (xPubExport env.net pub),
+      text = T.unpack (xPubExport env.net pub),
       scripts =
         Map.fromList
           [ (encodeHex (scriptAt x [m, i]), [m, i])
@@ -1072,7 +1076,7 @@ xpubPaths x ts heights =
           t <> "&height=" <> s <> "&limit=2&offset=1",
           u <> "&height=" <> s <> "&limit=2"
         ]
-      | s <- map cs ts <> heights
+      | s <- map T.unpack ts <> heights
       ]
     <> binfo
   where
@@ -1134,7 +1138,7 @@ numV (Number n) = round n
 numV v = error ("Not a number: " <> show v)
 
 num :: Text -> Value -> Word64
-num k v = maybe (error ("No " <> cs k <> " in " <> take 500 (show v))) (fromIntegral . numV) (field k v)
+num k v = maybe (error ("No " <> T.unpack k <> " in " <> take 500 (show v))) (fromIntegral . numV) (field k v)
 
 -- | Send from the wallet of the node to paths of an xpub, in one
 -- transaction, and record it.
@@ -1282,7 +1286,7 @@ countsTest env = do
   out <- getNewAddress env.node
   void $ spend env x ref [coinAt l [0, 0], coinAt l [0, 1]] [(out, 150000), (at env x [1, 0], 50000)]
   waitSynced env
-  let active = x.text <> "|" <> cs q
+  let active = x.text <> "|" <> T.unpack q
       m = "/blockchain/multiaddr?active=" <> active
   -- the number of transactions in the answer, and the sum of the counts of
   -- the addresses of an xpub: t1 and t3 each touch two of them
@@ -1324,7 +1328,7 @@ tiesTest env = do
       let go acc start = do
             let p = case start of
                   Nothing -> t <> "&limit=1"
-                  Just s -> t <> "&limit=1&offset=1&height=" <> cs s
+                  Just s -> t <> "&limit=1&offset=1&height=" <> T.unpack s
             (_, page) <- getJSON base p
             case mapMaybe (textField "txid") (arr page) of
               [] -> return (reverse acc)
@@ -1353,7 +1357,7 @@ multiaddrTest env = do
   void $ pay env xq rq [([0, 0], 130000)]
   waitSynced env
   forM_ [(xa, ra), (xb, rb)] $ uncurry (checkXPub env)
-  let active = xa.text <> "|" <> xb.text <> "|" <> cs q
+  let active = xa.text <> "|" <> xb.text <> "|" <> T.unpack q
       m = "/blockchain/multiaddr?active=" <> active
   w1 <- plainJSON env (m <> "&n=1")
   length (arr ((w1 ! "txs"))) `shouldBe` 1
@@ -1362,7 +1366,7 @@ multiaddrTest env = do
   num "n_tx" wallet1 `shouldBe` 1
   num "n_tx_filtered" wallet1 `shouldBe` 1
   num "final_balance" wallet1 `shouldBe` (100000 + 200000 + 300000 + 110000 + 120000 + 130000)
-  w2 <- plainJSON env (m <> "&onlyShow=" <> cs q)
+  w2 <- plainJSON env (m <> "&onlyShow=" <> T.unpack q)
   num "n_tx" ((w2 ! "wallet")) `shouldBe` 2
   length (arr ((w2 ! "txs"))) `shouldBe` 2
   w3 <- plainJSON env (m <> "&n=2&offset=1")
@@ -1370,15 +1374,15 @@ multiaddrTest env = do
   forM_ (arr ((w1 ! "addresses"))) $ \a ->
     case textField "address" a of
       Just t
-        | t == cs xa.text -> num "account_index" a `shouldBe` 2
-        | t == cs xb.text -> num "account_index" a `shouldBe` 2
+        | t == T.pack xa.text -> num "account_index" a `shouldBe` 2
+        | t == T.pack xb.text -> num "account_index" a `shouldBe` 2
         | t == q -> num "final_balance" a `shouldBe` 430000
       _ -> return ()
   sameAnswers env $
     [ m,
       m <> "&n=1",
       m <> "&n=2&offset=1",
-      m <> "&onlyShow=" <> cs q,
+      m <> "&onlyShow=" <> T.unpack q,
       m <> "&onlyShow=" <> xa.text,
       m <> "&filter=1",
       m <> "&filter=2",
@@ -1392,7 +1396,7 @@ multiaddrTest env = do
     postForm
       env.cached
       "/blockchain/multiaddr"
-      [("active", cs active), ("n", "10"), ("offset", "0"), ("format", "json")]
+      [("active", T.pack active), ("n", "10"), ("offset", "0"), ("format", "json")]
   got <- getJSON env.plain (m <> "&n=10&offset=0")
   posted `shouldBe` got
 
@@ -1411,48 +1415,48 @@ piecesTest env = do
   best <- bestBlockHash env.node
   height <- numV <$> rpc env.node "getblockcount" []
   hex <- rpc env.node "getblock" [String best, Number 0]
-  ids <- maybe [] arr . field "tx" <$> plainJSON env ("/block/" <> cs best)
+  ids <- maybe [] arr . field "tx" <$> plainJSON env ("/block/" <> T.unpack best)
   -- what earlier tests left in the mempool is in the block too
   length ids `shouldSatisfy` (> count)
   -- raw blocks
-  let block = "/block/" <> cs best
+  let block = "/block/" <> T.unpack best
   forM_ [block <> "/raw", "/block/best/raw"] $ \p ->
     (field "result" <$> plainJSON env p) `shouldReturn` Just hex
   -- the raw block and the raw transactions of the block, sent in pieces as
   -- they are read, are compressed as they are sent: no length ahead, and
   -- the same bytes once decompressed
-  forM_ [block <> "/raw", "/transactions/block/" <> cs best <> "/raw"] $ \p -> do
+  forM_ [block <> "/raw", "/transactions/block/" <> T.unpack best <> "/raw"] $ \p -> do
     (_, _, plain) <- askEncoded env.plain p [""]
     (coding, len, packed) <- askEncoded env.plain p ["zstd"]
     (p, coding, len) `shouldBe` (p, Just "zstd", Nothing)
     (p, Zstd.decompress packed) `shouldBe` (p, plain)
   plainJSON env ("/block/height/" <> show height <> "/raw") `shouldReturn` toJSON [hex]
-  text <- fetch env.plain ("/blockchain/rawblock/" <> cs best <> "?format=hex")
-  String (cs (HTTP.responseBody text)) `shouldBe` hex
+  text <- fetch env.plain ("/blockchain/rawblock/" <> T.unpack best <> "?format=hex")
+  String (T.decodeUtf8Lenient (BL.toStrict (HTTP.responseBody text))) `shouldBe` hex
   lookup "Content-Length" (HTTP.responseHeaders text) `shouldBe` Nothing
   -- the transactions of a block
-  let one i = "/transaction/" <> cs (str i)
+  let one i = "/transaction/" <> T.unpack (str i)
       str = \case
         String t -> t
         v -> error ("Not a string: " <> show v)
   singles <- mapM (plainJSON env . one) ids
-  (arr <$> plainJSON env ("/transactions/block/" <> cs best)) `shouldReturn` singles
-  raws <- map str . arr <$> plainJSON env ("/transactions/block/" <> cs best <> "/raw")
+  (arr <$> plainJSON env ("/transactions/block/" <> T.unpack best)) `shouldReturn` singles
+  raws <- map str . arr <$> plainJSON env ("/transactions/block/" <> T.unpack best <> "/raw")
   length raws `shouldBe` length ids
   (T.concat raws `T.isSuffixOf` str hex) `shouldBe` True
   -- the block as Blockchain.info
-  rb <- plainJSON env ("/blockchain/rawblock/" <> cs best)
+  rb <- plainJSON env ("/blockchain/rawblock/" <> T.unpack best)
   num "n_tx" rb `shouldBe` fromIntegral (length ids)
   map (field "hash") (maybe [] arr (field "tx" rb)) `shouldBe` map Just ids
   heights <- plainJSON env ("/blockchain/block-height/" <> show height)
   fmap arr (field "blocks" heights) `shouldBe` Just [rb]
   -- the transactions of addresses and of an xpub
-  refs <- arr <$> plainJSON env ("/address/" <> cs a <> "/transactions?limit=200")
+  refs <- arr <$> plainJSON env ("/address/" <> T.unpack a <> "/transactions?limit=200")
   length refs `shouldBe` count
   wanted <- mapM (plainJSON env . one) (mapMaybe (field "txid") refs)
   forM_
-    [ "/address/" <> cs a <> "/transactions/full?limit=200",
-      "/address/transactions/full?limit=200&addresses=" <> cs a,
+    [ "/address/" <> T.unpack a <> "/transactions/full?limit=200",
+      "/address/transactions/full?limit=200&addresses=" <> T.unpack a,
       "/xpub/" <> x.text <> "/transactions/full?limit=200"
     ]
     $ \p -> (arr <$> plainJSON env p) `shouldReturn` wanted
@@ -1477,30 +1481,30 @@ endpointsTest env = do
   field "height" b `shouldBe` Just height
   hs <- arr <$> plainJSON env ("/block/height/" <> show (numV height) <> "?notx=true")
   map (textField "hash") hs `shouldBe` [Just best]
-  tx <- plainJSON env ("/transaction/" <> cs t1)
+  tx <- plainJSON env ("/transaction/" <> T.unpack t1)
   textField "txid" tx `shouldBe` Just t1
   -- Whether a transaction can be replaced by fee is a fact of its
   -- network and of whether a block confirms it: every unconfirmed one can
   -- on Bitcoin, whatever it signals, none on Bitcoin Cash, and none that
   -- is confirmed. The second payment signals nothing.
   field "rbf" tx `shouldBe` Just (Bool False)
-  waitFor "the second payment in the store" ((== 200) . fst <$> getJSON env.plain ("/transaction/" <> cs t2))
-  unconfirmed <- plainJSON env ("/transaction/" <> cs t2)
+  waitFor "the second payment in the store" ((== 200) . fst <$> getJSON env.plain ("/transaction/" <> T.unpack t2))
+  unconfirmed <- plainJSON env ("/transaction/" <> T.unpack t2)
   field "rbf" unconfirmed `shouldBe` Just (Bool (env.net.chain == H.Bitcoin))
   rawNode <- rpc env.node "getrawtransaction" [String t1, Bool False]
-  raw <- plainJSON env ("/transaction/" <> cs t1 <> "/raw")
+  raw <- plainJSON env ("/transaction/" <> T.unpack t1 <> "/raw")
   field "result" raw `shouldBe` Just rawNode
   -- the same bytes as a list of one, and as the text of Blockchain.info
-  plainJSON env ("/transactions/raw?txids=" <> cs t1) `shouldReturn` toJSON [rawNode]
-  rawText <- fetch env.plain ("/blockchain/rawtx/" <> cs t1 <> "?format=hex")
-  String (cs (HTTP.responseBody rawText)) `shouldBe` rawNode
-  bal <- plainJSON env ("/address/" <> cs a <> "/balance")
+  plainJSON env ("/transactions/raw?txids=" <> T.unpack t1) `shouldReturn` toJSON [rawNode]
+  rawText <- fetch env.plain ("/blockchain/rawtx/" <> T.unpack t1 <> "?format=hex")
+  String (T.decodeUtf8Lenient (BL.toStrict (HTTP.responseBody rawText))) `shouldBe` rawNode
+  bal <- plainJSON env ("/address/" <> T.unpack a <> "/balance")
   num "confirmed" bal `shouldBe` 400000
   num "unconfirmed" bal `shouldBe` 50000
   num "txs" bal `shouldBe` 2
-  ats <- arr <$> plainJSON env ("/address/" <> cs a <> "/transactions")
+  ats <- arr <$> plainJSON env ("/address/" <> T.unpack a <> "/transactions")
   mapMaybe (textField "txid") ats `shouldBe` [t2, t1]
-  aus <- arr <$> plainJSON env ("/address/" <> cs a <> "/unspent")
+  aus <- arr <$> plainJSON env ("/address/" <> T.unpack a <> "/unspent")
   length aus `shouldBe` 2
   pool <- arr <$> plainJSON env "/mempool"
   (String t2 `elem` pool) `shouldBe` True
@@ -1508,13 +1512,13 @@ endpointsTest env = do
   textField "hash" lb `shouldBe` Just best
   (_, count) <- getJSON env.plain "/blockchain/q/getblockcount"
   count `shouldBe` height
-  rt <- plainJSON env ("/blockchain/rawtx/" <> cs t1)
+  rt <- plainJSON env ("/blockchain/rawtx/" <> T.unpack t1)
   textField "hash" rt `shouldBe` Just t1
-  rb <- plainJSON env ("/blockchain/rawblock/" <> cs best)
+  rb <- plainJSON env ("/blockchain/rawblock/" <> T.unpack best)
   textField "hash" rb `shouldBe` Just best
-  ab <- plainJSON env ("/blockchain/q/addressbalance/" <> cs a)
+  ab <- plainJSON env ("/blockchain/q/addressbalance/" <> T.unpack a)
   ab `shouldBe` Number 450000
-  ra <- plainJSON env ("/blockchain/rawaddr/" <> cs a)
+  ra <- plainJSON env ("/blockchain/rawaddr/" <> T.unpack a)
   num "n_tx" ra `shouldBe` 2
   num "final_balance" ra `shouldBe` 450000
   -- keyed in the legacy form unless cashaddr is true, on regtest of
@@ -1524,23 +1528,23 @@ endpointsTest env = do
       keys = \case
         Object o -> map Key.toText (KeyMap.keys o)
         v -> error ("Not an object: " <> show v)
-  short <- plainJSON env ("/blockchain/balance?active=" <> cs a)
+  short <- plainJSON env ("/blockchain/balance?active=" <> T.unpack a)
   keys short `shouldBe` [legacy]
-  shortCash <- plainJSON env ("/blockchain/balance?cashaddr=true&active=" <> cs a)
+  shortCash <- plainJSON env ("/blockchain/balance?cashaddr=true&active=" <> T.unpack a)
   keys shortCash `shouldBe` [a]
   sameAnswers env $
     [ "/block/best",
       "/block/height/" <> show (numV height),
-      "/transaction/" <> cs t1,
-      "/transaction/" <> cs t2,
-      "/address/" <> cs a <> "/balance",
-      "/address/" <> cs a <> "/transactions",
-      "/address/" <> cs a <> "/transactions/full",
-      "/address/" <> cs a <> "/unspent",
+      "/transaction/" <> T.unpack t1,
+      "/transaction/" <> T.unpack t2,
+      "/address/" <> T.unpack a <> "/balance",
+      "/address/" <> T.unpack a <> "/transactions",
+      "/address/" <> T.unpack a <> "/transactions/full",
+      "/address/" <> T.unpack a <> "/unspent",
       "/mempool",
-      "/blockchain/rawaddr/" <> cs a,
-      "/blockchain/multiaddr?active=" <> cs a,
-      "/blockchain/unspent?active=" <> cs a,
+      "/blockchain/rawaddr/" <> T.unpack a,
+      "/blockchain/multiaddr?active=" <> T.unpack a,
+      "/blockchain/unspent?active=" <> T.unpack a,
       "/blockchain/latestblock",
       "/blockchain/unconfirmed-transactions"
     ]
@@ -1594,19 +1598,21 @@ strictTest env = do
           ("/health?pretty=true", "Unknown parameter: pretty"),
           ("/events?pretty=true", "Unknown parameter: pretty"),
           ("/mempool?limit=-1", "Invalid value for parameter limit"),
-          ("/address/" <> cs a <> "/transactions?offset=x", "Invalid value for parameter offset"),
+          ("/address/" <> T.unpack a <> "/transactions?offset=x", "Invalid value for parameter offset"),
           ("/xpub/" <> x.text <> "?derive=Legacy", "Invalid value for parameter derive"),
           ("/blockchain/latestblock?txidindex=1", "Invalid value for parameter txidindex"),
           ("/blockchain/latestblock?format=hex", "Invalid value for parameter format"),
-          ("/blockchain/rawtx/" <> cs coinbase <> "?format=xml", "Invalid value for parameter format"),
+          ("/blockchain/rawtx/" <> T.unpack coinbase <> "?format=xml", "Invalid value for parameter format"),
           ("/blockchain/multiaddr?active=" <> x.text <> "&filter=4", "Invalid value for parameter filter"),
-          ("/blockchain/unspent?active=" <> cs a <> "&confirmations=-2", "Invalid value for parameter confirmations"),
-          ("/blockchain/rawaddr/" <> cs a <> "?limit=ten", "Invalid value for parameter limit"),
+          ( "/blockchain/unspent?active=" <> T.unpack a <> "&confirmations=-2",
+            "Invalid value for parameter confirmations"
+          ),
+          ("/blockchain/rawaddr/" <> T.unpack a <> "?limit=ten", "Invalid value for parameter limit"),
           -- 2^32 and more: an offset past what 32 bits hold must be
           -- compared whole with the maximum, not after losing its high bits
-          ("/address/" <> cs a <> "/transactions?offset=4294967296", "offset exceeded"),
+          ("/address/" <> T.unpack a <> "/transactions?offset=4294967296", "offset exceeded"),
           ("/mempool?offset=4294967297", "offset exceeded"),
-          ("/blockchain/rawaddr/" <> cs a <> "?offset=4294967296", "offset exceeded"),
+          ("/blockchain/rawaddr/" <> T.unpack a <> "?offset=4294967296", "offset exceeded"),
           ("/blockchain/block-height/4294967296", "height exceeded: 4294967296 > 4294967295"),
           ("/blockchain/block-height/" <> past30, "height exceeded: " <> T.pack past30 <> " > 4294967295"),
           ("/blockchain/rawblock/4294967296", "height exceeded: 4294967296 > 4294967295"),
@@ -1650,7 +1656,7 @@ strictTest env = do
   -- that reads the balances of an xpub refuses it, from both servers
   let k = x.spec.key
       deeper = XPubKey {depth = 254, parent = k.parent, index = k.index, chain = k.chain, key = k.key}
-      deep = cs (xPubExport env.net deeper)
+      deep = T.unpack (xPubExport env.net deeper)
       tooDeep =
         ["/xpub/" <> deep <> e | e <- ["", "/transactions", "/transactions/full", "/balances", "/unspent"]]
           <> [ "/blockchain/" <> e <> deep
@@ -1843,9 +1849,9 @@ blockFilesTest env = do
         (h, either (const False) (const True) <$> readUndoData reader u bd.header.prev) `shouldReturnM` (h, True)
     -- the raw block, from the files, is the node's
     String raw <- rpc env.node "getblock" [String h, Number 0]
-    (_, answer) <- getJSON env.plain ("/block/" <> cs h <> "/raw")
+    (_, answer) <- getJSON env.plain ("/block/" <> T.unpack h <> "/raw")
     (h, answer) `shouldBe` (h, object ["result" .= raw])
-    (_, binfo) <- getJSON env.plain ("/blockchain/rawblock/" <> cs h <> "?format=hex")
+    (_, binfo) <- getJSON env.plain ("/blockchain/rawblock/" <> T.unpack h <> "?format=hex")
     (h, binfo == String raw) `shouldBe` (h, True)
   -- the block that the reorganisation reverted keeps its places
   Just stale <- getBlockFileVal env.store.db (hashOf old)
@@ -1895,7 +1901,7 @@ reorgTest env = do
   forM_ [env.plain, env.cached] $ \url -> do
     (_, txs) <- getJSON url ("/xpub/" <> x.text <> "/transactions?derive=" <> deriveParam x)
     mapMaybe (textField "txid") (arr txs) `shouldBe` [txB]
-    fst <$> getJSON url ("/transaction/" <> cs txA) `shouldReturn` 404
+    fst <$> getJSON url ("/transaction/" <> T.unpack txA) `shouldReturn` 404
 
 -- | A deep reorganisation of so many blocks: the node leaves its last
 -- blocks for one more of others (@invalidateblock@, then blocks found).
@@ -1934,11 +1940,11 @@ deepReorgTest env depth = do
   -- member's report of it ends the walk
   timeout 60000000 (atomically (env.store.nodeHealth.reorganising >>= STM.check . not)) `shouldReturn` Just ()
   let mainChain h = do
-        (_, b) <- getJSON env.plain ("/block/" <> cs h <> "?notx=true")
+        (_, b) <- getJSON env.plain ("/block/" <> T.unpack h <> "?notx=true")
         return (h, field "mainchain" b)
   mapM mainChain new `shouldReturn` [(h, Just (Bool True)) | h <- new]
   mapM mainChain old `shouldReturn` [(h, Just (Bool False)) | h <- old]
-  forM_ coinbases $ \t -> (,) t . fst <$> getJSON env.plain ("/transaction/" <> cs t) `shouldReturn` (t, 404)
+  forM_ coinbases $ \t -> (,) t . fst <$> getJSON env.plain ("/transaction/" <> T.unpack t) `shouldReturn` (t, 404)
 
 -- | Remove a transaction from a ledger, as if it never happened.
 forget :: IORef Ledger -> Text -> IO ()
@@ -1998,8 +2004,8 @@ resendTest env = do
   [blockX] <- mine env 1
   waitSynced env
   -- the transaction, from the store, while a block of its chain has it
-  (_, raw) <- getJSON env.plain ("/transaction/" <> cs txA <> "/raw")
-  tx <- maybe (fail "No raw transaction") (either fail return . txOfHex . cs) (textField "result" raw)
+  (_, raw) <- getJSON env.plain ("/transaction/" <> T.unpack txA <> "/raw")
+  tx <- maybe (fail "No raw transaction") (either fail return . txOfHex) (textField "result" raw)
   header <- rpc env.node "getblockheader" [String blockX]
   parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
   void $ rpc env.node "invalidateblock" [String parent]
@@ -2029,7 +2035,7 @@ oldBlockTest :: Env n -> IO ()
 oldBlockTest env = do
   to <- getNewAddress env.node
   txA <- sendTo env.node to 100000
-  waitFor "the payment in the store" ((== 200) . fst <$> getJSON env.plain ("/transaction/" <> cs txA))
+  waitFor "the payment in the store" ((== 200) . fst <$> getJSON env.plain ("/transaction/" <> T.unpack txA))
   [blockX] <- mine env 1
   -- the real time from now on: the new blocks are of today
   void $ rpc env.node "setmocktime" [Number 0]
@@ -2040,7 +2046,7 @@ oldBlockTest env = do
   (txA `elem`) <$> rawMempool env.node `shouldReturn` True
   -- longer than a few clock ticks
   threadDelay 3000000
-  (code, v) <- getJSON env.plain ("/transaction/" <> cs txA)
+  (code, v) <- getJSON env.plain ("/transaction/" <> T.unpack txA)
   code `shouldBe` 200
   (field "block" v >>= field "mempool") `shouldSatisfy` isJust
 
@@ -2081,7 +2087,7 @@ redisRun env f = Redis.runRedis env.redis f >>= either (fail . show) return
 trialsTest :: forall n. (KnownNetwork n) => Env n -> IO ()
 trialsTest env = do
   let described =
-        Api.storeApi env.net (apiLimits def) True
+        Api.storeApi env.net (apiLimits defaultWebLimits) True
           <> [document (rawAddrAt n (Api.getBinfoRawAddr @n)) | n <- ["address", "xpub"]]
       trials = trialRequests described
   -- the operations tried are those of the reference that the store serves
@@ -2395,12 +2401,12 @@ publishTest env = do
   second <- unsent env
   let forged = cheaper second
   publishTx env forged >>= refusedWith scriptFails
-  (unseen, _) <- getJSON env.plain ("/transaction/" <> cs (txHashToHex (txHash forged)))
+  (unseen, _) <- getJSON env.plain ("/transaction/" <> T.unpack (txHashToHex (txHash forged)))
   unseen `shouldBe` 404
   -- one that pays no fee: both nodes say why over their RPC
   free <- unsentFree env
   publishTx env free >>= refusedWith ["min relay fee not met"]
-  (unpaid, _) <- getJSON env.plain ("/transaction/" <> cs (txHashToHex (txHash free)))
+  (unpaid, _) <- getJSON env.plain ("/transaction/" <> T.unpack (txHashToHex (txHash free)))
   unpaid `shouldBe` 404
   handedOver env second
   -- more than a transaction can be long: refused before it is read whole
@@ -2429,7 +2435,7 @@ handedOver env tx = do
     (code, textField "txid" v) `shouldBe` (202, Just txid)
     fmap (T.isInfixOf "full node took") (textField "message" v) `shouldBe` Just True
   waitFor "the store to have the transaction" $
-    (== 200) . fst <$> getJSON env.plain ("/transaction/" <> cs txid)
+    (== 200) . fst <$> getJSON env.plain ("/transaction/" <> T.unpack txid)
 
 -- | A transaction of the node's wallet, signed and not sent.
 unsent :: (KnownNetwork n) => Env n -> IO (Tx n)
@@ -2440,7 +2446,7 @@ unsent env = do
   funded <- rpc env.node "fundrawtransaction" [raw]
   reply <- rpc env.node "signrawtransactionwithwallet" [funded ! "hex"]
   case reply ! "hex" of
-    String h -> either fail return (txOfHex (cs h))
+    String h -> either fail return (txOfHex h)
     other -> fail ("No transaction: " <> show other)
 
 -- | Sign a raw transaction with the wallet of the node, with a hash type
@@ -2450,7 +2456,7 @@ signed env hashType raw = do
   let how = maybe [] (\t -> [toJSON ([] :: [Value]), String t]) hashType
   answer <- rpc env.node "signrawtransactionwithwallet" ([raw] <> how)
   case answer ! "hex" of
-    String h -> either fail return (txOfHex (cs h))
+    String h -> either fail return (txOfHex h)
     other -> fail ("No transaction: " <> show other)
 
 -- | A transaction of the node's wallet that pays no fee: one coin, sent
@@ -2485,13 +2491,13 @@ withScript script i = TxIn i.outpoint script i.sequence
 
 -- | Post a transaction to publish.
 publishTx :: (KnownNetwork n) => Env n -> Tx n -> IO (Int, Value)
-publishTx env tx = publishBody env (cs (encodeHex (encode tx)))
+publishTx env tx = publishBody env (T.encodeUtf8 (encodeHex (encode tx)))
 
 -- | Post a transaction to publish to a server, with a query string.
 publishAt :: (KnownNetwork n) => Server -> Text -> Tx n -> IO (Int, Value)
 publishAt server query tx = do
-  let bytes = cs (encodeHex (encode tx)) :: C8.ByteString
-  r <- post server ("/transactions?" <> cs query) "application/octet-stream" bytes
+  let bytes = T.encodeUtf8 (encodeHex (encode tx))
+  r <- post server ("/transactions?" <> T.unpack query) "application/octet-stream" bytes
   return (statusOf r, body (HTTP.responseBody r))
 
 -- | Protection against key exposure (@protect=true@), with the node's
@@ -2915,11 +2921,11 @@ tokenTest env = do
     other -> fail ("Not a category: " <> show other)
   owner <- maybe (fail "Not an address") return (textToAddr to)
   sc <- plainClient env
-  let lims = apiLimits def
+  let lims = apiLimits defaultWebLimits
       calls :: Warpy.Endpoint i (Stream a) -> i -> IO [a]
       calls e r = Client.storeStrict sc e r >>= either (fail . show) return
       everything = LimitsParam Nothing (OffsetParam 0) Nothing
-      catPath = "/token/" <> cs (txHashToHex category)
+      catPath = "/token/" <> T.unpack (txHashToHex category)
       endpoints confirmed unconfirmed = do
         let expected =
               TokenBalance
@@ -2942,7 +2948,7 @@ tokenTest env = do
         map (.txid) refs `shouldMatchList` [txHash genesis, txHash spendTx]
         -- the JSON gives the amounts as strings, as the API reference says
         (_, holders) <- getJSON env.plain (catPath <> "/holders")
-        map (field "confirmed") (arr holders) `shouldBe` [Just (String (cs (show confirmed)))]
+        map (field "confirmed") (arr holders) `shouldBe` [Just (String (T.pack (show confirmed)))]
   endpoints 0 1000
   void (mine env 1)
   endpoints 1000 0
@@ -3169,7 +3175,7 @@ quietTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
         threadDelay 2500000
         hash <-
           mine env 1 >>= \case
-            [h] -> return (cs h :: C8.ByteString)
+            [h] -> return (T.encodeUtf8 h)
             hs -> fail ("Unexpected blocks found: " <> show hs)
         let heard = WS.receiveData c >>= \m -> unless (hash `C8.isInfixOf` m) heard
         timeout 30000000 heard `shouldReturn` Just ()
@@ -3299,7 +3305,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   cancel listenB
   -- and a client that heard of the payment from one takes up on the other
   let since = "/events?after=" <> T.unpack txid
-      then' = "{\"type\":\"block\",\"id\":\"" <> cs best <> "\"}"
+      then' = "{\"type\":\"block\",\"id\":\"" <> T.encodeUtf8 best <> "\"}"
   eventLines urlA since 1 `shouldReturn` [then']
   eventLines urlB since 1 `shouldReturn` [then']
   (_, confirmed) <- getJSON urlB ("/transaction/" <> T.unpack txid)
@@ -3384,7 +3390,9 @@ capsTest env = withTestLogger $ \logger -> do
   -- three transactions of the address, in a block
   replicateM_ 3 (rpc env.node "sendtoaddress" [String a, Number 0.0001])
   void $ mine env 1
-  ids <- map (\v -> maybe "" id (textField "txid" v)) . arr <$> plainJSON env ("/address/" <> cs a <> "/transactions")
+  ids <-
+    map (\v -> maybe "" id (textField "txid" v)) . arr
+      <$> plainJSON env ("/address/" <> T.unpack a <> "/transactions")
   txid <- case ids of
     t : _ | length ids == 3 -> return t
     _ -> fail ("three transactions of the address, not " <> show (length ids))
@@ -3415,15 +3423,15 @@ capsTest env = withTestLogger $ \logger -> do
               <> T.pack (day 1)
           )
         ]
-      history = "/blockchain/export-history?active=" <> cs a <> "&start=" <> day (-1) <> "&end=" <> day 1
+      history = "/blockchain/export-history?active=" <> T.unpack a <> "&start=" <> day (-1) <> "&end=" <> day 1
       refused server (what, path) = do
-        (code, v) <- getJSON server (cs path)
+        (code, v) <- getJSON server (T.unpack path)
         (path, code, textField "error" v, textField "message" v)
           `shouldBe` (path, 400, Just "user-error", Just (what <> " exceeded: 4 > 3"))
       taken server (_, path) = do
-        (code, _) <- getJSON server (cs path)
+        (code, _) <- getJSON server (T.unpack path)
         (path, code) `shouldBe` (path, 200)
-  withCapped logger def {maxFullItemCount = 3} $ \server -> do
+  withCapped logger defaultWebLimits {maxFullItemCount = 3} $ \server -> do
     mapM_ (refused server) (lists 4)
     mapM_ (taken server) (lists 3)
     -- the same refusal in a form
@@ -3435,7 +3443,7 @@ capsTest env = withTestLogger $ \logger -> do
     -- the reads of protection against key exposure: a parent for each
     -- input, a balance for each address
     let named t = textToAddr t :: Maybe (Address n)
-        script t = maybe (fail ("No script for " <> cs t)) return (named t >>= addressToScriptBS)
+        script t = maybe (fail ("No script for " <> T.unpack t)) return (named t >>= addressToScriptBS)
         nowhere i = OutPoint (TxHash (sha256 ("nowhere" :: C8.ByteString))) i
     payee <- script a
     parent <- maybe (fail "No transaction id") return (hexToTxHash txid)
@@ -3459,14 +3467,14 @@ capsTest env = withTestLogger $ \logger -> do
     tryAny (publishAt server ("protect=true&exempt=" <> many 2000 a) manyInputs) >>= \case
       Right (overLong, _) -> overLong `shouldBe` 400
       Left _ -> return ()
-  withCapped logger def {maxFullItemCount = 2} $ \server -> do
+  withCapped logger defaultWebLimits {maxFullItemCount = 2} $ \server -> do
     (code, v) <- getJSON server history
     (code, textField "message" v) `shouldBe` (400, Just "transactions exceeded: 3 > 2")
   -- a form is read up to the bound of its lists ('maxFormBytes'): at it,
   -- not refused for its size; one byte over, 413. The size is that of the
   -- body as sent, encoded: a cashaddr's @:@ is @%3A@
-  withCapped logger def {maxFullItemCount = 3} $ \server -> do
-    let bound = maxFormBytes def {maxFullItemCount = 3}
+  withCapped logger defaultWebLimits {maxFullItemCount = 3} $ \server -> do
+    let bound = maxFormBytes defaultWebLimits {maxFullItemCount = 3}
         encoded = B.length (renderSimpleQuery False [("active", T.encodeUtf8 a), ("pad", "")])
         formOf size = [("active", a), ("pad", T.replicate (size - encoded) "x")]
     (atBound, _) <- postForm server "/blockchain/multiaddr" (formOf bound)
@@ -3486,11 +3494,13 @@ capsTest env = withTestLogger $ \logger -> do
   same ("/block/height/" <> beyond <> "/raw") ("/block/height/" <> show (tip + 1) <> "/raw")
   same ("/block/heights?heights=0," <> beyond) "/block/heights?heights=0"
   getJSON env.plain ("/block/height/" <> beyond) `shouldReturn` (200, toJSON ([] :: [Value]))
-  same ("/transaction/" <> cs txid <> "/after/" <> beyond) ("/transaction/" <> cs txid <> "/after/4294967295")
+  same
+    ("/transaction/" <> T.unpack txid <> "/after/" <> beyond)
+    ("/transaction/" <> T.unpack txid <> "/after/4294967295")
   -- the mempool: limit=0 is the maximum of a page, not all of it
   replicateM_ 2 (rpc env.node "sendtoaddress" [String a, Number 0.0001])
   waitFor "two transactions in the mempool" $ (>= 2) . length . arr <$> plainJSON env "/mempool?limit=0"
-  withCapped logger def {maxItemCount = 1} $ \server ->
+  withCapped logger defaultWebLimits {maxItemCount = 1} $ \server ->
     fmap (length . arr) <$> getJSON server "/mempool?limit=0" `shouldReturn` (200, 1)
   void $ mine env 1
   where
@@ -3504,7 +3514,7 @@ historyRangeTest :: Env n -> IO ()
 historyRangeTest env = do
   today <- utctDay <$> getCurrentTime
   let day d = formatTime defaultTimeLocale "%d-%m-%Y" (addDays d today)
-      history s e = "/blockchain/export-history?active=" <> cs env.miner <> "&start=" <> s <> "&end=" <> e
+      history s e = "/blockchain/export-history?active=" <> T.unpack env.miner <> "&start=" <> s <> "&end=" <> e
   plainJSON env (history (day 5) (day 6)) `shouldReturn` toJSON ([] :: [Value])
   plainJSON env (history "01-01-1990" "02-01-1990") `shouldReturn` toJSON ([] :: [Value])
   -- the days of the chain still list its transactions
@@ -3519,7 +3529,7 @@ productionTest env = do
   let a = env.miner
       many n t = T.intercalate "," (replicate n t)
   txid <-
-    plainJSON env ("/address/" <> cs a <> "/transactions") >>= \v -> case arr v of
+    plainJSON env ("/address/" <> T.unpack a <> "/transactions") >>= \v -> case arr v of
       t : _ | Just h <- textField "txid" t -> return h
       _ -> fail "the miner has no transaction"
   forM_
@@ -3533,7 +3543,7 @@ productionTest env = do
       "/address/" <> a <> "/transactions?offset=50000&limit=10000"
     ]
     $ \path -> do
-      (code, _) <- getJSON env.plain (cs path)
+      (code, _) <- getJSON env.plain (T.unpack path)
       (path, code) `shouldBe` (path, 200)
 
 -------------------------------------------------------------------------------
@@ -3546,7 +3556,7 @@ productionTest env = do
 wireTest :: (KnownNetwork n) => Env n -> IO ()
 wireTest env = do
   samples <- samplesOf env
-  let lims = apiLimits def
+  let lims = apiLimits defaultWebLimits
       groups = probesOf env.net lims samples
       asks = concat [concatMap mutations (take 1 g) <> concatMap (take 1 . mutations) (drop 1 g) | g <- groups]
   writeIORef env.wire.on True
@@ -3573,7 +3583,10 @@ pricesTest env = do
   waitFor "the store to be healthy" ((== 200) . fst <$> getJSON env.plain "/health")
   (ticker, ok, _) <- part "ticker"
   (ticker, ok) `shouldBe` (notAsked, Just (Bool True))
-  void (getJSON env.plain ("/blockchain/export-history?active=" <> cs env.miner <> "&start=01-12-2026&end=01-12-2026"))
+  void $
+    getJSON
+      env.plain
+      ("/blockchain/export-history?active=" <> T.unpack env.miner <> "&start=01-12-2026&end=01-12-2026")
   -- the price service fails: the check is degraded, and the store healthy
   part "history" >>= (`shouldBe` (down, Just (Bool True), [Bool True]))
   where
@@ -3589,7 +3602,7 @@ pricesTest env = do
 overCaps :: [Ask]
 overCaps = [Ask {verb = "GET", route = ["block", "heights"], params = [("heights", heights)], payload = Nothing}]
   where
-    heights = T.intercalate "," (replicate (fromIntegral (def :: WebLimits).maxFullItemCount + 1) "1")
+    heights = T.intercalate "," (replicate (fromIntegral defaultWebLimits.maxFullItemCount + 1) "1")
 
 -- | The refusals of the corpus, against those recorded in
 -- @test\/data\/wire\/@ for the chain of the test. The corpus is the same
@@ -3675,7 +3688,7 @@ samplesOf env = do
         heights = [1, height, height + 1000],
         times = maybe [] (\t -> [t, t - 600, 1231006505]) (number btime :: Maybe Word64),
         txids,
-        addresses = mapMaybe textToAddr [cs env.miner] <> [randomAddr],
+        addresses = mapMaybe textToAddr [env.miner] <> [randomAddr],
         xpubs = [(newXPub env "gap" DeriveNormal).spec.key, randomKey],
         categories = take 1 txids <> [randomTx],
         pubKeys = pubs,

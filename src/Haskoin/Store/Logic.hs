@@ -108,7 +108,6 @@ import Control.DeepSeq (NFData, force)
 import Control.Exception (Exception, evaluate, throwIO)
 import Control.Monad (forM, forM_, unless, void, when, zipWithM_)
 import Data.ByteString qualified as B
-import Data.Default (def)
 import Data.Either (rights)
 import Data.HashMap.Strict qualified as HM
 import Data.HashSet qualified as H
@@ -118,8 +117,8 @@ import Data.Map.Strict qualified as M
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Persist (encode)
 import Data.Set qualified as S
-import Data.String.Conversions (cs)
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Word (Word32, Word64)
 import GHC.Generics (Generic)
 import Haskoin
@@ -167,6 +166,8 @@ import Haskoin.Store.Database.Types
     SpenderVal (..),
     TokBalVal (..),
     addTokBalVal,
+    defaultBalVal,
+    defaultTokBalVal,
     entryOf,
     spanOf,
   )
@@ -325,13 +326,13 @@ importBlockAt wr b n places = do
         readUndoData bf at b.header.prev >>= \case
           Right bytes -> return (Just bytes)
           Left e -> do
-            logError wr $ "Cannot read the undo record of block " <> blockHashToHex h <> ": " <> cs e
+            logError wr $ "Cannot read the undo record of block " <> blockHashToHex h <> ": " <> T.pack e
             throwIO BlockNotInFiles
   let first = B.length (encode b.header) + B.length (encode (VarInt (fromIntegral (length pb.txs))))
   txs <- case blockTxPlaces (writerNet wr) first (map (.size) pb.txs) undo of
     Right txs -> return txs
     Left e -> do
-      logError wr $ "Cannot find the transactions of block " <> blockHashToHex h <> ": " <> cs e
+      logError wr $ "Cannot find the transactions of block " <> blockHashToHex h <> ": " <> T.pack e
       throwIO BlockNotInFiles
   writeRaw wr (blockFileOps db h places)
   writeRaw wr (txPlacesOps db h txs)
@@ -597,7 +598,7 @@ numberOf wr = \case
     case filter (.main) heads of
       h : _ -> return (h.first + fromIntegral position)
       [] -> do
-        logError wr $ "No block of the main chain at height " <> cs (show height)
+        logError wr $ "No block of the main chain at height " <> T.pack (show height)
         throwIO TxNotFound
   MemRef {} -> do
     logError wr "A transaction of the chain has the place of the pool"
@@ -715,7 +716,7 @@ modifyBalance wr a f = do
 -- them and writing them whole, as 'modifyBalance' does a balance.
 modifyTokBal :: (KnownNetwork n) => Writer n -> Address n -> TxHash -> (TokBalVal -> TokBalVal) -> IO ()
 modifyTokBal wr a c f = do
-  v <- f . fromMaybe def <$> getTokBal wr a c
+  v <- f . fromMaybe defaultTokBalVal <$> getTokBal wr a c
   setTokBal wr a c (Just v)
 
 -- | The tokens of the script field of an output, on Bitcoin Cash.
@@ -731,7 +732,7 @@ unspentTokens wr u = scriptTokens' wr u.script
 -- output. The amount received and the count of transactions are counted
 -- apart.
 tokensIn :: TokenData -> TokBalVal
-tokensIn t = (def :: TokBalVal) {amount = t.amount.get, nfts = maybe 0 (const 1) t.nft, outputs = 1}
+tokensIn t = defaultTokBalVal {amount = t.amount.get, nfts = maybe 0 (const 1) t.nft, outputs = 1}
 
 -- | What an output that holds some tokens takes off the token balance of
 -- its address when it is spent: 'tokensIn', each number by its two's
@@ -741,7 +742,7 @@ tokensIn t = (def :: TokBalVal) {amount = t.amount.get, nfts = maybe 0 (const 1)
 -- 2^64 - 1 ('addTokBalVal').
 tokensOut :: TokenData -> TokBalVal
 tokensOut t =
-  (def :: TokBalVal) {amount = negate i.amount, nfts = negate i.nfts, outputs = negate i.outputs}
+  defaultTokBalVal {amount = negate i.amount, nfts = negate i.nfts, outputs = negate i.outputs}
   where
     i = tokensIn t
 
@@ -818,9 +819,9 @@ addChainTx :: (KnownNetwork n) => Writer n -> Word64 -> PreparedTx n -> TxData n
 addChainTx wr number p td us = do
   forM_ (M.toList amounts) $ \(a, (paid, out)) -> do
     addEntry wr a (entryOf number paid out fee)
-    mergeBalance wr a (def :: BalVal) {txs = 1}
+    mergeBalance wr a defaultBalVal {txs = 1}
   forM_ (tokenCategories spent made) $ \c -> insertCatTx wr c TxRef {block = td.block, txid = h}
-  forM_ (tokenHolders spent made) $ \(a, c) -> mergeTokBal wr a c (def :: TokBalVal) {count = 1}
+  forM_ (tokenHolders spent made) $ \(a, c) -> mergeTokBal wr a c defaultTokBalVal {count = 1}
   forM_ (zip4 [0 ..] td.tx.outputs p.paid p.tokens) $ \(i, o, address, tokens) -> do
     let u = Unspent {block = td.block, outpoint = OutPoint h i, value = o.value, script = o.script, address}
     -- only a coin of the nodes goes under UnspentKey, as a bootstrap
@@ -829,7 +830,7 @@ addChainTx wr number p td us = do
     when (genesisless td.block && isCoin (writerNet wr) o.script) (insertUnspent wr u)
     forM_ address $ \a -> do
       insertAddrUnspent wr a u
-      mergeBalance wr a (def :: BalVal) {confirmed = o.value.get, utxo = 1, received = o.value.get}
+      mergeBalance wr a defaultBalVal {confirmed = o.value.get, utxo = 1, received = o.value.get}
     forM_ tokens $ \t -> do
       insertCatUnspent wr t.category u
       forM_ address $ \a -> mergeTokBal wr a t.category (tokensIn t) {received = t.amount.get}
@@ -863,7 +864,7 @@ addChainTx wr number p td us = do
       forM_ u.address $ \a -> do
         deleteAddrUnspent wr a u
         -- taken off by adding the two's complement
-        mergeBalance wr a (def :: BalVal) {confirmed = negate u.value.get, utxo = negate 1}
+        mergeBalance wr a defaultBalVal {confirmed = negate u.value.get, utxo = negate 1}
       forM_ (unspentTokens wr u) $ \t -> do
         deleteCatUnspent wr t.category u
         forM_ u.address $ \a -> mergeTokBal wr a t.category (tokensOut t)
@@ -906,10 +907,13 @@ removeChainTx wr td = do
   -- of the transaction that made it, which says where that one is
   forM_ (zip [0 ..] (prevOuts td.tx)) $ \(i, p) -> do
     prev <-
-      maybe (logError wr ("No previous output: " <> cs (show p)) >> throwIO TxNotFound) return (I.lookup i td.prevs)
+      maybe
+        (logError wr ("No previous output: " <> T.pack (show p)) >> throwIO TxNotFound)
+        return
+        (I.lookup i td.prevs)
     place <-
       getTxRef wr p.hash
-        >>= maybe (logError wr ("No transaction of spent output: " <> cs (show p)) >> throwIO TxNotFound) return
+        >>= maybe (logError wr ("No transaction of spent output: " <> T.pack (show p)) >> throwIO TxNotFound) return
     let u = unspentOutput wr place p TxOut {value = prev.value, script = prev.script}
     deleteSpender wr place p.index
     insertUnspent wr u

@@ -26,7 +26,6 @@ where
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, writeTVar)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
-import Data.Default (def)
 import Data.Int (Int64)
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Maybe (fromMaybe)
@@ -185,7 +184,7 @@ webConfig store port =
       port = port,
       store = store,
       maxLaggingBlocks = 1000000,
-      limits = def,
+      limits = defaultWebLimits,
       version = "bench",
       stats = Nothing,
       tickerURL = "",

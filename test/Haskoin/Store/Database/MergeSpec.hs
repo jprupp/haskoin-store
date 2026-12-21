@@ -16,7 +16,6 @@ module Haskoin.Store.Database.MergeSpec (spec) where
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Default (def)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Persist (encode, putBE, runPut)
@@ -64,6 +63,8 @@ import Haskoin.Store.Database.Types
     addBalVal,
     addReceived,
     addTokBalVal,
+    defaultBalVal,
+    defaultTokBalVal,
     valToBalance,
   )
 import Haskoin.Store.Histories (openLayered)
@@ -95,7 +96,7 @@ spec = describe "the merge operator of the database" $ do
       forAll ((,) <$> oneof [pure Nothing, Just <$> genBalVal] <*> listOf genBalVal) $ \(existing, records) ->
         ioProperty $
           fullOf balanceOperator (encode <$> existing) (map encode records)
-            `shouldReturn` Just (encode (foldl addBalVal (fromMaybe def existing) records))
+            `shouldReturn` Just (encode (foldl addBalVal (fromMaybe defaultBalVal existing) records))
     prop "makes one record of several, which does what they did" $
       forAll ((,) <$> oneof [pure Nothing, Just <$> genBalVal] <*> listOf1 (listOf1 genBalVal)) $
         \(existing, parts) -> ioProperty $ do
@@ -106,11 +107,11 @@ spec = describe "the merge operator of the database" $ do
           fullOf balanceOperator (encode <$> existing) [r | Just r <- combined] `shouldReturn` one
     it "takes a number down by its two's complement" $ do
       let had = BalVal {confirmed = 5000, unconfirmed = 0, utxo = 2, txs = 7, received = 9000}
-          spent = (def :: BalVal) {confirmed = negate 3000, utxo = negate 1, txs = 1}
+          spent = defaultBalVal {confirmed = negate 3000, utxo = negate 1, txs = 1}
       fullOf balanceOperator (Just (encode had)) [encode spent]
         `shouldReturn` Just (encode BalVal {confirmed = 2000, unconfirmed = 0, utxo = 1, txs = 8, received = 9000})
     it "refuses what is not forty bytes" $ do
-      let good = encode (def :: BalVal)
+      let good = encode defaultBalVal
       fullOf balanceOperator (Just good) [good] `shouldReturn` Just good
       fullOf balanceOperator (Just (B.init good)) [good] `shouldReturn` Nothing
       fullOf balanceOperator (Just good) [good, good <> "\0"] `shouldReturn` Nothing
@@ -123,7 +124,7 @@ spec = describe "the merge operator of the database" $ do
       forAll ((,) <$> oneof [pure Nothing, Just <$> genTokBalVal] <*> listOf genTokBalVal) $ \(existing, records) ->
         ioProperty $
           fullOf tokenOperator (encode <$> existing) (map encode records)
-            `shouldReturn` Just (encode (foldl addTokBalVal (fromMaybe def existing) records))
+            `shouldReturn` Just (encode (foldl addTokBalVal (fromMaybe defaultTokBalVal existing) records))
     prop "makes one record of several, which does what they did" $
       forAll ((,) <$> oneof [pure Nothing, Just <$> genTokBalVal] <*> listOf1 (listOf1 genTokBalVal)) $
         \(existing, parts) -> ioProperty $ do
@@ -162,7 +163,7 @@ spec = describe "the merge operator of the database" $ do
         `shouldReturn` Just (encode (BalVal 0 0 0 0 (2 ^ (63 :: Int) - 3)))
     it "takes the other numbers down by their two's complement" $ do
       let had = TokBalVal {amount = 50, nfts = 1, outputs = 2, count = 3, received = maxBound}
-          spent = (def :: TokBalVal) {amount = negate 20, outputs = negate 1, count = 1}
+          spent = defaultTokBalVal {amount = negate 20, outputs = negate 1, count = 1}
       fullOf tokenOperator (Just (encode had)) [encode spent]
         `shouldReturn` Just (encode TokBalVal {amount = 30, nfts = 1, outputs = 1, count = 4, received = maxBound})
 
@@ -192,7 +193,7 @@ spec = describe "the merge operator of the database" $ do
 balancesAgree :: DatabaseReader 'BtcRegTest -> [Step BalVal] -> IO ()
 balancesAgree db steps = do
   let cf = balanceCF db.db
-      wanted = model addBalVal def steps
+      wanted = model addBalVal defaultBalVal steps
       agree = forM_ (keysOf steps) $ \k -> do
         let a = address (fromIntegral k)
         Q.getBalance db a `shouldReturn` (valToBalance a <$> Map.lookup k wanted)
@@ -211,7 +212,7 @@ balancesAgree db steps = do
 -- | The same for the two column families of token balances.
 tokensAgree :: DatabaseReader 'BchRegTest -> [Step TokBalVal] -> IO ()
 tokensAgree db steps = do
-  let wanted = model addTokBalVal def steps
+  let wanted = model addTokBalVal defaultTokBalVal steps
       families = [(tokBalCF db.db, encode . tokKey), (holderCF db.db, encode . holderKey)]
       agree = forM_ families $ \(cf, keyOf) -> forM_ (keysOf steps) $ \k ->
         getCF db.db cf (keyOf k) `shouldReturn` (encode <$> Map.lookup k wanted)

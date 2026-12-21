@@ -73,7 +73,6 @@ import Data.Aeson (FromJSON, ToJSON (..), eitherDecode', encode)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as BL
-import Data.Default (Default (..))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet (HashSet)
@@ -83,9 +82,9 @@ import Data.Int (Int64)
 import Data.List (sortOn)
 import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Persist qualified as P
-import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
 import Data.Time.Calendar (Day)
 import Data.Time.Clock (UTCTime (..))
 import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
@@ -146,7 +145,7 @@ getRates logger net pricing url currency times = do
       notePrice pricing.health (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) False
       return []
     post =
-      addQuery [("base", cs (T.toUpper (T.pack net.name))), ("quote", cs currency)] . \req ->
+      addQuery [("base", T.encodeUtf8 (T.toUpper (T.pack net.name))), ("quote", T.encodeUtf8 currency)] . \req ->
         req
           { HTTP.method = "POST",
             HTTP.requestBody = HTTP.RequestBodyLBS (encode (toJSON times)),
@@ -191,7 +190,7 @@ price ::
   IO ()
 price logger net pricing url v = forM_ purl $ \u -> loopForever $ do
   let err e = do
-        logWarn logger $ "Could not get prices: " <> cs (show e)
+        logWarn logger $ "Could not get prices: " <> T.pack (show e)
         noted False
   handleAny err $ do
     req <- priceRequest u
@@ -654,10 +653,10 @@ priceOf :: WebState n -> Maybe Text -> IO (Text, BinfoTicker)
 priceOf st asked = do
   prices <- readTVarIO st.ticker
   let known c
-        | HashMap.null prices = Just (c, def)
+        | HashMap.null prices = Just (c, defaultBinfoTicker)
         | otherwise = (c,) <$> HashMap.lookup c prices
   case asked of
-    Nothing -> return ("USD", fromMaybe def (HashMap.lookup "USD" prices))
+    Nothing -> return ("USD", fromMaybe defaultBinfoTicker (HashMap.lookup "USD" prices))
     Just t -> maybe (throwIO (invalidParam "currency" t)) return (known (T.toUpper t))
 
 -- | The blocks of the day before a time in milliseconds, as Blockchain.info.
@@ -970,10 +969,10 @@ binfoFirstSeen st p owner =
               why = either (": " <>) (const "") found
           logError logger $
             "Could not get ancestor at height "
-              <> cs (show h)
+              <> T.pack (show h)
               <> " for block "
               <> H.blockHashToHex (H.headerHash bb.header)
-              <> cs why
+              <> T.pack why
           error ("Block ancestor retrieval error" <> why)
     hasone a h = do
       let l = Limits 1 0 (Just (AtBlock h))

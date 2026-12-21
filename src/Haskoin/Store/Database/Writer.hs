@@ -152,7 +152,6 @@ import Control.Exception (evaluate, throwIO)
 import Control.Monad (filterM, forM, forM_, mfilter)
 import Data.ByteString qualified as B
 import Data.ByteString.Internal (ByteString (BS))
-import Data.Default (def)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -515,7 +514,7 @@ mergeBalance :: Writer n -> Address n -> BalVal -> IO ()
 mergeBalance w a d =
   T.lookup w.memory.balanceTable a >>= \case
     Just whole ->
-      let sum' = addBalVal (maybe def balanceToVal whole) d
+      let sum' = addBalVal (maybe defaultBalVal balanceToVal whole) d
        in T.insert w.memory.balanceTable a (Just (valToBalance a sum'))
     Nothing -> do
       pending <- T.lookup w.memory.balanceMerges a
@@ -545,7 +544,7 @@ deleteCatUnspent w c u = T.insert w.memory.catOutTable (c, u.block, u.outpoint) 
 mergeTokBal :: Writer n -> Address n -> TxHash -> TokBalVal -> IO ()
 mergeTokBal w a c d =
   T.lookup w.memory.tokBalTable (a, c) >>= \case
-    Just whole -> T.insert w.memory.tokBalTable (a, c) (Just (addTokBalVal (fromMaybe def whole) d))
+    Just whole -> T.insert w.memory.tokBalTable (a, c) (Just (addTokBalVal (fromMaybe defaultTokBalVal whole) d))
     Nothing -> do
       pending <- T.lookup w.memory.tokBalMerges (a, c)
       T.insert w.memory.tokBalMerges (a, c) (maybe d (`addTokBalVal` d) pending)
@@ -560,14 +559,14 @@ getTokBal w a c =
       stored <- Q.getTokBal w.reader a c
       T.lookup w.memory.tokBalMerges (a, c) <&> \case
         Nothing -> stored
-        Just d -> Just (addTokBalVal (fromMaybe def stored) d)
+        Just d -> Just (addTokBalVal (fromMaybe defaultTokBalVal stored) d)
 
 -- | Set the tokens of a category at an address, as a whole value, or
 -- delete them with 'Nothing' or a value of all zeroes: what takes a block
 -- out writes, having read them with 'getTokBal'.
 setTokBal :: Writer n -> Address n -> TxHash -> Maybe TokBalVal -> IO ()
 setTokBal w a c v = do
-  T.insert w.memory.tokBalTable (a, c) (mfilter (/= def) v)
+  T.insert w.memory.tokBalTable (a, c) (mfilter (/= defaultTokBalVal) v)
   T.delete w.memory.tokBalMerges (a, c)
 
 -- | Write a key that no table of the batch has, with the rest of the batch,
@@ -1268,7 +1267,7 @@ getBalance w a =
       stored <- remembered w (.balances) a (Q.getBalance w.reader a)
       T.lookup w.memory.balanceMerges a <&> \case
         Nothing -> stored
-        Just d -> Just (valToBalance a (addBalVal (maybe def balanceToVal stored) d))
+        Just d -> Just (valToBalance a (addBalVal (maybe defaultBalVal balanceToVal stored) d))
 
 -- | Unspent output, with the changes of the batch applied.
 getUnspent :: (KnownNetwork n) => Writer n -> OutPoint -> IO (Maybe (Unspent n))

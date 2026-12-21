@@ -50,7 +50,6 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (toUpper)
-import Data.Default (def)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
@@ -100,13 +99,21 @@ import Haskoin
     scriptToAddressBS,
     txHash,
   )
-import Haskoin.Store (HealthReads (..), Store (..), apiLimits, runWebSocket)
+import Haskoin.Store (HealthReads (..), Store (..), apiLimits, defaultWebLimits, runWebSocket)
 import Haskoin.Store.Api.Addresses qualified as Api
 import Haskoin.Store.Api.Binfo qualified as Api
 import Haskoin.Store.Api.Blocks qualified as Api
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
-import Haskoin.Store.Common (Limits (..), Start (..), StoreRead (..), sortTxs, xPubSummary, xPubTxCount)
+import Haskoin.Store.Common
+  ( Limits (..),
+    Start (..),
+    StoreRead (..),
+    defaultLimits,
+    sortTxs,
+    xPubSummary,
+    xPubTxCount,
+  )
 import Haskoin.Store.Data
   ( Balance (..),
     BinfoAddr (..),
@@ -274,7 +281,7 @@ poolChangeTest bed = do
   let x = xpub 4
       listed q = do
         bals <- q.xPubBals x
-        (bals,) <$> q.xPubTxs x [] def
+        (bals,) <$> q.xPubTxs x [] defaultLimits
   payKey bed x [0] True
   sameAsChain bed bed.a x
   tip <- fleetTipOf bed
@@ -307,8 +314,8 @@ oneStateTest bed = do
       look q =
         (,,)
           <$> q.getBalance coinAddress
-          <*> q.getAddressTxs coinAddress def
-          <*> q.getAddressUnspents coinAddress def
+          <*> q.getAddressTxs coinAddress defaultLimits
+          <*> q.getAddressUnspents coinAddress defaultLimits
   c <- coins bed >>= maybe (fail "No coin") return . listToMaybe
   tip <- fleetTipOf bed
   -- it spends the coin and pays its change back to the address
@@ -594,7 +601,7 @@ modelTest bed steps =
         outs <-
           atTip bed $ \q -> do
             bals <- q.xPubBals x
-            q.xPubUnspents x bals def
+            q.xPubUnspents x bals defaultLimits
         let usable = [u.unspent | u <- outs, not inBlock || confirmed u.unspent.block]
         case usable of
           [] -> return ()
@@ -658,19 +665,19 @@ tokenTest bed = do
   -- the holders, in the order of their addresses, by the page: not
   -- alice, whose every token the pool moves away
   let holders = byAddress (drop 1 unsettled)
-  atTip bed (\q -> q.getTokenHolders cat 100 def) `shouldReturn` Just holders
-  atTip bed (\q -> q.getTokenHolders cat 100 def {offset = 1, limit = 1})
+  atTip bed (\q -> q.getTokenHolders cat 100 defaultLimits) `shouldReturn` Just holders
+  atTip bed (\q -> q.getTokenHolders cat 100 defaultLimits {offset = 1, limit = 1})
     `shouldReturn` Just (take 1 (drop 1 holders))
   -- the transactions: the two of the pool, then the block's
-  txs <- atTip bed (\q -> q.getTokenTxs cat def)
+  txs <- atTip bed (\q -> q.getTokenTxs cat defaultLimits)
   map (.txid) (take 2 txs) `shouldMatchList` map txHash [moved, onward]
   map (.txid) (drop 2 txs) `shouldBe` [txHash minted]
   -- from one of the pool: the page starts there
-  later <- atTip bed (\q -> q.getTokenTxs cat def {start = Just (AtTx (txs !! 1).txid)})
+  later <- atTip bed (\q -> q.getTokenTxs cat defaultLimits {start = Just (AtTx (txs !! 1).txid)})
   map (.txid) later `shouldBe` map (.txid) (drop 1 txs)
   -- the unspent outputs: those that the pool makes and keeps, then the
   -- block's that the pool does not spend
-  outs <- atTip bed (\q -> q.getTokenUnspents cat def)
+  outs <- atTip bed (\q -> q.getTokenUnspents cat defaultLimits)
   map (.outpoint) (take 2 outs) `shouldMatchList` [OutPoint (txHash moved) 0, OutPoint (txHash onward) 0]
   map (.outpoint) (drop 2 outs) `shouldBe` [OutPoint (txHash minted) 1]
   map (.address) outs `shouldMatchList` map (Just . addr) [bob, carol, bob]
@@ -682,8 +689,8 @@ tokenTest bed = do
   let whole b = b {confirmedTokens = b.confirmedTokens <> b.unconfirmedTokens, unconfirmedTokens = TokenAmount 0}
       settled = map whole unsettled
   forM_ settled $ \b -> atTip bed (\q -> q.getAddressTokens b.address) `shouldReturn` [b]
-  atTip bed (\q -> q.getTokenHolders cat 100 def) `shouldReturn` Just (byAddress (drop 1 settled))
-  outs' <- atTip bed (\q -> q.getTokenUnspents cat def)
+  atTip bed (\q -> q.getTokenHolders cat 100 defaultLimits) `shouldReturn` Just (byAddress (drop 1 settled))
+  outs' <- atTip bed (\q -> q.getTokenUnspents cat defaultLimits)
   map (.outpoint) outs' `shouldMatchList` map (.outpoint) outs
 
 -- | The holders that the pool makes come in the order of the bytes that the
@@ -717,7 +724,7 @@ holderOrderTest bed = do
   settle bed
   offer bed moved
   settle bed
-  atTip bed (\q -> fmap (map (.address)) <$> q.getTokenHolders cat 100 def)
+  atTip bed (\q -> fmap (map (.address)) <$> q.getTokenHolders cat 100 defaultLimits)
     `shouldReturn` Just [addr key, addr scripted]
 
 -------------------------------------------------------------------------------
@@ -1017,9 +1024,9 @@ blockReadsTest bed = do
             lost <-
               (,,)
                 <$> q.getBalance (address lostTo)
-                <*> q.getAddressTxs (address lostTo) def
-                <*> q.getAddressUnspents (address lostTo) def
-            kept <- (,) <$> q.getBalance (address childTo) <*> q.getAddressTxs (address childTo) def
+                <*> q.getAddressTxs (address lostTo) defaultLimits
+                <*> q.getAddressUnspents (address lostTo) defaultLimits
+            kept <- (,) <$> q.getBalance (address childTo) <*> q.getAddressTxs (address childTo) defaultLimits
             return (Just (byId, pool, lost, kept))
           _ -> return Nothing
       check (byId, pool, (lostBalance, lostTxs, lostOuts), (keptBalance, keptTxs)) = do
@@ -1117,7 +1124,7 @@ atTip bed f =
 coins :: (KnownNetwork n) => Bed n -> IO [Unspent n]
 coins bed = do
   let coinAddress = either error id (scriptToAddressBS script)
-  filter (confirmed . (.block)) <$> atTip bed (\q -> q.getAddressUnspents coinAddress def)
+  filter (confirmed . (.block)) <$> atTip bed (\q -> q.getAddressUnspents coinAddress defaultLimits)
 
 -- | The output script of an address of the external chain of a key.
 addressScript :: (KnownChain n) => Bed n -> XPubSpec -> Word32 -> IO ByteString
@@ -1368,7 +1375,10 @@ seenBy bed m x = go (50 :: Int)
         ( answeringWith m tip $ \pin r pool _ -> do
             q <- fleetQuery m pin r pool
             bals <- q.xPubBals x
-            Seen bals <$> q.xPubTxs x [] def <*> q.xPubUnspents x [] def <*> pure (xPubTxCount bals)
+            Seen bals
+              <$> q.xPubTxs x [] defaultLimits
+              <*> q.xPubUnspents x [] defaultLimits
+              <*> pure (xPubTxCount bals)
         )
         >>= maybe (go (n - 1)) return
 
@@ -1376,7 +1386,7 @@ seenBy bed m x = go (50 :: Int)
 expected :: (KnownNetwork n) => Bed n -> XPubSpec -> IO (Seen n)
 expected bed x = atTip bed $ \q -> do
   bals <- q.xPubBals x
-  Seen bals <$> q.xPubTxs x bals def <*> q.xPubUnspents x bals def <*> pure (xPubTxCount bals)
+  Seen bals <$> q.xPubTxs x bals defaultLimits <*> q.xPubUnspents x bals defaultLimits <*> pure (xPubTxCount bals)
 
 -- | A member answers for a key, through its cache, what the chain at the
 -- fleet tip and the pool give: the scan of the database and the pool.
@@ -1734,7 +1744,7 @@ corpusBed bed = do
 corpusAsks :: (KnownNetwork n) => Network n -> Samples n -> BlockData n -> [(Ask, Bool)]
 corpusAsks net samples tipData = asked <> renamed
   where
-    probes = concat (probesOf net (apiLimits def) samples <> afterTip net samples tipData)
+    probes = concat (probesOf net (apiLimits defaultWebLimits) samples <> afterTip net samples tipData)
     asked = [(a, p.posted) | p <- probes, a <- take 1 (mutations p)]
     renamed =
       [ (a {route = map (\seg -> if seg == "rawaddr" then other else seg) a.route}, posted)
@@ -1764,7 +1774,7 @@ afterTip net s tipData =
       [GetAddrTxs a (LimitsParam Nothing (OffsetParam 0) (Just (StartParamTime t))) | a <- s.addresses, t <- times]
   ]
   where
-    lims = apiLimits def
+    lims = apiLimits defaultWebLimits
     times = [fromIntegral tipData.header.timestamp + 601, last s.times]
     wallet = Api.BinfoActive (map BinfoAddr s.addresses) [] []
     day = utctDay (posixSecondsToUTCTime (fromIntegral tipData.header.timestamp))
@@ -1896,7 +1906,7 @@ joinWallet bed = do
     c : _ -> mineBlock bed [spend [c] [(d, 100000) | d <- loose : shared]] >> settle bed
   payKey bed k1 [1] False
   payKey bed k2 [5] False
-  outs <- atTip bed $ \q -> q.xPubBals k1 >>= \bals -> q.xPubUnspents k1 bals def
+  outs <- atTip bed $ \q -> q.xPubBals k1 >>= \bals -> q.xPubUnspents k1 bals defaultLimits
   case [u.unspent | u <- outs, confirmed u.unspent.block] of
     [] -> fail "No coin of the key"
     u : _ -> offer bed (spend [u] [(script, 1000)]) >> settle bed
@@ -1943,8 +1953,8 @@ scanned bed xs loose = atTip bed $ \q -> do
   bals <- mapM q.xPubBals xs
   let addrs = nub (concatMap (map (.balance.address)) bals <> loose)
   Joined
-    <$> q.getAddressesTxs addrs def
-    <*> q.getAddressesUnspents addrs def
+    <$> q.getAddressesTxs addrs defaultLimits
+    <*> q.getAddressesUnspents addrs defaultLimits
     <*> pure [(xPubSummary b, xPubTxCount b) | b <- bals]
 
 -- | The join gives what the scan gives, for keys alone, addresses alone and
@@ -2022,10 +2032,10 @@ joinQueryTest bed = do
         q.xPubBals k `shouldReturn` bals
         q.xPubTotals k `shouldReturn` (xPubSummary bals, xPubTxCount bals)
         let addrs = nub (map (.balance.address) bals <> loose)
-        whole <- plain.getAddressesTxs addrs def
+        whole <- plain.getAddressesTxs addrs defaultLimits
         let limits =
-              [def {limit = l, offset = o} | l <- [0, 1, 2], o <- [0, 1, 3]]
-                <> [def {limit = 2, start = Just (AtTx t.txid)} | t <- whole]
+              [defaultLimits {limit = l, offset = o} | l <- [0, 1, 2], o <- [0, 1, 3]]
+                <> [defaultLimits {limit = 2, start = Just (AtTx t.txid)} | t <- whole]
         forM_ limits $ \l -> do
           same (q.getAddressesTxs addrs l) (plain.getAddressesTxs addrs l)
           same (q.getAddressTxs a l) (plain.getAddressTxs a l)
@@ -2055,10 +2065,10 @@ joinRangesTest bed = do
               let plain = pooledRead r pool
               q <- fleetQuery bed.a pin r pool
               bals <- plain.xPubBals k
-              whole <- plain.xPubTxs k bals def
+              whole <- plain.xPubTxs k bals defaultLimits
               length whole `shouldSatisfy` (>= 12)
               let pass = forM_ [(l, o) | o <- [1 .. fromIntegral (length whole) + 1], l <- [0, 1, 3]] $ \(l, o) -> do
-                    let limits = def {limit = l, offset = o}
+                    let limits = defaultLimits {limit = l, offset = o}
                     want <- plain.xPubTxs k bals limits
                     q.xPubTxs k bals limits `shouldReturn` want
               pass

@@ -18,7 +18,6 @@ module Haskoin.Store.Web.ToNode
   )
 where
 
-import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Bitcoind.Rpc (RpcConfig, RpcError (..), call, sendRawTransaction)
@@ -54,13 +53,13 @@ sendNode :: Logger -> RpcConfig -> Tx n -> IO Publish.Direct
 sendNode logger rpc tx =
   timeout rpcServerTimeout (call rpc (sendRawTransaction tx)) >>= \case
     Nothing ->
-      unheard ("no answer to sendrawtransaction within " <> cs (show (rpcServerTimeout `div` 1000000)) <> " s")
+      unheard ("no answer to sendrawtransaction within " <> T.pack (show (rpcServerTimeout `div` 1000000)) <> " s")
     Just (Right _) -> return Publish.Sent
     Just (Left (RpcNodeError code why)) -> case nodeSaid code why of
       Publish.Unavailable ->
         unheard
           ( "sendrawtransaction failed with error "
-              <> cs (show code)
+              <> T.pack (show code)
               <> ", which is not about the transaction: "
               <> why
           )

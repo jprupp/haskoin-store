@@ -18,11 +18,9 @@ import Control.Exception
   )
 import Control.Monad (when)
 import Data.Char (toLower, toUpper)
-import Data.Default (Default (..))
 import Data.List (intercalate, isInfixOf)
 import Data.Streaming.Network (bindPortTCP)
 import Data.String (fromString)
-import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -44,6 +42,7 @@ import Haskoin.Store
     WebConfig (..),
     WebLimits (..),
     defaultClocks,
+    defaultWebLimits,
     laggingBlocks,
     readBlockLimit,
     runWebSocket,
@@ -257,7 +256,7 @@ defConfig = do
       getAppUserDataDirectory "haskoin-store" >>= \d ->
         env "DIR" d pure
     getWebLimits = do
-      let d = def :: WebLimits
+      let d = defaultWebLimits
       xpubGap <-
         env "XPUB_GAP" d.xpubGap readMaybe
       xpubMaxAddresses <-
@@ -839,7 +838,7 @@ run cfg =
           "Sending stats to "
             <> T.pack statsdHost
             <> ":"
-            <> cs (show cfg.statsdPort)
+            <> T.pack (show cfg.statsdPort)
             <> " with prefix: "
             <> T.pack statsdPrefix
         withStats

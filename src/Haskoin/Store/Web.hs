@@ -105,6 +105,7 @@ module Haskoin.Store.Web
     ProofReads (..),
     Except (..),
     WebLimits (..),
+    defaultWebLimits,
     BlockLimit (..),
     readBlockLimit,
     Cost (..),
@@ -178,7 +179,6 @@ import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
 import Data.Persist (Persist, decode, encode)
 import Data.Set (Set)
 import Data.Set qualified as Set
-import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -890,7 +890,7 @@ supervised logger name loop =
   tryAny loop >>= \case
     Right _ -> forever (threadDelay maxBound)
     Left e -> do
-      logError (withSource name logger) ("The loop stopped, and starts again: " <> cs (show e))
+      logError (withSource name logger) ("The loop stopped, and starts again: " <> T.pack (show e))
       threadDelay 1000000
       supervised logger name loop
 
@@ -1092,14 +1092,14 @@ logIt logger access slow app req respond = do
       took <- subtract start <$> getPOSIXTime
       let s = responseStatus res
           msg = fmtReq req <> ": " <> fmtStatus s <> if cut then ", cut short" else ""
-          seconds = cs (showFFloat (Just 1) (realToFrac took :: Double) "")
-          millis = cs (showFFloat (Just 1) (realToFrac took * 1000 :: Double) "")
+          seconds = T.pack (showFFloat (Just 1) (realToFrac took :: Double) "")
+          millis = T.pack (showFFloat (Just 1) (realToFrac took * 1000 :: Double) "")
           client = case lookup "X-Forwarded-For" (requestHeaders req) of
             Just given -> T.strip (T.takeWhile (/= ',') (T.decodeUtf8Lenient given))
             Nothing -> case remoteHost req of
               -- a client on a Unix socket has no address
               SockAddrUnix _ -> "unix"
-              a -> cs (show a)
+              a -> T.pack (show a)
       if
         | statusIsServerError s && s /= status503 -> logError logger msg
         | access -> logInfo logger (client <> " " <> msg <> ", " <> millis <> " ms")
@@ -1115,11 +1115,11 @@ fmtReq req =
       v = httpVersion req
       p = rawPathInfo req
       q = rawQueryString req
-   in T.decodeUtf8 (m <> " " <> p <> q <> " " <> cs (show v))
+   in T.decodeUtf8 (m <> " " <> p <> q <> " " <> T.encodeUtf8 (T.pack (show v)))
 
 -- | Describe a response status for logs.
 fmtStatus :: Status -> Text
-fmtStatus s = cs (show (statusCode s)) <> " " <> cs (statusMessage s)
+fmtStatus s = T.pack (show (statusCode s)) <> " " <> T.decodeUtf8Lenient (statusMessage s)
 
 -- | What a request to a route may cost the server, roughly. A 'Light' or
 -- 'Short' route is answered at once; only so many 'Long' ones run at once
@@ -1393,7 +1393,7 @@ guardW ctx act =
       | movedError e -> throwIO e
       | isJust (caughtError e) -> answered >> throwIO e
       | otherwise -> do
-          logError ctx.state.logger $ fmtReq ctx.request <> ": " <> cs (show e)
+          logError ctx.state.logger $ fmtReq ctx.request <> ": " <> T.pack (show e)
           answered
           throwIO ServerError
   where

@@ -23,47 +23,47 @@
     # nixpkgs lacks the version, and update stack.yaml likewise.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/a8fb28339ba9828aad5f33da93134cde6f312d0f";
+      url = "github:jprupp/haskoin-core/02dc916b1760f8f8ecad683de105506f9ab8e9e1";
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/1f915e6cc197b99efb415fe13e6163feb4cb5a04";
+      url = "github:jprupp/haskoin-client/38ee21097190ed0d7404a0bd36076de960e24d83";
       flake = false;
     };
     rocksdb-query = {
-      url = "github:jprupp/rocksdb-query/e4135deb343eabd85039c4d5b75b1325e91a1524";
+      url = "github:jprupp/rocksdb-query/b6a268ec71c1efc10a2f0826c03454c9c51608cd";
       flake = false;
     };
     rocksdb-haskell = {
-      url = "github:jprupp/rocksdb-haskell/93839b2f60d123e6b31b0ca20ee7e87c7f45ed8a";
+      url = "github:jprupp/rocksdb-haskell/92c139aab306f2f227e5dccbbfb322b8b4bbcef9";
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/7a5736e8160565b9a430d458c32b87961abc037c";
+      url = "github:jprupp/warpy/d6a72ea6cb0f05ad1616aa33cb676c3a0f5406ff";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/a08709b34cf04a4df3e23e0854f38e1d1445d238";
+      url = "github:jprupp/warpy-server/4656835c305234f0837d830894116c271b717b1a";
       flake = false;
     };
     nqe = {
-      url = "github:jprupp/nqe/f149da040dec0e4c2d8811f212829a290585bd95";
+      url = "github:jprupp/nqe/0e7a12b4ab3fb14f028c244cadbfb84bba951d8d";
       flake = false;
     };
     statsd-rupp = {
-      url = "github:jprupp/statsd-rupp/354bc9c9c51ca2102f1f0bfe6c5720063272e990";
+      url = "github:jprupp/statsd-rupp/1164be39b0715bb63ab52012593e345fce991b22";
       flake = false;
     };
     secp256k1-haskell = {
-      url = "github:jprupp/secp256k1-haskell/1d40c03112977fa687ced923b5b92a297f9ab60b";
+      url = "github:jprupp/secp256k1-haskell/ddde2cd669733c70e7beed25be17734c75504b0b";
       flake = false;
     };
     murmur3 = {
-      url = "github:jprupp/murmur3/debb5b441085f172c7b66c3cecfee19e62ff80c9";
+      url = "github:jprupp/murmur3/ff58a70e3914dde118fd1537ce0defb3d21fef9f";
       flake = false;
     };
     testbed = {
-      url = "github:jprupp/testbed/4edb68bd26154e995cd826b71487fc0f063b783b";
+      url = "github:jprupp/testbed/166ec17d90a5c3183586526ddf9ee0110b22300a";
       flake = false;
     };
   };

@@ -140,8 +140,8 @@ import Control.Monad (forM_, forever, unless, when)
 import Data.Functor ((<&>))
 import Data.Int (Int64)
 import Data.Maybe (listToMaybe)
-import Data.String.Conversions (cs)
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32)
@@ -436,7 +436,7 @@ follow self = do
           reopen >> case r of
             Right (Followed back on) -> do
               clear
-              when (back > 0 || on > 1) . say self LevelInfo . cs . unwords $
+              when (back > 0 || on > 1) . say self LevelInfo . T.pack . unwords $
                 ["Following the node: took", show back, "blocks back and", show on, "in"]
               setStoreHeight self.importer
             Right (Refused p) -> refuse now p
@@ -446,7 +446,7 @@ follow self = do
               | Just (FilesBroken h height why) <- fromException e -> stopWith self Walked (Just now) h height why
               | otherwise ->
                   say self LevelWarn $
-                    "Could not follow the node, and will at the next event: " <> cs (show (e :: SomeException))
+                    "Could not follow the node, and will at the next event: " <> T.pack (show (e :: SomeException))
     -- the end of a reorganisation
     reopen =
       readTVarIO self.reorganising >>= \shut -> when shut $ do
@@ -468,16 +468,16 @@ follow self = do
       stopWith self kind (if kind == Walked then Just now else Nothing) h height (describeProblem p)
     filesFailed now failure = do
       tip <- storeTip self
-      let reason = cs (displayException (SharedFailed failure))
+      let reason = T.pack (displayException (SharedFailed failure))
       if filesStopKind failure == Lasting
         then
-          stopWith self Lasting Nothing tip.hash tip.height . cs . unwords $
-            [cs reason, "The store follows the node no more, and goes on answering from its own chain."]
+          stopWith self Lasting Nothing tip.hash tip.height . T.pack . unwords $
+            [T.unpack reason, "The store follows the node no more, and goes on answering from its own chain."]
         else stopWith self Walked (Just now) tip.hash tip.height reason
 
     lasting why = do
       tip <- storeTip self
-      stopWith self Lasting Nothing tip.hash tip.height . cs . unwords $
+      stopWith self Lasting Nothing tip.hash tip.height . T.pack . unwords $
         [ "An import failed:",
           show why <> ".",
           "The coins of the store are not those of the node's chain, and only a new database mends them.",
@@ -604,7 +604,7 @@ checkChain self shared = do
   held <- hashesAt self.config.link [from .. tip.height]
   started <- getCurrentTime
   when first $ do
-    say self LevelInfo . cs . unwords $
+    say self LevelInfo . T.pack . unwords $
       [ "Checking where the node's files hold the",
         show total,
         "blocks of the store's chain from height",
@@ -614,11 +614,11 @@ checkChain self shared = do
     look since tip height nodes
     when (first && n `mod` progressEvery == 0 && n < total) $ do
       atomically (writeTVar self.checking (Just (n, total)))
-      say self LevelInfo . cs . unwords $
+      say self LevelInfo . T.pack . unwords $
         ["Checking the recorded blocks:", show n, "of", show total]
   when first $ do
     took <- (`diffUTCTime` started) <$> getCurrentTime
-    say self LevelInfo . cs . unwords $
+    say self LevelInfo . T.pack . unwords $
       ["Checked where the node's files hold the", show total, "blocks in", show took]
   markChecked shared since
   where
@@ -634,9 +634,9 @@ checkChain self shared = do
           checkRecorded shared since h recorded >>= \case
             Holds -> return ()
             Unrecorded located -> mend h height located $ \placed ->
-              say self LevelInfo . cs . unwords $
+              say self LevelInfo . T.pack . unwords $
                 [ "Block",
-                  cs (blockHashToHex h),
+                  T.unpack (blockHashToHex h),
                   "at height",
                   show height,
                   "is at",
@@ -645,9 +645,9 @@ checkChain self shared = do
             -- the same undo data at another place: nothing to say
             Twin _ located -> mend h height located (const (return ()))
             Moved was located -> mend h height located $ \placed ->
-              say self LevelWarn . cs . unwords $
+              say self LevelWarn . T.pack . unwords $
                 [ "Block",
-                  cs (blockHashToHex h),
+                  T.unpack (blockHashToHex h),
                   "at height",
                   show height,
                   "moved in the node's files: it was recorded at",
@@ -657,7 +657,7 @@ checkChain self shared = do
                   "Its places are mended."
                 ]
             Lost notYet -> throwIO (FilesBroken h height (describeFetched h (NotInFiles notYet)))
-    lacks height = "The database of the store lacks the block of its chain at height " <> cs (show height)
+    lacks height = "The database of the store lacks the block of its chain at height " <> T.pack (show height)
     -- the bytes checked, the places written, and the log told where
     mend h height located tell = do
       bytes <- readBlockBytes shared.reader located.block
@@ -806,7 +806,8 @@ storeTip self = do
     Nothing -> throwIO (userError "The database of the store has no best block")
     Just h ->
       Q.getBlock db h >>= \case
-        Nothing -> throwIO (userError ("The database of the store lacks its best block " <> cs (blockHashToHex h)))
+        Nothing ->
+          throwIO (userError ("The database of the store lacks its best block " <> T.unpack (blockHashToHex h)))
         Just bd -> return Tip {hash = h, height = bd.height}
 
 -- | The walk, on the node through the link and on the database, from an
@@ -853,7 +854,7 @@ walking self since =
         parent <-
           Q.getBlock db t.hash >>= \case
             Just bd -> return bd
-            Nothing -> throwIO (userError ("The database lacks block " <> cs (blockHashToHex t.hash)))
+            Nothing -> throwIO (userError ("The database lacks block " <> T.unpack (blockHashToHex t.hash)))
         let h = headerHash blk.header
             node =
               BlockNode

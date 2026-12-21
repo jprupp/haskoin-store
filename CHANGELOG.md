@@ -62,6 +62,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   fleet members and the tenures are drawn with `crypton`. The library, the
   executables, the tests and the benchmark each list the packages that they
   import and no more (`-Wunused-packages` is on).
+- **No `data-default` and no `string-conversions`.** No component depends
+  on either. The `Default` instances are gone, and plain values with the
+  same fields take their place: write `defaultWebLimits`, `defaultLimits`,
+  `defaultBalVal` or `defaultTokBalVal` where you wrote `def`. Text is
+  converted with `Data.Text`, and bytes are read as text leniently
+  (`decodeUtf8Lenient`) where they were before, so no log line and no
+  answer changes. The temporary pins moved to the masters of haskoin-core,
+  haskoin-client, rocksdb-haskell and the other libraries that dropped the
+  same two packages (`defaultConfig` of rocksdb-haskell-jprupp, which is
+  3.0.0 for it, `defaultNoTx` and the like of haskoin-client).
 
 ## [3.0.0] - 2026-12-17
 

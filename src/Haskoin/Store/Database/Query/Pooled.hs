@@ -85,7 +85,6 @@ import Control.Monad (unless, when)
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Default (def)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
@@ -180,6 +179,7 @@ import Haskoin.Store.Database.Types
     TxKey (..),
     addReceived,
     decodeTxKey,
+    defaultTokBalVal,
     toUnspent,
   )
 import Haskoin.Store.Web.Pieces (pageSpans)
@@ -1229,12 +1229,12 @@ holdersPage c most pooled limits = walk Unread 0 (sortOn (encode . fst) pooled) 
                 | n >= most -> return Nothing
                 | otherwise -> walk (Next x) (n + 1) ps skipped taken acc
           (Ended, []) -> return (Just (reverse acc))
-          (Ended, (b, t) : rest) -> listed (b, def, Just t) Ended rest
+          (Ended, (b, t) : rest) -> listed (b, defaultTokBalVal, Just t) Ended rest
           (Next (a, v), []) -> listed (a, v, Nothing) Unread []
           (Next (a, v), (b, t) : rest) -> case compare (encode a) (encode b) of
             LT -> listed (a, v, Nothing) Unread ps
             EQ -> listed (a, v, Just t) Unread rest
-            GT -> listed (b, def, Just t) at rest
+            GT -> listed (b, defaultTokBalVal, Just t) at rest
       where
         listed (a, v, t) at' ps'
           | not (holdsTokens balance) = walk at' n ps' skipped taken acc
@@ -1259,7 +1259,7 @@ overlay :: (Persist k) => [(k, TokBalVal)] -> [(k, PoolTokens)] -> [(k, TokBalVa
 overlay chain pooled = Map.elems (Map.unionWith joined inChain inPool)
   where
     inChain = Map.fromList [(encode k, (k, v, Nothing)) | (k, v) <- chain]
-    inPool = Map.fromList [(encode k, (k, def, Just t)) | (k, t) <- pooled]
+    inPool = Map.fromList [(encode k, (k, defaultTokBalVal, Just t)) | (k, t) <- pooled]
     joined (k, v, _) (_, _, t) = (k, v, t)
 
 -- | A token balance as the API answers it, from what the chain has, with
