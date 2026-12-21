@@ -145,6 +145,9 @@ For each network, say `btc`:
 | The store | `haskoin-btc-store.service` | its database in `/var/lib/haskoin-store/btc/.haskoin-store`; the API on the network's port |
 | The target | `haskoin-btc.target`, started at boot | |
 
+Valkey keeps its data in `/var/lib/haskoin-store/btc-valkey` and logs to the journal,
+never in the system Valkey's folders.
+
 The node's settings are those of the pod's (`nix/settings.nix`), with the socket and the ports above. The store
 finds its node as `bitcoin-cli` does: its home is `/var/lib/haskoin-store/btc`, so it reads `.bitcoin/bitcoin.conf`
 and the node's cookie there, and asks the node where its ZeroMQ messages are. A rebuild that changes the node's
