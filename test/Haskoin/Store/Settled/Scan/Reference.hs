@@ -83,7 +83,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.ByteString.Short qualified as SBS
 import Data.Maybe (isJust)
-import Data.Serialize (Get, encode, get, runGetState)
+import Data.Persist (Get, encode, get, getBytes, remaining, runGet)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address, scriptToAddressBS, pattern CashAddress, pattern WitnessAddress)
@@ -91,11 +91,12 @@ import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Common (VarInt (..), maxListSize)
-import Haskoin.Network.Data (Network (..))
+import Haskoin.Network.Constants (KnownNetwork)
+import Haskoin.Network.Data (KnownChain, Net, Network)
 import Haskoin.Store.NodeFiles (checkUndo, decodeUndo, undoListOffsets)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Settled.Scan.BuildRecord
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), TxOut (..), txHash)
+import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx (..), TxHash, TxIn (..), TxOut (..), txHash)
 import Haskoin.Util (eitherToMaybe)
 
 -- | One transaction of a block: its id, its offset and its size in the
@@ -112,9 +113,9 @@ data TxRecord = TxRecord
 
 -- | A block that haskoin-core decoded, and that is a block as the head
 -- of the module says.
-data DecodedBlock = DecodedBlock
+data DecodedBlock (n :: Net) = DecodedBlock
   { -- | the transactions, in the order of the block
-    txs :: [Tx],
+    txs :: [Tx n],
     -- | the record of each transaction
     records :: [TxRecord],
     merkleRoot :: Hash256,
@@ -126,17 +127,17 @@ data DecodedBlock = DecodedBlock
 
 -- | The transactions of the bytes of one block that must have this count
 -- of them, or why the bytes are not such a block.
-decodeBlock :: Int -> ByteString -> Either String DecodedBlock
+decodeBlock :: (KnownChain n) => Int -> ByteString -> Either String (DecodedBlock n)
 decodeBlock expected bytes = do
-  (_, afterHeader) <- runGetState (get :: Get BlockHeader) bytes 0
-  (VarInt count, afterCount) <- runGetState get afterHeader 0
+  (_, afterHeader) <- taking (get :: Get BlockHeader) bytes
+  (VarInt count, afterCount) <- taking get afterHeader
   when (count > maxListSize) $ Left "the count of transactions is above the largest of Bitcoin Core"
   unless (count > 0 && toInteger count == toInteger expected) $
     Left ("the block has " <> show count <> " transactions, not " <> show expected)
   (placed, rest) <- transactions expected (BS.length bytes - BS.length afterCount) afterCount
   unless (BS.null rest) $ Left "bytes follow the last transaction"
   let txs = map snd placed
-      total = sum [toInteger output.value | tx <- txs, output <- tx.outputs]
+      total = sum [toInteger output.value.get | tx <- txs, output <- tx.outputs]
   when (any (null . (.inputs)) txs) $ Left "a transaction has no input"
   when (any (null . (.outputs)) txs) $ Left "a transaction has no output"
   amount <- in64Bits "the amounts of the outputs" total
@@ -162,23 +163,27 @@ in64Bits what total
 -- its offset and its size in the block, and the bytes after them. The
 -- size of a transaction is what the decoder took, not what an encoder
 -- would write.
-transactions :: Int -> Int -> ByteString -> Either String ([((Int, Int), Tx)], ByteString)
+transactions :: (KnownChain n) => Int -> Int -> ByteString -> Either String ([((Int, Int), Tx n)], ByteString)
 transactions 0 _ bytes = Right ([], bytes)
 transactions count offset bytes = do
-  (tx, rest) <- runGetState get bytes 0
+  (tx, rest) <- taking get bytes
   let size = BS.length bytes - BS.length rest
   (later, end) <- transactions (count - 1) (offset + size) rest
   pure (((offset, size), tx) : later, end)
 
+-- | A value read from the start of the bytes, and the bytes after it.
+taking :: Get a -> ByteString -> Either String (a, ByteString)
+taking reader = runGet ((,) <$> reader <*> (remaining >>= getBytes))
+
 -- | The record of a transaction from its place and its value. Its size
 -- without the witness is the size of the transaction written without it.
-record :: (Int, Int) -> Tx -> TxRecord
+record :: forall n. (KnownChain n) => (Int, Int) -> Tx n -> TxRecord
 record (offset, size) tx =
   TxRecord
     { txid = txHash tx,
       offset,
       size,
-      baseSize = BS.length (encode (tx {witness = []} :: Tx)),
+      baseSize = BS.length (encode (tx {witness = []} :: Tx n)),
       inputCount = length tx.inputs,
       outputCount = length tx.outputs
     }
@@ -186,8 +191,10 @@ record (offset, size) tx =
 -- | The records of step 2 of the first build for one block, or why the
 -- block and its undo record give none: see the head of the module.
 scanRecords ::
+  forall n.
+  (KnownNetwork n) =>
   -- | the network, which decides the scripts that have an address
-  Network ->
+  Network n ->
   -- | the count of transactions that the block must have
   Int ->
   -- | the height of the block
@@ -207,7 +214,7 @@ scanRecords ::
   Maybe ByteString ->
   Either String BlockRecords
 scanRecords network expected height firstTx previous root bytes undoRecord = do
-  block <- decodeBlock expected bytes
+  block <- decodeBlock @n expected bytes
   unless (block.merkleRoot == root) $ Left "the merkle root of the ids is not the one that was given"
   -- The largest number of 32 bits is kept free
   unless (firstTx >= 0 && firstTx + expected <= fromIntegral (maxBound :: Word32)) $
@@ -234,7 +241,7 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
       -- The position of an output is its rank among the outputs of the
       -- block
       addresses =
-        [ AddressRecord (routeOf network address) address height position output.value rank
+        [ AddressRecord (routeOf network address) address height position output.value.get rank
         | (rank, (position, output)) <- zip [0 ..] outputs,
           Just address <- [compactOf network output.script]
         ]
@@ -243,7 +250,7 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
       { totals =
           BlockResult
             { amount = block.amount,
-              coinbaseAmount = sum [output.value | tx <- take 1 block.txs, output <- tx.outputs],
+              coinbaseAmount = sum [output.value.get | tx <- take 1 block.txs, output <- tx.outputs],
               fees,
               baseSize = block.baseSize,
               txCount = expected,
@@ -278,7 +285,7 @@ data Entry = Entry
 -- height, from its number, its offset in the block and the outputs that
 -- the undo data says it spends, or why the undo data is not the one of
 -- this transaction.
-entry :: BlockHeight -> Word32 -> Tx -> Int -> [Utxo] -> Either String Entry
+entry :: BlockHeight -> Word32 -> Tx n -> Int -> [Utxo] -> Either String Entry
 entry height number tx offset outputs = do
   unless (length outputs == length tx.inputs) $
     Left
@@ -304,20 +311,20 @@ entry height number tx offset outputs = do
       }
   where
     at = "the transaction at offset " <> show offset
-    spent = sum [toInteger output.output.value | output <- outputs]
-    paid = sum [toInteger output.value | output <- tx.outputs]
+    spent = sum [toInteger output.output.value.get | output <- outputs]
+    paid = sum [toInteger output.value.get | output <- tx.outputs]
 
 -- | The compact address of an output script on a network, from the
 -- address that haskoin-core gives it ('compactOfAddress'), or 'Nothing'
 -- for a script that has no address.
-compactOf :: Network -> ByteString -> Maybe CompactAddress
-compactOf network script = eitherToMaybe (scriptToAddressBS network script) >>= compactOfAddress
+compactOf :: forall n. (KnownNetwork n) => Network n -> ByteString -> Maybe CompactAddress
+compactOf _ script = eitherToMaybe (scriptToAddressBS @n script) >>= compactOfAddress
 
 -- | The compact address of an address: its serialization by haskoin-core,
 -- where a witness program of tag 04 has the 8 bytes of its length, with
 -- that length in one byte, padded with zeros to 44 bytes. 'Nothing' for
 -- an address of tag 06, which no output script gives.
-compactOfAddress :: Address -> Maybe CompactAddress
+compactOfAddress :: (KnownNetwork n) => Address n -> Maybe CompactAddress
 compactOfAddress address = do
   compact <- case address of
     WitnessAddress _ _ -> Just (BS.take 2 bytes <> BS.take 1 (BS.drop 9 bytes) <> BS.drop 10 bytes)
@@ -330,7 +337,7 @@ compactOfAddress address = do
 -- | The route of a compact address on a network: see
 -- 'Haskoin.Store.Settled.Kernel.ScanRecords.addressRoute', which this
 -- defines again from the table of the classes, in whole numbers.
-routeOf :: Network -> CompactAddress -> Word32
+routeOf :: Network n -> CompactAddress -> Word32
 routeOf network (CompactAddress short) = fromInteger (start + spread)
   where
     bytes = SBS.unpack short

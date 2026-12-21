@@ -22,7 +22,7 @@ import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (elemIndex, isPrefixOf, sort)
 import Data.Map.Strict qualified as Map
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Word (Word32)
 import Haskoin.Store.Bootstrap.Survey (Survey (..))
 import Haskoin.Store.NodeFiles (Place (..))

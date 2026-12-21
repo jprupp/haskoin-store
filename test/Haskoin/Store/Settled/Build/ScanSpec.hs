@@ -20,7 +20,7 @@ import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (Storable)

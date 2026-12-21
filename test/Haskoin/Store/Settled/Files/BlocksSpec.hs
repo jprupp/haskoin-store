@@ -9,7 +9,7 @@ module Haskoin.Store.Settled.Files.BlocksSpec (spec) where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Either (isLeft)
-import Data.Serialize (decode)
+import Data.Persist (decode)
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHeader (..))

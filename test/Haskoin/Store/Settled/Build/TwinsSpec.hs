@@ -15,8 +15,9 @@
 -- for transaction 1.
 module Haskoin.Store.Settled.Build.TwinsSpec (spec) where
 
-import Data.Serialize (decode)
+import Data.Persist (decode)
 import Haskoin.Block.Common (Block (..))
+import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.Settled.Build.SpendJoin (SpendRefusal (..))
 import Haskoin.Store.Settled.Build.Twins
 import Haskoin.Store.Settled.RegtestData (loadBlockAt)
@@ -57,9 +58,9 @@ namedSpec = beforeAll loadBlock . describe "twinsNamed" $ do
         (tx block 2)
         `shouldBe` [Twin 2 2, Twin 4 2]
   where
-    loadBlock :: IO Block
+    loadBlock :: IO (Block 'BtcRegTest)
     loadBlock = either fail pure . decode . snd =<< loadBlockAt 127
-    tx :: Block -> Int -> Tx
+    tx :: Block 'BtcRegTest -> Int -> Tx 'BtcRegTest
     tx block index = block.txs !! index
 
 -- | The twin that a record takes, on a made-up pair: the first twin at

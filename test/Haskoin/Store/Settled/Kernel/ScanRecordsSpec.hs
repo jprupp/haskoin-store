@@ -16,8 +16,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Either (isLeft, isRight)
 import Data.List (sort)
-import Data.Serialize (encode)
-import Data.Serialize qualified as S
+import Data.Persist (decode, encode)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -26,8 +25,8 @@ import Data.Word (Word32, Word64, Word8)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Network.Common (VarInt (..))
-import Haskoin.Network.Constants (bch, btc, btcRegTest)
-import Haskoin.Network.Data (Network (..))
+import Haskoin.Network.Constants (SomeNetwork, bch, btc, btcRegTest, someNetwork, withNetwork)
+import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.NodeFiles (undoChecksum)
 import Haskoin.Store.NodeFiles.ChainMap (ChainMap)
 import Haskoin.Store.Settled.Hex (blockHash, hex)
@@ -42,7 +41,16 @@ import Haskoin.Store.Settled.Scan.CompactCases
 import Haskoin.Store.Settled.Scan.Plan (FileBlocks (..), fileJobs, firstTxNumbers)
 import Haskoin.Store.Settled.Scan.RecordCases
 import Haskoin.Store.Settled.Scan.Reference (compactOf, routeOf)
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
+import Haskoin.Transaction.Common
+  ( LockTime (..),
+    OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
+    Tx (..),
+    TxIn (..),
+    TxOut (..),
+    txHash,
+  )
 import Haskoin.Util (eitherToMaybe)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTx)
@@ -489,24 +497,27 @@ spec = do
           compactAddress (addressKinds bch) script === compactOf bch script
 
   describe "addressRoute" $ do
-    forM_ routeExamples $ \(what, network, compact, route) ->
-      it ("gives " <> what) $ addressRoute (addressKinds network) compact `shouldBe` route
+    forM_ routeExamples $ \(what, chain, compact, route) ->
+      it ("gives " <> what) $ addressRoute (withNetwork chain addressKinds) compact `shouldBe` route
     it
       "gives the route of the table of the classes to the compact address of every script one step away from one \
       \of every kind, on both chains"
-      $ [ (network.name, compact)
-        | network <- [btc, bch],
-          script <- nearScripts <> tokenScripts,
-          Just compact <- [compactOf network script],
-          addressRoute (addressKinds network) compact /= routeOf network compact
+      $ concat
+        [ withNetwork chain $ \network ->
+            [ (network.name, compact)
+            | script <- nearScripts <> tokenScripts,
+              Just compact <- [compactOf network script],
+              addressRoute (addressKinds network) compact /= routeOf network compact
+            ]
+        | chain <- bothChains
         ]
         `shouldBe` []
     it "gives the sorted compact addresses of all those scripts routes that never fall, on both chains" $
-      [ network.name
-      | network <- [btc, bch],
-        let compacts =
-              [c | script <- nearScripts <> tokenScripts, Just c <- [compactAddress (addressKinds network) script]],
-        not (isSorted (map (addressRoute (addressKinds network)) (sort compacts)))
+      [ chain.name
+      | chain <- bothChains,
+        let kinds = withNetwork chain addressKinds
+            compacts = [c | script <- nearScripts <> tokenScripts, Just c <- [compactAddress kinds script]],
+        not (isSorted (map (addressRoute kinds) (sort compacts)))
       ]
         `shouldBe` []
     prop
@@ -515,15 +526,26 @@ spec = do
       $ forAll anyScript
       $ \script ->
         counterexample (show (BS.unpack script)) $
-          let compacts = [(network, compact) | network <- [btc, bch], Just compact <- [compactOf network script]]
-           in [addressRoute (addressKinds network) compact | (network, compact) <- compacts]
-                === [routeOf network compact | (network, compact) <- compacts]
+          -- The route of the kernel and the one of the table, for the
+          -- compact address that the script has on each chain
+          let routes =
+                concat
+                  [ withNetwork chain $ \network ->
+                      [ (addressRoute (addressKinds network) compact, routeOf network compact)
+                      | Just compact <- [compactOf network script]
+                      ]
+                  | chain <- bothChains
+                  ]
+           in map fst routes === map snd routes
     prop "gives sorted compact addresses routes that never fall, on Bitcoin and on Bitcoin Cash" $
       forAll (vectorOf 50 (anyScript >>= withToken)) $ \scripts ->
-        let rising network =
-              isSorted (map (addressRoute (addressKinds network)) (sort (concatMap (compactsOn network) scripts)))
-            compactsOn network script = [compact | Just compact <- [compactAddress (addressKinds network) script]]
-         in rising btc .&&. rising bch
+        let rising kinds = isSorted (map (addressRoute kinds) (sort (concatMap (compactsOn kinds) scripts)))
+            compactsOn kinds script = [compact | Just compact <- [compactAddress kinds script]]
+         in rising (addressKinds btc) .&&. rising (addressKinds bch)
+
+-- | Bitcoin and Bitcoin Cash, for a test of both chains.
+bothChains :: [SomeNetwork]
+bothChains = [someNetwork btc, someNetwork bch]
 
 -- | The bytes of an array of records, as the kernel wrote them.
 bytesOf :: (VS.Storable a) => VS.Vector a -> ByteString
@@ -536,7 +558,7 @@ parent = blockHash "000000000000000000000000000000000000000000000000000000000000
 -- | An undo record: undo data, then its checksum for the block before.
 -- The checksum is an input of the scan, which a test does not check.
 withChecksum :: BlockHash -> ByteString -> ByteString
-withChecksum previous undo = undo <> S.encode (undoChecksum previous undo)
+withChecksum previous undo = undo <> encode (undoChecksum previous undo)
 
 -- | An input of 41 bytes that spends output 2 of the transaction whose id
 -- starts with this byte, then 22 33 ... ff 00 and 16 zero bytes.
@@ -635,47 +657,47 @@ storedForms =
   ]
 
 -- | Compact addresses with the route that each must have.
-routeExamples :: [(String, Network, CompactAddress, Word32)]
+routeExamples :: [(String, SomeNetwork, CompactAddress, Word32)]
 routeExamples =
-  [ ("0 to the lowest key hash on Bitcoin", btc, "00", 0),
+  [ ("0 to the lowest key hash on Bitcoin", someNetwork btc, "00", 0),
     ( "the end of its range less a step of 77 to the highest key hash on Bitcoin, where key hashes have 30 %",
-      btc,
+      someNetwork btc,
       fromString ("00" <> replicate 40 'f'),
       1288490111
     ),
-    ("the start of its range, 30 % of 2^32, to the lowest script hash on Bitcoin", btc, "01", 1288490188),
+    ("the start of its range, 30 % of 2^32, to the lowest script hash on Bitcoin", someNetwork btc, "01", 1288490188),
     ( "the start of the class of tag 04 below Taproot, 78 % of 2^32, to the pay-to-anchor script on Bitcoin",
-      btc,
+      someNetwork btc,
       "0401024e73",
       3350074490
     ),
     ( "the same route to every address of the class below Taproot: version 0 of 40 bytes",
-      btc,
+      someNetwork btc,
       fromString ("040028" <> replicate 80 'f'),
       3350074490
     ),
     ( "a route spread from 79 % of 2^32 by the first 3 bytes of its program to a Taproot address",
-      btc,
+      someNetwork btc,
       fromString ("040120" <> replicate 64 'a'),
       3937053321
     ),
     ( "the start of the class above Taproot, 98 % of 2^32, to a witness program of version 2",
-      btc,
+      someNetwork btc,
       fromString ("040220" <> replicate 64 'a'),
       4209067950
     ),
     ( "a route spread from 97 % of 2^32 to a script hash of 256 bits on Bitcoin Cash",
-      bch,
+      someNetwork bch,
       fromString ("05" <> replicate 64 'a'),
       4252017617
     ),
     ( "a route spread over 80 % of 2^32 to a key hash on Bitcoin Cash",
-      bch,
+      someNetwork bch,
       fromString ("00" <> replicate 40 'a'),
       2290649087
     ),
     ( "a route in the range of 0.4 % that a witness program of 20 bytes keeps on Bitcoin Cash",
-      bch,
+      someNetwork bch,
       fromString ("02" <> replicate 40 'a'),
       4091672176
     )
@@ -956,7 +978,7 @@ data Made = Made
 madeBlock :: Bool -> Gen Made
 madeBlock fair = do
   count <- choose (1, 10)
-  txs <- vectorOf count (arbitraryTx btc)
+  txs <- vectorOf count (arbitraryTx @'Btc)
   blockHeight <- choose (1, 1000000)
   firstNumber <- choose (0, 4000000000)
   parentHash <- arbitraryBlockHash
@@ -979,13 +1001,13 @@ madeBlock fair = do
   where
     -- The first output gets what the transaction pays on top of its own
     -- amount, so the fee is never negative
-    paying :: Tx -> [StoredOutput] -> [StoredOutput]
+    paying :: Tx 'Btc -> [StoredOutput] -> [StoredOutput]
     paying tx = \case
       first : rest ->
         StoredOutput
           first.height
           first.coinbase
-          (first.amount + sum [output.value | output <- tx.outputs])
+          (first.amount + sum [output.value.get | output <- tx.outputs])
           first.script
           : rest
       [] -> []
@@ -1067,7 +1089,7 @@ anyScript =
   frequency
     [ (3, withAddress),
       (6, withAddress >>= nearly),
-      (1, (.script) <$> (arbitraryTx btc >>= elements . (.outputs))),
+      (1, (.script) <$> (arbitraryTx @'Btc >>= elements . (.outputs))),
       (1, chooseInt (0, 50) >>= bytes),
       -- A first byte that starts a kind of script, then random bytes
       ( 1,
@@ -1212,18 +1234,18 @@ alone txCount given =
     }
   where
     zeros = fromString (replicate 64 '0')
-    decodeBlock = S.decode :: ByteString -> Either String Block
+    decodeBlock = decode @(Block 'Btc)
 
 -- | What a scan is asked for a block of these transactions at height 5,
 -- with undo data in which each input of each transaction but the first
 -- spends an output of height 1 to the key hash aa...aa, the first input
 -- with what the transaction pays.
-fairly :: [Tx] -> Asked
+fairly :: [Tx 'Btc] -> Asked
 fairly txs = (alone (length txs) made) {undoRecord = Just (withChecksum parent (undoData spent))}
   where
     made = BS.replicate 80 0 <> encode (VarInt (fromIntegral (length txs))) <> foldMap encode txs
     spent =
-      [ [ StoredOutput 1 False (if first then sum [out.value | out <- tx.outputs] else 0) (KeyHashForm aa)
+      [ [ StoredOutput 1 False (if first then sum [out.value.get | out <- tx.outputs] else 0) (KeyHashForm aa)
         | first <- take (length tx.inputs) (True : repeat False)
         ]
       | tx <- drop 1 txs
@@ -1382,8 +1404,9 @@ blockRefusals =
 
 -- | A transaction of haskoin-core from its inputs, its outputs and its
 -- witness. The lock time tells two transactions of a block apart.
-txOf :: Int -> [TxIn] -> [TxOut] -> [[ByteString]] -> Tx
-txOf lockTime inputs outputs witness = Tx {version = 2, inputs, outputs, witness, locktime = fromIntegral lockTime}
+txOf :: Int -> [TxIn] -> [TxOut] -> [[ByteString]] -> Tx 'Btc
+txOf lockTime inputs outputs witness =
+  Tx {version = 2, inputs, outputs, witness, locktime = LockTime (fromIntegral lockTime)}
 
 -- | An input with a script of this size.
 inputOf :: Int -> TxIn
@@ -1391,16 +1414,16 @@ inputOf size =
   TxIn
     { outpoint = OutPoint "12d9670a57d494ef1c68731357868862b4ed5871b71942e5b607d8e62e2412eb" 7,
       script = BS.replicate size 0x51,
-      sequence = 0xfffffffe
+      sequence = Sequence 0xfffffffe
     }
 
 -- | An output of 1,000 satoshis with a script of this size.
 outputOf :: Int -> TxOut
-outputOf size = TxOut {value = 1000, script = BS.replicate size 0x51}
+outputOf size = TxOut {value = Satoshi 1000, script = BS.replicate size 0x51}
 
 -- | The shapes that the generators of haskoin-core do not make: counts
 -- and sizes that take 3 and 5 bytes.
-shapes :: [(String, [Tx])]
+shapes :: [(String, [Tx 'Btc])]
 shapes =
   [ ("a transaction of 300 inputs, whose count takes 3 bytes", [txOf 0 (replicate 300 (inputOf 0)) [outputOf 0] []]),
     ( "a transaction of 70,000 outputs, whose count takes 5 bytes",

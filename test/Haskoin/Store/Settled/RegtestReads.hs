@@ -32,6 +32,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.BlockFiles (BlockReader, openNodeReader)
 import Haskoin.Store.Bootstrap.Survey (Survey (..), surveyFolder)
 import Haskoin.Store.NodeFiles (Place (..), XorKey, xorKey)
@@ -53,7 +54,7 @@ surveyOf path = either (fail . show) pure =<< surveyFolder 4 =<< openRegtest pat
 
 -- | The reader of a folder of the regtest network. A folder that it
 -- refuses stops the test.
-openRegtest :: FilePath -> IO BlockReader
+openRegtest :: FilePath -> IO (BlockReader 'BtcRegTest)
 openRegtest path = either (fail . displayException) pure =<< openNodeReader btcRegTest path
 
 -- | The map of the main chain of a folder of the regtest network.

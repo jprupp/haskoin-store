@@ -9,10 +9,20 @@ module Haskoin.Store.Settled.Build.DoubtSpec (spec) where
 import Data.ByteString (ByteString)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (Block (..), BlockHeader (..))
+import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Settled.Build.Doubt
 import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace (..))
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
+import Haskoin.Transaction.Common
+  ( LockTime (..),
+    OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
+    Tx (..),
+    TxIn (..),
+    TxOut (..),
+    txHash,
+  )
 import Test.Hspec
 
 spec :: Spec
@@ -43,13 +53,14 @@ spec = do
     it
       "says for each input but the one of the coinbase which output the chain holds: its height, its \
       \transaction and index, its amount and its script"
-      $ claims spending [[Utxo (TxOut 4000 "\x51") 7 False]]
+      $ claims spending [[Utxo (TxOut (Satoshi 4000) "\x51") 7 False]]
         `shouldBe` Just
           [Claim {height = 7, coinbase = False, spent = OutPoint (txHash payment) 1, amount = 4000, script = "\x51"}]
     it "gives nothing for undo data with two outputs for a transaction of one input" $
-      claims spending [[Utxo (TxOut 4000 "\x51") 7 False, Utxo (TxOut 1 "") 7 False]] `shouldBe` Nothing
+      claims spending [[Utxo (TxOut (Satoshi 4000) "\x51") 7 False, Utxo (TxOut (Satoshi 1) "") 7 False]]
+        `shouldBe` Nothing
     it "gives nothing for undo data of two transactions for a block of one transaction besides the coinbase" $
-      claims spending [[Utxo (TxOut 4000 "\x51") 7 False], []] `shouldBe` Nothing
+      claims spending [[Utxo (TxOut (Satoshi 4000) "\x51") 7 False], []] `shouldBe` Nothing
 
   describe "holdsClaims" $ do
     -- Block 7 of the made-up chain: a coinbase, and a payment whose
@@ -74,38 +85,38 @@ spec = do
       holdsClaims funding [claim, Claim 7 False (OutPoint (txHash payment) 0) 1 "\x51"] `shouldBe` False
 
 -- | A block of the made-up chain: a coinbase and 'payment'.
-funding :: Block
+funding :: Block 'BtcRegTest
 funding = Block header [coinbaseTx, payment]
 
 -- | A block that spends output 1 of 'payment'.
-spending :: Block
+spending :: Block 'BtcRegTest
 spending = Block header [coinbaseTx, spender]
 
 -- | A coinbase of 50 coins to the script 51.
-coinbaseTx :: Tx
+coinbaseTx :: Tx 'BtcRegTest
 coinbaseTx =
   tx [OutPoint "0000000000000000000000000000000000000000000000000000000000000000" maxBound] [(5000000000, "\x51")]
 
 -- | A transaction with two outputs: 1,000 satoshis to an empty script,
 -- and 4,000 to the script 51.
-payment :: Tx
+payment :: Tx 'BtcRegTest
 payment =
   tx [OutPoint "1111111111111111111111111111111111111111111111111111111111111111" 0] [(1000, ""), (4000, "\x51")]
 
 -- | A transaction that spends output 1 of 'payment'.
-spender :: Tx
+spender :: Tx 'BtcRegTest
 spender = tx [OutPoint (txHash payment) 1] [(3000, "")]
 
 -- | A transaction of version 1 with no witness, from the outputs that it
 -- spends and the amounts and scripts of its outputs.
-tx :: [OutPoint] -> [(Word64, ByteString)] -> Tx
+tx :: [OutPoint] -> [(Word64, ByteString)] -> Tx 'BtcRegTest
 tx spent outputs =
   Tx
     1
-    [TxIn outpoint "" (maxBound :: Word32) | outpoint <- spent]
-    [TxOut value script | (value, script) <- outputs]
+    [TxIn outpoint "" (Sequence (maxBound :: Word32)) | outpoint <- spent]
+    [TxOut (Satoshi value) script | (value, script) <- outputs]
     []
-    0
+    (LockTime 0)
 
 -- | A header that nothing reads.
 header :: BlockHeader
