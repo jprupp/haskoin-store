@@ -18,6 +18,29 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Built on haskoin-core 5.** The network is a type there (`Network n`,
+  `Tx n`, `Block n`, `Address n`), so the store's own records and
+  functions that hold a network or an address take it too (`StoreConfig n`,
+  `WebConfig n`, the address keys of the database). The program picks the
+  network once, from `--net`, and runs the store for that type. Nothing
+  changes for a user of the store: the command line, the API, the
+  database and Redis are as they were.
+- **`Haskoin.Store.Data`, `Haskoin.Store.Api` and the client come from
+  [haskoin-client](https://github.com/jprupp/haskoin-client)**, the package
+  that holds them now that haskoin-core has only the Bitcoin types. The
+  module names are the same.
+- **persist replaces cereal and bytes** as the one binary serialisation,
+  in the library, the program, the tests, the benchmark and the tools.
+  Every key and value of the database keeps its bytes, so a database of
+  3.0.0 opens as it is: a test holds each of them to the bytes that 3.0.0
+  wrote (`Haskoin.Store.Database.GoldenSpec`). What the store keeps in
+  Redis, reads in the node's files and sends as JSON is unchanged too.
+- **Temporary pins.** haskoin-core 5 and the libraries beside it
+  (haskoin-client, rocksdb-query, rocksdb-haskell, warpy, warpy-server,
+  nqe, statsd-rupp, secp256k1-haskell, murmur3, testbed) are taken from a
+  commit of their master, in `stack.yaml` and `flake.nix`, until each has
+  a release; the bounds of `package.yaml` that wait for those releases are
+  marked there.
 - **Fewer dependencies.** The library no longer depends on `wreq`, `lens`
   and `random`. The requests for prices use `http-client`, as before with
   the same URLs, timeouts, redirects, JSON checks and errors; the one

@@ -89,7 +89,7 @@ The options that set the limits:
 
 ### What each check holds in `data`
 
-**`node`** (`NodeHealth` of `Haskoin.Store.Data`, in haskoin-core):
+**`node`** (`NodeHealth` of `Haskoin.Store.Data`, in haskoin-client):
 
 | Field | What it says |
 | --- | --- |
@@ -407,7 +407,7 @@ has the Telegraf configuration, how to install the dashboard, and what each pane
 `/dbstats` answers the state of the RocksDB database in JSON: where its memory goes, how big it is on disk, whether
 it keeps up with the writes, and the limit of open files it runs under. Each number is an integer, in bytes or a
 count, with its unit in its name; a number that RocksDB does not give is `null`, never 0. Each part has a `text`
-for people, which may change between versions. The client of haskoin-core reads it with `GetDbStats` (a
+for people, which may change between versions. The client of haskoin-client reads it with `GetDbStats` (a
 `DbStats`). A call reads no table file, so the endpoint is cheap enough to poll.
 
 Read it in this order:

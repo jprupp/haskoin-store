@@ -45,7 +45,7 @@ change touches:
   release.
 - `CHANGELOG.md`: describe the change under the next version.
 - The API reference (`/swagger.yaml`, `/openapi.json`) is generated from the
-  endpoint definitions of haskoin-core (`Haskoin.Store.Api`). Update them
+  endpoint definitions of haskoin-client (`Haskoin.Store.Api`). Update them
   there whenever an endpoint, a parameter, a response field or an error
   changes.
 - The configuration tables in `README.md`: keep them in step with the options
@@ -54,7 +54,7 @@ change touches:
   comments that the change made wrong.
 
 The data types, their encodings, the endpoint definitions and the API client
-are in haskoin-core (`Haskoin.Store.*`), another repository. A change to them
+are in haskoin-client (`Haskoin.Store.*`), another repository. A change to them
 is made there, pushed, and then picked up here by the pin of `stack.yaml`.
 
 If a change needs no documentation update, say so explicitly when you report

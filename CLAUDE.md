@@ -33,7 +33,7 @@ applies to every session.
 - A change of what the import writes (`Haskoin.Store.Logic`) is a change of
   the bootstrap too: run `haskell-dev test Bootstrap`.
 - A read-only open of RocksDB must open every column family it lists.
-- The web server's routes are the endpoint values of haskoin-core; a path,
+- The web server's routes are the endpoint values of haskoin-client; a path,
   parameter or answer changes there, never here.
 - The rest (timings, Podman and CI traps, pod and NixOS tests, mirror
   tests, headers of `cbits/`, Haddock traps): `docs/claude/build-and-test.md`.
@@ -74,7 +74,7 @@ from earlier Store 3 databases; none from Store 2 or older layouts, ever
 - A change is not finished until its documentation is, in the same commit:
   `README.md`, `CHANGELOG.md`, Haddock, the tables in step with
   `app/Main.hs`. Say so when none is needed, with the reason. Endpoints and
-  data types live in haskoin-core: change them there, push, update the pin
+  data types live in haskoin-client: change them there, push, update the pin
   of `stack.yaml`.
 - Document the current design only: what problem each piece solves and why
   it is designed so. No history, measurement, date or rejected alternative;

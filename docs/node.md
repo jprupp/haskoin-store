@@ -152,7 +152,7 @@ call, and while the call says why it has no answer, it tells why, waits `rpcWait
 ## What `/health` says
 
 The answer has a check of type `node` (`NodeHealth` of
-`Haskoin.Store.Data`, in haskoin-core; `followHealth` of
+`Haskoin.Store.Data`, in haskoin-client; `followHealth` of
 `Haskoin.Store.Manager.Node` fills it).
 Its `data` has these fields ([README](../README.md), "Health", has the
 whole format):
@@ -190,7 +190,7 @@ store's chain since the store or its node started, `stop` is `null` and
 `checking` says how far the check has gone (`{"done": 500, "total": 2100}`);
 the `text` then says it as a step of the start (`The store is not following
 its node yet: it is checking where the node's files hold the blocks of its
-chain, at block 500 of 2100.`, `checkingText` of haskoin-core), and not in
+chain, at block 500 of 2100.`, `checkingText` of haskoin-client), and not in
 the words of a stop, which are kept for a follower that has stopped.
 
 A check is due from the start of the store, and from the moment the link loses a session of the node, until

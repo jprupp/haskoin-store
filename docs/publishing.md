@@ -51,7 +51,7 @@ own rules could only disagree with its node:
 ## How it works
 
 1. **Read the body, up to a limit** (the endpoint `postTx` of
-   haskoin-core, read by warpy-server). The body is the
+   haskoin-client, read by warpy-server). The body is the
    transaction in hexadecimal, with white space ignored. The limit is
    twice the largest size of a transaction (4,000,000 bytes on Bitcoin,
    1,000,000 on Bitcoin Cash: `maxTxSize` of haskoin-core), plus 4,096 bytes for white
@@ -238,7 +238,7 @@ block the fleet has not reached passes rule 2.
   said so.
 - **The body is bounded** before warpy-server reads it whole, so that no
   one can have the server hold a body of any size: the limit of the
-  endpoint of haskoin-core (`postTx`), twice the largest transaction of
+  endpoint of haskoin-client (`postTx`), twice the largest transaction of
   the network and 4 kB more.
 - **A transaction that the store has in a block** is answered without
   asking the node.

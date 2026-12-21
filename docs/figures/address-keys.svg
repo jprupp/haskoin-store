@@ -3,7 +3,7 @@
 <rect width="1100" height="700" fill="#ffffff"/>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#424242"/></marker></defs>
 <text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">An address in a key: a type byte, then its hash</text>
-<text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">The Serial Address of haskoin-core (Haskoin.Address), only for keys. The kinds of address are named for reference: the names do not matter here.</text>
+<text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">The Persist Address of haskoin-core (Haskoin.Address), only for keys. The kinds of address are named for reference: the names do not matter here.</text>
 <rect x="20" y="65" width="16" height="14" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
 <text x="42" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">kind byte of a key</text>
 <rect x="176.39999999999998" y="65" width="16" height="14" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>

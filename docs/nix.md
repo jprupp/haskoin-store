@@ -184,7 +184,7 @@ nixpkgs is the branch `nixos-26.11`, with GHC 9.12.4, the compiler of
 
 | Package | Why |
 | --- | --- |
-| haskoin-core, warpy, warpy-server, secp256k1-haskell | at the commits of `stack.yaml` (flake inputs) |
+| haskoin-core, haskoin-client, warpy, warpy-server, secp256k1-haskell | at the commits of `stack.yaml` (flake inputs) |
 | statsd-rupp, rocksdb-haskell-jprupp, rocksdb-query, nqe, testbed, time-manager | the extra-deps of `stack.yaml`; nixpkgs has older or none |
 | warp 3.4.17, fast-logger 3.2.9, network 3.2.12.0 | the store's lower bounds, and the snapshot's versions; nixpkgs has 3.4.15, 3.2.7 and 3.2.9.0 |
 | http2 5.4.9, http-semantics 0.4.2, network-run 0.6.0 (revision 2) | the snapshot's versions of the first two: nixpkgs' http2 5.4.4 refuses time-manager 0.4; and the network-run that the tests of http2 need with it (nixpkgs' 0.5.0 refuses it; Stack, which runs no test of a library, does not build it) |
@@ -239,7 +239,7 @@ for, to try a change quickly.
 
 ## Pins in two places
 
-The commits of haskoin-core, warpy, warpy-server and secp256k1-haskell are in `stack.yaml` and in
+The commits of haskoin-core, haskoin-client, warpy, warpy-server and secp256k1-haskell are in `stack.yaml` and in
 `flake.nix` (and `flake.lock`); the versions and revisions of the extra-deps in `stack.yaml` and `flake.nix`;
 the versions of the programs of the tests in the flake and in `release` of `test/Haskoin/Store/Services.hs`.
 `scripts/check-nix-pins` compares them, and exits 1 with a line for each difference:
@@ -258,7 +258,7 @@ the versions of the programs of the tests in the flake and in `release` of `test
    Cash Node, Valkey), against `release` of `Haskoin.Store.Services`.
 
 It needs `stack` and `nix`. Run it after any change
-of a pin on either side: a new release of haskoin-core, warpy,
+of a pin on either side: a new release of haskoin-core, haskoin-client, warpy,
 warpy-server, testbed or secp256k1-haskell (then `nix flake update
 haskoin-core` and the like after the tag in `flake.nix`), a new extra-dep, a new node at
 a release (CLAUDE.md, "The nodes at a release"). CI does not run it: the

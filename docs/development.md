@@ -92,7 +92,7 @@ heap over time, and the types of closure that grew most.
 `stack.yaml` must pin released versions, or git commits, of every dependency.
 Pointing `extra-deps` at a sibling checkout such as `../haskoin-core` is fine
 for local testing, but CI rejects it (`check-stack-paths`). A change to the
-wire format is made in haskoin-core, released, and then picked up here.
+wire format is made in haskoin-client, released, and then picked up here.
 
 ## Releasing
 
@@ -133,6 +133,6 @@ Pull requests are welcome.
 - Add tests for the behaviour you change.
 - Describe the change under a new version in `CHANGELOG.md`, which follows
   [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
-- A change of the API is a change of its endpoint values in haskoin-core
+- A change of the API is a change of its endpoint values in haskoin-client
   (`Haskoin.Store.Api`), which carry its documentation too; the store serves
   what they say.
