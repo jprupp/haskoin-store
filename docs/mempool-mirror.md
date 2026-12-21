@@ -303,7 +303,9 @@ small examples, called **worlds** ("How it is checked").
   a later message comes, on either node, the losses of a new subscription included. On Bitcoin Cash Node it is
   also repaired at the store's next block: its sweep finds what the pool lacks, and owes a whole reading. A loss
   of the last message of a topic stays unseen until a later message comes (end of "What is assumed"). Checked,
-  and tested against both nodes (a proxy drops the first message of the session, then a later one).
+  and tested against both nodes (a proxy drops the first message of the session, then a later one). Each loss
+  seen by a jump of the counter is counted, in the runner's `Rest` and in the StatsD counter
+  `store.mempool_lost`: a store that reads its socket too slowly loses messages, and each one owes a reading.
 
 ### The first message of a subscription
 

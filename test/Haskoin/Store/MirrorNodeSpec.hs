@@ -169,6 +169,11 @@ spec = do
 -- 'neededTopics' is checked in "Haskoin.Store.Node.TopicsSpec". So the
 -- test counts the readings, rather than timing them.
 --
+-- A store that reads its socket too slowly, on a busy machine, loses
+-- messages that the node could not keep for it, and each such loss owes a
+-- reading. The mirror counts the losses that it is told of, so the test
+-- allows a reading for each of those, and none for the block.
+--
 -- Bitcoin Cash Node publishes the block's transactions on @hashtx@, the
 -- topic that its mirror hears, and has no setting of the limit: a block
 -- of more than a thousand loses some of them, and is read whole, so its
@@ -190,11 +195,22 @@ noReadingAtBlock kind bed = do
     -- the sweep of Bitcoin Cash Node is over too
     atRest bed server 60
     behind <- readings
-    behind `shouldBe` ahead
+    -- each loss owes one reading at most: a whole reading of the block's
+    -- own is one more
+    let (read0, lost0) = ahead
+        (read1, lost1) = behind
+    unless (read1 - read0 <= lost1 - lost0) . expectationFailure . unwords $
+      [ "The keeper read the node's whole mempool",
+        show (read1 - read0),
+        "times after the block, and lost",
+        show (lost1 - lost0),
+        "messages: each loss owes one reading, and the block none"
+      ]
   where
     readings = do
       rests <- readIORef bed.mirrors >>= atomically . mapM (runnerRest . snd)
-      return (sum [x.readings | x <- rests, x.keeps])
+      let keepers = [x | x <- rests, x.keeps]
+      return (sum [x.readings | x <- keepers], sum [x.losses | x <- keepers])
 
 -- | The node's clock moves past the expiry of its mempool, and a new
 -- transaction makes it let go of all that came before (@-mempoolexpiry@,

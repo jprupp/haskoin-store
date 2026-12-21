@@ -199,7 +199,18 @@ import Haskoin.Store.Mirror qualified as M
 import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, proofList, readPool, sequenceHeard)
 import Haskoin.Store.Node.Link (Heard (..), NodeLink)
 import Haskoin.Store.NodeHealth (MirrorHealth (..))
-import System.Metrics.StatsD (StatGauge, StatTiming, Stats, addTiming, newStatGauge, newStatTiming, setGauge)
+import System.Metrics.StatsD
+  ( StatCounter,
+    StatGauge,
+    StatTiming,
+    Stats,
+    addTiming,
+    incrementCounter,
+    newStatCounter,
+    newStatGauge,
+    newStatTiming,
+    setGauge,
+  )
 
 -- | What the runner needs.
 data RunConfig (n :: Net) = RunConfig
@@ -264,6 +275,12 @@ data Runner (n :: Net) = Runner
     -- | how many whole readings of the node's mempool the machine asked
     -- for, sweeps left out ('M.sweeping')
     readings :: !(TVar Word64),
+    -- | how many losses of the topic that the machine hears it was told
+    -- of, the first of each session left out ('M.Broken')
+    losses :: !(TVar Word64),
+    -- | the same, sent to StatsD (@store.mempool_lost@), if the member
+    -- has a client
+    lostCount :: !(Maybe StatCounter),
     -- | the timing of the pool after a block, if the member has a StatsD
     -- client
     timings :: !(Maybe BlockTimings)
@@ -418,6 +435,8 @@ withRunner config action = do
   taking <- newTVarIO False
   steps <- newTVarIO 0
   readings <- newTVarIO 0
+  losses <- newTVarIO 0
+  lostCount <- mapM (\s -> newStatCounter s "store.mempool_lost" 1) m.config.stats
   timings <- mapM newBlockTimings m.config.stats
   let r =
         Runner
@@ -435,6 +454,8 @@ withRunner config action = do
             taking,
             steps,
             readings,
+            losses,
+            lostCount,
             timings
           }
   -- the keeping is given up once both threads have stopped, so that
@@ -523,7 +544,10 @@ data Rest = Rest
     steps :: !Word64,
     -- | how many whole readings of the node's mempool the machine asked
     -- for: a test sees by it that a block made none
-    readings :: !Word64
+    readings :: !Word64,
+    -- | how many losses of its topic the machine was told of, each of
+    -- which owes a reading: a test sees by it which readings a loss made
+    losses :: !Word64
   }
   deriving (Eq, Show)
 
@@ -533,13 +557,14 @@ runnerRest r = do
   keeps <- isJust <$> readTVar r.keeping
   steps <- readTVar r.steps
   readings <- readTVar r.readings
+  losses <- readTVar r.losses
   busy <- readTVar r.taking
   readTVar r.loopNow >>= \case
-    Nothing -> return Rest {keeps, quiet = False, tip = Nothing, steps, readings}
+    Nothing -> return Rest {keeps, quiet = False, tip = Nothing, steps, readings, losses}
     Just st -> do
       waiting <- waitingFor r st
       let quiet = not busy && not waiting && st.up && M.isIdle st.machine && not st.proofsOut
-      return Rest {keeps, quiet, tip = st.atTip, steps, readings}
+      return Rest {keeps, quiet, tip = st.atTip, steps, readings, losses}
 
 -------------------------------------------------------------------------------
 -- The worker
@@ -833,6 +858,8 @@ heardFrom r st = \case
         return st
   Missed _ -> do
     say r LevelDebug "A message of the node was lost: the mirror reads its mempool again"
+    atomically (modifyTVar' r.losses (+ 1))
+    forM_ r.lostCount (`incrementCounter` 1)
     feed r st (M.Heard M.Broken M.Other)
   HeardFirst topic
     | topic == ours -> return st {firstNext = True}
