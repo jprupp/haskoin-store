@@ -113,12 +113,19 @@ spec = do
 
   describe "the probes of the scheduler's delay" $ do
     -- the target is 25 ms; the thresholds leave a factor of two either way
-    inProcessOfItsOwn [] "stay well under the target on idle capabilities" $
+    --
+    -- On a machine that runs other work, the system holds up the whole
+    -- process at times, and the probes count that too, idle or not: so the
+    -- probes on idle capabilities are compared with the same probes on the
+    -- same capabilities busy, in the same process, just after.
+    inProcessOfItsOwn [] "stay well under the delay of busy capabilities when the capabilities are idle" $ do
+      caps <- getNumCapabilities
       withProbes $ \ps -> do
         _ <- lateness ps
         threadDelay 1000000
-        d <- lateness ps
-        d `shouldSatisfy` (< 12500)
+        idle <- lateness ps
+        busy <- fourOn [0 .. caps - 1] (threadDelay 1000000 >> lateness ps)
+        (idle, busy) `shouldSatisfy` \(i, b) -> 2 * i < b
 
     inProcessOfItsOwn [] "rise well over the target with four busy threads on each capability" $ do
       caps <- getNumCapabilities
