@@ -3161,49 +3161,67 @@ stopTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
 -- that sends and receives nothing for that long, a WebSocket as any
 -- other unless the server pauses that for it.
 --
+-- The line stream is read all along, as a client reads it. It hears
+-- everything, and first what the fleet kept from before the server
+-- started. Warp's timer runs while a piece is being sent, and a send
+-- waits while the socket is full: a client that leaves its stream unread
+-- is cut at the timeout, which is how Warp lets go of a reader that is
+-- gone. Warp 3.4.21 and later wait for the socket to be writable before
+-- each send, which a Unix socket is while less than a quarter of its
+-- buffer is taken, about 70 lines of events. CI's runs of this test that
+-- read the line stream only at the end were cut after 70 lines.
+--
 -- The sign that the timeout has passed for both streams is a third
 -- connection, opened after them, which sends nothing: Warp closes it at
 -- its timeout, and the timeouts of the streams, which began before, came
--- first. Then a block is mined, which both must tell. The timeout is two
--- seconds: Warp's timer runs for a moment at each send, and a runner of
--- CI that stalls a test for a second in such a moment would cut a stream
--- with one. On a failure, the test prints what the line stream got and
--- the last lines of the log.
+-- first. Then a block is mined, which both must tell. On a failure, the
+-- test prints what the line stream got and the last lines of the log.
 quietTest :: (KnownNetwork n) => Env n -> IO ()
 quietTest env = withTestLog $ \logger logTail -> listening $ \(sock, server) -> do
   lineClient <- unixSocket
   wsClient <- unixSocket
   silent <- unixSocket
-  told <- newIORef ""
+  told <- STM.newTVarIO ""
+  ended <- STM.newTVarIO False
   let diagnose = do
-        got <- readIORef told
+        got <- STM.readTVarIO told
         hPutStrLn stderr ("--- the line stream got: " <> show got)
         logTail >>= mapM_ (hPutStrLn stderr)
+      -- what the line stream sends, kept as it comes, until it ends
+      reading =
+        recv lineClient 4096 >>= \case
+          "" -> return ()
+          more -> atomically (STM.modifyTVar' told (<> more)) >> reading
   flip finally (mapM_ Socket.close [lineClient, wsClient, silent]) . flip onException diagnose $
     withAsync (runWebSocket (webConfig logger env.store) {idleTimeout = 2} sock) $ \web -> do
       link web
       Socket.connect lineClient (Socket.SockAddrUnix server.socket)
       sendAll lineClient "GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n"
       headers <- readUntil lineClient ("\r\n\r\n" `C8.isInfixOf`) ""
-      writeIORef told headers
+      atomically (STM.writeTVar told headers)
       headers `shouldSatisfy` C8.isPrefixOf "HTTP/1.1 200"
-      Socket.connect wsClient (Socket.SockAddrUnix server.socket)
-      let opened = WS.runClientWithSocket wsClient "localhost" "/events?quiet=true" WS.defaultConnectionOptions []
-      hash <- opened $ \c -> do
-        -- nothing to tell, until a connection opened after both streams
-        -- is closed for its silence
-        Socket.connect silent (Socket.SockAddrUnix server.socket)
-        timeout 30000000 (recv silent 4096) `shouldReturn` Just ""
-        hash <-
-          mine env 1 >>= \case
-            [h] -> return (T.encodeUtf8 h)
-            hs -> fail ("Unexpected blocks found: " <> show hs)
-        let heard = WS.receiveData c >>= \m -> unless (hash `C8.isInfixOf` m) heard
-        timeout 30000000 heard `shouldReturn` Just ()
-        return hash
-      lines' <- timeout 30000000 (readUntil lineClient (hash `C8.isInfixOf`) headers)
-      mapM_ (writeIORef told) lines'
-      fmap (hash `C8.isInfixOf`) lines' `shouldBe` Just True
+      withAsync (reading `finally` atomically (STM.writeTVar ended True)) $ \_ -> do
+        Socket.connect wsClient (Socket.SockAddrUnix server.socket)
+        let opened = WS.runClientWithSocket wsClient "localhost" "/events?quiet=true" WS.defaultConnectionOptions []
+        hash <- opened $ \c -> do
+          -- nothing to tell, until a connection opened after both streams
+          -- is closed for its silence
+          Socket.connect silent (Socket.SockAddrUnix server.socket)
+          timeout 30000000 (recv silent 4096) `shouldReturn` Just ""
+          hash <-
+            mine env 1 >>= \case
+              [h] -> return (T.encodeUtf8 h)
+              hs -> fail ("Unexpected blocks found: " <> show hs)
+          let heard = WS.receiveData c >>= \m -> unless (hash `C8.isInfixOf` m) heard
+          timeout 30000000 heard `shouldReturn` Just ()
+          return hash
+        -- the block, or the end of the line stream
+        let toldOf = atomically $ do
+              got <- STM.readTVar told
+              over <- STM.readTVar ended
+              STM.check (hash `C8.isInfixOf` got || over)
+              return (hash `C8.isInfixOf` got)
+        timeout 30000000 toldOf `shouldReturn` Just True
   where
     unixSocket = Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
     readUntil c enough got
