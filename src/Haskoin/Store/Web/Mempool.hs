@@ -42,8 +42,8 @@ import Haskoin.Transaction
 -- (@maxListItems@ and @maxListOffset@ of "Haskoin.Store.Web.State"); a store whose pool is larger is
 -- built with larger constants.
 handleMempool ::
-  WebState ->
-  Pinned ->
+  WebState n ->
+  Pinned n ->
   GetMempool ->
   IO [TxHash]
 handleMempool st p (GetMempool limitM (OffsetParam o)) =
@@ -53,11 +53,11 @@ handleMempool st p (GetMempool limitM (OffsetParam o)) =
     map snd <$> p.query.getMempoolPage l
 
 -- | The ids of the double-spend proofs of the pool.
-dsProofs :: WebState -> Pinned -> Api.DsProofs -> IO [Text]
+dsProofs :: WebState n -> Pinned n -> Api.DsProofs -> IO [Text]
 dsProofs st p _ = withMetrics st (.mempool) p.proofs.ids
 
 -- | A double-spend proof of the pool, by its id or that of its transaction.
-dsProof :: WebState -> Pinned -> Text -> IO A.Value
+dsProof :: WebState n -> Pinned n -> Text -> IO A.Value
 dsProof st p asked =
   withMetrics st (.mempool) $ do
     found <- p.proofs.proof (T.toLower asked)

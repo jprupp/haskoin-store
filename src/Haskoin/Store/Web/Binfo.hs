@@ -24,7 +24,6 @@ module Haskoin.Store.Web.Binfo
     binfoAddrBalance,
     binfoFirstSeen,
     binfoBalances,
-    shortBalNetwork,
     binfoBlocksAt,
     binfoLatest,
     binfoBlockOf,
@@ -73,9 +72,6 @@ import Data.Aeson (FromJSON, ToJSON (..), eitherDecode', encode)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as BL
-import Data.Bytes.Get
-import Data.Bytes.Put
-import Data.Bytes.Serial
 import Data.Default (Default (..))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
@@ -84,7 +80,7 @@ import Data.HashSet qualified as HashSet
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
-import Data.Serialize (decode)
+import Data.Persist qualified as P
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -129,7 +125,7 @@ import Warpy (Part (..), Stream, stream)
 -- The outcome is recorded in the history of @health@ of t'Pricing', for @\/health@.
 getRates ::
   Logger ->
-  Network ->
+  Network n ->
   Pricing ->
   String ->
   Text ->
@@ -186,7 +182,7 @@ readJSON r
 -- of @health@ of t'Pricing', for @\/health@.
 price ::
   Logger ->
-  Network ->
+  Network n ->
   Pricing ->
   String ->
   TVar (HashMap Text BinfoTicker) ->
@@ -207,8 +203,8 @@ price logger net pricing url v = forM_ purl $ \u -> loopForever $ do
       Just x -> Just (url <> "?base=" <> x)
       where
         code
-          | net == btc = Just "btc"
-          | net == bch = Just "bch"
+          | net.name == btc.name = Just "btc"
+          | net.name == bch.name = Just "bch"
           | otherwise = Nothing
 
 -- | The microseconds between two requests for the current prices
@@ -228,9 +224,9 @@ notePrice v part ok = do
   atomically (modifyTVar' v (part (priceOutcome now ok)))
 
 -- | Currency symbol of the coin of a network, in the Blockchain.info format.
-netBinfoSymbol :: Network -> BinfoSymbol
+netBinfoSymbol :: Network n -> BinfoSymbol
 netBinfoSymbol net
-  | net == btc =
+  | net.name == btc.name =
       BinfoSymbol
         { code = "BTC",
           symbol = "BTC",
@@ -239,7 +235,7 @@ netBinfoSymbol net
           after = True,
           local = False
         }
-  | net == bch =
+  | net.name == bch.name =
       BinfoSymbol
         { code = "BCH",
           symbol = "BCH",
@@ -279,12 +275,12 @@ binfoTickerToSymbol code t =
 -- | Refuse a wallet that names more addresses and extended keys than the
 -- server takes ('checkNamed'): @active@, @activeP2SH@ and @activeBech32@
 -- counted together, as one wallet.
-checkWallet :: WebState -> Api.BinfoActive -> IO ()
+checkWallet :: WebState n -> Api.BinfoActive n -> IO ()
 checkWallet st w = checkNamed st "addresses" (length w.active + length w.activeP2SH + length w.activeBech32)
 
 -- | The xpubs and addresses of a wallet of Blockchain.info. Xpubs in each
 -- parameter derive legacy, nested SegWit and native SegWit addresses.
-activeSets :: WebState -> Api.BinfoActive -> (HashSet XPubSpec, HashSet Address)
+activeSets :: WebState n -> Api.BinfoActive n -> (HashSet XPubSpec, HashSet (Address n))
 activeSets st w = (xspecs, addrs)
   where
     active = HashSet.fromList w.active
@@ -307,7 +303,7 @@ activeSets st w = (xspecs, addrs)
 -- | The unspent outputs of a wallet, as Blockchain.info: at most 1000, and
 -- only those with as many confirmations as asked. From the join of unspent
 -- outputs of its keys and loose addresses ('walletCoins').
-binfoUnspents :: WebState -> Pinned -> Api.BinfoUnspentRequest -> IO BinfoUnspents
+binfoUnspents :: WebState n -> Pinned n -> Api.BinfoUnspentRequest n -> IO (BinfoUnspents n)
 binfoUnspents st p r =
   withMetrics st (.binfoUnspent) $ do
     checkWallet st r.wallet
@@ -336,7 +332,7 @@ binfoUnspents st p r =
 -- the key's for the first output of the key; the address's for an output
 -- whose output before it in the key is of another address; and else the
 -- other one than for that output before it.
-pickOrigins :: HashSet Address -> ConduitT (Origin, Unspent) (Origin, Unspent) IO ()
+pickOrigins :: HashSet (Address n) -> ConduitT (Origin, Unspent n) (Origin, Unspent n) IO ()
 pickOrigins loose = go HashMap.empty
   where
     go before =
@@ -355,7 +351,7 @@ pickOrigins loose = go HashMap.empty
 -- | An unspent output of a wallet in the Blockchain.info format, with its
 -- confirmations at a height, and the path of its address if a key of the
 -- wallet has it.
-binfoUnspent :: Bool -> H.BlockHeight -> [XPubSpec] -> (Origin, Unspent) -> BinfoUnspent
+binfoUnspent :: Bool -> H.BlockHeight -> [XPubSpec] -> (Origin, Unspent n) -> BinfoUnspent n
 binfoUnspent numtxid height keys (o, u) =
   BinfoUnspent
     { txid = u.outpoint.hash,
@@ -382,7 +378,7 @@ binfoUnspent numtxid height keys (o, u) =
 
 -- | The entry of the address book of Blockchain.info for an address of a
 -- wallet: the path in its key, or 'Nothing' for a loose address.
-bookEntry :: [XPubSpec] -> Origin -> Maybe BinfoXPubPath
+bookEntry :: [XPubSpec] -> Origin -> Maybe (BinfoXPubPath n)
 bookEntry _ Loose = Nothing
 bookEntry keys (OfKey ki c i) = case drop ki keys of
   x : _ -> BinfoXPubPath x.key <$> toSoft (listToPath [c, i])
@@ -399,22 +395,22 @@ withResult run f = do
     Nothing -> throwIO (userError "A read of a wallet that did not run its action")
 
 -- | How the transactions of a wallet are shown, as Blockchain.info.
-data TxView = TxView
+data TxView (n :: Net) = TxView
   { -- | the keys of the join, in its order
     keys :: ![XPubSpec],
     -- | the loose addresses of the wallet, which the address book has with
     -- the addresses of its keys; a member of the join that is neither is
     -- shown, and not in the book
-    loose :: !(HashSet Address),
+    loose :: !(HashSet (Address n)),
     -- | the members shown: a transaction is listed if it touches one, and
     -- the running balance is theirs
-    shown :: Touch -> Bool,
+    shown :: Touch n -> Bool,
     -- | an address of the book that no transaction touches unless it
     -- touches a member of the book, if the book has any: the book of a
     -- transaction is never empty when that of the wallet is not
     -- ('toBinfoTx' leaves out the balance of a transaction without a book
     -- and with a balance of 0)
-    spare :: !(Maybe Address),
+    spare :: !(Maybe (Address n)),
     numtxid :: !Bool,
     prune :: !Bool,
     filter :: !BinfoFilter,
@@ -429,7 +425,7 @@ data TxView = TxView
 
 -- | The touches of a transaction, one for each address, those of a key
 -- first.
-touchesOf :: Group -> HashMap Address Touch
+touchesOf :: Group n -> HashMap (Address n) (Touch n)
 touchesOf g = HashMap.fromListWith keyFirst [(t.address, t) | t <- g.touches]
   where
     keyFirst a b = case a.origin of
@@ -437,7 +433,7 @@ touchesOf g = HashMap.fromListWith keyFirst [(t.address, t) | t <- g.touches]
       Loose -> b
 
 -- | What a transaction moves at some touches.
-moved :: [Touch] -> Int64
+moved :: [Touch n] -> Int64
 moved ts = sum [fromIntegral t.paid - fromIntegral t.spent | t <- ts]
 
 -- | The transactions of a wallet in the Blockchain.info format, newest
@@ -448,7 +444,7 @@ moved ts = sum [fromIntegral t.paid - fromIntegral t.spent | t <- ts]
 -- of one key, all shown, passes over whole ranges of its chain after the
 -- pool, by what they count for the filter and what they move (@past@ of
 -- t'WalletJoin'), when it has an offset or a filter other than all.
-binfoTxs :: StoreRead -> TxView -> WalletJoin -> IO [BinfoTx]
+binfoTxs :: (KnownNetwork n) => StoreRead n -> TxView n -> WalletJoin n -> IO [BinfoTx n]
 binfoTxs q v w = case (w.past, counter) of
   (Just past, Just by)
     | v.whole && (v.offset > 0 || v.filter /= BinfoFilterAll) ->
@@ -543,7 +539,7 @@ binfoTxs q v w = case (w.past, counter) of
                   | otherwise -> walk b' left n rest
     -- whether a transaction passes the filter, 'Nothing' to end the list
     passes g body =
-      let fee = maybe 0 (\t -> fromIntegral t.fee) body
+      let fee = maybe 0 (\t -> fromIntegral t.fee.get) body
           r = result g + fee
           inChain = case g.at of
             ChainAt _ -> True
@@ -569,7 +565,7 @@ binfoTxs q v w = case (w.past, counter) of
     lookupBody g = HashMap.lookup (groupKey g)
 
 -- | Where a group is in its join, to find it again.
-groupKey :: Group -> Either (UnixTime, TxHash) Word64
+groupKey :: Group n -> Either (UnixTime, TxHash) Word64
 groupKey g = case g.at of
   PoolAt t h -> Left (t, h)
   ChainAt n -> Right n
@@ -581,7 +577,7 @@ groupKey g = case g.at of
 -- one more than that is known, before the body of any transaction is read.
 -- The range is of whole days, @start@ to the end of @end@; one outside the
 -- chain has no transaction.
-binfoHistory :: Pricing -> WebState -> Pinned -> Api.BinfoHistoryRequest -> IO [BinfoHistory]
+binfoHistory :: (KnownNetwork n) => Pricing -> WebState n -> Pinned n -> Api.BinfoHistoryRequest n -> IO [BinfoHistory]
 binfoHistory pricing st p r =
   withMetrics st (.binfoExportHistory) $ do
     checkWallet st r.wallet
@@ -622,9 +618,9 @@ binfoHistory pricing st p r =
           outs = tx.outputs
           fins = filter (input_addr addrs) ins
           fouts = filter (output_addr addrs) outs
-          vin = fromIntegral . sum $ map (.value) fins
-          vout = fromIntegral . sum $ map (.value) fouts
-          fee = tx.fee
+          vin = fromIntegral . sum $ map (.value.get) fins
+          vout = fromIntegral . sum $ map (.value.get) fouts
+          fee = tx.fee.get
           v = vout - vin
           t = tx.timestamp
           h = txHash $ transactionData tx
@@ -652,7 +648,7 @@ binfoHistory pricing st p r =
         t = floor (utcTimeToPOSIXSeconds (UTCTime d 0)) :: Integer
 
 -- | The price of the currency asked for, if one is, or of the default one.
-priceOf :: WebState -> Maybe Text -> IO (Text, BinfoTicker)
+priceOf :: WebState n -> Maybe Text -> IO (Text, BinfoTicker)
 priceOf st asked = do
   prices <- readTVarIO st.ticker
   let known c
@@ -663,7 +659,7 @@ priceOf st asked = do
     Just t -> maybe (throwIO (invalidParam "currency" t)) return (known (T.toUpper t))
 
 -- | The blocks of the day before a time in milliseconds, as Blockchain.info.
-binfoBlocksDay :: WebState -> Pinned -> Api.BinfoBlocksDayRequest -> IO [BinfoBlockInfo]
+binfoBlocksDay :: WebState n -> Pinned n -> Api.BinfoBlocksDayRequest -> IO [BinfoBlockInfo]
 binfoBlocksDay st p r =
   withMetrics st (.binfoBlock) $ do
     let t = min h (r.milliseconds `div` 1000)
@@ -681,7 +677,7 @@ binfoBlocksDay st p r =
           (b :) <$> go t b'
 
 -- | The balances and transactions of a wallet, as Blockchain.info.
-binfoMultiAddr :: WebState -> Pinned -> Api.BinfoMultiAddrRequest -> IO BinfoMultiAddr
+binfoMultiAddr :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoMultiAddrRequest n -> IO (BinfoMultiAddr n)
 binfoMultiAddr st p r =
   withMetrics st (.binfoMultiaddr) $ do
     checkWallet st r.wallet
@@ -743,15 +739,15 @@ binfoMultiAddr st p r =
       best <- get_best_block
       let baddrs = binfoAddrs sabals stotals
           abaddrs = binfoAddrs abals totals
-          recv = sum $ map (.received) abaddrs
-          sent' = sum $ map (.sent) abaddrs
+          recv = sum $ map (.received.get) abaddrs
+          sent' = sum $ map (.sent.get) abaddrs
           wallet =
             BinfoWallet
-              { balance = bal,
+              { balance = Satoshi bal,
                 txs = ntx,
                 filtered = nfiltered,
-                received = recv,
-                sent = sent'
+                received = Satoshi recv,
+                sent = Satoshi sent'
               }
           coin = netBinfoSymbol net
       let block =
@@ -808,8 +804,8 @@ binfoMultiAddr st p r =
           g = HashMap.fromList . map f
        in fmap g . p.query.getBalances
     compute_bal abals totals =
-      sum [b.confirmed + b.unconfirmed | b <- HashMap.elems abals]
-        + sum [t.summary.confirmed + t.summary.unconfirmed | t <- HashMap.elems totals]
+      sum [b.confirmed.get + b.unconfirmed.get | b <- HashMap.elems abals]
+        + sum [t.summary.confirmed.get + t.summary.unconfirmed.get | t <- HashMap.elems totals]
     -- an address of a key that it uses: the last of a chain
     someAddress x t =
       let at c i = childKey x.key c >>= (`childKey` i) >>= deriveFunction st.net x.deriv
@@ -822,36 +818,36 @@ binfoMultiAddr st p r =
 -- writes them in @multiaddr@: those of the keys from their totals, the
 -- received and the account index of the external chain, the change index
 -- of the other, each the next index after the last used, 0 if none is.
-binfoAddrs :: HashMap Address Balance -> HashMap XPubSpec KeyTotals -> [BinfoBalance]
+binfoAddrs :: HashMap (Address n) (Balance n) -> HashMap XPubSpec KeyTotals -> [BinfoBalance n]
 binfoAddrs abals totals = map (uncurry keyBal) (HashMap.toList totals) <> map addrBal (HashMap.elems abals)
   where
     keyBal x t =
-      let bal = t.summary.confirmed + t.summary.unconfirmed
-          received = t.summary.received
+      let bal = t.summary.confirmed.get + t.summary.unconfirmed.get
+          received = t.summary.received.get
        in BinfoXPubBalance
             { xpub = x.key,
               txs = t.txs,
-              received,
-              sent = if bal <= received then received - bal else 0,
-              balance = bal,
+              received = Satoshi received,
+              sent = Satoshi (if bal <= received then received - bal else 0),
+              balance = Satoshi bal,
               external = maybe 0 (+ 1) t.lastExternal,
               change = maybe 0 (+ 1) t.lastChange
             }
     addrBal Balance {confirmed = conf, ..} =
-      let sent = if received >= balance then received - balance else 0
-          balance = conf + unconfirmed
+      let sent = Satoshi (if received.get >= balance.get then received.get - balance.get else 0)
+          balance = Satoshi (conf.get + unconfirmed.get)
        in BinfoAddrBalance {..}
 
 -- | The count of items asked for of Blockchain.info, if one is, within the
 -- limits of the server.
-binfoCount :: WebState -> Maybe Natural -> Int
+binfoCount :: WebState n -> Maybe Natural -> Int
 binfoCount st i =
   let limits = st.limits
    in fromIntegral (countLimit limits.maxFullItemCount limits.defItemCount i)
 
 -- | The balance and transactions of an address or of an extended key, as
 -- Blockchain.info.
-binfoRawAddr :: WebState -> Pinned -> Api.BinfoRawAddrRequest -> IO BinfoRawAddr
+binfoRawAddr :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoRawAddrRequest n -> IO (BinfoRawAddr n)
 binfoRawAddr st p r =
   withMetrics st (.binfoAddressRaw) $
     case r.address of
@@ -866,7 +862,7 @@ binfoRawAddr st p r =
       derivableOr400 xspec
       (summary, ntx) <- p.query.xPubTotals xspec
       checkDerive st p xspec (ntx > 0)
-      let amnt = summary.confirmed + summary.unconfirmed
+      let amnt = summary.confirmed.get + summary.unconfirmed.get
           view = rawView off [xspec] HashSet.empty (const True) (fromIntegral amnt)
       let hint = fromIntegral (off + n)
       txs <- withResult (p.query.walletJoin [xspec] [] Nothing Nothing hint) (binfoTxs p.query view)
@@ -876,19 +872,19 @@ binfoRawAddr st p r =
       let ra =
             BinfoRawAddr
               { address = BinfoXpub xpub,
-                balance = amnt,
+                balance = Satoshi amnt,
                 ntx = ntx,
                 utxo = summary.utxo,
                 received = summary.received,
-                sent = fromIntegral summary.received - fromIntegral amnt,
+                sent = fromIntegral summary.received.get - fromIntegral amnt,
                 txs = txs
               }
       return ra
     do_addr addr = do
       off <- fromIntegral <$> checkOffset st r.offset
       bal <- fromMaybe (zeroBalance addr) <$> p.query.getBalance addr
-      let balance = bal.confirmed + bal.unconfirmed
-          view = rawView off [] (HashSet.singleton addr) (const True) (fromIntegral balance)
+      let balance = Satoshi (bal.confirmed.get + bal.unconfirmed.get)
+          view = rawView off [] (HashSet.singleton addr) (const True) (fromIntegral balance.get)
       txs <- withResult (p.query.walletJoin [] [addr] Nothing Nothing (fromIntegral (off + n))) (binfoTxs p.query view)
       let ra =
             BinfoRawAddr
@@ -897,7 +893,7 @@ binfoRawAddr st p r =
                 ntx = bal.txs,
                 utxo = bal.utxo,
                 received = bal.received,
-                sent = fromIntegral bal.received - fromIntegral balance,
+                sent = fromIntegral bal.received.get - fromIntegral balance.get,
                 txs
               }
       return ra
@@ -917,28 +913,28 @@ binfoRawAddr st p r =
         }
 
 -- | What an address received.
-binfoReceived :: WebState -> Pinned -> Address -> IO Word64
+binfoReceived :: WebState n -> Pinned n -> Address n -> IO Word64
 binfoReceived st p a =
   withMetrics st (.binfoQgetreceivedbyaddress) $ do
     b <- fromMaybe (zeroBalance a) <$> p.query.getBalance a
-    return b.received
+    return b.received.get
 
 -- | What an address sent.
-binfoSent :: WebState -> Pinned -> Address -> IO Word64
+binfoSent :: WebState n -> Pinned n -> Address n -> IO Word64
 binfoSent st p a =
   withMetrics st (.binfoQgetsentbyaddress) $ do
     b <- fromMaybe (zeroBalance a) <$> p.query.getBalance a
-    return (b.received - b.confirmed - b.unconfirmed)
+    return (b.received.get - b.confirmed.get - b.unconfirmed.get)
 
 -- | The balance of an address.
-binfoAddrBalance :: WebState -> Pinned -> Address -> IO Word64
+binfoAddrBalance :: WebState n -> Pinned n -> Address n -> IO Word64
 binfoAddrBalance st p a =
   withMetrics st (.binfoQaddressbalance) $ do
     b <- fromMaybe (zeroBalance a) <$> p.query.getBalance a
-    return (b.confirmed + b.unconfirmed)
+    return (b.confirmed.get + b.unconfirmed.get)
 
 -- | The time of the first block with a transaction of an address, 0 if none.
-binfoFirstSeen :: WebState -> Pinned -> Address -> IO H.Timestamp
+binfoFirstSeen :: WebState n -> Pinned n -> Address n -> IO H.Timestamp
 binfoFirstSeen st p owner =
   withMetrics st (.binfoQaddressfirstseen) $ do
     -- the chain of the request's view, up to the fleet tip
@@ -979,26 +975,34 @@ binfoFirstSeen st p owner =
 
 -- | The short balances of the addresses and xpubs of a wallet, as
 -- Blockchain.info, by their text.
-binfoBalances :: WebState -> Pinned -> Api.BinfoBalanceRequest -> IO (HashMap Text BinfoShortBal)
+binfoBalances ::
+  (KnownNetwork n) =>
+  WebState n ->
+  Pinned n ->
+  Api.BinfoBalanceRequest n ->
+  IO (HashMap Text BinfoShortBal)
 binfoBalances st p r =
   withMetrics st (.binfoBalance) $ do
     checkWallet st r.wallet
     let (xspecs, addrs) = activeSets st r.wallet
         cashaddr = r.cashAddr
     let net = st.net
-    abals <- catMaybes <$> mapM (getabal net cashaddr) (HashSet.toList addrs)
+    abals <- catMaybes <$> mapM (getabal cashaddr) (HashSet.toList addrs)
     mapM_ derivableOr400 xspecs
     xbals <- mapM (getxbal net) (HashSet.toList xspecs)
     return (HashMap.fromList (abals <> xbals))
   where
     shorten bal =
       BinfoShortBal
-        { final = bal.confirmed + bal.unconfirmed,
+        { final = Satoshi (bal.confirmed.get + bal.unconfirmed.get),
           ntx = bal.txs,
           received = bal.received
         }
-    getabal net cashaddr a =
-      case addrToText (shortBalNetwork cashaddr net) a of
+    -- on Bitcoin Cash without @cashaddr@, the legacy form of Base58, as
+    -- Blockchain.info writes it; an address with no such form (a P2SH32 or
+    -- a token-aware address) is left out, as in @\/blockchain\/multiaddr@
+    getabal cashaddr a =
+      case binfoAddressText (binfoAddrForm cashaddr) a of
         Nothing -> return Nothing
         Just a' ->
           p.query.getBalance a >>= \case
@@ -1010,32 +1014,16 @@ binfoBalances st p r =
       (summary, ntx) <- p.query.xPubTotals xpub
       let sbl =
             BinfoShortBal
-              { final = summary.confirmed + summary.unconfirmed,
+              { final = Satoshi (summary.confirmed.get + summary.unconfirmed.get),
                 ntx,
                 received = summary.received
               }
       return (xPubExport net xpub.key, sbl)
 
--- | The network to write the addresses of @\/blockchain\/balance@ for: on
--- every network of Bitcoin Cash, when @cashaddr@ is not true, the same
--- network without its CashAddr prefix, which writes the legacy form of
--- Base58 with the prefixes of the network, as Blockchain.info writes them;
--- else the network itself.
---
--- The chain of the network decides, and not a comparison with one network,
--- so that regtest of Bitcoin Cash follows the request too.
--- An address with no Base58 form (a P2SH32 or a token-aware address) is
--- left out of the answer. The encoder of @\/blockchain\/multiaddr@
--- in haskoin-core makes the same choice.
-shortBalNetwork :: Bool -> Network -> Network
-shortBalNetwork cashaddr net
-  | net.chain == BitcoinCash && not cashaddr = net {cashAddrPrefix = Nothing}
-  | otherwise = net
-
 -- | The blocks at a height, as Blockchain.info, each in parts
 -- (@binfoBlockPages@): the answer of @\/blockchain\/block-height@, which
 -- warpy writes inside @{"blocks":[…]}@.
-binfoBlocksAt :: WebState -> Pinned -> Api.BinfoBlockHeightRequest -> IO (Stream (Part BinfoBlock BinfoTx))
+binfoBlocksAt :: WebState n -> Pinned n -> Api.BinfoBlockHeightRequest -> IO (Stream (Part (BinfoBlock n) (BinfoTx n)))
 binfoBlocksAt _ p r = do
   hs <- case r.height of
     BinfoHeightAt h -> p.query.getBlocksAtHeight h
@@ -1053,7 +1041,7 @@ binfoBlocksAt _ p r = do
 -- Every page has the transactions that it was cut for: a page without one
 -- of them is a fault, raised, never a block with fewer transactions than
 -- its count.
-binfoBlockPages :: Pinned -> Bool -> BlockHead -> IO [IO [Part BinfoBlock BinfoTx]]
+binfoBlockPages :: Pinned n -> Bool -> BlockHead -> IO [IO [Part (BinfoBlock n) (BinfoTx n)]]
 binfoBlockPages p numtxid b = do
   nhs <- fmap catMaybes $ p.query.getBlocksAtHeight (b.height + 1) >>= mapM (p.query.getBlockHead)
   txs <- p.query.getBlockTransactions pieceSize b
@@ -1069,7 +1057,7 @@ binfoBlockPages p numtxid b = do
             timestamp = b.header.timestamp,
             bits = b.header.bits,
             next = nxt,
-            fee = b.fee,
+            fee = Satoshi b.fee,
             nonce = b.header.nonce,
             ntx = fromIntegral b.count,
             size = b.size,
@@ -1087,7 +1075,7 @@ binfoBlockPages p numtxid b = do
   return (return [Opens bare] : map page txs)
 
 -- | The best block, as Blockchain.info.
-binfoLatest :: WebState -> Pinned -> Api.BinfoLatestRequest -> IO BinfoHeader
+binfoLatest :: WebState n -> Pinned n -> Api.BinfoLatestRequest -> IO BinfoHeader
 binfoLatest st p r =
   withMetrics st (.binfoBlockLatest) $ do
     let numtxid = not r.txidIndex
@@ -1105,10 +1093,10 @@ binfoLatest st p r =
 -- @format=hex@ the slices of its bytes ('rawBlock'), which warpy writes in
 -- hexadecimal.
 binfoBlockOf ::
-  WebState ->
-  Pinned ->
+  WebState n ->
+  Pinned n ->
   Api.BinfoBlockRequest ->
-  IO (Either (Stream (Part BinfoBlock BinfoTx)) (Stream ByteString))
+  IO (Either (Stream (Part (BinfoBlock n) (BinfoTx n))) (Stream ByteString))
 binfoBlockOf _ p r = do
   bh <- case r.block of
     BinfoBlockHash bh -> return bh
@@ -1121,9 +1109,10 @@ binfoBlockOf _ p r = do
 
 -- | Transaction by hash or short number. Fails with 'TxIndexConflict' if a short number matches several.
 getBinfoTx ::
-  Pinned ->
+  (KnownNetwork n) =>
+  Pinned n ->
   BinfoTxId ->
-  IO (Either Except Transaction)
+  IO (Either Except (Transaction n))
 getBinfoTx p txid = do
   tx <- case txid of
     BinfoTxIdHash h -> maybeToList <$> C.getTransaction p.query h
@@ -1136,7 +1125,7 @@ getBinfoTx p txid = do
        in return $ Left (TxIndexConflict tids)
 
 -- | A transaction, as Blockchain.info, or as its node sent it.
-binfoTx :: WebState -> Pinned -> Api.BinfoTxRequest -> IO (Either BinfoTx Tx)
+binfoTx :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoTxRequest -> IO (Either (BinfoTx n) (Tx n))
 binfoTx st p r =
   withMetrics st (.binfoTxRaw) $ do
     tx <- getBinfoTx p r.txid >>= either (throwIO) return
@@ -1144,36 +1133,36 @@ binfoTx st p r =
       then
         p.query.getManyTxBytes [tx.txid] >>= \case
           -- the bytes as stored, which are those of the node
-          [Just bytes] | Right t <- runGetS deserialize bytes -> return (Right t)
+          [Just bytes] | Right t <- P.decode bytes -> return (Right t)
           _ -> throwIO ThingNotFound
       else return (Left (toBinfoTxSimple (not r.txidIndex) tx))
 
 -- | The value of the outputs of a transaction.
-binfoTotalOut :: WebState -> Pinned -> BinfoTxId -> IO Word64
+binfoTotalOut :: (KnownNetwork n) => WebState n -> Pinned n -> BinfoTxId -> IO Word64
 binfoTotalOut st p txid =
   withMetrics st (.binfoQtxtotalbtcoutput) $ do
     tx <- getBinfoTx p txid >>= either (throwIO) return
-    return $ sum $ map (.value) tx.outputs
+    return $ sum $ map (.value.get) tx.outputs
 
 -- | The fee of a transaction.
-binfoTxFee :: WebState -> Pinned -> BinfoTxId -> IO Word64
+binfoTxFee :: (KnownNetwork n) => WebState n -> Pinned n -> BinfoTxId -> IO Word64
 binfoTxFee st p txid =
   withMetrics st (.binfoQtxfee) $ do
     tx <- getBinfoTx p txid >>= either (throwIO) return
-    let i = sum $ map (.value) $ filter f tx.inputs
-        o = sum $ map (.value) tx.outputs
+    let i = sum $ map (.value.get) $ filter f tx.inputs
+        o = sum $ map (.value.get) tx.outputs
     return (i - o)
   where
     f StoreInput {} = True
     f StoreCoinbase {} = False
 
 -- | What a transaction gave an address, less what it took from it.
-binfoTxResult :: WebState -> Pinned -> (BinfoTxId, Address) -> IO Integer
+binfoTxResult :: (KnownNetwork n) => WebState n -> Pinned n -> (BinfoTxId, Address n) -> IO Integer
 binfoTxResult st p (txid, owner) =
   withMetrics st (.binfoQtxresult) $ do
     tx <- getBinfoTx p txid >>= either (throwIO) return
-    let i = toInteger $ sum $ map (.value) $ filter (f owner) tx.inputs
-        o = toInteger $ sum $ map (.value) $ filter (g owner) tx.outputs
+    let i = toInteger $ sum $ map (.value.get) $ filter (f owner) tx.inputs
+        o = toInteger $ sum $ map (.value.get) $ filter (g owner) tx.outputs
     return (o - i)
   where
     f addr StoreInput {address = Just a} = a == addr
@@ -1182,17 +1171,17 @@ binfoTxResult st p (txid, owner) =
     g _ _ = False
 
 -- | The value of the inputs of a transaction.
-binfoTotalInput :: WebState -> Pinned -> BinfoTxId -> IO Word64
+binfoTotalInput :: (KnownNetwork n) => WebState n -> Pinned n -> BinfoTxId -> IO Word64
 binfoTotalInput st p txid =
   withMetrics st (.binfoQtxtotalbtcinput) $ do
     tx <- getBinfoTx p txid >>= either (throwIO) return
-    return $ sum $ map (.value) $ filter f $ tx.inputs
+    return $ sum $ map (.value.get) $ filter f $ tx.inputs
   where
     f StoreInput {} = True
     f StoreCoinbase {} = False
 
 -- | The transactions of the mempool, as Blockchain.info.
-binfoMempoolTxs :: WebState -> Pinned -> Api.BinfoMempoolRequest -> IO BinfoMempool
+binfoMempoolTxs :: (KnownNetwork n) => WebState n -> Pinned n -> Api.BinfoMempoolRequest -> IO (BinfoMempool n)
 binfoMempoolTxs st p r =
   withMetrics st (.binfoMempool) $ do
     let numtxid = not r.txidIndex
@@ -1210,7 +1199,7 @@ binfoMempoolTxs st p r =
 
 -- | The public key of an address, in hexadecimal, found in an input that
 -- spends from it.
-binfoPubKeyOf :: WebState -> Pinned -> Address -> IO Text
+binfoPubKeyOf :: (KnownNetwork n) => WebState n -> Pinned n -> Address n -> IO Text
 binfoPubKeyOf st p owner =
   withMetrics st (.binfoQpubkeyaddr) $ do
     mi <- strm owner
@@ -1237,8 +1226,8 @@ binfoPubKeyOf st p owner =
     inp addr StoreInput {address = Just a} = a == addr
     inp _ _ = False
     extr addr StoreInput {script, pkscript, witness} = do
-      Script sig <- decode script
-      Script pks <- decode pkscript
+      Script sig <- P.decode script
+      Script pks <- P.decode pkscript
       case addr of
         PubKeyAddress {} ->
           case sig of
@@ -1259,27 +1248,26 @@ binfoPubKeyOf st p owner =
 
 -- | The hash160 of an address, or its hash256, in hexadecimal; the empty
 -- text for an address of neither.
-binfoAddressHash :: WebState -> Address -> IO Text
+binfoAddressHash :: WebState n -> Address n -> IO Text
 binfoAddressHash st addr =
   withMetrics st (.binfoQaddresstohash) . return $
     if
-      | Just h <- addressHash160 addr -> encodeHex (runPutS (serialize h))
-      | Just h <- addressHash256 addr -> encodeHex (runPutS (serialize h))
+      | Just h <- addressHash160 addr -> encodeHex (P.encode h)
+      | Just h <- addressHash256 addr -> encodeHex (P.encode h)
       | otherwise -> ""
 
 -- | The pay-to-public-key-hash address of a hash160.
-binfoHashAddress :: WebState -> Hash160 -> IO Address
+binfoHashAddress :: WebState n -> Hash160 -> IO (Address n)
 binfoHashAddress st h = withMetrics st (.binfoQhashtoaddress) (return (PubKeyAddress h))
 
--- | The address of a public key, if the network writes it.
-binfoPubKeyAddress :: WebState -> PublicKey -> IO Address
+-- | The address of a public key: its P2PKH address, which every network
+-- writes.
+binfoPubKeyAddress :: WebState n -> PublicKey -> IO (Address n)
 binfoPubKeyAddress st pk =
-  withMetrics st (.binfoQaddrpubkey) $ do
-    let addr = pubKeyAddr pk
-    maybe (throwIO ThingNotFound) (const (return addr)) (addrToText st.net addr)
+  withMetrics st (.binfoQaddrpubkey) $ return (pubKeyAddr pk)
 
 -- | The hash160 of a public key in hexadecimal, or its hash256.
-binfoPubKeyHash :: WebState -> Text -> IO Text
+binfoPubKeyHash :: WebState n -> Text -> IO Text
 binfoPubKeyHash st hex =
   withMetrics st (.binfoQhashpubkey) $ do
     addr <- case eitherToMaybe . decodeSerial =<< decodeHex hex of
@@ -1289,11 +1277,11 @@ binfoPubKeyHash st hex =
 
 -- | The height of the block of the request, the fleet tip
 -- ('requestBlock').
-binfoBlockCount :: WebState -> Pinned -> () -> IO Word32
+binfoBlockCount :: WebState n -> Pinned n -> () -> IO Word32
 binfoBlockCount st p _ = withMetrics st (.binfoQgetblockcount) $ (.height) <$> requestBlock p
 
 -- | The hash of the block of the request.
-binfoLatestHash :: WebState -> Pinned -> () -> IO H.BlockHash
+binfoLatestHash :: WebState n -> Pinned n -> () -> IO H.BlockHash
 binfoLatestHash st p _ =
   withMetrics st (.binfoQlatesthash) $ H.headerHash . (.header) <$> requestBlock p
 
@@ -1301,7 +1289,7 @@ binfoLatestHash st p _ =
 -- ('Haskoin.Store.Common.nextSubsidy'): a tenth of that of a block of ten
 -- minutes once the chain of the request has switched to blocks of one
 -- minute, on Bitcoin Cash.
-binfoSubsidy :: WebState -> Pinned -> () -> IO Double
+binfoSubsidy :: (KnownNetwork n) => WebState n -> Pinned n -> () -> IO Double
 binfoSubsidy st p _ =
   withMetrics st (.binfoQbcperblock) $ do
     b <- requestBlock p

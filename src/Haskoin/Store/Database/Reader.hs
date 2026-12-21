@@ -98,7 +98,7 @@ import Haskoin.Store.Database.Types (BlockFileVal)
 import System.Metrics.StatsD
 
 -- | Open database and its settings.
-data DatabaseReader = DatabaseReader
+data DatabaseReader (n :: Net) = DatabaseReader
   { -- | RocksDB handle, with the column families of the store
     db :: !DB,
     -- | consecutive unused addresses after which xpub derivation stops
@@ -111,16 +111,16 @@ data DatabaseReader = DatabaseReader
     -- ('Haskoin.Store.Manager.Config.StoreConfig')
     maxAddrs :: !Word32,
     -- | network constants
-    net :: !Network,
+    net :: !(Network n),
     -- | StatsD metrics, if enabled
     metrics :: !(Maybe DataMetrics),
     -- | addresses derived from recently queried xpubs
-    derived :: !(IORef DerivedCache),
+    derived :: !(IORef (DerivedCache n)),
     -- | where raw blocks and undo records are read, once opened: the
     -- node's block files, which the store only reads
     -- ("Haskoin.Store.BlockFiles", @docs\/shared-files.md@); 'Nothing'
     -- before, and for the tests and benchmarks that do without them
-    blockFiles :: !(Maybe BlockReader),
+    blockFiles :: !(Maybe (BlockReader n)),
     -- | where a block is now, asked when the bytes at the places that the
     -- database recorded for it are not the block: the node's files may
     -- have changed under the store (@docs\/shared-files.md@).
@@ -150,14 +150,14 @@ data DatabaseReader = DatabaseReader
 -- and shared by later queries of the same xpub. Deriving an address costs
 -- an elliptic curve operation and two hashes, which made up most of the
 -- time of an xpub query.
-data Derived = Derived ![(Word32, Address)] ![(Word32, Address)]
+data Derived (n :: Net) = Derived ![(Word32, Address n)] ![(Word32, Address n)]
 
 -- | Recently used xpubs and their addresses. When the newer generation is
 -- full it becomes the older one, so the cache holds at most twice
 -- @derivedCacheSize@ (512) xpubs, and an xpub stays while it is in use.
-data DerivedCache = DerivedCache
-  { newer :: !(HashMap XPubSpec Derived),
-    older :: !(HashMap XPubSpec Derived)
+data DerivedCache (n :: Net) = DerivedCache
+  { newer :: !(HashMap XPubSpec (Derived n)),
+    older :: !(HashMap XPubSpec (Derived n))
   }
 
 -- | Number of xpubs in each generation of the cache of derived addresses.
@@ -165,7 +165,7 @@ derivedCacheSize :: Int
 derivedCacheSize = 512
 
 -- | Addresses of an xpub, from the cache or a new lazy derivation.
-derivedAddrs :: DatabaseReader -> XPubSpec -> IO Derived
+derivedAddrs :: (KnownChain n) => DatabaseReader n -> XPubSpec -> IO (Derived n)
 derivedAddrs r xpub = do
   let ref = r.derived
       -- none for a key that cannot derive its addresses, which the
@@ -236,12 +236,12 @@ createDataMetrics s = do
 -- it. RocksDB only opens a database when given all its column families, so
 -- a store that does not know them cannot open the database afterwards.
 withLayeredReader ::
-  Network ->
+  Network n ->
   Word32 ->
   FilePath ->
   Maybe Int ->
   Maybe DataMetrics ->
-  (DatabaseReader -> IO a) ->
+  (DatabaseReader n -> IO a) ->
   IO a
 withLayeredReader = withReader layeredFamilyConfig (\_ -> return ())
 
@@ -258,13 +258,13 @@ withLayeredReader = withReader layeredFamilyConfig (\_ -> return ())
 -- found by their place ('balanceCF' and the others).
 withReader ::
   (Bool -> [(String, Config)]) ->
-  (DatabaseReader -> IO ()) ->
-  Network ->
+  (DatabaseReader n -> IO ()) ->
+  Network n ->
   Word32 ->
   FilePath ->
   Maybe Int ->
   Maybe DataMetrics ->
-  (DatabaseReader -> IO a) ->
+  (DatabaseReader n -> IO a) ->
   IO a
 withReader families check net gap dir blockCache stats m = do
   jobs <- defaultBackgroundJobs <$> getNumProcessors
@@ -370,7 +370,7 @@ xpubGapInit = 20
 -- set one that every column family shares (@blockCacheSize@ of the
 -- reader). Without one, each column family has its own, and the caches
 -- are added up.
-readDbStats :: DatabaseReader -> IO DbStats
+readDbStats :: DatabaseReader n -> IO DbStats
 readDbStats r = do
   families <- forM cfs $ \(name, cf) -> do
     memtableBytes <- number cf "rocksdb.size-all-mem-tables"
@@ -618,11 +618,11 @@ numberCF db = columnFamilies db !! 13
 
 -- | A reader of a snapshot of the database of another reader: the same
 -- in everything, but that it reads the snapshot.
-snapshotReader :: DatabaseReader -> DB -> IO DatabaseReader
+snapshotReader :: DatabaseReader n -> DB -> IO (DatabaseReader n)
 snapshotReader r snapshot = return r {db = snapshot}
 
 -- | Run an action with a reader of a snapshot of the database as it is now,
 -- for reads that must see one moment. The reader must not be used after
 -- the action returns: the snapshot is released then.
-withSnapshotReader :: DatabaseReader -> (DatabaseReader -> IO a) -> IO a
+withSnapshotReader :: DatabaseReader n -> (DatabaseReader n -> IO a) -> IO a
 withSnapshotReader r action = withSnapshot r.db $ \snapshot -> snapshotReader r snapshot >>= action

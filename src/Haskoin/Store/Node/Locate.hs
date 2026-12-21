@@ -95,7 +95,7 @@ import Data.List (sortOn)
 import Data.Ord (Down (..))
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, blockHashToHex, headerHash)
-import Haskoin.Network.Data (Network (..))
+import Haskoin.Network.Data (Net, Network)
 import Haskoin.Store.BlockFiles
   ( BlockReader (..),
     Kind (..),
@@ -121,8 +121,8 @@ import System.IO.Error (isDoesNotExistError, isPermissionError)
 -------------------------------------------------------------------------------
 
 -- | What the store knows of its node before it reads a file.
-data Ask = Ask
-  { network :: !Network,
+data Ask (n :: Net) = Ask
+  { network :: !(Network n),
     -- | the field @logpath@ of the node's @getrpcinfo@, if it gave one
     logPath :: !(Maybe FilePath),
     -- | the node's blocks folder that the user gave (@--node-blocks@)
@@ -154,7 +154,7 @@ data Plan
   deriving (Eq, Show)
 
 -- | The first half of the decision: see the head of the module.
-plan :: Ask -> Plan
+plan :: Ask n -> Plan
 plan ask
   | Just dir <- ask.blocksFolder =
       Check Candidate {blocks = dir, indexes = (dir </> "index") : fromLog, given = True}
@@ -267,7 +267,7 @@ describeDecision = \case
 -- | Checks a folder: see the head of the module. The best block of the
 -- node is looked for from the last block file down, where it nearly
 -- always is.
-probeFolder :: Network -> BlockHash -> Candidate -> IO Probe
+probeFolder :: Network n -> BlockHash -> Candidate -> IO Probe
 probeFolder network best candidate =
   try check >>= \case
     Right probe -> pure probe
@@ -323,7 +323,7 @@ probeFolder network best candidate =
 
 -- | The decision for a node: 'plan', and the check of the folder if it
 -- needs one. The node's best block comes from its RPC.
-locateFiles :: Ask -> BlockHash -> IO Decision
+locateFiles :: Ask n -> BlockHash -> IO Decision
 locateFiles ask best = case plan ask of
   Decided decision -> pure decision
   Check candidate -> afterProbe <$> probeFolder ask.network best candidate

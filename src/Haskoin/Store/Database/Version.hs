@@ -107,7 +107,7 @@ import Control.Exception (Exception (..), bracket, throwIO)
 import Control.Monad (unless)
 import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
-import Data.Serialize (decode, encode)
+import Data.Persist (BigEndian (..), decode, encode)
 import Data.Text (Text)
 import Data.Word (Word32)
 import Database.RocksDB (Config (..), FullMerge, MergeOperator (..), PartialMerge)
@@ -268,8 +268,8 @@ storedVersion dir = do
                 len <- peek lenPtr
                 bytes <- B.packCStringLen (value, fromIntegral len)
                 c_free value
-                either (\e -> throwIO (userError (about "decode the version of" <> ": " <> e))) (pure . Just) $
-                  decode bytes
+                let bad e = throwIO (userError (about "decode the version of" <> ": " <> e))
+                either bad (\(BigEndian v) -> pure (Just v)) (decode bytes)
     about what = "RocksDB could not " <> what <> " the database in " <> dir
     -- a call that reports an error through its last argument
     failing :: String -> (Ptr CString -> IO a) -> IO a
@@ -290,13 +290,13 @@ storedVersion dir = do
 -- are opened. The function given is told of a new database. The start of
 -- the program has decided before ('versionStep'), so a refusal here is for
 -- a store that opens a database by another path, such as a test.
-checkVersion :: (Text -> IO ()) -> DatabaseReader -> IO ()
+checkVersion :: (Text -> IO ()) -> DatabaseReader n -> IO ()
 checkVersion report r =
   retrieve r.db VersionKey >>= \case
     Nothing -> do
       report "A new database, of the current version"
-      writeBatch r.db [insertOp VersionKey currentVersion]
-    Just v
+      writeBatch r.db [insertOp VersionKey (BigEndian currentVersion)]
+    Just (BigEndian v)
       | v == currentVersion -> return ()
       | otherwise -> throwIO (VersionRefused v)
 

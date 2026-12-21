@@ -257,8 +257,6 @@ import Control.Exception (IOException, displayException, try)
 import Control.Monad (forM, join, mfilter)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytes.Get (getWord32be, getWord32le, runGetS)
-import Data.Bytes.Serial (deserialize)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
@@ -269,6 +267,7 @@ import Data.List (isPrefixOf, isSuffixOf, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Persist (decode, getBE, getLE, runGet)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -276,7 +275,8 @@ import Data.Word (Word32, Word64)
 import GHC.Records (HasField)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeader (..), blockHashToHex, headerHash)
 import Haskoin.Block.Merkle (buildMerkleRoot)
-import Haskoin.Network.Data (Network (..))
+import Haskoin.Network.Data (Net, Network)
+import Haskoin.Network.Kind (KnownChain)
 import Haskoin.Store.Attempt (Attempt, attempt, failWith, runAttempt)
 import Haskoin.Store.BlockFiles
   ( BlockReader (..),
@@ -320,9 +320,9 @@ import Text.Printf (printf)
 -------------------------------------------------------------------------------
 
 -- | The two folders of a node that the watch reads.
-data WatchFolder = WatchFolder
+data WatchFolder (n :: Net) = WatchFolder
   { -- | the @blocks@ folder, with the key and the magic of its files
-    blocks :: !BlockReader,
+    blocks :: !(BlockReader n),
     -- | the block index of the node, @blocks\/index@ of its data directory.
     -- It is not always inside 'blocks': @-blocksdir@ moves the block files
     -- and leaves the index in the data directory.
@@ -332,7 +332,7 @@ data WatchFolder = WatchFolder
 -- | The folders of a node of this network: its blocks folder, whose
 -- @xor.dat@ is read, and its block index. A folder that
 -- 'openNodeReader' refuses is 'NodeUnreadable'.
-openWatchFolder :: Network -> FilePath -> FilePath -> IO (Either WatchFailure WatchFolder)
+openWatchFolder :: Network n -> FilePath -> FilePath -> IO (Either WatchFailure (WatchFolder n))
 openWatchFolder network blocksPath indexPath =
   tryIO (openNodeReader network blocksPath) >>= \case
     Left e -> pure (Left (NodeUnreadable (show e)))
@@ -628,7 +628,7 @@ describeWatchFailure = \case
 -- (@Haskoin.Store.Database.Types.LeftForGoodKey@), and 0 walks every
 -- file. Its memory and its time are those of the files from it, not of
 -- the chain: on a main network, a few files.
-startWatch :: WatchFolder -> Int -> IO (Either WatchFailure Watch)
+startWatch :: WatchFolder n -> Int -> IO (Either WatchFailure Watch)
 startWatch folder low = runAttempt $ do
   stamp0 <- attempt (readIndexStamp folder.index)
   checkGenesis folder genesis
@@ -681,7 +681,7 @@ data Update = Update
 -- each event of the node, before 'locate'. It reads each record once in
 -- an instance of the node: what it costs does not grow with the blocks
 -- that the node wrote before.
-updateWatch :: WatchFolder -> Watch -> IO (Either WatchFailure Update)
+updateWatch :: WatchFolder n -> Watch -> IO (Either WatchFailure Update)
 updateWatch folder watch = runAttempt $ do
   stamp0 <- attempt (readIndexStamp folder.index)
   let change = compareStamps watch.stamp stamp0
@@ -930,13 +930,14 @@ data RecordedPlaces = RecordedPlaces
 -- block at the same place, the coins that the block spends, and whether
 -- an undo record at the same place fits.
 locate ::
-  WatchFolder ->
+  (KnownChain n) =>
+  WatchFolder n ->
   Spends ->
   Watch ->
   Asked ->
   Maybe RecordedPlaces ->
   BlockHash ->
-  IO (Either WatchFailure (Watch, Either NotYet (Located, Block)))
+  IO (Either WatchFailure (Watch, Either NotYet (Located, Block n)))
 locate folder spends watch asked recorded hash = do
   memo <- newMemo
   runAttempt $ do
@@ -968,13 +969,13 @@ locate folder spends watch asked recorded hash = do
 -- as well change right after the look: what the look found is true when
 -- it was read, as before, and the check of the store's chain at its next
 -- start reads the places again ("Haskoin.Store.Follower").
-data Memo = Memo
-  { wholes :: !(IORef (Map Place Block)),
+data Memo (n :: Net) = Memo
+  { wholes :: !(IORef (Map Place (Block n))),
     spent :: !(IORef (Maybe (Either OutPoint [[Coin]]))),
     fits :: !(IORef (Map Place Bool))
   }
 
-newMemo :: IO Memo
+newMemo :: IO (Memo n)
 newMemo = Memo <$> newIORef Map.empty <*> newIORef Nothing <*> newIORef Map.empty
 
 -- | An action of the system, in the monad of a look, that cannot fail as
@@ -1000,7 +1001,7 @@ gave located watch =
 -- | The records between the cursors and the places of a block walked
 -- again: the block files from the current one to the block's, the last
 -- one up to the block, and the undo file up to its record.
-walkGaps :: WatchFolder -> Watch -> Located -> Attempt WatchFailure Watch
+walkGaps :: WatchFolder n -> Watch -> Located -> Attempt WatchFailure Watch
 walkGaps folder watch located = do
   numbers <- readFolder (fileNumbers folder.blocks BlockFile)
   -- a file before the current one was cut to its records when the node
@@ -1026,13 +1027,14 @@ walkGaps folder watch located = do
 -- | What 'locate' answers for a block, from the records of the watch, or
 -- from the place recorded for it in a block file left for good.
 answerFor ::
-  WatchFolder ->
+  (KnownChain n) =>
+  WatchFolder n ->
   Spends ->
-  Memo ->
+  Memo n ->
   Watch ->
   Maybe RecordedPlaces ->
   BlockHash ->
-  Attempt WatchFailure (Either NotYet (Located, Block))
+  Attempt WatchFailure (Either NotYet (Located, Block n))
 answerFor folder spends memo watch recorded hash = case blockPlace of
   Nothing -> pure (Left NotWritten)
   Just place -> do
@@ -1099,7 +1101,7 @@ answerFor folder spends memo watch recorded hash = case blockPlace of
 -- Only the check of the store's chain gives the recorded undo record: a
 -- block taken in, even one taken back and taken again, is told by the
 -- coins that the store holds unspent ('Spends'), with their heights.
-copyOfRecorded :: WatchFolder -> Watch -> Block -> Int -> Maybe Place -> Attempt WatchFailure (Maybe Place)
+copyOfRecorded :: WatchFolder n -> Watch -> Block n -> Int -> Maybe Place -> Attempt WatchFailure (Maybe Place)
 copyOfRecorded folder watch block number = \case
   Just recorded
     | recorded.file == number,
@@ -1126,7 +1128,7 @@ copyOfRecorded folder watch block number = \case
 -- as many coins for each transaction but the coinbase as it has inputs,
 -- and for an input that spends an output of the block itself, that
 -- output. What can be told of a record with no coin from the store.
-shapeFits :: Network -> Block -> ByteString -> Bool
+shapeFits :: Network n -> Block n -> ByteString -> Bool
 shapeFits net block undo = case decodeUndo net undo of
   Left _ -> False
   Right coins -> length coins == length spending && and (zipWith fits coins spending)
@@ -1205,10 +1207,10 @@ data Coin = Coin
 -- look that answers twice asks once (@Memo@), and a record read in its
 -- first answer is not read again in its second.
 firstFit ::
-  WatchFolder ->
+  WatchFolder n ->
   Spends ->
-  Memo ->
-  Block ->
+  Memo n ->
+  Block n ->
   Int ->
   [Held] ->
   Attempt WatchFailure (Either OutPoint (Maybe Held))
@@ -1246,7 +1248,7 @@ firstFit folder spends memo block number candidates =
 -- the outputs that the block makes, then those that the store knows as of
 -- the parent ('Spends'). 'Left' with an output that the store does not
 -- know: nothing stands in for it.
-spentBy :: Spends -> Block -> IO (Either OutPoint [[Coin]])
+spentBy :: Spends -> Block n -> IO (Either OutPoint [[Coin]])
 spentBy spends block = case drop 1 block.txs of
   [] -> pure (Right [])
   spending ->
@@ -1272,7 +1274,7 @@ spentBy spends block = case drop 1 block.txs of
 -- are compared where both the store and the record hold them: a record
 -- written by a node before 0.15 kept the height only with the last output
 -- of a transaction, and has 0 for the others.
-undoMatches :: Network -> [[Coin]] -> ByteString -> Bool
+undoMatches :: Network n -> [[Coin]] -> ByteString -> Bool
 undoMatches net expected bytes = case decodeUndo net bytes of
   Left _ -> False
   Right coins -> sameLength coins expected && and (zipWith sameTx coins expected)
@@ -1288,7 +1290,7 @@ undoMatches net expected bytes = case decodeUndo net bytes of
 -- that fits a block of this parent. Two blocks of one parent that spend
 -- the same coins have such records (twins): either is the undo data of
 -- both.
-sameUndo :: WatchFolder -> BlockHash -> Place -> Place -> IO Bool
+sameUndo :: WatchFolder n -> BlockHash -> Place -> Place -> IO Bool
 sameUndo folder parent a b = do
   ra <- readFramed folder UndoFile a (a.size + checksumSize)
   rb <- readFramed folder UndoFile b (b.size + checksumSize)
@@ -1301,7 +1303,7 @@ sameUndo folder parent a b = do
 -- alone does not tell a block that the node is still writing: the bytes
 -- after it can be zeros that decode. The witnesses are not checked: the
 -- merkle root does not cover them.
-readWhole :: WatchFolder -> BlockHash -> Place -> Attempt WatchFailure (Either String Block)
+readWhole :: (KnownChain n) => WatchFolder n -> BlockHash -> Place -> Attempt WatchFailure (Either String (Block n))
 readWhole folder hash place =
   readFolder . withNodeFile folder.blocks BlockFile place.file $ \file ->
     NodeFiles.readBlock folder.blocks.key file place hash >>= \case
@@ -1379,11 +1381,11 @@ describePlaceProblem = \case
 -- | Whether a block is at a place: the frame before it, and its header,
 -- which hashes to it. Gives its header. Reads 88 bytes: cheap enough to
 -- check every place of the store's chain at each start and reconnection.
-checkBlockAt :: WatchFolder -> BlockHash -> Place -> IO (Either PlaceProblem BlockHeader)
+checkBlockAt :: WatchFolder n -> BlockHash -> Place -> IO (Either PlaceProblem BlockHeader)
 checkBlockAt folder hash place =
   readFramed folder BlockFile place 80 >>= \case
     Left problem -> pure (Left problem)
-    Right bytes -> pure $ case runGetS deserialize bytes of
+    Right bytes -> pure $ case decode bytes of
       Left _ -> Left (OtherBlock Nothing)
       Right header
         | headerHash header == hash -> Right header
@@ -1391,7 +1393,7 @@ checkBlockAt folder hash place =
 
 -- | Whether the undo record at a place fits a block of this parent: its
 -- frame, and its checksum.
-checkUndoAt :: WatchFolder -> BlockHash -> Place -> IO (Either PlaceProblem ())
+checkUndoAt :: WatchFolder n -> BlockHash -> Place -> IO (Either PlaceProblem ())
 checkUndoAt folder parent place =
   readFramed folder UndoFile place (place.size + checksumSize) >>= \case
     Left problem -> pure (Left problem)
@@ -1399,7 +1401,7 @@ checkUndoAt folder parent place =
 
 -- | Whether a block and its undo record are at their places: the header
 -- of the block, then the undo record against its parent.
-checkPlaces :: WatchFolder -> BlockHash -> Place -> Maybe Place -> IO (Either PlaceProblem BlockHeader)
+checkPlaces :: WatchFolder n -> BlockHash -> Place -> Maybe Place -> IO (Either PlaceProblem BlockHeader)
 checkPlaces folder hash block undo =
   checkBlockAt folder hash block >>= \case
     Left problem -> pure (Left problem)
@@ -1410,7 +1412,7 @@ checkPlaces folder hash block undo =
 -- | So many bytes from a place, unmasked, once the frame before it is
 -- checked and the record, its checksum included, is found inside the
 -- file.
-readFramed :: WatchFolder -> Kind -> Place -> Int -> IO (Either PlaceProblem ByteString)
+readFramed :: WatchFolder n -> Kind -> Place -> Int -> IO (Either PlaceProblem ByteString)
 readFramed folder kind place count =
   try (withNodeFile folder.blocks kind place.file framed) >>= \case
     Right result -> pure result
@@ -1430,7 +1432,7 @@ readFramed folder kind place count =
           bytes <- unmask folder.blocks.key (place.offset - 8) <$> file.range (place.offset - 8) (8 + count)
           let (frame, content) = B.splitAt 8 bytes
           pure $
-            if runGetS ((,) <$> getWord32be <*> getWord32le) frame /= Right (folder.blocks.magic, size32)
+            if runGet ((,) <$> getBE @Word32 <*> getLE @Word32) frame /= Right (folder.blocks.magic, size32)
               then Left (FrameDiffers path)
               else Right content
     size32 = fromIntegral place.size :: Word32
@@ -1440,7 +1442,7 @@ readFramed folder kind place count =
 -------------------------------------------------------------------------------
 
 -- | Whether the first block file starts with the genesis block.
-checkGenesis :: WatchFolder -> BlockHash -> Attempt WatchFailure ()
+checkGenesis :: WatchFolder n -> BlockHash -> Attempt WatchFailure ()
 checkGenesis folder genesis = do
   first <-
     readFolder . withNodeFile folder.blocks BlockFile 0 $
@@ -1453,7 +1455,7 @@ checkGenesis folder genesis = do
 -- an offset, with where each walk started and stopped. A file that has a
 -- floor, the end of its durable records, and is gone or shorter, fails.
 walkBlocks ::
-  (Int -> Int) -> IntMap Int -> Int -> WatchFolder -> Attempt WatchFailure [(Int, Int, Maybe Int, [BlockRecord])]
+  (Int -> Int) -> IntMap Int -> Int -> WatchFolder n -> Attempt WatchFailure [(Int, Int, Maybe Int, [BlockRecord])]
 walkBlocks from floors low folder = do
   numbers <- readFolder (fileNumbers folder.blocks BlockFile)
   gone floors BlockFile numbers folder
@@ -1467,7 +1469,7 @@ walkUndo ::
   (Int -> Int) ->
   IntMap Int ->
   (Int -> Bool) ->
-  WatchFolder ->
+  WatchFolder n ->
   Attempt WatchFailure [(Int, Int, Maybe Int, [(UndoRecord, Word64)])]
 walkUndo from floors chosen folder = do
   numbers <- readFolder (fileNumbers folder.blocks UndoFile)
@@ -1484,7 +1486,7 @@ stopOf from after records = case reverse records of
   [] -> from
 
 -- | Fails if a file that has durable records is no longer in the folder.
-gone :: IntMap Int -> Kind -> [Int] -> WatchFolder -> Attempt WatchFailure ()
+gone :: IntMap Int -> Kind -> [Int] -> WatchFolder n -> Attempt WatchFailure ()
 gone floors kind numbers folder =
   case [(n, f) | (n, f) <- IntMap.toList floors, f > 0, not (IntSet.member n present)] of
     (n, f) : _ -> failWith (FileShrank (folder.blocks.path </> fileName kind n) 0 f)
@@ -1497,7 +1499,7 @@ gone floors kind numbers folder =
 -- passes the end of the file, which the node may be writing, stops before
 -- it.
 walkFile ::
-  WatchFolder ->
+  WatchFolder n ->
   Kind ->
   (Word32 -> XorKey -> Int -> Int -> File IO -> IO (Either FileError (Walk record))) ->
   Int ->

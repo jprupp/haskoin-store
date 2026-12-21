@@ -28,6 +28,7 @@ module Haskoin.Store.Web.Addresses
 where
 
 import Control.Exception (throwIO)
+import Haskoin (KnownNetwork)
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -44,9 +45,9 @@ import Haskoin.Store.WebCommon
 
 -- | Handler for @GET \/address\/:address\/transactions@: transactions of an address.
 handleAddrTxs ::
-  WebState ->
-  Pinned ->
-  GetAddrTxs ->
+  WebState n ->
+  Pinned n ->
+  GetAddrTxs n ->
   IO [TxRef]
 handleAddrTxs st p (GetAddrTxs addr pLimits) =
   withMetrics st (.addressTx) $
@@ -54,9 +55,9 @@ handleAddrTxs st p (GetAddrTxs addr pLimits) =
 
 -- | Handler for @GET \/address\/transactions?addresses=…@: transactions of several addresses.
 handleAddrsTxs ::
-  WebState ->
-  Pinned ->
-  GetAddrsTxs ->
+  WebState n ->
+  Pinned n ->
+  GetAddrsTxs n ->
   IO [TxRef]
 handleAddrsTxs st p (GetAddrsTxs addrs pLimits) =
   withMetrics st (.addressTx) $ do
@@ -67,10 +68,11 @@ handleAddrsTxs st p (GetAddrsTxs addrs pLimits) =
 -- transactions of an address, in pieces. Which transactions they are is
 -- read at once; their bodies are read piece by piece.
 handleAddrTxsFull ::
-  WebState ->
-  Pinned ->
-  GetAddrTxsFull ->
-  IO [(Int, IO [Transaction])]
+  (KnownNetwork n) =>
+  WebState n ->
+  Pinned n ->
+  GetAddrTxsFull n ->
+  IO [(Int, IO [Transaction n])]
 handleAddrTxsFull st p (GetAddrTxsFull addr pLimits) = do
   txs <- p.query.getAddressTxs addr =<< paramToLimits st p True pLimits
   return (transactionPieces p.query (map (.txid) txs))
@@ -78,45 +80,46 @@ handleAddrTxsFull st p (GetAddrTxsFull addr pLimits) = do
 -- | Handler for @GET \/address\/transactions\/full?addresses=…@: full
 -- transactions of several addresses, in pieces.
 handleAddrsTxsFull ::
-  WebState ->
-  Pinned ->
-  GetAddrsTxsFull ->
-  IO [(Int, IO [Transaction])]
+  (KnownNetwork n) =>
+  WebState n ->
+  Pinned n ->
+  GetAddrsTxsFull n ->
+  IO [(Int, IO [Transaction n])]
 handleAddrsTxsFull st p (GetAddrsTxsFull addrs pLimits) = do
   checkNamed st "addresses" (length addrs)
   txs <- p.query.getAddressesTxs addrs =<< paramToLimits st p True pLimits
   return (transactionPieces p.query (map (.txid) txs))
 
 -- | Handler for @GET \/address\/:address\/balance@: balance of an address.
-handleAddrBalance :: WebState -> Pinned -> GetAddrBalance -> IO Balance
+handleAddrBalance :: WebState n -> Pinned n -> GetAddrBalance n -> IO (Balance n)
 handleAddrBalance st p (GetAddrBalance addr) =
   withMetrics st (.addressBalance) $ C.getDefaultBalance p.query addr
 
 -- | Handler for @GET \/address\/balances?addresses=…@: balances of several addresses.
 handleAddrsBalance ::
-  WebState ->
-  Pinned ->
-  GetAddrsBalance ->
-  IO [Balance]
+  WebState n ->
+  Pinned n ->
+  GetAddrsBalance n ->
+  IO [Balance n]
 handleAddrsBalance st p (GetAddrsBalance addrs) =
   withMetrics st (.addressBalance) $ checkNamed st "addresses" (length addrs) >> p.query.getBalances addrs
 
 -- | Handler for @GET \/address\/:address\/unspent@: unspent outputs of an address.
 handleAddrUnspent ::
-  WebState ->
-  Pinned ->
-  GetAddrUnspent ->
-  IO [Unspent]
+  WebState n ->
+  Pinned n ->
+  GetAddrUnspent n ->
+  IO [Unspent n]
 handleAddrUnspent st p (GetAddrUnspent addr pLimits) =
   withMetrics st (.addressUnspent) $
     p.query.getAddressUnspents addr =<< paramToLimits st p False pLimits
 
 -- | Handler for @GET \/address\/unspent?addresses=…@: unspent outputs of several addresses.
 handleAddrsUnspent ::
-  WebState ->
-  Pinned ->
-  GetAddrsUnspent ->
-  IO [Unspent]
+  WebState n ->
+  Pinned n ->
+  GetAddrsUnspent n ->
+  IO [Unspent n]
 handleAddrsUnspent st p (GetAddrsUnspent addrs pLimits) =
   withMetrics st (.addressUnspent) $ do
     checkNamed st "addresses" (length addrs)
@@ -124,7 +127,7 @@ handleAddrsUnspent st p (GetAddrsUnspent addrs pLimits) =
 
 -- | Handler for @GET \/address\/:address\/tokens@: the token balances of an
 -- address, one per category (CashTokens). Empty on Bitcoin.
-handleAddrTokens :: WebState -> Pinned -> GetAddrTokens -> IO [TokenBalance]
+handleAddrTokens :: WebState n -> Pinned n -> GetAddrTokens n -> IO [TokenBalance n]
 handleAddrTokens st p (GetAddrTokens addr) =
   withMetrics st (.addressBalance) $ p.query.getAddressTokens addr
 
@@ -137,7 +140,7 @@ handleAddrTokens st p (GetAddrTokens addr) =
 -- without past holders never reaches it. A page that needs more is
 -- refused with a 400 that says so, rather than cut short, which a client
 -- would take for the end of the list.
-handleTokenHolders :: WebState -> Pinned -> GetTokenHolders -> IO [TokenBalance]
+handleTokenHolders :: WebState n -> Pinned n -> GetTokenHolders -> IO [TokenBalance n]
 handleTokenHolders st p (GetTokenHolders category limit offset) =
   withMetrics st (.addressBalance) $ do
     limits <- paramToLimits st p False (LimitsParam limit offset Nothing)
@@ -154,14 +157,14 @@ handleTokenHolders st p (GetTokenHolders category limit offset) =
 
 -- | Handler for @GET \/token\/:category\/unspent@: unspent outputs that
 -- hold tokens of a category, newest first.
-handleTokenUnspent :: WebState -> Pinned -> GetTokenUnspent -> IO [Unspent]
+handleTokenUnspent :: WebState n -> Pinned n -> GetTokenUnspent -> IO [Unspent n]
 handleTokenUnspent st p (GetTokenUnspent category pLimits) =
   withMetrics st (.addressUnspent) $
     p.query.getTokenUnspents category =<< paramToLimits st p False pLimits
 
 -- | Handler for @GET \/token\/:category\/transactions@: transactions that
 -- moved tokens of a category, newest first.
-handleTokenTxs :: WebState -> Pinned -> GetTokenTxs -> IO [TxRef]
+handleTokenTxs :: WebState n -> Pinned n -> GetTokenTxs -> IO [TxRef]
 handleTokenTxs st p (GetTokenTxs category pLimits) =
   withMetrics st (.addressTx) $
     p.query.getTokenTxs category =<< paramToLimits st p False pLimits

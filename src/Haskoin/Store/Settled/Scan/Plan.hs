@@ -51,7 +51,7 @@ where
 import Data.Maybe (mapMaybe)
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerHash)
-import Haskoin.Network.Data (Network (..))
+import Haskoin.Network.Data (Network)
 import Haskoin.Store.BlockFiles (checksumSize)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.ChainMap
@@ -184,7 +184,7 @@ recordsPeak blocks =
 -- | The height and the hash of the last block of a chain. A map of
 -- haskoin-core always holds the first block of its network, so a chain
 -- with no block does not exist: for one, the answer is that first block.
-chainEnd :: Network -> ChainMap -> (BlockHeight, BlockHash)
+chainEnd :: Network n -> ChainMap -> (BlockHeight, BlockHash)
 chainEnd network chain = case chainTip chain of
   Just tip -> (tip.block.height, tip.block.hash)
   Nothing -> (0, headerHash network.genesisHeader)

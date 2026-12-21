@@ -114,7 +114,7 @@ surveyFolder ::
   -- | How many files are read at once. A walk waits for the disk, so more
   -- than the count of cores is useful on a fast drive.
   Int ->
-  BlockReader ->
+  BlockReader n ->
   IO (Either SurveyError Survey)
 surveyFolder readers folder = runAttempt $ do
   undoWalks <- walkAll readers folder UndoFile undoRecords packUndo
@@ -153,7 +153,7 @@ type FileWalk record = Word32 -> XorKey -> Int -> Int -> File IO -> IO (Either F
 -- several files at once.
 walkAll ::
   Int ->
-  BlockReader ->
+  BlockReader n ->
   Kind ->
   FileWalk record ->
   ([record] -> records) ->
@@ -172,12 +172,12 @@ walkAll readers folder kind walk pack = do
           Right <$> evaluate (pack found.records)
 
 -- | The records of one file of the folder.
-walkFile :: BlockReader -> Kind -> FileWalk record -> Int -> IO (Either FileError (Walk record))
+walkFile :: BlockReader n -> Kind -> FileWalk record -> Int -> IO (Either FileError (Walk record))
 walkFile folder kind walk number = withNodeFile folder kind number (walk folder.magic folder.key number 0)
 
 -- | Pairs the blocks of a block file with these records of its undo file
 -- by the checksums, which reads the undo file whole.
-pairWhole :: BlockReader -> [LinkedBlock] -> Int -> [UndoRecord] -> IO Pairing
+pairWhole :: BlockReader n -> [LinkedBlock] -> Int -> [UndoRecord] -> IO Pairing
 pairWhole folder blocks number records = do
   bytes <- unmask folder.key 0 <$> BS.readFile (folder.path </> fileName UndoFile number)
   let stored record = BS.take (record.place.size + checksumSize) (BS.drop record.place.offset bytes)

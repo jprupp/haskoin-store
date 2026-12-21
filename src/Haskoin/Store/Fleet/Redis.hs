@@ -108,7 +108,7 @@ import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust)
-import Data.Serialize (Serialize, decode, encode)
+import Data.Persist (Persist, decode, encode)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
 import Haskoin.Store.Database.Types (MemSummary)
@@ -462,7 +462,7 @@ poolIds conn keys tsize p piece
 -- with its place among those asked; the fold of no postings, worked out
 -- once, is the answer for the others, and is never kept.
 poolFolds ::
-  (Serialize r) =>
+  (Persist r) =>
   Connection ->
   FleetKeys ->
   Int ->

@@ -74,11 +74,21 @@ import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.Serialize (decode)
+import Data.Persist (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (UTCTime)
-import Haskoin (Block (..), BlockHash, BlockHeader (..), blockHashToHex, buildMerkleRoot, headerHash, txHash)
+import Haskoin
+  ( Block (..),
+    BlockHash,
+    BlockHeader (..),
+    KnownChain,
+    Net,
+    blockHashToHex,
+    buildMerkleRoot,
+    headerHash,
+    txHash,
+  )
 import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileName, fileNumbers, readBlockBytes)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Node.Watch
@@ -111,10 +121,10 @@ import System.FilePath ((</>))
 import Text.Printf (printf)
 
 -- | The node's files as the store holds them.
-data Shared = Shared
-  { folder :: !WatchFolder,
+data Shared (n :: Net) = Shared
+  { folder :: !(WatchFolder n),
     -- | reads blocks at their places, as the database reader does
-    reader :: !BlockReader,
+    reader :: !(BlockReader n),
     -- | the coins that a block spends, as the store knows them, which tell
     -- its undo record from a sibling's ('Spends')
     spends :: !Spends,
@@ -137,7 +147,7 @@ instance Exception SharedFailed where
 -- not be left for good: see 'startWatch'. The watch keeps every record of
 -- the files from it. A folder of another network or that was replaced
 -- fails here.
-openShared :: WatchFolder -> Int -> BlockReader -> Spends -> IO (Either WatchFailure Shared)
+openShared :: WatchFolder n -> Int -> BlockReader n -> Spends -> IO (Either WatchFailure (Shared n))
 openShared folder low reader spends =
   startWatch folder low >>= \case
     Left failure -> pure (Left failure)
@@ -152,16 +162,16 @@ openShared folder low reader spends =
 -- node wrote since the last one. After a start of the node, the places of
 -- the store's chain are to be checked again ('isChecked'). Throws
 -- t'SharedFailed'.
-refresh :: Shared -> IO StampChange
+refresh :: Shared n -> IO StampChange
 refresh = refreshWith id
 
 -- | The first block file that may not be left for good, as the watch
 -- knows it now: it moves up as updates see the node's flushes.
-leftForGoodNow :: Shared -> IO Int
+leftForGoodNow :: Shared n -> IO Int
 leftForGoodNow self = (.low) <$> readMVar self.watch
 
 -- | 'refresh' of the watch changed first.
-refreshWith :: (Watch -> Watch) -> Shared -> IO StampChange
+refreshWith :: (Watch -> Watch) -> Shared n -> IO StampChange
 refreshWith change self = modifyMVar self.watch $ \w ->
   updateWatch self.folder (change w) >>= \case
     Left failure -> throwIO (SharedFailed failure)
@@ -181,7 +191,7 @@ data FilesWitness = FilesWitness !IndexStamp ![(Int, Maybe (Integer, UTCTime), M
   deriving (Eq, Show)
 
 -- | The node's files now, or 'Nothing' if they cannot be read.
-filesWitness :: Shared -> IO (Maybe FilesWitness)
+filesWitness :: Shared n -> IO (Maybe FilesWitness)
 filesWitness self = do
   low <- (.low) <$> readMVar self.watch
   readIndexStamp self.folder.index >>= \case
@@ -205,18 +215,18 @@ filesWitness self = do
 -- checked since the store started and the node last started
 -- ('checkRecorded' for each, then 'markChecked'). Until they are, the
 -- follower checks them at its next walk.
-isChecked :: Shared -> IO Bool
+isChecked :: Shared n -> IO Bool
 isChecked self = snd <$> readIORef self.checked
 
 -- | The count of the starts of the node that updates saw, for
 -- 'markChecked'.
-startsSeen :: Shared -> IO Int
+startsSeen :: Shared n -> IO Int
 startsSeen self = fst <$> readIORef self.checked
 
 -- | Say that the places of the store's chain were checked, each with
 -- 'checkRecorded', from a moment when 'startsSeen' gave this count:
 -- nothing changes if the node started again since.
-markChecked :: Shared -> Int -> IO ()
+markChecked :: Shared n -> Int -> IO ()
 markChecked self since = atomicModifyIORef' self.checked $ \(n, ok) -> ((n, ok || n == since), ())
 
 -- | Where a block that the node has is in its files:
@@ -239,13 +249,19 @@ markChecked self since = atomicModifyIORef' self.checked $ \(n, ok) -> ((n, ok |
 -- too: in a block file left for good, which the watch does not walk, the
 -- block's is where the block is, and the undo record's is looked for by
 -- its checksum ('Haskoin.Store.Node.Watch.locate').
-placeOf :: Shared -> Int -> Maybe BlockFileVal -> BlockHash -> IO (Either NotYet Located)
+placeOf :: (KnownChain n) => Shared n -> Int -> Maybe BlockFileVal -> BlockHash -> IO (Either NotYet Located)
 placeOf self since recorded hash = fmap fst <$> placeRead self since recorded hash
 
 -- | 'placeOf', with the block that the look read there, decoded and
 -- checked ('Haskoin.Store.Node.Watch.locate'): for 'fetchBlock', which
 -- then reads it no more.
-placeRead :: Shared -> Int -> Maybe BlockFileVal -> BlockHash -> IO (Either NotYet (Located, Block))
+placeRead ::
+  (KnownChain n) =>
+  Shared n ->
+  Int ->
+  Maybe BlockFileVal ->
+  BlockHash ->
+  IO (Either NotYet (Located, Block n))
 placeRead self since recorded hash =
   look >>= \case
     Right found -> pure (Right found)
@@ -263,9 +279,9 @@ placeRead self since recorded hash =
     places = (\val -> RecordedPlaces {block = val.block, undo = val.undo}) <$> recorded
 
 -- | What 'fetchBlock' found.
-data Fetched
+data Fetched (n :: Net)
   = -- | the block, read at its place, and its places
-    Fetched !Block !Located
+    Fetched !(Block n) !Located
   | -- | the node's files do not hold the block with an undo record whose
     -- checksum fits it: why
     NotInFiles !NotYet
@@ -284,7 +300,7 @@ data Fetched
 --
 -- A block that the watch had to look for is the one that the look read and
 -- checked (@placeRead@): it is not read again.
-fetchBlock :: Shared -> Int -> Maybe BlockFileVal -> BlockHash -> IO Fetched
+fetchBlock :: (KnownChain n) => Shared n -> Int -> Maybe BlockFileVal -> BlockHash -> IO (Fetched n)
 fetchBlock self since recorded hash =
   atRecorded >>= \case
     Just fetched -> pure fetched
@@ -326,7 +342,7 @@ fetchBlock self since recorded hash =
 
 -- | Whether bytes read at a place are the block of a hash: the block, or
 -- what they are.
-checkBytes :: BlockHash -> Maybe ByteString -> Either Text Block
+checkBytes :: (KnownChain n) => BlockHash -> Maybe ByteString -> Either Text (Block n)
 checkBytes hash = \case
   Nothing -> Left "are not a whole record"
   Just bytes -> case decode bytes of
@@ -338,7 +354,7 @@ checkBytes hash = \case
       | otherwise -> Right block
 
 -- | Why a block was not fetched, in words, for the log and @\/health@.
-describeFetched :: BlockHash -> Fetched -> Text
+describeFetched :: BlockHash -> Fetched n -> Text
 describeFetched hash = \case
   Fetched _ _ -> "The block " <> blockHashToHex hash <> " was read in the node's files."
   NotInFiles notYet ->
@@ -418,7 +434,7 @@ describePlace p = printf "byte %d of file %d (%d bytes)" p.offset p.file p.size
 -- since the recorded one can be a leftover of a past instance of the node
 -- that the node is about to write over, as for a block. A twin is not
 -- 'Moved': that would warn at every start after such a reorganisation.
-checkRecorded :: Shared -> Int -> BlockHash -> Maybe BlockFileVal -> IO Recorded
+checkRecorded :: (KnownChain n) => Shared n -> Int -> BlockHash -> Maybe BlockFileVal -> IO Recorded
 checkRecorded self since hash recorded = case recorded of
   Nothing -> look
   Just val -> do

@@ -50,13 +50,14 @@ import Control.Exception (mask_)
 import Control.Monad (forM_)
 import Data.Map.Strict qualified as Map
 import Database.RocksDB (DB, Snapshot, createSnapshot, releaseSnapshot)
+import Haskoin.Network.Data (Net)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), snapshotReader)
 import Haskoin.Store.Database.Views.Readers qualified as R
 import Haskoin.Store.Exception (bracket)
 
 -- | The views of a database, by block.
-data Views b = Views
-  { reader :: !DatabaseReader,
+data Views (n :: Net) b = Views
+  { reader :: !(DatabaseReader n),
     held :: !(TVar (R.Views b Held))
   }
 
@@ -64,7 +65,7 @@ data Views b = Views
 newtype Held = Held {snapshot :: (DB, Snapshot)}
 
 -- | No views yet, of a database.
-newViews :: DatabaseReader -> IO (Views b)
+newViews :: DatabaseReader n -> IO (Views n b)
 newViews reader = Views reader <$> newTVarIO Map.empty
 
 -- | Take a view of the database as it is now, for a block. The caller must
@@ -73,7 +74,7 @@ newViews reader = Views reader <$> newTVarIO Map.empty
 -- A view that the block already has is kept, and is no longer to be
 -- released: a block that comes back after a reorganisation is the same
 -- block ('Haskoin.Store.Database.Views.Readers.took').
-takeView :: (Ord b) => Views b -> b -> IO ()
+takeView :: (Ord b) => Views n b -> b -> IO ()
 takeView views block = mask_ $ do
   snapshot <- createSnapshot views.reader.db
   let fresh = Held {snapshot}
@@ -81,7 +82,7 @@ takeView views block = mask_ $ do
   forM_ spare (releaseSnapshot . (.snapshot))
 
 -- | The blocks that there is a view of and that is not on its way out.
-heldViews :: Views b -> IO [b]
+heldViews :: Views n b -> IO [b]
 heldViews views = R.held <$> readTVarIO views.held
 
 -- | Whether there is a view of a block that is not on its way out, in a
@@ -89,7 +90,7 @@ heldViews views = R.held <$> readTVarIO views.held
 -- block of the fleet tip waits on
 -- ("Haskoin.Store.Fleet.Member", @memberAwaitTip@). A view is taken right
 -- after its block is imported ('takeView'), so the import wakes it.
-hasView :: (Ord b) => Views b -> b -> STM Bool
+hasView :: (Ord b) => Views n b -> b -> STM Bool
 hasView views block = elem block . R.held <$> readTVar views.held
 
 -- | Let go of every view but those of the blocks that a transaction gives.
@@ -101,7 +102,7 @@ hasView views block = elem block . R.held <$> readTVar views.held
 -- the strength of what one of them read before the other changed it. A
 -- list read before the transaction could miss a block
 -- whose view another thread took in between, and let it go.
-keepViews :: (Ord b) => Views b -> STM [b] -> IO ()
+keepViews :: (Ord b) => Views n b -> STM [b] -> IO ()
 keepViews views keep = mask_ $ do
   free <- atomically $ do
     blocks <- keep
@@ -112,7 +113,7 @@ keepViews views keep = mask_ $ do
 -- view of it: a reader whose every read goes through the snapshot. The
 -- reader must not be used after the action returns. The count of readers
 -- is 'Haskoin.Store.Database.Views.Readers.enter' and 'Haskoin.Store.Database.Views.Readers.leave'.
-withViewAt :: (Ord b) => Views b -> b -> (DatabaseReader -> IO a) -> IO (Maybe a)
+withViewAt :: (Ord b) => Views n b -> b -> (DatabaseReader n -> IO a) -> IO (Maybe a)
 withViewAt views block action = bracket enter leave (mapM run)
   where
     enter = atomically . stateTVar views.held $ \m -> case R.enter block m of

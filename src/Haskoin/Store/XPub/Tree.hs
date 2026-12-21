@@ -155,17 +155,29 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Ord (Down (..))
+import Data.Persist
+  ( Get,
+    Put,
+    decode,
+    encode,
+    get,
+    getBE,
+    getByteString,
+    put,
+    putBE,
+    putByteString,
+    remaining,
+    runGet,
+    runPut,
+  )
 import Data.Sequence (Seq, ViewL (..), viewl, (|>))
 import Data.Sequence qualified as Seq
-import Data.Serialize (Get, Put, decode, encode, runGet, runPut)
-import Data.Serialize.Get (getByteString, getWord32be, getWord64be, getWord8, isEmpty)
-import Data.Serialize.Put (putByteString, putWord32be, putWord64be, putWord8)
 import Data.Set qualified as Set
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word32, Word64, Word8)
 import Database.Redis (Connection, Reply (..))
 import Database.Redis qualified as R
-import Haskoin (Address, encodeHex, sha256)
+import Haskoin (Address, KnownNetwork, Net, Satoshi (..), encodeHex, sha256)
 import Haskoin.Store.Common (scanXPubBals)
 import Haskoin.Store.Data (Balance (..), XPubBal (..), XPubSpec, nullBalance, zeroBalance)
 import Haskoin.Store.Database.Types (Entry (..))
@@ -220,7 +232,7 @@ data Child = Child {name :: !Name, summary :: !Summary}
 
 -- | An address of a page: its balance in the chain and its head, the
 -- newest entries of its history, newest first, at most two.
-data Slot = Slot {balance :: !Balance, entries :: ![Entry]}
+data Slot (n :: Net) = Slot {balance :: !(Balance n), entries :: ![Entry]}
   deriving (Eq, Show)
 
 -- | A chain of a root: its cut, and its top if the cut is not 0.
@@ -284,23 +296,23 @@ chainSummary t = maybe mempty (.summary) t.top
 pageSize :: Int
 pageSize = 64
 
-putSummary :: Summary -> Put
+putSummary :: Summary -> Put ()
 putSummary s = do
-  mapM_ putWord64be [s.confirmed, s.utxo, s.txs, s.received]
-  putWord32be (maybe 0 (+ 1) s.lastUsed)
-  putWord64be (maybe 0 (+ 1) s.newest)
+  mapM_ (putBE @Word64) [s.confirmed, s.utxo, s.txs, s.received]
+  putBE @Word32 (maybe 0 (+ 1) s.lastUsed)
+  putBE @Word64 (maybe 0 (+ 1) s.newest)
 
 getSummary :: Get Summary
 getSummary = do
-  confirmed <- getWord64be
-  utxo <- getWord64be
-  txs <- getWord64be
-  received <- getWord64be
-  lastUsed <- (\n -> if n == 0 then Nothing else Just (n - 1)) <$> getWord32be
-  newest <- (\n -> if n == 0 then Nothing else Just (n - 1)) <$> getWord64be
+  confirmed <- getBE @Word64
+  utxo <- getBE @Word64
+  txs <- getBE @Word64
+  received <- getBE @Word64
+  lastUsed <- (\n -> if n == 0 then Nothing else Just (n - 1)) <$> getBE @Word32
+  newest <- (\n -> if n == 0 then Nothing else Just (n - 1)) <$> getBE @Word64
   return Summary {confirmed, utxo, txs, received, lastUsed, newest}
 
-putChild :: Child -> Put
+putChild :: Child -> Put ()
 putChild c = let Name n = c.name in putByteString n >> putSummary c.summary
 
 getChild :: Get Child
@@ -308,62 +320,71 @@ getChild = Child <$> (Name <$> getByteString 16) <*> getSummary
 
 -- | The bytes of a page: @p@, the count, the newest number plus one of
 -- each address (0 for none), then the balance and head of each.
-encodePage :: [Slot] -> ByteString
+encodePage :: [Slot n] -> ByteString
 encodePage ss = runPut $ do
-  putWord8 112
-  putWord8 (fromIntegral (length ss))
-  mapM_ (putWord64be . maybe 0 ((+ 1) . (.number)) . listToMaybe . (.entries)) ss
+  put @Word8 112
+  put @Word8 (fromIntegral (length ss))
+  mapM_ (putBE @Word64 . maybe 0 ((+ 1) . (.number)) . listToMaybe . (.entries)) ss
   mapM_ slot ss
   where
     slot s = do
       if nullBalance s.balance
-        then putWord8 0
+        then put @Word8 0
         else do
-          putWord8 1
+          put @Word8 1
           let b = s.balance
-          mapM_ putWord64be [b.confirmed, b.unconfirmed, b.utxo, b.txs, b.received]
-      putWord8 (fromIntegral (length s.entries))
-      mapM_ (\e -> mapM_ putWord64be [e.number, e.paid, e.spent, e.fee]) s.entries
+          mapM_ (putBE @Word64) [b.confirmed.get, b.unconfirmed.get, b.utxo, b.txs, b.received.get]
+      put @Word8 (fromIntegral (length s.entries))
+      mapM_ (\e -> mapM_ (putBE @Word64) [e.number, e.paid, e.spent, e.fee]) s.entries
 
 -- | The slots of a page, given its addresses, or why it is none.
-decodePage :: [Address] -> ByteString -> Either String [Slot]
+decodePage :: [Address n] -> ByteString -> Either String [Slot n]
 decodePage as = runGet $ do
-  kind <- getWord8
+  kind <- get @Word8
   when (kind /= 112) (fail "not a page")
-  n <- fromIntegral <$> getWord8
+  n <- fromIntegral <$> get @Word8
   unless (n == length as) (fail ("a page of " <> show n <> " addresses for " <> show (length as)))
-  news <- replicateM n getWord64be
+  news <- replicateM n (getBE @Word64)
   ss <- mapM slot as
   unless (map (maybe 0 ((+ 1) . (.number)) . listToMaybe . (.entries)) ss == news) (fail "a page that is not one")
-  done <- isEmpty
+  done <- (== 0) <$> remaining
   unless done (fail "bytes after the page")
   return ss
   where
     slot address = do
       balance <-
-        getWord8 >>= \case
+        get @Word8 >>= \case
           0 -> return (zeroBalance address)
           1 -> do
-            [confirmed, unconfirmed, utxo, txs, received] <- replicateM 5 getWord64be
-            return Balance {address, confirmed, unconfirmed, utxo, txs, received}
+            [confirmed, unconfirmed, utxo, txs, received] <- replicateM 5 (getBE @Word64)
+            return
+              Balance
+                { address,
+                  confirmed = Satoshi confirmed,
+                  unconfirmed = Satoshi unconfirmed,
+                  utxo,
+                  txs,
+                  received = Satoshi received
+                }
           k -> fail ("a balance of an unknown kind: " <> show k)
-      k <- getWord8
+      k <- get @Word8
       when (k > 2) (fail ("a head of " <> show k <> " entries"))
-      entries <- replicateM (fromIntegral k) (Entry <$> getWord64be <*> getWord64be <*> getWord64be <*> getWord64be)
+      let entry = Entry <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
+      entries <- replicateM (fromIntegral k) entry
       return Slot {balance, entries}
 
 -- | The bytes of a node: @n@, the count of its children, and each.
 encodeNode :: [Child] -> ByteString
-encodeNode cs = runPut (putWord8 110 >> putWord8 (fromIntegral (length cs)) >> mapM_ putChild cs)
+encodeNode cs = runPut (put @Word8 110 >> put @Word8 (fromIntegral (length cs)) >> mapM_ putChild cs)
 
 -- | The children of a node, or why it is none.
 decodeNode :: ByteString -> Either String [Child]
 decodeNode = runGet $ do
-  kind <- getWord8
+  kind <- get @Word8
   when (kind /= 110) (fail "not a node")
-  n <- getWord8
+  n <- get @Word8
   cs <- replicateM (fromIntegral n) getChild
-  done <- isEmpty
+  done <- (== 0) <$> remaining
   unless done (fail "bytes after the node")
   return cs
 
@@ -373,50 +394,50 @@ decodeNode = runGet $ do
 -- bytes each) and what it moves (8 bytes, two's complement).
 encodeRoot :: Root -> ByteString
 encodeRoot r = runPut $ do
-  putWord8 114 >> putWord8 r.width >> chain r.external >> chain r.change
+  put @Word8 114 >> put @Word8 r.width >> chain r.external >> chain r.change
   case r.ranges of
-    NotBuilt -> putWord8 0
+    NotBuilt -> put @Word8 0
     Built gs -> do
-      putWord8 1
-      putWord32be (fromIntegral (length gs))
+      put @Word8 1
+      putBE @Word32 (fromIntegral (length gs))
       mapM_ group gs
   where
     chain t = do
-      putWord32be t.cut
+      putBE @Word32 t.cut
       putChild (fromMaybe (Child (Name (B.replicate 16 0)) mempty) t.top)
     group g = do
       let Name n = g.name
       putByteString n
-      mapM_ putWord32be [g.distinct, g.received, g.sent, g.unknown]
-      putWord64be (fromIntegral g.net)
+      mapM_ (putBE @Word32) [g.distinct, g.received, g.sent, g.unknown]
+      putBE @Word64 (fromIntegral g.net)
 
 -- | A root, or why it is none.
 decodeRoot :: ByteString -> Either String Root
 decodeRoot = runGet $ do
-  kind <- getWord8
+  kind <- get @Word8
   when (kind /= 114) (fail "not a root")
-  width <- getWord8
+  width <- get @Word8
   external <- chain
   change <- chain
   ranges <-
-    getWord8 >>= \case
+    get @Word8 >>= \case
       0 -> return NotBuilt
       1 -> do
-        n <- getWord32be
+        n <- getBE @Word32
         Built <$> replicateM (fromIntegral n) group
       k -> fail ("ranges of an unknown kind: " <> show k)
-  done <- isEmpty
+  done <- (== 0) <$> remaining
   unless done (fail "bytes after the root")
   return Root {width, external, change, ranges}
   where
     chain = do
-      cut <- getWord32be
+      cut <- getBE @Word32
       c <- getChild
       return Top {cut, top = if cut == 0 then Nothing else Just c}
     group = do
       name <- Name <$> getByteString 16
-      [distinct, received, sent, unknown] <- replicateM 4 getWord32be
-      net <- fromIntegral <$> getWord64be
+      [distinct, received, sent, unknown] <- replicateM 4 (getBE @Word32)
+      net <- fromIntegral <$> getBE @Word64
       return RangeGroup {name, distinct, received, sent, unknown, net}
 
 -- | The bytes of a group of ranges: @g@, the count of its ranges (1
@@ -425,17 +446,17 @@ decodeRoot = runGet $ do
 -- each chain ('encodeMarks'): their length (4 bytes) and their bytes.
 encodeGroup :: [Range] -> ByteString
 encodeGroup rs = runPut $ do
-  putWord8 103
-  putWord8 (fromIntegral (length rs))
+  put @Word8 103
+  put @Word8 (fromIntegral (length rs))
   mapM_ one rs
   where
     one x = do
-      mapM_ putWord32be [x.range, x.distinct, x.received, x.sent, x.unknown]
-      putWord64be (fromIntegral x.net)
+      mapM_ (putBE @Word32) [x.range, x.distinct, x.received, x.sent, x.unknown]
+      putBE @Word64 (fromIntegral x.net)
       marks x.external >> marks x.change
     marks m = do
       let bytes = encodeMarks m
-      putWord32be (fromIntegral (B.length bytes))
+      putBE @Word32 (fromIntegral (B.length bytes))
       putByteString bytes
 
 -- | The bytes of a set of indices, the shorter of two forms: 0 and a
@@ -476,23 +497,23 @@ decodeMarks bytes = case B.uncons bytes of
 -- | The ranges of a group, newest first, or why it is none.
 decodeGroup :: ByteString -> Either String [Range]
 decodeGroup = runGet $ do
-  kind <- getWord8
+  kind <- get @Word8
   when (kind /= 103) (fail "not a group of ranges")
-  n <- getWord8
+  n <- get @Word8
   rs <- replicateM (fromIntegral n) one
-  done <- isEmpty
+  done <- (== 0) <$> remaining
   unless done (fail "bytes after the group")
   return rs
   where
     one = do
-      [range, distinct, received, sent, unknown] <- replicateM 5 getWord32be
-      net <- fromIntegral <$> getWord64be
+      [range, distinct, received, sent, unknown] <- replicateM 5 (getBE @Word32)
+      net <- fromIntegral <$> getBE @Word64
       external <- marks
       change <- marks
       return Range {range, distinct, received, sent, unknown, net, external, change}
     -- decoded when used: a request reads the indices of few ranges
     marks = do
-      bytes <- getWord32be >>= getByteString . fromIntegral
+      bytes <- getBE @Word32 >>= getByteString . fromIntegral
       return (either (\e -> error ("The indices of a range: " <> e)) id (decodeMarks bytes))
 
 -- | The levels of nodes above the pages of a chain of a cut.
@@ -509,15 +530,15 @@ levelsOf c = go 0 1
 -------------------------------------------------------------------------------
 
 -- | The tree of a key at a block, in memory.
-data Tree = Tree
+data Tree (n :: Net) = Tree
   { root :: !Root,
     rootName :: !Name,
     -- | the root, every node and the pages, by name; of a tree that
     -- 'advance' made, only the pages that it changed
     fields :: !(HashMap Name ByteString),
     -- | the addresses of each chain, up to its cut
-    external :: ![Address],
-    change :: ![Address]
+    external :: ![Address n],
+    change :: ![Address n]
   }
 
 -- | The pages of a chain and its top: the pages from slots, grouped in
@@ -536,23 +557,23 @@ chunks [] = []
 chunks xs = let (a, b) = splitAt pageSize xs in a : chunks b
 
 -- | A page as a child: its name and summary, given its first index.
-pageChild :: Word32 -> [Slot] -> (Child, ByteString)
+pageChild :: Word32 -> [Slot n] -> (Child, ByteString)
 pageChild first ss = (Child (nameOf bytes) summary, bytes)
   where
     bytes = encodePage ss
     summary =
       Summary
-        { confirmed = sum [s.balance.confirmed | s <- ss],
+        { confirmed = sum [s.balance.confirmed.get | s <- ss],
           utxo = sum [s.balance.utxo | s <- ss],
           txs = sum [s.balance.txs | s <- ss],
-          received = sum [s.balance.received | s <- ss],
+          received = sum [s.balance.received.get | s <- ss],
           lastUsed = maximum (Nothing : [Just i | (i, s) <- zip [first ..] ss, not (nullBalance s.balance)]),
           newest = maximum (Nothing : [Just e.number | s <- ss, e <- take 1 s.entries])
         }
 
 -- | The width of the addresses of a key in its lists: 'Nothing' if they
 -- are not all of one width, which a key never has.
-addressWidth :: [Address] -> Maybe Word8
+addressWidth :: (KnownNetwork n) => [Address n] -> Maybe Word8
 addressWidth as = case HashSet.toList (HashSet.fromList (map (B.length . encode) as)) of
   [] -> Just 0
   [w] | w < 256 -> Just (fromIntegral w)
@@ -560,7 +581,7 @@ addressWidth as = case HashSet.toList (HashSet.fromList (map (B.length . encode)
 
 -- | The tree of a key from the slots of each chain, from index 0 to the
 -- cut. 'Left' for addresses of more than one width.
-build :: [Slot] -> [Slot] -> Either String Tree
+build :: (KnownNetwork n) => [Slot n] -> [Slot n] -> Either String (Tree n)
 build ext chg = do
   let as c = map (.balance.address) c
   width <- maybe (Left "addresses of two widths") Right (addressWidth (as ext <> as chg))
@@ -588,26 +609,26 @@ build ext chg = do
 -- 'Nothing' for a key whose scan passes the most addresses, which the scan
 -- stops at.
 buildFrom ::
-  (Monad m) =>
+  (KnownNetwork n, Monad m) =>
   -- | balances in the chain
-  ([Address] -> m [Balance]) ->
+  ([Address n] -> m [Balance n]) ->
   -- | heads in the chain: two newest entries, newest first
-  ([Address] -> m [[Entry]]) ->
+  ([Address n] -> m [[Entry]]) ->
   -- | initial gap, gap, and the most addresses (0 for no limit)
   Word32 ->
   Word32 ->
   Word32 ->
   -- | the addresses of each chain, with their indices, from 0
-  [(Word32, Address)] ->
-  [(Word32, Address)] ->
-  m (Maybe (Either String Tree))
+  [(Word32, Address n)] ->
+  [(Word32, Address n)] ->
+  m (Maybe (Either String (Tree n)))
 buildFrom balances heads igap gap most ext chg =
   scanXPubBals balances igap gap most ext chg >>= \case
     Nothing -> return Nothing
     Just xbals -> Just <$> fromScan heads xbals
 
 -- | The tree of a key from the balances of its scan.
-fromScan :: (Monad m) => ([Address] -> m [[Entry]]) -> [XPubBal] -> m (Either String Tree)
+fromScan :: (KnownNetwork n, Monad m) => ([Address n] -> m [[Entry]]) -> [XPubBal n] -> m (Either String (Tree n))
 fromScan heads xbals = do
   let own m = [(i, b.balance) | b <- xbals, [k, i] <- [b.path], k == (m :: Word32)]
       e = own 0
@@ -620,7 +641,7 @@ fromScan heads xbals = do
       return (build se sc)
 
 -- | Slots of balances, with the heads of the used ones read.
-slotsOf :: (Monad m) => ([Address] -> m [[Entry]]) -> [Balance] -> m [Slot]
+slotsOf :: (Monad m) => ([Address n] -> m [[Entry]]) -> [Balance n] -> m [Slot n]
 slotsOf heads bs = do
   let used = [b.address | b <- bs, b.txs > 0]
   hs <- if null used then return [] else heads used
@@ -708,10 +729,10 @@ groupsOf rs =
 -- block (the number of the next one), and the entries at the later block
 -- of addresses with a number at or above one, newest first, in the order
 -- of the addresses.
-data Upkeep m = Upkeep
+data Upkeep (n :: Net) m = Upkeep
   { bits :: !Int,
     from :: !Word64,
-    entriesFrom :: Word64 -> [Address] -> m [[Entry]]
+    entriesFrom :: Word64 -> [Address n] -> m [[Entry]]
   }
 
 -- | What an earlier version of a tree gives to an advance: its root, the
@@ -739,15 +760,15 @@ oldOf rootName fields = do
 
 -- | What a store offers to the cache: a tree, the fields that the cache
 -- may not have, and from which index the address lists are given.
-data Offer = Offer
-  { tree :: !Tree,
+data Offer (n :: Net) = Offer
+  { tree :: !(Tree n),
     send :: ![(Name, ByteString)],
     fromExternal :: !Word32,
     fromChange :: !Word32
   }
 
 -- | A tree offered whole.
-offerAll :: Tree -> Offer
+offerAll :: Tree n -> Offer n
 offerAll t = Offer {tree = t, send = HashMap.toList t.fields, fromExternal = 0, fromChange = 0}
 
 -- | The tree of a key at a block, from its tree at an earlier block of
@@ -773,25 +794,25 @@ offerAll t = Offer {tree = t, send = HashMap.toList t.fields, fromExternal = 0, 
 -- built: the old ranges do not count it, nor know which of its
 -- transactions they counted at other addresses.
 advance ::
-  (Monad m) =>
+  (KnownNetwork n, Monad m) =>
   -- | initial gap and gap
   Word32 ->
   Word32 ->
   -- | whether the blocks after the old one touched an address
-  (Address -> Bool) ->
+  (Address n -> Bool) ->
   -- | balances in the chain at the later block
-  ([Address] -> m [Balance]) ->
+  ([Address n] -> m [Balance n]) ->
   -- | heads in the chain at the later block
-  ([Address] -> m [[Entry]]) ->
+  ([Address n] -> m [[Entry]]) ->
   -- | pages and groups of the old version by name, or 'Nothing' if it is
   -- gone
   ([Name] -> m (Maybe [ByteString])) ->
-  Upkeep m ->
+  Upkeep n m ->
   -- | the addresses of each chain from index 0, at least to the new cut
-  [Address] ->
-  [Address] ->
+  [Address n] ->
+  [Address n] ->
   Old ->
-  m (Either String Offer)
+  m (Either String (Offer n))
 advance igap gap touched balances heads fetch upkeep extAs chgAs old = do
   (extLast, extRead) <- lastUsed True extAs old.root.external
   let extCut = maybe igap (\l -> max igap (l + 1 + gap)) extLast
@@ -929,7 +950,7 @@ advance igap gap touched balances heads fetch upkeep extAs chgAs old = do
             return (top, [(c.name, b) | (c, Just b) <- cs] <> nodes)
 
 -- | A page found by a descent, with its chain, first index and slots.
-data PageAt = PageAt {chain :: !Word32, first :: !Word32, slots :: ![Slot]}
+data PageAt (n :: Net) = PageAt {chain :: !Word32, first :: !Word32, slots :: ![Slot n]}
   deriving (Eq, Show)
 
 -- | Which pages a read of a tree takes.
@@ -967,10 +988,10 @@ descend ::
   -- | a field by name
   (Name -> m (Maybe ByteString)) ->
   -- | the addresses of a chain from an index, so many
-  (Word32 -> Word32 -> Int -> [Address]) ->
+  (Word32 -> Word32 -> Int -> [Address n]) ->
   Want ->
   Root ->
-  m (Either String ([PageAt], Maybe Word64))
+  m (Either String ([PageAt n], Maybe Word64))
 descend field addrs want root = case want of
   Newest p start -> newest p start maxBound
   Below p start b -> newest p start (b + 1)
@@ -1047,11 +1068,11 @@ descend field addrs want root = case want of
 -------------------------------------------------------------------------------
 
 -- | The bytes of an address list: each address as it is serialized.
-addressList :: [Address] -> ByteString
+addressList :: (KnownNetwork n) => [Address n] -> ByteString
 addressList = B.concat . map encode
 
 -- | The addresses of a list of a width, or why it is none.
-decodeAddresses :: Word8 -> ByteString -> Either String [Address]
+decodeAddresses :: (KnownNetwork n) => Word8 -> ByteString -> Either String [Address n]
 decodeAddresses w bytes
   | w == 0 = if B.null bytes then Right [] else Left "addresses of width 0"
   | otherwise = mapM decode (cut bytes)
@@ -1068,7 +1089,9 @@ decodeAddresses w bytes
 -- kind of its addresses and the gaps of the scan, in hexadecimal. The hash
 -- of its trees is named by it ('treeKey').
 layerId :: Word32 -> Word32 -> XPubSpec -> ByteString
-layerId initGap gap x = encodeUtf8 . encodeHex . B.take 16 . encode . sha256 $ encode x <> encode (initGap, gap)
+layerId initGap gap x =
+  encodeUtf8 . encodeHex . B.take 16 . encode . sha256 $
+    encode x <> runPut (putBE initGap >> putBE gap)
 
 -- | Of how many blocks the cache keeps the versions of the tree of a key:
 -- the two highest, so that the version of a new block does not take away
@@ -1111,25 +1134,25 @@ treeScript = script $(makeRelativeToProject "src/Haskoin/Store/XPub/lua/tree.lua
 
 -- | What read one gives of a key at the block of a request, from the
 -- cache or from a tree made in memory.
-data KeyRead = KeyRead
+data KeyRead (n :: Net) = KeyRead
   { root :: !Root,
     -- | the pages asked for ('descend')
-    pages :: ![PageAt],
+    pages :: ![PageAt n],
     -- | the newest number of what the pages leave out, 'Nothing' if they
     -- leave out nothing with a transaction
     bound :: !(Maybe Word64),
     -- | the addresses below a cut that the pool's set of addresses has:
     -- chain, index and address
-    pooled :: ![(Word32, Word32, Address)],
+    pooled :: ![(Word32, Word32, Address n)],
     -- | the loose addresses of the request that are the key's, below a
     -- cut: the address, chain and index
-    loose :: ![(Address, Word32, Word32)]
+    loose :: ![(Address n, Word32, Word32)]
   }
   deriving (Eq, Show)
 
 -- | What the cache has of a key at a block: the blocks whose trees it
 -- keeps, and the read of the tree at the block, if it has it.
-data Found = Found {written :: ![Written], keyRead :: !(Maybe KeyRead)}
+data Found (n :: Net) = Found {written :: ![Written], keyRead :: !(Maybe (KeyRead n))}
   deriving (Eq, Show)
 
 redisError :: (Show e) => String -> Either e a -> IO a
@@ -1164,6 +1187,7 @@ writtenOf bytes
 -- as a t'Found', with the pages that a t'Want' asks for, and if @touch@, the
 -- test of the pool and the loose addresses of the request. One call.
 treeWallet ::
+  (KnownNetwork n) =>
   Connection ->
   -- | the prefix of the fleet
   ByteString ->
@@ -1172,8 +1196,8 @@ treeWallet ::
   Want ->
   Bool ->
   [ByteString] ->
-  [Address] ->
-  IO [Either String Found]
+  [Address n] ->
+  IO [Either String (Found n)]
 treeWallet _ _ _ _ _ [] _ = return []
 treeWallet conn prefix block want touch ids loose = do
   reply <-
@@ -1203,7 +1227,7 @@ treeWallet conn prefix block want touch ids loose = do
       Right Found {written = maybe [] writtenOf o, keyRead = Nothing}
     key (MultiBulk (Just [Bulk (Just "hit"), Bulk o, Bulk (Just r), Bulk (Just b), ps, pl, lo])) = do
       root <- decodeRoot r
-      bound <- runGet getWord64be b
+      bound <- runGet (getBE @Word64) b
       pages <- maybe (Left "pages") Right (bulks ps) >>= pagesOf root.width
       pooled <-
         maybe (Left "pooled") Right (bulks pl)
@@ -1313,7 +1337,17 @@ data Stored
 -- | Offer the tree of a key at a block of a height to the cache. The hash
 -- keeps the versions of the two highest blocks and is set to expire in
 -- the seconds given.
-treePut :: Connection -> ByteString -> ByteString -> Int -> Int -> Word32 -> ByteString -> Offer -> IO Stored
+treePut ::
+  (KnownNetwork n) =>
+  Connection ->
+  ByteString ->
+  ByteString ->
+  Int ->
+  Int ->
+  Word32 ->
+  ByteString ->
+  Offer n ->
+  IO Stored
 treePut conn prefix i keep ttl height block o = do
   reply <- R.runRedis conn (evalScript treeScript [] args)
   return $ case reply of
@@ -1330,7 +1364,7 @@ treePut conn prefix i keep ttl height block o = do
         treeKey prefix i,
         num keep,
         num ttl,
-        runPut (putWord32be height >> putByteString block),
+        runPut (putBE @Word32 height >> putByteString block),
         rn,
         num o.fromExternal,
         from o.fromExternal o.tree.external,
@@ -1349,7 +1383,7 @@ treeAddresses conn prefix i =
 
 -- | Of some addresses, those that the pool's set of addresses has, many
 -- at a time: the test of read one, for a tree made in memory.
-poolMembers :: Connection -> ByteString -> [Address] -> IO (HashSet.HashSet Address)
+poolMembers :: (KnownNetwork n) => Connection -> ByteString -> [Address n] -> IO (HashSet.HashSet (Address n))
 poolMembers conn prefix as = fmap (HashSet.fromList . concat) . forM (chunks4000 as) $ \cs -> do
   reply <- R.runRedis conn (R.sendRequest ("SMISMEMBER" : (prefix <> "pool:addrs") : map encode cs))
   ns <- redisError "SMISMEMBER" reply :: IO [Integer]

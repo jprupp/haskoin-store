@@ -72,7 +72,7 @@ import Data.Word (Word64)
 import Haskoin.Block.Common (Block (..), BlockHeight)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace)
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
+import Haskoin.Transaction.Common (OutPoint (..), Satoshi (..), Tx (..), TxIn (..), TxOut (..), txHash)
 
 -- | What the records of a doubt give for one block.
 data Settled
@@ -114,12 +114,12 @@ data Claim = Claim
 -- block: a claim for each input but the one of the coinbase, in the
 -- order of the block. 'Nothing' when the undo data has not one output
 -- for each of these inputs.
-claims :: Block -> [[Utxo]] -> Maybe [Claim]
+claims :: Block n -> [[Utxo]] -> Maybe [Claim]
 claims block undo
   | map (length . (.inputs)) spenders /= map length undo = Nothing
   | otherwise =
       Just
-        [ Claim output.height output.coinbase input.outpoint output.output.value output.output.script
+        [ Claim output.height output.coinbase input.outpoint output.output.value.get output.output.script
         | (tx, outputs) <- zip spenders undo,
           (input, output) <- zip tx.inputs outputs
         ]
@@ -130,7 +130,7 @@ claims block undo
 -- transaction with that id, which is the coinbase or not as the claim
 -- says, and whose output at that index has that amount and that script.
 -- The block is the one of the chain at the height of the claims.
-holdsClaims :: Block -> [Claim] -> Bool
+holdsClaims :: Block n -> [Claim] -> Bool
 holdsClaims block = all holds
   where
     made = Map.fromList [(txHash tx, (rank == 0, tx.outputs)) | (rank, tx) <- zip [0 :: Int ..] block.txs]
@@ -138,5 +138,5 @@ holdsClaims block = all holds
       Just (first, outputs)
         | first == claim.coinbase,
           output : _ <- drop (fromIntegral claim.spent.index) outputs ->
-            output.value == claim.amount && output.script == claim.script
+            output.value.get == claim.amount && output.script == claim.script
       _ -> False

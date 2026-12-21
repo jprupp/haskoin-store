@@ -47,7 +47,7 @@ import Control.Monad (mfilter)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.IORef (readIORef)
-import Data.Serialize (decode)
+import Data.Persist (BigEndian (..), decode)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Word (Word32)
@@ -105,7 +105,7 @@ instance Exception ModeChanged where
 -- mode written. The version of the database must have been checked first
 -- ('Haskoin.Store.Database.Version.checkVersion'). Paths are compared
 -- as given: the caller makes them absolute.
-settleBlockMode :: (Text -> IO ()) -> DatabaseReader -> BlockMode -> IO ()
+settleBlockMode :: (Text -> IO ()) -> DatabaseReader n -> BlockMode -> IO ()
 settleBlockMode report r wanted =
   retrieve r.db BlockModeKey >>= \case
     Nothing -> do
@@ -118,21 +118,21 @@ settleBlockMode report r wanted =
 
 -- | The first block file of the node that may not be left for good, under
 -- the key t'LeftForGoodKey', if it was written.
-getLeftForGood :: DatabaseReader -> IO (Maybe Int)
-getLeftForGood r = fmap (fromIntegral :: Word32 -> Int) <$> retrieve r.db LeftForGoodKey
+getLeftForGood :: DatabaseReader n -> IO (Maybe Int)
+getLeftForGood r = fmap (\(BigEndian n) -> fromIntegral (n :: Word32)) <$> retrieve r.db LeftForGoodKey
 
 -- | The write of the first block file that may not be left for good.
 leftForGoodOps :: Int -> BatchOp
-leftForGoodOps n = insertOp LeftForGoodKey (fromIntegral n :: Word32)
+leftForGoodOps n = insertOp LeftForGoodKey (BigEndian (fromIntegral n :: Word32))
 
 -- | Where the records of a block are in the node's files, if the import
 -- recorded them.
-getBlockFileVal :: DatabaseReader -> BlockHash -> IO (Maybe BlockFileVal)
+getBlockFileVal :: DatabaseReader n -> BlockHash -> IO (Maybe BlockFileVal)
 getBlockFileVal r h = retrieveCF r.db (blockCF r.db) (BlockFileKey h)
 
 -- | Where each transaction of a block starts in its records, if the import
 -- recorded it ("Haskoin.Store.Database.Bodies").
-getTxPlaces :: DatabaseReader -> BlockHash -> IO (Maybe TxPlaces)
+getTxPlaces :: DatabaseReader n -> BlockHash -> IO (Maybe TxPlaces)
 getTxPlaces r h = retrieveCF r.db (blockCF r.db) (TxPlacesKey h)
 
 -- | A block as the bytes of the network, read from the block files with
@@ -152,7 +152,7 @@ getTxPlaces r h = retrieveCF r.db (blockCF r.db) (TxPlacesKey h)
 -- files. The check costs a double SHA-256 of 80 bytes a read, and is made
 -- for every place, durable or not, since the reader does not know which
 -- are: little beside the read of the block.
-getRawBlock :: DatabaseReader -> BlockHash -> IO (Maybe ByteString)
+getRawBlock :: DatabaseReader n -> BlockHash -> IO (Maybe ByteString)
 getRawBlock r h = case r.blockFiles of
   Nothing -> return Nothing
   Just bf -> do

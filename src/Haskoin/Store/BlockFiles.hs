@@ -129,7 +129,7 @@ import Data.Word (Word32, Word8)
 import Foreign.C.Error (throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, plusPtr)
-import Haskoin (BlockHash, ChainFamily (..), Network (..))
+import Haskoin (BlockHash, ChainFamily (..), Net, Network)
 import Haskoin.Store.NodeFiles
   ( File (..),
     Place (..),
@@ -179,13 +179,13 @@ fileName kind = printf "%s%05d.dat" (prefix kind)
 
 -- | A node's @blocks@ folder, opened for reading only, with what it takes
 -- to read its files. Nothing that takes it writes.
-data BlockReader = BlockReader
+data BlockReader (n :: Net) = BlockReader
   { -- | the folder: @blocks@ in the data directory of the node for
     -- mainnet, and in a folder of that directory for another network
     path :: !FilePath,
     -- | the network of the node, for the magic bytes of its records and
     -- for its first block
-    network :: !Network,
+    network :: !(Network n),
     -- | the four bytes that start each record of the files: those of the
     -- messages of the network on Bitcoin, and others on Bitcoin Cash
     -- ('Haskoin.Store.NodeFiles.diskMagic')
@@ -236,7 +236,7 @@ instance Exception OpenError where
 -- first time that it is read, so the files that the node makes later are
 -- read as well as those that it had. The folder is the one that
 -- "Haskoin.Store.Node.Locate" checked to be the node's.
-openNodeReader :: Network -> FilePath -> IO (Either OpenError BlockReader)
+openNodeReader :: Network n -> FilePath -> IO (Either OpenError (BlockReader n))
 openNodeReader net dir = case diskMagic net of
   Nothing -> pure (Left (NoDiskMagic net.name))
   Just magic -> do
@@ -258,12 +258,12 @@ openNodeReader net dir = case diskMagic net of
 
 -- | Close every descriptor that the reads of records kept. The reader
 -- must not be used after.
-closeBlockReader :: BlockReader -> IO ()
+closeBlockReader :: BlockReader n -> IO ()
 closeBlockReader r = readIORef r.descriptors >>= mapM_ closeFd . Map.elems
 
 -- | The numbers of the files of a kind in the folder, rising. An undo
 -- file has the number of its block file.
-fileNumbers :: BlockReader -> Kind -> IO [Int]
+fileNumbers :: BlockReader n -> Kind -> IO [Int]
 fileNumbers r kind = sort . mapMaybe number <$> listDirectory r.path
   where
     number name = do
@@ -281,13 +281,13 @@ fileNumbers r kind = sort . mapMaybe number <$> listDirectory r.path
 -- after a crash it writes other blocks over the newest ones, so the
 -- caller checks that the header has the hash of the block that it expects
 -- ("Haskoin.Store.Node.Shared").
-readBlockBytes :: BlockReader -> Place -> IO (Maybe ByteString)
+readBlockBytes :: BlockReader n -> Place -> IO (Maybe ByteString)
 readBlockBytes r = readRecord r BlockFile 0
 
 -- | The undo data at a place, checked against its checksum and the hash
 -- of the parent of its block ('checkUndo'). 'Left' says why it is not:
 -- the file does not hold the whole record, or the checksum differs.
-readUndoData :: BlockReader -> Place -> BlockHash -> IO (Either String ByteString)
+readUndoData :: BlockReader n -> Place -> BlockHash -> IO (Either String ByteString)
 readUndoData r place parent =
   readRecord r UndoFile checksumSize place <&> \case
     Just bytes -> checkUndo parent bytes
@@ -298,13 +298,13 @@ readUndoData r place parent =
 -- of one transaction ("Haskoin.Store.Database.Bodies"). Nothing is
 -- checked: the checksum is over the whole record, and the caller checks
 -- what it reads.
-readUndoBytes :: BlockReader -> Place -> IO (Maybe ByteString)
+readUndoBytes :: BlockReader n -> Place -> IO (Maybe ByteString)
 readUndoBytes r = readRecord r UndoFile 0
 
 -- | The bytes at a place of a file, and some more after them, unmasked,
 -- or 'Nothing' if the file does not hold them all. The size of the file
 -- is looked at first: see the head of the module.
-readRecord :: BlockReader -> Kind -> Int -> Place -> IO (Maybe ByteString)
+readRecord :: BlockReader n -> Kind -> Int -> Place -> IO (Maybe ByteString)
 readRecord r kind more place = do
   fd <- descriptor r kind place.file
   size <- fromIntegral . fileSize <$> getFdStatus fd
@@ -318,12 +318,12 @@ readRecord r kind more place = do
 
 -- | What takes the mask off the bytes read at an offset, where they were
 -- read: no copy. Nothing for a key of zeros.
-unmasking :: BlockReader -> Int -> Ptr Word8 -> Int -> IO ()
+unmasking :: BlockReader n -> Int -> Ptr Word8 -> Int -> IO ()
 unmasking r offset buffer count = when r.masked (unmaskInPlace r.key offset buffer count)
 
 -- | The descriptor open for reading of a file, shared by every reader.
 -- Two readers that open it at once keep one, and the other closes its own.
-descriptor :: BlockReader -> Kind -> Int -> IO Fd
+descriptor :: BlockReader n -> Kind -> Int -> IO Fd
 descriptor r kind n =
   Map.lookup (kind, n) <$> readIORef r.descriptors >>= \case
     Just fd -> pure fd
@@ -347,7 +347,7 @@ descriptor r kind n =
 -- head of the module. It is read through its descriptor, and not through
 -- a 'System.IO.Handle': a walk reads about 100 bytes at each of a million
 -- places, and a handle makes a new buffer of 2 kB or more at each place.
-withNodeFile :: BlockReader -> Kind -> Int -> (File IO -> IO a) -> IO a
+withNodeFile :: BlockReader n -> Kind -> Int -> (File IO -> IO a) -> IO a
 withNodeFile r kind number action =
   bracket (openFd (r.path </> fileName kind number) ReadOnly defaultFileFlags) closeFd $ \fd ->
     action
