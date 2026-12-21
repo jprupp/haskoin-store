@@ -28,24 +28,24 @@ extra-deps:
   # replace its entry with the version on Hackage (as `nqe-0.7.2`), and its
   # git input of flake.nix likewise.
   - git: https://github.com/jprupp/haskoin-core
-    commit: 02dc916b1760f8f8ecad683de105506f9ab8e9e1
+    commit: cca6319703031eda79ec2de72de22089cfffae84
   - git: https://github.com/jprupp/haskoin-client
-    commit: 38ee21097190ed0d7404a0bd36076de960e24d83
+    commit: c0d0585a3e77e2389ebbcbf05b2bc5b099d67b50
   - git: https://github.com/jprupp/rocksdb-query
-    commit: b6a268ec71c1efc10a2f0826c03454c9c51608cd
+    commit: f7bfd00dc4553e37867f7db2c1b231929bf57754
   - git: https://github.com/jprupp/rocksdb-haskell
     commit: 92c139aab306f2f227e5dccbbfb322b8b4bbcef9
   - git: https://github.com/jprupp/warpy
-    commit: d6a72ea6cb0f05ad1616aa33cb676c3a0f5406ff
+    commit: a3a43e0f72cfaa2f2bb16300bf0d5a4f42570cce
   - git: https://github.com/jprupp/warpy-server
-    commit: 4656835c305234f0837d830894116c271b717b1a
+    commit: 3170c65f08a216483a26d51abf83901df7048369
   - git: https://github.com/jprupp/nqe
-    commit: 0e7a12b4ab3fb14f028c244cadbfb84bba951d8d
+    commit: b2efd1bdd652ed4499da46d29ee6e791c60b5b2c
   - git: https://github.com/jprupp/statsd-rupp
-    commit: 1164be39b0715bb63ab52012593e345fce991b22
+    commit: 555abd0af6fd94465b0505357d8dbfda950af4ab
   - git: https://github.com/jprupp/secp256k1-haskell
-    commit: ddde2cd669733c70e7beed25be17734c75504b0b
+    commit: e632ee17d0ceb82433a4470dacd0f8abf6ebb46d
   - git: https://github.com/jprupp/murmur3
     commit: ff58a70e3914dde118fd1537ce0defb3d21fef9f
   - git: https://github.com/jprupp/testbed
-    commit: 166ec17d90a5c3183586526ddf9ee0110b22300a
+    commit: 9153a7bc65f1cd9fbf2cab5533979bbd92f9040b
