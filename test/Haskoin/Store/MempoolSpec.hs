@@ -245,7 +245,7 @@ spec = do
       it "fails its check of blocks with no height of the node, and takes no turn, until it hears it" $
         withNodeBed BitcoinCore unheard
     onCore "A store that follows its node through bursts of transactions" $
-      it "has what the node takes as fast as the node takes it, with no reading of its mempool" $
+      it "has what the node takes, with no reading of its mempool" $
         withNodeBed BitcoinCore hears
     -- what the store does with its Redis does not depend on the node
     onCore "A store that keeps the pool, stopped while its Redis is frozen" $
@@ -1191,16 +1191,16 @@ nodeRestarts bed = withRamDir $ \dir -> do
 -- transactions in a few seconds, twice.
 --
 -- Over ZeroMQ the node publishes the id of each transaction as it takes
--- it (F2), and the store fetches it over the RPC: it has them all within
--- five seconds of the last. The store reads the mempool of its node by no
--- clock, only when the link is made or a message is lost; the test holds
--- whether it does or not.
+-- it (F2), and the store fetches it over the RPC: it has them all with no
+-- reading of the node's mempool. The store reads the mempool of its node
+-- by no clock, only when the link is made or a message is lost; the test
+-- holds whether it does or not.
 --
--- A reading of the mempool would bring them too, and one may fall in any
--- five seconds. So the test looks at two bursts, which are less than
--- thirty seconds apart: a reading cannot fall in both. In one of them at
--- least the store must have had everything with no reading, and in none
--- may it be late without one.
+-- A reading of the mempool would bring them too. So the test looks at two
+-- bursts, and counts the readings during each: in one of them at least
+-- the store must have had everything with no reading, and in none may it
+-- lack anything without one. How fast it has them is no part of the test:
+-- that depends on the load of the machine.
 hears :: (KnownNetwork n) => Bed n -> IO ()
 hears bed = withRamDir $ \dir -> do
   roots <- fund bed 1600
@@ -1209,20 +1209,20 @@ hears bed = withRamDir $ \dir -> do
     both server 90
     let (first, second) = splitAt 800 roots
     rounds <- mapM (round' server) [first, second]
-    -- a round that a reading fell in says nothing, and both cannot be
+    -- a round that a reading fell in says nothing, and both may not be
     filter fst rounds `shouldSatisfy` (not . null)
-    [late | (True, late) <- rounds] `shouldSatisfy` all not
+    [lacking | (True, lacking) <- rounds] `shouldSatisfy` all not
   where
-    -- whether no reading fell in the round, and whether the store was
-    -- then late
+    -- whether no reading fell in the round, and whether the store then
+    -- lacked something
     round' server some = do
       earlier <- readings
       submit bed (map (chainOf 1) some)
-      inTime <- timeout 5000000 (awaitSame server)
+      had <- awaitSame server
       later <- readings
       -- whatever happened, the store ends with the mempool of its node
       converges bed server 60
-      return (later == earlier, inTime == Nothing)
+      return (later == earlier, not had)
     -- until the store has the RPC and the socket of its node
     both server seconds = do
       let whole = do
@@ -1230,9 +1230,8 @@ hears bed = withRamDir $ \dir -> do
             return (nodeLinksOf health == [("json-rpc", True), ("zmq", True)])
       linked <- holdsWithin (fromIntegral (seconds :: Int)) whole
       unless linked $ expectationFailure "The store does not come to have its node"
-    -- until the store has the node's mempool, for longer than the round
-    -- gives it
-    awaitSame server = void . holdsWithin 60 $ do
+    -- until the store has the node's mempool: whether it came to
+    awaitSame server = holdsWithin 60 $ do
       node <- Set.fromList <$> rawMempool bed.node
       (_, m) <- getJSON server "/mempool?limit=1000000"
       let ours = Set.fromList [t | String t <- case m of v@(Array _) -> arr v; _ -> []]
@@ -1365,7 +1364,8 @@ unceasing bed = do
 -- Convergence
 -------------------------------------------------------------------------------
 
--- | Within so many seconds, the store has the best block of its node and
+-- | Before so many seconds pass in which no mirror moves ('lookUntil'),
+-- the store has the best block of its node and
 -- its mempool is that of the node, the same transactions and no other;
 -- and nothing is on its way that could change that while the node stays
 -- as it is.
@@ -1415,7 +1415,7 @@ convergesWith each bed server seconds = do
         expectationFailure . unwords $
           [ "After",
             show seconds,
-            "seconds the node has",
+            "seconds with no event of the mirrors, or ten times as many in all, the node has",
             show (Set.size node),
             "transactions in its mempool and the store",
             show (Set.size ours) <> ":",
@@ -1450,7 +1450,8 @@ settles bed server seconds = do
   unless (same && node == ours) $
     expectationFailure "The store had the mempool of its node, at rest, and no longer has two seconds later"
 
--- | Within so many seconds, the store answers from the node's best block,
+-- | Before so many seconds pass in which no mirror moves ('lookUntil'),
+-- the store answers from the node's best block,
 -- and the mirror of the store that keeps the pool is at rest there, as
 -- 'converges' proves it, whatever the pool holds: for a test that shows
 -- what a store does not have, such as a transaction whose message was
@@ -1466,14 +1467,19 @@ atRest bed server seconds = do
       unless (done (same, rest)) . expectationFailure . unwords $
         [ "After",
           show seconds,
-          "seconds the store is not at rest at the node's best block:",
+          "seconds with no event of the mirrors, or ten times as many in all,",
+          "the store is not at rest at the node's best block:",
           show same,
           show rest
         ]
 
--- | Look until a look passes, for so many seconds at most: whether one
--- did. A look is made only while the mirror of the store that keeps the
--- pool is quiet, which every look that passes needs ('lookAt'), and
+-- | Look until a look passes, while the mirrors move: whether one did.
+-- It gives up after so many seconds in which no mirror took an event, or
+-- ten times as many in all, for mirrors that would take events for ever.
+-- A loaded machine makes the store slow, not stuck: it is the lack of
+-- progress that fails, not a time that the work takes. A look is made
+-- only while the mirror of the store that keeps the pool is quiet, which
+-- every look that passes needs ('lookAt'), and
 -- between two the wait is for an event of the mirrors: the keeper's
 -- mirror coming to rest, or after a look that failed at rest, any change
 -- of a mirror, a new event taken or the fleet tip told. What reaches the
@@ -1483,16 +1489,20 @@ atRest bed server seconds = do
 lookUntil :: Bed n -> Int -> IO a -> (a -> Bool) -> IO Bool
 lookUntil bed seconds look done = do
   start <- getMonotonicTime
-  let go = do
+  -- the events that the mirrors had taken when last seen, and when the
+  -- count last moved
+  let go moved = do
         seen <- mirrorRests bed
         if keeperQuiet seen
           then do
             l <- look
-            if done l then return True else next (/= seen)
-          else next keeperQuiet
-      next until' = do
+            if done l then return True else next moved seen (/= seen)
+          else next moved seen keeperQuiet
+      next (taken, since) seen until' = do
         now <- getMonotonicTime
-        if now - start > fromIntegral seconds
+        let taken' = sum (map (.steps) seen)
+            since' = if taken' /= taken then now else since
+        if now - since' > fromIntegral seconds || now - start > 10 * fromIntegral seconds
           then return False
           else do
             runners <- map snd <$> readIORef bed.mirrors
@@ -1501,8 +1511,8 @@ lookUntil bed seconds look done = do
               rests <- mapM runnerRest runners
               over <- readTVar timer
               check (over || until' rests)
-            go
-  go
+            go (taken', since')
+  go (0, start)
   where
     keeperQuiet rests = case filter (.keeps) rests of
       [k] -> k.quiet

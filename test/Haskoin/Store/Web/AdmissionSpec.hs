@@ -8,11 +8,12 @@
 module Haskoin.Store.Web.AdmissionSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (async, cancel, forConcurrently, wait, withAsync)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, forConcurrently, wait, withAsync)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar, tryTakeMVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (forM, replicateM)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import GHC.Conc (BlockReason (..), ThreadStatus (..), threadStatus)
 import Haskoin.Store.Web.Admission
 import Test.Hspec
 
@@ -154,28 +155,35 @@ spec = describe "the limit on the requests answered at once" $ do
 
   describe "the controller" $
     -- it steps only while long requests run or wait, and wakes at the
-    -- event of the next one, with no timer while the store is idle
+    -- event of the next one, with no timer while the store is idle; each
+    -- step waits in its report until the test lets it go on
     it "steps while a long request runs, stops after it, and steps again at the next" $ do
       a <- newAdmission (fixed 2 10)
-      steps <- newIORef (0 :: Int)
+      stepped <- newEmptyMVar
+      resume <- newEmptyMVar
       gate <- newEmptyMVar
-      withAsync (regulate a (const (atomicModifyIORef' steps (\n -> (n + 1, ()))))) $ \_ -> do
-        threadDelay 1200000
-        idle <- readIORef steps
+      withAsync (regulate a (const (putMVar stepped () >> takeMVar resume))) $ \c -> do
+        let waits = nextStep True c stepped
+            steps = nextStep False c stepped
+            goOn = putMVar resume ()
+            untilIdle n = waits >>= \s -> if s == Stepped then goOn >> untilIdle (n + 1) else return (n :: Int)
+        -- no request yet: it waits for one, with no step
+        idle <- waits
         held <- async (admitted a (const (return ())) (takeMVar gate))
-        threadDelay 1200000
-        busy <- readIORef steps
+        settle a 1 0
+        first <- steps
+        goOn
+        second <- steps
+        -- the request ends while the controller holds its second step
         putMVar gate () >> wait held
-        -- the step that saw it end, then none
-        threadDelay 1200000
-        ended <- readIORef steps
-        threadDelay 1200000
-        quiet <- readIORef steps
-        again <- async (admitted a (const (return ())) (threadDelay 700000))
-        threadDelay 1200000
-        wait again
-        woken <- readIORef steps
-        (idle, busy >= 2, quiet == ended, woken > quiet) `shouldBe` (0, True, True, True)
+        goOn
+        ended <- untilIdle 0
+        again <- async (admitted a (const (return ())) (takeMVar gate))
+        settle a 1 0
+        woken <- steps
+        goOn
+        putMVar gate () >> wait again
+        (idle, first, second, ended >= 1, woken) `shouldBe` (Idle, Stepped, Stepped, True, Stepped)
   describe "CoDel" $ do
     it "refuses at once, and sheds those that waited, while the line stands" $ do
       (clock, move) <- handClock
@@ -296,3 +304,26 @@ settle a busy waiting = go (20000 :: Int)
     go n = do
       l <- load a
       if l.busy == busy && l.waiting == waiting then return () else threadDelay 500 >> go (n - 1)
+
+-- | What the controller did next.
+data Next = Stepped | Idle
+  deriving (Eq, Show)
+
+-- | Wait for the controller's next step, which then waits in its report
+-- until the test lets it go on; or, if the first argument says so, see it
+-- wait for a long request instead: blocked in a transaction, with no step
+-- reported. A controller that kept stepping would never block in a
+-- transaction, as it waits for the test outside one. Just after a request
+-- starts, the controller may not have run since it woke, and still look
+-- blocked: then wait for a step only.
+nextStep :: Bool -> Async () -> MVar () -> IO Next
+nextStep idleCounts c stepped = go (120000 :: Int)
+  where
+    go 0 = expectationFailure "the controller neither stepped nor waited" >> return Idle
+    go n = do
+      s <- threadStatus (asyncThreadId c)
+      done <- tryTakeMVar stepped
+      case (done, s) of
+        (Just (), _) -> return Stepped
+        (Nothing, ThreadBlocked BlockedOnSTM) | idleCounts -> return Idle
+        _ -> threadDelay 1000 >> go (n - 1)
