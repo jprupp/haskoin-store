@@ -16,6 +16,7 @@ module Main (main) where
 import Control.Monad (forM_)
 import Data.Text qualified as T
 import Haskoin.Block.Common (hexToBlockHash)
+import Haskoin.Network.Constants (withNetwork)
 import NodeFilesTool
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
@@ -29,10 +30,12 @@ main = do
   case args of
     "map" : name : folder : rest -> do
       opts <- options rest
-      net <- either fail pure (networkOf name)
+      named <- either fail pure (networkOf name)
       tip <- traverse tipHash (lookup "--tip" opts)
-      f <- openFolder net folder
-      m <- buildMap f tip
+      -- the network is a type from here on
+      m <- withNetwork named $ \net -> do
+        f <- openFolder net folder
+        buildMap f tip
       mapM_ putStrLn (mapReport m tip)
       putStrLn . ("peak memory: " <>) =<< peakMemory
     _ -> do

@@ -27,7 +27,7 @@ where
 import Data.ByteString qualified as B
 import Data.List (find)
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Word (Word32)
 import Haskoin (BlockHeader (..), bsToInteger, decodeCompact, headerHash)
 

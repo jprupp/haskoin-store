@@ -9,11 +9,14 @@ where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Serialize (encode)
+import Data.Persist (putBE, runPut)
 import Haskoin
   ( Block (..),
     BlockHeader (..),
     BlockHeight,
+    LockTime (..),
+    Satoshi (..),
+    Sequence (..),
     Tx (..),
     TxIn (..),
     TxOut (..),
@@ -27,7 +30,7 @@ import Haskoin.Store.Integration.Work (mineHeader)
 
 -- | The next block, 600 seconds after its parent, with a coinbase in front
 -- of the given transactions.
-nextBlock :: BlockHeight -> BlockHeader -> [Tx] -> (Block, BlockNode)
+nextBlock :: BlockHeight -> BlockHeader -> [Tx n] -> (Block n, BlockNode)
 nextBlock height parent txs =
   (Block header all_txs, BlockNode header (height + 1) 0)
   where
@@ -40,9 +43,16 @@ nextBlock height parent txs =
     -- Regtest accepts about half of all hashes, so the nonce search is short.
     header = mineHeader candidate
 
--- | Coinbase of the block at this height.
-coinbaseTx :: BlockHeight -> Tx
-coinbaseTx h = Tx 1 [TxIn nullOutPoint (encode h) maxBound] [TxOut 5000000000 script] [] 0
+-- | Coinbase of the block at this height, which its script holds in four
+-- bytes, the most significant first.
+coinbaseTx :: BlockHeight -> Tx n
+coinbaseTx h =
+  Tx
+    1
+    [TxIn nullOutPoint (runPut (putBE h)) (Sequence maxBound)]
+    [TxOut (Satoshi 5000000000) script]
+    []
+    (LockTime 0)
 
 -- | Every output pays to this pay-to-public-key-hash script, so that address
 -- balances are kept for all of them.

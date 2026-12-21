@@ -46,16 +46,24 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word32LE, word8)
 import Data.ByteString.Lazy qualified as BL
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Maybe (isJust)
+import Data.Persist (encode)
 import Data.Word (Word32, Word64, Word8)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight)
 import Haskoin.Network.Common (VarInt (..))
+import Haskoin.Network.Data (KnownChain)
 import Haskoin.Store.NodeFiles (File (..), Utxo (..), undoChecksum)
 import Haskoin.Store.NodeFiles.Compress (specialScripts)
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), nullOutPoint, txHash)
+import Haskoin.Transaction.Common
+  ( OutPoint (..),
+    Satoshi (..),
+    Tx (..),
+    TxIn (..),
+    TxOut (..),
+    nullOutPoint,
+    txHash,
+  )
 
 -- | A file whose bytes are in memory.
 bytesFile :: (Applicative m) => ByteString -> File m
@@ -71,10 +79,10 @@ bytesFile bytes =
 -- bytes, the block (with its witnesses on Bitcoin). Unmasked: a writer of a
 -- file of Bitcoin Core masks it with 'Haskoin.Store.NodeFiles.unmask' at
 -- the offset where the record starts, since the mask is its own inverse.
-blockRecordBytes :: Word32 -> Block -> ByteString
+blockRecordBytes :: (KnownChain n) => Word32 -> Block n -> ByteString
 blockRecordBytes magic block = frame magic body <> body
   where
-    body = runPutS (serialize block)
+    body = encode block
 
 -- | The magic and the length of a record.
 frame :: Word32 -> ByteString -> ByteString
@@ -89,12 +97,12 @@ undoBytes :: [[Utxo]] -> ByteString
 undoBytes undo = BL.toStrict (toLazyByteString (list (list coin) undo))
   where
     list :: (a -> Builder) -> [a] -> Builder
-    list item xs = byteString (runPutS (serialize (VarInt (fromIntegral (length xs))))) <> foldMap item xs
+    list item xs = byteString (encode (VarInt (fromIntegral (length xs)))) <> foldMap item xs
     coin :: Utxo -> Builder
     coin u =
       putDiskVarInt (fromIntegral ((u.height `shiftL` 1) .|. (if u.coinbase then 1 else 0)))
         <> (if u.height > 0 then word8 0 else mempty)
-        <> putDiskVarInt (compressAmount u.output.value)
+        <> putDiskVarInt (compressAmount u.output.value.get)
         <> putCompressedScript u.output.script
 
 -- | A record of an undo file as the node writes it (@WriteBlockUndo@,
@@ -102,7 +110,7 @@ undoBytes undo = BL.toStrict (toLazyByteString (list (list coin) undo))
 -- data, and the checksum over the hash of the parent of the block and the
 -- undo data ('undoChecksum'). Unmasked, as 'blockRecordBytes'.
 undoRecordBytes :: Word32 -> BlockHash -> [[Utxo]] -> ByteString
-undoRecordBytes magic parent undo = frame magic body <> body <> runPutS (serialize (undoChecksum parent body))
+undoRecordBytes magic parent undo = frame magic body <> body <> encode (undoChecksum parent body)
   where
     body = undoBytes undo
 
@@ -113,7 +121,7 @@ undoRecordBytes magic parent undo = frame magic body <> body <> runPutS (seriali
 -- the block, at its height (the node writes it so). Everything the node
 -- writes comes from these: nothing else is needed. 'Left' with the
 -- transaction index and the input of an input whose coin is in neither.
-undoFromChanges :: BlockHeight -> Block -> CoinChanges -> Either (Int, Int) [[Utxo]]
+undoFromChanges :: BlockHeight -> Block n -> CoinChanges -> Either (Int, Int) [[Utxo]]
 undoFromChanges height block changes =
   forM (zip [1 ..] (filter (not . isCoinBase) block.txs)) $ \(k, t) ->
     forM (zip [0 ..] t.inputs) $ \(j, i) ->
@@ -128,7 +136,7 @@ undoFromChanges height block changes =
 
 -- | @CTransaction::IsCoinBase@ of both nodes: one input, which spends the
 -- null outpoint. The coinbase has no entry in the undo data.
-isCoinBase :: Tx -> Bool
+isCoinBase :: Tx n -> Bool
 isCoinBase tx = case tx.inputs of
   [i] -> i.outpoint == nullOutPoint
   _ -> False
@@ -235,5 +243,5 @@ putCompressedScript s = case compressScript s of
 putCoin :: Utxo -> Builder
 putCoin u =
   putDiskVarInt (fromIntegral (u.height `shiftL` 1 .|. (if u.coinbase then 1 else 0)))
-    <> putDiskVarInt (compressAmount u.output.value)
+    <> putDiskVarInt (compressAmount u.output.value.get)
     <> putCompressedScript u.output.script
