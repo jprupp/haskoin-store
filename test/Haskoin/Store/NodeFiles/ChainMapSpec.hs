@@ -41,7 +41,7 @@ import Haskoin.Store.NodeFiles
 import Haskoin.Store.NodeFiles.BlockTable (blockTable)
 import Haskoin.Store.NodeFiles.ChainMap
 import Haskoin.Util (encodeHex)
-import System.Timeout (timeout)
+import System.Mem (getAllocationCounter)
 import Test.Hspec
 import Text.Printf (printf)
 
@@ -348,28 +348,36 @@ checksumSpec = describe "pairByChecksum" $ do
     [(b.height, p) | b <- linkedBlocks tree, Just p <- [undoPlace pairing.undo b]]
       `shouldBe` [(1, Place 0 8 1), (2, Place 0 49 1), (3, Place 0 90 1)]
     (pairing.doubts, pairing.unmatched) `shouldBe` ([], [Place 0 500 1])
-  it "pairs 100,000 made-up blocks with a coinbase only, and 3 rivals never connected, within a minute" $ do
-    let (blocks, records) = madeUpFile 100000 [25000, 50000, 75000]
-    tree <- either (fail . show) pure (linkBlocks btcRegTest (blockTable blocks))
-    -- A step that grows with the square of the count of blocks would not
-    -- finish in a minute.
-    found <- timeout 60000000 (evaluate (force (pairByChecksum (blocksOfFile tree 0) records)))
-    case found of
-      Nothing -> expectationFailure "over a minute"
-      Just pairing -> do
-        (pairing.doubts, pairing.unmatched) `shouldBe` ([], [])
-        let given = [(b.height, p) | b <- linkedBlocks tree, Just p <- [undoPlace pairing.undo b]]
-        -- The record of the block of height k is record k of the file, at
-        -- offset 8 + 41 × (k − 1), and a rival has the height of its
-        -- sibling.
-        length given `shouldBe` 100003
-        [x | x@(h, p) <- given, p /= Place 0 (8 + 41 * (fromIntegral h - 1)) 1] `shouldBe` []
-        [x | x@(h, _) <- given, h `elem` [1, 50000, 100000]]
-          `shouldBe` [ (1, Place 0 8 1),
-                       (50000, Place 0 2049967 1),
-                       (50000, Place 0 2049967 1),
-                       (100000, Place 0 4099967 1)
-                     ]
+  it "pairs 100,000 made-up blocks with a coinbase only, and 3 rivals never connected, in work linear in them" $ do
+    -- The work is counted, not timed: the bytes that the pairing
+    -- allocates, which no load of the machine changes. A step that grows
+    -- with the square of the count of blocks would allocate four times as
+    -- much for twice the blocks.
+    let pairingOf count = do
+          let (blocks, records) = madeUpFile count [count `div` 4, count `div` 2, 3 * count `div` 4]
+          tree <- either (fail . show) pure (linkBlocks btcRegTest (blockTable blocks))
+          let these = blocksOfFile tree 0
+          _ <- evaluate (length these + length records)
+          counted <- getAllocationCounter
+          pairing <- evaluate (force (pairByChecksum these records))
+          left <- getAllocationCounter
+          return (tree, pairing, counted - left)
+    (_, _, half) <- pairingOf 50000
+    (tree, pairing, whole) <- pairingOf 100000
+    whole `shouldSatisfy` (< 3 * half)
+    (pairing.doubts, pairing.unmatched) `shouldBe` ([], [])
+    let given = [(b.height, p) | b <- linkedBlocks tree, Just p <- [undoPlace pairing.undo b]]
+    -- The record of the block of height k is record k of the file, at
+    -- offset 8 + 41 × (k − 1), and a rival has the height of its
+    -- sibling.
+    length given `shouldBe` 100003
+    [x | x@(h, p) <- given, p /= Place 0 (8 + 41 * (fromIntegral h - 1)) 1] `shouldBe` []
+    [x | x@(h, _) <- given, h `elem` [1, 50000, 100000]]
+      `shouldBe` [ (1, Place 0 8 1),
+                   (50000, Place 0 2049967 1),
+                   (50000, Place 0 2049967 1),
+                   (100000, Place 0 4099967 1)
+                 ]
 
 bestSpec :: Spec
 bestSpec = describe "bestChain" $ do

@@ -720,7 +720,9 @@ spec = do
     it "warns of a request that took long, and not of the stream of events" $ do
       slow <- logged False ["xpub", "x"] 200 1100
       levels slow `shouldBe` ["Debug", "Warn"]
-      last slow `shouldSatisfy` T.isInfixOf "Slow request, 1.1 seconds: "
+      -- The answer really waits 1.1 s, so a busy machine may log more.
+      last slow `shouldSatisfy` T.isInfixOf "Slow request, "
+      slowSeconds (last slow) `shouldSatisfy` maybe False (>= 1.1)
       levels <$> logged False ["events"] 200 1100 `shouldReturn` ["Debug"]
     it "counts the time of sending the response" $ do
       slow <- loggedSending (threadDelay 1100000) False ["block", "x", "raw"] 200 0
