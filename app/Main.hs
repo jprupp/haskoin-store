@@ -28,9 +28,12 @@ import Data.Text qualified as T
 import Data.Word (Word32)
 import Database.Redis qualified as Redis
 import Haskoin
-  ( Network (..),
+  ( KnownNetwork,
+    Network,
+    SomeNetwork,
     allNets,
     netByName,
+    withNetwork,
   )
 import Haskoin.Bitcoind.Local (currentEnvironment)
 import Haskoin.Store
@@ -48,7 +51,7 @@ import Haskoin.Store
   )
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
-import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
+import Haskoin.Store.Log (LogLevel (..), Logger, logInfo, withLogger, withSource)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Notify (notifyReady)
 import Haskoin.Store.Prepare (DatabaseRefused, PrepareConfig (..), PrepareFailed, askAgain, newAsk, prepare)
@@ -61,7 +64,7 @@ import Haskoin.Store.Startup (StartupError (..), checkReadable, explainListen, s
 import Haskoin.Store.Web.Listen (systemdSocket, withUnixSocket)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
 import NQE (receive, withSubscription)
-import Network.Socket (close)
+import Network.Socket (Socket, close)
 import Options.Applicative
   ( Mod,
     Parser,
@@ -98,6 +101,7 @@ import System.Metrics.StatsD
         statsdPort,
         statsdServer
       ),
+    Stats,
     defStatConfig,
     withStats,
   )
@@ -547,7 +551,7 @@ config c = do
   pure Config {..}
 
 -- | Network by name.
-networkReader :: String -> Either String Network
+networkReader :: String -> Either String SomeNetwork
 networkReader s =
   case netByName s of
     Just net -> Right net
@@ -697,14 +701,17 @@ run cfg =
             }
     withStart start $ \started ->
       with_stats logger started.network $ \stats ->
-        listening logger $ \listener -> do
-          -- with an empty database, the node's initial download first,
-          -- while the socket of the web server answers that the store is
-          -- not ready
-          preparing started listener logger
-          run_store logger started stats $ \store -> case listener of
-            Nothing -> withSubscription store.pub $ \sub -> loopForever (receive sub)
-            Just sock -> run_web logger stats started store sock
+        listening logger $ \listener ->
+          -- the network is a type from here on: what follows is written
+          -- for any network, and runs for the one that the store has
+          withNetwork started.network $ \net -> do
+            -- with an empty database, the node's initial download first,
+            -- while the socket of the web server answers that the store is
+            -- not ready
+            preparing net started listener logger
+            run_store net logger started stats $ \store -> case listener of
+              Nothing -> withSubscription store.pub $ \sub -> loopForever (receive sub)
+              Just sock -> run_web logger stats started store sock
   where
     -- The socket of the web server, which listens from before the
     -- preparation to the end: passed by systemd, a Unix socket, or the
@@ -728,7 +735,8 @@ run cfg =
                   go (Just sock)
       where
         address = T.pack cfg.host <> ":" <> T.pack (show cfg.port)
-    preparing started listener logger = do
+    preparing :: (KnownNetwork n) => Network n -> Started -> Maybe Socket -> Logger -> IO ()
+    preparing net started listener logger = do
       state <-
         newTVarIO
           PreparationHealth
@@ -748,7 +756,7 @@ run cfg =
             Just sock ->
               servePreparing
                 PreparingWeb
-                  { net = started.network,
+                  { net,
                     version = haskoinStoreVersion,
                     tls = tlsOf,
                     refresh = askAgain ask state
@@ -766,7 +774,7 @@ run cfg =
       withAsync serve $ \_ ->
         prepare
           PrepareConfig
-            { net = started.network,
+            { net,
               folder = started.folder,
               node = started.follow,
               cached = cfg.blockCacheMB > 0,
@@ -777,11 +785,12 @@ run cfg =
               report = said,
               ready = notifyReady
             }
-    run_store logger started stats =
+    run_store :: (KnownNetwork n) => Network n -> Logger -> Started -> Maybe Stats -> (Store n -> IO a) -> IO a
+    run_store net logger started stats =
       withStore
         StoreConfig
           { db = started.folder </> "db",
-            net = started.network,
+            net,
             redis = Just started.redis,
             gap = cfg.webLimits.xpubGap,
             maxAddresses = cfg.webLimits.xpubMaxAddresses,
@@ -795,6 +804,7 @@ run cfg =
                 else Nothing,
             logger = logger
           }
+    run_web :: (KnownNetwork n) => Logger -> Maybe Stats -> Started -> Store n -> Socket -> IO ()
     run_web logger stats started store sock = runWebSocket conf sock
       where
         conf =
