@@ -161,7 +161,7 @@
       storeSource = pkgs.lib.fileset.toSource {
         root = ./.;
         fileset = pkgs.lib.fileset.unions [
-          ./haskoin-store.cabal
+          ./package.yaml
           ./LICENSE
           # extra-doc-files of the package, which Cabal installs
           ./README.md

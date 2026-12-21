@@ -9,14 +9,14 @@ Between releases, one pass of `haskell-dev test` in the Nix development shell,
 and `haskell-dev docs`, is the test of a change. Stack tests, and
 the deep suite on real systems, are for the code freeze before a release.
 `package.yaml` is the source of the package description; the `.cabal` file is
-generated from it.
+generated from it and not kept in git (run `hpack` once for `cabal` or an editor).
 
 ## Words used here
 
 | Word | What it means here |
 | --- | --- |
 | **`haskell-dev`**, **`haskell-format`**, **`haskell-release`**, **`check-stack-paths`** | Scripts of [jprupp/tools](https://github.com/jprupp/tools), shared by the Haskell packages of this family. |
-| **hpack** | The tool that writes `haskoin-store.cabal` from `package.yaml`. Change `package.yaml`, never the `.cabal` file. |
+| **hpack** | The tool that writes `haskoin-store.cabal` from `package.yaml`. Git keeps no `.cabal` file: change `package.yaml`. |
 | **hspec** | The test framework. The unit tests need no network; the integration tests run nodes and Valkey in Podman. |
 
 ## Set up

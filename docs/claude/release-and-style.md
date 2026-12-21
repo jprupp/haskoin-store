@@ -90,7 +90,7 @@ speed. The rules:
 ## Line length
 
 Every line of code must be shorter than 120 columns. This covers Haskell
-source, tests, `package.yaml` and cabal files, CI workflows, scripts, and the
+source, tests, `package.yaml`, CI workflows, scripts, and the
 code examples in the documentation. Break long expressions, type signatures
 and import lists over several lines rather than letting them run on.
 
@@ -139,5 +139,5 @@ fixed in the comment. CI builds the documentation
 too, with `stack haddock`, on Ubuntu 26.04 with its packaged libraries.
 
 List the lines of 120 columns or more with
-`git ls-files '*.hs' '*.yaml' '*.cabal' '*.md' | xargs grep -n '.\{120,\}'`,
+`git ls-files '*.hs' '*.yaml' '*.md' | xargs grep -n '.\{120,\}'`,
 and fix every one that is code and is not one of the exceptions above.
