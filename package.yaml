@@ -183,7 +183,6 @@ internal-libraries:
       - containers ^>= 0.7
       - directory ^>= 1.3.10.1
       - filepath ^>= 1.5.5.0
-      - haskoin-client ^>= 1.0.0
       # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
       # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
       # is on Hackage, make this ^>= 5.0.0.
