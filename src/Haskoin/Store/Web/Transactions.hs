@@ -29,7 +29,6 @@ import Data.HashSet qualified as HashSet
 import Data.List (nub)
 import Data.Maybe (catMaybes)
 import Data.Text qualified as T
-import Data.Typeable (Typeable)
 import Haskoin (KnownChain, KnownNetwork)
 import Haskoin.Address (Address)
 import Haskoin.Block qualified as H
@@ -179,7 +178,7 @@ cbAfterHeight q height txid =
 -- has it in a block, with what the store says if a node took it, and
 -- @checked@ when the rules of "Haskoin.Store.Web.Exposure" ran
 -- (@protect=true@, for a transaction that the store did not have).
-publishTx :: (Typeable n, KnownNetwork n) => WebState n -> Pinned n -> PostTx n -> IO Api.Published
+publishTx :: (KnownNetwork n) => WebState n -> Pinned n -> PostTx n -> IO Api.Published
 publishTx st p (PostTxWith tx protection) =
   withMetrics st (.txPost) $ do
     mapM_ (checkExempt . length) protection
@@ -214,7 +213,7 @@ maxExempt = 500
 -- balances of the addresses, both in the view of the request, and both
 -- capped by the limit on full lists; they read nothing once the request
 -- has decided, when its t'Once' has ended ('onceEnded').
-publishing :: (Typeable n, KnownNetwork n) => WebState n -> Pinned n -> Maybe [Address n] -> Publish.Publishing n
+publishing :: (KnownNetwork n) => WebState n -> Pinned n -> Maybe [Address n] -> Publish.Publishing n
 publishing st p protection =
   Publish.Publishing
     { direct = st.toNode,

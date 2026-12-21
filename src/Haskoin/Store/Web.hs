@@ -118,7 +118,6 @@ module Haskoin.Store.Web
     rawAddrAt,
 
     -- * Blockchain.info
-    shortBalNetwork,
 
     -- * Raw blocks
     rawBlock,
@@ -176,7 +175,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
-import Data.Serialize (Serialize, decode, encode)
+import Data.Persist (Persist, decode, encode)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.String.Conversions (cs)
@@ -188,6 +187,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import Haskoin.Block qualified as H
+import Haskoin.Network (KnownNetwork, Net)
 import Haskoin.Store.Api.Addresses qualified as Api
 import Haskoin.Store.Api.Binfo qualified as Api
 import Haskoin.Store.Api.Binfo.Query qualified as Api
@@ -264,7 +264,6 @@ import Haskoin.Store.Web.ToNode (sendNode)
 import Haskoin.Store.Web.Transactions
 import Haskoin.Store.Web.XPubs
 import Haskoin.Transaction
-import Haskoin.Util
 import NQE
   ( subscribe,
     unsubscribe,
@@ -339,7 +338,7 @@ import Warpy.Stream (Stream (..), readingAhead, stream, streamOf, streamUntil)
 -- servers; this is for a server by itself, and for links between machines
 -- that should not be in the clear. The files are read when the server
 -- starts, so a renewed certificate takes a restart.
-runWebSocket :: WebConfig -> Socket -> IO ()
+runWebSocket :: (KnownNetwork n) => WebConfig n -> Socket -> IO ()
 runWebSocket config sock = serveWeb config $ \owned -> case config.tls of
   Nothing -> runSettingsSocket owned sock
   Just (certificate, key) -> runTLSSocket (tlsSettings certificate key) owned sock
@@ -352,7 +351,7 @@ runWebSocket config sock = serveWeb config $ \owned -> case config.tls of
 -- with connections that end with the server (@ownedConnections@) and the
 -- timeout of a silent connection of the configuration (@idleTimeout@):
 -- build on them, and do not start from 'defaultSettings'.
-serveWeb :: WebConfig -> (Warp.Settings -> Application -> IO ()) -> IO ()
+serveWeb :: (KnownNetwork n) => WebConfig n -> (Warp.Settings -> Application -> IO ()) -> IO ()
 serveWeb = withWebApplication
 
 -- | Run Warp with settings whose connections end when it ends: each
@@ -420,7 +419,7 @@ slowRequest = 5
 -- | Run an action with the settings and the application of a server, and
 -- the threads that the server needs (prices, health checks, admission,
 -- the log of events) for as long as it runs.
-withWebApplication :: WebConfig -> (Warp.Settings -> Application -> IO a) -> IO a
+withWebApplication :: forall n a. (KnownNetwork n) => WebConfig n -> (Warp.Settings -> Application -> IO a) -> IO a
 withWebApplication config serve = do
   ticker <- newTVarIO HashMap.empty
   metrics <- mapM createMetrics config.stats
@@ -495,7 +494,7 @@ withWebApplication config serve = do
       -- its client listens. A short one is answered from a view of the
       -- fleet tip, and a long one in a slot of the admission controller,
       -- or told that the server is full.
-      aroundWeb :: W.Around Ctx Meta
+      aroundWeb :: W.Around (Ctx n) Meta
       aroundWeb meta info req respond next0 =
         case costOf meta req of
           -- a report of the store's own state: no pinned state
@@ -907,11 +906,12 @@ supervised logger name loop =
 -- that hears no event for that long, such as one of blocks alone, with no
 -- reason given.
 serveEventsSocket ::
-  WebConfig ->
-  Feeds ->
-  WebState ->
+  (KnownNetwork n) =>
+  WebConfig n ->
+  Feeds n ->
+  WebState n ->
   Request ->
-  IO (Either Except (Word64, TVar Watch)) ->
+  IO (Either Except (Word64, TVar (Watch n))) ->
   PendingConnection ->
   IO ()
 serveEventsSocket config feeds s req open pending =
@@ -935,7 +935,7 @@ serveEventsSocket config feeds s req open pending =
     hear c watch = do
       message <- WebSockets.receiveDataMessage c
       let read' = case message of
-            WebSockets.Text bytes _ -> A.decode bytes >>= parseMaybe (unmarshalValue net)
+            WebSockets.Text bytes _ -> A.decode bytes >>= parseMaybe A.parseJSON
             WebSockets.Binary _ -> Nothing
       case read' of
         Nothing -> refuse c "Could not read the command"
@@ -973,7 +973,7 @@ turnAway pending e =
 -- block or transaction. 404 when the log has no event with that hash: the
 -- client cannot know what it missed, and has to read what it follows again
 -- and listen from the end.
-eventsStart :: Feeds -> Maybe Text -> IO (Either Except Word64)
+eventsStart :: Feeds n -> Maybe Text -> IO (Either Except Word64)
 eventsStart feeds = \case
   Nothing -> Right <$> atomically (eventsEnd feeds.eventLog)
   Just hex -> case (H.hexToBlockHash hex, hexToTxHash hex) of
@@ -989,7 +989,7 @@ eventsStart feeds = \case
 -- that the logs of all the servers of a fleet hold the same events and a
 -- client can take up on any of them. Without a fleet, in tests, it writes
 -- what the block store publishes.
-feedEvents :: WebConfig -> Feeds -> IO ()
+feedEvents :: (KnownNetwork n) => WebConfig n -> Feeds n -> IO ()
 feedEvents config feeds = case own.fleet of
   Just member -> memberEvents member True $ \ms event -> do
     case event of
@@ -1018,7 +1018,7 @@ feedEvents config feeds = case own.fleet of
       FleetBlock h -> Left <$> hash h
       FleetEntered h -> Right . (,True) <$> hash h
       FleetLeft h -> Right . (,False) <$> hash h
-    hash :: (Serialize x) => C.ByteString -> Maybe x
+    hash :: (Persist x) => C.ByteString -> Maybe x
     hash = either (const Nothing) Just . decode
     fleetBody t m =
       memberPoolBody m t <&> \case
@@ -1031,7 +1031,7 @@ feedEvents config feeds = case own.fleet of
         -- a transaction that cannot be read is told to every client
         -- (and one that the tip kept moving under, as in a reorganisation)
         known <- maybe ((chainRead own.db).getTxData t) (fleetBody t) own.fleet
-        atomically (appendEvent feeds.eventLog (TxEntered t (seenOf own.net <$> known)))
+        atomically (appendEvent feeds.eventLog (TxEntered t (seenOf <$> known)))
 
 -- | Microseconds until the age of the best header, which passes now, will
 -- be over its maximum, for the health check to wake then: 'Nothing' for
@@ -1150,7 +1150,7 @@ data Cost
 -- at the fleet tip ('withPinned'), taken again if the tip moves. A store
 -- that has no view of the fleet tip, or no Redis, or whose tip keeps
 -- moving, fails the filter with a 'ServerError'.
-watching :: WebConfig -> XPubSpec -> IO [XPubBal]
+watching :: (KnownNetwork n) => WebConfig n -> XPubSpec -> IO [XPubBal n]
 watching config x = go (3 :: Int)
   where
     go n = case config.store.fleet of
@@ -1181,7 +1181,14 @@ watching config x = go (3 :: Int)
 -- The configuration may wrap the reads that it is made of ('wrapReads'):
 -- 'return' in a store, and in a test a wrapper that moves the state
 -- between two reads.
-withPinned :: WebConfig -> Member -> C.ByteString -> Once -> (Pinned -> IO () -> IO a) -> IO (Maybe a)
+withPinned ::
+  (KnownNetwork n) =>
+  WebConfig n ->
+  Member n ->
+  C.ByteString ->
+  Once (Publish.Decision n) ->
+  (Pinned n -> IO () -> IO a) ->
+  IO (Maybe a)
 withPinned config m tip o action = case decode tip of
   Left _ -> return Nothing
   Right block ->
@@ -1209,7 +1216,7 @@ withPinned config m tip o action = case decode tip of
 -- | The pinned state of a request to a route that reads one: every route
 -- but the light ones, which 'W.around' answers without one. A route that
 -- reads and has none is a fault of the server, and fails loudly.
-pinnedOf :: Ctx -> IO Pinned
+pinnedOf :: Ctx n -> IO (Pinned n)
 pinnedOf ctx = maybe (throwIO (userError "A route that reads the fleet's state was given none")) return ctx.pinned
 
 -- | Where the body of a streamed answer is ('untilBodyEnds').
@@ -1328,11 +1335,11 @@ protectAsked req = ("protect", Just "true") `elem` queryString req
 -- once it has answered to confirm that the tip did not move under it, the
 -- flag that says that it has answered, and the request, which the log of
 -- an error names.
-data Ctx = Ctx
-  { state :: WebState,
+data Ctx (n :: Net) = Ctx
+  { state :: WebState n,
     -- | the state that the request answers from; 'Nothing' for a report of
     -- the store's own state (a route that is light), which reads none
-    pinned :: Maybe Pinned,
+    pinned :: Maybe (Pinned n),
     confirm :: IO (),
     handled :: IORef Bool,
     request :: Request
@@ -1378,7 +1385,7 @@ counted (Just m) app req respond = app req $ \res -> do
 -- be answered, any other logged with the request and answered as a
 -- 'ServerError'; and once it has answered, the tip confirmed and the
 -- request marked as answered.
-guardW :: Ctx -> IO a -> IO a
+guardW :: Ctx n -> IO a -> IO a
 guardW ctx act =
   tryAny act >>= \case
     Right x -> answered >> return x
@@ -1394,7 +1401,7 @@ guardW ctx act =
 
 -- | 'guardW' for an answer in pieces, whose first piece is read before the
 -- status is sent: the request has answered once that piece is read.
-guardFirst :: Ctx -> IO [IO a] -> IO [IO a]
+guardFirst :: Ctx n -> IO [IO a] -> IO [IO a]
 guardFirst ctx make =
   tryAny make >>= \case
     Left e -> guardW ctx (throwIO e)
@@ -1403,7 +1410,7 @@ guardFirst ctx make =
 
 -- | 'guardW' for a stream: one in pages as 'guardFirst', one in hand as a
 -- whole answer.
-guardStream :: Ctx -> IO (Stream a) -> IO (Stream a)
+guardStream :: Ctx n -> IO (Stream a) -> IO (Stream a)
 guardStream ctx make =
   tryAny make >>= \case
     Left e -> guardW ctx (throwIO e)
@@ -1413,7 +1420,7 @@ guardStream ctx make =
 
 -- | 'guardStream' for an answer that is one of two streams, as the request
 -- chooses: a block of Blockchain.info in JSON or in hexadecimal.
-guardChoice :: Ctx -> IO (Either (Stream a) (Stream b)) -> IO (Either (Stream a) (Stream b))
+guardChoice :: Ctx n -> IO (Either (Stream a) (Stream b)) -> IO (Either (Stream a) (Stream b))
 guardChoice ctx make =
   tryAny make >>= \case
     Left e -> guardW ctx (throwIO e)
@@ -1423,7 +1430,7 @@ guardChoice ctx make =
 -- | Give a route another action, for a route whose answer the forms of
 -- warpy-server do not make: its headers chosen by the request, or a
 -- WebSocket refused before it opens.
-withAction :: W.Action Ctx -> W.Route Ctx m -> W.Route Ctx m
+withAction :: W.Action (Ctx n) -> W.Route (Ctx n) m -> W.Route (Ctx n) m
 withAction a r = r {W.action = a}
 
 -- | The routes of the API, made of the endpoint values of haskoin-core
@@ -1443,53 +1450,53 @@ withAction a r = r {W.action = a}
 -- * __a report__ (@light@: @\/health@, @\/dbstats@, the events): it reads
 --   the store's own state, not the fleet's, and is answered at once. It
 --   gets no t'Pinned', and is given what it reads of the store here.
-webRoutes :: WebConfig -> Feeds -> WebState -> Int -> [W.Route Ctx Meta]
+webRoutes :: forall n. (KnownNetwork n) => WebConfig n -> Feeds n -> WebState n -> Int -> [W.Route (Ctx n) Meta]
 webRoutes config feeds st n =
-  [ short (Api.getBlockBest net) handleBlockBest,
-    shortList (Api.getBlockHeight net) handleBlockHeight,
-    short (Api.getBlockTime net) handleBlockTime,
-    short (Api.getBlockMTP net) handleBlockMTP,
-    short (Api.getBlock net) handleBlock,
-    short (Api.getTx net) handleTx,
-    short (Api.getTxRaw net) handleTxRaw,
-    write protectAsked (Api.postTx net) publishTx,
-    longList (Api.getAddrTxs net lims) handleAddrTxs,
-    short (Api.getAddrBalance net) handleAddrBalance,
-    longList (Api.getAddrUnspent net lims) handleAddrUnspent,
-    longList (Api.getAddrTokens net) handleAddrTokens,
-    longList (Api.getTokenHolders net) handleTokenHolders,
-    longList (Api.getTokenUnspent net lims) handleTokenUnspent,
+  [ short Api.getBlockBest handleBlockBest,
+    shortList Api.getBlockHeight handleBlockHeight,
+    short Api.getBlockTime handleBlockTime,
+    short Api.getBlockMTP handleBlockMTP,
+    short Api.getBlock handleBlock,
+    short Api.getTx handleTx,
+    short Api.getTxRaw handleTxRaw,
+    write protectAsked Api.postTx publishTx,
+    longList (Api.getAddrTxs lims) handleAddrTxs,
+    short Api.getAddrBalance handleAddrBalance,
+    longList (Api.getAddrUnspent lims) handleAddrUnspent,
+    longList Api.getAddrTokens handleAddrTokens,
+    longList Api.getTokenHolders handleTokenHolders,
+    longList (Api.getTokenUnspent lims) handleTokenUnspent,
     longList (Api.getTokenTxs lims) handleTokenTxs,
     light Api.getHealth (handleHealth config feeds),
     longList Api.getMempool handleMempool,
     longList Api.getDsProofs dsProofs,
     short Api.getDsProof dsProof,
-    longList (Api.getBlocks net) handleBlocks,
+    longList Api.getBlocks handleBlocks,
     streamed Long (.blockRaw) (Api.getBlockRaw net) handleBlockRaw,
-    streamed Long (.blockRaw) Api.getBlockBestRaw handleBlockBestRaw,
-    longList (Api.getBlockLatest net) handleBlockLatest,
-    longList (Api.getBlockHeights net) handleBlockHeights,
+    streamed Long (.blockRaw) (Api.getBlockBestRaw net) handleBlockBestRaw,
+    longList Api.getBlockLatest handleBlockLatest,
+    longList Api.getBlockHeights handleBlockHeights,
     streamed Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
     streamed Long (.blockRaw) (Api.getBlockTimeRaw net) handleBlockTimeRaw,
     streamed Long (.blockRaw) (Api.getBlockMTPRaw net) handleBlockMTPRaw,
-    longList (Api.getTxs net) handleTxs,
-    streamed Long (.txRaw) (Api.getTxsRaw net) handleTxsRaw,
-    listed (.txBlock) (Api.getTxsBlock net) handleTxsBlock,
-    streamed Long (.txBlockRaw) (Api.getTxsBlockRaw net) handleTxsBlockRaw,
+    longList Api.getTxs handleTxs,
+    streamed Long (.txRaw) Api.getTxsRaw handleTxsRaw,
+    listed (.txBlock) Api.getTxsBlock handleTxsBlock,
+    streamed Long (.txBlockRaw) Api.getTxsBlockRaw handleTxsBlockRaw,
     long (Api.getTxAfter net) handleTxAfter,
-    longList (Api.getAddrsTxs net lims) handleAddrsTxs,
-    listed (.addressTxFull) (Api.getAddrTxsFull net lims) handleAddrTxsFull,
-    listed (.addressTxFull) (Api.getAddrsTxsFull net lims) handleAddrsTxsFull,
-    longList (Api.getAddrsBalance net) handleAddrsBalance,
-    longList (Api.getAddrsUnspent net lims) handleAddrsUnspent,
+    longList (Api.getAddrsTxs lims) handleAddrsTxs,
+    listed (.addressTxFull) (Api.getAddrTxsFull lims) handleAddrTxsFull,
+    listed (.addressTxFull) (Api.getAddrsTxsFull lims) handleAddrsTxsFull,
+    longList Api.getAddrsBalance handleAddrsBalance,
+    longList (Api.getAddrsUnspent lims) handleAddrsUnspent,
     eventsRoute,
     eventsSocketRoute,
     light Api.getDbStats (dbStats config.store.db),
     long (Api.getXPub net) handleXPub,
     longList (Api.getXPubTxs net lims) handleXPubTxs,
-    listed (.xpubTxFull) (Api.getXPubTxsFull net lims) handleXPubTxsFull,
-    longList (Api.getXPubBalances net) handleXPubBalances,
-    longList (Api.getXPubUnspent net lims) handleXPubUnspent
+    listed (.xpubTxFull) (Api.getXPubTxsFull lims) handleXPubTxsFull,
+    longList Api.getXPubBalances handleXPubBalances,
+    longList (Api.getXPubUnspent lims) handleXPubUnspent
   ]
     <> maybe [] binfoRoutes st.pricing
   where
@@ -1497,23 +1504,23 @@ webRoutes config feeds st n =
     lims = apiLimits st.limits
     -- the endpoints of Blockchain.info exist only on a store with prices
     binfoRoutes pricing =
-      [ long (Api.getBinfoMultiAddr net) binfoMultiAddr,
-        long (Api.getBinfoBalance net) binfoBalances,
-        long (Api.getBinfoRawAddr net) binfoRawAddr,
-        long (rawAddrAt "address" (Api.getBinfoRawAddr net)) binfoRawAddr,
-        long (rawAddrAt "xpub" (Api.getBinfoRawAddr net)) binfoRawAddr,
-        long (Api.getBinfoUnspent net) binfoUnspents,
-        short (Api.getBinfoRawTx net) binfoTx,
+      [ long Api.getBinfoMultiAddr binfoMultiAddr,
+        long Api.getBinfoBalance binfoBalances,
+        long Api.getBinfoRawAddr binfoRawAddr,
+        long (rawAddrAt "address" Api.getBinfoRawAddr) binfoRawAddr,
+        long (rawAddrAt "xpub" Api.getBinfoRawAddr) binfoRawAddr,
+        long Api.getBinfoUnspent binfoUnspents,
+        short Api.getBinfoRawTx binfoTx,
         binfoBlockRoute,
         short Api.getBinfoLatest binfoLatest,
-        long (Api.getBinfoMempool net) binfoMempoolTxs,
+        long Api.getBinfoMempool binfoMempoolTxs,
         binfoBlocksRoute,
         longList (Api.getBinfoBlocksDay net) binfoBlocksDay,
-        longList (Api.getBinfoHistory net) (binfoHistory pricing),
-        computed (Api.getAddressHash net) binfoAddressHash,
-        computed (Api.getHashAddress net) binfoHashAddress,
-        computed (Api.getPubKeyAddress net) binfoPubKeyAddress,
-        short (Api.getAddressPubKey net) binfoPubKeyOf,
+        longList Api.getBinfoHistory (binfoHistory pricing),
+        computed Api.getAddressHash binfoAddressHash,
+        computed Api.getHashAddress binfoHashAddress,
+        computed Api.getPubKeyAddress binfoPubKeyAddress,
+        short Api.getAddressPubKey binfoPubKeyOf,
         computed Api.getPubKeyHash binfoPubKeyHash,
         short Api.getBlockCount binfoBlockCount,
         short Api.getLatestHash binfoLatestHash,
@@ -1521,18 +1528,18 @@ webRoutes config feeds st n =
         short (Api.getTotalOutput net) binfoTotalOut,
         short (Api.getTotalInput net) binfoTotalInput,
         short (Api.getTxFee net) binfoTxFee,
-        short (Api.getTxResult net) binfoTxResult,
-        long (Api.getReceivedByAddress net) binfoReceived,
-        long (Api.getSentByAddress net) binfoSent,
-        short (Api.getAddressBalance net) binfoAddrBalance,
-        long (Api.getAddressFirstSeen net) binfoFirstSeen
+        short Api.getTxResult binfoTxResult,
+        long Api.getReceivedByAddress binfoReceived,
+        long Api.getSentByAddress binfoSent,
+        short Api.getAddressBalance binfoAddrBalance,
+        long Api.getAddressFirstSeen binfoFirstSeen
       ]
     -- a report of the store's own state, answered at once, with no pinned
     -- state ('handleHealth', 'dbStats', given what they read of the store)
-    light :: Warpy.Endpoint i o -> (WebState -> i -> IO o) -> W.Route Ctx Meta
+    light :: Warpy.Endpoint i o -> (WebState n -> i -> IO o) -> W.Route (Ctx n) Meta
     light e h = W.withMeta (Meta Light Nothing False Nothing) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
     -- routes of a whole answer from the pinned state, by their cost
-    short, long :: Warpy.Endpoint i o -> (WebState -> Pinned -> i -> IO o) -> W.Route Ctx Meta
+    short, long :: Warpy.Endpoint i o -> (WebState n -> Pinned n -> i -> IO o) -> W.Route (Ctx n) Meta
     short = whole Short Nothing
     long = whole Long Nothing
     whole c l e h =
@@ -1541,11 +1548,11 @@ webRoutes config feeds st n =
     -- a route that writes: its handler does its effect through the t'Once'
     -- of its t'Pinned', and a request answered again does it no more; it
     -- is short, and long when its request says so
-    write :: (Request -> Bool) -> Warpy.Endpoint i o -> (WebState -> Pinned -> i -> IO o) -> W.Route Ctx Meta
+    write :: (Request -> Bool) -> Warpy.Endpoint i o -> (WebState n -> Pinned n -> i -> IO o) -> W.Route (Ctx n) Meta
     write l = whole Short (Just l)
     -- a route of a sum that reads nothing, such as an address of a hash:
     -- answered as the short ones, and given no state to read
-    computed :: Warpy.Endpoint i o -> (WebState -> i -> IO o) -> W.Route Ctx Meta
+    computed :: Warpy.Endpoint i o -> (WebState n -> i -> IO o) -> W.Route (Ctx n) Meta
     computed e h = short e (\s _ -> h s)
     -- routes of a stream read a page at a time while it is written, so
     -- many pages ahead, timed until the last is sent
@@ -1553,21 +1560,23 @@ webRoutes config feeds st n =
       Cost ->
       (WebMetrics -> StatTiming) ->
       Warpy.Endpoint i (Stream o) ->
-      (WebState -> Pinned -> i -> IO (Stream o)) ->
-      W.Route Ctx Meta
+      (WebState n -> Pinned n -> i -> IO (Stream o)) ->
+      W.Route (Ctx n) Meta
     streamed c df e h =
       W.withMeta (Meta c (Just df) False Nothing) $
         W.serveWith e (\ctx i -> guardStream ctx (pinnedOf ctx >>= \p -> readingAhead n <$> h ctx.state p i))
     -- routes of lists of transactions read a part at a time
     listed ::
       (WebMetrics -> StatTiming) ->
-      Warpy.Endpoint i (Stream Transaction) ->
-      (WebState -> Pinned -> i -> IO [(Int, IO [Transaction])]) ->
-      W.Route Ctx Meta
+      Warpy.Endpoint i (Stream (Transaction n)) ->
+      (WebState n -> Pinned n -> i -> IO [(Int, IO [Transaction n])]) ->
+      W.Route (Ctx n) Meta
     listed df e h = streamed Long df e (\s p i -> stream . map snd <$> h s p i)
     -- routes of a list from the pinned state, bounded by the limits of the
     -- server: its items read whole, in hand
-    shortList, longList :: Warpy.Endpoint i (Stream o) -> (WebState -> Pinned -> i -> IO [o]) -> W.Route Ctx Meta
+    shortList,
+      longList ::
+        Warpy.Endpoint i (Stream o) -> (WebState n -> Pinned n -> i -> IO [o]) -> W.Route (Ctx n) Meta
     shortList e h = short e (\s p i -> streamOf <$> h s p i)
     longList e h = long e (\s p i -> streamOf <$> h s p i)
     -- a block of Blockchain.info: in JSON, in parts (the block, then its
@@ -1576,21 +1585,21 @@ webRoutes config feeds st n =
     binfoBlockRoute =
       W.withMeta (Meta Long (Just (.binfoBlockRaw)) False Nothing) $
         W.serveWith
-          (Api.getBinfoBlock net)
+          Api.getBinfoBlock
           ( \ctx i ->
               guardChoice ctx $
                 pinnedOf ctx >>= \p -> bimap (readingAhead n) (readingAhead n) <$> binfoBlockOf ctx.state p i
           )
-    binfoBlocksRoute = streamed Long (.binfoBlockHeight) (Api.getBinfoBlockHeight net) binfoBlocksAt
+    binfoBlocksRoute = streamed Long (.binfoBlockHeight) Api.getBinfoBlockHeight binfoBlocksAt
     -- the line stream of events, which a client may hold for days: its
     -- headers are sent at once, and then each event as it comes
     eventsRoute =
-      let e = Api.getEvents net
+      let e = Api.getEvents
        in W.withMeta (Meta Light Nothing True Nothing) (W.serveWith e (eventLines config feeds))
     -- the events over a WebSocket, refused before it opens
     -- ('serveEventsSocket')
     eventsSocketRoute =
-      let e = Api.eventsSocket net
+      let e = Api.eventsSocket
        in W.withMeta (Meta Light Nothing True Nothing) $
             withAction
               ( W.Socket $ \ctx inc ->
@@ -1623,7 +1632,7 @@ apiLimits wl =
 -- | The line stream of events of @\/events@: its headers sent at once, then
 -- the events that the client chose, as they come. A client that falls too
 -- far behind falls off the log, and its stream is cut.
-eventLines :: WebConfig -> Feeds -> Ctx -> Api.EventsRequest -> IO (Stream Event)
+eventLines :: (KnownNetwork n) => WebConfig n -> Feeds n -> Ctx n -> Api.EventsRequest n -> IO (Stream Event)
 eventLines config feeds ctx r = guardW ctx $ do
   (start, watch) <- eventsOpenWith config feeds r >>= either throwIO return
   at <- newIORef start
@@ -1651,7 +1660,12 @@ instance Exception FellBehind
 -- | Open the events of a client from what its request asks, parsed by
 -- warpy: where in the log to begin, and what the client hears about from
 -- the start (its addresses, xpub, filter and whether it is quiet).
-eventsOpenWith :: WebConfig -> Feeds -> Api.EventsRequest -> IO (Either Except (Word64, TVar Watch))
+eventsOpenWith ::
+  (KnownNetwork n) =>
+  WebConfig n ->
+  Feeds n ->
+  Api.EventsRequest n ->
+  IO (Either Except (Word64, TVar (Watch n)))
 eventsOpenWith config feeds r =
   eventsStart feeds r.after >>= \case
     Left e -> return (Left e)
@@ -1683,7 +1697,7 @@ eventsOpenWith config feeds r =
                     "tweak" A..= tweak,
                     "flags" A..= flags
                   ]
-          maybe (Left "Could not read parameter filter") (Right . pure) (parseMaybe (unmarshalValue own.net) json)
+          maybe (Left "Could not read parameter filter") (Right . pure) (parseMaybe A.parseJSON json)
       when (isNothing r.xpub && not (null r.derive)) (Left "Parameter derive needs xpub")
       let types = if null r.derive then [DeriveNormal] else nub r.derive
       return $

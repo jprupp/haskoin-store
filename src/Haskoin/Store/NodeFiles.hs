@@ -327,7 +327,8 @@ walkRecords ::
   Int ->
   File m ->
   m (Either FileError (Walk a))
-walkRecords startSize tailSize decode = walkTailed startSize tailSize False (\place content _ -> decode place content)
+walkRecords startSize tailSize decoder =
+  walkTailed startSize tailSize False (\place content _ -> decoder place content)
 
 -- | 'walkRecords', and if asked, the bytes after each record that its
 -- length does not count (the checksum of an undo record), which the
@@ -346,7 +347,7 @@ walkTailed ::
   Int ->
   File m ->
   m (Either FileError (Walk a))
-walkTailed startSize tailSize withTail decode magic key number from file = go [] from from
+walkTailed startSize tailSize withTail decoder magic key number from file = go [] from from
   where
     -- the offset grows with each record, by at least its frame
     go found before start = do
@@ -363,7 +364,7 @@ walkTailed startSize tailSize withTail decode magic key number from file = go []
                       tailBytes <- tailOf place content
                       if B.length tailBytes < wanted
                         then pure (Left (TruncatedRecord number start))
-                        else case decode place content tailBytes of
+                        else case decoder place content tailBytes of
                           Just !r -> go (r : found) start next
                           Nothing -> done found (NotARecord start)
         _
