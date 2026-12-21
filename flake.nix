@@ -16,34 +16,61 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # The owner's libraries that nixpkgs lacks: haskoin-core, warpy,
-    # warpy-server, testbed and secp256k1-haskell, at the release tags of the
-    # versions that stack.yaml takes from Hackage. flake.lock holds the
-    # commits. To move one: change its tag, then `nix flake update NAME`.
+    # The owner's libraries. TEMPORARY: each is a commit of its master, the
+    # one that stack.yaml names, since haskoin-core 5.0.0 and the others
+    # carry work that no release has yet. At the release of each, take it
+    # from its tag (github:jprupp/NAME/vX.Y.Z), or from Hackage where
+    # nixpkgs lacks the version, and update stack.yaml likewise.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/v4.0.0";
+      url = "github:jprupp/haskoin-core/a8fb28339ba9828aad5f33da93134cde6f312d0f";
+      flake = false;
+    };
+    haskoin-client = {
+      url = "github:jprupp/haskoin-client/1f915e6cc197b99efb415fe13e6163feb4cb5a04";
+      flake = false;
+    };
+    rocksdb-query = {
+      url = "github:jprupp/rocksdb-query/e4135deb343eabd85039c4d5b75b1325e91a1524";
+      flake = false;
+    };
+    rocksdb-haskell = {
+      url = "github:jprupp/rocksdb-haskell/93839b2f60d123e6b31b0ca20ee7e87c7f45ed8a";
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/v0.1.0";
+      url = "github:jprupp/warpy/7a5736e8160565b9a430d458c32b87961abc037c";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/v0.1.0";
+      url = "github:jprupp/warpy-server/a08709b34cf04a4df3e23e0854f38e1d1445d238";
       flake = false;
     };
-    testbed = {
-      url = "github:jprupp/testbed/v0.3.1";
+    nqe = {
+      url = "github:jprupp/nqe/f149da040dec0e4c2d8811f212829a290585bd95";
+      flake = false;
+    };
+    statsd-rupp = {
+      url = "github:jprupp/statsd-rupp/354bc9c9c51ca2102f1f0bfe6c5720063272e990";
       flake = false;
     };
     secp256k1-haskell = {
-      url = "github:jprupp/secp256k1-haskell/v3.2.0";
+      url = "github:jprupp/secp256k1-haskell/1d40c03112977fa687ced923b5b92a297f9ab60b";
+      flake = false;
+    };
+    murmur3 = {
+      url = "github:jprupp/murmur3/debb5b441085f172c7b66c3cecfee19e62ff80c9";
+      flake = false;
+    };
+    testbed = {
+      url = "github:jprupp/testbed/4edb68bd26154e995cd826b71487fc0f063b783b";
       flake = false;
     };
   };
 
-  outputs = { self, nixpkgs, haskoin-core, warpy, warpy-server, secp256k1-haskell, testbed }:
+  outputs =
+    { self, nixpkgs, haskoin-core, haskoin-client, rocksdb-query, rocksdb-haskell, warpy, warpy-server, nqe
+    , statsd-rupp, secp256k1-haskell, murmur3, testbed }:
     let
       inherit (nixpkgs) lib;
       # The systems of the outputs. x86_64-linux is the one built, tested
@@ -87,25 +114,20 @@
           # marks broken: name the C library.
           c = { secp256k1 = pkgs.secp256k1; };
         in {
-        # tests off: haskoin-core runs its own in its CI
+        # The owner's libraries, from the commits of the inputs above (none
+        # of them in nixpkgs at these versions). Tests off where a library's
+        # own CI runs them, or where they need Podman, which the sandbox
+        # lacks.
         haskoin-core = hl.dontCheck (final.callCabal2nix "haskoin-core" haskoin-core { });
-        # not in nixpkgs; from its release tag
+        haskoin-client = hl.dontCheck (final.callCabal2nix "haskoin-client" haskoin-client { });
         warpy = final.callCabal2nix "warpy" warpy { };
         warpy-server = final.callCabal2nix "warpy-server" warpy-server { };
-        # nixpkgs has 1.5.0; needs >= 3.1.2; from its release tag
         secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
-        # our libraries, newer than nixpkgs' (statsd-rupp 0.5.0.1,
-        # rocksdb-haskell-jprupp 2.3.0, rocksdb-query 0.6.0, nqe 0.6.6)
-        statsd-rupp = hackage "statsd-rupp" "0.7.0"
-          "sha256-B9jfqGLnncppuuSBcEo3YIMwlOyhEtVZywrWdBy3yTU=";
-        rocksdb-haskell-jprupp = hackage "rocksdb-haskell-jprupp" "2.9.0"
-          "sha256-GvkkiKKxVbaH0LeB4HZoXNQhhynuR51cZBo8P2R3uS4=";
-        rocksdb-query = hackage "rocksdb-query" "0.8.0"
-          "sha256-cagqsc39fKJtwgde9J+nIJsyGeKRuuEFFg84C/KdNQ4=";
-        nqe = hackage "nqe" "0.7.1"
-          "sha256-2Y3lxxIBD79qxgsXWwpbjjtPj3OsYwc57gPmRApF6GI=";
-        # not in nixpkgs, from its release tag (the test suite only); its own tests run in
-        # its own flake, and some need Podman, which the sandbox lacks
+        statsd-rupp = final.callCabal2nix "statsd-rupp" statsd-rupp { };
+        rocksdb-haskell-jprupp = final.callCabal2nix "rocksdb-haskell-jprupp" rocksdb-haskell { };
+        rocksdb-query = final.callCabal2nix "rocksdb-query" rocksdb-query { };
+        nqe = final.callCabal2nix "nqe" nqe { };
+        murmur3 = final.callCabal2nix "murmur3" murmur3 { };
         testbed = hl.dontCheck (final.callCabal2nix "testbed" testbed { });
         # time-manager 0.4 and later, which package.yaml requires: nixpkgs
         # has 0.3.2, whose timer edits queue up under load. Warp and its

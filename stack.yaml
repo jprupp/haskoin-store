@@ -22,12 +22,30 @@ packages:
   - .
 extra-deps:
   - hashtables-1.4.2
-  - statsd-rupp-0.7.0
-  - secp256k1-haskell-3.2.0
-  - rocksdb-haskell-jprupp-2.9.0
-  - rocksdb-query-0.8.0
-  - nqe-0.7.1
-  - testbed-0.3.1
-  - warpy-0.1.0
-  - warpy-server-0.1.0
-  - haskoin-core-4.0.0
+  # TEMPORARY: haskoin-core 5.0.0 and the libraries below carry work on their
+  # master that no release on Hackage has yet (some under the version number
+  # of the release). Each is a commit of its master; at the release of each,
+  # replace its entry with the version on Hackage (as `nqe-0.7.2`), and its
+  # git input of flake.nix likewise.
+  - git: https://github.com/jprupp/haskoin-core
+    commit: a8fb28339ba9828aad5f33da93134cde6f312d0f
+  - git: https://github.com/jprupp/haskoin-client
+    commit: 1f915e6cc197b99efb415fe13e6163feb4cb5a04
+  - git: https://github.com/jprupp/rocksdb-query
+    commit: e4135deb343eabd85039c4d5b75b1325e91a1524
+  - git: https://github.com/jprupp/rocksdb-haskell
+    commit: 93839b2f60d123e6b31b0ca20ee7e87c7f45ed8a
+  - git: https://github.com/jprupp/warpy
+    commit: 7a5736e8160565b9a430d458c32b87961abc037c
+  - git: https://github.com/jprupp/warpy-server
+    commit: a08709b34cf04a4df3e23e0854f38e1d1445d238
+  - git: https://github.com/jprupp/nqe
+    commit: f149da040dec0e4c2d8811f212829a290585bd95
+  - git: https://github.com/jprupp/statsd-rupp
+    commit: 354bc9c9c51ca2102f1f0bfe6c5720063272e990
+  - git: https://github.com/jprupp/secp256k1-haskell
+    commit: 1d40c03112977fa687ced923b5b92a297f9ab60b
+  - git: https://github.com/jprupp/murmur3
+    commit: debb5b441085f172c7b66c3cecfee19e62ff80c9
+  - git: https://github.com/jprupp/testbed
+    commit: 4edb68bd26154e995cd826b71487fc0f063b783b

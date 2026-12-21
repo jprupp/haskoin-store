@@ -98,9 +98,8 @@ library:
   dependencies:
     - aeson ^>= 2.2.5.1
     - async ^>= 2.2.6
-    - bytes ^>= 0.17.5
     - bytestring ^>= 0.12.2.0
-    - cereal ^>= 0.5.8.3
+    - persist >= 1.0 && < 1.1
     - conduit ^>= 1.3.6.1
     - containers ^>= 0.7
     # the random source of the names and tenures of the fleet
@@ -123,7 +122,11 @@ library:
     - filepath ^>= 1.5.5.0
     - hashable ^>= 1.5.1.0
     - hashtables ^>= 1.4.2
-    - haskoin-core ^>= 4.0.0
+    - haskoin-client ^>= 1.0.0
+    # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
+    # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
+    # is on Hackage, make this ^>= 5.0.0.
+    - haskoin-core >= 4.0.0 && < 5.1
     - hedis ^>= 0.16.4
     - http-client ^>= 0.7.19
     - http-client-tls ^>= 0.4.0
@@ -131,7 +134,7 @@ library:
     - network ^>= 3.2.12.0
     - nqe ^>= 0.7.1
     - rocksdb-haskell-jprupp ^>= 2.9.0
-    - rocksdb-query ^>= 0.8.0
+    - rocksdb-query ^>= 0.9.0
     # the keys of the compressed scripts of undo data
     # (Haskoin.Store.NodeFiles.Compress)
     - secp256k1-haskell >= 3.2.0 && < 3.3
@@ -175,13 +178,16 @@ internal-libraries:
     source-dirs: integration
     dependencies:
       - aeson ^>= 2.2.5.1
-      - bytes ^>= 0.17.5
       - bytestring ^>= 0.12.2.0
-      - cereal ^>= 0.5.8.3
+      - persist >= 1.0 && < 1.1
       - containers ^>= 0.7
       - directory ^>= 1.3.10.1
       - filepath ^>= 1.5.5.0
-      - haskoin-core ^>= 4.0.0
+      - haskoin-client ^>= 1.0.0
+      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
+      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
+      # is on Hackage, make this ^>= 5.0.0.
+      - haskoin-core >= 4.0.0 && < 5.1
       - haskoin-store
       - random ^>= 1.3.1
       # the keys of the compressed scripts of undo data
@@ -224,7 +230,11 @@ executables:
       - data-default ^>= 0.8.0.2
       - directory ^>= 1.3.10.1
       - filepath ^>= 1.5.5.0
-      - haskoin-core ^>= 4.0.0
+      - haskoin-client ^>= 1.0.0
+      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
+      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
+      # is on Hackage, make this ^>= 5.0.0.
+      - haskoin-core >= 4.0.0 && < 5.1
       - haskoin-store
       - hedis ^>= 0.16.4
       - network ^>= 3.2.12.0
@@ -252,7 +262,10 @@ executables:
       - deepseq ^>= 1.5.1.0
       - directory ^>= 1.3.10.1
       - filepath ^>= 1.5.5.0
-      - haskoin-core ^>= 4.0.0
+      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
+      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
+      # is on Hackage, make this ^>= 5.0.0.
+      - haskoin-core >= 4.0.0 && < 5.1
       - haskoin-store
       - text ^>= 2.1.4
 tests:
@@ -279,10 +292,9 @@ tests:
     dependencies:
       - aeson ^>= 2.2.5.1
       - async ^>= 2.2.6
-      - bytes ^>= 0.17.5
       - bytestring ^>= 0.12.2.0
       - case-insensitive ^>= 1.2.1.0
-      - cereal ^>= 0.5.8.3
+      - persist >= 1.0 && < 1.1
       - conduit ^>= 1.3.6.1
       - containers ^>= 0.7
       - data-default ^>= 0.8.0.2
@@ -291,7 +303,11 @@ tests:
       # the lines of the log of the store (Haskoin.Store.Log)
       - fast-logger >= 3.2.7 && < 3.4
       - filepath ^>= 1.5.5.0
-      - haskoin-core ^>= 4.0.0
+      - haskoin-client ^>= 1.0.0
+      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
+      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
+      # is on Hackage, make this ^>= 5.0.0.
+      - haskoin-core >= 4.0.0 && < 5.1
       - haskoin-store
       - hedis ^>= 0.16.4
       - hspec >= 2.11.17 && < 2.12
@@ -304,7 +320,7 @@ tests:
       - process ^>= 1.6.26.1
       - QuickCheck >= 2.16 && < 2.18
       - rocksdb-haskell-jprupp ^>= 2.9.0
-      - rocksdb-query ^>= 0.8.0
+      - rocksdb-query ^>= 0.9.0
       # the keys of the compressed scripts of undo data
       # (Haskoin.Store.NodeFiles.Compress)
       - secp256k1-haskell >= 3.2.0 && < 3.3
@@ -346,7 +362,7 @@ benchmarks:
       - aeson ^>= 2.2.5.1
       - async ^>= 2.2.6
       - bytestring ^>= 0.12.2.0
-      - cereal ^>= 0.5.8.3
+      - persist >= 1.0 && < 1.1
       - conduit ^>= 1.3.6.1
       - containers ^>= 0.7
       - data-default ^>= 0.8.0.2
@@ -355,7 +371,11 @@ benchmarks:
       # the lines of the log of the store (Haskoin.Store.Log)
       - fast-logger >= 3.2.7 && < 3.4
       - filepath ^>= 1.5.5.0
-      - haskoin-core ^>= 4.0.0
+      - haskoin-client ^>= 1.0.0
+      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
+      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
+      # is on Hackage, make this ^>= 5.0.0.
+      - haskoin-core >= 4.0.0 && < 5.1
       - haskoin-store
       - hedis ^>= 0.16.4
       - http-client ^>= 0.7.19
