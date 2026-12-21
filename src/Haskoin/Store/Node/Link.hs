@@ -137,7 +137,9 @@ import Haskoin
   ( BlockHash,
     BlockHeader,
     BlockHeight,
-    Network (..),
+    KnownNetwork,
+    Net,
+    Network,
     TxHash,
     blockHashToHex,
     headerHash,
@@ -182,8 +184,8 @@ import Numeric (readHex)
 import System.Timeout (timeout)
 
 -- | What the link needs.
-data LinkConfig = LinkConfig
-  { net :: !Network,
+data LinkConfig (n :: Net) = LinkConfig
+  { net :: !(Network n),
     -- | where the node's RPC answers and with what credentials
     -- (@--node-rpc@:
     -- 'Haskoin.Store.Node.Rpc.parseRpcUrl')
@@ -204,8 +206,8 @@ data LinkConfig = LinkConfig
   }
 
 -- | The link to the node, and whether each connection is up now.
-data NodeLink = NodeLink
-  { config :: !LinkConfig,
+data NodeLink (n :: Net) = NodeLink
+  { config :: !(LinkConfig n),
     -- | whether the last call of the RPC answered
     rpcUp :: !(TVar Bool),
     -- | whether the subscription is made
@@ -223,7 +225,7 @@ data NodeLink = NodeLink
   }
 
 -- | A link that is down, until the first session.
-newNodeLink :: LinkConfig -> IO NodeLink
+newNodeLink :: LinkConfig n -> IO (NodeLink n)
 newNodeLink config = do
   rpcUp <- newTVarIO False
   zmqUp <- newTVarIO False
@@ -253,7 +255,7 @@ instance Exception NodeDown
 -- starting) is a failure of the link, whose log says which. The call that
 -- marks the RPC down logs why, once: whichever thread made it (the
 -- follower, the mirror, a probe of @\/health@) may not log its failure.
-rpcBatch :: NodeLink -> Batch a -> IO a
+rpcBatch :: NodeLink n -> Batch a -> IO a
 rpcBatch link b = do
   r <- timeout link.config.rpcServerTimeout (runBatch link.config.rpc b)
   case r of
@@ -272,11 +274,11 @@ rpcBatch link b = do
     bound = T.pack (show (link.config.rpcServerTimeout `div` 1000000)) <> " seconds"
 
 -- | One call: its result, or the error that the node gave for it.
-rpcCall :: NodeLink -> Method a -> IO (Either RpcError a)
+rpcCall :: NodeLink n -> Method a -> IO (Either RpcError a)
 rpcCall link m = rpcBatch link (one m)
 
 -- | One call whose error is a failure.
-result :: NodeLink -> Text -> Method a -> IO a
+result :: NodeLink n -> Text -> Method a -> IO a
 result link name m = rpcCall link m >>= either (unexpected name) return
 
 -- | An answer of the node that the store cannot use, as a failure that
@@ -286,7 +288,7 @@ unexpected name v = throwIO (RpcFailure ("Unexpected answer to " <> name <> ": "
 
 -- | @getblockchaininfo@, whose answer also says whether the node is out
 -- of its initial block download ('synced').
-chainInfo :: NodeLink -> IO ChainInfo
+chainInfo :: NodeLink n -> IO ChainInfo
 chainInfo link = do
   info <- result link "getblockchaininfo" getBlockchainInfo
   atomically (writeTVar link.synced (nodeSynced link.config.net info.initialBlockDownload))
@@ -301,7 +303,7 @@ notFound = \case
 
 -- | What the node says of a block (@getblockheader@ with @verbose@):
 -- 'Nothing' for a block that it does not have.
-seenOf :: NodeLink -> BlockHash -> IO (Maybe Seen)
+seenOf :: NodeLink n -> BlockHash -> IO (Maybe Seen)
 seenOf link h =
   rpcCall link (getBlockHeaderInfo h) >>= \case
     Left e | notFound e -> return Nothing
@@ -311,7 +313,7 @@ seenOf link h =
 -- | The node's best block (@getbestblockhash@), as the node says of it.
 -- The node may move between the two calls: what it says of the block is
 -- what the walk reads ("Haskoin.Store.Follow").
-bestSeen :: NodeLink -> IO Seen
+bestSeen :: NodeLink n -> IO Seen
 bestSeen link = do
   best <- result link "getbestblockhash" getBestBlockHash
   seenOf link best >>= \case
@@ -325,7 +327,7 @@ bestSeen link = do
 -- block: what a member of a fleet votes with
 -- ("Haskoin.Store.Fleet", @vote@). The store never works the figure out:
 -- the node's is the one that its choice of chain follows.
-chainWork :: NodeLink -> BlockHash -> IO (Maybe (BlockHeight, Integer))
+chainWork :: NodeLink n -> BlockHash -> IO (Maybe (BlockHeight, Integer))
 chainWork link h =
   rpcCall link (getBlockHeaderInfo h) >>= \case
     Left e | notFound e -> return Nothing
@@ -335,7 +337,7 @@ chainWork link h =
     Left e -> unexpected "getblockheader" e
 
 -- | The header of a block that the node has, if it has it.
-headerAt :: NodeLink -> BlockHash -> IO (Maybe BlockHeader)
+headerAt :: NodeLink n -> BlockHash -> IO (Maybe BlockHeader)
 headerAt link h =
   rpcCall link (getBlockHeader h) >>= \case
     Left e | notFound e -> return Nothing
@@ -344,7 +346,7 @@ headerAt link h =
 
 -- | The hashes of the best chain at heights, in one batch, up to the first
 -- height that the node does not have (@RPC_INVALID_PARAMETER@, -8).
-hashesAt :: NodeLink -> [BlockHeight] -> IO [BlockHash]
+hashesAt :: NodeLink n -> [BlockHeight] -> IO [BlockHash]
 hashesAt link hs = rpcBatch link (traverse (one . getBlockHash) hs) >>= go
   where
     go = \case
@@ -363,7 +365,7 @@ hashesAt link hs = rpcBatch link (traverse (one . getBlockHash) hs) >>= go
 -- user agent too ('Haskoin.Bitcoind.Rpc.nodeKindOf'): @\/Satoshi:@ for
 -- Bitcoin Core, which a store of Bitcoin follows, and
 -- @\/Bitcoin Cash Node:@, which a store of Bitcoin Cash follows.
-checkNode :: NodeLink -> IO (ChainInfo, Maybe Text)
+checkNode :: NodeLink n -> IO (ChainInfo, Maybe Text)
 checkNode link = do
   info <- chainInfo link
   first <- result link "getblockhash" (getBlockHash 0)
@@ -421,13 +423,13 @@ instance Exception ZmqEnded
 -- | What the reader of the socket hands to the thread that tells, in the
 -- order in which it came: a message, with before it what its counter
 -- says when it does not follow the last of its topic.
-data Item
+data Item (n :: Net)
   = -- | the first message of a topic in the subscription comes next
     FirstOf !ByteString
   | -- | messages of this topic were lost, or the subscription was just
     -- made ('Nothing')
     Lost !(Maybe ByteString)
-  | Body !Notice
+  | Body !(Notice n)
 
 -- | Subscribe to the transactions and blocks of a node (@hashtx@,
 -- @hashblock@), to its changes of chain and mempool (@sequence@, which
@@ -464,8 +466,8 @@ data Item
 -- ('Haskoin.Bitcoind.Zmq.FirstOfTopic'), whose counter has no last to
 -- follow. A message that cannot be read is counted by the subscriber, and
 -- said to nobody.
-hearNode :: Network -> NonEmpty (Endpoint, [Topic]) -> (Heard -> IO ()) -> IO a
-hearNode net addresses tell = do
+hearNode :: forall n a. (KnownNetwork n) => Network n -> NonEmpty (Endpoint, [Topic]) -> (Heard -> IO ()) -> IO a
+hearNode _ addresses tell = do
   queue <- newTQueueIO
   -- the connections made so far, and what came before the last was
   made <- newTVarIO (0 :: Int)
@@ -519,7 +521,7 @@ hearNode net addresses tell = do
       flush txs evs = do
         unless (null txs) (tell (HeardTxs (reverse txs)))
         unless (null evs) (tell (HeardSequence (reverse evs)))
-      connection (address, topics) = zmqConnect net address topics deliver
+      connection (address, topics) = zmqConnect @n address topics deliver
       -- the end of the first connection that ends
       firstEnd = foldr1 (\a b -> either id id <$> race a b) (fmap connection addresses)
   race batches firstEnd >>= \case
@@ -531,7 +533,7 @@ hearNode net addresses tell = do
 -- another. The wait runs only while the link is down: a session that is
 -- up does not return until a call of the RPC fails or the subscription
 -- ends.
-keepLinked :: NodeLink -> IO () -> IO a
+keepLinked :: NodeLink n -> IO () -> IO a
 keepLinked link session = do
   -- the count of sessions that came up, when the link was last said down
   saidAt <- newIORef (-1)
@@ -554,7 +556,7 @@ keepLinked link session = do
 -- | Subscribe to what the node publishes, telling each thing heard; the
 -- link's ZeroMQ is up from the moment that the subscription is made. It
 -- does not return: it ends with an exception when the connection does.
-subscribe :: NodeLink -> (Heard -> IO ()) -> IO a
+subscribe :: (KnownNetwork n) => NodeLink n -> (Heard -> IO ()) -> IO a
 subscribe link tell =
   hearNode link.config.net link.config.zmq heard `finally` atomically (writeTVar link.zmqUp False)
   where
@@ -570,19 +572,19 @@ subscribe link tell =
       tell h
 
 -- | Wait until a call of the RPC fails: the end of a session.
-awaitDown :: NodeLink -> STM ()
+awaitDown :: NodeLink n -> STM ()
 awaitDown link = readTVar link.rpcUp >>= check . not
 
 -- | A request of @\/health@ asks for a probe: the answer of @\/health@ does
 -- not wait for it, and reads the state of the link as it is now.
-nodeAsked :: NodeLink -> IO ()
+nodeAsked :: NodeLink n -> IO ()
 nodeAsked link = atomically (writeTVar link.asked True)
 
 -- | Make the probes that @\/health@ asks for, forever, each a call of
 -- @getblockchaininfo@ within 'rpcServerTimeout', and give what the node
 -- said to the action. A probe that fails has marked the RPC down, which
 -- ends the session ('awaitDown').
-probing :: NodeLink -> (ChainInfo -> IO ()) -> IO a
+probing :: NodeLink n -> (ChainInfo -> IO ()) -> IO a
 probing link said = forever $ do
   atomically (readTVar link.asked >>= check >> writeTVar link.asked False)
   r <- tryAny (chainInfo link)
@@ -590,7 +592,7 @@ probing link said = forever $ do
   either (const (return ())) said r
 
 -- | Wait for the next probe to be made.
-awaitProbe :: NodeLink -> IO ()
+awaitProbe :: NodeLink n -> IO ()
 awaitProbe link = do
   n <- readTVarIO link.probes
   atomically (readTVar link.probes >>= check . (> n))

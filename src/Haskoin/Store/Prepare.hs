@@ -147,7 +147,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import GHC.Conc (getNumProcessors)
-import Haskoin (BlockHeight, Network (..))
+import Haskoin (BlockHeight, KnownNetwork, Net, Network)
 import Haskoin.Bitcoind.Endpoint (Endpoint, describeEndpoint)
 import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), call, getBlockchainInfo, rpcServerTimeout)
 import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
@@ -220,7 +220,7 @@ data PrepareStep
 -- | The decision, from the network, the state of the
 -- database, what the node last said of its chain and of its index. Pure:
 -- see the head of the module.
-prepareStep :: Network -> DatabaseState -> NodeState -> IndexState -> PrepareStep
+prepareStep :: Network n -> DatabaseState -> NodeState -> IndexState -> PrepareStep
 prepareStep net database node index = case database of
   HasData -> FollowData
   EmptyDatabase
@@ -318,8 +318,8 @@ askAgain ask state = do
       check (seen >= target || now /= before)
 
 -- | What 'prepare' needs.
-data PrepareConfig = PrepareConfig
-  { net :: !Network,
+data PrepareConfig (n :: Net) = PrepareConfig
+  { net :: !(Network n),
     -- | the folder of the network in the data directory (@DIR\/NET@)
     folder :: !FilePath,
     -- | the node, as the start found or started it
@@ -352,7 +352,7 @@ bootstrapMarker folder = folder </> "bootstrap-started"
 -- | Whether the database in the folder of a network has data: see the
 -- head of the module. The database is opened and closed again, before the
 -- store opens it.
-databaseState :: Network -> FilePath -> IO DatabaseState
+databaseState :: (KnownNetwork n) => Network n -> FilePath -> IO DatabaseState
 databaseState net folder = do
   let dir = folder </> "db"
   exists <- doesDirectoryExist dir
@@ -441,7 +441,7 @@ acceptDatabase logger replaceOld folder ready = do
 -- it by the bootstrap or follow from the genesis block. Before that, a
 -- database of another version is kept, refused or replaced
 -- ('settleVersion'). Throws t'PrepareFailed', with what to do.
-prepare :: PrepareConfig -> IO ()
+prepare :: forall n. (KnownNetwork n) => PrepareConfig n -> IO ()
 prepare cfg = do
   again <- acceptDatabase cfg.logger cfg.replaceOld cfg.folder cfg.ready
   let rebuild = case again of
@@ -462,7 +462,7 @@ prepare cfg = do
     hear endpoint = go False
       where
         go failing = do
-          end <- zmqConnect cfg.net endpoint [HashBlock] (\_ -> atomically (writeTVar cfg.ask.wanted True))
+          end <- zmqConnect @n endpoint [HashBlock] (\_ -> atomically (writeTVar cfg.ask.wanted True))
           let protocol = case end of ProtocolError _ -> True; _ -> False
           case end of
             ProtocolError _
@@ -566,7 +566,7 @@ prepare cfg = do
 -- | What the node says of its index of coin statistics, or why it said
 -- nothing, with the method named: a node whose @-rpcwhitelist@ leaves it
 -- out answers HTTP 403 with no body.
-indexState :: PrepareConfig -> IO (Either Text IndexState)
+indexState :: PrepareConfig n -> IO (Either Text IndexState)
 indexState cfg =
   either (Left . describeCallFailure [getCoinStatsIndex.name]) Right <$> call cfg.node.rpc getCoinStatsIndex
 
@@ -575,7 +575,7 @@ indexState cfg =
 -- ("Haskoin.Store.Node.Topics"). A node that publishes no block is refused
 -- here as it would be there; one that does not answer is asked again
 -- every @rpcWait@.
-hashBlockAt :: PrepareConfig -> Maybe Text -> IO Endpoint
+hashBlockAt :: PrepareConfig n -> Maybe Text -> IO Endpoint
 hashBlockAt cfg rebuild = case cfg.node.zmq of
   Just addresses -> pick addresses
   Nothing ->

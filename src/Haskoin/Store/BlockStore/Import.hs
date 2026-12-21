@@ -43,7 +43,7 @@ where
 import Control.Exception (throwIO, try)
 import Control.Monad (forM, forM_, (>=>))
 import Data.ByteString qualified as B
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
@@ -52,7 +52,9 @@ import Haskoin
   ( Block (..),
     BlockHash (..),
     BlockHeader (..),
-    Network (..),
+    KnownNetwork,
+    Net,
+    Network,
     blockHashToHex,
     headerHash,
   )
@@ -68,13 +70,13 @@ import NQE (Publisher, publish)
 import System.Metrics.StatsD
 
 -- | What the importer needs of the store.
-data ImporterConfig = ImporterConfig
+data ImporterConfig (n :: Net) = ImporterConfig
   { -- | where the events of the store go: the new best block
     pub :: !(Publisher StoreEvent),
     -- | RocksDB database handle
-    db :: !DatabaseReader,
+    db :: !(DatabaseReader n),
     -- | network constants
-    net :: !Network,
+    net :: !(Network n),
     -- | what to do with the best block right after it changes, and when
     -- the store starts, before anything else is written to the database:
     -- a member of a fleet takes a view of the database for the block here
@@ -87,14 +89,14 @@ data ImporterConfig = ImporterConfig
   }
 
 -- | The writer of blocks of a store.
-data Importer = Importer
-  { config :: !ImporterConfig,
+data Importer (n :: Net) = Importer
+  { config :: !(ImporterConfig n),
     -- | StatsD metrics, if enabled
     metrics :: !(Maybe StoreMetrics)
   }
 
 -- | An importer, with its metrics if StatsD is configured.
-newImporter :: ImporterConfig -> IO Importer
+newImporter :: ImporterConfig n -> IO (Importer n)
 newImporter config = do
   metrics <- newStoreMetrics config
   return Importer {config, metrics}
@@ -102,7 +104,7 @@ newImporter config = do
 -- | Make the database ready, before any block is imported: an empty
 -- database gets the genesis block ('initBest'), and the best block is
 -- given to 'onBest'.
-startImporter :: Importer -> IO ()
+startImporter :: (KnownNetwork n) => Importer n -> IO ()
 startImporter self = do
   let cfg = self.config
   runImport self cfg.net initBest >>= \case
@@ -112,7 +114,7 @@ startImporter self = do
     Right () -> getBestBlock self >>= mapM_ cfg.onBest
 
 -- | Log a message with the logger of the importer.
-logError :: Importer -> Text -> IO ()
+logError :: Importer n -> Text -> IO ()
 logError self = logAt LevelError self.config.logger
 
 -- | StatsD metrics of the block store.
@@ -151,7 +153,7 @@ data StoreMetrics = StoreMetrics
 -- height of the best block of the database. A database with no best block
 -- has imported nothing, and its gauge of the height starts at 0, to be
 -- set at its first block. A best block without its header is an error.
-newStoreMetrics :: ImporterConfig -> IO (Maybe StoreMetrics)
+newStoreMetrics :: ImporterConfig n -> IO (Maybe StoreMetrics)
 newStoreMetrics cfg =
   forM cfg.stats $ \s -> do
     b <-
@@ -180,13 +182,13 @@ newStoreMetrics cfg =
     t s x = newStatTiming s ("store." <> x) 1
 
 -- | Update the gauge of the best block height.
-setStoreHeight :: Importer -> IO ()
+setStoreHeight :: Importer n -> IO ()
 setStoreHeight self =
   forM_ self.metrics $ \m ->
     getBestBlock self >>= mapM_ (getBlock self >=> mapM_ (setGauge m.blocks . fromIntegral . (.height)))
 
 -- | Record how long a successful block import took.
-withBlockTiming :: Importer -> IO (Either l r) -> IO (Either l r)
+withBlockTiming :: Importer n -> IO (Either l r) -> IO (Either l r)
 withBlockTiming self go = do
   case self.metrics of
     Just m -> do
@@ -201,7 +203,7 @@ withBlockTiming self go = do
     Nothing -> go
 
 -- | Run an import against the database, returning the import error if it fails.
-runImport :: Importer -> Network -> (Writer -> IO a) -> IO (Either ImportException a)
+runImport :: (KnownNetwork n) => Importer n -> Network n -> (Writer n -> IO a) -> IO (Either ImportException a)
 runImport self net f = do
   r <- try $ runWriterReport net self.config.db self.config.logger f
   forM_ r $ \(_, report) ->
@@ -227,7 +229,8 @@ runImport self net f = do
 
 -- | Run an import, then publish the new best block if there is one.
 runImportNotify ::
-  Importer -> Maybe BlockHash -> (Writer -> IO a) -> IO (Either ImportException a)
+  (KnownNetwork n) =>
+  Importer n -> Maybe BlockHash -> (Writer n -> IO a) -> IO (Either ImportException a)
 runImportNotify self block f = do
   net <- getNetwork self
   runImport self net f >>= \case
@@ -242,19 +245,19 @@ runImportNotify self block f = do
       return (Right x)
 
 -- | Best block in the database.
-getBestBlock :: Importer -> IO (Maybe BlockHash)
+getBestBlock :: Importer n -> IO (Maybe BlockHash)
 getBestBlock self = Q.getBestBlock self.config.db
 
 -- | Data of a block in the database.
-getBlock :: Importer -> BlockHash -> IO (Maybe BlockData)
+getBlock :: Importer n -> BlockHash -> IO (Maybe (BlockData n))
 getBlock self = Q.getBlock self.config.db
 
 -- | Network of the block store.
-getNetwork :: Importer -> IO Network
+getNetwork :: Importer n -> IO (Network n)
 getNetwork self = return self.config.net
 
 -- | Describe a block for logs: height, time, hash and, if the block is given, size.
-blockText :: BlockNode -> Maybe Block -> Text
+blockText :: (KnownNetwork n) => BlockNode -> Maybe (Block n) -> Text
 blockText bn mblock = case mblock of
   Nothing ->
     height <> sep <> t <> sep <> hash

@@ -143,7 +143,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (nub, partition, sortOn)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
-import Data.Serialize (Serialize, decode, encode, putWord64be, runPut)
+import Data.Persist (Persist, decode, encode, getBE, putBE, runGet, runPut)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -157,8 +157,12 @@ import Haskoin
     BlockHash,
     BlockHeader (..),
     ChainFamily (..),
-    Network (..),
+    KnownNetwork,
+    Net,
+    Network,
     OutPoint (..),
+    Satoshi (..),
+    TokenAmount (..),
     TokenData (..),
     Tx (..),
     TxHash,
@@ -316,17 +320,17 @@ newCacheMetrics s = do
     c x = newStatCounter s ("fleet.cache." <> x) 10
 
 -- | Add to a counter of the cache, if metrics are reported.
-tally :: Member -> (CacheMetrics -> StatCounter) -> Int -> IO ()
+tally :: Member n -> (CacheMetrics -> StatCounter) -> Int -> IO ()
 tally m which n = forM_ m.metrics (\x -> incrementCounter (which x) n)
 
 -- | A store that is a member of a fleet.
-data Member = Member
+data Member (n :: Net) = Member
   { config :: !MemberConfig,
     redis :: !R.Connection,
     keys :: !FleetKeys,
-    db :: !DatabaseReader,
+    db :: !(DatabaseReader n),
     -- | the database as it was at each recent block
-    views :: !(Views BlockHash),
+    views :: !(Views n BlockHash),
     -- | the blocks that views were taken of, newest first
     recent :: !(TVar [BlockHash]),
     -- | the blocks of the store's last report, newest first: every report
@@ -381,10 +385,10 @@ data Member = Member
     -- put asks Redis only whether the pool still has them
     -- (@memberPut@). With the bytes that they take, and emptied past
     -- @parentRoom@.
-    parents :: !(IORef (Int, HashMap TxHash Tx)),
+    parents :: !(IORef (Int, HashMap TxHash (Tx n))),
     -- | what each recent block did to addresses, for the cache of extended
     -- public keys ("Haskoin.Store.XPub.Steps")
-    steps :: !Steps,
+    steps :: !(Steps n),
     -- | the address lists of the keys whose trees this store read last
     -- ("Haskoin.Store.XPub.Tree"), at most @addrListBytes@
     addrLists :: !T.AddrLists,
@@ -451,10 +455,10 @@ startMoved now to s
 randomNumber :: IO ByteString
 randomNumber = do
   bytes <- getRandomBytes 8
-  either (throwIO . userError) (return . C.pack . show) (decode bytes :: Either String Word64)
+  either (throwIO . userError) (return . C.pack . show) (runGet (getBE @Word64) bytes)
 
 -- | A member with no views yet, on a connection to the Redis of the fleet.
-newMember :: MemberConfig -> R.Connection -> DatabaseReader -> IO Member
+newMember :: MemberConfig -> R.Connection -> DatabaseReader n -> IO (Member n)
 newMember config redis db = do
   views <- newViews db
   recent <- newTVarIO []
@@ -492,7 +496,7 @@ newMember config redis db = do
 --
 -- The keeper starts here the timing of the pool after a block
 -- (see t'BlockStart'), at the instant that the import ended.
-noteBest :: Member -> BlockHash -> IO ()
+noteBest :: Member n -> BlockHash -> IO ()
 noteBest m block = do
   imported <- getMonotonicTimeNSec
   atomically . modifyTVar' m.recent $ \blocks -> take m.config.depth (block : filter (/= block) blocks)
@@ -516,7 +520,7 @@ noteBest m block = do
 -- that a store far behind its node does not report its old blocks to its
 -- fleet. A program that runs a store with a fleet and no web server must
 -- call this itself.
-setHealthy :: Member -> Bool -> STM ()
+setHealthy :: Member n -> Bool -> STM ()
 setHealthy m well = do
   writeTVar m.healthy well
   unless well (writeTVar m.owed True)
@@ -532,13 +536,13 @@ setHealthy m well = do
 -- pool and counts itself in one step, so a store that answers from the
 -- pool says that it is short from that moment, whether it keeps the pool
 -- or not, and whatever its last turn saw.
-memberShortfall :: Member -> IO D.Shortfall
+memberShortfall :: Member n -> IO D.Shortfall
 memberShortfall m = fleetShortfall m.redis m.keys
 
 -- | Whether this store keeps the pool of its fleet, as its last turn took
 -- or renewed the keeping ('memberTurn'): @keeper@ of the check @fleet@
 -- of @\/health@.
-memberKeeping :: Member -> STM Bool
+memberKeeping :: Member n -> STM Bool
 memberKeeping m = isJust <$> readTVar m.keeping
 
 -- | Let go of the views that the rules do not ask for: all but those of
@@ -546,7 +550,7 @@ memberKeeping m = isJust <$> readTVar m.keeping
 -- three are read in the transaction that lets the views go ('keepViews'),
 -- so that the block store's thread and the member's, which both prune,
 -- each decide on what is there at that moment.
-prune :: Member -> IO ()
+prune :: Member n -> IO ()
 prune m = keepViews m.views $ do
   recent <- readTVar m.recent
   reported <- readTVar m.reported
@@ -559,7 +563,7 @@ prune m = keepViews m.views $ do
 -- and when the best block changes. A store whose own health checks fail
 -- must not call it: its leases then run out, and the fleet goes on
 -- without it.
-memberTick :: Member -> IO ()
+memberTick :: (KnownNetwork n) => Member n -> IO ()
 memberTick m = do
   noteRestarts m
   kept <- readTVarIO m.keeping
@@ -594,13 +598,13 @@ memberTick m = do
 -- hexadecimal, as the keeper of the pool wrote them to Redis
 -- (@getdsprooflist@ of Bitcoin Cash Node). Empty on Bitcoin, which has
 -- none.
-memberProofIds :: Member -> IO [Text]
+memberProofIds :: Member n -> IO [Text]
 memberProofIds m = readProofIds m.redis m.keys
 
 -- | A double-spend proof of the pool of the fleet, by its id or by the id
 -- of the transaction that it is attached to (@getdsproof@ of Bitcoin Cash
 -- Node).
-memberProof :: Member -> Text -> IO (Maybe ProofEntry)
+memberProof :: Member n -> Text -> IO (Maybe ProofEntry)
 memberProof m = readProof m.redis m.keys
 
 -- | Find out whether the pool was emptied since this store's last turn
@@ -608,7 +612,7 @@ memberProof m = readProof m.redis m.keys
 -- the keeper's mirror reads its node's mempool again; the refill brings
 -- back what the pool held before.
 -- The first turn only notes the count.
-noteRestarts :: Member -> IO ()
+noteRestarts :: Member n -> IO ()
 noteRestarts m = do
   now <- fleetRestarts m.redis m.keys
   restarted <- atomically $ do
@@ -634,7 +638,7 @@ noteRestarts m = do
 --
 -- Transactions are not put here: the mirror of the node's mempool
 -- ("Haskoin.Store.Mirror.Run") puts each as it comes ('memberPut').
-memberLoop :: Member -> IO a
+memberLoop :: (KnownNetwork n) => Member n -> IO a
 memberLoop m = registerDelay 2000000 >>= go
   where
     go timer = do
@@ -670,7 +674,7 @@ memberLoop m = registerDelay 2000000 >>= go
 -- ('fleetEventsAfter' says how a dead Redis ends it). An event added
 -- before the read began is after the place it reads from, and is
 -- answered at once: none is lost to the wait.
-memberEvents :: Member -> Bool -> (Int64 -> FleetEvent -> IO ()) -> IO a
+memberEvents :: Member n -> Bool -> (Int64 -> FleetEvent -> IO ()) -> IO a
 memberEvents m whole tell = newIORef (if whole then Just "0-0" else Nothing) >>= go
   where
     go at = listen at >> go at
@@ -697,7 +701,7 @@ memberEvents m whole tell = newIORef (if whole then Just "0-0" else Nothing) >>=
 -- the store keeps now, if it does.
 --
 -- Steps down, and declines to take the keeping, are logged, with why.
-memberTurn :: Member -> Maybe (BlockHash, F.Held) -> IO (Maybe Tenure)
+memberTurn :: Member n -> Maybe (BlockHash, F.Held) -> IO (Maybe Tenure)
 memberTurn m best = do
   mine <- readTVarIO m.keeping
   held <- heldViews m.views
@@ -755,14 +759,14 @@ memberTurn m best = do
 -- | Say that this store took the keeping, in this new tenure. It is
 -- called once for each tenure, from 'memberTurn', and only for a store
 -- that the rules let take the keeping ('Haskoin.Store.Fleet.stepsDown').
-keepingBegins :: Member -> Tenure -> IO ()
+keepingBegins :: Member n -> Tenure -> IO ()
 keepingBegins m t =
   m.config.note LevelInfo ("This store takes the keeping of the pool, in tenure " <> decodeUtf8 t.word)
 
 -- | Which rule of the keeper's next block makes the store unwell, if one
 -- does ('Haskoin.Store.Fleet.ailment'), as its last report found it:
 -- nothing while no keeper says a block.
-memberAilment :: Member -> STM (Maybe F.Ailment)
+memberAilment :: Member n -> STM (Maybe F.Ailment)
 memberAilment m = (>>= uncurry F.ailment) <$> readTVar m.standing
 
 -- | The block that the keeper moves the fleet tip to: its own newest
@@ -771,7 +775,7 @@ memberAilment m = (>>= uncurry F.ailment) <$> readTVar m.standing
 -- ('memberAwaitTip'). This is the choice of the block alone; 'moveTip'
 -- writes it, and the check in the same step
 -- ('Haskoin.Store.Fleet.Pool.Decide.advance') asks Redis for the same.
-keeperTarget :: Member -> IO (Maybe ByteString)
+keeperTarget :: Member n -> IO (Maybe ByteString)
 keeperTarget m = fmap encode . listToMaybe <$> readTVarIO m.reported
 
 -- | Move the fleet tip to the keeper's block (@keeperTarget@), if it is
@@ -787,7 +791,7 @@ keeperTarget m = fmap encode . listToMaybe <$> readTVarIO m.reported
 -- When the block that the store reported is no longer on its main chain,
 -- because the store moved its chain after it reported the block, the tip
 -- stays until the next turn: v'Unsettled'.
-moveTip :: Member -> Tenure -> IO Bool
+moveTip :: (KnownNetwork n) => Member n -> Tenure -> IO Bool
 moveTip m tenure = do
   seen <- fleetTip m.redis m.keys
   keeperTarget m >>= \case
@@ -1013,10 +1017,10 @@ data Way
 -- the blocks did nothing to it. It tells a way that is too long from one
 -- that the store does not know, for what the keeper says of the move; the
 -- keeper empties the pool either way.
-wayBetween :: DatabaseReader -> Maybe BlockHash -> BlockHash -> IO Way
+wayBetween :: forall n. (KnownNetwork n) => DatabaseReader n -> Maybe BlockHash -> BlockHash -> IO Way
 wayBetween db from to = withSnapshotReader db $ \r -> do
   let -- the blocks from one that is not on the main chain back to it
-      back :: Int -> BlockHash -> IO (Either Way ([BlockData], BlockData))
+      back :: Int -> BlockHash -> IO (Either Way ([BlockData n], BlockData n))
       back n h
         | n > farthest = return (Left TooFar)
         | otherwise =
@@ -1026,7 +1030,7 @@ wayBetween db from to = withSnapshotReader db $ \r -> do
                 | bd.main -> return (Right ([], bd))
                 | otherwise -> fmap (\(bs, fork) -> (bd : bs, fork)) <$> back (n + 1) bd.header.prev
       -- the blocks of the main chain from a block down to above a height
-      down :: Int -> BlockData -> BlockData -> IO (Either Way [BlockData])
+      down :: Int -> BlockData n -> BlockData n -> IO (Either Way [BlockData n])
       down n fork bd
         | n > farthest = return (Left TooFar)
         | bd.height <= fork.height = return (if bd.header == fork.header then Right [] else Left NoWay)
@@ -1054,7 +1058,7 @@ wayBetween db from to = withSnapshotReader db $ \r -> do
       let pool = changeOfWay [t | bd <- abandoned, t <- bd.txs] (map (.tx) new)
       let path = map (headerHash . (.header)) (reverse added)
       return (Way Between {pool, reorganised = not (null abandoned), path})
-    confirmedBy :: DatabaseReader -> BlockData -> IO [TxData]
+    confirmedBy :: DatabaseReader n -> BlockData n -> IO [TxData n]
     confirmedBy = blockTxDataOrKeys
 
 -- | What a way between two tips does to the pool, from the ids of the
@@ -1071,7 +1075,7 @@ wayBetween db from to = withSnapshotReader db $ \r -> do
 -- puts it back, with its children ("Haskoin.Store.Mirror"): until then
 -- the pool lacks them, and never shows a transaction whose inputs exist
 -- nowhere.
-changeOfWay :: [TxHash] -> [Tx] -> PoolChange
+changeOfWay :: [TxHash] -> [Tx n] -> PoolChange
 changeOfWay abandoned new =
   PoolChange
     { confirmed = map (encode . txHash) new,
@@ -1087,27 +1091,27 @@ changeOfWay abandoned new =
 -- time that it entered the pool, and what it does at each address: the
 -- transaction touches it, spends an output of it, or pays to it. It is a
 -- function of the transaction and that time alone.
-poolTx :: Network -> TxData -> PoolTx
+poolTx :: forall n. (KnownNetwork n) => Network n -> TxData n -> PoolTx
 poolTx net td =
   PoolTx
     { txid = encode h,
       time,
       inputs = [encode op | op <- spent],
-      body = encode (td :: TxData) {block = MemRef time, deleted = False, spenders = IntMap.empty},
+      body = encode (td :: TxData n) {block = MemRef time, deleted = False, spenders = IntMap.empty},
       entries =
         [PoolTouches (encode a) | a <- touched]
-          <> [ PoolSpends (encode a) (encode i.outpoint) p.value
+          <> [ PoolSpends (encode a) (encode i.outpoint) p.value.get
              | (k, i) <- zip [0 :: Int ..] td.tx.inputs,
                i.outpoint /= nullOutPoint,
                Just p <- [IntMap.lookup k td.prevs],
                Just a <- [address p.script]
              ]
-          <> [ PoolPays (encode a) (encode (OutPoint h i)) o.value o.script
+          <> [ PoolPays (encode a) (encode (OutPoint h i)) o.value.get o.script
              | (i, o) <- zip [0 ..] td.tx.outputs,
                Just a <- [address o.script]
              ]
           -- the outputs that hold tokens, made and used up (CashTokens)
-          <> [ PoolMakes (tokenOut (OutPoint h i) o.script t) {coins = Just (o.value, o.script)}
+          <> [ PoolMakes (tokenOut (OutPoint h i) o.script t) {coins = Just (o.value.get, o.script)}
              | (i, o) <- zip [0 ..] td.tx.outputs,
                Just t <- [scriptTokens net o.script]
              ]
@@ -1126,13 +1130,14 @@ poolTx net td =
       MemRef t -> max 1 t
       BlockRef {} -> max 1 td.timestamp
     spent = [i.outpoint | i <- td.tx.inputs, i.outpoint /= nullOutPoint]
-    address = eitherToMaybe . scriptToAddressBS net
+    address :: ByteString -> Maybe (Address n)
+    address = eitherToMaybe . scriptToAddressBS
     tokenOut op s t =
       PoolTokenOut
         { address = encode <$> address s,
           output = encode op,
           category = encode t.category,
-          amount = t.amount,
+          amount = t.amount.get,
           nft = isJust t.nft,
           coins = Nothing
         }
@@ -1163,13 +1168,13 @@ data PutResult
   deriving (Eq, Show)
 
 -- | Make the keeper's writes to the pool one after the other ('writing').
-memberWriting :: Member -> IO a -> IO a
+memberWriting :: Member n -> IO a -> IO a
 memberWriting m = withMVar m.writing . const
 
 -- | Take transactions of the pool out, with all that spends them, under
 -- the keeper's tenure, as one write of the keeper ('memberWriting'):
 -- those that left, or 'Nothing' when the store no longer keeps.
-memberWithdraw :: Member -> Tenure -> [TxHash] -> IO (Maybe [ByteString])
+memberWithdraw :: Member n -> Tenure -> [TxHash] -> IO (Maybe [ByteString])
 memberWithdraw m t hs = memberWriting m (poolWithdraw m.redis m.keys 32 t (map encode hs))
 
 -- | Put transactions of the mempool of the node that the store follows in
@@ -1197,7 +1202,7 @@ memberWithdraw m t hs = memberWriting m (poolWithdraw m.redis m.keys 32 t (map e
 -- what it read still holds when it puts. The transactions go to the pool
 -- in batches ('poolPut', 'Haskoin.Store.Fleet.Pool.Write.batchSize'), each
 -- a transaction of Redis.
-memberPut :: Member -> Tenure -> [(UnixTime, Tx)] -> IO [PutResult]
+memberPut :: (KnownNetwork n) => Member n -> Tenure -> [(UnixTime, Tx n)] -> IO [PutResult]
 memberPut _ _ [] = return []
 memberPut m tenure txs =
   memberWriting m $
@@ -1304,7 +1309,7 @@ memberPut m tenure txs =
 -- the fleet tip that Redis has now, three times at most. A tip
 -- that moved every time is 'Left': the caller says what not knowing
 -- means to it. The threads that call this run as long as the store.
-memberPoolBody :: Member -> TxHash -> IO (Either TipMoved (Maybe TxData))
+memberPoolBody :: (KnownNetwork n) => Member n -> TxHash -> IO (Either TipMoved (Maybe (TxData n)))
 memberPoolBody m h =
   readTVarIO m.tip >>= \case
     -- no fleet tip known yet: the store has no pool
@@ -1350,7 +1355,7 @@ memberPoolBody m h =
 -- below, and unwell. The web server's admission stays open meanwhile:
 -- closing it would buy only that the requests in line did not count the
 -- wait against their patience.
-memberAwaitTip :: Member -> ByteString -> IO Bool
+memberAwaitTip :: Member n -> ByteString -> IO Bool
 memberAwaitTip m tip = case decode tip of
   Left _ -> return False
   Right block -> bracket enter leave $ \seen ->
@@ -1368,11 +1373,11 @@ memberAwaitTip m tip = case decode tip of
 
 -- | Whether a request waits for the store to import the block of the
 -- fleet tip ('memberAwaitTip'): what a test reads to know that one does.
-memberAwaiting :: Member -> STM Bool
+memberAwaiting :: Member n -> STM Bool
 memberAwaiting m = (> 0) <$> readTVar m.awaiting
 
 -- | The fleet tip as Redis has it now, if there is one.
-memberTip :: Member -> IO (Maybe ByteString)
+memberTip :: Member n -> IO (Maybe ByteString)
 memberTip m = fleetTip m.redis m.keys
 
 -- | Run an action with the database as it was at a block that is taken to
@@ -1394,14 +1399,20 @@ memberTip m = fleetTip m.redis m.keys
 -- of the tip. A tip that another request found in Redis a moment before
 -- is not taken without asking: a request that began just after a move
 -- could then be answered at the tip before it.
-answeringAt :: Member -> ByteString -> (DatabaseReader -> PoolReads -> IO () -> IO a) -> IO (Maybe a)
+answeringAt ::
+  (KnownNetwork n) =>
+  Member n ->
+  ByteString ->
+  (DatabaseReader n -> PoolReads n -> IO () -> IO a) ->
+  IO (Maybe a)
 answeringAt m tip action = answeringWith m tip (\_ r pool confirm -> action r pool confirm)
 
 -- | 'answeringAt', for an action that reads Redis by other ways than the
 -- pool too: it is also given the state that it answers from, which those
 -- reads take ('fleetQuery').
 answeringWith ::
-  Member -> ByteString -> (Pin -> DatabaseReader -> PoolReads -> IO () -> IO a) -> IO (Maybe a)
+  (KnownNetwork n) =>
+  Member n -> ByteString -> (Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) -> IO (Maybe a)
 answeringWith m tip action = case decode tip of
   Left _ -> return Nothing
   Right block -> withViewAt m.views block $ \r -> do
@@ -1443,7 +1454,7 @@ answeringWith m tip action = case decode tip of
 --   the roots and the pool alone, kept for the other reads of the key in
 --   the request. The balances that a caller gives to a read of its
 --   transactions or its unspent outputs are not used.
-fleetQuery :: Member -> Pin -> DatabaseReader -> PoolReads -> IO StoreRead
+fleetQuery :: (KnownNetwork n) => Member n -> Pin -> DatabaseReader n -> PoolReads n -> IO (StoreRead n)
 fleetQuery m pin r pool = do
   kept <- newIORef HashMap.empty
   let plain = pooledRead r pool
@@ -1575,7 +1586,16 @@ fleetQuery m pin r pool = do
 -- nothing stops at the most ('Haskoin.Store.XPub.Tree.buildFrom'), and the cuts of any other
 -- tree, from the cache or advanced by a block, are the addresses that its
 -- scan reads.
-xpubTrees :: Member -> Pin -> DatabaseReader -> T.Want -> Bool -> [Address] -> [XPubSpec] -> IO [T.KeyRead]
+xpubTrees ::
+  (KnownNetwork n) =>
+  Member n ->
+  Pin ->
+  DatabaseReader n ->
+  T.Want ->
+  Bool ->
+  [Address n] ->
+  [XPubSpec] ->
+  IO [T.KeyRead n]
 xpubTrees _ _ _ _ _ _ [] = return []
 xpubTrees m pin r p touch loose xs =
   mapM sized =<< do
@@ -1610,29 +1630,29 @@ xpubTrees m pin r p touch loose xs =
 -- redesign, part 4): for each key, its read of the tree and its totals;
 -- the members of the join of its transactions and what the pages of each
 -- key leave out; and what the pool does at each member that it touches.
-data Wallet = Wallet
+data Wallet (n :: Net) = Wallet
   { -- | read one of each key, in the order of the keys
-    trees :: ![T.KeyRead],
+    trees :: ![T.KeyRead n],
     -- | the totals of each key, in the same order
     totals :: ![KeyTotals],
     -- | the balances of each key, in the same order, with the pool applied:
     -- those of the addresses of the pages read, and of those past the cuts
     -- that the scan reaches, in the order of the scan
     -- ('Haskoin.Store.Common.scanXPubBals'); with 'Haskoin.Store.XPub.Tree.EveryPage', all of the scan
-    balances :: ![[XPubBal]],
+    balances :: ![[XPubBal n]],
     -- | the members of the join ('Haskoin.Store.Database.Query.Pooled.withJoin')
-    parts :: ![Part],
+    parts :: ![Part n],
     -- | for each key whose pages leave something out, the rest
-    more :: ![More],
+    more :: ![More n],
     -- | the members of the join of unspent outputs that the pages of the
     -- keys hold, the loose addresses and those that the pool touches
     -- ('Haskoin.Store.Database.Query.Pooled.withCoinJoin'); all of a key's are there only if read one was asked
     -- for all its pages
-    coinParts :: ![CoinPart],
+    coinParts :: ![CoinPart n],
     -- | the loose addresses that a key has, with their place: those below
     -- a cut, members of their key, not loose; and those past a cut that
     -- the scan reaches and that are used
-    owned :: !(HashMap Address Origin)
+    owned :: !(HashMap (Address n) Origin)
   }
 
 -- | The transactions of the chain of a key after an offset into them, at
@@ -1648,7 +1668,16 @@ data Wallet = Wallet
 -- alone), which answers too; they take the place of its root in the cache
 -- ('T.treeRanges'). That is the only join of the whole history that an
 -- offset makes (counted by the field @wholeJoins@ of a t'Member').
-rangesPast :: Member -> Pin -> DatabaseReader -> XPubSpec -> T.KeyRead -> Word64 -> Word32 -> IO (Maybe [TxRef])
+rangesPast ::
+  (KnownNetwork n) =>
+  Member n ->
+  Pin ->
+  DatabaseReader n ->
+  XPubSpec ->
+  T.KeyRead n ->
+  Word64 ->
+  Word32 ->
+  IO (Maybe [TxRef])
 rangesPast m pin r x k c limit = case k.root.ranges of
   T.NotBuilt -> Just <$> whole
   T.Built gs
@@ -1710,7 +1739,14 @@ rangesPast m pin r x k c limit = case k.root.ranges of
 -- bytes, written in the cache if it still has the root read. That is the
 -- only join of the whole history that an offset makes (counted by the
 -- field @wholeJoins@ of a t'Member').
-buildRanges :: Member -> Pin -> DatabaseReader -> XPubSpec -> T.KeyRead -> IO ([Word64], [(T.RangeGroup, ByteString)])
+buildRanges ::
+  (KnownNetwork n) =>
+  Member n ->
+  Pin ->
+  DatabaseReader n ->
+  XPubSpec ->
+  T.KeyRead n ->
+  IO ([Word64], [(T.RangeGroup, ByteString)])
 buildRanges m pin r x k = do
   atomicModifyIORef' m.wholeJoins (\w -> (w + 1, ()))
   (ext, chg) <- keyAddresses m r x i k.root
@@ -1726,7 +1762,7 @@ buildRanges m pin r x k = do
     i = layerId r.initGap r.maxGap x
 
 -- | The ranges of a group, or 'Nothing' if the cache dropped it.
-rangeGroup :: Member -> Pin -> ByteString -> T.RangeGroup -> IO (Maybe [T.Range])
+rangeGroup :: Member n -> Pin -> ByteString -> T.RangeGroup -> IO (Maybe [T.Range])
 rangeGroup m pin i g =
   T.treePages m.redis m.keys.prefix i pin.tip [g.name] >>= \case
     Just [bytes] -> case T.decodeGroup bytes of
@@ -1742,15 +1778,17 @@ rangeGroup m pin i g =
 -- newest number of the first range not passed over, read for about so
 -- many groups.
 rangesSkip ::
-  Member ->
+  (KnownNetwork n) =>
+  (KnownNetwork n) =>
+  Member n ->
   Pin ->
-  DatabaseReader ->
-  (T.Want -> IO Wallet) ->
+  DatabaseReader n ->
+  (T.Want -> IO (Wallet n)) ->
   XPubSpec ->
   Word32 ->
   (Counted -> Maybe Word64) ->
   Word64 ->
-  (Maybe Skipped -> IO ()) ->
+  (Maybe (Skipped n) -> IO ()) ->
   IO ()
 rangesSkip m pin r wallet x hint by c0 action = do
   w0 <- wallet (T.Newest 0 Nothing)
@@ -1800,7 +1838,14 @@ dropCounted _ c as = (c, as)
 
 -- | The addresses of a key up to the cuts of a root: from this store's
 -- memory, or the cache, or derived, kept in memory for the next request.
-keyAddresses :: Member -> DatabaseReader -> XPubSpec -> ByteString -> T.Root -> IO ([Address], [Address])
+keyAddresses ::
+  (KnownNetwork n) =>
+  Member n ->
+  DatabaseReader n ->
+  XPubSpec ->
+  ByteString ->
+  T.Root ->
+  IO ([Address n], [Address n])
 keyAddresses m r x i root = do
   (e, c) <- keyAddressBytes m r x i root
   either (fail . ("The address lists of a key: " <>)) return $
@@ -1809,7 +1854,15 @@ keyAddresses m r x i root = do
 -- | The address lists of a key up to the cuts of a root, as their bytes
 -- ('T.addressList'), from where 'keyAddresses' gets them: those that this
 -- store holds, made by it, are not decoded again.
-keyAddressBytes :: Member -> DatabaseReader -> XPubSpec -> ByteString -> T.Root -> IO (ByteString, ByteString)
+keyAddressBytes ::
+  forall n.
+  (KnownNetwork n) =>
+  Member n ->
+  DatabaseReader n ->
+  XPubSpec ->
+  ByteString ->
+  T.Root ->
+  IO (ByteString, ByteString)
 keyAddressBytes m r x i root = do
   held <- T.addrListGet m.addrLists i
   case held of
@@ -1826,7 +1879,7 @@ keyAddressBytes m r x i root = do
   where
     w = fromIntegral root.width
     cuts = (fromIntegral root.external.cut * w, fromIntegral root.change.cut * w)
-    valid (e, c) = isRight (T.decodeAddresses root.width e) && isRight (T.decodeAddresses root.width c)
+    valid (e, c) = isRight (T.decodeAddresses @n root.width e) && isRight (T.decodeAddresses @n root.width c)
     enough (e, c) = B.length e >= fst cuts && B.length c >= snd cuts
     cut (e, c) = (B.take (fst cuts) e, B.take (snd cuts) c)
 
@@ -1842,7 +1895,16 @@ keyAddressBytes m r x i root = do
 -- gap of a chain makes the scan go on past the cut, for this request only
 -- (as @layered@ does): the balances past it are then read with the pool,
 -- and the addresses that the pool uses there join as members.
-walletRead :: Member -> Pin -> DatabaseReader -> PoolReads -> T.Want -> [XPubSpec] -> [Address] -> IO Wallet
+walletRead ::
+  (KnownNetwork n) =>
+  Member n ->
+  Pin ->
+  DatabaseReader n ->
+  PoolReads n ->
+  T.Want ->
+  [XPubSpec] ->
+  [Address n] ->
+  IO (Wallet n)
 walletRead m pin r pool p xs loose0 = do
   let loose1 = nub loose0
   keyReads <- xpubTrees m pin r p True loose1 xs
@@ -2048,10 +2110,15 @@ walletRead m pin r pool p xs loose0 = do
             { summary =
                 XPubSummary
                   { confirmed =
-                      ext.confirmed + chg.confirmed - pick (\s -> s.spent - s.both) + extraSum (.confirmed),
-                    unconfirmed = pick (\s -> s.paid - s.both) + sum [b.unconfirmed | (_, b) <- extraB],
+                      Satoshi
+                        (ext.confirmed + chg.confirmed - pick (\s -> s.spent - s.both) + extraSum (.confirmed.get)),
+                    unconfirmed = Satoshi (pick (\s -> s.paid - s.both) + sum [b.unconfirmed.get | (_, b) <- extraB]),
                     received =
-                      ext.received + sum [s.paid | (0, _, s) <- mine] + sum [b.received | (OfKey _ 0 _, b) <- extraB],
+                      Satoshi
+                        ( ext.received
+                            + sum [s.paid | (0, _, s) <- mine]
+                            + sum [b.received.get | (OfKey _ 0 _, b) <- extraB]
+                        ),
                     utxo =
                       ext.utxo
                         + chg.utxo
@@ -2078,7 +2145,7 @@ walletRead m pin r pool p xs loose0 = do
       let outOf b = either (error . ("An output of a posting that does not read: " <>)) id (decode b)
           spentHere = HashSet.fromList [outOf ob | q <- ps, PoolSpends _ ob _ <- q.entries]
           made =
-            [ Unspent {block = MemRef q.time, outpoint = op, value = v, script = s, address = Just a}
+            [ Unspent {block = MemRef q.time, outpoint = op, value = Satoshi v, script = s, address = Just a}
             | q <- ps,
               PoolPays _ ob v s <- q.entries,
               let op = outOf ob,
@@ -2106,7 +2173,7 @@ addrListBytes = 64 * 1024 * 1024
 
 -- | Read one of a tree made in memory, as the script reads one in the
 -- cache.
-treeRead :: Member -> T.Want -> Bool -> [Address] -> T.Tree -> IO T.KeyRead
+treeRead :: (KnownNetwork n) => Member n -> T.Want -> Bool -> [Address n] -> T.Tree n -> IO (T.KeyRead n)
 treeRead m p touch loose t = do
   got <- T.descend (return . (`HashMap.lookup` t.fields)) list p t.root
   (pages, bound) <- either (\e -> fail ("A tree made in memory: " <> e)) return got
@@ -2128,7 +2195,16 @@ treeRead m p touch loose t = do
 -- the cache, given the blocks whose trees the cache keeps: 'Nothing' if
 -- the store advanced it and the cache took it, for the store has only the
 -- pages that it changed; the whole tree if it built it from nothing.
-xpubTree :: Member -> Pin -> DatabaseReader -> XPubSpec -> ByteString -> [Written] -> IO (Maybe T.Tree)
+xpubTree ::
+  forall n.
+  (KnownNetwork n) =>
+  Member n ->
+  Pin ->
+  DatabaseReader n ->
+  XPubSpec ->
+  ByteString ->
+  [Written] ->
+  IO (Maybe (T.Tree n))
 xpubTree m pin r x i written0 = do
   block <- pinnedBlock r pin
   let hash = headerHash block.header
@@ -2165,7 +2241,7 @@ xpubTree m pin r x i written0 = do
         _ <- offer (T.offerAll t)
         T.addrListPut m.addrLists i (T.addressList t.external, T.addressList t.change)
         return (Just t)
-      from :: Int -> [Written] -> IO (Maybe T.Tree)
+      from :: Int -> [Written] -> IO (Maybe (T.Tree n))
       from tries written = do
         mbase <-
           if m.config.xpubCache && tries > 0
@@ -2220,7 +2296,7 @@ xpubTree m pin r x i written0 = do
           Nothing -> fail ("A base block that the database does not have: " <> show (h :: BlockHash))
 
 -- | The block that a request answers from, in its view of the database.
-pinnedBlock :: DatabaseReader -> Pin -> IO BlockData
+pinnedBlock :: DatabaseReader n -> Pin -> IO (BlockData n)
 pinnedBlock r pin = case decode pin.tip of
   Left e -> fail ("A pinned block that is not a hash: " <> e)
   Right hash ->
@@ -2240,7 +2316,7 @@ shown = T.pack . show
 -- what spends their outputs: what a put needs of the parents that it
 -- spends from, and a reading of the mirror of what each spends from. The
 -- @bodies@ of @redisPool@ read the spenders too, which a put does not need.
-poolRecords :: Network -> R.Connection -> FleetKeys -> Pin -> [TxHash] -> IO [Maybe TxData]
+poolRecords :: (KnownNetwork n) => Network n -> R.Connection -> FleetKeys -> Pin -> [TxHash] -> IO [Maybe (TxData n)]
 poolRecords _ _ _ _ [] = return []
 poolRecords net conn keys pin hs =
   map (txRecord net) <$> poolRead conn keys 32 pin "records" [B.concat (map encode hs)]
@@ -2264,11 +2340,11 @@ parentRoom = 16 * 1024 * 1024
 -- of any unconfirmed transaction since Bitcoin Core 28, whatever the
 -- transaction says of itself, and none can on Bitcoin Cash, which has no
 -- such rule.
-txRecord :: Network -> ByteString -> Maybe TxData
+txRecord :: forall n. (KnownNetwork n) => Network n -> ByteString -> Maybe (TxData n)
 txRecord net bytes
   | B.null bytes = Nothing
   | otherwise = case L.readRecord "" bytes >>= decode . (.body) of
-      Right td -> Just (td :: TxData) {rbf = net.chain == Bitcoin}
+      Right td -> Just (td :: TxData n) {rbf = net.chain == Bitcoin}
       Left e -> error ("A record of the pool that does not read: " <> e)
 
 -- | The shared pool of a fleet at the version of the state of a request
@@ -2283,7 +2359,7 @@ txRecord net bytes
 -- the sums are made here from them: the pool keeps no sum, so a put or a
 -- withdrawal writes nothing for the addresses that it touches but their
 -- postings, and every read at one version agrees with every other.
-redisPool :: Network -> R.Connection -> FleetKeys -> Pin -> IO () -> PoolReads
+redisPool :: forall n. (KnownNetwork n) => Network n -> R.Connection -> FleetKeys -> Pin -> IO () -> PoolReads n
 redisPool net conn keys pin checked =
   PoolReads
     { summaries = \as -> folds "a" "s" L.summarise (map encode as),
@@ -2311,21 +2387,21 @@ redisPool net conn keys pin checked =
           _ -> throwIO (userError "Not one summary of a category"),
       categoryTxs = \c start n -> map listed <$> range "c" (encode c) (stamped start) n,
       categoryOuts = \c start n ->
-        outs "c" (encode c) start n L.categoryOutputs (eitherToMaybe . scriptToAddressBS net)
+        outs "c" (encode c) start n L.categoryOutputs (eitherToMaybe . scriptToAddressBS)
     }
   where
     ask what args = poolRead conn keys 32 pin what args <* checked
     -- a fold of all the postings of each key, kept in Redis for a key
     -- that has many ("Haskoin.Store.Fleet.Pool.Layout")
-    folds :: (Serialize r) => ByteString -> ByteString -> ([L.Posting] -> r) -> [ByteString] -> IO [r]
+    folds :: (Persist r) => ByteString -> ByteString -> ([L.Posting] -> r) -> [ByteString] -> IO [r]
     folds kind fold f ks = poolFolds conn keys 32 pin L.memoAbove kind fold f ks <* checked
     posting kind m = either error id ((if kind == "a" then L.readAddressPosting else L.readCategoryPosting) 32 m)
     -- the postings of a key from a place, at most so many
     range kind key from n = map (posting kind) <$> ask "range" [kind, key, from, num n]
     listed p = (p.time, either error id (decode p.txid))
-    stamped :: (Serialize k) => Maybe (UnixTime, k) -> ByteString
+    stamped :: (Persist k) => Maybe (UnixTime, k) -> ByteString
     stamped = maybe "" (\(time, k) -> stamp time (encode k))
-    stamp time txid = runPut (putWord64be (complement time)) <> txid
+    stamp time txid = runPut (putBE (complement time)) <> txid
     -- The outputs that the postings of a key make, from one of a time or
     -- from the newest, at most so many, each with whether the pool spends
     -- it at the version: postings are read until there are as many, and
@@ -2335,7 +2411,9 @@ redisPool net conn keys pin checked =
       found <- take n <$> gather (stamped ((\(t, o) -> (t, o.hash)) <$> start)) []
       spent <- spenders [o | (o, _, _, _) <- found]
       return
-        [ (Unspent {block = MemRef time, outpoint = o, value = v, script = s, address = addressOf s}, isJust by)
+        [ ( Unspent {block = MemRef time, outpoint = o, value = Satoshi v, script = s, address = addressOf s},
+            isJust by
+          )
         | ((o, time, v, s), by) <- zip found spent
         ]
       where
