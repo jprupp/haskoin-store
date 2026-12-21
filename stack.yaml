@@ -32,9 +32,9 @@ extra-deps:
   - git: https://github.com/jprupp/haskoin-client
     commit: c0d0585a3e77e2389ebbcbf05b2bc5b099d67b50
   - git: https://github.com/jprupp/rocksdb-query
-    commit: f7bfd00dc4553e37867f7db2c1b231929bf57754
+    commit: d1f6ad715ff74a39998a1aedd1ccfdaf14f47a19
   - git: https://github.com/jprupp/rocksdb-haskell
-    commit: 92c139aab306f2f227e5dccbbfb322b8b4bbcef9
+    commit: 76b1ff75eda08a84d10a70793f62b6341b420ec6
   - git: https://github.com/jprupp/warpy
     commit: a3a43e0f72cfaa2f2bb16300bf0d5a4f42570cce
   - git: https://github.com/jprupp/warpy-server

@@ -31,11 +31,11 @@
       flake = false;
     };
     rocksdb-query = {
-      url = "github:jprupp/rocksdb-query/f7bfd00dc4553e37867f7db2c1b231929bf57754";
+      url = "github:jprupp/rocksdb-query/d1f6ad715ff74a39998a1aedd1ccfdaf14f47a19";
       flake = false;
     };
     rocksdb-haskell = {
-      url = "github:jprupp/rocksdb-haskell/92c139aab306f2f227e5dccbbfb322b8b4bbcef9";
+      url = "github:jprupp/rocksdb-haskell/76b1ff75eda08a84d10a70793f62b6341b420ec6";
       flake = false;
     };
     warpy = {
