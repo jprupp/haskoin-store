@@ -162,6 +162,8 @@ programs() {
   [ "$own_valkey" = yes ] || return 0
   step="installing Valkey"
   case $(pm) in
+    # Only when this run installed the package: its own instance starts at once, with the system's
+    # settings, and must not run beside ours. A package that was there already is the user's, left alone.
     apt-get) has_pkg valkey-server || { pkg valkey-server; act systemctl disable --now valkey-server; } ;;
     dnf) has_pkg valkey || { pkg valkey; act systemctl disable --now valkey; }
       [ "$selinux" = no ] || rule redis_var_run_t '/run/haskoin-[^/]+-valkey(/.*)?' ;;
@@ -196,6 +198,8 @@ install_net() {
     [ "$wrote" = no ] || any=yes reload=yes
   fi
   if [[ " ${parts[*]} " == *" valkey "* ]]; then
+    # Valkey's data folder (the unit's StateDirectory makes the same), private to the store's user
+    [ -d "$root$d-valkey" ] || { act install -d -m 0700 "$root$d-valkey"; act chown haskoin-store:haskoin-store "$root$d-valkey"; }
     put "/etc/haskoin-store/$n-valkey.conf" 644 "$(cat "$tmp/native/$n/valkey.conf")"
     [ "$wrote" = no ] || any=yes reload=yes
   else rmf "/etc/haskoin-store/$n-valkey.conf" || true; fi
@@ -246,7 +250,7 @@ remove() {
     rmf "/nix/var/nix/profiles/${profile[$p]}" || true
     for u in "$root/nix/var/nix/profiles/${profile[$p]}"-*-link; do [ ! -L "$u" ] || act rm -f "$u"; done
   done
-  say "Removed: $nets. Their data stays in /var/lib/haskoin-store, and the user haskoin-store too."
+  say "Removed: $nets. Their data and logs stay in /var/lib/haskoin-store and /var/log/haskoin-store, and the user haskoin-store too."
   [ -n "$left" ] || [ ! -e "$root/usr/local/bin/haskoin-store" ] || say "/usr/local/bin/haskoin-store stays."
 }
 main() {

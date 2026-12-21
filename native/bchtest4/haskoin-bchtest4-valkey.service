@@ -6,6 +6,8 @@ PartOf=haskoin-bchtest4.target
 [Service]
 ExecStart=@VALKEY@ /etc/haskoin-store/bchtest4-valkey.conf
 Group=haskoin-store
+LogsDirectory=haskoin-store
+LogsDirectoryMode=0750
 MemoryDenyWriteExecute=yes
 NoNewPrivileges=yes
 PrivateDevices=yes
@@ -15,6 +17,8 @@ ProtectSystem=full
 Restart=on-failure
 RuntimeDirectory=haskoin-bchtest4-valkey
 RuntimeDirectoryMode=0750
+StateDirectory=haskoin-store/bchtest4-valkey
+StateDirectoryMode=0700
 Type=notify
 User=haskoin-store
 

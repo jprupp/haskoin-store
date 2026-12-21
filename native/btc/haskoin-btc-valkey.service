@@ -6,6 +6,8 @@ PartOf=haskoin-btc.target
 [Service]
 ExecStart=@VALKEY@ /etc/haskoin-store/btc-valkey.conf
 Group=haskoin-store
+LogsDirectory=haskoin-store
+LogsDirectoryMode=0750
 MemoryDenyWriteExecute=yes
 NoNewPrivileges=yes
 PrivateDevices=yes
@@ -15,6 +17,8 @@ ProtectSystem=full
 Restart=on-failure
 RuntimeDirectory=haskoin-btc-valkey
 RuntimeDirectoryMode=0750
+StateDirectory=haskoin-store/btc-valkey
+StateDirectoryMode=0700
 Type=notify
 User=haskoin-store
 

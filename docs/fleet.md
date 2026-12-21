@@ -108,21 +108,10 @@ shared:
 too, with a password, evicts only the xpub cache when it is full and keeps nothing on disk ([Configuration, "Redis: the
 fleet"](configuration.md#redis-the-fleet) says why, and how much memory to give it):
 
-```sh
-sudo apt-get install -y valkey-server
-sudo mkdir -p /etc/haskoin-store
-openssl rand -hex 32 | sudo tee /etc/haskoin-store/valkey.secret > /dev/null
-sudo chmod 600 /etc/haskoin-store/valkey.secret
-sudo tee -a /etc/valkey/valkey.conf > /dev/null <<EOF
-bind 127.0.0.1 192.0.2.10
-requirepass $(sudo cat /etc/haskoin-store/valkey.secret)
-maxmemory 2gb
-maxmemory-policy volatile-lru
-save ""
-appendonly no
-EOF
-sudo systemctl restart valkey-server
-```
+Set it up as [installing.md, "An outside Valkey or node"](installing.md#an-outside-valkey-or-node) step 1 does
+(the store's own instance, `haskoin-store-valkey`, with its settings in `/etc/haskoin-store/valkey.conf`, not the
+system's `/etc/valkey/valkey.conf`), with two changes: `bind 127.0.0.1 192.0.2.10` in place of `bind 0.0.0.0`, and
+`sudo apt-get install -y valkey-server` for the package (and `valkey-server` for the system's instance to disable).
 
 The password is in `/etc/haskoin-store/valkey.secret`, readable by root alone. Copy that file to the same place on
 each machine of a store (with `scp`, through a root shell).

@@ -234,15 +234,41 @@ an outside node alone.
   below; `hostname -I` lists yours). The recipe is written for a pod of the machine; with a pod of your own, an
   outside node is not tested.
 
-1. **Valkey.** Install it, give it a password, and start it:
+1. **Valkey.** Install it, and run an instance of the store's own beside the system's: its settings in
+   `/etc/haskoin-store/valkey.conf`, its data in `/var/lib/haskoin-store/valkey`, its log in
+   `/var/log/haskoin-store/valkey.log`, its own unit `haskoin-store-valkey`. Nothing of the system's Valkey
+   (`/etc/valkey`, `/var/lib/valkey`, `/var/log/valkey`, the service `valkey`) is read or changed; the package
+   brings the program and the user `valkey`.
 
    ```sh
    sudo dnf install -y valkey
-   openssl rand -hex 32 | sudo tee /etc/valkey/password > /dev/null && sudo chmod 600 /etc/valkey/password
-   printf '%s\n' 'bind 0.0.0.0' "requirepass $(sudo cat /etc/valkey/password)" 'maxmemory 2gb' \
-     'maxmemory-policy volatile-lru' 'save ""' 'appendonly no' | sudo tee -a /etc/valkey/valkey.conf > /dev/null
-   sudo systemctl enable --now valkey
+   sudo systemctl disable --now valkey        # the package's own instance, not used here
+   sudo install -d -m 0755 /etc/haskoin-store
+   openssl rand -hex 32 | sudo tee /etc/haskoin-store/valkey.secret > /dev/null && sudo chmod 600 /etc/haskoin-store/valkey.secret
+   sudo install -m 0640 -g valkey /dev/null /etc/haskoin-store/valkey.conf
+   printf '%s\n' 'bind 0.0.0.0' "requirepass $(sudo cat /etc/haskoin-store/valkey.secret)" 'maxmemory 2gb' \
+     'maxmemory-policy volatile-lru' 'save ""' 'appendonly no' 'supervised systemd' \
+     'dir /var/lib/haskoin-store/valkey' 'logfile /var/log/haskoin-store/valkey.log' \
+     | sudo tee /etc/haskoin-store/valkey.conf > /dev/null
+   sudo tee /etc/systemd/system/haskoin-store-valkey.service > /dev/null <<'EOF'
+   [Unit]
+   Description=haskoin-store: Valkey
+   [Service]
+   Type=notify
+   User=valkey
+   ExecStart=/usr/bin/valkey-server /etc/haskoin-store/valkey.conf
+   StateDirectory=haskoin-store/valkey
+   StateDirectoryMode=0700
+   LogsDirectory=haskoin-store
+   Restart=on-failure
+   [Install]
+   WantedBy=multi-user.target
+   EOF
+   sudo systemctl daemon-reload && sudo systemctl enable --now haskoin-store-valkey
    ```
+
+   (On Debian and Ubuntu the package is `valkey-server` and the unit is `valkey-server`.) The log is not
+   rotated: add a `logrotate` entry for `/var/log/haskoin-store/*.log` with `copytruncate` if it grows.
 
 2. **The node**, from Bitcoin Core's release archive (checked as bitcoincore.org says), in `/usr/local/bin`, under
    its own user, with its data in `/srv/haskoin/btc`. Fedora's packaged `bitcoind` (`bitcoin-core-server`) runs
@@ -333,6 +359,10 @@ Ubuntu from their own packages (on Fedora `nix` and `nix-daemon`, with SELinux l
 `/nix/store` so that systemd may run the services from it). It downloads the node, Valkey and the store built by
 this repository's flake, and runs them as systemd services: `haskoin-btc.target` and its units `haskoin-btc-node`,
 `haskoin-btc-valkey` and `haskoin-btc-store`. The data is in `/var/lib/haskoin-store/btc`.
+Each network's Valkey keeps its settings in `/etc/haskoin-store/btc-valkey.conf`, its data in
+`/var/lib/haskoin-store/btc-valkey` and its log in `/var/log/haskoin-store/btc-valkey.log`. The system's own
+Valkey, if you install it, is not touched and does not interfere (it keeps `/etc/valkey`, `/var/lib/valkey`,
+`/var/log/valkey`).
 
 1. **On another distribution only, install Nix** with its official installer, then open a new terminal:
 

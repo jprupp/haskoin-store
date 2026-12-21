@@ -119,7 +119,9 @@ is of the Redis, so it is the same with `--no-xpub-cache`: another store of
 the fleet may use the cache. A change made while the store runs is not
 seen. The pod and the NixOS module run Valkey with both lines
 ([pod.md](pod.md), [nixos.md](nixos.md)); a Redis that you run is yours to
-set.
+set. The Valkey of the installer and of the NixOS module has its own
+files: `/etc/haskoin-store/NET-valkey.conf`, `/var/lib/haskoin-store/NET-valkey`
+and `/var/log/haskoin-store/NET-valkey.log`, never the system's Valkey's.
 
 **Give Redis room.** Set `maxmemory` to hold the pool at its largest, plus
 a tenth for the rest of the fleet (the tip, the leases, the stream of
