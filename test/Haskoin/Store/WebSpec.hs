@@ -19,6 +19,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
 import Data.Default (def)
 import Data.Either (isLeft)
+import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List qualified as L
@@ -65,7 +66,8 @@ import Haskoin
 import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
 import Haskoin.Store.Api.Transactions (postTx)
 import Haskoin.Store.Data
-  ( BlockData (..),
+  ( BinfoBalance (..),
+    BlockData (..),
     BlocksHealth (..),
     Check (..),
     CheckStatus (..),
@@ -87,6 +89,7 @@ import Haskoin.Store.Data
     blocksCheck,
     checkType,
     checkingText,
+    zeroBalance,
   )
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Web
@@ -102,6 +105,7 @@ import Haskoin.Store.Web
     rerunOn,
     untilBodyEnds,
   )
+import Haskoin.Store.Web.Binfo (binfoAddrs)
 import Haskoin.Store.Web.Health (HealthReport (..), reportHealth, switchedAt)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
 import Haskoin.Store.Web.State
@@ -683,6 +687,23 @@ spec = do
       noLegacyForm bchTest4
       noLegacyForm bchChip
       noLegacyForm bchRegTest
+  -- The loose addresses of @\/blockchain\/multiaddr@ come out of a hash map,
+  -- whose order moves with the hash of an address (it did between
+  -- haskoin-core 4 and 5), so the answer sorts them by their bytes.
+  describe "the addresses of a multiaddr answer" $ do
+    let h1 = ripemd160 ("multiaddr order 1" :: ByteString)
+        h2 = ripemd160 ("multiaddr order 2" :: ByteString)
+        keyHashes = [min h1 h2, max h1 h2]
+        -- by kind first, then by hash: the bytes of the database's key
+        ordered :: [Address 'Btc]
+        ordered =
+          map PubKeyAddress keyHashes
+            <> map ScriptAddress keyHashes
+            <> map WitnessPubKeyAddress keyHashes
+        looseOf as = [b.address | b@BinfoAddrBalance {} <- binfoAddrs (HashMap.fromList as) HashMap.empty]
+    it "come in the order of their bytes, not in that of the hash map" $
+      looseOf [(a, zeroBalance a) | a <- reverse ordered] `shouldBe` ordered
+
   describe "swagger.yaml" $
     it "has no bare y, n, yes, no, on or off, which YAML 1.1 reads as Booleans" $
       case storeOpenApi btc (ApiLimits (Just 20000) (Just 500) (Just 100) (Just 50000)) True of

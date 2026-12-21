@@ -18,6 +18,7 @@ module Haskoin.Store.Web.Binfo
     binfoHistory,
     binfoBlocksDay,
     binfoMultiAddr,
+    binfoAddrs,
     binfoRawAddr,
     binfoReceived,
     binfoSent,
@@ -79,6 +80,7 @@ import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
+import Data.List (sortOn)
 import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Persist qualified as P
 import Data.String.Conversions (cs)
@@ -818,9 +820,13 @@ binfoMultiAddr st p r =
 -- writes them in @multiaddr@: those of the keys from their totals, the
 -- received and the account index of the external chain, the change index
 -- of the other, each the next index after the last used, 0 if none is.
-binfoAddrs :: HashMap (Address n) (Balance n) -> HashMap XPubSpec KeyTotals -> [BinfoBalance n]
-binfoAddrs abals totals = map (uncurry keyBal) (HashMap.toList totals) <> map addrBal (HashMap.elems abals)
+-- The addresses of no key come after the keys, in the order of their bytes.
+binfoAddrs :: (KnownNetwork n) => HashMap (Address n) (Balance n) -> HashMap XPubSpec KeyTotals -> [BinfoBalance n]
+binfoAddrs abals totals = map (uncurry keyBal) (HashMap.toList totals) <> map (addrBal . snd) loose
   where
+    -- in the order of the bytes of the addresses, as the database writes
+    -- them: the order of a hash map changes with the hash of an address
+    loose = sortOn (P.encode . fst) (HashMap.toList abals)
     keyBal x t =
       let bal = t.summary.confirmed.get + t.summary.unconfirmed.get
           received = t.summary.received.get

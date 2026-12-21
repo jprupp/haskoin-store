@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **`/blockchain/multiaddr` lists its loose addresses in a set order.** The
+  addresses of no key in `addresses` come after the keys, sorted by their
+  bytes (the kind of address, then its hash). Before, their order was that
+  of a hash table, which no client could rely on and which haskoin-core 5
+  would have changed.
 - **Built on haskoin-core 5.** The network is a type there (`Network n`,
   `Tx n`, `Block n`, `Address n`), so the store's own records and
   functions that hold a network or an address take it too (`StoreConfig n`,
