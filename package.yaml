@@ -133,7 +133,7 @@ library:
     - http-types ^>= 0.12.6
     - network ^>= 3.2.12.0
     - nqe ^>= 0.7.1
-    - rocksdb-haskell-jprupp ^>= 2.9.0
+    - rocksdb-haskell-jprupp ^>= 3.0.0
     - rocksdb-query ^>= 0.9.0
     # the keys of the compressed scripts of undo data
     # (Haskoin.Store.NodeFiles.Compress)
@@ -318,7 +318,7 @@ tests:
       - nqe ^>= 0.7.1
       - process ^>= 1.6.26.1
       - QuickCheck >= 2.16 && < 2.18
-      - rocksdb-haskell-jprupp ^>= 2.9.0
+      - rocksdb-haskell-jprupp ^>= 3.0.0
       - rocksdb-query ^>= 0.9.0
       # the keys of the compressed scripts of undo data
       # (Haskoin.Store.NodeFiles.Compress)
@@ -383,7 +383,7 @@ benchmarks:
       - network ^>= 3.2.12.0
       - nqe ^>= 0.7.1
       - random ^>= 1.3.1
-      - rocksdb-haskell-jprupp ^>= 2.9.0
+      - rocksdb-haskell-jprupp ^>= 3.0.0
       - stm ^>= 2.5.3.1
       - streaming-commons ^>= 0.2.3
       - testbed ^>= 0.3.0
