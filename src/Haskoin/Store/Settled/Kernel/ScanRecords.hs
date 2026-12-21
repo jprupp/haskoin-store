@@ -106,7 +106,7 @@ import Foreign.Ptr (Ptr, WordPtr, castPtr, plusPtr, ptrToWordPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Crypto.Hash (Hash256)
-import Haskoin.Network.Data (Network (..))
+import Haskoin.Network.Data (Network)
 import Haskoin.Store.Settled.Kernel.Scan
   ( BlockPlace (..),
     KernelBlock (..),
@@ -129,7 +129,7 @@ newtype AddressKinds = AddressKinds Word32
 -- | The kinds of address of a network, as haskoin-core decides them: a
 -- witness program has an address on a network with a Bech32 prefix, and
 -- a script hash of 256 bits on a network with a CashAddr prefix.
-addressKinds :: Network -> AddressKinds
+addressKinds :: Network n -> AddressKinds
 addressKinds network = AddressKinds (kind 1 network.bech32Prefix .|. kind 2 network.cashAddrPrefix)
   where
     kind bit prefix = if isJust prefix then bit else 0

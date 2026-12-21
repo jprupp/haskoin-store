@@ -5,8 +5,8 @@
 module Haskoin.Store.Database.KeysSpec (spec) where
 
 import Data.ByteString qualified as B
-import Data.Serialize (Serialize, decode, encode)
-import Haskoin (btcRegTest)
+import Data.Persist (Persist, decode, encode)
+import Haskoin (Address, Net (..))
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
 import Haskoin.Store.Database.Types
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
@@ -47,9 +47,9 @@ spec = describe "the keys of the database" $ do
     forAll ((,) <$> address <*> choose (0, 0xffffff)) $ \(a, sp) ->
       addrTxKeyBytes sp (encode a) === encode (AddrTxKey a sp)
   where
-    address = arbitraryAddress btcRegTest
+    address = arbitraryAddress :: Gen (Address 'BtcRegTest)
     block = BlockRef <$> arbitrary <*> arbitrary
 
 -- | Every key of the generator reads back as itself.
-back :: (Serialize k, Eq k, Show k) => Gen k -> Property
+back :: (Persist k, Eq k, Show k) => Gen k -> Property
 back keys = forAll keys $ \k -> decode (encode k) === Right k

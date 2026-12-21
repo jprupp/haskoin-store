@@ -103,7 +103,7 @@ import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Word (Word32, Word64)
 import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..))
@@ -141,7 +141,7 @@ import Haskoin.Store.Web.Pieces (pageSpans)
 -- ('xPubTaprootAddr'). The index of such a key is left out, as an index
 -- whose child BIP 32 calls invalid is ('deriveAddresses'): no address of
 -- another kind stands in for it, which the wallet would never use.
-type DeriveAddr = XPubKey -> Maybe Address
+type DeriveAddr n = XPubKey -> Maybe (Address n)
 
 -- | Number of items to skip.
 type Offset = Word32
@@ -191,9 +191,9 @@ instance Default Limits where
 -- its instance, and the store has no monads of its own to pick it with, only
 -- 'IO'. The record makes the source of every answer an ordinary value that
 -- can be passed around and replaced, as the pool and the balances of xpubs do.
-data StoreRead = StoreRead
+data StoreRead (n :: Net) = StoreRead
   { -- | network the store indexes
-    net :: !Network,
+    net :: !(Network n),
     -- | hash of the best block imported, or 'Nothing' if none yet
     getBestBlock :: IO (Maybe BlockHash),
     -- | hashes of all blocks imported at a height, side chains included
@@ -202,7 +202,7 @@ data StoreRead = StoreRead
     -- chain or not; check 'Haskoin.Store.Data.main' to know. It has the
     -- ids of all its transactions: an answer that lists them reads them a
     -- page at a time instead ('getBlockHead', 'getBlockTxIds')
-    getBlock :: BlockHash -> IO (Maybe BlockData),
+    getBlock :: BlockHash -> IO (Maybe (BlockData n)),
     -- | a block as 'getBlock' gives it, without the ids of its
     -- transactions, and with how many it has
     getBlockHead :: BlockHash -> IO (Maybe BlockHead),
@@ -211,10 +211,10 @@ data StoreRead = StoreRead
     -- page. The actions are independent of each other
     getBlockTxIds :: Int -> BlockHead -> [IO [TxHash]],
     -- | data of a transaction that is confirmed or in the mempool
-    getTxData :: TxHash -> IO (Maybe TxData),
+    getTxData :: TxHash -> IO (Maybe (TxData n)),
     -- | data of many transactions, in the order of their hashes, read
     -- together
-    getManyTxData :: [TxHash] -> IO [Maybe TxData],
+    getManyTxData :: [TxHash] -> IO [Maybe (TxData n)],
     -- | many transactions as stored, in the format of the network, in the
     -- order of their hashes, read together, and left out where
     -- 'getManyTxData' leaves them out. Nothing of them is decoded, and the
@@ -235,7 +235,7 @@ data StoreRead = StoreRead
     -- from the files, each piece reads on where the one before it stopped,
     -- so the pieces must be started in their order, each once
     -- ("Haskoin.Store.Database.BlockPages")
-    getBlockTransactions :: Int -> BlockHead -> IO [(Int, IO [Transaction])],
+    getBlockTransactions :: Int -> BlockHead -> IO [(Int, IO [Transaction n])],
     -- | the transactions of a block as stored, in the format of the
     -- network, in pieces as 'getBlockTransactions' has them, each
     -- leaving out what 'getManyTxBytes' leaves out
@@ -243,9 +243,9 @@ data StoreRead = StoreRead
     -- | transaction input that spends an output, if it is spent
     getSpender :: OutPoint -> IO (Maybe Spender),
     -- | balance of an address, or 'Nothing' if it was never used
-    getBalance :: Address -> IO (Maybe Balance),
+    getBalance :: Address n -> IO (Maybe (Balance n)),
     -- | unspent output, or 'Nothing' if it does not exist or is spent
-    getUnspent :: OutPoint -> IO (Maybe Unspent),
+    getUnspent :: OutPoint -> IO (Maybe (Unspent n)),
     -- | whole mempool, newest first
     getMempool :: IO [(UnixTime, TxHash)],
     -- | page of the mempool, newest first, from the offset and limit of the
@@ -253,9 +253,9 @@ data StoreRead = StoreRead
     getMempoolPage :: Limits -> IO [(UnixTime, TxHash)],
     -- | transactions involving any of the addresses, newest first, without
     -- duplicates
-    getAddressesTxs :: [Address] -> Limits -> IO [TxRef],
+    getAddressesTxs :: [Address n] -> Limits -> IO [TxRef],
     -- | unspent outputs of any of the addresses, newest first
-    getAddressesUnspents :: [Address] -> Limits -> IO [Unspent],
+    getAddressesUnspents :: [Address n] -> Limits -> IO [Unspent n],
     -- | unused addresses to look at for an extended public key with no
     -- transactions yet
     initialGap :: !Word32,
@@ -265,56 +265,56 @@ data StoreRead = StoreRead
     -- | transactions whose hash, read as a number, matches the short
     -- identifier of the Blockchain.info compatible API; there may be more
     -- than one
-    getNumTxData :: Word64 -> IO [TxData],
+    getNumTxData :: Word64 -> IO [TxData n],
     -- | balances of the addresses, in the same order; addresses never used
     -- get a zero balance
-    getBalances :: [Address] -> IO [Balance],
+    getBalances :: [Address n] -> IO [Balance n],
     -- | transactions involving an address, newest first
-    getAddressTxs :: Address -> Limits -> IO [TxRef],
+    getAddressTxs :: Address n -> Limits -> IO [TxRef],
     -- | unspent outputs of an address, newest first
-    getAddressUnspents :: Address -> Limits -> IO [Unspent],
+    getAddressUnspents :: Address n -> Limits -> IO [Unspent n],
     -- | balances of the used addresses of an extended public key, with
     -- their derivation paths
-    xPubBals :: XPubSpec -> IO [XPubBal],
+    xPubBals :: XPubSpec -> IO [XPubBal n],
     -- | the summary of an extended public key ('xPubSummary') and the sum
     -- of the counts of transactions of its addresses ('xPubTxCount'), as
     -- its balances give them
     xPubTotals :: XPubSpec -> IO (XPubSummary, Word64),
     -- | unspent outputs of an extended public key, newest first, given its
     -- balances from 'xPubBals'
-    xPubUnspents :: XPubSpec -> [XPubBal] -> Limits -> IO [XPubUnspent],
+    xPubUnspents :: XPubSpec -> [XPubBal n] -> Limits -> IO [XPubUnspent n],
     -- | transactions of an extended public key, newest first, given its
     -- balances from 'xPubBals'
-    xPubTxs :: XPubSpec -> [XPubBal] -> Limits -> IO [TxRef],
+    xPubTxs :: XPubSpec -> [XPubBal n] -> Limits -> IO [TxRef],
     -- | the token balances of an address, one per category (CashTokens)
-    getAddressTokens :: Address -> IO [TokenBalance],
+    getAddressTokens :: Address n -> IO [TokenBalance n],
     -- | the holders of a category now, one token balance per address, in
     -- the order of the addresses' bytes: those that hold fungible tokens
     -- or a non-fungible token of it, in the chain or in the mempool. The
     -- offset and the limit count holders. It reads at most so many records
     -- of the chain, which keeps one for every address that ever held the
     -- category: 'Nothing' if the page needs more
-    getTokenHolders :: TxHash -> Word32 -> Limits -> IO (Maybe [TokenBalance]),
+    getTokenHolders :: TxHash -> Word32 -> Limits -> IO (Maybe [TokenBalance n]),
     -- | transactions that moved tokens of a category, newest first
     getTokenTxs :: TxHash -> Limits -> IO [TxRef],
     -- | unspent outputs that hold tokens of a category, newest first
-    getTokenUnspents :: TxHash -> Limits -> IO [Unspent],
+    getTokenUnspents :: TxHash -> Limits -> IO [Unspent n],
     -- | the join of a wallet, its keys and its loose addresses, given to an
     -- action: from a start, down to the first transaction of a block if
     -- one is given, read for about so many transactions at first. The
     -- join reads more when it is asked for more
     walletJoin ::
       [XPubSpec] ->
-      [Address] ->
+      [Address n] ->
       Maybe Start ->
       Maybe BlockHeight ->
       Word32 ->
-      (WalletJoin -> IO ()) ->
+      (WalletJoin n -> IO ()) ->
       IO (),
     -- | the unspent outputs of a wallet, its keys and its loose addresses,
     -- newest first ('unspentKey'), each with where its address comes from,
     -- given to an action
-    walletCoins :: [XPubSpec] -> [Address] -> (ConduitT () (Origin, Unspent) IO () -> IO ()) -> IO ()
+    walletCoins :: [XPubSpec] -> [Address n] -> (ConduitT () (Origin, Unspent n) IO () -> IO ()) -> IO ()
   }
 
 -- | Where an address of a wallet comes from: a loose address of the
@@ -334,11 +334,11 @@ data GroupAt = PoolAt !UnixTime !TxHash | ChainAt !Word64
 
 -- | A member that a transaction touches, with the amounts that it pays to
 -- the address and spends from it.
-data Touch = Touch {address :: !Address, origin :: !Origin, paid :: !Word64, spent :: !Word64}
+data Touch (n :: Net) = Touch {address :: !(Address n), origin :: !Origin, paid :: !Word64, spent :: !Word64}
   deriving (Eq, Show)
 
 -- | One transaction of a join and the members that it touches.
-data Group = Group {at :: !GroupAt, touches :: ![Touch]}
+data Group (n :: Net) = Group {at :: !GroupAt, touches :: ![Touch n]}
   deriving (Eq, Show)
 
 -- | The totals of a key: its summary, as the balances of its addresses
@@ -356,25 +356,25 @@ data KeyTotals = KeyTotals
 
 -- | A wallet of a request, as 'walletJoin' gives it: the totals of its
 -- keys, which of its loose addresses are a key's, and its transactions.
-data WalletJoin = WalletJoin
+data WalletJoin (n :: Net) = WalletJoin
   { -- | the totals of each key, in the order of the keys
     totals :: ![KeyTotals],
     -- | the loose addresses that a key reaches, with their place in it:
     -- such an address is a member of its key, never loose
-    owned :: !(M.HashMap Address Origin),
+    owned :: !(M.HashMap (Address n) Origin),
     -- | the transactions of the wallet, newest first, one group each,
     -- without reading a body
-    groups :: ConduitT () Group IO (),
+    groups :: ConduitT () (Group n) IO (),
     -- | the transactions of some groups, in their order: the numbers of the
     -- chain turned into places, and the ids read
-    refs :: [Group] -> IO [TxRef],
+    refs :: [Group n] -> IO [TxRef],
     -- | for a wallet of one key alone, read from the newest: its groups in
     -- the chain after so many, given to an action, the whole spans of its
     -- transactions passed over by what each counts of them: from a
     -- t'Counted' to the count, or 'Nothing' for a span that must be read.
     -- 'Nothing' given
     -- when the key has no spans to pass over by
-    past :: Maybe ((Counted -> Maybe Word64) -> Word64 -> (Maybe Skipped -> IO ()) -> IO ())
+    past :: Maybe ((Counted -> Maybe Word64) -> Word64 -> (Maybe (Skipped n) -> IO ()) -> IO ())
   }
 
 -- | What a span of the transactions of a key in the chain counts: all of
@@ -393,14 +393,14 @@ data Counted = Counted
 -- | The groups of the chain of a key after an offset, passed over by
 -- whole spans: what is left of the offset, what the spans passed over
 -- moved at the key, and the groups from the newest that is left.
-data Skipped = Skipped
+data Skipped (n :: Net) = Skipped
   { left :: !Word64,
     net :: !Int64,
-    groups :: ConduitT () Group IO ()
+    groups :: ConduitT () (Group n) IO ()
   }
 
 -- | Balance of an address, or a zero balance if the address was never used.
-getDefaultBalance :: StoreRead -> Address -> IO Balance
+getDefaultBalance :: StoreRead n -> Address n -> IO (Balance n)
 getDefaultBalance r a = fromMaybe (zeroBalance a) <$> r.getBalance a
 
 -- | The child of an extended public key at an index, or 'Nothing' where
@@ -420,7 +420,7 @@ childKey key i = pathIndex i >>= either (const Nothing) Just . pubSubKey key
 -- so an empty list: the requests refuse such a key before they read it
 -- ('xPubDerivable'), and the test of the depth keeps the list from trying
 -- two billion indices in vain.
-deriveAddresses :: DeriveAddr -> XPubKey -> Word32 -> [(Word32, Address)]
+deriveAddresses :: DeriveAddr n -> XPubKey -> Word32 -> [(Word32, Address n)]
 deriveAddresses derive xpub start
   | xpub.depth == maxBound = []
   | otherwise =
@@ -462,12 +462,14 @@ xPubDerivable key = mapM_ chain [idx 0, idx 1]
 -- Only a Taproot key can lack an address ('DeriveAddr'). The nested form
 -- has one on every network with SegWit, the only networks on which
 -- 'networkDerive' gives it.
-deriveFunction :: Network -> DeriveType -> DeriveAddr
-deriveFunction net d = case networkDerive net d of
-  DeriveNormal -> Just . xPubAddr
-  DeriveP2SH -> xPubCompatWitnessAddr net
-  DeriveP2WPKH -> Just . xPubWitnessAddr
-  DeriveP2TR -> either (const Nothing) Just . xPubTaprootAddr
+deriveFunction :: (KnownChain n) => Network n -> DeriveType -> DeriveAddr n
+deriveFunction net d = case knownChain net of
+  SBitcoinCash -> Just . xPubAddr
+  SBitcoin -> case d of
+    DeriveNormal -> Just . xPubAddr
+    DeriveP2SH -> Just . xPubCompatWitnessAddr
+    DeriveP2WPKH -> Just . xPubWitnessAddr
+    DeriveP2TR -> eitherToMaybe . xPubTaprootAddr
 
 -- | The type of address that a network derives for a type asked: the same
 -- on a network with SegWit, and the legacy type on one without, where
@@ -475,14 +477,14 @@ deriveFunction net d = case networkDerive net d of
 -- type with this before anything uses it, so that the four types of one
 -- key are one key on such a network: one entry of the cache, one watch of
 -- the events, the same answer.
-networkDerive :: Network -> DeriveType -> DeriveType
+networkDerive :: Network n -> DeriveType -> DeriveType
 networkDerive net d
   | net.segWit = d
   | otherwise = DeriveNormal
 
 -- | An extended public key with its type normalised for the network
 -- ('networkDerive').
-networkXPubSpec :: Network -> XPubSpec -> XPubSpec
+networkXPubSpec :: Network n -> XPubSpec -> XPubSpec
 networkXPubSpec net spec = spec {deriv = networkDerive net spec.deriv}
 
 -- | Balances of the addresses of an extended public key, derived up to the
@@ -524,13 +526,13 @@ networkXPubSpec net spec = spec {deriv = networkDerive net spec.deriv}
 -- ('xPubTooLarge').
 scanXPubBals ::
   (Monad m) =>
-  ([Address] -> m [Balance]) ->
+  ([Address n] -> m [Balance n]) ->
   Word32 ->
   Word32 ->
   Word32 ->
-  [(Word32, Address)] ->
-  [(Word32, Address)] ->
-  m (Maybe [XPubBal])
+  [(Word32, Address n)] ->
+  [(Word32, Address n)] ->
+  m (Maybe [XPubBal n])
 scanXPubBals getBals igap gap most ext chg = do
   let (first, rest) = splitAt (fromIntegral igap) ext
   if over 0 (length first)
@@ -584,11 +586,11 @@ xPubTooLarge most =
 -- | Summary of the balances of an extended public key, from the balances of its
 -- addresses. The received total only counts external addresses, and the
 -- indices are those of the last used external and change addresses.
-xPubSummary :: [XPubBal] -> XPubSummary
+xPubSummary :: [XPubBal n] -> XPubSummary
 xPubSummary xbals =
   XPubSummary
-    { confirmed = sum (map (.balance.confirmed) bs),
-      unconfirmed = sum (map (.balance.unconfirmed) bs),
+    { confirmed = mconcat (map (.balance.confirmed) bs),
+      unconfirmed = mconcat (map (.balance.unconfirmed) bs),
       received = rx,
       utxo = uc,
       change = ch,
@@ -600,23 +602,23 @@ xPubSummary xbals =
     ch = foldl max 0 [i | XPubBal {path = [1, i]} <- bs]
     uc = sum [b.balance.utxo | b <- bs]
     xt = [b | b@XPubBal {path = [0, _]} <- bs]
-    rx = sum [b.balance.received | b <- xt]
+    rx = mconcat [b.balance.received | b <- xt]
 
 -- | Number of transactions of an extended public key: the sum of those of
 -- its addresses, from its balances. A transaction that touches several
 -- addresses of the key counts once for each: the store does not walk the
 -- history of a key to count it.
-xPubTxCount :: [XPubBal] -> Word64
+xPubTxCount :: [XPubBal n] -> Word64
 xPubTxCount = sum . map (.balance.txs)
 
 -- | Transaction with its metadata, or 'Nothing' if it is unknown.
-getTransaction :: StoreRead -> TxHash -> IO (Maybe Transaction)
-getTransaction r h = fmap (toTransactionWithId r.net h) <$> r.getTxData h
+getTransaction :: (KnownNetwork n) => StoreRead n -> TxHash -> IO (Maybe (Transaction n))
+getTransaction r h = fmap (toTransactionWithId h) <$> r.getTxData h
 
 -- | Many transactions, in the order of their hashes, read together. Each is
 -- read by its id, so its id is not computed again ('toTransactionWithId').
-getTransactions :: StoreRead -> [TxHash] -> IO [Maybe Transaction]
-getTransactions r hs = zipWith (fmap . toTransactionWithId r.net) hs <$> r.getManyTxData hs
+getTransactions :: (KnownNetwork n) => StoreRead n -> [TxHash] -> IO [Maybe (Transaction n)]
+getTransactions r hs = zipWith (fmap . toTransactionWithId) hs <$> r.getManyTxData hs
 
 -- | The transactions of a block in pieces of at most the size given, each
 -- read by key with 'getTransactions' when it is run: one multi-get of the
@@ -628,16 +630,16 @@ getTransactions r hs = zipWith (fmap . toTransactionWithId r.net) hs <$> r.getMa
 -- It holds nothing of the block until a piece is run, its ids neither
 -- ('getBlockTxIds'), and a piece is let go once it is written, so a slow
 -- client of a large block costs a few pieces of memory.
-blockTxPieces :: StoreRead -> Int -> BlockHead -> [(Int, IO [Transaction])]
+blockTxPieces :: (KnownNetwork n) => StoreRead n -> Int -> BlockHead -> [(Int, IO [Transaction n])]
 blockTxPieces r size b = byIds r size b (fmap catMaybes . getTransactions r)
 
 -- | The transactions of a block as stored, in pieces as 'blockTxPieces'
 -- reads them, each with 'getManyTxBytes'.
-blockBytePieces :: StoreRead -> Int -> BlockHead -> [(Int, IO [ByteString])]
+blockBytePieces :: StoreRead n -> Int -> BlockHead -> [(Int, IO [ByteString])]
 blockBytePieces r size b = byIds r size b (fmap catMaybes . r.getManyTxBytes)
 
 -- | The pieces of a block, each read from the ids of its page.
-byIds :: StoreRead -> Int -> BlockHead -> ([TxHash] -> IO a) -> [(Int, IO a)]
+byIds :: StoreRead n -> Int -> BlockHead -> ([TxHash] -> IO a) -> [(Int, IO a)]
 byIds r size b fetch = zip (map snd (pageSpans size b.count)) (map (>>= fetch) (r.getBlockTxIds size b))
 
 -- | Whether a block of the main chain of Bitcoin, which Bitcoin Cash
@@ -646,12 +648,12 @@ byIds r size b fetch = zip (map snd (pageSpans size b.count)) (map (>>= fetch) (
 -- 91,842. The database keeps one transaction of such an id, of the later
 -- block; a block read whole has its own. So the queries of the
 -- transactions of these four blocks read them by key.
-sharesCoinbaseId :: Network -> BlockHeight -> Bool
+sharesCoinbaseId :: Network n -> BlockHeight -> Bool
 sharesCoinbaseId net height = net.name `elem` ["btc", "bch"] && height `elem` [91722, 91812, 91842, 91880]
 
 -- | Transactions that match a short numeric identifier; see 'getNumTxData'.
-getNumTransaction :: StoreRead -> Word64 -> IO [Transaction]
-getNumTransaction r i = map (toTransaction r.net) <$> r.getNumTxData i
+getNumTransaction :: (KnownNetwork n) => StoreRead n -> Word64 -> IO [Transaction n]
+getNumTransaction r i = map toTransaction <$> r.getNumTxData i
 
 -- | The chain of a reader: its best block, where the searches end, and the
 -- block of its main chain at a height, both read through the reader. A
@@ -661,7 +663,7 @@ getNumTransaction r i = map (toTransaction r.net) <$> r.getNumTxData i
 --
 -- A reader without a best block, or whose best block it does not have,
 -- is a corrupt database, and the search fails with what is missing.
-chainOf :: StoreRead -> ChainView
+chainOf :: StoreRead n -> ChainView
 chainOf r = headerChainView top headerAt
   where
     top =
@@ -678,13 +680,13 @@ chainOf r = headerChainView top headerAt
 -- | First block in the main chain of the reader whose timestamp is at or
 -- after the given time, or 'Nothing' if there is none: the block that its
 -- chain names ('firstAtOrAfter', 'chainOf').
-blockAtOrAfter :: StoreRead -> UnixTime -> IO (Maybe BlockData)
+blockAtOrAfter :: StoreRead n -> UnixTime -> IO (Maybe (BlockData n))
 blockAtOrAfter r q = (chainOf r).firstAtOrAfter q >>= maybe (return Nothing) r.getBlock
 
 -- | Last block in the main chain of the reader whose timestamp is at or
 -- before the given time, or 'Nothing' if there is none: the block that its
 -- chain names ('lastAtOrBefore', 'chainOf').
-blockAtOrBefore :: StoreRead -> UnixTime -> IO (Maybe BlockData)
+blockAtOrBefore :: StoreRead n -> UnixTime -> IO (Maybe (BlockData n))
 blockAtOrBefore r q = (chainOf r).lastAtOrBefore q >>= maybe (return Nothing) r.getBlock
 
 -- | First block in the main chain of the reader whose median time past is
@@ -695,7 +697,7 @@ blockAtOrBefore r q = (chainOf r).lastAtOrBefore q >>= maybe (return Nothing) r.
 -- block missing there means a corrupt chain, and this raises an error that
 -- names the missing block, rather than count the block as before or after
 -- the time: an answer from such a chain could be any block.
-blockAtOrAfterMTP :: StoreRead -> UnixTime -> IO (Maybe BlockData)
+blockAtOrAfterMTP :: StoreRead n -> UnixTime -> IO (Maybe (BlockData n))
 blockAtOrAfterMTP r q =
   (chainOf r).firstMtpAtOrAfter q >>= \case
     Left e -> error ("blockAtOrAfterMTP: the database of headers is corrupt: " <> e)
@@ -712,7 +714,7 @@ blockAtOrAfterMTP r q =
 -- time that would move the switch.
 mainBlockTime ::
   (BlockHeight -> IO [BlockHash]) ->
-  (BlockHash -> IO (Maybe BlockData)) ->
+  (BlockHash -> IO (Maybe (BlockData n))) ->
   BlockHeight ->
   IO Word32
 mainBlockTime blocksAt blockOf height = do
@@ -727,7 +729,7 @@ mainBlockTime blocksAt blockOf height = do
 -- switched to blocks of one minute, on Bitcoin Cash. The block after the
 -- switching one is the first of one minute, so the chain up to the block
 -- given says it ('fasterBlocksHeight').
-nextSubsidy :: Network -> StoreRead -> BlockData -> IO Word64
+nextSubsidy :: (KnownNetwork n) => Network n -> StoreRead n -> BlockData n -> IO Word64
 nextSubsidy net r b = do
   switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlock) b.height
   return (blockSubsidy net switched (b.height + 1))
@@ -769,7 +771,7 @@ applyLimitC l = takeC (fromIntegral l)
 
 -- | Sort transactions so that every transaction comes after those it spends.
 -- Each transaction is returned with its position in the original list.
-sortTxs :: [Tx] -> [(Word32, Tx)]
+sortTxs :: [Tx n] -> [(Word32, Tx n)]
 sortTxs = sortTxsWith txHash id
 
 -- | 'sortTxs' for transactions that come with something else, given how to
@@ -778,7 +780,7 @@ sortTxs = sortTxsWith txHash id
 --
 -- It is for a caller that has the hashes already: a hash is two rounds of
 -- SHA-256 over the whole transaction, dearer than the sort itself.
-sortTxsWith :: forall a. (a -> TxHash) -> (a -> Tx) -> [a] -> [(Word32, a)]
+sortTxsWith :: forall a n. (a -> TxHash) -> (a -> Tx n) -> [a] -> [(Word32, a)]
 sortTxsWith hashOf txOf xs = ts
   where
     hm :: M.HashMap TxHash Int
@@ -827,7 +829,7 @@ txRefKey t = (t.block, Down t.txid)
 -- | Order of unspent outputs, newest first when sorted in decreasing order:
 -- by block position, then by the serialized output point in increasing
 -- order. See 'txRefKey' for why the ties are broken by serialized bytes.
-unspentKey :: Unspent -> (BlockRef, Down ByteString)
+unspentKey :: Unspent n -> (BlockRef, Down ByteString)
 unspentKey u = (u.block, Down (encode u.outpoint))
 
 -- | Merge streams whose keys never increase, taking at most the given number

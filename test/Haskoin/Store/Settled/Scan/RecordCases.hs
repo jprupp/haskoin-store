@@ -38,8 +38,8 @@ import Data.Word (Word32, Word64)
 import Haskoin.Address (textToAddr)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Crypto.Hash (Hash256)
-import Haskoin.Network.Constants (btcRegTest)
-import Haskoin.Network.Data (Network)
+import Haskoin.Network.Constants (KnownNetwork, btcRegTest)
+import Haskoin.Network.Data (Net (..), Network)
 import Haskoin.Store.Database.Bodies (blockTxPlaces)
 import Haskoin.Store.Database.Types (txPlace)
 import Haskoin.Store.Settled.Hex (blockHash, hex)
@@ -75,7 +75,7 @@ data Asked = Asked
 type RecordScanner = Asked -> Maybe BlockRecords
 
 -- | The scan of the reference in Haskell, on a network.
-referenceRecords :: Network -> Asked -> Either String BlockRecords
+referenceRecords :: (KnownNetwork n) => Network n -> Asked -> Either String BlockRecords
 referenceRecords network asked =
   scanRecords
     network
@@ -90,7 +90,7 @@ referenceRecords network asked =
 -- | The scan of the kernel in C, on a network: of the block and of the
 -- undo record alone, each from its first byte. The undo data is the
 -- record without the 32 bytes of its checksum.
-kernelRecords :: Network -> Asked -> Either ScanError BlockRecords
+kernelRecords :: Network n -> Asked -> Either ScanError BlockRecords
 kernelRecords network asked =
   scanBlockRecords (addressKinds network) job asked.blockBytes (fromMaybe BS.empty asked.undoRecord)
   where
@@ -360,7 +360,7 @@ addressRecord address = AddressRecord (routeOf btcRegTest address) address
 compactNamed :: Text -> CompactAddress
 compactNamed name =
   fromMaybe (error ("not an address of regtest: " <> T.unpack name)) $
-    textToAddr btcRegTest name >>= compactOfAddress
+    textToAddr @'BtcRegTest name >>= compactOfAddress
 
 -- | The outputs of a block, each with the position of its transaction.
 outputsOf :: NodeBlock -> [(Word32, NodeOutput)]

@@ -206,7 +206,7 @@ database (`Web.Preparing`), or the tip moved past its views between two tries.
 
 Requests about an xpub are answered by any store, at once, from the tree of its addresses that Redis keeps (the
 keys `xt*`), with the pool laid over it ([xpub-indexing.md](xpub-indexing.md)). The routes are values of
-`Haskoin.Store.Api` in haskoin-core, served by warpy-server, the HTTP framework of the project (`webRoutes` of
+`Haskoin.Store.Api` in haskoin-client, served by warpy-server, the HTTP framework of the project (`webRoutes` of
 `Haskoin.Store.Web`): the server, the Haskell client and the API reference at `/` are made from the same values.
 The endpoints under `/blockchain/` keep the JSON shape of the Blockchain.info API, an older public API that some
 clients expect.

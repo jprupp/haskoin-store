@@ -17,7 +17,7 @@ import Data.String.Conversions (cs)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Database.RocksDB (flush, putCF)
-import Haskoin (btcRegTest)
+import Haskoin (Net (..), btcRegTest)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -97,7 +97,7 @@ spec = do
 
 -- | A new database of the store in a folder of its own, with this shared
 -- block cache. Every table file stays open.
-withDb :: Maybe Int -> (DatabaseReader -> IO ()) -> IO ()
+withDb :: Maybe Int -> (DatabaseReader 'BtcRegTest -> IO ()) -> IO ()
 withDb cache f =
   withSystemTempDirectory "haskoin-store-dbstats-" $ \dir ->
     withLayeredReader btcRegTest 32 dir cache Nothing f

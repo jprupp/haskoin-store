@@ -39,7 +39,7 @@ import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
-import Data.Serialize (decode)
+import Data.Persist (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -47,7 +47,10 @@ import Haskoin
   ( BlockHash,
     BlockHeader,
     BlockHeight,
-    Network (..),
+    KnownChain,
+    KnownNetwork,
+    Network,
+    SomeNetwork (..),
     Tx,
     TxHash,
     blockHashToHex,
@@ -154,7 +157,7 @@ inPlace :: NodeKind -> IO ()
 inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
   let node = chain.node
   ensureWallet node
-  let net = nodeNetwork kind
+  SomeNetwork net <- pure (nodeNetwork kind)
   void (varied kind node)
   miner <- getNewAddress node
   void (generateTo node 8 miner)
@@ -242,8 +245,8 @@ killed :: NodeKind -> IO ()
 killed kind = withChain "shared-kill" kind [] $ \chain dir blocks -> do
   let node = chain.node
   ensureWallet node
-  let net = nodeNetwork kind
-      -- Bitcoin Core leaves a file of 64 KiB (-fastprune) after about 255
+  SomeNetwork net <- pure (nodeNetwork kind)
+  let -- Bitcoin Core leaves a file of 64 KiB (-fastprune) after about 255
       -- blocks of a coinbase alone: the blocks that it forgets, more than
       -- that, cross into the next file, and so do those that it makes over
       -- their places after the crash
@@ -341,14 +344,14 @@ killed kind = withChain "shared-kill" kind [] $ \chain dir blocks -> do
     forM_ answered $ \(h, l) -> checkBlockAt folder h l.block >>= (`shouldSatisfy` isRight')
     -- the new blocks are where the forgotten ones were: a forgotten block
     -- asked for is the block or an error, never other bytes
-    neverOther server lostBlocks
+    neverOther net server lostBlocks
     -- the node left the store's best block, and its files no longer hold
     -- it: the store cannot take it back, and stops for good, with why
     waitStop store "Only a new database mends this"
     Just stop <- (.stop) <$> atomically store.nodeHealth.node
     stop `shouldSatisfy` T.isInfixOf (blockHashToHex top)
     Q.getBestBlock store.db `shouldReturn` Just top
-    neverOther server lostBlocks
+    neverOther net server lostBlocks
     fst <$> getJSON server "/health" `shouldReturn` 503
     -- it goes on answering from its own chain
     (status, best) <- getJSON server "/block/best?notx=true"
@@ -398,7 +401,7 @@ fastprune = \case
 
 -- | Every block of the node's chain, from block 1 to its best block,
 -- located by the watch after an update. Every block must be found.
-locatedTo :: Node -> WatchFolder -> Watch -> IO (Watch, [(BlockHash, Located)])
+locatedTo :: (KnownChain n) => Node -> WatchFolder n -> Watch -> IO (Watch, [(BlockHash, Located)])
 locatedTo node folder watch = do
   top <- heightOf node =<< bestOf node
   hashes <- forM [1 .. top] $ \h ->
@@ -409,7 +412,7 @@ locatedTo node folder watch = do
   locatedAll folder u.watch hashes
 
 -- | Blocks located, as by 'locateAll'; every one must be found.
-locatedAll :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [(BlockHash, Located)])
+locatedAll :: (KnownChain n) => WatchFolder n -> Watch -> [BlockHash] -> IO (Watch, [(BlockHash, Located)])
 locatedAll folder watch hashes = do
   (w, answers) <- locateAll folder watch hashes
   located <- forM (zip hashes answers) $ \(h, answer) -> case answer of
@@ -421,7 +424,7 @@ locatedAll folder watch hashes = do
 -- once more after an update if it is not found, and once more after a
 -- walk again from the cursors, which a block written over a leftover that
 -- a walk had read needs.
-locateAll :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+locateAll :: (KnownChain n) => WatchFolder n -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
 locateAll folder watch hashes = go watch hashes []
   where
     go w [] done = pure (w, reverse done)
@@ -439,7 +442,7 @@ locateAll folder watch hashes = go watch hashes []
         =<< (fmap (fmap (fmap fst)) <$> locate folder (folderSpends folder.blocks) w Watch.HeldByNode Nothing h)
 
 -- | The watch after an update.
-updated :: WatchFolder -> Watch -> IO Update
+updated :: WatchFolder n -> Watch -> IO Update
 updated folder watch = orFailWith =<< updateWatch folder watch
 
 -- | A value, or the test fails with the failure.
@@ -460,13 +463,13 @@ blockFiles path = do
 
 -- | Wait until the follower of a store has stopped with words that say
 -- this, by the variable that @\/health@ reads.
-waitStop :: Store -> Text -> IO ()
+waitStop :: Store n -> Text -> IO ()
 waitStop store words' = do
   let stopped = atomically $ store.nodeHealth.node >>= \n -> check (maybe False (T.isInfixOf words') n.stop)
   timeout 120000000 stopped >>= maybe (expectationFailure ("The store did not stop: " <> T.unpack words')) return
 
 -- | Wait until the follower of a store follows its node again.
-waitFollowing :: Store -> IO ()
+waitFollowing :: Store n -> IO ()
 waitFollowing store = do
   let following = atomically $ store.nodeHealth.node >>= \n -> check (isNothing n.stop)
   timeout 120000000 following >>= maybe (expectationFailure "The store does not follow its node again") return
@@ -605,7 +608,7 @@ data Chain = Chain
   }
 
 -- | A store with its web server, while an action runs.
-served :: Logger -> StoreConfig -> (Store -> Server -> IO a) -> IO a
+served :: (KnownNetwork n) => Logger -> StoreConfig n -> (Store n -> Server -> IO a) -> IO a
 served logger cfg go =
   withStore cfg $ \store -> listening $ \(sock, server) ->
     withAsync (runWebSocket (webConfig logger store) sock) $ \a -> link a >> go store server
@@ -630,9 +633,10 @@ showingLog logged action =
 
 -- | What the store answers for blocks and their transactions, by the raw
 -- routes and the decoded ones: each answer that is not an error holds the
--- block asked for, or transactions of it, and nothing else.
-neverOther :: Server -> [(Text, [Text])] -> IO ()
-neverOther server blocks = do
+-- block asked for, or transactions of it, and nothing else. The network
+-- says how the bytes of a transaction read.
+neverOther :: forall n. (KnownChain n) => Network n -> Server -> [(Text, [Text])] -> IO ()
+neverOther _ server blocks = do
   wrong <- fmap concat . forM blocks $ \(h, txids) -> do
     let raw = "/block/" <> T.unpack h <> "/raw"
         txsRaw = "/transactions/block/" <> T.unpack h <> "/raw"
@@ -652,7 +656,7 @@ neverOther server blocks = do
   wrong `shouldBe` []
   where
     decodeHeader bytes = either (const Nothing) Just (decode (B.take 80 bytes)) :: Maybe BlockHeader
-    decodeTx t = decodeHex t >>= either (const Nothing) Just . decode :: Maybe Tx
+    decodeTx t = decodeHex t >>= either (const Nothing) Just . decode :: Maybe (Tx n)
     strings = \case
       String t -> [t]
       Array xs -> concatMap strings (toList xs)
@@ -660,7 +664,7 @@ neverOther server blocks = do
       _ -> []
 
 -- | Waits until the store has a block as its best.
-waitBest :: Store -> BlockHash -> IO ()
+waitBest :: Store n -> BlockHash -> IO ()
 waitBest store h = do
   reached <- holdsWithin 240 ((== Just h) <$> Q.getBestBlock store.db)
   unless reached $ expectationFailure ("The store did not reach block " <> T.unpack (blockHashToHex h))

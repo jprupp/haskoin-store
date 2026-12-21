@@ -84,6 +84,7 @@ module Haskoin.Store.Fleet.Redis
     poolRead,
     poolIds,
     poolFolds,
+    KeptFold (..),
     poolWallet,
     TipMoved (..),
 
@@ -108,10 +109,11 @@ import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust)
-import Data.Serialize (Serialize, decode, encode)
+import Data.Persist (Get, Put, decode, encode, get, put, runGet, runPut)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
-import Haskoin.Store.Database.Types (MemSummary)
+import Haskoin (getLengthBytes, getList, putLengthBytes, putList)
+import Haskoin.Store.Database.Types (CategorySummary, MemSummary, PoolTokens)
 import Haskoin.Store.Fleet (Held (..), Time, nextBlock)
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transactTelling)
@@ -462,7 +464,7 @@ poolIds conn keys tsize p piece
 -- with its place among those asked; the fold of no postings, worked out
 -- once, is the answer for the others, and is never kept.
 poolFolds ::
-  (Serialize r) =>
+  (KeptFold r) =>
   Connection ->
   FleetKeys ->
   Int ->
@@ -489,7 +491,7 @@ poolFolds conn keys tsize p above kind fold f ks = do
       misplaced = error "An answer of the folds of the pool that is out of its place"
   let kept =
         concat
-          [ [kind <> key, last', fold <> kind <> key, encode r]
+          [ [kind <> key, last', fold <> kind <> key, runPut (putFold r)]
           | not (B.null fold),
             (key, Right (last', n, r)) <- zip ks results,
             not (B.null last'),
@@ -500,7 +502,7 @@ poolFolds conn keys tsize p above kind fold f ks = do
   return (map (either id (\(_, _, r) -> r)) results)
   where
     each (place : "=" : bytes : rest)
-      | Just (m, "") <- C.readInt place = case decode bytes of
+      | Just (m, "") <- C.readInt place = case runGet getFold bytes of
           Right r -> ((m, Left r) :) <$> each rest
           Left e -> throwIO (userError ("A kept fold of the pool that does not read: " <> e))
     each (place : last' : count : rest)
@@ -513,6 +515,28 @@ poolFolds conn keys tsize p above kind fold f ks = do
     each _ = throwIO (userError "Not an answer of the folds of the pool")
     posting m = either (throwIO . userError) return (readPosting tsize m)
     readPosting = if kind == "c" then L.readCategoryPosting else L.readAddressPosting
+
+-- | A fold that 'poolFolds' keeps in Redis, in the bytes that every version
+-- of the store reads and writes: the stores of a fleet are not all of one
+-- version while it is deployed. Every count and length is 64 bits with its
+-- high byte first.
+class KeptFold r where
+  putFold :: r -> Put ()
+  getFold :: Get r
+
+instance KeptFold (Maybe MemSummary) where
+  putFold = put
+  getFold = get
+
+instance KeptFold (Maybe CategorySummary) where
+  putFold = put
+  getFold = get
+
+-- | Tokens by category or by address ('L.tokenTotals'): how many there are,
+-- then each name behind its length and its totals.
+instance KeptFold [(ByteString, PoolTokens)] where
+  putFold = putList (\(name, tokens) -> putLengthBytes name >> put tokens)
+  getFold = getList ((,) <$> getLengthBytes <*> get)
 
 -- | Read two of a wallet ("Haskoin.Store.XPub.Tree"): for each of some
 -- addresses, at the version of the state of a request, in their order,

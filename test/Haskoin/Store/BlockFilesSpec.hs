@@ -5,16 +5,18 @@ import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, replicateM, unless, when)
 import Data.Bits (complement, xor)
 import Data.ByteString qualified as B
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
 import Data.Either (isLeft)
 import Data.Maybe (catMaybes, isJust)
+import Data.Persist (encode)
 import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeader (..),
     ChainFamily (..),
-    Network (..),
+    KnownChain,
+    KnownNetwork,
+    Network,
+    SomeNetwork (..),
     VarInt (..),
     bchRegTest,
     btcRegTest,
@@ -51,10 +53,10 @@ import Test.Hspec
 import Test.QuickCheck (Gen, chooseInt, elements, generate, listOf1, resize, suchThat, vectorOf)
 
 -- | Some blocks and the undo data of each, at random.
-blocksWithUndo :: Network -> Int -> IO [(Block, [[Utxo]])]
+blocksWithUndo :: (KnownNetwork n) => Network n -> Int -> IO [(Block n, [[Utxo]])]
 blocksWithUndo net n = generate . vectorOf n $ do
   -- a block has a coinbase at least
-  b <- resize 4 (arbitraryBlock net) `suchThat` (not . null . (.txs))
+  b <- resize 4 arbitraryBlock `suchThat` (not . null . (.txs))
   undo <- forM (drop 1 b.txs) $ \_ -> resize 3 (listOf1 coin)
   return (b, undo)
   where
@@ -68,7 +70,7 @@ blocksWithUndo net n = generate . vectorOf n $ do
 -- | A folder of a made-up node, written as a node writes it, whose files
 -- roll after a few small blocks so that the reader sees many files: the
 -- places of the records of each block.
-nodeFolder :: Network -> FilePath -> Int -> IO [((Block, [[Utxo]]), BlockFileVal)]
+nodeFolder :: (KnownNetwork n) => Network n -> FilePath -> Int -> IO [((Block n, [[Utxo]]), BlockFileVal)]
 nodeFolder net dir n = do
   blocks <- blocksWithUndo net n
   w <- newChainWriter net dir 6000
@@ -76,10 +78,10 @@ nodeFolder net dir n = do
 
 -- | Whether a block read from a place is the block, by its bytes, without
 -- printing either.
-holds :: BlockReader -> Place -> Block -> IO Bool
-holds bf p b = (== Just (runPutS (serialize b))) <$> readBlockBytes bf p
+holds :: (KnownChain n) => BlockReader n -> Place -> Block n -> IO Bool
+holds bf p b = (== Just (encode b)) <$> readBlockBytes bf p
 
-holdsUndo :: BlockReader -> Place -> BlockHash -> [[Utxo]] -> IO Bool
+holdsUndo :: BlockReader n -> Place -> BlockHash -> [[Utxo]] -> IO Bool
 holdsUndo bf p parent undo = (== Right (undoBytes undo)) <$> readUndoData bf p parent
 
 -- | A function on what an action gives, when it gives something.
@@ -87,7 +89,7 @@ holdsUndo bf p parent undo = (== Right (undoBytes undo)) <$> readUndoData bf p p
 f <$$> action = fmap f <$> action
 
 -- | Every record of a folder is what was written there.
-checkFolder :: BlockReader -> [((Block, [[Utxo]]), BlockFileVal)] -> IO ()
+checkFolder :: (KnownChain n) => BlockReader n -> [((Block n, [[Utxo]]), BlockFileVal)] -> IO ()
 checkFolder reader stored =
   forM_ stored $ \((b, undo), v) -> do
     holds reader v.block b `shouldReturn` True
@@ -99,7 +101,7 @@ spec = describe "the reader of a node's block files" $ do
   -- Bitcoin has one, which masks the files, and one of Bitcoin Cash has
   -- none. What does not depend on the key runs on Bitcoin, where the reads
   -- are masked, which is the path of Bitcoin Cash and the unmasking.
-  forM_ [btcRegTest, bchRegTest] $ \net -> describe net.name $ do
+  forM_ [SomeNetwork btcRegTest, SomeNetwork bchRegTest] $ \(SomeNetwork net) -> describe net.name $ do
     let onBitcoin = when (net.chain == Bitcoin)
     it "gives back each block and its undo data, across the files" $
       withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
@@ -300,8 +302,8 @@ spec = describe "the reader of a node's block files" $ do
               Just bytes -> do
                 txs <- (chainRead db).getManyTxBytes bd.txs
                 let old =
-                      runPutS (serialize bd.header)
-                        <> runPutS (serialize (VarInt (fromIntegral (length bd.txs))))
+                      encode bd.header
+                        <> encode (VarInt (fromIntegral (length bd.txs)))
                         <> B.concat (catMaybes txs)
                 (bytes == old) `shouldBe` True
             when (bd.height > 0) (go bd.header.prev)

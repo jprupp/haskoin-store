@@ -5,9 +5,7 @@ module Haskoin.Store.Settled.Kernel.CoinsSpec (spec) where
 
 import Data.ByteString qualified as B
 import Data.ByteString.Short (fromShort)
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (deserialize, serialize)
+import Data.Persist (decode)
 import Data.Word (Word32, Word64)
 import Haskoin
 import Haskoin.Store.Settled.Kernel.Coins
@@ -39,42 +37,49 @@ packed flags = B.cons (sum [2 ^ i | (i, True) <- zip [0 :: Int ..] now]) (packed
   where
     (now, later) = splitAt 8 flags
 
--- | A block of up to this count of transactions, of both formats. One
--- transaction in three has no unspent output, as most have on a chain.
+-- | A block of up to this count of transactions, of both formats and of
+-- both chains. One transaction in three has no unspent output, as most
+-- have on a chain.
 blockOf :: Int -> Gen Case
 blockOf most = do
   count <- choose (0, most)
-  made <- vectorOf count (oneof [arbitraryTx btc, arbitraryTx bch])
-  flags <- mapM (\tx -> frequency [(1, pure (False <$ tx.outputs)), (2, vectorOf (length tx.outputs) arbitrary)]) made
+  made <- vectorOf count (oneof [written <$> arbitraryTx @'Btc, written <$> arbitraryTx @'Bch])
+  flags <- mapM (\(_, outs) -> frequency [(1, pure (replicate outs False)), (2, vectorOf outs arbitrary)]) made
   header <- B.pack <$> vectorOf 81 arbitrary
   ahead <- choose (0, 40)
   behind <- choose (0, 20)
-  let raws = map (runPutS . serialize) made
+  let raws = map fst made
       offsets = scanl (+) (B.length header) (map B.length raws)
-      firsts = scanl (+) 0 (map (length . (.outputs)) made)
+      firsts = scanl (+) 0 (map snd made)
   pure
     Case
       { block = header <> B.concat raws,
         places = B.concat [little 4 offset <> little 4 output | (offset, output, _) <- zip3 offsets firsts raws],
-        outputTotal = fromIntegral (sum (map (length . (.outputs)) made)),
+        outputTotal = fromIntegral (sum (map snd made)),
         unspentBits = packed (replicate ahead True <> concat flags <> replicate behind True),
         first = fromIntegral ahead,
         txs = zip raws flags
       }
 
+-- | The bytes of a transaction, which are the same on every network, and
+-- the count of its outputs.
+written :: Tx n -> (B.ByteString, Int)
+written tx = (encodeTx tx, length tx.outputs)
+
 -- | What the kernel must give: for each unspent output, the position of
--- its transaction, its index, its amount, its script and the id.
+-- its transaction, its index, its amount, its script and the id. The
+-- decoder is the one of Bitcoin, which reads both formats.
 expected :: Case -> Maybe [(Word32, Word32, Word64, B.ByteString, B.ByteString)]
 expected c = concat <$> mapM one (zip [0 ..] c.txs)
   where
     one (position, (raw, flags))
       | not (or flags) = Just []
       | otherwise = do
-          tx <- either (const Nothing) Just (runGetS deserialize raw)
+          tx <- either (const Nothing) Just (decode @(Tx 'Btc) raw)
           let txid = txHash tx
               outs = tx.outputs
           pure
-            [ (position, index, out.value, out.script, fromShort txid.get.get)
+            [ (position, index, out.value.get, out.script, fromShort txid.get.get)
             | (index, out, True) <- zip3 [0 ..] outs flags
             ]
 

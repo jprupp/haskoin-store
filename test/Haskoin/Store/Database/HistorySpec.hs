@@ -12,20 +12,25 @@ import Data.Bits (shiftL)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.List (nub, sort)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Word (Word32, Word64)
 import Database.RocksDB (compactRange, flush, mergeCF, putCF)
 import Database.RocksDB.Query (retrieveCF)
 import Haskoin
   ( Address,
     Block (..),
+    KnownNetwork,
+    LockTime (..),
+    Net (..),
     Network,
     OutPoint (..),
+    Satoshi (..),
     Tx (..),
     TxIn (..),
     TxOut (..),
     bchRegTest,
     btcRegTest,
+    finalSequence,
     headerHash,
     scriptToAddressBS,
     txHash,
@@ -130,8 +135,8 @@ spec = describe "the histories of addresses" $ do
         _ <- mine db []
         -- numbers 2 to 4: the coinbase, the child, then its parent
         _ <- mine db [child, payment]
-        Q.getHistoryRow db (payeeOn bchRegTest) 0 `shouldReturn` [Entry 4 1000 0 0, Entry 3 500 1000 500]
-        refs db (payeeOn bchRegTest) Nothing `shouldReturn` [BlockRef 2 2, BlockRef 2 1]
+        Q.getHistoryRow db payee 0 `shouldReturn` [Entry 4 1000 0 0, Entry 3 500 1000 500]
+        refs db payee Nothing `shouldReturn` [BlockRef 2 2, BlockRef 2 1]
     it "give a coinbase that is in the chain already its new number, and the old one no entry" $
       withDB btcRegTest $ \db -> do
         startChain db
@@ -148,24 +153,28 @@ spec = describe "the histories of addresses" $ do
         Q.getHistoryRow db miner 1 `shouldReturn` [Entry n 5000000000 0 0 | n <- [10, 9, 8]]
         refs db miner Nothing `shouldReturn` BlockRef 10 0 : [BlockRef h 0 | h <- [9, 8 .. 2]]
   where
-    miner = either error id (scriptToAddressBS btcRegTest script)
-    payee = payeeOn btcRegTest
-    payeeOn net = either error id (scriptToAddressBS net payeeScript)
+    miner :: Address 'BtcRegTest
+    miner = either error id (scriptToAddressBS script)
+    payee :: (KnownNetwork n) => Address n
+    payee = either error id (scriptToAddressBS payeeScript)
     payeeScript = "\x76\xa9\x14" <> B.replicate 20 0x22 <> "\x88\xac"
     -- spends the coinbase of the block at height 1, paying 1000 to the
     -- payee and the change back
+    payment :: Tx n
     payment =
       Tx
         1
-        [TxIn (OutPoint (txHash (coinbaseTx 1)) 0) "" maxBound]
-        [TxOut 1000 payeeScript, TxOut (5000000000 - 2000) script]
+        [TxIn (OutPoint (txHash (coinbaseTx 1)) 0) "" finalSequence]
+        [TxOut (Satoshi 1000) payeeScript, TxOut (Satoshi (5000000000 - 2000)) script]
         []
-        0
+        (LockTime 0)
     -- spends what the payment paid to the payee, paying it 500
-    child = Tx 1 [TxIn (OutPoint (txHash payment) 0) "" maxBound] [TxOut 500 payeeScript] [] 0
+    child :: Tx n
+    child =
+      Tx 1 [TxIn (OutPoint (txHash payment) 0) "" finalSequence] [TxOut (Satoshi 500) payeeScript] [] (LockTime 0)
 
 -- | The places of the history of an address, newest first, from a number.
-refs :: DatabaseReader -> Address -> Maybe Word64 -> IO [BlockRef]
+refs :: (KnownNetwork n) => DatabaseReader n -> Address n -> Maybe Word64 -> IO [BlockRef]
 refs db a start =
   Q.withPlaces db $ \places ->
     Q.withManyIters db (addrTxCF db.db) [AddrTxKeyA a] $ \case
@@ -184,13 +193,13 @@ entriesOf bits = do
     amount = oneof [arbitrary, pure 0, pure maxBound, choose (0, 0xffff)]
 
 -- | An address of a hash of this byte.
-address :: Word32 -> Address
-address b = either error id (scriptToAddressBS btcRegTest p2pkh)
+address :: Word32 -> Address 'BtcRegTest
+address b = either error id (scriptToAddressBS p2pkh)
   where
     p2pkh = "\x76\xa9\x14" <> B.replicate 20 (fromIntegral b) <> "\x88\xac"
 
 -- | A new database with spans of 8 numbers.
-withDB :: Network -> (DatabaseReader -> IO a) -> IO a
+withDB :: Network n -> (DatabaseReader n -> IO a) -> IO a
 withDB net action =
   withSystemTempDirectory "haskoin-store-history-" $ \dir ->
     openLayered net dir $ \db -> action db {spanBits = 3}

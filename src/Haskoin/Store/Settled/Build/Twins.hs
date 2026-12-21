@@ -49,7 +49,7 @@ where
 
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Word (Word32)
 import Haskoin.Block.Common (Block (..))
 import Haskoin.Store.Settled.Build.SpendJoin (SpendRefusal (..))
@@ -77,7 +77,7 @@ data Twin = Twin
 -- The arguments are the record, the block at the height of the record,
 -- and the transaction with the number of its spender. No transaction
 -- means that the record does not fit the chain.
-twinsNamed :: SpendRecord -> Block -> Tx -> [Twin]
+twinsNamed :: SpendRecord -> Block n -> Tx n -> [Twin]
 twinsNamed spend made spender =
   [ Twin position (length tx.outputs)
   | (position, tx) <- zip positions made.txs,

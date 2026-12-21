@@ -35,7 +35,7 @@ import Control.Monad (zipWithM)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Word (Word64)
-import Haskoin (BlockHash, Tx, TxHash, txHash)
+import Haskoin (BlockHash, KnownNetwork, Net, Tx, TxHash, txHash)
 import Haskoin.Bitcoind.Rpc
   ( MempoolEntry (..),
     MempoolSnapshot (..),
@@ -50,7 +50,7 @@ import Haskoin.Bitcoind.Rpc
 import Haskoin.Bitcoind.Zmq (SequenceChange (..))
 import Haskoin.Store.Fleet.Proofs (ProofEntry)
 import Haskoin.Store.Mirror (Chain (..), Heard (..))
-import Haskoin.Store.Node.Link (LinkConfig (..), NodeLink (..), rpcBatch, unexpected)
+import Haskoin.Store.Node.Link (NodeLink (..), rpcBatch, unexpected)
 import Haskoin.Store.Node.Rpc (getDsProofList)
 
 -- | A reading of the node's mempool, between two looks at its best block.
@@ -81,7 +81,7 @@ data PoolRead = PoolRead
 -- best block only when both looks agree. The mirror uses it to tell a
 -- transaction that the node dropped from one that it confirmed
 -- ("Haskoin.Store.Mirror", @onTip@ of t'Haskoin.Store.Mirror.Listing').
-readPool :: NodeLink -> Chain -> IO PoolRead
+readPool :: NodeLink n -> Chain -> IO PoolRead
 readPool link chain =
   rpcBatch link ((,,) <$> one getBestBlockHash <*> one listing <*> one getBestBlockHash) >>= \case
     (Right before, Right (ids, number), Right after) -> return PoolRead {before, ids, sequence = number, after}
@@ -93,8 +93,8 @@ readPool link chain =
 
 -- | A transaction of the node's mempool, with the time at which the node
 -- took it into its mempool.
-data NodeTx = NodeTx
-  { tx :: !Tx,
+data NodeTx (n :: Net) = NodeTx
+  { tx :: !(Tx n),
     -- | seconds since 1970, by the node's clock: @time@ of
     -- @getmempoolentry@, the time of the node's entry
     -- (@CTxMemPoolEntry::GetTime@)
@@ -155,7 +155,7 @@ data NodeTx = NodeTx
 -- their return (@DisconnectedBlockTransactions::updateMempoolForReorg@).
 -- Bitcoin Core refuses a verbose @getrawmempool@ together with its
 -- sequence number, so the listing cannot give these times.
-fetchTxs :: NodeLink -> [TxHash] -> IO [(TxHash, Maybe NodeTx)]
+fetchTxs :: (KnownNetwork n) => NodeLink n -> [TxHash] -> IO [(TxHash, Maybe (NodeTx n))]
 fetchTxs link ids = concat <$> mapConcurrently (fetchPart link) (parts ids)
   where
     parts xs = case splitAt size xs of
@@ -184,11 +184,11 @@ fetchConnections = 4
 
 -- | One part of a fetch: the entries of the ids, then the bytes of those
 -- that the mempool has. A batch of no calls sends nothing.
-fetchPart :: NodeLink -> [TxHash] -> IO [(TxHash, Maybe NodeTx)]
+fetchPart :: forall n. (KnownNetwork n) => NodeLink n -> [TxHash] -> IO [(TxHash, Maybe (NodeTx n))]
 fetchPart link ids = do
   times <- rpcBatch link (traverse (one . getMempoolEntry) ids) >>= traverse timeOf
   let entered = [(h, t) | (h, Just t) <- zip ids times]
-  bodies <- rpcBatch link (traverse (one . getRawTransaction link.config.net . fst) entered)
+  bodies <- rpcBatch link (traverse (one . getRawTransaction @n . fst) entered)
   found <- Map.fromList . catMaybes <$> zipWithM bodyOf entered bodies
   return [(h, Map.lookup h found) | h <- ids]
   where
@@ -208,7 +208,7 @@ fetchPart link ids = do
 -- | The double-spend proofs of Bitcoin Cash Node's mempool, each as the
 -- node shows it, with the transaction that it is attached to
 -- ('Haskoin.Store.Node.Rpc.getDsProofList').
-proofList :: NodeLink -> IO [ProofEntry]
+proofList :: NodeLink n -> IO [ProofEntry]
 proofList link = rpcBatch link (one getDsProofList) >>= either (unexpected "getdsprooflist") return
 
 -- | What the machine hears in a change of @sequence@ of Bitcoin Core

@@ -75,7 +75,7 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Haskoin (Network, bchRegTest, btcRegTest)
+import Haskoin (SomeNetwork (..), bchRegTest, btcRegTest)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Endpoint qualified as Bitcoind
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), call, describeRpcError, password, rawMethod)
@@ -225,10 +225,13 @@ suffix :: Int -> String
 suffix 0 = ""
 suffix i = show i
 
--- | Network constants of the regtest chain of a node.
-nodeNetwork :: NodeKind -> Network
-nodeNetwork BitcoinCore = btcRegTest
-nodeNetwork BitcoinCashNode = bchRegTest
+-- | Network constants of the regtest chain of a node: the network of
+-- Bitcoin Core and that of Bitcoin Cash Node are of two types, so a test
+-- opens the answer where it needs the network (@withNetwork@ of
+-- haskoin-core, or a match on @SomeNetwork net@ in a @do@ block).
+nodeNetwork :: NodeKind -> SomeNetwork
+nodeNetwork BitcoinCore = SomeNetwork btcRegTest
+nodeNetwork BitcoinCashNode = SomeNetwork bchRegTest
 
 -- | The folder of the data directory of node number @i@, in the folder of
 -- its group.

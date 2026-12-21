@@ -54,13 +54,19 @@ import Data.ByteString.Char8 qualified as C
 import Data.Default (def)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, sort, transpose)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Streaming.Network (bindRandomPortTCP)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
-  ( OutPoint (..),
+  ( KnownChain,
+    KnownNetwork,
+    LockTime (..),
+    Network,
+    OutPoint (..),
+    Satoshi (..),
+    SomeNetwork (..),
     Tx (..),
     TxIn (..),
     TxOut (..),
@@ -68,6 +74,7 @@ import Haskoin
     addressHash,
     deriveXPubKey,
     encodeHex,
+    finalSequence,
     hexToTxHash,
     makeXPrvKey,
     scriptToAddressBS,
@@ -99,6 +106,8 @@ poolBlockBench args = do
     [k, s, b, r] -> (,,,,) <$> kindOf k <*> pure (read s) <*> pure (read b) <*> pure (read r) <*> pure 3500
     [k, s, b, r, x] -> (,,,,) <$> kindOf k <*> pure (read s) <*> pure (read b) <*> pure (read r) <*> pure (read x)
     _ -> fail "usage: haskoin-store-bench pool-block core|bchn TXS BLOCKS RATE [BLOCK_TXS]"
+  -- the network of the node, of one type from here on
+  SomeNetwork (net :: Network n) <- pure (nodeNetwork kind)
   hSetBuffering stdout LineBuffering
   here <- getCurrentDirectory
   withFile "pool-block.log" WriteMode $ \file -> do
@@ -134,7 +143,7 @@ poolBlockBench args = do
           let config =
                 StoreConfig
                   { db = dir,
-                    net = nodeNetwork kind,
+                    net,
                     redis = Just (redisURL redisSecret.password p),
                     gap = 32,
                     maxAddresses = 0,
@@ -152,17 +161,17 @@ poolBlockBench args = do
             atomically (setHealthy member True)
             t0 <- getMonotonicTimeNSec
             printf "Sending %d transactions\n" (chains * 24)
-            submit node (map (chainOf 24) first)
+            submit node (map (chainOf @n 24) first)
             t1 <- getMonotonicTimeNSec
             printf "Sent in %.1f s; waiting for the pool\n" (seconds (t1 - t0))
             filled member node
             t2 <- getMonotonicTimeNSec
             printf "The pool has the node's mempool %.1f s after the last was sent\n" (seconds (t2 - t1))
             served <- newIORef (0 :: Int, [] :: [Word64])
-            withAsync (readers store kind miner load served) $ \_ -> do
+            withAsync (readers store miner load served) $ \_ -> do
               let gap' = (4 * 1000000) `div` max 1 rate
                   sending = mapM_ (\tx -> send node tx >> threadDelay gap') . concat
-                  trickle = forConcurrently_ (lanes 4 (map (chainOf 24) rest)) sending
+                  trickle = forConcurrently_ (lanes 4 (map (chainOf @n 24) rest)) sending
               withAsync trickle $ \_ -> do
                 threadDelay 5000000
                 forM_ [1 .. blocks] $ \b -> do
@@ -205,13 +214,12 @@ millis ns = fromIntegral ns / 1e6
 -- ten transactions of the address that every transaction of the bench
 -- pays, an xpub that has no history, and the newest hundred of the pool.
 -- Each answer's time is counted. Nothing at 0 a second.
-readers :: Store -> NodeKind -> T.Text -> Int -> IORef (Int, [Word64]) -> IO ()
-readers store kind miner load served = when (load > 0) $ do
+readers :: forall n. (KnownNetwork n) => Store n -> T.Text -> Int -> IORef (Int, [Word64]) -> IO ()
+readers store miner load served = when (load > 0) $ do
   (port, sock) <- bindRandomPortTCP "127.0.0.1"
   manager <- newManager defaultManagerSettings
-  let net = nodeNetwork kind
-      hot = either (const "") id (scriptToAddressBS net lock >>= maybe (Left "") Right . addrToText net)
-      xpub = xPubExport net (deriveXPubKey (either error id (makeXPrvKey "haskoin-store pool-block bench")))
+  let hot = either (const "") addrToText (scriptToAddressBS @n lock)
+      xpub = xPubExport store.net (deriveXPubKey (either error id (makeXPrvKey "haskoin-store pool-block bench")))
       paths =
         [ "/block/best?notx=true",
           "/address/" <> miner <> "/balance",
@@ -275,7 +283,7 @@ bigValkey secret = c {memory = Just "3g", command = map widen c.command}
 
 -- | Wait until the store's pool holds as many transactions as the node's
 -- mempool, twice in a row a second apart.
-filled :: Member -> Node -> IO ()
+filled :: Member n -> Node -> IO ()
 filled member node = go (0 :: Int) (-1 :: Int)
   where
     go n last' = do
@@ -285,7 +293,7 @@ filled member node = go (0 :: Int) (-1 :: Int)
       when (n `mod` 10 == 0) (printf "  node %d, pool %d\n" want have)
       if want == have && have == last' then return () else go (n + 1) have
 
-poolSize :: Member -> IO Int
+poolSize :: Member n -> IO Int
 poolSize member =
   memberTip member >>= \case
     Nothing -> return 0
@@ -382,15 +390,15 @@ lock = B.concat [B.pack [0xa9, 0x14], encode (addressHash redeem), B.singleton 0
 note :: ByteString
 note = B.pack [0x6a, 0x14] <> B.replicate 20 0x2a
 
-spend :: OutPoint -> [TxOut] -> Tx
-spend op outs = Tx 2 [TxIn op (B.pack [0x01, 0x51]) maxBound] outs [] 0
+spend :: OutPoint -> [TxOut] -> Tx n
+spend op outs = Tx 2 [TxIn op (B.pack [0x01, 0x51]) finalSequence] outs [] (LockTime 0)
 
 -- | A chain of so many transactions: each pays 5,000 satoshi to the node,
 -- holds data in one output and pays the rest to the next.
-chainOf :: Int -> (OutPoint, Word64) -> [Tx]
+chainOf :: forall n. Int -> (OutPoint, Word64) -> [Tx n]
 chainOf 0 _ = []
 chainOf n (op, value) =
-  let tx = spend op [TxOut 0 note, TxOut (value - 5000) lock]
+  let tx = spend op [TxOut (Satoshi 0) note, TxOut (Satoshi (value - 5000)) lock]
    in tx : chainOf (n - 1) (OutPoint (txHash tx) 1, value - 5000)
 
 -- | So many confirmed outputs of 1,000,000 satoshi that 'lock' locks, in
@@ -399,8 +407,9 @@ fund :: Node -> T.Text -> Int -> IO [(OutPoint, Word64)]
 fund node miner count = do
   let each = 1000000
       pieces = takeWhile (> 0) [min 2000 (count - i) | i <- [0, 2000 ..]]
-  let net = nodeNetwork node.kind
-  address <- case scriptToAddressBS net lock >>= maybe (Left "no text") Right . addrToText net of
+  -- the network of the node, of one type from here on
+  SomeNetwork (_ :: Network n) <- pure (nodeNetwork node.kind)
+  address <- case addrToText <$> scriptToAddressBS @n lock of
     Right a -> return a
     Left e -> fail ("No address for the script: " <> e)
   outs <- forM pieces $ \n -> do
@@ -419,17 +428,17 @@ fund node miner count = do
       [k] -> return (round k)
       _ -> fail "The wallet did not pay the script once"
     hash <- maybe (fail "Not a transaction id") return (hexToTxHash txid)
-    let split = spend (OutPoint hash index) (replicate n (TxOut each lock))
+    let split = spend (OutPoint hash index) (replicate n (TxOut (Satoshi each) lock)) :: Tx n
     send node split
     return [(OutPoint (txHash split) (fromIntegral i), each) | i <- [0 .. n - 1]]
   void (generateTo node 1 miner)
   return (concat outs)
 
-send :: Node -> Tx -> IO ()
+send :: (KnownChain n) => Node -> Tx n -> IO ()
 send node tx = void (rpc node "sendrawtransaction" [String (encodeHex (encode tx))])
 
 -- | Chains, each in its order, four at a time.
-submit :: Node -> [[Tx]] -> IO ()
+submit :: (KnownChain n) => Node -> [[Tx n]] -> IO ()
 submit node chains = forConcurrently_ (transpose (groups chains)) (mapM_ (mapM_ (send node)))
   where
     groups [] = []

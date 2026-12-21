@@ -114,7 +114,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (intercalate, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
-import Data.Serialize (encode)
+import Data.Persist (putBE, runPut)
 import Data.Streaming.Network (bindRandomPortTCP)
 import Data.Text qualified as T
 import Data.Vector qualified as V
@@ -320,8 +320,8 @@ paymentsOf seed w =
     addressOf m j = xPubAddr (fromMaybe (error "No child key") (childKey (branch m) (fromIntegral (j :: Int))))
 
 -- | The chain of the benchmark and what it is made of.
-data Chain = Chain
-  { blocks :: [Block],
+data Chain (n :: Net) = Chain
+  { blocks :: [Block n],
     wallets :: [Wallet],
     -- | the distinct transactions that pay each wallet
     transactions :: IntMap.IntMap Int,
@@ -341,7 +341,7 @@ paid = 100000
 funding = fromIntegral perTx * paid + 1000
 
 -- | Make up the chain for so many wallets.
-makeChain :: Network -> Int -> Int -> IO Chain
+makeChain :: Network n -> Int -> Int -> IO (Chain n)
 makeChain net seed count = do
   let ws = map (walletOf seed) [0 .. count - 1]
   paying <- concat <$> forConcurrently (chunksOf 128 ws) (evaluate . force . concatMap (paymentsOf seed))
@@ -365,24 +365,39 @@ makeChain net seed count = do
 -- they pay, one output of 'paid' for each: the first block holds a coinbase
 -- with an output for each transaction, which the transactions spend, and
 -- each later one 'perBlock' of them.
-blocksOf :: Network -> [[ByteString]] -> IO [Block]
+blocksOf :: Network n -> [[ByteString]] -> IO [Block n]
 blocksOf net groups = blocksOfBy net (chunksOf perBlock groups)
 
 -- | Like 'blocksOf', with the transactions of each later block given: a
 -- list of the groups of each.
-blocksOfBy :: Network -> [[[ByteString]]] -> IO [Block]
+blocksOfBy :: Network n -> [[[ByteString]]] -> IO [Block n]
 blocksOfBy net perBlocks = do
   let groups = concat perBlocks
       ntx = length groups
       coinbase1 =
-        Tx 1 [TxIn nullOutPoint (encode (1 :: Word32)) maxBound] [TxOut funding (scriptOf hot) | _ <- [1 .. ntx]] [] 0
+        Tx
+          1
+          [TxIn nullOutPoint (runPut (putBE (1 :: Word32))) finalSequence]
+          [TxOut (Satoshi funding) (scriptOf hot) | _ <- [1 .. ntx]]
+          []
+          (LockTime 0)
       cb1 = txHash coinbase1
       txs =
-        [ Tx 1 [TxIn (OutPoint cb1 (fromIntegral j)) "" maxBound] [TxOut paid s | s <- g] [] 0
+        [ Tx
+            1
+            [TxIn (OutPoint cb1 (fromIntegral j)) "" finalSequence]
+            [TxOut (Satoshi paid) s | s <- g]
+            []
+            (LockTime 0)
         | (j, g) <- zip [0 :: Int ..] groups
         ]
       coinbase h =
-        Tx 1 [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound] [TxOut 5000000000 (scriptOf hot)] [] 0
+        Tx
+          1
+          [TxIn nullOutPoint (runPut (putBE (fromIntegral h :: Word32))) finalSequence]
+          [TxOut (Satoshi 5000000000) (scriptOf hot)]
+          []
+          (LockTime 0)
       first = mine net.genesisHeader [coinbase1]
       go _ _ [] = []
       go parent h (now : later) =
@@ -749,14 +764,14 @@ xpubLoadBench args = do
               { gap = fromIntegral cfg.gap,
                 xpubCache = cfg.cache
               } ::
-              StoreConfig
+              StoreConfig 'BchRegTest
       benchStore (dir </> "blocks") scfg $ \store add -> do
         ti <- nanos
         mapM_ add chain.blocks
         tj <- nanos
         printf "imported %d blocks in %.1f s\n" (length chain.blocks) (seconds (tj - ti))
         (port, sock) <- bindRandomPortTCP "127.0.0.1"
-        let web = webConfig store port :: WebConfig
+        let web = webConfig store port :: WebConfig 'BchRegTest
         withAsync (runWebSocket web sock) $ \server -> do
           link server
           manager <-
@@ -843,7 +858,7 @@ evictedKeys url = do
     Left (_ :: R.Reply) -> Nothing
 
 -- | Print what the chain is made of.
-describe :: Chain -> Int -> IO ()
+describe :: Chain n -> Int -> IO ()
 describe chain took = do
   let used = sort [w.receiving + w.change | w <- chain.wallets]
       txs = sort [IntMap.findWithDefault 0 w.index chain.transactions | w <- chain.wallets]

@@ -58,9 +58,9 @@ import Haskoin.Store.WebCommon
 -- store's own state, not of the fleet's: it is given the configuration of
 -- the server, with the store, and has no t'Pinned'.
 handleHealth ::
-  WebConfig ->
-  Feeds ->
-  WebState ->
+  WebConfig n ->
+  Feeds n ->
+  WebState n ->
   GetHealth ->
   IO Health
 handleHealth cfg feeds st _ =
@@ -163,7 +163,7 @@ data HealthReport = HealthReport
 -- maximums. The newest transaction is the last that the
 -- events of the fleet said entered the pool, at the time that Redis added
 -- that event (@feedEvents@).
-gatherHealth :: WebConfig -> Feeds -> Maybe (TVar PriceHealth) -> IO HealthReport
+gatherHealth :: WebConfig n -> Feeds n -> Maybe (TVar PriceHealth) -> IO HealthReport
 gatherHealth cfg feeds priced = do
   now <- round <$> getPOSIXTime
   (own, switched) <- withSnapshotReader cfg.store.db $ \db -> do
@@ -258,10 +258,10 @@ reportHealth r =
 -- @switched@ of t'Feeds'. A network that never switches reads nothing.
 switchedAt ::
   IORef (Maybe (BlockHash, Maybe BlockHeight)) ->
-  Network ->
+  Network n ->
   (BlockHeight -> IO [BlockHash]) ->
-  (BlockHash -> IO (Maybe BlockData)) ->
-  BlockData ->
+  (BlockHash -> IO (Maybe (BlockData n))) ->
+  BlockData n ->
   IO (Maybe BlockHeight)
 switchedAt cell net blocksAt blockOf best =
   readIORef cell >>= \case
@@ -275,7 +275,7 @@ switchedAt cell net blocksAt blockOf best =
 
 -- | The store's own best block, in its database as it is now. A database
 -- without one, or without the block of its best hash, is a corrupt one.
-ownBest :: DatabaseReader -> IO BlockData
+ownBest :: DatabaseReader n -> IO (BlockData n)
 ownBest db =
   Q.getBestBlock db >>= \case
     Nothing -> throwIO (userError "The database of the store has no best block")
@@ -289,7 +289,7 @@ ownBest db =
 -- or behind it ('Haskoin.Store.Fleet.ailment'). A store that is either
 -- does not answer for its fleet: its member still takes its turns, and
 -- votes.
-fleetHealth :: MirrorHealth -> Bool -> Member -> STM FleetHealth
+fleetHealth :: MirrorHealth -> Bool -> Member n -> STM FleetHealth
 fleetHealth mirror restarted m = do
   let rebuilding = mirror.refilling || restarted
   keeper <- memberKeeping m
@@ -319,7 +319,7 @@ memberWellBy b = F.memberWell lag (maybe False (<= toInteger b.maxLag) lag)
     lag = blocksLag b
 
 -- | The statistics of the database.
-dbStats :: DatabaseReader -> WebState -> GetDbStats -> IO DbStats
+dbStats :: DatabaseReader n -> WebState n -> GetDbStats -> IO DbStats
 dbStats db st _ = withMetrics st (.db) $ readDbStats db
 
 -- | What is wrong with a store whose health fails, for its log: the texts

@@ -38,7 +38,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.Either (fromRight)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Serialize (encode)
+import Data.Persist (putBE, runPut)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as R
 import GHC.Clock (getMonotonicTimeNSec)
@@ -252,8 +252,8 @@ holderOf i = B.cons 0 (C.pack (take 20 ("HOLDER-" <> show i <> replicate 20 '_')
 tokenTxs :: [PoolTx]
 tokenTxs = [one i | i <- [0 .. 4999]]
   where
-    txidOf i = B.replicate 28 0xee <> encode (fromIntegral i :: Word32)
-    outOf i = txidOf i <> encode (0 :: Word32)
+    txidOf i = B.replicate 28 0xee <> runPut (putBE (fromIntegral i :: Word32))
+    outOf i = txidOf i <> runPut (putBE (0 :: Word32))
     script = B.replicate 25 0x76
     tokenOut i =
       PoolTokenOut
@@ -304,7 +304,7 @@ made total = go (mkStdGen 12345) (0 :: Int) 0 []
               outs' = if pick == 0 then outs <> [(hot, 500000)] else outs
               entries =
                 [PoolSpends a o v | (o, a, v) <- ins]
-                  <> [ PoolPays a (txid <> encode (fromIntegral k :: Word32)) v script
+                  <> [ PoolPays a (txid <> runPut (putBE (fromIntegral k :: Word32))) v script
                      | (k, (a, v)) <- zip [0 :: Int ..] outs'
                      ]
               tx =

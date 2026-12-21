@@ -68,8 +68,8 @@ import Data.Word (Word32)
 import GHC.Clock (getMonotonicTime)
 import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin.Block.Common (BlockHash, blockHashToHex)
-import Haskoin.Network.Constants (netByName)
-import Haskoin.Network.Data (ChainFamily (..), Network (..))
+import Haskoin.Network.Constants (SomeNetwork, netByName)
+import Haskoin.Network.Data (ChainFamily (..), Net, Network)
 import Haskoin.Store.NodeFiles
 import Haskoin.Store.NodeFiles.BlockTable (blockTable)
 import Haskoin.Store.NodeFiles.ChainMap
@@ -83,8 +83,8 @@ import Text.Printf (printf)
 -------------------------------------------------------------------------------
 
 -- | The @blocks@ folder of a node, as the tool reads it.
-data Folder = Folder
-  { net :: !Network,
+data Folder (n :: Net) = Folder
+  { net :: !(Network n),
     dir :: !FilePath,
     key :: !XorKey,
     magic :: !Word32,
@@ -95,13 +95,14 @@ data Folder = Folder
   }
 
 -- | The network of a name of the command line: a name of the library
--- (@btc@, @bch@, @btcreg@...).
-networkOf :: String -> Either String Network
+-- (@btc@, @bch@, @btcreg@...). The program opens it once, with
+-- @withNetwork@ of the library.
+networkOf :: String -> Either String SomeNetwork
 networkOf name = maybe (Left ("no network is named " <> name)) Right (netByName name)
 
 -- | The folder: its files, and its key (@xor.dat@ on Bitcoin when it is
 -- there, no mask otherwise).
-openFolder :: Network -> FilePath -> IO Folder
+openFolder :: Network n -> FilePath -> IO (Folder n)
 openFolder net dir = do
   names <- listDirectory dir
   magic <- maybe (fail ("no disk magic for the network " <> net.name)) pure (diskMagic net)
@@ -122,7 +123,7 @@ numberOf prefix name = case (take 3 name, reads (take 5 (drop 3 name)), drop 8 n
   _ -> Nothing
 
 -- | The path of a block file (@blk@) or an undo file (@rev@).
-filePath :: Folder -> String -> Int -> FilePath
+filePath :: Folder n -> String -> Int -> FilePath
 filePath folder prefix n = folder.dir </> printf "%s%05d.dat" prefix n
 
 -- | A file on disk as "Haskoin.Store.NodeFiles" reads it.
@@ -136,7 +137,7 @@ handleFile h =
     }
 
 -- | Run an action on a file of the folder.
-withNodeFile :: Folder -> String -> Int -> (File IO -> IO a) -> IO a
+withNodeFile :: Folder n -> String -> Int -> (File IO -> IO a) -> IO a
 withNodeFile folder prefix n act = withBinaryFile (filePath folder prefix n) ReadMode (act . handleFile)
 
 -------------------------------------------------------------------------------
@@ -182,7 +183,7 @@ data Mapped = Mapped
   }
 
 -- | Walk a file, again if it is cut (a record being written).
-walkFile :: Folder -> String -> Int -> (File IO -> IO (Either FileError (Walk a))) -> IO (Walk a)
+walkFile :: Folder n -> String -> Int -> (File IO -> IO (Either FileError (Walk a))) -> IO (Walk a)
 walkFile folder prefix n walk = go (3 :: Int)
   where
     go tries = do
@@ -197,7 +198,7 @@ walkFile folder prefix n walk = go (3 :: Int)
 -- the block files, as is safe while the node runs; each undo file paired
 -- by order when the order decides, by checksum otherwise. With a tip (the
 -- node's @getbestblockhash@), the chain is the one to that block.
-buildMap :: Folder -> Maybe BlockHash -> IO Mapped
+buildMap :: Folder n -> Maybe BlockHash -> IO Mapped
 buildMap folder tip = do
   t0 <- getMonotonicTime
   undoWalks <- forM folder.undoFiles $ \n -> do

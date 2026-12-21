@@ -11,21 +11,21 @@
 -- real files of a node are in "Haskoin.Store.NodeFiles.ChainMapSpec".
 module Haskoin.Store.NodeFilesSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
 import Data.Either (isLeft)
+import Data.Maybe (isJust)
+import Data.Persist (encode)
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHash)
-import Haskoin.Network.Constants (bch, bchChip, bchRegTest, bchTest4, btcRegTest)
-import Haskoin.Network.Data (Network (..))
+import Haskoin.Network.Constants (SomeNetwork (..), allNets, bch, bchChip, bchRegTest, bchTest4, btcRegTest)
 import Haskoin.Store.Integration.NodeFilesWriter (bytesFile, diskVarIntBytes, putCoin)
 import Haskoin.Store.NodeFiles
-import Haskoin.Transaction.Common (TxOut (..))
+import Haskoin.Transaction.Common (Satoshi (..), TxOut (..))
 import Test.Hspec
 
 spec :: Spec
@@ -53,7 +53,9 @@ maskSpec = describe "the mask of xor.dat" $ do
     diskMagic bch `shouldBe` Just 0xf9beb4d9
     diskMagic bchTest4 `shouldBe` Just 0xcd22a792
     diskMagic bchChip `shouldBe` Just 0xcd22a792
-    diskMagic bch {name = "mine"} `shouldBe` Nothing
+    -- a network cannot be made by hand: every network that the library has
+    -- is of a node, and has its magic
+    forM_ allNets $ \(SomeNetwork net) -> diskMagic net `shouldSatisfy` isJust
 
 -- | A record: the magic, the length, the content, and a tail.
 record :: Word32 -> ByteString -> ByteString -> ByteString
@@ -106,7 +108,7 @@ undoCoinBytes c = codeBytes <> (if c.height > 0 then B.singleton 0 else B.empty)
 
 undoSpec :: Spec
 undoSpec = describe "undo data" $ do
-  let coin = Utxo (TxOut 70000 (B.pack [0x76, 0xa9, 20] <> B.replicate 20 3 <> B.pack [0x88, 0xac])) 7 True
+  let coin = Utxo (TxOut (Satoshi 70000) (B.pack [0x76, 0xa9, 20] <> B.replicate 20 3 <> B.pack [0x88, 0xac])) 7 True
       coinBytes = undoCoinBytes
   it "reads undo data of the current form" $ do
     let bytes = B.pack [1, 2] <> coinBytes coin <> coinBytes coin {height = 9, coinbase = False}
@@ -121,14 +123,14 @@ undoSpec = describe "undo data" $ do
     decodeUndo btcRegTest (B.pack [1, 1]) `shouldSatisfy` isLeft
   it "checks the checksum against the parent" $ do
     let undo = B.pack [0]
-        rec = undo <> runPutS (serialize (undoChecksum parent undo))
+        rec = undo <> encode (undoChecksum parent undo)
     checkUndo parent rec `shouldBe` Right undo
     checkUndo "0000000000000000000000000000000000000000000000000000000000000002" rec `shouldSatisfy` isLeft
     checkUndo parent (B.take 32 rec) `shouldSatisfy` isLeft
   it "replaces a script over 10,000 bytes after a token prefix with OP_RETURN on Bitcoin Cash" $ do
     let pfx = B.pack [0xef] <> B.replicate 32 1 <> B.pack [0x10, 5]
         long = pfx <> B.replicate 10001 0x51
-        c = Utxo (TxOut 1 long) 3 False
+        c = Utxo (TxOut (Satoshi 1) long) 3 False
         bytes = B.pack [1, 1] <> coinBytes c
-    decodeUndo bchRegTest bytes `shouldBe` Right [[c {output = TxOut 1 (pfx <> B.singleton 0x6a)}]]
-    decodeUndo btcRegTest bytes `shouldBe` Right [[c {output = TxOut 1 (B.singleton 0x6a)}]]
+    decodeUndo bchRegTest bytes `shouldBe` Right [[c {output = TxOut (Satoshi 1) (pfx <> B.singleton 0x6a)}]]
+    decodeUndo btcRegTest bytes `shouldBe` Right [[c {output = TxOut (Satoshi 1) (B.singleton 0x6a)}]]

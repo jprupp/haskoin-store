@@ -69,7 +69,7 @@ import Data.ByteString qualified as B
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word64, Word8)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
-import Haskoin.Transaction.Common (TxOut (..))
+import Haskoin.Transaction.Common (Satoshi (..), TxOut (..))
 
 -- | What 'readDiskVarInt' found.
 data DiskVarIntResult
@@ -316,4 +316,4 @@ parseUndoCoin cash = do
 -- | The coin of a raw coin whose script was read whole.
 rawCoinUtxo :: Word32 -> Word64 -> ByteString -> Utxo
 rawCoinUtxo code amount s =
-  Utxo {output = TxOut amount s, height = code `shiftR` 1, coinbase = code .&. 1 == 1}
+  Utxo {output = TxOut (Satoshi amount) s, height = code `shiftR` 1, coinbase = code .&. 1 == 1}

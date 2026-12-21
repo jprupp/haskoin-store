@@ -16,6 +16,7 @@ import Data.Either (isLeft)
 import Data.Text (Text)
 import Haskoin.Block.Common (BlockHash, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.NodeFiles.ChainMap
 import NodeFilesTool
 import Test.Hspec
@@ -40,7 +41,7 @@ nodeTip = do
     b : _ -> maybe (fail "bad hash") pure (hexToBlockHash b.hash)
     [] -> fail "empty chain"
 
-mapOf :: FilePath -> Maybe BlockHash -> IO (Folder, Mapped)
+mapOf :: FilePath -> Maybe BlockHash -> IO (Folder 'BtcRegTest, Mapped)
 mapOf dir tip = do
   f <- openFolder btcRegTest dir
   m <- buildMap f tip
@@ -73,5 +74,5 @@ spec = describe "haskoin-node-files" $ do
       chainLength m.best `shouldBe` length chain
     it "refuses a tip that is not in the files" $ do
       tip <- maybe (fail "bad hash") pure (hexToBlockHash (mconcat (replicate 8 "00000001")))
-      found <- try (mapOf folder (Just tip)) :: IO (Either SomeException (Folder, Mapped))
+      found <- try (mapOf folder (Just tip)) :: IO (Either SomeException (Folder 'BtcRegTest, Mapped))
       isLeft found `shouldBe` True

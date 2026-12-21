@@ -41,29 +41,28 @@ where
 
 import Control.Exception (throwIO)
 import Data.Aeson qualified as A
-import Data.Dynamic (Dynamic, fromDynamic, toDyn)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
-import Data.Typeable (Typeable)
-import Haskoin (BlockHash, blockHashToHex)
+import Haskoin (BlockHash, Net, blockHashToHex)
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data (BlockData)
+import Haskoin.Store.Web.Publish (Decision)
 
 -- | The state that one request answers from, and the ways it has to do
 -- what it does once.
-data Pinned = Pinned
+data Pinned (n :: Net) = Pinned
   { -- | the block of the fleet tip that the request took: its view of the
     -- database is at this block
     block :: !BlockHash,
     -- | the queries of the request: its view of the database, with the
     -- pool at the version of its pin on top, and the balances of its
     -- extended public keys read once ('Haskoin.Store.Fleet.Member.fleetQuery')
-    query :: !StoreRead,
+    query :: !(StoreRead n),
     -- | the double-spend proofs of the pool
     proofs :: !ProofReads,
     -- | the effect of a write, done once in the request however many times
     -- it is answered ('once')
-    effect :: !Once
+    effect :: !(Once (Decision n))
   }
 
 -- | The double-spend proofs of Bitcoin Cash Node that the keeper keeps in
@@ -84,7 +83,7 @@ data ProofReads = ProofReads
 -- mix two blocks, and differ from store to store. A view is taken of a
 -- block that the store imported, so it always has it; one that does not
 -- is a fault of the store, and the request fails with it.
-requestBlock :: Pinned -> IO BlockData
+requestBlock :: Pinned n -> IO (BlockData n)
 requestBlock p =
   p.query.getBlock p.block >>= \case
     Just b -> return b
@@ -107,19 +106,22 @@ requestBlock p =
 --
 -- It holds by construction, wherever the replay comes from: the effect
 -- is behind the t'Once', not behind the order of two lines of a handler.
-newtype Once = Once (IORef OnceState)
+--
+-- The type says what the effect gives: a request answered again gets a
+-- result of the type that its first answer kept.
+newtype Once a = Once (IORef (OnceState a))
 
 -- | Where the effect of a t'Once' is.
-data OnceState
+data OnceState a
   = -- | not begun
     NotBegun
   | -- | begun, and not ended: it threw, or runs
     Begun
   | -- | ended, with its result
-    Ended !Dynamic
+    Ended a
 
 -- | A t'Once' whose effect has not begun, for a new request.
-newOnce :: IO Once
+newOnce :: IO (Once a)
 newOnce = Once <$> newIORef NotBegun
 
 -- | Do an effect once in a request, through its t'Once': the first time,
@@ -127,23 +129,21 @@ newOnce = Once <$> newIORef NotBegun
 -- that began and did not end, because it threw, is not begun again, and
 -- the request fails: whether it was done is not known, and doing it twice
 -- is what this is there to prevent.
-once :: (Typeable a) => Once -> IO a -> IO a
+once :: Once a -> IO a -> IO a
 once (Once ref) action =
   readIORef ref >>= \case
     NotBegun -> do
       writeIORef ref Begun
       x <- action
-      writeIORef ref (Ended (toDyn x))
+      writeIORef ref (Ended x)
       return x
-    Ended d -> case fromDynamic d of
-      Just x -> return x
-      Nothing -> throwIO (userError "A write of a request gave a result of another type when answered again")
+    Ended x -> return x
     Begun -> throwIO (userError "A write of a request began and did not end: it is not done again")
 
 -- | Whether the effect of a t'Once' has ended, with a result kept: a
 -- request answered again then has its result, and need not read what the
 -- effect would need (the rules of @POST \/transactions?protect=true@).
-onceEnded :: Once -> IO Bool
+onceEnded :: Once a -> IO Bool
 onceEnded (Once ref) =
   readIORef ref >>= \case
     Ended _ -> return True

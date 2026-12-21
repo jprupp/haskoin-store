@@ -39,12 +39,11 @@ import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
 import Data.CaseInsensitive qualified as CI
 import Data.Char (isAlphaNum, isDigit)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust, listToMaybe)
+import Data.Persist (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -54,7 +53,7 @@ import Haskoin.Address (Address)
 import Haskoin.Block (BlockHash)
 import Haskoin.Crypto.Hash (Hash160)
 import Haskoin.Crypto.Keys (PublicKey, XPubKey)
-import Haskoin.Network (Network)
+import Haskoin.Network (KnownNetwork, Net, Network)
 import Haskoin.Store (WebConfig (..), serveWeb)
 import Haskoin.Store.Api.Addresses qualified as Api
 import Haskoin.Store.Api.Binfo qualified as Api
@@ -129,7 +128,7 @@ newWire = Wire <$> newIORef False <*> newIORef []
 
 -- | Serve a store on a socket, each refusal recorded while the recorder is
 -- on.
-runWebRecorded :: Wire -> WebConfig -> Socket -> IO ()
+runWebRecorded :: (KnownNetwork n) => Wire -> WebConfig n -> Socket -> IO ()
 runWebRecorded w config sock = serveWeb config (\settings -> runSettingsSocket settings sock . recorded w)
 
 -- | An answer, read whole, or as far as it went in a second: a stream of
@@ -234,18 +233,18 @@ answerOf app req = do
 -------------------------------------------------------------------------------
 
 -- | Values that the store has, to ask about, and values that it does not.
-data Samples = Samples
+data Samples (n :: Net) = Samples
   { blocks :: ![BlockHash],
     heights :: ![Natural],
     times :: ![Word64],
     txids :: ![TxHash],
-    addresses :: ![Address],
+    addresses :: ![Address n],
     xpubs :: ![XPubKey],
     categories :: ![TxHash],
     pubKeys :: ![PublicKey],
     hashes :: ![Hash160],
     -- | a transaction to publish that the node refuses
-    refused :: !Tx
+    refused :: !(Tx n)
   }
 
 -- | A request that an endpoint value renders, with what the comparison
@@ -289,92 +288,92 @@ probe e is =
 
 -- | Requests of every endpoint of the API, by groups of the same endpoint;
 -- the first of each group is the one to change in every way.
-probesOf :: Network -> Api.ApiLimits -> Samples -> [[Probe]]
+probesOf :: forall n. (KnownNetwork n) => Network n -> Api.ApiLimits -> Samples n -> [[Probe]]
 probesOf net lims s =
-  [ probe (Api.getBlockBest net) [GetBlockBest (NoTx b) | b <- bools],
-    probe Api.getBlockBestRaw [GetBlockBestRaw],
-    probe (Api.getBlockLatest net) [GetBlockLatest (NoTx b) | b <- bools],
-    probe (Api.getBlock net) [GetBlock h (NoTx b) | h <- s.blocks, b <- bools],
+  [ probe (Api.getBlockBest @n) [GetBlockBest (NoTx b) | b <- bools],
+    probe (Api.getBlockBestRaw net) [GetBlockBestRaw],
+    probe (Api.getBlockLatest @n) [GetBlockLatest (NoTx b) | b <- bools],
+    probe (Api.getBlock @n) [GetBlock h (NoTx b) | h <- s.blocks, b <- bools],
     probe (Api.getBlockRaw net) [GetBlockRaw h | h <- s.blocks],
-    probe (Api.getBlocks net) [GetBlocks s.blocks (NoTx b) | b <- bools],
-    probe (Api.getBlockHeight net) [GetBlockHeight (HeightParam h) (NoTx b) | h <- s.heights, b <- bools],
-    probe Api.getBlockHeightRaw [GetBlockHeightRaw (HeightParam h) | h <- s.heights],
-    probe (Api.getBlockTime net) [GetBlockTime (TimeParam t) (NoTx False) | t <- s.times],
+    probe (Api.getBlocks @n) [GetBlocks s.blocks (NoTx b) | b <- bools],
+    probe (Api.getBlockHeight @n) [GetBlockHeight (HeightParam h) (NoTx b) | h <- s.heights, b <- bools],
+    probe (Api.getBlockHeightRaw @n) [GetBlockHeightRaw (HeightParam h) | h <- s.heights],
+    probe (Api.getBlockTime @n) [GetBlockTime (TimeParam t) (NoTx False) | t <- s.times],
     probe (Api.getBlockTimeRaw net) [GetBlockTimeRaw (TimeParam t) | t <- s.times],
-    probe (Api.getBlockMTP net) [GetBlockMTP (TimeParam t) (NoTx False) | t <- s.times],
+    probe (Api.getBlockMTP @n) [GetBlockMTP (TimeParam t) (NoTx False) | t <- s.times],
     probe (Api.getBlockMTPRaw net) [GetBlockMTPRaw (TimeParam t) | t <- s.times],
-    probe (Api.getBlockHeights net) [GetBlockHeights (HeightsParam s.heights) (NoTx b) | b <- bools],
-    probe (Api.getTx net) [GetTx t | t <- s.txids],
-    probe (Api.getTxRaw net) [GetTxRaw t | t <- s.txids],
-    probe (Api.getTxs net) [GetTxs s.txids],
-    probe (Api.getTxsRaw net) [GetTxsRaw s.txids],
-    probe (Api.getTxsBlock net) [GetTxsBlock h | h <- s.blocks],
-    probe (Api.getTxsBlockRaw net) [GetTxsBlockRaw h | h <- s.blocks],
+    probe (Api.getBlockHeights @n) [GetBlockHeights (HeightsParam s.heights) (NoTx b) | b <- bools],
+    probe (Api.getTx @n) [GetTx t | t <- s.txids],
+    probe (Api.getTxRaw @n) [GetTxRaw t | t <- s.txids],
+    probe (Api.getTxs @n) [GetTxs s.txids],
+    probe (Api.getTxsRaw @n) [GetTxsRaw s.txids],
+    probe (Api.getTxsBlock @n) [GetTxsBlock h | h <- s.blocks],
+    probe (Api.getTxsBlockRaw @n) [GetTxsBlockRaw h | h <- s.blocks],
     probe (Api.getTxAfter net) [GetTxAfter t (HeightParam h) | t <- take 2 s.txids, h <- s.heights],
-    probe (Api.postTx net) [PostTx s.refused],
-    probe (Api.getAddrTxs net lims) [GetAddrTxs a l | a <- s.addresses, l <- limits],
-    probe (Api.getAddrTxsFull net lims) [GetAddrTxsFull a l | a <- s.addresses, l <- limits],
-    probe (Api.getAddrBalance net) [GetAddrBalance a | a <- s.addresses],
-    probe (Api.getAddrUnspent net lims) [GetAddrUnspent a l | a <- s.addresses, l <- limits],
-    probe (Api.getAddrsTxs net lims) [GetAddrsTxs s.addresses l | l <- limits],
-    probe (Api.getAddrsTxsFull net lims) [GetAddrsTxsFull s.addresses l | l <- limits],
-    probe (Api.getAddrsBalance net) [GetAddrsBalance s.addresses],
-    probe (Api.getAddrsUnspent net lims) [GetAddrsUnspent s.addresses l | l <- limits],
-    probe (Api.getAddrTokens net) [GetAddrTokens a | a <- s.addresses],
-    probe (Api.getTokenHolders net) [GetTokenHolders c l o | c <- s.categories, (l, o) <- pages],
-    probe (Api.getTokenUnspent net lims) [GetTokenUnspent c l | c <- s.categories, l <- limits],
+    probe (Api.postTx @n) [PostTx s.refused],
+    probe (Api.getAddrTxs @n lims) [GetAddrTxs a l | a <- s.addresses, l <- limits],
+    probe (Api.getAddrTxsFull @n lims) [GetAddrTxsFull a l | a <- s.addresses, l <- limits],
+    probe (Api.getAddrBalance @n) [GetAddrBalance a | a <- s.addresses],
+    probe (Api.getAddrUnspent @n lims) [GetAddrUnspent a l | a <- s.addresses, l <- limits],
+    probe (Api.getAddrsTxs @n lims) [GetAddrsTxs s.addresses l | l <- limits],
+    probe (Api.getAddrsTxsFull @n lims) [GetAddrsTxsFull s.addresses l | l <- limits],
+    probe (Api.getAddrsBalance @n) [GetAddrsBalance s.addresses],
+    probe (Api.getAddrsUnspent @n lims) [GetAddrsUnspent s.addresses l | l <- limits],
+    probe (Api.getAddrTokens @n) [GetAddrTokens a | a <- s.addresses],
+    probe (Api.getTokenHolders @n) [GetTokenHolders c l o | c <- s.categories, (l, o) <- pages],
+    probe (Api.getTokenUnspent @n lims) [GetTokenUnspent c l | c <- s.categories, l <- limits],
     probe (Api.getTokenTxs lims) [GetTokenTxs c l | c <- s.categories, l <- limits],
     probe (Api.getXPub net) [GetXPub x d | x <- s.xpubs, d <- derives],
     probe (Api.getXPubTxs net lims) [GetXPubTxs x d l | x <- s.xpubs, d <- derives, l <- limits],
-    probe (Api.getXPubTxsFull net lims) [GetXPubTxsFull x DeriveNormal l | x <- s.xpubs, l <- limits],
-    probe (Api.getXPubBalances net) [GetXPubBalances x d | x <- s.xpubs, d <- derives],
+    probe (Api.getXPubTxsFull @n lims) [GetXPubTxsFull x DeriveNormal l | x <- s.xpubs, l <- limits],
+    probe (Api.getXPubBalances @n) [GetXPubBalances x d | x <- s.xpubs, d <- derives],
     probe
-      (Api.getXPubUnspent net lims)
+      (Api.getXPubUnspent @n lims)
       [GetXPubUnspent x d l | x <- s.xpubs, d <- derives, l <- limits],
     probe Api.getMempool [GetMempool l o | (l, o) <- pages],
     probe Api.getDsProofs [Api.DsProofs],
     probe Api.getDsProof (map (T.pack . show) s.txids),
     probe Api.getHealth [GetHealth],
     probe Api.getDbStats [GetDbStats],
-    probe (Api.getEvents net) events,
-    probe (Api.getBinfoMultiAddr net) [multiaddr w | w <- wallets],
-    probe (Api.getBinfoBalance net) [Api.BinfoBalanceRequest w c | w <- wallets, c <- bools],
+    probe (Api.getEvents @n) events,
+    probe (Api.getBinfoMultiAddr @n) [multiaddr w | w <- wallets],
+    probe (Api.getBinfoBalance @n) [Api.BinfoBalanceRequest w c | w <- wallets, c <- bools],
     probe
-      (Api.getBinfoRawAddr net)
+      (Api.getBinfoRawAddr @n)
       [ Api.BinfoRawAddrRequest a d l 0 b
       | a <- binfoAddrs,
         d <- derives,
         l <- [Nothing, Just 2],
         b <- bools
       ],
-    probe (Api.getBinfoUnspent net) [Api.BinfoUnspentRequest w 250 0 b | w <- wallets, b <- bools],
-    probe (Api.getBinfoHistory net) [Api.BinfoHistoryRequest w day day Nothing | w <- wallets],
-    probe (Api.getBinfoRawTx net) [Api.BinfoTxRequest t h b | t <- binfoTxs, h <- bools, b <- bools],
-    probe (Api.getBinfoBlock net) [Api.BinfoBlockRequest k h b | k <- binfoBlocks, h <- bools, b <- bools],
+    probe (Api.getBinfoUnspent @n) [Api.BinfoUnspentRequest w 250 0 b | w <- wallets, b <- bools],
+    probe (Api.getBinfoHistory @n) [Api.BinfoHistoryRequest w day day Nothing | w <- wallets],
+    probe (Api.getBinfoRawTx @n) [Api.BinfoTxRequest t h b | t <- binfoTxs, h <- bools, b <- bools],
+    probe (Api.getBinfoBlock @n) [Api.BinfoBlockRequest k h b | k <- binfoBlocks, h <- bools, b <- bools],
     probe Api.getBinfoLatest [Api.BinfoLatestRequest b | b <- bools],
-    probe (Api.getBinfoMempool net) [Api.BinfoMempoolRequest l 0 b | l <- [Nothing, Just 3], b <- bools],
+    probe (Api.getBinfoMempool @n) [Api.BinfoMempoolRequest l 0 b | l <- [Nothing, Just 3], b <- bools],
     probe
-      (Api.getBinfoBlockHeight net)
+      (Api.getBinfoBlockHeight @n)
       [Api.BinfoBlockHeightRequest (BinfoHeightAt (fromIntegral h)) b | h <- s.heights, b <- bools],
     probe (Api.getBinfoBlocksDay net) [Api.BinfoBlocksDayRequest (t * 1000) | t <- s.times],
-    probe (Api.getAddressHash net) s.addresses,
-    probe (Api.getHashAddress net) s.hashes,
-    probe (Api.getPubKeyAddress net) s.pubKeys,
-    probe Api.getPubKeyHash [encodeHex (runPutS (serialize k)) | k <- s.pubKeys],
+    probe (Api.getAddressHash @n) s.addresses,
+    probe (Api.getHashAddress @n) s.hashes,
+    probe (Api.getPubKeyAddress @n) s.pubKeys,
+    probe Api.getPubKeyHash [encodeHex (encode k) | k <- s.pubKeys],
     -- not the miner's address, the first: its key is found only once an
     -- input spends from it, which the examples before may have done or not
-    probe (Api.getAddressPubKey net) (drop 1 s.addresses),
+    probe (Api.getAddressPubKey @n) (drop 1 s.addresses),
     probe Api.getBlockCount [()],
     probe Api.getLatestHash [()],
     probe Api.getBlockSubsidy [()],
     probe (Api.getTotalOutput net) binfoTxs,
     probe (Api.getTotalInput net) binfoTxs,
     probe (Api.getTxFee net) binfoTxs,
-    probe (Api.getTxResult net) [(t, a) | t <- binfoTxs, a <- s.addresses],
-    probe (Api.getReceivedByAddress net) s.addresses,
-    probe (Api.getSentByAddress net) s.addresses,
-    probe (Api.getAddressBalance net) s.addresses,
-    probe (Api.getAddressFirstSeen net) s.addresses
+    probe (Api.getTxResult @n) [(t, a) | t <- binfoTxs, a <- s.addresses],
+    probe (Api.getReceivedByAddress @n) s.addresses,
+    probe (Api.getSentByAddress @n) s.addresses,
+    probe (Api.getAddressBalance @n) s.addresses,
+    probe (Api.getAddressFirstSeen @n) s.addresses
   ]
   where
     bools = [False, True]

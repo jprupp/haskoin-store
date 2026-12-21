@@ -20,8 +20,8 @@ Redis that run, and starts neither ([Quick start](#quick-start)).
 - API reference: served by every server at `/`, with the file behind it at
   `/swagger.yaml` and `/openapi.json` ([API](#api))
 - [Library documentation](https://hackage.haskell.org/package/haskoin-store)
-  and [client documentation](https://hackage.haskell.org/package/haskoin-core)
-  (`Haskoin.Store.Data` and `Haskoin.Store.Api.Client` of haskoin-core)
+  and [client documentation](https://github.com/jprupp/haskoin-client)
+  (`Haskoin.Store.Data` and `Haskoin.Store.Api.Client` of haskoin-client)
 - [Changelog](https://github.com/jprupp/haskoin-store/blob/master/CHANGELOG.md)
 - [Report a bug](https://github.com/jprupp/haskoin-store/issues)
 
@@ -451,7 +451,7 @@ health from a terminal ([docs/hsq.md](docs/hsq.md)).
 
 ## Using it from Haskell
 
-Query a running server with the client of haskoin-core
+Query a running server with the client of haskoin-client
 (`Haskoin.Store.Api.Client`):
 
 ```haskell
@@ -490,18 +490,20 @@ Every module has Haddock documentation; build it with `haskell-dev docs`.
 
 ## Packages
 
-Haskoin Store is two Haskell packages, each in its own repository:
+Haskoin Store is three Haskell packages, each in its own repository:
 
 - **`haskoin-store`**, this repository: the indexer, the web server and the
   executables.
 - **[`haskoin-core`](https://github.com/jprupp/haskoin-core)**: the types of
-  Bitcoin, the data types of the API with their JSON (`Haskoin.Store.Data`),
-  the client of the API (`Haskoin.Store.Api.Client`), and the clients of a
-  node's JSON-RPC and ZeroMQ (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`).
-  Use it to talk to a Haskoin Store server from Haskell: it has no database.
+  Bitcoin, and the clients of a node's JSON-RPC and ZeroMQ
+  (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`).
+- **[`haskoin-client`](https://github.com/jprupp/haskoin-client)**: the data
+  types of the API with their JSON (`Haskoin.Store.Data`) and the client of the
+  API (`Haskoin.Store.Api.Client`). Use it to talk to a Haskoin Store server
+  from Haskell: it has no database.
 
-A change to the wire format is made in haskoin-core, released, and then picked
-up here. haskoin-core also holds every endpoint of the API as a value of
+A change to the wire format is made in haskoin-client, released, and then
+picked up here. haskoin-client also holds every endpoint of the API as a value of
 [warpy](https://github.com/jprupp/warpy) (`Haskoin.Store.Api`): its path,
 parameters, body, answer and documentation. The client renders its requests
 from those values, the server makes its routes of them with
@@ -518,6 +520,8 @@ set-up, the benchmarks, the releases and the rules for a change;
 
 - [haskoin-core](https://github.com/jprupp/haskoin-core) has the Bitcoin data
   types and protocol.
+- [haskoin-client](https://github.com/jprupp/haskoin-client) has the types and
+  the client of this server's API.
 - [nqe](https://github.com/jprupp/nqe),
   [rocksdb-haskell-jprupp](https://github.com/jprupp/rocksdb-haskell),
   [rocksdb-query](https://github.com/jprupp/rocksdb-query) and

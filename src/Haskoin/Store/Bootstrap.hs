@@ -96,7 +96,7 @@ import Data.ByteString qualified as B
 import Data.Either (isRight)
 import Data.Foldable (toList)
 import Data.IntMap.Strict qualified as IntMap
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
@@ -108,7 +108,9 @@ import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeight,
-    Network (..),
+    KnownNetwork,
+    Net,
+    Network,
     Tx (..),
     TxOut (..),
     genesisBlock,
@@ -172,8 +174,8 @@ import System.Posix.IO (OpenMode (ReadOnly))
 import Text.Printf (printf)
 
 -- | What the store gives a bootstrap.
-data Settings = Settings
-  { net :: !Network,
+data Settings (n :: Net) = Settings
+  { net :: !(Network n),
     -- | the node's folder, read in place
     shared :: !SharedFolder,
     -- | the node's RPC: its best block, the flush of its files, and its
@@ -213,7 +215,7 @@ failed = throwIO . BootstrapFailed . T.pack
 -- gives back to the system the memory that @malloc@ holds free
 -- ('giveBackFreeMemory'), so that the store does not keep it as long as it
 -- serves. Throws t'BootstrapFailed'.
-bootstrap :: Settings -> (Text -> IO ()) -> IO Bootstrapped
+bootstrap :: (KnownNetwork n) => Settings n -> (Text -> IO ()) -> IO Bootstrapped
 bootstrap s tell = do
   height <- (.blocks) <$> (call s.rpc getBlockchainInfo >>= either (failed . ("getblockchaininfo: " <>) . show) pure)
   when (height == 0) $ failed "the node's chain has the genesis block alone, and gives a bootstrap nothing to build"
@@ -250,8 +252,8 @@ bootstrap s tell = do
 
 -- | What the build is given: what the bootstrap gives it, or a test that
 -- has no node.
-data Build = Build
-  { net :: !Network,
+data Build (n :: Net) = Build
+  { net :: !(Network n),
     shared :: !SharedFolder,
     -- | the last block to build, which the node's files must hold
     end :: !BlockHash,
@@ -273,13 +275,13 @@ data Build = Build
 
 -- | Builds the database, as the head of the module says, with the node's
 -- folder open for the time of the build.
-build :: Build -> IO Bootstrapped
+build :: (KnownNetwork n) => Build n -> IO Bootstrapped
 build b = bracket open closeBlockReader (buildWith b)
   where
     open = openNodeReader b.net b.shared.blocks >>= either (failed . displayException) pure
 
 -- | The work of @build@, once the node's folder is open.
-buildWith :: Build -> BlockReader -> IO Bootstrapped
+buildWith :: forall n. (KnownNetwork n) => Build n -> BlockReader n -> IO Bootstrapped
 buildWith b node = do
   when genesisPaysAddress $
     failed "the genesis block of this network pays an address, which the bootstrap does not index"
@@ -389,7 +391,7 @@ buildWith b node = do
     -- the coins leave out the genesis block, which no node counts. No
     -- network has one: their genesis blocks pay to a public key.
     genesisPaysAddress =
-      or [isRight (scriptToAddressBS b.net o.script) | tx <- (genesisBlock b.net).txs, o <- tx.outputs]
+      or [isRight (scriptToAddressBS @n o.script) | tx <- (genesisBlock @n).txs, o <- tx.outputs]
     -- The fundings of each block file, each with its spender, into the
     -- buckets of the addresses. The spenders of the outputs of the blocks
     -- of a file are one range of the file of spenders, read from start to

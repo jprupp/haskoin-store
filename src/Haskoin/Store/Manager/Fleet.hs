@@ -33,10 +33,10 @@ import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Data.Serialize (Serialize, decode)
+import Data.Persist (Persist, decode)
 import Data.Text qualified as T
 import Database.Redis qualified as Redis
-import Haskoin (BlockHash, Network (..))
+import Haskoin (BlockHash, KnownNetwork, Network)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
@@ -72,7 +72,7 @@ import NQE (Publisher, publish, withPublisher)
 -- the way the fleet keeps its state: stores that keep it in another way
 -- have another number, and so are a fleet of their own on the same Redis,
 -- where sharing keys would have each misread what the other wrote.
-cachePrefix :: Network -> ByteString
+cachePrefix :: Network n -> ByteString
 cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 
 -- | The store as a member of its fleet, on the Redis that
@@ -105,12 +105,12 @@ cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 --   parents: remembering them is never wrong, whatever the node does
 --   later ('remembering').
 storeMember ::
-  StoreConfig ->
-  NodeLink ->
+  StoreConfig n ->
+  NodeLink n ->
   STM (Maybe BlockHash) ->
   Maybe Redis.Connection ->
-  DatabaseReader ->
-  IO (Maybe Member)
+  DatabaseReader n ->
+  IO (Maybe (Member n))
 storeMember cfg lk heard redis db = case redis of
   Just conn -> do
     name <- randomNumber
@@ -173,7 +173,7 @@ remembering n ask = do
 
 -- | Watch RocksDB for write stalls while an action runs
 -- ("Haskoin.Store.Database.Stalls"), and give the action the latest state.
-withStalls :: StoreConfig -> DatabaseReader -> (TVar DatabaseHealth -> IO a) -> IO a
+withStalls :: StoreConfig n -> DatabaseReader n -> (TVar DatabaseHealth -> IO a) -> IO a
 withStalls cfg db action = do
   writes <- newTVarIO noStall
   withAsync (watchStalls note cfg.stats db.db writes) $ \a -> link a >> action writes
@@ -183,7 +183,7 @@ withStalls cfg db action = do
 -- | Take the store's turns as a member of its fleet while an action runs,
 -- if it is one: every two seconds, and whenever the best block changes
 -- ('memberLoop').
-withStoreFleet :: Maybe Member -> IO a -> IO a
+withStoreFleet :: (KnownNetwork n) => Maybe (Member n) -> IO a -> IO a
 withStoreFleet Nothing action = action
 withStoreFleet (Just member) action =
   withAsync (memberLoop member) $ \a -> link a >> action
@@ -193,7 +193,7 @@ withStoreFleet (Just member) action =
 -- runs. Without a fleet, in tests, those that the follower publishes.
 withFleetEvents ::
   Publisher StoreEvent ->
-  Maybe Member ->
+  Maybe (Member n) ->
   (Publisher StoreEvent -> IO a) ->
   IO a
 withFleetEvents pub Nothing action = action pub
@@ -206,7 +206,7 @@ withFleetEvents _ (Just member) action =
       FleetBlock h -> StoreBestBlock <$> hash h
       FleetEntered h -> StoreMempoolNew <$> hash h
       FleetLeft h -> StoreMempoolDelete <$> hash h
-    hash :: (Serialize x) => ByteString -> Maybe x
+    hash :: (Persist x) => ByteString -> Maybe x
     hash = either (const Nothing) Just . decode
 
 -- | Open the database described by the configuration, check its version
@@ -216,9 +216,9 @@ withFleetEvents _ (Just member) action =
 -- another version, or of another folder, is refused before the folder is
 -- opened, and is left as it was.
 connectDB ::
-  StoreConfig ->
+  StoreConfig n ->
   SharedFolder ->
-  (DatabaseReader -> IO a) ->
+  (DatabaseReader n -> IO a) ->
   IO a
 connectDB cfg files f = do
   stats <- mapM createDataMetrics cfg.stats

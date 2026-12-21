@@ -151,16 +151,16 @@ import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate, throwIO)
 import Control.Monad (filterM, forM, forM_, mfilter)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder.Extra (Next (..), runBuilder)
 import Data.ByteString.Internal (ByteString (BS))
 import Data.Default (def)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust)
-import Data.Serialize (Put, Serialize, decode, encode, put, runPut)
-import Data.Serialize.Put (execPut, putByteString)
+import Data.Persist (Persist, Put, decode, encode, put, putByteString, runPut)
+import Data.Persist.Internal qualified as P
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64, Word8)
 import Database.RocksDB
@@ -185,15 +185,19 @@ import Database.RocksDB.Query
     writeBatch,
   )
 import Foreign.ForeignPtr (ForeignPtr, plusForeignPtr, withForeignPtr)
-import Foreign.Ptr (plusPtr)
+import Foreign.Marshal.Alloc (allocaBytes, free)
+import Foreign.Ptr (Ptr, minusPtr, plusPtr)
 import GHC.Clock (getMonotonicTime)
 import GHC.ForeignPtr (mallocPlainForeignPtrBytes)
 import Haskoin
   ( Address,
     BlockHash,
     BlockHeight,
+    KnownNetwork,
+    Net,
     Network,
     OutPoint (..),
+    Satoshi (..),
     TxHash,
     headerHash,
   )
@@ -209,33 +213,33 @@ import System.Metrics.StatsD (incrementCounter)
 
 -- | A batch of writes: the database it reads from and writes to, the
 -- changes made so far, and where to log. Make one with 'runWriterReport'.
-data Writer = Writer
+data Writer (n :: Net) = Writer
   { -- | database to read from and write to
-    reader :: !DatabaseReader,
+    reader :: !(DatabaseReader n),
     -- | changes made so far, and values read
-    memory :: !Memory,
+    memory :: !(Memory n),
     -- | log messages here
     logger :: !Logger
   }
 
 -- | Network of the database of a batch.
-writerNet :: Writer -> Network
+writerNet :: Writer n -> Network n
 writerNet w = w.reader.net
 
 -- | The database of a batch, for reads that do not go through the batch:
 -- what the database held when the batch started.
-writerReader :: Writer -> DatabaseReader
+writerReader :: Writer n -> DatabaseReader n
 writerReader w = w.reader
 
 -- | Logger passed to 'runWriterReport'.
-writerLogger :: Writer -> Logger
+writerLogger :: Writer n -> Logger
 writerLogger w = w.logger
 
 -- | Change to the best block: 'Nothing' if unchanged, @Just Nothing@ if deleted.
 type BestRef = IORef (Maybe (Maybe BlockHash))
 
 -- | Changed blocks, each with the number of its first transaction.
-type BlockTable = Table BlockHash (Word64, BlockData)
+type BlockTable n = Table BlockHash (Word64, BlockData n)
 
 -- | Changed lists of blocks at a height.
 type HeightTable = Table BlockHeight [BlockHash]
@@ -245,18 +249,18 @@ type HeightTable = Table BlockHeight [BlockHash]
 type TxTable = Table TxHash (Maybe BlockRef)
 
 -- | Changed unspent outputs: 'Nothing' for a deletion.
-type UnspentTable = Table OutPoint (Maybe Unspent)
+type UnspentTable n = Table OutPoint (Maybe (Unspent n))
 
 -- | Changed balances: 'Nothing' for a deletion.
-type BalanceTable = Table Address (Maybe Balance)
+type BalanceTable n = Table (Address n) (Maybe (Balance n))
 
 -- | Differences to balances that the batch has not read, each the sum of
 -- what the batch does to its address: what a merge record will hold.
-type BalanceMergeTable = Table Address BalVal
+type BalanceMergeTable n = Table (Address n) BalVal
 
 -- | Rows of the histories of addresses that the batch changed, by address
 -- and span.
-type HistoryTable = Table (Address, Word32) History
+type HistoryTable n = Table (Address n, Word32) History
 
 -- | Entries of a row of a history, by number.
 type Entries = Map Word64 Entry
@@ -285,14 +289,14 @@ data History
 type NumberTable = Table Word64 (Maybe NumberVal)
 
 -- | Changed address unspent outputs: 'Nothing' for a deletion.
-type AddrOutTable = Table (Address, BlockRef, OutPoint) (Maybe OutVal)
+type AddrOutTable n = Table (Address n, BlockRef, OutPoint) (Maybe OutVal)
 
 -- | Token balances that the batch has as whole values, by address and
 -- category: 'Nothing' for one to delete.
-type TokBalTable = Table (Address, TxHash) (Maybe TokBalVal)
+type TokBalTable n = Table (Address n, TxHash) (Maybe TokBalVal)
 
 -- | Differences to token balances that are not in a t'TokBalTable'.
-type TokBalMergeTable = Table (Address, TxHash) TokBalVal
+type TokBalMergeTable n = Table (Address n, TxHash) TokBalVal
 
 -- | Transactions of each category.
 type CatTxTable = Table (TxHash, TxRef) (Maybe ())
@@ -307,45 +311,45 @@ type SpenderTable = Table (BlockRef, Word32) (Maybe SpenderVal)
 -- | Values that a batch read from the database, by key, with 'Nothing' for
 -- a key that the database does not have. They are what the database held
 -- when the batch started, and holds until the batch is written.
-data ReadCache = ReadCache
+data ReadCache (n :: Net) = ReadCache
   { -- | places of transactions of the chain
     txs :: !TxTable,
     -- | unspent outputs
-    unspents :: !UnspentTable,
+    unspents :: !(UnspentTable n),
     -- | address balances
-    balances :: !BalanceTable
+    balances :: !(BalanceTable n)
   }
 
 -- | Changes made in a batch, not yet written to the database, and what the
 -- batch read.
-data Memory = Memory
+data Memory (n :: Net) = Memory
   { -- | network constants
-    net :: !Network,
+    net :: !(Network n),
     -- | best block
     best :: !BestRef,
     -- | blocks
-    blockTable :: !BlockTable,
+    blockTable :: !(BlockTable n),
     -- | blocks at each height
     heightTable :: !HeightTable,
     -- | places of transactions in the chain
     txTable :: !TxTable,
     -- | unspent outputs
-    unspentTable :: !UnspentTable,
+    unspentTable :: !(UnspentTable n),
     -- | address balances that the batch has as whole values
-    balanceTable :: !BalanceTable,
+    balanceTable :: !(BalanceTable n),
     -- | differences to the balances of addresses that are not in
     -- 'balanceTable': an address is in one of the two at most
-    balanceMerges :: !BalanceMergeTable,
+    balanceMerges :: !(BalanceMergeTable n),
     -- | rows of the histories of addresses
-    historyTable :: !HistoryTable,
+    historyTable :: !(HistoryTable n),
     -- | blocks of numbers
     numberTable :: !NumberTable,
     -- | address unspent outputs
-    outputTable :: !AddrOutTable,
+    outputTable :: !(AddrOutTable n),
     -- | token balances that the batch has as whole values
-    tokBalTable :: !TokBalTable,
+    tokBalTable :: !(TokBalTable n),
     -- | differences to the token balances that are not in 'tokBalTable'
-    tokBalMerges :: !TokBalMergeTable,
+    tokBalMerges :: !(TokBalMergeTable n),
     -- | transactions of each category of tokens
     catTxTable :: !CatTxTable,
     -- | unspent outputs of each category of tokens
@@ -355,29 +359,29 @@ data Memory = Memory
     -- | writes of keys that no table has, in the order given ('writeRaw')
     raw :: !(IORef [BatchOp]),
     -- | values read from the database
-    cache :: !ReadCache,
+    cache :: !(ReadCache n),
     -- | how long the stages of the imports of blocks took, if any block was
     -- imported
     times :: !(IORef (Maybe BlockTimes))
   }
 
 -- | Set the best block.
-setBest :: Writer -> BlockHash -> IO ()
+setBest :: Writer n -> BlockHash -> IO ()
 setBest w h = writeIORef w.memory.best (Just (Just h))
 
 -- | Add or replace the data of a block, with the number of its first
 -- transaction (see t'Haskoin.Store.BlockHead.BlockHead').
-insertBlock :: Writer -> Word64 -> BlockData -> IO ()
+insertBlock :: Writer n -> Word64 -> BlockData n -> IO ()
 insertBlock w first b = T.insert w.memory.blockTable (headerHash b.header) (first, b)
 
 -- | Set the hashes of the blocks at a height.
-setBlocksAtHeight :: Writer -> [BlockHash] -> BlockHeight -> IO ()
+setBlocksAtHeight :: Writer n -> [BlockHash] -> BlockHeight -> IO ()
 setBlocksAtHeight w h g = T.insert w.memory.heightTable g h
 
 -- | Add or replace the record of a confirmed transaction: where it is in
 -- the chain. Its body stays in the node's files
 -- ("Haskoin.Store.Database.Bodies").
-insertTxRef :: Writer -> TxHash -> BlockRef -> IO ()
+insertTxRef :: Writer n -> TxHash -> BlockRef -> IO ()
 insertTxRef w h ref = T.insert w.memory.txTable h (Just ref)
 
 -- | Add an entry to the history of an address: what the transaction of
@@ -386,7 +390,7 @@ insertTxRef w h ref = T.insert w.memory.txTable h (Just ref)
 -- for the row, written at the end of the batch as one merge record, which
 -- must then be newer than every entry of the row in the database. Amounts of
 -- an entry of the same number are added up.
-addEntry :: Writer -> Address -> Entry -> IO ()
+addEntry :: Writer n -> Address n -> Entry -> IO ()
 addEntry w a e = do
   let add = Map.insertWith plusEntry e.number e
   T.alter w.memory.historyTable (a, spanOf w.reader.spanBits e.number) $ \case
@@ -398,7 +402,7 @@ addEntry w a e = do
 -- | The row of the history of an address in a span, newest first, with the
 -- changes of the batch applied: the row of the database with the pending
 -- entries in front of it, or the row that the batch has whole.
-getHistory :: Writer -> Address -> Word32 -> IO [Entry]
+getHistory :: (KnownNetwork n) => Writer n -> Address n -> Word32 -> IO [Entry]
 getHistory w a sp =
   T.lookup w.memory.historyTable (a, sp) >>= \case
     Just (Whole es) -> return (toEntries es)
@@ -409,7 +413,7 @@ getHistory w a sp =
 -- | The entries of what a revert left of a row ('Cut'), which it read from
 -- the database and checked the front of. An error if the rest does not
 -- decode: the database is not what the store wrote.
-cutEntries :: Int -> Address -> Word32 -> ByteString -> Entries
+cutEntries :: Int -> Address n -> Word32 -> ByteString -> Entries
 cutEntries bits a sp bytes = case decodeEntries bits sp bytes of
   Right es -> Map.fromList [(e.number, e) | e <- es]
   Left e -> error ("row of the history of " <> show a <> ", span " <> show sp <> ": " <> e)
@@ -417,7 +421,7 @@ cutEntries bits a sp bytes = case decodeEntries bits sp bytes of
 -- | Set the row of the history of an address in a span, whole: put at the
 -- end of the batch, or deleted if it has no entry. Every entry must be of
 -- the span.
-setHistory :: Writer -> Address -> Word32 -> [Entry] -> IO ()
+setHistory :: Writer n -> Address n -> Word32 -> [Entry] -> IO ()
 setHistory w a sp es =
   T.insert w.memory.historyTable (a, sp) . Whole $
     Map.fromListWith plusEntry [(e.number, e) | e <- es]
@@ -431,7 +435,7 @@ setHistory w a sp es =
 -- first older entry without decoding the rest ('newerBytes'), after the
 -- action, the changes of the batch applied. An error when a row is cut
 -- short.
-dropHistoryFrom :: Writer -> Word64 -> [(Address, Word32)] -> IO a -> IO a
+dropHistoryFrom :: (KnownNetwork n) => Writer n -> Word64 -> [(Address n, Word32)] -> IO a -> IO a
 dropHistoryFrom w n keys during =
   withAsync (readMany db (addrTxCF db) (uncurry AddrTxKey) front keys) $ \reading -> do
     x <- during
@@ -465,21 +469,21 @@ toEntries = map snd . Map.toDescList
 
 -- | Record the block of the main chain whose first transaction has a
 -- number (see t'NumberKey').
-insertNumber :: Writer -> Word64 -> NumberVal -> IO ()
+insertNumber :: Writer n -> Word64 -> NumberVal -> IO ()
 insertNumber w n v = T.insert w.memory.numberTable n (Just v)
 
 -- | Take out the record of the block whose first transaction has a number:
 -- the block left the main chain.
-deleteNumber :: Writer -> Word64 -> IO ()
+deleteNumber :: Writer n -> Word64 -> IO ()
 deleteNumber w n = T.insert w.memory.numberTable n Nothing
 
 -- | Add an unspent output to the index of an address.
-insertAddrUnspent :: Writer -> Address -> Unspent -> IO ()
+insertAddrUnspent :: Writer n -> Address n -> Unspent n -> IO ()
 insertAddrUnspent w a u =
-  T.insert w.memory.outputTable (a, u.block, u.outpoint) (Just (OutVal u.value u.script))
+  T.insert w.memory.outputTable (a, u.block, u.outpoint) (Just (OutVal u.value.get u.script))
 
 -- | Remove an unspent output from the index of an address.
-deleteAddrUnspent :: Writer -> Address -> Unspent -> IO ()
+deleteAddrUnspent :: Writer n -> Address n -> Unspent n -> IO ()
 deleteAddrUnspent w a u =
   T.insert w.memory.outputTable (a, u.block, u.outpoint) Nothing
 
@@ -487,7 +491,7 @@ deleteAddrUnspent w a u =
 -- the batch had for it. Differences that the batch held for the address
 -- ('mergeBalance') are dropped: a caller that worked the balance out from
 -- 'getBalance' has them in it.
-setBalance :: Writer -> Balance -> IO ()
+setBalance :: Writer n -> Balance n -> IO ()
 setBalance w b = do
   T.insert w.memory.balanceTable b.address (Just b)
   T.delete w.memory.balanceMerges b.address
@@ -507,7 +511,7 @@ setBalance w b = do
 -- to zero. It is for the import of a block, which only adds to the count
 -- of transactions of an address. What takes a block out reads the balance
 -- and writes it whole ('getBalance', 'setBalance', 'deleteBalance').
-mergeBalance :: Writer -> Address -> BalVal -> IO ()
+mergeBalance :: Writer n -> Address n -> BalVal -> IO ()
 mergeBalance w a d =
   T.lookup w.memory.balanceTable a >>= \case
     Just whole ->
@@ -518,27 +522,27 @@ mergeBalance w a d =
       T.insert w.memory.balanceMerges a (maybe d (`addBalVal` d) pending)
 
 -- | Add a transaction to the index of a category of tokens.
-insertCatTx :: Writer -> TxHash -> TxRef -> IO ()
+insertCatTx :: Writer n -> TxHash -> TxRef -> IO ()
 insertCatTx w c t = T.insert w.memory.catTxTable (c, t) (Just ())
 
 -- | Remove a transaction from the index of a category of tokens.
-deleteCatTx :: Writer -> TxHash -> TxRef -> IO ()
+deleteCatTx :: Writer n -> TxHash -> TxRef -> IO ()
 deleteCatTx w c t = T.insert w.memory.catTxTable (c, t) Nothing
 
 -- | Add an unspent output to the index of a category of tokens.
-insertCatUnspent :: Writer -> TxHash -> Unspent -> IO ()
+insertCatUnspent :: Writer n -> TxHash -> Unspent n -> IO ()
 insertCatUnspent w c u =
-  T.insert w.memory.catOutTable (c, u.block, u.outpoint) (Just (OutVal u.value u.script))
+  T.insert w.memory.catOutTable (c, u.block, u.outpoint) (Just (OutVal u.value.get u.script))
 
 -- | Remove an unspent output from the index of a category of tokens.
-deleteCatUnspent :: Writer -> TxHash -> Unspent -> IO ()
+deleteCatUnspent :: Writer n -> TxHash -> Unspent n -> IO ()
 deleteCatUnspent w c u = T.insert w.memory.catOutTable (c, u.block, u.outpoint) Nothing
 
 -- | Add differences to the tokens of a category at an address without
 -- reading them, as 'mergeBalance' does for a balance: each of the five
 -- numbers modulo 2^64, but the amount received, which stops at 2^64 - 1
 -- ('addTokBalVal'). For the import of a block.
-mergeTokBal :: Writer -> Address -> TxHash -> TokBalVal -> IO ()
+mergeTokBal :: Writer n -> Address n -> TxHash -> TokBalVal -> IO ()
 mergeTokBal w a c d =
   T.lookup w.memory.tokBalTable (a, c) >>= \case
     Just whole -> T.insert w.memory.tokBalTable (a, c) (Just (addTokBalVal (fromMaybe def whole) d))
@@ -548,7 +552,7 @@ mergeTokBal w a c d =
 
 -- | The tokens of a category at an address, with the changes of the batch
 -- applied, as 'getBalance' reads a balance.
-getTokBal :: Writer -> Address -> TxHash -> IO (Maybe TokBalVal)
+getTokBal :: (KnownNetwork n) => Writer n -> Address n -> TxHash -> IO (Maybe TokBalVal)
 getTokBal w a c =
   T.lookup w.memory.tokBalTable (a, c) >>= \case
     Just whole -> return whole
@@ -561,7 +565,7 @@ getTokBal w a c =
 -- | Set the tokens of a category at an address, as a whole value, or
 -- delete them with 'Nothing' or a value of all zeroes: what takes a block
 -- out writes, having read them with 'getTokBal'.
-setTokBal :: Writer -> Address -> TxHash -> Maybe TokBalVal -> IO ()
+setTokBal :: Writer n -> Address n -> TxHash -> Maybe TokBalVal -> IO ()
 setTokBal w a c v = do
   T.insert w.memory.tokBalTable (a, c) (mfilter (/= def) v)
   T.delete w.memory.tokBalMerges (a, c)
@@ -570,24 +574,24 @@ setTokBal w a c v = do
 -- in the same atomic write: the places of a block's bytes in the node's
 -- files. Each is then never written without the batch that it belongs
 -- with, nor the batch without it.
-writeRaw :: Writer -> BatchOp -> IO ()
+writeRaw :: Writer n -> BatchOp -> IO ()
 writeRaw w o = modifyIORef' w.memory.raw (o :)
 
 -- | Add an unspent output.
-insertUnspent :: Writer -> Unspent -> IO ()
+insertUnspent :: Writer n -> Unspent n -> IO ()
 insertUnspent w u = T.insert w.memory.unspentTable (fst (unspentToVal u)) (Just u)
 
 -- | Remove an unspent output.
-deleteUnspent :: Writer -> OutPoint -> IO ()
+deleteUnspent :: Writer n -> OutPoint -> IO ()
 deleteUnspent w p = T.insert w.memory.unspentTable p Nothing
 
 -- | Remove the record of a transaction: its block is reverted.
-deleteTxRef :: Writer -> TxHash -> IO ()
+deleteTxRef :: Writer n -> TxHash -> IO ()
 deleteTxRef w h = T.insert w.memory.txTable h Nothing
 
 -- | Remove the balance of an address, as that of one never used, with any
 -- differences that the batch held for it ('mergeBalance').
-deleteBalance :: Writer -> Address -> IO ()
+deleteBalance :: Writer n -> Address n -> IO ()
 deleteBalance w a = do
   T.insert w.memory.balanceTable a Nothing
   T.delete w.memory.balanceMerges a
@@ -595,7 +599,7 @@ deleteBalance w a = do
 -- | Read a value from the changes of the batch, or from the database if the
 -- batch did not change it. For what a batch reads once or twice: the best
 -- block, the blocks at a height.
-getLayered :: Writer -> (Memory -> IO (Maybe a)) -> (DatabaseReader -> IO a) -> IO a
+getLayered :: Writer n -> (Memory n -> IO (Maybe a)) -> (DatabaseReader n -> IO a) -> IO a
 getLayered w f g =
   f w.memory >>= \case
     Just x -> return x
@@ -606,11 +610,11 @@ getLayered w f g =
 -- remembered. The changes come first, so that nothing read can hide one.
 getCached ::
   (TableKey k) =>
-  Writer ->
-  (Memory -> Table k v) ->
-  (ReadCache -> Table k v) ->
+  Writer n ->
+  (Memory n -> Table k v) ->
+  (ReadCache n -> Table k v) ->
   k ->
-  (DatabaseReader -> IO v) ->
+  (DatabaseReader n -> IO v) ->
   IO v
 getCached w changes cache k stored =
   T.lookup (changes w.memory) k >>= \case
@@ -619,7 +623,7 @@ getCached w changes cache k stored =
 
 -- | What the database has for a key: as read before in this batch, or
 -- read now and remembered.
-remembered :: (TableKey k) => Writer -> (ReadCache -> Table k v) -> k -> IO v -> IO v
+remembered :: (TableKey k) => Writer n -> (ReadCache n -> Table k v) -> k -> IO v -> IO v
 remembered w cache k stored =
   T.lookup table k >>= \case
     Just x -> return x
@@ -660,7 +664,7 @@ smallestRead = 32
 --
 -- The results are in no particular order.
 readMany ::
-  (Serialize k, NFData v) =>
+  (Persist k, NFData v) =>
   DB ->
   ColumnFamily ->
   (a -> k) ->
@@ -706,26 +710,26 @@ chunksOf n xs = let (a, b) = splitAt n xs in a : chunksOf n b
 -- | A change of a batch that is not serialised yet.
 data Change
   = -- | set a key of a column family to a value
-    Set !ColumnFamily Put Put
+    Set !ColumnFamily (Put ()) (Put ())
   | -- | delete a key of a column family
-    Drop !ColumnFamily Put
+    Drop !ColumnFamily (Put ())
   | -- | add a merge record to a key of a column family, for its merge
     -- operator to combine with the value of the key
-    Join !ColumnFamily Put Put
+    Join !ColumnFamily (Put ()) (Put ())
   | -- | an operation that is serialised already
     Ready !BatchOp
 
 -- | The change that sets a key of a column family, with the types that
 -- 'Database.RocksDB.Query.insertOpCF' asks for: the value must be of the
 -- type that the key is declared to have ('KeyValue').
-setOpCF :: (KeyValue k v, Serialize k, Serialize v) => ColumnFamily -> k -> v -> Change
+setOpCF :: (KeyValue k v, Persist k, Persist v) => ColumnFamily -> k -> v -> Change
 setOpCF cf k v = Set cf (put k) (put v)
   where
     -- never looked at: it is what asks for the pair of types to be declared
     _declared = insertOpCF cf k v
 
 -- | The change that deletes a key of a column family.
-dropOpCF :: (Key k, Serialize k) => ColumnFamily -> k -> Change
+dropOpCF :: (Key k, Persist k) => ColumnFamily -> k -> Change
 dropOpCF cf k = Drop cf (put k)
   where
     _declared = deleteOpCF cf k
@@ -734,7 +738,7 @@ dropOpCF cf k = Drop cf (put k)
 -- record is of the type of the values of the key: both merge operators of
 -- the store take records in the format of a value
 -- ("Haskoin.Store.Database.Merge").
-joinOpCF :: (KeyValue k v, Serialize k, Serialize v) => ColumnFamily -> k -> v -> Change
+joinOpCF :: (KeyValue k v, Persist k, Persist v) => ColumnFamily -> k -> v -> Change
 joinOpCF cf k v = Join cf (put k) (put v)
   where
     _declared = insertOpCF cf k v
@@ -754,11 +758,10 @@ data Encoded
 -- = Why not 'encode' for each key and value
 --
 -- A block changes a hundred thousand keys, nearly all of them short.
--- 'encode' takes a buffer of four kilobytes for each key and each value,
--- writes into it and copies the result out: a gigabyte of buffers for a
--- block. And every byte string that it returns is memory that the
--- collector may not move, which GHC hands out under a lock that all cores
--- share, so that doing it on four cores is barely faster than on one.
+-- 'encode' takes a buffer of sixty-four kilobytes from @malloc@ for each
+-- key and each value, writes into it and shrinks it: gigabytes of buffers
+-- for a block. And every byte string that it returns carries a finalizer
+-- that frees its buffer, which the collector runs for each one.
 --
 -- Here each core serialises its share of the changes into a few large
 -- buffers, one after another ('arenaSize'). Nothing is taken for a single
@@ -868,21 +871,33 @@ data Fit
     Fits !Int !Int
   | -- | the buffer has no room for it
     NoRoom
-  | -- | it brings a large byte string of its own, which is not for copying
-    -- into a shared buffer
-    Alone
+
+-- | Run a writer into the room given, which starts at the pointer: the
+-- bytes it wrote, or 'Nothing' if it needs more room than that. A writer
+-- that runs out of room takes buffers of its own ('Data.Persist.grow'),
+-- which are given back, and leaves what it wrote in the room unused.
+putInto :: Put () -> Ptr Word8 -> Int -> IO (Maybe Int)
+putInto (P.Put run) start room = do
+  let stop = start `plusPtr` room
+  chunks <- newIORef (P.Chunk start stop :| [])
+  end <- newIORef stop
+  next P.:!: () <- allocaBytes 8 $ \tmp -> run P.PutEnv {P.chunks = chunks, P.end = end, P.tmp = tmp} start
+  readIORef chunks >>= \case
+    _ :| [] -> return (Just (next `minusPtr` start))
+    taken :| rest -> do
+      -- every buffer but the room given
+      mapM_ free [begin | P.Chunk begin _ <- taken : rest, begin /= start]
+      return Nothing
 
 -- | Pack a change as a record at the end of what an arena holds: room for
 -- the header, the key, the value, and then the header, now that the
 -- lengths are known.
 --
 -- A record that does not fit in what is left of the buffer starts a new
--- one. One that does not fit in an empty buffer either, or that brings a
--- large byte string of its own (a script of eight kilobytes or more), is
--- serialised by itself as 'encode' would, and is a chunk of its own.
--- The order of the changes is the order of the records, so the records
--- before it are made a chunk first, and those after it go on in the same
--- buffer.
+-- one. One that does not fit in an empty buffer either is serialised by
+-- itself as 'encode' would, and is a chunk of its own. The order of the
+-- changes is the order of the records, so the records before it are made
+-- a chunk first, and those after it go on in the same buffer.
 packChange :: IORef Arena -> Change -> IO ()
 packChange ref change = case change of
   Set cf k v -> record (Just cf) PackedPut k (Just v)
@@ -895,11 +910,9 @@ packChange ref change = case change of
   Ready (Del k) -> record Nothing PackedDel (putByteString k) Nothing
   Ready (Merge k v) -> record Nothing PackedMerge (putByteString k) (Just (putByteString v))
   where
-    record cf op k v = do
+    record cf op key value = do
       Arena buffer start used chunks records size <- readIORef ref
       let body = used + packedHeaderSize
-          key = execPut k
-          value = execPut <$> v
       fit <-
         if body > arenaSize
           then return NoRoom
@@ -908,18 +921,14 @@ packChange ref change = case change of
                 done klen vlen = do
                   pokePackedHeader header cf op klen vlen
                   return (Fits klen vlen)
-            (klen, next) <- runBuilder key (base `plusPtr` body) (arenaSize - body)
-            case (next, value) of
-              (Done, Nothing) -> done klen 0
-              (Done, Just builder) -> do
-                let room = arenaSize - body - klen
-                (vlen, next') <- runBuilder builder (base `plusPtr` (body + klen)) room
-                case next' of
-                  Done -> done klen vlen
-                  More _ _ -> return NoRoom
-                  Chunk _ _ -> return Alone
-              (More _ _, _) -> return NoRoom
-              (Chunk _ _, _) -> return Alone
+            putInto key (base `plusPtr` body) (arenaSize - body) >>= \case
+              Nothing -> return NoRoom
+              Just klen -> case value of
+                Nothing -> done klen 0
+                Just v ->
+                  putInto v (base `plusPtr` (body + klen)) (arenaSize - body - klen) >>= \case
+                    Nothing -> return NoRoom
+                    Just vlen -> done klen vlen
       case fit of
         Fits klen vlen -> do
           let bytes = klen + vlen
@@ -927,15 +936,15 @@ packChange ref change = case change of
         NoRoom | used > 0 -> do
           fresh <- mallocPlainForeignPtrBytes arenaSize
           writeIORef ref (Arena fresh 0 0 (sealed buffer start used chunks) records size)
-          record cf op k v
-        _ -> do
+          record cf op key value
+        NoRoom -> do
           let whole = plain change
               before = sealed buffer start used chunks
           writeIORef ref $
             Arena buffer used used (packOps [whole] : before) (records + 1) (size + opBytes whole)
 
 -- | Decode a value read from the database.
-decoded :: (Serialize v) => ByteString -> v
+decoded :: (Persist v) => ByteString -> v
 decoded = either error id . decode
 
 -- | Read ahead: put what the database has for some keys in the read cache
@@ -943,8 +952,8 @@ decoded = either error id . decode
 -- all. Keys that the batch has read already are not read again.
 readAhead ::
   (TableKey k) =>
-  Writer ->
-  (ReadCache -> Table k v) ->
+  Writer n ->
+  (ReadCache n -> Table k v) ->
   [k] ->
   ([k] -> IO [(k, v)]) ->
   IO ()
@@ -963,9 +972,9 @@ readAhead w cache keys reading = do
   reading new >>= mapM_ (uncurry (T.insert table))
 
 -- | Read unspent outputs ahead of the reads of the batch, with multi-gets.
-readAheadUnspents :: Writer -> [OutPoint] -> IO ()
+readAheadUnspents :: (KnownNetwork n) => Writer n -> [OutPoint] -> IO ()
 readAheadUnspents w ps = readAhead w (.unspents) ps $ \new -> do
-  found <- readMany db (unspentCF db) UnspentKey (\p -> fmap (valToUnspent w.reader.net p . decoded)) new
+  found <- readMany db (unspentCF db) UnspentKey (\p -> fmap (valToUnspent p . decoded)) new
   Q.count w.reader $ \s -> incrementCounter s.dataUnspentCount (length (filter (isJust . snd) found))
   return found
   where
@@ -996,7 +1005,7 @@ data BlockTimes = BlockTimes
 -- | Note how long the first three stages of the import of a block took,
 -- and the unspent outputs of the read ahead. 'runWriterReport' adds how long
 -- the batch took to write.
-noteBlockTimes :: Writer -> Double -> Double -> Double -> Double -> IO ()
+noteBlockTimes :: Writer n -> Double -> Double -> Double -> Double -> IO ()
 noteBlockTimes w prepare prefetch unspentReads apply =
   modifyIORef' w.memory.times $ \case
     Nothing -> Just BlockTimes {prepare, prefetch, unspentReads, apply, write = 0}
@@ -1041,10 +1050,11 @@ data BatchReport = BatchReport
 -- write-ahead log, however many there are: that is what makes a block all
 -- or nothing, and a disk that is slow to sync is asked to once.
 runWriterReport ::
-  Network ->
-  DatabaseReader ->
+  (KnownNetwork n) =>
+  Network n ->
+  DatabaseReader n ->
   Logger ->
-  (Writer -> IO a) ->
+  (Writer n -> IO a) ->
   IO (a, BatchReport)
 runWriterReport net bdb@DatabaseReader {db} logger f = do
   hm <- newMemory net
@@ -1064,7 +1074,7 @@ runWriterReport net bdb@DatabaseReader {db} logger f = do
   return (x, BatchReport {block, operations, bytes})
 
 -- | Database operations for all changes of a batch.
-hashMapOps :: DB -> Int -> Memory -> IO [Change]
+hashMapOps :: (KnownNetwork n) => DB -> Int -> Memory n -> IO [Change]
 hashMapOps db bits Memory {..} =
   mconcat
     <$> sequence
@@ -1101,7 +1111,7 @@ bestBlockOp r =
 -- it keeps its head and its chunks, for @\/block\/:block@ answers for a
 -- block of a side chain with its ids, and the block may come back. A block
 -- is never dropped.
-blockHashOps :: DB -> BlockTable -> IO [Change]
+blockHashOps :: DB -> BlockTable n -> IO [Change]
 blockHashOps db t = concatMap (uncurry f) <$> T.toList t
   where
     f k (first, d) =
@@ -1112,7 +1122,7 @@ blockHashOps db t = concatMap (uncurry f) <$> T.toList t
 blockHeightOps :: DB -> HeightTable -> IO [Change]
 blockHeightOps db t = map (uncurry f) <$> (T.toList t)
   where
-    f = setOpCF (heightCF db) . HeightKey
+    f k hs = setOpCF (heightCF db) (HeightKey k) (HeightVal hs)
 
 -- | Operations for changed places of transactions.
 txOps :: DB -> TxTable -> IO [Change]
@@ -1122,7 +1132,7 @@ txOps db t = map (uncurry f) <$> (T.toList t)
     f k Nothing = dropOpCF (txCF db) (TxKey k)
 
 -- | Operations for changed balances.
-balOps :: DB -> BalanceTable -> IO [Change]
+balOps :: (KnownNetwork n) => DB -> BalanceTable n -> IO [Change]
 balOps db t = map (uncurry f) <$> (T.toList t)
   where
     f a (Just b) = setOpCF (balanceCF db) (BalKey a) (balanceToVal b)
@@ -1130,12 +1140,12 @@ balOps db t = map (uncurry f) <$> (T.toList t)
 
 -- | A merge record for each address whose balance the batch changes
 -- without having read it: the sum of the differences.
-balMergeOps :: DB -> BalanceMergeTable -> IO [Change]
+balMergeOps :: (KnownNetwork n) => DB -> BalanceMergeTable n -> IO [Change]
 balMergeOps db t = map (\(a, d) -> joinOpCF (balanceCF db) (BalKey a) d) <$> T.toList t
 
 -- | Operations for changed token balances: each under its address and
 -- under its category.
-tokBalOps :: DB -> TokBalTable -> IO [Change]
+tokBalOps :: (KnownNetwork n) => DB -> TokBalTable n -> IO [Change]
 tokBalOps db t = concatMap (uncurry f) <$> T.toList t
   where
     f (a, c) (Just v) = [setOpCF (tokBalCF db) (TokBalKey a c) v, setOpCF (holderCF db) (HolderKey c a) v]
@@ -1143,7 +1153,7 @@ tokBalOps db t = concatMap (uncurry f) <$> T.toList t
 
 -- | Merge records for the token balances that the batch changes without
 -- having read them, under their address and under their category.
-tokBalMergeOps :: DB -> TokBalMergeTable -> IO [Change]
+tokBalMergeOps :: (KnownNetwork n) => DB -> TokBalMergeTable n -> IO [Change]
 tokBalMergeOps db t = concatMap f <$> T.toList t
   where
     f ((a, c), d) = [joinOpCF (tokBalCF db) (TokBalKey a c) d, joinOpCF (holderCF db) (HolderKey c a) d]
@@ -1167,7 +1177,7 @@ catOutOps db t = map (uncurry f) <$> T.toList t
 -- record, newest first. The entries are put straight into the bytes of
 -- the batch ('putEntries'), for the import of a block writes a row for
 -- each of its addresses.
-historyOps :: DB -> Int -> HistoryTable -> IO [Change]
+historyOps :: (KnownNetwork n) => DB -> Int -> HistoryTable n -> IO [Change]
 historyOps db bits t = concatMap (uncurry f) <$> T.toList t
   where
     f (a, sp) (Whole es)
@@ -1189,7 +1199,7 @@ numberOps db t = map (uncurry f) <$> T.toList t
     f n Nothing = dropOpCF (numberCF db) (NumberKey n)
 
 -- | Operations for changed address unspent outputs.
-addrOutOps :: DB -> AddrOutTable -> IO [Change]
+addrOutOps :: (KnownNetwork n) => DB -> AddrOutTable n -> IO [Change]
 addrOutOps db t = map (uncurry f) <$> (T.toList t)
   where
     f (a, b, p) (Just l) =
@@ -1210,7 +1220,7 @@ spenderOps db t = map (uncurry f) <$> T.toList t
     f (b, i) Nothing = dropOpCF (spenderCF db) (SpenderKey b i)
 
 -- | Operations for changed unspent outputs.
-unspentOps :: DB -> UnspentTable -> IO [Change]
+unspentOps :: DB -> UnspentTable n -> IO [Change]
 unspentOps db t = map (uncurry f) <$> (T.toList t)
   where
     f p (Just u) =
@@ -1219,15 +1229,15 @@ unspentOps db t = map (uncurry f) <$> (T.toList t)
       dropOpCF (unspentCF db) (UnspentKey p)
 
 -- | Best block, with the changes of the batch applied.
-getBestBlock :: Writer -> IO (Maybe BlockHash)
+getBestBlock :: Writer n -> IO (Maybe BlockHash)
 getBestBlock w = getLayered w getBestBlockH Q.getBestBlock
 
 -- | Blocks at a height, with the changes of the batch applied.
-getBlocksAtHeight :: Writer -> BlockHeight -> IO [BlockHash]
+getBlocksAtHeight :: Writer n -> BlockHeight -> IO [BlockHash]
 getBlocksAtHeight w bh = getLayered w (getBlocksAtHeightH bh) (`Q.getBlocksAtHeight` bh)
 
 -- | Data of a block, with the changes of the batch applied.
-getBlock :: Writer -> BlockHash -> IO (Maybe BlockData)
+getBlock :: Writer n -> BlockHash -> IO (Maybe (BlockData n))
 getBlock w bh =
   getBlockH bh w.memory >>= \case
     Just (_, d) -> return (Just d)
@@ -1235,7 +1245,7 @@ getBlock w bh =
 
 -- | The head of a block, with the changes of the batch applied: with the
 -- number of its first transaction.
-getBlockHead :: Writer -> BlockHash -> IO (Maybe BlockHead)
+getBlockHead :: Writer n -> BlockHash -> IO (Maybe BlockHead)
 getBlockHead w bh =
   getBlockH bh w.memory >>= \case
     Just (first, d) -> return (Just (headOf first d))
@@ -1243,14 +1253,14 @@ getBlockHead w bh =
 
 -- | Where a confirmed transaction is in the chain, with the changes of the
 -- batch applied.
-getTxRef :: Writer -> TxHash -> IO (Maybe BlockRef)
+getTxRef :: Writer n -> TxHash -> IO (Maybe BlockRef)
 getTxRef w th = getCached w (.txTable) (.txs) th (`Q.getTxRef` th)
 
 -- | Balance of an address, with the changes of the batch applied: the
 -- whole value if the batch has one, and otherwise what the database has
 -- with the differences that the batch holds for the address added to it
 -- ('mergeBalance').
-getBalance :: Writer -> Address -> IO (Maybe Balance)
+getBalance :: (KnownNetwork n) => Writer n -> Address n -> IO (Maybe (Balance n))
 getBalance w a =
   T.lookup w.memory.balanceTable a >>= \case
     Just whole -> return whole
@@ -1261,23 +1271,23 @@ getBalance w a =
         Just d -> Just (valToBalance a (addBalVal (maybe def balanceToVal stored) d))
 
 -- | Unspent output, with the changes of the batch applied.
-getUnspent :: Writer -> OutPoint -> IO (Maybe Unspent)
+getUnspent :: (KnownNetwork n) => Writer n -> OutPoint -> IO (Maybe (Unspent n))
 getUnspent w op = getCached w (.unspentTable) (.unspents) op (`Q.getUnspent` op)
 
 -- | Note that an input of a block spends an output: the place of the
 -- transaction of the output and its number, and the input. Nothing is
 -- read: the output has a key of its own.
-insertSpender :: Writer -> BlockRef -> Word32 -> SpenderVal -> IO ()
+insertSpender :: Writer n -> BlockRef -> Word32 -> SpenderVal -> IO ()
 insertSpender w b i v = T.insert w.memory.spenderTable (b, i) (Just v)
 
 -- | Note that no block spends an output any more.
-deleteSpender :: Writer -> BlockRef -> Word32 -> IO ()
+deleteSpender :: Writer n -> BlockRef -> Word32 -> IO ()
 deleteSpender w b i = T.insert w.memory.spenderTable (b, i) Nothing
 
 -- | The outputs of the transaction at a place that inputs of blocks spend,
 -- with the changes of the batch applied, given the number of its outputs:
 -- what the database has, read with one scan, and what the batch changed.
-spentOutputs :: Writer -> BlockRef -> Int -> IO [Word32]
+spentOutputs :: Writer n -> BlockRef -> Int -> IO [Word32]
 spentOutputs w b outputs = do
   rows <- matchingAsListCF w.reader.db (spenderCF w.reader.db) (SpenderKeyS b)
   let stored = Set.fromList [i | (SpenderKey _ i, _ :: SpenderVal) <- rows]
@@ -1289,8 +1299,8 @@ spentOutputs w b outputs = do
 
 -- | Empty set of changes.
 newMemory ::
-  Network ->
-  IO Memory
+  Network n ->
+  IO (Memory n)
 newMemory net = do
   best <- newIORef Nothing
   blockTable <- T.new
@@ -1313,7 +1323,7 @@ newMemory net = do
   return Memory {..}
 
 -- | Nothing read yet.
-newReadCache :: IO ReadCache
+newReadCache :: IO (ReadCache n)
 newReadCache = do
   txs <- T.new
   unspents <- T.new
@@ -1321,13 +1331,13 @@ newReadCache = do
   return ReadCache {..}
 
 -- | Read the best block from the changes of the batch: 'Nothing' if unchanged, @Just Nothing@ if deleted.
-getBestBlockH :: Memory -> IO (Maybe (Maybe BlockHash))
+getBestBlockH :: Memory n -> IO (Maybe (Maybe BlockHash))
 getBestBlockH = readIORef . (.best)
 
 -- | Read the blocks at a height from the changes of the batch: 'Nothing' if unchanged, @Just Nothing@ if deleted.
-getBlocksAtHeightH :: BlockHeight -> Memory -> IO (Maybe [BlockHash])
+getBlocksAtHeightH :: BlockHeight -> Memory n -> IO (Maybe [BlockHash])
 getBlocksAtHeightH h s = T.lookup s.heightTable h
 
 -- | Read a block from the changes of the batch: 'Nothing' if unchanged.
-getBlockH :: BlockHash -> Memory -> IO (Maybe (Word64, BlockData))
+getBlockH :: BlockHash -> Memory n -> IO (Maybe (Word64, BlockData n))
 getBlockH h s = T.lookup s.blockTable h

@@ -13,16 +13,23 @@ import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.List (nub, sortOn)
 import Data.Maybe (fromJust, fromMaybe, isJust, isNothing)
-import Data.Serialize (decode, encode)
+import Data.Persist (decode, encode, putBE, runPut)
 import Data.Word (Word32, Word64, Word8)
 import Database.RocksDB (columnFamilies)
 import Database.RocksDB.Query (retrieveCF)
 import Haskoin
   ( Address,
     Block (..),
+    KnownNetwork,
+    LockTime (..),
     NFToken (..),
-    Network (..),
+    Net (..),
+    Network,
     OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
+    SomeNetwork (..),
+    TokenAmount (..),
     TokenCapability (..),
     TokenData (..),
     Tx (..),
@@ -53,6 +60,7 @@ import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockKey (..),
     BlockTxsKey (..),
+    HeightVal (..),
     HolderKey (..),
     PoolTokens (..),
     TokBalVal (..),
@@ -96,10 +104,10 @@ spec = describe "the rules of the chain" $ do
         let spend =
               Tx
                 1
-                [TxIn (OutPoint coinbase 0) "" maxBound]
-                [TxOut 1000 script, TxOut 2000 ("\x00\x14" <> B.replicate 20 0x22)]
+                [TxIn (OutPoint coinbase 0) "" (Sequence maxBound)]
+                [TxOut (Satoshi 1000) script, TxOut (Satoshi 2000) ("\x00\x14" <> B.replicate 20 0x22)]
                 []
-                0
+                (LockTime 0)
         second <- mine db [spend]
         Q.getTxRef db (txHash spend) >>= (`shouldSatisfy` maybe False (const True))
         Q.getUnspent db (OutPoint coinbase 0) >>= (`shouldBe` Nothing) . fmap (const ())
@@ -119,7 +127,8 @@ spec = describe "the rules of the chain" $ do
             Just bd | h : _ <- bd.txs -> return h
             _ -> fail "no coinbase"
         replicateM_ 8 (mine db [])
-        let spend = Tx 1 [TxIn (OutPoint coinbase 0) "" maxBound] [TxOut 1000 script] [] 0
+        let spend =
+              Tx 1 [TxIn (OutPoint coinbase 0) "" (Sequence maxBound)] [TxOut (Satoshi 1000) script] [] (LockTime 0)
         top <- mine db [spend]
         kept <- allFamilies db
         -- the node forgot the newest block: no files hold it, and the
@@ -128,7 +137,7 @@ spec = describe "the rules of the chain" $ do
         allFamilies db `shouldReturn` kept
 
   describe "a revert of any depth" $
-    forM_ [btcRegTest, bchRegTest] $ \net ->
+    forM_ [SomeNetwork btcRegTest, SomeNetwork bchRegTest] $ \(SomeNetwork net) ->
       it ("takes back every key that the blocks put in, from the node's files alone, on " <> net.name) $
         property . forAll ((,) <$> history <*> others) $
           \((plans, k), extra) -> ioProperty (revertedProperty net plans k extra)
@@ -148,28 +157,28 @@ spec = describe "the rules of the chain" $ do
         -- is the coinbase's id: 1000 tokens and a minting token to one
         -- address, the coins to another
         let category = coinbase
-            minted = TokenData category 1000 (Just (NFToken MintingCapability "\x01"))
+            minted = TokenData category (TokenAmount 1000) (Just (NFToken MintingCapability "\x01"))
             alice = "\x76\xa9\x14" <> B.replicate 20 0x11 <> "\x88\xac"
             bob = "\x76\xa9\x14" <> B.replicate 20 0x22 <> "\x88\xac"
             holding t lock = fromJust (encodeTokenPrefix t) <> lock
             genesis =
               Tx
                 1
-                [TxIn (OutPoint coinbase 0) "" maxBound]
-                [TxOut 1000 (holding minted alice), TxOut 2000 bob]
+                [TxIn (OutPoint coinbase 0) "" (Sequence maxBound)]
+                [TxOut (Satoshi 1000) (holding minted alice), TxOut (Satoshi 2000) bob]
                 []
-                0
+                (LockTime 0)
             -- 400 tokens go to bob, the rest and the minting token stay
             move =
               Tx
                 1
-                [TxIn (OutPoint (txHash genesis) 0) "" maxBound]
-                [ TxOut 600 (holding (TokenData category 400 Nothing) bob),
-                  TxOut 400 (holding (TokenData category 600 minted.nft) alice)
+                [TxIn (OutPoint (txHash genesis) 0) "" (Sequence maxBound)]
+                [ TxOut (Satoshi 600) (holding (TokenData category (TokenAmount 400) Nothing) bob),
+                  TxOut (Satoshi 400) (holding (TokenData category (TokenAmount 600) minted.nft) alice)
                 ]
                 []
-                0
-            addressOf = eitherToMaybe . scriptToAddressBS bchRegTest
+                (LockTime 0)
+            addressOf = eitherToMaybe . scriptToAddressBS @'BchRegTest
         (a, b) <- maybe (fail "no address") return ((,) <$> addressOf alice <*> addressOf bob)
         second <- mine db [genesis]
         Q.getTokBal db a category `shouldReturn` Just (TokBalVal 1000 1 1 1 1000)
@@ -205,11 +214,11 @@ spec = describe "the rules of the chain" $ do
             supply = 2 ^ (63 :: Int) - 1 :: Word64
             alice = "\x76\xa9\x14" <> B.replicate 20 0x11 <> "\x88\xac"
             bob = "\x76\xa9\x14" <> B.replicate 20 0x22 <> "\x88\xac"
-            holding lock = fromJust (encodeTokenPrefix (TokenData category supply Nothing)) <> lock
-            pay p lock = Tx 1 [TxIn p "" maxBound] [TxOut 1000 (holding lock)] [] 0
+            holding lock = fromJust (encodeTokenPrefix (TokenData category (TokenAmount supply) Nothing)) <> lock
+            pay p lock = Tx 1 [TxIn p "" (Sequence maxBound)] [TxOut (Satoshi 1000) (holding lock)] [] (LockTime 0)
             genesis = pay (OutPoint coinbase 0) alice
             moves = scanl (\prev lock -> pay (OutPoint (txHash prev) 0) lock) genesis [bob, alice, bob, alice]
-            addressOf = eitherToMaybe . scriptToAddressBS bchRegTest
+            addressOf = eitherToMaybe . scriptToAddressBS @'BchRegTest
             receivedBy x = fmap (.received) <$> Q.getTokBal db x category
         (a, b) <- maybe (fail "no address") return ((,) <$> addressOf alice <*> addressOf bob)
         forM_ (take 3 moves) $ \tx -> mine db [tx]
@@ -220,7 +229,7 @@ spec = describe "the rules of the chain" $ do
             pooled = tokenTotals (Just . (.category)) [Posting (encode a) 0 "tx" [PoolMakes made]]
             pool = emptyPool {addressTokens = \_ -> return [(category, t) | (_, t) <- pooled]}
         map (.received) (map snd pooled) `shouldBe` [supply]
-        map (.receivedTokens) <$> (pooledRead db pool).getAddressTokens a `shouldReturn` [maxBound]
+        map (.receivedTokens) <$> (pooledRead db pool).getAddressTokens a `shouldReturn` [TokenAmount maxBound]
         -- three receipts of the supply in the pool alone: at the ceiling
         let thrice = [Posting (encode a) 0 o [PoolMakes made {output = o}] | o <- ["1", "2", "3"]]
         map ((.received) . snd) (tokenTotals (Just . (.category)) thrice) `shouldBe` [maxBound]
@@ -251,7 +260,7 @@ spec = describe "the rules of the chain" $ do
           category <- firstCoinbase db
           let (alice, bob, carol) = (p2pkhOf 0x11, p2pkhOf 0x22, p2pkhOf 0x33)
               (dave, erin, frank) = (p2pkhOf 0x44, p2pkhOf 0x55, p2pkhOf 0x66)
-              holding amount nft l = fromJust (encodeTokenPrefix (TokenData category amount nft)) <> l
+              holding amount nft l = fromJust (encodeTokenPrefix (TokenData category (TokenAmount amount) nft)) <> l
               -- 1000 tokens to alice, and a non-fungible token alone to dave
               genesis =
                 payTx
@@ -295,7 +304,7 @@ spec = describe "the rules of the chain" $ do
         openLayered bchRegTest dir $ \db -> do
           startChain db
           category <- firstCoinbase db
-          let holding l = fromJust (encodeTokenPrefix (TokenData category 100 Nothing)) <> l
+          let holding l = fromJust (encodeTokenPrefix (TokenData category (TokenAmount 100) Nothing)) <> l
               hs = [p2pkhOf (0x10 + i) | i <- [0 .. 9]]
               genesis = payTx [OutPoint category 0] [holding (p2pkhOf 0x01)]
               -- to ten addresses, then those of even place give theirs up
@@ -359,9 +368,10 @@ spec = describe "the rules of the chain" $ do
 -- | What 'prepareBlock' gives of a block of these payments after a
 -- coinbase: the hash of each transaction, the order of 'sortTxs', and the
 -- size and weight of the block.
-prepared :: [Tx] -> IO ()
+prepared :: [Tx 'BtcRegTest] -> IO ()
 prepared txs = do
   let block = Block btcRegTest.genesisHeader (coinbaseTx 1 : txs)
+      stripped :: Block 'BtcRegTest
       stripped = Block block.header (map (\tx -> Tx tx.version tx.inputs tx.outputs [] tx.locktime) block.txs)
   pb <- prepareBlock btcRegTest block
   map (.txid) pb.txs `shouldBe` map txHash block.txs
@@ -372,7 +382,7 @@ prepared txs = do
 
 -- | Transactions that spend one another and some coins, some with a
 -- witness, in a random order.
-payments :: Gen [Tx]
+payments :: Gen [Tx 'BtcRegTest]
 payments = do
   n <- choose (0, 20)
   paymentsOf <$> vectorOf n (choose (0, 3 :: Int))
@@ -380,16 +390,17 @@ payments = do
 -- | Payments of these kinds, the last first: one of kind 0 spends the one
 -- before it, so that the block names a child before its parent, and one
 -- of kind 2 has a witness.
-paymentsOf :: [Int] -> [Tx]
+paymentsOf :: [Int] -> [Tx 'BtcRegTest]
 paymentsOf seeds =
-  let coin i = OutPoint (TxHash (sha256 (encode i))) 0
+  let coin i = OutPoint (TxHash (sha256 (runPut (putBE i)))) 0
+      spent prev (i, kind) = maybe (coin i) (\p -> if kind == 0 then OutPoint (txHash p) 0 else coin i) prev
       tx prev (i, kind) =
         Tx
           1
-          [TxIn (maybe (coin i) (\p -> if kind == 0 then OutPoint (txHash p) 0 else coin i) prev) "" maxBound]
-          [TxOut (fromIntegral (1000 + i)) script]
+          [TxIn (spent prev (i, kind)) "" (Sequence maxBound)]
+          [TxOut (Satoshi (fromIntegral (1000 + i))) script]
           (if kind == 2 then [["\x01\x02"]] else [])
-          0
+          (LockTime 0)
       chained _ [] = []
       chained prev (x : xs) = let t = tx prev x in t : chained (Just t) xs
    in reverse (chained Nothing (zip [0 :: Int ..] seeds))
@@ -432,7 +443,7 @@ plan = choose (0, 3) >>= \m -> vectorOf m payment
 --
 -- The histories of addresses are in spans of 8 numbers, so that the blocks
 -- cross many spans, and the revert cuts rows inside a span.
-revertedProperty :: Network -> [Plan] -> Int -> [Plan] -> IO Property
+revertedProperty :: forall n. (KnownNetwork n) => Network n -> [Plan] -> Int -> [Plan] -> IO Property
 revertedProperty net plans k extra =
   withSystemTempDirectory "haskoin-store-revert-" $ \dir ->
     openLayered net dir $ \db0 -> do
@@ -476,7 +487,7 @@ revertedProperty net plans k extra =
       let (txs, left) = paying (last coins) pays
       h <- mine db txs
       snapshot <- allFamilies db
-      let coinbase = coinbaseTx (fromIntegral height)
+      let coinbase = coinbaseTx (fromIntegral height) :: Tx n
           made = [(OutPoint (txHash coinbase) 0, 5000000000)]
       return (coins <> [left <> made], snapshots <> [snapshot], hashes <> [h])
     -- the payments of a plan, from the coins that are left, and the coins
@@ -488,9 +499,9 @@ revertedProperty net plans k extra =
           let spent = nub [usable !! (i `mod` length usable) | i <- picks]
               total = sum (map snd spent)
               each = (total - 1000) `div` fromIntegral (length paid)
-              outs = [TxOut each (scripts !! (i `mod` length scripts)) | i <- paid]
-              tx = Tx 2 [TxIn p "" maxBound | (p, _) <- spent] outs [] 0
-              made = [(OutPoint (txHash tx) i, o.value) | (i, o) <- zip [0 ..] outs, B.take 1 o.script /= "\x6a"]
+              outs = [TxOut (Satoshi each) (scripts !! (i `mod` length scripts)) | i <- paid]
+              tx = Tx 2 [TxIn p "" (Sequence maxBound) | (p, _) <- spent] outs [] (LockTime 0)
+              made = [(OutPoint (txHash tx) i, o.value.get) | (i, o) <- zip [0 ..] outs, B.take 1 o.script /= "\x6a"]
               (more, left) = paying ([c | c <- coins, c `notElem` spent] <> made) rest
            in (tx : more, left)
       where
@@ -500,9 +511,9 @@ revertedProperty net plans k extra =
     without gone = map $ \(name, rows) -> (name,) $ case name of
       "block" -> [(key, v) | (key, v) <- rows, key `notElem` concatMap blockKeys gone, not (any (ofIds key) gone)]
       "height" ->
-        [ (key, encode rest)
+        [ (key, encode (HeightVal rest))
         | (key, v) <- rows,
-          Right hs <- [decode v],
+          Right (HeightVal hs) <- [decode v],
           let rest = filter (`notElem` gone) hs,
           not (null rest)
         ]
@@ -524,20 +535,21 @@ p2pkhOf :: Word8 -> ByteString
 p2pkhOf n = "\x76\xa9\x14" <> B.replicate 20 n <> "\x88\xac"
 
 -- | The address of a locking script on Bitcoin Cash.
-cashAddress :: ByteString -> Address
-cashAddress = either error id . scriptToAddressBS bchRegTest
+cashAddress :: ByteString -> Address 'BchRegTest
+cashAddress = either error id . scriptToAddressBS
 
 -- | Addresses in the order of their bytes, as the holders are listed.
-byBytes :: [Address] -> [Address]
+byBytes :: [Address 'BchRegTest] -> [Address 'BchRegTest]
 byBytes = sortOn encode
 
 -- | A transaction that spends some outputs and pays 1000 to each script.
-payTx :: [OutPoint] -> [ByteString] -> Tx
-payTx ins outs = Tx 1 [TxIn p "" maxBound | p <- ins] [TxOut 1000 l | l <- outs] [] 0
+payTx :: [OutPoint] -> [ByteString] -> Tx n
+payTx ins outs =
+  Tx 1 [TxIn p "" (Sequence maxBound) | p <- ins] [TxOut (Satoshi 1000) l | l <- outs] [] (LockTime 0)
 
 -- | Mine a first block on a new chain and give its coinbase, whose output 0
 -- a first transaction of tokens spends: the id of their category.
-firstCoinbase :: DatabaseReader -> IO TxHash
+firstCoinbase :: (KnownNetwork n) => DatabaseReader n -> IO TxHash
 firstCoinbase db = do
   first <- mine db []
   Q.getBlock db first >>= \case
@@ -546,7 +558,7 @@ firstCoinbase db = do
 
 -- | What the pool does at each address of a category, from its postings, as
 -- a pool of the fleet answers it.
-poolHolders :: [Posting] -> [(Address, PoolTokens)]
+poolHolders :: [Posting] -> [(Address 'BchRegTest, PoolTokens)]
 poolHolders ps = [(a, t) | (m, t) <- tokenTotals (.address) ps, Right a <- [decode m]]
 
 -- | The category of the model of the holders: any will do.
@@ -560,7 +572,12 @@ modelCategory = TxHash (sha256 ("category" :: ByteString))
 -- walk decides each entry with the next record of the chain read, so the
 -- last record that it reads is the one after those before the entry that
 -- fills the page, or the last of the chain when the page is not filled.
-holdersModel :: Word32 -> [(Address, TokBalVal)] -> [(Address, PoolTokens)] -> Limits -> Maybe [TokenBalance]
+holdersModel ::
+  Word32 ->
+  [(Address 'BchRegTest, TokBalVal)] ->
+  [(Address 'BchRegTest, PoolTokens)] ->
+  Limits ->
+  Maybe [TokenBalance 'BchRegTest]
 holdersModel most chain pooled limits
   | highest > fromIntegral most = Nothing
   | otherwise = Just (map snd page)
@@ -585,7 +602,7 @@ holdersModel most chain pooled limits
 -- addresses and at others, in no order, and a page. Many records are of
 -- past holders, and the pool often moves away all that an address holds,
 -- so that many entries hold nothing.
-holdersCase :: Gen (Word32, [(Address, TokBalVal)], [(Address, PoolTokens)], Limits)
+holdersCase :: Gen (Word32, [(Address 'BchRegTest, TokBalVal)], [(Address 'BchRegTest, PoolTokens)], Limits)
 holdersCase = do
   n <- choose (0, 30)
   addrs <- take n <$> shuffle [cashAddress (p2pkhOf b) | b <- [0 .. 60]]
@@ -634,7 +651,7 @@ holdersCase = do
 -- chain whose all the pool spends, or a holder in the pool alone; with
 -- every bound of records from none to all three, and every page of an
 -- offset of up to two and a limit of up to three, or none.
-smallHolders :: [(Word32, [(Address, TokBalVal)], [(Address, PoolTokens)], Limits)]
+smallHolders :: [(Word32, [(Address 'BchRegTest, TokBalVal)], [(Address 'BchRegTest, PoolTokens)], Limits)]
 smallHolders =
   [ ( most,
       [(a, v) | (a, Just v, _) <- rows],

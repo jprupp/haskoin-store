@@ -44,22 +44,11 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Functor.Identity (runIdentity)
 import Data.List (sortOn)
-import Data.Serialize
-  ( Get,
-    Put,
-    encode,
-    getByteString,
-    getWord32be,
-    getWord64be,
-    putByteString,
-    putWord32be,
-    putWord64be,
-    runGet,
-  )
-import Data.Serialize qualified as S
+import Data.Persist (Get, Put, encode, getBE, getByteString, putBE, putByteString, runGet)
+import Data.Persist qualified as S
 import Data.Vector qualified as V
 import Data.Word (Word32, Word64)
-import Haskoin (BlockHash, BlockHeader (..), BlockHeight, Network, blockSubsidy, fasterBlocksHeight)
+import Haskoin (BlockHash, BlockHeader (..), BlockHeight, KnownNetwork, Network, blockSubsidy, fasterBlocksHeight)
 import Haskoin.Store.BlockHead (BlockHead (..), txIdChunk)
 import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Bootstrap.Table (TableError (..), TableOptions, TableWriter, tablePut, withTable)
@@ -69,6 +58,7 @@ import Haskoin.Store.Database.Types
     BlockKey (..),
     BlockTxsKey (..),
     HeightKey (..),
+    HeightVal (..),
     NumberKey (..),
     NumberVal (..),
     TxIdChunk (..),
@@ -100,28 +90,28 @@ data BlockFacts = BlockFacts
 
 -- | The facts of a block in the file of a chunk of the scan: their size,
 -- then their fields, all numbers most significant first.
-putFacts :: BlockFacts -> Put
+putFacts :: BlockFacts -> Put ()
 putFacts f = do
-  putWord32be (fromIntegral (32 + 4 + 4 + 4 + 8 + 8 + 4 + B.length f.txids + B.length f.places))
+  putBE @Word32 (fromIntegral (32 + 4 + 4 + 4 + 8 + 8 + 4 + B.length f.txids + B.length f.places))
   putByteString (encode f.hash)
-  putWord32be f.height
-  putWord32be f.size
-  putWord32be f.weight
-  putWord64be f.outputs
-  putWord64be f.fee
-  putWord32be (fromIntegral (B.length f.txids `div` 32))
+  putBE f.height
+  putBE f.size
+  putBE f.weight
+  putBE f.outputs
+  putBE f.fee
+  putBE @Word32 (fromIntegral (B.length f.txids `div` 32))
   putByteString f.txids
   putByteString f.places
 
 getFacts :: Get BlockFacts
 getFacts = do
   hash <- S.get
-  height <- getWord32be
-  size <- getWord32be
-  weight <- getWord32be
-  outputs <- getWord64be
-  fee <- getWord64be
-  count <- fromIntegral <$> getWord32be
+  height <- getBE @Word32
+  size <- getBE @Word32
+  weight <- getBE @Word32
+  outputs <- getBE @Word64
+  fee <- getBE @Word64
+  count <- fromIntegral <$> getBE @Word32
   txids <- getByteString (32 * count)
   places <- getByteString (8 * count)
   pure BlockFacts {hash, height, size, weight, outputs, fee, txids, places}
@@ -136,7 +126,8 @@ data Found = Found !BlockHash !Int !Integer
 -- of its family. Throws a t'TableError' when the facts are not those of
 -- the chain.
 blockTables ::
-  Network ->
+  (KnownNetwork n) =>
+  Network n ->
   (String -> TableOptions) ->
   -- | the folder of the table files
   FilePath ->
@@ -170,7 +161,7 @@ blockTables net options dir chain factFiles = do
           tablePut placess (encode (TxPlacesKey h)) f.places
   let counts = [datas, txidss, files, placess]
   (_, heightRows) <- withTable (options "height") (path "heights") $ \t ->
-    V.forM_ chain $ \b -> tablePut t (encode (HeightKey b.block.height)) (encode [b.block.hash])
+    V.forM_ chain $ \b -> tablePut t (encode (HeightKey b.block.height)) (encode (HeightVal [b.block.hash]))
   -- the newest block first, the order of the keys, which turn the number
   (_, numberRows) <- withTable (options "number") (path "numbers") $ \t ->
     forM_ (reverse (V.toList chain)) $ \b ->
@@ -216,7 +207,7 @@ blockTables net options dir chain factFiles = do
     readFacts (Found _ file offset) =
       withBinaryFile (factFiles !! file) ReadMode $ \h -> do
         hSeek h AbsoluteSeek offset
-        size <- either fail pure . runGet getWord32be =<< B.hGet h 4
+        size <- either fail pure . runGet (getBE @Word32) =<< B.hGet h 4
         bytes <- B.hGet h (fromIntegral size)
         either fail pure (runGet getFacts bytes)
 
@@ -230,7 +221,7 @@ indexFile (number, path) =
           | otherwise = do
               hSeek h AbsoluteSeek offset
               header <- B.hGet h 36
-              (size, hash) <- either fail pure (runGet ((,) <$> getWord32be <*> S.get) header)
+              (size, hash) <- either fail pure (runGet ((,) <$> getBE @Word32 <*> S.get) header)
               go (offset + 4 + fromIntegral size) (Found hash number offset : acc)
     go 0 []
 

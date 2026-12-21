@@ -22,7 +22,7 @@ The shared words, such as store, are in [README.md](README.md).
 ## The reference
 
 Full reference: served by every server about itself (below), generated
-from the endpoint values of haskoin-core that the server's routes and the
+from the endpoint values of haskoin-client that the server's routes and the
 Haskell client are made of. It explains the conventions of the API
 (amounts, ordering, paging, formats, errors, unconfirmed transactions and
 reorganisations) and the reasons for them, as well as every endpoint.
@@ -262,7 +262,7 @@ CashTokens test vectors and Bitcoin Cash Node's RPC write them:
 `nft` is there only for an output that holds a non-fungible token. The
 tokens are written at the front of an output's script, so its `pkscript`
 has them too. The Haskell client of
-[haskoin-core](https://github.com/jprupp/haskoin-core) has a
+[haskoin-client](https://github.com/jprupp/haskoin-client) has a
 request for each endpoint (`GetAddrTokens`, `GetTokenHolders`,
 `GetTokenUnspent` and `GetTokenTxs`), and `scriptTokens` reads the tokens of
 a script. The API reference describes every field, with an example of

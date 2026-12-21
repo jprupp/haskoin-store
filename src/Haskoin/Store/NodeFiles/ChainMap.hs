@@ -251,9 +251,6 @@ import Control.Monad.ST (ST)
 import Data.Bits (shiftL, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (Serial, deserialize, serialize)
 import Data.Either (isRight)
 import Data.Function (on)
 import Data.IntMap.Strict (IntMap)
@@ -266,13 +263,14 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Ord (Down (..))
+import Data.Persist (Persist, decode, encode)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as VUM
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex, decodeCompact, headerHash)
-import Haskoin.Network.Data (Network (..))
+import Haskoin.Network.Data (Network)
 import Haskoin.Store.NodeFiles (BlockRecord (..), Place (..), UndoRecord (..), checkUndo, checksumSize, undoChecksum)
 import Haskoin.Store.NodeFiles.BlockTable
 import Haskoin.Store.NodeFiles.HashIndex
@@ -367,7 +365,7 @@ none = -1
 --
 -- Join the tables of the files with 'mconcat', in the order of the files:
 -- the table is then by place already, and is not copied again.
-linkBlocks :: Network -> BlockTable -> Either MapError BlockTree
+linkBlocks :: Network n -> BlockTable -> Either MapError BlockTree
 linkBlocks net records = case firstRow hashes (encoded (headerHash net.genesisHeader)) of
   Nothing -> Left NoFirstBlock
   Just first ->
@@ -427,12 +425,12 @@ linkBlocks net records = case firstRow hashes (encoded (headerHash net.genesisHe
               pure (end + 1)
 
 -- | The 32 bytes of a value whose binary form has them, such as a hash.
-encoded :: (Serial a) => a -> ByteString
-encoded = runPutS . serialize
+encoded :: (Persist a) => a -> ByteString
+encoded = encode
 
 -- | A value from its binary form, if it reads.
-decoded :: (Serial a) => ByteString -> Maybe a
-decoded = either (const Nothing) Just . runGetS deserialize
+decoded :: (Persist a) => ByteString -> Maybe a
+decoded = either (const Nothing) Just . decode
 
 -- | The hash of the block before the block of a row: bytes 4 to 35 of its
 -- header.

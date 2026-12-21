@@ -11,8 +11,13 @@ import Data.Set qualified as Set
 import Data.Word (Word64)
 import Haskoin
   ( Address,
+    LockTime (..),
     NFToken (..),
+    Net (..),
     OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
+    TokenAmount (..),
     TokenCapability (..),
     TokenData (..),
     Tx (..),
@@ -37,41 +42,41 @@ category = "1111111111111111111111111111111111111111111111111111111111111111"
 payTo :: Int -> ByteString
 payTo n = B.pack ([0x76, 0xa9, 0x14] <> replicate 20 (fromIntegral n) <> [0x88, 0xac])
 
-addressOf :: Int -> Address
-addressOf n = either error id (scriptToAddressBS bchRegTest (payTo n))
+addressOf :: Int -> Address 'BchRegTest
+addressOf n = either error id (scriptToAddressBS (payTo n))
 
 -- | An output of 1,000 satoshis with these tokens, to this script.
 withTokens :: TokenData -> ByteString -> TxOut
-withTokens t script = TxOut 1000 (fromMaybe (error "invalid tokens") (encodeTokenPrefix t) <> script)
+withTokens t script = TxOut (Satoshi 1000) (fromMaybe (error "invalid tokens") (encodeTokenPrefix t) <> script)
 
 fungible :: Word -> TokenData
-fungible n = TokenData {category, amount = fromIntegral n, nft = Nothing}
+fungible n = TokenData {category, amount = TokenAmount (fromIntegral n), nft = Nothing}
 
 fungible' :: Word64 -> TokenData
-fungible' n = TokenData {category, amount = n, nft = Nothing}
+fungible' n = TokenData {category, amount = TokenAmount n, nft = Nothing}
 
 minting :: TokenData
-minting = TokenData {category, amount = 0, nft = Just (NFToken MintingCapability "")}
+minting = TokenData {category, amount = TokenAmount 0, nft = Just (NFToken MintingCapability "")}
 
-txOf :: Int -> [TxOut] -> Tx
+txOf :: Int -> [TxOut] -> Tx n
 txOf n outputs =
   Tx
     { version = 2,
-      inputs = [TxIn (OutPoint category (fromIntegral n)) "" 0],
+      inputs = [TxIn (OutPoint category (fromIntegral n)) "" (Sequence 0)],
       outputs,
       witness = [],
-      locktime = 0
+      locktime = LockTime 0
     }
 
-ref :: Tx -> TxRef
+ref :: Tx n -> TxRef
 ref tx = TxRef {block = BlockRef 5 1, txid = txHash tx}
 
-balance :: Address -> Tokens -> Maybe TokBalVal
+balance :: Address n -> Tokens n -> Maybe TokBalVal
 balance a tokens = Map.lookup (a, category) tokens.balances
 
 spec :: Spec
 spec = describe "txTokens" $ do
-  let genesis = txOf 0 [withTokens (fungible 100) (payTo 1), withTokens minting (payTo 1), TxOut 5 (payTo 2)]
+  let genesis = txOf 0 [withTokens (fungible 100) (payTo 1), withTokens minting (payTo 1), TxOut (Satoshi 5) (payTo 2)]
       -- the first output is still unspent, the second was spent later
       made = txTokens bchRegTest (== 0) (BlockRef 5 1) genesis [] noTokens
   it "indexes an output that makes tokens, and counts the transaction once for its address" $ do
@@ -108,8 +113,8 @@ spec = describe "txTokens" $ do
     fmap (.received) (balance (addressOf 1) folded) `shouldBe` Just maxBound
     fmap (.received) (balance (addressOf 1) joined) `shouldBe` Just maxBound
   it "leaves a transaction without tokens, and every transaction of Bitcoin, out" $ do
-    let plain = txOf 3 [TxOut 5 (payTo 1)]
-        none = txTokens bchRegTest (const True) (BlockRef 8 1) plain [TxOut 5 (payTo 2)] made
+    let plain = txOf 3 [TxOut (Satoshi 5) (payTo 1)]
+        none = txTokens bchRegTest (const True) (BlockRef 8 1) plain [TxOut (Satoshi 5) (payTo 2)] made
         bitcoin = txTokens btcRegTest (const True) (BlockRef 5 1) genesis [] noTokens
     (Set.size none.txs, length none.outputs, Map.size none.balances) `shouldBe` (1, 1, 1)
     (Set.size bitcoin.txs, length bitcoin.outputs, Map.size bitcoin.balances) `shouldBe` (0, 0, 0)

@@ -22,8 +22,8 @@ import Control.Monad (foldM, forM, forM_, when)
 import Data.ByteString qualified as B
 import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Persist (encode, putBE, runPut)
 import Data.Sequence qualified as Seq
-import Data.Serialize (encode)
 import Data.Text qualified as T
 import Database.RocksDB (columnFamilies, iterFirst, iterNext, iterValid, withIterCF)
 import GHC.Clock (getMonotonicTime)
@@ -59,7 +59,7 @@ run blocks txs processors memory dir = do
   let net = btcRegTest
       folder = dir </> "blocks"
   writer <- newChainWriter net folder maxBlockFileSize
-  _ <- writeChainBlock writer 0 (genesisBlock net)
+  _ <- writeChainBlock writer 0 (genesisBlock @'BtcRegTest)
   started <- getMonotonicTime
   -- the outputs that later blocks may spend, oldest first: those of a
   -- block become spendable after it. And the hashes of the blocks, newest
@@ -70,24 +70,30 @@ run blocks txs processors memory dir = do
           let height = parent.height + 1
               (spentSeq, kept) = Seq.splitAt txs coins
               spent = toList spentSeq
-              coinbase = Tx 1 [TxIn nullOutPoint (encode height <> "\x00") maxBound] [TxOut 5000000000 (pay n 0)] [] 0
+              coinbase =
+                Tx
+                  1
+                  [TxIn nullOutPoint (runPut (putBE height) <> "\x00") finalSequence]
+                  [TxOut (Satoshi 5000000000) (pay n 0)]
+                  []
+                  (LockTime 0)
               payment i (OutPoint h o, value) =
                 Tx
                   2
-                  [TxIn (OutPoint h o) "" maxBound]
+                  [TxIn (OutPoint h o) "" finalSequence]
                   [TxOut half (pay n (2 * i + 1)), TxOut half (pay n (2 * i + 2))]
                   []
-                  0
+                  (LockTime 0)
                 where
-                  half = (value - 1000) `div` 2
+                  half = Satoshi ((value - 1000) `div` 2)
               paid = zipWith payment [0 ..] spent
-              block = Block (header parent (coinbase : paid)) (coinbase : paid)
+              block = Block (header parent (coinbase : paid)) (coinbase : paid) :: Block 'BtcRegTest
               node = BlockNode {header = block.header, height, work = parent.work + headerWork block.header}
               made =
-                [ (OutPoint (txHash tx) i, o.value)
+                [ (OutPoint (txHash tx) i, o.value.get)
                 | tx <- coinbase : paid,
                   (i, o) <- zip [0 ..] tx.outputs,
-                  o.value > 10000
+                  o.value.get > 10000
                 ]
           _ <- writeChainBlock writer height block
           when (height `mod` 500 == 0) $ printf "written %d blocks\n" height >> hFlush stdout
@@ -139,7 +145,8 @@ run blocks txs processors memory dir = do
     (rate total loading)
   where
     pay :: Int -> Int -> B.ByteString
-    pay n i = "\x76\xa9\x14" <> encode (ripemd160 (encode ((n * 7919 + i * 104729) `mod` 1000000))) <> "\x88\xac"
+    pay n i =
+      "\x76\xa9\x14" <> encode (ripemd160 (runPut (putBE ((n * 7919 + i * 104729) `mod` 1000000)))) <> "\x88\xac"
     header parent ts =
       mineHeader
         ( BlockHeader

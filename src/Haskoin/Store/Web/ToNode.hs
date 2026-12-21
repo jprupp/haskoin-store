@@ -50,7 +50,7 @@ import System.Timeout (timeout)
 -- A refusal of the call itself, such as a 403 of a node whose
 -- @-rpcwhitelist@ leaves out @sendrawtransaction@, is logged with what to
 -- do ('Haskoin.Store.Node.Rpc.describeCallFailure').
-sendNode :: Logger -> RpcConfig -> Tx -> IO Publish.Direct
+sendNode :: Logger -> RpcConfig -> Tx n -> IO Publish.Direct
 sendNode logger rpc tx =
   timeout rpcServerTimeout (call rpc (sendRawTransaction tx)) >>= \case
     Nothing ->

@@ -26,7 +26,7 @@ import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Text (Text)
 import Data.Word (Word64)
 import Haskoin
@@ -49,24 +49,31 @@ coin = 100000000
 
 -- | Coins of 1 coin each for the key of the tests, confirmed in a block:
 -- the coins, and the block.
-fund :: Bed -> Int -> IO ([OutPoint], BlockHash)
+fund :: (KnownNetwork n) => Bed n -> Int -> IO ([OutPoint], BlockHash)
 fund bed n = do
   coins <- forM [1 .. n] $ \_ -> payOnce bed (payScript testKey) coin
   block <- generateTo bed.node 1 bed.miner >>= \hs -> maybe (fail "no block") return (hexToBlockHash (last hs))
   return (coins, block)
 
 -- | A transaction that spends outputs of the key of the tests, each of so
--- much, and pays outputs to that key.
-spending :: Network -> [(OutPoint, Word64)] -> [Word64] -> Tx
-spending net ins outs = either error id (signTx net unsigned sigs [testKey])
+-- much, and pays outputs to that key. The network given is the one of the
+-- transaction: it says the type, and the signatures are those of its chain.
+spending :: (KnownNetwork n) => Network n -> [(OutPoint, Word64)] -> [Word64] -> Tx n
+spending _ ins outs = either error id (signTx unsigned sigs [testKey])
   where
     paid = PayPKHash (pubKeyHash (derivePublicKey (wrapSecKey True testKey)))
-    unsigned = Tx 2 [TxIn op "" maxBound | (op, _) <- ins] [TxOut v (payScript testKey) | v <- outs] [] 0
-    sigs = [SigInput paid v Nothing op sigHashAll Nothing | (op, v) <- ins]
+    unsigned =
+      Tx
+        2
+        [TxIn op "" (Sequence maxBound) | (op, _) <- ins]
+        [TxOut (Satoshi v) (payScript testKey) | v <- outs]
+        []
+        (LockTime 0)
+    sigs = [SigInput paid (Satoshi v) Nothing op sigHashAll Nothing | (op, v) <- ins]
 
 -- | Give a transaction to the node over RPC: its id, or the message of
 -- the refusal.
-sendRaw :: Node -> Tx -> IO (Either Text Text)
+sendRaw :: (KnownChain n) => Node -> Tx n -> IO (Either Text Text)
 sendRaw node tx =
   try (rpc node "sendrawtransaction" [String (encodeHex (encode tx))]) >>= \case
     Right (String t) -> return (Right t)

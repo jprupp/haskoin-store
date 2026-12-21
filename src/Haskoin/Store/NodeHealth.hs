@@ -42,7 +42,7 @@ import Control.Concurrent.STM (STM)
 import Data.Int (Int64)
 import Data.Maybe (maybeToList)
 import Data.Word (Word32)
-import Haskoin (Network (..))
+import Haskoin (Network)
 import Haskoin.Store.ChainView (ChainHeader)
 import Haskoin.Store.Data (NodeHealth)
 
@@ -141,12 +141,12 @@ ageSince now t = max 0 (now - t)
 
 -- | Whether the network is a regtest chain (@btcreg@, @bchreg@): a private
 -- chain whose blocks come only when asked for.
-isRegtest :: Network -> Bool
+isRegtest :: Network n -> Bool
 isRegtest net = net.name `elem` ["btcreg", "bchreg"]
 
 -- | Whether the node is synced, from its network and its
 -- @initialblockdownload@ flag. On regtest the flag only says that the
 -- last block is more than a day old, and there is no network to be behind:
 -- always synced. Elsewhere, synced once out of the initial download.
-nodeSynced :: Network -> Bool -> Bool
+nodeSynced :: Network n -> Bool -> Bool
 nodeSynced net ibd = isRegtest net || not ibd

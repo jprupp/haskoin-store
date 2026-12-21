@@ -96,10 +96,11 @@ import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
-import Data.Serialize (getWord32le, putByteString, putWord32le, runGet, runPut)
+import Data.Persist (getLE, putByteString, putLE, runGet, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word32)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
@@ -189,7 +190,7 @@ encodeSettled :: [SettledUndo] -> ByteString
 encodeSettled records = runPut $ do
   putByteString settledMagic
   mapM_
-    (\record -> putWord32le record.height >> mapM_ (putWord32le . fromIntegral) [record.offset, record.size])
+    (\record -> putLE record.height >> mapM_ (putLE @Word32 . fromIntegral) [record.offset, record.size])
     records
 
 -- | The settled undo records from the bytes of their file, or why the
@@ -202,8 +203,8 @@ decodeSettled bytes
   where
     records = BS.drop (BS.length settledMagic) bytes
     record = do
-      height <- getWord32le
-      [offset, size] <- replicateM 2 (fromIntegral <$> getWord32le)
+      height <- getLE @Word32
+      [offset, size] <- replicateM 2 (fromIntegral <$> getLE @Word32)
       pure SettledUndo {height, offset, size}
 
 -- | The settled undo records of a build folder: none when step 2 wrote

@@ -61,7 +61,8 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Word (Word32)
-import Haskoin (OutPoint (..), TxOut (..))
+import Haskoin (OutPoint (..), Satoshi (..), TxOut (..))
+import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.Bodies (chainTxDataHere)
@@ -73,7 +74,7 @@ import Haskoin.Store.Node.Watch (Coin (..), Spends, Spent (..))
 
 -- | The coins that a block spends, from the store's database: see the
 -- head of the module.
-storeSpends :: DatabaseReader -> Spends
+storeSpends :: (KnownNetwork n) => DatabaseReader n -> Spends
 storeSpends db parent ops = do
   (chainRead db).getBlock parent >>= \case
     Just bd | bd.main -> Just . Spent bd.height <$> coinsAt bd.height
@@ -89,7 +90,7 @@ storeSpends db parent ops = do
     ofUnspent :: Word32 -> UnspentVal -> Maybe Coin
     ofUnspent height v = case v.block of
       BlockRef {height = h, position}
-        | h <= height -> Just Coin {output = TxOut v.value v.script, made = Just (h, position == 0)}
+        | h <= height -> Just Coin {output = TxOut (Satoshi v.value) v.script, made = Just (h, position == 0)}
       _ -> Nothing
     -- the outputs that inputs of a block at this height of the chain spent,
     -- as the store kept them with its transactions

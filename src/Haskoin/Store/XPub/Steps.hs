@@ -36,11 +36,21 @@ import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (mapMaybe)
+import Data.Persist (encode)
 import Data.Sequence (Seq, ViewL (..), viewl, (|>))
 import Data.Sequence qualified as Seq
-import Data.Serialize (encode)
 import Data.Word (Word32)
-import Haskoin (Address, BlockHash, BlockHeader (..), Network, Tx (..), TxOut (..), eitherToMaybe, scriptToAddressBS)
+import Haskoin
+  ( Address,
+    BlockHash,
+    BlockHeader (..),
+    KnownNetwork,
+    Net,
+    Tx (..),
+    TxOut (..),
+    eitherToMaybe,
+    scriptToAddressBS,
+  )
 import Haskoin.Store.Data (BlockData (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
 import Haskoin.Store.Database.Query qualified as Q
@@ -48,19 +58,19 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.XPub.Tree (Written (..))
 
 -- | What a block did to addresses.
-data Step = Step
+data Step (n :: Net) = Step
   { height :: !Word32,
     -- | the block before it
     prev :: !BlockHash,
     -- | the addresses whose balances it changed
-    touched :: !(HashSet Address)
+    touched :: !(HashSet (Address n))
   }
 
 -- | The steps that a store read, of at most a number of blocks: those asked
 -- for last.
-data Steps = Steps
+data Steps (n :: Net) = Steps
   { most :: !Int,
-    held :: !(MVar (HashMap BlockHash (MVar (Maybe Step)), Seq BlockHash))
+    held :: !(MVar (HashMap BlockHash (MVar (Maybe (Step n))), Seq BlockHash))
   }
 
 -- | Of how many blocks a store keeps the steps, which is also how far back
@@ -69,13 +79,13 @@ data Steps = Steps
 stepsKept :: Int
 stepsKept = 16
 
-newSteps :: Int -> IO Steps
+newSteps :: Int -> IO (Steps n)
 newSteps most = Steps most <$> newMVar (HashMap.empty, Seq.empty)
 
 -- | The step of a block, read from a view of the database that has the
 -- block, or kept from an earlier read. 'Nothing' if the view does not
 -- have the block.
-stepOf :: Steps -> DatabaseReader -> BlockHash -> IO (Maybe Step)
+stepOf :: (KnownNetwork n) => Steps n -> DatabaseReader n -> BlockHash -> IO (Maybe (Step n))
 stepOf s r h = do
   cell <- modifyMVar s.held $ \(cells, order) -> case HashMap.lookup h cells of
     Just cell -> return ((cells, order), cell)
@@ -94,33 +104,33 @@ stepOf s r h = do
           trim (HashMap.delete old cells, rest)
       | otherwise = (cells, order)
 
-readStep :: DatabaseReader -> BlockHash -> IO (Maybe Step)
+readStep :: (KnownNetwork n) => DatabaseReader n -> BlockHash -> IO (Maybe (Step n))
 readStep r h =
   Q.getBlock r h >>= \case
     Nothing -> return Nothing
     Just b -> do
       tds <- blockTxDataOrKeys r b
-      let touched = HashSet.fromList (concatMap (touchedAddresses r.net) tds)
+      let touched = HashSet.fromList (concatMap (touchedAddresses) tds)
       return (Just Step {height = b.height, prev = b.header.prev, touched})
 
 -- | The addresses that a transaction touches: those of the outputs that it
 -- spends and of the outputs that it makes, an output counting only when its
 -- script has an address on the network. The addresses that the database
 -- indexes the transaction under, and whose balances its import changes.
-touchedAddresses :: Network -> TxData -> [Address]
-touchedAddresses net td =
+touchedAddresses :: (KnownNetwork n) => TxData n -> [Address n]
+touchedAddresses td =
   mapMaybe (address . (.script)) (IntMap.elems td.prevs)
     <> mapMaybe (address . (.script)) td.tx.outputs
   where
-    address = eitherToMaybe . scriptToAddressBS net
+    address = eitherToMaybe . scriptToAddressBS
 
 -- | A block to make a tree from: one of those that the cache has a tree
 -- of, with the addresses that the blocks after it touched, up to the block
 -- of the tree to make.
-data Base = Base
+data Base (n :: Net) = Base
   { -- | its hash, as its 32 bytes
     block :: !ByteString,
-    touched :: !(HashSet Address)
+    touched :: !(HashSet (Address n))
   }
 
 -- | Of the blocks that the cache has a tree of, the nearest one that is
@@ -129,7 +139,7 @@ data Base = Base
 -- 'Nothing' if there is none: the trees are of blocks too far back, or of
 -- another chain. It reads the steps of the blocks on the way, and none if
 -- no block of the list can be reached.
-baseOf :: Steps -> DatabaseReader -> BlockHash -> Word32 -> [Written] -> IO (Maybe Base)
+baseOf :: (KnownNetwork n) => Steps n -> DatabaseReader n -> BlockHash -> Word32 -> [Written] -> IO (Maybe (Base n))
 baseOf s r tip height written
   | null near = return Nothing
   | otherwise = go tip HashSet.empty

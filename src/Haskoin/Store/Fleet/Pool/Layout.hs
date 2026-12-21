@@ -102,32 +102,13 @@ import Control.Monad (replicateM)
 import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder.Extra qualified as BB
 import Data.ByteString.Char8 qualified as C
-import Data.ByteString.Lazy qualified as BL
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
-import Data.Serialize
-  ( Get,
-    Put,
-    execPut,
-    getByteString,
-    getWord16be,
-    getWord32be,
-    getWord64be,
-    getWord8,
-    putByteString,
-    putWord16be,
-    putWord32be,
-    putWord64be,
-    putWord8,
-    remaining,
-    runGet,
-    runPut,
-  )
+import Data.Persist (Get, Put, get, getBE, getByteString, put, putBE, putByteString, remaining, runGet, runPut)
 import Data.Set qualified as Set
-import Data.Word (Word64)
+import Data.Word (Word16, Word32, Word64, Word8)
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..), addReceived)
 import Haskoin.Store.Fleet.Pool.Types
 
@@ -306,62 +287,62 @@ lifeEnd life = case reverse life of
 -- every list.
 record :: PoolTx -> ByteString
 record tx = runPut $ do
-  putWord64be tx.time
-  putWord32be (fromIntegral (length tx.inputs))
+  putBE @Word64 tx.time
+  putBE @Word32 (fromIntegral (length tx.inputs))
   mapM_ putShort tx.inputs
   putLong tx.body
-  putWord32be (fromIntegral (length tx.entries))
+  putBE @Word32 (fromIntegral (length tx.entries))
   mapM_ putEntry tx.entries
 
 -- | The transaction of a record, given its id.
 readRecord :: ByteString -> ByteString -> Either String PoolTx
 readRecord txid = runGet $ do
-  time <- getWord64be
-  inputs <- getWord32be >>= \n -> replicateM (fromIntegral n) getShort
+  time <- getBE @Word64
+  inputs <- getBE @Word32 >>= \n -> replicateM (fromIntegral n) getShort
   body <- getLong
-  entries <- getWord32be >>= \n -> replicateM (fromIntegral n) getEntry
+  entries <- getBE @Word32 >>= \n -> replicateM (fromIntegral n) getEntry
   return PoolTx {txid, time, inputs, body, entries}
 
-putShort :: ByteString -> Put
-putShort s = putWord16be (fromIntegral (B.length s)) >> putByteString s
+putShort :: ByteString -> Put ()
+putShort s = putBE @Word16 (fromIntegral (B.length s)) >> putByteString s
 
 getShort :: Get ByteString
-getShort = getWord16be >>= getByteString . fromIntegral
+getShort = getBE @Word16 >>= getByteString . fromIntegral
 
-putLong :: ByteString -> Put
-putLong s = putWord32be (fromIntegral (B.length s)) >> putByteString s
+putLong :: ByteString -> Put ()
+putLong s = putBE @Word32 (fromIntegral (B.length s)) >> putByteString s
 
 getLong :: Get ByteString
-getLong = getWord32be >>= getByteString . fromIntegral
+getLong = getBE @Word32 >>= getByteString . fromIntegral
 
-putMaybe :: (a -> Put) -> Maybe a -> Put
-putMaybe f = maybe (putWord8 0) (\x -> putWord8 1 >> f x)
+putMaybe :: (a -> Put ()) -> Maybe a -> Put ()
+putMaybe f = maybe (put @Word8 0) (\x -> put @Word8 1 >> f x)
 
 getMaybe :: Get a -> Get (Maybe a)
-getMaybe g = getWord8 >>= \case 0 -> return Nothing; _ -> Just <$> g
+getMaybe g = get @Word8 >>= \case 0 -> return Nothing; _ -> Just <$> g
 
-putEntry :: PoolEntry -> Put
+putEntry :: PoolEntry -> Put ()
 putEntry = \case
-  PoolTouches a -> putWord8 0 >> putShort a
-  PoolSpends a o v -> putWord8 1 >> putShort a >> putShort o >> putWord64be v
-  PoolPays a o v s -> putWord8 2 >> putShort a >> putShort o >> putWord64be v >> putShort s
-  PoolMakes o -> putWord8 3 >> putToken o
-  PoolUses o -> putWord8 4 >> putToken o
+  PoolTouches a -> put @Word8 0 >> putShort a
+  PoolSpends a o v -> put @Word8 1 >> putShort a >> putShort o >> putBE @Word64 v
+  PoolPays a o v s -> put @Word8 2 >> putShort a >> putShort o >> putBE @Word64 v >> putShort s
+  PoolMakes o -> put @Word8 3 >> putToken o
+  PoolUses o -> put @Word8 4 >> putToken o
   where
     putToken o = do
       putMaybe putShort o.address
       putShort o.output
       putShort o.category
-      putWord64be o.amount
-      putWord8 (if o.nft then 1 else 0)
-      putMaybe (\(v, s) -> putWord64be v >> putShort s) o.coins
+      putBE @Word64 o.amount
+      put @Word8 (if o.nft then 1 else 0)
+      putMaybe (\(v, s) -> putBE @Word64 v >> putShort s) o.coins
 
 getEntry :: Get PoolEntry
 getEntry =
-  getWord8 >>= \case
+  get @Word8 >>= \case
     0 -> PoolTouches <$> getShort
-    1 -> PoolSpends <$> getShort <*> getShort <*> getWord64be
-    2 -> PoolPays <$> getShort <*> getShort <*> getWord64be <*> getShort
+    1 -> PoolSpends <$> getShort <*> getShort <*> getBE @Word64
+    2 -> PoolPays <$> getShort <*> getShort <*> getBE @Word64 <*> getShort
     3 -> PoolMakes <$> getToken
     4 -> PoolUses <$> getToken
     _ -> fail "Not an entry of the pool"
@@ -370,9 +351,9 @@ getEntry =
       address <- getMaybe getShort
       output <- getShort
       category <- getShort
-      amount <- getWord64be
-      nft <- (/= 0) <$> getWord8
-      coins <- getMaybe ((,) <$> getWord64be <*> getShort)
+      amount <- getBE @Word64
+      nft <- (/= 0) <$> get @Word8
+      coins <- getMaybe ((,) <$> getBE @Word64 <*> getShort)
       return PoolTokenOut {address, output, category, amount, nft, coins}
 
 -------------------------------------------------------------------------------
@@ -406,7 +387,7 @@ addressPrefix a = runPut (putShort a)
 -- members of @pool:addr@, each with its address.
 addressPostings :: PoolTx -> [(ByteString, ByteString)]
 addressPostings tx =
-  [ (a, small (putShort a >> stamp tx >> mapM_ putAt (filter (at a) tx.entries)))
+  [ (a, runPut (putShort a >> stamp tx >> mapM_ putAt (filter (at a) tx.entries)))
   | a <- touchedBy tx.entries
   ]
   where
@@ -418,22 +399,22 @@ addressPostings tx =
       PoolUses o -> o.address == Just a
     -- the address is the posting's: it is not written again
     putAt = \case
-      PoolSpends _ o v -> putWord8 1 >> putShort o >> putWord64be v
-      PoolPays _ o v s -> putWord8 2 >> putShort o >> putWord64be v >> putShort s
-      PoolMakes o -> putWord8 3 >> putTokenAt o
-      PoolUses o -> putWord8 4 >> putTokenAt o
+      PoolSpends _ o v -> put @Word8 1 >> putShort o >> putBE @Word64 v
+      PoolPays _ o v s -> put @Word8 2 >> putShort o >> putBE @Word64 v >> putShort s
+      PoolMakes o -> put @Word8 3 >> putTokenAt o
+      PoolUses o -> put @Word8 4 >> putTokenAt o
       PoolTouches _ -> return ()
     putTokenAt o = do
       putShort o.output
       putShort o.category
-      putWord64be o.amount
-      putWord8 (if o.nft then 1 else 0)
+      putBE @Word64 o.amount
+      put @Word8 (if o.nft then 1 else 0)
 
 -- | The postings of a transaction at the categories of tokens that it
 -- moves, as members of @pool:cat@.
 categoryPostings :: PoolTx -> [ByteString]
 categoryPostings tx =
-  [ small (putShort c >> stamp tx >> mapM_ putOf [x | x@(_, o) <- outs, o.category == c])
+  [ runPut (putShort c >> stamp tx >> mapM_ putOf [x | x@(_, o) <- outs, o.category == c])
   | c <- nub (map ((.category) . snd) outs)
   ]
   where
@@ -441,24 +422,17 @@ categoryPostings tx =
     outs = concatMap (\case PoolMakes o -> [(3, o)]; PoolUses o -> [(4, o)]; _ -> []) tx.entries
     -- the category is the posting's: it is not written again
     putOf (kind, o) = do
-      putWord8 kind
+      put @Word8 kind
       putMaybe putShort o.address
       putShort o.output
-      putWord64be o.amount
-      putWord8 (if o.nft then 1 else 0)
-      putMaybe (\(v, s) -> putWord64be v >> putShort s) o.coins
-
--- | The bytes of something short, such as a posting or a member of
--- @pool:spent@: in one piece of 256 bytes, taken whole when it fits.
--- 'runPut' starts every piece with 4 kB and copies it into one that fits,
--- which allocates more.
-small :: Put -> ByteString
-small = BL.toStrict . BB.toLazyByteStringWith (BB.untrimmedStrategy 256 BB.smallChunkSize) BL.empty . execPut
+      putBE @Word64 o.amount
+      put @Word8 (if o.nft then 1 else 0)
+      putMaybe (\(v, s) -> putBE @Word64 v >> putShort s) o.coins
 
 -- | The time, upside down, and the id of a transaction, after the key of a
 -- posting.
-stamp :: PoolTx -> Put
-stamp tx = putWord64be (complement tx.time) >> putByteString tx.txid
+stamp :: PoolTx -> Put ()
+stamp tx = putBE @Word64 (complement tx.time) >> putByteString tx.txid
 
 -- | A posting of @pool:addr@, given the size of a transaction id.
 readAddressPosting :: Int -> ByteString -> Either String Posting
@@ -469,17 +443,17 @@ readAddressPosting tsize = runGet $ do
   return Posting {key = a, time, txid, entries}
   where
     entryAt a =
-      getWord8 >>= \case
-        1 -> PoolSpends a <$> getShort <*> getWord64be
-        2 -> PoolPays a <$> getShort <*> getWord64be <*> getShort
+      get @Word8 >>= \case
+        1 -> PoolSpends a <$> getShort <*> getBE @Word64
+        2 -> PoolPays a <$> getShort <*> getBE @Word64 <*> getShort
         3 -> PoolMakes <$> tokenAt a
         4 -> PoolUses <$> tokenAt a
         _ -> fail "Not an entry of a posting"
     tokenAt a = do
       output <- getShort
       category <- getShort
-      amount <- getWord64be
-      nft <- (/= 0) <$> getWord8
+      amount <- getBE @Word64
+      nft <- (/= 0) <$> get @Word8
       return PoolTokenOut {address = Just a, output, category, amount, nft, coins = Nothing}
 
 -- | A posting of @pool:cat@, given the size of a transaction id.
@@ -491,12 +465,12 @@ readCategoryPosting tsize = runGet $ do
   return Posting {key = c, time, txid, entries}
   where
     entryOf c = do
-      kind <- getWord8
+      kind <- get @Word8
       address <- getMaybe getShort
       output <- getShort
-      amount <- getWord64be
-      nft <- (/= 0) <$> getWord8
-      coins <- getMaybe ((,) <$> getWord64be <*> getShort)
+      amount <- getBE @Word64
+      nft <- (/= 0) <$> get @Word8
+      coins <- getMaybe ((,) <$> getBE @Word64 <*> getShort)
       let o = PoolTokenOut {address, output, category = c, amount, nft, coins}
       case kind of
         3 -> return (PoolMakes o)
@@ -504,7 +478,7 @@ readCategoryPosting tsize = runGet $ do
         _ -> fail "Not an entry of a posting"
 
 getStamp :: Int -> Get (Word64, ByteString)
-getStamp tsize = (,) <$> (complement <$> getWord64be) <*> getByteString tsize
+getStamp tsize = (,) <$> (complement <$> getBE @Word64) <*> getByteString tsize
 
 -- | What is left of a posting, read to its end.
 many :: Get a -> Get [a]
@@ -518,7 +492,7 @@ many g =
 -- input in four bytes. A replacement adds a member for the same output,
 -- and the lives of the two spenders say which spends it at a version.
 spentMember :: ByteString -> ByteString -> Int -> ByteString
-spentMember o t i = small (putByteString o >> putByteString t >> putWord32be (fromIntegral i))
+spentMember o t i = runPut (putByteString o >> putByteString t >> putBE @Word32 (fromIntegral i))
 
 -- | The output, the spender and the number of its input of a member of
 -- @pool:spent@, given the size of a transaction id.
@@ -526,7 +500,7 @@ readSpentMember :: Int -> ByteString -> Either String (ByteString, ByteString, I
 readSpentMember tsize = runGet $ do
   o <- getByteString (tsize + 4)
   t <- getByteString tsize
-  i <- getWord32be
+  i <- getBE @Word32
   return (o, t, fromIntegral i)
 
 -- | The fields of @pool:changed@ that a transaction changes when it is born

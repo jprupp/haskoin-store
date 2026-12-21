@@ -20,13 +20,13 @@ import Control.Monad (forM_, forever)
 import Data.ByteString.Char8 qualified as C8
 import Data.Default (def)
 import Data.List (sort)
-import Data.Serialize (encode)
+import Data.Persist (BigEndian (..), encode)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)
 import Database.RocksDB (Config (..), put, withDBCF)
 import Database.RocksDB.Query (insert)
-import Haskoin (Block (..), Network, bchRegTest, btc, btcRegTest, genesisBlock, headerHash)
+import Haskoin (Block (..), Net (..), bchRegTest, btc, btcRegTest, genesisBlock, headerHash)
 import Haskoin.Store.Data
   ( Check (..),
     CheckStatus (..),
@@ -77,16 +77,16 @@ import System.Directory
 import System.FilePath ((</>))
 import Test.Hspec
 
--- | A network that is regtest or is not.
-net :: Bool -> Network
-net r = if r then btcRegTest else btc
+-- | The step on a network that is regtest or is not.
+stepOn :: Bool -> DatabaseState -> NodeState -> IndexState -> PrepareStep
+stepOn r = if r then prepareStep btcRegTest else prepareStep btc
 
 spec :: Spec
 spec = describe "Haskoin.Store.Prepare" $ do
   describe "prepareStep" $ do
     it "follows a database that has data, whatever its node and its index" $
       forM_ [(r, d, h, x) | r <- [False, True], d <- [False, True], h <- heights, x <- indexes] $ \(r, d, h, x) ->
-        prepareStep (net r) HasData (NodeState d h) x `shouldBe` FollowData
+        stepOn r HasData (NodeState d h) x `shouldBe` FollowData
     it "waits for a node in its initial download, with an empty database, whatever its height" $
       forM_ [(h, x) | h <- heights, x <- indexes] $ \(h, x) ->
         prepareStep btc EmptyDatabase (NodeState True h) x `shouldBe` WaitForNode
@@ -96,13 +96,13 @@ spec = describe "Haskoin.Store.Prepare" $ do
       prepareStep btc EmptyDatabase (NodeState True 0) NoIndex `shouldBe` WaitForNode
     it "follows from the genesis block a node that has the genesis block alone" $
       forM_ [(r, x) | r <- [False, True], x <- indexes] $ \(r, x) ->
-        prepareStep (net r) EmptyDatabase (NodeState False 0) x `shouldBe` FollowFromGenesis
+        stepOn r EmptyDatabase (NodeState False 0) x `shouldBe` FollowFromGenesis
     it "bootstraps a chain of one block or more when the node's index of coin statistics has it" $
       forM_ [(r, h) | r <- [False, True], h <- longer] $ \(r, h) ->
-        prepareStep (net r) EmptyDatabase (NodeState False h) IndexReady `shouldBe` Bootstrap
+        stepOn r EmptyDatabase (NodeState False h) IndexReady `shouldBe` Bootstrap
     it "waits for an index of coin statistics that is being built" $
       forM_ [(r, h) | r <- [False, True], h <- longer] $ \(r, h) ->
-        prepareStep (net r) EmptyDatabase (NodeState False h) (IndexAt 10) `shouldBe` WaitForIndex
+        stepOn r EmptyDatabase (NodeState False h) (IndexAt 10) `shouldBe` WaitForIndex
     it "follows from the genesis block on regtest a node without the index, and refuses one elsewhere" $
       forM_ longer $ \h -> do
         prepareStep btcRegTest EmptyDatabase (NodeState False h) NoIndex `shouldBe` FollowFromGenesis
@@ -131,7 +131,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
     it "replaces and refuses alike a database of the column families of 2.2.0, which the store cannot open" $
       withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
         withDBCF (folder </> "db") def {createIfMissing = True, createMissingColumnFamilies = True} families22 $
-          \db -> put db (encode VersionKey) (encode (24 :: Word32))
+          \db -> put db (encode VersionKey) (encode (BigEndian (24 :: Word32)))
         was <- treeOf folder
         settleVersion quiet False folder `shouldThrow` \(DatabaseRefused why) ->
           T.pack (versionRefusal False 24) == why
@@ -312,7 +312,8 @@ spec = describe "Haskoin.Store.Prepare" $ do
     -- a database in the folder of a network, of a version, with a block
     versioned folder v =
       withLayeredReader btcRegTest 32 (folder </> "db") Nothing Nothing $ \db ->
-        insert db.db VersionKey v >> insert db.db BestKey (headerHash (genesisBlock btcRegTest).header)
+        insert db.db VersionKey (BigEndian v)
+          >> insert db.db BestKey (headerHash (genesisBlock @'BtcRegTest).header)
     quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> pure ()}
     heights = [0, 1, 144, 925301, maxBound]
     longer = [1, 7, 144, 925301, maxBound]

@@ -20,6 +20,7 @@ module Haskoin.Store.Fleet.CacheSpec
     xpub,
     coins,
     spend,
+    onto,
     offer,
     inPool,
     payKey,
@@ -56,7 +57,7 @@ import Data.Int (Int64)
 import Data.List (nub, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
-import Data.Serialize (decode, encode)
+import Data.Persist (decode, encode, putBE, runPut)
 import Data.Text qualified as T
 import Data.Time (utctDay)
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
@@ -67,9 +68,16 @@ import Haskoin
     Block (..),
     BlockHash,
     BlockHeader (..),
+    KnownChain,
+    KnownNetwork,
+    LockTime (..),
     NFToken (..),
+    Net (..),
     Network,
     OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
+    TokenAmount (..),
     TokenCapability (..),
     TokenData (..),
     Tx (..),
@@ -83,6 +91,7 @@ import Haskoin
     btcRegTest,
     buildMerkleRoot,
     deriveXPubKey,
+    encodeHex,
     encodeTokenPrefix,
     headerHash,
     makeXPrvKey,
@@ -203,6 +212,8 @@ spec = do
     it "answers no request that began after a move at the tip before, however recently it saw that tip" $
       (`withBed` freshTipTest)
     it "answers the tokens of the chain with what the pool does to them" (\r -> withBedOn bchRegTest r tokenTest)
+    it "lists the holders that the pool makes in the order of the bytes of their addresses, as they always were" $
+      (\r -> withBedOn bchRegTest r holderOrderTest)
   cache "by every route" $ do
     it "answers every route from the fleet tip, whatever the store imported after it" (`withBed` aheadTest)
     it "answers every route from one state whole, whatever moves between two of its reads" $
@@ -246,7 +257,7 @@ spec = do
 -- | Two members answer a key alike, with the layer there or not, and as the
 -- chain at the tip and the pool give it. The first read leaves the layer of
 -- the key in Redis.
-alikeTest :: Bed -> IO ()
+alikeTest :: Bed 'BtcRegTest -> IO ()
 alikeTest bed = do
   let x = xpub 1
   payKey bed x [0, 3] True
@@ -258,7 +269,7 @@ alikeTest bed = do
 -- | A request reads a key at the version of the pool that it took: a
 -- payment that enters the pool between two of its reads is not seen by it,
 -- and is by the next request.
-poolChangeTest :: Bed -> IO ()
+poolChangeTest :: Bed 'BtcRegTest -> IO ()
 poolChangeTest bed = do
   let x = xpub 4
       listed q = do
@@ -290,9 +301,9 @@ poolChangeTest bed = do
 -- entered the pool: the second reads are the first, with neither the
 -- output that it spends gone nor the one that it pays listed, and the
 -- balance with neither. A request that begins after it sees both.
-oneStateTest :: Bed -> IO ()
+oneStateTest :: Bed 'BtcRegTest -> IO ()
 oneStateTest bed = do
-  let coinAddress = either error id (scriptToAddressBS bed.net script)
+  let coinAddress = either error id (scriptToAddressBS script)
       look q =
         (,,)
           <$> q.getBalance coinAddress
@@ -320,7 +331,7 @@ oneStateTest bed = do
 -- | The list of the pool and then the bodies of its transactions, in one
 -- request, with one of them withdrawn between the two reads: every body
 -- is there, as the pool was when the request read the list.
-bodiesTest :: Bed -> IO ()
+bodiesTest :: Bed 'BtcRegTest -> IO ()
 bodiesTest bed = do
   cs <- take 2 <$> coins bed
   forM_ cs $ \c -> offer bed (spend [c] [])
@@ -341,7 +352,7 @@ bodiesTest bed = do
 -- | A block that pays a key moves the tip while a request reads it: the
 -- request keeps the state that it began at, and the next one, on either
 -- member, is answered from the new tip, with the new payment.
-tipMoveTest :: Bed -> IO ()
+tipMoveTest :: Bed 'BtcRegTest -> IO ()
 tipMoveTest bed = do
   let x = xpub 5
   payKey bed x [0] True
@@ -374,7 +385,7 @@ tipMoveTest bed = do
 -- old one and what the blocks between touched, and it is, byte for byte,
 -- the layer that a member with nothing of the key makes by a scan. A block
 -- that is not before the tip is not one to start from.
-advanceTest :: Bed -> IO ()
+advanceTest :: Bed 'BtcRegTest -> IO ()
 advanceTest bed = do
   let x = xpub 61
   payKey bed x [0, 2] True
@@ -400,10 +411,10 @@ advanceTest bed = do
 
 -- | With the cache off, a member answers a key as the chain and the pool
 -- give it and writes no entry; a member that uses it leaves one.
-cacheOffTest :: Bed -> IO ()
+cacheOffTest :: Bed 'BtcRegTest -> IO ()
 cacheOffTest bed = do
   let x = xpub 43
-      off = bed.a {config = (bed.a.config) {xpubCache = False} :: MemberConfig} :: Member
+      off = bed.a {config = (bed.a.config) {xpubCache = False} :: MemberConfig} :: Member 'BtcRegTest
       entries = filter ((bed.prefix <> "xt") `B.isPrefixOf`) <$> keysOf bed
   payKey bed x [0, 2] True
   sameAsChain bed off x
@@ -416,7 +427,7 @@ cacheOffTest bed = do
 -- | A transaction that a replacement pushed out of the pool, and that the
 -- node offers again, takes its place back: a member does not refuse it as
 -- offered already.
-resendTest :: Bed -> IO ()
+resendTest :: Bed 'BtcRegTest -> IO ()
 resendTest bed = do
   coin : _ <- coins bed
   let first = spend [coin] [(script, 100000)]
@@ -437,12 +448,12 @@ resendTest bed = do
 -- orphan, and the member says which transaction it lacks: what the mirror
 -- of the node's mempool waits for before it offers the orphan again
 -- ("Haskoin.Store.Mirror.Run").
-orphanTest :: Bed -> IO ()
+orphanTest :: Bed 'BtcRegTest -> IO ()
 orphanTest bed = do
   coin : _ <- coins bed
   now <- round <$> getPOSIXTime
   let parent = spend [coin] [(script, 100000)]
-      child = Tx 1 [TxIn (OutPoint (txHash parent) 0) "" maxBound] [TxOut 1000 script] [] 0
+      child = onto parent 0 1000 script
   settle bed
   t <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
   memberPut bed.a t [(now, child)] `shouldReturn` [Orphaned [txHash parent]]
@@ -450,8 +461,8 @@ orphanTest bed = do
   memberPut bed.a t [(now, child)] `shouldReturn` [Pooled]
   -- a child after its parent in one put: the store finds what it spends
   -- in the transactions before it
-  let sibling = Tx 1 [TxIn (OutPoint (txHash child) 0) "" maxBound] [TxOut 500 script] [] 0
-      grandchild = Tx 1 [TxIn (OutPoint (txHash sibling) 0) "" maxBound] [TxOut 400 script] [] 0
+  let sibling = onto child 0 500 script
+      grandchild = onto sibling 0 400 script
   memberPut bed.a t [(now, sibling), (now, grandchild)] `shouldReturn` [Pooled, Pooled]
   inPool bed child `shouldReturn` True
 
@@ -462,13 +473,13 @@ orphanTest bed = do
 -- first. Parents are looked for among the transactions that are put, not
 -- among all of them: after a reorganisation a parent of an abandoned block
 -- is not back in the pool yet, and its child is not put without it.
-orphanChildTest :: Bed -> IO ()
+orphanChildTest :: Bed 'BtcRegTest -> IO ()
 orphanChildTest bed = do
   coin : _ <- coins bed
   now <- round <$> getPOSIXTime
   let parent = spend [coin] [(script, 100000)]
-      orphan = Tx 1 [TxIn (OutPoint (txHash parent) 0) "" maxBound] [TxOut 1000 script] [] 0
-      child = Tx 1 [TxIn (OutPoint (txHash orphan) 0) "" maxBound] [TxOut 500 script] [] 0
+      orphan = onto parent 0 1000 script
+      child = onto orphan 0 500 script
   settle bed
   t <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
   memberPut bed.a t [(now, orphan), (now, child)]
@@ -483,12 +494,12 @@ orphanChildTest bed = do
 -- parent that left the pool after a put read it makes the next child an
 -- orphan, as if the member had never read it, and is read again when it
 -- comes back.
-keptParentTest :: Bed -> IO ()
+keptParentTest :: Bed 'BtcRegTest -> IO ()
 keptParentTest bed = do
   coin : _ <- coins bed
   now <- round <$> getPOSIXTime
   let parent = spend [coin] [(script, 100000), (script, 100000)]
-      child i = Tx 1 [TxIn (OutPoint (txHash parent) i) "" maxBound] [TxOut 1000 script] [] 0
+      child i = onto parent i 1000 script
   settle bed
   t <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
   memberPut bed.a t [(now, parent)] `shouldReturn` [Pooled]
@@ -502,7 +513,7 @@ keptParentTest bed = do
 
 -- | Each member counts a refill when the pool starts again, which the count
 -- of restarts says.
-restartTest :: Bed -> IO ()
+restartTest :: Bed 'BtcRegTest -> IO ()
 restartTest bed = do
   settle bed
   readTVarIO bed.a.refills `shouldReturn` 0
@@ -518,7 +529,7 @@ restartTest bed = do
 -- then the count never says that the mempool is in sync for a turn in
 -- which it saw the tip without the emptying. The other member counts it in its next turn, before it
 -- notes the tip too.
-farTest :: Bed -> IO ()
+farTest :: Bed 'BtcRegTest -> IO ()
 farTest bed = do
   settle bed
   readTVarIO bed.a.refills `shouldReturn` 0
@@ -567,7 +578,7 @@ instance Arbitrary Step where
 -- | After every step of a history, every key, read by each member, is what
 -- the chain at the fleet tip and the pool give, whatever the cache has of
 -- it.
-modelTest :: Bed -> [Step] -> IO ()
+modelTest :: Bed 'BtcRegTest -> [Step] -> IO ()
 modelTest bed steps =
   forM_ steps $ \s -> do
     step s
@@ -599,19 +610,20 @@ modelTest bed steps =
 -- a supply of the largest amount and a non-fungible token; in the pool the
 -- supply moves twice, which sums that counted it each time would not hold.
 -- Once a block confirms the pool, the chain alone gives what the pool did.
-tokenTest :: Bed -> IO ()
+tokenTest :: Bed 'BchRegTest -> IO ()
 tokenTest bed = do
   c : _ <- coins bed
   let cat = c.outpoint.hash
       (alice, bob, carol) = (p2pkh 0x11, p2pkh 0x22, p2pkh 0x33)
       p2pkh n = "\x76\xa9\x14" <> B.replicate 20 n <> "\x88\xac"
-      holding amount nft lock = fromMaybe (error "Bad tokens") (encodeTokenPrefix (TokenData cat amount nft)) <> lock
-      addr lock = either error id (scriptToAddressBS bed.net lock)
-      most = maxTokenAmount
+      holding amount nft lock =
+        fromMaybe (error "Bad tokens") (encodeTokenPrefix (TokenData cat (TokenAmount amount) nft)) <> lock
+      addr lock = either error id (scriptToAddressBS lock)
+      most = maxTokenAmount.get
       badge = Just (NFToken MutableCapability "x")
       minted = spend [c] [(holding most Nothing alice, 1000000), (holding 0 badge bob, 1000000)]
       -- one input and some outputs
-      tx p outs = Tx 1 [TxIn p "" maxBound] [TxOut v lock | (lock, v) <- outs] [] 0
+      tx p outs = Tx 1 [TxIn p "" (Sequence maxBound)] [TxOut (Satoshi v) lock | (lock, v) <- outs] [] (LockTime 0)
       moved =
         tx
           (OutPoint (txHash minted) 0)
@@ -628,12 +640,12 @@ tokenTest bed = do
         TokenBalance
           { address = addr lock,
             category = cat,
-            confirmedTokens = inBlocks,
-            unconfirmedTokens = unconfirmed,
+            confirmedTokens = TokenAmount inBlocks,
+            unconfirmedTokens = TokenAmount unconfirmed,
             nfts,
             tokenUtxo = utxo,
             tokenTxs = txs,
-            receivedTokens = received
+            receivedTokens = TokenAmount received
           }
       unsettled =
         [ balance alice 0 0 0 0 3 (most + most - 1000),
@@ -667,43 +679,84 @@ tokenTest bed = do
   mineBlock bed [moved, onward]
   settle bed
   poolTxs bed `shouldReturn` []
-  let settled = [b {confirmedTokens = b.confirmedTokens + b.unconfirmedTokens, unconfirmedTokens = 0} | b <- unsettled]
+  let whole b = b {confirmedTokens = b.confirmedTokens <> b.unconfirmedTokens, unconfirmedTokens = TokenAmount 0}
+      settled = map whole unsettled
   forM_ settled $ \b -> atTip bed (\q -> q.getAddressTokens b.address) `shouldReturn` [b]
   atTip bed (\q -> q.getTokenHolders cat 100 def) `shouldReturn` Just (byAddress (drop 1 settled))
   outs' <- atTip bed (\q -> q.getTokenUnspents cat def)
   map (.outpoint) outs' `shouldMatchList` map (.outpoint) outs
+
+-- | The holders that the pool makes come in the order of the bytes that the
+-- store always wrote for an address: a byte for its kind, 0 for the hash of
+-- a public key and 1 for the hash of a script, and then the hash. So an
+-- address of a public key comes before one of a script, whose hash is the
+-- lower one here: the order is not that of the hashes, nor that of the
+-- addresses as text. Stores of two versions on one pool page through the
+-- holders alike only when both sort them so.
+holderOrderTest :: Bed 'BchRegTest -> IO ()
+holderOrderTest bed = do
+  c : _ <- coins bed
+  let cat = c.outpoint.hash
+      key = "\x76\xa9\x14" <> B.replicate 20 0x99 <> "\x88\xac"
+      scripted = "\xa9\x14" <> B.replicate 20 0x05 <> "\x87"
+      holding amount lock =
+        fromMaybe (error "Bad tokens") (encodeTokenPrefix (TokenData cat (TokenAmount amount) Nothing)) <> lock
+      addr :: ByteString -> Address 'BchRegTest
+      addr lock = either error id (scriptToAddressBS lock)
+      minted = spend [c] [(holding 3000 script, 1000000)]
+      moved =
+        Tx
+          1
+          [TxIn (OutPoint (txHash minted) 0) "" (Sequence maxBound)]
+          [TxOut (Satoshi 400000) (holding 1000 scripted), TxOut (Satoshi 400000) (holding 2000 key)]
+          []
+          (LockTime 0)
+  map (encodeHex . encode . addr) [key, scripted]
+    `shouldBe` ["00" <> T.replicate 20 "99", "01" <> T.replicate 20 "05"]
+  mineBlock bed [minted]
+  settle bed
+  offer bed moved
+  settle bed
+  atTip bed (\q -> fmap (map (.address)) <$> q.getTokenHolders cat 100 def)
+    `shouldReturn` Just [addr key, addr scripted]
 
 -------------------------------------------------------------------------------
 -- The test bed
 -------------------------------------------------------------------------------
 
 -- | Two members of a fleet on one database and one Redis.
-data Bed = Bed
-  { net :: !Network,
+data Bed (n :: Net) = Bed
+  { net :: !(Network n),
     conn :: !Redis.Connection,
     prefix :: !ByteString,
-    db :: !DatabaseReader,
-    a :: !Member,
-    b :: !Member,
+    db :: !(DatabaseReader n),
+    a :: !(Member n),
+    b :: !(Member n),
     salt :: !(IORef Word32)
   }
 
 -- | A new chain with a few blocks of coins, in a new database, and two
 -- members on keys of Redis that no other test uses.
-withBed :: (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
+withBed :: (Redis.Connection, IO FleetKeys) -> (Bed 'BtcRegTest -> IO x) -> IO x
 withBed = withBedOn btcRegTest
 
 -- | 'withBed' on a network.
-withBedOn :: Network -> (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
+withBedOn :: (KnownNetwork n) => Network n -> (Redis.Connection, IO FleetKeys) -> (Bed n -> IO x) -> IO x
 withBedOn net = withBedOf net id
 
 -- | 'withBed' whose database rows hold 8 numbers each, so that the ranges
 -- of a key are 8 numbers wide ("Haskoin.Store.XPub.Tree").
-withNarrowBed :: (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
+withNarrowBed :: (Redis.Connection, IO FleetKeys) -> (Bed 'BtcRegTest -> IO x) -> IO x
 withNarrowBed = withBedOf btcRegTest (\db -> db {spanBits = 3})
 
 -- | 'withBed' on a network, with a change to its database.
-withBedOf :: Network -> (DatabaseReader -> DatabaseReader) -> (Redis.Connection, IO FleetKeys) -> (Bed -> IO x) -> IO x
+withBedOf ::
+  (KnownNetwork n) =>
+  Network n ->
+  (DatabaseReader n -> DatabaseReader n) ->
+  (Redis.Connection, IO FleetKeys) ->
+  (Bed n -> IO x) ->
+  IO x
 withBedOf net change (conn, fresh) go = do
   keys <- fresh
   withSystemTempDirectory "haskoin-store-fleet-cache" $ \dir ->
@@ -742,7 +795,7 @@ withBedOf net change (conn, fresh) go = do
 
 -- | The keys under the prefix of the bed: the pool, the tip, the events,
 -- the proofs and the entries of the xpub cache.
-keysOf :: Bed -> IO [ByteString]
+keysOf :: Bed n -> IO [ByteString]
 keysOf bed = either (fail . show) id <$> Redis.runRedis bed.conn (Redis.keys (bed.prefix <> "*"))
 
 -- | The mark that tells Valkey that a key may be evicted is on the entries
@@ -750,7 +803,7 @@ keysOf bed = either (fail . show) id <$> Redis.runRedis bed.conn (Redis.keys (be
 -- keeps the pool and the fleet's keys from being evicted, whatever the
 -- store wrote: so each test that uses a bed checks, at its end, every key
 -- that it left.
-onlyEntriesExpire :: Bed -> IO ()
+onlyEntriesExpire :: Bed n -> IO ()
 onlyEntriesExpire bed = do
   ks <- keysOf bed
   marked <- forM ks $ \k -> do
@@ -765,22 +818,22 @@ xpub :: Word8 -> XPubSpec
 xpub n = XPubSpec {key = deriveXPubKey (either error id (makeXPrvKey (B.replicate 32 n))), deriv = DeriveNormal}
 
 -- | The best block of the database.
-best :: Bed -> IO BlockHash
+best :: Bed n -> IO BlockHash
 best bed = Q.getBestBlock bed.db >>= maybe (fail "No best block") return
 
 -- | The fleet tip, as Redis has it.
-fleetTipOf :: Bed -> IO ByteString
+fleetTipOf :: Bed n -> IO ByteString
 fleetTipOf bed = memberTip bed.a >>= maybe (fail "No fleet tip") return
 
 -- | The tree of a key that the cache has for a block
 -- ("Haskoin.Store.XPub.Tree"): the name of its root, which its content gives.
-cachedAt :: Bed -> XPubSpec -> ByteString -> IO (Maybe ByteString)
+cachedAt :: Bed n -> XPubSpec -> ByteString -> IO (Maybe ByteString)
 cachedAt bed x block =
   Redis.runRedis bed.conn (Redis.hget (treeKey bed.a.keys.prefix (layerId bed.a.db.initGap bed.a.db.maxGap x)) block)
     >>= either (fail . show) return
 
 -- | The tree of a key that the cache has for the fleet tip.
-cachedNow :: Bed -> XPubSpec -> IO (Maybe ByteString)
+cachedNow :: Bed n -> XPubSpec -> IO (Maybe ByteString)
 cachedNow bed x = fleetTipOf bed >>= cachedAt bed x
 
 -- | A block confirms a transaction of the pool at an address of a cached
@@ -792,13 +845,13 @@ cachedNow bed x = fleetTipOf bed >>= cachedAt bed x
 -- has the addresses that a scan of the key finds, and is the one read:
 -- with a new address the entry is a miss, the key is read address by
 -- address, and this would pass without the cache being read.
-leavingTest :: Bed -> IO ()
+leavingTest :: Bed 'BtcRegTest -> IO ()
 leavingTest bed = do
   let x = xpub 9
   payKey bed x [0] True
   sameAsChain bed bed.a x
   dest <- addressScript bed x 0
-  c : other : _ <- filter ((> 101000) . (.value)) <$> coins bed
+  c : other : _ <- filter ((> 101000) . (.value.get)) <$> coins bed
   -- one that the block confirms, and one that stays in the pool: while
   -- the pool has a transaction at the key, what it keeps for each
   -- address is read
@@ -828,14 +881,14 @@ leavingTest bed = do
 -- The chain does not have it and never will, so nothing of the chain's
 -- side of the entry says that it is gone: the move took it out of the
 -- pool in its own step, and the key is answered without the payment.
-conflictTest :: Bed -> IO ()
+conflictTest :: Bed 'BtcRegTest -> IO ()
 conflictTest bed = do
   let x = xpub 11
   payKey bed x [0] True
   sameAsChain bed bed.a x
   dest <- addressScript bed x 0
   away <- addressScript bed (xpub 12) 0
-  c : other : _ <- filter ((> 101000) . (.value)) <$> coins bed
+  c : other : _ <- filter ((> 101000) . (.value.get)) <$> coins bed
   let loser = spend [c] [(dest, 100000)]
       winner = spend [c] [(away, 90000)]
       staying = spend [other] [(dest, 100000)]
@@ -867,9 +920,9 @@ conflictTest bed = do
 -- in: the keeper notes the new tip at once, not at the end of its turn, so
 -- that a put between does not read the view of the old tip, find the coin
 -- there, read nothing of the pool, and put the rival at the new tip.
-lateForwardTest :: Bed -> IO ()
+lateForwardTest :: Bed 'BtcRegTest -> IO ()
 lateForwardTest bed = do
-  c : _ <- filter ((> 101000) . (.value)) <$> coins bed
+  c : _ <- filter ((> 101000) . (.value.get)) <$> coins bed
   away <- addressScript bed (xpub 31) 0
   let winner = spend [c] [(away, 90000)]
       rival = spend [c] [(script, 100000)]
@@ -890,11 +943,11 @@ lateForwardTest bed = do
 -- The mirror then puts the child right after the move, before the rest of
 -- the keeper's turn: the view of the old tip has the parent, and the child
 -- must not get in.
-lateReorgTest :: Bed -> IO ()
+lateReorgTest :: Bed 'BtcRegTest -> IO ()
 lateReorgTest bed = do
-  c : _ <- filter ((> 101000) . (.value)) <$> coins bed
+  c : _ <- filter ((> 101000) . (.value.get)) <$> coins bed
   let parent = spend [c] [(script, 100000)]
-      child = Tx 1 [TxIn (OutPoint (txHash parent) 0) "" maxBound] [TxOut 90000 script] [] 0
+      child = onto parent 0 90000 script
   settle bed
   mineBlock bed [parent]
   settle bed
@@ -928,19 +981,19 @@ lateReorgTest bed = do
 -- more of its step; then after the keeper's whole step, on each store. A
 -- read that is not answered (the store waits, and has the request
 -- answered again) breaks no rule: only what is answered is checked.
-blockReadsTest :: Bed -> IO ()
+blockReadsTest :: Bed 'BtcRegTest -> IO ()
 blockReadsTest bed = do
-  c1 : c2 : c3 : _ <- filter ((> 101000) . (.value)) <$> coins bed
+  c1 : c2 : c3 : _ <- filter ((> 101000) . (.value.get)) <$> coins bed
   lostTo <- addressScript bed (xpub 21) 0
   childTo <- addressScript bed (xpub 22) 0
   away <- addressScript bed (xpub 23) 0
   let confirmedTx = spend [c1] [(script, 100000)]
-      child = Tx 1 [TxIn (OutPoint (txHash confirmedTx) 0) "" maxBound] [TxOut 90000 childTo] [] 0
+      child = onto confirmedTx 0 90000 childTo
       loser = spend [c2] [(lostTo, 100000)]
-      loserChild = Tx 1 [TxIn (OutPoint (txHash loser) 0) "" maxBound] [TxOut 90000 lostTo] [] 0
+      loserChild = onto loser 0 90000 lostTo
       winner = spend [c2] [(away, 90000)]
       staying = spend [c3] [(script, 100000)]
-      address s = either error id (scriptToAddressBS bed.net s)
+      address s = either error id (scriptToAddressBS s)
   mapM_ (offer bed) [confirmedTx, child, loser, loserChild, staying]
   settle bed
   mapM_ (\tx -> inPool bed tx `shouldReturn` True) [confirmedTx, child, loser, loserChild, staying]
@@ -973,8 +1026,8 @@ blockReadsTest bed = do
         byId `shouldBe` [Just True, Just False, Nothing, Nothing, Just False]
         filter (`elem` pool) (map txHash [confirmedTx, child, loser, loserChild, staying])
           `shouldMatchList` [txHash child, txHash staying]
-        (maybe 0 (\b -> b.confirmed + b.unconfirmed) lostBalance, lostTxs, lostOuts) `shouldBe` (0, [], [])
-        (fmap (.unconfirmed) keptBalance, map (.txid) keptTxs) `shouldBe` (Just 90000, [txHash child])
+        (maybe 0 (\b -> b.confirmed.get + b.unconfirmed.get) lostBalance, lostTxs, lostOuts) `shouldBe` (0, [], [])
+        (fmap (.unconfirmed) keptBalance, map (.txid) keptTxs) `shouldBe` (Just (Satoshi 90000), [txHash child])
   -- the move of the tip, and nothing more of the keeper's step yet
   keeper <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
   moveTip bed.a keeper `shouldReturn` True
@@ -987,17 +1040,17 @@ blockReadsTest bed = do
 
 -- | Both members take a view of the best block, as the block store has
 -- them do after each block.
-noted :: Bed -> IO ()
+noted :: Bed n -> IO ()
 noted bed = best bed >>= \h -> mapM_ (`noteBest` h) [bed.a, bed.b]
 
 -- | A turn of a store in Redis, without its node's best block, so that it
 -- says no block next: whether its report was taken.
-turnOf :: Member -> IO ()
+turnOf :: Member n -> IO ()
 turnOf m = void (memberTurn m Nothing)
 
 -- | Turns of both members until the fleet tip is the best block and both
 -- know it.
-settle :: Bed -> IO ()
+settle :: (KnownNetwork n) => Bed n -> IO ()
 settle bed = go (10 :: Int)
   where
     go n = do
@@ -1012,17 +1065,20 @@ settle bed = go (10 :: Int)
 
 -- | Import a block with these transactions on the best block, with a
 -- coinbase of its own, so that a block mined again at a height is another.
-mineBlock :: Bed -> [Tx] -> IO ()
+mineBlock :: (KnownNetwork n) => Bed n -> [Tx n] -> IO ()
 mineBlock bed txs = mineQuiet bed txs >> noted bed
 
 -- | Import a block as 'mineBlock' does, without telling either member.
-mineQuiet :: Bed -> [Tx] -> IO ()
+mineQuiet :: (KnownNetwork n) => Bed n -> [Tx n] -> IO ()
 mineQuiet bed txs = do
   n <- atomicModifyIORef' bed.salt (\s -> (s + 1, s))
   h <- best bed
   parent <- Q.getBlock bed.db h >>= maybe (fail "No data for the best block") return
   let height = parent.height + 1
-      coinbase = Tx 1 [TxIn nullOutPoint (encode height <> encode n) maxBound] [TxOut 5000000000 script] [] 0
+      -- the height and the salt in four bytes each, most significant first
+      salted = runPut (putBE height >> putBE n)
+      reward = TxOut (Satoshi 5000000000) script
+      coinbase = Tx 1 [TxIn nullOutPoint salted (Sequence maxBound)] [reward] [] (LockTime 0)
       included = coinbase : map snd (sortTxs txs)
       merkle = either error id (buildMerkleRoot (map txHash included))
       candidate = BlockHeader 0x20000000 h merkle (parent.header.timestamp + 600) parent.header.bits
@@ -1043,14 +1099,14 @@ data Standing a
 -- | Answer a request as a member of a fleet: read the fleet tip, and run
 -- an action with the database as it was at that block and the pool as it is
 -- at that tip. The action must do all its reading before it returns.
-answering :: Member -> (DatabaseReader -> PoolReads -> IO a) -> IO (Standing a)
+answering :: (KnownNetwork n) => Member n -> (DatabaseReader n -> PoolReads n -> IO a) -> IO (Standing a)
 answering m action =
   memberTip m >>= \case
     Nothing -> return Alone
     Just tip -> maybe Behind Answered <$> answeringAt m tip (\r pool _ -> action r pool)
 
 -- | Read with the queries of the view at the fleet tip and the pool.
-atTip :: Bed -> (StoreRead -> IO x) -> IO x
+atTip :: (KnownNetwork n) => Bed n -> (StoreRead n -> IO x) -> IO x
 atTip bed f =
   answering bed.a (\r pool -> f (pooledRead r pool)) >>= \case
     Answered x -> return x
@@ -1058,32 +1114,39 @@ atTip bed f =
 
 -- | Confirmed outputs to the script of the coinbases that the pool does
 -- not spend.
-coins :: Bed -> IO [Unspent]
+coins :: (KnownNetwork n) => Bed n -> IO [Unspent n]
 coins bed = do
-  let coinAddress = either error id (scriptToAddressBS bed.net script)
+  let coinAddress = either error id (scriptToAddressBS script)
   filter (confirmed . (.block)) <$> atTip bed (\q -> q.getAddressUnspents coinAddress def)
 
 -- | The output script of an address of the external chain of a key.
-addressScript :: Bed -> XPubSpec -> Word32 -> IO ByteString
+addressScript :: (KnownChain n) => Bed n -> XPubSpec -> Word32 -> IO ByteString
 addressScript bed x i = do
   Derived ext _ <- derivedAddrs bed.db x
   maybe (fail "No address") return (lookup i ext >>= addressToScriptBS)
 
 -- | A transaction that spends outputs and pays amounts to scripts, with
 -- the change to the script of the coinbases.
-spend :: [Unspent] -> [(ByteString, Word64)] -> Tx
+spend :: [Unspent n] -> [(ByteString, Word64)] -> Tx n
 spend us outs =
-  Tx 1 [TxIn u.outpoint "" maxBound | u <- us] ([TxOut v s | (s, v) <- outs] <> [TxOut change script]) [] 0
+  Tx 1 [TxIn u.outpoint "" (Sequence maxBound) | u <- us] (map paid outs <> [paid (script, change)]) [] (LockTime 0)
   where
-    change = sum (map (.value) us) - sum (map snd outs) - 1000
+    paid (s, v) = TxOut (Satoshi v) s
+    change = sum (map (.value.get) us) - sum (map snd outs) - 1000
+
+-- | A transaction that spends one output of another and pays an amount to a
+-- script.
+onto :: Tx n -> Word32 -> Word64 -> ByteString -> Tx n
+onto parent i v s =
+  Tx 1 [TxIn (OutPoint (txHash parent) i) "" (Sequence maxBound)] [TxOut (Satoshi v) s] [] (LockTime 0)
 
 -- | Pay to addresses of a key from a coin, in a block or in the pool, and
 -- move the tip.
-payKey :: Bed -> XPubSpec -> [Word32] -> Bool -> IO ()
+payKey :: (KnownNetwork n) => Bed n -> XPubSpec -> [Word32] -> Bool -> IO ()
 payKey bed x ns inBlock = do
   dests <- mapM (addressScript bed x) ns
   -- a coin that pays for all of it, not the change of a small spend
-  filter ((> 100000 * fromIntegral (length ns) + 1000) . (.value)) <$> coins bed >>= \case
+  filter ((> 100000 * fromIntegral (length ns) + 1000) . (.value.get)) <$> coins bed >>= \case
     [] -> return ()
     c : _ -> do
       let tx = spend [c] [(d, 100000) | d <- dests]
@@ -1093,7 +1156,7 @@ payKey bed x ns inBlock = do
 -- | Two members at the fleet tip: one keeps the pool, and only its turn
 -- moves the tip to a new block that both have. A member whose report is
 -- without the tip's block keeps the keeping all the same.
-keeperMovesTest :: Bed -> IO ()
+keeperMovesTest :: Bed 'BtcRegTest -> IO ()
 keeperMovesTest bed = do
   settle bed
   ka <- readTVarIO bed.a.keeping
@@ -1137,7 +1200,7 @@ keeperMovesTest bed = do
 -- break ('F.ailment'). Both members of the bed share one database, so the
 -- next block is written into Redis by hand here, as a keeper on another
 -- chain would say it.
-voteTest :: Bed -> IO ()
+voteTest :: Bed 'BtcRegTest -> IO ()
 voteTest bed = do
   settle bed
   let held h =
@@ -1192,7 +1255,7 @@ voteTest bed = do
 -- before ("The fleet only moves forward" in @docs\/one-fleet.md@). The
 -- request goes through the web server of member a, so b keeps here. No
 -- member takes a turn of its own: nothing but the import ends the wait.
-awaitTipTest :: Bed -> IO ()
+awaitTipTest :: Bed 'BtcRegTest -> IO ()
 awaitTipTest bed = do
   settle bed
   let keys = fleetKeys bed.prefix 32
@@ -1241,7 +1304,7 @@ awaitTipTest bed = do
 -- moment ago is not taken for the tip without asking. The move is written
 -- straight into Redis, as the step of a move writes the tip, so that the
 -- request comes within that moment; nothing else here is timed.
-freshTipTest :: Bed -> IO ()
+freshTipTest :: Bed 'BtcRegTest -> IO ()
 freshTipTest bed = do
   settle bed
   old <- best bed
@@ -1263,7 +1326,7 @@ freshTipTest bed = do
 -- | Put a transaction in the pool through member a, as the mirror does
 -- with what the node took: the pool has it, unless it is an orphan. A
 -- member that has no view of the fleet tip yet takes a turn first.
-offer :: Bed -> Tx -> IO ()
+offer :: (KnownNetwork n) => Bed n -> Tx n -> IO ()
 offer bed tx = go (5 :: Int)
   where
     go n = do
@@ -1275,26 +1338,26 @@ offer bed tx = go (5 :: Int)
         _ -> return ()
 
 -- | Whether the pool has a transaction.
-inPool :: Bed -> Tx -> IO Bool
+inPool :: (KnownNetwork n) => Bed n -> Tx n -> IO Bool
 inPool bed tx = atTip bed $ \q -> do
   found <- q.getTxData (txHash tx)
   return (maybe False (not . confirmed . (.block)) found)
 
 -- | The transactions of the pool.
-poolTxs :: Bed -> IO [Tx]
+poolTxs :: (KnownNetwork n) => Bed n -> IO [Tx n]
 poolTxs bed = atTip bed $ \q -> do
   hs <- map snd <$> q.getMempool
   map (.tx) . catMaybes <$> q.getManyTxData hs
 
 -- | What a request reads of a key: balances, transactions, unspent outputs
 -- and count.
-data Seen = Seen ![XPubBal] ![TxRef] ![XPubUnspent] !Word64
+data Seen (n :: Net) = Seen ![XPubBal n] ![TxRef] ![XPubUnspent n] !Word64
   deriving (Eq, Show)
 
 -- | What one request reads of a key through a member ('fleetQuery'),
 -- answered again, as the server answers it again, when the fleet tip moves
 -- under it.
-seenBy :: Bed -> Member -> XPubSpec -> IO Seen
+seenBy :: (KnownNetwork n) => Bed n -> Member n -> XPubSpec -> IO (Seen n)
 seenBy bed m x = go (50 :: Int)
   where
     go 0 = expectationFailure "The fleet tip moved under fifty requests in a row" >> fail "No answer"
@@ -1310,14 +1373,14 @@ seenBy bed m x = go (50 :: Int)
         >>= maybe (go (n - 1)) return
 
 -- | What the chain at the fleet tip and the pool give for a key.
-expected :: Bed -> XPubSpec -> IO Seen
+expected :: (KnownNetwork n) => Bed n -> XPubSpec -> IO (Seen n)
 expected bed x = atTip bed $ \q -> do
   bals <- q.xPubBals x
   Seen bals <$> q.xPubTxs x bals def <*> q.xPubUnspents x bals def <*> pure (xPubTxCount bals)
 
 -- | A member answers for a key, through its cache, what the chain at the
 -- fleet tip and the pool give: the scan of the database and the pool.
-sameAsChain :: Bed -> Member -> XPubSpec -> IO ()
+sameAsChain :: (KnownNetwork n) => Bed n -> Member n -> XPubSpec -> IO ()
 sameAsChain bed m x = do
   seen <- seenBy bed m x
   e <- expected bed x
@@ -1347,7 +1410,7 @@ sameAsChain bed m x = do
 -- tip stays where it is while the store imports the block. The keys that
 -- the corpus names are in the cache before it is asked, so that the first
 -- answers are not those of a key that the indexer is reading.
-aheadTest :: Bed -> IO ()
+aheadTest :: Bed 'BtcRegTest -> IO ()
 aheadTest bed = do
   (tipData, samples) <- corpusBed bed
   let tip = headerHash tipData.header
@@ -1424,14 +1487,14 @@ aheadTest bed = do
 --
 -- The requests are the corpus of 'aheadTest', the writes included, but
 -- for the reports.
-everyRouteTest :: Bed -> IO ()
+everyRouteTest :: Bed 'BchRegTest -> IO ()
 everyRouteTest bed = do
   (tipData, samples) <- corpusBed bed
   coin <- coins bed >>= maybe (fail "No coin") return . listToMaybe
   keyScript <- addressScript bed (xpub 31) 0
   mode <- newIORef Off
   turn <- newIORef (0 :: Int)
-  chain <- newIORef [(coin.outpoint, coin.value, Nothing)]
+  chain <- newIORef [(coin.outpoint, coin.value.get, Nothing)]
   steps <- newIORef []
   let moving = move bed turn chain steps keyScript
       note point = modifyIORef' steps (Read point :)
@@ -1546,7 +1609,7 @@ data Wrapping
 -- once armed are noted, and move the state after each of them; the next
 -- pinned states of the request, which are replays, are counted and left
 -- alone.
-wrapAt :: IORef Wrapping -> (Point -> IO ()) -> (Point -> IO ()) -> Reads -> IO Reads
+wrapAt :: IORef Wrapping -> (Point -> IO ()) -> (Point -> IO ()) -> Reads n -> IO (Reads n)
 wrapAt mode note moving given =
   atomicModifyIORef' mode $ \case
     Off -> (Off, given)
@@ -1558,7 +1621,7 @@ wrapAt mode note moving given =
 -- the state comes after the read, and before the next.
 -- The first read takes the pin, so the state that the request is pinned
 -- to is the one before the first action.
-wrapReadsWith :: (Point -> IO ()) -> (Point -> IO ()) -> Reads -> Reads
+wrapReadsWith :: (Point -> IO ()) -> (Point -> IO ()) -> Reads n -> Reads n
 wrapReadsWith note mv given =
   Reads
     { pool =
@@ -1596,7 +1659,8 @@ wrapReadsWith note mv given =
 -- The transactions are a chain, each spending the change of the one
 -- before, from a coin of the chain.
 move ::
-  Bed ->
+  (KnownNetwork n) =>
+  Bed n ->
   IORef Int ->
   IORef [(OutPoint, Word64, Maybe TxHash)] ->
   IORef [Trace] ->
@@ -1623,7 +1687,8 @@ move bed turn chain steps keyScript _ = do
     put dest done =
       readIORef chain >>= \case
         (op, value, _) : _ -> do
-          let tx = Tx 1 [TxIn op "" maxBound] [TxOut 10000 dest, TxOut (value - 11000) script] [] 0
+          let outs = [TxOut (Satoshi 10000) dest, TxOut (Satoshi (value - 11000)) script]
+              tx = Tx 1 [TxIn op "" (Sequence maxBound)] outs [] (LockTime 0)
           offer bed tx
           modifyIORef' chain ((OutPoint (txHash tx) 1, value - 11000, Just (txHash tx)) :)
           return done
@@ -1639,18 +1704,18 @@ move bed turn chain steps keyScript _ = do
 -- so that the requests about them read a fold that a request before them
 -- kept. One makes the category, with an output for each of the others,
 -- which each spend one and pay its tokens to the address again.
-corpusBed :: Bed -> IO (BlockData, Samples)
+corpusBed :: (KnownNetwork n) => Bed n -> IO (BlockData n, Samples n)
 corpusBed bed = do
   let x = xpub 31
   payKey bed x [0, 1] True
   payKey bed x [2] False
   hot <- coins bed >>= maybe (fail "No coin") return . listToMaybe
   let category = hot.outpoint.hash
-      lock = case encodeTokenPrefix (TokenData category 1000 Nothing) of
-        Just prefix | bed.net == bchRegTest -> prefix <> script
+      lock = case encodeTokenPrefix (TokenData category (TokenAmount 1000) Nothing) of
+        Just prefix | bed.net.name == bchRegTest.name -> prefix <> script
         _ -> script
   let fan = spend [hot] (replicate memoAbove (lock, 1000))
-      onward i = Tx 1 [TxIn (OutPoint (txHash fan) i) "" maxBound] [TxOut 500 lock] [] 0
+      onward i = onto fan i 500 lock
   now <- round <$> getPOSIXTime
   t <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
   put <- memberPut bed.a t [(now, tx) | tx <- fan : map onward [0 .. fromIntegral memoAbove - 1]]
@@ -1666,7 +1731,7 @@ corpusBed bed = do
 -- ('afterTip'), and the other paths of the address of Blockchain.info as
 -- the store names them; each with whether its route is also answered
 -- under POST.
-corpusAsks :: Network -> Samples -> BlockData -> [(Ask, Bool)]
+corpusAsks :: (KnownNetwork n) => Network n -> Samples n -> BlockData n -> [(Ask, Bool)]
 corpusAsks net samples tipData = asked <> renamed
   where
     probes = concat (probesOf net (apiLimits def) samples <> afterTip net samples tipData)
@@ -1689,13 +1754,13 @@ ownReport a = a.route `elem` [["health"], ["dbstats"], ["events"]]
 -- block finds that one, which the fleet tip does not have; from the fleet
 -- tip it finds the tip. The day of the tip, for a history of
 -- Blockchain.info, and a start at a time of a paged list.
-afterTip :: Network -> Samples -> BlockData -> [[Probe]]
+afterTip :: forall n. (KnownNetwork n) => Network n -> Samples n -> BlockData n -> [[Probe]]
 afterTip net s tipData =
-  [ probe (Api.getBlockTime net) [GetBlockTime (TimeParam t) (NoTx True) | t <- times],
+  [ probe (Api.getBlockTime @n) [GetBlockTime (TimeParam t) (NoTx True) | t <- times],
     probe (Api.getBinfoBlocksDay net) [Api.BinfoBlocksDayRequest (t * 1000) | t <- times],
-    probe (Api.getBinfoHistory net) [Api.BinfoHistoryRequest wallet day day Nothing],
+    probe (Api.getBinfoHistory @n) [Api.BinfoHistoryRequest wallet day day Nothing],
     probe
-      (Api.getAddrTxs net lims)
+      (Api.getAddrTxs @n lims)
       [GetAddrTxs a (LimitsParam Nothing (OffsetParam 0) (Just (StartParamTime t))) | a <- s.addresses, t <- times]
   ]
   where
@@ -1708,11 +1773,11 @@ afterTip net s tipData =
 -- the first block, a time of each and one after the tip, the coinbase of
 -- the tip and a payment of the pool, the address of the coins and one of
 -- the key, and the key; beside each, one drawn at random.
-bedSamples :: Bed -> XPubSpec -> BlockData -> IO Samples
+bedSamples :: forall n. (KnownNetwork n) => Bed n -> XPubSpec -> BlockData n -> IO (Samples n)
 bedSamples bed x tipData = do
   first <- Q.getBlocksAtHeight bed.db 1 >>= maybe (fail "No block at height 1") return . listToMaybe
   pool <- atTip bed (\q -> map snd <$> q.getMempool)
-  keyAddress <- addressScript bed x 0 >>= either fail return . scriptToAddressBS bed.net
+  keyAddress <- addressScript bed x 0 >>= either fail return . scriptToAddressBS
   now <- round <$> getPOSIXTime
   let drawn g = unGen g (mkQCGen 2026) 30
       (randomBlock, randomTx, randomAddr, randomKey, pubs, h160, refused) =
@@ -1720,11 +1785,11 @@ bedSamples bed x tipData = do
           (,,,,,,)
             <$> arbitraryBlockHash
             <*> arbitraryTxHash
-            <*> arbitraryAddress bed.net
+            <*> arbitraryAddress
             <*> (arbitraryXPubKey `suchThat` \k -> k.depth < 254)
             <*> replicateM 2 (snd <$> arbitraryKeyPair)
             <*> arbitraryHash160
-            <*> ((\t -> t {witness = []}) <$> arbitraryTx bed.net)
+            <*> ((\t -> t {witness = []}) <$> arbitraryTx @n)
       tipTime = fromIntegral tipData.header.timestamp
   return
     Samples
@@ -1732,7 +1797,7 @@ bedSamples bed x tipData = do
         heights = [1, fromIntegral tipData.height, fromIntegral tipData.height + 1],
         times = [tipTime, tipTime - 600, now],
         txids = take 1 tipData.txs <> take 1 pool <> [randomTx],
-        addresses = [either error id (scriptToAddressBS bed.net script), keyAddress, randomAddr],
+        addresses = [either error id (scriptToAddressBS script), keyAddress, randomAddr],
         xpubs = [x.key, randomKey],
         categories = [randomTx],
         pubKeys = pubs,
@@ -1744,11 +1809,16 @@ bedSamples bed x tipData = do
 -- with a node that is always well, whose best header the test sets
 -- ('HealthReads'). Its members take no turn of their own: the fleet tip
 -- moves only when the test moves it.
-withBedWeb :: Bed -> (Server -> STM.TVar (Maybe (ChainHeader, Int64)) -> IO a) -> IO a
+withBedWeb :: (KnownNetwork n) => Bed n -> (Server -> STM.TVar (Maybe (ChainHeader, Int64)) -> IO a) -> IO a
 withBedWeb = withBedWebWith id
 
 -- | 'withBedWeb', with a change to the configuration of the server.
-withBedWebWith :: (WebConfig -> WebConfig) -> Bed -> (Server -> STM.TVar (Maybe (ChainHeader, Int64)) -> IO a) -> IO a
+withBedWebWith ::
+  (KnownNetwork n) =>
+  (WebConfig n -> WebConfig n) ->
+  Bed n ->
+  (Server -> STM.TVar (Maybe (ChainHeader, Int64)) -> IO a) ->
+  IO a
 withBedWebWith change bed go = withTestLog $ \logger _ -> do
   heard <- newTVarIO Nothing
   writes <- newTVarIO (DatabaseHealth Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing)
@@ -1802,7 +1872,7 @@ withBedWebWith change bed go = withTestLog $ \logger _ -> do
 
 -- | What a wallet gives: its transactions, its coins and the totals of its
 -- keys, with their counts of transactions.
-data Joined = Joined {refs :: ![TxRef], outs :: ![Unspent], sums :: ![(XPubSummary, Word64)]}
+data Joined (n :: Net) = Joined {refs :: ![TxRef], outs :: ![Unspent n], sums :: ![(XPubSummary, Word64)]}
   deriving (Eq, Show)
 
 -- | Keys and loose addresses with history in blocks and in the pool: two
@@ -1810,7 +1880,7 @@ data Joined = Joined {refs :: ![TxRef], outs :: ![Unspent], sums :: ![(XPubSumma
 -- keys and a loose address, a payment in the pool and a spend in the pool of
 -- an output of a key. The loose addresses are one of nobody's and one of the
 -- first key's.
-joinWallet :: Bed -> IO ([XPubSpec], [Address])
+joinWallet :: (KnownNetwork n) => Bed n -> IO ([XPubSpec], [Address n])
 joinWallet bed = do
   let k1 = xpub 61
       k2 = xpub 62
@@ -1834,25 +1904,33 @@ joinWallet bed = do
   return ([k1, k2, k3], [nobody, own])
 
 -- | An address of the external chain of a key.
-externalAddress :: Bed -> XPubSpec -> Word32 -> IO Address
+externalAddress :: (KnownChain n) => Bed n -> XPubSpec -> Word32 -> IO (Address n)
 externalAddress bed x i = do
   Derived ext _ <- derivedAddrs bed.db x
   maybe (fail "No address") return (lookup i ext)
 
 -- | Read a wallet at the fleet tip with read one giving the pages wanted, do
 -- something between, then read with the reader of the request.
-withWallet :: Bed -> Want -> [XPubSpec] -> [Address] -> IO () -> (DatabaseReader -> Wallet -> IO a) -> IO a
+withWallet ::
+  (KnownNetwork n) =>
+  Bed n ->
+  Want ->
+  [XPubSpec] ->
+  [Address n] ->
+  IO () ->
+  (DatabaseReader n -> Wallet n -> IO a) ->
+  IO a
 withWallet bed p xs loose between k = do
   tip <- fleetTipOf bed
   answeringWith bed.a tip (\pin r pool _ -> walletRead bed.a pin r pool p xs loose >>= \w -> between >> k r w)
     >>= maybe (fail "No view of the fleet tip") return
 
 -- | The groups of a join from a start, after so many.
-groupsOf :: DatabaseReader -> JoinStart -> Int -> Wallet -> IO [Group]
+groupsOf :: (KnownNetwork n) => DatabaseReader n -> JoinStart -> Int -> Wallet n -> IO [Group n]
 groupsOf r start skip w = withJoin r start skip w.parts w.more (\c -> runConduit (c .| sinkList))
 
 -- | What the join gives of a wallet.
-joined :: DatabaseReader -> Wallet -> IO Joined
+joined :: (KnownNetwork n) => DatabaseReader n -> Wallet n -> IO (Joined n)
 joined r w = do
   txs <- groupsOf r FromTop 0 w >>= groupRefs r
   us <- withCoinJoin r Top w.coinParts (\c -> runConduit (c .| sinkList))
@@ -1860,7 +1938,7 @@ joined r w = do
 
 -- | What the scan of the chain at the fleet tip and of the pool gives of a
 -- wallet: master's answer.
-scanned :: Bed -> [XPubSpec] -> [Address] -> IO Joined
+scanned :: (KnownNetwork n) => Bed n -> [XPubSpec] -> [Address n] -> IO (Joined n)
 scanned bed xs loose = atTip bed $ \q -> do
   bals <- mapM q.xPubBals xs
   let addrs = nub (concatMap (map (.balance.address)) bals <> loose)
@@ -1873,7 +1951,7 @@ scanned bed xs loose = atTip bed $ \q -> do
 -- both, with read one giving every page or one; the coins of the pages with
 -- coins are those of the scan, and every page gives the balances of the
 -- scan.
-joinTest :: Bed -> IO ()
+joinTest :: Bed 'BtcRegTest -> IO ()
 joinTest bed = do
   (xs, loose) <- joinWallet bed
   forM_ [(xs, loose), (xs, []), ([], loose), (take 1 xs, drop 1 loose)] $ \(ks, as) -> do
@@ -1890,7 +1968,7 @@ joinTest bed = do
     withWallet bed EveryPage ks as (return ()) (\_ w -> return w.balances) `shouldReturn` bals
 
 -- | A join from the place of any of its groups gives the groups from there.
-joinStartTest :: Bed -> IO ()
+joinStartTest :: Bed 'BtcRegTest -> IO ()
 joinStartTest bed = do
   (xs, loose) <- joinWallet bed
   forM_ [1, 100000] $ \p -> withWallet bed (Newest p Nothing) xs loose (return ()) $ \r w -> do
@@ -1914,7 +1992,7 @@ joinStartTest bed = do
 -- | An offset passes over as many groups as it says, for keys and loose
 -- addresses, and for one address alone, whose rows it passes over by their
 -- counts.
-joinSkipTest :: Bed -> IO ()
+joinSkipTest :: Bed 'BtcRegTest -> IO ()
 joinSkipTest bed = do
   (xs, loose) <- joinWallet bed
   busy <- atTip bed $ \q -> do
@@ -1929,7 +2007,7 @@ joinSkipTest bed = do
 -- | The native queries of addresses and keys that the join answers
 -- ('fleetQuery') give what the scan gives ('pooledRead'), with offsets,
 -- limits and starts.
-joinQueryTest :: Bed -> IO ()
+joinQueryTest :: Bed 'BtcRegTest -> IO ()
 joinQueryTest bed = do
   (xs, loose) <- joinWallet bed
   tip <- fleetTipOf bed
@@ -1962,7 +2040,7 @@ joinQueryTest bed = do
 -- ranges, 8 numbers wide, are those of the scan, with the pool and
 -- without: the first request past the pool builds the ranges, which the
 -- cache then has, the next use them, and a block advances them.
-joinRangesTest :: Bed -> IO ()
+joinRangesTest :: Bed 'BtcRegTest -> IO ()
 joinRangesTest bed = do
   let k = xpub 65
   -- a block for each, two numbers each with its coinbase: one address,
@@ -2009,7 +2087,7 @@ joinRangesTest bed = do
 -- | The calls of scripts that Redis has run: what a read of the store
 -- costs in round trips, as its reads are scripts ('INFO' counts the
 -- commands that scripts call too, so the other counts are no measure).
-commandsRun :: Bed -> IO Integer
+commandsRun :: Bed n -> IO Integer
 commandsRun bed = do
   info <- Redis.runRedis bed.conn (Redis.sendRequest ["INFO", "commandstats"]) >>= either (fail . show) return
   let calls l = case C8.break (== ':') l of
@@ -2022,10 +2100,10 @@ commandsRun bed = do
 -- | A wallet read of keys whose trees are in Redis takes two calls of
 -- Redis whatever the number of keys and of loose addresses: read one and read
 -- two (Test 7).
-joinCallsTest :: Bed -> IO ()
+joinCallsTest :: Bed 'BtcRegTest -> IO ()
 joinCallsTest bed = do
   (xs, loose) <- joinWallet bed
-  let many = unGen (vectorOf 200 (arbitraryAddress bed.net)) (mkQCGen 7) 30
+  let many = unGen (vectorOf 200 (arbitraryAddress)) (mkQCGen 7) 30
       calls ks as = do
         -- the first read builds the trees
         _ <- withWallet bed (Newest 100000 Nothing) ks as (return ()) (\_ _ -> return ())
@@ -2047,7 +2125,7 @@ joinCallsTest bed = do
 
 -- | The trees of the keys leave Redis after read one: the pages that the
 -- join reads next are built in memory, and the answer is the same.
-joinGoneTest :: Bed -> IO ()
+joinGoneTest :: Bed 'BtcRegTest -> IO ()
 joinGoneTest bed = do
   (xs, loose) <- joinWallet bed
   want <- scanned bed xs loose

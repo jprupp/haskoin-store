@@ -67,7 +67,7 @@ The endpoints are on every network. On Bitcoin they answer with nothing.
 networks. On Bitcoin it is not there. A client that does not know the field ignores it.
 
 **The Haskell types do not.** The tokens are in the script field, which the types carry already, and
-`scriptTokens` of `Haskoin.Store.Data` (haskoin-core) reads them. So the types keep their binary encoding, which
+`scriptTokens` of `Haskoin.Store.Data` (haskoin-client) reads them. So the types keep their binary encoding, which
 the store writes in its database and its caches. The new `TokenBalance` type and the requests of the endpoints are
 in `Haskoin.Store.Data` and `Haskoin.Store.Api.Client` too.
 

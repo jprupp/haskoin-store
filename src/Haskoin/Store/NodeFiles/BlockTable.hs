@@ -73,10 +73,8 @@ where
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (deserialize, serialize)
 import Data.List (sortOn)
+import Data.Persist (decode, encode)
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as VUM
 import Haskoin.Block.Common (headerHash)
@@ -126,8 +124,8 @@ blockTable records =
       offsets = VU.fromList (map (.place.offset) records),
       sizes = VU.fromList (map (.place.size) records),
       txCounts = VU.fromList (map (.txCount) records),
-      headers = B.concat (map (runPutS . serialize . (.header)) records),
-      hashes = B.concat (map (runPutS . serialize . headerHash . (.header)) records)
+      headers = B.concat (map (encode . (.header)) records),
+      hashes = B.concat (map (encode . headerHash . (.header)) records)
     }
 
 -- | The count of records in a table. Its rows are 0 to this count less
@@ -140,7 +138,7 @@ recordAt :: BlockTable -> Int -> Maybe BlockRecord
 recordAt table row = do
   place <- placeAt table row
   txCount <- txCountAt table row
-  header <- either (const Nothing) Just (runGetS deserialize (headerBytesAt table row))
+  header <- either (const Nothing) Just (decode (headerBytesAt table row))
   pure BlockRecord {place, header, txCount}
 
 -- | Where the block of a row is in the block files.

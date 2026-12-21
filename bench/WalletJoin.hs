@@ -143,7 +143,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (isInfixOf, sort)
 import Data.List.NonEmpty qualified as NE
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Streaming.Network (bindRandomPortTCP)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -346,16 +346,16 @@ hugeKey :: XPubKey
 hugeKey = keyOf "huge" 0
 
 -- | The address of an index of a chain of a key.
-addressOf :: XPubKey -> Word32 -> Int -> Address
+addressOf :: XPubKey -> Word32 -> Int -> Address n
 addressOf key m j = xPubAddr (fromMaybe (error "No child key") (childKey branch (fromIntegral j)))
   where
     branch = fromMaybe (error "No child key") (childKey key m)
 
-looseAddr :: Int -> Address
+looseAddr :: Int -> Address n
 looseAddr k = PubKeyAddress (ripemd160 (C.pack ("wallet-join loose " <> show k)))
 
 -- | The two addresses with 60,000 transactions.
-heavyAddr :: String -> Address
+heavyAddr :: String -> Address n
 heavyAddr name = PubKeyAddress (ripemd160 (C.pack ("wallet-join heavy " <> name)))
 
 -- | What a transaction of the chain is, by its number, if it is not a filler.
@@ -430,18 +430,19 @@ cbScript h i = pseudo (h * 4099 + i * 7)
 
 cbOutputs :: Int -> [TxOut]
 cbOutputs h =
-  [TxOut cbValue (cbScript h i) | i <- [0 .. perBlock - 2]]
-    <> (if h == 1 then replicate spareCount (TxOut cbValue hotScript) else [])
+  [TxOut (Satoshi cbValue) (cbScript h i) | i <- [0 .. perBlock - 2]]
+    <> (if h == 1 then replicate spareCount (TxOut (Satoshi cbValue) hotScript) else [])
 
-coinbaseTx :: Int -> Tx
-coinbaseTx h = Tx 1 [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound] (cbOutputs h) [] 0
+coinbaseTx :: Int -> Tx n
+coinbaseTx h =
+  Tx 1 [TxIn nullOutPoint (runPut (putBE (fromIntegral h :: Word32))) finalSequence] (cbOutputs h) [] (LockTime 0)
 
 -- | The block at a height on a parent, with the undo data of its
 -- transactions but the first. A transaction spends the output of the coinbase
 -- of the block before it that has the number of its place in the block less
 -- one, unless the fixtures make it a payment (then the same) or a spend of an
 -- earlier payment. The first block holds its coinbase only.
-makeBlock :: Gen -> BlockHeader -> Int -> IO (Block, [[Utxo]])
+makeBlock :: Gen -> BlockHeader -> Int -> IO (Block n, [[Utxo]])
 makeBlock g parent h
   | h == 1 = return (mine parent [coinbaseTx 1], [])
   | otherwise = do
@@ -451,18 +452,29 @@ makeBlock g parent h
             let n = (h - 1) * perBlock + p
                 cbCoin =
                   Utxo
-                    { output = TxOut cbValue (cbScript (h - 1) (p - 1)),
+                    { output = TxOut (Satoshi cbValue) (cbScript (h - 1) (p - 1)),
                       height = fromIntegral (h - 1),
                       coinbase = True
                     }
-                fromCoinbase s = Tx 1 [TxIn (OutPoint pcb (fromIntegral (p - 1))) "" maxBound] [TxOut payValue s] [] 0
+                fromCoinbase s =
+                  Tx
+                    1
+                    [TxIn (OutPoint pcb (fromIntegral (p - 1))) "" finalSequence]
+                    [TxOut (Satoshi payValue) s]
+                    []
+                    (LockTime 0)
              in case IntMap.lookup n g.fixtures of
                   Just (Pay s) ->
                     let t = fromCoinbase s in (t, [cbCoin], Just (n, (txHash t, s, h)))
                   Just (Spend slot) -> case IntMap.lookup slot earlier of
                     Just (ph, s, hp) ->
-                      ( Tx 1 [TxIn (OutPoint ph 0) "" maxBound] [TxOut spendValue hotScript] [] 0,
-                        [Utxo {output = TxOut payValue s, height = fromIntegral hp, coinbase = False}],
+                      ( Tx
+                          1
+                          [TxIn (OutPoint ph 0) "" finalSequence]
+                          [TxOut (Satoshi spendValue) hotScript]
+                          []
+                          (LockTime 0),
+                        [Utxo {output = TxOut (Satoshi payValue) s, height = fromIntegral hp, coinbase = False}],
                         Nothing
                       )
                     Nothing -> error ("wallet-join: a spend of " <> show slot <> " before its payment")
@@ -513,7 +525,7 @@ writeMeta path m =
     ]
 
 -- | The block files of the chain, made if they are not in the data folder.
-ensureData :: Config -> Sizes -> Network -> IO Meta
+ensureData :: forall n. (KnownNetwork n) => Config -> Sizes -> Network n -> IO Meta
 ensureData cfg sz net = do
   let blocks = cfg.dataDir </> "blocks"
       metaPath = cfg.dataDir </> "meta"
@@ -532,7 +544,7 @@ ensureData cfg sz net = do
           top = cfg.spans * blocksPerSpan
       printf "chain: writing %d blocks of %d transactions to %s\n" top perBlock blocks
       w <- newChainWriter net blocks maxBlockFileSize
-      _ <- writeChainBlock w 0 (genesisBlock net)
+      _ <- writeChainBlock w 0 (genesisBlock @n)
       lastBlock <-
         foldM
           ( \parent h -> do
@@ -541,7 +553,7 @@ ensureData cfg sz net = do
               when (h `mod` 80 == 0) $ printf "  %d blocks written\n" h
               return b
           )
-          (genesisBlock net)
+          (genesisBlock @n)
           [1 .. top]
       names <- listDirectory blocks
       let m =
@@ -681,15 +693,15 @@ data Group = Small | Large | Huge
   deriving (Eq)
 
 -- | A wallet of keys and loose addresses.
-data Wallet = Wallet
+data Wallet (n :: Net) = Wallet
   { keys :: [XPubKey],
-    loose :: [Address],
+    loose :: [Address n],
     -- | used external addresses of each key
     used :: !Int,
     tag :: String
   }
 
-walletOf :: Sizes -> Group -> Int -> Int -> Wallet
+walletOf :: Sizes -> Group -> Int -> Int -> Wallet n
 walletOf sz g x l =
   Wallet
     { keys = take x pool,
@@ -705,14 +717,11 @@ walletOf sz g x l =
     nl = min l sz.looseAll
 
 -- | The @active@ parameter of a wallet.
-activeOf :: Network -> Wallet -> ByteString
-activeOf net w =
-  T.encodeUtf8 . T.intercalate "|" $
-    map (xPubExport net) w.keys
-      <> [fromMaybe (error "wallet-join: an address with no text") (addrToText net a) | a <- w.loose]
+activeOf :: (KnownNetwork n) => Network n -> Wallet n -> ByteString
+activeOf net w = T.encodeUtf8 . T.intercalate "|" $ map (xPubExport net) w.keys <> map addrToText w.loose
 
-addrText :: Network -> Address -> String
-addrText net = T.unpack . fromMaybe (error "wallet-join: an address with no text") . addrToText net
+addrText :: (KnownNetwork n) => Address n -> String
+addrText = T.unpack . addrToText
 
 data Filter = FilterAll | FilterReceived
 
@@ -726,23 +735,23 @@ filterName = \case FilterAll -> "all"; FilterReceived -> "received"
 -- The run
 -------------------------------------------------------------------------------
 
-data Env = Env
+data Env (n :: Net) = Env
   { cfg :: Config,
-    net :: Network,
+    net :: Network n,
     sizes :: Sizes,
     manager :: H.Manager,
     port :: Int,
     redis :: R.Connection,
-    store :: Store,
-    member :: Member,
+    store :: Store n,
+    member :: Member n,
     tare :: Snap,
     emit :: String -> IO (),
     -- | how many blocks have touched an address of a wallet
     touches :: IORef Int,
     -- | a block on the tip: it pays an address, or nothing
-    newBlock :: Maybe Address -> IO (),
+    newBlock :: Maybe (Address n) -> IO (),
     -- | the pool takes a transaction that pays addresses
-    poolPay :: [Address] -> IO ()
+    poolPay :: [Address n] -> IO ()
   }
 
 data Case = Case
@@ -759,7 +768,7 @@ data Step
   | Do (IO ())
 
 -- | The requests of the run.
-steps :: Env -> [Step]
+steps :: forall n. (KnownNetwork n) => Env n -> [Step]
 steps env =
   concat
     [ grid,
@@ -783,7 +792,7 @@ steps env =
           ("offset", C.pack (show (off :: Int))),
           ("filter", filterCode flt)
         ]
-    name :: String -> Wallet -> Int -> Filter -> Int -> String
+    name :: String -> Wallet n -> Int -> Filter -> Int -> String
     name state w off flt pool = printf "%s %s n=50 off=%d %s pool=%d" state w.tag off (filterName flt) pool
     groups = [(Small, sz.small), (Large, sz.large)]
     looseCounts = [0, 5, 100, 1000]
@@ -818,14 +827,14 @@ steps env =
     heavyAddresses =
       [ hit
           (printf "hit native %s transactions limit=50 off=%d" nm off)
-          (Get (printf "/address/%s/transactions?limit=50&offset=%d" (addrText net a) off))
-      | (nm, a) <- [("spread" :: String, heavyAddr "spread"), ("one", heavyAddr "one")],
+          (Get (printf "/address/%s/transactions?limit=50&offset=%d" (addrText a) off))
+      | (nm, a) <- [("spread" :: String, heavyAddr @n "spread"), ("one", heavyAddr "one")],
         off <- [0, 50000 `min` (sz.heavy - 50) :: Int]
       ]
         <> [ hit
                (printf "hit native %s unspent limit=50 off=%d" nm off)
-               (Get (printf "/address/%s/unspent?limit=50&offset=%d" (addrText net a) off))
-           | (nm, a) <- [("spread" :: String, heavyAddr "spread"), ("one", heavyAddr "one")],
+               (Get (printf "/address/%s/unspent?limit=50&offset=%d" (addrText a) off))
+           | (nm, a) <- [("spread" :: String, heavyAddr @n "spread"), ("one", heavyAddr "one")],
              off <- [0, 50000 `min` (sz.heavy - 50) :: Int]
            ]
     unspent =
@@ -894,7 +903,7 @@ data Sample = Sample
     pages :: !Word64
   }
 
-runCase :: Env -> Case -> IO ()
+runCase :: Env n -> Case -> IO ()
 runCase env c = do
   r <- case c.req of
     Get path -> H.parseRequest ("http://127.0.0.1:" <> show env.port <> path)
@@ -937,7 +946,7 @@ runCase env c = do
       (L.length bodyLast)
 
 -- | Take the layers of a key out of Valkey, so that a run starts cold.
-forgetXPub :: R.Connection -> Member -> XPubSpec -> IO ()
+forgetXPub :: R.Connection -> Member n -> XPubSpec -> IO ()
 forgetXPub conn m x =
   R.runRedis conn (R.del (NE.singleton (treeKey m.config.prefix (layerId m.db.initGap m.db.maxGap x)))) >>= \case
     Right (_ :: Integer) -> return ()
@@ -945,7 +954,7 @@ forgetXPub conn m x =
 
 -- | Forget the addresses that the store derived, by pushing more than twice
 -- the size of its cache of derived addresses behind them.
-evictDerived :: Store -> IO ()
+evictDerived :: (KnownChain n) => Store n -> IO ()
 evictDerived store =
   forM_ [1 .. 1100 :: Int] $ \i ->
     void (derivedAddrs store.db (XPubSpec {key = dummy i, deriv = DeriveNormal}))
@@ -953,7 +962,7 @@ evictDerived store =
     dummy i = deriveXPubKey (either error id (makeXPrvKey (C.pack ("haskoin-store wallet-join evict " <> show i))))
 
 -- | Wait for the member to take the fleet tip at a block.
-awaitTip :: Member -> Block -> IO ()
+awaitTip :: Member n -> Block n -> IO ()
 awaitTip m b = do
   let want = Just (encode (headerHash b.header))
       wait = do
@@ -962,7 +971,7 @@ awaitTip m b = do
   timeout 120000000 wait >>= maybe (fail "wallet-join: the fleet did not reach the best block in 120 s") return
 
 -- | Wait for the member to keep the pool, and give its tenure.
-awaitKeeping :: Member -> IO Tenure
+awaitKeeping :: Member n -> IO Tenure
 awaitKeeping m = do
   let wait =
         readTVarIO m.keeping >>= \case
@@ -971,7 +980,7 @@ awaitKeeping m = do
   timeout 60000000 wait >>= maybe (fail "wallet-join: the store did not take the keeping of the pool in 60 s") return
 
 -- | Put transactions in the pool, again if the fleet tip is not known yet.
-putAll :: Member -> Tenure -> [(UnixTime, Tx)] -> IO [PutResult]
+putAll :: (KnownNetwork n) => Member n -> Tenure -> [(UnixTime, Tx n)] -> IO [PutResult]
 putAll m t txs = go (50 :: Int)
   where
     go n = do
@@ -993,7 +1002,7 @@ data Tail = Tail
     undo :: !(IORef [[Utxo]])
   }
 
-newTail :: Network -> FilePath -> FilePath -> Int -> IO Tail
+newTail :: Network n -> FilePath -> FilePath -> Int -> IO Tail
 newTail net work blocks first = do
   let folder = work </> "tail"
   writer <- newChainWriter net folder 1
@@ -1001,7 +1010,7 @@ newTail net work blocks first = do
   return Tail {writer, folder, blocks, first, undo}
 
 -- | Write a block with the undo data in 'undo', and give its places.
-writeTail :: Tail -> BlockHeight -> Block -> IO BlockFileVal
+writeTail :: (KnownChain n) => Tail -> BlockHeight -> Block n -> IO BlockFileVal
 writeTail t _ b = do
   u <- readIORef t.undo
   v <- writeRecords t.writer b (Just u)
@@ -1182,17 +1191,17 @@ walletJoinBench args = do
     tipRef <- newIORef (lastMade.header, meta.height + cfg.importBlocks)
     spareRef <- newIORef (0 :: Int)
     let cb1 = txHash (coinbaseTx 1)
-        spareCoin = Utxo {output = TxOut cbValue hotScript, height = 1, coinbase = True}
+        spareCoin = Utxo {output = TxOut (Satoshi cbValue) hotScript, height = 1, coinbase = True}
         spend script = do
           k <- atomicModifyIORef' spareRef (\n -> (n + 1, n))
           when (k >= spareCount) $ fail "wallet-join: the spare outputs of the first coinbase are used up"
           let spare = OutPoint cb1 (fromIntegral (perBlock - 1 + k))
-          return (Tx 1 [TxIn spare "" maxBound] [TxOut (cbValue - 10000) script] [] 0)
+          return (Tx 1 [TxIn spare "" finalSequence] [TxOut (Satoshi (cbValue - 10000)) script] [] (LockTime 0))
         newBlock touch = do
           (parent, h0) <- readIORef tipRef
           let h = h0 + 1
-              cbIn = TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound
-              cb = Tx 1 [cbIn] [TxOut 5000000000 hotScript] [] 0
+              cbIn = TxIn nullOutPoint (runPut (putBE (fromIntegral h :: Word32))) finalSequence
+              cb = Tx 1 [cbIn] [TxOut (Satoshi 5000000000) hotScript] [] (LockTime 0)
           txs <- case touch of
             Nothing -> return []
             Just a -> (: []) <$> spend (scriptOf a)

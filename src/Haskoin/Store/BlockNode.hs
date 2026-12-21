@@ -25,7 +25,7 @@ module Haskoin.Store.BlockNode
   )
 where
 
-import Haskoin (BlockHeader (..), BlockHeight, Network (..))
+import Haskoin (BlockHeader (..), BlockHeight, Network)
 import Haskoin.Store.NodeFiles.ChainMap (compactWork)
 
 -- | A block of the chain, with its height and the work of the chain up to
@@ -38,7 +38,7 @@ data BlockNode = BlockNode
   deriving (Eq, Show)
 
 -- | The first block of a network.
-genesisNode :: Network -> BlockNode
+genesisNode :: Network n -> BlockNode
 genesisNode net =
   BlockNode
     { header = net.genesisHeader,

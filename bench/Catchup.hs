@@ -47,9 +47,9 @@ import Data.Bits (shiftR, xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Persist (putBE, runPut)
 import Data.Sequence (Seq)
 import Data.Sequence qualified as Seq
-import Data.Serialize (encode)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
@@ -84,7 +84,7 @@ import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
 import Text.Printf (printf)
 
-net :: Network
+net :: Network 'BtcRegTest
 net = btcRegTest
 
 -- | What to measure.
@@ -135,7 +135,7 @@ run plan dir = do
   createDirectoryIfMissing True index
   B.writeFile (index </> "MANIFEST-000002") "manifest"
   writer <- newChainWriter net folder maxBlockFileSize
-  _ <- writeChainBlock writer 0 (genesisBlock net)
+  _ <- writeChainBlock writer 0 (genesisBlock @'BtcRegTest)
   rng <- newIORef 0x5eed
   t0 <- getMonotonicTime
   (funding, pool, tip) <- fund writer plan
@@ -176,7 +176,7 @@ run plan dir = do
 -- | Open a database with the options that a store gives it by default
 -- ("app/Main.hs": a block cache of 1024 MiB; the rest is fixed), and the
 -- node's files for its reads.
-open :: FilePath -> FilePath -> (DatabaseReader -> IO a) -> IO a
+open :: FilePath -> FilePath -> (DatabaseReader 'BtcRegTest -> IO a) -> IO a
 open dir folder f =
   withLayeredReader net 32 dir (Just (1024 * 1024 * 1024)) Nothing $ \db0 -> do
     checkVersion (\_ -> return ()) db0
@@ -185,7 +185,7 @@ open dir folder f =
 
 -- | A block read at the place where it was written, and checked as the
 -- follower checks what it reads.
-readAt :: DatabaseReader -> FilePath -> Written -> IO Block
+readAt :: DatabaseReader 'BtcRegTest -> FilePath -> Written -> IO (Block 'BtcRegTest)
 readAt db _ w = case db.blockFiles of
   Nothing -> fail "no block files"
   Just reader -> do
@@ -322,7 +322,7 @@ script n = case n `mod` 3 of
   1 -> "\x76\xa9\x14" <> bytes 20 <> "\x88\xac"
   _ -> "\x51\x20" <> bytes 32
   where
-    bytes k = B.take k (mconcat [encode (mix (fromIntegral n * 4 + j)) | j <- [0 .. 3]])
+    bytes k = B.take k (mconcat [runPut (putBE (mix (fromIntegral n * 4 + j))) | j <- [0 .. 3]])
 
 -- | Addresses that outputs pay again.
 reused :: Int
@@ -333,7 +333,7 @@ firstFresh :: Int
 firstFresh = reused
 
 -- | A block on a parent, with its node.
-mine :: BlockNode -> [Tx] -> (Block, BlockNode)
+mine :: BlockNode -> [Tx 'BtcRegTest] -> (Block 'BtcRegTest, BlockNode)
 mine parent txs = (block, BlockNode {header, height = parent.height + 1, work = parent.work + headerWork header})
   where
     merkle = either error id (buildMerkleRoot (map txHash txs))
@@ -342,11 +342,12 @@ mine parent txs = (block, BlockNode {header, height = parent.height + 1, work = 
         (BlockHeader 0x20000000 (headerHash parent.header) merkle (parent.header.timestamp + 600) parent.header.bits)
     block = Block header txs
 
-coinbaseAt :: BlockHeight -> ByteString -> Tx
-coinbaseAt h s = Tx 1 [TxIn nullOutPoint (encode h <> "\x00") maxBound] [TxOut 5000000000 s] [] 0
+coinbaseAt :: BlockHeight -> ByteString -> Tx 'BtcRegTest
+coinbaseAt h s =
+  Tx 1 [TxIn nullOutPoint (runPut (putBE h) <> "\x00") finalSequence] [TxOut (Satoshi 5000000000) s] [] (LockTime 0)
 
 -- | Write a block with its undo data, and say what was written.
-writeBlock :: ChainWriter -> (Block, BlockNode) -> [[Utxo]] -> IO Written
+writeBlock :: ChainWriter -> (Block 'BtcRegTest, BlockNode) -> [[Utxo]] -> IO Written
 writeBlock w (block, node) undo = do
   places <- writeRecords w block (Just undo)
   return
@@ -365,7 +366,7 @@ fund w plan = do
   let cb = coinbaseAt 1 (script firstFresh)
       first = mine (genesisNode net) [cb]
   w1 <- writeBlock w first []
-  let change0 = (OutPoint (txHash cb) 0, Utxo (TxOut 5000000000 (script firstFresh)) 1 True)
+  let change0 = (OutPoint (txHash cb) 0, Utxo (TxOut (Satoshi 5000000000) (script firstFresh)) 1 True)
       perTx = 200
       perBlock = 200
       count = (plan.coins + perTx - 1) `div` perTx
@@ -374,9 +375,15 @@ fund w plan = do
         let n = min perBlock (count - k)
             step (ch, fr, ts', us', made') _ =
               let (op, u) = ch
-                  paid = [TxOut 100000 (script (fr + i)) | i <- [1 .. perTx]]
+                  paid = [TxOut (Satoshi 100000) (script (fr + i)) | i <- [1 .. perTx]]
                   value = u.output.value
-                  tx = Tx 2 [TxIn op (B.replicate 107 0x51) maxBound] (TxOut value u.output.script : paid) [] 0
+                  tx =
+                    Tx
+                      2
+                      [TxIn op (B.replicate 107 0x51) finalSequence]
+                      (TxOut value u.output.script : paid)
+                      []
+                      (LockTime 0)
                   h = txHash tx
                   height = parent.height + 1
                   ch' = (OutPoint h 0, Utxo (TxOut value u.output.script) height False)
@@ -433,17 +440,18 @@ heavyStep w rng plan ((pool0, parent, fresh0), acc) _ = do
         nOut <- (+ 2) <$> below rng 2
         spent <- mapM (const pick) [1 .. nIn]
         payees <- mapM (const payee) [1 .. nOut]
-        let total = sum [u.output.value | Spendable _ u <- spent]
+        let total = sum [u.output.value.get | Spendable _ u <- spent]
             fee = min 1000 (total `div` 10)
             each = (total - fee) `div` fromIntegral nOut
             segwit s = B.take 1 s == "\x00" || B.take 1 s == "\x51"
             witnessSig u = if segwit u.output.script then "" else B.replicate 107 0x30
-            ins = [TxIn op (witnessSig u) maxBound | Spendable op u <- spent]
+            ins = [TxIn op (witnessSig u) finalSequence | Spendable op u <- spent]
             wit =
               [ if segwit u.output.script then [B.replicate 72 0x30, B.replicate 33 0x02] else []
               | Spendable _ u <- spent
               ]
-            tx = Tx 2 ins [TxOut each (script p) | p <- payees] (if all null wit then [] else wit) 0
+            tx =
+              Tx 2 ins [TxOut (Satoshi each) (script p) | p <- payees] (if all null wit then [] else wit) (LockTime 0)
             h = txHash tx
         (pool, here, fresh) <- readIORef state
         let made = Seq.fromList [Spendable (OutPoint h i) (Utxo o height False) | (i, o) <- zip [0 ..] tx.outputs]
@@ -454,7 +462,7 @@ heavyStep w rng plan ((pool0, parent, fresh0), acc) _ = do
   let cbScript = script (firstFresh + fresh0 + 1)
       cb = coinbaseAt height cbScript
       blk = mine parent (cb : map fst made)
-      pool' = pool Seq.|> Spendable (OutPoint (txHash cb) 0) (Utxo (TxOut 5000000000 cbScript) height True)
+      pool' = pool Seq.|> Spendable (OutPoint (txHash cb) 0) (Utxo (TxOut (Satoshi 5000000000) cbScript) height True)
   wr <- writeBlock w blk (map snd made)
   when (height `mod` 50 == 0) $ printf "written block %d\n" height >> hFlush stdout
   unless (Seq.length pool' > 0) (fail "no coins left")

@@ -149,6 +149,8 @@ import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeight,
+    KnownNetwork,
+    Net,
     blockHashToHex,
     headerHash,
   )
@@ -210,11 +212,11 @@ import Haskoin.Store.NodeFiles (Place (..))
 import NQE (publish)
 
 -- | What the follower needs.
-data FollowerConfig = FollowerConfig
-  { importer :: !ImporterConfig,
-    link :: !NodeLink,
+data FollowerConfig (n :: Net) = FollowerConfig
+  { importer :: !(ImporterConfig n),
+    link :: !(NodeLink n),
     -- | the watch of the node's block files, where the blocks come from
-    shared :: !Shared,
+    shared :: !(Shared n),
     -- | the most blocks taken in to a round of the walk
     batch :: !Int,
     logger :: !Logger,
@@ -267,9 +269,9 @@ data StopKind
   deriving (Eq, Show)
 
 -- | The follower of a running store.
-data Follower = Follower
-  { config :: !FollowerConfig,
-    importer :: !Importer,
+data Follower (n :: Net) = Follower
+  { config :: !(FollowerConfig n),
+    importer :: !(Importer n),
     -- | whether an event came that the follower has not walked for
     wake :: !(TVar Bool),
     -- | the node's best block as the follower last heard it; 'Nothing'
@@ -319,7 +321,7 @@ instance Exception FilesBroken
 -- | Run the follower while an action runs. It makes the database ready
 -- first ('Haskoin.Store.BlockStore.Import.startImporter'), and walks for
 -- the first time when it is first woken.
-withFollower :: FollowerConfig -> (Follower -> IO a) -> IO a
+withFollower :: (KnownNetwork n) => FollowerConfig n -> (Follower n -> IO a) -> IO a
 withFollower config action = do
   importer <- newImporter config.importer
   wake <- newTVarIO False
@@ -353,20 +355,20 @@ withFollower config action = do
   withAsync (forever (awaitWork self)) $ \a -> link a >> action self
 
 -- | Wake the follower: the node may have moved.
-followerWakeSTM :: Follower -> STM ()
+followerWakeSTM :: Follower n -> STM ()
 followerWakeSTM self = writeTVar self.wake True
 
 -- | Wake the follower for a new session of the link: the node may have
 -- started again, and the store checks the places of its chain at the walk
 -- (@checkChain@).
-followerRelinkedSTM :: Follower -> STM ()
+followerRelinkedSTM :: Follower n -> STM ()
 followerRelinkedSTM self = followerUnlinkedSTM self >> writeTVar self.relinked True >> followerWakeSTM self
 
 -- | A session of the link ended: the node may start again before the
 -- next, so a check of the store's chain is due, and the store does not
 -- follow its node until it ends ('followerChecking'). The follower is not
 -- woken: the next session wakes it ('followerRelinkedSTM').
-followerUnlinkedSTM :: Follower -> STM ()
+followerUnlinkedSTM :: Follower n -> STM ()
 followerUnlinkedSTM self = writeTVar self.recheck True
 
 -- | Where a block is now in the node's files, asked by a reader that found
@@ -389,7 +391,7 @@ followerUnlinkedSTM self = writeTVar self.recheck True
 -- or has it again on its chain, where the store takes it in anew. So a
 -- request for such a block costs one read of the database, and not a walk
 -- of the node's files each time.
-followerRelocate :: Follower -> Shared -> BlockHash -> IO (Maybe BlockFileVal)
+followerRelocate :: (KnownNetwork n) => Follower n -> Shared n -> BlockHash -> IO (Maybe BlockFileVal)
 followerRelocate self shared h =
   Q.getBlock self.importer.config.db h >>= \case
     Just bd | bd.main -> do
@@ -407,18 +409,18 @@ followerRelocate self shared h =
     _ -> return Nothing
 
 -- | Wait until the follower is woken, and walk.
-awaitWork :: Follower -> IO ()
+awaitWork :: (KnownNetwork n) => Follower n -> IO ()
 awaitWork self = do
   atomically (readTVar self.wake >>= check >> writeTVar self.wake False)
   follow self
 
-say :: Follower -> LogLevel -> Text -> IO ()
+say :: Follower n -> LogLevel -> Text -> IO ()
 say self level = logAt level self.config.logger
 
 -- | One walk, and what came of it. After a stop of kind 'Walked', only
 -- once the node or its files changed since the walk that stopped began,
 -- or a new session of the link began ('walkDue').
-follow :: Follower -> IO ()
+follow :: (KnownNetwork n) => Follower n -> IO ()
 follow self = do
   stop <- readTVarIO self.stopped
   case stop of
@@ -489,7 +491,7 @@ walkDue :: Bool -> Maybe StopWitness -> StopWitness -> Bool
 walkDue relinked waits now = relinked || maybe True (/= now) waits
 
 -- | What the node and its files are now, for 'walkDue'.
-witness :: Follower -> IO StopWitness
+witness :: Follower n -> IO StopWitness
 witness self = do
   best <- either (const Nothing) (Just . (.hash)) <$> tryAny (bestSeen self.config.link)
   files <- either (const Nothing) id <$> tryAny (filesWitness self.config.shared)
@@ -524,7 +526,7 @@ filesStopKind = \case
 -- A due check goes from 'recheck' to 'checking' in one transaction, and
 -- back to 'recheck' if it fails: @\/health@, which reads both
 -- ('followerChecking'), never sees the store follow its node in between.
-prepareFiles :: Follower -> IO ()
+prepareFiles :: (KnownNetwork n) => Follower n -> IO ()
 prepareFiles self = do
   let shared = self.config.shared
   again <- atomically $ do
@@ -545,7 +547,7 @@ prepareFiles self = do
 -- database when the watch moved it up: the next start of the store walks
 -- the files from it, and checks only the blocks that may be above it
 -- ('Haskoin.Store.Manager.Files.startShared', 'checkChain').
-recordLeftForGood :: Follower -> Shared -> IO ()
+recordLeftForGood :: (KnownNetwork n) => Follower n -> Shared n -> IO ()
 recordLeftForGood self shared = do
   now <- leftForGoodNow shared
   recorded <- getLeftForGood db
@@ -593,7 +595,7 @@ recordLeftForGood self shared = do
 -- ('followerChecking'); 'prepareFiles' clears it. The first check since
 -- the store or its node started reads each block whole: it logs how far
 -- it has gone every 500 blocks, and @\/health@ says so.
-checkChain :: Follower -> Shared -> IO ()
+checkChain :: forall n. (KnownNetwork n) => Follower n -> Shared n -> IO ()
 checkChain self shared = do
   since <- startsSeen shared
   first <- not <$> isChecked shared
@@ -659,7 +661,7 @@ checkChain self shared = do
     -- the bytes checked, the places written, and the log told where
     mend h height located tell = do
       bytes <- readBlockBytes shared.reader located.block
-      case checkBytes h bytes of
+      case checkBytes @n h bytes of
         Right _ -> return ()
         Left what -> throwIO (FilesBroken h height (describeFetched h (OtherBytes located.block what)))
       let val = BlockFileVal {block = located.block, undo = located.undo}
@@ -676,7 +678,7 @@ checkChain self shared = do
 -- come, not of their heights (@BLOCK_DOWNLOAD_WINDOW@, 1024 in both
 -- nodes), so a block lower than one in a file left for good may still be
 -- in a later file, but not a window lower.
-checkSpan :: Follower -> Shared -> IO (Tip, BlockHeight, Int)
+checkSpan :: Follower n -> Shared n -> IO (Tip, BlockHeight, Int)
 checkSpan self shared = do
   tip <- storeTip self
   low <- leftForGoodNow shared
@@ -697,7 +699,7 @@ checkSpan self shared = do
                   go (height - 1) (if durable then below + 1 else 0)
 
 -- | The block of the store's chain at a height, if the database has one.
-mainAt :: DatabaseReader -> BlockHeight -> IO (Maybe BlockHash)
+mainAt :: DatabaseReader n -> BlockHeight -> IO (Maybe BlockHash)
 mainAt db height = do
   hs <- Q.getBlocksAtHeight db height
   bds <- mapM (\h -> fmap (h,) <$> Q.getBlock db h) hs
@@ -705,7 +707,7 @@ mainAt db height = do
 
 -- | Stop following, and say why, once for each new reason; for a stop of
 -- kind 'Walked', with what the walk that stopped saw when it began.
-stopWith :: Follower -> StopKind -> Maybe StopWitness -> BlockHash -> BlockHeight -> Text -> IO ()
+stopWith :: Follower n -> StopKind -> Maybe StopWitness -> BlockHash -> BlockHeight -> Text -> IO ()
 stopWith self kind waits h height reason = do
   now <- getCurrentTime
   was <- readTVarIO self.stopped
@@ -715,13 +717,13 @@ stopWith self kind waits h height reason = do
 -- | The session of the link found that the node cannot be followed (on
 -- another network, or pruned): the follower stops, with the node's best
 -- block and its height, and walks no more until 'followerAccept'.
-followerRefuse :: Follower -> BlockHash -> BlockHeight -> Text -> IO ()
+followerRefuse :: Follower n -> BlockHash -> BlockHeight -> Text -> IO ()
 followerRefuse self = stopWith self Unfollowable Nothing
 
 -- | The session of the link found that the node can be followed: a stop
 -- of 'followerRefuse' clears. A stop for good does not, and one of the
 -- walk clears when a walk finds the node right.
-followerAccept :: Follower -> IO ()
+followerAccept :: Follower n -> IO ()
 followerAccept self =
   readTVarIO self.stopped >>= \case
     Just s | s.kind == Unfollowable -> do
@@ -731,7 +733,7 @@ followerAccept self =
 
 -- | Whether the best block of the database is the node's best block, as
 -- the follower last heard it: never before it first asked the node.
-followerSynced :: Follower -> IO Bool
+followerSynced :: Follower n -> IO Bool
 followerSynced self = do
   best <- Q.getBestBlock self.importer.config.db
   node <- readTVarIO self.nodeBest
@@ -746,7 +748,7 @@ followerSynced self = do
 -- the best block that counts from when the store learned of it if that is
 -- earlier than the block's own time, which may be up to two hours ahead
 -- of the clock ('Haskoin.Store.NodeHealth.headerSince').
-followerNodeBest :: Follower -> STM (Maybe (ChainHeader, Int64))
+followerNodeBest :: Follower n -> STM (Maybe (ChainHeader, Int64))
 followerNodeBest self = do
   best <- readTVar self.nodeBest
   seen <- readTVar self.nodeBestSeen
@@ -756,7 +758,7 @@ followerNodeBest self = do
 -- it takes back the first block of a walk until the walk has ended, or
 -- stopped or failed. @\/health@ says so, as a fact: requests go on
 -- meanwhile, from the view at the fleet tip.
-followerReorganising :: Follower -> STM Bool
+followerReorganising :: Follower n -> STM Bool
 followerReorganising self = readTVar self.reorganising
 
 -- | The height of the store's best block when the walk that reorganises
@@ -767,7 +769,7 @@ followerReorganising self = readTVar self.reorganising
 -- walked from ("Haskoin.Store.Web.Health"), so that a reorganisation
 -- deeper than the lag allowed does not fail the check, a 503 to a load
 -- balancer, while the store is only walking.
-followerWalkedFrom :: Follower -> STM (Maybe Word32)
+followerWalkedFrom :: Follower n -> STM (Maybe Word32)
 followerWalkedFrom self = readTVar self.walkedFrom
 
 -- | How far the first check of the store's chain since the store or its
@@ -786,7 +788,7 @@ followerWalkedFrom self = readTVar self.walkedFrom
 -- follow it until it knows, and @\/health@ does not say that it does
 -- while its mirror has already read the new mempool and the walk has not
 -- yet begun the check.
-followerChecking :: Follower -> STM (Maybe (Int, Int))
+followerChecking :: Follower n -> STM (Maybe (Int, Int))
 followerChecking self = do
   running <- readTVar self.checking
   due <- readTVar self.recheck
@@ -797,7 +799,7 @@ followerChecking self = do
     Nothing -> Nothing
 
 -- | The tip of the store.
-storeTip :: Follower -> IO Tip
+storeTip :: Follower n -> IO Tip
 storeTip self = do
   let db = self.importer.config.db
   Q.getBestBlock db >>= \case
@@ -811,7 +813,7 @@ storeTip self = do
 -- update of the watch that had seen this count of the node's starts: the
 -- blocks that the walk reads are those that the node said after it were
 -- on its best chain ('Haskoin.Store.Node.Shared.placeOf').
-walking :: Follower -> Int -> Walk IO (Block, BlockFileVal)
+walking :: (KnownNetwork n) => Follower n -> Int -> Walk IO (Block n, BlockFileVal)
 walking self since =
   Walk
     { tip = storeTip self,

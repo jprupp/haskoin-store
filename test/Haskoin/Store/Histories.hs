@@ -45,7 +45,7 @@ import Database.RocksDB
     withIter,
     withIterCF,
   )
-import Haskoin (Block (..), BlockHash, Network, Tx, genesisBlock, headerHash)
+import Haskoin (Block (..), BlockHash, KnownNetwork, Network, Tx, genesisBlock, headerHash)
 import Haskoin.Store.BlockFiles (BlockReader (..), closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Data (BlockData (..))
@@ -75,7 +75,7 @@ import System.IO.Unsafe (unsafePerformIO)
 -- | Open a database as the store does, with a folder of block files of a
 -- made-up node beside it, which 'mine' writes and the database reads,
 -- and which is removed when the action ends.
-openLayered :: Network -> FilePath -> (DatabaseReader -> IO a) -> IO a
+openLayered :: Network n -> FilePath -> (DatabaseReader n -> IO a) -> IO a
 openLayered net dir action =
   withLayeredReader net 32 dir Nothing Nothing $ \db -> do
     let folder = dir <> "-blocks"
@@ -102,7 +102,13 @@ writers = unsafePerformIO (newIORef Map.empty)
 -- database first, if 'openLayered' gave it some, and imported with its
 -- places. A block that spends a coin that the files do not have, which a
 -- test of a refused block makes, is written without undo data.
-importWritten :: Network -> DatabaseReader -> Block -> BlockNode -> IO (Either ImportException ())
+importWritten ::
+  (KnownNetwork n) =>
+  Network n ->
+  DatabaseReader n ->
+  Block n ->
+  BlockNode ->
+  IO (Either ImportException ())
 importWritten net db block node = do
   known <- readIORef writers
   case (\bf -> Map.lookup bf.path known) =<< db.blockFiles of
@@ -118,7 +124,7 @@ importWritten net db block node = do
 -- the column family that keeps such a store out, and without those of the
 -- tokens. It is how the tests make a database that such a store left, and how
 -- they try what such a store would do to a newer one.
-openOlder :: Network -> FilePath -> (DatabaseReader -> IO a) -> IO a
+openOlder :: Network n -> FilePath -> (DatabaseReader n -> IO a) -> IO a
 openOlder net dir =
   withReader older (\_ -> return ()) net 32 dir Nothing Nothing
   where
@@ -131,25 +137,30 @@ openOlder net dir =
 
 -- | Run a batch of writes, and give what it returned, or the reason why it
 -- wrote nothing.
-run :: DatabaseReader -> (Writer -> IO a) -> IO (Either ImportException a)
+run :: (KnownNetwork n) => DatabaseReader n -> (Writer n -> IO a) -> IO (Either ImportException a)
 run db = runAs db.net db
 
 -- | Give a new database its genesis block.
-startChain :: DatabaseReader -> IO ()
+startChain :: (KnownNetwork n) => DatabaseReader n -> IO ()
 startChain db = run db initBest >>= either (fail . show) return
 
--- | 'run' with the rules of the chain run as on another network: the
--- blocks are those of the network of the database, and the scripts are
--- read as on the other. With Bitcoin Cash without its CashAddr prefix, an
--- output that holds tokens has no address and no tokens.
-runAs :: Network -> DatabaseReader -> (Writer -> IO a) -> IO (Either ImportException a)
-runAs net db = try . fmap fst . runWriterReport net (db :: DatabaseReader) {net = net} quiet
+-- | 'run' with the rules of the chain run with other constants of the
+-- network of the database (the type is the same): the blocks are those of
+-- the database, and the scripts are read with the constants given.
+runAs ::
+  forall n a.
+  (KnownNetwork n) =>
+  Network n ->
+  DatabaseReader n ->
+  (Writer n -> IO a) ->
+  IO (Either ImportException a)
+runAs net db = try . fmap fst . runWriterReport net (db :: DatabaseReader n) {net = net} quiet
   where
     quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
 -- | Import a block with these transactions on the best block, and give its
 -- hash.
-mine :: DatabaseReader -> [Tx] -> IO BlockHash
+mine :: (KnownNetwork n) => DatabaseReader n -> [Tx n] -> IO BlockHash
 mine db txs = do
   best <- Q.getBestBlock db >>= maybe (fail "no best block") return
   parent <- Q.getBlock db best >>= maybe (fail "no data for the best block") return
@@ -158,7 +169,7 @@ mine db txs = do
   return (headerHash block.header)
 
 -- | Revert the best block.
-revert :: DatabaseReader -> IO ()
+revert :: (KnownNetwork n) => DatabaseReader n -> IO ()
 revert db = do
   best <- Q.getBestBlock db >>= maybe (fail "no best block") return
   run db (`revertBlock` best) >>= either (fail . show) return
@@ -167,14 +178,14 @@ revert db = do
 -- is written to the files of a made-up node first
 -- ("Haskoin.Store.Integration.BlockWriter"), and imported with its places,
 -- as the follower imports the blocks of a node's files.
-startChainIn :: ChainWriter -> DatabaseReader -> IO ()
+startChainIn :: forall n. (KnownNetwork n) => ChainWriter -> DatabaseReader n -> IO ()
 startChainIn w db = do
-  let genesis = genesisBlock db.net
+  let genesis = genesisBlock @n
   places <- writeChainBlock w 0 genesis
   run db (\wr -> importBlockAt wr genesis (genesisNode db.net) places) >>= either (fail . show) (void . return)
 
 -- | 'mine' for a database that reads block files, as 'startChainIn'.
-mineIn :: ChainWriter -> DatabaseReader -> [Tx] -> IO BlockHash
+mineIn :: (KnownNetwork n) => ChainWriter -> DatabaseReader n -> [Tx n] -> IO BlockHash
 mineIn w db txs = do
   best <- Q.getBestBlock db >>= maybe (fail "no best block") return
   parent <- Q.getBlock db best >>= maybe (fail "no data for the best block") return
@@ -184,7 +195,7 @@ mineIn w db txs = do
   return (headerHash block.header)
 
 -- | Every key and value of a column family.
-dump :: DatabaseReader -> ColumnFamily -> IO [(ByteString, ByteString)]
+dump :: DatabaseReader n -> ColumnFamily -> IO [(ByteString, ByteString)]
 dump db cf = withIterCF db.db cf $ \iter -> iterFirst iter >> go iter
   where
     go iter =
@@ -194,7 +205,7 @@ dump db cf = withIterCF db.db cf $ \iter -> iterFirst iter >> go iter
 
 -- | Every key and value of every column family, the default one too, with
 -- the name of each family.
-allFamilies :: DatabaseReader -> IO [(Text, [(ByteString, ByteString)])]
+allFamilies :: DatabaseReader n -> IO [(Text, [(ByteString, ByteString)])]
 allFamilies db = do
   defaults <- withIter db.db (\iter -> iterFirst iter >> go iter)
   named <- mapM (\(name, cf) -> (name,) <$> dump db cf) (zip db.familyNames (columnFamilies db.db))

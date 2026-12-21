@@ -17,9 +17,10 @@ module Haskoin.Store.Bootstrap.EqualSpec (spec) where
 import Control.Monad (foldM, forM, forM_, replicateM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Int (Int64)
 import Data.List (sort)
 import Data.Maybe (fromJust, listToMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
@@ -27,8 +28,13 @@ import Database.RocksDB (columnFamilies, iterEntry, iterFirst, iterNext, withIte
 import Haskoin
   ( Block (..),
     BlockHeader (..),
-    Network (..),
+    KnownNetwork,
+    LockTime (..),
+    Net (..),
+    Network,
     OutPoint (..),
+    Satoshi (..),
+    TokenAmount (..),
     TokenData (..),
     Tx (..),
     TxIn (..),
@@ -37,10 +43,12 @@ import Haskoin
     btcRegTest,
     buildMerkleRoot,
     encodeTokenPrefix,
+    finalSequence,
     genesisBlock,
     headerHash,
     nullOutPoint,
     ripemd160,
+    setFasterBlocksTime,
     sha256,
     txHash,
   )
@@ -68,11 +76,8 @@ import Test.QuickCheck
 -- own (@slow-specs@ of haskell-dev): each writes two databases at every case.
 spec :: Spec
 spec = do
-  forM_ [btcRegTest, bchRegTest] $ \net -> describe ("The bootstrap on " <> net.name) $
-    it ("builds the database of a store that followed the chain, and takes back what it built, on " <> net.name) $
-      property . forAll (chainOf net) $ \blocks ->
-        forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
-          ioProperty (sameDatabases net 600 blocks end back)
+  equalOn btcRegTest
+  equalOn bchRegTest
   describe "The bootstrap across the switch of Bitcoin Cash to one-minute blocks" $ do
     it "gives each block of Bitcoin Cash the subsidy of its ticks, where the chain switches to one-minute blocks" $
       -- the switch at the median time past of any block of the chain, or
@@ -82,7 +87,7 @@ spec = do
         forAll (choose (0, length blocks + 2)) $ \k ->
           forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
             let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
-             in ioProperty (sameDatabases bchRegTest {fasterBlocksTime = Just time} 7200 blocks end back)
+             in ioProperty (sameDatabases (setFasterBlocksTime time bchRegTest) 7200 blocks end back)
   describe "The bootstrap of a category whose tokens received pass 2^64 - 1" $
     it "gives the amount of tokens received that the import gives when it passes 2^64 - 1, and after a revert" $
       once . ioProperty $
@@ -92,23 +97,41 @@ spec = do
 -- tokens, goes from one address to another and back, and comes to the first
 -- three times in all: its amount received stops at 2^64 - 1 in the sixth
 -- block. Every coinbase pays an address.
-ceilingChain :: [[Tx]]
+equalOn :: (KnownNetwork n) => Network n -> Spec
+equalOn net =
+  describe ("The bootstrap on " <> net.name) $
+    it ("builds the database of a store that followed the chain, and takes back what it built, on " <> net.name) $
+      property . forAll (chainOf net) $ \blocks ->
+        forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
+          ioProperty (sameDatabases net 600 blocks end back)
+
+ceilingChain :: [[Tx 'BchRegTest]]
 ceilingChain = [coinbase h : maybe [] pure (lookup h moves) | h <- [1 .. 7]]
   where
-    coinbase :: Int -> Tx
-    coinbase h = Tx 1 [TxIn nullOutPoint (encode h <> "\x00") maxBound] [TxOut 5000000000 (pay 0x77)] [] 0
+    coinbase :: Int -> Tx 'BchRegTest
+    coinbase h =
+      Tx
+        1
+        [TxIn nullOutPoint (heightBytes h <> "\x00") finalSequence]
+        [TxOut (Satoshi 5000000000) (pay 0x77)]
+        []
+        (LockTime 0)
     pay n = "\x76\xa9\x14" <> B.replicate 20 n <> "\x88\xac"
     category = txHash (coinbase 1)
-    token = TokenData category (2 ^ (63 :: Int) - 1) Nothing
+    token = TokenData category (TokenAmount (2 ^ (63 :: Int) - 1)) Nothing
     holding n = fromJust (encodeTokenPrefix token) <> pay n
-    move p n = Tx 2 [TxIn p "" maxBound] [TxOut 4000000000 (holding n)] [] 0
+    move p n = Tx 2 [TxIn p "" finalSequence] [TxOut (Satoshi 4000000000) (holding n)] [] (LockTime 0)
     genesis = move (OutPoint category 0) 0x11
     chain = scanl (\prev n -> move (OutPoint (txHash prev) 0) n) genesis [0x22, 0x11, 0x22, 0x11]
     moves = zip [2 ..] chain
 
 -- | The made-up chain: the transactions of each block after the genesis
 -- block, the coinbase first.
-chainOf :: Network -> Gen [[Tx]]
+-- | A height in eight bytes, the most significant first.
+heightBytes :: Int -> ByteString
+heightBytes h = runPut (putBE (fromIntegral h :: Int64))
+
+chainOf :: Network n -> Gen [[Tx n]]
 chainOf net = do
   count <- choose (8, 30)
   -- a script that has an address on every network, for the last coinbase
@@ -121,14 +144,20 @@ chainOf net = do
         -- others pay any script but a null data one
         reward <- if n == 1 then pure pkh else elements (filter ((/= "\x6a") . B.take 1) scripts)
         let coinbase =
-              Tx 1 [TxIn nullOutPoint (encode (height :: Int) <> "\x00") maxBound] [TxOut 5000000000 reward] [] 0
+              Tx
+                1
+                [TxIn nullOutPoint (heightBytes height <> "\x00") finalSequence]
+                [TxOut (Satoshi 5000000000) reward]
+                []
+                (LockTime 0)
         -- the outputs of the coinbase are spent in later blocks only
         (txs, left) <- payments scripts coins (3 :: Int)
         rest <- go (height + 1, left <> outputsOf coinbase) (n - 1 :: Int)
         pure ((coinbase : txs) : rest)
   go (1, []) count
   where
-    outputsOf tx = [(OutPoint (txHash tx) i, o.value) | (i, o) <- zip [0 ..] tx.outputs, B.take 1 o.script /= "\x6a"]
+    outputsOf tx =
+      [(OutPoint (txHash tx) i, o.value.get) | (i, o) <- zip [0 ..] tx.outputs, B.take 1 o.script /= "\x6a"]
     payments _ coins 0 = pure ([], coins)
     payments scripts coins n = do
       let usable = filter (\(_, v) -> v > 10000) coins
@@ -141,14 +170,15 @@ chainOf net = do
           paid <- vectorOf outs (elements scripts)
           let paidIn = sum (map snd spent)
               each = (paidIn - 1000) `div` fromIntegral outs
-              tx = Tx 2 [TxIn p "" maxBound | (p, _) <- spent] [TxOut each s | s <- paid] [] 0
+              tx =
+                Tx 2 [TxIn p "" finalSequence | (p, _) <- spent] [TxOut (Satoshi each) s | s <- paid] [] (LockTime 0)
               left = filter (`notElem` spent) coins
           (more, final) <- payments scripts (left <> outputsOf tx) (n - 1)
           pure (tx : more, final)
 
 -- | An output script: of every kind that has an address on the network,
 -- and some that have none.
-scriptOf :: Network -> Gen ByteString
+scriptOf :: Network n -> Gen ByteString
 scriptOf net = do
   bytes <- B.pack <$> vectorOf 32 arbitrary
   let h20 = encode (ripemd160 bytes)
@@ -172,12 +202,12 @@ scriptOf net = do
 -- subsidy of each block of the followed chain, at its tip and after the
 -- reorganisation, is the one that its ticks give ('expectedSubsidies'), and
 -- so is that of the block after its best block, whatever its time.
-sameDatabases :: Network -> Word32 -> [[Tx]] -> Int -> Int -> IO Property
+sameDatabases :: forall n. (KnownNetwork n) => Network n -> Word32 -> [[Tx n]] -> Int -> Int -> IO Property
 sameDatabases net branchStep txss end back =
   withSystemTempDirectory "haskoin-store-equal-" $ \dir -> do
     let folder = dir </> "blocks"
     writer <- newChainWriter net folder maxBlockFileSize
-    let genesis = genesisBlock net
+    let genesis = genesisBlock @n
     _ <- writeChainBlock writer 0 genesis
     (_, written) <-
       foldM
@@ -235,8 +265,8 @@ sameDatabases net branchStep txss end back =
       foldM
         ( \(parent, acc) () -> do
             let height = parent.height + 1
-                tag = encode (fromIntegral height :: Int) <> "\x01"
-                coinbase = Tx 1 [TxIn nullOutPoint tag maxBound] [TxOut 5000000000 pkh] [] 0
+                tag = heightBytes (fromIntegral height) <> "\x01"
+                coinbase = Tx 1 [TxIn nullOutPoint tag finalSequence] [TxOut (Satoshi 5000000000) pkh] [] (LockTime 0)
                 header =
                   mineHeader $
                     BlockHeader
@@ -253,7 +283,7 @@ sameDatabases net branchStep txss end back =
         (forkNode, [])
         (replicate (back + 1) ())
     reader <- openNodeReader net folder >>= either (fail . show) pure
-    let open :: FilePath -> (DatabaseReader -> IO a) -> IO a
+    let open :: FilePath -> (DatabaseReader n -> IO a) -> IO a
         open path action =
           withLayeredReader net 20 path Nothing Nothing $ \db ->
             action db {blockFiles = Just reader, spanBits}
@@ -305,12 +335,12 @@ sameDatabases net branchStep txss end back =
 -- | The subsidy of each block of the main chain of a database, from the
 -- genesis block to its best block, then that of the block after it, which
 -- @\/blockchain\/q\/bcperblock@ gives ('nextSubsidy').
-subsidies :: Network -> DatabaseReader -> IO [Word64]
+subsidies :: (KnownNetwork n) => Network n -> DatabaseReader n -> IO [Word64]
 subsidies net db = do
   best <- Q.getBestBlock db >>= maybe (error "no best block") (fmap fromJust . Q.getBlock db)
   paid <- forM [0 .. best.height] $ \h -> do
     found <- mapM (Q.getBlock db) =<< Q.getBlocksAtHeight db h
-    case [bd.subsidy | Just bd <- found, bd.main] of
+    case [bd.subsidy.get | Just bd <- found, bd.main] of
       [one] -> pure one
       other -> error ("blocks of the main chain at height " <> show h <> ": " <> show (length other))
   next <- nextSubsidy net (chainRead db) best
@@ -322,7 +352,7 @@ subsidies net db = do
 -- or after the switch of the network, that one included, and 5 coins, a
 -- tenth, after it. A chain of the tests is shorter than the 150 blocks of a
 -- halving of regtest.
-expectedSubsidies :: Network -> [Word32] -> [Word64]
+expectedSubsidies :: Network n -> [Word32] -> [Word64]
 expectedSubsidies net times
   | length times > 150 = error "a chain longer than a halving of regtest"
   | otherwise = [if maybe False (h >) switched then 500000000 else 5000000000 | h <- [0 .. length times - 1]]
@@ -340,7 +370,7 @@ expectedSubsidies net times
 -- the start of a store writes, and the first block file that is not left
 -- for good, which the follower writes as the watch sees flushes and the
 -- bootstrap at its end.
-families :: DatabaseReader -> IO [(Text, [(ByteString, ByteString)])]
+families :: DatabaseReader n -> IO [(Text, [(ByteString, ByteString)])]
 families db = do
   defaults <- filter ((`notElem` started) . fst) <$> withIter db.db (\iter -> iterFirst iter >> go iter)
   named <- forM (zip db.familyNames (columnFamilies db.db)) $ \(name, cf) ->

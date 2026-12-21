@@ -103,7 +103,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
-import Data.Serialize (Serialize, decode, encode)
+import Data.Persist (Persist, decode, encode)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Database.RocksDB
@@ -123,7 +123,8 @@ import Database.RocksDB
     withIterConfig,
   )
 import Database.RocksDB.Query
-  ( matchingAsListCF,
+  ( KeyValue,
+    matchingAsListCF,
     retrieve,
     retrieveCF,
   )
@@ -131,6 +132,7 @@ import Haskoin
   ( Address,
     BlockHash,
     BlockHeight,
+    KnownNetwork,
     OutPoint (..),
     Tx (..),
     TxHash,
@@ -150,7 +152,7 @@ import Haskoin.Store.Web.Pieces (pageSpans)
 import System.Metrics.StatsD (decrementGauge, incrementCounter, incrementGauge)
 
 -- | Count something in the metrics, if they are enabled.
-count :: DatabaseReader -> (DataMetrics -> IO ()) -> IO ()
+count :: DatabaseReader n -> (DataMetrics -> IO ()) -> IO ()
 count r f = mapM_ f r.metrics
 
 -------------------------------------------------------------------------------
@@ -158,24 +160,24 @@ count r f = mapM_ f r.metrics
 -------------------------------------------------------------------------------
 
 -- | Hash of the best block, if the database has any.
-getBestBlock :: DatabaseReader -> IO (Maybe BlockHash)
+getBestBlock :: DatabaseReader n -> IO (Maybe BlockHash)
 getBestBlock r = do
   count r $ \s -> incrementCounter s.dataBestCount 1
   retrieve r.db BestKey
 
 -- | Hashes of the blocks at a height, of the main chain and of side chains.
-getBlocksAtHeight :: DatabaseReader -> BlockHeight -> IO [BlockHash]
+getBlocksAtHeight :: DatabaseReader n -> BlockHeight -> IO [BlockHash]
 getBlocksAtHeight r h =
   retrieveCF r.db (heightCF r.db) (HeightKey h) >>= \case
     Nothing -> return []
-    Just ls -> do
+    Just (HeightVal ls) -> do
       count r $ \s -> incrementCounter s.dataBlockCount (length ls)
       return ls
 
 -- | The head of a block: all that the database keeps of it under its key,
 -- without the ids of its transactions. What most reads of a block want: its
 -- height, its header, its time, how many transactions it has.
-getBlockHead :: DatabaseReader -> BlockHash -> IO (Maybe BlockHead)
+getBlockHead :: DatabaseReader n -> BlockHash -> IO (Maybe BlockHead)
 getBlockHead r h = do
   found <- retrieveCF r.db (blockCF r.db) (BlockKey h)
   forM_ found $ \_ -> count r $ \s -> incrementCounter s.dataBlockCount 1
@@ -185,7 +187,7 @@ getBlockHead r h = do
 -- first, with the merge records that RocksDB has for it applied; none for
 -- a row that is not there. A row that does not decode is an error: the
 -- database contradicts itself.
-getHistoryRow :: DatabaseReader -> Address -> Word32 -> IO [Entry]
+getHistoryRow :: (KnownNetwork n) => DatabaseReader n -> Address n -> Word32 -> IO [Entry]
 getHistoryRow r a sp =
   retrieveCF r.db (addrTxCF r.db) (AddrTxKey a sp) >>= \case
     Nothing -> return []
@@ -193,7 +195,7 @@ getHistoryRow r a sp =
 
 -- | The entries of a row of the history of an address, as 'getHistoryRow'
 -- reads them: an error when they do not decode.
-rowEntries :: DatabaseReader -> Address -> Word32 -> HistoryRow -> IO [Entry]
+rowEntries :: DatabaseReader n -> Address n -> Word32 -> HistoryRow -> IO [Entry]
 rowEntries r a sp (HistoryRow bytes) =
   case decodeEntries r.spanBits sp bytes of
     Right es -> return es
@@ -210,7 +212,7 @@ data Places = Places
   }
 
 -- | Run an action with a t'Places' of the database of a reader.
-withPlaces :: DatabaseReader -> (Places -> IO a) -> IO a
+withPlaces :: DatabaseReader n -> (Places -> IO a) -> IO a
 withPlaces r f =
   bracket_ (gauge r 1) (gauge r (-1)) $
     withIterConfig r.db (Just (numberCF r.db)) def $ \it -> do
@@ -258,7 +260,7 @@ instance Exception NumberUnknown where
 -- 'Nothing' when the main chain has no block at its height, which is then
 -- above the best block: the whole history is below the place. A place of
 -- the pool is above every number.
-startNumber :: DatabaseReader -> BlockRef -> IO (Maybe Word64)
+startNumber :: DatabaseReader n -> BlockRef -> IO (Maybe Word64)
 startNumber r = \case
   BlockRef {height, position} -> do
     heads <- catMaybes <$> (getBlocksAtHeight r height >>= mapM (getBlockHead r))
@@ -272,14 +274,21 @@ startNumber r = \case
 -- | The entries of the history of an address, newest first, from a number
 -- down, or from its newest if none: the rows of the address in the order
 -- of their keys, newest span first, each from its front.
-historyC :: DatabaseReader -> Iterator -> Address -> Maybe Word64 -> ConduitT i Entry IO ()
+historyC :: (KnownNetwork n) => DatabaseReader n -> Iterator -> Address n -> Maybe Word64 -> ConduitT i Entry IO ()
 historyC r it a start = historySkipC r it a start 0
 
 -- | The entries of the history of an address as 'historyC' gives them,
 -- after so many are passed over: a row whose entries are all passed over
 -- is counted ('countEntries'), not decoded, and the row where the offset
 -- ends is the first that is decoded.
-historySkipC :: DatabaseReader -> Iterator -> Address -> Maybe Word64 -> Int -> ConduitT i Entry IO ()
+historySkipC ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Iterator ->
+  Address n ->
+  Maybe Word64 ->
+  Int ->
+  ConduitT i Entry IO ()
 historySkipC r it a start skip = rows .| go skip
   where
     rows = case start of
@@ -317,14 +326,21 @@ historySkipC r it a start skip = rows .| go skip
 
 -- | The places of the transactions of the history of an address, newest
 -- first, from a number down ('historyC').
-chainRefsC :: DatabaseReader -> Places -> Iterator -> Address -> Maybe Word64 -> ConduitT i BlockRef IO ()
+chainRefsC ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Places ->
+  Iterator ->
+  Address n ->
+  Maybe Word64 ->
+  ConduitT i BlockRef IO ()
 chainRefsC r p it a start = historyC r it a start .| mapMC (placeOf p . (.number))
 
 -- | Data of a block, with the ids of all its transactions: its head, and
 -- all the chunks of its ids in one multi-get ('blockTxIds'). For the
 -- answers that give a block whole; those that list its transactions read
 -- them a page at a time ('txIdPages').
-getBlock :: DatabaseReader -> BlockHash -> IO (Maybe BlockData)
+getBlock :: DatabaseReader n -> BlockHash -> IO (Maybe (BlockData n))
 getBlock r h =
   getBlockHead r h >>= \case
     Nothing -> return Nothing
@@ -343,7 +359,7 @@ instance Exception TxIdsMissing where
 -- | The ids of all the transactions of a block of so many transactions,
 -- in its order: all its chunks, in one multi-get. Throws @TxIdsMissing@
 -- if a chunk is not there.
-blockTxIds :: DatabaseReader -> BlockHash -> Int -> IO [TxHash]
+blockTxIds :: DatabaseReader n -> BlockHash -> Int -> IO [TxHash]
 blockTxIds r h n = txIdsFrom r h 0 n
 
 -- | The ids of the transactions of a block, in pages of the size given:
@@ -351,13 +367,13 @@ blockTxIds r h n = txIdsFrom r h 0 n
 -- the chunks that hold its ids. The actions are independent of each
 -- other: they may run in any order, at once, or not at all. The block has
 -- the hash and the count of transactions given, from its head.
-txIdPages :: DatabaseReader -> BlockHash -> Int -> Int -> [IO [TxHash]]
+txIdPages :: DatabaseReader n -> BlockHash -> Int -> Int -> [IO [TxHash]]
 txIdPages r h n size = [txIdsFrom r h start k | (start, k) <- pageSpans size n]
 
 -- | The ids of so many transactions of a block from a position, read from
 -- the chunks that hold them. Throws @TxIdsMissing@ if a chunk is not
 -- there.
-txIdsFrom :: DatabaseReader -> BlockHash -> Int -> Int -> IO [TxHash]
+txIdsFrom :: DatabaseReader n -> BlockHash -> Int -> Int -> IO [TxHash]
 txIdsFrom r h start n
   | n <= 0 = return []
   | otherwise = do
@@ -382,7 +398,7 @@ txIdsFrom r h start n
 -- | Where a confirmed transaction is in the chain, if it is: its record,
 -- under t'TxKey'. Its body is in the node's files
 -- ("Haskoin.Store.Database.Bodies").
-getTxRef :: DatabaseReader -> TxHash -> IO (Maybe BlockRef)
+getTxRef :: DatabaseReader n -> TxHash -> IO (Maybe BlockRef)
 getTxRef r th = do
   count r $ \s -> incrementCounter s.dataTxCount 1
   retrieveCF r.db (txCF r.db) (TxKey th)
@@ -407,14 +423,17 @@ instance Exception PlaceUnknown where
 -- The blocks at the heights are one multi-get, the head of the first
 -- block of each height another, and the chunks a third: a page of a
 -- hundred rows in a hundred blocks is three reads, not three hundred.
-getTxIdsAt :: DatabaseReader -> [BlockRef] -> IO [TxHash]
+getTxIdsAt :: DatabaseReader n -> [BlockRef] -> IO [TxHash]
 getTxIdsAt _ [] = return []
 getTxIdsAt r refs = do
   let asked = Map.toList (Map.fromListWith (<>) [(height, [position]) | BlockRef {height, position} <- refs])
   -- the blocks at each height, and the head of the first of each, in one
   -- multi-get each: the first is nearly always the block of the main chain
   lists <- retrieveManyCF r (heightCF r.db) [HeightKey height | (height, _) <- asked]
-  let wanted = [(height, Set.toList (Set.fromList ps), hs) | ((height, ps), Just hs@(_ : _)) <- zip asked lists]
+  let wanted =
+        [ (height, Set.toList (Set.fromList ps), hs)
+        | ((height, ps), Just (HeightVal hs@(_ : _))) <- zip asked lists
+        ]
   heads :: [Maybe BlockHead] <- retrieveManyCF r (blockCF r.db) [BlockKey h | (_, _, h : _) <- wanted]
   count r $ \s -> incrementCounter s.dataBlockCount (length heads)
   mains <- fmap catMaybes . forM (zip wanted heads) $ \case
@@ -459,7 +478,7 @@ getTxIdsAt r refs = do
 
 -- | Where each of some transactions is in the chain, in their order, read
 -- with one multi-get.
-getTxRefs :: DatabaseReader -> [TxHash] -> IO [Maybe BlockRef]
+getTxRefs :: DatabaseReader n -> [TxHash] -> IO [Maybe BlockRef]
 getTxRefs r ths = do
   found <- retrieveManyCF r (txCF r.db) (map TxKey ths)
   count r $ \s -> incrementCounter s.dataTxCount (length (catMaybes found))
@@ -468,7 +487,7 @@ getTxRefs r ths = do
 -- | The input of a block that spends an output, if one does: the place of
 -- its transaction (under t'TxKey'), the key of the output (under t'SpenderKey'), and
 -- the id of the spender in the row of its block.
-getChainSpender :: DatabaseReader -> OutPoint -> IO (Maybe Spender)
+getChainSpender :: DatabaseReader n -> OutPoint -> IO (Maybe Spender)
 getChainSpender r p =
   getTxRef r p.hash >>= \case
     Nothing -> return Nothing
@@ -483,7 +502,7 @@ getChainSpender r p =
 
 -- | The inputs of blocks that spend the outputs of the transaction at a
 -- place, by output, read with one scan.
-spendersAt :: DatabaseReader -> BlockRef -> IO (IntMap.IntMap Spender)
+spendersAt :: DatabaseReader n -> BlockRef -> IO (IntMap.IntMap Spender)
 spendersAt r ref = do
   rows <- matchingAsListCF r.db (spenderCF r.db) (SpenderKeyS ref)
   let outs = [(fromIntegral i, v) | (SpenderKey _ i, v) <- rows]
@@ -491,7 +510,7 @@ spendersAt r ref = do
 
 -- | The spenders of some inputs of blocks, in the same order, with the ids
 -- of their transactions read in the rows of their blocks ('getTxIdsAt').
-spendersOf :: DatabaseReader -> [SpenderVal] -> IO [Spender]
+spendersOf :: DatabaseReader n -> [SpenderVal] -> IO [Spender]
 spendersOf r vs = zipWith (\v h -> Spender h v.index) vs <$> getTxIdsAt r [v.block | v <- vs]
 
 -- | Records of transactions, with the inputs of blocks that spend their
@@ -501,7 +520,7 @@ spendersOf r vs = zipWith (\v h -> Spender h v.index) vs <$> getTxIdsAt r [v.blo
 -- Each record comes with the hash of its transaction, which whoever read
 -- it by its key has: working it out again from the record is two rounds
 -- of SHA-256 over the whole transaction.
-withChainSpenders :: DatabaseReader -> [(TxHash, TxData)] -> IO [TxData]
+withChainSpenders :: DatabaseReader n -> [(TxHash, TxData n)] -> IO [TxData n]
 withChainSpenders r tds = do
   chains <- chainSpendersOf r [td | (_, td) <- tds]
   return
@@ -517,7 +536,7 @@ withChainSpenders r tds = do
 -- would need an iterator for each transaction. Only a transaction with more outputs than @wideTx@ is scanned,
 -- so that a payout to thousands is not thousands of keys to ask for. A
 -- transaction of the pool has no spender in the chain.
-chainSpendersOf :: DatabaseReader -> [TxData] -> IO [IntMap.IntMap Spender]
+chainSpendersOf :: DatabaseReader n -> [TxData n] -> IO [IntMap.IntMap Spender]
 chainSpendersOf _ [] = return []
 chainSpendersOf r tds = do
   let keys td = case td.block of
@@ -549,18 +568,18 @@ wideTx = 256
 
 -- | The tokens of a category that an address holds in the chain, if it
 -- ever held any (CashTokens).
-getTokBal :: DatabaseReader -> Address -> TxHash -> IO (Maybe TokBalVal)
+getTokBal :: (KnownNetwork n) => DatabaseReader n -> Address n -> TxHash -> IO (Maybe TokBalVal)
 getTokBal r a c = retrieveCF r.db (tokBalCF r.db) (TokBalKey a c)
 
 -- | Balance of an address, if it was ever used.
-getBalance :: DatabaseReader -> Address -> IO (Maybe Balance)
+getBalance :: (KnownNetwork n) => DatabaseReader n -> Address n -> IO (Maybe (Balance n))
 getBalance r a = do
   count r $ \s -> incrementCounter s.dataBalanceCount 1
   fmap (valToBalance a) <$> retrieveCF r.db (balanceCF r.db) (BalKey a)
 
 -- | Balances of addresses, in the same order, read with one multi-get.
 -- Addresses never used get a zero balance.
-getBalances :: DatabaseReader -> [Address] -> IO [Balance]
+getBalances :: (KnownNetwork n) => DatabaseReader n -> [Address n] -> IO [Balance n]
 getBalances _ [] = return []
 getBalances r as = do
   count r $ \s -> incrementCounter s.dataBalanceCount (length as)
@@ -571,13 +590,13 @@ getBalances r as = do
     f a (Just v) = valToBalance a v
 
 -- | Unspent output, if it exists and is unspent.
-getUnspent :: DatabaseReader -> OutPoint -> IO (Maybe Unspent)
+getUnspent :: (KnownNetwork n) => DatabaseReader n -> OutPoint -> IO (Maybe (Unspent n))
 getUnspent r p =
   retrieveCF r.db (unspentCF r.db) (UnspentKey p) >>= \case
     Nothing -> return Nothing
     Just val -> do
       count r $ \s -> incrementCounter s.dataUnspentCount 1
-      return (Just (valToUnspent r.net p val))
+      return (Just (valToUnspent p val))
 
 -------------------------------------------------------------------------------
 -- Tokens of Bitcoin Cash
@@ -585,7 +604,7 @@ getUnspent r p =
 
 -- | The token balances of an address in the chain, one per category, in
 -- the order of the categories' bytes.
-getAddressTokens :: DatabaseReader -> Address -> IO [(TxHash, TokBalVal)]
+getAddressTokens :: (KnownNetwork n) => DatabaseReader n -> Address n -> IO [(TxHash, TokBalVal)]
 getAddressTokens r a =
   withIterCFStat r (tokBalCF r.db) (TokBalKeyA a) $ \it ->
     runConduit $ scan it (TokBalKeyA a) .| concatMapC (\case (TokBalKey _ c, v) -> [(c, v)]; _ -> []) .| sinkList
@@ -596,9 +615,15 @@ getAddressTokens r a =
 -- tokens are gone, so the stream has every address that ever held the
 -- category: the consumer tells the present holders from the past ones
 -- (@getTokenHolders@ of "Haskoin.Store.Database.Query.Pooled").
-withCategoryHolders :: DatabaseReader -> TxHash -> (ConduitT () (Address, TokBalVal) IO () -> IO a) -> IO a
+withCategoryHolders ::
+  forall n a.
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  TxHash ->
+  (ConduitT () (Address n, TokBalVal) IO () -> IO a) ->
+  IO a
 withCategoryHolders r c f =
-  withIterCFStat r (holderCF r.db) (HolderKeyC c) $ \it ->
+  withIterCFStat r (holderCF r.db) (HolderKeyC c :: HolderKey n) $ \it ->
     f (scan it (HolderKeyC c) .| concatMapC (\case (HolderKey _ a, v) -> [(a, v)]; _ -> []))
 
 -------------------------------------------------------------------------------
@@ -606,7 +631,7 @@ withCategoryHolders r c f =
 -------------------------------------------------------------------------------
 
 -- | Addresses of the balances that were ever used.
-usedAddresses :: [XPubBal] -> [Address]
+usedAddresses :: [XPubBal n] -> [Address n]
 usedAddresses = map (.address) . filter (not . nullBalance) . map (.balance)
 
 -------------------------------------------------------------------------------
@@ -618,7 +643,7 @@ usedAddresses = map (.address) . filter (not . nullBalance) . map (.balance)
 --
 -- The iterator is for the keys that start with a prefix, and RocksDB
 -- stops it where they end (@scanOf@).
-withIterCFStat :: (Serialize k) => DatabaseReader -> ColumnFamily -> k -> (Iterator -> IO a) -> IO a
+withIterCFStat :: (Persist k) => DatabaseReader n -> ColumnFamily -> k -> (Iterator -> IO a) -> IO a
 withIterCFStat r cf prefix f =
   bracket_ (gauge r 1) (gauge r (-1)) $ withIterConfig r.db (Just cf) (scanOf prefix) f
 
@@ -631,7 +656,7 @@ withIterCFStat r cf prefix f =
 -- With an upper bound it stops at the bound. The layout of the chain keeps
 -- such runs of deleted keys short, so the bound matters after a
 -- reorganisation that reverts many blocks.
-scanOf :: (Serialize k) => k -> IterConfig
+scanOf :: (Persist k) => k -> IterConfig
 scanOf prefix = def {upperBound = prefixUpperBound (encode prefix)}
 
 -- | Run an action with this many iterators on a column family. They are
@@ -642,7 +667,7 @@ scanOf prefix = def {upperBound = prefixUpperBound (encode prefix)}
 --
 -- There is one iterator for each of the prefixes given, in their order,
 -- and each is bounded to the keys of its prefix (@scanOf@).
-withManyIters :: (Serialize k) => DatabaseReader -> ColumnFamily -> [k] -> ([Iterator] -> IO a) -> IO a
+withManyIters :: (Persist k) => DatabaseReader n -> ColumnFamily -> [k] -> ([Iterator] -> IO a) -> IO a
 withManyIters r cf prefixes f =
   bracket_ (gauge r i) (gauge r (negate i)) $
     bracket (newIORef []) (readIORef >=> sequence_) $ \ref -> do
@@ -659,7 +684,7 @@ withManyIters r cf prefixes f =
 -- (@scanOf@): for a merge of the lists of many addresses that reads only
 -- those that its page reaches. They are closed together when the action
 -- ends, in one bracket, for the reason that 'withManyIters' gives.
-withLazyIters :: (Serialize k) => DatabaseReader -> ColumnFamily -> ((k -> IO Iterator) -> IO a) -> IO a
+withLazyIters :: (Persist k) => DatabaseReader n -> ColumnFamily -> ((k -> IO Iterator) -> IO a) -> IO a
 withLazyIters r cf f =
   bracket (newIORef []) close $ \ref ->
     f $ \prefix -> mask_ $ do
@@ -682,7 +707,7 @@ withLazyIters r cf f =
 -- their keys so that it only moves forward: opening one iterator for each
 -- address costs far more than a seek, for a key of tens of thousands of
 -- addresses.
-getTxHeads :: DatabaseReader -> Int -> [Address] -> IO [[BlockRef]]
+getTxHeads :: (KnownNetwork n) => DatabaseReader n -> Int -> [Address n] -> IO [[BlockRef]]
 getTxHeads _ _ [] = return []
 getTxHeads r n as =
   withPlaces r $ \places -> getEntryHeads r n as >>= mapM (mapM (placeOf places . (.number)))
@@ -690,15 +715,15 @@ getTxHeads r n as =
 -- | The newest entries of the history of each address, at most so many,
 -- newest first, in the order of the addresses: the heads of the tree of
 -- an xpub ("Haskoin.Store.XPub.Tree"). One iterator, as 'getTxHeads'.
-getEntryHeads :: DatabaseReader -> Int -> [Address] -> IO [[Entry]]
+getEntryHeads :: forall n. (KnownNetwork n) => DatabaseReader n -> Int -> [Address n] -> IO [[Entry]]
 getEntryHeads _ _ [] = return []
 getEntryHeads r n as =
-  withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
+  withIterCFStat r (addrTxCF r.db) (AddrTxKeyS :: AddrTxKey n) $ \it -> do
     found <- forM keyed $ \(i, key, a) -> do
       iterSeek it key
       -- every row has an entry at least: n rows have the n newest
       (rows, _) <- iterChunk it def {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
-      entries <- fmap concat . forM rows $ \(k, v) -> case (decode k, decode v) of
+      entries <- fmap concat . forM rows $ \(k, v) -> case (decode k :: Either String (AddrTxKey n), decode v) of
         (Right (AddrTxKey _ sp), Right row) -> rowEntries r a sp row
         _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decode"))
       return (i, take n entries)
@@ -710,10 +735,10 @@ getEntryHeads r n as =
 -- above one, newest first, in the order of the addresses: the whole
 -- history from 0. The entries of the ranges of a key
 -- ("Haskoin.Store.XPub.Tree"). One iterator, as 'getTxHeads'.
-getEntriesFrom :: DatabaseReader -> Word64 -> [Address] -> IO [[Entry]]
+getEntriesFrom :: forall n. (KnownNetwork n) => DatabaseReader n -> Word64 -> [Address n] -> IO [[Entry]]
 getEntriesFrom _ _ [] = return []
 getEntriesFrom r lo as =
-  withIterCFStat r (addrTxCF r.db) AddrTxKeyS $ \it -> do
+  withIterCFStat r (addrTxCF r.db) (AddrTxKeyS :: AddrTxKey n) $ \it -> do
     found <- forM keyed $ \(i, _, a) ->
       (i,) <$> runConduit (historyC r it a Nothing .| takeWhileC ((>= lo) . (.number)) .| sinkList)
     return (map snd (sortOn fst found))
@@ -727,7 +752,7 @@ getEntriesFrom r lo as =
 -- ("Haskoin.Store.XPub.Tree"): a multi-get costs a lookup for each address,
 -- where a scan would cost an iterator. The keys are made from the bytes
 -- ('addrTxKeyBytes'), not encoded.
-getSpanEntries :: DatabaseReader -> Word32 -> [ByteString] -> IO [[Entry]]
+getSpanEntries :: forall n. (KnownNetwork n) => DatabaseReader n -> Word32 -> [ByteString] -> IO [[Entry]]
 getSpanEntries _ _ [] = return []
 getSpanEntries r sp as = do
   rows <- multiGetCF r.db (addrTxCF r.db) (map (addrTxKeyBytes sp) as)
@@ -737,10 +762,10 @@ getSpanEntries r sp as = do
       Right es -> return es
       Left e -> throwIO (userError ("row of the history of " <> named a <> ", span " <> show sp <> ": " <> e))
   where
-    named a = either (const (show a)) show (decode a :: Either String Address)
+    named a = either (const (show a)) show (decode a :: Either String (Address n))
 
 -- | Change the gauge of open iterators.
-gauge :: DatabaseReader -> Int -> IO ()
+gauge :: DatabaseReader n -> Int -> IO ()
 gauge r n = count r $ \s ->
   if n >= 0 then incrementGauge s.dataIters n else decrementGauge s.dataIters (negate n)
 
@@ -749,12 +774,30 @@ gauge r n = count r $ \s ->
 --
 -- One key is read by itself: a multi-get is the slower way to read one
 -- key, and most requests about one transaction or one address ask for one.
-retrieveManyCF :: (Serialize key, Serialize value) => DatabaseReader -> ColumnFamily -> [key] -> IO [Maybe value]
-retrieveManyCF r cf keys = map (fmap (either error id . decode)) <$> retrieveManyBytesCF r cf keys
+retrieveManyCF ::
+  forall key value n.
+  (KeyValue key value, Persist key, Persist value) =>
+  DatabaseReader n ->
+  ColumnFamily ->
+  [key] ->
+  IO [Maybe value]
+retrieveManyCF r cf keys = map (fmap (valueOf (Declared @key @value))) <$> retrieveManyBytesCF r cf keys
+
+-- | Proof that the values of a key are of a type ('KeyValue'). The readers
+-- of this module ask for it: a value decoded as another type than the one
+-- it was written as may be read wrong, as a list of block hashes was, whose
+-- count is written with the most significant byte first.
+data Declared key value where
+  Declared :: (KeyValue key value) => Declared key value
+
+-- | A value read at a key, decoded as the type that the key is declared
+-- to have.
+valueOf :: (Persist value) => Declared key value -> ByteString -> value
+valueOf Declared = either error id . decode
 
 -- | The bytes of the values of many keys, as 'retrieveManyCF' reads them,
 -- for values that are read in part.
-retrieveManyBytesCF :: (Serialize key) => DatabaseReader -> ColumnFamily -> [key] -> IO [Maybe ByteString]
+retrieveManyBytesCF :: (Persist key) => DatabaseReader n -> ColumnFamily -> [key] -> IO [Maybe ByteString]
 retrieveManyBytesCF _ _ [] = return []
 retrieveManyBytesCF r cf [key] = pure <$> getCF r.db cf (encode key)
 retrieveManyBytesCF r cf keys = multiGetCF r.db cf (map encode keys)
@@ -765,13 +808,13 @@ retrieveManyBytesCF r cf keys = multiGetCF r.db cf (map encode keys)
 -- The chunks start at 16 entries, so that a consumer that takes a few
 -- makes the database read few, and grow four times at each call up to
 -- 256, and to a mebibyte at most.
-scan :: (Serialize key, Serialize value) => Iterator -> key -> ConduitT i (key, value) IO ()
+scan :: (KeyValue key value, Persist key, Persist value) => Iterator -> key -> ConduitT i (key, value) IO ()
 scan it base = scanFrom it base base
 
 -- | Like 'scan', but from the second key, or after it if it has no entry:
 -- for the pages after the first, which seek straight to where they start.
 scanFrom ::
-  (Serialize key, Serialize value) =>
+  (KeyValue key value, Persist key, Persist value) =>
   Iterator ->
   key ->
   key ->
@@ -781,7 +824,8 @@ scanFrom it base start = scanPast it base start 0
 -- | Like 'scanFrom', after so many entries passed over: the iterator steps
 -- over them, and neither copies nor decodes them.
 scanPast ::
-  (Serialize key, Serialize value) =>
+  forall key value i.
+  (KeyValue key value, Persist key, Persist value) =>
   Iterator ->
   key ->
   key ->
@@ -795,7 +839,7 @@ scanPast it base start skip = do
     go n = do
       let chunk = def {chunkPrefix = prefix, chunkEntries = n, chunkBytes = 1_048_576}
       (entries, more) <- liftIO (iterChunk it chunk)
-      forM_ entries $ \(k, v) -> yield (either error id (decode k), either error id (decode v))
+      forM_ entries $ \(k, v) -> yield (either error id (decode k), valueOf (Declared @key @value) v)
       when more (go (min 256 (n * 4)))
 
 -- | Merge streams sorted newest first, drop duplicates, and apply the offset

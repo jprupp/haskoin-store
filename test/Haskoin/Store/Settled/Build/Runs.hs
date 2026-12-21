@@ -38,6 +38,7 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (Storable)
 import Haskoin.Block.Common (BlockHeight)
+import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.BlockFiles (BlockReader)
 import Haskoin.Store.Bootstrap.Survey (Survey (..))
 import Haskoin.Store.NodeFiles.ChainMap (Pairing (..), bestChain)
@@ -115,7 +116,7 @@ foldersIn :: FilePath -> ScanFolders
 foldersIn out = ScanFolders (out </> "index") (out </> "build")
 
 -- | A folder of the regtest network, open, with its survey.
-surveyed :: FilePath -> IO (BlockReader, Survey)
+surveyed :: FilePath -> IO (BlockReader 'BtcRegTest, Survey)
 surveyed path = (,) <$> openRegtest path <*> surveyOf path
 
 -- | Step 2 with a plan on the main chain of a folder of the regtest

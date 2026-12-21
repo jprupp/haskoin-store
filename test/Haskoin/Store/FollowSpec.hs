@@ -34,7 +34,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Set (Set)
 import Data.Set qualified as Set
-import Haskoin (BlockHash, BlockHeader (..), BlockHeight, Network (genesisHeader), btcRegTest, headerHash, sha256)
+import Haskoin (BlockHash, BlockHeader (..), BlockHeight, btcRegTest, headerHash, sha256)
 import Haskoin.Store.Follow
 import System.Timeout (timeout)
 import Test.Hspec

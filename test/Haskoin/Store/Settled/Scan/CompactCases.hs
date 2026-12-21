@@ -19,7 +19,7 @@ import Data.ByteString (ByteString)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin.Network.Constants (bch, btc, btcRegTest)
+import Haskoin.Network.Constants (KnownNetwork, bch, btc, btcRegTest)
 import Haskoin.Network.Data (Network)
 import Haskoin.Store.Settled.Hex (hex)
 import Haskoin.Store.Settled.RegtestData
@@ -29,7 +29,7 @@ import Test.Hspec
 
 -- | The cases, for one function that gives the compact address of a
 -- script on a network.
-compactsOfExamples :: (Network -> ByteString -> Maybe CompactAddress) -> Spec
+compactsOfExamples :: (forall n. (KnownNetwork n) => Network n -> ByteString -> Maybe CompactAddress) -> Spec
 compactsOfExamples compactOn = do
   forM_ compactExamples $ \(what, script, compact) ->
     it ("gives " <> what <> " on Bitcoin") $

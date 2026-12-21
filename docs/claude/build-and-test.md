@@ -153,10 +153,10 @@ Read this when you build, run or write tests.
   open every family that RocksDB lists, as `storedVersion` does.
 - A node that forgets its newest blocks: `crash` of `SharedNodeSpec` (kill,
   start, load the wallet) after `gettxoutsetinfo none`, which flushes.
-- The web server's routes are the endpoint values of haskoin-core
+- The web server's routes are the endpoint values of haskoin-client
   (`Haskoin.Store.Api`), each a line of `webRoutes` of `Web.hs` with its
   cost and typed handler: a path, a parameter, an answer or its
-  documentation changes in haskoin-core, never here. warpy-server parses
+  documentation changes in haskoin-client, never here. warpy-server parses
   every parameter before the handler runs, so a 404 that a handler finds
   comes after any 400 of the request.
 - The refusals of the web server (answers of 300 and more) are kept in

@@ -31,7 +31,7 @@ import Data.ByteString.Builder (lazyByteString, toLazyByteString)
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
@@ -54,7 +54,7 @@ import System.FilePath ((</>))
 import Text.Printf (printf)
 import Warpy.Server.Pieces qualified as W
 
-net :: Network
+net :: Network 'BtcRegTest
 net = btcRegTest
 
 rawBlockBench :: [String] -> IO ()
@@ -84,7 +84,11 @@ rawBlockBench args = do
 -- | Import the two blocks into a new database that reads their block
 -- files, timing the second; then answer its raw block a number of times.
 measure ::
-  Int -> FilePath -> (Block, Store.BlockNode) -> (Block, Store.BlockNode) -> IO (Double, (L.ByteString, [Double]))
+  Int ->
+  FilePath ->
+  (Block 'BtcRegTest, Store.BlockNode) ->
+  (Block 'BtcRegTest, Store.BlockNode) ->
+  IO (Double, (L.ByteString, [Double]))
 measure reads' dir funding full =
   withLayeredReader net 32 (dir </> "db") Nothing Nothing $ \db0 -> do
     checkVersion (\_ -> return ()) db0
@@ -109,7 +113,7 @@ measure reads' dir funding full =
       _ -> fail "two answers differ"
 
 -- | The raw block as the route makes it, whole, and how long it took.
-answer :: DatabaseReader -> BlockHead -> IO (L.ByteString, Double)
+answer :: DatabaseReader 'BtcRegTest -> BlockHead -> IO (L.ByteString, Double)
 answer db bd = do
   start <- getMonotonicTime
   pages <- rawBlock (pooledRead db emptyPool) bd
@@ -126,7 +130,7 @@ answer db bd = do
 
 -- | A block whose coinbase has an output for each transaction of the next,
 -- and the next.
-blocks :: Int -> ((Block, Store.BlockNode), (Block, Store.BlockNode))
+blocks :: Int -> ((Block 'BtcRegTest, Store.BlockNode), (Block 'BtcRegTest, Store.BlockNode))
 blocks n = (funding, full)
   where
     funding = mine net.genesisHeader 1 (coinbaseOf 1 n) []
@@ -134,28 +138,34 @@ blocks n = (funding, full)
     spender i =
       Tx
         1
-        [TxIn (OutPoint (txHash fundingTx) (fromIntegral i)) (B.replicate 107 0x51) maxBound]
-        [TxOut 1000 (p2pkh i), TxOut 2000 (p2pkh (i + n))]
+        [TxIn (OutPoint (txHash fundingTx) (fromIntegral i)) (B.replicate 107 0x51) finalSequence]
+        [TxOut (Satoshi 1000) (p2pkh i), TxOut (Satoshi 2000) (p2pkh (i + n))]
         []
-        0
+        (LockTime 0)
     full = mine (fst funding).header 2 (coinbaseOf 2 1) (map spender [0 .. n - 1])
 
 -- | A script that pays a hash made of a number.
 p2pkh :: Int -> B.ByteString
-p2pkh i = "\x76\xa9\x14" <> B.take 20 (encode (sha256 (encode (fromIntegral i :: Word64)))) <> "\x88\xac"
+p2pkh i =
+  "\x76\xa9\x14" <> B.take 20 (encode (sha256 (runPut (putBE (fromIntegral i :: Word64))))) <> "\x88\xac"
 
 -- | A coinbase at a height with a number of outputs.
-coinbaseOf :: BlockHeight -> Int -> Tx
+coinbaseOf :: BlockHeight -> Int -> Tx 'BtcRegTest
 coinbaseOf height outs =
   Tx
     1
-    [TxIn nullOutPoint (encode height <> "bench") maxBound]
-    [TxOut 5000 (p2pkh (1000000 + i)) | i <- [0 .. max 1 outs - 1]]
+    [TxIn nullOutPoint (runPut (putBE height) <> "bench") finalSequence]
+    [TxOut (Satoshi 5000) (p2pkh (1000000 + i)) | i <- [0 .. max 1 outs - 1]]
     []
-    0
+    (LockTime 0)
 
 -- | A block on a parent, with a coinbase in front of the transactions.
-mine :: BlockHeader -> BlockHeight -> Tx -> [Tx] -> (Block, Store.BlockNode)
+mine ::
+  BlockHeader ->
+  BlockHeight ->
+  Tx 'BtcRegTest ->
+  [Tx 'BtcRegTest] ->
+  (Block 'BtcRegTest, Store.BlockNode)
 mine parent height cb txs = (Block header all', Store.BlockNode header height 0)
   where
     prev = headerHash parent

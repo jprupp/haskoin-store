@@ -42,7 +42,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
 import GHC.IO.Handle.Lock (LockMode (..), hTryLock, hUnlock)
-import Haskoin (Network (..))
+import Haskoin (SomeNetwork)
 import Haskoin.Bitcoind.Config (NodeNetwork (..), nodeName)
 import Haskoin.Bitcoind.Endpoint (describeEndpoint)
 import Haskoin.Bitcoind.Local
@@ -138,7 +138,7 @@ data StartConfig = StartConfig
 -- | What the store starts with.
 data Started = Started
   { -- | its network, given or found
-    network :: !Network,
+    network :: !SomeNetwork,
     -- | the network's folder in @--dir@, which the store holds the lock of
     folder :: !FilePath,
     -- | the node that it follows
@@ -320,7 +320,7 @@ lookLocally cfg = case cfg.given.network of
           _ -> Right p
 
 -- | The plan in one line of the log.
-describePlan :: Search -> Network -> NodePlan -> Text
+describePlan :: Search -> SomeNetwork -> NodePlan -> Text
 describePlan cfg net = \case
   FollowGiven _ ->
     "Following the node of --node-rpc, on " <> T.pack net.name <> networkFrom

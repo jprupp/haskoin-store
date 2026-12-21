@@ -34,7 +34,7 @@ where
 
 import Control.Exception (throwIO)
 import Data.Text qualified as T
-import Haskoin (Network)
+import Haskoin (KnownNetwork, Network)
 import Haskoin.Bitcoind.Rpc (RpcInfo (..), getBestBlockHash, getRpcInfo, one)
 import Haskoin.Store.Database.BlockIndex (getLeftForGood)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
@@ -63,7 +63,7 @@ blockModeOf shared = SharedFilesMode shared.blocks shared.index
 -- | The node's folder that the store reads: see the head of the module.
 -- Throws a t'StartupError' that says what the operator can do when the
 -- rule refuses.
-decideFiles :: Network -> Logger -> Maybe FilePath -> LinkConfig -> IO SharedFolder
+decideFiles :: Network n -> Logger -> Maybe FilePath -> LinkConfig n -> IO SharedFolder
 decideFiles net logger blocksFolder lc = do
   (logPath, best) <- askNode
   decision <- locateFiles Ask {network = net, logPath, blocksFolder} best
@@ -114,7 +114,7 @@ decideFiles net logger blocksFolder lc = do
 -- the undo data, so the record of a sibling of the block, of the same
 -- parent, passes too. Only the coins that the block spends, compared with
 -- those of each record, pick the block's own.
-startShared :: Network -> SharedFolder -> DatabaseReader -> IO Shared
+startShared :: (KnownNetwork n) => Network n -> SharedFolder -> DatabaseReader n -> IO (Shared n)
 startShared net shared db = do
   folder <- openWatchFolder net shared.blocks shared.index >>= either (refuse . describeWatchFailure) return
   reader <- maybe (refuse "The database was opened without the node's block files") return db.blockFiles

@@ -65,11 +65,13 @@ import Data.ByteString qualified as B
 import Data.Functor ((<&>))
 import Data.IORef (readIORef)
 import Data.IntMap.Strict qualified as IntMap
-import Data.Serialize (Get, get, runGetPartial)
-import Data.Serialize qualified as S
+import Data.Persist (Get, get, remaining)
+import Data.Persist.Internal (GetException (..), runGetIO)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
+    KnownChain,
+    Net,
     Tx (..),
     TxOut (..),
     VarInt (..),
@@ -116,11 +118,11 @@ instance Exception PageFailure where
 -- | The records of a block in the node's files, where the first slice of
 -- its record starts with its header: the reader, the places, and that
 -- slice.
-data Found = Found !BlockReader !BlockFileVal !ByteString
+data Found (n :: Net) = Found !(BlockReader n) !BlockFileVal !ByteString
 
 -- | Where the records of a block are, checked by its header in the first
 -- slice of its record, and where it is now if they are not there.
-findBlock :: Reads -> DatabaseReader -> BlockHash -> IO (Maybe Found)
+findBlock :: Reads -> DatabaseReader n -> BlockHash -> IO (Maybe (Found n))
 findBlock how r h = case r.blockFiles of
   Nothing -> return Nothing
   Just bf ->
@@ -150,11 +152,11 @@ watched how fetch p = how.seen p >> fetch p
 -- independent of each other. 'Nothing' if the store has no files, no
 -- place for the block, or the files do not hold it. A slice that the
 -- files no longer hold throws t'PageFailure'.
-blockSlices :: DatabaseReader -> BlockHash -> IO (Maybe [IO ByteString])
+blockSlices :: DatabaseReader n -> BlockHash -> IO (Maybe [IO ByteString])
 blockSlices = blockSlicesWith plainReads
 
 -- | 'blockSlices', with the reads given.
-blockSlicesWith :: Reads -> DatabaseReader -> BlockHash -> IO (Maybe [IO ByteString])
+blockSlicesWith :: Reads -> DatabaseReader n -> BlockHash -> IO (Maybe [IO ByteString])
 blockSlicesWith how r h =
   fmap slices <$> findBlock how r h
   where
@@ -190,12 +192,14 @@ more h s n = do
 
 -- | The next item of the block record, with its bytes.
 takeGet :: BlockHash -> Get a -> Stream -> IO ((ByteString, a), Stream)
-takeGet h parser s = case runGetPartial parser s.buffer of
-  S.Done a rest ->
-    let used = B.length s.buffer - B.length rest
-     in return ((B.take used s.buffer, a), s {buffer = rest})
-  S.Partial _ -> more h s 1 >>= takeGet h parser
-  S.Fail e _ -> throwIO (PageFailure h ("bytes of the block record are not a transaction: " <> e))
+takeGet h parser s =
+  try (runGetIO ((,) <$> parser <*> remaining) s.buffer) >>= \case
+    Right (a, left) ->
+      let used = B.length s.buffer - left
+       in return ((B.take used s.buffer, a), s {buffer = B.drop used s.buffer})
+    -- the bytes so far end inside the item: read more of the record
+    Left (LengthException _ _) -> more h s 1 >>= takeGet h parser
+    Left e -> throwIO (PageFailure h ("bytes of the block record are not a transaction: " <> displayException e))
 
 -- | The next list of coins of the undo record, or its count of lists.
 takeParse :: BlockHash -> (ByteString -> Step a) -> Stream -> IO (a, Stream)
@@ -215,7 +219,7 @@ data Cursor = Cursor !Stream !(Maybe Stream)
 
 -- | The block record of a block found, after its header and its count of
 -- transactions, if it has as many as its head says.
-startBlock :: Reads -> BlockHash -> BlockHead -> Found -> IO (Maybe Stream)
+startBlock :: Reads -> BlockHash -> BlockHead -> Found n -> IO (Maybe Stream)
 startBlock how h b (Found bf v first) = do
   let s =
         Stream
@@ -272,11 +276,18 @@ turn h baton k act = mask $ \restore -> do
 -- block that is not of the main chain, or that the files do not hold, or
 -- whose record has not as many transactions as its head says: those are
 -- read by key.
-blockTxBytePages :: DatabaseReader -> BlockHead -> Int -> IO (Maybe [IO [ByteString]])
+blockTxBytePages :: (KnownChain n) => DatabaseReader n -> BlockHead -> Int -> IO (Maybe [IO [ByteString]])
 blockTxBytePages = blockTxBytePagesWith plainReads
 
 -- | 'blockTxBytePages', with the reads given.
-blockTxBytePagesWith :: Reads -> DatabaseReader -> BlockHead -> Int -> IO (Maybe [IO [ByteString]])
+blockTxBytePagesWith ::
+  forall n.
+  (KnownChain n) =>
+  Reads ->
+  DatabaseReader n ->
+  BlockHead ->
+  Int ->
+  IO (Maybe [IO [ByteString]])
 blockTxBytePagesWith how r b size
   | not b.main = return Nothing
   | otherwise =
@@ -291,7 +302,7 @@ blockTxBytePagesWith how r b size
     txs :: Int -> Cursor -> [ByteString] -> IO ([ByteString], Cursor)
     txs 0 c acc = return (reverse acc, c)
     txs n (Cursor s u) acc = do
-      ((bytes, _), s') <- takeGet h (get :: Get Tx) s
+      ((bytes, _), s') <- takeGet h (get :: Get (Tx n)) s
       txs (n - 1) (Cursor s' u) (bytes : acc)
 
 -- | The transactions of a block of the main chain with the coins that they
@@ -301,11 +312,12 @@ blockTxBytePagesWith how r b size
 -- the module). 'Nothing' for the blocks that 'Haskoin.Store.Database.Bodies.blockTxData' does not read
 -- either, and for one whose records have not as many transactions, or
 -- lists of coins, as its head says: those are read by key.
-blockTxDataPages :: DatabaseReader -> BlockHead -> Int -> IO (Maybe [IO [TxData]])
+blockTxDataPages :: (KnownChain n) => DatabaseReader n -> BlockHead -> Int -> IO (Maybe [IO [TxData n]])
 blockTxDataPages = blockTxDataPagesWith plainReads
 
 -- | 'blockTxDataPages', with the reads given.
-blockTxDataPagesWith :: Reads -> DatabaseReader -> BlockHead -> Int -> IO (Maybe [IO [TxData]])
+blockTxDataPagesWith ::
+  forall n. (KnownChain n) => Reads -> DatabaseReader n -> BlockHead -> Int -> IO (Maybe [IO [TxData n]])
 blockTxDataPagesWith how r b size
   | not b.main || sharesCoinbaseId r.net b.height = return Nothing
   | otherwise =
@@ -334,7 +346,7 @@ blockTxDataPagesWith how r b size
     page start n c = go start n c []
     go _ 0 c acc = return (reverse acc, c)
     go i n (Cursor s u) acc = do
-      ((_, tx), s') <- takeGet h (get :: Get Tx) s
+      ((_, tx), s') <- takeGet h (get :: Get (Tx n)) s
       (coins, u') <- case u of
         Just us | i > 0 -> fmap Just <$> takeParse h (\bytes -> runParse (undoCoins r.net) bytes 0) us
         _ -> return ([], u)

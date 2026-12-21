@@ -74,7 +74,7 @@ import Data.ByteString.Char8 qualified as B8
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, transpose)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
-import Data.Serialize (decode, encode)
+import Data.Persist (decode, encode)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -85,8 +85,14 @@ import Database.Redis qualified as Redis
 import GHC.Clock (getMonotonicTime)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin
-  ( Network,
+  ( KnownNetwork,
+    LockTime (..),
+    Net (..),
+    Network,
     OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
+    SomeNetwork (..),
     Tx (..),
     TxIn (..),
     TxOut (..),
@@ -257,7 +263,7 @@ spec = do
 -- before it has caught up, to within the lag that its health allows;
 -- the fleet tip never moves back; and the store neither starts the shared
 -- mempool again ('TooFar') nor lets the keeping of the pool go ('LeaseOver').
-farBehind :: Bool -> Bed -> IO ()
+farBehind :: (KnownNetwork n) => Bool -> Bed n -> IO ()
 farBehind occupied bed = withRamDir $ \dir -> do
   withMemberIn bed dir $ \_ server -> converges bed server 60
   let mineAway = void (generateTo bed.node (farthest + 10) bed.miner)
@@ -371,12 +377,12 @@ farBehind occupied bed = withRamDir $ \dir -> do
 -- node to decide where to read its blocks): the web server of a real
 -- store is given what the store heard through a gate, shut and then
 -- opened.
-unheard :: Bed -> IO ()
+unheard :: forall n. (KnownNetwork n) => Bed n -> IO ()
 unheard bed = withRamDir $ \dir -> do
   withMemberIn bed dir $ \_ server -> converges bed server 60
   gate <- newTVarIO False
   let shut w =
-        w {store = w.store {nodeHealth = gated gate w.store.nodeHealth}} :: WebConfig
+        w {store = w.store {nodeHealth = gated gate w.store.nodeHealth}} :: WebConfig n
   withMemberWeb id shut bed dir $ \store server -> do
     -- the first check, and those after
     forM_ [1 .. 3 :: Int] $ \_ -> do
@@ -427,7 +433,7 @@ standing server want halves = do
 -- ("Haskoin.Store.Mirror", 'Haskoin.Store.Mirror.isSynced'). This is the
 -- test of that rule against real nodes; the model's run of unceasing
 -- traffic is its proof.
-underTraffic :: Bed -> IO ()
+underTraffic :: (KnownNetwork n) => Bed n -> IO ()
 underTraffic bed = do
   roots <- fund bed 200
   let slowly tx = send bed tx >> threadDelay 60000
@@ -451,7 +457,7 @@ underTraffic bed = do
 -- large mempool. While it takes the mempool, its health never fails for
 -- the transactions that it asked for, and it keeps its link to the node,
 -- its RPC and its ZeroMQ socket.
-atTheTip :: Bed -> IO ()
+atTheTip :: (KnownNetwork n) => Bed n -> IO ()
 atTheTip bed = withRamDir $ \dir -> do
   roots <- fund bed 200
   withMemberIn bed dir $ \_ server -> converges bed server 60
@@ -497,7 +503,7 @@ atTheTip bed = withRamDir $ \dir -> do
 -- the RPC and the socket of its node are both connected, that the node
 -- is out of its initial download and that the store follows it; it is
 -- healthy.
-alone :: Bed -> IO ()
+alone :: (KnownNetwork n) => Bed n -> IO ()
 alone bed = withRamDir $ \dir -> do
   roots <- fund bed 40
   let (earlier, later) = splitAt 20 roots
@@ -535,7 +541,7 @@ alone bed = withRamDir $ \dir -> do
 -- climbs back one block at a time, at its own pace, and its pace is not
 -- the store's to keep: the node may be several blocks ahead of a walk
 -- that has ended, which is a store behind by more than its lag, not a walk.
-deeperThanLag :: Bed -> IO ()
+deeperThanLag :: (KnownNetwork n) => Bed n -> IO ()
 deeperThanLag bed = withRamDir $ \dir -> do
   switch <- branchAside bed 6
   warned <- newIORef []
@@ -605,7 +611,7 @@ deeperThanLag bed = withRamDir $ \dir -> do
 -- @\/health@ says @restoring@ from that moment ('memberShortfall'), and
 -- the keeper says it restored once the pool holds what the node took
 -- back; @\/health@ then says @restoring@ false.
-reorganisesInView :: Bed -> IO ()
+reorganisesInView :: forall n. (KnownNetwork n) => Bed n -> IO ()
 reorganisesInView bed = withRamDir $ \dir -> do
   roots <- fund bed 4
   let chains = map (chainOf 6) roots
@@ -658,7 +664,7 @@ reorganisesInView bed = withRamDir $ \dir -> do
     first <- firstOfLast bed 3
     (root0, value0) <- maybe (fail "No root") return (listToMaybe roots)
     parent1 <- maybe (fail "No second chain") return (listToMaybe (concat (take 1 (drop 1 chains))))
-    let rival = spend root0 [TxOut (value0 - 2 * fee) lock]
+    let rival = spend root0 [TxOut (Satoshi (value0 - 2 * fee)) lock] :: Tx n
         block txs = void (rpc bed.node "generateblock" [String other, toJSON txs])
     void (rpc bed.node "invalidateblock" [String first])
     block [encodeHex (encode rival)]
@@ -688,7 +694,7 @@ reorganisesInView bed = withRamDir $ \dir -> do
   where
     -- what is wrong with the pool at the pin of a request, against the view
     -- of the fleet tip that it answers from
-    poolFaults :: DatabaseReader -> PoolReads -> IO [String]
+    poolFaults :: DatabaseReader n -> PoolReads n -> IO [String]
     poolFaults db pool = do
       ids <- map snd <$> pool.page 0 0
       let held = Set.fromList ids
@@ -713,7 +719,7 @@ reorganisesInView bed = withRamDir $ \dir -> do
 -- which is degraded then, and healthy), and says so no more once the pool
 -- is the node's again. The node's mempool holds 2,400 transactions, so
 -- that the refill lasts long enough for the flag to be seen.
-refillsAfterLoss :: Bed -> IO ()
+refillsAfterLoss :: (KnownNetwork n) => Bed n -> IO ()
 refillsAfterLoss bed = withRamDir $ \dir -> do
   roots <- fund bed 100
   submit bed (map (chainOf 24) roots)
@@ -754,7 +760,7 @@ refillsAfterLoss bed = withRamDir $ \dir -> do
 --
 -- What that means for a mempool of mainnet is in
 -- @docs\/mempool-mirror.md@, "After a reorganisation".
-refills :: Bed -> IO ()
+refills :: (KnownNetwork n) => Bed n -> IO ()
 refills bed = withRamDir $ \dir -> do
   let chains = 250
       each = 24
@@ -795,7 +801,7 @@ refills bed = withRamDir $ \dir -> do
 -- transactions let it, 25 descendants of one by default, and drops the
 -- rest without a word on ZeroMQ: a block taken back must not have the
 -- parent of more than that, so that the node's mempool loses nothing.
-reorganise :: Bed -> Int -> IO () -> IO ()
+reorganise :: Bed n -> Int -> IO () -> IO ()
 reorganise bed depth between = do
   other <- getNewAddress bed.node
   first <- firstOfLast bed depth
@@ -811,7 +817,7 @@ reorganise bed depth between = do
 -- to its new best block in one step, as it does when a peer gives it a
 -- longer branch, with no best block in between. Run before the store
 -- starts: the node goes down and back up while it finds the branch.
-branchAside :: Bed -> Int -> IO (IO ())
+branchAside :: Bed n -> Int -> IO (IO ())
 branchAside bed depth = do
   old <- bestBlockHash bed.node
   -- not to the address of the blocks taken back ('reorganiseKeeping')
@@ -831,7 +837,7 @@ branchAside bed depth = do
 
 -- | The hash of the first of the last so many blocks of the node's chain:
 -- the block to forget to take them all back.
-firstOfLast :: Bed -> Int -> IO Text
+firstOfLast :: Bed n -> Int -> IO Text
 firstOfLast bed depth = do
   top <-
     rpc bed.node "getblockcount" [] >>= \case
@@ -846,7 +852,7 @@ firstOfLast bed depth = do
 -- their place, empty, so that no block takes what its mempool holds. The
 -- blocks taken back must hold nothing but their coinbases, or what they
 -- confirmed joins the mempool.
-reorganiseKeeping :: Bed -> Int -> IO ()
+reorganiseKeeping :: Bed n -> Int -> IO ()
 reorganiseKeeping bed depth = do
   -- not to the address of the blocks taken back, whose twins the node
   -- refuses as known to be invalid when they are made in the same second
@@ -860,7 +866,7 @@ reorganiseKeeping bed depth = do
 -- mempool of the node ("Haskoin.Store.Mirror.Run"): the store says that
 -- its mempool is in sync as soon as it has taken in what the node named,
 -- with no time to wait for. It prints the time.
-readyAtOnce :: Bed -> IO ()
+readyAtOnce :: (KnownNetwork n) => Bed n -> IO ()
 readyAtOnce bed = withRamDir $ \dir -> do
   roots <- fund bed 4
   submit bed (map (chainOf 2) roots)
@@ -900,7 +906,7 @@ readyAtOnce bed = withRamDir $ \dir -> do
 -- The node here is told to take its last block back, and finds two
 -- others in its place. The store must end with the mempool of its node,
 -- which does not have the coinbase.
-staleCoinbase :: Bed -> IO ()
+staleCoinbase :: (KnownNetwork n) => Bed n -> IO ()
 staleCoinbase bed = withRamDir $ \dir -> do
   roots <- fund bed 4
   submit bed (map (chainOf 2) roots)
@@ -940,7 +946,7 @@ staleCoinbase bed = withRamDir $ \dir -> do
 -- the next transactions, then the node's chain and mempool when it takes
 -- its last three blocks back and when it finds four others, and say all
 -- along that the RPC of its node is connected.
-fromNoChain :: Bed -> IO ()
+fromNoChain :: forall n. (KnownNetwork n) => Bed n -> IO ()
 fromNoChain bed = withRamDir $ \dir -> do
   roots <- fund bed 60
   let (earlier, rest) = splitAt 10 roots
@@ -1001,7 +1007,7 @@ fromNoChain bed = withRamDir $ \dir -> do
     -- second look was behind at the first. They are not read from the web
     -- server, which answers at the tip of the fleet, which moves after the
     -- database, and whose health height is read once a second.
-    catchingUp :: Store -> Int -> [Tx] -> [(Int, Bool)] -> IO [(Int, Bool)]
+    catchingUp :: Store n -> Int -> [Tx n] -> [(Int, Bool)] -> IO [(Int, Bool)]
     catchingUp store top txs seen = do
       path <- atomically (store.nodeHealth.mempool :: STM MirrorHealth)
       height <-
@@ -1028,7 +1034,7 @@ refusesRpcAlone = withRamDir $ \dir -> withTestLog $ \logger _ -> do
         (baseConfig btcRegTest logger dir "redis://127.0.0.1:1")
           { follow = Nothing
           } ::
-          StoreConfig
+          StoreConfig 'BtcRegTest
   try (withStore cfg (\_ -> return ())) >>= \case
     Left (StartupError why) -> T.unpack why `shouldSatisfy` isInfixOf "no node to follow"
     Right () -> expectationFailure "The store started with no node to follow"
@@ -1042,12 +1048,12 @@ refusesRpcAlone = withRamDir $ \dir -> withTestLog $ \logger _ -> do
 -- that the RPC is not connected, and the store is unhealthy. When the node goes on
 -- (@SIGCONT@), the link tries it again every 'rpcWait' and the store has
 -- it again, with what the node took meanwhile.
-nodeStops :: Bed -> IO ()
+nodeStops :: forall n. (KnownNetwork n) => Bed n -> IO ()
 nodeStops bed = withRamDir $ \dir -> do
   roots <- fund bed 20
   let (earlier, later) = splitAt 10 roots
       bound = 3
-      quick c = c {clocks = c.clocks {rpcServerTimeout = bound * 1000000}} :: StoreConfig
+      quick c = c {clocks = c.clocks {rpcServerTimeout = bound * 1000000}} :: StoreConfig n
   withMemberWeb quick id bed dir $ \_ server -> do
     submit bed (map (chainOf 4) earlier)
     converges bed server 120
@@ -1082,7 +1088,7 @@ nodeStops bed = withRamDir $ \dir -> do
 -- stop must end within the lease, past which the release gains nothing,
 -- and a few seconds more for the rest of the stop. The bound of the test
 -- stands for never.
-redisFrozen :: Bed -> IO ()
+redisFrozen :: (KnownNetwork n) => Bed n -> IO ()
 redisFrozen bed = withRamDir $ \dir -> do
   frozen <- newEmptyTMVarIO
   let member = withMemberIn bed dir $ \store _ -> do
@@ -1121,7 +1127,7 @@ redisFrozen bed = withRamDir $ \dir -> do
 -- watches every change of the node's part of the health, against the
 -- log's word that the check is done, which comes before the check lets
 -- go of @checking@.
-nodeRestarts :: Bed -> IO ()
+nodeRestarts :: (KnownNetwork n) => Bed n -> IO ()
 nodeRestarts bed = withRamDir $ \dir -> do
   roots <- fund bed 20
   let (earlier, later) = splitAt 10 roots
@@ -1195,7 +1201,7 @@ nodeRestarts bed = withRamDir $ \dir -> do
 -- thirty seconds apart: a reading cannot fall in both. In one of them at
 -- least the store must have had everything with no reading, and in none
 -- may it be late without one.
-hears :: Bed -> IO ()
+hears :: (KnownNetwork n) => Bed n -> IO ()
 hears bed = withRamDir $ \dir -> do
   roots <- fund bed 1600
   withMemberIn bed dir $ \_ server -> do
@@ -1251,7 +1257,7 @@ hears bed = withRamDir $ \dir -> do
 -- the blocks and hide a leak: the log of @\/events@ of the web server
 -- (@logLength@), whose bound "Haskoin.Store.Web.EventsSpec" tests, and
 -- the tail of the log that the helpers of the tests keep (@withTestLog@).
-heapFlat :: Bed -> IO ()
+heapFlat :: (KnownNetwork n) => Bed n -> IO ()
 heapFlat bed = do
   requireHeapStats
   withRamDir $ \dir ->
@@ -1292,7 +1298,7 @@ heapFlat bed = do
 -- | A store that runs while its node takes chains and finds blocks at the
 -- same time, round after round: an announcement may reach the store while
 -- it is a block behind.
-busy :: Bed -> IO ()
+busy :: (KnownNetwork n) => Bed n -> IO ()
 busy bed = do
   roots <- fund bed 200
   withMember bed $ \_ server -> do
@@ -1319,7 +1325,7 @@ busy bed = do
 -- Taking the block's transactions out of the pool is one decision,
 -- carried out only if nothing that it read has changed, and
 -- every transaction offered meanwhile changed something.
-unceasing :: Bed -> IO ()
+unceasing :: (KnownNetwork n) => Bed n -> IO ()
 unceasing bed = do
   roots <- fund bed 160
   let (first, rest) = splitAt 100 roots
@@ -1387,11 +1393,11 @@ unceasing bed = do
 -- and of the store, thousands of transactions in some tests, which the
 -- stores of the twenty tests that run at once need the processors for:
 -- looks on a clock fast enough to see the end at once would take them.
-converges :: Bed -> Server -> Int -> IO ()
+converges :: Bed n -> Server -> Int -> IO ()
 converges = convergesWith (return ())
 
 -- | 'converges', with something to do at each look.
-convergesWith :: IO () -> Bed -> Server -> Int -> IO ()
+convergesWith :: IO () -> Bed n -> Server -> Int -> IO ()
 convergesWith each bed server seconds = do
   let look = each >> lookAt bed server
       done (node, ours, same, rest) = same && node == ours && rest == Nothing
@@ -1436,7 +1442,7 @@ convergesWith each bed server seconds = do
 -- against a node use it once for each kind of event that a store takes:
 -- transactions, a block, a reorganisation, a store started again, a node
 -- started again.
-settles :: Bed -> Server -> Int -> IO ()
+settles :: Bed n -> Server -> Int -> IO ()
 settles bed server seconds = do
   converges bed server seconds
   threadDelay 2000000
@@ -1449,7 +1455,7 @@ settles bed server seconds = do
 -- 'converges' proves it, whatever the pool holds: for a test that shows
 -- what a store does not have, such as a transaction whose message was
 -- lost, without waiting on a clock to see that it does not come.
-atRest :: Bed -> Server -> Int -> IO ()
+atRest :: Bed n -> Server -> Int -> IO ()
 atRest bed server seconds = do
   let look = (\(_, _, same, rest) -> (same, rest)) <$> lookAt bed server
       done (same, rest) = same && rest == Nothing
@@ -1474,7 +1480,7 @@ atRest bed server seconds = do
 -- store with no event of its mirror, such as a block of the node that the
 -- store has not imported, is seen at the next look, a quarter of a second
 -- later at most.
-lookUntil :: Bed -> Int -> IO a -> (a -> Bool) -> IO Bool
+lookUntil :: Bed n -> Int -> IO a -> (a -> Bool) -> IO Bool
 lookUntil bed seconds look done = do
   start <- getMonotonicTime
   let go = do
@@ -1503,13 +1509,13 @@ lookUntil bed seconds look done = do
       _ -> False
 
 -- | How the mirrors of the bed stand, all at once.
-mirrorRests :: Bed -> IO [Rest]
+mirrorRests :: Bed n -> IO [Rest]
 mirrorRests bed = readIORef bed.mirrors >>= atomically . mapM (runnerRest . snd)
 
 -- | One look at the node and at the store: the node's mempool, the
 -- store's, whether the store answers from the node's best block, and why
 -- the store is not at rest, if it is not ('converges').
-lookAt :: Bed -> Server -> IO (Set.Set Text, Set.Set Text, Bool, Maybe String)
+lookAt :: Bed n -> Server -> IO (Set.Set Text, Set.Set Text, Bool, Maybe String)
 lookAt bed server = do
   -- what the node did is handed to its socket of ZeroMQ
   void (rpc bed.node "syncwithvalidationinterfacequeue" [])
@@ -1553,8 +1559,8 @@ note :: ByteString
 note = B.pack [0x6a, 0x14] <> B.replicate 20 0x2a
 
 -- | A transaction that spends an output locked by 'lock'.
-spend :: OutPoint -> [TxOut] -> Tx
-spend op outs = Tx 2 [TxIn op (B.pack [0x01, 0x51]) maxBound] outs [] 0
+spend :: OutPoint -> [TxOut] -> Tx n
+spend op outs = Tx 2 [TxIn op (B.pack [0x01, 0x51]) (Sequence maxBound)] outs [] (LockTime 0)
 
 -- | What each transaction of a chain pays its node.
 fee :: Word64
@@ -1562,30 +1568,30 @@ fee = 5000
 
 -- | A chain of so many transactions from an output and its value: each
 -- has an output of value 0 that holds data and pays the rest to the next.
-chainOf :: Int -> (OutPoint, Word64) -> [Tx]
+chainOf :: Int -> (OutPoint, Word64) -> [Tx n]
 chainOf 0 _ = []
 chainOf n (op, value) =
-  let tx = spend op [TxOut 0 note, TxOut (value - fee) lock]
+  let tx = spend op [TxOut (Satoshi 0) note, TxOut (Satoshi (value - fee)) lock]
    in tx : chainOf (n - 1) (OutPoint (txHash tx) 1, value - fee)
 
 -- | So many confirmed outputs that anyone can spend, each with its value,
 -- for chains to start from: the wallet of the node pays one output, a
 -- transaction splits it, and a block confirms both.
-fund :: Bed -> Int -> IO [(OutPoint, Word64)]
+fund :: (KnownNetwork n) => Bed n -> Int -> IO [(OutPoint, Word64)]
 fund bed count = do
   let each = 1000000
       total = fromIntegral count * each + 100000
   from <- payOnce bed lock total
-  let split = spend from (replicate count (TxOut each lock))
+  let split = spend from (replicate count (TxOut (Satoshi each) lock))
   send bed split
   void $ generateTo bed.node 1 bed.miner
   return [(OutPoint (txHash split) i, each) | i <- [0 .. fromIntegral count - 1]]
 
 -- | Have the wallet of the node pay so many satoshis to a script, and give
 -- the output that pays it: the wallet must pay the script exactly once.
-payOnce :: Bed -> ByteString -> Word64 -> IO OutPoint
+payOnce :: forall n. (KnownNetwork n) => Bed n -> ByteString -> Word64 -> IO OutPoint
 payOnce bed script value = do
-  address <- case scriptToAddressBS bed.net script >>= maybe (Left "no text") Right . addrToText bed.net of
+  address <- case addrToText <$> scriptToAddressBS @n script of
     Right a -> return a
     Left e -> fail ("No address for the script: " <> e)
   txid <- sendTo bed.node address value
@@ -1604,12 +1610,12 @@ payOnce bed script value = do
   return (OutPoint hash index)
 
 -- | Give the node a transaction (a full socket of its RPC: 'rpc').
-send :: Bed -> Tx -> IO ()
+send :: (KnownNetwork n) => Bed n -> Tx n -> IO ()
 send bed tx = void (rpc bed.node "sendrawtransaction" [String (encodeHex (encode tx))])
 
 -- | Give the node chains of transactions, each in its order, four chains
 -- at a time.
-submit :: Bed -> [[Tx]] -> IO ()
+submit :: (KnownNetwork n) => Bed n -> [[Tx n]] -> IO ()
 submit bed chains = forConcurrently_ (transpose (groups chains)) (mapM_ (mapM_ (send bed)))
   where
     groups [] = []
@@ -1622,11 +1628,11 @@ submit bed chains = forConcurrently_ (transpose (groups chains)) (mapM_ (mapM_ (
 -- | A node with 150 blocks, and a Valkey, in a pod: what a store needs,
 -- without the store. The stores of the bed follow the node, by its RPC
 -- and its ZeroMQ socket.
-data Bed = Bed
+data Bed (n :: Net) = Bed
   { -- | what the tests do to the node and the Redis of the bed
     control :: !Control,
     node :: !Node,
-    net :: !Network,
+    net :: !(Network n),
     -- | address of the wallet of the node, to mine to
     miner :: !Text,
     redisURL :: !String,
@@ -1635,7 +1641,7 @@ data Bed = Bed
     logTail :: !(IO [String]),
     -- | the mirrors of the stores of the bed that run now, each under a
     -- key of its own: what 'converges' reads of them
-    mirrors :: !(IORef [(Unique, Runner)])
+    mirrors :: !(IORef [(Unique, Runner n)])
   }
 
 -- | What the tests do to the node and the Redis of a bed, whichever way
@@ -1655,14 +1661,14 @@ data Control = Control
 -- | A bed on the services of the suite, in whichever way they run
 -- ("Haskoin.Store.Services"): a node and a Valkey, each a plain process of
 -- the flake's program or a container of a pod.
-withNodeBed :: NodeKind -> (Bed -> IO ()) -> IO ()
+withNodeBed :: NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
 withNodeBed = withNodeBedOf False []
 
 -- | 'withNodeBed' on a node whose chain, wallet and mempool are kept
 -- when it is stopped and started again, as a node of a server does: a plain
 -- process always keeps them, in its folder, and a container of a pod does
 -- not, unless it is asked to ('durable').
-withNodeBedDurable :: NodeKind -> (Bed -> IO ()) -> IO ()
+withNodeBedDurable :: NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
 withNodeBedDurable = withNodeBedOf True []
 
 -- | 'withNodeBed' on a node that, if it is Bitcoin Core, names to its peers
@@ -1672,7 +1678,7 @@ withNodeBedDurable = withNodeBedOf True []
 -- them. Bitcoin Cash Node names them as fast as it takes them. The tests
 -- of what a store does while Bitcoin Core is slower than the transactions
 -- that come keep its own pace ('hears').
-withNodeBedNaming :: Int -> NodeKind -> (Bed -> IO ()) -> IO ()
+withNodeBedNaming :: Int -> NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
 withNodeBedNaming rate kind = withNodeBedOf False naming kind
   where
     naming = case kind of
@@ -1680,7 +1686,7 @@ withNodeBedNaming rate kind = withNodeBedOf False naming kind
       BitcoinCashNode -> []
 
 -- | The bed with its node given more options, and kept in a container or not.
-withNodeBedOf :: Bool -> [String] -> NodeKind -> (Bed -> IO ()) -> IO ()
+withNodeBedOf :: Bool -> [String] -> NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
 withNodeBedOf kept extra kind go =
   backend >>= \case
     Processes -> withProcesses extra kind go
@@ -1703,7 +1709,7 @@ durable secret kind = c {tmpfs = [], command = map kept c.command}
 -- | A bed on plain processes: a Valkey on a Unix socket and a node on a
 -- port of the loopback interface, each in a folder of its own that is
 -- removed afterwards ("Haskoin.Store.Services").
-withProcesses :: [String] -> NodeKind -> (Bed -> IO ()) -> IO ()
+withProcesses :: [String] -> NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
 withProcesses extra kind go =
   withValkey $ \redis -> withSecret $ \secret ->
     withNodeProcess kind secret extra $ \running -> do
@@ -1712,31 +1718,36 @@ withProcesses extra kind go =
       ensureWallet node
       miner <- getNewAddress node
       void $ generateTo node 150 miner
-      mirrors <- newIORef []
-      withTestLog $ \logger logTail ->
-        go
-          Bed
-            { control =
-                Control
-                  { freezesNode = signalProcess running sigSTOP,
-                    thawsNode = signalProcess running sigCONT,
-                    restartsNode = restartProcess running,
-                    freezesRedis = redis.freeze,
-                    thawsRedis = redis.thaw
-                  },
-              node,
-              net = nodeNetwork kind,
-              miner,
-              redisURL = redis.url,
-              logger,
-              logTail,
-              mirrors
-            }
+      withTestLog $ \logger logTail -> case nodeNetwork kind of
+        SomeNetwork net ->
+          newIORef [] >>= \mirrors ->
+            go
+              Bed
+                { control =
+                    Control
+                      { freezesNode = signalProcess running sigSTOP,
+                        thawsNode = signalProcess running sigCONT,
+                        restartsNode = restartProcess running,
+                        freezesRedis = redis.freeze,
+                        thawsRedis = redis.thaw
+                      },
+                  node,
+                  net,
+                  miner,
+                  redisURL = redis.url,
+                  logger,
+                  logTail,
+                  mirrors
+                }
 
 -- | A bed with the container of the node given (from the password that
 -- the bed makes for the node), for a node that is started with other
 -- options.
-withBedOf :: (Secret -> ContainerSpec) -> NodeKind -> (Bed -> IO ()) -> IO ()
+withBedOf ::
+  (Secret -> ContainerSpec) ->
+  NodeKind ->
+  (forall n. (KnownNetwork n) => Bed n -> IO ()) ->
+  IO ()
 withBedOf nodeSpecOf kind go = withSecret $ \secret -> withSecret $ \redisSecret ->
   withGroup (nodeGroup "mempool" [redisContainer redisSecret, nodeSpecOf secret]) $ \p -> do
     node <- nodeOf kind secret.password p
@@ -1744,27 +1755,28 @@ withBedOf nodeSpecOf kind go = withSecret $ \secret -> withSecret $ \redisSecret
     ensureWallet node
     miner <- getNewAddress node
     void $ generateTo node 150 miner
-    mirrors <- newIORef []
-    withTestLog $ \logger logTail ->
-      go
-        Bed
-          { control =
-              Control
-                { freezesNode = freezeNode p 0 kind,
-                  thawsNode = thawNode p 0 kind,
-                  restartsNode =
-                    void (engine ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
-                  freezesRedis = signalRedis redisSecret p "STOP",
-                  thawsRedis = signalRedis redisSecret p "CONT"
-                },
-            node,
-            net = nodeNetwork kind,
-            miner,
-            redisURL = Valkey.redisURL redisSecret.password p,
-            logger,
-            logTail,
-            mirrors
-          }
+    withTestLog $ \logger logTail -> case nodeNetwork kind of
+      SomeNetwork net ->
+        newIORef [] >>= \mirrors ->
+          go
+            Bed
+              { control =
+                  Control
+                    { freezesNode = freezeNode p 0 kind,
+                      thawsNode = thawNode p 0 kind,
+                      restartsNode =
+                        void (engine ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
+                      freezesRedis = signalRedis redisSecret p "STOP",
+                      thawsRedis = signalRedis redisSecret p "CONT"
+                    },
+                node,
+                net,
+                miner,
+                redisURL = Valkey.redisURL redisSecret.password p,
+                logger,
+                logTail,
+                mirrors
+              }
 
 -- | Send a signal to the Valkey container of a pod.
 signalRedis :: Secret -> Group -> String -> IO ()
@@ -1772,7 +1784,7 @@ signalRedis secret p sig = void (engine ["kill", "--signal", sig, containerName 
 
 -- | Empty the Valkey of the bed, between two runs of a store: a store
 -- that starts with an empty Redis.
-flush :: Bed -> IO ()
+flush :: Bed n -> IO ()
 flush bed = do
   conn <- Redis.checkedConnect (either error id (redisConnectInfo bed.redisURL))
   void (Redis.runRedis conn Redis.flushall)
@@ -1780,20 +1792,27 @@ flush bed = do
 
 -- | A store of the bed with its web server, on a database in a folder,
 -- while an action runs.
-withMemberIn :: Bed -> FilePath -> (Store -> Server -> IO a) -> IO a
+withMemberIn :: (KnownNetwork n) => Bed n -> FilePath -> (Store n -> Server -> IO a) -> IO a
 withMemberIn = withMemberOf id
 
 -- | 'withMemberIn', with the configuration of the store changed.
-withMemberOf :: (StoreConfig -> StoreConfig) -> Bed -> FilePath -> (Store -> Server -> IO a) -> IO a
+withMemberOf ::
+  (KnownNetwork n) =>
+  (StoreConfig n -> StoreConfig n) ->
+  Bed n ->
+  FilePath ->
+  (Store n -> Server -> IO a) ->
+  IO a
 withMemberOf change = withMemberWeb change id
 
 -- | 'withMemberOf', with the configuration of the web server changed too.
 withMemberWeb ::
-  (StoreConfig -> StoreConfig) ->
-  (WebConfig -> WebConfig) ->
-  Bed ->
+  (KnownNetwork n) =>
+  (StoreConfig n -> StoreConfig n) ->
+  (WebConfig n -> WebConfig n) ->
+  Bed n ->
   FilePath ->
-  (Store -> Server -> IO a) ->
+  (Store n -> Server -> IO a) ->
   IO a
 withMemberWeb change changeWeb bed dir f =
   -- following the node, by its RPC and its ZeroMQ socket, and reading its
@@ -1820,5 +1839,5 @@ nodeLinksOf health =
   [(k, up) | (k, name) <- [("json-rpc", "rpc"), ("zmq", "zmq")], Just (Bool up) <- [checkData "node" name health]]
 
 -- | 'withMemberIn' a new folder.
-withMember :: Bed -> (Store -> Server -> IO a) -> IO a
+withMember :: (KnownNetwork n) => Bed n -> (Store n -> Server -> IO a) -> IO a
 withMember bed f = withRamDir $ \dir -> withMemberIn bed dir f

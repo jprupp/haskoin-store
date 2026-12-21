@@ -114,6 +114,8 @@ import Haskoin
   ( Address,
     BlockHash,
     BloomFilter,
+    KnownNetwork,
+    Net,
     Network,
     Tx (..),
     TxHash,
@@ -135,64 +137,64 @@ import Haskoin.Store.Data
 
 -- | What the server knows of a transaction that an event is about: enough
 -- to say whether a client wants to hear of it.
-data Seen = Seen
+data Seen (n :: Net) = Seen
   { -- | the transaction, for the Bloom filter
-    tx :: !Tx,
+    tx :: !(Tx n),
     -- | the addresses that it pays to and spends from
-    addresses :: !(HashSet Address),
+    addresses :: !(HashSet (Address n)),
     -- | roughly the bytes that this takes in memory
     size :: !Int
   }
   deriving (Eq, Show)
 
 -- | A transaction as the log keeps it.
-seenOf :: Network -> TxData -> Seen
-seenOf net td =
+seenOf :: (KnownNetwork n) => TxData n -> Seen n
+seenOf td =
   Seen
     { tx = td.tx,
-      addresses = HashSet.fromList (rights (map (scriptToAddressBS net) scripts)),
+      addresses = HashSet.fromList (rights (map scriptToAddressBS scripts)),
       size = 256 + sum (map B.length scripts) + sum (map (sum . map B.length) td.tx.witness)
     }
   where
     scripts = map (.script) (IntMap.elems td.prevs) <> map (.script) td.tx.outputs
 
 -- | Something that the clients are told.
-data Happened
+data Happened (n :: Net)
   = -- | the best block changed to this one
     BlockArrived !BlockHash
   | -- | a transaction entered the mempool, with what is known of it
-    TxEntered !TxHash !(Maybe Seen)
+    TxEntered !TxHash !(Maybe (Seen n))
   | -- | a transaction left the mempool unconfirmed
     TxLeft !TxHash
   deriving (Eq, Show)
 
 -- | An event in the log.
-data Entry = Entry
+data Entry (n :: Net) = Entry
   { -- | its place: one more than that of the event before
     number :: !Word64,
     -- | what the client is sent
     event :: !Event,
     -- | the transaction, when the event is about one that the server knows
-    seen :: !(Maybe Seen),
+    seen :: !(Maybe (Seen n)),
     -- | the bytes that this entry is counted for in the log
     weight :: !Int
   }
   deriving (Eq, Show)
 
 -- | The last events, oldest first.
-data Log = Log
-  { entries :: !(Seq Entry),
+data Log (n :: Net) = Log
+  { entries :: !(Seq (Entry n)),
     -- | the number of the next event
     next :: !Word64,
     -- | the sum of the weights of the entries
     held :: !Int,
     -- | the transactions of the entries that say that one entered, to
     -- know them again when they leave
-    bodies :: !(HashMap TxHash Seen)
+    bodies :: !(HashMap TxHash (Seen n))
   }
 
 -- | The log of events that the clients of a server read.
-newtype EventLog = EventLog (TVar Log)
+newtype EventLog (n :: Net) = EventLog (TVar (Log n))
 
 -- | The most events that the log keeps: how far back a client can take up
 -- from, and how far behind it may fall.
@@ -205,12 +207,12 @@ logWeight :: Int
 logWeight = 64 * 1024 * 1024
 
 -- | An empty log.
-newEventLog :: IO EventLog
+newEventLog :: IO (EventLog n)
 newEventLog = EventLog <$> newTVarIO Log {entries = Seq.empty, next = 0, held = 0, bodies = HashMap.empty}
 
 -- | Add an event at the end of the log, and drop from the start what the
 -- log has no room for.
-appendEvent :: EventLog -> Happened -> STM ()
+appendEvent :: EventLog n -> Happened n -> STM ()
 appendEvent (EventLog var) what = modifyTVar' var $ \l ->
   let entry = case what of
         BlockArrived h -> Entry {number = l.next, event = EventBlock h, seen = Nothing, weight = 0}
@@ -231,7 +233,7 @@ appendEvent (EventLog var) what = modifyTVar' var $ \l ->
       _ -> id
 
 -- | Where a client that wants only what comes from now on starts reading.
-eventsEnd :: EventLog -> STM Word64
+eventsEnd :: EventLog n -> STM Word64
 eventsEnd (EventLog var) = (.next) <$> readTVar var
 
 -- | Where a client that has heard of an event starts reading, given the
@@ -239,7 +241,7 @@ eventsEnd (EventLog var) = (.next) <$> readTVar var
 -- it. 'Nothing' when the log has no such event, because it never had or
 -- because it is too long ago; the client then has to read what it follows
 -- again and start from the end.
-eventsAfter :: EventLog -> Maybe BlockHash -> Maybe TxHash -> STM (Maybe Word64)
+eventsAfter :: EventLog n -> Maybe BlockHash -> Maybe TxHash -> STM (Maybe Word64)
 eventsAfter (EventLog var) block tx = do
   l <- readTVar var
   let is e = case e.event of
@@ -250,7 +252,7 @@ eventsAfter (EventLog var) block tx = do
 -- | The events from a number on, waiting for one when there is none yet.
 -- 'Nothing' when the log no longer has that number: the client fell too
 -- far behind.
-readEvents :: EventLog -> Word64 -> STM (Maybe (Seq Entry))
+readEvents :: EventLog n -> Word64 -> STM (Maybe (Seq (Entry n)))
 readEvents (EventLog var) from = do
   l <- readTVar var
   let first = l.next - fromIntegral (Seq.length l.entries)
@@ -260,30 +262,30 @@ readEvents (EventLog var) from = do
     | otherwise -> return (Just (Seq.drop (fromIntegral (from - first)) l.entries))
 
 -- | What a client of the WebSocket chose to hear about.
-data Watch = Watch
+data Watch (n :: Net) = Watch
   { -- | whether it chose at all; a client that did not hears everything
     filtered :: !Bool,
     -- | the addresses that it named
-    plain :: !(HashSet Address),
+    plain :: !(HashSet (Address n)),
     -- | the keys that it named, with the number of addresses derived on
     -- the external and on the change chain
     keys :: !(HashMap XPubSpec (Word32, Word32)),
     -- | the addresses derived from the keys: the key, the chain and the
     -- index of each
-    derived :: !(HashMap Address (XPubSpec, Word32, Word32)),
+    derived :: !(HashMap (Address n) (XPubSpec, Word32, Word32)),
     -- | its Bloom filter
     bloom :: !(Maybe BloomFilter)
   }
   deriving (Eq, Show)
 
 -- | The choice of a client that has not chosen: every transaction.
-everything :: Watch
+everything :: Watch n
 everything =
   Watch {filtered = False, plain = HashSet.empty, keys = HashMap.empty, derived = HashMap.empty, bloom = Nothing}
 
 -- | The choice of a client that wants blocks alone, until it names
 -- something to watch.
-nothing :: Watch
+nothing :: Watch n
 nothing = everything {filtered = True}
 
 -- | The most addresses that a client may name. Those derived from keys do
@@ -304,7 +306,7 @@ maxWatchXPubs = 100
 -- A client that has not chosen is told of everything, and every client is
 -- told of a block and of a transaction that the server does not know. The
 -- network says how the Bloom filter matches, which differs on Bitcoin Cash.
-relevant :: Network -> Word32 -> Maybe Seen -> Watch -> (Bool, Watch)
+relevant :: (KnownNetwork n) => Network n -> Word32 -> Maybe (Seen n) -> Watch n -> (Bool, Watch n)
 relevant _ _ Nothing w = (True, w)
 relevant net gap (Just s) w
   | not w.filtered = (True, w)
@@ -313,12 +315,12 @@ relevant net gap (Just s) w
     touched = HashSet.toList s.addresses
     named = any (`HashSet.member` w.plain) touched
     hits = mapMaybe (`HashMap.lookup` w.derived) touched
-    matched = maybe False (\f -> isJust (bloomRelevantUpdate net f s.tx)) w.bloom
+    matched = maybe False (\f -> isJust (bloomRelevantUpdate f s.tx)) w.bloom
     moved now (spec, chain, index) = extend net spec chain (index + 1 + gap) now
 
 -- | Derive the addresses of a watched key on one chain up to a number of
 -- them, if there are fewer.
-extend :: Network -> XPubSpec -> Word32 -> Word32 -> Watch -> Watch
+extend :: (KnownNetwork n) => Network n -> XPubSpec -> Word32 -> Word32 -> Watch n -> Watch n
 extend net spec chain upto w = case HashMap.lookup spec w.keys of
   Just (external, change)
     | upto > have ->
@@ -344,7 +346,14 @@ extend net spec chain upto w = case HashMap.lookup spec w.keys of
 -- The type of address of a key is normalised for the network first
 -- ('networkXPubSpec'): on Bitcoin Cash the three types of a key are one
 -- key, watched once, with its legacy addresses.
-command :: Network -> Word32 -> (XPubSpec -> IO [XPubBal]) -> TVar Watch -> EventCommand -> IO (Either String ())
+command ::
+  (KnownNetwork n) =>
+  Network n ->
+  Word32 ->
+  (XPubSpec -> IO [XPubBal n]) ->
+  TVar (Watch n) ->
+  EventCommand n ->
+  IO (Either String ())
 command net gap balances var = run . normal
   where
     normal = \case
@@ -354,7 +363,15 @@ command net gap balances var = run . normal
     run = commandOn net gap balances var
 
 -- | 'command', for a command whose key is normalised.
-commandOn :: Network -> Word32 -> (XPubSpec -> IO [XPubBal]) -> TVar Watch -> EventCommand -> IO (Either String ())
+commandOn ::
+  forall n.
+  (KnownNetwork n) =>
+  Network n ->
+  Word32 ->
+  (XPubSpec -> IO [XPubBal n]) ->
+  TVar (Watch n) ->
+  EventCommand n ->
+  IO (Either String ())
 commandOn net gap balances var = \case
   EventWatch as -> change $ \w ->
     let plain = foldl' (flip HashSet.insert) w.plain as
@@ -392,7 +409,7 @@ commandOn net gap balances var = \case
   where
     chosen w = w {filtered = True}
     inUse b = not (nullBalance b)
-    change :: (Watch -> Either String Watch) -> IO (Either String ())
+    change :: (Watch n -> Either String (Watch n)) -> IO (Either String ())
     change f = atomically . stateTVar var $ \w -> case f w of
       Left why -> (Left why, w)
       Right new -> (Right (), new)

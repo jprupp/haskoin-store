@@ -29,6 +29,7 @@ import Data.HashSet qualified as HashSet
 import Data.List (nub)
 import Data.Maybe (catMaybes)
 import Data.Text qualified as T
+import Haskoin (KnownChain, KnownNetwork)
 import Haskoin.Address (Address)
 import Haskoin.Block qualified as H
 import Haskoin.Store.Api.Transactions qualified as Api
@@ -53,17 +54,18 @@ import Haskoin.Transaction
 import Warpy (Stream, streamEncoded)
 
 -- | Handler for @GET \/transaction\/:txid@: a transaction.
-handleTx :: WebState -> Pinned -> GetTx -> IO Transaction
+handleTx :: (KnownNetwork n) => WebState n -> Pinned n -> GetTx -> IO (Transaction n)
 handleTx st p (GetTx txid) =
   withMetrics st (.tx) $
     C.getTransaction p.query txid >>= maybe (throwIO ThingNotFound) return
 
 -- | Handler for @GET \/transactions?txids=…@: several transactions.
 handleTxs ::
-  WebState ->
-  Pinned ->
+  (KnownNetwork n) =>
+  WebState n ->
+  Pinned n ->
   GetTxs ->
-  IO [Transaction]
+  IO [Transaction n]
 handleTxs st p (GetTxs txids) =
   withMetrics st (.tx) $ do
     checkNamed st "txids" (length txids)
@@ -71,10 +73,11 @@ handleTxs st p (GetTxs txids) =
 
 -- | Handler for @GET \/transaction\/:txid\/raw@: a transaction, serialized.
 handleTxRaw ::
-  WebState ->
-  Pinned ->
+  (KnownChain n) =>
+  WebState n ->
+  Pinned n ->
   GetTxRaw ->
-  IO (RawResult Tx)
+  IO (RawResult (Tx n))
 handleTxRaw _ p (GetTxRaw txid) =
   p.query.getManyTxBytes [txid] >>= \case
     [Just bytes] -> RawResult <$> decodedOf "transaction" bytes
@@ -83,10 +86,11 @@ handleTxRaw _ p (GetTxRaw txid) =
 -- | Handler for @GET \/transactions\/raw?txids=…@: several transactions, serialized. The client names
 -- them, so they are all read before the answer begins, and answered in hand.
 handleTxsRaw ::
-  WebState ->
-  Pinned ->
+  (KnownChain n) =>
+  WebState n ->
+  Pinned n ->
   GetTxsRaw ->
-  IO (Stream Tx)
+  IO (Stream (Tx n))
 handleTxsRaw st p (GetTxsRaw txids) = do
   checkNamed st "txids" (length txids)
   found <- catMaybes <$> p.query.getManyTxBytes (nub txids)
@@ -94,7 +98,7 @@ handleTxsRaw st p (GetTxsRaw txids) = do
 
 -- | A block by hash, without the ids of its transactions, which its
 -- pages read. Responds with an error if not found.
-getTxsBlock :: Pinned -> H.BlockHash -> IO BlockHead
+getTxsBlock :: Pinned n -> H.BlockHash -> IO BlockHead
 getTxsBlock p h = p.query.getBlockHead h >>= maybe (throwIO ThingNotFound) return
 
 -- | Handler for @GET \/transactions\/block\/:block@: the transactions of a block, in pieces.
@@ -106,7 +110,7 @@ getTxsBlock p h = p.query.getBlockHead h >>= maybe (throwIO ThingNotFound) retur
 -- outputs that they spend, and the spenders of their outputs
 -- ('getBlockTransactions'). What a piece holds is its own transactions and
 -- a slice of the records, whatever the size of the block.
-handleTxsBlock :: WebState -> Pinned -> GetTxsBlock -> IO [(Int, IO [Transaction])]
+handleTxsBlock :: WebState n -> Pinned n -> GetTxsBlock -> IO [(Int, IO [Transaction n])]
 handleTxsBlock _ p (GetTxsBlock h) = p.query.getBlockTransactions pieceSize =<< getTxsBlock p h
 
 -- | Handler for @GET \/transactions\/block\/:block\/raw@: the transactions of a block, serialized, in pieces.
@@ -114,7 +118,7 @@ handleTxsBlock _ p (GetTxsBlock h) = p.query.getBlockTransactions pieceSize =<< 
 -- it stopped ('getBlockTxBytes'), as 'handleTxsBlock' does. The bytes of
 -- each transaction go out as they are read, in hexadecimal, never decoded
 -- ('serialEncoded').
-handleTxsBlockRaw :: WebState -> Pinned -> GetTxsBlockRaw -> IO (Stream Tx)
+handleTxsBlockRaw :: (KnownChain n) => WebState n -> Pinned n -> GetTxsBlockRaw -> IO (Stream (Tx n))
 handleTxsBlockRaw _ p (GetTxsBlockRaw h) =
   streamEncoded . map (fmap (map (serialEncoded "transaction")) . snd)
     <$> (p.query.getBlockTxBytes pieceSize =<< getTxsBlock p h)
@@ -122,8 +126,9 @@ handleTxsBlockRaw _ p (GetTxsBlockRaw h) =
 -- | Handler for @GET \/transaction\/:txid\/after\/:height@: whether any ancestor
 -- of a transaction is a coinbase confirmed after a height.
 handleTxAfter ::
-  WebState ->
-  Pinned ->
+  (KnownNetwork n) =>
+  WebState n ->
+  Pinned n ->
   GetTxAfter ->
   IO (GenericResult (Maybe Bool))
 handleTxAfter st p (GetTxAfter txid height) =
@@ -134,7 +139,8 @@ handleTxAfter st p (GetTxAfter txid height) =
 -- specified height. Returns 'Nothing' if answer cannot be computed before
 -- hitting limits.
 cbAfterHeight ::
-  StoreRead ->
+  (KnownNetwork n) =>
+  StoreRead n ->
   H.BlockHeight ->
   TxHash ->
   IO (Maybe Bool, Int)
@@ -172,7 +178,7 @@ cbAfterHeight q height txid =
 -- has it in a block, with what the store says if a node took it, and
 -- @checked@ when the rules of "Haskoin.Store.Web.Exposure" ran
 -- (@protect=true@, for a transaction that the store did not have).
-publishTx :: WebState -> Pinned -> PostTx -> IO Api.Published
+publishTx :: (KnownNetwork n) => WebState n -> Pinned n -> PostTx n -> IO Api.Published
 publishTx st p (PostTxWith tx protection) =
   withMetrics st (.txPost) $ do
     mapM_ (checkExempt . length) protection
@@ -183,7 +189,7 @@ publishTx st p (PostTxWith tx protection) =
       Publish.Refused why ->
         throwIO (UserError ("A node refused the transaction: " <> T.unpack why))
       Publish.NodeDown -> throwIO ServerError
-      Publish.Exposed e -> throwIO (KeyExposure (T.unpack (exposureText st.net e)))
+      Publish.Exposed e -> throwIO (KeyExposure (T.unpack (exposureText e)))
   where
     txid = txHash tx
     checkExempt n
@@ -207,7 +213,7 @@ maxExempt = 500
 -- balances of the addresses, both in the view of the request, and both
 -- capped by the limit on full lists; they read nothing once the request
 -- has decided, when its t'Once' has ended ('onceEnded').
-publishing :: WebState -> Pinned -> Maybe [Address] -> Publish.Publishing
+publishing :: (KnownNetwork n) => WebState n -> Pinned n -> Maybe [Address n] -> Publish.Publishing n
 publishing st p protection =
   Publish.Publishing
     { direct = st.toNode,

@@ -63,7 +63,8 @@ import Haskoin
     BlockHeader (..),
     BlockHeight,
     ChainFamily (..),
-    Network (..),
+    KnownChain,
+    Network,
     OutPoint (..),
     Tx (..),
     TxIn (..),
@@ -99,7 +100,6 @@ maxBlockFileSize = 128 * 1024 * 1024
 -- | A folder of block files that a test fills, block by block.
 data ChainWriter = ChainWriter
   { folder :: !FilePath,
-    net :: !Network,
     magic :: !Word32,
     key :: !XorKey,
     maxSize :: !Int,
@@ -117,7 +117,7 @@ data Written = Written
 
 -- | A new folder of block files of a network, made if missing, whose block
 -- files take no record that would bring them to the size given.
-newChainWriter :: Network -> FilePath -> Int -> IO ChainWriter
+newChainWriter :: Network n -> FilePath -> Int -> IO ChainWriter
 newChainWriter net folder maxSize = do
   magic <- maybe (fail ("No disk magic for network " <> net.name)) return (diskMagic net)
   createDirectoryIfMissing True folder
@@ -130,13 +130,13 @@ newChainWriter net folder maxSize = do
         B.writeFile (folder </> "xor.dat") bytes
         return bytes
   state <- newIORef Written {current = 0, blockSize = 0, undoSize = 0, views = HashMap.empty}
-  return ChainWriter {folder, net, magic, key, maxSize, state}
+  return ChainWriter {folder, magic, key, maxSize, state}
 
 -- | Write a block of a height, and its undo record but for the genesis
 -- block, and give their places, as a node's block index would. The block
 -- spends coins that its parent, written before, left, or that it makes
 -- itself; a block of another branch spends what its own parent left.
-writeChainBlock :: ChainWriter -> BlockHeight -> Block -> IO BlockFileVal
+writeChainBlock :: (KnownChain n) => ChainWriter -> BlockHeight -> Block n -> IO BlockFileVal
 writeChainBlock w height block = writeRecords w block =<< connect w height block
 
 -- | Write the undo record of a block written before without one
@@ -146,7 +146,7 @@ writeChainBlock w height block = writeRecords w block =<< connect w height block
 -- blocks as they come, out of their order, and connects them in their
 -- order, so the undo records of a file are not in the order of its blocks.
 -- The block spends what its parent, connected before, left.
-writeConnected :: ChainWriter -> Int -> BlockHeight -> Block -> IO Place
+writeConnected :: ChainWriter -> Int -> BlockHeight -> Block n -> IO Place
 writeConnected w number height block =
   connect w height block >>= \case
     Nothing -> fail "The genesis block has no undo record"
@@ -168,7 +168,7 @@ writeConnected w number height block =
 -- | The undo data of a block of a height, from the coins that its parent
 -- left, none for the genesis block, with the coins after the block kept
 -- for its children.
-connect :: ChainWriter -> BlockHeight -> Block -> IO (Maybe [[Utxo]])
+connect :: ChainWriter -> BlockHeight -> Block n -> IO (Maybe [[Utxo]])
 connect w height block = do
   s <- readIORef w.state
   let before = HashMap.findWithDefault HashMap.empty block.header.prev s.views
@@ -200,7 +200,7 @@ connect w height block = do
 -- | Write a block and the undo data given, if any, and give their places:
 -- for a test of the records themselves, whose undo data need not be that
 -- of a chain. The coins of 'writeChainBlock' do not change.
-writeRecords :: ChainWriter -> Block -> Maybe [[Utxo]] -> IO BlockFileVal
+writeRecords :: (KnownChain n) => ChainWriter -> Block n -> Maybe [[Utxo]] -> IO BlockFileVal
 writeRecords w block undo = do
   s0 <- readIORef w.state
   let record = blockRecordBytes w.magic block

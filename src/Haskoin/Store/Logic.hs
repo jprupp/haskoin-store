@@ -116,7 +116,7 @@ import Data.IntMap.Strict qualified as I
 import Data.List (nub, zip4)
 import Data.Map.Strict qualified as M
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Set qualified as S
 import Data.String.Conversions (cs)
 import Data.Text (Text)
@@ -127,8 +127,12 @@ import Haskoin
     Block (..),
     BlockHash,
     BlockHeader (..),
-    Network (..),
+    KnownNetwork,
+    Net,
+    Network,
     OutPoint (..),
+    Satoshi (..),
+    TokenAmount (..),
     TokenData (..),
     Tx (..),
     TxHash (..),
@@ -203,16 +207,16 @@ instance Show ImportException where
 -------------------------------------------------------------------------------
 
 -- | Log a message with the logger of the writer.
-logDebug, logError :: Writer -> Text -> IO ()
+logDebug, logError :: Writer n -> Text -> IO ()
 logDebug wr = logAt LevelDebug (writerLogger wr)
 logError wr = logAt LevelError (writerLogger wr)
 
 -- | Address of an output script, if it has one on the network.
-scriptAddress :: Writer -> B.ByteString -> Maybe Address
-scriptAddress wr = eitherToMaybe . scriptToAddressBS (writerNet wr)
+scriptAddress :: (KnownNetwork n) => Writer n -> B.ByteString -> Maybe (Address n)
+scriptAddress _ = eitherToMaybe . scriptToAddressBS
 
 -- | An output as an unspent output, given the position of its transaction.
-unspentOutput :: Writer -> BlockRef -> OutPoint -> TxOut -> Unspent
+unspentOutput :: (KnownNetwork n) => Writer n -> BlockRef -> OutPoint -> TxOut -> Unspent n
 unspentOutput wr br p o =
   Unspent
     { block = br,
@@ -223,7 +227,7 @@ unspentOutput wr br p o =
     }
 
 -- | Data of the best block. Throws 'BestBlockNotFound' if there is none.
-bestBlockData :: Writer -> IO BlockData
+bestBlockData :: Writer n -> IO (BlockData n)
 bestBlockData wr = do
   h <-
     getBestBlock wr >>= \case
@@ -242,18 +246,18 @@ bestBlockData wr = do
 -------------------------------------------------------------------------------
 
 -- | Import the genesis block if the database has no best block yet.
-initBest :: Writer -> IO ()
+initBest :: forall n. (KnownNetwork n) => Writer n -> IO ()
 initBest wr = do
   logDebug wr "Initializing best block"
   let net = writerNet wr
   m <- getBestBlock wr
   when (isNothing m) . void $ do
     logDebug wr "Importing Genesis block"
-    importBlock wr (genesisBlock net) (genesisNode net)
+    importBlock wr (genesisBlock @n) (genesisNode net)
 
 -- | Check that a block builds on the best block, or that it is the genesis block
 -- of an empty database.
-checkNewBlock :: Writer -> Block -> BlockNode -> IO ()
+checkNewBlock :: Writer n -> Block n -> BlockNode -> IO ()
 checkNewBlock wr b n =
   getBestBlock wr >>= \case
     Nothing
@@ -275,11 +279,16 @@ checkNewBlock wr b n =
 --
 -- The block is not validated: the node that the store follows did that
 -- (see the head of the module).
-importBlock :: Writer -> Block -> BlockNode -> IO (BlockData, [TxData])
+importBlock :: (KnownNetwork n) => Writer n -> Block n -> BlockNode -> IO (BlockData n, [TxData n])
 importBlock wr b n = snd <$> importPrepared wr b n
 
 -- | 'importBlock', with what was worked out of the block.
-importPrepared :: Writer -> Block -> BlockNode -> IO (PreparedBlock, (BlockData, [TxData]))
+importPrepared ::
+  (KnownNetwork n) =>
+  Writer n ->
+  Block n ->
+  BlockNode ->
+  IO (PreparedBlock n, (BlockData n, [TxData n]))
 importPrepared wr b n = do
   checkNewBlock wr b n
   (pb, preparing) <- stopwatch (prepareBlock (writerNet wr) b)
@@ -303,7 +312,7 @@ importPrepared wr b n = do
 -- node's files has just made, so that it is in the page cache. A block
 -- whose undo record the files do not hold, or that does not decode, is
 -- not imported.
-importBlockAt :: Writer -> Block -> BlockNode -> BlockFileVal -> IO (BlockData, [TxData])
+importBlockAt :: (KnownNetwork n) => Writer n -> Block n -> BlockNode -> BlockFileVal -> IO (BlockData n, [TxData n])
 importBlockAt wr b n places = do
   (pb, done) <- importPrepared wr b n
   undo <- case places.undo of
@@ -333,15 +342,15 @@ importBlockAt wr b n places = do
 
 -- | A transaction of a block with what its import needs of it, worked out
 -- once, from the transaction alone.
-data PreparedTx = PreparedTx
-  { tx :: !Tx,
+data PreparedTx (n :: Net) = PreparedTx
+  { tx :: !(Tx n),
     -- | its hash
     txid :: !TxHash,
     -- | the outputs that it spends, in the order of its inputs: none for a
     -- coinbase
     spends :: ![OutPoint],
     -- | the address of each of its outputs, for those that have one
-    paid :: ![Maybe Address],
+    paid :: ![Maybe (Address n)],
     -- | the tokens of each of its outputs, for those that hold any
     -- (CashTokens, on Bitcoin Cash only)
     tokens :: ![Maybe TokenData],
@@ -354,12 +363,12 @@ data PreparedTx = PreparedTx
   deriving anyclass (NFData)
 
 -- | A block with what its import needs of it, worked out once.
-data PreparedBlock = PreparedBlock
+data PreparedBlock (n :: Net) = PreparedBlock
   { -- | its transactions, in its order
-    txs :: ![PreparedTx],
+    txs :: ![PreparedTx n],
     -- | the same, each after those that it spends, with its position in
     -- the block ('sortTxs')
-    ordered :: ![(Word32, PreparedTx)],
+    ordered :: ![(Word32, PreparedTx n)],
     -- | bytes of the block
     size :: !Int,
     -- | weight of the block, as BIP 141 defines it
@@ -375,7 +384,7 @@ data PreparedBlock = PreparedBlock
 -- size and the weight of the block are sums of those, with the header and
 -- the count of transactions, instead of two more serialisations of the
 -- whole block.
-prepareBlock :: Network -> Block -> IO PreparedBlock
+prepareBlock :: (KnownNetwork n) => Network n -> Block n -> IO (PreparedBlock n)
 prepareBlock net b = do
   txs <- concat <$> onAllCores 2 16 (evaluate . force . map (prepareTx net)) b.txs
   let count = length txs
@@ -388,20 +397,20 @@ prepareBlock net b = do
   return PreparedBlock {txs, ordered, size = full, weight = 3 * base + full}
 
 -- | Work out what the import of a block needs of one of its transactions.
-prepareTx :: Network -> Tx -> PreparedTx
+prepareTx :: forall n. (KnownNetwork n) => Network n -> Tx n -> PreparedTx n
 prepareTx net tx =
   PreparedTx
     { tx,
       txid = TxHash (doubleSHA256 stripped),
       spends = prevOuts tx,
-      paid = map (eitherToMaybe . scriptToAddressBS net . (.script)) tx.outputs,
+      paid = map (eitherToMaybe . scriptToAddressBS . (.script)) tx.outputs,
       tokens = map (scriptTokens net . (.script)) tx.outputs,
       size = if null tx.witness then B.length stripped else B.length (encode tx),
       base = B.length stripped
     }
   where
     -- what 'txHash' hashes
-    stripped = encode (tx :: Tx) {witness = []}
+    stripped = encode (tx {witness = []} :: Tx n)
 
 -- | Read ahead what the rules will read from the database for a block,
 -- into the read cache of the batch: the outputs that the block spends and
@@ -420,7 +429,7 @@ prepareTx net tx =
 -- of the outputs that it spends, are not read: they are changed without
 -- being read (@addChainTx@). It gives how long the read of the unspent
 -- outputs took, in seconds.
-readAheadBlock :: Writer -> PreparedBlock -> IO Double
+readAheadBlock :: (KnownNetwork n) => Writer n -> PreparedBlock n -> IO Double
 readAheadBlock wr pb = snd <$> stopwatch (readAheadUnspents wr outside)
   where
     made = H.fromList (map (.txid) pb.txs)
@@ -432,12 +441,13 @@ readAheadBlock wr pb = snd <$> stopwatch (readAheadUnspents wr outside)
 -- The function says what the unspent output of an outpoint is: the batch
 -- that the import reads ('importBlock').
 applyBlock ::
-  Writer ->
-  Block ->
+  (KnownNetwork n) =>
+  Writer n ->
+  Block n ->
   BlockNode ->
-  PreparedBlock ->
-  (OutPoint -> IO (Maybe Unspent)) ->
-  IO (BlockData, [TxData])
+  PreparedBlock n ->
+  (OutPoint -> IO (Maybe (Unspent n))) ->
+  IO (BlockData n, [TxData n])
 applyBlock wr b n pb coinOf = do
   let net = writerNet wr
   -- the height at which the chain up to the parent switched to blocks of
@@ -471,9 +481,9 @@ applyBlock wr b n pb coinOf = do
             size = fromIntegral pb.size,
             txs = map (.txid) pb.txs,
             weight = if net.segWit then fromIntegral pb.weight else 0,
-            subsidy = subsidy,
-            fee = sum $ map txDataFee tds,
-            outputs = sum $ map (sum . map (.value) . (.outputs)) (drop 1 b.txs)
+            subsidy = Satoshi subsidy,
+            fee = mconcat $ map txDataFee tds,
+            outputs = mconcat $ map (mconcat . map (.value) . (.outputs)) (drop 1 b.txs)
           }
   insertBlock wr first bd
   insertNumber wr first NumberVal {height = n.height, hash = headerHash n.header}
@@ -484,7 +494,8 @@ applyBlock wr b n pb coinOf = do
 -- number of its first transaction: that of each is the first and its
 -- position.
 importTxs ::
-  Writer -> BlockNode -> Word64 -> [(Word32, PreparedTx)] -> (OutPoint -> IO (Maybe Unspent)) -> IO [TxData]
+  (KnownNetwork n) =>
+  Writer n -> BlockNode -> Word64 -> [(Word32, PreparedTx n)] -> (OutPoint -> IO (Maybe (Unspent n))) -> IO [TxData n]
 importTxs wr bn first ordered coinOf = mapM (uncurry action) ordered
   where
     br i = BlockRef {height = bn.height, position = i}
@@ -515,7 +526,8 @@ importTxs wr bn first ordered coinOf = mapM (uncurry action) ordered
 -- store. The time of first sight is what a transaction has while it is in
 -- the pool.
 importChainTx ::
-  Writer -> BlockRef -> Word64 -> Word64 -> PreparedTx -> (OutPoint -> IO (Maybe Unspent)) -> IO TxData
+  (KnownNetwork n) =>
+  Writer n -> BlockRef -> Word64 -> Word64 -> PreparedTx n -> (OutPoint -> IO (Maybe (Unspent n))) -> IO (TxData n)
 importChainTx wr br number time p coinOf = do
   us <- forM p.spends $ \o ->
     coinOf o >>= \case
@@ -539,7 +551,16 @@ importChainTx wr br number time p coinOf = do
 -- rows of the two numbers are read and written whole, as a bootstrap
 -- writes them, which leaves the outputs of the earlier out
 -- ('Haskoin.Store.NodeFiles.Coin.isBip30Unspendable').
-moveChainTx :: Writer -> PreparedTx -> BlockRef -> BlockRef -> Word64 -> Word64 -> IO TxData
+moveChainTx ::
+  forall n.
+  (KnownNetwork n) =>
+  Writer n ->
+  PreparedTx n ->
+  BlockRef ->
+  BlockRef ->
+  Word64 ->
+  Word64 ->
+  IO (TxData n)
 moveChainTx wr p old new number time = do
   before <- numberOf wr old
   let bits = (writerReader wr).spanBits
@@ -560,7 +581,7 @@ moveChainTx wr p old new number time = do
   where
     h = p.txid
     move u = do
-      let u' = (u :: Unspent) {block = new}
+      let u' = (u :: Unspent n) {block = new}
       insertUnspent wr u'
       forM_ u.address $ \a -> deleteAddrUnspent wr a u >> insertAddrUnspent wr a u'
       forM_ (unspentTokens wr u) $ \k -> deleteCatUnspent wr k.category u >> insertCatUnspent wr k.category u'
@@ -569,7 +590,7 @@ moveChainTx wr p old new number time = do
 -- number of the first transaction of the block of the main chain at its
 -- height, and its position. A place of no block of the main chain is an
 -- error: the database contradicts itself.
-numberOf :: Writer -> BlockRef -> IO Word64
+numberOf :: Writer n -> BlockRef -> IO Word64
 numberOf wr = \case
   BlockRef {height, position} -> do
     heads <- catMaybes <$> (getBlocksAtHeight wr height >>= mapM (getBlockHead wr))
@@ -583,8 +604,8 @@ numberOf wr = \case
     throwIO TxNotFound
 
 -- | What a transaction pays to each of its addresses.
-paidTo :: PreparedTx -> M.Map Address Word64
-paidTo p = M.fromListWith (+) [(a, o.value) | (Just a, o) <- zip p.paid p.tx.outputs]
+paidTo :: PreparedTx n -> M.Map (Address n) Word64
+paidTo p = M.fromListWith (+) [(a, o.value.get) | (Just a, o) <- zip p.paid p.tx.outputs]
 
 -- | Revert the best block: make its parent the best block, mark it as not in
 -- the main chain, and take its transactions out of the chain, each after
@@ -609,7 +630,7 @@ paidTo p = M.fromListWith (+) [(a, o.value) | (Just a, o) <- zip p.paid p.tx.out
 -- abandons the block empties the pool that the fleet shares, and the
 -- keeper fills it again from its node's mempool, which holds them again
 -- ("Haskoin.Store.Fleet.Member").
-revertBlock :: Writer -> BlockHash -> IO ()
+revertBlock :: (KnownNetwork n) => Writer n -> BlockHash -> IO ()
 revertBlock wr bh = do
   bd <-
     bestBlockData wr >>= \b ->
@@ -664,7 +685,7 @@ revertBlock wr bh = do
 
 -- | Data of a new transaction of a block, from its position, time and the
 -- outputs it spends. It cannot be replaced by fee: a block confirms it.
-prepareTxData :: BlockRef -> Word64 -> Tx -> [Unspent] -> TxData
+prepareTxData :: BlockRef -> Word64 -> Tx n -> [Unspent n] -> TxData n
 prepareTxData br tt tx us =
   TxData
     { block = br,
@@ -685,24 +706,24 @@ prepareTxData br tt tx us =
 --
 -- The import of a block does not go through here: it changes a balance
 -- without reading it (@addChainTx@). This is for taking a block out.
-modifyBalance :: Writer -> Address -> (Balance -> Balance) -> IO ()
+modifyBalance :: (KnownNetwork n) => Writer n -> Address n -> (Balance n -> Balance n) -> IO ()
 modifyBalance wr a f = do
   b <- f . fromMaybe (zeroBalance a) <$> getBalance wr a
   if nullBalance b then deleteBalance wr a else setBalance wr b
 
 -- | Change the tokens of a category at an address in the chain, by reading
 -- them and writing them whole, as 'modifyBalance' does a balance.
-modifyTokBal :: Writer -> Address -> TxHash -> (TokBalVal -> TokBalVal) -> IO ()
+modifyTokBal :: (KnownNetwork n) => Writer n -> Address n -> TxHash -> (TokBalVal -> TokBalVal) -> IO ()
 modifyTokBal wr a c f = do
   v <- f . fromMaybe def <$> getTokBal wr a c
   setTokBal wr a c (Just v)
 
 -- | The tokens of the script field of an output, on Bitcoin Cash.
-scriptTokens' :: Writer -> B.ByteString -> Maybe TokenData
+scriptTokens' :: (KnownNetwork n) => Writer n -> B.ByteString -> Maybe TokenData
 scriptTokens' wr = scriptTokens (writerNet wr)
 
 -- | The tokens of an unspent output.
-unspentTokens :: Writer -> Unspent -> Maybe TokenData
+unspentTokens :: (KnownNetwork n) => Writer n -> Unspent n -> Maybe TokenData
 unspentTokens wr u = scriptTokens' wr u.script
 
 -- | What an output that holds some tokens adds to the token balance of its
@@ -710,7 +731,7 @@ unspentTokens wr u = scriptTokens' wr u.script
 -- output. The amount received and the count of transactions are counted
 -- apart.
 tokensIn :: TokenData -> TokBalVal
-tokensIn t = (def :: TokBalVal) {amount = t.amount, nfts = maybe 0 (const 1) t.nft, outputs = 1}
+tokensIn t = (def :: TokBalVal) {amount = t.amount.get, nfts = maybe 0 (const 1) t.nft, outputs = 1}
 
 -- | What an output that holds some tokens takes off the token balance of
 -- its address when it is spent: 'tokensIn', each number by its two's
@@ -737,12 +758,12 @@ takeTokens t v =
     d = tokensIn t
 
 -- | The categories of the tokens that a transaction spends and makes.
-tokenCategories :: [(Maybe Address, TokenData)] -> [(Maybe Address, TokenData)] -> [TxHash]
+tokenCategories :: [(Maybe (Address n), TokenData)] -> [(Maybe (Address n), TokenData)] -> [TxHash]
 tokenCategories spent made = S.toList (S.fromList [t.category | (_, t) <- spent <> made])
 
 -- | The addresses and categories of the tokens that a transaction spends
 -- and makes, each pair once: their counts of transactions go up by one.
-tokenHolders :: [(Maybe Address, TokenData)] -> [(Maybe Address, TokenData)] -> [(Address, TxHash)]
+tokenHolders :: [(Maybe (Address n), TokenData)] -> [(Maybe (Address n), TokenData)] -> [(Address n, TxHash)]
 tokenHolders spent made = S.toList (S.fromList [(a, t.category) | (Just a, t) <- spent <> made])
 
 -- | Subtract, or stop: no count or amount of the chain goes below zero.
@@ -793,7 +814,7 @@ lessReceived x y = x - min x y
 -- count of transactions of every address that the transaction touches
 -- goes up by one, so none of them comes to nothing. Taking a block out
 -- reads each value and writes it whole ('removeChainTx').
-addChainTx :: Writer -> Word64 -> PreparedTx -> TxData -> [Unspent] -> IO ()
+addChainTx :: (KnownNetwork n) => Writer n -> Word64 -> PreparedTx n -> TxData n -> [Unspent n] -> IO ()
 addChainTx wr number p td us = do
   forM_ (M.toList amounts) $ \(a, (paid, out)) -> do
     addEntry wr a (entryOf number paid out fee)
@@ -808,10 +829,10 @@ addChainTx wr number p td us = do
     when (genesisless td.block && isCoin (writerNet wr) o.script) (insertUnspent wr u)
     forM_ address $ \a -> do
       insertAddrUnspent wr a u
-      mergeBalance wr a (def :: BalVal) {confirmed = o.value, utxo = 1, received = o.value}
+      mergeBalance wr a (def :: BalVal) {confirmed = o.value.get, utxo = 1, received = o.value.get}
     forM_ tokens $ \t -> do
       insertCatUnspent wr t.category u
-      forM_ address $ \a -> mergeTokBal wr a t.category (tokensIn t) {received = t.amount}
+      forM_ address $ \a -> mergeTokBal wr a t.category (tokensIn t) {received = t.amount.get}
   zipWithM_ spend [0 ..] p.spends
   insertTxRef wr h td.block
   where
@@ -820,13 +841,13 @@ addChainTx wr number p td us = do
       MemRef {} -> False
     h = p.txid
     -- the fee of a spend, as the transaction's body gives it
-    fee = txDataFee td
+    fee = (txDataFee td).get
     -- what the transaction pays to and spends from each of its addresses
     amounts =
       M.fromListWith
         (\(p1, s1) (p2, s2) -> (p1 + p2, s1 + s2))
-        ( [(a, (o.value, 0)) | (Just a, o) <- zip p.paid td.tx.outputs]
-            <> [(a, (0, u.value)) | u <- us, Just a <- [u.address]]
+        ( [(a, (o.value.get, 0)) | (Just a, o) <- zip p.paid td.tx.outputs]
+            <> [(a, (0, u.value.get)) | u <- us, Just a <- [u.address]]
         )
     spent = [(u.address, t) | u <- us, Just t <- [unspentTokens wr u]]
     made = [(a, t) | (a, Just t) <- zip p.paid p.tokens]
@@ -842,7 +863,7 @@ addChainTx wr number p td us = do
       forM_ u.address $ \a -> do
         deleteAddrUnspent wr a u
         -- taken off by adding the two's complement
-        mergeBalance wr a (def :: BalVal) {confirmed = negate u.value, utxo = negate 1}
+        mergeBalance wr a (def :: BalVal) {confirmed = negate u.value.get, utxo = negate 1}
       forM_ (unspentTokens wr u) $ \t -> do
         deleteCatUnspent wr t.category u
         forM_ u.address $ \a -> mergeTokBal wr a t.category (tokensOut t)
@@ -854,10 +875,10 @@ addChainTx wr number p td us = do
 -- A count or an amount that
 -- would go below zero stops the store (@less@), but for the amount of
 -- tokens received, which stops at zero ('lessReceived').
-removeChainTx :: Writer -> TxData -> IO ()
+removeChainTx :: forall n. (KnownNetwork n) => Writer n -> TxData n -> IO ()
 removeChainTx wr td = do
   forM_ (txDataAddresses wr td) $ \a ->
-    modifyBalance wr a $ \b -> (b :: Balance) {txs = less "count of transactions" b.txs 1}
+    modifyBalance wr a $ \b -> (b :: Balance n) {txs = less "count of transactions" b.txs 1}
   let spent = [(scriptAddress wr pv.script, t) | pv <- I.elems td.prevs, Just t <- [scriptTokens' wr pv.script]]
       made = [(scriptAddress wr o.script, t) | o <- td.tx.outputs, Just t <- [scriptTokens' wr o.script]]
   forM_ (tokenCategories spent made) $ \c -> deleteCatTx wr c TxRef {block = td.block, txid = h}
@@ -870,16 +891,16 @@ removeChainTx wr td = do
     forM_ u.address $ \a -> do
       deleteAddrUnspent wr a u
       modifyBalance wr a $ \b ->
-        (b :: Balance)
-          { confirmed = less "confirmed balance" b.confirmed o.value,
+        (b :: Balance n)
+          { confirmed = Satoshi (less "confirmed balance" b.confirmed.get o.value.get),
             utxo = less "count of unspent outputs" b.utxo 1,
-            received = less "amount received" b.received o.value
+            received = Satoshi (less "amount received" b.received.get o.value.get)
           }
     forM_ (unspentTokens wr u) $ \t -> do
       deleteCatUnspent wr t.category u
       forM_ u.address $ \a ->
         modifyTokBal wr a t.category $ \v ->
-          (takeTokens t v) {received = lessReceived v.received t.amount}
+          (takeTokens t v) {received = lessReceived v.received t.amount.get}
   -- an output that the transaction spent comes back from the undo record
   -- of its block, which has its amount and its script, and from the record
   -- of the transaction that made it, which says where that one is
@@ -894,7 +915,8 @@ removeChainTx wr td = do
     insertUnspent wr u
     forM_ u.address $ \a -> do
       insertAddrUnspent wr a u
-      modifyBalance wr a $ \b -> (b :: Balance) {confirmed = b.confirmed + prev.value, utxo = b.utxo + 1}
+      modifyBalance wr a $ \b ->
+        (b :: Balance n) {confirmed = Satoshi (b.confirmed.get + prev.value.get), utxo = b.utxo + 1}
     forM_ (unspentTokens wr u) $ \t -> do
       insertCatUnspent wr t.category u
       forM_ u.address $ \a -> modifyTokBal wr a t.category (addTokBalVal (tokensIn t))
@@ -909,14 +931,12 @@ removeChainTx wr td = do
 -- | Addresses that a transaction is indexed under: those of its outputs and
 -- of the outputs that it spends. An output script counts only when it has
 -- an address on the network.
-txDataAddresses :: Writer -> TxData -> [Address]
-txDataAddresses wr t =
+txDataAddresses :: (KnownNetwork n) => Writer n -> TxData n -> [Address n]
+txDataAddresses _ t =
   nub' . rights $
-    map (scriptToAddressBS net . (.script)) (I.elems t.prevs)
-      <> map (scriptToAddressBS net . (.script)) t.tx.outputs
-  where
-    net = writerNet wr :: Network
+    map (scriptToAddressBS . (.script)) (I.elems t.prevs)
+      <> map (scriptToAddressBS . (.script)) t.tx.outputs
 
 -- | Outputs spent by a transaction, without the null outpoint of a coinbase.
-prevOuts :: Tx -> [OutPoint]
+prevOuts :: Tx n -> [OutPoint]
 prevOuts tx = filter (/= nullOutPoint) (map (.outpoint) tx.inputs)

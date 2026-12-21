@@ -29,15 +29,19 @@ import Data.List (find)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
-import Data.Serialize (encode)
+import Data.Persist (putBE, runPut)
 import Data.Set qualified as Set
 import Data.Word (Word32)
 import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeader (..),
-    Network (..),
+    KnownChain,
+    LockTime (..),
+    Net (..),
     OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
     Tx (..),
     TxIn (..),
     TxOut (..),
@@ -59,7 +63,7 @@ import System.FilePath ((</>))
 -- block on the parent's chain made, the parent included. A parent that is
 -- not among them has none. A block whose parent is not among them is at
 -- height 0.
-chainSpends :: [Block] -> Spends
+chainSpends :: [Block n] -> Spends
 chainSpends blocks parent ops = pure $ do
   _ <- Map.lookup parent byHash
   let line = Set.fromList (ancestry parent)
@@ -84,12 +88,13 @@ chainSpends blocks parent ops = pure $ do
 
 -- | 'chainSpends' of every block in the block files of a folder, read
 -- again at each call: a test writes blocks after it starts the watch.
-folderSpends :: BlockReader -> Spends
+folderSpends :: forall n. (KnownChain n) => BlockReader n -> Spends
 folderSpends folder parent ops = do
   numbers <- fileNumbers folder BlockFile
   blocks <- concat <$> mapM blocksIn numbers
   chainSpends blocks parent ops
   where
+    blocksIn :: Int -> IO [Block n]
     blocksIn number = withNodeFile folder BlockFile number $ \file -> do
       records <- recordsUpTo (blockRecords folder.magic folder.key number 0) file
       rights <$> mapM (\r -> readBlock folder.key file r.place (headerHash r.header)) records
@@ -107,14 +112,20 @@ writeSiblings :: FilePath -> [Int] -> IO [(BlockHash, BlockFileVal)]
 writeSiblings dir spent = do
   writer <- newChainWriter btcRegTest dir 1000000
   let genesis = Block btcRegTest.genesisHeader [btcRegTest.genesisTx]
-      outputs = coinbase 1 [TxOut (1000 * k) "\x51" | k <- [1 .. 4]]
+      outputs = coinbase 1 [TxOut (Satoshi (1000 * k)) "\x51" | k <- [1 .. 4]]
       funding = child genesis.header 1 outputs []
       sibling n coin =
         child
           funding.header
           (100 + n)
-          (coinbase (100 + n) [TxOut 5000000000 "\x51"])
-          [Tx 1 [TxIn (OutPoint (txHash outputs) (fromIntegral coin)) "" maxBound] [TxOut 1 "\x51"] [] 0]
+          (coinbase (100 + n) [TxOut (Satoshi 5000000000) "\x51"])
+          [ Tx
+              1
+              [TxIn (OutPoint (txHash outputs) (fromIntegral coin)) "" (Sequence maxBound)]
+              [TxOut (Satoshi 1) "\x51"]
+              []
+              (LockTime 0)
+          ]
   _ <- writeChainBlock writer 0 genesis
   _ <- writeChainBlock writer 1 funding
   made <- forM (zip [0 ..] spent) $ \(n, coin) -> do
@@ -125,9 +136,10 @@ writeSiblings dir spent = do
   B.writeFile (dir </> "index" </> "000003.log") "log"
   pure made
   where
-    -- a coinbase told from the others by a tag
-    coinbase :: Word32 -> [TxOut] -> Tx
-    coinbase tag outs = Tx 1 [TxIn nullOutPoint (encode tag) maxBound] outs [] 0
+    -- a coinbase told from the others by a tag, its four bytes with the
+    -- most significant first
+    coinbase :: Word32 -> [TxOut] -> Tx 'BtcRegTest
+    coinbase tag outs = Tx 1 [TxIn nullOutPoint (runPut (putBE tag)) (Sequence maxBound)] outs [] (LockTime 0)
     -- a block on a parent, with the tag of its coinbase as its nonce
     child parent tag cb txs =
       let merkle = either (error "no merkle root") id (buildMerkleRoot (map txHash (cb : txs)))

@@ -15,19 +15,13 @@
 -- variable, so these functions live in a module with no other names for them
 -- to shadow.
 module Haskoin.Store.Records
-  ( anonymous,
-    loggingTo,
+  ( loggingTo,
   )
 where
 
-import Haskoin (Network (..))
 import Haskoin.Store (StoreConfig (..))
 import Haskoin.Store.Log (Logger)
 
--- | A network with no name, as a client of the store is given one.
-anonymous :: Network -> Network
-anonymous n = let Network {..} = n in Network {name = "", ..}
-
 -- | A store configuration that logs through another logger.
-loggingTo :: Logger -> StoreConfig -> StoreConfig
+loggingTo :: Logger -> StoreConfig n -> StoreConfig n
 loggingTo l c = let StoreConfig {..} = c in StoreConfig {logger = l, ..}

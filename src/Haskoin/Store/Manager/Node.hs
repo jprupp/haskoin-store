@@ -46,7 +46,7 @@ import Data.List.NonEmpty qualified as NE
 import Data.Maybe (isJust)
 import Data.Text qualified as T
 import Database.Redis qualified as Redis
-import Haskoin (Network (..), headerHash)
+import Haskoin (KnownNetwork, Net, headerHash)
 import Haskoin.Bitcoind.Endpoint (describeEndpoint)
 import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..))
 import Haskoin.Bitcoind.Zmq (SequenceChange (..))
@@ -114,14 +114,14 @@ import NQE (Publisher)
 
 -- | What 'withStoreNode' started, for "Haskoin.Store.Manager" to start
 -- the rest around and to make the t'Haskoin.Store.Manager.Store' of.
-data Started = Started
+data Started (n :: Net) = Started
   { -- | the mirror of the mempool of the node that the store follows
     -- ("Haskoin.Store.Mirror.Run"): 'Nothing' for a store without Redis
-    mirror :: !(Maybe Runner),
+    mirror :: !(Maybe (Runner n)),
     -- | the health of these parts as @\/health@ reads it
     health :: !HealthReads,
     -- | the store as a member of its fleet ('storeMember')
-    member :: !(Maybe Member)
+    member :: !(Maybe (Member n))
   }
 
 -- | The link to the node that a store follows, from its configuration,
@@ -139,7 +139,7 @@ data Started = Started
 --   warm-up), is asked again every @rpcWait@, as the link asks a node
 --   that is down, and the log says why once: the store waits for it with
 --   no bound of its own.
-nodeMode :: StoreConfig -> IO (FollowNode, LinkConfig)
+nodeMode :: StoreConfig n -> IO (FollowNode, LinkConfig n)
 nodeMode cfg = case cfg.follow of
   Nothing -> refuse "The store was given no node to follow"
   Just node -> do
@@ -203,13 +203,14 @@ nodeMode cfg = case cfg.follow of
 -- The member expires nothing by its own clock: what leaves the node's
 -- mempool leaves the pool when the mirror says so.
 withStoreNode ::
-  StoreConfig ->
-  LinkConfig ->
+  (KnownNetwork n) =>
+  StoreConfig n ->
+  LinkConfig n ->
   SharedFolder ->
   Maybe Redis.Connection ->
-  DatabaseReader ->
+  DatabaseReader n ->
   Publisher StoreEvent ->
-  (Started -> IO a) ->
+  (Started n -> IO a) ->
   IO a
 withStoreNode cfg lc files redis db pub action = do
   let bounds = Mirror.defaultConfig chain
@@ -321,7 +322,7 @@ withStoreNode cfg lc files redis db pub action = do
     -- a probe of @\/health@ that finds a best block that the follower does
     -- not know wakes it: how it follows a node in its initial download,
     -- which publishes no block
-    probed :: Follower -> ChainInfo -> IO ()
+    probed :: Follower n -> ChainInfo -> IO ()
     probed follower info = do
       known <- readTVarIO follower.nodeBest
       unless (fmap (headerHash . (.header)) known == Just info.bestBlockHash) $
@@ -351,7 +352,7 @@ anyM f = \case
 -- the words of a step of the start. The rule of the keeper's next block
 -- that makes a member of a fleet unwell fails the check of the fleet
 -- instead ("Haskoin.Store.Web.Health").
-followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
+followHealth :: Link.NodeLink n -> Maybe (Runner n) -> Follower n -> HealthReads
 followHealth lk mirror follower =
   HealthReads
     { node = do

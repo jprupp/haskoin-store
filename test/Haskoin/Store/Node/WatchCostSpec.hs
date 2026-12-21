@@ -24,17 +24,20 @@ import Control.Monad (foldM)
 import Data.ByteString qualified as B
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
-import Data.Serialize (encode)
+import Data.Persist (putBE, runPut)
 import Data.Word (Word32)
 import Haskoin
   ( Block (..),
     BlockHeader (..),
-    Network (..),
+    LockTime (..),
+    Net (..),
+    Satoshi (..),
     Tx (..),
     TxIn (..),
     TxOut (..),
     btcRegTest,
     buildMerkleRoot,
+    finalSequence,
     headerHash,
     nullOutPoint,
     txHash,
@@ -75,7 +78,7 @@ spec =
 
 -- | A folder of made-up block files of this size, with the genesis block
 -- and a block index that never changes, and the watch's view of it.
-withMadeFolder :: Int -> (ChainWriter -> WatchFolder -> IO a) -> IO a
+withMadeFolder :: Int -> (ChainWriter -> WatchFolder 'BtcRegTest -> IO a) -> IO a
 withMadeFolder size action =
   withSystemTempDirectory "haskoin-store-watch-cost-" $ \dir -> do
     writer <- newChainWriter btcRegTest dir size
@@ -88,7 +91,7 @@ withMadeFolder size action =
 
 -- | Writes a block, updates the watch, and locates the block in it, as
 -- the store does when its node announces a block.
-follow :: ChainWriter -> WatchFolder -> Watch -> Block -> IO Watch
+follow :: ChainWriter -> WatchFolder 'BtcRegTest -> Watch -> Block 'BtcRegTest -> IO Watch
 follow writer folder w block = do
   _ <- writeRecords writer block (Just [])
   u <- orFail =<< updateWatch folder w
@@ -102,11 +105,17 @@ follow writer folder w block = do
     (_, Left notYet) -> fail (describeNotYet (headerHash block.header) notYet)
 
 -- | Blocks with only their coinbase, from a parent at a height.
-chainFrom :: BlockHeader -> Word32 -> [Block]
+chainFrom :: BlockHeader -> Word32 -> [Block 'BtcRegTest]
 chainFrom parent height = b : chainFrom b.header (height + 1)
   where
     b = Block (BlockHeader 0x20000000 (headerHash parent) merkle (parent.timestamp + 600) parent.bits 0) [cb]
-    cb = Tx 1 [TxIn nullOutPoint (encode height) maxBound] [TxOut 5000000000 "\x51"] [] 0
+    cb =
+      Tx
+        1
+        [TxIn nullOutPoint (runPut (putBE height)) finalSequence]
+        [TxOut (Satoshi 5000000000) "\x51"]
+        []
+        (LockTime 0)
     merkle = either (error "no merkle root") id (buildMerkleRoot [txHash cb])
 
 orFail :: Either WatchFailure a -> IO a

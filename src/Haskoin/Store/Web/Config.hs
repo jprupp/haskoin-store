@@ -25,6 +25,7 @@ import Data.IORef (IORef)
 import Data.Int (Int64)
 import Haskoin.Bitcoind.Rpc (RpcConfig)
 import Haskoin.Block (BlockHash, BlockHeight)
+import Haskoin.Network (Net)
 import Haskoin.Store.Database.Query.Pooled (PoolReads)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Manager (Store)
@@ -34,13 +35,13 @@ import Haskoin.Store.Web.State (WebLimits)
 import System.Metrics.StatsD (Stats)
 
 -- | Configuration of the web server.
-data WebConfig = WebConfig
+data WebConfig (n :: Net) = WebConfig
   { -- | address to listen on, such as @*@ for all
     host :: !String,
     -- | port to listen on
     port :: !Int,
     -- | running store to serve
-    store :: !Store,
+    store :: !(Store n),
     -- | blocks that the database may lag behind the headers before the store
     -- is reported unhealthy: 'laggingBlocks' in a store, which has no
     -- setting for it. A field only for the tests, which give most of
@@ -87,7 +88,7 @@ data WebConfig = WebConfig
     -- state whole, whatever moves between two of its reads"). It costs a
     -- store one call of 'return' for each request, and nothing for each
     -- read.
-    wrapReads :: !(Reads -> IO Reads)
+    wrapReads :: !(Reads n -> IO (Reads n))
   }
 
 -- | The most blocks that the database of a store may lag behind its node's
@@ -106,9 +107,9 @@ laggingBlocks = 3
 --
 -- They are a record of their own only for 'wrapReads', so that a test can
 -- wrap them at this boundary, below the queries that combine them.
-data Reads = Reads
+data Reads (n :: Net) = Reads
   { -- | the pool, at the version of the pin
-    pool :: !PoolReads,
+    pool :: !(PoolReads n),
     -- | the double-spend proofs
     proofs :: !ProofReads
   }
@@ -119,7 +120,7 @@ data Reads = Reads
 -- @\/events@, which say what the store is now. Apart from
 -- 'Haskoin.Store.Web.State.WebState', which every handler gets, so that
 -- no handler can read the store as it is now.
-data Feeds = Feeds
+data Feeds (n :: Net) = Feeds
   { -- | when the newest transaction entered the pool, in seconds since
     -- 1970, as the events of the fleet tell it, for @age@ of the check
     -- @mempool@ of @\/health@; 'Nothing' until one is told
@@ -133,5 +134,5 @@ data Feeds = Feeds
     -- no care: another best block is another hash
     switched :: !(IORef (Maybe (BlockHash, Maybe BlockHeight))),
     -- | the events that the clients of @\/events@ read
-    eventLog :: !EventLog
+    eventLog :: !(EventLog n)
   }
