@@ -4,7 +4,7 @@ import Control.Monad (forM_)
 import Data.Int (Int64)
 import Data.Maybe (maybeToList)
 import Data.Word (Word32)
-import Haskoin (bch, bchRegTest, btc, btcRegTest)
+import Haskoin (SomeNetwork (..), bch, bchRegTest, btc, btcRegTest)
 import Haskoin.Store.NodeHealth (ageSince, headerSince, isRegtest, nodeSynced)
 import Test.Hspec
 import Test.QuickCheck
@@ -48,11 +48,14 @@ ageSpec = describe "The age of the best block in the health of a store" $ do
 nodeSyncedSpec :: Spec
 nodeSyncedSpec = describe "Whether the node is synced, from its network and its download flag" $ do
   it "is always true on regtest, in a download or not" $
-    forM_ [btcRegTest, bchRegTest] $ \net ->
+    forM_ [SomeNetwork btcRegTest, SomeNetwork bchRegTest] $ \(SomeNetwork net) ->
       forM_ [False, True] $ \ibd -> nodeSynced net ibd `shouldBe` True
   it "is out of the download on any other network" $
-    forM_ [btc, bch] $ \net -> do
+    forM_ [SomeNetwork btc, SomeNetwork bch] $ \(SomeNetwork net) -> do
       nodeSynced net True `shouldBe` False
       nodeSynced net False `shouldBe` True
   it "takes the two regtest networks and no other for regtest" $
-    map isRegtest [btcRegTest, bchRegTest, btc, bch] `shouldBe` [True, True, False, False]
+    map
+      (\(SomeNetwork net) -> isRegtest net)
+      [SomeNetwork btcRegTest, SomeNetwork bchRegTest, SomeNetwork btc, SomeNetwork bch]
+      `shouldBe` [True, True, False, False]

@@ -18,7 +18,7 @@ import Data.Either (isLeft)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (Network (..), allNets, bchChip, bchRegTest)
+import Haskoin (SomeNetwork (..), allNets, bchChip, bchRegTest, setFasterBlocksTime)
 import Haskoin.Bitcoind.Config
   ( Chain (..),
     ConfigError (..),
@@ -57,7 +57,7 @@ spec = do
     it "give chipnet its own network, which testnet4 shares the genesis block and the magic with" $ do
       ((.name) <$> networkOfNode (NodeNetwork BitcoinCashNode Chipnet)) `shouldBe` Just "bchchip"
       ((.name) <$> networkOfNode (NodeNetwork BitcoinCashNode Testnet4)) `shouldBe` Just "bchtest4"
-      nodeNetworkFor bchChip `shouldBe` Just (NodeNetwork BitcoinCashNode Chipnet)
+      nodeNetworkFor (SomeNetwork bchChip) `shouldBe` Just (NodeNetwork BitcoinCashNode Chipnet)
     it "are named by a node's chain as getblockchaininfo names it" $
       mapM_
         (\n -> (chainName n >>= chainOfName n.kind) `shouldBe` Just n.chain)
@@ -142,8 +142,9 @@ spec = do
       fasterBlocksTimeOf 4294967295 `shouldBe` Right 4294967295
       mapM_ (\t -> fasterBlocksTimeOf t `shouldSatisfy` isLeft) [-1, 4294967296]
     it "is taken by Bitcoin Cash regtest, which then has it" $ do
-      (.fasterBlocksTime) <$> withFasterBlocksTime (Just 1234) bchRegTest `shouldBe` Right (Just 1234)
-      withFasterBlocksTime (Just 1234) bchRegTest `shouldBe` Right bchRegTest {fasterBlocksTime = Just 1234}
+      (.fasterBlocksTime) <$> withFasterBlocksTime (Just 1234) (SomeNetwork bchRegTest) `shouldBe` Right (Just 1234)
+      whole <$> withFasterBlocksTime (Just 1234) (SomeNetwork bchRegTest)
+        `shouldBe` Right (show (setFasterBlocksTime 1234 bchRegTest))
     it "is refused by every other network, in words that name the option and the network" $
       mapM_
         ( \net -> case withFasterBlocksTime (Just 1234) net of
@@ -154,7 +155,7 @@ spec = do
         )
         [n | n <- allNets, n.name /= "bchreg"]
     it "leaves the network as it is when none is given" $
-      mapM_ (\net -> withFasterBlocksTime Nothing net `shouldBe` Right net) allNets
+      mapM_ (\net -> whole <$> withFasterBlocksTime Nothing net `shouldBe` Right (whole net)) allNets
   describe "Each refusal" $ do
     it "names the ways out" $
       mapM_
@@ -191,6 +192,11 @@ otherNode =
 -- | The node given (@--node-rpc@).
 given :: RpcConfig
 given = RpcConfig {endpoint = TcpEndpoint "127.0.0.1" 8332, credentials = UserPassword "u" (password "p")}
+
+-- | Every field of a network, to compare two networks whole: a
+-- t'SomeNetwork' is equal to another by its name alone.
+whole :: SomeNetwork -> String
+whole (SomeNetwork net) = show net
 
 givenNetworks :: [Maybe NodeNetwork]
 givenNetworks = Nothing : map Just allNodeNetworks

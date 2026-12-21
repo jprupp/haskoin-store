@@ -39,6 +39,7 @@ import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (fromJust)
+import Data.Persist (BigEndian (..))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime)
@@ -48,7 +49,10 @@ import Database.RocksDB.Query (insert)
 import Haskoin
   ( Address (..),
     BlockHash,
-    Network (..),
+    KnownNetwork,
+    Net (..),
+    Network,
+    SomeNetwork (..),
     addrToText,
     bchRegTest,
     btcRegTest,
@@ -193,8 +197,8 @@ found :: NodeKind -> Shared -> IO ()
 found kind (Shared dir rpc) = withTestLog $ \logger _ ->
   withValkey $ \url -> do
     let cfg = (startConfigIn logger dir "found" 1) {redisUrl = Just (T.pack url)}
-        net = regtestOf kind
-        folder = dir </> "found" </> net.name
+        folder = dir </> "found" </> (regtestOf kind).name
+    SomeNetwork net <- pure (regtestOf kind)
     withStart cfg $ \started -> do
       -- no --net: the node decides
       started.network.name `shouldBe` net.name
@@ -213,7 +217,7 @@ noZmq = withDir $ \dir -> withTestLog $ \logger _ ->
   withUserNode dir BitcoinCore [] $ \_ ->
     withValkey $ \url ->
       withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started ->
-        try (withStore (storeOf logger started) (\_ -> return ())) >>= \case
+        try (storeOf logger started (\c -> withStore c (\_ -> return ()))) >>= \case
           Left (StartupError why) -> do
             T.unpack why `shouldSatisfy` isInfixOf "zmqpubhashblock="
             T.unpack why `shouldSatisfy` isInfixOf "zmqpubsequence="
@@ -260,8 +264,7 @@ startsAtOnce = withDir $ \dir -> withTestLog $ \logger _ ->
   withUserNodeWith dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \_ ->
     withValkey $ \url -> withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started -> do
       reports <- newIORef []
-      c <- prepareConfig logger started (\r -> modifyIORef' reports (r :))
-      prepare c
+      prepareConfig logger started (\r -> modifyIORef' reports (r :)) prepare
       readIORef reports >>= \rs -> [p.phase | p <- rs] `shouldNotContain` [PrepareWaitingForDownload]
       follows logger btcRegTest started
 
@@ -276,15 +279,15 @@ hasData (Shared dir rpc) = withTestLog $ \logger _ ->
     -- is too old
     _ <- mine rpc btcRegTest
     withStart cfg $ \started -> do
-      prepareConfig logger started (\_ -> return ()) >>= prepare
+      prepareConfig logger started (\_ -> return ()) prepare
       follows logger btcRegTest started
     databaseState btcRegTest folder `shouldReturn` HasData
     tip <- mineMany rpc btcRegTest 150
     withStart cfg $ \started -> do
       reports <- newIORef []
-      prepareConfig logger started (\r -> modifyIORef' reports (r :)) >>= prepare
+      prepareConfig logger started (\r -> modifyIORef' reports (r :)) prepare
       readIORef reports `shouldReturn` []
-      withStore (storeOf logger started) (`waitBest` tip)
+      storeOf logger started $ \c -> withStore c (`waitBest` tip)
 
 -- | A store whose database a release of an older version wrote: without
 -- @--replace-old-database@ it refuses the database, and no file of it
@@ -301,15 +304,15 @@ olderDatabase (Shared dir rpc) = withTestLog $ \logger _ ->
         db = folder </> "db"
         old = currentVersion - 1
         oldKey = C.pack "left by the older version"
-        opened :: (DatabaseReader -> IO a) -> IO a
+        opened :: (DatabaseReader 'BtcRegTest -> IO a) -> IO a
         opened = withLayeredReader btcRegTest 32 db Nothing Nothing
     _ <- mine rpc btcRegTest
-    withStart cfg $ \started -> prepareConfig logger started (\_ -> return ()) >>= prepare
-    stored <- opened $ \r -> insert r.db VersionKey old >> put r.db oldKey oldKey >> allFamilies r
+    withStart cfg $ \started -> prepareConfig logger started (\_ -> return ()) prepare
+    stored <- opened $ \r -> insert r.db VersionKey (BigEndian old) >> put r.db oldKey oldKey >> allFamilies r
     tip <- mineMany rpc btcRegTest 5
     was <- filesOf folder
     withStart cfg $ \started ->
-      (prepareConfig logger started (\_ -> return ()) >>= prepare) `shouldThrow` \(DatabaseRefused why) ->
+      prepareConfig logger started (\_ -> return ()) prepare `shouldThrow` \(DatabaseRefused why) ->
         T.pack (versionRefusal False old) == why
     -- every file as it was, but RocksDB's own log of what it did, LOG,
     -- which it starts again at each open
@@ -318,7 +321,7 @@ olderDatabase (Shared dir rpc) = withTestLog $ \logger _ ->
     opened allFamilies `shouldReturn` stored
     withStart cfg $ \started -> do
       reports <- newIORef []
-      prepareConfig logger started (\r -> modifyIORef' reports (r :)) >>= \c -> prepare c {replaceOld = True}
+      prepareConfig logger started (\r -> modifyIORef' reports (r :)) (\c -> prepare c {replaceOld = True})
       said <- readIORef reports
       map (.phase) said `shouldSatisfy` elem PrepareBootstrap
       map (.rebuild) said `shouldSatisfy` all (maybe False (T.isInfixOf "--replace-old-database"))
@@ -339,7 +342,7 @@ olderDatabase (Shared dir rpc) = withTestLog $ \logger _ ->
 bootstrapped :: NodeKind -> Shared -> IO ()
 bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
   withValkey $ \url -> withValkey $ \genesisUrl -> do
-    let net = regtestOf kind
+    SomeNetwork net <- pure (regtestOf kind)
     tip <- mineMany rpc net 130
     top <-
       call rpc (rawMethod "getblockcount" []) >>= \case
@@ -349,7 +352,7 @@ bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
     filesBefore <- filesOfBut nodeMade nodeFolder
     withStart (startConfigIn logger dir "bootstrapped" 1) {redisUrl = Just (T.pack url)} $ \started -> do
       reports <- newIORef []
-      prepareConfig logger started (\r -> modifyIORef' reports (r :)) >>= prepare
+      prepareConfig logger started (\r -> modifyIORef' reports (r :)) prepare
       said <- readIORef reports
       map (.phase) said `shouldSatisfy` elem PrepareBootstrap
       -- each step of the bootstrap is told, in the same phase
@@ -358,11 +361,11 @@ bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
       doesFileExist (bootstrapMarker started.folder) `shouldReturn` False
       let genesis = (baseConfig net logger (dir </> "genesis-db") genesisUrl) {Manager.follow = Just started.follow}
           miner = T.unpack (addressText net)
-      withStore (storeOf logger started) $ \built -> do
+      storeOf logger started $ \c -> withStore c $ \(built :: Store n) -> do
         best <- Q.getBestBlock built.db
         height <- traverse (Q.getBlock built.db) best
-        fmap (fmap (\(d :: BlockData) -> fromIntegral d.height)) height `shouldBe` Just (Just top)
-      serving logger (storeOf logger started) $ \fromBoot -> serving logger genesis $ \fromGenesis -> do
+        fmap (fmap (\(d :: BlockData n) -> fromIntegral d.height)) height `shouldBe` Just (Just top)
+      storeOf logger started $ \c -> serving logger c $ \fromBoot -> serving logger genesis $ \fromGenesis -> do
         waitBest fromBoot.store tip
         waitBest fromGenesis.store tip
         txids <- concat <$> mapM (txidsAt rpc) [0 .. top]
@@ -424,33 +427,41 @@ filesOfBut skip top = go ""
               return [(rel, (size, time))]
 
 -- | A store and its web server on a Unix socket, for an action.
-serving :: Logger -> StoreConfig -> (Serving -> IO a) -> IO a
+serving :: (KnownNetwork n) => Logger -> StoreConfig n -> (Serving n -> IO a) -> IO a
 serving logger cfg go =
   withStore cfg $ \store -> listening $ \(sock, server) ->
     withAsync (runWebSocket (webConfig logger store) sock) $ \a -> link a >> go Serving {store, server}
 
-data Serving = Serving {store :: !Store, server :: !Server}
+data Serving (n :: Net) = Serving {store :: !(Store n), server :: !Server}
 
--- | The preparation of a store, as the program runs it.
-prepareConfig :: Logger -> Started -> (PreparationHealth -> IO ()) -> IO PrepareConfig
-prepareConfig logger started report = do
+-- | The preparation of a store, as the program runs it, on the network
+-- that the start found.
+prepareConfig ::
+  Logger ->
+  Started ->
+  (PreparationHealth -> IO ()) ->
+  (forall n. (KnownNetwork n) => PrepareConfig n -> IO a) ->
+  IO a
+prepareConfig logger started report go = do
   ask <- newAsk
-  return
-    PrepareConfig
-      { net = started.network,
-        folder = started.folder,
-        node = started.follow,
-        cached = False,
-        ask,
-        rpcWait = 1000000,
-        replaceOld = False,
-        logger,
-        report,
-        ready = return ()
-      }
+  case started.network of
+    SomeNetwork net ->
+      go
+        PrepareConfig
+          { net,
+            folder = started.folder,
+            node = started.follow,
+            cached = False,
+            ask,
+            rpcWait = 1000000,
+            replaceOld = False,
+            logger,
+            report,
+            ready = return ()
+          }
 
 -- | Mine blocks to the address of 'mine': the hash of the last.
-mineMany :: RpcConfig -> Network -> Int -> IO BlockHash
+mineMany :: (KnownNetwork n) => RpcConfig -> Network n -> Int -> IO BlockHash
 mineMany rpc net n =
   call rpc (rawMethod "generatetoaddress" [Number (fromIntegral n), String (addressText net)]) >>= \case
     Right (Array hs)
@@ -460,12 +471,12 @@ mineMany rpc net n =
     Left e -> fail (T.unpack (describeRpcError e))
 
 -- | The address that the blocks of 'mine' pay.
-minerAddress :: Network -> Address
+minerAddress :: Network n -> Address n
 minerAddress _ = PubKeyAddress (ripemd160 (C.pack "haskoin-store start"))
 
 -- | 'minerAddress' as text.
-addressText :: Network -> Text
-addressText net = fromJust (addrToText net (minerAddress net))
+addressText :: (KnownNetwork n) => Network n -> Text
+addressText net = fromJust (addrToText (minerAddress net))
 
 -- | The topics that a store hears of a node, all at one socket.
 allAt :: NodeKind -> FilePath -> [(String, FilePath)]
@@ -617,20 +628,22 @@ startConfigIn logger dir folder redisPort =
       logger
     }
 
--- | The store of what a start gave, as the program runs it.
-storeOf :: Logger -> Started -> StoreConfig
-storeOf logger started =
-  (baseConfig started.network logger (started.folder </> "db") started.redis) {Manager.follow = Just started.follow}
+-- | The store of what a start gave, as the program runs it, on the network
+-- that the start found.
+storeOf :: Logger -> Started -> (forall n. (KnownNetwork n) => StoreConfig n -> IO a) -> IO a
+storeOf logger started go = case started.network of
+  SomeNetwork net ->
+    go (baseConfig net logger (started.folder </> "db") started.redis) {Manager.follow = Just started.follow}
 
 -- | The store follows the node: a block mined is the store's best block.
-follows :: Logger -> Network -> Started -> IO ()
+follows :: (KnownNetwork n) => Logger -> Network n -> Started -> IO ()
 follows logger net started =
-  withStore (storeOf logger started) $ \store -> do
+  storeOf logger started $ \c -> withStore c $ \store -> do
     h <- mine started.follow.rpc net
     waitBest store h
 
 -- | Mine a block to an address that no one holds: its hash.
-mine :: RpcConfig -> Network -> IO BlockHash
+mine :: (KnownNetwork n) => RpcConfig -> Network n -> IO BlockHash
 mine rpc net = do
   call rpc (rawMethod "generatetoaddress" [Number 1, String (addressText net)]) >>= \case
     Right (Array hs)
@@ -639,7 +652,7 @@ mine rpc net = do
     Right v -> fail ("generatetoaddress answered " <> show v)
     Left e -> fail (T.unpack (describeRpcError e))
 
-waitBest :: Store -> BlockHash -> IO ()
+waitBest :: Store n -> BlockHash -> IO ()
 waitBest store h = do
   reached <- holdsWithin 120 ((== Just h) <$> Q.getBestBlock store.db)
   unless reached $ expectationFailure ("The store did not reach block " <> show h)
@@ -678,10 +691,10 @@ portOf s =
     SockAddrInet port _ -> return (fromIntegral port)
     a -> fail ("not an IPv4 address: " <> show a)
 
-regtestOf :: NodeKind -> Network
+regtestOf :: NodeKind -> SomeNetwork
 regtestOf = \case
-  BitcoinCore -> btcRegTest
-  BitcoinCashNode -> bchRegTest
+  BitcoinCore -> SomeNetwork btcRegTest
+  BitcoinCashNode -> SomeNetwork bchRegTest
 
 -- | A temporary directory with a short path, for the Unix sockets.
 withDir :: (FilePath -> IO a) -> IO a

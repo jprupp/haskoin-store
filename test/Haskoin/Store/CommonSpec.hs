@@ -13,9 +13,9 @@ import Data.IntSet qualified as IntSet
 import Data.List (nub, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Word (Word32)
-import Haskoin (Address (..), OutPoint (..), TxHash (..), ripemd160, sha256)
+import Haskoin (Address (..), Net (..), OutPoint (..), Satoshi (..), TxHash (..), ripemd160, sha256)
 import Haskoin.Store.Common
   ( Limit,
     Limits (..),
@@ -147,14 +147,21 @@ spec = do
     -- their serialized bytes; the merges must agree with them
     it "puts transactions of one position in the order of their bytes" $
       property $ \(NonNegative t) (Positive n) ->
-        let refs = [TxRef {block = MemRef t, txid = TxHash (sha256 (encode i))} | i <- [1 .. n `mod` 20 :: Int]]
+        let refs = [TxRef {block = MemRef t, txid = numbered i} | i <- [1 .. n `mod` 20 :: Int]]
          in map (.txid) (sortOn (Down . txRefKey) refs) === map (.txid) (sortOn (encode . (.txid)) refs)
     it "puts outputs of one position in the order of their bytes" $
       property $ \(Positive n) ->
         forAll (vectorOf (n `mod` 20) (choose (0, 70000))) $ \is ->
           let h = TxHash (sha256 ("tx" :: C8.ByteString))
+              unspent :: Word32 -> Unspent 'BtcRegTest
               unspent i =
-                Unspent {block = BlockRef 7 1, outpoint = OutPoint h i, value = 1, script = "", address = Nothing}
+                Unspent
+                  { block = BlockRef 7 1,
+                    outpoint = OutPoint h i,
+                    value = Satoshi 1,
+                    script = "",
+                    address = Nothing
+                  }
               us = map unspent (nub is)
            in map (.outpoint) (sortOn (Down . unspentKey) us) === map (.outpoint) (sortOn (encode . (.outpoint)) us)
   describe "mergeDescGroups with txRefKey" $ do
@@ -195,19 +202,19 @@ instance Arbitrary Wallet where
     Wallet igap gap <$> used <*> used
 
 -- | A fake address for a path.
-fakeAddr :: Word32 -> Word32 -> Address
+fakeAddr :: Word32 -> Word32 -> Address 'BtcRegTest
 fakeAddr m n = PubKeyAddress (ripemd160 (C8.pack (show (m, n))))
 
-chain :: Word32 -> [(Word32, Address)]
+chain :: Word32 -> [(Word32, Address 'BtcRegTest)]
 chain m = [(n, fakeAddr m n) | n <- [0 ..]]
 
 -- | Balances of fake addresses: the used ones have one transaction.
-balancesOf :: [Int] -> [Int] -> [Address] -> [Balance]
+balancesOf :: [Int] -> [Int] -> [Address 'BtcRegTest] -> [Balance 'BtcRegTest]
 balancesOf ext chg = map f
   where
     used = HashSet.fromList ([fakeAddr 0 (fromIntegral n) | n <- ext] <> [fakeAddr 1 (fromIntegral n) | n <- chg])
     f a
-      | a `HashSet.member` used = (zeroBalance a) {txs = 1, received = 1}
+      | a `HashSet.member` used = (zeroBalance a) {txs = 1, received = Satoshi 1}
       | otherwise = zeroBalance a
 
 -- | The used addresses of a chain in the small wallets: none, the first,
@@ -215,23 +222,24 @@ balancesOf ext chg = map f
 small :: [[Int]]
 small = [[], [0], [1], [0, 1], [0, 2], [0, 3], [2, 5]]
 
-scan :: Word32 -> Word32 -> [Int] -> [Int] -> [XPubBal]
+scan :: Word32 -> Word32 -> [Int] -> [Int] -> [XPubBal 'BtcRegTest]
 scan igap gap ext chg =
   fromMaybe (error "a scan with no most that passed it") (scanMost igap gap 0 ext chg)
 
 -- | The scan with a most of addresses.
-scanMost :: Word32 -> Word32 -> Word32 -> [Int] -> [Int] -> Maybe [XPubBal]
+scanMost :: Word32 -> Word32 -> Word32 -> [Int] -> [Int] -> Maybe [XPubBal 'BtcRegTest]
 scanMost igap gap most ext chg =
   evalExplicit (scanXPubBals (return . balancesOf ext chg) igap gap most (chain 0) (chain 1)) ()
 
 -- | Read balances, recording the paths read.
-countReads :: [Int] -> [Int] -> [Address] -> Explicit [(Word32, Int)] [Balance]
+countReads ::
+  [Int] -> [Int] -> [Address 'BtcRegTest] -> Explicit [(Word32, Int)] [Balance 'BtcRegTest]
 countReads ext chg as = do
   modifyExplicit ([p | a <- as, Just p <- [HashMap.lookup a pathOf]] <>)
   return (balancesOf ext chg as)
 
 -- | Path of each fake address, derived once.
-pathOf :: HashMap.HashMap Address (Word32, Int)
+pathOf :: HashMap.HashMap (Address 'BtcRegTest) (Word32, Int)
 pathOf = HashMap.fromList [(fakeAddr m n, (m, fromIntegral n)) | m <- [0, 1], n <- [0 .. 400]]
 
 -- | Last used index that a wallet following the gap reaches, or -1.
@@ -271,7 +279,12 @@ instance Arbitrary TxStreams where
       ref :: Int -> Gen TxRef
       ref i = do
         b <- oneof [MemRef <$> choose (1, 3), BlockRef <$> choose (1, 3) <*> pure (fromIntegral i)]
-        return TxRef {block = b, txid = TxHash (sha256 (encode i))}
+        return TxRef {block = b, txid = numbered i}
+
+-- | The transaction of a number: the hash of its eight bytes, the most
+-- significant first.
+numbered :: Int -> TxHash
+numbered i = TxHash (sha256 (runPut (putBE i)))
 
 -- | Apply the offset and limit of t'Limits' to a list. The start is ignored.
 applyLimits :: Limits -> [a] -> [a]

@@ -32,13 +32,14 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (elemIndex, sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust, mapMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Haskoin
-  ( TxHash (..),
+  ( KnownNetwork,
+    TxHash (..),
     blockHashToHex,
     doubleSHA256,
     encodeHex,
@@ -124,13 +125,13 @@ spec = do
 -- ("Haskoin.Bitcoind.Zmq"), so this is also the test of that client
 -- against the library of ZeroMQ that the nodes are built with, as the
 -- store subscribes.
-publishes :: Bed -> IO ()
+publishes :: forall n. (KnownNetwork n) => Bed n -> IO ()
 publishes bed = do
   roots <- fund bed 2
   heard <- newIORef []
   ready <- newEmptyMVar
   where' <- either (fail . T.unpack) return (parseZmqAddress (T.pack bed.node.zmq))
-  let listen = zmqConnect bed.net where' [HashTx, HashBlock] (record heard ready)
+  let listen = zmqConnect @n where' [HashTx, HashBlock] (record heard ready)
       of' t = filter ((== t) . (.topic)) . reverse <$> readIORef heard
       -- until so many messages of a topic were heard, for ten seconds
       until' t n = do
@@ -178,7 +179,7 @@ publishes bed = do
 -- once, with no request of @\/health@, whose probe would wake it: the test
 -- times how long the store takes, from the forgetting to the block of the
 -- store being the node's again.
-forgets :: NodeKind -> Bed -> IO ()
+forgets :: forall n. (KnownNetwork n) => NodeKind -> Bed n -> IO ()
 forgets kind bed = withRamDir $ \dir -> do
   heard <- newIORef []
   ready <- newEmptyMVar
@@ -186,7 +187,7 @@ forgets kind bed = withRamDir $ \dir -> do
   -- an output that a transaction after the forgetting spends
   roots <- fund bed 1
   let topics = [HashTx, HashBlock, Sequence]
-      listen = zmqConnect bed.net where' topics (record heard ready)
+      listen = zmqConnect @n where' topics (record heard ready)
   withAsync listen $ \_ -> do
     timeout 10000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
     -- a publisher takes a moment to act on a subscription
@@ -245,7 +246,7 @@ forgets kind bed = withRamDir $ \dir -> do
 -- before; and what the node published before the block that is heard has
 -- all come by then, since one socket carries the messages of every topic,
 -- in their order.
-hearsNode :: Bed -> IORef [Message] -> IO ()
+hearsNode :: (KnownNetwork n) => Bed n -> IORef [Message n] -> IO ()
 hearsNode bed heard =
   timeout 30000000 go >>= maybe (expectationFailure "The subscriber hears nothing of the node") return
   where
@@ -263,14 +264,14 @@ hearsNode bed heard =
 
 -- | Whether messages have the hash of a block and the id of its coinbase,
 -- both as the RPC writes them.
-heardBlock :: Text -> Text -> [Message] -> Bool
+heardBlock :: Text -> Text -> [Message n] -> Bool
 heardBlock block coinbase ms = any (said "hashblock" block) ms && any (said "hashtx" coinbase) ms
   where
     said t h m = m.topic == t && encodeHex (body m) == h
 
 -- | Keep each message heard, newest first, and say when the subscription
 -- is made.
-record :: IORef [Message] -> MVar () -> ZmqEvent -> IO ()
+record :: IORef [Message n] -> MVar () -> ZmqEvent n -> IO ()
 record heard ready = \case
   Subscribed -> putMVar ready ()
   Received m -> modifyIORef' heard (m :)
@@ -278,14 +279,14 @@ record heard ready = \case
 
 -- | The hash of a message of @hashtx@ or @hashblock@ in the order in which
 -- the RPC writes it: the reverse of its bytes. Empty for any other.
-body :: Message -> ByteString
+body :: Message n -> ByteString
 body m = case m.notice of
   Right (TxHashNotice h) -> B.reverse (encode h)
   Right (BlockHashNotice h) -> B.reverse (encode h)
   _ -> B.empty
 
 -- | The change of a message of @sequence@.
-change :: Message -> Maybe SequenceChange
+change :: Message n -> Maybe SequenceChange
 change m = case m.notice of
   Right (SequenceNotice c) -> Just c
   _ -> Nothing
@@ -304,7 +305,7 @@ change m = case m.notice of
 -- the methods of the README's list and no other
 -- ("Haskoin.Store.Integration.Node"); the user @narrow@ is let call the
 -- same but @getrawmempool@.
-overRpc :: NodeKind -> Bed -> IO ()
+overRpc :: (KnownNetwork n) => NodeKind -> Bed n -> IO ()
 overRpc kind bed = do
   roots <- fund bed 3
   let chains = map (chainOf 5) roots
@@ -375,7 +376,7 @@ overRpc kind bed = do
 -- keep @-txindex@, which does not, so the relay counts the calls that
 -- reach the node. Asked first for transactions of the mempool, it counts
 -- one call for the bytes of each.
-overtaken :: Bed -> (Endpoint -> IO NodeLink) -> [TxHash] -> IO ()
+overtaken :: (KnownNetwork n) => Bed n -> (Endpoint -> IO (NodeLink n)) -> [TxHash] -> IO ()
 overtaken bed linkTo asked = withRelay bed.node.rpcEndpoint $ \relay -> do
   link <- linkTo (TcpEndpoint "127.0.0.1" relay.port)
   map (isJust . snd) <$> fetchTxs link asked `shouldReturn` map (const True) asked

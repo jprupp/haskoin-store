@@ -7,7 +7,8 @@
 module Haskoin.Store.BlockHeadSpec (spec) where
 
 import Data.ByteString qualified as B
-import Data.Serialize (decode, encode)
+import Data.Persist (decode, encode)
+import Haskoin (Net (..), Satoshi (..))
 import Haskoin.Store.BlockHead (headOf, txIdChunk, withTxIds)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Types (TxIdChunk (..), chunkTxIds, chunkTxIdsIn, txIdChunks)
@@ -43,7 +44,7 @@ spec = describe "the row of a block" $ do
   it "refuses a chunk whose bytes are not whole ids" $
     chunkTxIds (TxIdChunk (B.replicate 33 0)) `shouldSatisfy` either (const True) (const False)
 
-arbitraryBlockData :: Gen BlockData
+arbitraryBlockData :: Gen (BlockData 'BtcRegTest)
 arbitraryBlockData =
   BlockData
     <$> arbitrary
@@ -53,6 +54,6 @@ arbitraryBlockData =
     <*> arbitrary
     <*> arbitrary
     <*> oneof [listOf arbitraryTxHash, vectorOf 300 arbitraryTxHash]
-    <*> arbitrary
-    <*> arbitrary
-    <*> arbitrary
+    <*> (Satoshi <$> arbitrary)
+    <*> (Satoshi <$> arbitrary)
+    <*> (Satoshi <$> arbitrary)

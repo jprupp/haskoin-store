@@ -37,14 +37,14 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.IORef (readIORef)
 import Data.List (sort)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
-import Haskoin (TxOut (..), btcRegTest, txHash, txHashToHex)
+import Haskoin (KnownNetwork, Net (..), Satoshi (..), TxOut (..), txHash, txHashToHex)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Zmq
   ( Message (..),
@@ -145,6 +145,7 @@ spec = do
     name BitcoinCashNode = "Bitcoin Cash Node"
     expiryText BitcoinCore = "lets go of what expired at once"
     expiryText BitcoinCashNode = "lets go of what expired at the next block, and has it until then"
+    mirrored :: NodeKind -> (forall n. (KnownNetwork n) => Bed n -> IO ()) -> IO ()
     mirrored kind test = withNodeBed kind test
     -- a mempool of 5 MB, the least that Bitcoin Core takes
     small = ["-maxmempool=5"]
@@ -172,7 +173,7 @@ spec = do
 -- topic that its mirror hears, and has no setting of the limit: a block
 -- of more than a thousand loses some of them, and is read whole, so its
 -- block here is smaller.
-noReadingAtBlock :: NodeKind -> Bed -> IO ()
+noReadingAtBlock :: (KnownNetwork n) => NodeKind -> Bed n -> IO ()
 noReadingAtBlock kind bed = do
   let chains = case kind of
         BitcoinCore -> 60
@@ -199,7 +200,7 @@ noReadingAtBlock kind bed = do
 -- transaction makes it let go of all that came before (@-mempoolexpiry@,
 -- 336 hours). Bitcoin Core says so on @sequence@; Bitcoin Cash Node says
 -- nothing, and the store has them until its next block.
-expired :: NodeKind -> Bed -> IO ()
+expired :: (KnownNetwork n) => NodeKind -> Bed n -> IO ()
 expired kind bed = do
   roots <- fund bed 5
   let (old, new) = splitAt 4 roots
@@ -239,7 +240,7 @@ expired kind bed = do
 -- message is numbered above the first reading, since the lost one
 -- came between. The second is lost later in the session, and the counter
 -- of the next message shows the gap.
-lost :: NodeKind -> Bed -> IO ()
+lost :: (KnownNetwork n) => NodeKind -> Bed n -> IO ()
 lost kind bed = do
   roots <- fund bed 4
   withDropper bed.node.zmq topic $ \path dropping ->
@@ -281,7 +282,7 @@ lost kind bed = do
 
 -- | The store stops; the node takes transactions, a block and more
 -- transactions; the store starts again on the same database.
-restarted :: Bed -> IO ()
+restarted :: (KnownNetwork n) => Bed n -> IO ()
 restarted bed = withRamDir $ \dir -> do
   roots <- fund bed 9
   let (first, rest) = splitAt 3 roots
@@ -302,7 +303,7 @@ restarted bed = withRamDir $ \dir -> do
 -- and still shows a leak of some kilobytes a transaction at this scale.
 -- The store logs nothing: the log of the tests keeps its last lines,
 -- which a second round would fill.
-flatHeap :: Bed -> IO ()
+flatHeap :: (KnownNetwork n) => Bed n -> IO ()
 flatHeap bed = do
   requireHeapStats
   roots <- fund bed 200
@@ -349,18 +350,18 @@ flatHeap bed = do
 -- that kept what its node dropped, or turned away what its node took,
 -- would answer what no node would. The replacements pay ten times the
 -- fees of what they replace.
-outbid :: Bed -> IO ()
+outbid :: (KnownNetwork n) => Bed n -> IO ()
 outbid bed = do
   roots <- fund bed 8
   withMember bed $ \_ server -> do
     submit bed (map (chainOf 3) roots)
     converges bed server 60
-    forM_ roots $ \(op, value) -> send bed (spend op [TxOut 0 note, TxOut (value - 30 * fee) lock])
+    forM_ roots $ \(op, value) -> send bed (spend op [TxOut (Satoshi 0) note, TxOut (Satoshi (value - 30 * fee)) lock])
     converges bed server 60
 
 -- | A mempool of 5 MB filled with transactions of 90 kB, each paying more
 -- than the one before: the node evicts the cheapest, and says so.
-evicted :: Bed -> IO ()
+evicted :: (KnownNetwork n) => Bed n -> IO ()
 evicted bed = do
   roots <- fund bed 80
   withMember bed $ \_ server -> do
@@ -371,7 +372,7 @@ evicted bed = do
     converges bed server 60
   where
     -- two outputs of data of 45,000 bytes each, pushed with OP_PUSHDATA2
-    heavy op change = spend op [TxOut 0 blob, TxOut 0 blob, TxOut change lock]
+    heavy op change = spend op [TxOut (Satoshi 0) blob, TxOut (Satoshi 0) blob, TxOut (Satoshi change) lock]
     blob = B.concat [B.pack [0x6a, 0x4d, 0xc8, 0xaf], B.replicate 45000 0x2a]
 
 -- | A chain whose first five transactions a block confirmed, and whose
@@ -379,7 +380,7 @@ evicted bed = do
 -- the block back: the five are in the mempool again, the chain is past
 -- the node's limit, and the node drops descendants, which it says on
 -- @sequence@.
-overLimit :: Bed -> IO ()
+overLimit :: (KnownNetwork n) => Bed n -> IO ()
 overLimit bed = do
   roots <- fund bed 1
   case roots of
@@ -412,7 +413,7 @@ overLimit bed = do
 -- and the other store of the fleet answers it too; it still does when
 -- the keeper stops and the other takes over the pool, and so does a store
 -- started again on the same Redis.
-proven :: Bed -> IO ()
+proven :: (KnownNetwork n) => Bed n -> IO ()
 proven bed = do
   ([c], _) <- Paying.fund bed 1
   let a = Paying.spending bed.net [(c, Paying.coin)] [Paying.coin - 10000]
@@ -488,7 +489,7 @@ storeMempool server = do
 
 -- | The bed with a log that keeps nothing: neither the store nor its web
 -- server.
-silenced :: Bed -> Bed
+silenced :: Bed n -> Bed n
 silenced Bed {control = inControl, ..} = Bed {control = inControl, logger = nothing, ..}
   where
     nothing = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
@@ -524,7 +525,7 @@ withDropper upstream topic go = withRamDir $ \dir -> do
       race_ (drain c) $
         -- the network reads only raw transactions, which the proxy does
         -- not subscribe to
-        zmqConnect btcRegTest address [HashTx, HashBlock, Sequence, HashDs] $ \case
+        zmqConnect @'BtcRegTest address [HashTx, HashBlock, Sequence, HashDs] $ \case
           Received m | Right notice <- m.notice -> do
             skip <- atomically $ do
               d <- readTVar dropping

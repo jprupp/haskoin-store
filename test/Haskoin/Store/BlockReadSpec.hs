@@ -16,6 +16,7 @@ module Haskoin.Store.BlockReadSpec (spec) where
 
 import Control.Exception (finally, throwIO)
 import Control.Monad (forM, forM_, void, (<=<))
+import Data.Aeson (toEncoding)
 import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as L
@@ -27,7 +28,11 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word64)
 import Haskoin
   ( BlockHash,
+    LockTime (..),
+    Net (..),
     OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
     Tx (..),
     TxHash,
     TxIn (..),
@@ -74,18 +79,17 @@ import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Haskoin.Store.Web.Pieces (pageSpans, pieced)
 import Haskoin.Store.Web.State (rawBlock)
-import Haskoin.Util.Marshal (MarshalJSON (..))
 import System.FilePath ((</>))
 import Test.Hspec
 
 -- | What every test has: the database, its blocks, and the pool.
 data World = World
-  { db :: DatabaseReader,
+  { db :: DatabaseReader 'BtcRegTest,
     -- | the blocks of the database, by height, from 1
-    blocks :: [BlockData],
+    blocks :: [BlockData 'BtcRegTest],
     -- | the number of the first transaction of each block, by its hash
     firsts :: Map.Map BlockHash Word64,
-    pool :: PoolReads
+    pool :: PoolReads 'BtcRegTest
   }
 
 spec :: Spec
@@ -123,7 +127,7 @@ spec = sequential $ aroundAll withWorld $ do
     it "with outputs spent in the pool, has those spenders" $ \w -> do
       let q = pooledRead w.db w.pool
       found <- concat <$> forM w.blocks (\b -> concat <$> (mapM snd =<< q.getBlockTransactions 100 (headIn w b)))
-      let json = L.toStrict (mconcat (map (encodingToLazyByteString . marshalEncoding btcRegTest) found))
+      let json = L.toStrict (mconcat (map (encodingToLazyByteString . toEncoding) found))
       encodeUtf8 (txHashToHex poolSpender) `B.isInfixOf` json `shouldBe` True
   describe "the ids of a block" $ do
     it "are read in pages as the block lists them, across the chunks of 256" $ \w ->
@@ -196,7 +200,7 @@ spec = sequential $ aroundAll withWorld $ do
 -- byte for byte: the JSON of the transactions as the store and as
 -- Blockchain.info write them, with ids as hashes and as numbers, their
 -- raw bytes, and the count of each piece.
-sameAnswers :: StoreRead -> BlockHead -> BlockData -> IO Bool
+sameAnswers :: StoreRead 'BtcRegTest -> BlockHead -> BlockData 'BtcRegTest -> IO Bool
 sameAnswers q h b = do
   let oldPieces = pieced 100 (fmap catMaybes . getTransactions q) b.txs
   newPieces <- q.getBlockTransactions 100 h
@@ -205,8 +209,8 @@ sameAnswers q h b = do
   oldRaw <- mapM snd (pieced 100 (fmap catMaybes . q.getManyTxBytes) b.txs)
   newRaw <- mapM snd =<< q.getBlockTxBytes 100 h
   -- each item as warpy encodes it in a page
-  let json = map (encodingToLazyByteString . marshalEncoding btcRegTest) :: [Transaction] -> [L.ByteString]
-      binfo numeric = map (encodingToLazyByteString . marshalEncoding btcRegTest . toBinfoTxSimple numeric)
+  let json = map (encodingToLazyByteString . toEncoding) :: [Transaction 'BtcRegTest] -> [L.ByteString]
+      binfo numeric = map (encodingToLazyByteString . toEncoding . toBinfoTxSimple numeric)
   pure $
     map fst oldPieces == map fst newPieces
       && map length old == map length new
@@ -225,11 +229,12 @@ poolSpender = txHash (coinbaseTx 100002)
 -- coinbase; spends of old and of recent outputs, of several in one
 -- transaction; a payout to 250 outputs, each spent in one block of 250
 -- transactions, more than two pieces; and spends of some of those.
-tipChain :: [[Tx]]
+tipChain :: [[Tx 'BtcRegTest]]
 tipChain = [[], [t1], [t2, t3], [payout], spends, [t4, t5]]
   where
     cb h = txHash (coinbaseTx h)
-    pay ins outs = Tx 1 [TxIn o "" maxBound | o <- ins] [TxOut v script | v <- outs] [] 0
+    pay ins outs =
+      Tx 1 [TxIn o "" (Sequence maxBound) | o <- ins] [TxOut (Satoshi v) script | v <- outs] [] (LockTime 0)
     t1 = pay [OutPoint (cb 1) 0] [1000, 2000]
     t2 = pay [OutPoint (txHash t1) 0] [500]
     t3 = pay [OutPoint (cb 2) 0, OutPoint (txHash t1) 1] [7, 9]
@@ -239,7 +244,7 @@ tipChain = [[], [t1], [t2, t3], [payout], spends, [t4, t5]]
     t5 = pay [OutPoint (txHash t3) 0] [5]
 
 -- | The head of a block of the world, as the database has it.
-headIn :: World -> BlockData -> BlockHead
+headIn :: World -> BlockData 'BtcRegTest -> BlockHead
 headIn w b = headOf (Map.findWithDefault (error "a block not of the world") (headerHash b.header) w.firsts) b
 
 -- | The world of the tests: see the head of the module.
