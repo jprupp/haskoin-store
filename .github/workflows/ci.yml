@@ -5,7 +5,7 @@ name: CI
 # jprupp/tools: .github/workflows/haskell-stack.yml there says more. It also
 # fails on a problem of the comment check of haskell-dev docs, and on an
 # added line of 120 characters or more (line-length; check-long-lines leaves
-# out haskoin-store.cabal, which hpack writes).
+# out haskoin-store.cabal, which hpack writes and git does not keep).
 
 on:
   push:

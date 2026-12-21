@@ -86,7 +86,7 @@ from earlier Store 3 databases; none from Store 2 or older layouts, ever
   block.
 - Check with `haskell-dev docs`: no warnings about broken markup, nothing
   added to the comment check's report. Long lines:
-  `git ls-files '*.hs' '*.yaml' '*.cabal' '*.md' | xargs grep -n '.\{120,\}'`.
+  `git ls-files '*.hs' '*.yaml' '*.md' | xargs grep -n '.\{120,\}'`.
 
 ## Reference
 
