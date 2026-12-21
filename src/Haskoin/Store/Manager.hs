@@ -42,7 +42,7 @@ module Haskoin.Store.Manager
 where
 
 import Control.Concurrent.STM (TVar)
-import Haskoin (Network)
+import Haskoin (KnownNetwork, Net, Network)
 import Haskoin.Store.Common (StoreEvent)
 import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.Database.Reader (DatabaseReader)
@@ -58,13 +58,13 @@ import Haskoin.Store.Startup (connectRedis, explainDatabase)
 import NQE (Publisher, withPublisher)
 
 -- | Handles to the running components of a store, given by 'withStore'.
-data Store = Store
+data Store (n :: Net) = Store
   { -- | database reader
-    db :: !DatabaseReader,
+    db :: !(DatabaseReader n),
     -- | the store as a member of its fleet, which the web server answers
     -- from at the fleet tip, with the fleet's cache of xpubs; 'Nothing'
     -- without Redis, when the store is unhealthy and answers 503
-    fleet :: !(Maybe Member),
+    fleet :: !(Maybe (Member n)),
     -- | what the store tells its clients: new best blocks and changes of
     -- the mempool, those of the fleet, read from the Redis that it
     -- shares, so that every server tells the same. Without a fleet, they
@@ -73,7 +73,7 @@ data Store = Store
     -- | store events are published here
     pub :: !(Publisher StoreEvent),
     -- | network constants
-    net :: !Network,
+    net :: !(Network n),
     -- | the state of the database: whether RocksDB lets writes through,
     -- and its work in the background, polled every five seconds
     -- ("Haskoin.Store.Database.Stalls"); @\/health@ reports it
@@ -83,7 +83,7 @@ data Store = Store
     nodeHealth :: !HealthReads,
     -- | the mirror of the mempool of the node that the store follows
     -- ("Haskoin.Store.Mirror.Run"): 'Nothing' for a store without Redis
-    mirror :: !(Maybe Runner)
+    mirror :: !(Maybe (Runner n))
   }
 
 -- | Run a store and pass its handles to the given action. Everything is stopped
@@ -97,8 +97,9 @@ data Store = Store
 -- Then the database is opened, with a thread that watches it for write
 -- stalls, then the follower, the mirror and the fleet.
 withStore ::
-  StoreConfig ->
-  (Store -> IO a) ->
+  (KnownNetwork n) =>
+  StoreConfig n ->
+  (Store n -> IO a) ->
   IO a
 withStore cfg action = do
   (node, lc) <- nodeMode cfg

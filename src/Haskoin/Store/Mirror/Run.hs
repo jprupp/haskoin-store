@@ -159,11 +159,11 @@ import Data.ByteString (ByteString)
 import Data.HashSet qualified as HashSet
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust)
-import Data.Serialize (decode)
+import Data.Persist (decode)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
-import Haskoin (BlockHash, TxHash)
+import Haskoin (BlockHash, KnownNetwork, Net, TxHash)
 import Haskoin.Store.Data (confirmed)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Exception (tryAny)
@@ -202,13 +202,13 @@ import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import System.Metrics.StatsD (StatGauge, StatTiming, Stats, addTiming, newStatGauge, newStatTiming, setGauge)
 
 -- | What the runner needs.
-data RunConfig = RunConfig
+data RunConfig (n :: Net) = RunConfig
   { -- | the node's kind and the bounds of the machine
     bounds :: !M.Config,
     -- | the link to the node, whose calls the worker makes
-    link :: !NodeLink,
+    link :: !(NodeLink n),
     -- | the store as a member of its fleet: the pool, the tip, the lease
-    member :: !Member,
+    member :: !(Member n),
     -- | whether the store has the node's best block: the machine is linked
     -- only once it had it. Before that, while the store takes the node's
     -- chain, the pool is at a tip far below the node's mempool, and could
@@ -224,22 +224,22 @@ data Job
   | JobProofs
 
 -- | What the node answered.
-data Answer
+data Answer (n :: Net)
   = AnsListed !M.Req !PoolRead
-  | AnsFetched !M.Req ![(TxHash, Maybe NodeTx)]
+  | AnsFetched !M.Req ![(TxHash, Maybe (NodeTx n))]
   | AnsFailed !M.Req !T.Text
   | AnsProofs ![ProofEntry]
   | AnsProofsFailed !T.Text
 
 -- | The mirror of a store that follows a node.
-data Runner = Runner
-  { config :: !RunConfig,
+data Runner (n :: Net) = Runner
+  { config :: !(RunConfig n),
     -- | what the node published, with the number of the session it was
     -- heard in: bounded, so that a store that cannot keep up makes its
     -- link wait, and the node drops what it cannot send, which the
     -- counter of the topic then shows
     heard :: !(TBQueue (Int, Heard)),
-    answers :: !(TQueue Answer),
+    answers :: !(TQueue (Answer n)),
     jobs :: !(TQueue Job),
     -- | the session of the link that is subscribed now
     session :: !(TVar (Maybe Int)),
@@ -380,11 +380,11 @@ data Loop = Loop
   }
 
 -- | What wakes the machine's thread.
-data Event
+data Event (n :: Net)
   = SessionChanged !(Maybe Int)
   | LeaseOver
   | Turn !Word64
-  | Answered !Answer
+  | Answered !(Answer n)
   | Moved !(Maybe BlockHash) !(Maybe BlockHash)
   | Refilled !Int
   | Message !Int !Heard
@@ -403,7 +403,7 @@ unsynced =
     }
 
 -- | Run the mirror of a store while an action runs.
-withRunner :: RunConfig -> (Runner -> IO a) -> IO a
+withRunner :: (KnownNetwork n) => RunConfig n -> (Runner n -> IO a) -> IO a
 withRunner config action = do
   heard <- newTBQueueIO 10000
   answers <- newTQueueIO
@@ -451,20 +451,20 @@ withRunner config action = do
 
 -- | The subscription of a session of the link is made: the first thing
 -- heard in it.
-runnerSubscribed :: Runner -> IO ()
+runnerSubscribed :: Runner n -> IO ()
 runnerSubscribed r = atomically $ do
   n <- (+ 1) <$> readTVar r.sessions
   writeTVar r.sessions n
   writeTVar r.session (Just n)
 
 -- | The session of the link ended.
-runnerUnsubscribed :: Runner -> IO ()
+runnerUnsubscribed :: Runner n -> IO ()
 runnerUnsubscribed r = atomically (writeTVar r.session Nothing)
 
 -- | Something that the node published, in the session subscribed now.
 -- Kept for the machine only while the store keeps the pool; it waits
 -- while the machine is a bounded number of messages behind.
-runnerHeard :: Runner -> Heard -> IO ()
+runnerHeard :: Runner n -> Heard -> IO ()
 runnerHeard r h = atomically $ do
   keeps <- isJust <$> readTVar r.keeping
   s <- readTVar r.session
@@ -474,21 +474,21 @@ runnerHeard r h = atomically $ do
 
 -- | An action that waits until the machine says to subscribe again after
 -- now: the session of the link ends then.
-awaitResubscribe :: Runner -> IO (STM ())
+awaitResubscribe :: Runner n -> IO (STM ())
 awaitResubscribe r = do
   n <- readTVarIO r.resubscribe
   return (readTVar r.resubscribe >>= check . (/= n))
 
 -- | How the mempool stands, for @\/health@.
-runnerHealth :: Runner -> STM MirrorHealth
+runnerHealth :: Runner n -> STM MirrorHealth
 runnerHealth r = readTVar r.health
 
 -- | The ids of the fetch out, for @pending@ of the check @mempool@ of @\/health@.
-runnerPending :: Runner -> STM Int
+runnerPending :: Runner n -> STM Int
 runnerPending r = readTVar r.pending
 
 -- | Whether this store keeps the pool now.
-runnerKeeps :: Runner -> STM Bool
+runnerKeeps :: Runner n -> STM Bool
 runnerKeeps r = isJust <$> readTVar r.keeping
 
 -- | How the mirror stands between two events: what a test reads to know,
@@ -528,7 +528,7 @@ data Rest = Rest
   deriving (Eq, Show)
 
 -- | How the mirror stands now, as a t'Rest' says it.
-runnerRest :: Runner -> STM Rest
+runnerRest :: Runner n -> STM Rest
 runnerRest r = do
   keeps <- isJust <$> readTVar r.keeping
   steps <- readTVar r.steps
@@ -546,7 +546,7 @@ runnerRest r = do
 -------------------------------------------------------------------------------
 
 -- | Carry out the requests, one at a time, in their order.
-worker :: Runner -> IO a
+worker :: (KnownNetwork n) => Runner n -> IO a
 worker r = forever $ do
   job <- atomically (readTQueue r.jobs)
   began <- getMonotonicTimeNSec
@@ -582,7 +582,7 @@ worker r = forever $ do
 -------------------------------------------------------------------------------
 
 -- | Take each event, in turn, for as long as the store runs.
-machineThread :: Runner -> IO a
+machineThread :: (KnownNetwork n) => Runner n -> IO a
 machineThread r = do
   tip0 <- readTVarIO m.tip
   refills0 <- readTVarIO m.refills
@@ -653,7 +653,7 @@ machineThread r = do
 -- | Whether an event waits for the machine's thread, as 'machineThread'
 -- would take it from this state: the same conditions, read without
 -- taking anything. A new kind of event is added to both.
-waitingFor :: Runner -> Loop -> STM Bool
+waitingFor :: Runner n -> Loop -> STM Bool
 waitingFor r st = do
   s <- readTVar r.session
   over <- maybe (return False) readTVar st.deadline
@@ -674,7 +674,7 @@ waitingFor r st = do
     m = r.config.member
 
 -- | Take one event.
-handleEvent :: Runner -> Loop -> Event -> IO Loop
+handleEvent :: (KnownNetwork n) => Runner n -> Loop -> Event n -> IO Loop
 handleEvent r st = \case
   SessionChanged s -> relink r st {seenSession = s}
   LeaseOver -> do
@@ -694,7 +694,7 @@ handleEvent r st = \case
 -- | Tell the machine whether it is linked, if that changed: the store
 -- keeps the pool, its link is subscribed, and it has had the node's best
 -- block once since it started ('ready').
-relink :: Runner -> Loop -> IO Loop
+relink :: (KnownNetwork n) => Runner n -> Loop -> IO Loop
 relink r st0 = do
   keeps <- isJust <$> readTVarIO r.keeping
   st <-
@@ -716,7 +716,7 @@ relink r st0 = do
 -- | A turn of the member, which took or renewed the keeping, or let it go
 -- ('Haskoin.Store.Fleet.Member.memberTurn'): the mirror runs while its
 -- store keeps.
-leaseTurn :: Runner -> Loop -> IO Loop
+leaseTurn :: (KnownNetwork n) => Runner n -> Loop -> IO Loop
 leaseTurn r st = do
   mine <- readTVarIO r.keeping
   held <- readTVarIO m.keeping
@@ -774,7 +774,7 @@ leaseTurn r st = do
 -- this lease. Only the status of the tenure that runs is read
 -- ('Haskoin.Store.Fleet.Redis.keeperSaid'): the status of a keeper that
 -- stopped goes with its tenure.
-writeStatus :: Runner -> Loop -> IO Loop
+writeStatus :: Runner n -> Loop -> IO Loop
 writeStatus r st = do
   h <- readTVarIO r.health
   tenure <- readTVarIO r.keeping
@@ -799,7 +799,7 @@ writeStatus r st = do
 
 -- | Read the keeper's status from Redis, for a store that does not keep:
 -- a pool that no store keeps is not in sync, and dirty.
-readStatus :: Runner -> IO ()
+readStatus :: Runner n -> IO ()
 readStatus r = do
   got <- keeperSaid m.redis m.keys
   let h = case got of
@@ -818,7 +818,7 @@ readStatus r = do
     m = r.config.member
 
 -- | A message of the node, while the machine is linked.
-heardFrom :: Runner -> Loop -> Heard -> IO Loop
+heardFrom :: (KnownNetwork n) => Runner n -> Loop -> Heard -> IO Loop
 heardFrom r st = \case
   -- a loss of another topic says nothing of the machine's: each topic
   -- has its own counter, and a lost block is the follower's. A lost
@@ -860,7 +860,7 @@ heardFrom r st = \case
 
 -- | Ask the node for its double-spend proofs, on Bitcoin Cash Node: once
 -- at a time, and once more after it if asked meanwhile.
-askProofs :: Runner -> Loop -> IO Loop
+askProofs :: Runner n -> Loop -> IO Loop
 askProofs r st
   | M.chainOf r.config.bounds /= BitcoinCashNode = return st
   | st.proofsOut = return st {proofsAgain = True}
@@ -870,7 +870,7 @@ askProofs r st
 
 -- | A move of the fleet tip, told to the machine while the store keeps the
 -- pool: back if the blocks between abandoned any, or cannot be read.
-fleetMoved :: Runner -> Loop -> Maybe BlockHash -> Maybe BlockHash -> IO Loop
+fleetMoved :: (KnownNetwork n) => Runner n -> Loop -> Maybe BlockHash -> Maybe BlockHash -> IO Loop
 fleetMoved r st old new = do
   keeps <- isJust <$> readTVarIO r.keeping
   case (old, new) of
@@ -893,7 +893,7 @@ fleetMoved r st old new = do
     m = r.config.member
 
 -- | An answer of the node.
-answer :: Runner -> Loop -> Answer -> IO Loop
+answer :: (KnownNetwork n) => Runner n -> Loop -> Answer n -> IO Loop
 answer r st = \case
   AnsListed q got -> do
     began <- getMonotonicTimeNSec
@@ -940,7 +940,7 @@ answer r st = \case
 -- else of the pool. A transaction that the store's database has in a
 -- block, while the fleet tip is behind the store's best block, is left
 -- out: the pool keeps it until the tip moves to that block.
-keptNow :: Runner -> IO [TxHash]
+keptNow :: Runner n -> IO [TxHash]
 keptNow r =
   memberTip m >>= \case
     Nothing -> return []
@@ -978,14 +978,14 @@ chunks [] = []
 chunks xs = let (a, b) = splitAt 1000 xs in a : chunks b
 
 -- | Give the machine inputs, one after the other.
-feedAll :: Runner -> Loop -> [Input TxHash NodeTx] -> IO Loop
+feedAll :: (KnownNetwork n) => Runner n -> Loop -> [Input TxHash (NodeTx n)] -> IO Loop
 feedAll r = go
   where
     go st [] = return st
     go st (i : is) = feed r st i >>= \st' -> go st' is
 
 -- | Give the machine an input, and carry out what it says, in order.
-feed :: Runner -> Loop -> Input TxHash NodeTx -> IO Loop
+feed :: (KnownNetwork n) => Runner n -> Loop -> Input TxHash (NodeTx n) -> IO Loop
 feed r st input = do
   let (machine, outs) = M.step input st.machine
   carry r st {machine} outs
@@ -993,7 +993,7 @@ feed r st input = do
 -- | Carry out the outputs of the machine, in their order. The answer of
 -- the pool to an offer is an input of its own, whose outputs are carried
 -- out before those that came after the offer.
-carry :: Runner -> Loop -> [Output TxHash NodeTx] -> IO Loop
+carry :: (KnownNetwork n) => Runner n -> Loop -> [Output TxHash (NodeTx n)] -> IO Loop
 carry r st = \case
   [] -> settled r st
   out : rest -> case out of
@@ -1099,13 +1099,13 @@ carry r st = \case
 
 -- | The removals at the head of the outputs, each with why, and the
 -- outputs after them.
-spanRemoves :: [Output TxHash NodeTx] -> ([(TxHash, M.Reason)], [Output TxHash NodeTx])
+spanRemoves :: [Output TxHash (NodeTx n)] -> ([(TxHash, M.Reason)], [Output TxHash (NodeTx n)])
 spanRemoves = \case
   Remove h why : outs -> let (removes, others) = spanRemoves outs in ((h, why) : removes, others)
   outs -> ([], outs)
 
 -- | The adds at the head of the outputs, and the outputs after them.
-spanAdds :: [Output TxHash NodeTx] -> ([(TxHash, NodeTx)], [Output TxHash NodeTx])
+spanAdds :: [Output TxHash (NodeTx n)] -> ([(TxHash, NodeTx n)], [Output TxHash (NodeTx n)])
 spanAdds = \case
   Add h got : outs -> let (adds, others) = spanAdds outs in ((h, got) : adds, others)
   outs -> ([], outs)
@@ -1123,7 +1123,7 @@ verdict = \case
 
 -- | After a step: how the mempool stands now, for @\/health@, and for the
 -- stores that do not keep.
-settled :: Runner -> Loop -> IO Loop
+settled :: Runner n -> Loop -> IO Loop
 settled r st = do
   let mach = st.machine
       dirty = not st.up || M.isDirty mach
@@ -1159,7 +1159,7 @@ settled r st = do
 -- | Note the counts of reorganisations and of restarts that Redis has now,
 -- before the whole reading @q@ goes to the worker, which asks the node for
 -- it after ('restoredBy').
-askRead :: Runner -> M.Req -> Loop -> IO Loop
+askRead :: Runner n -> M.Req -> Loop -> IO Loop
 askRead r q st = do
   c <- fleetShortfall m.redis m.keys
   return st {readAfter = Just (q, (c.reorganisations, c.restarts))}
@@ -1221,7 +1221,7 @@ restoredBy q st = case st.readAfter of
 --   the new one.
 -- * __A count said by a keeper whose tenure ended__ is refused by the
 --   fence, and a lower count never replaces a higher one.
-sayRestoredBy :: Runner -> Bool -> Loop -> IO Loop
+sayRestoredBy :: Runner n -> Bool -> Loop -> IO Loop
 sayRestoredBy r synced st = do
   tenure <- readTVarIO r.keeping
   case (tenure, st.covered) of
@@ -1238,7 +1238,7 @@ sayRestoredBy r synced st = do
 -- step, as 'blockTimed' says, given whether the machine is in step, and
 -- send what ended. The measure is read, judged and taken away in one
 -- transaction, so that an import meanwhile starts a measure of its own.
-timeBlock :: Runner -> Loop -> Bool -> IO ()
+timeBlock :: Runner n -> Loop -> Bool -> IO ()
 timeBlock r st inStep = do
   open <- isJust <$> readTVarIO m.started
   when open $ do
@@ -1270,5 +1270,5 @@ timeBlock r st inStep = do
   where
     m = r.config.member
 
-say :: Runner -> LogLevel -> T.Text -> IO ()
+say :: Runner n -> LogLevel -> T.Text -> IO ()
 say r level = logAt level r.config.logger
