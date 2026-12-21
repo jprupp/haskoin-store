@@ -67,14 +67,12 @@ import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (Serial (..))
 import Data.Default (Default (..))
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.Int (Int64)
 import Data.Maybe (catMaybes)
+import Data.Persist (Persist (..), decode, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -279,7 +277,7 @@ blockTimeoutBy chain interval = case (chain, interval) of
 -- ('Haskoin.Network.fasterBlocksHeight'), and the height of the best
 -- block: the block waited for is the next one, as in
 -- 'Haskoin.Store.Common.nextSubsidy'.
-blockTimeoutAt :: WebLimits -> Network -> Maybe H.BlockHeight -> H.BlockHeight -> Maybe Word64
+blockTimeoutAt :: WebLimits -> Network n -> Maybe H.BlockHeight -> H.BlockHeight -> Maybe Word64
 blockTimeoutAt limits net switched best = case limits.blockTimeout of
   NoLimit -> Nothing
   LimitSeconds n -> Just n
@@ -293,9 +291,9 @@ blockTimeoutAt limits net switched best = case limits.blockTimeout of
 -- pool or the fleet: those come with the t'Pinned' of the request
 -- ("Haskoin.Store.Web.Pinned"), which is the only way a handler has to
 -- read them.
-data WebState = WebState
+data WebState (n :: Net) = WebState
   { -- | the network of the store
-    net :: !Network,
+    net :: !(Network n),
     -- | limits of the API
     limits :: !WebLimits,
     -- | log messages here
@@ -309,7 +307,7 @@ data WebState = WebState
     -- | give a transaction to the node that the store follows, and say
     -- what it answered (@sendNode@ of "Haskoin.Store.Web.ToNode"):
     -- all that a handler has of the node, which it cannot read
-    toNode :: !(Tx -> IO Publish.Direct),
+    toNode :: !(Tx n -> IO Publish.Direct),
     -- | the price service; 'Nothing' on a store that serves no endpoint of
     -- Blockchain.info, which has no HTTP manager and asks for no price
     pricing :: !(Maybe Pricing),
@@ -520,7 +518,7 @@ withGaugeIO g = bracket_ (incrementGauge g 1) (decrementGauge g 1)
 
 -- | Increase a gauge of the web metrics while a handler runs.
 withGaugeIncrease ::
-  WebState ->
+  WebState n ->
   (WebMetrics -> StatGauge) ->
   IO a ->
   IO a
@@ -531,7 +529,7 @@ withGaugeIncrease st gf go =
 
 -- | Record how long a handler takes in a timing of the web metrics.
 withMetrics ::
-  WebState ->
+  WebState n ->
   (WebMetrics -> StatTiming) ->
   IO a ->
   IO a
@@ -592,7 +590,7 @@ encoders = min 8 <$> getNumCapabilities
 -- and a block with fewer is no block. Raised in the first page, it is a
 -- 500; in a later one, it cuts the response short, which a client sees as
 -- one that does not end ("Haskoin.Store.Web.Pieces").
-rawBlock :: StoreRead -> BlockHead -> IO [IO [ByteString]]
+rawBlock :: StoreRead n -> BlockHead -> IO [IO [ByteString]]
 rawBlock q b =
   q.getBlockSlices (H.headerHash b.header) <&> \case
     Just slices -> map (fmap pure) slices
@@ -600,7 +598,7 @@ rawBlock q b =
       [] -> [return [start]]
       first : more -> ((start :) <$> first) : more
   where
-    start = runPutS (serialize b.header >> serialize (VarInt (fromIntegral b.count)))
+    start = runPut (put b.header >> put (VarInt (fromIntegral b.count)))
     everyTx hs =
       q.getManyTxBytes hs >>= \bs -> case [h | (h, Nothing) <- zip hs bs] of
         [] -> return (catMaybes bs)
@@ -622,20 +620,20 @@ rawHex = hexBuilder . L.fromStrict
 -- | A value of its bytes as stored, such as a transaction that the
 -- database holds: bytes that do not decode are a fault, raised with what
 -- they were meant to be.
-decodedOf :: (Serial a) => String -> ByteString -> IO a
+decodedOf :: (Persist a) => String -> ByteString -> IO a
 decodedOf what bytes =
-  either (throwIO . userError . (("A stored " <> what <> " does not decode: ") <>)) return (runGetS deserialize bytes)
+  either (throwIO . userError . (("A stored " <> what <> " does not decode: ") <>)) return (decode bytes)
 
 -- | A value stored serialized, as an item of a stream whose codec writes it
 -- in hexadecimal in a JSON string (haskoin-core's @serialHexJson@): its
 -- bytes go out as they are, in hexadecimal, with no decoding and no
 -- encoding again. The value is decoded only if something reads it, and
 -- bytes that do not decode then are a fault, raised as 'decodedOf' says.
-serialEncoded :: (Serial a) => String -> ByteString -> Encoded a
+serialEncoded :: (Persist a) => String -> ByteString -> Encoded a
 serialEncoded what bytes =
   Encoded
     { bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"',
-      value = either (error . (("A stored " <> what <> " does not decode: ") <>)) id (runGetS deserialize bytes)
+      value = either (error . (("A stored " <> what <> " does not decode: ") <>)) id (decode bytes)
     }
 
 -- | Transactions by their hashes, in pieces of 'pieceSize' that are each
@@ -648,7 +646,7 @@ serialEncoded what bytes =
 -- one a response cut short ("Haskoin.Store.Web.Pieces"). A state that can
 -- no longer be read, three moves of the tip later, fails the read of the
 -- pool in the same way.
-transactionPieces :: StoreRead -> [TxHash] -> [(Int, IO [Transaction])]
+transactionPieces :: (KnownNetwork n) => StoreRead n -> [TxHash] -> [(Int, IO [Transaction n])]
 transactionPieces q = pieced pieceSize every
   where
     every hs =
@@ -691,7 +689,7 @@ derivableOr400 xs = either (throwIO . UserError) return (xPubDerivable xs.key)
 --
 -- It takes whether an address that a scan of the key reads has a
 -- transaction.
-checkDerive :: WebState -> Pinned -> XPubSpec -> Bool -> IO ()
+checkDerive :: (KnownChain n) => WebState n -> Pinned n -> XPubSpec -> Bool -> IO ()
 checkDerive st p xs had =
   when (net.segWit && xs.deriv /= DeriveNormal && not had) $ do
     used <- filterM usedAs others
@@ -718,7 +716,7 @@ checkDerive st p xs had =
 -- | Turn a start parameter into a position: a transaction, the block of a block
 -- hash, a height, or the last block at or before a time.
 parseStart ::
-  Pinned ->
+  Pinned n ->
   Maybe StartParam ->
   IO (Maybe Start)
 parseStart _ Nothing = return Nothing
@@ -734,8 +732,8 @@ parseStart p (Just s) = case s of
 
 -- | Pagination of a query from request parameters, within the limits for full or short items.
 paramToLimits ::
-  WebState ->
-  Pinned ->
+  WebState n ->
+  Pinned n ->
   Bool ->
   LimitsParam ->
   IO Limits
@@ -751,7 +749,7 @@ invalidParam name t =
 
 -- | An offset that a request asks for, as the database takes it. Responds
 -- with an error if it is above the maximum of the server ('pageOffset').
-checkOffset :: WebState -> Natural -> IO Word32
+checkOffset :: WebState n -> Natural -> IO Word32
 checkOffset st o = case pageOffset st.limits.maxOffset o of
   Right offset -> return offset
   Left most -> throwIO . UserError $ "offset exceeded: " <> show o <> " > " <> show most
@@ -770,7 +768,7 @@ heightPast d = throwIO . UserError $ "height exceeded: " <> T.unpack d <> " > 42
 -- it is refused whole. The items are counted as named, repeats included.
 -- One cap for every list, the one of full transactions
 -- (@maxFullListItems@ says why).
-checkNamed :: WebState -> String -> Int -> IO ()
+checkNamed :: WebState n -> String -> Int -> IO ()
 checkNamed st what n
   | toInteger n <= toInteger most = return ()
   | otherwise = throwIO . UserError $ what <> " exceeded: " <> show n <> " > " <> show most
@@ -778,7 +776,7 @@ checkNamed st what n
     most = st.limits.maxFullItemCount
 
 -- | The best block, if there is one.
-bestBlock :: StoreRead -> IO (Maybe BlockData)
+bestBlock :: StoreRead n -> IO (Maybe (BlockData n))
 bestBlock q = q.getBestBlock >>= maybe (return Nothing) q.getBlock
 
 -- | Limit of a query: the requested one or the default, but no more than
@@ -793,7 +791,7 @@ validateLimit wl full limitM = pageLimit most wl.defItemCount ((.get) <$> limitM
 -- | The blocks at a height. A height that a block height cannot hold has
 -- no block, as any height above the tip: a plain 'fromIntegral' would
 -- keep the low bits, and answer for block 0 at @4294967296@.
-blocksAtHeight :: StoreRead -> Natural -> IO [H.BlockHash]
+blocksAtHeight :: StoreRead n -> Natural -> IO [H.BlockHash]
 blocksAtHeight q h = maybe (return []) q.getBlocksAtHeight (toIntegralSized h)
 
 -- | The most bytes of a POST form: two lists of the most items that a

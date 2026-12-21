@@ -147,15 +147,13 @@ import Control.Monad (replicateM, unless, when)
 import Data.Bits (shiftL, xor, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (deserialize, serialize)
 import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.Persist (decode, encode)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (Block (..), BlockHash (..), BlockHeader, blockHashToHex, headerHash)
 import Haskoin.Crypto.Hash (Hash256, doubleSHA256)
-import Haskoin.Network.Data (ChainFamily (..), Network (..))
+import Haskoin.Network.Data (ChainFamily (..), KnownChain, Network)
 import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles.Compress
@@ -210,7 +208,7 @@ unmask (XorKey key) offset bytes
 -- their 'name' (@f9beb4d9@ main, @0b110907@ testnet3, @cd22a792@ testnet4
 -- and chipnet, which began as a fork of testnet4, @fabfb5da@ regtest).
 -- 'Nothing' for a network of Bitcoin Cash made by hand.
-diskMagic :: Network -> Maybe Word32
+diskMagic :: Network n -> Maybe Word32
 diskMagic net = case net.chain of
   Bitcoin -> Just net.magic
   BitcoinCash -> case net.name of
@@ -393,7 +391,7 @@ blockRecords = walkRecords (80 + 9) 0 blockStart
       Done (h, n) _
         | n > 0 ->
             let record header = Just (BlockRecord place header (fromIntegral n))
-             in either (const Nothing) record (runGetS deserialize h)
+             in either (const Nothing) record (decode h)
       _ -> Nothing
 
 -- | The undo records of an undo file from an offset, in the order the node
@@ -514,12 +512,12 @@ describeGenesisMismatch = \case
 -- | The block at a place, decoded, if its bytes are all there, decode
 -- whole, and its header has the hash expected (a block the node is still
 -- writing fails this, and is read again later).
-readBlock :: (Monad m) => XorKey -> File m -> Place -> BlockHash -> m (Either String Block)
+readBlock :: (Monad m, KnownChain n) => XorKey -> File m -> Place -> BlockHash -> m (Either String (Block n))
 readBlock key file place expected = do
   bytes <- unmask key place.offset <$> file.range place.offset place.size
   return $ do
     when (B.length bytes /= place.size) (Left "the block is not whole in the file")
-    b <- runGetS deserialize bytes
+    b <- decode bytes
     unless (headerHash b.header == expected) (Left "the block in the file is not the one expected")
     return b
 
@@ -544,7 +542,7 @@ checksumSize = 32
 -- | The checksum of undo data: double SHA-256 of the hash of the parent of
 -- its block, in the order of a header, followed by the undo data.
 undoChecksum :: BlockHash -> ByteString -> Hash256
-undoChecksum parent undo = doubleSHA256 (runPutS (serialize parent) <> undo)
+undoChecksum parent undo = doubleSHA256 (encode parent <> undo)
 
 -- | The undo data of a record (undo data then its 32 bytes of checksum), if
 -- the checksum is right for this parent. Every reader of an undo record
@@ -553,7 +551,7 @@ undoChecksum parent undo = doubleSHA256 (runPutS (serialize parent) <> undo)
 checkUndo :: BlockHash -> ByteString -> Either String ByteString
 checkUndo parent record
   | B.length record <= checksumSize = Left "the undo record is shorter than its checksum"
-  | runPutS (serialize (undoChecksum parent undo)) == checksum = Right undo
+  | encode (undoChecksum parent undo) == checksum = Right undo
   | otherwise = Left "the checksum of the undo record is wrong"
   where
     (undo, checksum) = B.splitAt (B.length record - checksumSize) record
@@ -568,21 +566,21 @@ data UndoError
 -- checksum: one list for each transaction but the coinbase, one coin for
 -- each input, as the node reads them (@CBlockUndo@). A coin read without a
 -- height (pre-0.15) has height 0 and coinbase flag 0, as in the node.
-decodeUndo :: Network -> ByteString -> Either UndoError [[Utxo]]
+decodeUndo :: Network n -> ByteString -> Either UndoError [[Utxo]]
 decodeUndo net = whole (listOf (listOf (undoCoin net)))
 
 -- | The coins that one transaction of a block spends, from the bytes of
 -- its list in the undo data: what starts at one of 'undoListOffsets' and
 -- ends at the next, or at the end of the undo data. They are read as
 -- 'decodeUndo' reads them, and must be all of the bytes.
-decodeUndoCoins :: Network -> ByteString -> Either UndoError [Utxo]
+decodeUndoCoins :: Network n -> ByteString -> Either UndoError [Utxo]
 decodeUndoCoins net = whole (listOf (undoCoin net))
 
 -- | The list of coins of one transaction, as 'decodeUndoCoins' reads it,
 -- for a reader that takes the undo data a piece at a time: it stops where
 -- the list ends, and says how many bytes it needs when the piece ends
 -- first ('Haskoin.Store.NodeFiles.Compress.Short').
-undoCoins :: Network -> Parse [Utxo]
+undoCoins :: Network n -> Parse [Utxo]
 undoCoins net = listOf (undoCoin net)
 
 -- | Where the list of coins of each transaction but the coinbase starts in
@@ -594,7 +592,7 @@ undoCoins net = listOf (undoCoin net)
 -- The store keeps these offsets for each block that it imports, so that
 -- the coins of one transaction are a read of their own bytes, and not of
 -- the whole undo record ("Haskoin.Store.Database.Bodies").
-undoListOffsets :: Network -> ByteString -> Either UndoError [Int]
+undoListOffsets :: Network n -> ByteString -> Either UndoError [Int]
 undoListOffsets net = whole $ do
   n <- parseCompactSize
   replicateM (fromIntegral n) (parsePosition <* listOf (undoCoin net))
@@ -609,7 +607,7 @@ whole parse bytes = case runParse parse bytes 0 of
   Bad e -> Left (BadUndoData e)
 
 -- | A coin of undo data, as the node reads it ('decodeUndo').
-undoCoin :: Network -> Parse Utxo
+undoCoin :: Network n -> Parse Utxo
 undoCoin net = do
   raw <- parseUndoCoin cash
   return (rawCoinUtxo raw.code raw.amount (longScript raw.script))

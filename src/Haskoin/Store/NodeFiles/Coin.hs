@@ -22,7 +22,7 @@ where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Network.Data (ChainFamily (..), Network (..))
+import Haskoin.Network.Data (ChainFamily (..), Network)
 import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Transaction.Common (TxOut)
 
@@ -45,7 +45,7 @@ data Utxo = Utxo
 -- Bitcoin Cash the script is looked at after its token prefix, when it
 -- has a valid one. The coinbase of the genesis block is no coin either,
 -- which is for the caller to say: it knows the height.
-isCoin :: Network -> ByteString -> Bool
+isCoin :: Network n -> ByteString -> Bool
 isCoin net script = not (B.take 1 locking == B.singleton 0x6a || B.length locking > 10000)
   where
     locking = case net.chain of

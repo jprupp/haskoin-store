@@ -20,7 +20,7 @@ where
 
 import Data.List.NonEmpty (NonEmpty)
 import Data.Word (Word32, Word64)
-import Haskoin (Network)
+import Haskoin (Net, Network)
 import Haskoin.Bitcoind.Endpoint (Endpoint)
 import Haskoin.Bitcoind.Rpc (RpcConfig)
 import Haskoin.Bitcoind.Zmq (Topic)
@@ -28,11 +28,11 @@ import Haskoin.Store.Log (Logger)
 import System.Metrics.StatsD (Stats)
 
 -- | Configuration for a store ("Haskoin.Store.Manager").
-data StoreConfig = StoreConfig
+data StoreConfig (n :: Net) = StoreConfig
   { -- | RocksDB database path
     db :: !FilePath,
     -- | network constants
-    net :: !Network,
+    net :: !(Network n),
     -- | Redis URL of the fleet: its tip, pool and cache of extended public
     -- keys ("Haskoin.Store.Fleet.Member"); an empty setting is refused
     -- ("Haskoin.Store.RedisChoice"). The program always gives one:

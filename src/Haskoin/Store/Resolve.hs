@@ -129,7 +129,7 @@ import Data.List (find, nubBy)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
-import Haskoin (Network (..), netByName)
+import Haskoin (SChain (..), SomeNetwork (..), knownChain, netByName, setFasterBlocksTime)
 import Haskoin.Bitcoind.Config
   ( Chain (..),
     ConfigError (..),
@@ -176,10 +176,13 @@ fasterBlocksTimeOf t
 -- network is refused: a store that took another time than its node's
 -- would price blocks wrongly without a word. With no time given, the
 -- network as it is.
-withFasterBlocksTime :: Maybe Word32 -> Network -> Either Text Network
+--
+-- The network is still the one chosen at run time here: the store opens it
+-- ('Haskoin.withNetwork') once it has its time.
+withFasterBlocksTime :: Maybe Word32 -> SomeNetwork -> Either Text SomeNetwork
 withFasterBlocksTime Nothing net = Right net
-withFasterBlocksTime (Just t) net
-  | net.name == "bchreg" = Right net {fasterBlocksTime = Just t}
+withFasterBlocksTime (Just t) (SomeNetwork net)
+  | net.name == "bchreg", SBitcoinCash <- knownChain net = Right (SomeNetwork (setFasterBlocksTime t net))
   | otherwise =
       Left . T.unwords $
         [ "--upgrade2027-activation-time (UPGRADE2027_ACTIVATION_TIME) is for Bitcoin Cash regtest (bchreg) only,",
@@ -341,7 +344,7 @@ nodeNetworkSaid facts = do
 
 -- | The network of haskoin-core of a node's network, if the store indexes
 -- it: signet and scalenet it does not.
-networkOfNode :: NodeNetwork -> Maybe Network
+networkOfNode :: NodeNetwork -> Maybe SomeNetwork
 networkOfNode (NodeNetwork kind chain) = netByName =<< name
   where
     name = case (kind, chain) of
@@ -358,7 +361,7 @@ networkOfNode (NodeNetwork kind chain) = netByName =<< name
 
 -- | The node's network of a network of haskoin-core, if a node of the
 -- store runs it: the inverse of 'networkOfNode'.
-nodeNetworkFor :: Network -> Maybe NodeNetwork
+nodeNetworkFor :: SomeNetwork -> Maybe NodeNetwork
 nodeNetworkFor net =
   find
     (\n -> fmap (.name) (networkOfNode n) == Just net.name)

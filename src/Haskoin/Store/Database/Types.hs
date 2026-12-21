@@ -1,5 +1,4 @@
 {-# LANGUAGE DeriveAnyClass #-}
-{-# LANGUAGE RecordWildCards #-}
 
 -- |
 -- Module      : Haskoin.Store.Database.Types
@@ -134,6 +133,7 @@ module Haskoin.Store.Database.Types
     CatTxKey (..),
     CatOutKey (..),
     HeightKey (..),
+    HeightVal (..),
     MemSummary (..),
     PoolTokens (..),
     CategorySummary (..),
@@ -161,11 +161,12 @@ module Haskoin.Store.Database.Types
     unspentToVal,
     valToUnspent,
     OutVal (..),
+    expectByte,
   )
 where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (forM_, guard, replicateM)
+import Control.Monad (forM_, replicateM, unless)
 import Data.Bits
   ( complement,
     countLeadingZeros,
@@ -177,29 +178,24 @@ import Data.Bits
   )
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Builder.Prim (BoundedPrim, primBounded)
-import Data.ByteString.Builder.Prim.Internal (boundedPrim)
 import Data.ByteString.Unsafe qualified as BU
 import Data.Default (Default (..))
 import Data.Hashable (Hashable)
-import Data.Serialize
-  ( Put,
-    Serialize (..),
+import Data.Persist
+  ( BigEndian,
+    Get,
+    Persist (..),
+    getBE,
     getByteString,
     getBytes,
-    getWord16be,
-    getWord32be,
-    getWord8,
-    putBuilder,
+    grow,
+    putBE,
     putByteString,
-    putWord16be,
-    putWord32be,
-    putWord64be,
-    putWord8,
     remaining,
     runGet,
     runPut,
   )
+import Data.Persist.Internal (Put (..), (:!:) (..))
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Data.Word (Word16, Word32, Word64, Word8)
@@ -211,10 +207,16 @@ import Haskoin
   ( Address,
     BlockHash,
     BlockHeight,
-    Network,
+    KnownNetwork,
+    Net,
     OutPoint (..),
+    Satoshi (..),
     TxHash,
     eitherToMaybe,
+    getLengthBytes,
+    getList,
+    putLengthBytes,
+    putList,
     scriptToAddressBS,
   )
 import Haskoin.Store.BlockHead (BlockHead, txIdChunk)
@@ -237,42 +239,49 @@ import Haskoin.Store.NodeFiles (Place (..))
 -- the main chain, found by the block that holds it (under t'NumberKey'), and the
 -- id is in the row of that block
 -- ('Haskoin.Store.Database.Query.getTxIdsAt').
-data AddrTxKey
+data AddrTxKey (n :: Net)
   = -- | the row of an address and a span, which is also where a scan of
     -- the address starts at a span; a span is below 2^24
-    AddrTxKey !Address !Word32
+    AddrTxKey !(Address n) !Word32
   | -- | short key that matches all rows of an address
-    AddrTxKeyA !Address
+    AddrTxKeyA !(Address n)
   | -- | short key that matches the rows of every address
     AddrTxKeyS
   deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance Serialize AddrTxKey where
+instance (KnownNetwork n) => Persist (AddrTxKey n) where
   -- 0x05 · Address · ~span (3 bytes)
   put (AddrTxKey a sp)
     | sp > maxSpan = error ("AddrTxKey: span " <> show sp <> " needs more than three bytes")
     | otherwise = do
         put (AddrTxKeyA a)
         let t = complement sp .&. maxSpan
-        putWord8 (fromIntegral (t `shiftR` 16))
-        putWord16be (fromIntegral (t .&. 0xffff))
+        put @Word8 (fromIntegral (t `shiftR` 16))
+        putBE @Word16 (fromIntegral (t .&. 0xffff))
   -- 0x05 · Address
   put (AddrTxKeyA a) = do
-    put AddrTxKeyS
+    put @Word8 0x05
     put a
   -- 0x05
-  put AddrTxKeyS = putWord8 0x05
+  put AddrTxKeyS = put @Word8 0x05
   get = do
-    guard . (== 0x05) =<< getWord8
+    expectByte 0x05
     a <- get
-    hi <- getWord8
-    lo <- getWord16be
+    hi <- get @Word8
+    lo <- getBE @Word16
     let t = (fromIntegral hi `shiftL` 16) .|. fromIntegral lo :: Word32
     return (AddrTxKey a (complement t .&. maxSpan))
 
-instance Key AddrTxKey
+instance Key (AddrTxKey n)
 
-instance KeyValue AddrTxKey HistoryRow
+instance KeyValue (AddrTxKey n) HistoryRow
+
+-- | Read the first byte of a key, and fail unless it is the one given: the
+-- byte that sets the keys of a type apart from all others.
+expectByte :: Word8 -> Get ()
+expectByte b = do
+  a <- get @Word8
+  unless (a == b) $ fail ("Expected the byte " <> show b <> " of a key, got " <> show a)
 
 -- | The bytes of the key of the rows of a span (@encode@ of an t'AddrTxKey'),
 -- for an address given by its bytes (@encode@ of the address, as the
@@ -299,7 +308,7 @@ maxSpan = 0xffffff
 newtype HistoryRow = HistoryRow ByteString
   deriving stock (Show, Eq, Ord, Generic)
 
-instance Serialize HistoryRow where
+instance Persist HistoryRow where
   put (HistoryRow b) = putByteString b
   get = HistoryRow <$> (remaining >>= getBytes)
 
@@ -347,13 +356,17 @@ encodeEntries bits = runPut . putEntries bits
 -- | 'encodeEntries' as a @Put@, for a batch that writes a row with the
 -- bytes of the other changes of the batch, without a buffer of its own:
 -- the import writes a row for each address of a block.
-putEntries :: Int -> [Entry] -> Put
-putEntries bits = putBuilder . foldMap (primBounded (entryPrim bits))
+putEntries :: Int -> [Entry] -> Put ()
+putEntries bits = mapM_ (putEntry bits)
 
 -- | One entry of a row, as 'encodeEntries' writes it, in one write of at
 -- most 28 bytes: a row has an entry for each transaction of its address.
-entryPrim :: Int -> BoundedPrim Entry
-entryPrim bits = boundedPrim 28 $ \e at -> do
+putEntry :: Int -> Entry -> Put ()
+putEntry bits e = grow 28 >> Put (\_ at -> (:!: ()) <$> pokeEntry bits e at)
+
+-- | Write an entry at a place with room for 28 bytes; the place after it.
+pokeEntry :: Int -> Entry -> Ptr Word8 -> IO (Ptr Word8)
+pokeEntry bits e at = do
   let l = e.number .&. low
       p = amountLength e.paid
       s = amountLength e.spent
@@ -493,19 +506,19 @@ newtype NumberKey = NumberKey Word64
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Serialize NumberKey where
+instance Persist NumberKey where
   -- 0x1f · ~first (5 bytes)
   put (NumberKey n)
     | n > maxNumber = error ("NumberKey: number " <> show n <> " needs more than five bytes")
     | otherwise = do
-        putWord8 0x1f
+        put @Word8 0x1f
         let t = complement n .&. maxNumber
-        putWord8 (fromIntegral (t `shiftR` 32))
-        putWord32be (fromIntegral (t .&. 0xffffffff))
+        put @Word8 (fromIntegral (t `shiftR` 32))
+        putBE @Word32 (fromIntegral (t .&. 0xffffffff))
   get = do
-    guard . (== 0x1f) =<< getWord8
-    hi <- getWord8
-    lo <- getWord32be
+    expectByte 0x1f
+    hi <- get @Word8
+    lo <- getBE @Word32
     let t = (fromIntegral hi `shiftL` 32) .|. fromIntegral lo :: Word64
     return (NumberKey (complement t .&. maxNumber))
 
@@ -525,24 +538,24 @@ data NumberVal = NumberVal
   }
   deriving (Show, Eq, Ord, Generic, NFData)
 
-instance Serialize NumberVal where
+instance Persist NumberVal where
   -- height (4) · block hash (32)
-  put v = putWord32be v.height >> put v.hash
-  get = NumberVal <$> getWord32be <*> get
+  put v = putBE @Word32 v.height >> put v.hash
+  get = NumberVal <$> getBE @Word32 <*> get
 
 -- | Database key for an address output.
-data AddrOutKey
+data AddrOutKey (n :: Net)
   = -- | full key
-    AddrOutKey !Address !BlockRef !OutPoint
+    AddrOutKey !(Address n) !BlockRef !OutPoint
   | -- | short key for all spent or unspent outputs
-    AddrOutKeyA !Address
+    AddrOutKeyA !(Address n)
   | -- | short key for the outputs of an address at a position in the chain
-    AddrOutKeyB !Address !BlockRef
+    AddrOutKeyB !(Address n) !BlockRef
   | -- | short key for the outputs of every address
     AddrOutKeyS
-  deriving (Show, Read, Eq, Ord, Generic, Hashable)
+  deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance Serialize AddrOutKey where
+instance (KnownNetwork n) => Persist (AddrOutKey n) where
   -- 0x06 · StoreAddr · BlockRef · OutPoint
 
   put (AddrOutKey a b p) = do
@@ -554,22 +567,27 @@ instance Serialize AddrOutKey where
     put b
   -- 0x06 · StoreAddr
   put (AddrOutKeyA a) = do
-    put AddrOutKeyS
+    put @Word8 0x06
     put a
   -- 0x06
-  put AddrOutKeyS = putWord8 0x06
+  put AddrOutKeyS = put @Word8 0x06
   get = do
-    guard . (== 0x06) =<< getWord8
+    expectByte 0x06
     AddrOutKey <$> get <*> get <*> get
 
-instance Key AddrOutKey
+instance Key (AddrOutKey n)
 
--- | Value of an unspent output of an address: amount in satoshi and output
--- script.
+-- | Value of an unspent output of an address: amount in satoshi (8 bytes,
+-- most significant first) and output script (its length in 8 bytes, most
+-- significant first, then its bytes).
 data OutVal = OutVal !Word64 !ByteString
-  deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize)
+  deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance KeyValue AddrOutKey OutVal
+instance Persist OutVal where
+  put (OutVal v s) = putBE @Word64 v >> putLengthBytes s
+  get = OutVal <$> getBE @Word64 <*> getLengthBytes
+
+instance KeyValue (AddrOutKey n) OutVal
 
 -- | Transaction database key.
 data TxKey
@@ -580,16 +598,18 @@ data TxKey
     TxKeyS !(Word32, Word16)
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Serialize TxKey where
+instance Persist TxKey where
   -- 0x02 · TxHash
   put (TxKey h) = do
-    putWord8 0x02
+    put @Word8 0x02
     put h
-  put (TxKeyS h) = do
-    putWord8 0x02
-    put h
+  -- 0x02 · six bytes, most significant first
+  put (TxKeyS (a, b)) = do
+    put @Word8 0x02
+    putBE @Word32 a
+    putBE @Word16 b
   get = do
-    guard . (== 0x02) =<< getWord8
+    expectByte 0x02
     TxKey <$> get
 
 -- | Split a short numeric transaction identifier, as used by the Blockchain.info
@@ -600,17 +620,7 @@ decodeTxKey :: Word64 -> ((Word32, Word16), Word8)
 decodeTxKey i =
   let masked = i .&. 0x001fffffffffffff
       wb = masked `shift` 11
-      bs = runPut (putWord64be wb)
-      g = do
-        w1' <- getWord32be
-        w2' <- getWord16be
-        w3' <- getWord8
-        return (w1', w2', w3')
-      (w1, w2, w3) =
-        case runGet g bs of
-          Right x -> x
-          Left e -> error e
-   in ((w1, w2), w3)
+   in ((fromIntegral (wb `shiftR` 32), fromIntegral (wb `shiftR` 16)), fromIntegral (wb `shiftR` 8))
 
 instance Key TxKey
 
@@ -627,16 +637,16 @@ data UnspentKey
     UnspentKey !OutPoint
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Serialize UnspentKey where
-  -- 0x09 · TxHash · Index
+instance Persist UnspentKey where
+  -- 0x09 · TxHash · Index (4 bytes, most significant first)
   put (UnspentKey OutPoint {hash = h, index = i}) = do
-    putWord8 0x09
+    put @Word8 0x09
     put h
-    put i
+    putBE @Word32 i
   get = do
-    guard . (== 0x09) =<< getWord8
+    expectByte 0x09
     h <- get
-    i <- get
+    i <- getBE @Word32
     return $ UnspentKey OutPoint {hash = h, index = i}
 
 instance Key UnspentKey
@@ -644,17 +654,17 @@ instance Key UnspentKey
 instance KeyValue UnspentKey UnspentVal
 
 -- | Build an t'Unspent' from an address output entry. Returns 'Nothing' for a short key.
-toUnspent :: Network -> AddrOutKey -> OutVal -> Maybe Unspent
-toUnspent net (AddrOutKey _address block outpoint) (OutVal value script) =
+toUnspent :: (KnownNetwork n) => AddrOutKey n -> OutVal -> Maybe (Unspent n)
+toUnspent (AddrOutKey _address block outpoint) (OutVal value script) =
   Just
     Unspent
       { block = block,
-        value = value,
+        value = Satoshi value,
         script = script,
         outpoint = outpoint,
-        address = eitherToMaybe (scriptToAddressBS net script)
+        address = eitherToMaybe (scriptToAddressBS script)
       }
-toUnspent _ _ _ = Nothing
+toUnspent _ _ = Nothing
 
 -- | What the mempool does at an address, added up: what the pool of the
 -- fleet gives for an address ("Haskoin.Store.Fleet.Pool.Decide"), so that its
@@ -682,7 +692,21 @@ data MemSummary = MemSummary
     -- | number of those outputs
     bothCount :: !Word64
   }
-  deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
+  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
+
+-- | Seven numbers of 8 bytes, most significant first, in the order of the
+-- fields.
+instance Persist MemSummary where
+  put v = mapM_ (putBE @Word64) [v.txs, v.paid, v.paidCount, v.spent, v.spentCount, v.both, v.bothCount]
+  get =
+    MemSummary
+      <$> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
 
 -- | What the mempool does to the tokens of one category at one address,
 -- added up, as the pool of the fleet keeps it
@@ -718,7 +742,25 @@ data PoolTokens = PoolTokens
     -- amount received of the chain counts them
     received :: !Word64
   }
-  deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
+  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
+
+-- | Eight numbers of 8 bytes, most significant first, in the order of the
+-- fields.
+instance Persist PoolTokens where
+  put v =
+    mapM_
+      (putBE @Word64)
+      [v.txs, v.free, v.freeNfts, v.freeOutputs, v.spent, v.spentNfts, v.spentOutputs, v.received]
+  get =
+    PoolTokens
+      <$> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
+      <*> getBE @Word64
 
 -- | What the mempool does to the tokens of one category, as the pool of the
 -- fleet keeps it: enough to know whether a list of the category needs to
@@ -731,7 +773,13 @@ data CategorySummary = CategorySummary
     -- | outputs of the chain that the mempool uses up
     spent :: !Word64
   }
-  deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
+  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
+
+-- | Three numbers of 8 bytes, most significant first, in the order of the
+-- fields.
+instance Persist CategorySummary where
+  put v = putBE @Word64 v.txs >> putBE @Word64 v.free >> putBE @Word64 v.spent
+  get = CategorySummary <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
 
 -- | Key of the input of a block that spends an output of the chain, in
 -- the @spender@ column family: the place in the chain of the transaction
@@ -760,18 +808,18 @@ data SpenderKey
     SpenderKeyS !BlockRef
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Serialize SpenderKey where
+instance Persist SpenderKey where
   -- 0x10 · BlockRef · output
   put (SpenderKey b i) = do
     put (SpenderKeyS b)
-    putWord32be i
+    putBE @Word32 i
   -- 0x10 · BlockRef
   put (SpenderKeyS b) = do
-    putWord8 0x10
+    put @Word8 0x10
     put b
   get = do
-    guard . (== 0x10) =<< getWord8
-    SpenderKey <$> get <*> getWord32be
+    expectByte 0x10
+    SpenderKey <$> get <*> getBE @Word32
 
 instance Key SpenderKey
 
@@ -786,22 +834,22 @@ data SpenderVal = SpenderVal
   }
   deriving (Show, Eq, Generic)
 
-instance Serialize SpenderVal where
-  put v = put v.block >> putWord32be v.index
-  get = SpenderVal <$> get <*> getWord32be
+instance Persist SpenderVal where
+  put v = put v.block >> putBE @Word32 v.index
+  get = SpenderVal <$> get <*> getBE @Word32
 
 -- | Block entry database key.
 newtype BlockKey = BlockKey BlockHash
   deriving stock (Show, Read, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Serialize BlockKey where
+instance Persist BlockKey where
   -- 0x01 · BlockHash
   put (BlockKey h) = do
-    putWord8 0x01
+    put @Word8 0x01
     put h
   get = do
-    guard . (== 0x01) =<< getWord8
+    expectByte 0x01
     BlockKey <$> get
 
 instance Key BlockKey
@@ -821,13 +869,13 @@ data BlockTxsKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Serialize BlockTxsKey where
+instance Persist BlockTxsKey where
   -- 0x1e · BlockHash · chunk (four bytes, most significant first), so that
   -- the chunks of a block are in their order
-  put (BlockTxsKey h k) = putWord8 0x1e >> put h >> putWord32be k
+  put (BlockTxsKey h k) = put @Word8 0x1e >> put h >> putBE @Word32 k
   get = do
-    guard . (== 0x1e) =<< getWord8
-    BlockTxsKey <$> get <*> getWord32be
+    expectByte 0x1e
+    BlockTxsKey <$> get <*> getBE @Word32
 
 instance Key BlockTxsKey
 
@@ -839,7 +887,7 @@ instance KeyValue BlockTxsKey TxIdChunk
 newtype TxIdChunk = TxIdChunk ByteString
   deriving stock (Show, Eq, Generic)
 
-instance Serialize TxIdChunk where
+instance Persist TxIdChunk where
   put (TxIdChunk bytes) = putByteString bytes
   get = TxIdChunk <$> (remaining >>= getBytes)
 
@@ -873,11 +921,11 @@ data BlockFileKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Serialize BlockFileKey where
+instance Persist BlockFileKey where
   -- 0x17 · BlockHash
-  put (BlockFileKey h) = putWord8 0x17 >> put h
+  put (BlockFileKey h) = put @Word8 0x17 >> put h
   get = do
-    guard . (== 0x17) =<< getWord8
+    expectByte 0x17
     BlockFileKey <$> get
 
 instance Key BlockFileKey
@@ -896,23 +944,23 @@ data BlockFileVal = BlockFileVal
   }
   deriving stock (Show, Eq, Generic)
 
-instance Serialize BlockFileVal where
+instance Persist BlockFileVal where
   put v = do
     putPlace v.block
     case v.undo of
-      Nothing -> putWord8 0
-      Just u -> putWord8 1 >> putWord32be (fromIntegral u.offset) >> putWord32be (fromIntegral u.size)
+      Nothing -> put @Word8 0
+      Just u -> put @Word8 1 >> putBE @Word32 (fromIntegral u.offset) >> putBE @Word32 (fromIntegral u.size)
     where
-      putPlace p = mapM_ (putWord32be . fromIntegral) [p.file, p.offset, p.size]
+      putPlace p = mapM_ (putBE @Word32 . fromIntegral) [p.file, p.offset, p.size]
   get = do
     file <- int
     block <- Place file <$> int <*> int
-    getWord8 >>= \case
+    get @Word8 >>= \case
       0 -> return BlockFileVal {block, undo = Nothing}
       1 -> (\o n -> BlockFileVal {block, undo = Just (Place file o n)}) <$> int <*> int
       _ -> fail "Not a place of an undo record"
     where
-      int = fromIntegral <$> getWord32be
+      int = fromIntegral <$> getBE @Word32
 
 -- | Key of where the store reads its blocks from, t'BlockMode', in the
 -- default column family. Written once, by the first start of a store or
@@ -921,11 +969,11 @@ data BlockModeKey = BlockModeKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Serialize BlockModeKey where
+instance Persist BlockModeKey where
   -- 0x1a
-  put BlockModeKey = putWord8 0x1a
+  put BlockModeKey = put @Word8 0x1a
   get = do
-    guard . (== 0x1a) =<< getWord8
+    expectByte 0x1a
     return BlockModeKey
 
 instance Key BlockModeKey
@@ -945,16 +993,18 @@ data LeftForGoodKey = LeftForGoodKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Serialize LeftForGoodKey where
+instance Persist LeftForGoodKey where
   -- 0x1d
-  put LeftForGoodKey = putWord8 0x1d
+  put LeftForGoodKey = put @Word8 0x1d
   get = do
-    guard . (== 0x1d) =<< getWord8
+    expectByte 0x1d
     return LeftForGoodKey
 
 instance Key LeftForGoodKey
 
-instance KeyValue LeftForGoodKey Word32
+-- | The number of the file, most significant byte first: persist writes a
+-- plain 'Word32' least significant first.
+instance KeyValue LeftForGoodKey (BigEndian Word32)
 
 -- | Where the store reads its blocks from: the files of the node that it
 -- follows, read where they are, its blocks folder, then its block index,
@@ -967,20 +1017,20 @@ data BlockMode
   = SharedFilesMode !FilePath !FilePath
   deriving stock (Show, Eq, Generic)
 
-instance Serialize BlockMode where
+instance Persist BlockMode where
   put = \case
-    SharedFilesMode blocks index -> putWord8 1 >> path blocks >> path index
+    SharedFilesMode blocks index -> put @Word8 1 >> path blocks >> path index
     where
       path p = do
         let bytes = encodeUtf8 (T.pack p)
-        putWord32be (fromIntegral (BS.length bytes))
+        putBE @Word32 (fromIntegral (BS.length bytes))
         putByteString bytes
   get =
-    getWord8 >>= \case
+    get @Word8 >>= \case
       1 -> SharedFilesMode <$> path <*> path
       _ -> fail "Not the place of a node's block files"
     where
-      path = getWord32be >>= getByteString . fromIntegral >>= either (fail . show) (return . T.unpack) . decodeUtf8'
+      path = getBE @Word32 >>= getByteString . fromIntegral >>= either (fail . show) (return . T.unpack) . decodeUtf8'
 
 -- | Key of where each transaction of a block starts in the records of the
 -- block in the node's files, t'TxPlaces', in the column family of the
@@ -993,11 +1043,11 @@ data TxPlacesKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Serialize TxPlacesKey where
+instance Persist TxPlacesKey where
   -- 0x1b · BlockHash
-  put (TxPlacesKey h) = putWord8 0x1b >> put h
+  put (TxPlacesKey h) = put @Word8 0x1b >> put h
   get = do
-    guard . (== 0x1b) =<< getWord8
+    expectByte 0x1b
     TxPlacesKey <$> get
 
 instance Key TxPlacesKey
@@ -1020,14 +1070,14 @@ instance KeyValue TxPlacesKey TxPlaces
 newtype TxPlaces = TxPlaces ByteString
   deriving stock (Show, Eq, Generic)
 
-instance Serialize TxPlaces where
+instance Persist TxPlaces where
   put (TxPlaces bytes) = putByteString bytes
   get = TxPlaces <$> (remaining >>= getBytes)
 
 -- | The places of the transactions of a block, in its order: the offset
 -- of each in the block, and of its coins in the undo data.
 txPlaces :: [(Word32, Word32)] -> TxPlaces
-txPlaces offsets = TxPlaces (runPut (forM_ offsets (\(t, c) -> putWord32be t >> putWord32be c)))
+txPlaces offsets = TxPlaces (runPut (forM_ offsets (\(t, c) -> putBE @Word32 t >> putBE @Word32 c)))
 
 -- | The places of the transaction of a position in its block: its offset
 -- in the block, and the offset of its coins in the undo data.
@@ -1043,84 +1093,93 @@ newtype HeightKey = HeightKey BlockHeight
   deriving stock (Show, Read, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Serialize HeightKey where
-  -- 0x03 · BlockHeight
+instance Persist HeightKey where
+  -- 0x03 · BlockHeight (4 bytes, most significant first)
   put (HeightKey h) = do
-    putWord8 0x03
-    put h
+    put @Word8 0x03
+    putBE @Word32 h
   get = do
-    guard . (== 0x03) =<< getWord8
-    HeightKey <$> get
+    expectByte 0x03
+    HeightKey <$> getBE @Word32
 
 instance Key HeightKey
 
-instance KeyValue HeightKey [BlockHash]
+instance KeyValue HeightKey HeightVal
+
+-- | The hashes of the blocks at a height: their count (8 bytes, most
+-- significant first), then their 32 bytes each.
+newtype HeightVal = HeightVal [BlockHash]
+  deriving stock (Show, Eq, Ord, Generic)
+
+instance Persist HeightVal where
+  put (HeightVal hs) = putList put hs
+  get = HeightVal <$> getList get
 
 -- | Address balance database key.
-data BalKey
+data BalKey (n :: Net)
   = -- | key of the balance of an address
-    BalKey !Address
-  deriving (Show, Read, Eq, Ord, Generic, Hashable)
+    BalKey !(Address n)
+  deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance Serialize BalKey where
+instance (KnownNetwork n) => Persist (BalKey n) where
   -- 0x04 · Address
   put (BalKey a) = do
-    putWord8 0x04
+    put @Word8 0x04
     put a
   get = do
-    guard . (== 0x04) =<< getWord8
+    expectByte 0x04
     BalKey <$> get
 
-instance Key BalKey
+instance Key (BalKey n)
 
-instance KeyValue BalKey BalVal
+instance KeyValue (BalKey n) BalVal
 
 -- | Key of the tokens of one category that an address holds, in the column
 -- family @tok-bal@ (CashTokens, @docs\/cashtokens.md@). The same values are
 -- kept under t'HolderKey' too, category first, to list the holders of a
 -- category.
-data TokBalKey
+data TokBalKey (n :: Net)
   = -- | the tokens of a category at an address
-    TokBalKey !Address !TxHash
+    TokBalKey !(Address n) !TxHash
   | -- | short key that matches the token balances of an address
-    TokBalKeyA !Address
-  deriving (Show, Read, Eq, Ord, Generic, Hashable)
+    TokBalKeyA !(Address n)
+  deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance Serialize TokBalKey where
+instance (KnownNetwork n) => Persist (TokBalKey n) where
   -- 0x13 · Address · category
   put (TokBalKey a c) = put (TokBalKeyA a) >> put c
   -- 0x13 · Address
-  put (TokBalKeyA a) = putWord8 0x13 >> put a
+  put (TokBalKeyA a) = put @Word8 0x13 >> put a
   get = do
-    guard . (== 0x13) =<< getWord8
+    expectByte 0x13
     TokBalKey <$> get <*> get
 
-instance Key TokBalKey
+instance Key (TokBalKey n)
 
-instance KeyValue TokBalKey TokBalVal
+instance KeyValue (TokBalKey n) TokBalVal
 
 -- | Key of the tokens of a category at an address, category first, in the
 -- column family @holder@: the holders of a category are a scan of its
 -- prefix. Written with the same values as t'TokBalKey'.
-data HolderKey
+data HolderKey (n :: Net)
   = -- | the tokens of a category at an address
-    HolderKey !TxHash !Address
+    HolderKey !TxHash !(Address n)
   | -- | short key that matches the holders of a category
     HolderKeyC !TxHash
-  deriving (Show, Read, Eq, Ord, Generic, Hashable)
+  deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance Serialize HolderKey where
+instance (KnownNetwork n) => Persist (HolderKey n) where
   -- 0x14 · category · Address
-  put (HolderKey c a) = put (HolderKeyC c) >> put a
+  put (HolderKey c a) = put @Word8 0x14 >> put c >> put a
   -- 0x14 · category
-  put (HolderKeyC c) = putWord8 0x14 >> put c
+  put (HolderKeyC c) = put @Word8 0x14 >> put c
   get = do
-    guard . (== 0x14) =<< getWord8
+    expectByte 0x14
     HolderKey <$> get <*> get
 
-instance Key HolderKey
+instance Key (HolderKey n)
 
-instance KeyValue HolderKey TokBalVal
+instance KeyValue (HolderKey n) TokBalVal
 
 -- | The tokens of a category that an address holds in the chain: five
 -- numbers, as a t'BalVal' has, so that a merge operator of the same format
@@ -1143,7 +1202,13 @@ data TokBalVal = TokBalVal
     -- pass it, since a category has at most 2^63 - 1 tokens; this one can.
     received :: !Word64
   }
-  deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
+  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
+
+-- | Five numbers of 8 bytes, most significant first, in the order of the
+-- fields, as t'BalVal'.
+instance Persist TokBalVal where
+  put v = mapM_ (putBE @Word64) [v.amount, v.nfts, v.outputs, v.count, v.received]
+  get = TokBalVal <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
 
 instance Default TokBalVal where
   def = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 0, received = 0}
@@ -1207,15 +1272,15 @@ data CatTxKey
     CatTxKeyB !TxHash !BlockRef
   deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance Serialize CatTxKey where
+instance Persist CatTxKey where
   -- 0x15 · category · BlockRef · TxHash
   put (CatTxKey c TxRef {block = b, txid = t}) = put (CatTxKeyB c b) >> put t
   -- 0x15 · category · BlockRef
   put (CatTxKeyB c b) = put (CatTxKeyC c) >> put b
   -- 0x15 · category
-  put (CatTxKeyC c) = putWord8 0x15 >> put c
+  put (CatTxKeyC c) = put @Word8 0x15 >> put c
   get = do
-    guard . (== 0x15) =<< getWord8
+    expectByte 0x15
     c <- get
     b <- get
     t <- get
@@ -1238,15 +1303,15 @@ data CatOutKey
     CatOutKeyB !TxHash !BlockRef
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Serialize CatOutKey where
+instance Persist CatOutKey where
   -- 0x16 · category · BlockRef · OutPoint
   put (CatOutKey c b p) = put (CatOutKeyB c b) >> put p
   -- 0x16 · category · BlockRef
   put (CatOutKeyB c b) = put (CatOutKeyC c) >> put b
   -- 0x16 · category
-  put (CatOutKeyC c) = putWord8 0x16 >> put c
+  put (CatOutKeyC c) = put @Word8 0x16 >> put c
   get = do
-    guard . (== 0x16) =<< getWord8
+    expectByte 0x16
     CatOutKey <$> get <*> get <*> get
 
 instance Key CatOutKey
@@ -1257,11 +1322,12 @@ instance KeyValue CatOutKey OutVal
 data BestKey = BestKey
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Serialize BestKey where
+instance Persist BestKey where
   -- 0x00 × 32
   put BestKey = putByteString (BS.replicate 32 0x00)
   get = do
-    guard . (== BS.replicate 32 0x00) =<< getBytes 32
+    b <- getBytes 32
+    unless (b == BS.replicate 32 0x00) $ fail "Not the key of the best block"
     return BestKey
 
 instance Key BestKey
@@ -1272,16 +1338,18 @@ instance KeyValue BestKey BlockHash
 data VersionKey = VersionKey
   deriving (Eq, Show, Read, Ord, Generic, Hashable)
 
-instance Serialize VersionKey where
+instance Persist VersionKey where
   -- 0x0a
-  put VersionKey = putWord8 0x0a
+  put VersionKey = put @Word8 0x0a
   get = do
-    guard . (== 0x0a) =<< getWord8
+    expectByte 0x0a
     return VersionKey
 
 instance Key VersionKey
 
-instance KeyValue VersionKey Word32
+-- | The version, most significant byte first: persist writes a plain
+-- 'Word32' least significant first.
+instance KeyValue VersionKey (BigEndian Word32)
 
 -- | Balance of an address as stored in the database. The address itself is in
 -- the key.
@@ -1308,17 +1376,34 @@ data BalVal = BalVal
     -- | total amount received in satoshi, including unconfirmed
     received :: !Word64
   }
-  deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
+  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
+
+instance Persist BalVal where
+  put v = mapM_ (putBE @Word64) [v.confirmed, v.unconfirmed, v.utxo, v.txs, v.received]
+  get = BalVal <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
 
 -- | Build a t'Balance' from an address and its stored value.
-valToBalance :: Address -> BalVal -> Balance
-valToBalance address BalVal {..} =
-  Balance {..}
+valToBalance :: Address n -> BalVal -> Balance n
+valToBalance address v =
+  Balance
+    { address,
+      confirmed = Satoshi v.confirmed,
+      unconfirmed = Satoshi v.unconfirmed,
+      utxo = v.utxo,
+      txs = v.txs,
+      received = Satoshi v.received
+    }
 
 -- | Stored value of a t'Balance'.
-balanceToVal :: Balance -> BalVal
-balanceToVal Balance {..} =
-  BalVal {..}
+balanceToVal :: Balance n -> BalVal
+balanceToVal b =
+  BalVal
+    { confirmed = b.confirmed.get,
+      unconfirmed = b.unconfirmed.get,
+      utxo = b.utxo,
+      txs = b.txs,
+      received = b.received.get
+    }
 
 -- | The sum of two stored balances, or of a balance and its differences,
 -- or of two sets of differences: each number modulo 2^64. It is what the
@@ -1354,15 +1439,26 @@ data UnspentVal = UnspentVal
     -- | output script
     script :: !ByteString
   }
-  deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
+  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
+
+-- | The position (as t'BlockRef' writes it), the amount (8 bytes, most
+-- significant first) and the script (its length in 8 bytes, most
+-- significant first, then its bytes).
+instance Persist UnspentVal where
+  put v = put v.block >> putBE @Word64 v.value >> putLengthBytes v.script
+  get = UnspentVal <$> get <*> getBE @Word64 <*> getLengthBytes
 
 -- | Split an t'Unspent' into its key and its stored value.
-unspentToVal :: Unspent -> (OutPoint, UnspentVal)
-unspentToVal Unspent {..} = (outpoint, UnspentVal {..})
+unspentToVal :: Unspent n -> (OutPoint, UnspentVal)
+unspentToVal u = (u.outpoint, UnspentVal {block = u.block, value = u.value.get, script = u.script})
 
 -- | Build an t'Unspent' from its outpoint and stored value, decoding the address from the script.
-valToUnspent :: Network -> OutPoint -> UnspentVal -> Unspent
-valToUnspent net outpoint UnspentVal {..} =
-  Unspent {..}
-  where
-    address = eitherToMaybe (scriptToAddressBS net script)
+valToUnspent :: (KnownNetwork n) => OutPoint -> UnspentVal -> Unspent n
+valToUnspent outpoint v =
+  Unspent
+    { block = v.block,
+      outpoint,
+      value = Satoshi v.value,
+      script = v.script,
+      address = eitherToMaybe (scriptToAddressBS v.script)
+    }

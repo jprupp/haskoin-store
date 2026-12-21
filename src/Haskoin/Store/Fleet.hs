@@ -121,8 +121,9 @@ where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Serialize (decode, encode, get, put, runGet, runPut)
+import Data.Persist (getBE, putBE, runGet, runPut)
 import Data.Word (Word32, Word64)
+import Haskoin (getInteger, getLengthBytes, getMaybe, putInteger, putLengthBytes, putMaybe)
 
 -- | Where a block stands in its chain: its height, and the work of the
 -- chain up to it, as the node gives them (@getblockheader@). Of the block
@@ -318,12 +319,15 @@ stepsDown now block next others
 -- | A ballot as a store gives it to its report: its vote on the keeper's
 -- next block, with that block, if a keeper said one, and where the
 -- store's newest block stands. The report puts the time it runs out in
--- front ('readBallot').
+-- front ('readBallot'). The vote, if any: the byte 1, then the block and the
+-- vote's text, each as its length in 8 bytes, most significant first, and
+-- its bytes (the byte 0 when there is none); then the height in 4 bytes,
+-- most significant first, and the work ('putInteger').
 ballotValue :: Maybe (ByteString, Vote) -> Held -> ByteString
 ballotValue on best = runPut $ do
-  put (fmap (fmap voteText) on)
-  put best.height
-  put best.work
+  putMaybe (\(b, v) -> putLengthBytes b >> putLengthBytes (voteText v)) on
+  putBE @Word32 best.height
+  putInteger best.work
 
 -- | A ballot as the report wrote it: the time it runs out, in decimal, a
 -- colon, and 'ballotValue'.
@@ -331,16 +335,19 @@ readBallot :: ByteString -> Maybe (Ballot ByteString)
 readBallot value = case C.readInteger value of
   Just (expires, rest)
     | Just (':', given) <- C.uncons rest,
-      Right (on, height, work) <- runGet ((,,) <$> get <*> get <*> get) given,
+      Right (on, height, work) <- runGet ballot given,
       Just voted <- traverse (traverse readVote) on ->
         Just Ballot {on = voted, best = Held {height, work}, expires = fromInteger expires}
   _ -> Nothing
+  where
+    ballot = (,,) <$> getMaybe ((,) <$> getLengthBytes <*> getLengthBytes) <*> getBE @Word32 <*> getInteger
 
 -- | The block, the height and the work of a value of @fleet:next@, with
--- blocks of this size: the block, then its height and work as cereal
--- writes them ('nextValue').
+-- blocks of this size: the block, then its height in 4 bytes, most
+-- significant first, and its work ('putInteger'), as 'nextValue' writes
+-- them.
 nextBlock :: Int -> ByteString -> Maybe (ByteString, Held)
-nextBlock size value = case decode rest of
+nextBlock size value = case runGet ((,) <$> getBE @Word32 <*> getInteger) rest of
   Right (height, work) | B.length block == size -> Just (block, Held {height, work})
   _ -> Nothing
   where
@@ -348,7 +355,7 @@ nextBlock size value = case decode rest of
 
 -- | A value of @fleet:next@ ('nextBlock').
 nextValue :: ByteString -> Held -> ByteString
-nextValue block held = block <> encode (held.height, held.work)
+nextValue block held = block <> runPut (putBE @Word32 held.height >> putInteger held.work)
 
 -- | The blocks whose views a store must keep: those of its last report,
 -- and the tip that it read after that report was made. It may let go of

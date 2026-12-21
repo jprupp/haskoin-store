@@ -45,20 +45,20 @@ import Data.Dynamic (Dynamic, fromDynamic, toDyn)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Typeable (Typeable)
-import Haskoin (BlockHash, blockHashToHex)
+import Haskoin (BlockHash, Net, blockHashToHex)
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data (BlockData)
 
 -- | The state that one request answers from, and the ways it has to do
 -- what it does once.
-data Pinned = Pinned
+data Pinned (n :: Net) = Pinned
   { -- | the block of the fleet tip that the request took: its view of the
     -- database is at this block
     block :: !BlockHash,
     -- | the queries of the request: its view of the database, with the
     -- pool at the version of its pin on top, and the balances of its
     -- extended public keys read once ('Haskoin.Store.Fleet.Member.fleetQuery')
-    query :: !StoreRead,
+    query :: !(StoreRead n),
     -- | the double-spend proofs of the pool
     proofs :: !ProofReads,
     -- | the effect of a write, done once in the request however many times
@@ -84,7 +84,7 @@ data ProofReads = ProofReads
 -- mix two blocks, and differ from store to store. A view is taken of a
 -- block that the store imported, so it always has it; one that does not
 -- is a fault of the store, and the request fails with it.
-requestBlock :: Pinned -> IO BlockData
+requestBlock :: Pinned n -> IO (BlockData n)
 requestBlock p =
   p.query.getBlock p.block >>= \case
     Just b -> return b

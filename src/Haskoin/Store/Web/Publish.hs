@@ -68,7 +68,7 @@ where
 
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (Tx, TxHash, txHash, txHashToHex)
+import Haskoin (Net, Tx, TxHash, txHash, txHashToHex)
 import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.Web.Exposure (Exposure)
 
@@ -107,7 +107,7 @@ data Checked
   deriving (Eq, Show)
 
 -- | The answer to a request to publish.
-data Answer
+data Answer (n :: Net)
   = -- | the store has it in a block, and nothing was sent, or the node
     -- has it in a block
     InBlock !Checked
@@ -118,43 +118,43 @@ data Answer
   | -- | not sent: the node did not answer
     NodeDown
   | -- | not sent: it breaks a rule of "Haskoin.Store.Web.Exposure"
-    Exposed !Exposure
+    Exposed !(Exposure n)
   deriving (Eq, Show)
 
 -- | What the rules said of a transaction ('judge').
-data Verdict
+data Verdict (n :: Net)
   = -- | they were not asked for, or were taken already in the request
     Unjudged
   | -- | they ran, and the transaction keeps to every one
     Passed
   | -- | they ran, and it breaks this one
-    Exposes !Exposure
+    Exposes !(Exposure n)
   deriving (Eq, Show)
 
 -- | What a request decided, once ('decide'): to send the transaction, and
 -- what the node said, or to keep it back.
-data Decision
+data Decision (n :: Net)
   = -- | given to the node, after the rules or without them
     Given !Checked !Direct
   | -- | not sent: it breaks a rule
-    Withheld !Exposure
+    Withheld !(Exposure n)
   deriving (Eq, Show)
 
 -- | What publishing needs: functions, so that the rules can be tested
 -- without a node.
-data Publishing = Publishing
+data Publishing (n :: Net) = Publishing
   { -- | give the transaction to the node over its RPC
-    direct :: !(Tx -> IO Direct),
+    direct :: !(Tx n -> IO Direct),
     -- | whether the store has the transaction, and where, from the
     -- queries of the request
     holds :: !(TxHash -> IO Held),
     -- | the rules of "Haskoin.Store.Web.Exposure", with their reads, for a
     -- transaction that the store does not have: 'Unjudged' without
     -- protection, doing no reads
-    judge :: !(Tx -> IO Verdict),
+    judge :: !(Tx n -> IO (Verdict n)),
     -- | take the decision once in the request, however many times it is
     -- answered: the t'Haskoin.Store.Web.Pinned.Once' of the request
-    decide :: !(IO Decision -> IO Decision),
+    decide :: !(IO (Decision n) -> IO (Decision n)),
     -- | whether the request has decided already, so that an answer given
     -- again reads nothing for the rules
     decided :: !(IO Bool),
@@ -167,7 +167,7 @@ data Publishing = Publishing
 -- not have, the rules ('judge'), unless the request has decided already
 -- ('decided'); then, once in the request ('decide'), the verdict and the
 -- send.
-publish :: Publishing -> Tx -> IO Answer
+publish :: Publishing n -> Tx n -> IO (Answer n)
 publish p tx =
   p.holds txid >>= \case
     Confirmed -> return (InBlock Unchecked)

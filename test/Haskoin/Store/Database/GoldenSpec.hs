@@ -4,12 +4,16 @@
 -- schema is final, so every key and value that the store writes must keep
 -- the bytes it has, whatever library encodes it. Each case is a value, the
 -- bytes that its encoder writes, and its decoder reads the value back from
--- those bytes. The bytes were taken from the encoders of 3.0.0.
+-- those bytes. The bytes were taken from the encoders of 3.0.0, which used
+-- cereal; persist writes the same bytes. An address of Bitcoin is at the
+-- network type of Bitcoin's regtest, and one of Bitcoin Cash at that of
+-- Bitcoin Cash's regtest: the bytes of an address do not depend on the
+-- network.
 module Haskoin.Store.Database.GoldenSpec (spec) where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Serialize (Serialize, decode, encode)
+import Data.Persist (BigEndian (..), Persist, decode, encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -17,6 +21,7 @@ import Haskoin
   ( Address (..),
     BlockHash (..),
     BlockHeader (..),
+    Net (..),
     OutPoint (..),
     TxHash (..),
     cashAddress,
@@ -36,8 +41,8 @@ import Test.Hspec
 -- prefix of keys that a range query starts from. A prefix is only written,
 -- never read back, so only its bytes are checked.
 data Case where
-  Case :: (Serialize a, Eq a, Show a) => String -> a -> Case
-  Prefix :: (Serialize a) => String -> a -> Case
+  Case :: (Persist a, Eq a, Show a) => String -> a -> Case
+  Prefix :: (Persist a) => String -> a -> Case
 
 spec :: Spec
 spec = describe "the bytes of the database" $ do
@@ -73,7 +78,7 @@ cases =
   [ (Case "AddrTxKey" (AddrTxKey p2pkh 0x123456), ["0500a79b7a52e65daf53d3a04d9120eb5cd6268bc674edcba9"]),
     (Case "AddrTxKey of span zero" (AddrTxKey p2wpkh 0), ["05026b4316809ae94545e754b8dea43f1565e1022865ffffff"]),
     (Prefix "AddrTxKeyA" (AddrTxKeyA p2sh), ["05015c76aec1993dec2672b85fa32e1c2760162d0182"]),
-    (Prefix "AddrTxKeyS" AddrTxKeyS, ["05"]),
+    (Prefix "AddrTxKeyS" (AddrTxKeyS :: AddrTxKey Btc), ["05"]),
     (Case "HistoryRow" (HistoryRow (BS.pack [1, 2, 3, 250])), ["010203fa"]),
     (Case "NumberKey" (NumberKey 0x0102030405), ["1ffefdfcfbfa"]),
     ( Case "NumberVal" (NumberVal 700000 block1),
@@ -95,7 +100,7 @@ cases =
       [ "0600a79b7a52e65daf53d3a04d9120eb5cd6268bc67401fff5519ffffffffc"
       ]
     ),
-    (Prefix "AddrOutKeyS" AddrOutKeyS, ["06"]),
+    (Prefix "AddrOutKeyS" (AddrOutKeyS :: AddrOutKey Btc), ["06"]),
     (Case "OutVal" (OutVal 5000000000 script), ["000000012a05f200000000000000000876a91401020388ac"]),
     (Case "TxKey" (TxKey tx1), ["027692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed"]),
     (Prefix "TxKeyS" (TxKeyS (0xa1b2c3d4, 0xe5f6)), ["02a1b2c3d4e5f6"]),
@@ -157,11 +162,11 @@ cases =
       ]
     ),
     (Case "LeftForGoodKey" LeftForGoodKey, ["1d"]),
-    (Case "Word32" (0x01020304 :: Word32), ["01020304"]),
+    (Case "Word32" (BigEndian (0x01020304 :: Word32)), ["01020304"]),
     (Case "TxPlacesKey" (TxPlacesKey block1), ["1bb7259dc3a26b64dc29047edc2d016e9751c50ae3658e28700e9a415a296e2880"]),
     (Case "TxPlaces" (TxPlaces (BS.pack [0, 0, 0, 81, 0, 0, 0, 225])), ["00000051000000e1"]),
     (Case "HeightKey" (HeightKey 840000), ["03000cd140"]),
-    ( Case "list of BlockHash" [block1, block2],
+    ( Case "list of BlockHash" (HeightVal [block1, block2]),
       [ "0000000000000002b7259dc3a26b64dc29047edc2d016e9751c50ae3658e28700e9a415a296e288094e39ab60d4ea948",
         "dd8c8b1c38a6eb99405a01dbd1086d249806195690eb5794"
       ]
@@ -202,7 +207,9 @@ cases =
         "5cd6268bc674"
       ]
     ),
-    (Prefix "HolderKeyC" (HolderKeyC tx2), ["143fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3"]),
+    ( Prefix "HolderKeyC" (HolderKeyC tx2 :: HolderKey Btc),
+      ["143fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3"]
+    ),
     ( Case "TokBalVal" (TokBalVal 0xffffffffffffffff 2 3 4 5),
       [ "ffffffffffffffff0000000000000002000000000000000300000000000000040000000000000005"
       ]
@@ -293,16 +300,23 @@ block1, block2 :: BlockHash
 block1 = BlockHash (sha256 ("block one" :: ByteString))
 block2 = BlockHash (sha256 ("block two" :: ByteString))
 
-p2pkh, p2sh, p2wpkh, p2wsh, p2tr, p2sh32, otherCash :: Address
+-- | The network types of the addresses of the cases.
+type Btc = 'BtcRegTest
+
+type Bch = 'BchRegTest
+
+p2pkh, p2sh, p2wpkh, p2wsh, p2tr :: Address Btc
 p2pkh = PubKeyAddress (ripemd160 ("key" :: ByteString))
 p2sh = ScriptAddress (ripemd160 ("script" :: ByteString))
 p2wpkh = WitnessPubKeyAddress (ripemd160 ("witness key" :: ByteString))
 p2wsh = WitnessScriptAddress (sha256 ("witness script" :: ByteString))
 p2tr = built "p2tr" (witnessAddress 1 (BS.replicate 32 0x5a))
+
+p2sh32, otherCash :: Address Bch
 p2sh32 = Script32Address (sha256 ("script 32" :: ByteString))
 otherCash = built "otherCash" (cashAddress 2 (BS.replicate 20 0x33))
 
 -- | An address that a smart constructor builds; a test value, so a refusal is
 -- a bug in the test.
-built :: String -> Maybe Address -> Address
+built :: String -> Maybe (Address n) -> Address n
 built name = maybe (error ("cannot build " <> name)) id

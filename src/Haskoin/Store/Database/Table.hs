@@ -74,7 +74,7 @@ instance TableKey OutPoint where
 -- | The hash that the address holds, for the usual kinds of address, each
 -- with a salt of its own, so that a script and a key with the same hash
 -- stay apart. The others are hashed as their type says.
-instance TableKey Address where
+instance TableKey (Address n) where
   tableHash salt = \case
     PubKeyAddress h -> hashWithSalt salt h
     ScriptAddress h -> hashWithSalt (salt + 1) h
@@ -87,18 +87,18 @@ instance TableKey (BlockRef, Word32) where
   tableHash salt (b, i) = salt `hashWithSalt` b `hashWithSalt` i
 
 -- | The address and a span of numbers: a row of its history.
-instance TableKey (Address, Word32) where
+instance TableKey (Address n, Word32) where
   tableHash salt (a, sp) = tableHash salt a `hashWithSalt` sp
 
 instance TableKey Word64 where
   tableHash = hashWithSalt
 
 -- | The address and the output, without the position of its transaction.
-instance TableKey (Address, BlockRef, OutPoint) where
+instance TableKey (Address n, BlockRef, OutPoint) where
   tableHash salt (a, _, p) = tableHash (tableHash salt a) p
 
 -- | The address and the category of a token balance.
-instance TableKey (Address, TxHash) where
+instance TableKey (Address n, TxHash) where
   tableHash salt (a, c) = tableHash salt a `hashWithSalt` c
 
 -- | The category and the hash of the transaction, as for an address.

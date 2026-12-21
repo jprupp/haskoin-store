@@ -24,11 +24,10 @@ module Haskoin.Store.BlockHead
   )
 where
 
-import Data.Bytes.Serial (deserialize, serialize)
-import Data.Serialize (Serialize (..), getWord32be, getWord64be, putWord32be, putWord64be)
-import Data.Word (Word32, Word64)
+import Data.Persist (Persist (..), getBE, putBE)
+import Data.Word (Word32, Word64, Word8)
 import GHC.Generics (Generic)
-import Haskoin (BlockHeader, BlockHeight, TxHash, getInteger, putInteger)
+import Haskoin (BlockHeader, BlockHeight, Satoshi (..), TxHash, getInteger, putInteger)
 import Haskoin.Store.Data (BlockData (..))
 
 -- | A block without the ids of its transactions: the fields of a
@@ -65,46 +64,52 @@ data BlockHead = BlockHead
 -- | The encoding of a t'BlockData' in haskoin-core, with a count of 64
 -- bits in place of the list of ids, and the number of the first
 -- transaction (64 bits) after it.
-instance Serialize BlockHead where
+instance Persist BlockHead where
   put b = do
-    putWord32be b.height
-    serialize b.main
+    putBE @Word32 b.height
+    put @Word8 (if b.main then 1 else 0)
     putInteger b.work
-    serialize b.header
-    putWord32be b.size
-    putWord32be b.weight
-    putWord64be (fromIntegral b.count)
-    putWord64be b.first
-    putWord64be b.outputs
-    putWord64be b.fee
-    putWord64be b.subsidy
+    put b.header
+    putBE @Word32 b.size
+    putBE @Word32 b.weight
+    putBE @Word64 (fromIntegral b.count)
+    putBE @Word64 b.first
+    putBE @Word64 b.outputs
+    putBE @Word64 b.fee
+    putBE @Word64 b.subsidy
   get = do
-    height <- getWord32be
-    main <- deserialize
+    height <- getBE @Word32
+    main <-
+      get @Word8 >>= \case
+        0 -> return False
+        1 -> return True
+        _ -> fail "BlockHead: not a Bool"
     work <- getInteger
-    header <- deserialize
-    size <- getWord32be
-    weight <- getWord32be
-    n <- getWord64be
+    header <- get
+    size <- getBE @Word32
+    weight <- getBE @Word32
+    n <- getBE @Word64
     count <-
       if n <= fromIntegral (maxBound :: Int)
         then return (fromIntegral n)
         else fail "BlockHead: count too large"
-    first <- getWord64be
-    outputs <- getWord64be
-    fee <- getWord64be
-    subsidy <- getWord64be
+    first <- getBE @Word64
+    outputs <- getBE @Word64
+    fee <- getBE @Word64
+    subsidy <- getBE @Word64
     return BlockHead {..}
 
 -- | What the database keeps of a block under its key, given the number of
 -- its first transaction.
-headOf :: Word64 -> BlockData -> BlockHead
-headOf first BlockData {..} = BlockHead {count = length txs, ..}
+headOf :: Word64 -> BlockData n -> BlockHead
+headOf first BlockData {..} =
+  BlockHead {count = length txs, outputs = outputs.get, fee = fee.get, subsidy = subsidy.get, ..}
 
 -- | A block whole, from its head and the ids of its transactions, in the
 -- order of the block.
-withTxIds :: BlockHead -> [TxHash] -> BlockData
-withTxIds BlockHead {..} txs = BlockData {..}
+withTxIds :: BlockHead -> [TxHash] -> BlockData n
+withTxIds BlockHead {..} txs =
+  BlockData {outputs = Satoshi outputs, fee = Satoshi fee, subsidy = Satoshi subsidy, ..}
 
 -- | How many ids one chunk of the ids of a block holds: 256, 8 KiB. The
 -- last chunk of a block holds the rest.

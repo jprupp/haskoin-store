@@ -38,7 +38,7 @@ import Data.Aeson qualified as A
 import Data.Int (Int64)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Haskoin (Network (..))
+import Haskoin (Net, Network)
 import Haskoin.Store.Data
   ( Except (BehindFleet),
     Health,
@@ -55,8 +55,8 @@ import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
 import Network.Wai.Handler.WarpTLS (runTLSSocket, tlsSettings)
 
 -- | What the health of a store that is not ready says of the store.
-data PreparingWeb = PreparingWeb
-  { net :: !Network,
+data PreparingWeb (n :: Net) = PreparingWeb
+  { net :: !(Network n),
     version :: !String,
     -- | the certificate and key, as the store's web server has them
     tls :: !(Maybe (FilePath, FilePath)),
@@ -72,7 +72,7 @@ data PreparingWeb = PreparingWeb
 -- service, and what the store is doing. It never passes. The checks of a
 -- running store are not there: its database is half built and it follows
 -- nothing yet, so they would say nothing true.
-preparingHealth :: PreparingWeb -> Int64 -> PreparationHealth -> Health
+preparingHealth :: PreparingWeb n -> Int64 -> PreparationHealth -> Health
 preparingHealth web now p =
   healthOf
     [ serviceCheck ServiceHealth {version = T.pack web.version, net = T.pack web.net.name, time = fromIntegral now},
@@ -80,7 +80,7 @@ preparingHealth web now p =
     ]
 
 -- | The application: see the head of the module.
-preparingApp :: PreparingWeb -> TVar PreparationHealth -> Application
+preparingApp :: PreparingWeb n -> TVar PreparationHealth -> Application
 preparingApp web state req respond = case pathInfo req of
   ["health"] -> do
     web.refresh
@@ -101,7 +101,7 @@ preparingApp web state req respond = case pathInfo req of
 -- | Serve @preparingApp@ on a socket that listens, with TLS when the
 -- store's web server has it, until killed. The socket stays open, for the
 -- store's web server to take over.
-servePreparing :: PreparingWeb -> Socket -> TVar PreparationHealth -> IO ()
+servePreparing :: PreparingWeb n -> Socket -> TVar PreparationHealth -> IO ()
 servePreparing web sock state = case web.tls of
   Nothing -> runSettingsSocket defaultSettings sock app
   Just (certificate, key) -> runTLSSocket (tlsSettings certificate key) defaultSettings sock app
