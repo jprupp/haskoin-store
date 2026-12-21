@@ -1658,6 +1658,17 @@ apiLimits wl =
 -- | The line stream of events of @\/events@: its headers sent at once, then
 -- the events that the client chose, as they come. A client that falls too
 -- far behind falls off the log, and its stream is cut.
+--
+-- A client that hears nothing for longer than Warp's timeout of a silent
+-- connection (@idleTimeout@) is not cut off: Warp pauses that timeout
+-- while the body of a streamed answer runs, and runs it only while it
+-- sends a piece (@sendFragment@ of @Network.Wai.Handler.Warp.Response@).
+-- A send waits while the socket is full, so a client that leaves its
+-- stream unread for that long while events wait for it is cut, as Warp
+-- lets go of any reader that is gone. The stream is not exempt from it:
+-- while a send waits, the stream reads no more of the log and cannot fall
+-- off it, and nothing else would end it. The test @quietTest@ holds a
+-- silent stream, read by its client, to staying open.
 eventLines :: (KnownNetwork n) => WebConfig n -> Feeds n -> Ctx n -> Api.EventsRequest n -> IO (Stream Event)
 eventLines config feeds ctx r = guardW ctx $ do
   (start, watch) <- eventsOpenWith config feeds r >>= either throwIO return
