@@ -141,7 +141,7 @@ For each network, say `btc`:
 | --- | --- | --- |
 | The user | `haskoin-store`, a system user, its group of the same name | home `/var/lib/haskoin-store` |
 | The node | `haskoin-btc-node.service`, `bitcoind -datadir=...` | its data in `/var/lib/haskoin-store/btc/.bitcoin`; RPC on `127.0.0.1` at the network's RPC port (8332, 8432, 48332, 28332, 18443, 18543), so that networks do not meet; ZeroMQ on `/run/haskoin-btc-node/zmq.sock` |
-| Valkey | `haskoin-btc-valkey.service` | `/run/haskoin-btc-valkey/valkey.sock`, no port; data in `/var/lib/haskoin-store/btc-valkey` |
+| Valkey | `haskoin-btc-valkey.service` | `/run/haskoin-btc-valkey/valkey.sock`, no port; data `/var/lib/haskoin-store/btc-valkey` |
 | The store | `haskoin-btc-store.service` | its database in `/var/lib/haskoin-store/btc/.haskoin-store`; the API on the network's port |
 | The target | `haskoin-btc.target`, started at boot | |
 
