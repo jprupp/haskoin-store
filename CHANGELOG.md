@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reading its addresses at the cap. Until now one request about a public
   xpub with a million used addresses could take a minute and a half and
   4 GB of memory.
+- **A count of lost messages of the mempool**, the StatsD counter
+  `store.mempool_lost`: each gap in the node's ZeroMQ messages that the
+  mempool mirror hears, which makes it read the node's whole mempool again.
 
 ### Changed
 
