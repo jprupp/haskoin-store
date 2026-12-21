@@ -141,9 +141,12 @@ For each network, say `btc`:
 | --- | --- | --- |
 | The user | `haskoin-store`, a system user, its group of the same name | home `/var/lib/haskoin-store` |
 | The node | `haskoin-btc-node.service`, `bitcoind -datadir=...` | its data in `/var/lib/haskoin-store/btc/.bitcoin`; RPC on `127.0.0.1` at the network's RPC port (8332, 8432, 48332, 28332, 18443, 18543), so that networks do not meet; ZeroMQ on `/run/haskoin-btc-node/zmq.sock` |
-| Valkey | `haskoin-btc-valkey.service` | `/run/haskoin-btc-valkey/valkey.sock`, no port; data `/var/lib/haskoin-store/btc-valkey` |
+| Valkey | `haskoin-btc-valkey.service` | the socket `/run/haskoin-btc-valkey/valkey.sock`, no port |
 | The store | `haskoin-btc-store.service` | its database in `/var/lib/haskoin-store/btc/.haskoin-store`; the API on the network's port |
 | The target | `haskoin-btc.target`, started at boot | |
+
+Valkey keeps its data in `/var/lib/haskoin-store/btc-valkey` and logs to the journal,
+never in the system Valkey's folders.
 
 The node's settings are those of the pod's (`nix/settings.nix`), with the socket and the ports above. The store
 finds its node as `bitcoin-cli` does: its home is `/var/lib/haskoin-store/btc`, so it reads `.bitcoin/bitcoin.conf`
