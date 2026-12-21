@@ -57,7 +57,8 @@ let
       // lib.optionalAttrs (!n.public) { bind = "127.0.0.1"; } // extra);
 
   # Valkey's valkey.conf: the pod's, on a socket of the network alone and
-  # no port, its data in a folder of the store, its log to the journal. 700: the store, its one client, runs as the same user.
+  # no port, its data in a folder of the store, its log to the journal.
+  # 700: the store, its one client, runs as the same user.
   # `maxmemory` is the network's valkey.maxmemory.
   valkeyConf = net: maxmemory: settings.valkeyConfWith {
     inherit maxmemory;

@@ -244,7 +244,8 @@ an outside node alone.
    sudo dnf install -y valkey
    sudo systemctl disable --now valkey        # the package's own instance, not used here
    sudo install -d -m 0755 /etc/haskoin-store
-   openssl rand -hex 32 | sudo tee /etc/haskoin-store/valkey.secret > /dev/null && sudo chmod 600 /etc/haskoin-store/valkey.secret
+   openssl rand -hex 32 | sudo tee /etc/haskoin-store/valkey.secret > /dev/null
+   sudo chmod 600 /etc/haskoin-store/valkey.secret
    sudo install -m 0640 -g valkey /dev/null /etc/haskoin-store/valkey.conf
    printf '%s\n' 'bind 0.0.0.0' "requirepass $(sudo cat /etc/haskoin-store/valkey.secret)" 'maxmemory 2gb' \
      'maxmemory-policy volatile-lru' 'save ""' 'appendonly no' 'supervised systemd' \
@@ -266,7 +267,8 @@ an outside node alone.
    sudo systemctl daemon-reload && sudo systemctl enable --now haskoin-store-valkey
    ```
 
-   (On Debian and Ubuntu the package is `valkey-server` and the unit is `valkey-server`.) Its log: `sudo journalctl -u haskoin-store-valkey`.
+   (On Debian and Ubuntu the package is `valkey-server` and the unit is `valkey-server`.)
+   Its log: `sudo journalctl -u haskoin-store-valkey`.
 
 2. **The node**, from Bitcoin Core's release archive (checked as bitcoincore.org says), in `/usr/local/bin`, under
    its own user, with its data in `/srv/haskoin/btc`. Fedora's packaged `bitcoind` (`bitcoin-core-server`) runs

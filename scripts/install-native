@@ -199,7 +199,8 @@ install_net() {
   fi
   if [[ " ${parts[*]} " == *" valkey "* ]]; then
     # Valkey's data folder (the unit's StateDirectory makes the same), private to the store's user
-    [ -d "$root$d-valkey" ] || { act install -d -m 0700 "$root$d-valkey"; act chown haskoin-store:haskoin-store "$root$d-valkey"; }
+    [ -d "$root$d-valkey" ] \
+      || { act install -d -m 0700 "$root$d-valkey"; act chown haskoin-store:haskoin-store "$root$d-valkey"; }
     put "/etc/haskoin-store/$n-valkey.conf" 644 "$(cat "$tmp/native/$n/valkey.conf")"
     [ "$wrote" = no ] || any=yes reload=yes
   else rmf "/etc/haskoin-store/$n-valkey.conf" || true; fi
