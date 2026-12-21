@@ -149,6 +149,7 @@ import Network.Wai (Request (..), Response, defaultRequest, responseLBS, respons
 import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
 import Network.Wai.Internal (ResponseReceived (..))
 import System.Log.FastLogger (fromLogStr)
+import System.Timeout (timeout)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (choose, forAll, listOf1)
@@ -575,7 +576,7 @@ spec = do
     it "runs once, then at each change, and not while nothing changes" $ do
       v <- newTVarIO (0 :: Int)
       runs <- newTVarIO (0 :: Int)
-      withAsync (rerunOn (readTVar v) (atomically (modifyTVar' runs (+ 1)) >> return Nothing)) $ \t -> do
+      withAsync (rerunOn (readTVar v) (atomically (modifyTVar' runs (+ 1)) >> return Nothing)) $ \t -> backstop $ do
         atomically (readTVar runs >>= check . (== 1))
         -- waiting for a change, having run once
         first <- waitsWith [BlockedOnSTM] t (readTVarIO runs)
@@ -592,7 +593,7 @@ spec = do
             -- the first run sees the state change under it
             when (n == 1) (atomically (writeTVar v 1))
             return Nothing
-      withAsync (rerunOn (readTVar v) run) $ \t -> do
+      withAsync (rerunOn (readTVar v) run) $ \t -> backstop $ do
         atomically (readTVar runs >>= check . (== 2))
         waitsWith [BlockedOnSTM] t (readTVarIO runs) `shouldReturn` Just 2
     it "runs at the deadline that it gave, with nothing changed, and not before" $ do
@@ -604,7 +605,7 @@ spec = do
           run = do
             n <- atomically (modifyTVar' runs (+ 1) >> readTVar runs)
             return (if n == 1 then Just 200000 else Nothing)
-      withAsync (rerunOnWith pause (return ()) run) $ \t -> do
+      withAsync (rerunOnWith pause (return ()) run) $ \t -> backstop $ do
         takeMVar asked `shouldReturn` 200000
         -- waiting for the deadline or a change, which does not come
         waitsWith [BlockedOnSTM, BlockedOnMVar] t (readTVarIO runs) `shouldReturn` Just 1
@@ -612,6 +613,19 @@ spec = do
         atomically (readTVar runs >>= check . (== 2))
         -- the second run gave no time: only a change wakes it
         waitsWith [BlockedOnSTM] t (readTVarIO runs) `shouldReturn` Just 2
+    it "runs again at a change, while its deadline is still to come" $ do
+      -- the deadline never comes: only the change can wake it
+      asked <- newEmptyMVar
+      v <- newTVarIO (0 :: Int)
+      runs <- newTVarIO (0 :: Int)
+      let pause us = putMVar asked us >> sleepForever
+          run = atomically (modifyTVar' runs (+ 1)) >> return (Just 200000)
+      withAsync (rerunOnWith pause (readTVar v) run) $ \t -> backstop $ do
+        takeMVar asked `shouldReturn` 200000
+        atomically (writeTVar v 1)
+        takeMVar asked `shouldReturn` 200000
+        readTVarIO runs `shouldReturn` 2
+        waitsWith [BlockedOnSTM, BlockedOnMVar] t (readTVarIO runs) `shouldReturn` Just 2
   describe "the reports of the gauges" $
     -- sent when they change, at most once a gap, and never while they stay
     it "gives the first value at once, a change after the gap, and nothing while it stays" $ do
@@ -623,7 +637,7 @@ spec = do
       let send x = atomically (modifyTVar' sent (x :))
           reports = length <$> readTVar sent
           gap = putMVar inGap () >> takeMVar gapEnds
-      withAsync (onChangeWith gap (readTVar v) send) $ \t -> do
+      withAsync (onChangeWith gap (readTVar v) send) $ \t -> backstop $ do
         atomically (reports >>= check . (== 1))
         takeMVar inGap
         -- two changes within the gap are one, given at its end
@@ -1021,3 +1035,8 @@ slowSeconds t = case T.breakOn "Slow request, " t of
 -- has ended: 'Nothing' if it never does, in ten seconds.
 waitsWith :: [BlockReason] -> Async a -> IO b -> IO (Maybe b)
 waitsWith reasons t look = blockedWithin 10 reasons (asyncThreadId t) >>= traverse (const look)
+
+-- | Ten seconds for a test that waits on its events in turn: a wait that
+-- never ends fails the test, rather than hanging it.
+backstop :: IO a -> IO a
+backstop act = timeout 10000000 act >>= maybe (fail "No event came for ten seconds") return
