@@ -142,7 +142,7 @@ filesOpen = length <$> listDirectory "/proc/self/fd"
 -- keeps every block and undo file of this folder open, or 'Nothing': see
 -- 'filesShort'. For a store that follows its node, once its database is
 -- open.
-roomForFolder :: BlockReader -> IO (Maybe String)
+roomForFolder :: BlockReader n -> IO (Maybe String)
 roomForFolder r = do
   files <- (+) <$> (length <$> fileNumbers r BlockFile) <*> (length <$> fileNumbers r UndoFile)
   filesShort <$> getNumCapabilities <*> openFilesLimit <*> filesOpen <*> pure files

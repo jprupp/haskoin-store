@@ -109,15 +109,17 @@ import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (pokeByteOff)
 import Haskoin
-  ( BlockHash,
+  ( Address,
+    BlockHash,
     BlockHeight,
-    Network (..),
+    KnownNetwork,
+    Network,
     eitherToMaybe,
     headerHash,
     hexToBlockHash,
@@ -369,7 +371,7 @@ extractCoins ::
   -- | tasks at once
   Int ->
   -- | the block files, which are those of the places of the table
-  BlockReader ->
+  BlockReader n ->
   Blocks ->
   -- | @txs.dat@
   FilePath ->
@@ -467,7 +469,7 @@ loadedAhead atOnce load items task = withArena $ \arena -> do
 
 -- | The coins of the blocks of one block file, from its bytes, unmasked.
 fileCoins ::
-  BlockReader ->
+  BlockReader n ->
   FilePath ->
   ByteString ->
   FilePath ->
@@ -509,7 +511,7 @@ fileCoins node txsPath bits build buckets locks entries bytes = do
 -- | The coins of one block, added to what a task has: pure, so that a test
 -- can give it a block by hand.
 blockCoins ::
-  Network ->
+  Network n ->
   -- | the bits of the unspent outputs
   ByteString ->
   Int ->
@@ -586,9 +588,11 @@ blockHashOf entry = headerHash entry.header
 -- The rows of an address hold a key and a script, of no fixed size: they
 -- are sorted in Haskell, a bucket at a time.
 coinTables ::
+  forall n.
+  (KnownNetwork n) =>
   -- | buckets at once
   Int ->
-  Network ->
+  Network n ->
   -- | the options of the files of @unspent@ and of @addr-out@
   (TableOptions, TableOptions) ->
   -- | the folder of the temporary files
@@ -639,7 +643,7 @@ coinTables atOnce net (unspentOptions, addressOptions) build (buckets, addressBu
     -- the row of @addr-out@ of a coin with an address, with its bucket,
     -- as the size of its key, the key, the size of its value, the value
     addressRow c = do
-      address <- eitherToMaybe (scriptToAddressBS net c.script)
+      address :: Address n <- eitherToMaybe (scriptToAddressBS c.script)
       compact <- compactAddress kinds c.script
       let route = addressRoute kinds compact
           bucket = fromIntegral ((toInteger route * toInteger addressBuckets) `shiftR` 32)

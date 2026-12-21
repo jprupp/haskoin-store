@@ -59,7 +59,7 @@ import System.Directory (canonicalizePath)
 -- given, or the one beside the log that @getrpcinfo@ names. 'Left' with
 -- what to do when the node does not answer or the folder is not one that
 -- the store can read.
-nodeFolder :: Network -> RpcConfig -> Maybe FilePath -> IO (Either String SharedFolder)
+nodeFolder :: Network n -> RpcConfig -> Maybe FilePath -> IO (Either String SharedFolder)
 nodeFolder net rpc blocksFolder =
   call rpc getBestBlockHash >>= \case
     Left e -> pure (Left (described "getbestblockhash" e))

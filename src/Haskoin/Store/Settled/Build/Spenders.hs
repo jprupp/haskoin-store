@@ -103,7 +103,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Monoid (Sum (..))
-import Data.Serialize (decode)
+import Data.Persist (decode)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
@@ -113,6 +113,7 @@ import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekByteOff)
 import Haskoin.Block.Common (Block (..), BlockHeight)
+import Haskoin.Network.Kind (KnownChain, Net)
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes)
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock)
 import Haskoin.Store.Settled.Build.BlocksFile (blockEntries, runningCounts)
@@ -341,8 +342,9 @@ describeSpendersFailure = \case
 -- task is done, by one thread at a time: for a caller that shows
 -- progress.
 spendersToFiles ::
+  (KnownChain n) =>
   ScanSettings ->
-  BlockReader ->
+  BlockReader n ->
   Marker ->
   ChainMap ->
   (Int -> IO ()) ->
@@ -395,9 +397,9 @@ readInputs folders scanned chain = do
     differ = throwIO . ScanFilesDiffer
 
 -- | What the tasks of a run share.
-data Run = Run
+data Run (n :: Net) = Run
   { folders :: !ScanFolders,
-    node :: !BlockReader,
+    node :: !(BlockReader n),
     -- | the chain of the build, for the place of a block
     chain :: !ChainMap,
     -- | the count of the transactions of the chain
@@ -420,8 +422,9 @@ data Run = Run
 -- step 2, in folders that hold nothing of the step: its marker, which
 -- is on the drive, and what it cost.
 spendersFromNothing ::
+  (KnownChain n) =>
   ScanSettings ->
-  BlockReader ->
+  BlockReader n ->
   Marker ->
   ChainMap ->
   Inputs ->
@@ -487,7 +490,7 @@ spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTx
 --
 -- Each thread takes the next range, waits until the memory of its task
 -- is free, and gives it back when the task ends, however it ends.
-runTasks :: Run -> Int -> [RangeWork] -> (Int -> IO ()) -> IO (Int, SpendersCost)
+runTasks :: (KnownChain n) => Run n -> Int -> [RangeWork] -> (Int -> IO ()) -> IO (Int, SpendersCost)
 runTasks run threads works report = do
   running <- newIORef (0 :: Int)
   reporting <- newMVar ()
@@ -508,7 +511,7 @@ runTasks run threads works report = do
 -- of the outputs of the range that have no spender, and what the task
 -- cost. Throws the t'SpendersFailure' of the first record that is
 -- refused.
-rangeTask :: Run -> RangeWork -> IO (Int, SpendersCost)
+rangeTask :: (KnownChain n) => Run n -> RangeWork -> IO (Int, SpendersCost)
 rangeTask run work =
   withMemory (slotSize * slots) $ \table -> do
     cost <- newIORef mempty
@@ -534,7 +537,7 @@ rangeTask run work =
 -- | Loads the starts of the ids and the places of the transactions of a
 -- range and fills its index. The two arrays are freed when the index
 -- is made.
-indexRange :: Run -> RangeWork -> RangeBlocks -> Ptr Word8 -> Int -> IORef SpendersCost -> IO ()
+indexRange :: Run n -> RangeWork -> RangeBlocks -> Ptr Word8 -> Int -> IORef SpendersCost -> IO ()
 indexRange run work blocks table slots cost =
   withMemory size $ \ids -> withMemory size $ \places -> do
     ((), reading) <- timed $ do
@@ -551,7 +554,16 @@ indexRange run work blocks table slots cost =
 
 -- | Reads the spend records of a range, a piece at a time, and joins
 -- each piece with the index of the range.
-joinRange :: Run -> RangeWork -> RangeBlocks -> Ptr Word8 -> Int -> Ptr Spender -> IORef SpendersCost -> IO ()
+joinRange ::
+  (KnownChain n) =>
+  Run n ->
+  RangeWork ->
+  RangeBlocks ->
+  Ptr Word8 ->
+  Int ->
+  Ptr Spender ->
+  IORef SpendersCost ->
+  IO ()
 joinRange run work blocks table slots part cost =
   withFd path ReadOnly $ \descriptor ->
     withMemory (spendSize * pieceRecords) $ \piece ->
@@ -582,7 +594,7 @@ joinRange run work blocks table slots part cost =
 -- that made the output and the block of the spender in the node's
 -- files, and takes the first transaction that the whole ids allow
 -- ("Haskoin.Store.Settled.Build.Twins") and that has no spender yet.
-settleTwins :: Run -> RangeBlocks -> Ptr Spender -> SpendRecord -> IO ()
+settleTwins :: (KnownChain n) => Run n -> RangeBlocks -> Ptr Spender -> SpendRecord -> IO ()
 settleTwins run blocks part spend = do
   made <- nodeBlock run spend.height
   let at = positionOf run.firstTxs spend.spender
@@ -601,7 +613,7 @@ settleTwins run blocks part spend = do
 -- | The block at a height, read again from the node's files at the
 -- place that the map of the chain gives it, and decoded. Throws when
 -- the bytes there are not that block.
-nodeBlock :: Run -> BlockHeight -> IO Block
+nodeBlock :: (KnownChain n) => Run n -> BlockHeight -> IO (Block n)
 nodeBlock run height = do
   mapped <- maybe (unread "the chain of the build has no block at this height") pure (chainBlock run.chain height)
   raw <- readBlockBytes run.node mapped.block.place >>= maybe (unread "the node's file ends inside the block") pure
@@ -613,7 +625,7 @@ nodeBlock run height = do
     unread = throwIO . BlockNotRead height
 
 -- | Stops the build with a spend record that is refused.
-refuse :: Run -> SpendRecord -> SpendRefusal -> IO a
+refuse :: Run n -> SpendRecord -> SpendRefusal -> IO a
 refuse run spend refusal =
   throwIO . SpendRefused $
     RefusedSpend

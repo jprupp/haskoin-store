@@ -92,7 +92,7 @@ import Data.Text qualified as T
 import Haskoin
   ( BlockHash,
     BlockHeight,
-    Network (..),
+    Net (..),
     blockHashToHex,
     btc,
     headerHash,
@@ -357,7 +357,7 @@ followMethods kind =
       getRpcInfo.name,
       getZmqNotifications.name,
       (getMempoolEntry aTxHash).name,
-      (getRawTransaction btc aTxHash).name,
+      (getRawTransaction @'Btc aTxHash).name,
       (sendRawTransaction btc.genesisTx).name,
       getCoinStatsIndex.name,
       (getTxOutSetInfoAt aBlock).name

@@ -69,14 +69,12 @@ import Control.Monad (forM, guard, unless)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
 import Data.Map.Strict qualified as Map
-import Data.Serialize (decode, encode)
+import Data.Persist (decode, encode)
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Database.RocksDB (multiGetCF)
@@ -85,6 +83,8 @@ import Haskoin
     BlockHash,
     BlockHeader (..),
     BlockHeight,
+    KnownNetwork,
+    Net,
     Network,
     Tx (..),
     TxHash,
@@ -127,7 +127,7 @@ import System.IO.Unsafe (unsafePerformIO)
 -- block of only a coinbase may lack. 'Left' for undo data that does not
 -- decode, or that has not one list of coins for each transaction but the
 -- coinbase.
-blockTxPlaces :: Network -> Int -> [Int] -> Maybe ByteString -> Either String TxPlaces
+blockTxPlaces :: Network n -> Int -> [Int] -> Maybe ByteString -> Either String TxPlaces
 blockTxPlaces net first sizes undo = do
   let starts = take (length sizes) (scanl (+) first sizes)
   coins <- case undo of
@@ -165,14 +165,14 @@ instance Exception BodyMissing where
 -- | A block of the main chain at a height, with what a read of its
 -- transactions needs: its data, and the places of its records and of its
 -- transactions in the node's files.
-data Held = Held
+data Held (n :: Net) = Held
   { hash :: !BlockHash,
     block :: !BlockHead,
-    places :: !(Maybe (BlockReader, BlockFileVal, TxPlaces))
+    places :: !(Maybe (BlockReader n, BlockFileVal, TxPlaces))
   }
 
 -- | The block of the main chain at a height, as the reader sees it, if any.
-held :: DatabaseReader -> BlockHeight -> IO (Maybe Held)
+held :: DatabaseReader n -> BlockHeight -> IO (Maybe (Held n))
 held r height = do
   found <- mainAt =<< Q.getBlocksAtHeight r height
   forM found $ \(hash, block) -> do
@@ -191,7 +191,7 @@ held r height = do
 -- its record says that it is, in the same order, with no spenders: their
 -- bytes and coins read in the node's files, as the head of the module
 -- says. The blocks that they are in are each looked up once.
-chainTxData :: DatabaseReader -> [(TxHash, BlockRef)] -> IO [TxData]
+chainTxData :: (KnownNetwork n) => DatabaseReader n -> [(TxHash, BlockRef)] -> IO [TxData n]
 chainTxData r txs = do
   blocks <- batchOf r txs
   forM txs $ \(h, ref) ->
@@ -203,7 +203,7 @@ chainTxData r txs = do
 -- and 'Nothing' where they do not, without asking where a block is now:
 -- for the watch of the node's files ("Haskoin.Store.Node.Spends"), which
 -- is what finds that out.
-chainTxDataHere :: DatabaseReader -> [(TxHash, BlockRef)] -> IO [Maybe TxData]
+chainTxDataHere :: (KnownNetwork n) => DatabaseReader n -> [(TxHash, BlockRef)] -> IO [Maybe (TxData n)]
 chainTxDataHere r txs = do
   blocks <- batchOf r txs
   forM txs $ \(h, ref) ->
@@ -213,7 +213,7 @@ chainTxDataHere r txs = do
 
 -- | The data of a confirmed transaction, from its place, its bytes and
 -- the coins that it spends.
-txData :: Map.Map BlockHeight Held -> BlockRef -> Tx -> [Utxo] -> TxData
+txData :: Map.Map BlockHeight (Held n) -> BlockRef -> Tx n -> [Utxo] -> TxData n
 txData blocks ref tx coins = TxData ref tx prevs False False time IntMap.empty
   where
     time = fromIntegral (blockOf blocks ref).block.header.timestamp
@@ -221,7 +221,7 @@ txData blocks ref tx coins = TxData ref tx prevs False False time IntMap.empty
 
 -- | The bytes of confirmed transactions in the format of the network, as
 -- 'chainTxData' reads them, without their coins.
-chainTxBytes :: DatabaseReader -> [(TxHash, BlockRef)] -> IO [ByteString]
+chainTxBytes :: (KnownNetwork n) => DatabaseReader n -> [(TxHash, BlockRef)] -> IO [ByteString]
 chainTxBytes r txs = do
   blocks <- batchOf r txs
   forM txs $ \(h, ref) ->
@@ -232,7 +232,7 @@ chainTxBytes r txs = do
 -- | The blocks of the main chain at the places of the transactions of a
 -- batch, as 'heldBlocks' gives them, counting the batch ('bodyBatches') if
 -- it holds a transaction.
-batchOf :: DatabaseReader -> [(TxHash, BlockRef)] -> IO (Map.Map BlockHeight Held)
+batchOf :: DatabaseReader n -> [(TxHash, BlockRef)] -> IO (Map.Map BlockHeight (Held n))
 batchOf r txs = do
   unless (null txs) (atomicModifyIORef' batchCount (\n -> (n + 1, ())))
   heldBlocks r (map snd txs)
@@ -241,7 +241,7 @@ batchOf r txs = do
 -- chain, each looked up once: the blocks at the heights in one multi-get,
 -- and the data and places of the first block of each height in another,
 -- which is nearly always the block of the main chain ('held' otherwise).
-heldBlocks :: DatabaseReader -> [BlockRef] -> IO (Map.Map BlockHeight Held)
+heldBlocks :: DatabaseReader n -> [BlockRef] -> IO (Map.Map BlockHeight (Held n))
 heldBlocks r refs = do
   let heights = Set.toList (Set.fromList [height | BlockRef {height} <- refs])
   lists <- Q.retrieveManyCF r (heightCF r.db) (map HeightKey heights)
@@ -262,7 +262,7 @@ heldBlocks r refs = do
     triples _ = []
 
 -- | The block of a place in the chain among those looked up.
-blockOf :: Map.Map BlockHeight Held -> BlockRef -> Held
+blockOf :: Map.Map BlockHeight (Held n) -> BlockRef -> Held n
 blockOf blocks ref = case ref of
   BlockRef {height} | Just b <- Map.lookup height blocks -> b
   _ -> error ("No block of the main chain for " <> show ref)
@@ -299,18 +299,20 @@ batchCount = unsafePerformIO (newIORef 0)
 -- block, or, if asked (the first flag), where the block is now if those
 -- do not hold it. 'Left' with what was wrong otherwise.
 readTx ::
-  DatabaseReader ->
-  Map.Map BlockHeight Held ->
+  forall n.
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Map.Map BlockHeight (Held n) ->
   Bool ->
   Bool ->
   TxHash ->
   BlockRef ->
-  IO (Either String (ByteString, Tx, [Utxo]))
+  IO (Either String (ByteString, Tx n, [Utxo]))
 readTx r blocks relocating coins h ref = case ref of
   BlockRef {height = 0, position = 0}
-    | [tx] <- (genesisBlock r.net).txs,
+    | [tx] <- (genesisBlock @n).txs,
       txHash tx == h ->
-        return (Right (runPutS (serialize tx), tx, []))
+        return (Right (encode tx, tx, []))
   BlockRef {height, position} -> case Map.lookup height blocks of
     Nothing -> missing "no block of the main chain at its height"
     Just b -> case b.places of
@@ -371,7 +373,7 @@ readTx r blocks relocating coins h ref = case ref of
 --
 -- It is how a block is read to be taken back ('Haskoin.Store.Logic.revertBlock'):
 -- the database keeps no copy of any block, the newest neither.
-blockTxData :: DatabaseReader -> BlockData -> IO (Maybe [(TxHash, TxData)])
+blockTxData :: (KnownNetwork n) => DatabaseReader n -> BlockData n -> IO (Maybe [(TxHash, TxData n)])
 blockTxData r b
   | not b.main || sharesCoinbaseId r.net b.height = return Nothing
   | otherwise = case r.blockFiles of
@@ -389,7 +391,7 @@ blockTxData r b
       Nothing -> return Nothing
       Just undoPlace -> fromRecords <$> readBlockBytes bf v.block <*> readUndoData bf undoPlace b.header.prev
     fromRecords raw undo = do
-      block :: Block <- eitherToMaybe . decode =<< raw
+      block :: Block n <- eitherToMaybe . decode =<< raw
       coins <- eitherToMaybe (Bifunctor.first show . decodeUndo r.net =<< undo)
       guard (block.header == b.header && length block.txs == length b.txs)
       guard (length coins + 1 == length block.txs)
@@ -411,7 +413,7 @@ blockTxData r b
 -- that 'blockTxData' does not read, and for one whose records cannot be
 -- read whole. Throws @BodyMissing@ for a transaction of the block that
 -- the database does not have, or that the files do not hold.
-blockTxDataOrKeys :: DatabaseReader -> BlockData -> IO [TxData]
+blockTxDataOrKeys :: (KnownNetwork n) => DatabaseReader n -> BlockData n -> IO [TxData n]
 blockTxDataOrKeys r b =
   blockTxData r b >>= \case
     Just tds -> return (map snd tds)

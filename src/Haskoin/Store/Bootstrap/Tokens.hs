@@ -68,11 +68,10 @@ where
 
 import Control.Exception (throwIO)
 import Data.ByteString (ByteString)
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Serial (deserialize)
 import Data.Default (def)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Persist (decode)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Word (Word64)
@@ -84,8 +83,12 @@ import Haskoin
     BlockHeader (..),
     BlockHeight,
     ChainFamily (..),
-    Network (..),
+    KnownNetwork,
+    Net,
+    Network,
     OutPoint (..),
+    Satoshi (..),
+    TokenAmount (..),
     TokenData (..),
     Tx (..),
     TxHash,
@@ -112,22 +115,22 @@ import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt)
 
 -- | What the tokens of some transactions leave in the four indexes.
-data Tokens = Tokens
+data Tokens (n :: Net) = Tokens
   { -- | each category with each transaction that spends or makes some
     -- of its tokens
     txs :: !(Set (TxHash, TxRef)),
     -- | each unspent output that holds tokens, under its category
     outputs :: ![(TxHash, BlockRef, OutPoint, OutVal)],
     -- | the tokens of each category at each address
-    balances :: !(Map (Address, TxHash) TokBalVal)
+    balances :: !(Map (Address n, TxHash) TokBalVal)
   }
 
 -- | No token.
-noTokens :: Tokens
+noTokens :: Tokens n
 noTokens = Tokens Set.empty [] Map.empty
 
 -- | The tokens of two sets of transactions, which share none.
-joinTokens :: Tokens -> Tokens -> Tokens
+joinTokens :: Tokens n -> Tokens n -> Tokens n
 joinTokens a b =
   Tokens
     { txs = Set.union a.txs b.txs,
@@ -139,7 +142,7 @@ joinTokens a b =
 -- whether an output of the transaction is still unspent, by its index,
 -- and the outputs that it spends, in the order of its inputs (none for a
 -- coinbase).
-txTokens :: Network -> (Word64 -> Bool) -> BlockRef -> Tx -> [TxOut] -> Tokens -> Tokens
+txTokens :: (KnownNetwork n) => Network n -> (Word64 -> Bool) -> BlockRef -> Tx n -> [TxOut] -> Tokens n -> Tokens n
 txTokens net unspent block tx spent acc
   | null spentTokens && null madeTokens = acc
   | otherwise =
@@ -152,7 +155,7 @@ txTokens net unspent block tx spent acc
     h = txHash tx
     ref = TxRef {block, txid = h}
     tokensOf o = scriptTokens net o.script
-    addressOf o = either (const Nothing) Just (scriptToAddressBS net o.script)
+    addressOf o = either (const Nothing) Just (scriptToAddressBS o.script)
     spentTokens = [(addressOf o, t) | o <- spent, Just t <- [tokensOf o]]
     madeTokens = [(i, o, addressOf o, t) | (i, o) <- zip [0 ..] tx.outputs, Just t <- [tokensOf o]]
     both = spentTokens <> [(a, t) | (_, _, a, t) <- madeTokens]
@@ -161,21 +164,22 @@ txTokens net unspent block tx spent acc
       [ (k, (def :: TokBalVal) {count = 1})
       | k <- Set.toList (Set.fromList [(a, t.category) | (Just a, t) <- both])
       ]
-    received = [((a, t.category), (def :: TokBalVal) {received = t.amount}) | (_, _, Just a, t) <- madeTokens]
+    received = [((a, t.category), (def :: TokBalVal) {received = t.amount.get}) | (_, _, Just a, t) <- madeTokens]
     held = [((a, t.category), tokensIn t) | (i, _, Just a, t) <- madeTokens, unspent i]
-    entry i o t = (t.category, block, OutPoint h (fromIntegral i), OutVal o.value o.script)
+    entry i o t = (t.category, block, OutPoint h (fromIntegral i), OutVal o.value.get o.script)
     add m (k, v) = Map.insertWith addTokBalVal k v m
 
 -- | What an output that holds tokens adds to the balance of its address
 -- while it is unspent, as 'Haskoin.Store.Logic.tokensIn' counts it.
 tokensIn :: TokenData -> TokBalVal
-tokensIn t = (def :: TokBalVal) {amount = t.amount, nfts = maybe 0 (const 1) t.nft, outputs = 1}
+tokensIn t = (def :: TokBalVal) {amount = t.amount.get, nfts = maybe 0 (const 1) t.nft, outputs = 1}
 
 -- | The tokens of the transactions of a block, given its undo data (the
 -- outputs that each transaction but the coinbase spends) and whether an
 -- output of the block is unspent, by its position among the outputs of
 -- the block.
-blockTokens :: Network -> BlockHeight -> Block -> [[Utxo]] -> (Word64 -> Bool) -> Tokens -> Tokens
+blockTokens ::
+  (KnownNetwork n) => Network n -> BlockHeight -> Block n -> [[Utxo]] -> (Word64 -> Bool) -> Tokens n -> Tokens n
 blockTokens net height block undo unspent start = go start 0 (zip [0 ..] block.txs) ([] : undo)
   where
     go acc _ [] _ = acc
@@ -192,7 +196,7 @@ blockTokens net height block undo unspent start = go start 0 (zip [0 ..] block.t
 -- head of the module. Takes the bits of the unspent outputs that the join
 -- left. Nothing is read on a network without tokens. Throws an
 -- 'IOError' for a block or an undo record that cannot be read.
-chainTokens :: Int -> BlockReader -> Blocks -> BlockHeight -> ByteString -> IO Tokens
+chainTokens :: (KnownNetwork n) => Int -> BlockReader n -> Blocks -> BlockHeight -> ByteString -> IO (Tokens n)
 chainTokens atOnce folder blocks end bits
   | folder.network.chain /= BitcoinCash || first == 0 || first > end = pure noTokens
   | otherwise = do
@@ -210,7 +214,7 @@ chainTokens atOnce folder blocks end bits
       Nothing -> failed height "the table of blocks has no record for it"
       Just entry -> do
         raw <- readBlockBytes folder entry.block >>= maybe (failed height "the block is not whole in its file") pure
-        block <- either (failed height) pure (runGetS deserialize raw)
+        block <- either (failed height) pure (decode raw)
         undo <- case entry.undo of
           Nothing -> pure []
           Just place -> do
@@ -225,7 +229,7 @@ chainTokens atOnce folder blocks end bits
 
 -- | The writes of the tokens into the four indexes. The balances are
 -- written whole, under both keys: the database is new.
-tokenOps :: DB -> Tokens -> [BatchOp]
+tokenOps :: (KnownNetwork n) => DB -> Tokens n -> [BatchOp]
 tokenOps db tokens =
   [insertOpCF (catTxCF db) (CatTxKey c t) () | (c, t) <- Set.toList tokens.txs]
     <> [insertOpCF (catOutCF db) (CatOutKey c b p) v | (c, b, p, v) <- tokens.outputs]
@@ -238,7 +242,7 @@ tokenOps db tokens =
 -- the height @upgrade9Height@ of Bitcoin Cash Node (@chainparams.cpp@), on
 -- each network of the library. A coin with valid tokens from a lower block
 -- cannot be spent. Networks without tokens give 0.
-firstTokenHeight :: Network -> BlockHeight
+firstTokenHeight :: Network n -> BlockHeight
 firstTokenHeight net = case net.name of
   "bch" -> 792773
   "bchtest3" -> 1552788
