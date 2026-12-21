@@ -16,12 +16,12 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
-import Haskoin (Address (..), ripemd160)
+import Haskoin (Address (..), Net (..), Satoshi (..), btc, ripemd160, xPubImport)
 import Haskoin.Store.Common (scanXPubBals)
-import Haskoin.Store.Data (Balance (..), XPubBal (..), zeroBalance)
+import Haskoin.Store.Data (Balance (..), DeriveType (..), XPubBal (..), XPubSpec (..), zeroBalance)
 import Haskoin.Store.Database.Types (Entry (..), entryOf)
 import Haskoin.Store.Fleet.Redis (FleetKeys (..))
 import Haskoin.Store.Fleet.RedisSpec (withRedis)
@@ -31,6 +31,14 @@ import Test.QuickCheck
 
 spec :: Spec
 spec = do
+  describe "the id of a key in the cache" $
+    it "is as it was: 16 bytes of the hash of the key, its kind and the two gaps of four bytes each" $ do
+      let key = maybe (error "not an extended public key") id (xPubImport btc xpub)
+          xpub =
+            "xpub68Gmy5EdvgibQVfPdqkBBCHxA5htiqg55crXYuXoQRKfDBFA1WEj"
+              <> "WgP6LHhwBZeNK1VTsfTFUHCdrfp1bgwQ9xv5ski8PX9rL2dZXvgGDnw"
+      layerId 20 20 (XPubSpec key DeriveNormal) `shouldBe` "dc07b4ab78c0f5d2202261406639f16f"
+      layerId 0x01020304 0x0a0b0c0d (XPubSpec key DeriveP2WPKH) `shouldBe` "474a3f0544b6783eb8728cd6f1737afa"
   describe "the tree of an xpub" $ do
     it "holds the balances and heads that a scan of the chain finds" $
       property $ \w ->
@@ -43,7 +51,7 @@ spec = do
          in (map (.balance) (slots 0), map (.balance) (slots 1)) === (onChain 0, onChain 1)
               .&&. map (.entries) (slots 0 <> slots 1)
                 === heads (state w) (map (.address) (onChain 0 <> onChain 1))
-              .&&. (chainSummary t.root.external).confirmed === sum (map (.confirmed) (onChain 0))
+              .&&. (chainSummary t.root.external).confirmed === sum (map (.confirmed.get) (onChain 0))
     it "advanced from an earlier block, is the tree built at the later block" $
       property $ \w ->
         let o = advanced w (touchedBy w)
@@ -142,7 +150,7 @@ spec = do
           treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a0) `shouldReturn` Stored
           treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` True
           treeRanges conn keys.prefix "k" (block 10) a0.rootName b0.root (groupsOfRoot b0) `shouldReturn` False
-          [Right f] <- treeWallet conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
+          [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
           fmap (.root) f.keyRead `shouldBe` Just b0.root
           o1 <- step s0 s1 10
           o1.tree.root `shouldBe` (withRanges s1 (treeOf s1)).root
@@ -163,7 +171,7 @@ spec = do
                     <> [(fakeAddr 1 a, [fromIntegral a + 1]) | a <- [0 .. 15]]
           treePut conn keys.prefix i 2 60 10 (block 10) (offerAll (treeOf (State 20 32 nums))) `shouldReturn` Stored
           forM_ [51, 551] $ \p -> do
-            [Right f] <- treeWallet conn keys.prefix (block 10) (Newest p Nothing) True [i] []
+            [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest p Nothing) True [i] []
             fmap (length . (.pages)) f.keyRead `shouldBe` Just ((p + 63) `div` 64)
       it "reads below the bound of an earlier read none of the pages that it sent" $ \(conn, fresh) -> do
         keys <- fresh
@@ -177,7 +185,7 @@ spec = do
                 ]
                   <> [(fakeAddr 1 a, [9200 + fromIntegral a]) | a <- [0 .. 15]]
             follow p want = do
-              [Right f] <- treeWallet conn keys.prefix (block 10) want (p == 5) ["k"] []
+              [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) want (p == 5) ["k"] []
               k <- maybe (expectationFailure "no tree" >> return []) (return . pure) f.keyRead
               case k of
                 [r] -> (r.pages :) <$> maybe (return []) (follow (2 * p) . Below (2 * p) Nothing) r.bound
@@ -185,7 +193,7 @@ spec = do
             pageKey pg = (pg.chain, pg.first)
         treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (State 20 32 nums))) `shouldReturn` Stored
         rounds <- follow 5 (Newest 5 Nothing)
-        [Right f] <- treeWallet conn keys.prefix (block 10) (Newest maxBound Nothing) False ["k"] []
+        [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest maxBound Nothing) False ["k"] []
         length rounds `shouldSatisfy` (> 2)
         let sent = map pageKey (concat rounds)
         length (HashSet.fromList sent) `shouldBe` length sent
@@ -197,7 +205,7 @@ spec = do
         _ <- Redis.runRedis conn (Redis.sadd (keys.prefix <> "pool:addrs") (NonEmpty.fromList (map encode pooled)))
         treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll (treeOf (state w))) `shouldReturn` Stored
         let loose = [fakeAddr 0 5, fakeAddr 7 7, fakeAddr 0 99]
-        [Right f] <- treeWallet conn keys.prefix (block 10) (Newest 5 Nothing) True ["k"] loose
+        [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest 5 Nothing) True ["k"] loose
         fmap (.pooled) f.keyRead `shouldBe` Just [(0, 5, fakeAddr 0 5), (1, 3, fakeAddr 1 3)]
         fmap (.loose) f.keyRead `shouldBe` Just [(fakeAddr 0 5, 0, 5)]
       it "finds the pages and bound of the descent in memory, from any start, and with coins" $ \(conn, fresh) -> do
@@ -212,7 +220,7 @@ spec = do
                   <> [Below p s b | p <- [1, 5, 100], s <- [Nothing, Just 50], b <- [0, 3, 40, 1000]]
                   <> [Funded, EveryPage]
           forM_ wants $ \want -> do
-            [Right f] <- treeWallet conn keys.prefix (block 10) want False [i] []
+            [Right f] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) want False [i] []
             let field k = Identity (HashMap.lookup k t.fields)
                 (pages, bound) = ok (runIdentity (descend field (addrsOf t) want t.root))
             fmap (\k -> (k.pages, k.bound)) f.keyRead `shouldBe` Just (pages, bound)
@@ -273,12 +281,12 @@ spec = do
         let a = treeOf (state big)
             b = ok (advanceOf (state big) (touch (state big) [3] [1]) a)
         treePut conn keys.prefix "k" 2 60 10 (block 10) (offerAll a) `shouldReturn` Stored
-        [Right was] <- treeWallet conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
+        [Right was] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
         treePut conn keys.prefix "k" 2 60 11 (block 11) b `shouldReturn` Stored
-        [Right now] <- treeWallet conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
+        [Right now] <- treeWallet @'BtcRegTest conn keys.prefix (block 10) (Newest 5 Nothing) False ["k"] []
         fmap (.root) now.keyRead `shouldBe` Just a.root
         now.keyRead `shouldBe` was.keyRead
-        [Right next] <- treeWallet conn keys.prefix (block 11) (Newest 5 Nothing) False ["k"] []
+        [Right next] <- treeWallet @'BtcRegTest conn keys.prefix (block 11) (Newest 5 Nothing) False ["k"] []
         fmap (.root) next.keyRead `shouldBe` Just b.tree.root
 
 -------------------------------------------------------------------------------
@@ -316,15 +324,15 @@ small1 = Wallet {igap = 20, gap = 32, ext = [], chg = [], newExt = [], newChg = 
 small2 = Wallet {igap = 3, gap = 2, ext = [0, 2, 4, 9], chg = [1], newExt = [], newChg = []}
 big = Wallet {igap = 20, gap = 32, ext = [0, 10 .. 200], chg = [0, 5 .. 40], newExt = [], newChg = []}
 
-fakeAddr :: Word32 -> Word32 -> Address
+fakeAddr :: Word32 -> Word32 -> Address 'BtcRegTest
 fakeAddr m n = PubKeyAddress (ripemd160 (C8.pack (show (m, n))))
 
-chain :: Word32 -> [(Word32, Address)]
+chain :: Word32 -> [(Word32, Address 'BtcRegTest)]
 chain m = [(n, fakeAddr m n) | n <- [0 ..]]
 
 -- | The state of the chain: the gaps, and the numbers of the transactions
 -- of each address, newest first.
-data State = State {igap :: Word32, gap :: Word32, numbers :: HashMap.HashMap Address [Word64]}
+data State = State {igap :: Word32, gap :: Word32, numbers :: HashMap.HashMap (Address 'BtcRegTest) [Word64]}
 
 state :: Wallet -> State
 state w = touch (State w.igap w.gap HashMap.empty) w.ext w.chg
@@ -341,30 +349,31 @@ touch s e c = s {numbers = foldl add s.numbers (zip [top ..] as)}
     top = 1 + maximum (0 : concat (HashMap.elems s.numbers))
     add m (n, a) = HashMap.insertWith (<>) a [n] m
 
-touchedBy :: Wallet -> Address -> Bool
+touchedBy :: Wallet -> Address 'BtcRegTest -> Bool
 touchedBy w a =
   a `elem` ([fakeAddr 0 (fromIntegral n) | n <- w.newExt] <> [fakeAddr 1 (fromIntegral n) | n <- w.newChg])
 
-balances :: State -> [Address] -> [Balance]
+balances :: State -> [Address 'BtcRegTest] -> [Balance 'BtcRegTest]
 balances s = map f
   where
     f a = case HashMap.lookupDefault [] a s.numbers of
       [] -> zeroBalance a
       ns ->
         let k = fromIntegral (length ns)
-         in Balance {address = a, confirmed = 9 * k, unconfirmed = 0, utxo = k, txs = k, received = 9 * k}
+            paid = Satoshi (9 * k)
+         in Balance {address = a, confirmed = paid, unconfirmed = Satoshi 0, utxo = k, txs = k, received = paid}
 
-heads :: State -> [Address] -> [[Entry]]
+heads :: State -> [Address 'BtcRegTest] -> [[Entry]]
 heads s = map (\a -> [Entry n 9 0 0 | n <- take 2 (HashMap.lookupDefault [] a s.numbers)])
 
-treeOf :: State -> Tree
+treeOf :: State -> Tree 'BtcRegTest
 treeOf s =
   maybe (error "a build with no most that passed it") (either error id) . runIdentity $
     buildFrom (Identity . balances s) (Identity . heads s) s.igap s.gap 0 (chain 0) (chain 1)
 
 -- | The tree of a later state, advanced from that of an earlier one, the
 -- touched addresses being those whose numbers changed.
-advanceOf :: State -> State -> Tree -> Either String Offer
+advanceOf :: State -> State -> Tree 'BtcRegTest -> Either String (Offer 'BtcRegTest)
 advanceOf s s' t = do
   old <- oldOf t.rootName t.fields
   runIdentity $
@@ -382,10 +391,10 @@ advanceOf s s' t = do
 
 -- | An advanced tree with the pages that it did not change, which the
 -- cache has: those of the tree that it was advanced from.
-grown :: Tree -> Offer -> Tree
+grown :: Tree 'BtcRegTest -> Offer 'BtcRegTest -> Tree 'BtcRegTest
 grown t o = o.tree {fields = HashMap.union o.tree.fields t.fields}
 
-advanced :: Wallet -> (Address -> Bool) -> Either String Offer
+advanced :: Wallet -> (Address 'BtcRegTest -> Bool) -> Either String (Offer 'BtcRegTest)
 advanced w touched = do
   let t = treeOf (state w)
   old <- oldOf t.rootName t.fields
@@ -404,7 +413,7 @@ advanced w touched = do
 
 -- | What an advance from one state to a later one needs to keep the
 -- ranges, with ranges of 8 numbers.
-upkeep :: State -> State -> Upkeep Identity
+upkeep :: State -> State -> Upkeep 'BtcRegTest Identity
 upkeep s s' = Upkeep {bits = 3, from = nextOf s, entriesFrom = \lo -> Identity . entriesAt s' lo}
 
 -- | The number of the next transaction of a state.
@@ -413,13 +422,13 @@ nextOf s = 1 + maximum (0 : concat (HashMap.elems s.numbers))
 
 -- | The entries of addresses in a state at or above a number, newest
 -- first: as 'heads', a transaction pays 9 to each address that it has.
-entriesAt :: State -> Word64 -> [Address] -> [[Entry]]
+entriesAt :: State -> Word64 -> [Address 'BtcRegTest] -> [[Entry]]
 entriesAt s lo = map (\a -> [Entry n 9 0 0 | n <- HashMap.lookupDefault [] a s.numbers, n >= lo])
 
 -- | A tree with its ranges built from the whole histories in a state, of
 -- 8 numbers each, as a request builds them: its root with them, and the
 -- groups among its fields.
-withRanges :: State -> Tree -> Tree
+withRanges :: State -> Tree 'BtcRegTest -> Tree 'BtcRegTest
 withRanges s t =
   t {root = root, rootName = name, fields = HashMap.insert name bytes (HashMap.union groups others)}
   where
@@ -431,11 +440,11 @@ withRanges s t =
     groups = HashMap.fromList [(g.name, b) | (g, b) <- gs]
     others = HashMap.delete t.rootName t.fields
 
-addrsOf :: Tree -> Word32 -> Word32 -> Int -> [Address]
+addrsOf :: Tree 'BtcRegTest -> Word32 -> Word32 -> Int -> [Address 'BtcRegTest]
 addrsOf t c first n = take n (drop (fromIntegral first) (if c == 0 then t.external else t.change))
 
 -- | The slots of a chain of a tree, in order.
-slotsOfChain :: Tree -> Word32 -> [Slot]
+slotsOfChain :: Tree 'BtcRegTest -> Word32 -> [Slot 'BtcRegTest]
 slotsOfChain t c =
   let old = ok (oldOf t.rootName t.fields)
       pages = if c == 0 then old.external else old.change
@@ -512,7 +521,7 @@ hash conn key = Redis.runRedis conn (Redis.hgetall key) >>= either (error . show
 
 written :: Redis.Connection -> B.ByteString -> B.ByteString -> B.ByteString -> IO [Written]
 written conn prefix i b =
-  treeWallet conn prefix b (Newest 1 Nothing) False [i] [] >>= \case
+  treeWallet @'BtcRegTest conn prefix b (Newest 1 Nothing) False [i] [] >>= \case
     [Right f] -> return f.written
     other -> error (show other)
 

@@ -207,6 +207,7 @@ module Haskoin.Store.Node.Watch
   ( -- * The folder
     WatchFolder (..),
     openWatchFolder,
+    openWatchFolderWith,
 
     -- * Flushes of the node
     IndexStamp (..),
@@ -326,18 +327,26 @@ data WatchFolder (n :: Net) = WatchFolder
     -- | the block index of the node, @blocks\/index@ of its data directory.
     -- It is not always inside 'blocks': @-blocksdir@ moves the block files
     -- and leaves the index in the data directory.
-    index :: !FilePath
+    index :: !FilePath,
+    -- | the header of the block that the first block file must start with:
+    -- the genesis block of the network
+    genesisHeader :: !BlockHeader
   }
 
 -- | The folders of a node of this network: its blocks folder, whose
 -- @xor.dat@ is read, and its block index. A folder that
 -- 'openNodeReader' refuses is 'NodeUnreadable'.
 openWatchFolder :: Network n -> FilePath -> FilePath -> IO (Either WatchFailure (WatchFolder n))
-openWatchFolder network blocksPath indexPath =
+openWatchFolder network = openWatchFolderWith network.genesisHeader network
+
+-- | 'openWatchFolder' with the header of the genesis block given: it exists for the tests only.
+openWatchFolderWith ::
+  BlockHeader -> Network n -> FilePath -> FilePath -> IO (Either WatchFailure (WatchFolder n))
+openWatchFolderWith genesisHeader network blocksPath indexPath =
   tryIO (openNodeReader network blocksPath) >>= \case
     Left e -> pure (Left (NodeUnreadable (show e)))
     Right (Left e) -> pure (Left (NodeUnreadable (displayException e)))
-    Right (Right blocks) -> pure (Right WatchFolder {blocks, index = indexPath})
+    Right (Right blocks) -> pure (Right WatchFolder {blocks, index = indexPath, genesisHeader})
 
 -------------------------------------------------------------------------------
 -- Flushes of the node
@@ -659,7 +668,7 @@ startWatch folder low = runAttempt $ do
   -- to the floors
   pure (absorb empty blockWalks undoWalks) {stamp = laterStamp stamp0 stamp1}
   where
-    genesis = headerHash folder.blocks.network.genesisHeader
+    genesis = headerHash folder.genesisHeader
 
 -- | The stamp to keep after reads made between two stamps: the later one,
 -- unless the node started again in between, when the earlier one makes

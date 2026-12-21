@@ -23,13 +23,12 @@ import Control.Monad (forM, forM_)
 import Data.Aeson (FromJSON (..), eitherDecodeFileStrict, withObject, (.:), (.:?))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
 import Data.Functor.Identity (Identity (..))
 import Data.List (sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Persist (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as VU
@@ -37,7 +36,6 @@ import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), blockHashToHex, headerHash, hexToBlockHash)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Constants (btc, btcRegTest)
-import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Integration.NodeFilesWriter (bytesFile)
 import Haskoin.Store.NodeFiles
 import Haskoin.Store.NodeFiles.BlockTable (blockTable)
@@ -218,7 +216,7 @@ linkSpec = describe "linkBlocks" $ do
     records <- loadAllBlockRecords
     chain <- loadChain
     let block100 = [b.header | b <- chain, b.height == 100]
-        kept = [r | r <- records, encodeHex (runPutS (serialize r.header)) `notElem` block100]
+        kept = [r | r <- records, encodeHex (encode r.header) `notElem` block100]
     tree <- either (fail . show) pure (linkBlocks btcRegTest (blockTable kept))
     -- Linked: heights 0 to 99 and the 4 stale blocks of heights 40 to 51.
     -- Not linked: heights 101 to 240 and the 5 stale blocks of heights 205
@@ -380,7 +378,7 @@ bestSpec = describe "bestChain" $ do
     chain <- loadChain
     [ ( fromIntegral b.block.height,
         blockHashToHex b.block.hash,
-        encodeHex (runPutS (serialize b.block.header)),
+        encodeHex (encode b.block.header),
         b.block.txCount
       )
       | b <- chainBlocks chainMap
@@ -514,7 +512,7 @@ chainToSpec = describe "chainTo" $ do
 
 -- | The checksum of undo data for a parent, as the bytes of a record.
 sumOf :: BlockHash -> ByteString -> ByteString
-sumOf parent undo = runPutS (serialize (undoChecksum parent undo))
+sumOf parent undo = encode (undoChecksum parent undo)
 
 -- | The record of a block with a coinbase only: the byte 00 and its
 -- checksum.

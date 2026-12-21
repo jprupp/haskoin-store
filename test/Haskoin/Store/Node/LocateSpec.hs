@@ -13,7 +13,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, blockHashToHex, headerHash, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
-import Haskoin.Network.Data (Network (..))
+import Haskoin.Network.Data (Net (..))
 import Haskoin.Store.Node.Locate
 import Haskoin.Store.NodeFiles (GenesisMismatch (..))
 import Haskoin.Store.Settled.RegtestData (NodeBlock (..), loadChain, regtestFiles, withFolderOf)
@@ -40,7 +40,7 @@ everyInput =
     <$> [Nothing, Just "/var/lib/node/regtest/debug.log", Just "/srv/log/debug.log"]
     <*> [Nothing, Just "/srv/blocks"]
 
-askOf :: Inputs -> Ask
+askOf :: Inputs -> Ask 'BtcRegTest
 askOf i =
   Ask
     { network = btcRegTest,

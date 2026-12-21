@@ -6,13 +6,14 @@ import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.Either (isLeft)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
-import Data.Serialize (decode, encode)
+import Data.Persist (BigEndian (..), decode, encode)
 import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)
 import Database.RocksDB
   ( Config (..),
     columnFamilies,
     flush,
+    get,
     put,
     putCF,
     withDBCF,
@@ -44,15 +45,25 @@ spec = describe "the version of the database" $ do
     withSystemTempDirectory "haskoin-store-version-" $ \dir ->
       openLayered net dir $ \db -> do
         checkVersion (\_ -> return ()) db
-        retrieve db.db VersionKey `shouldReturn` Just currentVersion
+        retrieve db.db VersionKey `shouldReturn` Just (BigEndian currentVersion)
         -- a second run finds nothing to do, and says nothing
         checkVersion (\_ -> fail "nothing to say") db
+
+  it "is kept in four bytes, the most significant first, under the byte 0x0a" $
+    withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
+      openLayered net dir $ \db -> do
+        checkVersion (\_ -> return ()) db
+        -- the current version is under 256: the last of the four bytes
+        get db.db "\x0a" `shouldReturn` Just (B.pack [0, 0, 0, fromIntegral currentVersion])
+        put db.db "\x0a" "\x01\x02\x03\x04"
+        checkVersion (\_ -> return ()) db `shouldThrow` (== VersionRefused 0x01020304)
+      storedVersion dir `shouldReturn` Just 0x01020304
 
   it "refuses the database of any other version, older or newer, untouched, and says what to do" $
     forM_ [18, 22, 23, 24, 25, 26, 30, currentVersion + 1 :: Word32] $ \v ->
       withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
         stored <- openLayered net dir $ \db -> do
-          insert db.db VersionKey v
+          insert db.db VersionKey (BigEndian v)
           contents db
         openLayered net dir $ \db -> do
           checkVersion (\_ -> return ()) db `shouldThrow` (== VersionRefused v)
@@ -98,7 +109,7 @@ spec = describe "the version of the database" $ do
       forM_ [24, currentVersion, currentVersion + 1] $ \v ->
         withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
           stored <- openLayered net dir $ \db -> do
-            insert db.db VersionKey v
+            insert db.db VersionKey (BigEndian v)
             startChain db
             replicateM_ 3 (mine db [])
             -- in table files, as the data of a store mostly is, and not
@@ -135,7 +146,7 @@ spec = describe "the version of the database" $ do
         -- older version
         let old = [(n, def) | n <- ["mempool", "mempool-addr", "merge-operators"]]
         withDBCF dir def {createIfMissing = True, createMissingColumnFamilies = True} old $ \db -> do
-          put db (encode VersionKey) (encode (24 :: Word32))
+          put db (encode VersionKey) (encode (BigEndian (24 :: Word32)))
           forM_ (take 1 (columnFamilies db)) $ \cf -> putCF db cf "a key" "a value"
         was <- filesOf dir
         storedVersion dir `shouldReturn` Just 24

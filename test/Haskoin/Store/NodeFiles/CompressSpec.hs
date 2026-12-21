@@ -23,7 +23,7 @@ import Haskoin.Store.Integration.NodeFilesWriter
   )
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles.Compress
-import Haskoin.Transaction.Common (TxOut (..))
+import Haskoin.Transaction.Common (Satoshi (..), TxOut (..))
 import Haskoin.Util.Helpers (decodeHex, encodeHex)
 import Test.Hspec
 
@@ -102,18 +102,20 @@ coinSpec :: Spec
 coinSpec = describe "TxInUndoFormatter::Unser, on the coins of ccoins_serialization" $ do
   it "reads the good examples" $ do
     coinOf "97f23c00835800816115944e077fe7c803cfa57f29b36bf87c1d35"
-      `shouldBe` Right (Utxo (TxOut 60000000000 (p2pkh "816115944e077fe7c803cfa57f29b36bf87c1d35")) 203998 False)
+      `shouldBe` Right
+        (Utxo (TxOut (Satoshi 60000000000) (p2pkh "816115944e077fe7c803cfa57f29b36bf87c1d35")) 203998 False)
     coinOf "8ddf7700bbd123008c988f1a4a4de2161e0f50aac7f17e7f9555caa4"
-      `shouldBe` Right (Utxo (TxOut 110397 (p2pkh "8c988f1a4a4de2161e0f50aac7f17e7f9555caa4")) 120891 True)
-    coinOf "000006" `shouldBe` Right (Utxo (TxOut 0 "") 0 False)
+      `shouldBe` Right (Utxo (TxOut (Satoshi 110397) (p2pkh "8c988f1a4a4de2161e0f50aac7f17e7f9555caa4")) 120891 True)
+    coinOf "000006" `shouldBe` Right (Utxo (TxOut (Satoshi 0) "") 0 False)
   it "refuses a script that ends beyond the bytes" $ do
     coinOf "000007" `shouldSatisfy` isLeft
     coinOf "00008a95c0bb00" `shouldSatisfy` isLeft
   it "writes the good examples back" $
-    hexOf (putCoin (Utxo (TxOut 60000000000 (p2pkh "816115944e077fe7c803cfa57f29b36bf87c1d35")) 203998 False))
+    hexOf
+      (putCoin (Utxo (TxOut (Satoshi 60000000000) (p2pkh "816115944e077fe7c803cfa57f29b36bf87c1d35")) 203998 False))
       `shouldBe` "97f23c835800816115944e077fe7c803cfa57f29b36bf87c1d35"
   it "reads a script of a key not on the curve as empty, as the node does" $
-    coinOf ("000004" <> encodeHex notOnCurve) `shouldBe` Right (Utxo (TxOut 0 "") 0 False)
+    coinOf ("000004" <> encodeHex notOnCurve) `shouldBe` Right (Utxo (TxOut (Satoshi 0) "") 0 False)
   where
     p2pkh h = B.pack [0x76, 0xa9, 20] <> fromHexText h <> B.pack [0x88, 0xac]
     hexOf = encodeHex . BL.toStrict . toLazyByteString

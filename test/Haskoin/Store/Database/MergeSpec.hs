@@ -19,7 +19,7 @@ import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Database.RocksDB
@@ -44,6 +44,7 @@ import Foreign.Ptr (FunPtr, Ptr, nullPtr)
 import Foreign.Storable (peek)
 import Haskoin
   ( Address,
+    Net (..),
     TxHash (..),
     bchRegTest,
     btcRegTest,
@@ -188,7 +189,7 @@ spec = describe "the merge operator of the database" $ do
 -- | The steps written to the column family of balances, then read through
 -- the database and from the family, after a flush, and after compaction:
 -- what the model says each key of the steps holds.
-balancesAgree :: DatabaseReader -> [Step BalVal] -> IO ()
+balancesAgree :: DatabaseReader 'BtcRegTest -> [Step BalVal] -> IO ()
 balancesAgree db steps = do
   let cf = balanceCF db.db
       wanted = model addBalVal def steps
@@ -208,7 +209,7 @@ balancesAgree db steps = do
   agree
 
 -- | The same for the two column families of token balances.
-tokensAgree :: DatabaseReader -> [Step TokBalVal] -> IO ()
+tokensAgree :: DatabaseReader 'BchRegTest -> [Step TokBalVal] -> IO ()
 tokensAgree db steps = do
   let wanted = model addTokBalVal def steps
       families = [(tokBalCF db.db, encode . tokKey), (holderCF db.db, encode . holderKey)]
@@ -374,24 +375,24 @@ received =
 category :: TxHash
 category = TxHash (sha256 ("category" :: ByteString))
 
-tokKey :: Int -> TokBalKey
+tokKey :: Int -> TokBalKey 'BchRegTest
 tokKey k = TokBalKey (tokenAddress (fromIntegral k)) category
 
-holderKey :: Int -> HolderKey
+holderKey :: Int -> HolderKey 'BchRegTest
 holderKey k = HolderKey category (tokenAddress (fromIntegral k))
 
-tokenAddress :: Word32 -> Address
+tokenAddress :: Word32 -> Address 'BchRegTest
 tokenAddress i =
-  fromMaybe (error "no address") . eitherToMaybe . scriptToAddressBS bchRegTest $
-    "\x76\xa9\x14" <> B.take 20 (encode (sha256 (encode i))) <> "\x88\xac"
+  fromMaybe (error "no address") . eitherToMaybe . scriptToAddressBS $
+    "\x76\xa9\x14" <> B.take 20 (encode (sha256 (runPut (putBE i)))) <> "\x88\xac"
 
-withTokenDB :: (DatabaseReader -> IO a) -> IO a
+withTokenDB :: (DatabaseReader 'BchRegTest -> IO a) -> IO a
 withTokenDB action = withSystemTempDirectory "haskoin-store-merge-" $ \dir -> openLayered bchRegTest dir action
 
-address :: Word32 -> Address
+address :: Word32 -> Address 'BtcRegTest
 address i =
-  fromMaybe (error "no address") . eitherToMaybe . scriptToAddressBS btcRegTest $
-    "\x76\xa9\x14" <> B.take 20 (encode (sha256 (encode i))) <> "\x88\xac"
+  fromMaybe (error "no address") . eitherToMaybe . scriptToAddressBS $
+    "\x76\xa9\x14" <> B.take 20 (encode (sha256 (runPut (putBE i)))) <> "\x88\xac"
 
-withDB :: (DatabaseReader -> IO a) -> IO a
+withDB :: (DatabaseReader 'BtcRegTest -> IO a) -> IO a
 withDB action = withSystemTempDirectory "haskoin-store-merge-" $ \dir -> openLayered btcRegTest dir action

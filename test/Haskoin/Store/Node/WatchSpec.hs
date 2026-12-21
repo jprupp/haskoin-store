@@ -19,10 +19,11 @@ module Haskoin.Store.Node.WatchSpec (spec) where
 import Control.Monad (foldM, forM, forM_, void)
 import Data.ByteString qualified as B
 import Data.Either (isLeft, isRight)
+import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -30,13 +31,16 @@ import Haskoin
   ( Block (..),
     BlockHeader (..),
     Hash256,
-    Network (..),
+    LockTime (..),
+    Net (..),
     OutPoint (OutPoint),
+    Satoshi (..),
     Tx (..),
     TxHash (..),
     TxIn (..),
     TxOut (..),
     buildMerkleRoot,
+    finalSequence,
     headerHash,
     nullOutPoint,
     sha256,
@@ -77,7 +81,7 @@ spec = do
 -------------------------------------------------------------------------------
 
 -- | A copy of the regtest folder with a block index, and its watch folder.
-withWatched :: (FilePath -> WatchFolder -> IO a) -> IO a
+withWatched :: (FilePath -> WatchFolder 'BtcRegTest -> IO a) -> IO a
 withWatched action =
   withFolderOf regtestFiles $ \dir -> do
     createDirectory (dir </> "index")
@@ -103,30 +107,30 @@ orFailWith :: Either WatchFailure a -> IO a
 orFailWith = either (fail . describeWatchFailure) pure
 
 -- | The watch, started.
-started :: WatchFolder -> IO Watch
+started :: WatchFolder 'BtcRegTest -> IO Watch
 started folder = orFailWith =<< startWatch folder 0
 
 -- | The watch after an update.
-updated :: WatchFolder -> Watch -> IO Update
+updated :: WatchFolder 'BtcRegTest -> Watch -> IO Update
 updated folder watch = orFailWith =<< updateWatch folder watch
 
 -- | An update, then each block located.
-follow :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+follow :: WatchFolder 'BtcRegTest -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
 follow folder = followWith (folderSpends folder.blocks) folder
 
 -- | 'follow' with the coins of made-up blocks, or others.
-followWith :: Spends -> WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+followWith :: Spends -> WatchFolder 'BtcRegTest -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
 followWith spends folder watch hashes = do
   u <- updated folder watch
   locateAllWith spends folder u.watch hashes
 
 -- | Each block located, without an update, with the coins of the blocks
 -- of the files.
-locateAll :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+locateAll :: WatchFolder 'BtcRegTest -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
 locateAll folder = locateAllWith (folderSpends folder.blocks) folder
 
 -- | 'locateAll' with the coins of made-up blocks, or others.
-locateAllWith :: Spends -> WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+locateAllWith :: Spends -> WatchFolder 'BtcRegTest -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
 locateAllWith spends folder watch hashes = go watch hashes []
   where
     go w [] done = pure (w, reverse done)
@@ -512,19 +516,25 @@ data Shape = Shape !Int !Int
 
 -- | A block of a shape on a parent, told from the others by a tag, with
 -- its undo data.
-madeBlock :: BlockHeader -> Word32 -> Shape -> (Block, [[Utxo]])
+madeBlock :: BlockHeader -> Word32 -> Shape -> (Block 'BtcRegTest, [[Utxo]])
 madeBlock parent tag (Shape pad coins) =
   (Block header [coinbase, spend], [replicate coins madeCoin])
   where
-    coinbase = Tx 1 [TxIn nullOutPoint (encode tag) maxBound] [TxOut 5000000000 (B.replicate (pad + 1) 0x51)] [] 0
-    spend = Tx 1 [TxIn (made k) "" maxBound | k <- [1 .. coins]] [TxOut 1 "\x51"] [] 0
-    made k = OutPoint (TxHash (sha256 (encode (tag, k)) :: Hash256)) 0
+    coinbase =
+      Tx
+        1
+        [TxIn nullOutPoint (runPut (putBE tag)) finalSequence]
+        [TxOut (Satoshi 5000000000) (B.replicate (pad + 1) 0x51)]
+        []
+        (LockTime 0)
+    spend = Tx 1 [TxIn (made k) "" finalSequence | k <- [1 .. coins]] [TxOut (Satoshi 1) "\x51"] [] (LockTime 0)
+    made k = OutPoint (TxHash (sha256 (runPut (putBE tag >> putBE (fromIntegral k :: Int64))) :: Hash256)) 0
     merkle = either (error "no merkle root") id (buildMerkleRoot [txHash coinbase, txHash spend])
     header = BlockHeader 0x20000000 (headerHash parent) merkle (parent.timestamp + 600) parent.bits tag
 
 -- | The coin that each input of a made-up block spends.
 madeCoin :: Utxo
-madeCoin = Utxo {output = TxOut 1000 "\x51", height = 1, coinbase = False}
+madeCoin = Utxo {output = TxOut (Satoshi 1000) "\x51", height = 1, coinbase = False}
 
 -- | The coins of made-up blocks, which spend outputs that no block made:
 -- each is 'madeCoin'.
@@ -535,7 +545,7 @@ madeSpends _ ops = pure (Just Spent {height = 1, coins = map (const (Just coin))
 
 -- | The watch of a folder of siblings ('writeSiblings'), and each sibling
 -- with its places.
-withSiblings :: [Int] -> (FilePath -> WatchFolder -> Watch -> [(BlockHash, BlockFileVal)] -> IO a) -> IO a
+withSiblings :: [Int] -> (FilePath -> WatchFolder 'BtcRegTest -> Watch -> [(BlockHash, BlockFileVal)] -> IO a) -> IO a
 withSiblings spent action =
   withSystemTempDirectory "haskoin-store-watch-siblings-" $ \dir -> do
     made <- writeSiblings dir spent
@@ -600,7 +610,7 @@ siblingsSpec = describe "blocks of one parent of the same shape" $ do
 -- blocks. Then each new block, which the node has, asked for. The
 -- answers, with the places where the writer put each new block.
 restartAnswers ::
-  (WatchFolder -> Watch -> BlockHash -> IO (Watch, Either NotYet Located)) ->
+  (WatchFolder 'BtcRegTest -> Watch -> BlockHash -> IO (Watch, Either NotYet Located)) ->
   Layout ->
   IO [(Either NotYet Located, BlockFileVal)]
 restartAnswers askForgotten layout =
@@ -640,7 +650,7 @@ restartAnswers askForgotten layout =
 -- has ("Haskoin.Store.Node.Shared", @placeOf@): 'locate', again after an
 -- update, and again after an update that walks again from the cursors
 -- ('deepen').
-lookAll :: Spends -> WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+lookAll :: Spends -> WatchFolder 'BtcRegTest -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
 lookAll spends folder watch hashes = go watch hashes []
   where
     go w [] done = pure (w, reverse done)
@@ -748,14 +758,14 @@ genesisSpec = describe "the first record of the first block file" $ do
 
 -- | A block of so many bytes, on a parent if given: one transaction, whose
 -- input script is as long as it must be.
-blockOfSize :: Int -> Maybe BlockHeader -> Block
+blockOfSize :: Int -> Maybe BlockHeader -> Block 'BtcRegTest
 blockOfSize size parent =
   case [b | pad <- [0 .. size], let b = with pad, B.length (encode b) == size] of
     b : _ -> b
     [] -> error ("no block of " <> show size <> " bytes")
   where
     with pad =
-      let tx = Tx 1 [TxIn nullOutPoint (B.replicate pad 0x51) maxBound] [TxOut 0 ""] [] 0
+      let tx = Tx 1 [TxIn nullOutPoint (B.replicate pad 0x51) finalSequence] [TxOut (Satoshi 0) ""] [] (LockTime 0)
           prev = maybe (BlockHash (sha256 ("none" :: B.ByteString))) headerHash parent
           header = BlockHeader 1 prev (buildMerkle tx) 1700000000 0x207fffff (fromIntegral size)
        in Block header [tx]
@@ -765,7 +775,7 @@ blockOfSize size parent =
 -- these bytes as its first block file, masked by a key of @xor.dat@ or not
 -- (a key of zeros, as Bitcoin Core makes for a folder that an older node
 -- began), and a block index.
-withFirstFile :: Bool -> BlockHeader -> B.ByteString -> (WatchFolder -> IO a) -> IO a
+withFirstFile :: Bool -> BlockHeader -> B.ByteString -> (WatchFolder 'BtcRegTest -> IO a) -> IO a
 withFirstFile masked genesis bytes action =
   withSystemTempDirectory "first-file" $ \dir -> do
     let key = B.pack [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
@@ -776,8 +786,8 @@ withFirstFile masked genesis bytes action =
     createDirectory (dir </> "index")
     B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
     B.writeFile (dir </> "index" </> "000003.log") "log"
-    let net = btcRegTest {genesisHeader = genesis}
-    folder <- either (fail . describeWatchFailure) pure =<< openWatchFolder net dir (dir </> "index")
+    opened <- openWatchFolderWith genesis btcRegTest dir (dir </> "index")
+    folder <- either (fail . describeWatchFailure) pure opened
     action folder
 
 -- | The hex of a block hash, as the regtest data has it.

@@ -8,12 +8,10 @@ module Haskoin.Store.NodeFiles.BlockTableSpec (spec) where
 
 import Control.Exception (evaluate)
 import Control.Monad (forM)
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
+import Data.Persist (encode)
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (headerHash)
 import Haskoin.Network.Constants (btcRegTest)
-import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.NodeFiles (BlockRecord (..), Place (..))
 import Haskoin.Store.NodeFiles.BlockTable
 import Haskoin.Store.NodeFiles.ChainMapSpec (loadBlockRecords)
@@ -35,8 +33,8 @@ spec = do
           (placeAt table 131, txCountAt table 131, headerBytesAt table 131, hashBytesAt table 131)
             `shouldBe` ( Just r.place,
                          Just r.txCount,
-                         runPutS (serialize r.header),
-                         runPutS (serialize (headerHash r.header))
+                         encode r.header,
+                         encode (headerHash r.header)
                        )
         [] -> expectationFailure "no row 131"
     it "gives nothing for a row out of the table, or an error for its bytes" $ do

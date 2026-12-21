@@ -12,13 +12,13 @@ import Data.ByteString.Unsafe (unsafeUseAsCString)
 import Data.Function ((&))
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Serialize (encode, putWord32be, putWord32le, putWord64be, putWord64le, runPut)
+import Data.Persist (encode, putBE, putLE, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Database.RocksDB (ColumnFamily, DB, ingestFilesCF, iterFirst, iterKey, iterNext, iterValue, withIterCF)
 import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (castPtr)
-import Haskoin (Address (..), TxHash, btcRegTest, ripemd160, sha256, witnessAddress)
+import Haskoin (Address (..), Net (..), TxHash, btcRegTest, ripemd160, sha256, witnessAddress)
 import Haskoin.Store.Bootstrap.Table
 import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.Reader (DatabaseReader (..), addrTxCF, balanceCF, spenderCF, txCF, withLayeredReader)
@@ -27,11 +27,11 @@ import Haskoin.Store.Database.Types
     BalKey (..),
     BalVal (..),
     Entry (..),
-    entryOf,
     SpenderKey (..),
     SpenderVal (..),
     TxKey (..),
     encodeEntries,
+    entryOf,
     spanOf,
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -85,7 +85,7 @@ txFact = (,,) <$> arbitraryTxHash <*> choose (0, 2000000) <*> choose (0, 20000)
 -- | The record of the scan of a transaction: its id, then the inverted
 -- height and position.
 txRecord :: TxFact -> ByteString
-txRecord (tx, h, p) = encode tx <> runPut (putWord32be (maxBound - h) >> putWord32be (maxBound - p))
+txRecord (tx, h, p) = encode tx <> runPut (putBE (maxBound - h) >> putBE (maxBound - p))
 
 -- | What the import leaves under 'TxKey': the place of the transaction, the
 -- later one where two have the same id.
@@ -166,12 +166,12 @@ spenderRows chain part =
   withSystemTempDirectory "haskoin-store-table-" $ \dir -> do
     let path = dir </> "spender.sst"
         partBytes = runPut . forM_ part $ \case
-          Nothing -> putWord32le maxBound >> putWord32le maxBound
-          Just (s, i) -> putWord32le s >> putWord32le i
+          Nothing -> putLE @Word32 maxBound >> putLE @Word32 maxBound
+          Just (s, i) -> putLE s >> putLE i
         -- the second four bytes of a place: where the outputs of the
         -- transaction start in its block
         places = runPut . forM_ chain $ \txs ->
-          forM_ (init (scanl (+) 0 txs)) $ \first -> putWord32le 0 >> putWord32le (fromIntegral first)
+          forM_ (init (scanl (+) 0 txs)) $ \first -> putLE @Word32 0 >> putLE @Word32 (fromIntegral first)
         firsts = VS.fromList (txStarts chain)
     rows <- unsafeUseAsCString partBytes $ \pp -> unsafeUseAsCString places $ \pl ->
       spenderTable
@@ -191,7 +191,7 @@ spenderRows chain part =
 
 -- | An output of the chain that pays to an address: its number in the
 -- chain, the address, and the amount.
-type Funding = (Int, Address, Word64)
+type Funding = (Int, Payee, Word64)
 
 fundingsOf :: Chain -> Gen [Funding]
 fundingsOf chain = do
@@ -199,28 +199,43 @@ fundingsOf chain = do
   fmap concat . forM [0 .. sum (map sum chain) - 1] $ \n ->
     frequency [(1, pure []), (3, (\a v -> [(n, a, v)]) <$> elements addresses <*> choose (0, 21000000 * 100000000))]
 
-addressGen :: Gen Address
+-- | An address of these tests, of every kind that the store keeps: the
+-- tables are made of the bytes of the addresses, whatever the network, so
+-- the kinds of Bitcoin are on its network and the script hash of 32 bytes,
+-- which only Bitcoin Cash has, is on its own.
+type Payee = Either (Address 'BtcRegTest) (Address 'BchRegTest)
+
+addressGen :: Gen Payee
 addressGen = do
   bytes <- B.pack <$> vectorOf 32 arbitrary
   oneof
-    [ pure (PubKeyAddress (ripemd160 bytes)),
-      pure (ScriptAddress (ripemd160 bytes)),
-      pure (WitnessPubKeyAddress (ripemd160 bytes)),
-      pure (WitnessScriptAddress (sha256 bytes)),
-      (\v n -> maybe (error "a witness address") id (witnessAddress v (B.take n bytes)))
+    [ pure (Left (PubKeyAddress (ripemd160 bytes))),
+      pure (Left (ScriptAddress (ripemd160 bytes))),
+      pure (Left (WitnessPubKeyAddress (ripemd160 bytes))),
+      pure (Left (WitnessScriptAddress (sha256 bytes))),
+      (\v n -> Left (maybe (error "a witness address") id (witnessAddress v (B.take n bytes))))
         <$> choose (1, 16)
         <*> choose (2, 32),
-      pure (Script32Address (sha256 bytes))
+      pure (Right (Script32Address (sha256 bytes)))
     ]
+
+-- | The key of the row of an address and a span.
+addrTxKey :: Payee -> Word32 -> ByteString
+addrTxKey a sp = either (\b -> encode (AddrTxKey b sp)) (\c -> encode (AddrTxKey c sp)) a
+
+-- | The key of the balance of an address.
+balKey :: Payee -> ByteString
+balKey = either (encode . BalKey) (encode . BalKey)
 
 -- | The compact form of an address, 44 bytes: its tag, and for a witness
 -- of a version above 0 the version and the length in one byte each.
-compact :: Address -> ByteString
+compact :: Payee -> ByteString
 compact a = B.take 44 (body <> B.replicate 44 0)
   where
     body = case a of
-      WitnessAddress v d -> B.pack [0x04, v, fromIntegral (B.length d)] <> d
-      _ -> encode a
+      Left (WitnessAddress v d) -> B.pack [0x04, v, fromIntegral (B.length d)] <> d
+      Left b -> encode b
+      Right c -> encode c
 
 -- | The bits of the spans of the histories in these tests: 8 numbers a
 -- span, so that the histories of a chain of a few blocks cross spans.
@@ -237,11 +252,11 @@ expectedAddresses chain part fundings =
   sort $
     -- a row for each address and span, with the entries of its numbers,
     -- newest first
-    [ (encode (AddrTxKey a sp), encodeEntries bits es)
+    [ (addrTxKey a sp, encodeEntries bits es)
     | (a, numbers) <- Map.toList entries,
       (sp, es) <- Map.toList (Map.fromListWith (<>) [(spanOf bits e.number, [e]) | e <- numbers])
     ]
-      <> [(encode (BalKey a), encode b) | (a, b) <- Map.toList balances]
+      <> [(balKey a, encode b) | (a, b) <- Map.toList balances]
   where
     outputs = outputsOf chain
     firsts = txStarts chain
@@ -287,14 +302,14 @@ addressRows chain part fundings =
         inBlock n = fromIntegral n - fromIntegral (firstOutputs !! (heights !! n)) :: Word32
         records =
           B.concat
-            [ runPut (putWord32be 0) <> compact a <> ref <> runPut (putWord64be v >> putWord32be o)
+            [ runPut (putBE @Word32 0) <> compact a <> ref <> runPut (putBE v >> putBE o)
             | (n, a, v) <- fundings,
               let o = inBlock n
                   ref = B.drop 1 (encode (fst (outputs !! n)))
             ]
         partBytes = runPut . forM_ part $ \case
-          Nothing -> putWord32le maxBound >> putWord32le maxBound
-          Just (s, i) -> putWord32le s >> putWord32le i
+          Nothing -> putLE @Word32 maxBound >> putLE @Word32 maxBound
+          Just (s, i) -> putLE s >> putLE i
         count = length fundings
     spread <- unsafeUseAsCString records $ \fp -> unsafeUseAsCString partBytes $ \pp ->
       allocaBytes (max 1 (count * addressRecordSize)) $ \out -> do
@@ -319,7 +334,7 @@ addressRows chain part fundings =
         balancePath = dir </> "balance.sst"
         feesPath = dir </> "fees.dat"
     B.writeFile feesPath . runPut $
-      forM_ [0 .. last (txStarts chain) - 1] (putWord64le . feeOf)
+      forM_ [0 .. last (txStarts chain) - 1] (putLE . feeOf)
     (rows, balances) <- unsafeUseAsCString sorted $ \p ->
       addressTables
         (txPath, options "addr-tx")

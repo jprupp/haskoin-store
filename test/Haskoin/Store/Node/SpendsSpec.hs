@@ -6,7 +6,20 @@
 module Haskoin.Store.Node.SpendsSpec (spec) where
 
 import Data.ByteString qualified as B
-import Haskoin (BlockHash (..), Hash256, OutPoint (..), Tx (..), TxIn (..), TxOut (..), btcRegTest, sha256, txHash)
+import Haskoin
+  ( BlockHash (..),
+    Hash256,
+    LockTime (..),
+    OutPoint (..),
+    Satoshi (..),
+    Tx (..),
+    TxIn (..),
+    TxOut (..),
+    btcRegTest,
+    finalSequence,
+    sha256,
+    txHash,
+  )
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Histories (mine, openLayered, revert, startChain)
@@ -28,8 +41,14 @@ spec = describe "storeSpends" $
                 _ -> fail "no coinbase"
         first <- mine db []
         coinbase <- coinbaseOf first
-        let spend op value = Tx 1 [TxIn op "" maxBound] [TxOut value script] [] 0
-            funding = Tx 1 [TxIn (OutPoint coinbase 0) "" maxBound] [TxOut 1000 script, TxOut 2000 script] [] 0
+        let spend op value = Tx 1 [TxIn op "" finalSequence] [TxOut (Satoshi value) script] [] (LockTime 0)
+            funding =
+              Tx
+                1
+                [TxIn (OutPoint coinbase 0) "" finalSequence]
+                [TxOut (Satoshi 1000) script, TxOut (Satoshi 2000) script]
+                []
+                (LockTime 0)
             one = OutPoint (txHash funding) 0
             two = OutPoint (txHash funding) 1
             staleTx = spend one 900
@@ -38,8 +57,8 @@ spec = describe "storeSpends" $
             madeOwn = OutPoint (txHash ownTx) 0
             -- an unspent coin, with where it was made; a spent one, as the
             -- transaction that spent it kept it
-            coin value height = Just Coin {output = TxOut value script, made = Just (height, False)}
-            spent value = Just Coin {output = TxOut value script, made = Nothing}
+            coin value height = Just Coin {output = TxOut (Satoshi value) script, made = Just (height, False)}
+            spent value = Just Coin {output = TxOut (Satoshi value) script, made = Nothing}
             asked parent ops = fmap (.coins) <$> storeSpends db parent ops
             heightOf parent = fmap (.height) <$> storeSpends db parent []
         parent <- mine db [funding]
@@ -61,7 +80,7 @@ spec = describe "storeSpends" $
         -- an unspent coin that a coinbase made
         reward <- coinbaseOf parent
         asked parent [OutPoint reward 0]
-          `shouldReturn` Just [Just Coin {output = TxOut 5000000000 script, made = Just (2, True)}]
+          `shouldReturn` Just [Just Coin {output = TxOut (Satoshi 5000000000) script, made = Just (2, True)}]
         heightOf parent `shouldReturn` Just 2
         -- a block that is not on the chain, and one that the store does
         -- not have, have no coins

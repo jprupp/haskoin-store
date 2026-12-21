@@ -19,7 +19,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
-import Data.Serialize (decode, encode)
+import Data.Persist (decode, encode, putBE, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (addUTCTime)
@@ -29,12 +29,16 @@ import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeader (..),
+    LockTime (..),
+    Net (..),
     OutPoint (..),
+    Satoshi (..),
     Tx (..),
     TxIn (..),
     TxOut (..),
     btcRegTest,
     buildMerkleRoot,
+    finalSequence,
     genesisBlock,
     headerHash,
     hexToBlockHash,
@@ -152,7 +156,7 @@ spec = describe "The node's files shared by a store" $ do
         expected <- readBlockBytes shared.reader right.block
         withSystemTempDirectory "haskoin-store-raw-" $ \out ->
           openLayered btcRegTest out $ \db0 -> do
-            let db :: DatabaseReader
+            let db :: DatabaseReader 'BtcRegTest
                 db = db0 {Reader.blockFiles = Just shared.reader}
             writeBatch db.db [blockFileOps db.db h (val wrong)]
             asked <- newIORef (0 :: Int)
@@ -171,20 +175,21 @@ spec = describe "The node's files shared by a store" $ do
             getRawBlock db h `shouldReturn` expected
         expected `shouldSatisfy` isJust
   describe "checkBytes" $ do
-    blocks <- runIO (mapM (fmap (decode . snd) . loadBlockAt) [1, 2, 120])
+    blocks <- runIO (mapM (fmap (decode @(Block 'BtcRegTest) . snd) . loadBlockAt) [1, 2, 120])
     it "takes the bytes of the block of the hash, and only those" $
       case blocks of
         [Right one, Right two, Right many] -> do
           let hashOfBlock b = headerHash b.header
+              check = checkBytes @'BtcRegTest
           forM_ [one, two, many] $ \b ->
-            (headerHash . (.header) <$> checkBytes (hashOfBlock b) (Just (encode b))) `shouldBe` Right (hashOfBlock b)
-          checkBytes (hashOfBlock one) (Just (encode two)) `shouldSatisfy` isLeft
-          checkBytes (hashOfBlock one) Nothing `shouldSatisfy` isLeft
-          checkBytes (hashOfBlock one) (Just "not a block") `shouldBe` Left "are no block"
+            (headerHash . (.header) <$> check (hashOfBlock b) (Just (encode b))) `shouldBe` Right (hashOfBlock b)
+          check (hashOfBlock one) (Just (encode two)) `shouldSatisfy` isLeft
+          check (hashOfBlock one) Nothing `shouldSatisfy` isLeft
+          check (hashOfBlock one) (Just "not a block") `shouldBe` Left "are no block"
           -- the header of a block with the transactions of another, or
           -- with one more
-          checkBytes (hashOfBlock one) (Just (encode one {txs = two.txs})) `shouldBe` Left merkleWords
-          checkBytes (hashOfBlock many) (Just (encode many {txs = many.txs <> two.txs})) `shouldBe` Left merkleWords
+          check (hashOfBlock one) (Just (encode one {txs = two.txs})) `shouldBe` Left merkleWords
+          check (hashOfBlock many) (Just (encode many {txs = many.txs <> two.txs})) `shouldBe` Left merkleWords
         _ -> expectationFailure "the regtest blocks"
   describe "checkRecorded" $ do
     it "takes a place that the node vouches for where it is, and looks again for one it no longer does" $
@@ -385,11 +390,11 @@ withFolder action =
     action dir
 
 -- | The blocks that the watch of shared files holds.
-heldBy :: Shared -> IO [BlockHash]
+heldBy :: Shared 'BtcRegTest -> IO [BlockHash]
 heldBy shared = Map.keys . (.seen) <$> readMVar shared.watch
 
 -- | The shared files of a folder.
-withSharedIn :: FilePath -> (Shared -> IO a) -> IO a
+withSharedIn :: FilePath -> (Shared 'BtcRegTest -> IO a) -> IO a
 withSharedIn dir action = do
   folder <- either (fail . describeWatchFailure) return =<< openWatchFolder btcRegTest dir (dir </> "index")
   reader <- either (fail . displayException) return =<< openNodeReader btcRegTest dir
@@ -397,13 +402,13 @@ withSharedIn dir action = do
   action shared `finally` closeBlockReader reader
 
 -- | The shared files of a new copy of the regtest folder.
-withShared :: (FilePath -> Shared -> IO a) -> IO a
+withShared :: (FilePath -> Shared 'BtcRegTest -> IO a) -> IO a
 withShared action = withFolder $ \dir -> withSharedIn dir (action dir)
 
 -- | Where the node wrote a block and its undo record, as the database
 -- records them: a block that the node has, in its instance of the last
 -- update.
-valIn :: Shared -> BlockHash -> IO BlockFileVal
+valIn :: Shared 'BtcRegTest -> BlockHash -> IO BlockFileVal
 valIn shared h = do
   since <- startsSeen shared
   either (fail . show) (\l -> return BlockFileVal {block = l.block, undo = l.undo}) =<< placeOf shared since Nothing h
@@ -434,7 +439,7 @@ checkLimit = 6 * 1000 * 1000
 -- the blocks of its download window as they come. The bootstrap ends six
 -- blocks below the top, and the last six are imported with their places,
 -- as the follower imports them, so that the database holds blocks of both.
-withBootstrapped :: (DatabaseReader -> Shared -> [BlockHash] -> IO a) -> IO a
+withBootstrapped :: (DatabaseReader 'BtcRegTest -> Shared 'BtcRegTest -> [BlockHash] -> IO a) -> IO a
 withBootstrapped = withBootstrappedOf 1100 4096 (\height _ -> [coinbaseOf height 1])
 
 -- | 'withBootstrapped' with a chain of so many blocks, in block files of
@@ -442,12 +447,16 @@ withBootstrapped = withBootstrappedOf 1100 4096 (\height _ -> [coinbaseOf height
 -- height and parent: a block of a coinbase alone of one output takes 179
 -- bytes.
 withBootstrappedOf ::
-  Int -> Int -> (Word32 -> Block -> [Tx]) -> (DatabaseReader -> Shared -> [BlockHash] -> IO a) -> IO a
+  Int ->
+  Int ->
+  (Word32 -> Block 'BtcRegTest -> [Tx 'BtcRegTest]) ->
+  (DatabaseReader 'BtcRegTest -> Shared 'BtcRegTest -> [BlockHash] -> IO a) ->
+  IO a
 withBootstrappedOf count fileSize txsOf action =
   withSystemTempDirectory "haskoin-store-shared-bootstrap-" $ \dir -> do
     let net = btcRegTest
         folder = dir </> "blocks"
-        genesis = genesisBlock net
+        genesis = genesisBlock @'BtcRegTest
         next (parentBlock, parent) =
           let height = parent.height + 1
               txs = txsOf height parentBlock
@@ -506,17 +515,22 @@ withBootstrappedOf count fileSize txsOf action =
 
 -- | The coinbase of a block of a height, of so many outputs of one script,
 -- which make 50 coins between them.
-coinbaseOf :: Word32 -> Int -> Tx
+coinbaseOf :: Word32 -> Int -> Tx 'BtcRegTest
 coinbaseOf height outputs =
-  Tx 1 [TxIn nullOutPoint (encode height <> "\x00") maxBound] (replicate outputs (TxOut each pkh)) [] 0
+  Tx
+    1
+    [TxIn nullOutPoint (runPut (putBE height) <> "\x00") finalSequence]
+    (replicate outputs (TxOut each pkh))
+    []
+    (LockTime 0)
   where
-    each = 5000000000 `div` fromIntegral outputs
+    each = Satoshi (5000000000 `div` fromIntegral outputs)
 
 -- | Blocks of many inputs, as those of a main network: a block at an even
 -- height has a coinbase of so many outputs,
 -- and the block after it, but the first, spends them all, in transactions of 10 inputs
 -- and one output each.
-heavyBlocks :: Int -> Word32 -> Block -> [Tx]
+heavyBlocks :: Int -> Word32 -> Block 'BtcRegTest -> [Tx 'BtcRegTest]
 heavyBlocks outputs height parent
   | even height = [coinbaseOf height outputs]
   | height == 1 = [coinbaseOf height 1]
@@ -525,7 +539,8 @@ heavyBlocks outputs height parent
     made = case parent.txs of
       t : _ -> txHash t
       [] -> error "a block with no coinbase"
-    spend indices = Tx 1 [TxIn (OutPoint made i) "" maxBound | i <- indices] [TxOut 1000 pkh] [] 0
+    spend indices =
+      Tx 1 [TxIn (OutPoint made i) "" finalSequence | i <- indices] [TxOut (Satoshi 1000) pkh] [] (LockTime 0)
     chunks = \case
       [] -> []
       xs -> let (a, b) = splitAt 10 xs in a : chunks b

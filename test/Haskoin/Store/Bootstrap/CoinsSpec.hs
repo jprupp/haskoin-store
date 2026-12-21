@@ -9,11 +9,12 @@ import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
-import Data.Serialize qualified as S
+import Data.Persist (decode, encode, getBE, putBE, runGet, runPut)
 import Data.Text (Text)
 import Data.Word (Word32)
 import Haskoin
   ( Address (..),
+    Net (..),
     OutPoint (..),
     bchRegTest,
     btcRegTest,
@@ -79,13 +80,13 @@ spec = do
   describe "the row of addr-out of a coin, written with no builder" $
     prop "is the size, the key, the size and the value that the encoders give" $
       forAll coin $ \c -> forAll (B.pack <$> vectorOf 20 arbitrary) $ \hash ->
-        let address = PubKeyAddress (either error id (S.decode hash))
-            key = S.encode (AddrOutKey address (BlockRef c.height c.position) (OutPoint txid index))
-            txid = either error id (S.decode (B.take 32 c.key))
-            index = either error id (S.runGet S.getWord32be (B.take 4 (B.drop 32 c.key)))
-            value = S.encode (OutVal c.value c.script)
-            withSize b = S.encode (fromIntegral (B.length b) :: Word32) <> b
-         in addrOutRowBytes (S.encode address) c === withSize key <> withSize value
+        let address = PubKeyAddress (either error id (decode hash)) :: Address 'BtcRegTest
+            key = encode (AddrOutKey address (BlockRef c.height c.position) (OutPoint txid index))
+            txid = either error id (decode (B.take 32 c.key))
+            index = either error id (runGet (getBE @Word32) (B.take 4 (B.drop 32 c.key)))
+            value = encode (OutVal c.value c.script)
+            withSize b = runPut (putBE (fromIntegral (B.length b) :: Word32)) <> b
+         in addrOutRowBytes (encode address) c === withSize key <> withSize value
   describe "the bytes of a coin, written with no builder" $ do
     prop "are those of encodeCoin in a bucket file" $
       forAll coin $
@@ -93,7 +94,7 @@ spec = do
     prop "are those of the value of the coin in the database" $
       forAll coin $ \c ->
         unspentValBytes c
-          === S.encode
+          === encode
             UnspentVal
               { block = BlockRef {height = c.height, position = c.position},
                 value = c.value,

@@ -17,6 +17,8 @@ import Data.Persist (BigEndian (..), Persist, decode, encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
+import Database.RocksDB qualified as R
+import Database.RocksDB.Query (writeBatch)
 import Haskoin
   ( Address (..),
     BlockHash (..),
@@ -24,6 +26,7 @@ import Haskoin
     Net (..),
     OutPoint (..),
     TxHash (..),
+    btcRegTest,
     cashAddress,
     decodeHex,
     encodeHex,
@@ -33,7 +36,10 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
+import Haskoin.Store.Database.BlockIndex (getLeftForGood, leftForGoodOps)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Types
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles (Place (..))
 import Test.Hspec
 
@@ -51,6 +57,14 @@ spec = describe "the bytes of the database" $ do
     encodeHex (encodeEntries 16 entries) `shouldBe` entriesHex
   it "has the places of the transactions of a block as they were" $
     encodeHex (let TxPlaces b = txPlaces [(81, 225), (306, 0x01020304)] in b) `shouldBe` placesHex
+  it "has the first block file that is not left for good as it was: four bytes, the most significant first" $
+    withSystemTempDirectory "haskoin-store-golden-" $ \dir ->
+      withLayeredReader btcRegTest 32 dir Nothing Nothing $ \db -> do
+        writeBatch db.db [leftForGoodOps 0x01020304]
+        R.get db.db "\x1d" `shouldReturn` Just "\x01\x02\x03\x04"
+        getLeftForGood db `shouldReturn` Just 0x01020304
+        R.put db.db "\x1d" "\x00\x00\x01\x02"
+        getLeftForGood db `shouldReturn` Just 258
   where
     golden (Case name v, chunks) = it name $ do
       let hex = T.concat chunks
@@ -163,6 +177,7 @@ cases =
     ),
     (Case "LeftForGoodKey" LeftForGoodKey, ["1d"]),
     (Case "Word32" (BigEndian (0x01020304 :: Word32)), ["01020304"]),
+    (Case "Word32 of the version 24" (BigEndian (24 :: Word32)), ["00000018"]),
     (Case "TxPlacesKey" (TxPlacesKey block1), ["1bb7259dc3a26b64dc29047edc2d016e9751c50ae3658e28700e9a415a296e2880"]),
     (Case "TxPlaces" (TxPlaces (BS.pack [0, 0, 0, 81, 0, 0, 0, 225])), ["00000051000000e1"]),
     (Case "HeightKey" (HeightKey 840000), ["03000cd140"]),
@@ -170,6 +185,10 @@ cases =
       [ "0000000000000002b7259dc3a26b64dc29047edc2d016e9751c50ae3658e28700e9a415a296e288094e39ab60d4ea948",
         "dd8c8b1c38a6eb99405a01dbd1086d249806195690eb5794"
       ]
+    ),
+    (Case "list of no BlockHash" (HeightVal []), ["0000000000000000"]),
+    ( Case "list of one BlockHash" (HeightVal [block1]),
+      ["0000000000000001b7259dc3a26b64dc29047edc2d016e9751c50ae3658e28700e9a415a296e2880"]
     ),
     (Case "BalKey of PubKeyAddress" (BalKey p2pkh), ["0400a79b7a52e65daf53d3a04d9120eb5cd6268bc674"]),
     (Case "BalKey of ScriptAddress" (BalKey p2sh), ["04015c76aec1993dec2672b85fa32e1c2760162d0182"]),

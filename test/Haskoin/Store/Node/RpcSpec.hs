@@ -20,7 +20,7 @@ import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import Haskoin (Network (..), btc, headerHash, txHash)
+import Haskoin (Net (..), btc, headerHash, txHash)
 import Haskoin.Bitcoind.Rpc
   ( CoinSetHash (..),
     NodeKind (..),
@@ -80,7 +80,7 @@ methodValues =
     ("getRawMempool", getRawMempool.name),
     ("getRawMempoolSequence", getRawMempoolSequence.name),
     ("getMempoolEntry", (getMempoolEntry aTx).name),
-    ("getRawTransaction", (getRawTransaction btc aTx).name),
+    ("getRawTransaction", (getRawTransaction @'Btc aTx).name),
     ("sendRawTransaction", (sendRawTransaction btc.genesisTx).name),
     ("testMempoolAccept", (testMempoolAccept btc.genesisTx).name),
     ("getNetworkInfo", getNetworkInfo.name),

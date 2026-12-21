@@ -4,19 +4,23 @@ import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Word (Word32, Word64)
 import Database.RocksDB (columnFamilies)
 import Database.RocksDB.Query (retrieveCF)
 import Haskoin
   ( Address,
+    LockTime (..),
+    Net (..),
     OutPoint (..),
+    Satoshi (..),
     Tx (..),
     TxHash (..),
     TxIn (..),
     TxOut (..),
     btcRegTest,
     eitherToMaybe,
+    finalSequence,
     scriptToAddressBS,
     sha256,
     txHash,
@@ -28,7 +32,7 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), spenderCF)
-import Haskoin.Store.Database.Types (BalVal (..), entryOf, SpenderKey (..), SpenderVal (..))
+import Haskoin.Store.Database.Types (BalVal (..), SpenderKey (..), SpenderVal (..), entryOf)
 import Haskoin.Store.Database.Writer
 import Haskoin.Store.Histories (dump, openLayered)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -116,12 +120,12 @@ spec = describe "a batch of writes" $ do
           mergeBalance w (address 2) (delta 5 0 0 0)
           -- as the revert of a block does: read, change, write whole
           Just b <- getBalance w (address 1)
-          b.confirmed `shouldBe` 15
+          b.confirmed `shouldBe` Satoshi 15
           setBalance
             w
             Balance
               { address = b.address,
-                confirmed = b.confirmed - 1,
+                confirmed = Satoshi (b.confirmed.get - 1),
                 unconfirmed = b.unconfirmed,
                 utxo = b.utxo,
                 txs = b.txs,
@@ -210,48 +214,56 @@ spec = describe "a batch of writes" $ do
 quiet :: Logger
 quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
 
-withDB :: (DatabaseReader -> IO a) -> IO a
+withDB :: (DatabaseReader 'BtcRegTest -> IO a) -> IO a
 withDB action = withSystemTempDirectory "haskoin-store-writer-" $ \dir -> openLayered btcRegTest dir action
 
-batch :: DatabaseReader -> (Writer -> IO a) -> IO a
+batch :: DatabaseReader 'BtcRegTest -> (Writer 'BtcRegTest -> IO a) -> IO a
 batch db = fmap fst . runWriterReport btcRegTest db quiet
 
-address :: Word32 -> Address
-address i = fromMaybe (error "no address") (eitherToMaybe (scriptToAddressBS btcRegTest (scriptOf i)))
+address :: Word32 -> Address 'BtcRegTest
+address i = fromMaybe (error "no address") (eitherToMaybe (scriptToAddressBS (scriptOf i)))
 
 scriptOf :: Word32 -> ByteString
-scriptOf i = "\x76\xa9\x14" <> B.take 20 (encode (sha256 (encode i))) <> "\x88\xac"
+scriptOf i = "\x76\xa9\x14" <> B.take 20 (encode (sha256 (runPut (putBE i)))) <> "\x88\xac"
 
 -- | An unspent output of a number, paid to the address of that number.
-coin :: Word32 -> Unspent
+coin :: Word32 -> Unspent 'BtcRegTest
 coin i =
   Unspent
     { block = BlockRef 7 i,
-      outpoint = OutPoint (TxHash (sha256 (encode i))) (i `mod` 3),
-      value = 1000 + fromIntegral i,
+      outpoint = OutPoint (TxHash (sha256 (runPut (putBE i)))) (i `mod` 3),
+      value = Satoshi (1000 + fromIntegral i),
       script = scriptOf i,
       address = Just (address i)
     }
 
 -- | A balance of an address by its numbers: confirmed, unspent outputs,
 -- transactions and received.
-numbers :: Word32 -> Word64 -> Word64 -> Word64 -> Word64 -> Balance
+numbers :: Word32 -> Word64 -> Word64 -> Word64 -> Word64 -> Balance 'BtcRegTest
 numbers i confirmed utxo txs received =
-  Balance {address = address i, confirmed, unconfirmed = 0, utxo, txs, received}
+  Balance
+    { address = address i,
+      confirmed = Satoshi confirmed,
+      unconfirmed = Satoshi 0,
+      utxo,
+      txs,
+      received = Satoshi received
+    }
 
-balanceOf :: Word32 -> Word32 -> Balance
+balanceOf :: Word32 -> Word32 -> Balance 'BtcRegTest
 balanceOf i n =
   Balance
     { address = address i,
-      confirmed = fromIntegral n,
-      unconfirmed = 0,
+      confirmed = Satoshi (fromIntegral n),
+      unconfirmed = Satoshi 0,
       utxo = 1,
       txs = 1,
-      received = fromIntegral n
+      received = Satoshi (fromIntegral n)
     }
 
-payment :: Word32 -> Tx
-payment i = Tx 2 [TxIn (coin i).outpoint "" maxBound] [TxOut 900 (scriptOf (i + 1))] [] 0
+payment :: Word32 -> Tx 'BtcRegTest
+payment i =
+  Tx 2 [TxIn (coin i).outpoint "" finalSequence] [TxOut (Satoshi 900) (scriptOf (i + 1))] [] (LockTime 0)
 
 -- | An output script of twenty kilobytes.
 long :: ByteString
@@ -268,12 +280,12 @@ big = B.replicate 400000 0x6a
 
 -- | An unspent output of a number with a script, apart from those of
 -- 'coin'.
-bulky :: Word32 -> ByteString -> Unspent
+bulky :: Word32 -> ByteString -> Unspent 'BtcRegTest
 bulky i script =
   Unspent
     { block = BlockRef 8 i,
-      outpoint = OutPoint (TxHash (sha256 (encode i))) 9,
-      value = 1,
+      outpoint = OutPoint (TxHash (sha256 (runPut (putBE i)))) 9,
+      value = Satoshi 1,
       script,
       address = Nothing
     }
