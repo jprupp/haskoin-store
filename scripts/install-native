@@ -250,7 +250,7 @@ remove() {
     rmf "/nix/var/nix/profiles/${profile[$p]}" || true
     for u in "$root/nix/var/nix/profiles/${profile[$p]}"-*-link; do [ ! -L "$u" ] || act rm -f "$u"; done
   done
-  say "Removed: $nets. Their data and logs stay in /var/lib/haskoin-store and /var/log/haskoin-store, and the user haskoin-store too."
+  say "Removed: $nets. Their data stays in /var/lib/haskoin-store, and the user haskoin-store too."
   [ -n "$left" ] || [ ! -e "$root/usr/local/bin/haskoin-store" ] || say "/usr/local/bin/haskoin-store stays."
 }
 main() {

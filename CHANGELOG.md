@@ -20,11 +20,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 - **Valkey in the store's own folders.** The native installer and the NixOS
   module run each network's Valkey with its data in
-  `/var/lib/haskoin-store/NET-valkey` and its log in
-  `/var/log/haskoin-store/NET-valkey.log`, no longer in `/tmp` and the
-  journal. The recipe for an outside Valkey runs an instance of its own with
+  `/var/lib/haskoin-store/NET-valkey`, no longer in `/tmp`; its log goes to
+  the journal. The recipe for an outside Valkey runs an instance of its own with
   its settings in `/etc/haskoin-store/valkey.conf`. Nothing of the system's
-  Valkey (`/etc/valkey`, `/var/lib/valkey`, `/var/log/valkey`) is used, so
+  Valkey (`/etc/valkey`, `/var/lib/valkey`) is used, so
   installing it does not interfere. The pods are unchanged: their Valkey is in
   the container, with nothing shared with the machine.
 

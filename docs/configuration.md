@@ -120,8 +120,8 @@ the fleet may use the cache. A change made while the store runs is not
 seen. The pod and the NixOS module run Valkey with both lines
 ([pod.md](pod.md), [nixos.md](nixos.md)); a Redis that you run is yours to
 set. The Valkey of the installer and of the NixOS module has its own
-files: `/etc/haskoin-store/NET-valkey.conf`, `/var/lib/haskoin-store/NET-valkey`
-and `/var/log/haskoin-store/NET-valkey.log`, never the system's Valkey's.
+files: `/etc/haskoin-store/NET-valkey.conf` and `/var/lib/haskoin-store/NET-valkey`,
+never the system's Valkey's, and logs to the journal.
 
 **Give Redis room.** Set `maxmemory` to hold the pool at its largest, plus
 a tenth for the rest of the fleet (the tip, the leases, the stream of

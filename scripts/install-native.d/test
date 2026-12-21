@@ -101,10 +101,9 @@ check "no placeholder left" eval '! grep -r @ "$R/$ud"'
 check "the target" diff "$R/$ud/haskoin-btcreg.target" "$tree/native/btcreg/haskoin-btcreg.target"
 check "bitcoin.conf" diff "$R/var/lib/haskoin-store/btcreg/.bitcoin/bitcoin.conf" "$tree/native/btcreg/bitcoin.conf"
 check "valkey.conf" diff "$R/etc/haskoin-store/btcreg-valkey.conf" "$tree/native/btcreg/valkey.conf"
-check "valkey.conf: own data and log" eval 'grep -qx "dir /var/lib/haskoin-store/btcreg-valkey" "$R/etc/haskoin-store/btcreg-valkey.conf" \
-  && grep -qx "logfile /var/log/haskoin-store/btcreg-valkey.log" "$R/etc/haskoin-store/btcreg-valkey.conf"'
-check "Valkey's folders in the unit" eval 'unit haskoin-btcreg-valkey.service | grep -qx "StateDirectory=haskoin-store/btcreg-valkey" \
-  && unit haskoin-btcreg-valkey.service | grep -qx "LogsDirectory=haskoin-store"'
+check "valkey.conf: own data, log to the journal" eval 'grep -qx "dir /var/lib/haskoin-store/btcreg-valkey" "$R/etc/haskoin-store/btcreg-valkey.conf" \
+  && grep -qx '"'"'logfile ""'"'"' "$R/etc/haskoin-store/btcreg-valkey.conf"'
+check "Valkey's data folder in the unit" eval 'unit haskoin-btcreg-valkey.service | grep -qx "StateDirectory=haskoin-store/btcreg-valkey"'
 check "Valkey's data folder private" [ -d "$R/var/lib/haskoin-store/btcreg-valkey" ]
 check "the system's Valkey untouched" eval '! grep -rq "/etc/valkey\|/var/lib/valkey\|/var/log/valkey" "$R/$ud" "$R/etc/haskoin-store"'
 check "the folders owned" logged "^chown haskoin-store:haskoin-store $R/var/lib/haskoin-store/btcreg/.bitcoin$"

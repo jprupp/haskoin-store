@@ -131,11 +131,11 @@ class OutsideVm(PackageVm):
                 f"requirepass {self.secret('valkey')}\n"
                 "maxmemory 2gb\nmaxmemory-policy volatile-lru\n"
                 "save \"\"\nappendonly no\nsupervised systemd\n"
-                "dir /var/lib/haskoin-store/valkey\nlogfile /var/log/haskoin-store/valkey.log\nEOF\n"
+                "dir /var/lib/haskoin-store/valkey\nlogfile \"\"\nEOF\n"
                 "sudo tee /etc/systemd/system/haskoin-store-valkey.service > /dev/null <<EOF\n"
                 "[Unit]\nDescription=haskoin-store: Valkey\n[Service]\nType=notify\nUser=valkey\n"
                 "ExecStart=/usr/bin/valkey-server /etc/haskoin-store/valkey.conf\n"
-                "StateDirectory=haskoin-store/valkey\nStateDirectoryMode=0700\nLogsDirectory=haskoin-store\n"
+                "StateDirectory=haskoin-store/valkey\nStateDirectoryMode=0700\n"
                 "Restart=on-failure\n[Install]\nWantedBy=multi-user.target\nEOF\n"
                 "sudo systemctl daemon-reload && sudo systemctl enable --now haskoin-store-valkey")
         self.sh(f"sudo valkey-cli -a \"$(sudo cat /root/valkey.secret)\" --no-auth-warning ping | grep -q PONG && "

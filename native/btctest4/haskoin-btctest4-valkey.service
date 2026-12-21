@@ -6,8 +6,6 @@ PartOf=haskoin-btctest4.target
 [Service]
 ExecStart=@VALKEY@ /etc/haskoin-store/btctest4-valkey.conf
 Group=haskoin-store
-LogsDirectory=haskoin-store
-LogsDirectoryMode=0750
 MemoryDenyWriteExecute=yes
 NoNewPrivileges=yes
 PrivateDevices=yes

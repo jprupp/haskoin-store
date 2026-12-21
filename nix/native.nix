@@ -36,8 +36,6 @@ let
   # Valkey's own folders: nothing of the operating system's Valkey
   # (/etc/valkey, /var/lib/valkey, /var/log/valkey) is used
   valkeyData = net: "${root}/${net}-valkey";
-  logRoot = "/var/log/haskoin-store";
-  valkeyLog = net: "${logRoot}/${net}-valkey.log";
   apiSocket = net: "/run/haskoin-${net}/api.sock";
 
   title = n:
@@ -59,7 +57,7 @@ let
       // lib.optionalAttrs (!n.public) { bind = "127.0.0.1"; } // extra);
 
   # Valkey's valkey.conf: the pod's, on a socket of the network alone and
-  # no port, its data in and its log to folders of the store. 700: the store, its one client, runs as the same user.
+  # no port, its data in a folder of the store, its log to the journal. 700: the store, its one client, runs as the same user.
   # `maxmemory` is the network's valkey.maxmemory.
   valkeyConf = net: maxmemory: settings.valkeyConfWith {
     inherit maxmemory;
@@ -67,7 +65,6 @@ let
     unixsocket = valkeySocket net;
     unixsocketperm = 700;
     dir = valkeyData net;
-    logfile = valkeyLog net;
   };
 
   # Hardening that every one of the three takes. Not
@@ -132,8 +129,6 @@ let
           # its data folder (the `dir` of its settings) and the log's
           StateDirectory = "haskoin-store/${net}-valkey";
           StateDirectoryMode = "0700";
-          LogsDirectory = "haskoin-store";
-          LogsDirectoryMode = "0750";
           Restart = "on-failure";
           MemoryDenyWriteExecute = true;
         };

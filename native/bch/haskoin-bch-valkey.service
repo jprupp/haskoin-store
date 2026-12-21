@@ -6,8 +6,6 @@ PartOf=haskoin-bch.target
 [Service]
 ExecStart=@VALKEY@ /etc/haskoin-store/bch-valkey.conf
 Group=haskoin-store
-LogsDirectory=haskoin-store
-LogsDirectoryMode=0750
 MemoryDenyWriteExecute=yes
 NoNewPrivileges=yes
 PrivateDevices=yes
