@@ -3,14 +3,17 @@
 -- short.
 module Haskoin.Store.ExceptionSpec (spec) where
 
-import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (AsyncCancelled (..), async, cancel, waitCatch)
+import Control.Concurrent (throwTo)
+import Control.Concurrent.Async (AsyncCancelled (..), async, asyncThreadId, cancel, wait, waitCatch)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (ErrorCall (..), fromException, throwIO, try)
+import Control.Exception qualified as E
+import Control.Exception (ErrorCall (..), SomeException, fromException, throwIO, try)
 import Control.Monad (forM_, void)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import GHC.Conc (BlockReason (..), ThreadStatus (..))
 import Haskoin.Store.Exception
-import System.Timeout (timeout)
+import Haskoin.Store.Integration.Backoff (blockedWithin, sleepForever)
+import System.Timeout (Timeout, timeout)
 import Test.Hspec
 
 spec :: Spec
@@ -27,7 +30,7 @@ spec = describe "exceptions" $ do
         started <- newEmptyMVar
         survived <- newIORef False
         a <- async $ do
-          guard (putMVar started () >> threadDelay 10000000)
+          guard (putMVar started () >> asleep)
           writeIORef survived True
         takeMVar started
         cancel a
@@ -35,33 +38,45 @@ spec = describe "exceptions" $ do
         (name, either fromException (const Nothing) ended) `shouldBe` (name, Just AsyncCancelled)
         (name,) <$> readIORef survived `shouldReturn` (name, False)
 
-    it "does not take a timeout for an error" $
+    it "does not take a timeout for an error" $ do
+      expired <- timeoutException
       forM_ guards $ \(name, guard) -> do
+        started <- newEmptyMVar
         caught <- newIORef (0 :: Int)
         -- what a loop that goes on after any error does, as those of the
-        -- store do: were the timeout caught, this would return
-        let step = guard (threadDelay 10000000) >> modifyIORef' caught (+ 1)
-        (name,) <$> timeout 20000 step `shouldReturn` (name, Nothing)
+        -- store do: were the timeout caught, this would go on
+        a <- async (guard (putMVar started () >> asleep) >> modifyIORef' caught (+ 1))
+        takeMVar started
+        throwTo (asyncThreadId a) expired
+        ended <- waitCatch a
+        (name, either (fmap show . fromException @Timeout) (const Nothing) ended)
+          `shouldBe` (name, Just (show expired))
         (name,) <$> readIORef caught `shouldReturn` (name, 0)
 
   describe "a cleanup" $ do
     it "runs to its end when the thread is stopped during it" $
       forM_ cleanups $ \(name, with) -> do
         cleaning <- newEmptyMVar
+        go <- newEmptyMVar
         finished <- newIORef False
         -- the cleanup waits, which is where an exception would get in
-        let cleanup = putMVar cleaning () >> threadDelay 100000 >> writeIORef finished True
+        let cleanup = putMVar cleaning () >> takeMVar go >> writeIORef finished True
         a <- async (void (try @ErrorCall (with cleanup)))
         takeMVar cleaning
-        -- returns when the thread has ended
-        cancel a
+        -- the stop waits for the cleanup to end; a cleanup that the stop
+        -- cuts short has ended the thread instead
+        stopping <- async (cancel a)
+        held <- blockedWithin 10 [BlockedOnException] (asyncThreadId stopping)
+        putMVar go ()
+        wait stopping
+        (name, held) `shouldBe` (name, Just (ThreadBlocked BlockedOnException))
         (name,) <$> readIORef finished `shouldReturn` (name, True)
 
     it "runs when the thread is stopped during the action" $ do
       let stopped with = do
             started <- newEmptyMVar
             cleaned <- newIORef False
-            a <- async (with (putMVar started () >> threadDelay 10000000) (writeIORef cleaned True))
+            a <- async (with (putMVar started () >> asleep) (writeIORef cleaned True))
             takeMVar started
             cancel a
             ended <- waitCatch a
@@ -93,6 +108,18 @@ spec = describe "exceptions" $ do
       try (bracket_ (return ()) failing (return ())) `shouldReturn` Left (ErrorCall "cleanup")
   where
     broken = throwIO (ErrorCall "broken") :: IO String
+    -- a wait that only an exception ends
+    asleep = sleepForever
+    -- the exception that a 'timeout' throws, kept as it passes, to throw
+    -- when the test says so
+    timeoutException = do
+      kept <- newEmptyMVar
+      _ <- timeout 1 (asleep `catchAll` \e -> putMVar kept e >> throwIO e)
+      e <- takeMVar kept
+      maybe (fail ("not a timeout: " <> show e)) return (fromException @Timeout e)
+    -- every exception, also those from outside, which 'catchAny' leaves
+    catchAll :: IO a -> (SomeException -> IO a) -> IO a
+    catchAll = E.catch
     -- each way of going on after any error
     guards :: [(String, IO () -> IO ())]
     guards =

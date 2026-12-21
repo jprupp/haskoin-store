@@ -68,7 +68,7 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Spends (folderSpends)
 import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Integration.Wait (holdsWithin)
+import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.IntegrationSpec (Server, getJSON, listening, storeConfig, webConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Node.Locate (Ask (..), Decision (..), SharedFolder (..), locateFiles)

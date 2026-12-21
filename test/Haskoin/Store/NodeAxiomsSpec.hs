@@ -60,7 +60,7 @@ import Haskoin.Bitcoind.Zmq
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Integration.Wait (holdsWithin)
+import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.MempoolSpec (Bed (..), chainOf, converges, fund, send, submit, withMemberIn, withNodeBed)
 import Haskoin.Store.Mirror qualified as Mirror

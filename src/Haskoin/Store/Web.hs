@@ -127,17 +127,22 @@ module Haskoin.Store.Web
     -- * The Date header
     Dated,
     newDated,
+    newDatedAt,
     dateNow,
+    dateNowAt,
 
     -- * Reports
     onChange,
+    onChangeWith,
 
     -- * Health
     ageDeadline,
     rerunOn,
+    rerunOnWith,
 
     -- * Logging
     logIt,
+    logItWith,
     ailments,
   )
 where
@@ -183,7 +188,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Time.Clock (UTCTime (..), getCurrentTime)
-import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
+import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime, utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import Haskoin.Block qualified as H
@@ -735,14 +740,21 @@ dated ref app req respond =
 
 -- | The @Date@ header of now, to keep for 'dateNow'.
 newDated :: IO (IORef Dated)
-newDated = getCurrentTime >>= evaluate . datedAt >>= newIORef
+newDated = getCurrentTime >>= newDatedAt
+
+-- | 'newDated' at a time given: what a test tells it.
+newDatedAt :: UTCTime -> IO (IORef Dated)
+newDatedAt t = evaluate (datedAt t) >>= newIORef
 
 -- | The time now as the @Date@ header of HTTP has it: the header kept, if
 -- it is of this second, or made whole and kept. Two responses at the start
 -- of a second may each make it; both make the same.
 dateNow :: IORef Dated -> IO C.ByteString
-dateNow ref = do
-  now <- getCurrentTime
+dateNow ref = getCurrentTime >>= dateNowAt ref
+
+-- | 'dateNow' at a time given: what a test tells it.
+dateNowAt :: IORef Dated -> UTCTime -> IO C.ByteString
+dateNowAt ref now = do
   Dated kept header <- readIORef ref
   if wholeSeconds now == kept
     then return header
@@ -795,13 +807,18 @@ admissionLoop (Just m) capStats admission = onChange gaugeGap now send
 -- a wait of GHC's timer manager: a check that comes late under load is
 -- harmless, as it decides nothing that a request does not work out again.
 rerunOn :: (Eq s) => STM s -> IO (Maybe Int) -> IO a
-rerunOn state run = loopForever $ do
+rerunOn = rerunOnWith threadDelay
+
+-- | 'rerunOn' with the wait for the time that a run gives: a test waits
+-- for what it says instead of a clock.
+rerunOnWith :: (Eq s) => (Int -> IO ()) -> STM s -> IO (Maybe Int) -> IO a
+rerunOnWith pause state run = loopForever $ do
   before <- atomically state
   due <- run
   let changed = atomically (state >>= check . (/= before))
   case due of
     Nothing -> changed
-    Just us -> race_ (threadDelay us) changed
+    Just us -> race_ (pause us) changed
 
 -- | Give a value to an action when it differs from the one given last, and
 -- the first at once, forever, with at least so many microseconds between
@@ -812,7 +829,12 @@ rerunOn state run = loopForever $ do
 -- while the value stays as it is. Changes within the gap after a report
 -- are one: the next report gives the value as it is then.
 onChange :: (Eq a) => Int -> STM a -> (a -> IO ()) -> IO b
-onChange gap read' act = go Nothing
+onChange gap = onChangeWith (threadDelay gap)
+
+-- | 'onChange' with the gap after each report as an action: a test waits
+-- for what it says instead of a clock.
+onChangeWith :: (Eq a) => IO () -> STM a -> (a -> IO ()) -> IO b
+onChangeWith pause read' act = go Nothing
   where
     go sent = do
       v <- atomically $ do
@@ -820,7 +842,7 @@ onChange gap read' act = go Nothing
         when (Just v == sent) retry
         return v
       act v
-      threadDelay gap
+      pause
       go (Just v)
 
 -- | Microseconds between two reports of the gauges of the web server
@@ -1081,15 +1103,19 @@ ageDeadline b = case b.maxAge of
 -- It is for a server that is run without one. A client on a Unix socket
 -- ("Haskoin.Store.Web.Listen") has no address and shows as @unix@.
 logIt :: Logger -> Bool -> Word32 -> Middleware
-logIt logger access slow app req respond = do
-  start <- getPOSIXTime
+logIt = logItWith getPOSIXTime
+
+-- | 'logIt' with the clock it reads: a test moves it instead of waiting.
+logItWith :: IO POSIXTime -> Logger -> Bool -> Word32 -> Middleware
+logItWith clock logger access slow app req respond = do
+  start <- clock
   app req $ \res -> do
     sent <- respond res `onException` report start res True
     report start res False
     return sent
   where
     report start res cut = do
-      took <- subtract start <$> getPOSIXTime
+      took <- subtract start <$> clock
       let s = responseStatus res
           msg = fmtReq req <> ": " <> fmtStatus s <> if cut then ", cut short" else ""
           seconds = T.pack (showFFloat (Just 1) (realToFrac took :: Double) "")

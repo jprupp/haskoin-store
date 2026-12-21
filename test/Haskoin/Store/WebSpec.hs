@@ -4,12 +4,12 @@
 
 module Haskoin.Store.WebSpec (spec) where
 
-import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.Async (withAsync)
+import Control.Concurrent (forkIO)
+import Control.Concurrent.Async (Async, asyncThreadId, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (ErrorCall (..), bracket, finally, throwIO, try)
-import Control.Monad (forM_, forever, void, when)
+import Control.Monad (forM_, void, when)
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -26,10 +26,10 @@ import Data.Maybe (fromJust, isJust, listToMaybe)
 import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
-import Data.Time.Clock (getCurrentTime)
+import Data.Time.Clock.POSIX (POSIXTime, posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
-import GHC.Clock (getMonotonicTime)
+import GHC.Conc (BlockReason (..))
 import Haskoin
   ( Address (..),
     BlockHeader (..),
@@ -90,18 +90,21 @@ import Haskoin.Store.Data
     checkingText,
     zeroBalance,
   )
+import Haskoin.Store.Integration.Backoff (blockedWithin, sleepForever)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Web
   ( AfterMove (..),
     afterMove,
     ageDeadline,
     ailments,
-    dateNow,
+    dateNowAt,
     logIt,
-    newDated,
-    onChange,
+    logItWith,
+    newDatedAt,
+    onChangeWith,
     protectAsked,
     rerunOn,
+    rerunOnWith,
     untilBodyEnds,
   )
 import Haskoin.Store.Web.Binfo (binfoAddrs)
@@ -180,13 +183,17 @@ segwitTxHex =
 
 -- | What the log has after a request that is answered with a status, after
 -- a number of milliseconds, by a server that warns of requests of a second.
+-- The milliseconds are those of a clock that the test moves: nothing waits.
 logged :: Bool -> [T.Text] -> Int -> Int -> IO [T.Text]
-logged = loggedSending (return ())
+logged = loggedSending (const (return ()))
 
--- | 'logged', with what sending the response does: wait, or fail as when
--- the client leaves.
-loggedSending :: IO () -> Bool -> [T.Text] -> Int -> Int -> IO [T.Text]
+-- | 'logged', with what sending the response does, given how to move the
+-- clock by so many milliseconds: take time, or fail as when the client
+-- leaves.
+loggedSending :: ((Int -> IO ()) -> IO ()) -> Bool -> [T.Text] -> Int -> Int -> IO [T.Text]
 loggedSending send access path status wait = do
+  now <- newIORef (1_000_000 :: POSIXTime)
+  let move ms = modifyIORef' now (+ fromIntegral ms / 1000)
   said <- newIORef []
   let keep line = modifyIORef' said (decodeUtf8 (fromLogStr line) :)
       logger = Logger {level = LevelDebug, source = "", priorities = False, push = keep}
@@ -195,9 +202,9 @@ loggedSending send access path status wait = do
         404 -> status404
         503 -> status503
         _ -> status500
-      app _ respond = threadDelay (wait * 1000) >> respond (responseLBS answer [] "")
-      sending _ = send >> return ResponseReceived
-  _ <- try @ErrorCall (logIt logger access 1 app defaultRequest {pathInfo = path} sending)
+      app _ respond = move wait >> respond (responseLBS answer [] "")
+      sending _ = send move >> return ResponseReceived
+  _ <- try @ErrorCall (logItWith (readIORef now) logger access 1 app defaultRequest {pathInfo = path} sending)
   reverse <$> readIORef said
 
 -- | The level of each line of a log, as the line names it at its start.
@@ -536,7 +543,7 @@ spec = do
     it "has its body stopped and ended before its handler returns" $ do
       ended <- newEmptyMVar
       running <- newEmptyMVar
-      let body _ _ = (putMVar running () >> forever (threadDelay maxBound)) `finally` putMVar ended ()
+      let body _ _ = (putMVar running () >> sleepForever) `finally` putMVar ended ()
           closing res = do
             _ <- forkIO (bodyOf res (\_ -> return ()) (return ()))
             takeMVar running
@@ -568,16 +575,15 @@ spec = do
     it "runs once, then at each change, and not while nothing changes" $ do
       v <- newTVarIO (0 :: Int)
       runs <- newTVarIO (0 :: Int)
-      withAsync (rerunOn (readTVar v) (atomically (modifyTVar' runs (+ 1)) >> return Nothing)) $ \_ -> do
+      withAsync (rerunOn (readTVar v) (atomically (modifyTVar' runs (+ 1)) >> return Nothing)) $ \t -> do
         atomically (readTVar runs >>= check . (== 1))
-        threadDelay 300000
-        first <- readTVarIO runs
+        -- waiting for a change, having run once
+        first <- waitsWith [BlockedOnSTM] t (readTVarIO runs)
         atomically (writeTVar v 1)
         atomically (readTVar runs >>= check . (== 2))
         -- and nothing more while it stays
-        threadDelay 300000
-        second <- readTVarIO runs
-        (first, second) `shouldBe` (1, 2)
+        second <- waitsWith [BlockedOnSTM] t (readTVarIO runs)
+        (first, second) `shouldBe` (Just 1, Just 2)
     it "runs again for a change that came while it ran" $ do
       v <- newTVarIO (0 :: Int)
       runs <- newTVarIO (0 :: Int)
@@ -586,68 +592,64 @@ spec = do
             -- the first run sees the state change under it
             when (n == 1) (atomically (writeTVar v 1))
             return Nothing
-      withAsync (rerunOn (readTVar v) run) $ \_ -> do
+      withAsync (rerunOn (readTVar v) run) $ \t -> do
         atomically (readTVar runs >>= check . (== 2))
-        threadDelay 300000
-        readTVarIO runs `shouldReturn` 2
-    it "runs at the deadline that it gave, with nothing changed" $ do
-      -- the times of the runs, not reads at fixed delays: a loaded machine
-      -- may sleep past the deadline before a read
-      times <- newTVarIO []
-      let run = do
-            t <- getMonotonicTime
-            n <- atomically (modifyTVar' times (t :) >> length <$> readTVar times)
+        waitsWith [BlockedOnSTM] t (readTVarIO runs) `shouldReturn` Just 2
+    it "runs at the deadline that it gave, with nothing changed, and not before" $ do
+      -- the wait for the deadline is the test's: it says when the time is up
+      asked <- newEmptyMVar
+      timeUp <- newEmptyMVar
+      runs <- newTVarIO (0 :: Int)
+      let pause us = putMVar asked us >> takeMVar timeUp
+          run = do
+            n <- atomically (modifyTVar' runs (+ 1) >> readTVar runs)
             return (if n == 1 then Just 200000 else Nothing)
-      withAsync (rerunOn (return ()) run) $ \_ -> do
-        atomically (readTVar times >>= check . (== 2) . length)
-        threadDelay 300000
-        ts <- readTVarIO times
-        case ts of
-          [t2, t1] -> (t2 - t1) `shouldSatisfy` (>= 0.2)
-          _ -> expectationFailure ("runs: " <> show (length ts) <> ", expected 2")
+      withAsync (rerunOnWith pause (return ()) run) $ \t -> do
+        takeMVar asked `shouldReturn` 200000
+        -- waiting for the deadline or a change, which does not come
+        waitsWith [BlockedOnSTM, BlockedOnMVar] t (readTVarIO runs) `shouldReturn` Just 1
+        putMVar timeUp ()
+        atomically (readTVar runs >>= check . (== 2))
+        -- the second run gave no time: only a change wakes it
+        waitsWith [BlockedOnSTM] t (readTVarIO runs) `shouldReturn` Just 2
   describe "the reports of the gauges" $
     -- sent when they change, at most once a gap, and never while they stay
     it "gives the first value at once, a change after the gap, and nothing while it stays" $ do
-      -- waits on the reports themselves, and checks their times, not reads at
-      -- fixed delays: a loaded machine may sleep past a short margin
-      let gap = 500000
+      -- the gap is the test's: it is in it until the test lets it go
+      inGap <- newEmptyMVar
+      gapEnds <- newEmptyMVar
       v <- newTVarIO (0 :: Int)
       sent <- newTVarIO []
-      let send x = do
-            t <- getMonotonicTime
-            atomically (modifyTVar' sent ((t, x) :))
+      let send x = atomically (modifyTVar' sent (x :))
           reports = length <$> readTVar sent
-      withAsync (onChange gap (readTVar v) send) $ \_ -> do
+          gap = putMVar inGap () >> takeMVar gapEnds
+      withAsync (onChangeWith gap (readTVar v) send) $ \t -> do
         atomically (reports >>= check . (== 1))
+        takeMVar inGap
         -- two changes within the gap are one, given at its end
         atomically (writeTVar v 1)
         atomically (writeTVar v 2)
+        waitsWith [BlockedOnMVar] t (readTVarIO sent) `shouldReturn` Just [0]
+        putMVar gapEnds ()
         atomically (reports >>= check . (== 2))
-        threadDelay (2 * gap)
-        rs <- readTVarIO sent
-        case rs of
-          [(t2, x2), (t1, x1)] -> do
-            (x1, x2) `shouldBe` (0, 2)
-            (t2 - t1) `shouldSatisfy` (>= 0.5)
-          _ -> expectationFailure ("reports: " <> show (map snd (reverse rs)) <> ", expected [0, 2]")
+        takeMVar inGap
+        putMVar gapEnds ()
+        -- and nothing while it stays
+        waitsWith [BlockedOnSTM] t (readTVarIO sent) `shouldReturn` Just [2, 0]
   describe "the Date header" $
     -- no thread makes it: the first response of each second does
     it "is the date of the response's second, made again in the next second" $ do
-      ref <- newDated
-      let header = formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT"
-          -- the header of the time, read before and after it, which may fall
-          -- in two seconds
-          within = do
-            t0 <- getCurrentTime
-            d <- dateNow ref
-            t1 <- getCurrentTime
-            return (d, [C.pack (header t0), C.pack (header t1)])
-      (d0, around0) <- within
-      d0 `shouldSatisfy` (`elem` around0)
-      threadDelay 1100000
-      (d1, around1) <- within
-      d1 `shouldSatisfy` (`elem` around1)
-      d1 `shouldNotBe` d0
+      let header = C.pack . formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT"
+          at = posixSecondsToUTCTime
+          start = 1_766_311_200 :: POSIXTime
+      ref <- newDatedAt (at (start + 0.25))
+      dateNowAt ref (at (start + 0.5)) `shouldReturn` header (at start)
+      dateNowAt ref (at (start + 0.999)) `shouldReturn` header (at start)
+      dateNowAt ref (at (start + 1)) `shouldReturn` header (at (start + 1))
+      dateNowAt ref (at (start + 1.5)) `shouldReturn` header (at (start + 1))
+      -- a second that comes later, past those between
+      dateNowAt ref (at (start + 61.2)) `shouldReturn` header (at (start + 61))
+      header (at (start + 1)) `shouldNotBe` header (at start)
   -- What took the place of @shortBalNetwork@: the short balances of
   -- @\/blockchain\/balance@ write an address with 'binfoAddressText', in the
   -- form that 'binfoAddrForm' gives for the parameter @cashaddr@.
@@ -720,17 +722,18 @@ spec = do
     it "warns of a request that took long, and not of the stream of events" $ do
       slow <- logged False ["xpub", "x"] 200 1100
       levels slow `shouldBe` ["Debug", "Warn"]
-      -- The answer really waits 1.1 s, so a busy machine may log more.
       last slow `shouldSatisfy` T.isInfixOf "Slow request, "
-      slowSeconds (last slow) `shouldSatisfy` maybe False (>= 1.1)
+      slowSeconds (last slow) `shouldBe` Just 1.1
+      -- the bound itself is slow, and just under it is not
+      levels <$> logged False ["xpub", "x"] 200 1000 `shouldReturn` ["Debug", "Warn"]
+      levels <$> logged False ["xpub", "x"] 200 999 `shouldReturn` ["Debug"]
       levels <$> logged False ["events"] 200 1100 `shouldReturn` ["Debug"]
     it "counts the time of sending the response" $ do
-      slow <- loggedSending (threadDelay 1100000) False ["block", "x", "raw"] 200 0
+      slow <- loggedSending ($ 1100) False ["block", "x", "raw"] 200 0
       levels slow `shouldBe` ["Debug", "Warn"]
-      -- The sending really sleeps 1.1 s, so a busy machine may log more.
-      slowSeconds (last slow) `shouldSatisfy` maybe False (>= 1.1)
+      slowSeconds (last slow) `shouldBe` Just 1.1
     it "logs a response cut short, and passes the failure on" $ do
-      let leave = threadDelay 1100000 >> throwIO (ErrorCall "client left")
+      let leave move = move 1100 >> throwIO (ErrorCall "client left")
       cut <- loggedSending leave False ["block", "x", "raw"] 200 0
       levels cut `shouldBe` ["Debug", "Warn"]
       last cut `shouldSatisfy` T.isInfixOf "200 OK, cut short"
@@ -1013,3 +1016,8 @@ slowSeconds :: T.Text -> Maybe Double
 slowSeconds t = case T.breakOn "Slow request, " t of
   (_, r) | not (T.null r) -> readMaybe (T.unpack (T.takeWhile (/= ' ') (T.drop 14 r)))
   _ -> Nothing
+
+-- | The answer of a look, once a thread waits for one of these reasons, or
+-- has ended: 'Nothing' if it never does, in ten seconds.
+waitsWith :: [BlockReason] -> Async a -> IO b -> IO (Maybe b)
+waitsWith reasons t look = blockedWithin 10 reasons (asyncThreadId t) >>= traverse (const look)

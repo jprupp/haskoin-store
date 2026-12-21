@@ -33,8 +33,10 @@ module Haskoin.Store.Wire
 where
 
 import Codec.Compression.GZip qualified as GZip
+import Control.Concurrent.Async (race_)
+import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (SomeException, evaluate, toException, try)
-import Control.Monad (void)
+import Control.Monad (void, when)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Char8 qualified as C
@@ -42,7 +44,7 @@ import Data.ByteString.Lazy qualified as L
 import Data.CaseInsensitive qualified as CI
 import Data.Char (isAlphaNum, isDigit)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Maybe (isJust, listToMaybe)
+import Data.Maybe (isJust, isNothing, listToMaybe)
 import Data.Persist (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -119,20 +121,23 @@ import Warpy.Request qualified as Warpy
 -- server refused, with its answer, as 'expectation' writes them.
 data Wire = Wire
   { on :: IORef Bool,
-    refusals :: IORef [(Text, Text)]
+    refusals :: IORef [(Text, Text)],
+    -- | how many streams of events went through unrefused: what a client
+    -- of such a stream waits for, as the stream itself does not end
+    passed :: TVar Int
   }
 
 -- | A recorder that is off.
 newWire :: IO Wire
-newWire = Wire <$> newIORef False <*> newIORef []
+newWire = Wire <$> newIORef False <*> newIORef [] <*> newTVarIO 0
 
 -- | Serve a store on a socket, each refusal recorded while the recorder is
 -- on.
 runWebRecorded :: (KnownNetwork n) => Wire -> WebConfig n -> Socket -> IO ()
 runWebRecorded w config sock = serveWeb config (\settings -> runSettingsSocket settings sock . recorded w)
 
--- | An answer, read whole, or as far as it went in a second: a stream of
--- events does not end.
+-- | An answer, read whole; of a stream of events that is not refused,
+-- which does not end, the status and headers only.
 data Answer = Answer
   { status :: !Status,
     headers :: !ResponseHeaders,
@@ -155,9 +160,10 @@ recorded w app req respond =
       | rawPathInfo req `elem` ["/", "/swagger.yaml", "/openapi.json"] -> app req respond
       | otherwise -> do
           bytes <- strictRequestBody req
-          b <- answerOf app =<< withBody bytes req
-          if b.status == status200 && C.filter (/= '/') (rawPathInfo req) == "events"
-            then app req respond
+          let events = C.filter (/= '/') (rawPathInfo req) == "events"
+          b <- answerOf events app =<< withBody bytes req
+          if b.status == status200 && events
+            then atomically (modifyTVar' w.passed (+ 1)) >> app req respond
             else do
               remember w req bytes b
               respond (responseLBS b.status b.headers b.body)
@@ -208,15 +214,20 @@ withBody bytes req = do
         c : cs -> (cs, c)
   return (setRequestBodyChunks next req)
 
--- | What an application answers to a request.
-answerOf :: Application -> Request -> IO Answer
-answerOf app req = do
+-- | What an application answers to a request; for a stream of events, if
+-- the first argument says so, the body only of a refusal, as the stream
+-- itself does not end. A minute bounds an answer that hangs.
+answerOf :: Bool -> Application -> Request -> IO Answer
+answerOf events app req = do
   got <- newIORef Nothing
-  _ <- app req $ \res -> do
+  answered <- timeout 60000000 . app req $ \res -> do
     let (st, hs, streamed) = responseToStream res
+        endless = events && st == status200
     acc <- newIORef (mempty :: Builder)
-    whole <- streamed $ \write ->
-      isJust <$> timeout 1000000 (write (\b -> modifyIORef' acc (<> b)) (return ()))
+    whole <-
+      if endless
+        then return False
+        else True <$ streamed (\write -> write (\b -> modifyIORef' acc (<> b)) (return ()))
     bytes <- toLazyByteString <$> readIORef acc
     -- a body compressed in pieces as they are sent depends on the pieces
     decoded <-
@@ -226,6 +237,7 @@ answerOf app req = do
     let unpacked = either (\(_ :: SomeException) -> bytes) L.fromStrict decoded
     writeIORef got (Just (Answer st hs bytes unpacked whole))
     return ResponseReceived
+  when (isNothing answered) (fail ("The application did not answer in a minute: " <> show (rawPathInfo req)))
   readIORef got >>= maybe (fail "The application did not answer") return
 
 -------------------------------------------------------------------------------
@@ -456,13 +468,19 @@ mutations p =
         ]
 
 -- | Send a request to a server, and read what it answers.
-sendAsk :: H.Manager -> String -> Ask -> IO ()
-sendAsk manager url a = do
+sendAsk :: Wire -> H.Manager -> String -> Ask -> IO ()
+sendAsk w manager url a = do
   req <- requestOf url a
   if a.route == ["events"]
-    then -- a stream of events that is not refused does not end: read
-    -- what comes in a few seconds
-      void (timeout 3000000 (H.withResponse req manager (\r -> H.brReadSome (H.responseBody r) 1)))
+    then do
+      -- a stream of events that is not refused does not end: read it
+      -- until the recorder has let it through, or it ends refused
+      before <- readTVarIO w.passed
+      let through = atomically (readTVar w.passed >>= check . (> before))
+          refused = H.withResponse req manager (\r -> void (H.brReadSome (H.responseBody r) 1))
+      timeout 60000000 (race_ through refused) >>= \case
+        Just () -> return ()
+        Nothing -> fail ("A stream of events neither ended nor went through in a minute: " <> show a.params)
     else void (H.httpLbs req manager)
 
 -- | Send a request to a server, and read its status, the type of its
