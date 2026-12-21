@@ -50,7 +50,7 @@ default-extensions:
 dependencies:
   - base ^>= 4.21.2.0
 # hpack writes these on one line of haskoin-store.cabal, which is generated
-# and so may have lines of 120 columns or more.
+# (not kept in git) and so may have lines of 120 columns or more.
 flags:
   # A bundle of certificate authorities compiled in, used only where the
   # system has none (Haskoin.Store.Web.Certificates): for the static build
