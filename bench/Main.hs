@@ -87,7 +87,6 @@ import Data.Aeson (toEncoding)
 import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Default (def)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (fromMaybe, listToMaybe)
@@ -166,7 +165,7 @@ server args = do
         T.putStrLn $ "best block: " <> maybe "" blockHashToHex bh
         putStrLn $ "serving on port " <> show port
         hFlush stdout
-        let limits = def {maxRequests = capped}
+        let limits = defaultWebLimits {maxRequests = capped}
             config :: WebConfig 'BchRegTest
             config = (webConfig store port) {limits = limits, logger = if logged then logger else quiet}
         -- with BENCH_LOG=1 the web server logs each request too

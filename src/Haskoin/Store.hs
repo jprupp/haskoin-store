@@ -123,6 +123,7 @@ module Haskoin.Store
     StoreRead (..),
     chainRead,
     Limits (..),
+    defaultLimits,
     Start (..),
 
     -- * Useful Functions

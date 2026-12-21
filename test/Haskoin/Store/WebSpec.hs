@@ -17,7 +17,6 @@ import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
-import Data.Default (def)
 import Data.Either (isLeft)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
@@ -113,6 +112,7 @@ import Haskoin.Store.Web.State
     WebLimits (..),
     blockTimeoutAt,
     blockTimeoutBy,
+    defaultWebLimits,
     maxFormBytes,
     priceAges,
     priceOutcome,
@@ -392,8 +392,8 @@ spec :: Spec
 spec = do
   describe "the bound of a form" $ do
     it "is two lists of the most items at 128 bytes, and 4096 spare: 1,284,096 at the default" $ do
-      maxFormBytes def `shouldBe` 1284096
-      maxFormBytes def {maxFullItemCount = 3} `shouldBe` 4864
+      maxFormBytes defaultWebLimits `shouldBe` 1284096
+      maxFormBytes defaultWebLimits {maxFullItemCount = 3} `shouldBe` 4864
     it "holds the largest form of the cap: 5,000 extended keys in active lists and 5,000 in onlyShow" $ do
       -- each key named again (activeBech32=...&), as Blockchain.info
       -- clients send them; an extended public key is 111 characters (BIP
@@ -401,7 +401,7 @@ spec = do
       let xpub =
             "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8"
               <> "YtGqsefD265TMg7usUDFdp6W1EGMcet8"
-          limits = def :: WebLimits
+          limits = defaultWebLimits
           n = fromIntegral limits.maxFullItemCount
           form = renderSimpleQuery False (replicate n ("activeBech32", xpub) <> replicate n ("onlyShow", xpub))
       n `shouldBe` 5000
@@ -417,25 +417,27 @@ spec = do
         limitIn limits (SomeNetwork net, sw) = blockTimeoutAt limits net sw 100
     forM_ cases $ \(net, sw) ->
       it ("is " <> show (limitOf net (isJust sw) `div` 60) <> " minutes on " <> net.name <> ", " <> how sw) $
-        limitIn def (net, sw) `shouldBe` Just (fromIntegral (limitOf net (isJust sw)))
+        limitIn defaultWebLimits (net, sw) `shouldBe` Just (fromIntegral (limitOf net (isJust sw)))
     it "is the operator's, as it is, whatever the chain, when one is given" $
       forM_ cases $ \c ->
-        forM_ [0, 7, maxBound] $ \given -> limitIn def {blockTimeout = LimitSeconds given} c `shouldBe` Just given
+        forM_ [0, 7, maxBound] $ \given ->
+          limitIn defaultWebLimits {blockTimeout = LimitSeconds given} c `shouldBe` Just given
     it "scales with the interval on Bitcoin, which has no blocks of one minute" $
       map (blockTimeoutBy Bitcoin) [600, 60] `shouldBe` [4 * 3600, 24 * 60]
     it "is of the block that is waited for: one minute from the block after the switching one" $ do
       -- switched at height 50: the block after block 50 is the first of one minute
-      blockTimeoutAt def bch (Just 50) 50 `shouldBe` Just (90 * 60)
-      blockTimeoutAt def bch (Just 50) 49 `shouldBe` Just (8 * 3600)
+      blockTimeoutAt defaultWebLimits bch (Just 50) 50 `shouldBe` Just (90 * 60)
+      blockTimeoutAt defaultWebLimits bch (Just 50) 49 `shouldBe` Just (8 * 3600)
     it "is none on regtest unless the operator gives a limit" $
       forM_ [SomeNetwork btcRegTest, SomeNetwork bchRegTest] $ \(SomeNetwork net) -> do
-        blockTimeoutAt def net Nothing 100 `shouldBe` Nothing
-        blockTimeoutAt def {blockTimeout = LimitSeconds 600} net Nothing 100 `shouldBe` Just 600
-        blockTimeoutAt def {blockTimeout = NoLimit} net Nothing 100 `shouldBe` Nothing
+        blockTimeoutAt defaultWebLimits net Nothing 100 `shouldBe` Nothing
+        blockTimeoutAt defaultWebLimits {blockTimeout = LimitSeconds 600} net Nothing 100 `shouldBe` Just 600
+        blockTimeoutAt defaultWebLimits {blockTimeout = NoLimit} net Nothing 100 `shouldBe` Nothing
     it "is none, on any network, for -1 (NoLimit), and the chain's when not given" $
       forM_ cases $ \(SomeNetwork net, sw) -> do
-        blockTimeoutAt def {blockTimeout = NoLimit} net sw 100 `shouldBe` Nothing
-        blockTimeoutAt def {blockTimeout = ChainLimit} net sw 100 `shouldBe` limitIn def (SomeNetwork net, sw)
+        blockTimeoutAt defaultWebLimits {blockTimeout = NoLimit} net sw 100 `shouldBe` Nothing
+        blockTimeoutAt defaultWebLimits {blockTimeout = ChainLimit} net sw 100
+          `shouldBe` limitIn defaultWebLimits (SomeNetwork net, sw)
     it "is read from the option and the variable by one function: seconds, or -1, nothing else" $ do
       readBlockLimit "600" `shouldBe` Right (LimitSeconds 600)
       readBlockLimit "0" `shouldBe` Right (LimitSeconds 0)
@@ -446,7 +448,7 @@ spec = do
       readBlockLimit "soon" `shouldSatisfy` isLeft
     it "fails the check past it, and not at it or before" $
       forM_ cases $ \c -> do
-        let limit = maybe 0 fromIntegral (limitIn def c)
+        let limit = maybe 0 fromIntegral (limitIn defaultWebLimits c)
             passes age = (blocksCheck (blocksAged age (fromIntegral limit))).status == Passing
             failing age = fmap (.ok) (checkOf "blocks" (withBlocks (blocksAged age (fromIntegral limit))))
         map passes [0, limit - 1, limit, limit + 1] `shouldBe` [True, True, True, False]

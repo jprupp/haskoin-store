@@ -128,6 +128,7 @@ module Haskoin.Store.Database.Types
     TokBalKey (..),
     HolderKey (..),
     TokBalVal (..),
+    defaultTokBalVal,
     addTokBalVal,
     addReceived,
     CatTxKey (..),
@@ -153,6 +154,7 @@ module Haskoin.Store.Database.Types
     txPlaces,
     txPlace,
     BalVal (..),
+    defaultBalVal,
     valToBalance,
     balanceToVal,
     addBalVal,
@@ -179,7 +181,6 @@ import Data.Bits
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe qualified as BU
-import Data.Default (Default (..))
 import Data.Hashable (Hashable)
 import Data.Persist
   ( BigEndian,
@@ -1210,8 +1211,10 @@ instance Persist TokBalVal where
   put v = mapM_ (putBE @Word64) [v.amount, v.nfts, v.outputs, v.count, v.received]
   get = TokBalVal <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
 
-instance Default TokBalVal where
-  def = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 0, received = 0}
+-- | A token balance of five zeros: what an address holds of a category before
+-- anything is added.
+defaultTokBalVal :: TokBalVal
+defaultTokBalVal = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 0, received = 0}
 
 -- | The sum of two token balances, or of a balance and its differences, or
 -- of two sets of differences, as the merge operator of the tokens adds them
@@ -1420,15 +1423,15 @@ addBalVal a b =
     }
 
 -- | Default balance for an address.
-instance Default BalVal where
-  def =
-    BalVal
-      { confirmed = 0,
-        unconfirmed = 0,
-        utxo = 0,
-        txs = 0,
-        received = 0
-      }
+defaultBalVal :: BalVal
+defaultBalVal =
+  BalVal
+    { confirmed = 0,
+      unconfirmed = 0,
+      utxo = 0,
+      txs = 0,
+      received = 0
+    }
 
 -- | Unspent output as stored in the database. The outpoint is in the key.
 data UnspentVal = UnspentVal

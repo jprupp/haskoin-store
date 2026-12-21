@@ -455,26 +455,29 @@ Query a running server with the client of haskoin-client
 (`Haskoin.Store.Api.Client`):
 
 ```haskell
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-import Data.Default (def)
-import Haskoin (btc, textToAddr)
+import Haskoin
+import Haskoin.Store.Api.Addresses (getAddrBalance)
 import Haskoin.Store.Api.Client
+import Haskoin.Store.WebCommon (GetAddrBalance (..))
 
 main :: IO ()
 main = do
-  let cfg = def {net = btc} -- https://api.haskoin.com/btc/...
-      Just addr = textToAddr btc "bc1q…"
-  r <- apiCall cfg (GetAddrBalance addr)
+  -- the requests go to https://api.haskoin.com/btc/...
+  Right store <- newStoreClient (storeConfig @'Btc "https://api.haskoin.com/")
+  addr <- maybe (fail "not an address") pure (textToAddr @'Btc "bc1q…")
+  r <- storeCall store getAddrBalance (GetAddrBalance addr)
   print r
 ```
 
-`apiCall` answers `Right` the result or `Left` an error. `apiEvents` listens
-to `/events`, and `apiEventsAfter` takes up from an event. The client appends
-the network name to `host`, as in the layout of api.haskoin.com: to reach your
-own server, put it behind a proxy that maps `/btc/` (or the name of your
-network) to it. The tokens of Bitcoin Cash have their own calls
-(`GetAddrTokens`, `GetTokenHolders`, and the others).
+`storeCall` answers `Right` the result or `Left` a failure. `storeEvents`
+listens to `/events`, from the event that its request names. The client
+appends the network name to the host, as in the layout of api.haskoin.com:
+to reach your own server, put it behind a proxy that maps `/btc/` (or the
+name of your network) to it. The tokens of Bitcoin Cash have their own
+calls (`getAddrTokens`, `getTokenHolders`, and the others).
 
 Or embed the indexer in your own program with `haskoin-store`:
 

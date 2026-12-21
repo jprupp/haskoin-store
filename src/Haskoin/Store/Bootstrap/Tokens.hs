@@ -68,7 +68,6 @@ where
 
 import Control.Exception (throwIO)
 import Data.ByteString (ByteString)
-import Data.Default (def)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Persist (decode)
@@ -108,6 +107,7 @@ import Haskoin.Store.Database.Types
     TokBalKey (..),
     TokBalVal (..),
     addTokBalVal,
+    defaultTokBalVal,
   )
 import Haskoin.Store.NodeFiles (decodeUndo)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
@@ -161,10 +161,10 @@ txTokens net unspent block tx spent acc
     both = spentTokens <> [(a, t) | (_, _, a, t) <- madeTokens]
     categories = Set.toList (Set.fromList [t.category | (_, t) <- both])
     counted =
-      [ (k, (def :: TokBalVal) {count = 1})
+      [ (k, defaultTokBalVal {count = 1})
       | k <- Set.toList (Set.fromList [(a, t.category) | (Just a, t) <- both])
       ]
-    received = [((a, t.category), (def :: TokBalVal) {received = t.amount.get}) | (_, _, Just a, t) <- madeTokens]
+    received = [((a, t.category), defaultTokBalVal {received = t.amount.get}) | (_, _, Just a, t) <- madeTokens]
     held = [((a, t.category), tokensIn t) | (i, _, Just a, t) <- madeTokens, unspent i]
     entry i o t = (t.category, block, OutPoint h (fromIntegral i), OutVal o.value.get o.script)
     add m (k, v) = Map.insertWith addTokBalVal k v m
@@ -172,7 +172,7 @@ txTokens net unspent block tx spent acc
 -- | What an output that holds tokens adds to the balance of its address
 -- while it is unspent, as 'Haskoin.Store.Logic.tokensIn' counts it.
 tokensIn :: TokenData -> TokBalVal
-tokensIn t = (def :: TokBalVal) {amount = t.amount.get, nfts = maybe 0 (const 1) t.nft, outputs = 1}
+tokensIn t = defaultTokBalVal {amount = t.amount.get, nfts = maybe 0 (const 1) t.nft, outputs = 1}
 
 -- | The tokens of the transactions of a block, given its undo data (the
 -- outputs that each transaction but the coinbase spends) and whether an

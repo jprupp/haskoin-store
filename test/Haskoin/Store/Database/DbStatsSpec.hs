@@ -12,9 +12,10 @@ module Haskoin.Store.Database.DbStatsSpec (spec) where
 import Control.Monad (forM_)
 import Data.Aeson qualified as A
 import Data.ByteString.Char8 qualified as C8
+import Data.ByteString.Lazy qualified as BL
 import Data.Maybe (isJust)
-import Data.String.Conversions (cs)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
 import Data.Text.IO qualified as T
 import Database.RocksDB (flush, putCF)
 import Haskoin (Net (..), btcRegTest)
@@ -70,7 +71,7 @@ spec = do
       withDb Nothing $ \r -> do
         s <- readDbStats r
         A.eitherDecode (A.encode s) `shouldBe` Right s
-        cs (A.encode s) `shouldSatisfy` T.isInfixOf "\"text\":\"The database keeps up"
+        T.decodeUtf8Lenient (BL.toStrict (A.encode s)) `shouldSatisfy` T.isInfixOf "\"text\":\"The database keeps up"
   describe "docs/monitoring.md" $
     it "has a sample of /dbstats that a client reads" $ do
       readme <- T.readFile "docs/monitoring.md"
@@ -78,12 +79,12 @@ spec = do
           (_, fenced) = T.breakOn "```json\n" section
           sample = fst (T.breakOn "```" (T.drop (T.length "```json\n") fenced))
       sample `shouldSatisfy` (not . T.null)
-      case A.eitherDecodeStrict (cs sample) :: Either String DbStats of
+      case A.eitherDecodeStrict (T.encodeUtf8 sample) :: Either String DbStats of
         Left e -> expectationFailure e
         Right s -> do
           map (.name) s.families `shouldBe` ["tx", "addr-tx"]
           -- the texts of the sample are what the store writes for its numbers
-          A.eitherDecodeStrict (cs sample) `shouldBe` Right (A.toJSON s)
+          A.eitherDecodeStrict (T.encodeUtf8 sample) `shouldBe` Right (A.toJSON s)
   where
     numbers f =
       [ f.memtableBytes,

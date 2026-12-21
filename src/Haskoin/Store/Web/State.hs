@@ -20,6 +20,7 @@
 -- "Haskoin.Store.Web".
 module Haskoin.Store.Web.State
   ( WebLimits (..),
+    defaultWebLimits,
     BlockLimit (..),
     readBlockLimit,
     blockTimeoutAt,
@@ -67,7 +68,6 @@ import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
-import Data.Default (Default (..))
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.Int (Int64)
@@ -122,7 +122,7 @@ import Warpy (Encoded (..))
 -- The four limits of a page ('maxItemCount', 'maxFullItemCount',
 -- 'maxOffset', 'defItemCount') are not settings of the store: a store
 -- has those of @maxListItems@, @maxFullListItems@, @maxListOffset@ and
--- @defaultListItems@, which 'def' gives, and a builder who wants others
+-- @defaultListItems@, which 'defaultWebLimits' gives, and a builder who wants others
 -- changes those constants. They are fields only so that a test can make a
 -- page small ("the caps on what one request names" of
 -- @Haskoin.Store.IntegrationSpec@): a request that names 5,001 items does
@@ -223,19 +223,19 @@ defaultListItems = 100
 -- operator's, so that the limit follows the chain ('blockTimeoutBy'). No
 -- admission control, which the executable turns on with a ceiling from
 -- the number of cores.
-instance Default WebLimits where
-  def =
-    WebLimits
-      { maxItemCount = maxListItems,
-        maxFullItemCount = maxFullListItems,
-        maxOffset = maxListOffset,
-        defItemCount = defaultListItems,
-        xpubGap = 32,
-        xpubMaxAddresses = defaultXPubMaxAddresses,
-        txTimeout = 3600 `div` 2,
-        blockTimeout = ChainLimit,
-        maxRequests = 0
-      }
+defaultWebLimits :: WebLimits
+defaultWebLimits =
+  WebLimits
+    { maxItemCount = maxListItems,
+      maxFullItemCount = maxFullListItems,
+      maxOffset = maxListOffset,
+      defItemCount = defaultListItems,
+      xpubGap = 32,
+      xpubMaxAddresses = defaultXPubMaxAddresses,
+      txTimeout = 3600 `div` 2,
+      blockTimeout = ChainLimit,
+      maxRequests = 0
+    }
 
 -- | The seconds that the best block of a chain may be older than before
 -- the check @blocks@ of @\/health@ fails, when the operator gave no

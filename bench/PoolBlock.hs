@@ -51,7 +51,6 @@ import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Default (def)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, sort, transpose)
 import Data.Persist (encode)
@@ -91,7 +90,7 @@ import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Manager (Store (..), withStore)
 import Haskoin.Store.Manager.Config (StoreConfig (..), defaultClocks)
-import Haskoin.Store.Web (WebConfig (..), runWebSocket)
+import Haskoin.Store.Web (WebConfig (..), defaultWebLimits, runWebSocket)
 import Network.HTTP.Client (defaultManagerSettings, httpLbs, newManager, parseRequest)
 import System.Directory (getCurrentDirectory)
 import System.Environment (lookupEnv)
@@ -233,7 +232,7 @@ readers store miner load served = when (load > 0) $ do
             port,
             store,
             maxLaggingBlocks = 1000000,
-            limits = def,
+            limits = defaultWebLimits,
             version = "bench",
             stats = Nothing,
             tickerURL = "",

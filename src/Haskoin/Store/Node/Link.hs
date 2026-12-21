@@ -129,7 +129,6 @@ import Data.ByteString (ByteString)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Maybe (isJust)
-import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Void (Void, absurd)
@@ -545,7 +544,7 @@ keepLinked link session = do
     rpc <- readTVarIO link.rpcUp
     when (said /= ups) . logAt LevelWarn link.config.logger $
       "The link to the node is down"
-        <> either (\e -> ": " <> cs (show e)) (const "") r
+        <> either (\e -> ": " <> T.pack (show e)) (const "") r
         <> (if rpc then "" else " (the RPC does not answer)")
         <> ". Trying it again every "
         <> T.pack (show (link.config.rpcWait `div` 1000))

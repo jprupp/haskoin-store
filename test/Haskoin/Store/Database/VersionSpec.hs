@@ -3,7 +3,6 @@ module Haskoin.Store.Database.VersionSpec (spec) where
 import Control.Exception (Exception (..))
 import Control.Monad (forM, forM_, replicateM_)
 import Data.ByteString qualified as B
-import Data.Default (def)
 import Data.Either (isLeft)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
 import Data.Persist (BigEndian (..), decode, encode)
@@ -12,6 +11,7 @@ import Data.Word (Word32)
 import Database.RocksDB
   ( Config (..),
     columnFamilies,
+    defaultConfig,
     flush,
     get,
     put,
@@ -144,8 +144,8 @@ spec = describe "the version of the database" $ do
       withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
         -- families that this layout has not, with a record in one, and an
         -- older version
-        let old = [(n, def) | n <- ["mempool", "mempool-addr", "merge-operators"]]
-        withDBCF dir def {createIfMissing = True, createMissingColumnFamilies = True} old $ \db -> do
+        let old = [(n, defaultConfig) | n <- ["mempool", "mempool-addr", "merge-operators"]]
+        withDBCF dir defaultConfig {createIfMissing = True, createMissingColumnFamilies = True} old $ \db -> do
           put db (encode VersionKey) (encode (BigEndian (24 :: Word32)))
           forM_ (take 1 (columnFamilies db)) $ \cf -> putCF db cf "a key" "a value"
         was <- filesOf dir
@@ -220,7 +220,7 @@ spec = describe "the version of the database" $ do
         return ()
     olderLayout cached =
       columnFamilyConfig cached
-        <> [("mempool", def), ("mempool-addr", def), ("merge-operators", def)]
+        <> [("mempool", defaultConfig), ("mempool-addr", defaultConfig), ("merge-operators", defaultConfig)]
         <> tokenFamilyConfig cached
     net = btcRegTest
     shared = SharedFilesMode "/srv/node/blocks" "/srv/node/blocks/index"

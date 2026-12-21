@@ -97,7 +97,6 @@ import Control.Exception (Exception (..), mask_, throwIO)
 import Control.Monad (forM, forM_, replicateM_, when, (>=>))
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
-import Data.Default (def)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
@@ -112,6 +111,8 @@ import Database.RocksDB
     IterConfig (..),
     Iterator,
     createIteratorConfig,
+    defaultChunkConfig,
+    defaultIterConfig,
     getCF,
     iterChunk,
     iterEntry,
@@ -215,7 +216,7 @@ data Places = Places
 withPlaces :: DatabaseReader n -> (Places -> IO a) -> IO a
 withPlaces r f =
   bracket_ (gauge r 1) (gauge r (-1)) $
-    withIterConfig r.db (Just (numberCF r.db)) def $ \it -> do
+    withIterConfig r.db (Just (numberCF r.db)) defaultIterConfig $ \it -> do
       known <- newIORef Map.empty
       f Places {iter = it, known}
 
@@ -657,7 +658,7 @@ withIterCFStat r cf prefix f =
 -- such runs of deleted keys short, so the bound matters after a
 -- reorganisation that reverts many blocks.
 scanOf :: (Persist k) => k -> IterConfig
-scanOf prefix = def {upperBound = prefixUpperBound (encode prefix)}
+scanOf prefix = defaultIterConfig {upperBound = prefixUpperBound (encode prefix)}
 
 -- | Run an action with this many iterators on a column family. They are
 -- opened and closed in a single bracket rather than one bracket each: each
@@ -722,7 +723,7 @@ getEntryHeads r n as =
     found <- forM keyed $ \(i, key, a) -> do
       iterSeek it key
       -- every row has an entry at least: n rows have the n newest
-      (rows, _) <- iterChunk it def {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
+      (rows, _) <- iterChunk it defaultChunkConfig {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
       entries <- fmap concat . forM rows $ \(k, v) -> case (decode k :: Either String (AddrTxKey n), decode v) of
         (Right (AddrTxKey _ sp), Right row) -> rowEntries r a sp row
         _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decode"))
@@ -837,7 +838,7 @@ scanPast it base start skip = do
   where
     prefix = encode base
     go n = do
-      let chunk = def {chunkPrefix = prefix, chunkEntries = n, chunkBytes = 1_048_576}
+      let chunk = defaultChunkConfig {chunkPrefix = prefix, chunkEntries = n, chunkBytes = 1_048_576}
       (entries, more) <- liftIO (iterChunk it chunk)
       forM_ entries $ \(k, v) -> yield (either error id (decode k), valueOf (Declared @key @value) v)
       when more (go (min 256 (n * 4)))

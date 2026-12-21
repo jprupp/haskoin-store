@@ -48,8 +48,8 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.IORef (readIORef)
 import Data.Persist (BigEndian (..), decode)
-import Data.String.Conversions (cs)
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Word (Word32)
 import Database.RocksDB (BatchOp, DB)
 import Database.RocksDB.Query
@@ -110,7 +110,7 @@ settleBlockMode report r wanted =
   retrieve r.db BlockModeKey >>= \case
     Nothing -> do
       report $ case wanted of
-        SharedFilesMode blocks _ -> "The database reads its blocks in the node's block files in " <> cs blocks
+        SharedFilesMode blocks _ -> "The database reads its blocks in the node's block files in " <> T.pack blocks
       writeBatch r.db [insertOp BlockModeKey wanted]
     Just recorded
       | recorded == wanted -> return ()

@@ -10,7 +10,6 @@ import Conduit (runConduit, runConduitPure, sinkList, yieldMany, (.|))
 import Control.Monad (foldM, forM, forM_, replicateM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Default (def)
 import Data.List (nub, sortOn)
 import Data.Maybe (fromJust, fromMaybe, isJust, isNothing)
 import Data.Persist (decode, encode, putBE, runPut)
@@ -44,7 +43,7 @@ import Haskoin
     sha256,
     txHash,
   )
-import Haskoin.Store.Common (Limits (..), StoreRead (..), sortTxs)
+import Haskoin.Store.Common (Limits (..), StoreRead (..), defaultLimits, sortTxs)
 import Haskoin.Store.Data (BlockData (..), TokenBalance (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
@@ -65,6 +64,7 @@ import Haskoin.Store.Database.Types
     PoolTokens (..),
     TokBalVal (..),
     TxPlacesKey (..),
+    defaultTokBalVal,
   )
 import Haskoin.Store.Fleet.Pool.Layout (Posting (..), tokenTotals)
 import Haskoin.Store.Fleet.Pool.Types (PoolEntry (..), PoolTokenOut (..))
@@ -272,7 +272,7 @@ spec = describe "the rules of the chain" $ do
               part = payTx [OutPoint (txHash away) 0] [holding 400 Nothing carol, holding 600 Nothing bob]
               -- carol burns hers: an output without tokens
               burn = payTx [OutPoint (txHash part) 0] [carol]
-              holders pool = fmap (map (.address)) <$> (pooledRead db pool).getTokenHolders category 100 def
+              holders pool = fmap (map (.address)) <$> (pooledRead db pool).getTokenHolders category 100 defaultLimits
           forM_ [genesis, away, part, burn] $ \tx -> mine db [tx]
           -- the chain alone: bob, after a partial transfer, and dave, with a
           -- non-fungible token alone; not alice, who gave all away, nor
@@ -314,20 +314,21 @@ spec = describe "the rules of the chain" $ do
           forM_ [genesis, split, gone] $ \tx -> mine db [tx]
           records <- Q.withCategoryHolders db category (\chain -> runConduit (chain .| sinkList))
           length records `shouldBe` 11
-          Just present <- holders 1000 def
+          Just present <- holders 1000 defaultLimits
           map (.address) present `shouldBe` byBytes [cashAddress h | (i, h) <- zip [0 :: Int ..] hs, odd i]
           -- pages of two: full until the list ends, in order, the offset
           -- counting holders and not records
           forM_ [0, 2, 4, 6] $ \o ->
-            holders 1000 def {offset = o, limit = 2} `shouldReturn` Just (take 2 (drop (fromIntegral o) present))
+            holders 1000 defaultLimits {offset = o, limit = 2}
+              `shouldReturn` Just (take 2 (drop (fromIntegral o) present))
           -- the whole list needs every record: 11 are enough, 10 are not
-          holders 11 def `shouldReturn` Just present
-          holders 10 def `shouldReturn` Nothing
+          holders 11 defaultLimits `shouldReturn` Just present
+          holders 10 defaultLimits `shouldReturn` Nothing
           -- the first holder is the third record: a page of one needs three
           -- records, whatever follows them
           map fst (take 3 records) `shouldBe` map cashAddress [p2pkhOf 0x01, p2pkhOf 0x10, p2pkhOf 0x11]
-          holders 3 def {limit = 1} `shouldReturn` Just (take 1 present)
-          holders 2 def {limit = 1} `shouldReturn` Nothing
+          holders 3 defaultLimits {limit = 1} `shouldReturn` Just (take 1 present)
+          holders 2 defaultLimits {limit = 1} `shouldReturn` Nothing
 
     it "are listed and paged as a model of the chain and the pool says, for every small category" $
       [ c
@@ -472,7 +473,8 @@ revertedProperty net plans k extra =
           wanted = placeless fresh
           placeless = map (fmap (filter (\(key, _) -> B.take 1 key `notElem` ["\x17", "\x1b"])))
       return $
-        mains === map (const (Just False)) gone
+        mains
+          === map (const (Just False)) gone
           .&&. counterexample (firstDifference expected reverted) (reverted == expected)
           .&&. counterexample ("after the others: " <> firstDifference wanted seen) (seen == wanted)
   where
@@ -584,7 +586,7 @@ holdersModel most chain pooled limits
   where
     keys = sortOn encode (nub (map fst chain <> map fst pooled))
     entries =
-      [ (isJust v, tokenBalance a modelCategory (fromMaybe def v) (lookup a pooled))
+      [ (isJust v, tokenBalance a modelCategory (fromMaybe defaultTokBalVal v) (lookup a pooled))
       | a <- keys,
         let v = lookup a chain
       ]
@@ -612,7 +614,7 @@ holdersCase = do
     t <- case kind of
       InChain -> return Nothing
       InBoth -> Just <$> pooledOver v
-      InPool -> Just <$> pooledOver def
+      InPool -> Just <$> pooledOver defaultTokBalVal
     return ([(a, v) | kind /= InPool], [(a, x) | Just x <- [t]])
   pooled <- shuffle (concatMap snd rows)
   most <- choose (0, 35)

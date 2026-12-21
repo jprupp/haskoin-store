@@ -44,8 +44,8 @@ import Control.Exception (throwIO, try)
 import Control.Monad (forM, forM_, (>=>))
 import Data.ByteString qualified as B
 import Data.Persist (encode)
-import Data.String.Conversions (cs)
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Haskoin
@@ -109,7 +109,7 @@ startImporter self = do
   let cfg = self.config
   runImport self cfg.net initBest >>= \case
     Left e -> do
-      logError self ("Could not initialize: " <> cs (show e))
+      logError self ("Could not initialize: " <> T.pack (show e))
       throwIO e
     Right () -> getBestBlock self >>= mapM_ cfg.onBest
 
@@ -264,9 +264,9 @@ blockText bn mblock = case mblock of
   Just block ->
     height <> sep <> t <> sep <> hash <> sep <> size block
   where
-    height = cs $ show bn.height
+    height = T.pack $ show bn.height
     b = posixSecondsToUTCTime $ fromIntegral bn.header.timestamp
-    t = cs $ formatTime defaultTimeLocale "%FT%T" b
+    t = T.pack $ formatTime defaultTimeLocale "%FT%T" b
     hash = blockHashToHex (headerHash bn.header)
     sep = " | "
-    size = (<> " bytes") . cs . show . B.length . encode
+    size = (<> " bytes") . T.pack . show . B.length . encode

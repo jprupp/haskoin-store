@@ -29,6 +29,7 @@
 -- it saw: the store seeks straight to it, and new arrivals do not move the page.
 module Haskoin.Store.Common
   ( Limits (..),
+    defaultLimits,
     Limit,
     DeriveAddr,
     Start (..),
@@ -93,7 +94,6 @@ import Conduit
 import Control.Exception (throwIO)
 import Control.Monad (when)
 import Data.ByteString (ByteString)
-import Data.Default (Default (..))
 import Data.Graph qualified as G
 import Data.HashMap.Strict qualified as M
 import Data.HashSet qualified as H
@@ -176,9 +176,6 @@ data Limits = Limits
 -- | No limit, no offset, start from the newest result.
 defaultLimits :: Limits
 defaultLimits = Limits {limit = 0, offset = 0, start = Nothing}
-
-instance Default Limits where
-  def = defaultLimits
 
 -- | The queries that the web server answers with, as plain functions in
 -- 'IO'. "Haskoin.Store.Database.Query.Pooled" gives them for the chain
