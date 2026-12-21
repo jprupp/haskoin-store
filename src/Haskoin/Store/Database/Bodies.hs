@@ -108,6 +108,7 @@ import Haskoin.Store.Database.Types
     BlockFileVal (..),
     BlockKey (..),
     HeightKey (..),
+    HeightVal (..),
     TxPlaces,
     TxPlacesKey (..),
     txPlace,
@@ -245,7 +246,7 @@ heldBlocks :: DatabaseReader n -> [BlockRef] -> IO (Map.Map BlockHeight (Held n)
 heldBlocks r refs = do
   let heights = Set.toList (Set.fromList [height | BlockRef {height} <- refs])
   lists <- Q.retrieveManyCF r (heightCF r.db) (map HeightKey heights)
-  let firsts = [(height, h) | (height, Just (h : _)) <- zip heights lists]
+  let firsts = [(height, h) | (height, Just (HeightVal (h : _))) <- zip heights lists]
       keys h = [encode (BlockKey h), encode (BlockFileKey h), encode (TxPlacesKey h)]
   rows <- case firsts of
     [] -> return []

@@ -123,7 +123,8 @@ import Database.RocksDB
     withIterConfig,
   )
 import Database.RocksDB.Query
-  ( matchingAsListCF,
+  ( KeyValue,
+    matchingAsListCF,
     retrieve,
     retrieveCF,
   )
@@ -429,7 +430,10 @@ getTxIdsAt r refs = do
   -- the blocks at each height, and the head of the first of each, in one
   -- multi-get each: the first is nearly always the block of the main chain
   lists <- retrieveManyCF r (heightCF r.db) [HeightKey height | (height, _) <- asked]
-  let wanted = [(height, Set.toList (Set.fromList ps), hs) | ((height, ps), Just hs@(_ : _)) <- zip asked lists]
+  let wanted =
+        [ (height, Set.toList (Set.fromList ps), hs)
+        | ((height, ps), Just (HeightVal hs@(_ : _))) <- zip asked lists
+        ]
   heads :: [Maybe BlockHead] <- retrieveManyCF r (blockCF r.db) [BlockKey h | (_, _, h : _) <- wanted]
   count r $ \s -> incrementCounter s.dataBlockCount (length heads)
   mains <- fmap catMaybes . forM (zip wanted heads) $ \case
@@ -770,8 +774,26 @@ gauge r n = count r $ \s ->
 --
 -- One key is read by itself: a multi-get is the slower way to read one
 -- key, and most requests about one transaction or one address ask for one.
-retrieveManyCF :: (Persist key, Persist value) => DatabaseReader n -> ColumnFamily -> [key] -> IO [Maybe value]
-retrieveManyCF r cf keys = map (fmap (either error id . decode)) <$> retrieveManyBytesCF r cf keys
+retrieveManyCF ::
+  forall key value n.
+  (KeyValue key value, Persist key, Persist value) =>
+  DatabaseReader n ->
+  ColumnFamily ->
+  [key] ->
+  IO [Maybe value]
+retrieveManyCF r cf keys = map (fmap (valueOf (Declared @key @value))) <$> retrieveManyBytesCF r cf keys
+
+-- | Proof that the values of a key are of a type ('KeyValue'). The readers
+-- of this module ask for it: a value decoded as another type than the one
+-- it was written as may be read wrong, as a list of block hashes was, whose
+-- count is written with the most significant byte first.
+data Declared key value where
+  Declared :: (KeyValue key value) => Declared key value
+
+-- | A value read at a key, decoded as the type that the key is declared
+-- to have.
+valueOf :: (Persist value) => Declared key value -> ByteString -> value
+valueOf Declared = either error id . decode
 
 -- | The bytes of the values of many keys, as 'retrieveManyCF' reads them,
 -- for values that are read in part.
@@ -786,13 +808,13 @@ retrieveManyBytesCF r cf keys = multiGetCF r.db cf (map encode keys)
 -- The chunks start at 16 entries, so that a consumer that takes a few
 -- makes the database read few, and grow four times at each call up to
 -- 256, and to a mebibyte at most.
-scan :: (Persist key, Persist value) => Iterator -> key -> ConduitT i (key, value) IO ()
+scan :: (KeyValue key value, Persist key, Persist value) => Iterator -> key -> ConduitT i (key, value) IO ()
 scan it base = scanFrom it base base
 
 -- | Like 'scan', but from the second key, or after it if it has no entry:
 -- for the pages after the first, which seek straight to where they start.
 scanFrom ::
-  (Persist key, Persist value) =>
+  (KeyValue key value, Persist key, Persist value) =>
   Iterator ->
   key ->
   key ->
@@ -802,7 +824,8 @@ scanFrom it base start = scanPast it base start 0
 -- | Like 'scanFrom', after so many entries passed over: the iterator steps
 -- over them, and neither copies nor decodes them.
 scanPast ::
-  (Persist key, Persist value) =>
+  forall key value i.
+  (KeyValue key value, Persist key, Persist value) =>
   Iterator ->
   key ->
   key ->
@@ -816,7 +839,7 @@ scanPast it base start skip = do
     go n = do
       let chunk = def {chunkPrefix = prefix, chunkEntries = n, chunkBytes = 1_048_576}
       (entries, more) <- liftIO (iterChunk it chunk)
-      forM_ entries $ \(k, v) -> yield (either error id (decode k), either error id (decode v))
+      forM_ entries $ \(k, v) -> yield (either error id (decode k), valueOf (Declared @key @value) v)
       when more (go (min 256 (n * 4)))
 
 -- | Merge streams sorted newest first, drop duplicates, and apply the offset
