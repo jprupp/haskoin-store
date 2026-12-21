@@ -10,10 +10,12 @@
 -- store following real nodes is in "Haskoin.Store.SharedNodeSpec".
 module Haskoin.Store.Node.SharedSpec (spec) where
 
+import Control.Concurrent (runInBoundThread)
 import Control.Concurrent.MVar (readMVar)
 import Control.Exception (Exception (..), evaluate, finally, try)
 import Control.Monad (forM, forM_, void)
 import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as B8
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sort)
@@ -79,7 +81,6 @@ import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..))
 import Haskoin.Store.Settled.RegtestData
 import System.Directory (createDirectory, getModificationTime, listDirectory, renameFile, setModificationTime)
 import System.FilePath ((</>))
-import System.Timeout (timeout)
 import Test.Hspec
 import Text.Printf (printf)
 
@@ -283,7 +284,7 @@ spec = describe "The node's files shared by a store" $ do
         found <- forM (zip blocks vals) $ \(h, val) -> (h,) <$> checkRecorded shared since h (Just val)
         [r | r@(_, recorded) <- found, recorded /= Holds] `shouldBe` []
   describe "the first check after a bootstrap on files of thousands of blocks" $
-    it "costs time linear in the blocks checked, not in the records of their undo files" $
+    it "reads files a number of times linear in the blocks checked, not in the records of their undo files" $
       withBootstrappedOf 6100 (5000 * 179) (\height _ -> [coinbaseOf height 1]) $ \db shared blocks -> do
         low <- leftForGoodNow shared
         vals <- forM blocks $ \h -> maybe (fail "a block with no places") return =<< getBlockFileVal db h
@@ -296,13 +297,17 @@ spec = describe "The node's files shared by a store" $ do
         -- each a coinbase alone, all of one count of entries
         (low, from > 3500, any ((< low) . (.block.file) . snd) checked) `shouldBe` (1, True, True)
         since <- startsSeen shared
-        done <- timeout checkLimit $ do
+        -- the reads of files that the check makes, counted by Linux for the
+        -- thread that runs it: the work itself, which a loaded machine does
+        -- not change as it changes the time
+        (found, made) <- runInBoundThread $ do
+          r0 <- readsSoFar
           found <- forM checked $ \(h, val) -> (h,) <$> checkRecorded shared since h (Just val)
           _ <- evaluate (length [() | (_, Holds) <- found])
-          return found
-        case done of
-          Nothing -> expectationFailure ("the check took more than " <> show checkLimit <> " microseconds")
-          Just found -> [r | r@(_, recorded) <- found, recorded /= Holds] `shouldBe` []
+          r1 <- readsSoFar
+          return (found, r1 - r0)
+        [r | r@(_, recorded) <- found, recorded /= Holds] `shouldBe` []
+        made `shouldSatisfy` (<= readsPerBlock * length checked)
   describe "the first check after a bootstrap on blocks of many inputs" $
     it "finds each undo record by the one recorded, and asks the database for no coin" $
       withBootstrappedOf 1200 (512 * 1024) (heavyBlocks 200) $ \db shared0 blocks -> do
@@ -423,10 +428,23 @@ reopen dir = do
   renameFile (dir </> "index" </> "MANIFEST-000002") (dir </> "index" </> "MANIFEST-000004")
   flush dir
 
--- | The time that the check of 2,124 blocks of a coinbase alone may take,
--- 1,024 of them after about 4,000 records of their undo file: 6 seconds.
-checkLimit :: Int
-checkLimit = 6 * 1000 * 1000
+-- | The reads of files that the check of a block of a coinbase alone may
+-- make, with a margin: about five, for its block, its recorded undo record
+-- and what finding them takes. A look that tried the records of the undo
+-- file in turn would make thousands for each block of a file left for good.
+readsPerBlock :: Int
+readsPerBlock = 16
+
+-- | The reads of files that this thread has made so far, as Linux counts
+-- them (@syscr@ of @\/proc\/thread-self\/io@), the reads of that file
+-- included. A Haskell thread counts only its own reads if it is bound
+-- ('runInBoundThread'): its safe calls run on its own thread of the system.
+readsSoFar :: IO Int
+readsSoFar = do
+  io <- B.readFile "/proc/thread-self/io"
+  case [n | l <- B8.lines io, Just v <- [B8.stripPrefix "syscr: " l], Just (n, _) <- [B8.readInt v]] of
+    [n] -> return n
+    _ -> fail ("no count of reads in /proc/thread-self/io: " <> show io)
 
 -- | A database bootstrapped from block files as a node writes them in its
 -- first download, with the watch of a store that starts on it, and the
