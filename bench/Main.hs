@@ -91,7 +91,7 @@ import Data.Default (def)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (fromMaybe, listToMaybe)
-import Data.Serialize (decode, encode)
+import Data.Persist (decode, encode, putBE, runPut)
 import Data.Streaming.Network (bindPortTCP)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
@@ -167,15 +167,16 @@ server args = do
         putStrLn $ "serving on port " <> show port
         hFlush stdout
         let limits = def {maxRequests = capped}
+            config :: WebConfig 'BchRegTest
+            config = (webConfig store port) {limits = limits, logger = if logged then logger else quiet}
         -- with BENCH_LOG=1 the web server logs each request too
         withAsync (commands blocks add) $ \_ ->
           bracket (bindPortTCP port "127.0.0.1") close $
-            runWebSocket
-              ((webConfig store port) {limits = limits, logger = if logged then logger else quiet} :: WebConfig)
+            runWebSocket config
 
 -- | Mine the blocks that the commands on the standard input ask for, on top
 -- of the chain and of those mined before, and import them.
-commands :: [Block] -> (Block -> IO ()) -> IO ()
+commands :: [Block n] -> (Block n -> IO ()) -> IO ()
 commands blocks add = newIORef [] >>= loop
   where
     loop mined =
@@ -204,13 +205,14 @@ commands blocks add = newIORef [] >>= loop
     toAddr m i cb =
       Tx
         1
-        [TxIn (OutPoint cb 0) "" maxBound]
-        [TxOut 400000000 (scriptOf (xpubAddr m i)), TxOut 4500000000 hotScript]
+        [TxIn (OutPoint cb 0) "" finalSequence]
+        [TxOut (Satoshi 400000000) (scriptOf (xpubAddr m i)), TxOut (Satoshi 4500000000) hotScript]
         []
-        0
+        (LockTime 0)
 
-addrText :: Network -> Address -> T.Text
-addrText net = fromMaybe (error "address") . addrToText net
+-- | The text of an address on the network given, which only names the type.
+addrText :: (KnownNetwork n) => Network n -> Address n -> T.Text
+addrText _ = addrToText
 
 ---------------------
 -- Synthetic chain --
@@ -219,10 +221,10 @@ addrText net = fromMaybe (error "address") . addrToText net
 benchXPub :: XPubKey
 benchXPub = deriveXPubKey (either error id (makeXPrvKey "haskoin-store benchmark seed"))
 
-xpubAddr :: Word32 -> Word32 -> Address
+xpubAddr :: Word32 -> Word32 -> Address n
 xpubAddr m i = maybe (error "No child key") xPubAddr (childKey benchXPub m >>= (`childKey` i))
 
-hotAddr :: Address
+hotAddr :: Address n
 hotAddr = pubKeyAddr (derivePublicKey (wrapSecKey True key))
   where
     key = fromMaybe (error "key") (secKey (B.replicate 32 0x42))
@@ -231,7 +233,7 @@ hotAddr = pubKeyAddr (derivePublicKey (wrapSecKey True key))
 -- of a chain of 400 blocks or more also spends 3,000 outputs that earlier
 -- blocks paid to the hot address, one transaction each, so that there is a
 -- large block to answer about.
-chain :: Network -> Int -> [Block]
+chain :: Network n -> Int -> [Block n]
 chain net n = go 1 net.genesisHeader
   where
     hot = hotScript
@@ -248,7 +250,7 @@ chain net n = go 1 net.genesisHeader
     -- the outputs to the hot address of the transactions of blocks 2 to
     -- 335, nine a block, each spent by a transaction of its own
     wide =
-      [ Tx 1 [TxIn (OutPoint (txHash t) 1) "" maxBound] [TxOut 98990000 hot] [] 0
+      [ Tx 1 [TxIn (OutPoint (txHash t) 1) "" finalSequence] [TxOut (Satoshi 98990000) hot] [] (LockTime 0)
       | h <- [2 .. 335],
         t <- drop 1 (regular h)
       ]
@@ -258,24 +260,31 @@ hotScript :: ByteString
 hotScript = scriptOf hotAddr
 
 -- | The coinbase of the block at a height: it pays the hot address.
-coinbase :: Int -> Tx
-coinbase h = Tx 1 [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound] [TxOut 5000000000 hotScript] [] 0
+coinbase :: Int -> Tx n
+coinbase h =
+  Tx
+    1
+    [TxIn nullOutPoint (runPut (putBE (fromIntegral h :: Word32))) finalSequence]
+    [TxOut (Satoshi 5000000000) hotScript]
+    []
+    (LockTime 0)
 
 -- | The transactions of a block at a height but its coinbase, spending a
 -- coinbase: one that splits it in nine, and nine that each pay an address of
 -- the xpub, in turn, and the hot address.
-spends :: Int -> TxHash -> [Tx]
+spends :: Int -> TxHash -> [Tx n]
 spends h cb =
-  let t1 = Tx 1 [TxIn (OutPoint cb 0) "" maxBound] (replicate 9 (TxOut 500000000 hotScript)) [] 0
+  let nine = replicate 9 (TxOut (Satoshi 500000000) hotScript)
+      t1 = Tx 1 [TxIn (OutPoint cb 0) "" finalSequence] nine [] (LockTime 0)
       tk k =
         let j = fromIntegral (h * 9 + k) :: Word32
             a = xpubAddr (j `mod` 2) ((j `div` 2) `mod` 50)
          in Tx
               1
-              [TxIn (OutPoint (txHash t1) (fromIntegral k)) "" maxBound]
-              [TxOut 400000000 (scriptOf a), TxOut 99000000 hotScript]
+              [TxIn (OutPoint (txHash t1) (fromIntegral k)) "" finalSequence]
+              [TxOut (Satoshi 400000000) (scriptOf a), TxOut (Satoshi 99000000) hotScript]
               []
-              0
+              (LockTime 0)
    in t1 : map tk [0 .. 8]
 
 -----------------------
@@ -290,13 +299,15 @@ micro = do
   let net = bchRegTest
       blocks = chain net 66
       txs = V.fromList [b.txs !! 2 | b <- drop 2 blocks]
-      addrs = V.generate 64 (xpubAddr 0 . fromIntegral)
-      hot = scriptOf hotAddr
+      addrs = V.generate 64 (xpubAddr 0 . fromIntegral) :: V.Vector (Address 'BchRegTest)
+      -- the same addresses on a network whose text is Base58
+      legacy = V.generate 64 (xpubAddr 0 . fromIntegral) :: V.Vector (Address 'Btc)
+      hot = hotScript
       txdata tx =
         TxData
           { block = BlockRef 3 2,
             tx = tx,
-            prevs = IntMap.fromList [(0, Prev hot 500000000)],
+            prevs = IntMap.fromList [(0, Prev hot (Satoshi 500000000))],
             deleted = False,
             rbf = False,
             timestamp = 1700000000,
@@ -304,21 +315,21 @@ micro = do
           }
       tds = V.map txdata txs
       tdbytes = V.map encode tds
-      ts = V.map (toTransaction net) tds
+      ts = V.map toTransaction tds
       pick :: V.Vector a -> Int -> a
       pick v i = v V.! (i `mod` 64)
-  _ <- evaluate (force (tds, tdbytes, ts, addrs))
-  bench "addrToText cashaddr" (addrToText net . pick addrs)
-  bench "addrToText base58" (addrToText btc . pick addrs)
-  bench "Address JSON (cashaddr)" (fmap encodingToLazyByteString . addrToEncoding net . pick addrs)
+  _ <- evaluate (force (tds, tdbytes, ts, addrs, legacy))
+  bench "addrToText cashaddr" (addrToText . pick addrs)
+  bench "addrToText base58" (addrToText . pick legacy)
+  bench "Address JSON (cashaddr)" (encodingToLazyByteString . toEncoding . pick addrs)
   bench "txHash" (txHash . pick txs)
-  bench "TxData decode" (\i -> either error id (decode (pick tdbytes i)) :: TxData)
-  bench "toTransaction" (toTransaction net . pick tds)
-  bench "Transaction JSON" (encodingToLazyByteString . marshalEncoding net . pick ts)
+  bench "TxData decode" (\i -> either error id (decode (pick tdbytes i)) :: TxData 'BchRegTest)
+  bench "toTransaction" (toTransaction . pick tds)
+  bench "Transaction JSON" (encodingToLazyByteString . toEncoding . pick ts)
   bench "TxHash JSON" (encodingToLazyByteString . toEncoding . txHash . pick txs)
   bench "BlockRef JSON" (\i -> encodingToLazyByteString (toEncoding (BlockRef (fromIntegral i) 1)))
-  bench "StoreOutput JSON" (encodingToLazyByteString . marshalEncoding net . firstOf . (.outputs) . pick ts)
-  bench "StoreInput JSON" (encodingToLazyByteString . marshalEncoding net . firstOf . (.inputs) . pick ts)
+  bench "StoreOutput JSON" (encodingToLazyByteString . toEncoding . firstOf . (.outputs) . pick ts)
+  bench "StoreInput JSON" (encodingToLazyByteString . toEncoding . firstOf . (.inputs) . pick ts)
   where
     n = 200000
     firstOf = fromMaybe (error "empty") . listToMaybe

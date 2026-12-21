@@ -51,7 +51,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.HashSet qualified as HashSet
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Word (Word64)
 import Haskoin
 import Haskoin.Store.BlockNode qualified as Store
@@ -76,7 +76,7 @@ import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
 import Text.Printf (printf)
 
-net :: Network
+net :: Network 'BtcRegTest
 net = btcRegTest
 
 -- | What to measure.
@@ -177,14 +177,14 @@ report title results = do
 
 -- | Open a database as the store does, with a block cache of the size of
 -- the plan and Bloom filters.
-open :: Plan -> FilePath -> (DatabaseReader -> IO a) -> IO a
+open :: Plan -> FilePath -> (DatabaseReader 'BtcRegTest -> IO a) -> IO a
 open plan dir = withLayeredReader net 32 dir (Just plan.cache) Nothing
 
 -- | Import a block and say how long each stage took.
 measure ::
-  DatabaseReader ->
-  (Writer -> Block -> Store.BlockNode -> IO (BlockData, [a])) ->
-  (Block, Store.BlockNode) ->
+  DatabaseReader 'BtcRegTest ->
+  (Writer 'BtcRegTest -> Block 'BtcRegTest -> Store.BlockNode -> IO (BlockData 'BtcRegTest, [a])) ->
+  (Block 'BtcRegTest, Store.BlockNode) ->
   IO (BlockTimes, BatchReport)
 measure db rules (block, node) = do
   inside <- newIORef 0
@@ -234,15 +234,16 @@ payTo n
   | even n = "\x76\xa9\x14" <> h <> "\x88\xac"
   | otherwise = "\x00\x14" <> h
   where
-    h = B.take 20 (encode (sha256 (encode (fromIntegral n :: Word64))))
+    h = B.take 20 (encode (sha256 (runPut (putBE (fromIntegral n :: Word64)))))
 
-coinbase :: BlockHeight -> Tx
-coinbase h = Tx 1 [TxIn nullOutPoint (encode h) maxBound] [TxOut 5000000000 (payTo 0)] [] 0
+coinbase :: BlockHeight -> Tx 'BtcRegTest
+coinbase h =
+  Tx 1 [TxIn nullOutPoint (runPut (putBE h)) finalSequence] [TxOut (Satoshi 5000000000) (payTo 0)] [] (LockTime 0)
 
 -- | The funding transactions: a chain, each spending the change of the one
 -- before and paying 'fanout' outputs of the set. The first spends the
 -- coinbase of the first block.
-funding :: Plan -> [Tx]
+funding :: Plan -> [Tx 'BtcRegTest]
 funding plan = go (0 :: Int) (OutPoint (txHash (coinbase 1)) 0) 5000000000
   where
     count = (plan.outputs + fanout - 1) `div` fanout
@@ -250,8 +251,9 @@ funding plan = go (0 :: Int) (OutPoint (txHash (coinbase 1)) 0) 5000000000
       | k >= count = []
       | otherwise =
           let left = value - fromIntegral fanout * coin
-              paid = [TxOut coin (payTo (1 + (k * fanout + i) `mod` addresses plan)) | i <- [0 .. fanout - 1]]
-              tx = Tx 2 [TxIn from "" maxBound] (TxOut left (payTo 0) : paid) [] 0
+              paid =
+                [TxOut (Satoshi coin) (payTo (1 + (k * fanout + i) `mod` addresses plan)) | i <- [0 .. fanout - 1]]
+              tx = Tx 2 [TxIn from "" finalSequence] (TxOut (Satoshi left) (payTo 0) : paid) [] (LockTime 0)
            in tx : go (k + 1) (OutPoint (txHash tx) 0) left
 
 -- | The outputs of the set, in the order in which the measured blocks
@@ -283,11 +285,11 @@ build plan dir = open plan dir $ \db -> do
   where
     add db (block, node) = void (runWriterReport net db quiet (\w -> importBlock w block node))
 
-tipOf :: (Block, Store.BlockNode) -> (BlockHeader, BlockHeight)
+tipOf :: (Block 'BtcRegTest, Store.BlockNode) -> (BlockHeader, BlockHeight)
 tipOf (block, node) = (block.header, node.height)
 
 -- | A block on a parent, with a coinbase in front of the transactions.
-mine :: BlockHeader -> BlockHeight -> [Tx] -> (Block, Store.BlockNode)
+mine :: BlockHeader -> BlockHeight -> [Tx 'BtcRegTest] -> (Block 'BtcRegTest, Store.BlockNode)
 mine parent height txs = (Block header all', Store.BlockNode header height 0)
   where
     prev = headerHash parent
@@ -323,7 +325,7 @@ measured ::
   (BlockHeader, BlockHeight) ->
   Int ->
   Int ->
-  ((BlockHeader, BlockHeight), [(Block, Store.BlockNode)])
+  ((BlockHeader, BlockHeight), [(Block 'BtcRegTest, Store.BlockNode)])
 measured plan shape tip done count = foldl' step (tip, []) [done .. done + count - 1]
   where
     coins = spendable plan
@@ -348,7 +350,7 @@ measured plan shape tip done count = foldl' step (tip, []) [done .. done + count
 --   before, for every other one, or an output of the set. No output is
 --   spent twice, and of a chain of a hundred, 148 inputs of 200 spend an
 --   output of the block.
-payments :: Plan -> Shape -> Int -> [OutPoint] -> [Tx]
+payments :: Plan -> Shape -> Int -> [OutPoint] -> [Tx 'BtcRegTest]
 payments plan shape k = go (0 :: Int) []
   where
     witness = [B.replicate 72 0x30, B.replicate 33 0x02]
@@ -373,10 +375,10 @@ payments plan shape k = go (0 :: Int) []
               tx =
                 Tx
                   2
-                  [TxIn p "" maxBound | p <- mine']
-                  [TxOut 1900 old, TxOut 1900 new]
+                  [TxIn p "" finalSequence | p <- mine']
+                  [TxOut (Satoshi 1900) old, TxOut (Satoshi 1900) new]
                   (map (const witness) mine')
-                  0
+                  (LockTime 0)
            in if length mine' < 2
                 then error "not enough outputs: fewer blocks or transactions, or more outputs"
                 else tx : go (i + 1) (txHash tx : before) rest

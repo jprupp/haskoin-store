@@ -57,7 +57,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.List.NonEmpty qualified as NE
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Streaming.Network (bindRandomPortTCP)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
@@ -155,26 +155,26 @@ fundValue :: Word64
 fundValue = 100000
 
 -- | The address that pays the coinbases, and receives the funding.
-hot :: Address
+hot :: Address n
 hot = pubKeyAddr (derivePublicKey (wrapSecKey True (fromMaybe (error "key") (secKey (C.replicate 32 '\x42')))))
 
 -- | The wallet, its blocks, and the transaction whose outputs the mempool
 -- transactions spend.
-data Chain = Chain
+data Chain (n :: Net) = Chain
   { key :: !XPubKey,
-    blocks :: [Block],
-    funding :: !Tx,
+    blocks :: [Block n],
+    funding :: !(Tx n),
     txCount :: !Int,
     outputCount :: !Int
   }
 
 -- | The address of an index of a chain of the wallet.
-addressOf :: XPubKey -> Word32 -> Int -> Address
+addressOf :: XPubKey -> Word32 -> Int -> Address n
 addressOf key m j = xPubAddr (fromMaybe (error "No child key") (childKey branch (fromIntegral j)))
   where
     branch = fromMaybe (error "No child key") (childKey key m)
 
-makeChain :: Network -> Config -> IO Chain
+makeChain :: Network n -> Config -> IO (Chain n)
 makeChain net cfg = do
   let key = deriveXPubKey (either error id (makeXPrvKey (C.pack ("haskoin-store xpub-big " <> show cfg.seed))))
   external <-
@@ -193,18 +193,28 @@ makeChain net cfg = do
       coinbase1 =
         Tx
           1
-          [TxIn nullOutPoint (encode (1 :: Word32)) maxBound]
-          [TxOut coinbaseValue (scriptOf hot) | _ <- everything]
+          [TxIn nullOutPoint (runPut (putBE (1 :: Word32))) finalSequence]
+          [TxOut (Satoshi coinbaseValue) (scriptOf hot) | _ <- everything]
           []
-          0
+          (LockTime 0)
       cb1 = txHash coinbase1
       value g = if g == fundGroup then fundValue else 1000
       txs =
-        [ Tx 1 [TxIn (OutPoint cb1 (fromIntegral j)) "" maxBound] [TxOut (value g) s | s <- g] [] 0
+        [ Tx
+            1
+            [TxIn (OutPoint cb1 (fromIntegral j)) "" finalSequence]
+            [TxOut (Satoshi (value g)) s | s <- g]
+            []
+            (LockTime 0)
         | (j, g) <- zip [0 :: Int ..] everything
         ]
       coinbase h =
-        Tx 1 [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound] [TxOut 5000000000 (scriptOf hot)] [] 0
+        Tx
+          1
+          [TxIn nullOutPoint (runPut (putBE (fromIntegral h :: Word32))) finalSequence]
+          [TxOut (Satoshi 5000000000) (scriptOf hot)]
+          []
+          (LockTime 0)
       first = mine net.genesisHeader [coinbase1]
       go _ _ [] = []
       go parent h (now : later) =
@@ -235,13 +245,13 @@ worst :: [Double] -> Double
 worst = foldl' max 0
 
 -- | What a run needs.
-data Env = Env
+data Env (n :: Net) = Env
   { cfg :: Config,
     manager :: H.Manager,
     xpub :: String,
-    member :: Member,
+    member :: Member n,
     spec :: XPubSpec,
-    store :: Store,
+    store :: Store n,
     -- | forget the addresses that the store derived
     evict :: IO (),
     -- | a block that no address of the wallet is in
@@ -281,7 +291,7 @@ txsReq = Request "/xpub/X/transactions?limit=50" (\x -> "/xpub/" <> x <> "/trans
 unspentReq = Request "/xpub/X/unspent?limit=50" (\x -> "/xpub/" <> x <> "/unspent?limit=50")
 
 -- | Measure a request on a port: @prep@ runs before each, untimed.
-series :: Env -> Int -> String -> Request -> IO () -> IO ()
+series :: Env n -> Int -> String -> Request -> IO () -> IO ()
 series env port label req prep = do
   rs <- forM [1 .. env.cfg.reps] $ \_ -> prep >> fetch env.manager port (req.path env.xpub)
   let ts = map fst rs
@@ -293,7 +303,7 @@ series env port label req prep = do
       [] -> error "xpub-big: no reps"
 
 -- | The first request ever, once.
-once :: Env -> Int -> String -> Request -> IO L.ByteString
+once :: Env n -> Int -> String -> Request -> IO L.ByteString
 once env port label req = do
   (ms, body) <- fetch env.manager port (req.path env.xpub)
   printf "  %-60s %-34s %9.1f %9s  %d B\n" label req.name ms ("(one)" :: String) (L.length body)
@@ -306,7 +316,7 @@ entries body = case Aeson.decode body of
   _ -> fail "xpub-big: an array of balances wanted"
 
 -- | Wait for the member to take the fleet tip at a block.
-awaitTip :: Member -> Block -> IO ()
+awaitTip :: Member n -> Block n -> IO ()
 awaitTip m b = do
   let want = Just (encode (headerHash b.header))
       wait = do
@@ -326,10 +336,10 @@ layerDrop conn prefix name =
     Left e -> fail ("Redis error: " <> show e)
 
 -- | 'layerDrop' of the tree of a key, with the gaps of the member's database.
-forgetXPub :: R.Connection -> Member -> XPubSpec -> IO Bool
+forgetXPub :: R.Connection -> Member n -> XPubSpec -> IO Bool
 forgetXPub conn m x = layerDrop conn m.config.prefix (layerId m.db.initGap m.db.maxGap x)
 
-evictDerived :: Store -> IO ()
+evictDerived :: (KnownChain n) => Store n -> IO ()
 evictDerived store =
   forM_ [1 .. 1100 :: Int] $ \i ->
     void (derivedAddrs store.db (XPubSpec {key = dummy i, deriv = DeriveNormal}))
@@ -338,7 +348,7 @@ evictDerived store =
 
 -- | The record of the wallet in Valkey: the bytes of its value and the
 -- memory that Valkey uses for its key.
-recordSize :: Env -> IO ()
+recordSize :: Env n -> IO ()
 recordSize env = do
   let k = treeKey env.member.config.prefix (layerId env.store.db.initGap env.store.db.maxGap env.spec)
   len <- R.runRedis env.redis (R.hlen k)
@@ -353,7 +363,7 @@ recordSize env = do
 -- Where the time of a request with no record goes
 -------------------------------------------------------------------------------
 
-components :: Env -> IO ()
+components :: (KnownNetwork n) => Env n -> IO ()
 components env = do
   let r = env.store.db
       net = r.net
@@ -442,10 +452,10 @@ xpubBigBench args = do
               let cb =
                     Tx
                       1
-                      [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound]
-                      [TxOut 5000000000 (scriptOf hot)]
+                      [TxIn nullOutPoint (runPut (putBE (fromIntegral h :: Word32))) finalSequence]
+                      [TxOut (Satoshi 5000000000) (scriptOf hot)]
                       []
-                      0
+                      (LockTime 0)
                   b = mine parent.header [cb]
               add b
               awaitTip m b
@@ -455,7 +465,7 @@ xpubBigBench args = do
         (port, sock) <- bindRandomPortTCP "127.0.0.1"
         (portOff, sockOff) <- bindRandomPortTCP "127.0.0.1"
         let m' = m {config = m.config {FM.xpubCache = False}}
-            storeOff = store {fleet = Just m'} :: Store
+            storeOff = store {fleet = Just m'} :: Store 'BchRegTest
         manager <-
           H.newManager
             H.defaultManagerSettings {H.managerResponseTimeout = H.responseTimeoutMicro (600 * 1000000)}
@@ -538,10 +548,13 @@ xpubBigBench args = do
                 payTx j =
                   Tx
                     1
-                    [TxIn (OutPoint fundId (fromIntegral j)) "" maxBound]
-                    [TxOut (fundValue - 10000) (scriptOf (addressOf chain.key 0 ((j * 61) `mod` cfg.usedExternal)))]
+                    [TxIn (OutPoint fundId (fromIntegral j)) "" finalSequence]
+                    [ TxOut
+                        (Satoshi (fundValue - 10000))
+                        (scriptOf (addressOf chain.key 0 ((j * 61) `mod` cfg.usedExternal)))
+                    ]
                     []
-                    0
+                    (LockTime 0)
                 put js = do
                   rs <- putAll m tenure [(1800000000 + fromIntegral j, payTx j) | j <- js]
                   let bad = [r | r <- rs, r /= Pooled]
@@ -567,7 +580,7 @@ xpubBigBench args = do
                   (return ())
 
 -- | Wait for the member to keep the pool, and give its tenure.
-awaitKeeping :: Member -> IO Tenure
+awaitKeeping :: Member n -> IO Tenure
 awaitKeeping m = do
   let wait =
         readTVarIO m.keeping >>= \case
@@ -576,7 +589,7 @@ awaitKeeping m = do
   timeout 60000000 wait >>= maybe (fail "xpub-big: the store did not take the keeping of the pool in 60 s") return
 
 -- | Put transactions in the pool, again if the fleet tip is not known yet.
-putAll :: Member -> Tenure -> [(UnixTime, Tx)] -> IO [PutResult]
+putAll :: (KnownNetwork n) => Member n -> Tenure -> [(UnixTime, Tx n)] -> IO [PutResult]
 putAll m t txs = go (50 :: Int)
   where
     go n = do

@@ -73,7 +73,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.Default (def)
 import Data.List (mapAccumL, sort, transpose)
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Set qualified as Set
 import Data.Word (Word32)
 import Database.RocksDB (iterSeek, iterValid)
@@ -217,7 +217,7 @@ setGroups seed s = do
 
 -- | The chain: the background wallets, then the sets that are measured, so
 -- that their transactions are the newest.
-makeChain :: Network -> Config -> IO ([Block], [Set], Int)
+makeChain :: Network n -> Config -> IO ([Block n], [Set], Int)
 makeChain net cfg = do
   let background = map (walletOf cfg.seed) [0 .. cfg.background - 1]
       (_, sets) = mapAccumL place cfg.background kinds
@@ -281,7 +281,7 @@ worst = foldl' max 0
 -- | The addresses that a scan of a wallet derives: the used addresses of
 -- each chain and a gap after them. Derived with a list of its own, forced,
 -- and no database.
-deriveScanned :: Network -> Int -> Wallet -> IO [Address]
+deriveScanned :: (KnownChain n) => Network n -> Int -> Wallet -> IO [Address n]
 deriveScanned net gap w = do
   chains <- forM [(0, w.receiving), (1, w.change)] $ \(c, n) -> do
     let child = fromMaybe (error "No child key") (childKey w.key c)
@@ -291,7 +291,7 @@ deriveScanned net gap w = do
 -- | The places in the chain of the history of an address, newest first, as
 -- the rows of its history give them, numbers placed (no ids): what the build's
 -- read of the history does before it asks for the ids.
-positionsOf :: DatabaseReader -> Address -> IO [BlockRef]
+positionsOf :: (KnownNetwork n) => DatabaseReader n -> Address n -> IO [BlockRef]
 positionsOf db a =
   Q.withManyIters db (addrTxCF db.db) [AddrTxKeyA a] $ \case
     [it] -> Q.withPlaces db $ \places -> do
@@ -326,7 +326,8 @@ data Known = Known
     samples :: [(String, ([Double], [Int]))]
   }
 
-measureA :: Config -> Network -> Int -> DatabaseReader -> StoreRead -> Wallet -> IO Known
+measureA ::
+  (KnownNetwork n) => Config -> Network n -> Int -> DatabaseReader n -> StoreRead n -> Wallet -> IO Known
 measureA cfg net gap db chain w = do
   let spec = XPubSpec {key = w.key, deriv = DeriveNormal}
   (bals, firstScan) <- timed (chain.xPubBals spec >>= \b -> evaluate (length b) >> return b)
@@ -416,7 +417,7 @@ reportA cfg s ks = do
 
 -- | Time opening N iterators on the transaction index with 'Q.withManyIters',
 -- and opening and seeking each (no row read), for the addresses given.
-iteratorCosts :: Config -> DatabaseReader -> [Address] -> IO ()
+iteratorCosts :: (KnownNetwork n) => Config -> DatabaseReader n -> [Address n] -> IO ()
 iteratorCosts cfg r addrs = do
   putStrLn "\nC. What N iterators cost by themselves (the transaction index of the addresses of one wallet, ms)"
   printf

@@ -58,7 +58,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.List (sort, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Word (Word32, Word64)
 import GHC.Conc (getNumCapabilities, getNumProcessors)
 import GHC.RTS.Flags (GCFlags (..), getGCFlags)
@@ -128,10 +128,10 @@ walletOf label n =
 
 -- | The addresses of a wallet, in order: its receiving chain, then its
 -- change.
-addressesOf :: Wallet -> [Address]
+addressesOf :: Wallet -> [Address n]
 addressesOf w = [at m j | (m, n) <- [(0, w.receiving), (1, w.change)], j <- [0 .. n - 1]]
   where
-    at :: Word32 -> Int -> Address
+    at :: Word32 -> Int -> Address n
     at m j =
       xPubAddr
         ( fromMaybe
@@ -140,10 +140,10 @@ addressesOf w = [at m j | (m, n) <- [(0, w.receiving), (1, w.change)], j <- [0 .
         )
 
 -- | A plain address of a name.
-plain :: String -> Address
+plain :: String -> Address n
 plain name = PubKeyAddress (addressHash (C.pack ("haskoin-store offsets " <> name)))
 
-hotAddress :: Address
+hotAddress :: Address n
 hotAddress = pubKeyAddr (derivePublicKey (wrapSecKey True (fromMaybe (error "key") (secKey (C.replicate 32 '\x42')))))
 
 data Sizes = Sizes
@@ -160,15 +160,15 @@ sizesOf cfg =
       deepEach = 5000 `div` cfg.shrink
     }
 
-data Made = Made
-  { blocks :: [Block],
+data Made (n :: Net) = Made
+  { blocks :: [Block n],
     ntx :: !Int
   }
 
 -- | The blocks of the chain: the first holds a coinbase with an output for
 -- each payment, which the payments spend; then 500 payments to a block, and
 -- then the spends of every other output of A, five in a transaction.
-makeChain :: Network -> Config -> Wallet -> Wallet -> Made
+makeChain :: Network n -> Config -> Wallet -> Wallet -> Made n
 makeChain _ cfg shallowW deepW =
   Made
     { blocks = first : go first.header 2 (chunks 500 (map (.tx) payments <> spends)),
@@ -204,14 +204,20 @@ makeChain _ cfg shallowW deepW =
     cb1 =
       Tx
         1
-        [TxIn nullOutPoint (encode (1 :: Word32)) maxBound]
-        [TxOut (fromIntegral (length s) * paid + 1000) (scriptOf hotAddress) | (s, _) <- ordered]
+        [TxIn nullOutPoint (runPut (putBE (1 :: Word32))) finalSequence]
+        [TxOut (Satoshi (fromIntegral (length s) * paid + 1000)) (scriptOf hotAddress) | (s, _) <- ordered]
         []
-        0
+        (LockTime 0)
     cb1h = txHash cb1
     payments =
       [ PaidTx
-          { tx = Tx 1 [TxIn (OutPoint cb1h (fromIntegral j)) "" maxBound] [TxOut paid s | s <- ss] [] 0,
+          { tx =
+              Tx
+                1
+                [TxIn (OutPoint cb1h (fromIntegral j)) "" finalSequence]
+                [TxOut (Satoshi paid) s | s <- ss]
+                []
+                (LockTime 0),
             number = n
           }
       | (j, (ss, n)) <- zip [0 :: Int ..] ordered
@@ -221,19 +227,19 @@ makeChain _ cfg shallowW deepW =
     spends =
       [ Tx
           1
-          [TxIn (OutPoint h 0) "" maxBound | h <- hs]
-          [TxOut (fromIntegral (length hs) * paid - 1000) (scriptOf hotAddress)]
+          [TxIn (OutPoint h 0) "" finalSequence | h <- hs]
+          [TxOut (Satoshi (fromIntegral (length hs) * paid - 1000)) (scriptOf hotAddress)]
           []
-          0
+          (LockTime 0)
       | hs <- chunks 5 spent
       ]
     coinbase h =
       Tx
         1
-        [TxIn nullOutPoint (encode (fromIntegral h :: Word32)) maxBound]
-        [TxOut 5000000000 (scriptOf hotAddress)]
+        [TxIn nullOutPoint (runPut (putBE (fromIntegral h :: Word32))) finalSequence]
+        [TxOut (Satoshi 5000000000) (scriptOf hotAddress)]
         []
-        0
+        (LockTime 0)
     first = mine (genesisOf cfg) [cb1]
     go _ _ [] = []
     go parent h (now : later) =
@@ -241,7 +247,7 @@ makeChain _ cfg shallowW deepW =
        in blk : go blk.header (h + 1 :: Int) later
     genesisOf _ = bchRegTest.genesisHeader
 
-data PaidTx = PaidTx {tx :: Tx, number :: Maybe Int}
+data PaidTx (n :: Net) = PaidTx {tx :: Tx n, number :: Maybe Int}
 
 chunks :: Int -> [a] -> [[a]]
 chunks n = \case
@@ -312,7 +318,7 @@ table title rows = do
 -------------------------------------------------------------------------------
 
 -- | A pool, in memory, that has so many transactions of an address.
-poolWith :: Address -> [(UnixTime, TxHash)] -> PoolReads
+poolWith :: Address n -> [(UnixTime, TxHash)] -> PoolReads n
 poolWith a items =
   emptyPool
     { addressTxs = \x start size ->
@@ -425,7 +431,14 @@ offsetsBench args = do
         -- 5: 1,000 unconfirmed transactions of the pool at A
         let pending =
               [ ( fromIntegral (4000000000 + i :: Int),
-                  txHash (Tx 1 [TxIn nullOutPoint (encode (fromIntegral i :: Word32)) maxBound] [] [] 0)
+                  txHash
+                    ( Tx
+                        1
+                        [TxIn nullOutPoint (runPut (putBE (fromIntegral i :: Word32))) finalSequence]
+                        []
+                        []
+                        (LockTime 0)
+                    )
                 )
               | i <- [1 .. 1000 :: Int]
               ]

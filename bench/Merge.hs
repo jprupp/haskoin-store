@@ -38,7 +38,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.List (sort)
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode, putBE, runPut)
 import Data.Word (Word32, Word64)
 import Database.RocksDB
   ( BatchOp (..),
@@ -64,7 +64,7 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirector
 import System.IO (hFlush, stdout)
 import Text.Printf (printf)
 
-net :: Network
+net :: Network 'BtcRegTest
 net = btcRegTest
 
 -- | The numbers of merge records that the four kinds of key have.
@@ -138,7 +138,7 @@ mergeBench args = do
 -- | Open a database as the store does, with a block cache and Bloom
 -- filters, but for the compactions of RocksDB, which are off: a merge
 -- record stays in the table file that it was flushed to.
-open :: Int -> FilePath -> (DatabaseReader -> IO a) -> IO a
+open :: Int -> FilePath -> (DatabaseReader 'BtcRegTest -> IO a) -> IO a
 open cache dir =
   withReader families (\_ -> return ()) net 32 dir (Just cache) Nothing
   where
@@ -146,13 +146,13 @@ open cache dir =
       [(name, config {disableAutoCompactions = True}) | (name, config) <- layeredFamilyConfig cached]
 
 -- | The address of a kind of key and a number.
-address :: Int -> Int -> Address
+address :: Int -> Int -> Address 'BtcRegTest
 address kind i =
-  fromMaybe (error "no address") . eitherToMaybe . scriptToAddressBS net $
+  fromMaybe (error "no address") . eitherToMaybe . scriptToAddressBS $
     "\x76\xa9\x14" <> B.take 20 (hashOf kind i) <> "\x88\xac"
 
 hashOf :: Int -> Int -> ByteString
-hashOf kind i = encode (sha256 (encode (fromIntegral kind :: Word32, fromIntegral i :: Word64)))
+hashOf kind i = encode (sha256 (runPut (putBE (fromIntegral kind :: Word32) >> putBE (fromIntegral i :: Word64))))
 
 chunks :: Int -> [a] -> [[a]]
 chunks _ [] = []

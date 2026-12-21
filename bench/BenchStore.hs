@@ -54,7 +54,7 @@ import System.FilePath ((</>))
 -- ('storeMember'), which asks a node for the work of a block: the
 -- benchmark has none, so each call fails at once and the member hears
 -- nothing from it.
-noNode :: StoreConfig -> FilePath -> LinkConfig
+noNode :: StoreConfig n -> FilePath -> LinkConfig n
 noNode cfg folder =
   LinkConfig
     { net = cfg.net,
@@ -76,7 +76,8 @@ noNode cfg folder =
 -- given, which the store reads as a node's, and imported with its places;
 -- it is then the best block of the store, of its member of the fleet and
 -- of its events, as one that the follower imports.
-benchStore :: FilePath -> StoreConfig -> (Store -> (Block -> IO ()) -> IO a) -> IO a
+benchStore ::
+  (KnownNetwork n) => FilePath -> StoreConfig n -> (Store n -> (Block n -> IO ()) -> IO a) -> IO a
 benchStore folder cfg action = do
   writer <- newChainWriter cfg.net folder maxBlockFileSize
   benchStoreWith folder cfg (writeChainBlock writer) action
@@ -87,10 +88,11 @@ benchStore folder cfg action = do
 -- A benchmark whose folder holds a chain written before, which a fresh
 -- writer would write over, uses it.
 benchStoreWith ::
+  (KnownNetwork n) =>
   FilePath ->
-  StoreConfig ->
-  (BlockHeight -> Block -> IO BlockFileVal) ->
-  (Store -> (Block -> IO ()) -> IO a) ->
+  StoreConfig n ->
+  (BlockHeight -> Block n -> IO BlockFileVal) ->
+  (Store n -> (Block n -> IO ()) -> IO a) ->
   IO a
 benchStoreWith folder cfg write action = do
   redis <- mapM connectRedis cfg.redis
@@ -154,7 +156,7 @@ alwaysWell heard =
     }
 
 -- | The store of the benchmark, with the megabytes of its block cache.
-storeConfig :: Network -> FilePath -> Maybe String -> Logger -> Int -> StoreConfig
+storeConfig :: Network n -> FilePath -> Maybe String -> Logger -> Int -> StoreConfig n
 storeConfig net dir redis logger cache =
   StoreConfig
     { db = dir,
@@ -176,7 +178,7 @@ quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -
 
 -- | The web server of the benchmark, on a port, with the store's own
 -- readers and no limit on requests.
-webConfig :: Store -> Int -> WebConfig
+webConfig :: Store n -> Int -> WebConfig n
 webConfig store port =
   WebConfig
     { host = "127.0.0.1",
@@ -198,12 +200,12 @@ webConfig store port =
     }
 
 -- | The output script of an address.
-scriptOf :: Address -> ByteString
+scriptOf :: Address n -> ByteString
 scriptOf = fromMaybe (error "script") . addressToScriptBS
 
 -- | A block that holds the transactions on top of a parent, with a header
 -- that has the work of a regtest chain and the parent's difficulty.
-mine :: BlockHeader -> [Tx] -> Block
+mine :: BlockHeader -> [Tx n] -> Block n
 mine parent txs = Block header txs
   where
     merkle = either error id (buildMerkleRoot (map txHash txs))
