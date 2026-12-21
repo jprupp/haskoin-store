@@ -52,7 +52,7 @@ import Haskoin.Store.Fleet.Pool.Write qualified as W
 import Haskoin.Store.Fleet.PoolSums qualified as P
 import Haskoin.Store.Fleet.Proofs (writeProofSet)
 import Haskoin.Store.Fleet.Redis
-import Haskoin.Store.Integration.Wait (holdsWithin)
+import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Services (Valkey (..), withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
 import System.Timeout (timeout)

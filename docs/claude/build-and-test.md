@@ -31,7 +31,7 @@ Read this when you build, run or write tests.
   ZeroMQ, an RPC of the node that blocks, an STM variable, the rests of
   the mirrors (`lookUntil` of `MempoolSpec`), a pong of a WebSocket, a
   client that `CLIENT LIST` shows blocked. Only where none exists does it
-  look again and again, with `holdsWithin` of `Integration.Wait`; never a
+  look again and again, with `holdsWithin` of `Integration.Backoff`; never a
   `threadDelay` that stands for an event. Delays that remain test a timer
   or that something does not happen within a time.
   `Haskoin.Store.IntegrationSpec` has its environments as groups at the

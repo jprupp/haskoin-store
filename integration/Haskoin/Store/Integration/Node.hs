@@ -84,7 +84,7 @@ import Haskoin.Bitcoind.Zmq (Topic (..))
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Integration.Image (bchnImage, coreImage)
 import Haskoin.Store.Integration.Secret (Secret (..))
-import Haskoin.Store.Integration.Wait (pollWithin)
+import Haskoin.Store.Integration.Backoff (pollWithin)
 import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Manager.Config qualified as Follow
 import Haskoin.Store.Node.Rpc (followMethods)

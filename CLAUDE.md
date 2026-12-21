@@ -21,8 +21,12 @@ applies to every session.
   benchmarks run with `stack bench`.
 - A property runs 10 cases. Put the edges (boundaries, each branch,
   overflow) in an enumeration or example beside the property.
-- A test that waits for something waits for its sign (a message, an STM
-  variable, `holdsWithin`), never a `threadDelay` that stands for an event.
+- Tests on events only (JP): a verdict comes from events or counts (a
+  message, an STM variable, a thread's status), never from elapsed time.
+  Where no event can be hooked, poll with randomised exponential backoff
+  of tens to hundreds of ms (`pollWithin`, `holdsWithin`). A timeout is
+  only a hang backstop whose expiry fails. A test that cannot be written
+  so is deleted.
 - Tests name no address or port of the machine and use no program of the
   machine: nodes, Valkey and the rest run in containers of testbed,
   reached through Unix sockets. A real node is tested against, not a mock.

@@ -78,7 +78,7 @@ import Haskoin.Store.Integration.Node (quietNetwork)
 import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Secret (newPassword)
 import Haskoin.Store.Integration.Temp (withSocketDirectory)
-import Haskoin.Store.Integration.Wait (holdsWithin)
+import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.IntegrationSpec (Server (..), baseConfig, getJSON, listening, webConfig, withTestLog)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Manager.Config (FollowNode (..))

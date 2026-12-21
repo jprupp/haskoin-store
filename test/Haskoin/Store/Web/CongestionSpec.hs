@@ -4,15 +4,7 @@
 -- the scheduler's delay that it follows.
 module Haskoin.Store.Web.CongestionSpec (spec) where
 
-import Control.Concurrent (getNumCapabilities, threadDelay)
-import Control.Concurrent.Async (withAsyncOn)
-import Control.Exception (evaluate)
-import Control.Monad (forever, when)
-import Data.IORef (newIORef, readIORef, writeIORef)
-import Data.IntMap.Strict qualified as IntMap
-import Haskoin.Store.Services (inProcessOfItsOwn, requireHeapStats)
 import Haskoin.Store.Web.Congestion
-import System.Mem (performMajorGC)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
@@ -111,80 +103,8 @@ spec = do
       percentile 90 (500 : replicate 30 1) `shouldBe` 1
       weighted 90 [] `shouldBe` 0
 
-  describe "the probes of the scheduler's delay" $ do
-    -- the target is 25 ms; the thresholds leave a factor of two either way
-    --
-    -- On a machine that runs other work, the system holds up the whole
-    -- process at times, and the probes count that too, idle or not: so the
-    -- probes on idle capabilities are compared with the same probes on the
-    -- same capabilities busy, in the same process, just after.
-    inProcessOfItsOwn [] "stay well under the delay of busy capabilities when the capabilities are idle" $ do
-      caps <- getNumCapabilities
-      withProbes $ \ps -> do
-        _ <- lateness ps
-        threadDelay 1000000
-        idle <- lateness ps
-        busy <- fourOn [0 .. caps - 1] (threadDelay 1000000 >> lateness ps)
-        (idle, busy) `shouldSatisfy` \(i, b) -> 2 * i < b
-
-    inProcessOfItsOwn [] "rise well over the target with four busy threads on each capability" $ do
-      caps <- getNumCapabilities
-      fourOn [0 .. caps - 1] $ withProbes $ \ps -> do
-        _ <- lateness ps
-        threadDelay 1000000
-        d <- lateness ps
-        d `shouldSatisfy` (> 50000)
-
-    inProcessOfItsOwn [] "rise well over the target with four busy threads on one capability" $
-      fourOn [0] $
-        withProbes $ \ps -> do
-          _ <- lateness ps
-          threadDelay 1000000
-          d <- lateness ps
-          d `shouldSatisfy` (> 50000)
-
-    inProcessOfItsOwn [] "take the pauses of the collector out of the scheduler's delay" $ do
-      requireHeapStats
-      -- a map of a million entries, copied by every major collection,
-      -- which nothing else runs between
-      held <- evaluate (IntMap.fromList [(i, i) | i <- [1 .. 1_000_000 :: Int]])
-      withProbes $ \ps -> do
-        _ <- delays ps
-        let collectGC n = when (n > (0 :: Int)) (performMajorGC >> collectGC (n - 1))
-            measure = do
-              earlier <- delays ps
-              collectGC 20
-              d <- delays ps
-              return (earlier, d)
-            -- a machine that stalls the whole program between two
-            -- collections (a starved virtual machine) adds a delay that is
-            -- not the collector's, and spoils a measure: a wrong count of
-            -- the pauses spoils every one of them
-            spoiled (_, d) = d.scheduling >= d.raw `div` 2
-            remeasure n m
-              | n > (1 :: Int) && spoiled m = measure >>= remeasure (n - 1)
-              | otherwise = return m
-        (earlier, d) <- measure >>= remeasure 3
-        IntMap.size held `shouldBe` 1_000_000
-        d.collected `shouldSatisfy` (> earlier.collected)
-        d.raw `shouldSatisfy` (> 5000)
-        d.scheduling `shouldSatisfy` (< d.raw `div` 2)
   where
     steps c = scanl (flip (control c))
-
--- | Run an action with four threads that compute on each of these
--- capabilities.
-fourOn :: [Int] -> IO a -> IO a
-fourOn caps act = foldr (\i k -> busy i (busy i (busy i (busy i k)))) act caps
-  where
-    busy i k = withAsyncOn i spin (const k)
-
--- | A thread that computes, and allocates, so that GHC can take its core
--- from it at the end of its timeslice.
-spin :: IO ()
-spin = do
-  r <- newIORef (0 :: Int)
-  forever $ readIORef r >>= \x -> writeIORef r $! x + 1
 
 -- | Settings of the controller.
 settings :: Gen Control

@@ -7,14 +7,16 @@
 -- only for the threads of the requests to get where they are going.
 module Haskoin.Store.Web.AdmissionSpec (spec) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar)
 import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, forConcurrently, wait, withAsync)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar, tryTakeMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryTakeMVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (forM, replicateM)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import GHC.Conc (BlockReason (..), ThreadStatus (..), threadStatus)
+import Haskoin.Store.Integration.Backoff (pollWithin)
 import Haskoin.Store.Web.Admission
+import System.Timeout (timeout)
 import Test.Hspec
 
 spec :: Spec
@@ -24,13 +26,20 @@ spec = describe "the limit on the requests answered at once" $ do
     a <- newAdmissionWith clock (fixed 3 100)
     now <- newIORef (0 :: Int)
     most <- newIORef (0 :: Int)
-    done <- forConcurrently [1 :: Int .. 40] $ \_ ->
+    -- each request runs until the test lets them go: three run, the
+    -- others wait in line
+    go <- newEmptyMVar
+    requests <- async . forConcurrently [1 :: Int .. 40] $ \_ ->
       admitted a (const (return False)) $ do
         n <- atomicModifyIORef' now (\n -> (n + 1, n + 1))
         modifyIORef' most (max n)
-        threadDelay 2000
+        readMVar go
         atomicModifyIORef' now (\m -> (m - 1, ()))
         return True
+    settle a 3 37
+    readIORef now `shouldReturn` 3
+    putMVar go ()
+    done <- wait requests
     done `shouldSatisfy` and
     readIORef most `shouldReturn` 3
     l <- load a
@@ -109,9 +118,14 @@ spec = describe "the limit on the requests answered at once" $ do
 
   it "is no limit at all without a ceiling" $ do
     a <- newAdmission (fixed 0 0)
-    rs <- forConcurrently [1 :: Int .. 20] $ \_ ->
-      admitted a (const (return False)) (True <$ threadDelay 1000)
-    rs `shouldSatisfy` and
+    -- each waits until all twenty run at once
+    running <- newTVarIO (0 :: Int)
+    rs <- timeout 10000000 . forConcurrently [1 :: Int .. 20] $ \_ ->
+      admitted a (const (return False)) $ do
+        atomically (modifyTVar' running (+ 1))
+        atomically (readTVar running >>= check . (== 20))
+        return True
+    rs `shouldSatisfy` maybe False and
 
   it "gives a slot that the limit gains to the first in line at once" $ do
     (clock, _) <- handClock
@@ -298,12 +312,10 @@ handClock = do
 
 -- | Wait until so many requests run and so many wait.
 settle :: Admission -> Int -> Int -> IO ()
-settle a busy waiting = go (20000 :: Int)
-  where
-    go 0 = expectationFailure "the requests did not settle"
-    go n = do
-      l <- load a
-      if l.busy == busy && l.waiting == waiting then return () else threadDelay 500 >> go (n - 1)
+settle a busy waiting =
+  timeout 10000000 (atomically (loadNow a >>= \l -> check (l.busy == busy && l.waiting == waiting))) >>= \case
+    Just () -> return ()
+    Nothing -> load a >>= \l -> expectationFailure ("the requests did not settle: " <> show (l.busy, l.waiting))
 
 -- | What the controller did next.
 data Next = Stepped | Idle
@@ -317,13 +329,12 @@ data Next = Stepped | Idle
 -- starts, the controller may not have run since it woke, and still look
 -- blocked: then wait for a step only.
 nextStep :: Bool -> Async () -> MVar () -> IO Next
-nextStep idleCounts c stepped = go (120000 :: Int)
+nextStep idleCounts c stepped =
+  pollWithin 120 next ((,) <$> tryTakeMVar stepped <*> threadStatus (asyncThreadId c)) >>= \case
+    Just n -> return n
+    Nothing -> expectationFailure "the controller neither stepped nor waited" >> return Idle
   where
-    go 0 = expectationFailure "the controller neither stepped nor waited" >> return Idle
-    go n = do
-      s <- threadStatus (asyncThreadId c)
-      done <- tryTakeMVar stepped
-      case (done, s) of
-        (Just (), _) -> return Stepped
-        (Nothing, ThreadBlocked BlockedOnSTM) | idleCounts -> return Idle
-        _ -> threadDelay 1000 >> go (n - 1)
+    next = \case
+      (Just (), _) -> Just Stepped
+      (Nothing, ThreadBlocked BlockedOnSTM) | idleCounts -> Just Idle
+      _ -> Nothing

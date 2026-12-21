@@ -3,12 +3,13 @@
 -- room that is waited for, borrowed from and given back to.
 module Haskoin.Store.Settled.Build.TasksSpec (spec) where
 
-import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (concurrently)
+import Control.Concurrent.Async (async, asyncThreadId, poll, wait)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Monoid (Sum (..))
+import GHC.Conc (BlockReason (..), ThreadStatus (..))
+import Haskoin.Store.Integration.Backoff (blockedWithin)
 import Haskoin.Store.Settled.Build.Tasks
 import System.Timeout (timeout)
 import Test.Hspec
@@ -59,25 +60,22 @@ spec = do
     it "gives bytes at once when it has them" $ do
       room <- newRoom 10
       timeout ending (takeRoom room 4 >> takeRoom room 6) `shouldReturn` Just ()
-    it "makes the one who takes more bytes than it has wait" $ do
+    it "makes the one who takes more bytes than it has wait, and gives them when they are given back" $ do
       room <- newRoom 10
       takeRoom room 4
-      timeout wait (takeRoom room 7) `shouldReturn` Nothing
-    it "gives the bytes to the one who waits when they are given back" $ do
-      room <- newRoom 10
-      takeRoom room 4
-      -- The bytes are given back while the other thread waits
-      (taken, ()) <- concurrently (timeout ending (takeRoom room 7)) (threadDelay wait >> giveRoom room 1)
-      taken `shouldBe` Just ()
+      taker <- async (takeRoom room 7)
+      -- it waits in its transaction, not having taken
+      blocked <- blockedWithin 10 [BlockedOnSTM] (asyncThreadId taker)
+      early <- fmap (const ()) <$> poll taker
+      (blocked, early) `shouldBe` (Just (ThreadBlocked BlockedOnSTM), Nothing)
+      giveRoom room 1
+      timeout ending (wait taker) `shouldReturn` Just ()
     it "has its bytes back after withRoom, also when the action throws" $ do
       room <- newRoom 10
       result <- try (withRoom room 10 (throwIO (ErrorCall "stop")))
       result `shouldBe` (Left (ErrorCall "stop") :: Either ErrorCall ())
       timeout ending (takeRoom room 10) `shouldReturn` Just ()
   where
-    -- A twentieth of a second, in microseconds: the time that a take
-    -- which must wait is seen waiting
-    wait = 50000
     -- Ten seconds: the time within which a take that must not wait for
     -- ever ends, on a slow machine too, or during a pause of the
     -- collector. A take that waits for ever does not end in it either.

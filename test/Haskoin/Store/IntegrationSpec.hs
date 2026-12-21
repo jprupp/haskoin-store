@@ -204,7 +204,7 @@ import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Integration.Image (testProgram, toolsAttribute, toolsImage)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
-import Haskoin.Store.Integration.Wait (holdsWithin, pollWithin)
+import Haskoin.Store.Integration.Backoff (holdsWithin, pollWithin)
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store.Records (loggingTo)
 import Haskoin.Store.Services (Backend (..), Valkey (..), backend, withNode, withValkey)
@@ -2044,8 +2044,11 @@ oldBlockTest env = do
   replicateM_ 2 $ rpc env.node "generateblock" [String env.miner, toJSON ([] :: [Text])]
   waitSynced env
   (txA `elem`) <$> rawMempool env.node `shouldReturn` True
-  -- longer than a few clock ticks
-  threadDelay 3000000
+  -- a later payment that reaches the store marks that the store has taken
+  -- in all that the node said before it: the store lets a transaction go
+  -- only for what the node says, on no clock of its own
+  txB <- sendTo env.node to 100000
+  waitFor "the later payment in the store" ((== 200) . fst <$> getJSON env.plain ("/transaction/" <> T.unpack txB))
   (code, v) <- getJSON env.plain ("/transaction/" <> T.unpack txA)
   code `shouldBe` 200
   (field "block" v >>= field "mempool") `shouldSatisfy` isJust
@@ -3049,29 +3052,32 @@ eventsTest env = do
   four <- paid x ref [0, gap]
   [mined] <- mine env 1
   block <- maybe (fail "Not a hash") (return . EventBlock) (hexToBlockHash mined)
-  told all' 5
-  told key 3
-  told addressLog 2
-  told filtered 2
-  told quiet 1
-  told keyFirst 3
-  told addressFirst 2
-  threadDelay 500000
+  -- a second block, which every client hears, marks the end: what a
+  -- client heard before it is all that it hears of the rest
+  [marked] <- mine env 1
+  marker <- maybe (fail "Not a hash") (return . EventBlock) (hexToBlockHash marked)
+  told all' 6
+  told key 4
+  told addressLog 3
+  told filtered 3
+  told quiet 2
+  told keyFirst 4
+  told addressFirst 3
   mapM_ cancel listeners
-  (reverse <$> readIORef all') `shouldReturn` [one, two, three, four, block]
-  (reverse <$> readIORef key) `shouldReturn` [one, four, block]
-  (reverse <$> readIORef addressLog) `shouldReturn` [two, block]
-  (reverse <$> readIORef filtered) `shouldReturn` [three, block]
-  (reverse <$> readIORef quiet) `shouldReturn` [block]
-  (reverse <$> readIORef keyFirst) `shouldReturn` [one, four, block]
-  (reverse <$> readIORef addressFirst) `shouldReturn` [two, block]
+  (reverse <$> readIORef all') `shouldReturn` [one, two, three, four, block, marker]
+  (reverse <$> readIORef key) `shouldReturn` [one, four, block, marker]
+  (reverse <$> readIORef addressLog) `shouldReturn` [two, block, marker]
+  (reverse <$> readIORef filtered) `shouldReturn` [three, block, marker]
+  (reverse <$> readIORef quiet) `shouldReturn` [block, marker]
+  (reverse <$> readIORef keyFirst) `shouldReturn` [one, four, block, marker]
+  (reverse <$> readIORef addressFirst) `shouldReturn` [two, block, marker]
   -- from an event on: what came after it
   let since = "/events?after=" <> T.unpack (eventId one)
   again <- newIORef []
   resumed <- hearing since [] again
-  told again 4
+  told again 5
   cancel resumed
-  (reverse <$> readIORef again) `shouldReturn` [two, three, four, block]
+  (reverse <$> readIORef again) `shouldReturn` [two, three, four, block, marker]
   -- and the same without a WebSocket, one event to a line
   streamed <- eventLines env.plain since 4
   map (either error id . eitherDecode . BL.fromStrict) streamed `shouldBe` [two, three, four, block]
@@ -3560,7 +3566,7 @@ wireTest env = do
       groups = probesOf env.net lims samples
       asks = concat [concatMap mutations (take 1 g) <> concatMap (take 1 . mutations) (drop 1 g) | g <- groups]
   writeIORef env.wire.on True
-  mapM_ (sendAsk env.plain.manager (env.plain.url <> "/")) (asks <> overCaps)
+  mapM_ (sendAsk env.wire env.plain.manager (env.plain.url <> "/")) (asks <> overCaps)
   writeIORef env.wire.on False
   length asks `shouldSatisfy` (> 1000)
   refusalsTest env
