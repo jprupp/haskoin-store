@@ -63,7 +63,7 @@ blockModeOf shared = SharedFilesMode shared.blocks shared.index
 -- | The node's folder that the store reads: see the head of the module.
 -- Throws a t'StartupError' that says what the operator can do when the
 -- rule refuses.
-decideFiles :: (KnownNetwork n) => Network n -> Logger -> Maybe FilePath -> LinkConfig n -> IO SharedFolder
+decideFiles :: Network n -> Logger -> Maybe FilePath -> LinkConfig n -> IO SharedFolder
 decideFiles net logger blocksFolder lc = do
   (logPath, best) <- askNode
   decision <- locateFiles Ask {network = net, logPath, blocksFolder} best

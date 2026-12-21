@@ -1779,7 +1779,6 @@ rangeGroup m pin i g =
 -- many groups.
 rangesSkip ::
   (KnownNetwork n) =>
-  (KnownNetwork n) =>
   Member n ->
   Pin ->
   DatabaseReader n ->

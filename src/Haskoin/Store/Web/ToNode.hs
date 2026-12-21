@@ -22,7 +22,6 @@ import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Bitcoind.Rpc (RpcConfig, RpcError (..), call, sendRawTransaction)
-import Haskoin.Network.Constants (KnownNetwork)
 import Haskoin.Store.Log (Logger, logWarn, withSource)
 import Haskoin.Store.Node.Rpc (describeCallFailure, rpcServerTimeout)
 import Haskoin.Store.Web.Publish qualified as Publish
@@ -51,7 +50,7 @@ import System.Timeout (timeout)
 -- A refusal of the call itself, such as a 403 of a node whose
 -- @-rpcwhitelist@ leaves out @sendrawtransaction@, is logged with what to
 -- do ('Haskoin.Store.Node.Rpc.describeCallFailure').
-sendNode :: (KnownNetwork n) => Logger -> RpcConfig -> Tx n -> IO Publish.Direct
+sendNode :: Logger -> RpcConfig -> Tx n -> IO Publish.Direct
 sendNode logger rpc tx =
   timeout rpcServerTimeout (call rpc (sendRawTransaction tx)) >>= \case
     Nothing ->
