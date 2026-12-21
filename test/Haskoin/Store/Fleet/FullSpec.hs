@@ -29,10 +29,10 @@ import Data.ByteString.Char8 qualified as C8
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust, listToMaybe)
-import Data.Serialize (encode)
+import Data.Persist (encode)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Database.Redis qualified as Redis
-import Haskoin (OutPoint (..), Tx (..), TxIn (..), TxOut (..), scriptToAddressBS, txHash)
+import Haskoin (Net (..), scriptToAddressBS, txHash)
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Fleet.CacheSpec hiding (spec)
 import Haskoin.Store.Fleet.Member
@@ -57,7 +57,7 @@ spec = do
 
 -- | A put and a withdrawal throw, with the words of Redis, and leave the
 -- counter of versions and the pool as they were.
-poolTest :: Bed -> IO ()
+poolTest :: Bed 'BtcRegTest -> IO ()
 poolTest bed = do
   now <- round <$> getPOSIXTime
   t <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
@@ -80,7 +80,7 @@ poolTest bed = do
 -- writes nothing: the tip and the pool stay where they were. Once Redis
 -- has room, the next turns move the tip, and what the block confirmed
 -- leaves the pool.
-moveTest :: Bed -> IO ()
+moveTest :: Bed 'BtcRegTest -> IO ()
 moveTest bed = do
   c <- coins bed >>= maybe (fail "No coin") return . listToMaybe
   let tx = spend [c] []
@@ -103,7 +103,7 @@ moveTest bed = do
 -- below the lowest readable version goes. A piece that holds a
 -- transaction put again since also writes its life anew, and is refused
 -- whole; it goes once there is room.
-cleanUpTest :: Bed -> IO ()
+cleanUpTest :: Bed 'BtcRegTest -> IO ()
 cleanUpTest bed = do
   let n = poolNames bed.prefix
   t <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
@@ -126,7 +126,7 @@ cleanUpTest bed = do
 -- | A read of a key is answered as the chain and the pool give it, from a
 -- scan, while Redis is full: the cache refuses the layer of the key, and
 -- nothing of it is left. Once there is room, the next read leaves it.
-cacheTest :: Bed -> IO ()
+cacheTest :: Bed 'BtcRegTest -> IO ()
 cacheTest bed = do
   let x = xpub 41
       cached = cachedNow bed x
@@ -144,7 +144,7 @@ cacheTest bed = do
 -- for it: the docs of Valkey say that a command over the limit triggers
 -- eviction, but not what a @MULTI@ or a script does, and the pool is
 -- written by both.
-evictTest :: Bed -> IO ()
+evictTest :: Bed 'BtcRegTest -> IO ()
 evictTest bed = do
   let xs = map xpub [50 .. 59]
       cached = forM xs (cachedNow bed)
@@ -175,13 +175,13 @@ usedMemory conn =
 -- read to be kept throws while Redis is full: it keeps the fold after its
 -- answer is made, and that write is refused. It answers once there is
 -- room.
-foldTest :: Bed -> IO ()
+foldTest :: Bed 'BtcRegTest -> IO ()
 foldTest bed = do
   now <- round <$> getPOSIXTime
   hot <- coins bed >>= maybe (fail "No coin") return . listToMaybe
   let fan = spend [hot] (replicate memoAbove (script, 1000))
-      onward i = Tx 1 [TxIn (OutPoint (txHash fan) i) "" maxBound] [TxOut 500 script] [] 0
-      address = either error id (scriptToAddressBS bed.net script)
+      onward i = onto fan i 500 script
+      address = either error id (scriptToAddressBS script)
   t <- keeperTenure bed.conn (fleetKeys bed.prefix 32)
   put <- memberPut bed.a t [(now, tx) | tx <- fan : map onward [0 .. fromIntegral memoAbove - 1]]
   filter (/= Pooled) put `shouldBe` []
@@ -212,14 +212,14 @@ refused = \case
 
 -- | The counter of versions of the pool, the version that readers read,
 -- and the lowest readable version.
-counters :: Bed -> IO (Either Redis.Reply [Maybe ByteString])
+counters :: Bed n -> IO (Either Redis.Reply [Maybe ByteString])
 counters bed = Redis.runRedis bed.conn (Redis.mget (n.ver :| [n.published, n.floor]))
   where
     n = poolNames bed.prefix
 
 -- | The lowest readable version raised to the counter, as three moves of
 -- the tip raise it, so that the clean-up takes what left before.
-floorAtCounter :: Bed -> IO ()
+floorAtCounter :: Bed n -> IO ()
 floorAtCounter bed =
   Redis.runRedis bed.conn (Redis.get n.ver) >>= \case
     Right (Just v) -> void (Redis.runRedis bed.conn (Redis.set n.floor v))

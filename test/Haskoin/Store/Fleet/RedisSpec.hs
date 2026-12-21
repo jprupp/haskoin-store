@@ -22,11 +22,23 @@ import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Ord (Down (..))
-import Data.Serialize (Serialize, decode, encode, putWord64be, runPut)
+import Data.Persist (encode, getBE, putBE, runGet, runPut)
 import Data.Set qualified as Set
+import Data.Text qualified as T
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
-import Haskoin (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
+import Haskoin
+  ( LockTime (..),
+    Net (..),
+    OutPoint (..),
+    Satoshi (..),
+    Sequence (..),
+    Tx (..),
+    TxIn (..),
+    TxOut (..),
+    encodeHex,
+    txHash,
+  )
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..))
 import Haskoin.Store.Fleet (Held (..), Time, ballotValue, nextValue)
 import Haskoin.Store.Fleet qualified as F
@@ -271,10 +283,107 @@ spec = do
           \(conn, fresh) -> forM_ (permutations [minBound .. maxBound]) $ \order -> do
             keys <- fresh
             wipedAfter conn [keys] (handOver conn keys order)
+  -- the stores of a fleet share one Redis, and while a fleet is deployed
+  -- they are of two versions: what one writes there the other reads. The
+  -- bytes here are worked out by hand from the rules that the store had
+  -- when it wrote them with cereal (numbers with the high byte first, a
+  -- time upside down in a stamp), not taken from what the program writes
+  describe "the bytes of the fleet in Redis" $ do
+    it "writes a record as it was" $
+      encodeHex (L.record pinnedTx)
+        `shouldBe` T.concat
+          [ "000000006553f100",
+            "00000001" <> "00080707070707070707",
+            "00000004" <> "626f6479",
+            "00000003",
+            "00" <> "000461646472",
+            "02" <> "000461646472" <> "00080000000100000000" <> "00000000000002bc" <> "000173",
+            "03" <> "01000461646472" <> "00080000000100000009" <> "000463636363" <> "000000000000000a" <> "01",
+            "01" <> "0000000000000222" <> "000173"
+          ]
+    it "writes the posting of an address as it was, behind the stamp of its time upside down" $
+      map (fmap encodeHex) (L.addressPostings pinnedTx)
+        `shouldBe` [ ( "addr",
+                       T.concat
+                         [ "000461646472",
+                           "ffffffff9aac0eff" <> "00000001",
+                           "02" <> "00080000000100000000" <> "00000000000002bc" <> "000173",
+                           "03" <> "00080000000100000009" <> "000463636363" <> "000000000000000a" <> "01"
+                         ]
+                     )
+                   ]
+    it "writes the posting of a category as it was, behind the stamp of its time upside down" $
+      map encodeHex (L.categoryPostings pinnedTx)
+        `shouldBe` [ T.concat
+                       [ "000463636363",
+                         "ffffffff9aac0eff" <> "00000001",
+                         "03" <> "01000461646472" <> "00080000000100000009" <> "000000000000000a" <> "01",
+                         "01" <> "0000000000000222" <> "000173"
+                       ]
+                   ]
+    it "writes what spends an output as it was" $
+      encodeHex (L.spentMember (out 1 0) (block 2) 258) `shouldBe` "0000000100000000" <> "00000002" <> "00000102"
+    -- a vote behind a byte that says there is one, its block and its
+    -- letter each behind its length in eight bytes; a work that fits 32
+    -- bits behind the byte 0, and a larger one behind the byte 1, its
+    -- sign and the count of its bytes in eight, lowest byte first
+    it "writes the ballot of a store as it was" $ do
+      encodeHex (ballotValue (Just ("blok", F.Agrees)) Held {height = 258, work = 5})
+        `shouldBe` "01" <> "0000000000000004626c6f6b" <> "000000000000000161" <> "00000102" <> "0000000005"
+      encodeHex (ballotValue Nothing Held {height = 258, work = 2 ^ (64 :: Int)})
+        `shouldBe` "00" <> "00000102" <> "0101" <> "0000000000000009" <> "000000000000000001"
+    it "writes the block that the keeper holds next as it was" $
+      encodeHex (nextValue "blok" Held {height = 258, work = 5}) `shouldBe` "626c6f6b" <> "00000102" <> "0000000005"
   -- a fold kept under the version of the last change of its address or
   -- category is the fold that the postings give, at every version that a
   -- request may hold, whatever the keeper did since
   describe "the folds of the pool kept for each change" $ sequential $ aroundAll withRedis $ do
+    -- a kept fold is read by every store of the fleet, also by one of
+    -- another version while the fleet is deployed. The bytes are worked
+    -- out by hand from what the store kept with cereal: a summary behind a byte that
+    -- says there is one; the tokens as a list behind how many it has, in
+    -- eight bytes, each a name behind its length in eight bytes and eight
+    -- numbers of eight bytes; every number with its high byte first
+    it "are kept in the bytes that they were kept in" $ \(conn, fresh) -> do
+      keys <- fresh
+      wipedAfter conn [keys] $ do
+        let n = poolNames keys.prefix
+            tenure = Tenure "keeper"
+        void . Redis.runRedis conn . Redis.mset $
+          (keys.prefix <> "fleet:tenure", tenure.word) NonEmpty.:| [(keys.tip, "tip"), (n.tips, "0")]
+        W.write conn n 4 tenure W.noChange {W.put = [pinnedTx], W.at = W.AtTip (Just "tip")} >>= \case
+          Just _ -> return ()
+          Nothing -> expectationFailure "A write of the keeper was refused"
+        pin <- newPin "tip"
+        void (poolRead conn keys 4 pin "page" ["0", "1"])
+        let folds = do
+              s <- poolFolds conn keys 4 pin 0 "a" "s" L.summarise ["addr"]
+              t <- poolFolds conn keys 4 pin 0 "a" "t" (L.tokenTotals (Just . (.category))) ["addr"]
+              c <- poolFolds conn keys 4 pin 0 "c" "c" L.categoryTotals ["cccc"]
+              h <- poolFolds conn keys 4 pin 0 "c" "h" (L.tokenTotals (.address)) ["cccc"]
+              return (s, t, c, h)
+            tokens = PoolTokens 1 10 1 1 0 0 0 10
+            folded =
+              ( [Just (MemSummary 1 700 1 0 0 0 0)],
+                [[("cccc", tokens)]],
+                [Just (CategorySummary 1 1 0)],
+                [[("addr", tokens)]]
+              )
+            one = "0000000000000001"
+            none = "0000000000000000"
+            tokensHex = T.concat [one, "000000000000000a", one, one, none, none, none, "000000000000000a"]
+        -- folded from the postings, and kept
+        folds `shouldReturn` folded
+        kept <- Redis.runRedis conn (Redis.hgetall n.memo) >>= either (fail . show) return
+        Map.fromList [(field, encodeHex (keptFold value)) | (field, value) <- kept]
+          `shouldBe` Map.fromList
+            [ ("saaddr", T.concat ["01", one, "00000000000002bc", one, none, none, none, none]),
+              ("taaddr", T.concat [one, "0000000000000004" <> "63636363", tokensHex]),
+              ("cccccc", T.concat ["01", one, one, none]),
+              ("hccccc", T.concat [one, "0000000000000004" <> "61646472", tokensHex])
+            ]
+        -- read as they are kept
+        folds `shouldReturn` folded
     -- every order of three of a put, a withdrawal, a confirmation, a
     -- publication and a clean-up
     it "are the folds of the postings, for a new request and for one that began before, in every order" $
@@ -700,7 +809,7 @@ spec = do
       none `shouldBe` []
       totalled.bothCount `shouldSatisfy` (> 0)
       let listed' = map (\x -> (x.txid, x.time)) . postingsIn
-          stamp time t = runPut (putWord64be (complement time)) <> t
+          stamp time t = runPut (putBE (complement time)) <> t
       Just txs <- readPool conn keys 4 tip "range" ["a", a, "", "100"]
       listed' txs `shouldBe` [(t, time) | (time, t) <- mine.txs]
       forM_ (zip [0 ..] mine.txs) $ \(i, (time, t)) -> do
@@ -735,7 +844,7 @@ spec = do
       fleetCommit conn keys 4 (Just 0) Nothing (block 1) Nothing [] `shouldReturn` MovedTo (block 1)
       let pays t a =
             (txOf t [B.replicate 8 (fromIntegral t)])
-              { entries = [PoolTouches a, PoolPays a (block t <> encode (0 :: Word32)) 700 "s"]
+              { entries = [PoolTouches a, PoolPays a (out t 0) 700 "s"]
               }
           addrs = ["living", "dying", "late", "nobody"]
           sumsAt pin = poolRead conn keys 4 pin "sums" ("a" : "" : addrs)
@@ -762,7 +871,8 @@ spec = do
       -- an address with no posting is not answered
       readPool conn keys 4 (Just (block 1)) "sums" ["a", "", "nobody"] `shouldReturn` Just []
       -- and the fold of the store is the one of no postings, in its place
-      newPin (block 1) >>= \p -> poolFolds conn keys 4 p 1000 "a" "" length addrs `shouldReturn` [1, 1, 1, 0]
+      newPin (block 1) >>= \p ->
+        poolFolds conn keys 4 p 1000 "a" "" (Postings . length) addrs `shouldReturn` map Postings [1, 1, 1, 0]
       -- the only transaction of an address dies, and is not cleaned up: the
       -- address has a change and no posting
       keeperWithdraw conn keys 4 [block 2] >>= (`shouldSatisfy` isJust)
@@ -828,6 +938,15 @@ spec = do
       Map.keys (Map.filter (> now) (Map.fromList leases)) `shouldBe` Map.keys (live now model)
     lease = 10
 
+-- | How many postings a fold was given: a fold of the tests, which no
+-- store keeps.
+newtype Postings = Postings Int
+  deriving (Eq, Show)
+
+instance KeptFold Postings where
+  putFold (Postings n) = putBE @Word64 (fromIntegral n)
+  getFold = Postings . fromIntegral <$> getBE @Word64
+
 -- | The sums of the tokens of a category at an address, as the model has
 -- them.
 tokenTotalsOf :: PoolTokens -> P.TokenTotals
@@ -866,14 +985,14 @@ handOver conn keys order = do
       new = Tenure "new"
       addr i = B.pack [0, fromIntegral i, 5, 5]
       txid :: Int -> ByteString
-      txid i = encode (fromIntegral i :: Word32)
+      txid i = block (fromIntegral i)
       tx i =
         PoolTx
           { txid = txid i,
             time = 100 + fromIntegral i,
             inputs = [B.replicate 8 (fromIntegral i)],
             body = "body",
-            entries = [PoolTouches (addr i), PoolPays (addr i) (txid i <> encode (0 :: Word32)) 700 "s"]
+            entries = [PoolTouches (addr i), PoolPays (addr i) (txid i <> block 0) 700 "s"]
           }
       tenure t = void (Redis.runRedis conn (Redis.set (keys.prefix <> "fleet:tenure") t.word))
       -- whether each transaction is in the pool for a request, by both
@@ -959,12 +1078,12 @@ keptFolds conn keys steps = do
       tenure = Tenure "keeper"
       addr i = B.pack [0, fromIntegral i, 7, 7]
       categoryOf c = B.replicate 4 (fromIntegral (0xc0 + c))
-      txid i = encode (fromIntegral i :: Word32)
+      txid i = block (fromIntegral i)
   -- a tip began at version 0, as the first move of a fleet's tip begins
   -- one
   void . Redis.runRedis conn . Redis.mset $
     (keys.prefix <> "fleet:tenure", tenure.word) NonEmpty.:| [(keys.tip, "tip"), (n.tips, "0")]
-  let both :: (Eq r, Serialize r) => Pin -> ByteString -> ByteString -> ([L.Posting] -> r) -> [ByteString] -> IO Bool
+  let both :: (Eq r, KeptFold r) => Pin -> ByteString -> ByteString -> ([L.Posting] -> r) -> [ByteString] -> IO Bool
       both pin kind fold f ks = do
         raw <- poolFolds conn keys 4 pin 0 kind "" f ks
         first <- poolFolds conn keys 4 pin 0 kind fold f ks
@@ -989,11 +1108,11 @@ keptFolds conn keys steps = do
                 pick j = if null made then Nothing else Just (made !! (j `mod` length made))
                 spent = [(o, a) | Just (_, Just (o, a), _) <- [spend >>= pick]]
                 used = [o | Just (_, _, Just o) <- [use >>= pick]]
-                outputs = [(t <> encode (fromIntegral k :: Word32), addr a) | (k, a) <- zip [0 :: Int ..] pays]
+                outputs = [(t <> block (fromIntegral k), addr a) | (k, a) <- zip [0 :: Int ..] pays]
                 madeTokens =
                   [ PoolTokenOut
                       { address = Just (addr a),
-                        output = t <> encode (9 :: Word32),
+                        output = t <> block 9,
                         category = categoryOf c,
                         amount = 10,
                         nft = a == 1,
@@ -1100,17 +1219,53 @@ chunks :: Int -> [a] -> [[a]]
 chunks _ [] = []
 chunks n xs = take n xs : chunks n (drop n xs)
 
--- | A block of the tests, or a transaction: four bytes.
+-- | A transaction of the pool whose bytes in Redis the tests know: of
+-- time 1700000000 (0x6553f100, and 0xffffffff9aac0eff upside down), it
+-- spends an output, pays 700 (0x2bc) to the address @addr@, and makes
+-- there ten tokens of the category @cccc@ with a non-fungible one, on an
+-- output of 546 (0x222).
+pinnedTx :: PoolTx
+pinnedTx =
+  PoolTx
+    { txid = block 1,
+      time = 1700000000,
+      inputs = [B.replicate 8 7],
+      body = "body",
+      entries =
+        [ PoolTouches "addr",
+          PoolPays "addr" (out 1 0) 700 "s",
+          PoolMakes
+            PoolTokenOut
+              { address = Just "addr",
+                output = out 1 9,
+                category = "cccc",
+                amount = 10,
+                nft = True,
+                coins = Just (546, "s")
+              }
+        ]
+    }
+
+-- | The fold of a field of @pool:memo@, which is kept behind the two
+-- versions that it is kept under, each followed by a space.
+keptFold :: ByteString -> ByteString
+keptFold = afterSpace . afterSpace
+  where
+    afterSpace = B.drop 1 . C.dropWhile (/= ' ')
+
+-- | A block of the tests, or a transaction: four bytes, the number with
+-- its high byte first, so that the order of the bytes is that of the
+-- numbers.
 block :: Word32 -> ByteString
-block = encode
+block = runPut . putBE
 
 -- | An output of a transaction of the tests.
 out :: Word32 -> Word32 -> ByteString
-out t i = encode t <> encode i
+out t i = block t <> block i
 
 -- | The number of a block or of a transaction of the tests.
 number :: ByteString -> Word32
-number = either error id . decode
+number = either error id . runGet getBE
 
 -- | One of the four addresses of the tests.
 address :: Word32 -> ByteString
@@ -1247,10 +1402,10 @@ instance Arbitrary Reorg where
 -- each and spend some outputs that the others spend, and the outputs that
 -- are unspent at the new tip.
 data ReorgWorld = ReorgWorld
-  { below :: ![Tx],
-    abandoned :: ![Tx],
-    pool :: ![Tx],
-    added :: ![Tx],
+  { below :: ![Tx 'BtcRegTest],
+    abandoned :: ![Tx 'BtcRegTest],
+    pool :: ![Tx 'BtcRegTest],
+    added :: ![Tx 'BtcRegTest],
     free :: ![OutPoint]
   }
   deriving (Show)
@@ -1284,19 +1439,21 @@ reorgWorld (Reorg (as, ps, ns)) = ReorgWorld {below, abandoned, pool, added, fre
             Just tx -> let (txs, end) = adding (k + 1) (unspent left [tx]) (tx : chosen) more in (tx : txs, end)
     pick left cs = nubOrd [left !! (c `mod` length left) | c <- if null cs then [0] else take 2 cs]
     first = fromMaybe 0 . listToMaybe
-    made tag k ins = Tx 1 [TxIn o "" 0 | o <- ins] [TxOut 1000 "", TxOut 1000 ""] [] (tag * 1000 + k)
+    made tag k ins =
+      Tx 1 [TxIn o "" (Sequence 0) | o <- ins] [TxOut (Satoshi 1000) "", TxOut (Satoshi 1000) ""] [] $
+        LockTime (tag * 1000 + k)
 
 -- | The outputs that a transaction spends, and those that it makes.
-insOf, outsOf :: Tx -> [OutPoint]
+insOf, outsOf :: Tx 'BtcRegTest -> [OutPoint]
 insOf (Tx _ ins _ _ _) = [o | TxIn o _ _ <- ins]
 outsOf tx = [OutPoint (txHash tx) i | i <- [0, 1]]
 
 -- | What some transactions leave unspent of some outputs, with theirs.
-unspent :: [OutPoint] -> [Tx] -> [OutPoint]
+unspent :: [OutPoint] -> [Tx 'BtcRegTest] -> [OutPoint]
 unspent = foldl (\left tx -> filter (`notElem` insOf tx) left <> outsOf tx)
 
 -- | A transaction of the tests as the pool keeps it.
-pooledTx :: Word64 -> Tx -> PoolTx
+pooledTx :: Word64 -> Tx 'BtcRegTest -> PoolTx
 pooledTx k tx =
   PoolTx
     { txid = encode (txHash tx),
