@@ -2392,7 +2392,7 @@ redisPool net conn keys pin checked =
     ask what args = poolRead conn keys 32 pin what args <* checked
     -- a fold of all the postings of each key, kept in Redis for a key
     -- that has many ("Haskoin.Store.Fleet.Pool.Layout")
-    folds :: (Persist r) => ByteString -> ByteString -> ([L.Posting] -> r) -> [ByteString] -> IO [r]
+    folds :: (KeptFold r) => ByteString -> ByteString -> ([L.Posting] -> r) -> [ByteString] -> IO [r]
     folds kind fold f ks = poolFolds conn keys 32 pin L.memoAbove kind fold f ks <* checked
     posting kind m = either error id ((if kind == "a" then L.readAddressPosting else L.readCategoryPosting) 32 m)
     -- the postings of a key from a place, at most so many
