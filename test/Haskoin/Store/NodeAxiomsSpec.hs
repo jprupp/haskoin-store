@@ -246,7 +246,7 @@ forgets kind bed = withRamDir $ \dir -> do
 -- before; and what the node published before the block that is heard has
 -- all come by then, since one socket carries the messages of every topic,
 -- in their order.
-hearsNode :: (KnownNetwork n) => Bed n -> IORef [Message n] -> IO ()
+hearsNode :: Bed n -> IORef [Message n] -> IO ()
 hearsNode bed heard =
   timeout 30000000 go >>= maybe (expectationFailure "The subscriber hears nothing of the node") return
   where

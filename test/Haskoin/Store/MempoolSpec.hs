@@ -87,7 +87,7 @@ import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Haskoin
   ( KnownNetwork,
     LockTime (..),
-    Net,
+    Net (..),
     Network,
     OutPoint (..),
     Satoshi (..),
@@ -377,12 +377,12 @@ farBehind occupied bed = withRamDir $ \dir -> do
 -- node to decide where to read its blocks): the web server of a real
 -- store is given what the store heard through a gate, shut and then
 -- opened.
-unheard :: (KnownNetwork n) => Bed n -> IO ()
+unheard :: forall n. (KnownNetwork n) => Bed n -> IO ()
 unheard bed = withRamDir $ \dir -> do
   withMemberIn bed dir $ \_ server -> converges bed server 60
   gate <- newTVarIO False
   let shut w =
-        w {store = w.store {nodeHealth = gated gate w.store.nodeHealth}} :: WebConfig
+        w {store = w.store {nodeHealth = gated gate w.store.nodeHealth}} :: WebConfig n
   withMemberWeb id shut bed dir $ \store server -> do
     -- the first check, and those after
     forM_ [1 .. 3 :: Int] $ \_ -> do
@@ -801,7 +801,7 @@ refills bed = withRamDir $ \dir -> do
 -- transactions let it, 25 descendants of one by default, and drops the
 -- rest without a word on ZeroMQ: a block taken back must not have the
 -- parent of more than that, so that the node's mempool loses nothing.
-reorganise :: (KnownNetwork n) => Bed n -> Int -> IO () -> IO ()
+reorganise :: Bed n -> Int -> IO () -> IO ()
 reorganise bed depth between = do
   other <- getNewAddress bed.node
   first <- firstOfLast bed depth
@@ -817,7 +817,7 @@ reorganise bed depth between = do
 -- to its new best block in one step, as it does when a peer gives it a
 -- longer branch, with no best block in between. Run before the store
 -- starts: the node goes down and back up while it finds the branch.
-branchAside :: (KnownNetwork n) => Bed n -> Int -> IO (IO ())
+branchAside :: Bed n -> Int -> IO (IO ())
 branchAside bed depth = do
   old <- bestBlockHash bed.node
   -- not to the address of the blocks taken back ('reorganiseKeeping')
@@ -837,7 +837,7 @@ branchAside bed depth = do
 
 -- | The hash of the first of the last so many blocks of the node's chain:
 -- the block to forget to take them all back.
-firstOfLast :: (KnownNetwork n) => Bed n -> Int -> IO Text
+firstOfLast :: Bed n -> Int -> IO Text
 firstOfLast bed depth = do
   top <-
     rpc bed.node "getblockcount" [] >>= \case
@@ -852,7 +852,7 @@ firstOfLast bed depth = do
 -- their place, empty, so that no block takes what its mempool holds. The
 -- blocks taken back must hold nothing but their coinbases, or what they
 -- confirmed joins the mempool.
-reorganiseKeeping :: (KnownNetwork n) => Bed n -> Int -> IO ()
+reorganiseKeeping :: Bed n -> Int -> IO ()
 reorganiseKeeping bed depth = do
   -- not to the address of the blocks taken back, whose twins the node
   -- refuses as known to be invalid when they are made in the same second
@@ -1034,7 +1034,7 @@ refusesRpcAlone = withRamDir $ \dir -> withTestLog $ \logger _ -> do
         (baseConfig btcRegTest logger dir "redis://127.0.0.1:1")
           { follow = Nothing
           } ::
-          StoreConfig
+          StoreConfig 'BtcRegTest
   try (withStore cfg (\_ -> return ())) >>= \case
     Left (StartupError why) -> T.unpack why `shouldSatisfy` isInfixOf "no node to follow"
     Right () -> expectationFailure "The store started with no node to follow"
@@ -1393,11 +1393,11 @@ unceasing bed = do
 -- and of the store, thousands of transactions in some tests, which the
 -- stores of the twenty tests that run at once need the processors for:
 -- looks on a clock fast enough to see the end at once would take them.
-converges :: (KnownNetwork n) => Bed n -> Server -> Int -> IO ()
+converges :: Bed n -> Server -> Int -> IO ()
 converges = convergesWith (return ())
 
 -- | 'converges', with something to do at each look.
-convergesWith :: (KnownNetwork n) => IO () -> Bed n -> Server -> Int -> IO ()
+convergesWith :: IO () -> Bed n -> Server -> Int -> IO ()
 convergesWith each bed server seconds = do
   let look = each >> lookAt bed server
       done (node, ours, same, rest) = same && node == ours && rest == Nothing
@@ -1442,7 +1442,7 @@ convergesWith each bed server seconds = do
 -- against a node use it once for each kind of event that a store takes:
 -- transactions, a block, a reorganisation, a store started again, a node
 -- started again.
-settles :: (KnownNetwork n) => Bed n -> Server -> Int -> IO ()
+settles :: Bed n -> Server -> Int -> IO ()
 settles bed server seconds = do
   converges bed server seconds
   threadDelay 2000000
@@ -1455,7 +1455,7 @@ settles bed server seconds = do
 -- 'converges' proves it, whatever the pool holds: for a test that shows
 -- what a store does not have, such as a transaction whose message was
 -- lost, without waiting on a clock to see that it does not come.
-atRest :: (KnownNetwork n) => Bed n -> Server -> Int -> IO ()
+atRest :: Bed n -> Server -> Int -> IO ()
 atRest bed server seconds = do
   let look = (\(_, _, same, rest) -> (same, rest)) <$> lookAt bed server
       done (same, rest) = same && rest == Nothing
@@ -1480,7 +1480,7 @@ atRest bed server seconds = do
 -- store with no event of its mirror, such as a block of the node that the
 -- store has not imported, is seen at the next look, a quarter of a second
 -- later at most.
-lookUntil :: (KnownNetwork n) => Bed n -> Int -> IO a -> (a -> Bool) -> IO Bool
+lookUntil :: Bed n -> Int -> IO a -> (a -> Bool) -> IO Bool
 lookUntil bed seconds look done = do
   start <- getMonotonicTime
   let go = do
@@ -1509,13 +1509,13 @@ lookUntil bed seconds look done = do
       _ -> False
 
 -- | How the mirrors of the bed stand, all at once.
-mirrorRests :: (KnownNetwork n) => Bed n -> IO [Rest]
+mirrorRests :: Bed n -> IO [Rest]
 mirrorRests bed = readIORef bed.mirrors >>= atomically . mapM (runnerRest . snd)
 
 -- | One look at the node and at the store: the node's mempool, the
 -- store's, whether the store answers from the node's best block, and why
 -- the store is not at rest, if it is not ('converges').
-lookAt :: (KnownNetwork n) => Bed n -> Server -> IO (Set.Set Text, Set.Set Text, Bool, Maybe String)
+lookAt :: Bed n -> Server -> IO (Set.Set Text, Set.Set Text, Bool, Maybe String)
 lookAt bed server = do
   -- what the node did is handed to its socket of ZeroMQ
   void (rpc bed.node "syncwithvalidationinterfacequeue" [])
@@ -1589,9 +1589,9 @@ fund bed count = do
 
 -- | Have the wallet of the node pay so many satoshis to a script, and give
 -- the output that pays it: the wallet must pay the script exactly once.
-payOnce :: (KnownNetwork n) => Bed n -> ByteString -> Word64 -> IO OutPoint
+payOnce :: forall n. (KnownNetwork n) => Bed n -> ByteString -> Word64 -> IO OutPoint
 payOnce bed script value = do
-  address <- case scriptToAddressBS script >>= maybe (Left "no text") Right . addrToText bed.net of
+  address <- case addrToText <$> scriptToAddressBS @n script of
     Right a -> return a
     Left e -> fail ("No address for the script: " <> e)
   txid <- sendTo bed.node address value
@@ -1718,27 +1718,27 @@ withProcesses extra kind go =
       ensureWallet node
       miner <- getNewAddress node
       void $ generateTo node 150 miner
-      mirrors <- newIORef []
       withTestLog $ \logger logTail -> case nodeNetwork kind of
         SomeNetwork net ->
-          go
-            Bed
-              { control =
-                  Control
-                    { freezesNode = signalProcess running sigSTOP,
-                      thawsNode = signalProcess running sigCONT,
-                      restartsNode = restartProcess running,
-                      freezesRedis = redis.freeze,
-                      thawsRedis = redis.thaw
-                    },
-                node,
-                net,
-                miner,
-                redisURL = redis.url,
-                logger,
-                logTail,
-                mirrors
-              }
+          newIORef [] >>= \mirrors ->
+            go
+              Bed
+                { control =
+                    Control
+                      { freezesNode = signalProcess running sigSTOP,
+                        thawsNode = signalProcess running sigCONT,
+                        restartsNode = restartProcess running,
+                        freezesRedis = redis.freeze,
+                        thawsRedis = redis.thaw
+                      },
+                  node,
+                  net,
+                  miner,
+                  redisURL = redis.url,
+                  logger,
+                  logTail,
+                  mirrors
+                }
 
 -- | A bed with the container of the node given (from the password that
 -- the bed makes for the node), for a node that is started with other
@@ -1755,28 +1755,28 @@ withBedOf nodeSpecOf kind go = withSecret $ \secret -> withSecret $ \redisSecret
     ensureWallet node
     miner <- getNewAddress node
     void $ generateTo node 150 miner
-    mirrors <- newIORef []
     withTestLog $ \logger logTail -> case nodeNetwork kind of
       SomeNetwork net ->
-        go
-          Bed
-            { control =
-                Control
-                  { freezesNode = freezeNode p 0 kind,
-                    thawsNode = thawNode p 0 kind,
-                    restartsNode =
-                      void (engine ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
-                    freezesRedis = signalRedis redisSecret p "STOP",
-                    thawsRedis = signalRedis redisSecret p "CONT"
-                  },
-              node,
-              net,
-              miner,
-              redisURL = Valkey.redisURL redisSecret.password p,
-              logger,
-              logTail,
-              mirrors
-            }
+        newIORef [] >>= \mirrors ->
+          go
+            Bed
+              { control =
+                  Control
+                    { freezesNode = freezeNode p 0 kind,
+                      thawsNode = thawNode p 0 kind,
+                      restartsNode =
+                        void (engine ["restart", "--time", "30", containerName p (nodeContainer secret kind).name]),
+                      freezesRedis = signalRedis redisSecret p "STOP",
+                      thawsRedis = signalRedis redisSecret p "CONT"
+                    },
+                node,
+                net,
+                miner,
+                redisURL = Valkey.redisURL redisSecret.password p,
+                logger,
+                logTail,
+                mirrors
+              }
 
 -- | Send a signal to the Valkey container of a pod.
 signalRedis :: Secret -> Group -> String -> IO ()
@@ -1784,7 +1784,7 @@ signalRedis secret p sig = void (engine ["kill", "--signal", sig, containerName 
 
 -- | Empty the Valkey of the bed, between two runs of a store: a store
 -- that starts with an empty Redis.
-flush :: (KnownNetwork n) => Bed n -> IO ()
+flush :: Bed n -> IO ()
 flush bed = do
   conn <- Redis.checkedConnect (either error id (redisConnectInfo bed.redisURL))
   void (Redis.runRedis conn Redis.flushall)

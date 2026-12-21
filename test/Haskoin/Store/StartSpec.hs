@@ -38,7 +38,6 @@ import Data.ByteString.Char8 qualified as C
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf)
-import Data.Maybe (fromJust)
 import Data.Persist (BigEndian (..))
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -476,7 +475,7 @@ minerAddress _ = PubKeyAddress (ripemd160 (C.pack "haskoin-store start"))
 
 -- | 'minerAddress' as text.
 addressText :: (KnownNetwork n) => Network n -> Text
-addressText net = fromJust (addrToText (minerAddress net))
+addressText net = addrToText (minerAddress net)
 
 -- | The topics that a store hears of a node, all at one socket.
 allAt :: NodeKind -> FilePath -> [(String, FilePath)]
