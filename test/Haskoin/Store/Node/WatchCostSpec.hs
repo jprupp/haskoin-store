@@ -1,5 +1,5 @@
 -- | What it costs the watch of a node's files ("Haskoin.Store.Node.Watch")
--- to follow a chain: tests of time, and of what the watch holds.
+-- to follow a chain: tests of its work, and of what the watch holds.
 --
 -- The node is made up: a folder of block files written as a node writes
 -- them ("Haskoin.Store.Integration.BlockWriter"), of blocks with only
@@ -10,9 +10,10 @@
 --
 -- __With no flush.__ In files of 64 KiB as with @-fastprune@, a block
 -- costs the same whatever the blocks before it since the last flush, so
--- the whole costs time linear in their count: at each update the watch
--- walks only the records that are new, and reads each block once, so that
--- it follows the blocks here within the time limit.
+-- the whole costs work linear in their count: at each update the watch
+-- walks only the records that are new, and reads each block once. The
+-- test counts that work (reads of files, bytes read, bytes allocated), not
+-- time, which a loaded machine stretches.
 --
 -- __From the first file not left for good.__ A watch started from a file
 -- walks and holds the records of the files from it only, however many
@@ -20,8 +21,10 @@
 -- main network.
 module Haskoin.Store.Node.WatchCostSpec (spec) where
 
+import Control.Concurrent (runInBoundThread)
 import Control.Monad (foldM)
 import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as B8
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Persist (putBE, runPut)
@@ -48,18 +51,26 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Node.Watch
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
-import System.Timeout (timeout)
+import System.Mem (getAllocationCounter)
 import Test.Hspec
 
 spec :: Spec
 spec =
   describe "following the node's files" $ do
-    it "costs time linear in the blocks that no flush covers" $
+    it "does work linear in the blocks that no flush covers" $
       withMadeFolder (64 * 1024) $ \writer folder -> do
         watch0 <- orFail =<< startWatch folder 0
-        let blocks = take count (chainFrom genesis.header 1)
-        done <- timeout limit (foldM (follow writer folder) watch0 blocks >> pure ())
-        done `shouldBe` Just ()
+        let half = count `div` 2
+            (first, second) = splitAt half (take count (chainFrom genesis.header 1))
+        (one, watch1) <- runInBoundThread (followAll writer folder watch0 first)
+        (two, _) <- runInBoundThread (followAll writer folder watch1 second)
+        -- a few reads for each block, and as much work for the second half
+        -- as for the first: a watch that walked again the records it had
+        -- walked would read and allocate nearly three times as much in the second
+        let atMost a b = 4 * a <= 5 * b
+        (one.calls, two.calls) `shouldSatisfy` \(a, b) -> max a b <= readsPerBlock * half
+        (two.bytes, one.bytes) `shouldSatisfy` uncurry atMost
+        (two.allocated, one.allocated) `shouldSatisfy` uncurry atMost
     it "holds only the records of the files from the one it starts from" $
       withMadeFolder (64 * 1024) $ \writer folder -> do
         mapM_ (\b -> writeRecords writer b (Just [])) (take count (chainFrom genesis.header 1))
@@ -73,8 +84,8 @@ spec =
   where
     genesis = Block btcRegTest.genesisHeader [btcRegTest.genesisTx]
     count = 3000
-    -- microseconds
-    limit = 15000000
+    -- about fourteen: the new records, the block located, the index
+    readsPerBlock = 20
 
 -- | A folder of made-up block files of this size, with the genesis block
 -- and a block index that never changes, and the watch's view of it.
@@ -89,11 +100,47 @@ withMadeFolder size action =
     folder <- orFail =<< openWatchFolder btcRegTest dir (dir </> "index")
     action writer folder
 
--- | Writes a block, updates the watch, and locates the block in it, as
--- the store does when its node announces a block.
-follow :: ChainWriter -> WatchFolder 'BtcRegTest -> Watch -> Block 'BtcRegTest -> IO Watch
-follow writer folder w block = do
-  _ <- writeRecords writer block (Just [])
+-- | The work of the watch in following blocks one by one ('follow'):
+-- the reads of files it makes, the bytes they read and the bytes it
+-- allocates, summed over the updates and locates alone, not the writes.
+followAll :: ChainWriter -> WatchFolder 'BtcRegTest -> Watch -> [Block 'BtcRegTest] -> IO (Work, Watch)
+followAll writer folder w0 = foldM step (Work 0 0 0, w0)
+  where
+    step (total, w) block = do
+      _ <- writeRecords writer block (Just [])
+      w0work <- workSoFar
+      w' <- follow folder w block
+      w1work <- workSoFar
+      pure (total <> (w1work `minus` w0work), w')
+
+-- | Work done by this thread, as Linux and the runtime count it.
+data Work = Work {calls :: !Int, bytes :: !Int, allocated :: !Int}
+  deriving (Eq, Show)
+
+instance Semigroup Work where
+  Work a b c <> Work x y z = Work (a + x) (b + y) (c + z)
+
+minus :: Work -> Work -> Work
+minus (Work a b c) (Work x y z) = Work (a - x) (b - y) (c - z)
+
+-- | The work that this thread has done so far: its reads of files and the
+-- bytes they read (@syscr@ and @rchar@ of @\/proc\/thread-self\/io@,
+-- that file's own reads included), and the bytes it allocated. A Haskell
+-- thread counts only its own reads if it is bound ('runInBoundThread'):
+-- its safe calls run on its own thread of the system.
+workSoFar :: IO Work
+workSoFar = do
+  io <- B.readFile "/proc/thread-self/io"
+  allocated <- negate . fromIntegral <$> getAllocationCounter
+  let field name = [n | l <- B8.lines io, Just v <- [B8.stripPrefix name l], Just (n, _) <- [B8.readInt v]]
+  case (field "syscr: ", field "rchar: ") of
+    ([r], [b]) -> pure (Work r b allocated)
+    _ -> fail ("no count of reads in /proc/thread-self/io: " <> show io)
+
+-- | Updates the watch, and locates in it a block just written, as the
+-- store does when its node announces a block.
+follow :: WatchFolder 'BtcRegTest -> Watch -> Block 'BtcRegTest -> IO Watch
+follow folder w block = do
   u <- orFail =<< updateWatch folder w
   -- a block of a coinbase only spends no coin, and nothing is asked
   let spends _ _ = fail "a block of a coinbase only asked for the coins it spends"
