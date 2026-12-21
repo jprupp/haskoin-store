@@ -58,7 +58,6 @@ where
 
 import Codec.Compression.GZip qualified as GZip
 import Codec.Compression.Zstd.Lazy qualified as Zstd
-import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, cancel, link, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically)
@@ -201,10 +200,10 @@ import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (bracket, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
+import Haskoin.Store.Integration.Backoff (holdsWithin, pollWithin)
 import Haskoin.Store.Integration.Image (testProgram, toolsAttribute, toolsImage)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
-import Haskoin.Store.Integration.Backoff (holdsWithin, pollWithin)
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store.Records (loggingTo)
 import Haskoin.Store.Services (Backend (..), Valkey (..), backend, withNode, withValkey)
@@ -3160,25 +3159,41 @@ stopTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
 -- connection may last (@idleTimeout@) stays open, over a WebSocket and as
 -- a stream of lines, and tells the next block. Warp closes a connection
 -- that sends and receives nothing for that long, a WebSocket as any
--- other unless the server pauses that for it. The timeout here is a
--- second, and the streams wait two and a half: the wait is that of a
--- timer.
+-- other unless the server pauses that for it.
+--
+-- The sign that the timeout has passed for both streams is a third
+-- connection, opened after them, which sends nothing: Warp closes it at
+-- its timeout, and the timeouts of the streams, which began before, came
+-- first. Then a block is mined, which both must tell. The timeout is two
+-- seconds: Warp's timer runs for a moment at each send, and a runner of
+-- CI that stalls a test for a second in such a moment would cut a stream
+-- with one. On a failure, the test prints what the line stream got and
+-- the last lines of the log.
 quietTest :: (KnownNetwork n) => Env n -> IO ()
-quietTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
-  lineClient <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
-  wsClient <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
-  flip finally (Socket.close lineClient >> Socket.close wsClient) $
-    withAsync (runWebSocket (webConfig logger env.store) {idleTimeout = 1} sock) $ \web -> do
+quietTest env = withTestLog $ \logger logTail -> listening $ \(sock, server) -> do
+  lineClient <- unixSocket
+  wsClient <- unixSocket
+  silent <- unixSocket
+  told <- newIORef ""
+  let diagnose = do
+        got <- readIORef told
+        hPutStrLn stderr ("--- the line stream got: " <> show got)
+        logTail >>= mapM_ (hPutStrLn stderr)
+  flip finally (mapM_ Socket.close [lineClient, wsClient, silent]) . flip onException diagnose $
+    withAsync (runWebSocket (webConfig logger env.store) {idleTimeout = 2} sock) $ \web -> do
       link web
       Socket.connect lineClient (Socket.SockAddrUnix server.socket)
       sendAll lineClient "GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n"
       headers <- readUntil lineClient ("\r\n\r\n" `C8.isInfixOf`) ""
+      writeIORef told headers
       headers `shouldSatisfy` C8.isPrefixOf "HTTP/1.1 200"
       Socket.connect wsClient (Socket.SockAddrUnix server.socket)
       let opened = WS.runClientWithSocket wsClient "localhost" "/events?quiet=true" WS.defaultConnectionOptions []
       hash <- opened $ \c -> do
-        -- nothing to tell, for longer than a connection may stay silent
-        threadDelay 2500000
+        -- nothing to tell, until a connection opened after both streams
+        -- is closed for its silence
+        Socket.connect silent (Socket.SockAddrUnix server.socket)
+        timeout 30000000 (recv silent 4096) `shouldReturn` Just ""
         hash <-
           mine env 1 >>= \case
             [h] -> return (T.encodeUtf8 h)
@@ -3186,9 +3201,11 @@ quietTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> do
         let heard = WS.receiveData c >>= \m -> unless (hash `C8.isInfixOf` m) heard
         timeout 30000000 heard `shouldReturn` Just ()
         return hash
-      told <- timeout 30000000 (readUntil lineClient (hash `C8.isInfixOf`) headers)
-      fmap (hash `C8.isInfixOf`) told `shouldBe` Just True
+      lines' <- timeout 30000000 (readUntil lineClient (hash `C8.isInfixOf`) headers)
+      mapM_ (writeIORef told) lines'
+      fmap (hash `C8.isInfixOf`) lines' `shouldBe` Just True
   where
+    unixSocket = Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
     readUntil c enough got
       | enough got = return got
       | otherwise =
