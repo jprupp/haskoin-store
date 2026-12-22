@@ -333,7 +333,7 @@ data StoreRead (n :: Net) = StoreRead
     getAddressTxs :: Address n -> Limits -> IO [TxRef],
     -- | unspent outputs of an address, newest first
     getAddressUnspents :: Address n -> Limits -> IO [Unspent n],
-    -- | 'getAddressesTxs' in pages (t'Pages'): a long list is read as it is
+    -- | 'getAddressesTxs' in pages (type t'Haskoin.Store.Common.Pages'): a long list is read as it is
     -- sent, and held a few pages at a time
     addressesTxPages :: [Address n] -> Limits -> IO (Pages TxRef),
     -- | 'getAddressesUnspents' in pages

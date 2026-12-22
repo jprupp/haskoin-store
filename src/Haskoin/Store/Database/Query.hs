@@ -954,7 +954,7 @@ scanPastList it base start skip most make = do
           Just !x -> eat (left - 1) (x : acc) rest
           Nothing -> eat left acc rest
 
--- | 'scanPastList' in pages of so many items (t'Pages'): the first page read
+-- | 'scanPastList' in pages of so many items (type t'Haskoin.Store.Common.Pages'): the first page read
 -- now, each later one when its action runs, in order ('orderedPages'),
 -- from where the one before it stopped. The iterator must stay open until
 -- the last page is read. Each item is made from the bytes of its key and
