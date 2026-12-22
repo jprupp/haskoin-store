@@ -605,6 +605,17 @@ getTxIdsIn r refs = do
 
 getTxIdsAt :: DatabaseReader n -> [BlockRef] -> IO [TxHash]
 getTxIdsAt _ [] = return []
+getTxIdsAt r@DatabaseReader {table = Just table} refs =
+  -- the blocks from the table of the view, and of each chunk only the 32
+  -- bytes of each place asked
+  getTxIdsIn r =<< mapM placed refs
+  where
+    placed ref = case ref of
+      BlockRef {height, position}
+        | Just row <- rowAt table height,
+          position < row.count ->
+            return (row.hash, ref)
+      _ -> throwIO (PlaceUnknown ref)
 getTxIdsAt r refs = do
   -- runs of the refs at one height, in their order: a page of a busy
   -- address has many refs in each block
@@ -928,8 +939,8 @@ getEntryHeads r n as =
       (rows, _) <- iterChunk it defaultChunkConfig {chunkPrefix = encodeSmall (AddrTxKeyA a), chunkEntries = n}
       entries <- fmap concat . forM rows $ \(k, v) ->
         case (decodeSmall k :: Either String (AddrTxKey n), decodeSmall v) of
-        (Right (AddrTxKey _ sp), Right row) -> rowEntries r a sp row
-        _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decodeSmall"))
+          (Right (AddrTxKey _ sp), Right row) -> rowEntries r a sp row
+          _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decodeSmall"))
       return (i, take n entries)
     return (map snd (sortOn fst found))
   where
