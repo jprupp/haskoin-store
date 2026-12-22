@@ -180,10 +180,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common
-  ( applyLimitC,
-    conduitPages,
-    onePage,
-    Counted (..),
+  ( Counted (..),
     Group (..),
     KeyTotals (..),
     Limits (..),
@@ -191,6 +188,8 @@ import Haskoin.Store.Common
     StoreRead (..),
     WalletJoin (..),
     applyLimitC,
+    conduitPages,
+    onePage,
     unspentKey,
     xPubTooLarge,
   )
@@ -225,14 +224,14 @@ import Haskoin.Store.Database.Query.Pooled
     PoolReads (..),
     Posted (..),
     applySummary,
-    groupRefs,
-    numberRefs,
-    joinFrom,
-    pooledRead,
-    withCoinJoin,
     coinPagesOf,
     coinsPast,
+    groupRefs,
+    joinFrom,
     joinSource,
+    numberRefs,
+    pooledRead,
+    withCoinJoin,
     withJoin,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), addrOutCF, addrTxCF, derivedAddrs, withSnapshotReader)
@@ -246,9 +245,9 @@ import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
-import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import Haskoin.Store.Fleet.PoolView (PoolView, Viewing, freshView, mayHoldAddress, mayHoldTx, maySpendFrom, newViewing, raiseMark)
 import Haskoin.Store.Fleet.PoolView qualified as V
+import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.XPub.Steps (Base (..), Steps, baseOf, newSteps, stepsKept)

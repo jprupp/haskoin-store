@@ -112,6 +112,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Persist (Persist)
 import Data.Set qualified as Set
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Database.RocksDB
   ( ChunkConfig (..),
@@ -158,7 +159,6 @@ import Haskoin.Store.Database.BlockTable (BlockTable, Row (..), heightOfNumber, 
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, retrieve, retrieveCF)
 import Haskoin.Store.Database.Types
-import Data.Vector.Unboxed qualified as VU
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Web.Pieces (pageSpans)
 import System.Metrics.StatsD (decrementGauge, incrementCounter, incrementGauge)

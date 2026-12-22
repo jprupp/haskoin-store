@@ -77,8 +77,8 @@ import Data.Either (rights)
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
 import Data.Map.Strict (Map)
-import Data.Maybe (fromMaybe)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Database.Redis (Connection, Redis, RedisResult, Reply (..))
@@ -502,11 +502,11 @@ writes n t v known p others publish news =
               N.Wrote
                 N.Batch
                   { version = v,
-                  publishes = publish,
-                  addresses,
-                  txids = map ((.txid) . fst) p.born,
-                  spentTxs = distinct [B.take (B.length tx.txid) o | (tx, _) <- p.born, o <- tx.inputs]
-                }
+                    publishes = publish,
+                    addresses,
+                    txids = map ((.txid) . fst) p.born,
+                    spentTxs = distinct [B.take (B.length tx.txid) o | (tx, _) <- p.born, o <- tx.inputs]
+                  }
           }
     ]
   where

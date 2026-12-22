@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+
 -- |
 -- Module      : Haskoin.Store.Database.BlockTable
 -- Copyright   : (c) Haskoin Developers

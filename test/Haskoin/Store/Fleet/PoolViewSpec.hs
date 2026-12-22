@@ -16,7 +16,8 @@ spec :: Spec
 spec = do
   describe "the news of the pool" $ do
     prop "reads back what it wrote" $
-      forAll anyNews $ \n -> readNews (newsFields n) === Right n
+      forAll anyNews $
+        \n -> readNews (newsFields n) === Right n
     it "refuses an entry without its kind" $
       readNews [("n", "1"), ("e", "w"), ("v", "1")] `shouldSatisfy` either (const True) (const False)
   describe "a view of the pool" $ do

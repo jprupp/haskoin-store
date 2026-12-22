@@ -108,8 +108,8 @@ import Data.Word (Word16, Word32, Word64)
 import Database.RocksDB (Iterator)
 import Database.RocksDB.Query (matchingAsListCF)
 import Haskoin
-  ( BlockHash,
-    Address,
+  ( Address,
+    BlockHash,
     KnownNetwork,
     Net,
     OutPoint (..),
@@ -125,22 +125,22 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common
-  ( onePage,
-    Pages,
-    conduitPages,
-    Group (..),
+  ( Group (..),
     GroupAt (..),
     Limits (..),
     Origin (..),
+    Pages,
     Start (..),
     StoreRead (..),
     Touch (..),
     applyLimitsC,
     blockBytePieces,
     blockTxPieces,
+    conduitPages,
     deOffset,
     mergeDescBounded,
     mergeDescGroups,
+    onePage,
     scanXPubBals,
     txRefKey,
     unspentKey,

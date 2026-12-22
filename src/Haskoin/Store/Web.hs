@@ -223,18 +223,18 @@ import Haskoin.Store.Fleet.Member
   ( Member (..),
     TipMoved (..),
     answeringFrom,
-    memberFreshView,
     fleetQuery,
     memberAwaitTip,
     memberEvents,
+    memberFreshView,
     memberPoolBody,
     memberProof,
     memberProofIds,
     memberTip,
     setHealthy,
   )
-import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Fleet.PoolView (PoolView (..))
+import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Log
   ( LogLevel (..),

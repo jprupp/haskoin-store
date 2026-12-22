@@ -90,10 +90,10 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader)
 import Haskoin.Store.Common
 import Haskoin.Store.Data
+import Haskoin.Store.Database.BlockTable (BlockTable)
 import Haskoin.Store.Database.Merge (balanceOperator, historyOperator, tokenOperator)
 import Haskoin.Store.Database.Properties (Properties (..), properties, summed)
 import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
-import Haskoin.Store.Database.BlockTable (BlockTable)
 import Haskoin.Store.Database.Types (BlockFileVal)
 import System.Metrics.StatsD
 

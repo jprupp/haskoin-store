@@ -187,8 +187,14 @@ num = C.pack . show
 -- word of the counter of versions ("Haskoin.Store.Fleet.Pool.News").
 tell :: (Monad m) => Keys -> Told -> Atomic m ()
 tell k told = do
-  count <- fromMaybe 0 <$> getNumber k.newsCount
   word <- fromMaybe "" <$> get k.epoch
+  tellAs k word told
+
+-- | 'tell' with the word given: a transaction that sets the word reads the
+-- word it began with, not the one it sets.
+tellAs :: (Monad m) => Keys -> ByteString -> Told -> Atomic m ()
+tellAs k word told = do
+  count <- fromMaybe 0 <$> getNumber k.newsCount
   xadd k.news newsKeep (newsFields News {number = count + 1, word, told})
   setNumber k.newsCount (count + 1)
 
@@ -694,9 +700,10 @@ advance k keeper saw target given bsize how path = do
       incrBy k.ver 1
       -- a counter that counts has a word, as the writes of the pool give
       -- it ("Haskoin.Store.Fleet.Pool.Write")
-      get k.epoch >>= \case
-        Nothing -> set k.epoch keeper.word
-        Just _ -> return ()
+      word <-
+        get k.epoch >>= \case
+          Nothing -> set k.epoch keeper.word >> return keeper.word
+          Just w -> return w
       v <- poolVersion k
       setNumber k.published v
       setNumber k.floor v
@@ -704,7 +711,7 @@ advance k keeper saw target given bsize how path = do
       unless (B.null at) (incrBy k.restarts 1)
       set k.tip target
       incrBy k.moves 1
-      tell k (N.Moved v target True)
+      tellAs k word (N.Moved v target True)
       emit k "b" target
       return (MovedTo target)
     changed restart written = do
