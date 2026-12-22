@@ -32,6 +32,16 @@
 -- below zero or leaving a doomed view with no reader
 -- ("Haskoin.Store.Database.Views.Readers").
 --
+-- = The chain in memory
+--
+-- Each view holds the main chain of its snapshot as a table
+-- ("Haskoin.Store.Database.BlockTable"), made from the snapshot itself
+-- when the view is taken, so that a request that reads through the view
+-- finds its blocks in memory, and finds the same blocks there as in the
+-- snapshot. The table of the last view taken is kept to make the next
+-- one, which shares all but its newest rows with it
+-- ("Haskoin.Store.Database.BlockTable.Sync").
+--
 -- The blocks can be of any type that can be compared, as in
 -- "Haskoin.Store.Fleet".
 module Haskoin.Store.Database.Views
@@ -46,11 +56,14 @@ module Haskoin.Store.Database.Views
 where
 
 import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, readTVarIO, stateTVar)
-import Control.Exception (mask_)
+import Control.Exception (mask_, onException)
 import Control.Monad (forM_)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Database.RocksDB (DB, Snapshot, createSnapshot, releaseSnapshot)
 import Haskoin.Network.Data (Net)
+import Haskoin.Store.Database.BlockTable (BlockTable, emptyTable)
+import Haskoin.Store.Database.BlockTable.Sync (syncTable)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), snapshotReader)
 import Haskoin.Store.Database.Views.Readers qualified as R
 import Haskoin.Store.Exception (bracket)
@@ -58,15 +71,20 @@ import Haskoin.Store.Exception (bracket)
 -- | The views of a database, by block.
 data Views (n :: Net) b = Views
   { reader :: !(DatabaseReader n),
-    held :: !(TVar (R.Views b Held))
+    held :: !(TVar (R.Views b Held)),
+    -- | the table of the last view taken, written only by 'takeView'
+    latest :: !(IORef BlockTable)
   }
 
--- | A snapshot of the database.
-newtype Held = Held {snapshot :: (DB, Snapshot)}
+-- | A snapshot of the database, with its main chain.
+data Held = Held
+  { snapshot :: !(DB, Snapshot),
+    chain :: !BlockTable
+  }
 
 -- | No views yet, of a database.
 newViews :: DatabaseReader n -> IO (Views n b)
-newViews reader = Views reader <$> newTVarIO Map.empty
+newViews reader = Views reader <$> newTVarIO Map.empty <*> newIORef emptyTable
 
 -- | Take a view of the database as it is now, for a block. The caller must
 -- be the one that writes to the database, between the import of that block
@@ -77,7 +95,15 @@ newViews reader = Views reader <$> newTVarIO Map.empty
 takeView :: (Ord b) => Views n b -> b -> IO ()
 takeView views block = mask_ $ do
   snapshot <- createSnapshot views.reader.db
-  let fresh = Held {snapshot}
+  table <-
+    ( do
+        r <- snapshotReader views.reader (fst snapshot)
+        old <- readIORef views.latest
+        syncTable r old
+    )
+      `onException` releaseSnapshot snapshot
+  writeIORef views.latest table
+  let fresh = Held {snapshot, chain = table}
   spare <- atomically . stateTVar views.held $ R.took block fresh
   forM_ spare (releaseSnapshot . (.snapshot))
 
@@ -119,7 +145,7 @@ withViewAt views block action = bracket enter leave (mapM run)
     enter = atomically . stateTVar views.held $ \m -> case R.enter block m of
       Just (taken, m') -> (Just taken, m')
       Nothing -> (Nothing, m)
-    run taken = snapshotReader views.reader (fst taken.snapshot) >>= action
+    run taken = snapshotReader views.reader (fst taken.snapshot) >>= \r -> action r {table = Just taken.chain}
     leave Nothing = return ()
     leave (Just _) = do
       free <- atomically . stateTVar views.held $ R.leave block

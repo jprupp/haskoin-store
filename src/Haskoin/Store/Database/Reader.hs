@@ -93,6 +93,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Merge (balanceOperator, historyOperator, tokenOperator)
 import Haskoin.Store.Database.Properties (Properties (..), properties, summed)
 import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
+import Haskoin.Store.Database.BlockTable (BlockTable)
 import Haskoin.Store.Database.Types (BlockFileVal)
 import System.Metrics.StatsD
 
@@ -141,7 +142,13 @@ data DatabaseReader (n :: Net) = DatabaseReader
     -- numbers, its span ('Haskoin.Store.Database.Types.AddrTxKey').
     -- 'productionSpanBits' wherever the store opens a database; the
     -- tests set fewer, so that a few blocks cross spans
-    spanBits :: !Int
+    spanBits :: !Int,
+    -- | the main chain of the snapshot that this reader reads, in memory
+    -- ("Haskoin.Store.Database.BlockTable"): set by
+    -- 'Haskoin.Store.Database.Views.withViewAt' to the table of its view.
+    -- 'Nothing' for a reader of the live database, whose chain may move
+    -- under it; its reads look the blocks up in the database
+    table :: !(Maybe BlockTable)
   }
 
 -- | Addresses of an xpub, external then change, in order of index. Each
@@ -283,7 +290,8 @@ withReader families check net gap dir blockCache stats m = do
               relocate,
               familyNames = map (T.pack . fst) (families False),
               blockCacheSize = blockCache,
-              spanBits = productionSpanBits
+              spanBits = productionSpanBits,
+              table = Nothing
             }
     check bdb
     m bdb
@@ -618,7 +626,7 @@ numberCF db = columnFamilies db !! 13
 -- | A reader of a snapshot of the database of another reader: the same
 -- in everything, but that it reads the snapshot.
 snapshotReader :: DatabaseReader n -> DB -> IO (DatabaseReader n)
-snapshotReader r snapshot = return r {db = snapshot}
+snapshotReader r snapshot = return r {db = snapshot, table = Nothing}
 
 -- | Run an action with a reader of a snapshot of the database as it is now,
 -- for reads that must see one moment. The reader must not be used after

@@ -153,6 +153,7 @@ import Haskoin.Store.Common
     orderedPages,
   )
 import Haskoin.Store.Data
+import Haskoin.Store.Database.BlockTable (BlockTable, Row (..), hashFirstAt, heightOfNumber, rowAt)
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, retrieve, retrieveCF)
 import Haskoin.Store.Database.Types
@@ -215,32 +216,48 @@ rowEntries r a sp (HistoryRow bytes) =
 -- their first transaction, each with the first number after it and its
 -- height. For the numbers of the rows of a page, which are mostly of a few
 -- blocks.
-data Places = Places
+data Places
+  = -- | the table of the view of the reader, which has every block
+    InTable !BlockTable
+  | -- | an iterator, for a reader of no view
+    Seeking !Seek
+
+-- | An iterator on the column family @number@, and the blocks that it found.
+data Seek = Seek
   { iter :: !Iterator,
     -- the first number of each block found, with the highest number found
     -- in it
     known :: !(IORef (Map.Map Word64 (Word64, BlockHeight, BlockHash)))
   }
 
--- | Run an action with a t'Places' of the database of a reader.
+-- | Run an action with a t'Places' of the database of a reader: its
+-- table, if it is a reader of a view, or else an iterator.
 withPlaces :: DatabaseReader n -> (Places -> IO a) -> IO a
-withPlaces r f =
-  bracket_ (gauge r 1) (gauge r (-1)) $
-    withIterConfig r.db (Just (numberCF r.db)) defaultIterConfig $ \it -> do
-      known <- newIORef Map.empty
-      f Places {iter = it, known}
+withPlaces r f = case r.table of
+  Just table -> f (InTable table)
+  Nothing ->
+    bracket_ (gauge r 1) (gauge r (-1)) $
+      withIterConfig r.db (Just (numberCF r.db)) defaultIterConfig $ \it -> do
+        known <- newIORef Map.empty
+        f (Seeking Seek {iter = it, known})
 
 -- | The place in the chain of the transaction of a number: the block of
--- the main chain that holds it, found with one seek in the column family
--- @number@ (the key of the number, every bit turned, lands on the newest
--- block whose first number is not above it), and its position there. A
--- number of no block is an error: the database contradicts itself.
+-- the main chain that holds it, found in the table, or else with one seek
+-- in the column family @number@ (the key of the number, every bit turned,
+-- lands on the newest block whose first number is not above it), and its
+-- position there. A number of no block is an error: the database
+-- contradicts itself.
 placeOf :: Places -> Word64 -> IO BlockRef
 placeOf p n = fst <$> placeAt p n
 
 -- | 'placeOf' with the hash of the block of the main chain that holds it.
 placeAt :: Places -> Word64 -> IO (BlockRef, BlockHash)
-placeAt p n =
+placeAt (InTable table) n = case heightOfNumber table n of
+  Just height
+    | Just (hash, first) <- hashFirstAt table height ->
+        return (BlockRef {height, position = fromIntegral (n - first)}, hash)
+  _ -> throwIO (NumberUnknown n)
+placeAt (Seeking p) n =
   readIORef p.known >>= \known -> case Map.lookupLE n known of
     -- a number of a block already found, at or below the highest number
     -- that was found in it: in it, as no block starts between the two
@@ -275,6 +292,12 @@ instance Exception NumberUnknown where
 -- the pool is above every number.
 startNumber :: DatabaseReader n -> BlockRef -> IO (Maybe Word64)
 startNumber r = \case
+  BlockRef {height, position}
+    | Just table <- r.table -> return $ case rowAt table height of
+        Just b
+          | b.count > 0 -> Just (b.first + fromIntegral (min position (b.count - 1)))
+          | otherwise -> Just b.first
+        Nothing -> Nothing
   BlockRef {height, position} -> do
     heads <- catMaybes <$> (getBlocksAtHeight r height >>= mapM (getBlockHead r))
     return $ case filter (.main) heads of
@@ -490,15 +513,21 @@ getTxIdsAt r refs = do
   -- address has many refs in each block
   runs <- either throwIO return (runsOf refs)
   let heights = Set.toList (Set.fromList (map fst runs))
-  -- the blocks at each height, and the head of the first of each, in one
-  -- multi-get each: the first is nearly always the block of the main chain
-  lists <- retrieveManyCF r (heightCF r.db) [HeightKey height | height <- heights]
-  let wanted = [(height, hs) | (height, Just (HeightVal hs@(_ : _))) <- zip heights lists]
-  heads :: [Maybe BlockHead] <- retrieveManyCF r (blockCF r.db) [BlockKey h | (_, h : _) <- wanted]
-  count r $ \s -> incrementCounter s.dataBlockCount (length heads)
-  mains <- fmap catMaybes . forM (zip wanted heads) $ \case
-    ((height, h : _), Just b) | b.main -> return (Just (height, (h, b.count)))
-    ((height, hs), _) -> fmap (\(h, b) -> (height, (h, b.count))) <$> mainOf (drop 1 hs)
+  mains <- case r.table of
+    -- the blocks from the table of the view
+    Just table ->
+      return [(height, (row.hash, fromIntegral row.count)) | height <- heights, Just row <- [rowAt table height]]
+    -- the blocks at each height, and the head of the first of each, in
+    -- one multi-get each: the first is nearly always the block of the
+    -- main chain
+    Nothing -> do
+      lists <- retrieveManyCF r (heightCF r.db) [HeightKey height | height <- heights]
+      let wanted = [(height, hs) | (height, Just (HeightVal hs@(_ : _))) <- zip heights lists]
+      heads :: [Maybe BlockHead] <- retrieveManyCF r (blockCF r.db) [BlockKey h | (_, h : _) <- wanted]
+      count r $ \s -> incrementCounter s.dataBlockCount (length heads)
+      fmap catMaybes . forM (zip wanted heads) $ \case
+        ((height, h : _), Just b) | b.main -> return (Just (height, (h, b.count)))
+        ((height, hs), _) -> fmap (\(h, b) -> (height, (h, b.count))) <$> mainOf (drop 1 hs)
   let mainAt = Map.fromList mains
       -- the chunks of all the places, in one multi-get
       keys =

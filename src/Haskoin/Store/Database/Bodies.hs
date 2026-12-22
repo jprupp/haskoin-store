@@ -76,7 +76,7 @@ import Data.List (zip4)
 import Data.Map.Strict qualified as Map
 import Data.Persist (encode)
 import Data.Set qualified as Set
-import Data.Word (Word64)
+import Data.Word (Word32, Word64)
 import Database.RocksDB (multiGetCF)
 import Haskoin
   ( Block (..),
@@ -101,6 +101,7 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (sharesCoinbaseId)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getTxPlaces)
+import Haskoin.Store.Database.BlockTable (Row (..), rowAt)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, heightCF)
 import Haskoin.Store.Database.Small (decodeSmall)
@@ -169,7 +170,8 @@ instance Exception BodyMissing where
 -- transactions in the node's files.
 data Held (n :: Net) = Held
   { hash :: !BlockHash,
-    block :: !BlockHead,
+    -- | the time in its header
+    time :: !Word32,
     places :: !(Maybe (BlockReader n, BlockFileVal, TxPlaces))
   }
 
@@ -180,7 +182,7 @@ held r height = do
   forM found $ \(hash, block) -> do
     files <- getBlockFileVal r hash
     tx <- getTxPlaces r hash
-    return Held {hash, block, places = (,,) <$> r.blockFiles <*> files <*> tx}
+    return Held {hash, time = block.header.timestamp, places = (,,) <$> r.blockFiles <*> files <*> tx}
   where
     mainAt = \case
       [] -> return Nothing
@@ -218,7 +220,7 @@ chainTxDataHere r txs = do
 txData :: Map.Map BlockHeight (Held n) -> BlockRef -> Tx n -> [Utxo] -> TxData n
 txData blocks ref tx coins = TxData ref tx prevs False False time IntMap.empty
   where
-    time = fromIntegral (blockOf blocks ref).block.header.timestamp
+    time = fromIntegral (blockOf blocks ref).time
     prevs = IntMap.fromList (zip [0 ..] [Prev coin.output.script coin.output.value | coin <- coins])
 
 -- | The bytes of confirmed transactions in the format of the network, as
@@ -240,26 +242,45 @@ batchOf r txs = do
   heldBlocks r (map snd txs)
 
 -- | The blocks of the main chain at the heights of some places in the
--- chain, each looked up once: the blocks at the heights in one multi-get,
--- and the data and places of the first block of each height in another,
--- which is nearly always the block of the main chain ('held' otherwise).
+-- chain, each looked up once. A reader of a view has them in its table
+-- ("Haskoin.Store.Database.BlockTable"), and reads only the places of
+-- their transactions, in one multi-get. Another reads the blocks at the
+-- heights in one multi-get, and the data and places of the first block of
+-- each height in another, which is nearly always the block of the main
+-- chain ('held' otherwise).
 heldBlocks :: DatabaseReader n -> [BlockRef] -> IO (Map.Map BlockHeight (Held n))
-heldBlocks r refs = do
-  let heights = Set.toList (Set.fromList [height | BlockRef {height} <- refs])
-  lists <- Q.retrieveManyCF r (heightCF r.db) (map HeightKey heights)
-  let firsts = [(height, h) | (height, Just (HeightVal (h : _))) <- zip heights lists]
-      keys h = [encode (BlockKey h), encode (BlockFileKey h), encode (TxPlacesKey h)]
-  rows <- case firsts of
-    [] -> return []
-    _ -> multiGetCF r.db (blockCF r.db) (concatMap (keys . snd) firsts)
-  found <- forM (zip firsts (triples rows)) $ \((height, hash), (row, files, tx)) ->
-    case eitherToMaybe . decodeSmall =<< row of
-      Just block | block.main -> do
-        let places = (,,) <$> r.blockFiles <*> (eitherToMaybe . decodeSmall =<< files) <*> (eitherToMaybe . decodeSmall =<< tx)
-        return [(height, Held {hash, block, places})]
-      _ -> maybe [] (\b -> [(height, b)]) <$> held r height
-  return (Map.fromList (concat found))
+heldBlocks r refs = case r.table of
+  Just table -> fromTable table
+  Nothing -> fromKeys
   where
+    heights = Set.toList (Set.fromList [height | BlockRef {height} <- refs])
+    -- the blocks from the table of the view, and the places of their
+    -- transactions in one multi-get
+    fromTable table = do
+      let rows = [(height, row) | height <- heights, Just row <- [rowAt table height]]
+          placed = [(height, row, v) | (height, row@Row {files = Just v}) <- rows]
+      txs <- case r.blockFiles of
+        Just _ -> Q.retrieveManyCF r (blockCF r.db) [TxPlacesKey row.hash | (_, row, _) <- placed]
+        Nothing -> return []
+      let places = Map.fromList [(height, (v, tx)) | ((height, _, v), Just tx) <- zip placed txs]
+      return . Map.fromList $
+        [ (height, Held {hash = row.hash, time = row.time, places = (\bf (v, tx) -> (bf, v, tx)) <$> r.blockFiles <*> Map.lookup height places})
+        | (height, row) <- rows
+        ]
+    fromKeys = do
+      lists <- Q.retrieveManyCF r (heightCF r.db) (map HeightKey heights)
+      let firsts = [(height, h) | (height, Just (HeightVal (h : _))) <- zip heights lists]
+          keys h = [encode (BlockKey h), encode (BlockFileKey h), encode (TxPlacesKey h)]
+      rows <- case firsts of
+        [] -> return []
+        _ -> multiGetCF r.db (blockCF r.db) (concatMap (keys . snd) firsts)
+      found <- forM (zip firsts (triples rows)) $ \((height, hash), (row, files, tx)) ->
+        case eitherToMaybe . decodeSmall @BlockHead =<< row of
+          Just block | block.main -> do
+            let places = (,,) <$> r.blockFiles <*> (eitherToMaybe . decodeSmall =<< files) <*> (eitherToMaybe . decodeSmall =<< tx)
+            return [(height, Held {hash, time = block.header.timestamp, places})]
+          _ -> maybe [] (\b -> [(height, b)]) <$> held r height
+      return (Map.fromList (concat found))
     triples (a : b : c : more) = (a, b, c) : triples more
     triples _ = []
 
@@ -381,7 +402,7 @@ blockTxData r b
   | otherwise = case r.blockFiles of
       Nothing -> return Nothing
       Just bf ->
-        getBlockFileVal r h >>= \case
+        filesOf >>= \case
           -- the genesis block has no undo data
           Just v@BlockFileVal {undo = Just _} ->
             readAt bf v >>= \case
@@ -389,6 +410,10 @@ blockTxData r b
               Nothing -> readIORef r.relocate >>= ($ h) >>= maybe (return Nothing) (readAt bf)
           _ -> return Nothing
   where
+    -- from the table of the view, if it has the block
+    filesOf = case r.table >>= (`rowAt` b.height) of
+      Just row | row.hash == h -> return row.files
+      _ -> getBlockFileVal r h
     readAt bf v = case v.undo of
       Nothing -> return Nothing
       Just undoPlace -> fromRecords <$> readBlockBytes bf v.block <*> readUndoData bf undoPlace b.header.prev
