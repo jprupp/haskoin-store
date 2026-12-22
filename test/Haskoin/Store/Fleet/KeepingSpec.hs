@@ -9,7 +9,8 @@
 -- 'D.advance'), run against the model of Redis ('runPure'), and every
 -- choice in between is the store's own rule ('ailment', 'nextStep'). What
 -- the model adds is the world: the blocks, what each store's node has,
--- stores that stop and start, and the clock.
+-- stores that stop and start, losses of blocks by nodes and stores, and the
+-- clock.
 --
 -- The checker goes through every state that a small world can reach: every
 -- interleaving of the stores' steps, of their imports, of the events of
@@ -26,11 +27,15 @@
 --   runs out of stores that stopped) changes the keeping;
 -- * __liveness__: every run without events ends in states where a store
 --   keeps, has imported its node's block, and has moved the tip to it; or
---   where no store may keep, each one outnumbered or outpaced ('settled');
+--   where no store may keep, each one outnumbered, outpaced or waiting for
+--   its node to have the work that the last keeper had ('settled');
 -- * __the fleet only moves forward__: no move takes the state that the
 --   fleet agreed on back: the pair of the count of moves of the tip and
 --   the published version of the pool, ordered by the first and then by
 --   the second ('agreed');
+-- * __the tip loses no work__: no move takes the tip to a block of less work
+--   ('lowers'), and the block that the last keeper said next never has less
+--   work than the tip ('forgetful');
 -- * the number of changes of keeper that a run without events can make,
 --   at most.
 module Haskoin.Store.Fleet.KeepingSpec (spec) where
@@ -107,6 +112,15 @@ data Event
     Stop !Int
   | -- | a store starts again: its member knows nothing
     Start !Int
+  | -- | a store's node falls back to a block below its best one, as after
+    -- a crash before it flushed its newest blocks. The store takes no
+    -- block back for it (@Behind@ of "Haskoin.Store.Follow")
+    Forget !Int !Int
+  | -- | a store loses power, if it runs, and starts again with its newest
+    -- block this one: what it imported above it was not on its disk yet
+    Recover !Int !Int
+  | -- | Redis loses all that it had
+    Wipe
   deriving (Eq, Ord, Show)
 
 -- | A world: its blocks, its stores, Redis, the clock, and the events still
@@ -220,6 +234,13 @@ onNodes ns w = w {stores = Map.fromList (zipWith on (Map.toList w.stores) (ns <>
   where
     on (s, st) n = (s, st {node = n})
 
+-- | A world of two stores that have a keeper and the tip on this block
+-- before anything happens. The election goes one way, the first store's: the
+-- worlds that elect go through its orders, and the states of the events are
+-- few enough here.
+settledOn :: Int -> [(Int, Int, Integer)] -> [[Event]] -> World
+settledOn b bs script = (calm (calm (onNodes [b, b] (world bs 2 [])))) {script}
+
 -- | Run a decision of the stores against Redis, at the time of the world.
 decide :: World -> (forall m. (Monad m) => Atomic m a) -> (a, World)
 decide w d = case runPure w.now d w.db of
@@ -275,11 +296,10 @@ keeperOf w = case tenureOf w of
 act :: World -> Int -> World
 act w0 s =
   let st0 = store w0 s
-      (now, w1) = case fromMaybe StepLook st0.step of
-        StepMove -> (StepMove, moving w0)
-        _ -> (StepTurn, turning w0)
-      st1 = store w1 s
-   in with w1 s st1 {step = nextStep now (isJust st1.keeping)}
+      (next, w1) = case fromMaybe StepLook st0.step of
+        StepMove -> (nextStep StepMove True, moving w0)
+        _ -> let (t, w) = turning w0 in (nextStep StepTurn t.moves, w)
+   in with w1 s (store w1 s) {step = next}
   where
     turning w =
       let st = store w s
@@ -300,15 +320,17 @@ act w0 s =
                 best
                 (Just (held w st.imported))
                 seen
-       in with w' s $
-            st
-              { keeping = case t.lease of
-                  Renewed -> st.keeping
-                  TakenAnew x -> Just x
-                  _ -> Nothing,
-                reported = Just st.imported,
-                well = isNothing (t.standing >>= \(_, v, near) -> ailment v near)
-              }
+       in ( t,
+            with w' s $
+              st
+                { keeping = case t.lease of
+                    Renewed -> st.keeping
+                    TakenAnew x -> Just x
+                    _ -> Nothing,
+                  reported = Just st.imported,
+                  well = isNothing (t.standing >>= \(_, v, near) -> ailment v near)
+                }
+          )
     -- a word that no tenure of this store has, in Redis or in its member
     fresh w =
       let used = mapMaybe (fmap (.word)) [(store w s).keeping, tenureOf w]
@@ -334,6 +356,17 @@ act w0 s =
             Just b | b `notElem` chain w r -> D.Reorganising ahead
             _ -> D.Changing ahead
 
+-- | Whether a store's node is behind the store itself: its best block is
+-- below the store's newest one, on the same chain ('Forget'). The store
+-- waits for its node, and imports nothing.
+behind :: World -> Store -> Bool
+behind w st = st.node /= st.imported && st.node `elem` chain w st.imported
+
+-- | The block that a store ends on, if no event comes: its node's best
+-- block, or its own newest one when its node is 'behind' it.
+endsOn :: World -> Store -> Int
+endsOn w st = if behind w st then st.imported else st.node
+
 -- | The state that the fleet agreed on, as a pair ordered by its first
 -- number and then by its second (the order of a tuple): the count of
 -- moves of the tip, and the version of the pool that the last move or
@@ -352,7 +385,7 @@ agreed w = (ask w (K.getNumber keys.moves), ask w (K.getNumber keys.published))
 moves :: World -> [(Move, Bool)]
 moves w =
   [(Act s, True) | (s, st) <- Map.toList w.stores, st.running]
-    <> [(Import s, True) | (s, st) <- Map.toList w.stores, st.running, st.node /= st.imported]
+    <> [(Import s, True) | (s, st) <- Map.toList w.stores, st.running, st.node /= st.imported, not (behind w st)]
     <> [(Lapse s, not st.running) | (s, st) <- Map.toList w.stores, lives (name s)]
     <> [(LapseLease s, True) | (s, st) <- Map.toList w.stores, st.running, isNothing st.reported, leased (name s)]
     <> [(LapseTenure, isNothing (keeperOf w)) | maybe False (> clock) (ask w (K.getNumber keys.tenureEnds))]
@@ -397,9 +430,13 @@ happen :: Event -> World -> World
 happen e w = case e of
   Hear s b -> let st = store w s in with w s st {node = b}
   Stop s -> let st = store w s in with w s st {running = False, step = Nothing}
-  Start s ->
-    let st = store w s
-     in with w s st {running = True, keeping = Nothing, step = Nothing, reported = Nothing, view = False, well = True}
+  Start s -> let st = store w s in with w s (started st)
+  Forget s b -> let st = store w s in with w s st {node = b}
+  Recover s b -> let st = store w s in with w s (started st) {imported = b}
+  Wipe -> w {db = emptyDb}
+  where
+    started st =
+      st {running = True, keeping = Nothing, step = Nothing, reported = Nothing, view = False, well = True}
 
 -------------------------------------------------------------------------------
 -- The checker
@@ -436,6 +473,9 @@ key rens w = minimum (map under rens)
             Hear s b -> Hear (to s) b
             Stop s -> Stop (to s)
             Start s -> Start (to s)
+            Forget s b -> Forget (to s) b
+            Recover s b -> Recover (to s) b
+            Wipe -> Wipe
        in ( [(n, cell n v) | (n, v) <- Map.toList w.db, n `elem` read'],
             Map.fromList [(to s, believes st) | (s, st) <- Map.toList w.stores],
             sort (map (map event) w.script)
@@ -476,18 +516,40 @@ renamings w =
       Hear s b -> Hear (r Map.! s) b
       Stop s -> Stop (r Map.! s)
       Start s -> Start (r Map.! s)
+      Forget s b -> Forget (r Map.! s) b
+      Recover s b -> Recover (r Map.! s) b
+      Wipe -> Wipe
 
 -- | A move out of a state: the move, whether it is fair, the state that it
 -- leads to, whether it changes the keeping, whether it is a write of
 -- the keeper that changed Redis under a tenure that Redis did not have,
--- and whether it took the state that the fleet agreed on back ('agreed').
-data Edge = Edge {by :: !Move, fair :: !Bool, to :: !Int, changes :: !Bool, unfenced :: !Bool, backward :: !Bool}
+-- whether it took the state that the fleet agreed on back ('agreed'), and
+-- whether it moved the tip to a block of less work ('lowers').
+data Edge = Edge
+  { by :: !Move,
+    fair :: !Bool,
+    to :: !Int,
+    changes :: !Bool,
+    unfenced :: !Bool,
+    backward :: !Bool,
+    lowered :: !Bool
+  }
 
--- | Every state that a world reaches, each with what the checker asks of it
--- (whether a store breaks the rule of health, whether it is 'settled'),
--- the moves out of it, and the move that first reached it.
+-- | What the checker asks of a state.
+data Mark = Mark
+  { -- | a store breaks the rule of health ('stranded')
+    bad :: !Bool,
+    -- | a run without events may stay in it ('settled')
+    ends :: !Bool,
+    -- | the block that the keeper said next has less work than the tip
+    -- ('forgetful')
+    forgets :: !Bool
+  }
+
+-- | Every state that a world reaches, each with what the checker asks of
+-- it, the moves out of it, and the move that first reached it.
 data Graph = Graph
-  { marks :: !(IntMap.IntMap (Bool, Bool)),
+  { marks :: !(IntMap.IntMap Mark),
     edges :: !(IntMap.IntMap [Edge]),
     parents :: !(IntMap.IntMap (Int, Move))
   }
@@ -500,7 +562,7 @@ explore start =
     go seen Empty g = seen `seq` g
     go seen ((i, w) :<| rest) g =
       let (seen', queue', parents', outs) = foldl' (visit i w) (seen, rest, g.parents, []) (moves w)
-          mark = (not (null (stranded w)), settled w)
+          mark = Mark {bad = not (null (stranded w)), ends = settled w, forgets = forgetful w}
        in go seen' queue' $
             g {marks = IntMap.insert i mark g.marks, edges = IntMap.insert i outs g.edges, parents = parents'}
     visit i w (seen, queue, parents, acc) (m, fair) =
@@ -513,7 +575,9 @@ explore start =
                 to = j,
                 changes = changed w w',
                 unfenced = unfencedMove w m w',
-                backward = agreed w' < agreed w
+                -- a Redis that lost its data has nothing agreed any more
+                backward = not (wipes w m) && agreed w' < agreed w,
+                lowered = lowers w w'
               }
        in case Map.lookup k seen of
             Just j -> (seen, queue, parents, edge j : acc)
@@ -524,6 +588,31 @@ explore start =
 -- | Whether the keeping changed: another tenure runs.
 changed :: World -> World -> Bool
 changed w w' = tenureOf w /= tenureOf w' && isJust (tenureOf w')
+
+-- | Whether a move is the loss of all that Redis had ('Wipe').
+wipes :: World -> Move -> Bool
+wipes w = \case
+  Happen i | (Wipe : _) : _ <- drop i w.script -> True
+  _ -> False
+
+-- | Whether the tip went to a block of less work. No order of these worlds
+-- does it. In a store, only a keeper whose node takes back a block that it
+-- has (@Shortened@ of "Haskoin.Store.Follow") does, under the tenure that
+-- put the tip there; these worlds have no such node.
+lowers :: World -> World -> Bool
+lowers w w' = case (tipOf w, tipOf w') of
+  (Just b, Just b') -> (blk w' b').work < (blk w b).work
+  _ -> False
+
+-- | Whether the tip has more work than the block that the last keeper said
+-- next, or no keeper said one: the next store to take the keeping is
+-- judged by that block ('Haskoin.Store.Fleet.mayTakeAfter'), and could
+-- then take the tip back. The keeper may go in any state, so none may be
+-- so, with a keeper or without.
+forgetful :: World -> Bool
+forgetful w = case tipOf w of
+  Nothing -> False
+  Just b -> maybe True (\(_, h) -> h.work < (blk w b).work) (nextOf w)
 
 -- | Whether a step of a store changed what the keeper writes (the next
 -- block, the tip) while the store did not hold the tenure that Redis has
@@ -577,16 +666,30 @@ stranded w = case (tipOf w, nextOf w) of
 
 -- | Whether a state is one where a run without events may stay: a store
 -- keeps, has said its node's block, has imported it, and has moved the tip
--- to it; or no store keeps, and none may: each would step down at once.
+-- to it; or no store keeps, and none may: each would step down at once, or
+-- waits for its node ('waits').
+--
+-- A keeper whose node is 'behind' it says nothing new, and moves the tip
+-- to its newest block only if what it said before has as much work.
 settled :: World -> Bool
 settled w = case keeperOf w of
   Just k ->
     let st = store w k
-     in fmap fst (nextOf w) == Just st.node
-          && st.imported == st.node
-          && tipOf w == Just st.imported
-          && not (mustLeave w k)
-  Nothing -> and [mustLeave w s | (s, st) <- Map.toList w.stores, st.running]
+        there = tipOf w == Just st.imported
+        covered = maybe False (\(_, h) -> h.work >= (blk w st.imported).work) (nextOf w)
+        done
+          | behind w st = there || not covered
+          | otherwise = there && st.imported == st.node && fmap fst (nextOf w) == Just st.node
+     in done && not (mustLeave w k)
+  Nothing -> and [mustLeave w s || waits w st | (s, st) <- Map.toList w.stores, st.running]
+
+-- | Whether a store may not take the keeping before its node has more
+-- blocks: its node is 'behind' it, or has less work than the block that the
+-- last keeper said next. Told from the store's node, so that it ends when
+-- the node hears a block of enough work: a store then keeps, or the state
+-- is not 'settled'.
+waits :: World -> Store -> Bool
+waits w st = behind w st || maybe False (\(_, h) -> (blk w st.node).work < h.work) (nextOf w)
 
 -- | Whether a store that keeps on its node's block must leave the keeping,
 -- by the owner's words, told from the nodes of the other stores that run
@@ -597,7 +700,7 @@ mustLeave :: World -> Int -> Bool
 mustLeave w k = conflicts > agrees + 1 || (not (null others) && all past others)
   where
     b = blk w (store w k).node
-    others = [st.node | (s, st) <- Map.toList w.stores, s /= k, st.running]
+    others = [endsOn w st | (s, st) <- Map.toList w.stores, s /= k, st.running]
     has n = (store w k).node `elem` chain w n
     conflicts = length [n | n <- others, not (has n), (blk w n).work >= b.work]
     agrees = length (filter has others)
@@ -618,6 +721,11 @@ data Found = Found
     unfenced :: !(Maybe [Move]),
     -- | a move that took the state that the fleet agreed on back
     backward :: !(Maybe [Move]),
+    -- | a move of the tip to a block of less work
+    lowered :: !(Maybe [Move]),
+    -- | a state where the last keeper's next block has less work than the
+    -- tip ('forgetful')
+    forgotten :: !(Maybe [Move]),
     -- | a state on a cycle of fair moves that changes the keeping
     livelock :: !(Maybe [Move]),
     -- | a state where a run without events can stay that is not settled
@@ -636,12 +744,14 @@ check start =
       unhealthy =
         pathTo
           <$> listToMaybe
-            ( [i | i : _ <- fairCycles (IntSet.fromList (filter bad (IntMap.keys g.marks)))]
-                <> [i | c <- bottoms, i <- c, bad i]
+            ( [i | i : _ <- fairCycles (IntSet.fromList (filter breaks (IntMap.keys g.marks)))]
+                <> [i | c <- bottoms, i <- c, breaks i]
             ),
       churning = length churns,
       unfenced = pathTo <$> listToMaybe [i | (i, es) <- IntMap.toList g.edges, e <- es, e.unfenced],
       backward = pathTo <$> listToMaybe [i | (i, es) <- IntMap.toList g.edges, e <- es, e.backward],
+      lowered = pathTo <$> listToMaybe [i | (i, es) <- IntMap.toList g.edges, e <- es, e.lowered],
+      forgotten = pathTo <$> listToMaybe [i | (i, m) <- IntMap.toList g.marks, m.forgets],
       livelock =
         pathTo
           <$> listToMaybe
@@ -651,7 +761,7 @@ check start =
               i <- c,
               any (\e -> e.changes && IntSet.member e.to cs) (fair i)
             ],
-      stuck = pathTo <$> listToMaybe [i | c <- bottoms, i <- c, not (snd (g.marks IntMap.! i))],
+      stuck = pathTo <$> listToMaybe [i | c <- bottoms, i <- c, not (g.marks IntMap.! i).ends],
       changes = maximum (0 : map fst (IntMap.elems weights)),
       witness = case [c | (c, (n, _)) <- IntMap.toList weights, n == maximum (0 : map fst (IntMap.elems weights))] of
         c : _ | i : _ <- comps !! c -> pathTo i <> follow i c
@@ -691,7 +801,7 @@ check start =
           | otherwise =
               let next = [(e.to, e.by : way) | e <- fair k, component e.to == c, not (IntSet.member e.to seen)]
                in go' (foldl' (:|>) rest next) (foldl' (flip IntSet.insert) seen (map fst next))
-    bad i = fst (g.marks IntMap.! i)
+    breaks i = (g.marks IntMap.! i).bad
     -- the components with a change of keeper inside: only there can a
     -- fair run change the keeping for ever
     churns =
@@ -736,6 +846,8 @@ passes w f =
     | (what, Just path) <-
         [ ("A write of the keeper under another tenure", f.unfenced),
           ("A move that takes the state that the fleet agreed on back", f.backward),
+          ("A move of the tip to a block of less work", f.lowered),
+          ("A tip of more work than the block that the last keeper held next", f.forgotten),
           ("A store that breaks the rule of health", f.unhealthy),
           ("A cycle of fair moves that changes the keeping", f.livelock),
           ("A state where a run without events stays, which is not settled", f.stuck)
@@ -829,6 +941,53 @@ smallWorlds =
     ( "a store stops and starts again while a block comes",
       1,
       world (line 1) 2 [[Stop 0, Start 0], [Hear 0 1], [Hear 1 1]]
+    ),
+    -- the keeper goes for good with a block that the other store's node
+    -- hears later: the other waits for the block, and takes the keeping
+    ( "a store that has the newest block stops for good before the other hears it",
+      1,
+      world (line 1) 2 [[Hear 0 1, Stop 0], [Hear 1 1]]
+    ),
+    -- the keeper's block is abandoned: the other branch takes the keeping
+    -- as soon as it has as much work
+    ( "a store stops for good on a block that the other's node never takes",
+      1,
+      world tie 2 [[Hear 0 1, Stop 0], [Hear 1 2]]
+    ),
+    ( "a store alone goes over a reorganisation of one block, and is stopped and started meanwhile",
+      1,
+      world [(1, 0, 1), (2, 0, 1), (3, 2, 1)] 1 [[Hear 0 1, Hear 0 3], [Stop 0, Start 0]]
+    ),
+    ("Redis loses its data while a block comes to a store alone", 1, world (line 1) 1 [[Wipe], [Hear 0 1]]),
+    ("Redis loses its data while a block comes to two stores", 1, world (line 1) 2 [[Wipe], [Hear 0 1], [Hear 1 1]]),
+    -- the power loss: the store comes back at block 0 and its node at
+    -- block 1, below the tip at block 2
+    ( "a store alone and its node lose their newest blocks, and the node hears them again",
+      1,
+      world (line 2) 1 [[Hear 0 2, Stop 0, Forget 0 1, Recover 0 0, Hear 0 2]]
+    ),
+    ( "a store alone and its node lose their newest blocks, and the node hears another branch of as much work",
+      1,
+      world (branch 1) 1 [[Hear 0 2, Stop 0, Forget 0 1, Recover 0 0, Hear 0 3]]
+    ),
+    ( "a store alone and its node lose their newest blocks, and the node hears a branch of more work",
+      1,
+      world (branch 2) 1 [[Hear 0 2, Stop 0, Forget 0 1, Recover 0 0, Hear 0 3]]
+    ),
+    ( "two stores and their nodes lose their newest blocks, and come back at different heights",
+      1,
+      settledOn
+        2
+        (line 2)
+        [[Forget 0 1, Recover 0 0, Hear 0 2], [Forget 1 0, Recover 1 0, Hear 1 2]]
+    ),
+    ( "the node of a store alone loses its newest blocks, and then the store does",
+      1,
+      world (line 2) 1 [[Hear 0 2, Forget 0 1, Stop 0, Recover 0 0, Hear 0 2]]
+    ),
+    ( "the node of one of two stores loses its newest blocks, and then the store does",
+      1,
+      settledOn 2 (line 2) [[Forget 0 1, Recover 0 0, Hear 0 2]]
     )
   ]
   where
@@ -836,6 +995,29 @@ smallWorlds =
     -- block 2 is on another branch than block 1, with more work
     fork = [(1, 0, 1), (2, 0, 2)]
     tie = [(1, 0, 1), (2, 0, 1)]
+    -- block 3 is on block 1 as block 2 is, and adds so much work
+    branch more = line 2 <> [(3, 1, more)]
+
+-- | A round of a fleet that nothing happens to. What a stopped store held
+-- runs out, as it does within a lease (the tenure that no store that runs
+-- holds, the ballots of the stores that stopped); then each store that runs
+-- imports what it may, and takes a whole turn. A store that restarts does
+-- not know its old tenure, and waits for it to run out as any other store
+-- does.
+calm :: World -> World
+calm w = foldl' round' (expire w) (Map.keys w.stores)
+  where
+    expire v = foldl' move v [m | (m, True) <- moves v, lapses m]
+    lapses = \case
+      Lapse _ -> True
+      LapseTenure -> True
+      _ -> False
+    round' v s
+      | not (store v s).running = v
+      | otherwise = finish (move v (Import s)) s
+    finish v s =
+      let v' = move v (Act s)
+       in if isJust (store v' s).step then finish v' s else v'
 
 properties :: Spec
 properties =
@@ -854,31 +1036,14 @@ properties =
               | (i, w) <- zip [0 ..] ws,
                 not (null (stranded w))
               ]
-    it "never takes the state that the fleet agreed on back" $
+    it "never takes the state that the fleet agreed on back, nor the tip to a block of less work" $
       forAll runs $ \(n, ms) ->
         let ws = scanl move (start n) ms
          in conjoin
-              [ counterexample (explain (start n) (take i ms)) (agreed w' >= agreed w)
+              [ counterexample (explain (start n) (take i ms)) (agreed w' >= agreed w && not (lowers w w'))
               | (i, w, w') <- zip3 [1 ..] ws (drop 1 ws)
               ]
   where
-    -- what a stopped store held runs out, as it does within a lease (the
-    -- tenure that no store that runs holds, the ballots of the stores
-    -- that stopped); then each store that runs imports what it may, and
-    -- takes a whole turn. A store that restarts does not know its old
-    -- tenure, and waits for it to run out as any other store does
-    calm w = foldl' round' (expire w) (Map.keys w.stores)
-    expire w = foldl' move w [m | (m, True) <- moves w, lapses m]
-    lapses = \case
-      Lapse _ -> True
-      LapseTenure -> True
-      _ -> False
-    round' w s
-      | not (store w s).running = w
-      | otherwise = finish (move w (Import s)) s
-    finish w s =
-      let w' = move w (Act s)
-       in if isJust (store w' s).step then finish w' s else w'
     start n =
       world [(1, 0, 1), (2, 1, 1), (3, 0, 2), (4, 3, 1), (5, 2, 1)] n $
         [[Hear s b | b <- bs] | (s, bs) <- zip [0 .. n - 1] (cycle [[1, 2, 5], [3, 4], [1, 2], [3]])]

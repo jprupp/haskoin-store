@@ -330,6 +330,13 @@ names (README, "Using it from Haskell").
 - **The fleet tip is the keeper's newest block**, where it was the newest
   block that every store had; a store that has not imported it yet waits
   for the import instead of answering 503.
+- **The fleet tip no longer goes back after a loss of power.** A store takes
+  the keeping only when its newest block, and its node's best block, have
+  at least the work of the block that the last keeper held next. A fleet
+  whose stores and nodes all lost their newest blocks waits for the nodes to
+  hear them again, and keeps its pool. If those blocks are gone for good,
+  delete the key `fleet:next` in Redis
+  ([docs/keeper.md](docs/keeper.md#the-rules), rule 6).
 - **Only the keeper writes the pool.** What the node keeps, replaces or
   drops decides what the pool holds; the store expires nothing by its own
   clock.

@@ -59,10 +59,12 @@ import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
 import Haskoin.Store.Fleet
   ( Ballot (..),
-    Held,
+    Held (..),
+    Refusal (..),
     Vote,
     ballotValue,
     castBallot,
+    mayTakeAfter,
     nextBlock,
     nextValue,
     readBallot,
@@ -267,6 +269,12 @@ writeBallot k store lease now = \case
 data Turned = Turned
   { -- | what became of the keeping
     lease :: !Lease,
+    -- | whether the store may move the tip to its newest block: it keeps,
+    -- and the block that it said next has at least the work of that one.
+    -- A keeper whose node went back below the store's newest block says
+    -- nothing above its tip, so that the next keeper would be let in below
+    -- it ('Haskoin.Store.Fleet.mayTakeAfter'): the tip waits for the node
+    moves :: !Bool,
     -- | the store's ballot: the keeper's next block, the store's vote on
     -- it, and whether the store is close to it, if a keeper said a block
     -- and the store said where its newest block stands
@@ -311,9 +319,16 @@ turn ::
 turn k store lease given bsize recent mine fresh best newest seen = do
   now <- maybe clock return given
   noteReport k store lease now recent
-  l <- hold k store mine fresh lease (Just now) bsize best
+  l <- hold k store mine fresh lease (Just now) bsize best newest
   case (l, best) of
-    (Renewed, Just (b, h)) | Just t <- mine -> void (propose k t (nextValue b h))
+    -- a keeper whose node is behind the store itself, as after a crash of
+    -- the node alone, leaves the block that it said before: the node's
+    -- block may be below the tip, and the next keeper is judged by what is
+    -- said here
+    (Renewed, Just (b, h))
+      | Just t <- mine,
+        maybe False (\n -> n.work <= h.work) newest ->
+          void (propose k t (nextValue b h))
     (TakenAnew t, Just (b, h)) -> void (propose k t (nextValue b h))
     _ -> return ()
   next <- (>>= nextBlock bsize) <$> get k.next
@@ -333,14 +348,16 @@ turn k store lease given bsize recent mine fresh best newest seen = do
   return
     Turned
       { lease = l,
+        moves = keeps && maybe False (\(n, (_, h)) -> n.work <= h.work) ((,) <$> newest <*> next),
         standing
       }
 
 -- | Take the keeping of the pool, renew it, or give it up, for a store of
 -- this name that holds this tenure or none, given a word that it drew at
 -- random, the length of a lease in milliseconds, the time in milliseconds
--- or 'Nothing' for the clock of Redis, the size of a block hash, and the
--- store's node's best block and where it stands, if its node said one.
+-- or 'Nothing' for the clock of Redis, the size of a block hash, the
+-- store's node's best block and where it stands, if its node said one, and
+-- where the store's own newest block stands, if its node said.
 --
 -- The keeper that names the tenure that runs renews it, unless it must
 -- step down ('Haskoin.Store.Fleet.stepsDown', on its node's best block,
@@ -349,8 +366,12 @@ turn k store lease given bsize recent mine fresh best newest seen = do
 -- hears why ('SteppedDown'). When no tenure runs (there was none, the
 -- last ran out, or its store gave it up or stepped down), a store takes it
 -- only if the same rule would not make it step down at once, and hears
--- otherwise that it may not ('Declined'); a store whose node said no block
--- takes it only when no other store's ballot runs, as in a fleet of one.
+-- otherwise that it may not ('Declined'). Nor does it take it while its
+-- newest block, or its node's best block, is below the block that the last
+-- keeper held next ('Haskoin.Store.Fleet.mayTakeAfter'): the tip would go
+-- back. A store whose node said no block takes it only when no other
+-- store's ballot runs, as in a fleet of one, and no keeper said a block
+-- before.
 -- The new tenure is the name and the word, and it runs for a lease. Any
 -- other store is told that another has it. All of it is one
 -- decision: the ballots that it reads are those of the moment it is
@@ -374,8 +395,9 @@ hold ::
   Maybe Integer ->
   Int ->
   Maybe (ByteString, Held) ->
+  Maybe Held ->
   Atomic m Lease
-hold k name mine fresh lease given bsize best = do
+hold k name mine fresh lease given bsize best newest = do
   now <- maybe clock return given
   current <- get k.tenure
   ends <- getNumber k.tenureEnds
@@ -398,10 +420,16 @@ hold k name mine fresh lease given bsize best = do
     _ -> do
       ballots <- readBallots now
       let others = [b | (s, b) <- ballots, s /= name]
-          mayTake (block, next) = isNothing (stepsDown (fromInteger now) block next others)
-      if not (maybe (null others) mayTake best)
-        then return Declined
-        else do
+          stays (block, next) = isNothing (stepsDown (fromInteger now) block next others)
+      -- the block that the last keeper held next, wherever it is now
+      lastNext <- fmap snd . (>>= nextBlock bsize) <$> get k.next
+      let refusal
+            | not (maybe (null others) stays best) = Just AtOnce
+            | not (maybe (isNothing lastNext) (mayTakeAfter lastNext newest . snd) best) = Just BelowLast
+            | otherwise = Nothing
+      case refusal of
+        Just why -> return (Declined why)
+        Nothing -> do
           let t = name <> ":" <> fresh
           set k.tenure t
           setNumber k.tenureEnds (now + lease)
