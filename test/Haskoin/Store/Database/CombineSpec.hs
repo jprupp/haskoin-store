@@ -1,0 +1,363 @@
+{-# LANGUAGE RecordWildCards #-}
+
+-- | The records of the sediment folder ("Haskoin.Store.Database.Records")
+-- and the combine of each sorted run: the bytes of each kind of record,
+-- fixed; each decoder reading back what its encoder writes; and each
+-- combine associative, as the library needs, and giving what the merge
+-- operators of the RocksDB database gave. That last check against the C
+-- operators themselves is in "Haskoin.Store.Database.MergeSpec"; this
+-- module uses no RocksDB.
+module Haskoin.Store.Database.CombineSpec (spec) where
+
+import Control.Exception (evaluate)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.Bytewise (Serial, decode, encode)
+import Data.List (nub, sortOn)
+import Data.Ord (Down (..))
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Word (Word32, Word64)
+import Haskoin
+  ( Address (..),
+    BlockHeader,
+    Net (..),
+    TxHash,
+    addressToScriptBS,
+    decodeHex,
+    encodeHex,
+    ripemd160,
+    sha256,
+  )
+import Haskoin.Store.Database.Records
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.Settled.Files.Spenders (Spender (..))
+import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
+import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash, arbitraryBlockHeader)
+import Haskoin.Util.Arbitrary.Transaction (arbitraryTxHash)
+import Test.Hspec
+import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck
+
+spec :: Spec
+spec = describe "the records of the sediment folder" $ do
+  describe "numbers in few bytes" $ do
+    it "has the bytes of MIDI files" $
+      map (encodeHex . vlq) [0, 127, 128, 300, 0x3fff, 0x4000, maxBound]
+        `shouldBe` ["00", "7f", "8100", "822c", "ff7f", "818000", "81ffffffffffffffff7f"]
+    it "refuses a number cut short, a first group of zeros and more than 64 bits" $ do
+      vlqAt (hex "81") 0 `shouldBe` Left "a number cut short"
+      vlqAt (hex "8001") 0 `shouldBe` Left "a number with a first group of zeros"
+      vlqAt (hex "8280808080808080808000") 0 `shouldBe` Left "a number of more than 64 bits"
+    prop "reads back every number, and where it ends" $
+      forAll number $
+        \n -> vlqAt (vlq n <> "\x2a") 0 === Right (n, BS.length (vlq n))
+
+  describe "the bytes of each kind" $
+    mapM_ golden goldens
+
+  describe "read back what they write" $ do
+    prop "block records" $
+      forAll genBlockRecord $
+        \r -> decodeBlockRecord (encodeBlockRecord r) === Right r
+    prop "tx records, txids, tx numbers and spenders" $
+      forAll ((,,,) <$> genTxRecord <*> arbitraryTxHash <*> arbitrary <*> (Spender <$> arbitrary <*> arbitrary)) $
+        \(r, h, n, s) ->
+          (decodeTxRecord (encodeTxRecord r), decodeTxId (encodeTxId h), decodeTxNumber (encodeTxNumber n), decodeSpender (encodeSpender s))
+            === (Right r, Right h, Right n, Right s)
+    prop "keys of the runs" $
+      forAll ((,,,) <$> genAddressKey <*> arbitraryTxHash <*> arbitrary <*> arbitrary) $ \(a, c, n, i) ->
+        conjoin
+          [ decodeAddressesKey (balanceKey a) === Right (BalanceOf a),
+            decodeAddressesKey (rowKey a (min n (maxBound - 1))) === Right (RowOf a (min n (maxBound - 1))),
+            decodeCoinKey (coinKey a n i) === Right (a, n, i),
+            conjoin [decodeTokensKey (tokensKey k) === Right k | k <- [TokBalOf a c, HolderOf c a, CatTxOf c n, CatOutOf c n i]],
+            map (BS.length . tokensKey) [TokBalOf a c, HolderOf c a, CatTxOf c n, CatOutOf c n i] === replicate 4 45
+          ]
+    prop "values of the runs" $
+      forAll ((,,,) <$> genBalVal <*> genTokBalVal <*> btcAddress <*> number) $ \(b, t, address, amount) ->
+        conjoin
+          [ decodeBalance (encodeBalance b) === Right b,
+            decodeTokBal (encodeTokBal t) === Right t,
+            decodeHolder (encodeHolder address t) === Right (t, address),
+            decodeOutVal (encodeOutVal (OutVal amount "\x6a\x01")) === Right (OutVal amount "\x6a\x01"),
+            decodeCoin address (encodeCoin address amount "\x6a") === Right (amount, "\x6a"),
+            case addressToScriptBS address of
+              Just script -> decodeCoin address (encodeCoin address amount script) === Right (amount, script)
+              Nothing -> property True
+          ]
+    it "refuses records of another size and a balance with bytes after it" $ do
+      decodeBlockRecord (BS.replicate 223 0) `shouldBe` Left "a block record of 223 bytes"
+      decodeBalance (hex "0000000000" <> "\0") `shouldBe` Left "a balance with 1 bytes after it"
+      decodeTokBal (BS.replicate 39 0) `shouldBe` Left "a token balance of 39 bytes"
+      decodeAddressesKey (BS.replicate 15 0) `shouldBe` Left "a key of addresses of 15 bytes"
+      decodeOutVal (encodeOutVal (OutVal 1 "\x6a") <> "\0") `shouldBe` Left "an unspent output of a category with bytes after it"
+
+  describe "the combine of addresses" $ do
+    it "adds a balance and its differences as the merge operator did, modulo 2^64" $ do
+      let had = BalVal {confirmed = 5000, unconfirmed = 0, utxo = 2, txs = 7, received = 9000}
+          spent = BalVal {confirmed = negate 3000, unconfirmed = 0, utxo = negate 1, txs = 1, received = 0}
+      combineAddresses balance (encodeBalance had) (encodeBalance spent)
+        `shouldBe` encodeBalance BalVal {confirmed = 2000, unconfirmed = 0, utxo = 1, txs = 8, received = 9000}
+      let coins = encodeBalance (BalVal 0 0 0 0 (2 ^ (63 :: Int) - 1))
+      foldl1 (combineAddresses balance) (replicate 3 coins)
+        `shouldBe` encodeBalance (BalVal 0 0 0 0 (2 ^ (63 :: Int) - 3))
+    it "keeps a balance of zeros, as the merge operator did: it never deletes" $ do
+      let b = BalVal 5 0 1 1 5
+          minus = BalVal (negate 5) 0 (negate 1) (negate 1) (negate 5)
+      combineAddresses balance (encodeBalance b) (encodeBalance minus) `shouldBe` hex "0000000000"
+    it "takes an empty record for nothing" $ do
+      combineAddresses balance "" (encodeBalance (BalVal 1 2 3 4 5)) `shouldBe` hex "0102030405"
+      combineAddresses balance (encodeBalance (BalVal 1 2 3 4 5)) "" `shouldBe` hex "0102030405"
+      combineAddresses row "" (rowOf [entryOf 3 1 0 0]) `shouldBe` rowOf [entryOf 3 1 0 0]
+    it "puts the newer entries of a history in front, as the merge operator did" $
+      combineAddresses row (rowOf [entryOf 5 100 0 0, entryOf 2 0 7 1]) (rowOf [entryOf 9 1 0 0, entryOf 8 0 50 3])
+        `shouldBe` rowOf [entryOf 9 1 0 0, entryOf 8 0 50 3, entryOf 5 100 0 0, entryOf 2 0 7 1]
+    it "makes one entry of the two of one transaction where two records meet" $
+      combineAddresses row (rowOf [entryOf 5 100 0 0, entryOf 2 0 7 1]) (rowOf [entryOf 9 1 0 0, entryOf 5 0 50 7])
+        `shouldBe` rowOf [entryOf 9 1 0 0, entryOf 5 100 50 7, entryOf 2 0 7 1]
+    it "refuses a balance that is not one, and a row cut short" $ do
+      evaluate (combineAddresses balance (hex "01") (encodeBalance (BalVal 1 2 3 4 5))) `shouldThrow` anyErrorCall
+      evaluate (combineAddresses row (hex "0005") (rowOf [entryOf 9 1 0 0])) `shouldThrow` anyErrorCall
+    prop "is associative for balances, empty records with them" $
+      forAll ((,,) <$> genBalance <*> genBalance <*> genBalance) $ \(a, b, c) ->
+        associative combineAddresses balance a b c
+    prop "is associative for rows, with the entries of one transaction where they meet" $
+      forAll genRows $
+        \(a, b, c) -> associative combineAddresses row a b c
+    prop "gives the entries of all the rows, newest first, one per transaction" $
+      forAll genRows $ \(a, b, c) ->
+        let joined = combineAddresses row (combineAddresses row a b) c
+            numbers = either (const []) (map (.number)) (decodeEntries 16 0 joined)
+         in numbers === sortOn Down (nub numbers)
+
+  describe "the combine of coins" $ do
+    it "takes the newer record, and an empty one deletes" $ do
+      combineCoins coin "\x01" "\x02" `shouldBe` "\x02"
+      combineCoins coin "\x01" "" `shouldBe` ""
+    prop "is associative" $
+      forAll ((,,) <$> bytes <*> bytes <*> bytes) $
+        \(a, b, c) -> associative combineCoins coin a b c
+
+  describe "the combine of tokens" $ do
+    it "adds token balances as the merge operator did, stopping the amount received at 2^64 - 1" $ do
+      let had = TokBalVal {amount = 50, nfts = 1, outputs = 2, count = 3, received = maxBound}
+          spent = TokBalVal (negate 20) 0 (negate 1) 1 0
+      combineTokens tokBal (encodeTokBal had) (encodeTokBal spent)
+        `shouldBe` encodeTokBal TokBalVal {amount = 30, nfts = 1, outputs = 1, count = 4, received = maxBound}
+      let supply = encodeTokBal (TokBalVal 0 0 0 0 (2 ^ (63 :: Int) - 1))
+      foldl1 (combineTokens tokBal) (replicate 3 supply) `shouldBe` encodeTokBal (TokBalVal 0 0 0 0 (maxBound))
+    it "adds the balances of holders and keeps the address" $
+      combineTokens holder (encodeHolder p2pkh (TokBalVal 1 0 1 1 1)) (encodeHolder p2pkh (TokBalVal 2 0 0 1 2))
+        `shouldBe` encodeHolder p2pkh (TokBalVal 3 0 1 2 3)
+    it "keeps token balances and holders of zeros, as the merge operator did" $
+      combineTokens tokBal (encodeTokBal (TokBalVal 1 0 1 1 0)) (encodeTokBal (TokBalVal (negate 1) 0 (negate 1) (negate 1) 0))
+        `shouldBe` BS.replicate 40 0
+    it "takes the newer transaction or output of a category, and an empty one deletes" $ do
+      combineTokens catTx catTxMarker "" `shouldBe` ""
+      combineTokens catOut "" (encodeOutVal (OutVal 1 "\x6a")) `shouldBe` encodeOutVal (OutVal 1 "\x6a")
+    it "refuses a key of another kind" $
+      evaluate (combineTokens (BS.cons 0x20 (BS.replicate 44 0)) "\x01" "\x02") `shouldThrow` anyErrorCall
+    prop "is associative for every kind" $
+      forAll ((,,) <$> genTokBal <*> genTokBal <*> genTokBal) $ \(a, b, c) ->
+        forAll ((,,) <$> genHolder <*> genHolder <*> genHolder) $ \(d, e, f) ->
+          forAll ((,,) <$> bytes <*> bytes <*> bytes) $ \(g, h, i) ->
+            conjoin
+              [ associative combineTokens tokBal a b c,
+                associative combineTokens holder d e f,
+                associative combineTokens catTx g h i,
+                associative combineTokens catOut g h i
+              ]
+  where
+    golden (name, value, chunks) = it name (encodeHex value `shouldBe` T.concat chunks)
+
+-- | A combine is associative where older, middle and newer records give
+-- the same, whichever two combine first.
+associative :: (ByteString -> ByteString -> ByteString -> ByteString) -> ByteString -> ByteString -> ByteString -> ByteString -> Property
+associative f key a b c = f key (f key a b) c === f key a (f key b c)
+
+-------------------------------------------------------------------------------
+-- The bytes of each kind of record
+-------------------------------------------------------------------------------
+
+goldens :: [(String, ByteString, [Text])]
+goldens =
+  [ ("a block record", encodeBlockRecord block0, blockHex <> ["000000000000000000000000"]),
+    ("a block record with an undo record", encodeBlockRecord block0 {undo = Just (Place 0 100 40)}, blockHex <> ["640000002800000001000000"]),
+    ("a tx record", encodeTxRecord (TxRecord 1 0x0203 0x04050607), ["010000000302000007060504"]),
+    ("a txid", encodeTxId category, [countHex]),
+    ("a tx number", encodeTxNumber 0x01020304, ["04030201"]),
+    ("a spender", encodeSpender (Spender 0x01020304 5), ["0403020105000000"]),
+    ("the bytes of an address", addressBytes p2pkh, ["00a79b7a52e65daf53d3a04d9120eb5cd6268bc674"]),
+    ("an address key, with SHA-256 for the keyed hash", addressKeyBytes akey, [akeyHex]),
+    ("the key of a balance", balanceKey akey, [akeyHex, "00000000"]),
+    ("the key of a row", rowKey akey 5, [akeyHex, "fffffffa"]),
+    ("the key of a coin", coinKey akey 7 2, [akeyHex, "fffffff800000002"]),
+    ("the key of a token balance", tokensKey (TokBalOf akey category), ["13", akeyHex, countHex]),
+    ("the key of a holder", tokensKey (HolderOf category akey), ["14", countHex, akeyHex]),
+    ("the key of a transaction of a category", tokensKey (CatTxOf category 7), ["15", countHex, "fffffff80000000000000000"]),
+    ("the key of an output of a category", tokensKey (CatOutOf category 7 2), ["16", countHex, "fffffff80000000200000000"]),
+    ("a balance", encodeBalance (BalVal 1 0 300 2 maxBound), ["0100822c02", "81ffffffffffffffff7f"]),
+    ("a row", rowOf [entryOf 0x12345 0 70000 1000, entryOf 0x12344 0x0102030405 0 0], ["2345030111700203e8", "2344500102030405"]),
+    ("a coin of a standard script", encodeCoin p2pkh 0x0102 p2pkhScript, ["0000000000000102"]),
+    ("a coin of another script", encodeCoin p2pkh 0x0102 "\x6a", ["0000000000000102", "6a"]),
+    ("a token balance", encodeTokBal (TokBalVal 1 2 3 4 5), [T.concat ["000000000000000" <> n | n <- ["1", "2", "3", "4", "5"]]]),
+    ("a holder", encodeHolder p2pkh (TokBalVal 1 2 3 4 5), [T.concat ["000000000000000" <> n | n <- ["1", "2", "3", "4", "5"]], "00a79b7a52e65daf53d3a04d9120eb5cd6268bc674"]),
+    ("a transaction of a category", catTxMarker, ["01"]),
+    ("an output of a category", encodeOutVal (OutVal 0x0102 "\x6a"), ["0000000000000102", "0000000000000001", "6a"])
+  ]
+
+-- | The first 212 bytes of 'block0', up to its undo place.
+blockHex :: [Text]
+blockHex =
+  [ "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e",
+    "67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000000102030405060708090a0b0c0d0e0f",
+    "101112131415161718191a1b1c1d1e1f0200000000000000000000000000000000000000000000000000000000000000",
+    "1d0100007404000001000000000000000000000000000000000000000100000000f2052a010000000000000000000000",
+    "00f2052a0100000000000000080000001d010000"
+  ]
+
+-- | The genesis block of regtest, with a hash of the bytes 0 to 31.
+block0 :: BlockRecord
+block0 =
+  BlockRecord
+    { header = fromHex "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000" :: BlockHeader,
+      hash = fromHex countHex,
+      work = 2,
+      size = 285,
+      weight = 1140,
+      count = 1,
+      first = 0,
+      firstOutput = 0,
+      outputCount = 1,
+      outputs = 5000000000,
+      fee = 0,
+      subsidy = 5000000000,
+      block = Place 0 8 285,
+      undo = Nothing
+    }
+
+-- | The bytes 0 to 31.
+countHex :: Text
+countHex = encodeHex (BS.pack [0 .. 31])
+
+-- | A category, and a txid: the bytes 0 to 31.
+category :: TxHash
+category = fromHex countHex
+
+p2pkh :: Address 'Btc
+p2pkh = PubKeyAddress (ripemd160 ("key" :: ByteString))
+
+p2pkhScript :: ByteString
+p2pkhScript = hex "76a914a79b7a52e65daf53d3a04d9120eb5cd6268bc67488ac"
+
+-- | The key of 'p2pkh' with SHA-256 standing for the keyed hash, whose
+-- bytes the library fixes.
+akey :: AddressKey
+akey = addressKey (encode . sha256) p2pkh
+
+akeyHex :: Text
+akeyHex = "f43ed23ca6dd1ba649a01611"
+
+-------------------------------------------------------------------------------
+-- Keys and values for the combines
+-------------------------------------------------------------------------------
+
+balance, row, coin, tokBal, holder, catTx, catOut :: ByteString
+balance = balanceKey akey
+row = rowKey akey 5
+coin = coinKey akey 7 2
+tokBal = tokensKey (TokBalOf akey category)
+holder = tokensKey (HolderOf category akey)
+catTx = tokensKey (CatTxOf category 7)
+catOut = tokensKey (CatOutOf category 7 2)
+
+rowOf :: [Entry] -> ByteString
+rowOf = encodeEntries 16
+
+hex :: Text -> ByteString
+hex t = maybe (error ("not hex: " <> T.unpack t)) id (decodeHex t)
+
+fromHex :: (Serial a) => Text -> a
+fromHex t = either error id (decode (hex t))
+
+-------------------------------------------------------------------------------
+-- Generators
+-------------------------------------------------------------------------------
+
+-- | Numbers of any size, small ones, and two's complements of small ones.
+number :: Gen Word64
+number = oneof [arbitrary, fromIntegral <$> choose (0, 300 :: Int), negate . fromIntegral <$> choose (1, 3 :: Int)]
+
+received :: Gen Word64
+received = oneof [arbitrary, fromIntegral <$> choose (0, 3 :: Int), pure maxBound]
+
+genBalVal :: Gen BalVal
+genBalVal = BalVal <$> number <*> number <*> number <*> number <*> number
+
+-- | A token balance whose amount received is never a two's complement:
+-- no record takes from it.
+genTokBalVal :: Gen TokBalVal
+genTokBalVal = TokBalVal <$> number <*> number <*> number <*> number <*> received
+
+genBalance :: Gen ByteString
+genBalance = frequency [(1, pure ""), (4, encodeBalance <$> genBalVal)]
+
+genTokBal :: Gen ByteString
+genTokBal = frequency [(1, pure ""), (4, encodeTokBal <$> genTokBalVal)]
+
+genHolder :: Gen ByteString
+genHolder = frequency [(1, pure ""), (4, encodeHolder p2pkh <$> genTokBalVal)]
+
+bytes :: Gen ByteString
+bytes = BS.pack <$> listOf arbitrary
+
+btcAddress :: Gen (Address 'Btc)
+btcAddress = arbitraryAddress
+
+genAddressKey :: Gen AddressKey
+genAddressKey = either error id . addressKeyFrom . BS.pack <$> vectorOf 12 arbitrary
+
+genTxRecord :: Gen TxRecord
+genTxRecord = TxRecord <$> arbitrary <*> arbitrary <*> arbitrary
+
+genBlockRecord :: Gen BlockRecord
+genBlockRecord = do
+  header <- arbitraryBlockHeader
+  hash <- arbitraryBlockHash
+  work <- choose (0, 2 ^ (256 :: Int) - 1)
+  file <- place
+  block <- Place file <$> place <*> place
+  undo <- oneof [pure Nothing, Just <$> (Place file <$> place <*> place)]
+  size <- arbitrary
+  weight <- arbitrary
+  count <- arbitrary
+  outputCount <- arbitrary
+  first <- arbitrary
+  firstOutput <- arbitrary
+  outputs <- arbitrary
+  fee <- arbitrary
+  subsidy <- arbitrary
+  pure BlockRecord {..}
+  where
+    place = fromIntegral <$> (arbitrary :: Gen Word32)
+
+-- | Three rows of one span, older to newer: entries of numbers that go
+-- down from the newer row to the older, where the last entry of a row
+-- may be of the transaction of the first entry of the row before, as
+-- when two records of one block meet; empty rows among them.
+genRows :: Gen (ByteString, ByteString, ByteString)
+genRows = do
+  ns <- sortOn Down . nub <$> listOf (choose (0, 40 :: Word64))
+  i <- choose (0, length ns)
+  j <- choose (i, length ns)
+  let (cs, rest) = splitAt i ns
+      (bs, as) = splitAt (j - i) rest
+  shareCB <- arbitrary
+  shareBA <- arbitrary
+  let bs' = if shareCB && not (null cs) then last cs : bs else bs
+      as' = if shareBA && not (null bs') then last bs' : as else as
+      entries = mapM (\n -> entryOf n <$> small <*> small <*> small)
+  (,,) <$> (rowOf <$> entries as') <*> (rowOf <$> entries bs') <*> (rowOf <$> entries cs)
+  where
+    small = oneof [pure 0, fromIntegral <$> choose (1, 100000 :: Int)]

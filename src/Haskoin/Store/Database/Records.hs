@@ -1,0 +1,1181 @@
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE MultiWayIf #-}
+{-# LANGUAGE RecordWildCards #-}
+
+-- |
+-- Module      : Haskoin.Store.Database.Records
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The bytes of every record of the sediment folder of the store, and how
+-- the records of a sorted run combine. The tables are listed in
+-- "Haskoin.Store.Database.Schema".
+--
+-- = The problem
+--
+-- The store keeps its chain data in a sediment folder: flat files written
+-- once, and sorted runs whose records for one key combine (a balance and
+-- the differences of a block add up). The library knows sizes and bytes
+-- only. The store says what the bytes mean, and how two records of one
+-- key become one.
+--
+-- = The records
+--
+-- * __Arrays__ (@blocks@, @txs@, @ids@) and __slots__ (@spenders@): records
+--   of a fixed size, numbers least significant byte first.
+-- * __Index__ @txids@: the payload is a tx number, 4 bytes.
+-- * __Runs__ (@addresses@, @coins@, @tokens@): keys of a fixed size,
+--   numbers most significant byte first, so that the bytes sort as the
+--   numbers do. @~x@ is @x@ with every bit inverted, so that newer sorts
+--   first.
+--
+-- A tx number is the count of transactions before a transaction in the
+-- main chain. An output number is the same for outputs.
+--
+-- = The address key
+--
+-- An address is named by 12 bytes in every key: the first 12 bytes of a
+-- keyed hash of its bytes ('addressKey'). The folder holds the key of the
+-- hash, so a person cannot choose addresses that collide.
+--
+-- = Combine
+--
+-- The library joins the records of one key, older and newer, with the
+-- @combine@ function of the run: 'combineAddresses', 'combineCoins',
+-- 'combineTokens'. Each is associative. An empty result means the key is
+-- gone. These are the merge operators of RocksDB, said in Haskell
+-- ("Haskoin.Store.Database.Merge"):
+--
+-- * A balance and a token balance add up, each number modulo 2^64, the
+--   amount of tokens received stopping at 2^64 - 1. An empty record adds
+--   nothing. A balance of all zeros stays: RocksDB's merge never drops
+--   one, and the import never writes one (it counts a transaction).
+-- * A history row puts the newer entries in front of the older ones, as
+--   RocksDB's merge does. If the last entry of the newer record and the
+--   first of the older are of the same number, they become one entry
+--   ('plusEntry'), as the writer of a batch does.
+-- * Every other record: the newer wins, and an empty newer deletes.
+--
+-- A record that does not decode in a combine is an error: the folder is
+-- not what the store wrote.
+module Haskoin.Store.Database.Records
+  ( -- * Numbers in few bytes
+    vlq,
+    vlqAt,
+
+    -- * The address key
+    AddressKey,
+    addressKeyBytes,
+    addressKeyFrom,
+    addressKeySize,
+    addressBytes,
+    addressKey,
+
+    -- * Blocks
+    BlockRecord (..),
+    blockRecordSize,
+    encodeBlockRecord,
+    decodeBlockRecord,
+    recordHead,
+
+    -- * Transactions
+    TxRecord (..),
+    txRecordSize,
+    encodeTxRecord,
+    decodeTxRecord,
+    encodeTxId,
+    decodeTxId,
+    encodeTxNumber,
+    decodeTxNumber,
+    encodeSpender,
+    decodeSpender,
+
+    -- * Keys of the run @addresses@
+    balanceKey,
+    rowKey,
+    AddressesKey (..),
+    decodeAddressesKey,
+
+    -- * Keys of the run @coins@
+    coinKey,
+    coinPrefix,
+    decodeCoinKey,
+
+    -- * Keys of the run @tokens@
+    TokensKey (..),
+    tokensKey,
+    decodeTokensKey,
+    tokBalPrefix,
+    holderPrefix,
+    catTxPrefix,
+    catOutPrefix,
+
+    -- * Values of the runs
+    encodeBalance,
+    decodeBalance,
+    encodeCoin,
+    decodeCoin,
+    encodeTokBal,
+    decodeTokBal,
+    encodeHolder,
+    decodeHolder,
+    catTxMarker,
+    encodeOutVal,
+    decodeOutVal,
+
+    -- * Combine
+    combineAddresses,
+    combineCoins,
+    combineTokens,
+
+    -- * History entries
+    Entry (..),
+    entryOf,
+    plusEntry,
+    spanOf,
+    encodeEntries,
+    putEntries,
+    decodeEntries,
+    newestEntries,
+    rowNumbers,
+    newerBytes,
+    countEntries,
+
+    -- * Balances
+    BalVal (..),
+    defaultBalVal,
+    valToBalance,
+    balanceToVal,
+    addBalVal,
+    TokBalVal (..),
+    defaultTokBalVal,
+    addTokBalVal,
+    addReceived,
+    OutVal (..),
+  )
+where
+
+import Control.DeepSeq (NFData)
+import Control.Monad (forM_, void)
+import Data.Bits
+  ( complement,
+    countLeadingZeros,
+    shiftL,
+    shiftR,
+    (.&.),
+    (.|.),
+  )
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Unsafe qualified as BU
+import Data.Bytewise
+  ( Put,
+    Serial (..),
+    decode,
+    encode,
+    getBE,
+    getBytes,
+    getLE,
+    putBE,
+    putByteString,
+    putLE,
+    putWith,
+    runGet,
+    runPut,
+  )
+import Data.Hashable (Hashable)
+import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word32, Word64, Word8)
+import Foreign.Ptr (Ptr, plusPtr)
+import Foreign.Storable (pokeByteOff)
+import GHC.Generics (Generic)
+import Haskoin
+  ( Address,
+    BlockHash,
+    BlockHeader,
+    BlockHeight,
+    KnownNetwork,
+    Satoshi (..),
+    TxHash,
+    addressToScriptBS,
+    getLengthBytes,
+    putLengthBytes,
+  )
+import Haskoin.Store.BlockHead (BlockHead (..))
+import Haskoin.Store.Data (Balance (..))
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.Settled.Files.Spenders (Spender (..), spenderSize)
+
+-------------------------------------------------------------------------------
+-- Numbers in few bytes
+-------------------------------------------------------------------------------
+
+-- | A number in as few bytes as it needs: groups of 7 bits, the most
+-- significant first, each in a byte whose high bit is set but in the
+-- last. The variable-length quantity of MIDI files, as @Sediment.Vlq@ has
+-- it: 127 is @7f@, 128 is @8100@, 300 is @822c@. One to ten bytes.
+vlq :: Word64 -> ByteString
+vlq n = BS.pack (go (size - 1))
+  where
+    size = (70 - countLeadingZeros (n .|. 1)) `div` 7
+    go :: Int -> [Word8]
+    go 0 = [group 0]
+    go rank = (0x80 .|. group rank) : go (rank - 1)
+    group rank = fromIntegral ((n `shiftR` (7 * rank)) .&. 0x7f)
+
+-- | The number that 'vlq' wrote at an offset, and the offset after it.
+-- Refuses a number cut short, a first group of zeros (a number has one
+-- form only) and a number of more than 64 bits.
+vlqAt :: ByteString -> Int -> Either String (Word64, Int)
+vlqAt bytes start
+  | start < size && BU.unsafeIndex bytes start == 0x80 = Left "a number with a first group of zeros"
+  | otherwise = go 0 start
+  where
+    size = BS.length bytes
+    go :: Word64 -> Int -> Either String (Word64, Int)
+    go acc at
+      | at >= size = Left "a number cut short"
+      | acc `shiftR` 57 /= 0 = Left "a number of more than 64 bits"
+      | b .&. 0x80 == 0 = Right (next, at + 1)
+      | otherwise = go next (at + 1)
+      where
+        b = BU.unsafeIndex bytes at
+        next = acc `shiftL` 7 .|. fromIntegral (b .&. 0x7f)
+
+-------------------------------------------------------------------------------
+-- The address key
+-------------------------------------------------------------------------------
+
+-- | The 12 bytes that name an address in the keys of the runs.
+newtype AddressKey = AddressKey ByteString
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable, NFData)
+
+-- | Bytes of an address key: 12. Two addresses of mainnet share one with a
+-- chance of about 1 in 10^11.
+addressKeySize :: Int
+addressKeySize = 12
+
+-- | The 12 bytes of an address key.
+addressKeyBytes :: AddressKey -> ByteString
+addressKeyBytes (AddressKey bytes) = bytes
+
+-- | An address key from its 12 bytes, as a key of a run holds them.
+addressKeyFrom :: ByteString -> Either String AddressKey
+addressKeyFrom bytes
+  | BS.length bytes == addressKeySize = Right (AddressKey bytes)
+  | otherwise = Left ("an address key of " <> show (BS.length bytes) <> " bytes")
+
+-- | The bytes of an address that its key hashes: those of the keys of the
+-- RocksDB database after their first byte (the @Serial@ instance of
+-- haskoin-core). Two addresses that the store told apart have two
+-- byte strings.
+addressBytes :: (KnownNetwork n) => Address n -> ByteString
+addressBytes = encode
+
+-- | The key of an address: the first 12 bytes of a keyed hash of
+-- 'addressBytes'. The hash is SipHash-2-4 of 128 bits keyed with the
+-- folder's seed (@Sediment.Seeded.keyed@); the caller gives it. An
+-- error if the hash gives fewer than 12 bytes.
+addressKey :: (KnownNetwork n) => (ByteString -> ByteString) -> Address n -> AddressKey
+addressKey keyed address
+  | BS.length hash < addressKeySize = error ("address key: a hash of " <> show (BS.length hash) <> " bytes")
+  | otherwise = AddressKey (BS.take addressKeySize hash)
+  where
+    hash = keyed (addressBytes address)
+
+-------------------------------------------------------------------------------
+-- Blocks
+-------------------------------------------------------------------------------
+
+-- | A block of the main chain, the record of its height in the array
+-- @blocks@. The whole array is read into memory when the folder opens.
+data BlockRecord = BlockRecord
+  { header :: !BlockHeader,
+    hash :: !BlockHash,
+    -- | chain work up to and with this block
+    work :: !Integer,
+    size :: !Word32,
+    weight :: !Word32,
+    -- | transactions of the block
+    count :: !Word32,
+    -- | tx number of its first transaction
+    first :: !Word64,
+    -- | output number of its first output
+    firstOutput :: !Word64,
+    -- | outputs of the block, of all its transactions
+    outputCount :: !Word32,
+    -- | amount of its outputs, in satoshis
+    outputs :: !Word64,
+    fee :: !Word64,
+    subsidy :: !Word64,
+    -- | where its block record is in the node's files
+    block :: !Place,
+    -- | where its undo record is: in the undo file of the same number.
+    -- The genesis block has none.
+    undo :: !(Maybe Place)
+  }
+  deriving stock (Show, Eq, Generic)
+
+-- | Bytes of a record of @blocks@: 224.
+--
+-- +------+------+-----------------------------------------------+
+-- | Byte | Size | Field                                         |
+-- +======+======+===============================================+
+-- | 0    | 80   | header                                        |
+-- +------+------+-----------------------------------------------+
+-- | 80   | 32   | hash                                          |
+-- +------+------+-----------------------------------------------+
+-- | 112  | 32   | chain work                                    |
+-- +------+------+-----------------------------------------------+
+-- | 144  | 12   | size, weight, tx count (4 each)               |
+-- +------+------+-----------------------------------------------+
+-- | 156  | 16   | first tx number, first output number (8 each) |
+-- +------+------+-----------------------------------------------+
+-- | 172  | 4    | output count                                  |
+-- +------+------+-----------------------------------------------+
+-- | 176  | 24   | outputs, fee, subsidy (8 each)                |
+-- +------+------+-----------------------------------------------+
+-- | 200  | 12   | block place: file, offset, size               |
+-- +------+------+-----------------------------------------------+
+-- | 212  | 8    | undo place: offset, size                      |
+-- +------+------+-----------------------------------------------+
+-- | 220  | 1    | 1 if there is an undo record, else 0          |
+-- +------+------+-----------------------------------------------+
+-- | 221  | 3    | zeros                                         |
+-- +------+------+-----------------------------------------------+
+--
+-- The design said 200 bytes, but its fields take 220.
+blockRecordSize :: Int
+blockRecordSize = 224
+
+-- | The bytes of a record of @blocks@. An error for a number that does
+-- not fit its field, or an undo record in another file than the block:
+-- the store never makes one.
+encodeBlockRecord :: BlockRecord -> ByteString
+encodeBlockRecord r = runPut $ do
+  put r.header
+  put r.hash
+  putByteString (workBytes r.work)
+  mapM_ (putLE @Word32) [r.size, r.weight, r.count]
+  mapM_ (putLE @Word64) [r.first, r.firstOutput]
+  putLE @Word32 r.outputCount
+  mapM_ (putLE @Word64) [r.outputs, r.fee, r.subsidy]
+  mapM_ (putLE @Word32 . word32 "block place") [r.block.file, r.block.offset, r.block.size]
+  case r.undo of
+    Nothing -> mapM_ (putLE @Word32) [0, 0] >> putLE @Word8 0
+    Just u
+      | u.file /= r.block.file -> error "block record: an undo record in another file than its block"
+      | otherwise -> mapM_ (putLE @Word32 . word32 "undo place") [u.offset, u.size] >> putLE @Word8 1
+  putByteString (BS.replicate 3 0)
+
+-- | A record of @blocks@ from its bytes.
+decodeBlockRecord :: ByteString -> Either String BlockRecord
+decodeBlockRecord bytes
+  | BS.length bytes /= blockRecordSize = Left ("a block record of " <> show (BS.length bytes) <> " bytes")
+  | otherwise = flip runGet bytes $ do
+      header <- get
+      hash <- get
+      work <- workOf <$> getBytes 32
+      size <- getLE @Word32
+      weight <- getLE @Word32
+      count <- getLE @Word32
+      first <- getLE @Word64
+      firstOutput <- getLE @Word64
+      outputCount <- getLE @Word32
+      outputs <- getLE @Word64
+      fee <- getLE @Word64
+      subsidy <- getLE @Word64
+      block <- Place <$> int <*> int <*> int
+      undoPlace <- Place block.file <$> int <*> int
+      undo <-
+        getLE @Word8 >>= \case
+          0 -> pure Nothing
+          1 -> pure (Just undoPlace)
+          b -> fail ("block record: " <> show b <> " for whether it has an undo record")
+      pure BlockRecord {..}
+  where
+    int = fromIntegral <$> getLE @Word32
+
+-- | Chain work in 32 bytes, least significant first. An error outside
+-- 0 to 2^256 - 1.
+workBytes :: Integer -> ByteString
+workBytes w
+  | w < 0 || w >= 2 ^ (256 :: Int) = error ("block record: chain work " <> show w <> " outside 256 bits")
+  | otherwise = BS.pack [fromIntegral (w `shiftR` (8 * i)) | i <- [0 .. 31]]
+
+-- | Chain work from its 32 bytes.
+workOf :: ByteString -> Integer
+workOf = BS.foldr (\b acc -> acc `shiftL` 8 .|. fromIntegral b) 0
+
+-- | A number of a place in 4 bytes, or an error.
+word32 :: String -> Int -> Word32
+word32 what n
+  | n < 0 || n > fromIntegral (maxBound :: Word32) = error ("block record: " <> what <> " " <> show n <> " outside 4 bytes")
+  | otherwise = fromIntegral n
+
+-- | The head of a block of the main chain at a height, as the reads of
+-- the RocksDB database give it: its slot is its first tx number.
+recordHead :: BlockHeight -> BlockRecord -> BlockHead
+recordHead height r =
+  BlockHead
+    { height,
+      main = True,
+      work = r.work,
+      header = r.header,
+      size = r.size,
+      weight = r.weight,
+      count = fromIntegral r.count,
+      first = r.first,
+      slot = r.first,
+      outputs = r.outputs,
+      fee = r.fee,
+      subsidy = r.subsidy
+    }
+
+-------------------------------------------------------------------------------
+-- Transactions
+-------------------------------------------------------------------------------
+
+-- | A transaction, the record of its tx number in the array @txs@: where
+-- it is in its block. Its block is the one whose range of tx numbers
+-- holds it.
+data TxRecord = TxRecord
+  { -- | where its bytes start in the block record
+    offset :: !Word32,
+    -- | where the coins that it spends start in the undo record
+    coins :: !Word32,
+    -- | position of its first output among the outputs of the block
+    firstOutput :: !Word32
+  }
+  deriving stock (Show, Eq, Generic)
+
+-- | Bytes of a record of @txs@: three numbers of 4 bytes, least
+-- significant first.
+txRecordSize :: Int
+txRecordSize = 12
+
+-- | The bytes of a record of @txs@.
+encodeTxRecord :: TxRecord -> ByteString
+encodeTxRecord r = runPut (mapM_ (putLE @Word32) [r.offset, r.coins, r.firstOutput])
+
+-- | A record of @txs@ from its bytes.
+decodeTxRecord :: ByteString -> Either String TxRecord
+decodeTxRecord bytes
+  | BS.length bytes /= txRecordSize = Left ("a tx record of " <> show (BS.length bytes) <> " bytes")
+  | otherwise = runGet (TxRecord <$> getLE @Word32 <*> getLE @Word32 <*> getLE @Word32) bytes
+
+-- | A record of @ids@: the 32 bytes of a txid, in the order of the
+-- @Serial@ instance of haskoin-core, as the RocksDB keys have it.
+encodeTxId :: TxHash -> ByteString
+encodeTxId = encode
+
+-- | A txid from a record of @ids@.
+decodeTxId :: ByteString -> Either String TxHash
+decodeTxId bytes
+  | BS.length bytes /= 32 = Left ("a txid of " <> show (BS.length bytes) <> " bytes")
+  | otherwise = decode bytes
+
+-- | The payload of the index @txids@: a tx number in 4 bytes, least
+-- significant first.
+encodeTxNumber :: Word32 -> ByteString
+encodeTxNumber n = runPut (putLE @Word32 n)
+
+-- | A tx number from a payload of @txids@.
+decodeTxNumber :: ByteString -> Either String Word32
+decodeTxNumber bytes
+  | BS.length bytes /= 4 = Left ("a tx number of " <> show (BS.length bytes) <> " bytes")
+  | otherwise = runGet (getLE @Word32) bytes
+
+-- | A record of the slots @spenders@: the spender's tx number (the stamp)
+-- and its input index, 4 bytes each, least significant first, as the
+-- file of spenders of the bootstrap has them
+-- ("Haskoin.Store.Settled.Files.Spenders").
+encodeSpender :: Spender -> ByteString
+encodeSpender s = runPut (putLE @Word32 s.tx >> putLE @Word32 s.input)
+
+-- | A spender from a record of @spenders@.
+decodeSpender :: ByteString -> Either String Spender
+decodeSpender bytes
+  | BS.length bytes /= spenderSize = Left ("a spender of " <> show (BS.length bytes) <> " bytes")
+  | otherwise = runGet (Spender <$> getLE @Word32 <*> getLE @Word32) bytes
+
+-------------------------------------------------------------------------------
+-- Keys of the runs
+-------------------------------------------------------------------------------
+
+-- | A number of 4 bytes, most significant first.
+be32 :: Word32 -> ByteString
+be32 n = runPut (putBE @Word32 n)
+
+-- | The number that 'be32' wrote at an offset; the bytes are there.
+be32At :: ByteString -> Int -> Word32
+be32At bytes at = BS.foldl' (\acc b -> acc `shiftL` 8 .|. fromIntegral b) 0 (BS.take 4 (BS.drop at bytes))
+
+-- | The key of the balance of an address in @addresses@: its address key,
+-- then sub 0 (4 zero bytes).
+balanceKey :: AddressKey -> ByteString
+balanceKey (AddressKey a) = a <> BS.replicate 4 0
+
+-- | The key of a row of the history of an address in @addresses@: its
+-- address key, then @~span@ in 4 bytes, so that the newest row sorts
+-- first, after the balance. A span is a tx number shifted right by at
+-- least one bit, so @~span@ is never 0. An error for span 2^32 - 1.
+rowKey :: AddressKey -> Word32 -> ByteString
+rowKey (AddressKey a) sp
+  | sp == maxBound = error "row key: span 2^32 - 1 has sub 0, the sub of the balance"
+  | otherwise = a <> be32 (complement sp)
+
+-- | What a key of @addresses@ names.
+data AddressesKey
+  = -- | the balance of an address
+    BalanceOf !AddressKey
+  | -- | the row of an address and a span
+    RowOf !AddressKey !Word32
+  deriving stock (Show, Eq)
+
+-- | What a key of @addresses@ names, from its 16 bytes.
+decodeAddressesKey :: ByteString -> Either String AddressesKey
+decodeAddressesKey key
+  | BS.length key /= 16 = Left ("a key of addresses of " <> show (BS.length key) <> " bytes")
+  | sub == 0 = Right (BalanceOf a)
+  | otherwise = Right (RowOf a (complement sub))
+  where
+    a = AddressKey (BS.take addressKeySize key)
+    sub = be32At key addressKeySize
+
+-- | The key of an unspent output of an address in @coins@: its address
+-- key, @~tx number@ (4 bytes) and the output index (4 bytes): newest
+-- transaction first, then the outputs in their order.
+coinKey :: AddressKey -> Word32 -> Word32 -> ByteString
+coinKey a n i = coinPrefix a <> be32 (complement n) <> be32 i
+
+-- | The first bytes of the keys of the unspent outputs of an address.
+coinPrefix :: AddressKey -> ByteString
+coinPrefix (AddressKey a) = a
+
+-- | The address key, tx number and output index of a key of @coins@.
+decodeCoinKey :: ByteString -> Either String (AddressKey, Word32, Word32)
+decodeCoinKey key
+  | BS.length key /= 20 = Left ("a key of coins of " <> show (BS.length key) <> " bytes")
+  | otherwise = Right (AddressKey (BS.take addressKeySize key), complement (be32At key 12), be32At key 16)
+
+-- | What a key of @tokens@ names. Its first byte is the kind: that of the
+-- RocksDB key of the same data.
+data TokensKey
+  = -- | @13@: the tokens of a category at an address
+    TokBalOf !AddressKey !TxHash
+  | -- | @14@: the same, category first, for the holders of a category
+    HolderOf !TxHash !AddressKey
+  | -- | @15@: a transaction of a category, by tx number
+    CatTxOf !TxHash !Word32
+  | -- | @16@: an unspent output of a category, by tx number and output
+    -- index
+    CatOutOf !TxHash !Word32 !Word32
+  deriving stock (Show, Eq)
+
+-- | The 45 bytes of a key of @tokens@: kind, then 44 bytes, zeros at the
+-- end where the kind has fewer.
+--
+-- +------+---------------------------------------------------------+
+-- | Kind | Rest of the key                                         |
+-- +======+=========================================================+
+-- | 13   | address key (12) · category (32)                        |
+-- +------+---------------------------------------------------------+
+-- | 14   | category (32) · address key (12)                        |
+-- +------+---------------------------------------------------------+
+-- | 15   | category (32) · ~tx number (4) · zeros (8)              |
+-- +------+---------------------------------------------------------+
+-- | 16   | category (32) · ~tx number (4) · output index (4) ·     |
+-- |      | zeros (4)                                               |
+-- +------+---------------------------------------------------------+
+tokensKey :: TokensKey -> ByteString
+tokensKey = \case
+  TokBalOf a c -> tokBalPrefix a <> encode c
+  HolderOf c (AddressKey a) -> holderPrefix c <> a
+  CatTxOf c n -> catTxPrefix c <> be32 (complement n) <> BS.replicate 8 0
+  CatOutOf c n i -> catOutPrefix c <> be32 (complement n) <> be32 i <> BS.replicate 4 0
+
+-- | What a key of @tokens@ names, from its 45 bytes.
+decodeTokensKey :: ByteString -> Either String TokensKey
+decodeTokensKey key
+  | BS.length key /= 45 = Left ("a key of tokens of " <> show (BS.length key) <> " bytes")
+  | otherwise = case BS.head key of
+      0x13 -> TokBalOf (AddressKey (part 1 12)) <$> decode (part 13 32)
+      0x14 -> (\c -> HolderOf c (AddressKey (part 33 12))) <$> decode (part 1 32)
+      0x15 -> (\c -> CatTxOf c (complement (be32At key 33))) <$> decode (part 1 32)
+      0x16 -> (\c -> CatOutOf c (complement (be32At key 33)) (be32At key 37)) <$> decode (part 1 32)
+      k -> Left ("a key of tokens of kind " <> show k)
+  where
+    part at n = BS.take n (BS.drop at key)
+
+-- | The first bytes of the keys of the token balances of an address.
+tokBalPrefix :: AddressKey -> ByteString
+tokBalPrefix (AddressKey a) = BS.cons 0x13 a
+
+-- | The first bytes of the keys of the holders of a category.
+holderPrefix :: TxHash -> ByteString
+holderPrefix c = BS.cons 0x14 (encode c)
+
+-- | The first bytes of the keys of the transactions of a category.
+catTxPrefix :: TxHash -> ByteString
+catTxPrefix c = BS.cons 0x15 (encode c)
+
+-- | The first bytes of the keys of the unspent outputs of a category.
+catOutPrefix :: TxHash -> ByteString
+catOutPrefix c = BS.cons 0x16 (encode c)
+
+-------------------------------------------------------------------------------
+-- Values of the runs
+-------------------------------------------------------------------------------
+
+-- | A balance in @addresses@: the five numbers of a t'BalVal' (confirmed,
+-- unconfirmed, utxo, txs, received), each a 'vlq'. A difference that takes
+-- from a number is its two's complement, ten bytes.
+encodeBalance :: BalVal -> ByteString
+encodeBalance v = BS.concat (map vlq [v.confirmed, v.unconfirmed, v.utxo, v.txs, v.received])
+
+-- | A balance from its bytes: five numbers, nothing after.
+decodeBalance :: ByteString -> Either String BalVal
+decodeBalance bytes = do
+  (confirmed, a) <- vlqAt bytes 0
+  (unconfirmed, b) <- vlqAt bytes a
+  (utxo, c) <- vlqAt bytes b
+  (txs, d) <- vlqAt bytes c
+  (received, e) <- vlqAt bytes d
+  if e == BS.length bytes
+    then Right BalVal {..}
+    else Left ("a balance with " <> show (BS.length bytes - e) <> " bytes after it")
+
+-- | An unspent output of an address in @coins@: its amount (8 bytes, most
+-- significant first), then its script only if it is not the script that
+-- haskoin-core makes of the address (pay to a public key, outputs with
+-- tokens).
+encodeCoin :: Address n -> Word64 -> ByteString -> ByteString
+encodeCoin address amount script
+  | addressToScriptBS address == Just script = amountBytes
+  | otherwise = amountBytes <> script
+  where
+    amountBytes = runPut (putBE @Word64 amount)
+
+-- | The amount and script of an unspent output of an address, from its
+-- bytes in @coins@.
+decodeCoin :: Address n -> ByteString -> Either String (Word64, ByteString)
+decodeCoin address bytes
+  | BS.length bytes < 8 = Left ("an unspent output of " <> show (BS.length bytes) <> " bytes")
+  | BS.length bytes > 8 = Right (amount, BS.drop 8 bytes)
+  | otherwise = case addressToScriptBS address of
+      Just script -> Right (amount, script)
+      Nothing -> Left "an unspent output without its script, of an address that has none"
+  where
+    amount = BS.foldl' (\acc b -> acc `shiftL` 8 .|. fromIntegral b) 0 (BS.take 8 bytes)
+
+-- | A token balance in @tokens@ (kind 13): the 40 bytes of RocksDB.
+encodeTokBal :: TokBalVal -> ByteString
+encodeTokBal = encode
+
+-- | A token balance from its 40 bytes.
+decodeTokBal :: ByteString -> Either String TokBalVal
+decodeTokBal bytes
+  | BS.length bytes /= 40 = Left ("a token balance of " <> show (BS.length bytes) <> " bytes")
+  | otherwise = decode bytes
+
+-- | A holder of a category in @tokens@ (kind 14): the token balance (40
+-- bytes), then 'addressBytes', since the list of holders names each
+-- address and its key does not.
+encodeHolder :: (KnownNetwork n) => Address n -> TokBalVal -> ByteString
+encodeHolder address v = encodeTokBal v <> addressBytes address
+
+-- | The token balance and address of a holder of a category.
+decodeHolder :: (KnownNetwork n) => ByteString -> Either String (TokBalVal, Address n)
+decodeHolder bytes = (,) <$> decodeTokBal (BS.take 40 bytes) <*> decode (BS.drop 40 bytes)
+
+-- | The value of a transaction of a category in @tokens@ (kind 15): one
+-- byte, @01@, since an empty value deletes.
+catTxMarker :: ByteString
+catTxMarker = BS.singleton 1
+
+-- | An unspent output of a category in @tokens@ (kind 16): the bytes of
+-- RocksDB, those of a t'OutVal' (the amount, 8 bytes, the length of the
+-- script, 8 bytes, and the script).
+encodeOutVal :: OutVal -> ByteString
+encodeOutVal = encode
+
+-- | An unspent output of a category from its bytes.
+decodeOutVal :: ByteString -> Either String OutVal
+decodeOutVal bytes = do
+  v@(OutVal _ script) <- decode bytes
+  if 16 + BS.length script == BS.length bytes
+    then Right v
+    else Left "an unspent output of a category with bytes after it"
+
+-------------------------------------------------------------------------------
+-- Combine
+-------------------------------------------------------------------------------
+
+-- | The combine of @addresses@: key, older, newer. Balances (sub 0) add
+-- up ('addBalVal'); rows of a history join, the newer entries first, and
+-- where the last newer entry and the first older one are of one
+-- transaction they become one entry ('plusEntry'). An empty record is
+-- nothing to add: the store never deletes a key of @addresses@.
+combineAddresses :: ByteString -> ByteString -> ByteString -> ByteString
+combineAddresses key older newer
+  | BS.null older = newer
+  | BS.null newer = older
+  | otherwise = case decodeAddressesKey key of
+      Right (BalanceOf _) -> encodeBalance (addBalVal (valueOf decodeBalance older) (valueOf decodeBalance newer))
+      Right (RowOf _ _) -> joinRows older newer
+      Left e -> error ("combine of addresses: " <> e)
+
+-- | The combine of @coins@: the newer record wins, and an empty one
+-- deletes.
+combineCoins :: ByteString -> ByteString -> ByteString -> ByteString
+combineCoins _ _ newer = newer
+
+-- | The combine of @tokens@: token balances and holders add up
+-- ('addTokBalVal'; a holder keeps its address), an empty record adding
+-- nothing; the transactions and unspent outputs of a category are the
+-- newer record, an empty one deleting.
+combineTokens :: ByteString -> ByteString -> ByteString -> ByteString
+combineTokens key older newer = case BS.uncons key of
+  Just (0x13, _) -> sums
+  Just (0x14, _) -> sums
+  Just (0x15, _) -> newer
+  Just (0x16, _) -> newer
+  _ -> error ("combine of tokens: a key of kind " <> show (BS.take 1 key))
+  where
+    sums
+      | BS.null older = newer
+      | BS.null newer = older
+      | otherwise =
+          encodeTokBal (addTokBalVal (valueOf decodeTokBal (BS.take 40 older)) (valueOf decodeTokBal (BS.take 40 newer)))
+            <> BS.drop 40 newer
+
+-- | A value that a combine reads, or an error: the folder is not what
+-- the store wrote.
+valueOf :: (ByteString -> Either String a) -> ByteString -> a
+valueOf f bytes = either (\e -> error ("combine: " <> e)) id (f bytes)
+
+-- | Two rows of one history as one: the newer entries in front of the
+-- older ones. If the last newer entry and the first older one have one
+-- number, they become one entry ('plusEntry'). Rows of one key are of
+-- one span, so the 2 bytes of the low bits of the number tell.
+joinRows :: ByteString -> ByteString -> ByteString
+joinRows older newer
+  | BS.take 2 (BS.drop lastAt newer) /= BS.take 2 older = newer <> older
+  | otherwise =
+      BS.concat
+        [ BS.take lastAt newer,
+          encodeEntries 16 [plusEntry (entryAt newer lastAt) (entryAt older 0)],
+          BS.drop (entryEnd older 0) older
+        ]
+  where
+    lastAt
+      | BS.length older < 3 = error "combine of a history: a row cut short"
+      | otherwise = lastEntry 0
+    lastEntry at
+      | at + 3 > BS.length newer || next > BS.length newer = error "combine of a history: a row cut short"
+      | next == BS.length newer = at
+      | otherwise = lastEntry next
+      where
+        next = entryEnd newer at
+    entryAt bytes at = case newestEntries 16 0 (BS.drop at bytes) of
+      Right e : _ -> e
+      Left e : _ -> error ("combine of a history: " <> e)
+      [] -> error "combine of a history: no entry"
+
+-------------------------------------------------------------------------------
+-- History entries (the bytes of the RocksDB rows, kept)
+-------------------------------------------------------------------------------
+
+-- | What one transaction does at one address: its number in the chain
+-- (how many transactions came before it), the amount that it pays to the
+-- address, the amount that it spends from it, and its fee if it spends
+-- from it, in satoshis. The fee is kept with a spend only, and is 0
+-- otherwise ('entryOf'): with it a wallet tells whether a transaction that
+-- takes from it sent or received, as the filters of Blockchain.info count
+-- the fee, without reading the transaction.
+data Entry = Entry
+  { number :: !Word64,
+    paid :: !Word64,
+    spent :: !Word64,
+    fee :: !Word64
+  }
+  deriving (Show, Eq, Ord, Generic, NFData)
+
+-- | An entry as a row keeps it: the fee only with a spend.
+entryOf :: Word64 -> Word64 -> Word64 -> Word64 -> Entry
+entryOf number paid spent fee = Entry {number, paid, spent, fee = if spent > 0 then fee else 0}
+
+-- | Two entries of one transaction at one address as one: the amounts
+-- added up, and the fee of the transaction.
+plusEntry :: Entry -> Entry -> Entry
+plusEntry a b = entryOf a.number (a.paid + b.paid) (a.spent + b.spent) (max a.fee b.fee)
+
+-- | The span of a number: the row of a history that holds it.
+spanOf :: Int -> Word64 -> Word32
+spanOf bits n = fromIntegral (n `shiftR` bits)
+
+-- | The bytes of entries of one span, in the order given, which must be
+-- newest first: a page of the newest entries of a row reads only its
+-- front, and the merge operator of @addr-tx@ puts the entries of a new
+-- block in front of a row ("Haskoin.Store.Database.Merge"). Each entry is
+-- the low @bits@ bits of its number (2 bytes, most significant first); one
+-- byte, the length of the amount paid in its high four bits and of the
+-- amount spent in the low four; and the two amounts, most significant byte
+-- first, without leading zeros (none for zero). An entry that spends, an
+-- amount spent of one byte or more, then has one byte, the length of the
+-- fee, and the fee, as the amounts.
+encodeEntries :: Int -> [Entry] -> ByteString
+encodeEntries bits = runPut . putEntries bits
+
+-- | 'encodeEntries' as a @Put@, for a batch that writes a row with the
+-- bytes of the other changes of the batch, without a buffer of its own:
+-- the import writes a row for each address of a block.
+putEntries :: Int -> [Entry] -> Put ()
+putEntries bits = mapM_ (putEntry bits)
+
+-- | One entry of a row, as 'encodeEntries' writes it, in one write of at
+-- most 28 bytes: a row has an entry for each transaction of its address.
+putEntry :: Int -> Entry -> Put ()
+putEntry bits e = putWith (entryLength e) (void . pokeEntry bits e)
+
+-- | Bytes of an entry, as 'pokeEntry' writes it: 28 at most.
+entryLength :: Entry -> Int
+entryLength e
+  | s == 0 = 3 + p
+  | otherwise = 3 + p + s + 1 + amountLength e.fee
+  where
+    p = amountLength e.paid
+    s = amountLength e.spent
+
+-- | Write an entry at a place with room for 28 bytes; the place after it.
+pokeEntry :: Int -> Entry -> Ptr Word8 -> IO (Ptr Word8)
+pokeEntry bits e at = do
+  let l = e.number .&. low
+      p = amountLength e.paid
+      s = amountLength e.spent
+  pokeByteOff at 0 (fromIntegral (l `shiftR` 8) :: Word8)
+  pokeByteOff at 1 (fromIntegral l :: Word8)
+  pokeByteOff at 2 (fromIntegral (p `shiftL` 4 .|. s) :: Word8)
+  next <- pokeAmount (at `plusPtr` 3) p e.paid >>= \q -> pokeAmount q s e.spent
+  if s == 0
+    then return next
+    else do
+      let f = amountLength e.fee
+      pokeByteOff next 0 (fromIntegral f :: Word8)
+      pokeAmount (next `plusPtr` 1) f e.fee
+  where
+    low = (1 `shiftL` bits) - 1 :: Word64
+
+-- | Bytes of an amount without leading zeros: none for zero.
+amountLength :: Word64 -> Int
+amountLength n = (64 - countLeadingZeros n + 7) `shiftR` 3
+
+-- | The low bytes of an amount, as many as given, most significant first;
+-- the place after them.
+pokeAmount :: Ptr Word8 -> Int -> Word64 -> IO (Ptr Word8)
+pokeAmount at len n = do
+  forM_ [0 .. len - 1] $ \i -> pokeByteOff at i (fromIntegral (n `shiftR` (8 * (len - 1 - i))) :: Word8)
+  return (at `plusPtr` len)
+
+-- | The entries of the row of a span, newest first, as 'encodeEntries'
+-- wrote them. Fails on bytes that are not entries of numbers in
+-- decreasing order, of fewer than @bits@ low bits, with amounts of eight
+-- bytes at most.
+decodeEntries :: Int -> Word32 -> ByteString -> Either String [Entry]
+decodeEntries bits sp = sequence . newestEntries bits sp
+
+-- | The entries of a row as 'decodeEntries' gives them, each decoded only
+-- when it is used: a page of the newest entries of a long row reads only
+-- the front of the row. Bytes that 'decodeEntries' refuses end the list
+-- with a 'Left', where they are found.
+newestEntries :: Int -> Word32 -> ByteString -> [Either String Entry]
+newestEntries bits sp bytes = go Nothing 0
+  where
+    size = BS.length bytes
+    base = fromIntegral sp `shiftL` bits :: Word64
+    byte at = BU.unsafeIndex bytes at
+    amount :: Int -> Int -> Word64
+    amount at len = BS.foldl' (\n b -> n `shiftL` 8 .|. fromIntegral b) 0 (BU.unsafeTake len (BU.unsafeDrop at bytes))
+    go :: Maybe Int -> Int -> [Either String Entry]
+    go after at
+      | at == size = []
+      | at + 3 > size = [Left "entry of a history cut short"]
+      | l `shiftR` bits /= 0 =
+          [Left ("entry of a history: low bits " <> show l <> " outside a span of " <> show bits <> " bits")]
+      | pl > 8 || sl > 8 = [Left ("entry of a history: amounts of " <> show pl <> " and " <> show sl <> " bytes")]
+      | maybe False (<= l) after = [Left "entries of a history out of order"]
+      | sl > 0 && amounts < size && fl > 8 = [Left ("entry of a history: a fee of " <> show fl <> " bytes")]
+      | next > size = [Left "entry of a history cut short"]
+      | otherwise = Right e : go (Just l) next
+      where
+        l = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1)) :: Int
+        lengths = byte (at + 2)
+        pl = fromIntegral (lengths `shiftR` 4) :: Int
+        sl = fromIntegral (lengths .&. 0x0f) :: Int
+        amounts = at + 3 + pl + sl
+        fl = fromIntegral (byte amounts) :: Int
+        next = entryEnd bytes at
+        e =
+          Entry
+            { number = base .|. fromIntegral l,
+              paid = amount (at + 3) pl,
+              spent = amount (at + 3 + pl) sl,
+              fee = if sl == 0 then 0 else amount (amounts + 1) fl
+            }
+
+-- | The numbers of the entries of the row of a span, newest first, as
+-- 'newestEntries' gives them, in one array and without their amounts: for
+-- the pages of a history that show only the transactions. Fails on a row
+-- cut short, on low bits outside the span and on numbers out of order; the
+-- amounts are not read.
+rowNumbers :: Int -> Word32 -> ByteString -> Either String (VU.Vector Word64)
+rowNumbers bits sp bytes = do
+  n <- countEntries bytes
+  let lows = VU.unfoldrExactN n (\at -> (low at, entryEnd bytes at)) 0
+      ordered = VU.and (VU.zipWith (>) lows (VU.drop 1 lows))
+  if
+    | VU.any (\l -> l `shiftR` bits /= 0) lows ->
+        Left ("entry of a history: low bits outside a span of " <> show bits <> " bits")
+    | not ordered -> Left "entries of a history out of order"
+    | otherwise -> Right (VU.map (base .|.) lows)
+  where
+    base = fromIntegral sp `shiftL` bits :: Word64
+    low at =
+      fromIntegral (BU.unsafeIndex bytes at) `shiftL` 8
+        .|. fromIntegral (BU.unsafeIndex bytes (at + 1)) ::
+        Word64
+
+-- | How many bytes at the front of the row of a span hold its entries
+-- numbered at or after a number: the row without those entries is the
+-- rest of its bytes, for the row is newest first. Only the head of each
+-- of those entries is read, not its amounts: the revert of a block takes
+-- its entries off the front of every row that it touched. Fails on a row
+-- cut short.
+newerBytes :: Int -> Word32 -> Word64 -> ByteString -> Either String Int
+newerBytes bits sp n bytes = go 0
+  where
+    size = BS.length bytes
+    base = fromIntegral sp `shiftL` bits :: Word64
+    byte at = BU.unsafeIndex bytes at
+    go at
+      | at == size = Right at
+      | at + 3 > size = Left "entry of a history cut short"
+      | base .|. low < n = Right at
+      | next > size = Left "entry of a history cut short"
+      | otherwise = go next
+      where
+        low = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1)) :: Word64
+        next = entryEnd bytes at
+
+-- | Where the entry at a place of a row ends: the place of the next one,
+-- past the end of the row if the row cuts it short. The three bytes of its
+-- head are in the row.
+entryEnd :: ByteString -> Int -> Int
+entryEnd bytes at
+  | spentLen == 0 = amounts
+  | amounts >= BS.length bytes = amounts + 1
+  | otherwise = amounts + 1 + fromIntegral (BU.unsafeIndex bytes amounts)
+  where
+    lengths = BU.unsafeIndex bytes (at + 2)
+    spentLen = fromIntegral (lengths .&. 0x0f)
+    amounts = at + 3 + fromIntegral (lengths `shiftR` 4) + spentLen
+
+-- | How many entries the row of a span holds, as 'encodeEntries' wrote
+-- them, found from the lengths of their amounts without reading the
+-- amounts: for an offset that passes over whole rows. 'Left' for bytes that
+-- do not end where an entry ends.
+countEntries :: ByteString -> Either String Int
+countEntries bytes = go 0 0
+  where
+    size = BS.length bytes
+    go :: Int -> Int -> Either String Int
+    go n at
+      | at == size = Right n
+      | at + 3 > size = Left "entry of a history cut short"
+      | otherwise =
+          let lengths = BS.index bytes (at + 2)
+              spentLen = fromIntegral (lengths .&. 0x0f)
+              amounts = at + 3 + fromIntegral (lengths `shiftR` 4) + spentLen
+              next
+                | spentLen == 0 = amounts
+                | amounts < size = amounts + 1 + fromIntegral (BS.index bytes amounts)
+                | otherwise = size + 1
+           in if next > size then Left "entry of a history cut short" else go (n + 1) next
+
+-------------------------------------------------------------------------------
+-- Balances and outputs (the bytes of the RocksDB values, kept)
+-------------------------------------------------------------------------------
+
+-- | Balance of an address as stored in the database. The address itself is in
+-- the key.
+--
+-- The value is the five numbers, each of eight bytes with the most
+-- significant first: forty bytes.
+--
+-- The column family has merge records too, which
+-- the import of a block writes instead of reading a balance to change it
+-- ("Haskoin.Store.Database.Merge"). A merge record is of this type and
+-- these bytes, with five differences in place of the five numbers: each is
+-- added to its number modulo 2^64, so that a number goes down by the two's
+-- complement of what is taken off. RocksDB adds them up when the balance
+-- is read ('addBalVal' is the same sum), and a reader never sees one.
+data BalVal = BalVal
+  { -- | confirmed balance in satoshi
+    confirmed :: !Word64,
+    -- | unconfirmed balance in satoshi
+    unconfirmed :: !Word64,
+    -- | number of unspent outputs
+    utxo :: !Word64,
+    -- | number of transactions
+    txs :: !Word64,
+    -- | total amount received in satoshi, including unconfirmed
+    received :: !Word64
+  }
+  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
+
+instance Serial BalVal where
+  put v = mapM_ (putBE @Word64) [v.confirmed, v.unconfirmed, v.utxo, v.txs, v.received]
+  get = BalVal <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
+
+-- | Build a t'Balance' from an address and its stored value.
+valToBalance :: Address n -> BalVal -> Balance n
+valToBalance address v =
+  Balance
+    { address,
+      confirmed = Satoshi v.confirmed,
+      unconfirmed = Satoshi v.unconfirmed,
+      utxo = v.utxo,
+      txs = v.txs,
+      received = Satoshi v.received
+    }
+
+-- | Stored value of a t'Balance'.
+balanceToVal :: Balance n -> BalVal
+balanceToVal b =
+  BalVal
+    { confirmed = b.confirmed.get,
+      unconfirmed = b.unconfirmed.get,
+      utxo = b.utxo,
+      txs = b.txs,
+      received = b.received.get
+    }
+
+-- | The sum of two stored balances, or of a balance and its differences,
+-- or of two sets of differences: each number modulo 2^64. It is what the
+-- merge operator of the column family does
+-- ('Haskoin.Store.Database.Merge.balanceOperator').
+addBalVal :: BalVal -> BalVal -> BalVal
+addBalVal a b =
+  BalVal
+    { confirmed = a.confirmed + b.confirmed,
+      unconfirmed = a.unconfirmed + b.unconfirmed,
+      utxo = a.utxo + b.utxo,
+      txs = a.txs + b.txs,
+      received = a.received + b.received
+    }
+
+-- | Default balance for an address.
+defaultBalVal :: BalVal
+defaultBalVal =
+  BalVal
+    { confirmed = 0,
+      unconfirmed = 0,
+      utxo = 0,
+      txs = 0,
+      received = 0
+    }
+
+-- | The tokens of a category that an address holds in the chain: five
+-- numbers, as a t'BalVal' has, so that a merge operator of the same format
+-- adds them ("Haskoin.Store.Database.Merge"). The tokens in the mempool are
+-- in the pool that the fleet shares, not here.
+data TokBalVal = TokBalVal
+  { -- | fungible tokens in unspent outputs
+    amount :: !Word64,
+    -- | non-fungible tokens in unspent outputs
+    nfts :: !Word64,
+    -- | unspent outputs that hold tokens of the category
+    outputs :: !Word64,
+    -- | transactions that moved tokens of the category to or from the
+    -- address
+    count :: !Word64,
+    -- | fungible tokens that the outputs of the address ever received,
+    -- counted again each time they come back. Exact up to 2^64 - 1, where
+    -- it stops ('addReceived'): from then on it is a lower bound, never a
+    -- sum that wrapped around to a small number. The amounts held cannot
+    -- pass it, since a category has at most 2^63 - 1 tokens; this one can.
+    received :: !Word64
+  }
+  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
+
+-- | Five numbers of 8 bytes, most significant first, in the order of the
+-- fields, as t'BalVal'.
+instance Serial TokBalVal where
+  put v = mapM_ (putBE @Word64) [v.amount, v.nfts, v.outputs, v.count, v.received]
+  get = TokBalVal <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
+
+-- | A token balance of five zeros: what an address holds of a category before
+-- anything is added.
+defaultTokBalVal :: TokBalVal
+defaultTokBalVal = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 0, received = 0}
+
+-- | The sum of two token balances, or of a balance and its differences, or
+-- of two sets of differences, as the merge operator of the tokens adds them
+-- ('Haskoin.Store.Database.Merge.tokenOperator'): the first four numbers
+-- modulo 2^64, so that a number goes down by adding its two's complement,
+-- and the amount received with 'addReceived', which stops at 2^64 - 1.
+--
+-- No difference ever takes from the amount received: the import adds an
+-- output's amount and nothing else, and a revert reads the value and writes
+-- it whole. So the amount received is a sum of numbers that are none of
+-- them below zero, and a sum that stops at a ceiling gives the same however
+-- the records are grouped and ordered, as RocksDB may group them.
+addTokBalVal :: TokBalVal -> TokBalVal -> TokBalVal
+addTokBalVal a b =
+  TokBalVal
+    { amount = a.amount + b.amount,
+      nfts = a.nfts + b.nfts,
+      outputs = a.outputs + b.outputs,
+      count = a.count + b.count,
+      received = addReceived a.received b.received
+    }
+
+-- | Add to an amount of tokens received, stopping at 2^64 - 1 instead of
+-- wrapping around.
+--
+-- = Why
+--
+-- A category of tokens has at most 2^63 - 1 of them, but the amount that
+-- an address received counts them again each time they come back: the
+-- whole supply received three times is more than 64 bits hold. Wrapping
+-- around would give a small number that looks right and is not. Stopping
+-- at the ceiling keeps the figure exact below it and makes it a lower bound
+-- (\"at least this much\") above, with no change to the format of the
+-- database or of the API. A wider number or a flag that says \"stopped\"
+-- would change both, for amounts that no real category has moved.
+--
+-- It is associative and commutative, with 0 as its unit: the sum of any
+-- numbers, grouped and ordered in any way, is their true sum or the
+-- ceiling, whichever is smaller. The merge operator of the tokens, in C,
+-- does the same (@cbits\/haskoin_store_merge.c@).
+addReceived :: Word64 -> Word64 -> Word64
+addReceived a b
+  | s < a = maxBound
+  | otherwise = s
+  where
+    s = a + b
+
+-- | Value of an unspent output of an address: amount in satoshi (8 bytes,
+-- most significant first) and output script (its length in 8 bytes, most
+-- significant first, then its bytes).
+data OutVal = OutVal !Word64 !ByteString
+  deriving (Show, Read, Eq, Ord, Generic, Hashable)
+
+instance Serial OutVal where
+  put (OutVal v s) = putBE @Word64 v >> putLengthBytes s
+  get = OutVal <$> getBE @Word64 <*> getLengthBytes

@@ -162,10 +162,9 @@ module Haskoin.Store.Database.Types
 where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (forM_, unless, void)
+import Control.Monad (forM_, unless)
 import Data.Bits
   ( complement,
-    countLeadingZeros,
     shift,
     shiftL,
     shiftR,
@@ -174,29 +173,23 @@ import Data.Bits
   )
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Unsafe qualified as BU
 import Data.Bytewise
   ( BigEndian,
     Get,
-    Put,
     Serial (..),
     getBE,
     getByteString,
     getBytes,
     putBE,
     putByteString,
-    putWith,
     remaining,
     runPut,
   )
 import Data.Hashable (Hashable)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
-import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word16, Word32, Word64, Word8)
 import Database.RocksDB.Query (Key, KeyValue)
-import Foreign.Ptr (Ptr, plusPtr)
-import Foreign.Storable (pokeByteOff)
 import GHC.Generics (Generic)
 import Haskoin
   ( Address,
@@ -216,10 +209,32 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.Data
-  ( Balance (..),
-    BlockRef,
+  ( BlockRef,
     TxRef (..),
     Unspent (..),
+  )
+import Haskoin.Store.Database.Records
+  ( BalVal (..),
+    Entry (..),
+    OutVal (..),
+    TokBalVal (..),
+    addBalVal,
+    addReceived,
+    addTokBalVal,
+    balanceToVal,
+    countEntries,
+    decodeEntries,
+    defaultBalVal,
+    defaultTokBalVal,
+    encodeEntries,
+    entryOf,
+    newerBytes,
+    newestEntries,
+    plusEntry,
+    putEntries,
+    rowNumbers,
+    spanOf,
+    valToBalance,
   )
 import Haskoin.Store.NodeFiles (Place (..))
 
@@ -307,222 +322,6 @@ instance Serial HistoryRow where
   put (HistoryRow b) = putByteString b
   get = HistoryRow <$> (remaining >>= getBytes)
 
--- | What one transaction does at one address: its number in the chain
--- (how many transactions came before it), the amount that it pays to the
--- address, the amount that it spends from it, and its fee if it spends
--- from it, in satoshis. The fee is kept with a spend only, and is 0
--- otherwise ('entryOf'): with it a wallet tells whether a transaction that
--- takes from it sent or received, as the filters of Blockchain.info count
--- the fee, without reading the transaction.
-data Entry = Entry
-  { number :: !Word64,
-    paid :: !Word64,
-    spent :: !Word64,
-    fee :: !Word64
-  }
-  deriving (Show, Eq, Ord, Generic, NFData)
-
--- | An entry as a row keeps it: the fee only with a spend.
-entryOf :: Word64 -> Word64 -> Word64 -> Word64 -> Entry
-entryOf number paid spent fee = Entry {number, paid, spent, fee = if spent > 0 then fee else 0}
-
--- | Two entries of one transaction at one address as one: the amounts
--- added up, and the fee of the transaction.
-plusEntry :: Entry -> Entry -> Entry
-plusEntry a b = entryOf a.number (a.paid + b.paid) (a.spent + b.spent) (max a.fee b.fee)
-
--- | The span of a number: the row of a history that holds it.
-spanOf :: Int -> Word64 -> Word32
-spanOf bits n = fromIntegral (n `shiftR` bits)
-
--- | The bytes of entries of one span, in the order given, which must be
--- newest first: a page of the newest entries of a row reads only its
--- front, and the merge operator of @addr-tx@ puts the entries of a new
--- block in front of a row ("Haskoin.Store.Database.Merge"). Each entry is
--- the low @bits@ bits of its number (2 bytes, most significant first); one
--- byte, the length of the amount paid in its high four bits and of the
--- amount spent in the low four; and the two amounts, most significant byte
--- first, without leading zeros (none for zero). An entry that spends, an
--- amount spent of one byte or more, then has one byte, the length of the
--- fee, and the fee, as the amounts.
-encodeEntries :: Int -> [Entry] -> ByteString
-encodeEntries bits = runPut . putEntries bits
-
--- | 'encodeEntries' as a @Put@, for a batch that writes a row with the
--- bytes of the other changes of the batch, without a buffer of its own:
--- the import writes a row for each address of a block.
-putEntries :: Int -> [Entry] -> Put ()
-putEntries bits = mapM_ (putEntry bits)
-
--- | One entry of a row, as 'encodeEntries' writes it, in one write of at
--- most 28 bytes: a row has an entry for each transaction of its address.
-putEntry :: Int -> Entry -> Put ()
-putEntry bits e = putWith (entryLength e) (void . pokeEntry bits e)
-
--- | Bytes of an entry, as 'pokeEntry' writes it: 28 at most.
-entryLength :: Entry -> Int
-entryLength e
-  | s == 0 = 3 + p
-  | otherwise = 3 + p + s + 1 + amountLength e.fee
-  where
-    p = amountLength e.paid
-    s = amountLength e.spent
-
--- | Write an entry at a place with room for 28 bytes; the place after it.
-pokeEntry :: Int -> Entry -> Ptr Word8 -> IO (Ptr Word8)
-pokeEntry bits e at = do
-  let l = e.number .&. low
-      p = amountLength e.paid
-      s = amountLength e.spent
-  pokeByteOff at 0 (fromIntegral (l `shiftR` 8) :: Word8)
-  pokeByteOff at 1 (fromIntegral l :: Word8)
-  pokeByteOff at 2 (fromIntegral (p `shiftL` 4 .|. s) :: Word8)
-  next <- pokeAmount (at `plusPtr` 3) p e.paid >>= \q -> pokeAmount q s e.spent
-  if s == 0
-    then return next
-    else do
-      let f = amountLength e.fee
-      pokeByteOff next 0 (fromIntegral f :: Word8)
-      pokeAmount (next `plusPtr` 1) f e.fee
-  where
-    low = (1 `shiftL` bits) - 1 :: Word64
-
--- | Bytes of an amount without leading zeros: none for zero.
-amountLength :: Word64 -> Int
-amountLength n = (64 - countLeadingZeros n + 7) `shiftR` 3
-
--- | The low bytes of an amount, as many as given, most significant first;
--- the place after them.
-pokeAmount :: Ptr Word8 -> Int -> Word64 -> IO (Ptr Word8)
-pokeAmount at len n = do
-  forM_ [0 .. len - 1] $ \i -> pokeByteOff at i (fromIntegral (n `shiftR` (8 * (len - 1 - i))) :: Word8)
-  return (at `plusPtr` len)
-
--- | The entries of the row of a span, newest first, as 'encodeEntries'
--- wrote them. Fails on bytes that are not entries of numbers in
--- decreasing order, of fewer than @bits@ low bits, with amounts of eight
--- bytes at most.
-decodeEntries :: Int -> Word32 -> ByteString -> Either String [Entry]
-decodeEntries bits sp = sequence . newestEntries bits sp
-
--- | The entries of a row as 'decodeEntries' gives them, each decoded only
--- when it is used: a page of the newest entries of a long row reads only
--- the front of the row. Bytes that 'decodeEntries' refuses end the list
--- with a 'Left', where they are found.
-newestEntries :: Int -> Word32 -> ByteString -> [Either String Entry]
-newestEntries bits sp bytes = go Nothing 0
-  where
-    size = BS.length bytes
-    base = fromIntegral sp `shiftL` bits :: Word64
-    byte at = BU.unsafeIndex bytes at
-    amount :: Int -> Int -> Word64
-    amount at len = BS.foldl' (\n b -> n `shiftL` 8 .|. fromIntegral b) 0 (BU.unsafeTake len (BU.unsafeDrop at bytes))
-    go :: Maybe Int -> Int -> [Either String Entry]
-    go after at
-      | at == size = []
-      | at + 3 > size = [Left "entry of a history cut short"]
-      | l `shiftR` bits /= 0 =
-          [Left ("entry of a history: low bits " <> show l <> " outside a span of " <> show bits <> " bits")]
-      | pl > 8 || sl > 8 = [Left ("entry of a history: amounts of " <> show pl <> " and " <> show sl <> " bytes")]
-      | maybe False (<= l) after = [Left "entries of a history out of order"]
-      | sl > 0 && amounts < size && fl > 8 = [Left ("entry of a history: a fee of " <> show fl <> " bytes")]
-      | next > size = [Left "entry of a history cut short"]
-      | otherwise = Right e : go (Just l) next
-      where
-        l = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1)) :: Int
-        lengths = byte (at + 2)
-        pl = fromIntegral (lengths `shiftR` 4) :: Int
-        sl = fromIntegral (lengths .&. 0x0f) :: Int
-        amounts = at + 3 + pl + sl
-        fl = fromIntegral (byte amounts) :: Int
-        next = entryEnd bytes at
-        e =
-          Entry
-            { number = base .|. fromIntegral l,
-              paid = amount (at + 3) pl,
-              spent = amount (at + 3 + pl) sl,
-              fee = if sl == 0 then 0 else amount (amounts + 1) fl
-            }
-
--- | The numbers of the entries of the row of a span, newest first, as
--- 'newestEntries' gives them, in one array and without their amounts: for
--- the pages of a history that show only the transactions. Fails on a row
--- cut short, on low bits outside the span and on numbers out of order; the
--- amounts are not read.
-rowNumbers :: Int -> Word32 -> ByteString -> Either String (VU.Vector Word64)
-rowNumbers bits sp bytes = do
-  n <- countEntries bytes
-  let lows = VU.unfoldrExactN n (\at -> (low at, entryEnd bytes at)) 0
-      ordered = VU.and (VU.zipWith (>) lows (VU.drop 1 lows))
-  if
-    | VU.any (\l -> l `shiftR` bits /= 0) lows ->
-        Left ("entry of a history: low bits outside a span of " <> show bits <> " bits")
-    | not ordered -> Left "entries of a history out of order"
-    | otherwise -> Right (VU.map (base .|.) lows)
-  where
-    base = fromIntegral sp `shiftL` bits :: Word64
-    low at =
-      fromIntegral (BU.unsafeIndex bytes at) `shiftL` 8
-        .|. fromIntegral (BU.unsafeIndex bytes (at + 1)) ::
-        Word64
-
--- | How many bytes at the front of the row of a span hold its entries
--- numbered at or after a number: the row without those entries is the
--- rest of its bytes, for the row is newest first. Only the head of each
--- of those entries is read, not its amounts: the revert of a block takes
--- its entries off the front of every row that it touched. Fails on a row
--- cut short.
-newerBytes :: Int -> Word32 -> Word64 -> ByteString -> Either String Int
-newerBytes bits sp n bytes = go 0
-  where
-    size = BS.length bytes
-    base = fromIntegral sp `shiftL` bits :: Word64
-    byte at = BU.unsafeIndex bytes at
-    go at
-      | at == size = Right at
-      | at + 3 > size = Left "entry of a history cut short"
-      | base .|. low < n = Right at
-      | next > size = Left "entry of a history cut short"
-      | otherwise = go next
-      where
-        low = fromIntegral (byte at) `shiftL` 8 .|. fromIntegral (byte (at + 1)) :: Word64
-        next = entryEnd bytes at
-
--- | Where the entry at a place of a row ends: the place of the next one,
--- past the end of the row if the row cuts it short. The three bytes of its
--- head are in the row.
-entryEnd :: ByteString -> Int -> Int
-entryEnd bytes at
-  | spentLen == 0 = amounts
-  | amounts >= BS.length bytes = amounts + 1
-  | otherwise = amounts + 1 + fromIntegral (BU.unsafeIndex bytes amounts)
-  where
-    lengths = BU.unsafeIndex bytes (at + 2)
-    spentLen = fromIntegral (lengths .&. 0x0f)
-    amounts = at + 3 + fromIntegral (lengths `shiftR` 4) + spentLen
-
--- | How many entries the row of a span holds, as 'encodeEntries' wrote
--- them, found from the lengths of their amounts without reading the
--- amounts: for an offset that passes over whole rows. 'Left' for bytes that
--- do not end where an entry ends.
-countEntries :: ByteString -> Either String Int
-countEntries bytes = go 0 0
-  where
-    size = BS.length bytes
-    go :: Int -> Int -> Either String Int
-    go n at
-      | at == size = Right n
-      | at + 3 > size = Left "entry of a history cut short"
-      | otherwise =
-          let lengths = BS.index bytes (at + 2)
-              spentLen = fromIntegral (lengths .&. 0x0f)
-              amounts = at + 3 + fromIntegral (lengths `shiftR` 4) + spentLen
-              next
-                | spentLen == 0 = amounts
-                | amounts < size = amounts + 1 + fromIntegral (BS.index bytes amounts)
-                | otherwise = size + 1
-           in if next > size then Left "entry of a history cut short" else go (n + 1) next
-
 -- | Key of the block that holds a number, in the column family @number@:
 -- the number of the first transaction of a block of the main chain, in
 -- five bytes with every bit turned, so that the newest block sorts first.
@@ -604,16 +403,6 @@ instance (KnownNetwork n) => Serial (AddrOutKey n) where
     AddrOutKey <$> get <*> get <*> get
 
 instance Key (AddrOutKey n)
-
--- | Value of an unspent output of an address: amount in satoshi (8 bytes,
--- most significant first) and output script (its length in 8 bytes, most
--- significant first, then its bytes).
-data OutVal = OutVal !Word64 !ByteString
-  deriving (Show, Read, Eq, Ord, Generic, Hashable)
-
-instance Serial OutVal where
-  put (OutVal v s) = putBE @Word64 v >> putLengthBytes s
-  get = OutVal <$> getBE @Word64 <*> getLengthBytes
 
 instance KeyValue (AddrOutKey n) OutVal
 
@@ -1132,86 +921,6 @@ instance Key (HolderKey n)
 
 instance KeyValue (HolderKey n) TokBalVal
 
--- | The tokens of a category that an address holds in the chain: five
--- numbers, as a t'BalVal' has, so that a merge operator of the same format
--- adds them ("Haskoin.Store.Database.Merge"). The tokens in the mempool are
--- in the pool that the fleet shares, not here.
-data TokBalVal = TokBalVal
-  { -- | fungible tokens in unspent outputs
-    amount :: !Word64,
-    -- | non-fungible tokens in unspent outputs
-    nfts :: !Word64,
-    -- | unspent outputs that hold tokens of the category
-    outputs :: !Word64,
-    -- | transactions that moved tokens of the category to or from the
-    -- address
-    count :: !Word64,
-    -- | fungible tokens that the outputs of the address ever received,
-    -- counted again each time they come back. Exact up to 2^64 - 1, where
-    -- it stops ('addReceived'): from then on it is a lower bound, never a
-    -- sum that wrapped around to a small number. The amounts held cannot
-    -- pass it, since a category has at most 2^63 - 1 tokens; this one can.
-    received :: !Word64
-  }
-  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
-
--- | Five numbers of 8 bytes, most significant first, in the order of the
--- fields, as t'BalVal'.
-instance Serial TokBalVal where
-  put v = mapM_ (putBE @Word64) [v.amount, v.nfts, v.outputs, v.count, v.received]
-  get = TokBalVal <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
-
--- | A token balance of five zeros: what an address holds of a category before
--- anything is added.
-defaultTokBalVal :: TokBalVal
-defaultTokBalVal = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 0, received = 0}
-
--- | The sum of two token balances, or of a balance and its differences, or
--- of two sets of differences, as the merge operator of the tokens adds them
--- ('Haskoin.Store.Database.Merge.tokenOperator'): the first four numbers
--- modulo 2^64, so that a number goes down by adding its two's complement,
--- and the amount received with 'addReceived', which stops at 2^64 - 1.
---
--- No difference ever takes from the amount received: the import adds an
--- output's amount and nothing else, and a revert reads the value and writes
--- it whole. So the amount received is a sum of numbers that are none of
--- them below zero, and a sum that stops at a ceiling gives the same however
--- the records are grouped and ordered, as RocksDB may group them.
-addTokBalVal :: TokBalVal -> TokBalVal -> TokBalVal
-addTokBalVal a b =
-  TokBalVal
-    { amount = a.amount + b.amount,
-      nfts = a.nfts + b.nfts,
-      outputs = a.outputs + b.outputs,
-      count = a.count + b.count,
-      received = addReceived a.received b.received
-    }
-
--- | Add to an amount of tokens received, stopping at 2^64 - 1 instead of
--- wrapping around.
---
--- = Why
---
--- A category of tokens has at most 2^63 - 1 of them, but the amount that
--- an address received counts them again each time they come back: the
--- whole supply received three times is more than 64 bits hold. Wrapping
--- around would give a small number that looks right and is not. Stopping
--- at the ceiling keeps the figure exact below it and makes it a lower bound
--- (\"at least this much\") above, with no change to the format of the
--- database or of the API. A wider number or a flag that says \"stopped\"
--- would change both, for amounts that no real category has moved.
---
--- It is associative and commutative, with 0 as its unit: the sum of any
--- numbers, grouped and ordered in any way, is their true sum or the
--- ceiling, whichever is smaller. The merge operator of the tokens, in C,
--- does the same (@cbits\/haskoin_store_merge.c@).
-addReceived :: Word64 -> Word64 -> Word64
-addReceived a b
-  | s < a = maxBound
-  | otherwise = s
-  where
-    s = a + b
-
 -- | Database key of a transaction that moved tokens of a category, in the
 -- column family @cat-tx@: as t'AddrTxKey', with the category in place of
 -- the address.
@@ -1303,85 +1012,6 @@ instance Key VersionKey
 -- | The version, most significant byte first: persist writes a plain
 -- 'Word32' least significant first.
 instance KeyValue VersionKey (BigEndian Word32)
-
--- | Balance of an address as stored in the database. The address itself is in
--- the key.
---
--- The value is the five numbers, each of eight bytes with the most
--- significant first: forty bytes.
---
--- The column family has merge records too, which
--- the import of a block writes instead of reading a balance to change it
--- ("Haskoin.Store.Database.Merge"). A merge record is of this type and
--- these bytes, with five differences in place of the five numbers: each is
--- added to its number modulo 2^64, so that a number goes down by the two's
--- complement of what is taken off. RocksDB adds them up when the balance
--- is read ('addBalVal' is the same sum), and a reader never sees one.
-data BalVal = BalVal
-  { -- | confirmed balance in satoshi
-    confirmed :: !Word64,
-    -- | unconfirmed balance in satoshi
-    unconfirmed :: !Word64,
-    -- | number of unspent outputs
-    utxo :: !Word64,
-    -- | number of transactions
-    txs :: !Word64,
-    -- | total amount received in satoshi, including unconfirmed
-    received :: !Word64
-  }
-  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
-
-instance Serial BalVal where
-  put v = mapM_ (putBE @Word64) [v.confirmed, v.unconfirmed, v.utxo, v.txs, v.received]
-  get = BalVal <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
-
--- | Build a t'Balance' from an address and its stored value.
-valToBalance :: Address n -> BalVal -> Balance n
-valToBalance address v =
-  Balance
-    { address,
-      confirmed = Satoshi v.confirmed,
-      unconfirmed = Satoshi v.unconfirmed,
-      utxo = v.utxo,
-      txs = v.txs,
-      received = Satoshi v.received
-    }
-
--- | Stored value of a t'Balance'.
-balanceToVal :: Balance n -> BalVal
-balanceToVal b =
-  BalVal
-    { confirmed = b.confirmed.get,
-      unconfirmed = b.unconfirmed.get,
-      utxo = b.utxo,
-      txs = b.txs,
-      received = b.received.get
-    }
-
--- | The sum of two stored balances, or of a balance and its differences,
--- or of two sets of differences: each number modulo 2^64. It is what the
--- merge operator of the column family does
--- ('Haskoin.Store.Database.Merge.balanceOperator').
-addBalVal :: BalVal -> BalVal -> BalVal
-addBalVal a b =
-  BalVal
-    { confirmed = a.confirmed + b.confirmed,
-      unconfirmed = a.unconfirmed + b.unconfirmed,
-      utxo = a.utxo + b.utxo,
-      txs = a.txs + b.txs,
-      received = a.received + b.received
-    }
-
--- | Default balance for an address.
-defaultBalVal :: BalVal
-defaultBalVal =
-  BalVal
-    { confirmed = 0,
-      unconfirmed = 0,
-      utxo = 0,
-      txs = 0,
-      received = 0
-    }
 
 -- | Unspent output as stored in the database. The outpoint is in the key.
 data UnspentVal = UnspentVal

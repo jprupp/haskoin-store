@@ -17,8 +17,10 @@ import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
+import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Database.RocksDB
@@ -51,9 +53,23 @@ import Haskoin
     scriptToAddressBS,
     sha256,
   )
-import Haskoin.Store.Database.Merge (balanceOperator, tokenOperator)
+import Haskoin.Store.Database.Merge (balanceOperator, historyOperator, tokenOperator)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), balanceCF, holderCF, tokBalCF)
+import Haskoin.Store.Database.Records
+  ( AddressKey,
+    TokensKey (..),
+    addressKeyFrom,
+    balanceKey,
+    combineAddresses,
+    combineTokens,
+    decodeBalance,
+    encodeBalance,
+    encodeEntries,
+    entryOf,
+    rowKey,
+    tokensKey,
+  )
 import Haskoin.Store.Database.Types
   ( BalKey (..),
     BalVal (..),
@@ -81,6 +97,7 @@ import Test.QuickCheck
     listOf,
     listOf1,
     oneof,
+    vectorOf,
     (===),
   )
 
@@ -166,6 +183,27 @@ spec = describe "the merge operator of the database" $ do
           spent = defaultTokBalVal {amount = negate 20, outputs = negate 1, count = 1}
       fullOf tokenOperator (Just (encode had)) [encode spent]
         `shouldReturn` Just (encode TokBalVal {amount = 30, nfts = 1, outputs = 1, count = 4, received = maxBound})
+
+  -- the sediment folder has no merge operators: its runs combine records
+  -- with the functions of "Haskoin.Store.Database.Records", which must
+  -- give what these gave, until RocksDB goes
+  describe "against the combine of the runs of the sediment folder" $ do
+    prop "gives the balances that the combine of addresses gives" $
+      forAll ((,) <$> oneof [pure Nothing, Just <$> genBalVal] <*> listOf1 genBalVal) $ \(existing, records) ->
+        ioProperty $ do
+          let combined = foldl (combineAddresses sedBalance) (maybe "" encodeBalance existing) (map encodeBalance records)
+          fullOf balanceOperator (encode <$> existing) (map encode records)
+            `shouldReturn` either (const Nothing) (Just . encode) (decodeBalance combined)
+    prop "gives the token balances that the combine of tokens gives" $
+      forAll ((,) <$> oneof [pure Nothing, Just <$> genTokBalVal] <*> listOf1 genTokBalVal) $ \(existing, records) ->
+        ioProperty $
+          fullOf tokenOperator (encode <$> existing) (map encode records)
+            `shouldReturn` Just (foldl (combineTokens sedTokBal) (maybe "" encode existing) (map encode records))
+    prop "gives the rows that the combine of addresses gives, for records whose numbers go down" $
+      forAll genHistory $ \rows -> case rows of
+        older : newer ->
+          ioProperty $ fullOf historyOperator (Just older) newer `shouldReturn` Just (foldl1 (combineAddresses sedRow) rows)
+        [] -> ioProperty (pure ())
 
   describe "in a database" $ do
     -- the edges are the orders of a value written whole, a deletion, a
@@ -371,6 +409,31 @@ received =
       (2 ^ (63 :: Int) -) . fromIntegral <$> choose (1, 3 :: Int),
       pure maxBound
     ]
+
+-- | The rows of a history that one address gets, oldest first: entries
+-- of numbers of one span that go down from one record to the next older,
+-- as the import of blocks writes them.
+genHistory :: Gen [ByteString]
+genHistory = do
+  numbers <- sortOn Down . Set.toList . Set.fromList <$> listOf1 (choose (0, 0xffff :: Word64))
+  cuts <- vectorOf (length numbers) arbitrary
+  entries <- mapM (\n -> entryOf n <$> amount <*> amount <*> amount) numbers
+  pure (reverse (map (encodeEntries 16) (groups cuts entries)))
+  where
+    amount = oneof [pure 0, fromIntegral <$> choose (1, 100000 :: Int)]
+    groups (cut : cuts) (x : xs) = case groups cuts xs of
+      g : gs | not cut -> (x : g) : gs
+      gs -> [x] : gs
+    groups _ _ = []
+
+-- | Keys of the runs of the sediment folder, of an address key of sevens.
+sedBalance, sedRow, sedTokBal :: ByteString
+sedBalance = balanceKey sevens
+sedRow = rowKey sevens 0
+sedTokBal = tokensKey (TokBalOf sevens category)
+
+sevens :: AddressKey
+sevens = either error id (addressKeyFrom (B.replicate 12 7))
 
 -- | The category of the token balances of the tests.
 category :: TxHash
