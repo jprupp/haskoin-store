@@ -55,6 +55,8 @@ module Haskoin.Store.Database.Query.Pooled
     withCoinJoin,
     withCoinJoinPast,
     coinsPast,
+    coinSource,
+    joinSource,
     holdsTokens,
     tokenBalance,
 
@@ -119,7 +121,8 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common
-  ( Group (..),
+  ( onePage,
+    Group (..),
     GroupAt (..),
     Limits (..),
     Origin (..),
@@ -265,6 +268,8 @@ pooledRead r pool =
       getBalances = getBalances r pool,
       getAddressTxs = \a -> getAddressesTxs r pool [a],
       getAddressUnspents = \a -> getAddressesUnspents r pool [a],
+      addressesTxPages = \as l -> onePage <$> getAddressesTxs r pool as l,
+      addressesUnspentPages = \as l -> onePage <$> getAddressesUnspents r pool as l,
       xPubBals = \xpub -> do
         Derived ext chg <- derivedAddrs r xpub
         scanXPubBals (getBalances r pool) r.initGap r.maxGap r.maxAddrs ext chg
@@ -344,6 +349,8 @@ chainRead r =
       getBalances = \as -> one (\q -> q.getBalances as),
       getAddressTxs = \a l -> one (\q -> q.getAddressTxs a l),
       getAddressUnspents = \a l -> one (\q -> q.getAddressUnspents a l),
+      addressesTxPages = \as l -> onePage <$> one (\q -> q.getAddressesTxs as l),
+      addressesUnspentPages = \as l -> onePage <$> one (\q -> q.getAddressesUnspents as l),
       xPubBals = \x -> one (\q -> q.xPubBals x),
       xPubTotals = \x -> one (\q -> q.xPubTotals x),
       xPubUnspents = \x bs l -> one (\q -> q.xPubUnspents x bs l),
@@ -982,12 +989,26 @@ type JoinKey = Either Word64 (UnixTime, Down TxHash)
 withJoin ::
   (KnownNetwork n) =>
   DatabaseReader n -> JoinStart -> Int -> [Part n] -> [More n] -> (ConduitT () (Group n) IO () -> IO a) -> IO a
-withJoin r start skip parts mores action = do
+withJoin r start skip parts mores action =
+  Q.withLazyIters r (addrTxCF r.db) $ \open -> joinSource r start skip parts mores open >>= action
+
+-- | The stream of 'withJoin', which opens the iterators of the histories
+-- that it comes to read with the action given: they must stay open while
+-- the stream is read.
+joinSource ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  JoinStart ->
+  Int ->
+  [Part n] ->
+  [More n] ->
+  (AddrTxKey n -> IO Iterator) ->
+  IO (ConduitT () (Group n) IO ())
+joinSource r start skip parts mores opener = do
   counts <- countsOf HashMap.empty parts
-  Q.withLazyIters r (addrTxCF r.db) $ \open ->
-    action $ case (nub (map (.address) parts), mores) of
-      ([_], []) -> alone open counts .| grouped
-      _ -> merged open counts parts mores .| grouped .| (dropC skip >> awaitForever yield)
+  return $ case (nub (map (.address) parts), mores) of
+    ([_], []) -> alone opener counts .| grouped
+    _ -> merged opener counts parts mores .| grouped .| (dropC skip >> awaitForever yield)
   where
     merged open counts ps ms =
       mergeDescBounded
@@ -1163,22 +1184,34 @@ withCoinJoinPast ::
   [CoinPart n] ->
   (ConduitT () (Origin, Unspent n) IO () -> IO a) ->
   IO a
-withCoinJoinPast r from skip parts action = case parts of
-  [p] | p.chain && null p.made && null p.spentByPool ->
-    Q.withLazyIters r (addrOutCF r.db) $ \open -> do
-      it <- open (AddrOutKeyA p.address)
-      action (chainUnspentsPastC r from p.address it skip .| mapC (p.origin,))
+withCoinJoinPast r from skip parts action =
+  Q.withLazyIters r (addrOutCF r.db) $ \open -> coinSource r from skip parts open >>= action
+
+-- | The stream of 'withCoinJoinPast', which opens the iterators of the
+-- members that it comes to read with the action given: they must stay
+-- open while the stream is read.
+coinSource ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  From ->
+  Int ->
+  [CoinPart n] ->
+  (AddrOutKey n -> IO Iterator) ->
+  IO (ConduitT () (Origin, Unspent n) IO ())
+coinSource r from skip parts open = case parts of
+  [p] | p.chain && null p.made && null p.spentByPool -> do
+    it <- open (AddrOutKeyA p.address)
+    return (chainUnspentsPastC r from p.address it skip .| mapC (p.origin,))
   _ -> do
     bounds <- Q.withPlaces r $ \places -> mapM (boundOf places) parts
-    Q.withLazyIters r (addrOutCF r.db) $ \open ->
-      action (mergeDescBounded key key Nothing (zip bounds (map (stream open) parts)) .| (dropC skip >> mapC id))
+    return (mergeDescBounded key key Nothing (zip bounds (map stream parts)) .| (dropC skip >> mapC id))
   where
     key = unspentKey . snd
     -- no output of the member is above the place of its newest transaction
     boundOf places p = case p.newest of
       Just n | null p.made -> (\b -> Just (b, Down BS.empty)) <$> Q.placeOf places n
       _ -> return Nothing
-    stream open p = do
+    stream p = do
       yieldMany [(p.origin, u) | u <- p.made, fresh u]
       when p.chain $ do
         it <- liftIO (open (AddrOutKeyA p.address))

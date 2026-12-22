@@ -42,27 +42,34 @@ import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
+import Warpy.Stream (Stream, streamOf, streamUntil)
 
--- | Handler for @GET \/address\/:address\/transactions@: transactions of an address.
+-- | Handler for @GET \/address\/:address\/transactions@: transactions of
+-- an address, a long list in pages read as they are sent ('pagesStream').
 handleAddrTxs ::
   WebState n ->
   Pinned n ->
   GetAddrTxs n ->
-  IO [TxRef]
+  IO (Stream TxRef)
 handleAddrTxs st p (GetAddrTxs addr pLimits) =
-  withMetrics st (.addressTx) $
-    p.query.getAddressTxs addr =<< paramToLimits st p False pLimits
+  pagesStream <$> (p.query.addressesTxPages [addr] =<< paramToLimits st p False pLimits)
 
 -- | Handler for @GET \/address\/transactions?addresses=…@: transactions of several addresses.
 handleAddrsTxs ::
   WebState n ->
   Pinned n ->
   GetAddrsTxs n ->
-  IO [TxRef]
-handleAddrsTxs st p (GetAddrsTxs addrs pLimits) =
-  withMetrics st (.addressTx) $ do
-    checkNamed st "addresses" (length addrs)
-    p.query.getAddressesTxs addrs =<< paramToLimits st p False pLimits
+  IO (Stream TxRef)
+handleAddrsTxs st p (GetAddrsTxs addrs pLimits) = do
+  checkNamed st "addresses" (length addrs)
+  pagesStream <$> (p.query.addressesTxPages addrs =<< paramToLimits st p False pLimits)
+
+-- | The stream of a list read in pages: in hand if its first page holds
+-- it whole, and else its pages, the first one read already.
+pagesStream :: Pages a -> Stream a
+pagesStream = \case
+  Pages xs [] -> streamOf xs
+  Pages xs more -> streamUntil (return (Just xs) : more)
 
 -- | Handler for @GET \/address\/:address\/transactions\/full@: full
 -- transactions of an address, in pieces. Which transactions they are is
@@ -109,21 +116,19 @@ handleAddrUnspent ::
   WebState n ->
   Pinned n ->
   GetAddrUnspent n ->
-  IO [Unspent n]
+  IO (Stream (Unspent n))
 handleAddrUnspent st p (GetAddrUnspent addr pLimits) =
-  withMetrics st (.addressUnspent) $
-    p.query.getAddressUnspents addr =<< paramToLimits st p False pLimits
+  pagesStream <$> (p.query.addressesUnspentPages [addr] =<< paramToLimits st p False pLimits)
 
 -- | Handler for @GET \/address\/unspent?addresses=…@: unspent outputs of several addresses.
 handleAddrsUnspent ::
   WebState n ->
   Pinned n ->
   GetAddrsUnspent n ->
-  IO [Unspent n]
-handleAddrsUnspent st p (GetAddrsUnspent addrs pLimits) =
-  withMetrics st (.addressUnspent) $ do
-    checkNamed st "addresses" (length addrs)
-    p.query.getAddressesUnspents addrs =<< paramToLimits st p False pLimits
+  IO (Stream (Unspent n))
+handleAddrsUnspent st p (GetAddrsUnspent addrs pLimits) = do
+  checkNamed st "addresses" (length addrs)
+  pagesStream <$> (p.query.addressesUnspentPages addrs =<< paramToLimits st p False pLimits)
 
 -- | Handler for @GET \/address\/:address\/tokens@: the token balances of an
 -- address, one per category (CashTokens). Empty on Bitcoin.

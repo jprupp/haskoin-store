@@ -123,7 +123,7 @@ import Control.Concurrent.STM
     stateTVar,
     writeTVar,
   )
-import Control.Exception (handle, throwIO, try)
+import Control.Exception (finally, handle, throwIO, try)
 import Control.Monad (filterM, forM, forM_, join, unless, when)
 import Crypto.Random (getRandomBytes)
 import Data.Bifunctor (first)
@@ -177,7 +177,11 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common
-  ( Counted (..),
+  ( applyLimitC,
+    conduitPages,
+    mapPages,
+    onePage,
+    Counted (..),
     Group (..),
     KeyTotals (..),
     Limits (..),
@@ -223,11 +227,12 @@ import Haskoin.Store.Database.Query.Pooled
     joinFrom,
     pooledRead,
     withCoinJoin,
-    withCoinJoinPast,
+    coinSource,
     coinsPast,
+    joinSource,
     withJoin,
   )
-import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withSnapshotReader)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), addrOutCF, addrTxCF, derivedAddrs, withSnapshotReader)
 import Haskoin.Store.Database.Types (Entry (..), MemSummary (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Database.Writer (onAllCores)
@@ -1431,7 +1436,10 @@ answeringWith m tip action = case decode tip of
                   now <- memberTip m
                   if now == Just tip then writeIORef checked True else throwIO TipMoved
         found = writeIORef checked True
+    -- what a list read in pages holds is let go here, once the body is
+    -- sent: the view is still held ('atEnd')
     action pin r (redisPool m.db.net m.redis m.keys pin found) confirm
+      `finally` (atomicModifyIORef' pin.held ([],) >>= sequence_)
 
 -------------------------------------------------------------------------------
 -- Extended public keys
@@ -1491,6 +1499,32 @@ fleetQuery m pin r pool = do
                   withJoin r start (fromIntegral limits.offset) w.parts w.more $ \c ->
                     runConduit (c .| applyLimitC limits.limit .| sinkList)
                 groupRefs r gs
+      -- 'txsJoined' in pages: the join is read as the pages are asked
+      -- for, with its iterators open until the request is answered; each
+      -- page reads its places and its ids by itself
+      txPages xs as limits
+        | null xs && null as = return (onePage [])
+        | otherwise =
+            joinFrom r pool limits.start >>= \case
+              Nothing -> return (onePage [])
+              Just (_, start) -> do
+                w <- wallet (T.Newest (most limits) (above start)) xs as
+                (open, close) <- Q.lazyIters r (addrTxCF r.db)
+                atEnd pin close
+                source <- joinSource r start (fromIntegral limits.offset) w.parts w.more open
+                conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
+      -- 'coins' in pages, as 'txPages'
+      coinPages xs as limits
+        | null xs && null as = return (onePage [])
+        | otherwise =
+            joinFrom r pool limits.start >>= \case
+              Nothing -> return (onePage [])
+              Just (from, _) -> do
+                w <- wallet T.Funded xs as
+                (open, close) <- Q.lazyIters r (addrOutCF r.db)
+                atEnd pin close
+                source <- coinSource r from (fromIntegral limits.offset) w.coinParts open
+                conduitPages pageItems (source .| applyLimitC limits.limit) return
       coins xs as limits
         | null xs && null as = return []
         | otherwise =
@@ -1515,6 +1549,8 @@ fleetQuery m pin r pool = do
         getAddressesTxs = txs [],
         getAddressUnspents = \a l -> map snd <$> coins [] [a] l,
         getAddressesUnspents = \as l -> map snd <$> coins [] as l,
+        addressesTxPages = txPages [],
+        addressesUnspentPages = \as l -> mapPages snd <$> coinPages [] as l,
         xPubBals = \x ->
           wallet T.EveryPage [x] [] >>= \w -> case w.balances of
             [bs] -> return bs
@@ -2467,3 +2503,9 @@ isHead :: History -> Bool
 isHead = \case
   Head _ _ -> True
   _ -> False
+
+-- | How many items a page of a long list holds ('Pages'): a list of fewer
+-- is read whole, as one of any length was before, and a longer one is
+-- held a few pages at a time while it is sent.
+pageItems :: Int
+pageItems = 2048

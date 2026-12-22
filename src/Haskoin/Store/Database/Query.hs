@@ -71,6 +71,7 @@ module Haskoin.Store.Database.Query
     count,
     withManyIters,
     withLazyIters,
+    lazyIters,
     getTxHeads,
     getEntryHeads,
     getEntriesFrom,
@@ -102,7 +103,7 @@ import Control.Monad (forM, forM_, replicateM_, when, (>=>))
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
@@ -122,7 +123,6 @@ import Database.RocksDB
     iterChunk,
     iterEntry,
     iterNext,
-    iterPrev,
     iterSeek,
     multiGetCF,
     prefixUpperBound,
@@ -746,18 +746,25 @@ withManyIters r cf prefixes f =
 -- those that its page reaches. They are closed together when the action
 -- ends, in one bracket, for the reason that 'withManyIters' gives.
 withLazyIters :: (Persist k) => DatabaseReader n -> ColumnFamily -> ((k -> IO Iterator) -> IO a) -> IO a
-withLazyIters r cf f =
-  bracket (newIORef []) close $ \ref ->
-    f $ \prefix -> mask_ $ do
-      (it, destroy) <- createIteratorConfig r.db (Just cf) (scanOf prefix)
-      modifyIORef' ref (destroy :)
-      gauge r 1
-      return it
-  where
-    close ref = do
-      destroyers <- readIORef ref
-      sequence_ destroyers
-      gauge r (negate (length destroyers))
+withLazyIters r cf f = bracket (lazyIters r cf) snd (f . fst)
+
+-- | What 'withLazyIters' gives, for iterators that outlive the action that
+-- opens them (those of a list read in pages while it is sent): the action
+-- that opens one, and the one that closes all those opened, which the
+-- caller must run once, when nothing reads them any more.
+lazyIters :: (Persist k) => DatabaseReader n -> ColumnFamily -> IO (k -> IO Iterator, IO ())
+lazyIters r cf = do
+  ref <- newIORef []
+  let open prefix = mask_ $ do
+        (it, destroy) <- createIteratorConfig r.db (Just cf) (scanOf prefix)
+        atomicModifyIORef' ref (\ds -> (destroy : ds, ()))
+        gauge r 1
+        return it
+      close = do
+        destroyers <- atomicModifyIORef' ref ([],)
+        sequence_ destroyers
+        gauge r (negate (length destroyers))
+  return (open, close)
 
 -- | The places in the chain of the newest transactions of each of some
 -- addresses, at most so many of each, newest first, in the order of the

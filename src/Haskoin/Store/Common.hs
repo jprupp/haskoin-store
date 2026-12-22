@@ -34,6 +34,11 @@ module Haskoin.Store.Common
     DeriveAddr,
     Start (..),
     StoreRead (..),
+    Pages (..),
+    onePage,
+    mapPages,
+    orderedPages,
+    conduitPages,
     Origin (..),
     Touch (..),
     GroupAt (..),
@@ -82,6 +87,9 @@ where
 
 import Conduit
   ( ConduitT,
+    sinkList,
+    ($$+),
+    (.|),
     await,
     dropC,
     lift,
@@ -91,7 +99,8 @@ import Conduit
     yield,
     ($$++),
   )
-import Control.Exception (throwIO)
+import Control.Concurrent.STM (atomically, newTVarIO, readTVar, retry, writeTVar)
+import Control.Exception (onException, throwIO)
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.Graph qualified as G
@@ -176,6 +185,60 @@ data Limits = Limits
 -- | No limit, no offset, start from the newest result.
 defaultLimits :: Limits
 defaultLimits = Limits {limit = 0, offset = 0, start = Nothing}
+
+-- | A list read in pages, in its order: the first page, read already, and
+-- the actions that read the pages after it, 'Nothing' where the list
+-- ends. No action for a list that the first page holds whole. The actions
+-- may run at once, in threads of their own (the read ahead of warpy's
+-- server): each gives the page of its place in the list.
+data Pages a = Pages ![a] [IO (Maybe [a])]
+
+-- | A list in one page.
+onePage :: [a] -> Pages a
+onePage xs = Pages xs []
+
+-- | Pages of the items of others, each changed by a function.
+mapPages :: (a -> b) -> Pages a -> Pages b
+mapPages f (Pages xs more) = Pages (map f xs) (map (fmap (fmap (map f))) more)
+
+-- | The actions of the pages of a list that is read from a state, each
+-- page from where the one before it ended, whatever threads run them and
+-- in whatever order they start: the action of a page waits for the one
+-- before it to be done with the state. A step gives its page, what is left
+-- to do for it once the state is passed on (the reads that are its own),
+-- and the state of the next, 'Nothing' at the end of the list. A step
+-- that fails ends the list for the pages after it.
+orderedPages :: s -> (s -> IO (Maybe (IO [a], Maybe s))) -> IO [IO (Maybe [a])]
+orderedPages s0 step = do
+  turn <- newTVarIO (0 :: Int, Just s0)
+  let pass k s = atomically (writeTVar turn (k + 1, s))
+      page k = do
+        mine <- atomically (readTVar turn >>= \(t, s) -> if t == k then return s else retry)
+        case mine of
+          Nothing -> pass k Nothing >> return Nothing
+          Just s ->
+            (step s `onException` pass k Nothing) >>= \case
+              Nothing -> pass k Nothing >> return Nothing
+              Just (finish, s') -> pass k s' >> Just <$> finish
+  return (map page [0 ..])
+
+-- | The items of a conduit in pages of so many, each page made by an
+-- action from its items (the reads that the items of a page need, all at
+-- once). A conduit of fewer items than a page is read whole, in hand.
+conduitPages :: Int -> ConduitT () a IO () -> ([a] -> IO [b]) -> IO (Pages b)
+conduitPages size source make = do
+  (sealed, xs) <- source $$+ page
+  first <- make xs
+  if length xs < size
+    then return (Pages first [])
+    else Pages first <$> orderedPages sealed next
+  where
+    page = takeC size .| sinkList
+    next sealed = do
+      (sealed', xs) <- sealed $$++ page
+      return $ case xs of
+        [] -> Nothing
+        _ -> Just (make xs, if length xs < size then Nothing else Just sealed')
 
 -- | The queries that the web server answers with, as plain functions in
 -- 'IO'. "Haskoin.Store.Database.Query.Pooled" gives them for the chain
@@ -270,6 +333,11 @@ data StoreRead (n :: Net) = StoreRead
     getAddressTxs :: Address n -> Limits -> IO [TxRef],
     -- | unspent outputs of an address, newest first
     getAddressUnspents :: Address n -> Limits -> IO [Unspent n],
+    -- | 'getAddressesTxs' in pages ('Pages'): a long list is read as it is
+    -- sent, and held a few pages at a time
+    addressesTxPages :: [Address n] -> Limits -> IO (Pages TxRef),
+    -- | 'getAddressesUnspents' in pages
+    addressesUnspentPages :: [Address n] -> Limits -> IO (Pages (Unspent n)),
     -- | balances of the used addresses of an extended public key, with
     -- their derivation paths
     xPubBals :: XPubSpec -> IO [XPubBal n],

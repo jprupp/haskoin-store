@@ -73,6 +73,7 @@ module Haskoin.Store.Fleet.Redis
     poolWithdraw,
     Pin (..),
     newPin,
+    atEnd,
     fleetCommitTelling,
     Attempt (..),
     fleetRestart,
@@ -107,6 +108,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust)
 import Data.Persist (Get, Put, decode, encode, get, put, runGet, runPut)
@@ -373,13 +375,22 @@ data Pin = Pin
     -- | the word and the version, once the first read took them; held
     -- by the first read while it reads, so that two reads of a request
     -- that run at once take one version
-    taken :: !(MVar (Maybe (ByteString, Integer)))
+    taken :: !(MVar (Maybe (ByteString, Integer))),
+    -- | what the request lets go of when it is answered to its last byte:
+    -- the iterators of a list that is read in pages while it is sent
+    -- ('atEnd'), run by the one that made the pin for a request
+    -- (@answeringWith@ of "Haskoin.Store.Fleet.Member")
+    held :: !(IORef [IO ()])
   }
+
+-- | Have a request let go of something when it is answered.
+atEnd :: Pin -> IO () -> IO ()
+atEnd p release = atomicModifyIORef' p.held (\rs -> (release : rs, ()))
 
 -- | The state of a request that answers from a block, before its first
 -- read of the pool.
 newPin :: ByteString -> IO Pin
-newPin tip = Pin tip <$> newMVar Nothing
+newPin tip = Pin tip <$> newMVar Nothing <*> newIORef []
 
 -- | The arguments that name the state of a request to a script that reads
 -- the pool (@pool.pin@ of @pool.lua@), given to an action that reads, and
