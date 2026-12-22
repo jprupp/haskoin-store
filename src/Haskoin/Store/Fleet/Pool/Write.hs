@@ -77,12 +77,15 @@ import Data.Either (rights)
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
 import Data.Map.Strict (Map)
+import Data.Maybe (fromMaybe)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Database.Redis (Connection, Redis, RedisResult, Reply (..))
 import Database.Redis qualified as R
 import Haskoin.Store.Fleet.Pool.Layout
+import Haskoin.Store.Fleet.Pool.News (News (..), newsFields, newsKeep)
+import Haskoin.Store.Fleet.Pool.News qualified as N
 import Haskoin.Store.Fleet.Pool.Types
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
 
@@ -188,12 +191,13 @@ write conn n tsize t change
       [tip] -> change.at == AtTip tip
       _ -> False
     batch = do
-      cmdOk (["WATCH", n.tenure, n.ver] <> fenced)
-      cmd (["MGET", n.tenure, n.ver] <> fenced) >>= \case
-        ten : ver : tip
+      cmdOk (["WATCH", n.tenure, n.ver, n.newsCount] <> fenced)
+      cmd (["MGET", n.tenure, n.ver, n.newsCount, n.epoch] <> fenced) >>= \case
+        ten : ver : told : epoch : tip
           | ten == Just t.word,
             atTip tip -> do
               last' <- versionOf ver
+              told' <- versionOf told
               let v = last' + 1
               known <- learn n tsize change
               let p = plan known change
@@ -209,7 +213,8 @@ write conn n tsize t change
                   -- published ("Haskoin.Store.Fleet.Pool.Layout")
                   dying <- if change.publish then recordsOf n (map fst p.died) else return []
                   let others = concatMap changedFields ([tx | (tx, False) <- p.born] <> dying)
-                  transaction (writes n t v known p others change.publish) <&> \case
+                  let news = News {number = told' + 1, word = fromMaybe t.word epoch, told = N.Published v}
+                  transaction (writes n t v known p others change.publish news) <&> \case
                     True -> Just wrote
                     False -> Nothing
         _ -> Nothing <$ cmdOk ["UNWATCH"]
@@ -250,11 +255,12 @@ writeAll conn n tsize t change = go [] Nothing (if null batches then [none] else
 -- back is never used again.
 discardAhead :: Connection -> Names -> Tenure -> IO Bool
 discardAhead conn n t = R.runRedis conn $ do
-  cmdOk ["WATCH", n.tenure, n.ver]
-  cmd ["MGET", n.tenure, n.ver, n.published] >>= \case
-    [ten, ver, pub] | ten == Just t.word -> do
+  cmdOk ["WATCH", n.tenure, n.ver, n.newsCount]
+  cmd ["MGET", n.tenure, n.ver, n.published, n.newsCount, n.epoch] >>= \case
+    [ten, ver, pub, told, epoch] | ten == Just t.word -> do
       v <- versionOf ver
       p <- versionOf pub
+      told' <- versionOf told
       if v <= p
         then True <$ cmdOk ["UNWATCH"]
         else do
@@ -267,7 +273,8 @@ discardAhead conn n t = R.runRedis conn $ do
                   variadic ["ZREM", n.died] [x | (x, l) <- kept, maybe True fst (lifeEnd l)],
                   variadic ["ZADD", n.died] (concat [[num d, x] | (x, l) <- kept, Just (False, d) <- [lifeEnd l]]),
                   -- what is published is everything up to the counter now
-                  [["SET", n.published, num v]]
+                  [["SET", n.published, num v]],
+                  tell n News {number = told' + 1, word = fromMaybe t.word epoch, told = N.Published v}
                 ]
             )
     _ -> False <$ cmdOk ["UNWATCH"]
@@ -469,8 +476,8 @@ data State = State
 -- pieces of two thousand arguments at most, then the counter and, if it
 -- publishes, the version that readers read and the events. The first batch ever names the counter after the tenure
 -- that made it (@pool:epoch@).
-writes :: Names -> Tenure -> Version -> Known -> Plan -> [ByteString] -> Bool -> [[ByteString]]
-writes n t v known p others publish =
+writes :: Names -> Tenure -> Version -> Known -> Plan -> [ByteString] -> Bool -> News -> [[ByteString]]
+writes n t v known p others publish news =
   concat
     [ variadic ["HSET", n.life] (concat [[x, lifeText (lifeOf x <> [v])] | x <- changed]),
       variadic ["HSET", n.tx] (concat [[tx.txid, record tx] | tx <- fresh]),
@@ -485,7 +492,22 @@ writes n t v known p others publish =
       [["INCR", n.ver], ["SET", n.epoch, t.word, "NX"]],
       if publish
         then [["SET", n.published, num v]] <> [event e | e <- p.events]
-        else []
+        else [],
+      -- the news of the batch, for the views of the stores
+      -- ("Haskoin.Store.Fleet.Pool.News")
+      tell
+        n
+        news
+          { told =
+              N.Wrote
+                N.Batch
+                  { version = v,
+                  publishes = publish,
+                  addresses,
+                  txids = map ((.txid) . fst) p.born,
+                  spentTxs = distinct [B.take (B.length tx.txid) o | (tx, _) <- p.born, o <- tx.inputs]
+                }
+          }
     ]
   where
     changed = map ((.txid) . fst) p.born <> map fst p.died
@@ -504,6 +526,14 @@ writes n t v known p others publish =
 -- | The members of @pool:spent@ of a transaction: one for each input.
 spends :: PoolTx -> [ByteString]
 spends tx = [spentMember o tx.txid i | (i, o) <- zip [0 ..] tx.inputs]
+
+-- | The commands that append an entry to the news of the pool and count
+-- it ("Haskoin.Store.Fleet.Pool.News").
+tell :: Names -> News -> [[ByteString]]
+tell n news =
+  [ ["XADD", n.news, "MAXLEN", "~", C.pack (show newsKeep), "*"] <> concat [[f, x] | (f, x) <- newsFields news],
+    ["SET", n.newsCount, C.pack (show news.number)]
+  ]
 
 -- | A command for each two thousand of its arguments, none for none.
 variadic :: [ByteString] -> [ByteString] -> [[ByteString]]

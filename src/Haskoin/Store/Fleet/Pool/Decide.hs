@@ -71,6 +71,8 @@ import Haskoin.Store.Fleet
 import Haskoin.Store.Fleet.Atomic.Keys
 import Haskoin.Store.Fleet.Pool.Layout (poolNames, readableTips)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
+import Haskoin.Store.Fleet.Pool.News (News (..), Told (..), newsFields, newsKeep)
+import Haskoin.Store.Fleet.Pool.News qualified as N
 import Haskoin.Store.Fleet.Pool.Types
 
 -- | The keys of the pool and of what goes with it, under the prefix of a
@@ -136,6 +138,10 @@ data Keys = Keys
     -- | the word of the counter of versions: the tenure that first
     -- counted, which stays until Redis loses its data
     epoch :: !(K 'Text),
+    -- | the news of the pool, and the number of its last entry
+    -- ("Haskoin.Store.Fleet.PoolView")
+    news :: !(K 'Stream),
+    newsCount :: !(K 'Number),
     -- | the keys that hold the transactions of the pool
     -- ("Haskoin.Store.Fleet.Pool.Layout"), which an emptying deletes
     held :: ![K 'Text]
@@ -167,6 +173,8 @@ poolKeys p =
       floor = named n.floor,
       tips = named n.tips,
       epoch = named n.epoch,
+      news = named n.news,
+      newsCount = named n.newsCount,
       held = map named [n.tx, n.life, n.addr, n.cat, n.spent, n.time, n.ids, n.addrs, n.died, n.changed, n.memo]
     }
   where
@@ -174,6 +182,15 @@ poolKeys p =
 
 num :: (Show a) => a -> ByteString
 num = C.pack . show
+
+-- | Append an entry to the news of the pool, with the next number and the
+-- word of the counter of versions ("Haskoin.Store.Fleet.Pool.News").
+tell :: (Monad m) => Keys -> Told -> Atomic m ()
+tell k told = do
+  count <- fromMaybe 0 <$> getNumber k.newsCount
+  word <- fromMaybe "" <$> get k.epoch
+  xadd k.news newsKeep (newsFields News {number = count + 1, word, told})
+  setNumber k.newsCount (count + 1)
 
 -- | Tell every store of the fleet that something happened: @t@ and a
 -- transaction that entered the pool, @d@ and one that left it
@@ -687,11 +704,17 @@ advance k keeper saw target given bsize how path = do
       unless (B.null at) (incrBy k.restarts 1)
       set k.tip target
       incrBy k.moves 1
+      tell k (N.Moved v target True)
       emit k "b" target
       return (MovedTo target)
     changed restart written = do
       ver <- poolVersion k
-      if ver /= written.version then return Raced else publish written >> moved restart
+      if ver /= written.version
+        then return Raced
+        else do
+          publish written
+          tell k (N.Moved written.version target False)
+          moved restart
     -- what the keeper wrote ahead becomes what readers read, and the
     -- floor rises to where the oldest of the last 'readableTips' tips
     -- began: what died below it may go

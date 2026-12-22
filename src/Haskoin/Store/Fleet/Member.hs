@@ -66,6 +66,8 @@ module Haskoin.Store.Fleet.Member
     setHealthy,
     memberTick,
     memberLoop,
+    memberListen,
+    memberFreshView,
     memberProofIds,
     memberProof,
     memberEvents,
@@ -75,6 +77,7 @@ module Haskoin.Store.Fleet.Member
     memberTip,
     answeringAt,
     answeringWith,
+    answeringFrom,
     TipMoved (..),
 
     -- * Extended public keys
@@ -244,6 +247,8 @@ import Haskoin.Store.Fleet.Atomic.Redis (insist)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
 import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
+import Haskoin.Store.Fleet.PoolView (PoolView, Viewing, freshView, mayHoldAddress, mayHoldTx, maySpendFrom, newViewing, raiseMark)
+import Haskoin.Store.Fleet.PoolView qualified as V
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.XPub.Steps (Base (..), Steps, baseOf, newSteps, stepsKept)
@@ -409,7 +414,10 @@ data Member (n :: Net) = Member
     -- | the start of the timing of the pool after a block, while the store
     -- keeps: written by 'noteBest' and 'moveTip', ended or dropped by the
     -- keeper's mirror ("Haskoin.Store.Mirror.Run")
-    started :: !(TVar (Maybe BlockStart))
+    started :: !(TVar (Maybe BlockStart)),
+    -- | the view of the pool in memory, and the mark of the newest state
+    -- that a request read from Redis ("Haskoin.Store.Fleet.PoolView")
+    viewing :: !Viewing
   }
 
 -- | The start of the timing of the pool after a block: the measure of how
@@ -490,7 +498,20 @@ newMember config redis db = do
   steps <- newSteps stepsKept
   addrLists <- T.newAddrLists addrListBytes
   wholeJoins <- newIORef 0
+  viewing <- newViewing
   return Member {keys = fleetKeys config.prefix 32, ..}
+
+-- | Follow the news of the pool and keep the view of it in memory
+-- ("Haskoin.Store.Fleet.PoolView"), for as long as the store lives.
+memberListen :: Member n -> IO a
+memberListen m = do
+  V.listen m.redis m.keys.prefix 32 (m.config.note LevelWarn . T.pack) m.viewing
+  throwIO (userError "The listener of the news of the pool stopped")
+
+-- | The view of the pool in memory, if a request may answer from it now:
+-- fresh, and not older than what a request of this store read from Redis.
+memberFreshView :: Member n -> IO (Maybe PoolView)
+memberFreshView m = freshView m.viewing
 
 -- | Take a view of the database for its best block. The block store calls
 -- this right after it imports or reverts a block, and when it starts,
@@ -544,7 +565,10 @@ setHealthy m well = do
 -- pool says that it is short from that moment, whether it keeps the pool
 -- or not, and whatever its last turn saw.
 memberShortfall :: Member n -> IO D.Shortfall
-memberShortfall m = fleetShortfall m.redis m.keys
+memberShortfall m =
+  freshView m.viewing >>= \case
+    Just v -> return v.shortfall
+    Nothing -> fleetShortfall m.redis m.keys
 
 -- | Whether this store keeps the pool of its fleet, as its last turn took
 -- or renewed the keeping ('memberTurn'): @keeper@ of the check @fleet@
@@ -1420,12 +1444,28 @@ answeringAt m tip action = answeringWith m tip (\_ r pool confirm -> action r po
 answeringWith ::
   (KnownNetwork n) =>
   Member n -> ByteString -> (Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) -> IO (Maybe a)
-answeringWith m tip action = case decodeSmall tip of
+answeringWith m = answeringFrom m Nothing
+
+-- | 'answeringWith', or, given a view of the pool in memory
+-- ("Haskoin.Store.Fleet.PoolView"), at its tip and version: the request
+-- asks Redis nothing to confirm them, and reads of the pool that the
+-- view's sets say find nothing are answered without Redis. The tip must
+-- be the view's.
+--
+-- Without a view, each read of Redis that takes a state raises the mark
+-- of the store, so that no later request answers from an older view.
+answeringFrom ::
+  (KnownNetwork n) =>
+  Member n -> Maybe PoolView -> ByteString -> (Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) -> IO (Maybe a)
+answeringFrom m given tip action = case decodeSmall tip of
   Left _ -> return Nothing
   Right block -> withViewAt m.views block $ \r -> do
-    -- whether a read of Redis since the request began found the tip there
-    checked <- newIORef False
-    pin <- newPin tip
+    -- whether a read of Redis since the request began found the tip
+    -- there, or the view gave it
+    checked <- newIORef (isJust given)
+    pin <- case given of
+      Just v -> pinAt tip (v.word, v.version)
+      Nothing -> newPinTelling tip (raiseMark m.viewing)
     -- a read of the pool that pinned its version found the tip too
     let confirm =
           readIORef checked >>= \case
@@ -1433,13 +1473,16 @@ answeringWith m tip action = case decodeSmall tip of
             False ->
               readMVar pin.taken >>= \case
                 Just _ -> writeIORef checked True
-                Nothing -> do
-                  now <- memberTip m
-                  if now == Just tip then writeIORef checked True else throwIO TipMoved
+                Nothing ->
+                  fleetState m.redis m.keys >>= \case
+                    (Just now, word, version) | now == tip -> do
+                      raiseMark m.viewing (word, version)
+                      writeIORef checked True
+                    _ -> throwIO TipMoved
         found = writeIORef checked True
     -- what a list read in pages holds is let go here, once the body is
     -- sent: the view is still held ('atEnd')
-    action pin r (redisPool m.db.net m.redis m.keys pin found) confirm
+    action pin r (viewedPool given (redisPool m.db.net m.redis m.keys pin found)) confirm
       `finally` (atomicModifyIORef' pin.held ([],) >>= sequence_)
 
 -------------------------------------------------------------------------------
@@ -2507,6 +2550,40 @@ redisPool net conn keys pin checked =
     spender t i
       | B.null t = Nothing
       | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decodeSmall t)
+
+-- | The reads of the pool through a view in memory, if there is one
+-- ("Haskoin.Store.Fleet.PoolView"): what its sets say that the pool does
+-- not hold at its version is answered empty, with no read of Redis, and
+-- the rest is read, at the same version. The pin of the reads must be
+-- the view's own, so that the sets and the reads are of one version.
+viewedPool :: forall n. (KnownNetwork n) => Maybe PoolView -> PoolReads n -> PoolReads n
+viewedPool Nothing pool = pool
+viewedPool (Just v) pool =
+  pool
+    { summaries = some (address . id) pool.summaries Nothing,
+      addressTxs = \a start n -> if address a then pool.addressTxs a start n else return [],
+      addressOuts = \a start n -> if address a then pool.addressOuts a start n else return [],
+      spentOutputs = \a ps -> if address a then pool.spentOutputs a ps else return (map (const False) ps),
+      bodies = some (mayHoldTx v . encodeSmall) pool.bodies (Nothing, IntMap.empty),
+      spenders = some (maySpendFrom v . encodeSmall . (.hash)) pool.spenders Nothing,
+      addressTokens = \a -> if address a then pool.addressTokens a else return []
+    }
+  where
+    address :: Address n -> Bool
+    address = mayHoldAddress v . encodeSmall
+    -- read only those that the pool may hold, and answer the others with
+    -- what the pool gives for nothing, each in its place
+    some :: (a -> Bool) -> ([a] -> IO [b]) -> b -> [a] -> IO [b]
+    some may get none xs
+      | not (any may xs) = return (map (const none) xs)
+      | all may xs = get xs
+      | otherwise = place xs <$> get (filter may xs)
+      where
+        place (y : ys) got
+          | may y, g : gs <- got = g : place ys gs
+          | may y = error "A read of the pool that answered fewer than it was asked"
+          | otherwise = none : place ys got
+        place [] _ = []
 
 -- | Whether a member of a join brings the head of its history.
 isHead :: History -> Bool

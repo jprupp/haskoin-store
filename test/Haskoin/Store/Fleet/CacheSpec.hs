@@ -37,6 +37,7 @@ module Haskoin.Store.Fleet.CacheSpec
 where
 
 import Conduit (runConduit, sinkList, (.|))
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, link, poll, wait, withAsync)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Concurrent.STM qualified as STM
@@ -151,7 +152,8 @@ import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Layout (memoAbove)
 import Haskoin.Store.Fleet.Pool.Types (Lease (..))
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys)
+import Haskoin.Store.Fleet.PoolView (PoolView (..))
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys, fleetState)
 import Haskoin.Store.Fleet.RedisSpec (keeperTenure, withRedis)
 import Haskoin.Store.Histories (importWritten, openLayered, revert, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -256,10 +258,53 @@ spec = do
       (`withBed` joinCallsTest)
     it "gives the same answer when the trees of the keys leave Redis in the middle of a request" $
       (`withBed` joinGoneTest)
+    it "answers from the view of the pool in memory as it answers from Redis, as the pool changes" $
+      (`withBed` poolViewTest)
 
 -------------------------------------------------------------------------------
 -- The tests
 -------------------------------------------------------------------------------
+
+-- | A request that takes the view of the pool in memory
+-- ("Haskoin.Store.Fleet.PoolView") answers a key as one that reads Redis:
+-- with the transactions of the pool, and without a read of Redis for the
+-- addresses that the pool does not touch. The view follows the pool as a
+-- transaction enters it.
+poolViewTest :: Bed 'BtcRegTest -> IO ()
+poolViewTest bed = do
+  let x = xpub 4
+      listed q = do
+        bals <- q.xPubBals x
+        (bals,) <$> q.xPubTxs x [] defaultLimits
+      answer view tip = do
+        let ask = \pin r pool _ -> fleetQuery bed.a pin r pool >>= listed
+        (,) <$> answeringFrom bed.a (Just view) tip ask <*> answeringWith bed.a tip ask
+      -- the view, once it holds the state that Redis holds now; a wait of
+      -- a few milliseconds at a time, ten seconds at most
+      caughtUp = do
+        (tip, word, version) <- fleetState bed.a.redis bed.a.keys
+        let go :: Int -> IO PoolView
+            go 0 = fail "The view of the pool did not catch up with Redis"
+            go n =
+              memberFreshView bed.a >>= \case
+                Just v | Just v.tip == tip, v.word == word, v.version >= version -> return v
+                _ -> threadDelay 5000 >> go (n - 1)
+        go 2000
+  payKey bed x [0] True
+  payKey bed x [1] False
+  withAsync (memberListen bed.a) $ \listener -> do
+    link listener
+    v <- caughtUp
+    (viaView, viaRedis) <- answer v v.tip
+    viaView `shouldBe` viaRedis
+    fmap (length . snd) viaView `shouldBe` Just 2
+    -- another payment enters the pool: the view follows
+    payKey bed x [2] False
+    v' <- caughtUp
+    v'.version `shouldSatisfy` (> v.version)
+    (viaView', viaRedis') <- answer v' v'.tip
+    viaView' `shouldBe` viaRedis'
+    fmap (length . snd) viaView' `shouldBe` Just 3
 
 -- | Two members answer a key alike, with the layer there or not, and as the
 -- chain at the tip and the pool give it. The first read leaves the layer of

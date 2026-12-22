@@ -122,8 +122,9 @@ prices of Blockchain.info are each store's own, and are no state of the fleet.
 
 ## The fleet only moves forward
 
-**The rule.** Once the fleet has agreed on a state in Redis, no store answers a request that begins after that from
-an older state. A move of the tip moves it forward, and so does a reorganisation, which is a move like any other
+**The rule.** Once the fleet has agreed on a state in Redis, no store answers a request that begins more than one
+second after that from an older state, and no store answers a request from a state older than one that it already
+answered from. A move of the tip moves it forward, and so does a reorganisation, which is a move like any other
 ([fleet-mempool.md](fleet-mempool.md#when-the-tip-moves)). A request that began before the change may still end at
 its own earlier state, whole.
 
@@ -137,11 +138,16 @@ another when its count of moves is higher, or the same with a higher version.
 1. **One move writes the tip and the published version together**, in one step of Redis (`advance` of
    `Haskoin.Store.Fleet.Pool.Decide`), and only the keeper moves, under its tenure. The counter of versions is never
    set back ([fleet-mempool.md](fleet-mempool.md#why-it-holds)).
-2. **Every request confirms the tip in Redis after it began.** A store starts a request at the tip that its last turn
-   read, to save a round trip, and checks it: the first read of the pool or of an xpub checks the tip in the same
-   step that pins the version, and a request that reads neither asks Redis for the tip when its handler is done
-   (`answeringWith` of `Haskoin.Store.Fleet.Member`). A request that finds the tip moved is answered again from the
-   tip that Redis has, or 503 if Redis has none.
+2. **Every request takes a state that Redis held at most one second before it began.** Each store follows the news
+   of the pool (`pool:news`, which the keeper appends in the step that changes the pool or publishes a version) and
+   keeps the state that it read last in memory, with when it sent that read (`Haskoin.Store.Fleet.PoolView`). A
+   request takes that state, with no round trip, if the read was sent less than one second before, the store has
+   missed no news since it last read the pool whole, and the state is not older than any that a request of the store
+   read from Redis. Otherwise it starts at the tip that the store's last turn read and checks it: the first read of
+   the pool or of an xpub checks the tip in the same step that pins the version, and a request that reads neither
+   asks Redis for the tip when its handler is done (`answeringFrom` of `Haskoin.Store.Fleet.Member`). A request that
+   finds the tip moved is answered again from the tip that Redis has, never from memory, or 503 if Redis has none.
+   The argument is in [design/pool-view-cache.md](design/pool-view-cache.md).
 3. **A store without the tip's block waits.** It never answers from an older view of its own (`memberAwaitTip`, "At
    each block" below).
 
@@ -215,7 +221,10 @@ are built again on demand.
 - **A store behind the fleet does not answer** until it catches up, even where its own database could.
 - **A store holds its requests at each block** from the move of the tip to the end of its own import, and for as long
   as its node is late.
-- **A request that reads nothing of Redis asks Redis for the tip**, one round trip.
+- **A request that reads nothing of Redis asks Redis for the tip**, one round trip, when the store's view of the pool
+  in memory is not fresh.
+- **A request may answer from a state up to one second old**: a client that sends a transaction to one store and asks
+  another for it at once may not see it yet.
 - **A burst changes the keeper** when the keeper's node hears two blocks a few seconds after every other node. It is
   cheap by design: the new keeper repairs the pool by the difference with its node's mempool.
 - **A fleet split three ways has no keeper** until the next block.

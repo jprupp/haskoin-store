@@ -222,7 +222,8 @@ import Haskoin.Store.Exception (bracket, bracket_, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     TipMoved (..),
-    answeringWith,
+    answeringFrom,
+    memberFreshView,
     fleetQuery,
     memberAwaitTip,
     memberEvents,
@@ -233,6 +234,7 @@ import Haskoin.Store.Fleet.Member
     setHealthy,
   )
 import Haskoin.Store.Fleet.Proofs (proofValue)
+import Haskoin.Store.Fleet.PoolView (PoolView (..))
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Log
   ( LogLevel (..),
@@ -554,8 +556,17 @@ withWebApplication config serve = do
           -- answered at a tip older than the one that Redis had when it
           -- began. If it is not the tip any more, the request is
           -- answered again, from the tip that Redis has.
+          --
+          -- A first try takes the view of the pool in memory instead, if it
+          -- is fresh ('memberFreshView'): its tip and version, with no read
+          -- of Redis for them. A request answered again takes them from
+          -- Redis.
           sharedW member o tries fresh = do
-            known <- if fresh then return Nothing else fmap encodeSmall <$> readTVarIO member.tip
+            view <- if fresh then return Nothing else memberFreshView member
+            known <- case view of
+              Just v -> return (Just v.tip)
+              Nothing | fresh -> return Nothing
+              Nothing -> fmap encodeSmall <$> readTVarIO member.tip
             asked <- case known of
               Just tip -> return (Just (Just tip))
               Nothing -> timeout 2000000 (memberTip member)
@@ -573,7 +584,7 @@ withWebApplication config serve = do
                         Replay -> again
                         Abort -> throwIO e
                         GiveUp -> giveUp
-                try (withPinned config member tip o inFleet) >>= \case
+                try (withPinned config member view tip o inFleet) >>= \case
                   Right (Just sent) -> return sent
                   Right Nothing
                     | not fresh && tries > 0 -> sharedW member o (tries - 1) True
@@ -1188,7 +1199,7 @@ watching config x = go (3 :: Int)
           Nothing -> throwIO ServerError
           Just tip -> do
             o <- newOnce
-            try (withPinned config m tip o (\p _ -> p.query.xPubBals x)) >>= \case
+            try (withPinned config m Nothing tip o (\p _ -> p.query.xPubBals x)) >>= \case
               Right (Just bals) -> return bals
               Right Nothing | n > 1 -> go (n - 1)
               Left TipMoved | n > 1 -> go (n - 1)
@@ -1213,14 +1224,15 @@ withPinned ::
   (KnownNetwork n) =>
   WebConfig n ->
   Member n ->
+  Maybe PoolView ->
   C.ByteString ->
   Once (Publish.Decision n) ->
   (Pinned n -> IO () -> IO a) ->
   IO (Maybe a)
-withPinned config m tip o action = case decodeSmall tip of
+withPinned config m view tip o action = case decodeSmall tip of
   Left _ -> return Nothing
   Right block ->
-    answeringWith m tip $ \pin r pool confirm -> do
+    answeringFrom m view tip $ \pin r pool confirm -> do
       given <-
         config.wrapReads
           Reads

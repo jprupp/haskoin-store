@@ -176,7 +176,14 @@ data Names = Names
     -- ("Haskoin.Store.Fleet.Pool.Write".@Fence@)
     tip :: !ByteString,
     -- | the events of the fleet, which the writes that publish append to
-    events :: !ByteString
+    events :: !ByteString,
+    -- | the news of the pool: an entry for each step of the keeper that
+    -- writes the pool or publishes a version, in that step, which the
+    -- stores follow to keep a view of the pool in memory
+    -- ("Haskoin.Store.Fleet.PoolView")
+    news :: !ByteString,
+    -- | the number of the last entry of @news@: each entry takes the next
+    newsCount :: !ByteString
   }
 
 -- | How many tips the states of the pool stay readable for: a request
@@ -232,7 +239,9 @@ poolNames p =
       memo = p <> "pool:memo",
       tenure = p <> "fleet:tenure",
       tip = p <> "fleet:tip",
-      events = p <> "fleet:events"
+      events = p <> "fleet:events",
+      news = p <> "pool:news",
+      newsCount = p <> "pool:news-n"
     }
 
 -------------------------------------------------------------------------------

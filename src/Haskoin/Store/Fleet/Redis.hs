@@ -63,6 +63,7 @@ module Haskoin.Store.Fleet.Redis
     Moved (..),
     fleetNext,
     fleetTip,
+    fleetState,
 
     -- * The shared mempool
     PoolChange (..),
@@ -73,6 +74,8 @@ module Haskoin.Store.Fleet.Redis
     poolWithdraw,
     Pin (..),
     newPin,
+    newPinTelling,
+    pinAt,
     atEnd,
     fleetCommitTelling,
     Attempt (..),
@@ -166,6 +169,17 @@ fleetNext conn keys = (>>= nextBlock keys.size) <$> run conn (R.get (keys.prefix
 -- | The fleet tip, if there is one.
 fleetTip :: Connection -> FleetKeys -> IO (Maybe ByteString)
 fleetTip conn keys = run conn (R.get keys.tip)
+
+-- | The fleet tip, if there is one, with the word of the counter of
+-- versions of the pool and the version that readers read: what a request
+-- would take with them.
+fleetState :: Connection -> FleetKeys -> IO (Maybe ByteString, ByteString, Integer)
+fleetState conn keys =
+  run conn (R.mget (keys.tip :| [n.epoch, n.published])) >>= \case
+    [tip, word, published] -> return (tip, fromMaybe "" word, maybe 0 (maybe 0 fst . C.readInteger) published)
+    _ -> fail "A read of the state of the fleet that did not answer three"
+  where
+    n = poolNames keys.prefix
 
 -- | Put transactions in the pool, in batches
 -- ('Haskoin.Store.Fleet.Pool.Write.batchSize'), each published, under
@@ -377,6 +391,11 @@ data Pin = Pin
     -- by the first read while it reads, so that two reads of a request
     -- that run at once take one version
     taken :: !(MVar (Maybe (ByteString, Integer))),
+    -- | told the word and the version when a read of Redis takes them,
+    -- before that read gives anything back: how a store keeps the mark
+    -- of the newest state that it read from Redis
+    -- ("Haskoin.Store.Fleet.PoolView")
+    onTake :: !((ByteString, Integer) -> IO ()),
     -- | what the request lets go of when it is answered to its last byte:
     -- the iterators of a list that is read in pages while it is sent
     -- ('atEnd'), run by the one that made the pin for a request
@@ -391,7 +410,19 @@ atEnd p release = atomicModifyIORef' p.held (\rs -> (release : rs, ()))
 -- | The state of a request that answers from a block, before its first
 -- read of the pool.
 newPin :: ByteString -> IO Pin
-newPin tip = Pin tip <$> newMVar Nothing <*> newIORef []
+newPin tip = newPinTelling tip (\_ -> return ())
+
+-- | The state of a request that answers from a block, before its first
+-- read of the pool, which tells an action of the word and the version
+-- that it takes.
+newPinTelling :: ByteString -> ((ByteString, Integer) -> IO ()) -> IO Pin
+newPinTelling tip told = Pin tip <$> newMVar Nothing <*> pure told <*> newIORef []
+
+-- | The state of a request that answers from a block and a version of the
+-- pool that it already has: from the view of the pool that the store
+-- keeps in memory ("Haskoin.Store.Fleet.PoolView").
+pinAt :: ByteString -> (ByteString, Integer) -> IO Pin
+pinAt tip state = Pin tip <$> newMVar (Just state) <*> pure (\_ -> return ()) <*> newIORef []
 
 -- | The arguments that name the state of a request to a script that reads
 -- the pool (@pool.pin@ of @pool.lua@), given to an action that reads, and
@@ -408,7 +439,7 @@ pinned p act =
       Nothing ->
         act (pinArgs p.tip Nothing) >>= \case
           "ok" : word : version : rows
-            | Just (v, "") <- C.readInteger version -> return (Just (word, v), rows)
+            | Just (v, "") <- C.readInteger version -> p.onTake (word, v) >> return (Just (word, v), rows)
           answer -> (Nothing,) <$> rest answer
   where
     rest = \case

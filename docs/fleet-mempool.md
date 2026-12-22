@@ -69,6 +69,11 @@ page adds:
   - `pool:changed`: for each address and category that a transaction born or dying touched, the version of its
     last change, written in the same batch.
   - `pool:memo`: the folds that readers keep of a busy address or category ("Folds kept for each change").
+  - `pool:news`, `pool:news-n`: the news of the pool, a stream of about the last thousand steps of the keeper
+    that wrote the pool or published a version, each numbered by `pool:news-n` and appended in that step, and
+    their count. Each store follows them and keeps a view of the pool in memory, so that a request needs no round
+    trip for the state and none for what the pool cannot hold
+    ([design/pool-view-cache.md](design/pool-view-cache.md)).
 
   Between two blocks nothing of the pool is overwritten or deleted, but `pool:changed` and `pool:memo`: a put adds a
   record, postings and a version to a life, and a withdrawal adds a version to lives. A request that reads at

@@ -54,6 +54,7 @@ import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),
     memberEvents,
+    memberListen,
     memberLoop,
     newMember,
     randomNumber,
@@ -182,11 +183,13 @@ withStalls cfg db action = do
 
 -- | Take the store's turns as a member of its fleet while an action runs,
 -- if it is one: every two seconds, and whenever the best block changes
--- ('memberLoop').
+-- ('memberLoop'); and keep its view of the pool in memory meanwhile
+-- ('memberListen').
 withStoreFleet :: (KnownNetwork n) => Maybe (Member n) -> IO a -> IO a
 withStoreFleet Nothing action = action
 withStoreFleet (Just member) action =
-  withAsync (memberLoop member) $ \a -> link a >> action
+  withAsync (memberLoop member) $ \a ->
+    withAsync (memberListen member) $ \b -> link a >> link b >> action
 
 -- | Run an action with the events that the store tells its clients: those
 -- of the fleet, which a thread reads from Redis for as long as the action
