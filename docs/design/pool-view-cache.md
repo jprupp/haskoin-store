@@ -13,7 +13,8 @@ Every request that a member of the fleet answers makes at least one round trip t
 
 Measured on the bench (22 Dec 2026, `loop-store` round 4):
 
-- `GET /address/A/balance` reaches 29k/s. With the round trip taken out it reaches 75k/s, and the indexer reaches 81k/s.
+- `GET /address/A/balance` reaches 29k/s. With the round trip taken out it reaches 75k/s,
+  and the indexer reaches 81k/s.
 - `/health` reaches 25k/s; the indexers reach 96k-115k/s.
 
 Most of these requests learn nothing from the trip. Most addresses and most transactions that are asked about are
@@ -197,7 +198,8 @@ Each answer from memory is what Redis would give at that version.
 2. Each address that has a posting alive at version *v* got that posting in a batch of version at most *v*. That
    batch put the address in its `a` field, in the same step that wrote the posting. The same holds for `t` with
    `pool:ids`, and for `s` with `pool:spent`.
-3. The sets only grow, except at an `m` entry with `x`. After an emptying, nothing that came before it is alive at any later version.
+3. The sets only grow, except at an `m` entry with `x`. After an emptying, nothing that came before it
+   is alive at any later version.
 4. After a full fetch, the sets hold every member that the three keys had when the `MULTI` ran and kept throughout
    the scan. A member added after the `MULTI` comes with an entry after *L*. A member that the clean-up took away
    during the scan had no posting at any version that can still be read (the floor). And the view's version is at
@@ -287,8 +289,8 @@ The `fleet` check of `/health` gets a new field, `listening`: whether the view i
 ## Tests
 
 - A pure model of the listener (`Haskoin.Store.Fleet.PoolViewSpec`): random runs of entries, with gaps, trims,
-  emptyings and new words. In every run, each view that the model makes answers each address, id and output as Redis would at the
-  view's version.
+  emptyings and new words. In every run, each view that the model makes answers each address, id and output
+  as Redis would at the view's version.
 - `Haskoin.Store.Fleet.CacheSpec`: requests answered from the view are at a state no older than *W* before they
   began. A request after `POST /transactions` on the same store sees the transaction. A store whose listener is cut
   off answers through Redis.

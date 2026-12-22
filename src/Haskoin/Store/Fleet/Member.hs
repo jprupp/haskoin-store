@@ -234,7 +234,14 @@ import Haskoin.Store.Database.Query.Pooled
     withCoinJoin,
     withJoin,
   )
-import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), addrOutCF, addrTxCF, derivedAddrs, withSnapshotReader)
+import Haskoin.Store.Database.Reader
+  ( DatabaseReader (..),
+    Derived (..),
+    addrOutCF,
+    addrTxCF,
+    derivedAddrs,
+    withSnapshotReader,
+  )
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, runGetSmall)
 import Haskoin.Store.Database.Types (AddrTxKey (..), Entry (..), MemSummary (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
@@ -245,7 +252,16 @@ import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
-import Haskoin.Store.Fleet.PoolView (PoolView, Viewing, freshView, mayHoldAddress, mayHoldTx, maySpendFrom, newViewing, raiseMark)
+import Haskoin.Store.Fleet.PoolView
+  ( PoolView,
+    Viewing,
+    freshView,
+    mayHoldAddress,
+    mayHoldTx,
+    maySpendFrom,
+    newViewing,
+    raiseMark,
+  )
 import Haskoin.Store.Fleet.PoolView qualified as V
 import Haskoin.Store.Fleet.Proofs (ProofEntry, readProof, readProofIds)
 import Haskoin.Store.Fleet.Redis
@@ -1562,7 +1578,15 @@ fleetQuery m pin r pool = do
                     let from = case start of
                           FromNumber n -> Just n
                           _ -> Nothing
-                    Q.historyPages r it p.address from (fromIntegral limits.offset) (fromIntegral limits.limit) pageItems (numberRefs r)
+                    Q.historyPages
+                      r
+                      it
+                      p.address
+                      from
+                      (fromIntegral limits.offset)
+                      (fromIntegral limits.limit)
+                      pageItems
+                      (numberRefs r)
                   _ -> do
                     source <- joinSource r start (fromIntegral limits.offset) w.parts w.more open
                     conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
@@ -1576,7 +1600,15 @@ fleetQuery m pin r pool = do
                 w <- wallet T.Funded xs as
                 (open, close) <- Q.lazyIters r (addrOutCF r.db)
                 atEnd pin close
-                coinPagesOf r from (fromIntegral limits.offset) (fromIntegral limits.limit) pageItems w.coinParts open make
+                coinPagesOf
+                  r
+                  from
+                  (fromIntegral limits.offset)
+                  (fromIntegral limits.limit)
+                  pageItems
+                  w.coinParts
+                  open
+                  make
       coins xs as limits
         | null xs && null as = return []
         | otherwise =
@@ -2050,7 +2082,10 @@ walletRead m pin r pool p xs loose0 = do
         HashMap.fromList
           [(s.balance.address, e.number) | k <- keyReads, pg <- k.pages, s <- pg.slots, e <- take 1 s.entries]
   looseBals <- Q.getBalances r loose
-  let looseParts = [Part {address = a, origin = Loose, posted = [], history = Tallied b.txs} | (a, b) <- zip loose looseBals]
+  let looseParts =
+        [ Part {address = a, origin = Loose, posted = [], history = Tallied b.txs}
+          | (a, b) <- zip loose looseBals
+        ]
       coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
       coins =
         filter

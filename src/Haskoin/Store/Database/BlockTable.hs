@@ -227,7 +227,10 @@ decodeRow c o = do
             Just
               BlockFileVal
                 { block = Place (fromIntegral file) (int (o + 52)) (int (o + 56)),
-                  undo = if undoAt == none then Nothing else Just (Place (fromIntegral file) (fromIntegral undoAt) (int (o + 64)))
+                  undo =
+                    if undoAt == none
+                      then Nothing
+                      else Just (Place (fromIntegral file) (fromIntegral undoAt) (int (o + 64)))
                 }
   return Row {hash, first = firstIn c o, count = word32 c (o + 40), time = word32 c (o + 44), files}
 

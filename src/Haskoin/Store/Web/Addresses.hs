@@ -93,7 +93,11 @@ unspentStream = \case
           (Just a, _) -> (addrJson a, Just (a, addressJson a))
           (Nothing, _) -> (BB.byteString "null", seen)
     addressJson :: (KnownNetwork n) => Address n -> BB.Builder
-    addressJson = BB.byteString . BL.toStrict . BB.toLazyByteStringWith (BB.untrimmedStrategy 128 BB.smallChunkSize) BL.empty . addrJson
+    addressJson =
+      BB.byteString
+        . BL.toStrict
+        . BB.toLazyByteStringWith (BB.untrimmedStrategy 128 BB.smallChunkSize) BL.empty
+        . addrJson
 
 -- | Handler for @GET \/address\/:address\/transactions\/full@: full
 -- transactions of an address, in pieces. Which transactions they are is

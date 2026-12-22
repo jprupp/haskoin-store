@@ -1547,7 +1547,12 @@ commandCalls conn =
 -- count), which no emptying deletes.
 poolKeysLeft :: Redis.Connection -> FleetKeys -> IO [ByteString]
 poolKeysLeft conn keys =
-  filter (`notElem` map (keys.prefix <>) ["pool:ver", "pool:published", "pool:floor", "pool:tips", "pool:epoch", "pool:news", "pool:news-n"])
+  filter
+    ( `notElem`
+        map
+          (keys.prefix <>)
+          ["pool:ver", "pool:published", "pool:floor", "pool:tips", "pool:epoch", "pool:news", "pool:news-n"]
+    )
     <$> (Redis.runRedis conn (Redis.keys (keys.prefix <> "pool:*")) >>= either (fail . show) return)
 
 -- | One case of a property against a Redis, on keys of its own, which are

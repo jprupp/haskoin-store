@@ -631,7 +631,11 @@ poolWallet conn keys tsize p many as = do
     each (place : "=" : bytes : count : rest)
       | Just (m, "") <- C.readInt place,
         Just (n, "") <- C.readInt count = do
-          s <- either (throwIO . userError . ("A kept fold of the pool that does not read: " <>)) return (decodeSmall bytes)
+          s <-
+            either
+              (throwIO . userError . ("A kept fold of the pool that does not read: " <>))
+              return
+              (decodeSmall bytes)
           let (these, after) = splitAt n rest
           ps <- mapM posting these
           ((m, Left (s, ps)) :) <$> each after

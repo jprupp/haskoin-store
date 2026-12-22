@@ -264,7 +264,13 @@ heldBlocks r refs = case r.table of
         Nothing -> return []
       let places = Map.fromList [(height, (v, tx)) | ((height, _, v), Just tx) <- zip placed txs]
       return . Map.fromList $
-        [ (height, Held {hash = row.hash, time = row.time, places = (\bf (v, tx) -> (bf, v, tx)) <$> r.blockFiles <*> Map.lookup height places})
+        [ ( height,
+            Held
+              { hash = row.hash,
+                time = row.time,
+                places = (\bf (v, tx) -> (bf, v, tx)) <$> r.blockFiles <*> Map.lookup height places
+              }
+          )
         | (height, row) <- rows
         ]
     fromKeys = do
@@ -277,7 +283,11 @@ heldBlocks r refs = case r.table of
       found <- forM (zip firsts (triples rows)) $ \((height, hash), (row, files, tx)) ->
         case eitherToMaybe . decodeSmall @BlockHead =<< row of
           Just block | block.main -> do
-            let places = (,,) <$> r.blockFiles <*> (eitherToMaybe . decodeSmall =<< files) <*> (eitherToMaybe . decodeSmall =<< tx)
+            let places =
+                  (,,)
+                    <$> r.blockFiles
+                    <*> (eitherToMaybe . decodeSmall =<< files)
+                    <*> (eitherToMaybe . decodeSmall =<< tx)
             return [(height, Held {hash, time = block.header.timestamp, places})]
           _ -> maybe [] (\b -> [(height, b)]) <$> held r height
       return (Map.fromList (concat found))

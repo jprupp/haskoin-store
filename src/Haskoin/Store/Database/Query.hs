@@ -421,7 +421,8 @@ historyPages r it a start skip most size make = do
         go skipping' acc !got
           | got >= want = done acc True
           | otherwise = do
-              (rows, more) <- iterChunk it defaultChunkConfig {chunkPrefix = prefix, chunkEntries = 64, chunkBytes = 1_048_576}
+              (rows, more) <-
+                iterChunk it defaultChunkConfig {chunkPrefix = prefix, chunkEntries = 64, chunkBytes = 1_048_576}
               (skipping'', acc', got') <- eat skipping' acc got rows
               if more then go skipping'' acc' got' else done acc' False
         done acc more =
@@ -925,7 +926,8 @@ getEntryHeads r n as =
       iterSeek it key
       -- every row has an entry at least: n rows have the n newest
       (rows, _) <- iterChunk it defaultChunkConfig {chunkPrefix = encodeSmall (AddrTxKeyA a), chunkEntries = n}
-      entries <- fmap concat . forM rows $ \(k, v) -> case (decodeSmall k :: Either String (AddrTxKey n), decodeSmall v) of
+      entries <- fmap concat . forM rows $ \(k, v) ->
+        case (decodeSmall k :: Either String (AddrTxKey n), decodeSmall v) of
         (Right (AddrTxKey _ sp), Right row) -> rowEntries r a sp row
         _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decodeSmall"))
       return (i, take n entries)

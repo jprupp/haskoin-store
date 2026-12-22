@@ -461,7 +461,10 @@ rowNumbers bits sp bytes = do
     | otherwise -> Right (VU.map (base .|.) lows)
   where
     base = fromIntegral sp `shiftL` bits :: Word64
-    low at = fromIntegral (BU.unsafeIndex bytes at) `shiftL` 8 .|. fromIntegral (BU.unsafeIndex bytes (at + 1)) :: Word64
+    low at =
+      fromIntegral (BU.unsafeIndex bytes at) `shiftL` 8
+        .|. fromIntegral (BU.unsafeIndex bytes (at + 1)) ::
+        Word64
 
 -- | How many bytes at the front of the row of a span hold its entries
 -- numbered at or after a number: the row without those entries is the

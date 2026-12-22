@@ -215,7 +215,14 @@ listen conn prefix tsize say w = forever $ do
       sent <- getMonotonicTimeNSec
       (word, published, tip, told, from) <-
         redis $ do
-          replies <- transaction [["GET", n.epoch], ["GET", n.published], ["GET", n.tip], ["GET", n.newsCount], ["XREVRANGE", n.news, "+", "-", "COUNT", "1"]]
+          replies <-
+            transaction
+              [ ["GET", n.epoch],
+                ["GET", n.published],
+                ["GET", n.tip],
+                ["GET", n.newsCount],
+                ["XREVRANGE", n.news, "+", "-", "COUNT", "1"]
+              ]
           case replies of
             [e, p, t, c, l] -> return (bulk e, number (bulk p), bulk t, number (bulk c), lastId l)
             _ -> fail "A read of the state of the pool that did not answer five"
@@ -245,7 +252,8 @@ listen conn prefix tsize say w = forever $ do
           [] -> return v
           es -> applyAll v es >>= catchUp
     applyAll v [] = return v
-    applyAll v ((at, fields) : more) = case readNews fields >>= \news -> maybe (Left "a gap in the news") Right (applyNews v at news) of
+    applyAll v ((at, fields) : more) =
+      case readNews fields >>= \news -> maybe (Left "a gap in the news") Right (applyNews v at news) of
       Right v' -> applyAll v' more
       Left e -> throwIO (userError e)
     shortNow = redis (cmd ("MGET" : shortKeys)) >>= shortOf
