@@ -20,6 +20,9 @@
 -- ('memberWellBy'), and when to look again on the age of the best header.
 module Haskoin.Store.Web.Health
   ( handleHealth,
+    HealthKept,
+    newHealthKept,
+    healthEndpoint,
     HealthReport (..),
     gatherHealth,
     reportHealth,
@@ -31,8 +34,9 @@ module Haskoin.Store.Web.Health
 where
 
 import Control.Concurrent.STM (STM, TVar, atomically, readTVar)
-import Control.Exception (throwIO)
-import Data.IORef (IORef, readIORef, writeIORef)
+import Control.Exception (evaluate, throwIO)
+import Data.ByteString.Lazy qualified as L
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -50,25 +54,69 @@ import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberS
 import Haskoin.Store.Fleet.Pool.Decide (shortByReorganisation, shortByRestart)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, headerSince)
-import Haskoin.Store.Web.Config (Feeds (..), WebConfig (..), coalesced)
+import Haskoin.Store.Api.Health qualified as Api
+import Haskoin.Store.Web.Config (Coalesce, Feeds (..), WebConfig (..), coalesced, newCoalesce)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
+import Warpy.Endpoint (Endpoint (..))
+import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..))
 
 -- | Handler for @GET \/health@: health of the store. A report of the
 -- store's own state, not of the fleet's: it is given the configuration of
 -- the server, with the store, and has no t'Pinned'.
+--
+-- The answer is what the endpoint sends for the health found, status,
+-- headers and body ('healthEndpoint'): the requests of one moment share
+-- one read of the checks ('coalesced'), and a read that finds what the
+-- one before found, within the same second, sends the same bytes, made
+-- once ('HealthKept').
 handleHealth ::
   WebConfig n ->
   Feeds n ->
+  HealthKept ->
   WebState n ->
   GetHealth ->
-  IO Health
-handleHealth cfg feeds st _ =
-  withMetrics st (.health) $ do
-    -- a store that follows a node looks at it, without waiting: what the
-    -- look finds is in the answers of the next requests
-    cfg.store.nodeHealth.asked
-    coalesced feeds.healthOnce $ reportHealth <$> gatherHealth cfg feeds ((.health) <$> st.pricing)
+  IO Outgoing
+handleHealth cfg feeds kept st _ =
+  withMetrics st (.health) $
+    coalesced kept.once $ do
+      -- a store that follows a node looks at it, without waiting: what the
+      -- look finds is in the answers of the next requests
+      cfg.store.nodeHealth.asked
+      report <- gatherHealth cfg feeds ((.health) <$> st.pricing)
+      readIORef kept.last >>= \case
+        Just (r, out) | r == report -> return out
+        _ -> do
+          out <- whole (Api.getHealth.response.send (reportHealth report))
+          writeIORef kept.last (Just (report, out))
+          return out
+  where
+    -- the answer with its body made, to send as it is from then on
+    whole out = case out.body of
+      Bytes bs -> evaluate (L.fromStrict (L.toStrict bs)) >>= \made -> return out {body = Bytes made}
+      _ -> return out
+
+-- | The answer of @\/health@ that the last read of the checks made, with
+-- the report that it is of, and the reads that requests at the same
+-- moment share.
+data HealthKept = HealthKept
+  { once :: !(Coalesce Outgoing),
+    last :: !(IORef (Maybe (HealthReport, Outgoing)))
+  }
+
+newHealthKept :: IO HealthKept
+newHealthKept = HealthKept <$> newCoalesce <*> newIORef Nothing
+
+-- | The endpoint of @\/health@ ('Api.getHealth') as the server answers
+-- it: with what the endpoint sends for a health, made already
+-- ('handleHealth'). Its documentation is that of the endpoint.
+healthEndpoint :: Endpoint GetHealth Outgoing
+healthEndpoint = case Api.getHealth of
+  e@Endpoint {response = r, answerSamples = samples} ->
+    e
+      { response = r {send = id, receive = \_ _ _ -> Nothing, streaming = NotAStream},
+        answerSamples = map r.send samples
+      }
 
 -- | What the checks of a store found, before they are judged: the data of
 -- each check of @\/health@. The fleet is there for a store that has one,

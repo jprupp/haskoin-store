@@ -259,7 +259,7 @@ import Haskoin.Store.Web.Admission
 import Haskoin.Store.Web.Binfo
 import Haskoin.Store.Web.Blocks
 import Haskoin.Store.Web.Certificates (newPriceSession)
-import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks, newCoalesce)
+import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks)
 import Haskoin.Store.Web.Events
 import Haskoin.Store.Web.Health
 import Haskoin.Store.Web.Mempool
@@ -447,8 +447,8 @@ withWebApplication config serve = do
   let prices = (.health) <$> pricing
   switched <- newIORef Nothing
   eventLog <- newEventLog
-  healthOnce <- newCoalesce
-  let feeds = Feeds {newestTx, switched, eventLog, healthOnce}
+  healthKept <- newHealthKept
+  let feeds = Feeds {newestTx, switched, eventLog}
   first <- gatherHealth config feeds prices
   -- A member of a fleet takes no turn before its store is known to be
   -- well: its blocks within the lag allowed of its node's best block,
@@ -480,7 +480,7 @@ withWebApplication config serve = do
             ..
           }
   readAhead <- encoders
-  let warpyRoutes = webRoutes config feeds st readAhead
+  let warpyRoutes = webRoutes config feeds healthKept st readAhead
       longNames = [r.info.name | r <- warpyRoutes, r.meta.cost == Long || isJust r.meta.longWhen]
   -- the metrics of each long route, by its name
   capStats <- case config.stats of
@@ -1477,8 +1477,9 @@ withAction a r = r {W.action = a}
 -- * __a report__ (@light@: @\/health@, @\/dbstats@, the events): it reads
 --   the store's own state, not the fleet's, and is answered at once. It
 --   gets no t'Pinned', and is given what it reads of the store here.
-webRoutes :: forall n. (KnownNetwork n) => WebConfig n -> Feeds n -> WebState n -> Int -> [W.Route (Ctx n) Meta]
-webRoutes config feeds st n =
+webRoutes ::
+  forall n. (KnownNetwork n) => WebConfig n -> Feeds n -> HealthKept -> WebState n -> Int -> [W.Route (Ctx n) Meta]
+webRoutes config feeds healthKept st n =
   [ short Api.getBlockBest handleBlockBest,
     shortList Api.getBlockHeight handleBlockHeight,
     short Api.getBlockTime handleBlockTime,
@@ -1494,7 +1495,7 @@ webRoutes config feeds st n =
     longList Api.getTokenHolders handleTokenHolders,
     longList (Api.getTokenUnspent lims) handleTokenUnspent,
     longList (Api.getTokenTxs lims) handleTokenTxs,
-    light Api.getHealth (handleHealth config feeds),
+    light healthEndpoint (handleHealth config feeds healthKept),
     longList Api.getMempool handleMempool,
     longList Api.getDsProofs dsProofs,
     short Api.getDsProof dsProof,

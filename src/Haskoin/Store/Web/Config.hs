@@ -32,7 +32,6 @@ import Data.Int (Int64)
 import Haskoin.Bitcoind.Rpc (RpcConfig)
 import Haskoin.Block (BlockHash, BlockHeight)
 import Haskoin.Network (Net)
-import Haskoin.Store.Data (Health)
 import Haskoin.Store.Database.Query.Pooled (PoolReads)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Manager (Store)
@@ -141,10 +140,7 @@ data Feeds (n :: Net) = Feeds
     -- no care: another best block is another hash
     switched :: !(IORef (Maybe (BlockHash, Maybe BlockHeight))),
     -- | the events that the clients of @\/events@ read
-    eventLog :: !(EventLog n),
-    -- | the reads of @\/health@ that requests at the same moment share
-    -- ('coalesced')
-    healthOnce :: !(Coalesce Health)
+    eventLog :: !(EventLog n)
   }
 
 -- | Reads that requests at the same moment share. A request waits for a read
