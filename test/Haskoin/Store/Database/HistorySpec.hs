@@ -13,6 +13,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.List (nub, sort)
 import Data.Persist (encode)
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Database.RocksDB (compactRange, flush, mergeCF, putCF)
 import Database.RocksDB.Query (retrieveCF)
@@ -48,6 +49,7 @@ import Haskoin.Store.Database.Types
     entryOf,
     newerBytes,
     newestEntries,
+    rowNumbers,
   )
 import Haskoin.Store.Histories (importWritten, mine, openLayered, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -68,6 +70,13 @@ spec = describe "the histories of addresses" $ do
         -- a row cut after its first entry still gives that entry
         let cut = B.take (B.length (encodeEntries bits (take 1 es)) + 1) (encodeEntries bits es)
          in take 1 (newestEntries bits sp cut) === map Right (take 1 es)
+  prop "read the numbers of a row alone, as its entries give them" $
+    forAll (choose (3, 16)) $ \bits ->
+      forAll (entriesOf bits) $ \(sp, es) ->
+        rowNumbers bits sp (encodeEntries bits es) === Right (VU.fromList (map (.number) es))
+  it "refuse the numbers of a row out of order" $
+    rowNumbers 3 0 (encodeEntries 3 [Entry 1 1 0 0] <> encodeEntries 3 [Entry 2 1 0 0])
+      `shouldSatisfy` either (const True) (const False)
   it "read back amounts and fees of every length, none to eight bytes" $
     forM_ [0 .. 8 :: Int] $ \len -> do
       let n = if len == 0 then 0 else 1 `shiftL` (8 * len - 1) + 0x0102030405060708 `mod` (1 `shiftL` (8 * len - 1))

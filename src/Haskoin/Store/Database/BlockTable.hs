@@ -12,8 +12,8 @@
 -- time, and where its records are in the node's files. It is what most
 -- reads of a transaction or of a page of a history need of its block,
 -- which the database holds under three keys of two column families
--- (t'Haskoin.Store.Database.Types.HeightKey', t'Haskoin.Store.Database.Types.BlockKey',
--- t'Haskoin.Store.Database.Types.BlockFileKey') and the column family
+-- t'Haskoin.Store.Database.Types.HeightKey', t'Haskoin.Store.Database.Types.BlockKey',
+-- t'Haskoin.Store.Database.Types.BlockFileKey', and the column family
 -- @number@; the table answers without a read.
 --
 -- A table is a value: it never changes. Each view of the database
@@ -25,12 +25,12 @@
 --
 -- = Layout
 --
--- A row is 'rowBytes' bytes: the hash (32), the first number (8), the
+-- A row is @rowBytes@ bytes: the hash (32), the first number (8), the
 -- count (4), the time (4), the file of the records (4, all ones when the
 -- database has no place for them), the offset and size of the block's
 -- record (4 each), and the offset and size of its undo record (4 each,
 -- all ones in the offset when it has none). The rows are in chunks of
--- 'chunkRows', each one pinned byte string: the collector never copies
+-- @chunkRows@, each one pinned byte string: the collector never copies
 -- them or looks inside.
 module Haskoin.Store.Database.BlockTable
   ( BlockTable,
@@ -65,7 +65,7 @@ import Haskoin.Store.NodeFiles (Place (..))
 data BlockTable = BlockTable
   { -- | how many rows: the height of the newest block, plus one
     size :: !Int,
-    -- | the rows, 'chunkRows' a chunk; the last chunk holds the rest
+    -- | the rows, @chunkRows@ a chunk; the last chunk holds the rest
     chunks :: !(V.Vector ByteString),
     -- | the first number of the first row of each chunk: what
     -- 'heightOfNumber' looks in before it looks in a chunk
