@@ -31,7 +31,7 @@
       flake = false;
     };
     rocksdb-query = {
-      url = "github:jprupp/rocksdb-query/836cc276c48b83608cf015aedac5620c0e2f6a2a";
+      url = "github:jprupp/rocksdb-query/1b240f5ed82b2cbaa3dacccd7fc68fd04526d7f3";
       flake = false;
     };
     rocksdb-haskell = {
