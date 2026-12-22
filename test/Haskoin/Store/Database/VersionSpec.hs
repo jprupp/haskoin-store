@@ -72,10 +72,10 @@ spec = describe "the version of the database" $ do
           all (`isInfixOf` said) ["Nothing was changed", "remove the database folder", "--dir"]
 
   it "refuses a database of the version before the current one, and says to resync" $ do
-    currentVersion `shouldBe` 33
-    versionStep False (Just 32) `shouldBe` RefuseDatabase 32
-    versionRefusal False 32 `shouldSatisfy` \said ->
-      all (`isInfixOf` said) ["version 32", "full resync", "--replace-old-database", "Nothing was changed"]
+    currentVersion `shouldBe` 34
+    versionStep False (Just 33) `shouldBe` RefuseDatabase 33
+    versionRefusal False 33 `shouldSatisfy` \said ->
+      all (`isInfixOf` said) ["version 33", "full resync", "--replace-old-database", "Nothing was changed"]
 
   describe "versionStep" $ do
     it "keeps no database, one with no version yet and one of the current version, setting or not" $

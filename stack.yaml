@@ -31,8 +31,7 @@ extra-deps:
   # on Hackage (as `nqe-0.7.2`), and its git input of flake.nix likewise.
   - git: https://github.com/jprupp/haskoin-core
     commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
-  - git: https://github.com/jprupp/haskoin-client
-    commit: aa23abdf06d42a633bd9a73ad97f893c161a33ad
+  - ../client-txfast
   - git: https://github.com/jprupp/rocksdb-query
     commit: 040d50b225139d3f8509cca491ff88fbd51527be
   - git: https://github.com/jprupp/bytewise
