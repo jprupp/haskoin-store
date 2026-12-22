@@ -17,15 +17,20 @@ module Haskoin.Store.Web.Config
     laggingBlocks,
     Reads (..),
     Feeds (..),
+    Coalesce,
+    newCoalesce,
+    coalesced,
   )
 where
 
-import Control.Concurrent.STM (TVar)
+import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, retry, writeTVar)
+import Control.Exception (SomeException, mask, throwIO, try)
 import Data.IORef (IORef)
 import Data.Int (Int64)
 import Haskoin.Bitcoind.Rpc (RpcConfig)
 import Haskoin.Block (BlockHash, BlockHeight)
 import Haskoin.Network (Net)
+import Haskoin.Store.Data (Health)
 import Haskoin.Store.Database.Query.Pooled (PoolReads)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Manager (Store)
@@ -134,5 +139,45 @@ data Feeds (n :: Net) = Feeds
     -- no care: another best block is another hash
     switched :: !(IORef (Maybe (BlockHash, Maybe BlockHeight))),
     -- | the events that the clients of @\/events@ read
-    eventLog :: !(EventLog n)
+    eventLog :: !(EventLog n),
+    -- | the reads of @\/health@ that requests at the same moment share
+    -- ('coalesced')
+    healthOnce :: !(Coalesce Health)
   }
+
+-- | Reads that requests at the same moment share. A request waits for a read
+-- that starts after it arrived, and takes its result: so each answer is of
+-- a moment within its request, and a burst of requests makes one read in
+-- place of one each.
+data Coalesce a = Coalesce
+  { started :: !(TVar Int),
+    running :: !(TVar Bool),
+    finished :: !(TVar (Int, Maybe (Either SomeException a)))
+  }
+
+newCoalesce :: IO (Coalesce a)
+newCoalesce = Coalesce <$> newTVarIO 0 <*> newTVarIO False <*> newTVarIO (0, Nothing)
+
+-- | Run the action, or take the result of a run of it that started after
+-- this call.
+coalesced :: Coalesce a -> IO a -> IO a
+coalesced c act = do
+  want <- atomically $ (+ 1) <$> readTVar c.started
+  let turn = do
+        (m, r) <- readTVar c.finished
+        case r of
+          Just done | m >= want -> return (Right done)
+          _ ->
+            readTVar c.running >>= \case
+              True -> retry
+              False -> do
+                n <- (+ 1) <$> readTVar c.started
+                writeTVar c.started n
+                writeTVar c.running True
+                return (Left n)
+  atomically turn >>= \case
+    Right r -> either throwIO return r
+    Left n -> mask $ \restore -> do
+      r <- try (restore act)
+      atomically $ writeTVar c.finished (n, Just r) >> writeTVar c.running False
+      either throwIO return r

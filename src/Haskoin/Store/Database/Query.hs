@@ -97,6 +97,7 @@ import Control.Exception (Exception (..), mask_, throwIO)
 import Control.Monad (forM, forM_, replicateM_, when, (>=>))
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
@@ -427,48 +428,58 @@ instance Exception PlaceUnknown where
 getTxIdsAt :: DatabaseReader n -> [BlockRef] -> IO [TxHash]
 getTxIdsAt _ [] = return []
 getTxIdsAt r refs = do
-  let asked = Map.toList (Map.fromListWith (<>) [(height, [position]) | BlockRef {height, position} <- refs])
+  -- runs of the refs at one height, in their order: a page of a busy
+  -- address has many refs in each block
+  runs <- either throwIO return (runsOf refs)
+  let heights = Set.toList (Set.fromList (map fst runs))
   -- the blocks at each height, and the head of the first of each, in one
   -- multi-get each: the first is nearly always the block of the main chain
-  lists <- retrieveManyCF r (heightCF r.db) [HeightKey height | (height, _) <- asked]
-  let wanted =
-        [ (height, Set.toList (Set.fromList ps), hs)
-        | ((height, ps), Just (HeightVal hs@(_ : _))) <- zip asked lists
-        ]
-  heads :: [Maybe BlockHead] <- retrieveManyCF r (blockCF r.db) [BlockKey h | (_, _, h : _) <- wanted]
+  lists <- retrieveManyCF r (heightCF r.db) [HeightKey height | height <- heights]
+  let wanted = [(height, hs) | (height, Just (HeightVal hs@(_ : _))) <- zip heights lists]
+  heads :: [Maybe BlockHead] <- retrieveManyCF r (blockCF r.db) [BlockKey h | (_, h : _) <- wanted]
   count r $ \s -> incrementCounter s.dataBlockCount (length heads)
   mains <- fmap catMaybes . forM (zip wanted heads) $ \case
-    ((height, ps, h : _), Just b) | b.main -> return (Just (height, ps, h, b.count))
-    ((height, ps, hs), _) -> fmap (\(h, b) -> (height, ps, h, b.count)) <$> mainOf (drop 1 hs)
-  -- the chunks of all the places, in one multi-get
-  let chunked =
-        [ (height, p, h, fromIntegral p `div` txIdChunk)
-        | (height, ps, h, n) <- mains,
-          p <- ps,
-          fromIntegral p < n
-        ]
-      keys = Set.toList (Set.fromList [BlockTxsKey h (fromIntegral k) | (_, _, h, k) <- chunked])
+    ((height, h : _), Just b) | b.main -> return (Just (height, (h, b.count)))
+    ((height, hs), _) -> fmap (\(h, b) -> (height, (h, b.count))) <$> mainOf (drop 1 hs)
+  let mainAt = Map.fromList mains
+      -- the chunks of all the places, in one multi-get
+      keys =
+        Set.toList . Set.fromList $
+          [ BlockTxsKey h (fromIntegral c)
+          | (height, ps) <- runs,
+            Just (h, n) <- [Map.lookup height mainAt],
+            c <- dedup [fromIntegral p `div` txIdChunk | p <- ps, fromIntegral p < n]
+          ]
   chunks <- retrieveManyCF r (blockCF r.db) keys
   byKey <- fmap Map.fromList $ forM (zip keys chunks) $ \case
-    (key, Just c) -> return (key, c)
+    (key, Just (TxIdChunk c)) -> return (key, c)
     (BlockTxsKey h k, Nothing) -> throwIO (TxIdsMissing h k)
   -- of each chunk, only the 32 bytes of each place asked
-  byPlace <-
-    fmap Map.fromList . sequence $
-      [ either (throwIO . userError) (return . ((height, p),) . head') $
-          chunkTxIdsIn (fromIntegral p - k * txIdChunk) 1 c
-      | (height, p, h, k) <- chunked,
-        Just c <- [Map.lookup (BlockTxsKey h (fromIntegral k)) byKey]
-      ]
-  forM refs $ \case
-    ref@BlockRef {height, position}
-      | Just h <- Map.lookup (height, position) byPlace -> return h
-      | otherwise -> throwIO (PlaceUnknown ref)
-    ref -> throwIO (PlaceUnknown ref)
+  let idAt height p = case Map.lookup height mainAt of
+        Just (h, n)
+          | fromIntegral p < n,
+            Just c <- Map.lookup (BlockTxsKey h (fromIntegral (fromIntegral p `div` txIdChunk))) byKey,
+            o <- 32 * (fromIntegral p `mod` txIdChunk),
+            BS.length c >= o + 32,
+            Right t <- decode (BS.take 32 (BS.drop o c)) ->
+              Right t
+        _ -> Left (PlaceUnknown BlockRef {height, position = p})
+  either throwIO return (sequence [idAt height p | (height, ps) <- runs, p <- ps])
   where
-    head' = \case
-      [x] -> x
-      _ -> error "One id read for one place"
+    dedup = \case
+      x : y : more | x == y -> dedup (y : more)
+      x : more -> x : dedup more
+      [] -> []
+    runsOf = \case
+      [] -> Right []
+      BlockRef {height, position} : more -> go height [position] more
+      ref : _ -> Left (PlaceUnknown ref)
+    go height ps = \case
+      BlockRef {height = h, position} : more
+        | h == height -> go height (position : ps) more
+        | otherwise -> ((height, reverse ps) :) <$> go h [position] more
+      [] -> Right [(height, reverse ps)]
+      ref : _ -> Left (PlaceUnknown ref)
     -- the block of the main chain among the others of a height
     mainOf = \case
       [] -> return Nothing

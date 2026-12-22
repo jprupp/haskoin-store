@@ -259,7 +259,7 @@ import Haskoin.Store.Web.Admission
 import Haskoin.Store.Web.Binfo
 import Haskoin.Store.Web.Blocks
 import Haskoin.Store.Web.Certificates (newPriceSession)
-import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks)
+import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks, newCoalesce)
 import Haskoin.Store.Web.Events
 import Haskoin.Store.Web.Health
 import Haskoin.Store.Web.Mempool
@@ -447,7 +447,8 @@ withWebApplication config serve = do
   let prices = (.health) <$> pricing
   switched <- newIORef Nothing
   eventLog <- newEventLog
-  let feeds = Feeds {newestTx, switched, eventLog}
+  healthOnce <- newCoalesce
+  let feeds = Feeds {newestTx, switched, eventLog, healthOnce}
   first <- gatherHealth config feeds prices
   -- A member of a fleet takes no turn before its store is known to be
   -- well: its blocks within the lag allowed of its node's best block,

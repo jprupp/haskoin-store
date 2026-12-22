@@ -916,6 +916,9 @@ data History
     -- multi-get, and the history of one that has transactions, with one
     -- seek at its newest row (a loose address)
     NoHead
+  | -- | no head, but its number of transactions in the chain, read with
+    -- its balance by the caller: the join reads no balance for it
+    Tallied !Word64
   deriving (Eq, Show)
 
 -- | A member of a join: an address, where it comes from, what the pool
@@ -980,7 +983,7 @@ withJoin r start skip parts mores action = do
   counts <- countsOf HashMap.empty parts
   Q.withLazyIters r (addrTxCF r.db) $ \open ->
     action $ case (nub (map (.address) parts), mores) of
-      ([_], []) | skip > 0 -> alone open counts .| grouped
+      ([_], []) -> alone open counts .| grouped
       _ -> merged open counts parts mores .| grouped .| (dropC skip >> awaitForever yield)
   where
     merged open counts ps ms =
@@ -1028,6 +1031,9 @@ withJoin r start skip parts mores action = do
       NoHead -> case HashMap.lookup p.address counts of
         Just n | n > 0 -> [(Nothing, history open p from k)]
         _ -> []
+      Tallied n
+        | n > 0 -> [(Nothing, history open p from k)]
+        | otherwise -> []
       Head n es -> case es of
         [] | n > 0 -> error ("No head for the transactions of " <> show p.address)
         [] -> []

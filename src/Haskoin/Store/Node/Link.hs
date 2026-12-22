@@ -181,6 +181,7 @@ import Haskoin.Store.Node.Rpc (RpcFailure (..), describeCallFailure)
 import Haskoin.Store.NodeHealth (nodeSynced)
 import Numeric (readHex)
 import System.Timeout (timeout)
+import GHC.Clock (getMonotonicTimeNSec)
 
 -- | What the link needs.
 data LinkConfig (n :: Net) = LinkConfig
@@ -586,9 +587,15 @@ nodeAsked link = atomically (writeTVar link.asked True)
 probing :: NodeLink n -> (ChainInfo -> IO ()) -> IO a
 probing link said = forever $ do
   atomically (readTVar link.asked >>= check >> writeTVar link.asked False)
+  t0 <- getMonotonicTimeNSec
   r <- tryAny (chainInfo link)
   atomically (modifyTVar' link.probes (+ 1))
   either (const (return ())) said r
+  -- at most one probe a second: under a load of @\/health@ the probes
+  -- would otherwise run back to back
+  t1 <- getMonotonicTimeNSec
+  let gap = 1000000 - fromIntegral ((t1 - t0) `div` 1000)
+  when (gap > 0) (threadDelay gap)
 
 -- | Wait for the next probe to be made.
 awaitProbe :: NodeLink n -> IO ()

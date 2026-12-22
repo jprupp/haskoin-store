@@ -11,6 +11,116 @@ packages:
       size: 2895
   original:
     hackage: hashtables-1.4.2
+- completed:
+    commit: d66e9499d13840edf839d02f80775e81f8e813c6
+    git: https://github.com/jprupp/haskoin-core
+    name: haskoin-core
+    pantry-tree:
+      sha256: 195c469ddb293e3a59bab87b85da8a93b2d597633f1597da5e57f7600fb6ae9f
+      size: 15648
+    version: 4.0.0
+  original:
+    commit: d66e9499d13840edf839d02f80775e81f8e813c6
+    git: https://github.com/jprupp/haskoin-core
+- completed:
+    commit: aae1a31b25bc9f9071315a92641686e035ad302c
+    git: https://github.com/jprupp/haskoin-client
+    name: haskoin-client
+    pantry-tree:
+      sha256: 8dcdaebf27463978d98095c5d59cb643b7f26bc62bd678e1caa58c7ab5904a8c
+      size: 3996
+    version: 1.0.0
+  original:
+    commit: aae1a31b25bc9f9071315a92641686e035ad302c
+    git: https://github.com/jprupp/haskoin-client
+- completed:
+    commit: 836cc276c48b83608cf015aedac5620c0e2f6a2a
+    git: https://github.com/jprupp/rocksdb-query
+    name: rocksdb-query
+    pantry-tree:
+      sha256: ae6adb782d942db4fd67602b0dcf2408c86f93c5da5ae8d014a11ad4e80ace4d
+      size: 816
+    version: 0.9.0
+  original:
+    commit: 836cc276c48b83608cf015aedac5620c0e2f6a2a
+    git: https://github.com/jprupp/rocksdb-query
+- completed:
+    commit: c1fc144330cc7a18b619e8a42f289ba70783c80f
+    git: https://github.com/jprupp/rocksdb-haskell
+    name: rocksdb-haskell-jprupp
+    pantry-tree:
+      sha256: b5453d9245a875ed68d8fc24982a1c5e7805955ac1276e044b5b81dd4484e756
+      size: 1449
+    version: 3.0.0
+  original:
+    commit: c1fc144330cc7a18b619e8a42f289ba70783c80f
+    git: https://github.com/jprupp/rocksdb-haskell
+- completed:
+    commit: e7b95d6db6fe56f161f551eea2296ee61aa877d3
+    git: https://github.com/jprupp/warpy
+    name: warpy
+    pantry-tree:
+      sha256: 027a365e57c3fa97148c26ce70786ad41e4d9c4b3550daffb933d113d3dc8b9c
+      size: 3254
+    version: 0.1.0
+  original:
+    commit: e7b95d6db6fe56f161f551eea2296ee61aa877d3
+    git: https://github.com/jprupp/warpy
+- completed:
+    commit: 8a8bb5c872987bcdda9711327273b1eba683a520
+    git: https://github.com/jprupp/warpy-server
+    name: warpy-server
+    pantry-tree:
+      sha256: 5258b54576946d55dbe5fb662af5335b349f43c93fc3108d83d0b67037979c8b
+      size: 2356
+    version: 0.1.0
+  original:
+    commit: 8a8bb5c872987bcdda9711327273b1eba683a520
+    git: https://github.com/jprupp/warpy-server
+- completed:
+    commit: c253ca235bbd7a3eff562ac865e0f2261a337cd2
+    git: https://github.com/jprupp/nqe
+    name: nqe
+    pantry-tree:
+      sha256: d7046bcf3dfa55145706333f687ae139d84ae01cd64f04621c543fc2dcb23e50
+      size: 1154
+    version: 0.7.1
+  original:
+    commit: c253ca235bbd7a3eff562ac865e0f2261a337cd2
+    git: https://github.com/jprupp/nqe
+- completed:
+    commit: b49b6a003eaf63a00ffee8c30c1d23995761ab99
+    git: https://github.com/jprupp/statsd-rupp
+    name: statsd-rupp
+    pantry-tree:
+      sha256: d54a7c3a638684dcf1a45a50c57535c04f42171e61300b273eb9a08f583c860b
+      size: 889
+    version: 0.7.0
+  original:
+    commit: b49b6a003eaf63a00ffee8c30c1d23995761ab99
+    git: https://github.com/jprupp/statsd-rupp
+- completed:
+    commit: 1396102c8603a5a74053636f8c0fd0df881cc385
+    git: https://github.com/jprupp/secp256k1-haskell
+    name: secp256k1-haskell
+    pantry-tree:
+      sha256: 27e10a7c286a36b0c20331b6eae2522d736960161c6e3e1a5e3b68f7aab380df
+      size: 2527
+    version: 3.2.0
+  original:
+    commit: 1396102c8603a5a74053636f8c0fd0df881cc385
+    git: https://github.com/jprupp/secp256k1-haskell
+- completed:
+    commit: 365615f756d9a3f7bfa3cc22fd786b8ec8286429
+    git: https://github.com/jprupp/testbed
+    name: testbed
+    pantry-tree:
+      sha256: b1169a423daca3c78e8341ba4089fd1f92af58f6e89ec27c88848fddcd448684
+      size: 1937
+    version: 0.3.1
+  original:
+    commit: 365615f756d9a3f7bfa3cc22fd786b8ec8286429
+    git: https://github.com/jprupp/testbed
 snapshots:
 - completed:
     sha256: cf86d5a01ea6dca9f1d2350e5cfa944ab23a94e0b84fd02e6368861b24c42172

@@ -1474,7 +1474,7 @@ fleetQuery m pin r pool = do
       -- and goes into the chain, by its ranges: 'Nothing' if the key has
       -- members past its cuts, whose entries the ranges do not count
       keyPast x limits w = case w.trees of
-        [k] | all (\p -> p.history /= NoHead) w.parts -> do
+        [k] | all (\p -> isHead p.history) w.parts -> do
           let pooled = length (nub [(q.time, q.txid) | p <- w.parts, q <- p.posted])
               c = fromIntegral limits.offset - pooled
           if c <= 0 then return Nothing else rangesPast m pin r x k (fromIntegral c) limits.limit
@@ -1792,7 +1792,7 @@ rangesSkip ::
 rangesSkip m pin r wallet x hint by c0 action = do
   w0 <- wallet (T.Newest 0 Nothing)
   case w0.trees of
-    [k] | all (\p -> p.history /= NoHead) w0.parts -> do
+    [k] | all (\p -> isHead p.history) w0.parts -> do
       (gs, held) <- case k.root.ranges of
         T.NotBuilt -> do
           (_, made) <- buildRanges m pin r x k
@@ -1952,7 +1952,6 @@ walletRead m pin r pool p xs loose0 = do
              | (a, o, _, (_, ps)) <- concat byKey
              ]
       chainParts = concat [concatMap (pageParts ki) k.pages | (ki, k) <- zip [0 ..] keyReads]
-      looseParts = [Part {address = a, origin = Loose, posted = [], history = NoHead} | a <- loose]
       more =
         [ More {bound = b, next = moreOf ki x (map pageKey k.pages) p b}
         | (ki, x, k) <- zip3 [0 ..] xs keyReads,
@@ -1963,7 +1962,8 @@ walletRead m pin r pool p xs loose0 = do
         HashMap.fromList
           [(s.balance.address, e.number) | k <- keyReads, pg <- k.pages, s <- pg.slots, e <- take 1 s.entries]
   looseBals <- Q.getBalances r loose
-  let coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
+  let looseParts = [Part {address = a, origin = Loose, posted = [], history = Tallied b.txs} | (a, b) <- zip loose looseBals]
+      coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
       coins =
         filter
           (\c -> c.chain || not (null c.made))
@@ -2461,3 +2461,9 @@ redisPool net conn keys pin checked =
     spender t i
       | B.null t = Nothing
       | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decode t)
+
+-- | Whether a member of a join brings the head of its history.
+isHead :: History -> Bool
+isHead = \case
+  Head _ _ -> True
+  _ -> False

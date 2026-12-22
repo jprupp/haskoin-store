@@ -50,7 +50,7 @@ import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberS
 import Haskoin.Store.Fleet.Pool.Decide (shortByReorganisation, shortByRestart)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, headerSince)
-import Haskoin.Store.Web.Config (Feeds (..), WebConfig (..))
+import Haskoin.Store.Web.Config (Feeds (..), WebConfig (..), coalesced)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon
 
@@ -68,7 +68,7 @@ handleHealth cfg feeds st _ =
     -- a store that follows a node looks at it, without waiting: what the
     -- look finds is in the answers of the next requests
     cfg.store.nodeHealth.asked
-    reportHealth <$> gatherHealth cfg feeds ((.health) <$> st.pricing)
+    coalesced feeds.healthOnce $ reportHealth <$> gatherHealth cfg feeds ((.health) <$> st.pricing)
 
 -- | What the checks of a store found, before they are judged: the data of
 -- each check of @\/health@. The fleet is there for a store that has one,
