@@ -233,6 +233,7 @@ import Haskoin.Store.Database.Query.Pooled
     withJoin,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), addrOutCF, addrTxCF, derivedAddrs, withSnapshotReader)
+import Haskoin.Store.Database.Small (encodeSmall)
 import Haskoin.Store.Database.Types (Entry (..), MemSummary (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Database.Writer (onAllCores)
@@ -2045,7 +2046,7 @@ walletRead m pin r pool p xs loose0 = do
             (HashMap.fromList [(a, o) | (a, o, _, _) <- concat byKey, a `elem` loose])
       }
   where
-    readTwo as = poolWallet m.redis m.keys 32 pin 0 (map encode as)
+    readTwo as = poolWallet m.redis m.keys 32 pin 0 (map encodeSmall as)
     splitPlaces [] _ = []
     splitPlaces (n : ns) xs' = let (a, b) = splitAt n xs' in a : splitPlaces ns b
     pageKey pg = (pg.chain, pg.first)
@@ -2251,7 +2252,7 @@ xpubTree m pin r x i written0 = do
     Nothing | m.config.xpubCache -> T.treeAddresses m.redis m.keys.prefix i
     Nothing -> return (B.empty, B.empty)
   width <- case ext0 of
-    (_, a) : _ -> return (fromIntegral (B.length (encode a)))
+    (_, a) : _ -> return (fromIntegral (B.length (encodeSmall a)))
     [] -> fail "A key whose addresses the store cannot derive"
   (known0, known1) <-
     either (\e -> fail ("Address lists in the cache: " <> e)) return $
@@ -2354,14 +2355,14 @@ shown = T.pack . show
 poolRecords :: (KnownNetwork n) => Network n -> R.Connection -> FleetKeys -> Pin -> [TxHash] -> IO [Maybe (TxData n)]
 poolRecords _ _ _ _ [] = return []
 poolRecords net conn keys pin hs =
-  map (txRecord net) <$> poolRead conn keys 32 pin "records" [B.concat (map encode hs)]
+  map (txRecord net) <$> poolRead conn keys 32 pin "records" [B.concat (map encodeSmall hs)]
 
 -- | Of these transactions, whether the pool has each at the version of a
 -- pin.
 poolLiving :: R.Connection -> FleetKeys -> Pin -> [TxHash] -> IO [Bool]
 poolLiving _ _ _ [] = return []
 poolLiving conn keys pin hs =
-  map (not . B.null) <$> poolRead conn keys 32 pin "living" [B.concat (map encode hs)]
+  map (not . B.null) <$> poolRead conn keys 32 pin "living" [B.concat (map encodeSmall hs)]
 
 -- | The most bytes of parents that a member keeps for its puts (@parents@
 -- of t'Member'): sixteen megabytes, as the transactions are written.
@@ -2397,32 +2398,32 @@ txRecord net bytes
 redisPool :: forall n. (KnownNetwork n) => Network n -> R.Connection -> FleetKeys -> Pin -> IO () -> PoolReads n
 redisPool net conn keys pin checked =
   PoolReads
-    { summaries = \as -> folds "a" "s" L.summarise (map encode as),
-      addressTxs = \a start n -> map listed <$> range "a" (encode a) (stamped start) n,
+    { summaries = \as -> folds "a" "s" L.summarise (map encodeSmall as),
+      addressTxs = \a start n -> map listed <$> range "a" (encodeSmall a) (stamped start) n,
       addressOuts = \a start n ->
-        outs "a" (encode a) start n L.paidOutputs (\_ -> Just a),
+        outs "a" (encodeSmall a) start n L.paidOutputs (\_ -> Just a),
       spentOutputs = \_ ps -> map isJust <$> spenders ps,
       bodies = \hs -> case hs of
         [] -> return []
-        _ -> transactions <$> ask "bodies" [B.concat (map encode hs)],
+        _ -> transactions <$> ask "bodies" [B.concat (map encodeSmall hs)],
       spenders = spenders,
       page = \offset limit -> do
         rows <- ask "page" [num offset, num limit]
         return [(number time, h) | [member, time] <- groups 2 rows, Right h <- [decode member]],
-      startingWith = \start -> rights . map decode <$> ask "ids" [B.drop 1 (encode (TxKeyS start))],
+      startingWith = \start -> rights . map decode <$> ask "ids" [B.drop 1 (encodeSmall (TxKeyS start))],
       addressTokens = \a -> do
-        totals <- concat <$> folds "a" "t" (L.tokenTotals (Just . (.category))) [encode a]
+        totals <- concat <$> folds "a" "t" (L.tokenTotals (Just . (.category))) [encodeSmall a]
         return [(c, t) | (m, t) <- totals, Right c <- [decode m]],
       categoryHolders = \c -> do
-        totals <- concat <$> folds "c" "h" (L.tokenTotals (.address)) [encode c]
+        totals <- concat <$> folds "c" "h" (L.tokenTotals (.address)) [encodeSmall c]
         return [(a, t) | (m, t) <- totals, Right a <- [decode m]],
       categorySummary = \c ->
-        folds "c" "c" L.categoryTotals [encode c] >>= \case
+        folds "c" "c" L.categoryTotals [encodeSmall c] >>= \case
           [s] -> return s
           _ -> throwIO (userError "Not one summary of a category"),
-      categoryTxs = \c start n -> map listed <$> range "c" (encode c) (stamped start) n,
+      categoryTxs = \c start n -> map listed <$> range "c" (encodeSmall c) (stamped start) n,
       categoryOuts = \c start n ->
-        outs "c" (encode c) start n L.categoryOutputs (eitherToMaybe . scriptToAddressBS)
+        outs "c" (encodeSmall c) start n L.categoryOutputs (eitherToMaybe . scriptToAddressBS)
     }
   where
     ask what args = poolRead conn keys 32 pin what args <* checked
@@ -2435,7 +2436,7 @@ redisPool net conn keys pin checked =
     range kind key from n = map (posting kind) <$> ask "range" [kind, key, from, num n]
     listed p = (p.time, either error id (decode p.txid))
     stamped :: (Persist k) => Maybe (UnixTime, k) -> ByteString
-    stamped = maybe "" (\(time, k) -> stamp time (encode k))
+    stamped = maybe "" (\(time, k) -> stamp time (encodeSmall k))
     stamp time txid = runPut (putBE (complement time)) <> txid
     -- The outputs that the postings of a key make, from one of a time or
     -- from the newest, at most so many, each with whether the pool spends
@@ -2467,7 +2468,7 @@ redisPool net conn keys pin checked =
     spenders ps = case ps of
       [] -> return []
       _ -> do
-        rows <- ask "spenders" [B.concat (map encode ps)]
+        rows <- ask "spenders" [B.concat (map encodeSmall ps)]
         return [spender t i | [t, i] <- groups 2 rows]
     num :: (Show a) => a -> ByteString
     num = C.pack . show

@@ -171,6 +171,7 @@ import Haskoin.Store.Database.Reader
     txCF,
     withSnapshotReader,
   )
+import Haskoin.Store.Database.Small (encodeSmall)
 import Haskoin.Store.Database.Types
   ( AddrOutKey (..),
     AddrTxKey (..),
@@ -550,7 +551,7 @@ getNumTxData r pool i = do
   return (Map.elems found)
   where
     (prefix, bits) = decodeTxKey i
-    seventh h = BS.index (encode h) 6 .&. 0xf8 == bits
+    seventh h = BS.index (encodeSmall h) 6 .&. 0xf8 == bits
 
 -- | Input that spends an output, in the pool or in a block.
 getSpender :: DatabaseReader n -> PoolReads n -> OutPoint -> IO (Maybe Spender)
@@ -1221,7 +1222,7 @@ coinSource r from skip parts open = case parts of
           .| mapC (p.origin,)
     fresh u = case from of
       Top -> True
-      InMempool t h -> unspentKey u <= (MemRef t, Down (encode (OutPoint h 0)))
+      InMempool t h -> unspentKey u <= (MemRef t, Down (encodeSmall (OutPoint h 0)))
       InChain _ -> False
 
 -------------------------------------------------------------------------------
@@ -1287,7 +1288,7 @@ holdersPage ::
   [(Address n, PoolTokens)] ->
   Limits ->
   ConduitT (Address n, TokBalVal) o m (Maybe [TokenBalance n])
-holdersPage c most pooled limits = walk Unread 0 (sortOn (encode . fst) pooled) limits.offset 0 []
+holdersPage c most pooled limits = walk Unread 0 (sortOn (encodeSmall . fst) pooled) limits.offset 0 []
   where
     walk at n ps skipped taken acc
       | limits.limit > 0 && taken >= limits.limit = return (Just (reverse acc))
@@ -1301,7 +1302,7 @@ holdersPage c most pooled limits = walk Unread 0 (sortOn (encode . fst) pooled) 
           (Ended, []) -> return (Just (reverse acc))
           (Ended, (b, t) : rest) -> listed (b, defaultTokBalVal, Just t) Ended rest
           (Next (a, v), []) -> listed (a, v, Nothing) Unread []
-          (Next (a, v), (b, t) : rest) -> case compare (encode a) (encode b) of
+          (Next (a, v), (b, t) : rest) -> case compare (encodeSmall a) (encodeSmall b) of
             LT -> listed (a, v, Nothing) Unread ps
             EQ -> listed (a, v, Just t) Unread rest
             GT -> listed (b, defaultTokBalVal, Just t) at rest
@@ -1328,8 +1329,8 @@ holdsTokens b = b.confirmedTokens.get > 0 || b.unconfirmedTokens.get > 0 || b.nf
 overlay :: (Persist k) => [(k, TokBalVal)] -> [(k, PoolTokens)] -> [(k, TokBalVal, Maybe PoolTokens)]
 overlay chain pooled = Map.elems (Map.unionWith joined inChain inPool)
   where
-    inChain = Map.fromList [(encode k, (k, v, Nothing)) | (k, v) <- chain]
-    inPool = Map.fromList [(encode k, (k, defaultTokBalVal, Just t)) | (k, t) <- pooled]
+    inChain = Map.fromList [(encodeSmall k, (k, v, Nothing)) | (k, v) <- chain]
+    inPool = Map.fromList [(encodeSmall k, (k, defaultTokBalVal, Just t)) | (k, t) <- pooled]
     joined (k, v, _) (_, _, t) = (k, v, t)
 
 -- | A token balance as the API answers it, from what the chain has, with

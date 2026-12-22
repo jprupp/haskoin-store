@@ -181,7 +181,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
-import Data.Persist (Persist, decode, encode)
+import Data.Persist (Persist, decode)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -217,6 +217,7 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (chainRead)
+import Haskoin.Store.Database.Small (encodeSmall)
 import Haskoin.Store.Exception (bracket, bracket_, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member
   ( Member (..),
@@ -554,7 +555,7 @@ withWebApplication config serve = do
           -- began. If it is not the tip any more, the request is
           -- answered again, from the tip that Redis has.
           sharedW member o tries fresh = do
-            known <- if fresh then return Nothing else fmap encode <$> readTVarIO member.tip
+            known <- if fresh then return Nothing else fmap encodeSmall <$> readTVarIO member.tip
             asked <- case known of
               Just tip -> return (Just (Just tip))
               Nothing -> timeout 2000000 (memberTip member)

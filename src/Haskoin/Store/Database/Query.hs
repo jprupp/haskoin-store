@@ -108,7 +108,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
-import Data.Persist (Persist, decode, encode)
+import Data.Persist (Persist, decode)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Database.RocksDB
@@ -131,8 +131,6 @@ import Database.RocksDB
 import Database.RocksDB.Query
   ( KeyValue,
     matchingAsListCF,
-    retrieve,
-    retrieveCF,
   )
 import Haskoin
   ( Address,
@@ -152,6 +150,7 @@ import Haskoin.Store.Common
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Small (encodeSmall, retrieve, retrieveCF)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Web.Pieces (pageSpans)
@@ -243,7 +242,7 @@ placeAt p n =
     -- that was found in it: in it, as no block starts between the two
     Just (first, (seen, height, hash)) | n <= seen -> return (at first height, hash)
     _ -> do
-      iterSeek p.iter (encode (NumberKey n))
+      iterSeek p.iter (encodeSmall (NumberKey n))
       (first, NumberVal {height, hash}) <- entry >>= maybe (throwIO (NumberUnknown n)) return
       modifyIORef' p.known (Map.insertWith (\(a, _, _) (b, _, _) -> (max a b, height, hash)) first (n, height, hash))
       return (at first height, hash)
@@ -718,7 +717,7 @@ withIterCFStat r cf prefix f =
 -- such runs of deleted keys short, so the bound matters after a
 -- reorganisation that reverts many blocks.
 scanOf :: (Persist k) => k -> IterConfig
-scanOf prefix = defaultIterConfig {upperBound = prefixUpperBound (encode prefix)}
+scanOf prefix = defaultIterConfig {upperBound = prefixUpperBound (encodeSmall prefix)}
 
 -- | Run an action with this many iterators on a column family. They are
 -- opened and closed in a single bracket rather than one bracket each: each
@@ -790,14 +789,14 @@ getEntryHeads r n as =
     found <- forM keyed $ \(i, key, a) -> do
       iterSeek it key
       -- every row has an entry at least: n rows have the n newest
-      (rows, _) <- iterChunk it defaultChunkConfig {chunkPrefix = encode (AddrTxKeyA a), chunkEntries = n}
+      (rows, _) <- iterChunk it defaultChunkConfig {chunkPrefix = encodeSmall (AddrTxKeyA a), chunkEntries = n}
       entries <- fmap concat . forM rows $ \(k, v) -> case (decode k :: Either String (AddrTxKey n), decode v) of
         (Right (AddrTxKey _ sp), Right row) -> rowEntries r a sp row
         _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decode"))
       return (i, take n entries)
     return (map snd (sortOn fst found))
   where
-    keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
+    keyed = sortOn (\(_, key, _) -> key) [(i, encodeSmall (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
 
 -- | The entries of the history of each address with a number at or
 -- above one, newest first, in the order of the addresses: the whole
@@ -811,7 +810,7 @@ getEntriesFrom r lo as =
       (i,) <$> runConduit (historyC r it a Nothing .| takeWhileC ((>= lo) . (.number)) .| sinkList)
     return (map snd (sortOn fst found))
   where
-    keyed = sortOn (\(_, key, _) -> key) [(i, encode (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
+    keyed = sortOn (\(_, key, _) -> key) [(i, encodeSmall (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
 
 -- | The entries of each address in one span of numbers, in the order of
 -- the addresses, each given by its bytes ('encode', as the address lists
@@ -867,8 +866,8 @@ valueOf Declared = either error id . decode
 -- for values that are read in part.
 retrieveManyBytesCF :: (Persist key) => DatabaseReader n -> ColumnFamily -> [key] -> IO [Maybe ByteString]
 retrieveManyBytesCF _ _ [] = return []
-retrieveManyBytesCF r cf [key] = pure <$> getCF r.db cf (encode key)
-retrieveManyBytesCF r cf keys = multiGetCF r.db cf (map encode keys)
+retrieveManyBytesCF r cf [key] = pure <$> getCF r.db cf (encodeSmall key)
+retrieveManyBytesCF r cf keys = multiGetCF r.db cf (map encodeSmall keys)
 
 -- | The entries of the keys that start with a prefix, read in chunks as
 -- the consumer asks for them: what 'Database.RocksDB.Query.matching' does,
@@ -900,10 +899,10 @@ scanPast ::
   Int ->
   ConduitT i (key, value) IO ()
 scanPast it base start skip = do
-  liftIO (iterSeek it (encode start) >> replicateM_ skip (iterNext it))
+  liftIO (iterSeek it (encodeSmall start) >> replicateM_ skip (iterNext it))
   go 16
   where
-    prefix = encode base
+    prefix = encodeSmall base
     go n = do
       let chunk = defaultChunkConfig {chunkPrefix = prefix, chunkEntries = n, chunkBytes = 1_048_576}
       (entries, more) <- liftIO (iterChunk it chunk)
@@ -925,10 +924,10 @@ scanPastList ::
   (key -> value -> Maybe a) ->
   IO [a]
 scanPastList it base start skip most make = do
-  iterSeek it (encode start) >> replicateM_ skip (iterNext it)
+  iterSeek it (encodeSmall start) >> replicateM_ skip (iterNext it)
   go 16 (if most <= 0 then maxBound else most) []
   where
-    prefix = encode base
+    prefix = encodeSmall base
     go n left acc
       | left <= 0 = return (reverse acc)
       | otherwise = do

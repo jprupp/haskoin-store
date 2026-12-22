@@ -99,6 +99,7 @@ library
       Haskoin.Store.Database.Query
       Haskoin.Store.Database.Query.Pooled
       Haskoin.Store.Database.Reader
+      Haskoin.Store.Database.Small
       Haskoin.Store.Database.Stalls
       Haskoin.Store.Database.Table
       Haskoin.Store.Database.Types
