@@ -1208,9 +1208,9 @@ watching config x = go (3 :: Int)
 -- | Make the state that a request answers from, and answer it: the one
 -- place where a t'Pinned' is made.
 --
--- It takes the fleet tip that the request took ('answeringWith'): the view
+-- It takes the fleet tip that the request took ('answeringFrom'): the view
 -- of the store's database at that block, the pool at the version that the
--- first read of the pool pins, and the balances of extended keys read
+-- store's view of it holds, or else that the first read of the pool pins, and the balances of extended keys read
 -- once ('fleetQuery'), with the double-spend proofs and the
 -- t'Once' of the request, which it keeps when it is answered again. The
 -- handler gets nothing else to read with: no database, no Redis, no

@@ -1543,10 +1543,11 @@ commandCalls conn =
     Left e -> fail (show e)
 
 -- | The keys of the pool that Redis still has, but its versions
--- (@pool:ver@ and those it names), which no emptying deletes.
+-- (@pool:ver@ and those it names) and its news (@pool:news@ and its
+-- count), which no emptying deletes.
 poolKeysLeft :: Redis.Connection -> FleetKeys -> IO [ByteString]
 poolKeysLeft conn keys =
-  filter (`notElem` map (keys.prefix <>) ["pool:ver", "pool:published", "pool:floor", "pool:tips", "pool:epoch"])
+  filter (`notElem` map (keys.prefix <>) ["pool:ver", "pool:published", "pool:floor", "pool:tips", "pool:epoch", "pool:news", "pool:news-n"])
     <$> (Redis.runRedis conn (Redis.keys (keys.prefix <> "pool:*")) >>= either (fail . show) return)
 
 -- | One case of a property against a Redis, on keys of its own, which are
