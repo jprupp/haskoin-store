@@ -15,7 +15,18 @@
 -- The outputs that a block spends are found in the model as the store
 -- will find them: the txid in the index, confirmed in @ids@, the place of
 -- the output from @txs@ and @blocks@, and an empty slot in @spenders@.
-module Haskoin.Store.Database.StepSpec (spec) where
+module Haskoin.Store.Database.StepSpec
+  ( spec,
+
+    -- * The model of a folder, for "Haskoin.Store.Bootstrap.EqualSpec"
+    Model (..),
+    emptyModel,
+    apply,
+    locate,
+    records,
+    sameTables,
+  )
+where
 
 import Control.Monad (foldM, forM, forM_, unless)
 import Data.ByteString (ByteString)
