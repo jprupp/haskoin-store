@@ -313,7 +313,7 @@ fromRocks net db blocks = do
         | (k, v) <- tokBals,
           T.TokBalKey a c <- [decodeOr @(T.TokBalKey n) "token key" k]
         ]
-          <> [ (R.tokensKey (R.HolderOf c (key a)), R.encodeHolder a (decodeOr "holder" v))
+          <> [ (R.tokensKey (R.HolderOf c (R.addressBytes a)), R.encodeTokBal (decodeOr "holder" v))
              | (k, v) <- holders,
                T.HolderKey c a <- [decodeOr @(T.HolderKey n) "holder key" k]
              ]

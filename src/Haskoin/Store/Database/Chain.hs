@@ -115,6 +115,7 @@ import Control.Monad (filterM, foldM, forM, unless)
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Bytewise (decode)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
@@ -177,7 +178,6 @@ import Haskoin.Store.Database.Records
     decodeCoin,
     decodeCoinKey,
     decodeEntries,
-    decodeHolder,
     decodeOutVal,
     decodeSpender,
     decodeTokBal,
@@ -1030,15 +1030,18 @@ getAddressTokens c a =
 
 -- | The records of the holders of a category in the chain, one token
 -- balance per address, as a stream that the consumer reads as far as it
--- needs. They come in the order of the address keys, not of the
--- addresses' bytes as the RocksDB database gave them. A record stays when
--- its tokens are gone.
+-- needs. They come in the order of the addresses' bytes, as the RocksDB
+-- database gave them: the key holds the address itself. A record stays
+-- when its tokens are gone.
 withCategoryHolders :: (KnownNetwork n) => Chain n -> TxHash -> (ConduitT () (Address n, TokBalVal) IO () -> IO a) -> IO a
 withCategoryHolders c cat f =
   f (prefixC c.view tokensName prefix (padded tokensKeySize prefix) .| mapMC holder)
   where
     prefix = holderPrefix cat
-    holder (_, v) = (\(t, a) -> (a, t)) <$> orFail "a holder of a category" (decodeHolder v)
+    holder (k, v) =
+      orFail "a key of tokens" (decodeTokensKey k) >>= \case
+        HolderOf _ bytes -> (,) <$> orFail "the address of a holder" (decode bytes) <*> orFail "a token balance of a holder" (decodeTokBal v)
+        other -> throwIO (userError ("a key of tokens under the holders of a category: " <> show other))
 
 -- | The tx numbers of the keys of a category that sort by @~tx number@,
 -- from where a page starts, with what else each key holds.

@@ -43,7 +43,10 @@
 --
 -- An address is named by 12 bytes in every key: the first 12 bytes of a
 -- keyed hash of its bytes ('addressKey'). The folder holds the key of the
--- hash, so a person cannot choose addresses that collide.
+-- hash, so a person cannot choose addresses that collide. The one
+-- exception is the key of a holder of a category in @tokens@, which holds
+-- the 'addressBytes' themselves, because the API lists the holders in the
+-- order of those bytes.
 --
 -- = Combine
 --
@@ -111,6 +114,7 @@ module Haskoin.Store.Database.Records
     -- * Keys of the run @tokens@
     TokensKey (..),
     tokensKey,
+    tokensKeyLength,
     decodeTokensKey,
     tokBalPrefix,
     holderPrefix,
@@ -124,8 +128,6 @@ module Haskoin.Store.Database.Records
     decodeCoin,
     encodeTokBal,
     decodeTokBal,
-    encodeHolder,
-    decodeHolder,
     catTxMarker,
     encodeOutVal,
     decodeOutVal,
@@ -586,8 +588,10 @@ decodeCoinKey key
 data TokensKey
   = -- | @13@: the tokens of a category at an address
     TokBalOf !AddressKey !TxHash
-  | -- | @14@: the same, category first, for the holders of a category
-    HolderOf !TxHash !AddressKey
+  | -- | @14@: the same, category first, for the holders of a category. The
+    -- address is its own 'addressBytes' (21 or 33 bytes), not its key, so
+    -- that the holders come in the order of the addresses' bytes.
+    HolderOf !TxHash !ByteString
   | -- | @15@: a transaction of a category, by tx number
     CatTxOf !TxHash !Word32
   | -- | @16@: an unspent output of a category, by tx number and output
@@ -595,7 +599,14 @@ data TokensKey
     CatOutOf !TxHash !Word32 !Word32
   deriving stock (Show, Eq)
 
--- | The 45 bytes of a key of @tokens@: kind, then 44 bytes, zeros at the
+-- | Bytes of a key of @tokens@: kind (1) and 65 bytes. The longest is that
+-- of a holder: category (32) and the 33 bytes of the address of a pay to
+-- script hash of 32 bytes, the longest address that a script gives on
+-- Bitcoin Cash.
+tokensKeyLength :: Int
+tokensKeyLength = 66
+
+-- | The 66 bytes of a key of @tokens@: kind, then 65 bytes, zeros at the
 -- end where the kind has fewer.
 --
 -- +------+---------------------------------------------------------+
@@ -603,32 +614,56 @@ data TokensKey
 -- +======+=========================================================+
 -- | 13   | address key (12) · category (32)                        |
 -- +------+---------------------------------------------------------+
--- | 14   | category (32) · address key (12)                        |
+-- | 14   | category (32) · address bytes (21 or 33)                |
 -- +------+---------------------------------------------------------+
--- | 15   | category (32) · ~tx number (4) · zeros (8)              |
+-- | 15   | category (32) · ~tx number (4)                          |
 -- +------+---------------------------------------------------------+
--- | 16   | category (32) · ~tx number (4) · output index (4) ·     |
--- |      | zeros (4)                                               |
+-- | 16   | category (32) · ~tx number (4) · output index (4)       |
 -- +------+---------------------------------------------------------+
+--
+-- An error for the key of a holder whose address bytes are not those of
+-- an address that a script gives: the first byte is a kind of address
+-- (0 to 3 or 5) and the length is that of the kind.
 tokensKey :: TokensKey -> ByteString
-tokensKey = \case
-  TokBalOf a c -> tokBalPrefix a <> encode c
-  HolderOf c (AddressKey a) -> holderPrefix c <> a
-  CatTxOf c n -> catTxPrefix c <> be32 (complement n) <> BS.replicate 8 0
-  CatOutOf c n i -> catOutPrefix c <> be32 (complement n) <> le32 i <> BS.replicate 4 0
+tokensKey key = BS.take tokensKeyLength (body <> BS.replicate tokensKeyLength 0)
+  where
+    body = case key of
+      TokBalOf a c -> tokBalPrefix a <> encode c
+      HolderOf c a
+        | addressBytesLength a == Just (BS.length a) -> holderPrefix c <> a
+        | otherwise -> error ("a holder key of an address of " <> show (BS.length a) <> " bytes")
+      CatTxOf c n -> catTxPrefix c <> be32 (complement n)
+      CatOutOf c n i -> catOutPrefix c <> be32 (complement n) <> le32 i
 
--- | What a key of @tokens@ names, from its 45 bytes.
+-- | How many bytes the 'addressBytes' of an address have, from the first:
+-- 21 for a hash of 20 bytes (kinds 0, 1 and 2), 33 for one of 32 (kinds 3
+-- and 5). 'Nothing' for the sized kinds, which no script gives.
+addressBytesLength :: ByteString -> Maybe Int
+addressBytesLength bytes = case BS.uncons bytes of
+  Just (t, _) | t <= 2 -> Just 21
+  Just (t, _) | t == 3 || t == 5 -> Just 33
+  _ -> Nothing
+
+-- | What a key of @tokens@ names, from its 66 bytes. It refuses a key
+-- whose end is not zeros, so that one key has one form.
 decodeTokensKey :: ByteString -> Either String TokensKey
 decodeTokensKey key
-  | BS.length key /= 45 = Left ("a key of tokens of " <> show (BS.length key) <> " bytes")
+  | BS.length key /= tokensKeyLength = Left ("a key of tokens of " <> show (BS.length key) <> " bytes")
   | otherwise = case BS.head key of
-      0x13 -> TokBalOf (AddressKey (part 1 12)) <$> decode (part 13 32)
-      0x14 -> (\c -> HolderOf c (AddressKey (part 33 12))) <$> decode (part 1 32)
-      0x15 -> (\c -> CatTxOf c (complement (be32At key 33))) <$> decode (part 1 32)
-      0x16 -> (\c -> CatOutOf c (complement (be32At key 33)) (le32At key 37)) <$> decode (part 1 32)
+      0x13 -> zeroFrom 45 >> (TokBalOf (AddressKey (part 1 12)) <$> decode (part 13 32))
+      0x14 -> do
+        let address = BS.drop 33 key
+        len <- maybe (Left "a holder key of an unknown kind of address") Right (addressBytesLength address)
+        zeroFrom (33 + len)
+        (\c -> HolderOf c (BS.take len address)) <$> decode (part 1 32)
+      0x15 -> zeroFrom 37 >> ((\c -> CatTxOf c (complement (be32At key 33))) <$> decode (part 1 32))
+      0x16 -> zeroFrom 41 >> ((\c -> CatOutOf c (complement (be32At key 33)) (le32At key 37)) <$> decode (part 1 32))
       k -> Left ("a key of tokens of kind " <> show k)
   where
     part at n = BS.take n (BS.drop at key)
+    zeroFrom at
+      | BS.all (== 0) (BS.drop at key) = Right ()
+      | otherwise = Left "a key of tokens whose end is not zeros"
 
 -- | The first bytes of the keys of the token balances of an address.
 tokBalPrefix :: AddressKey -> ByteString
@@ -701,16 +736,6 @@ decodeTokBal bytes
   | BS.length bytes /= 40 = Left ("a token balance of " <> show (BS.length bytes) <> " bytes")
   | otherwise = decode bytes
 
--- | A holder of a category in @tokens@ (kind 14): the token balance (40
--- bytes), then 'addressBytes', since the list of holders names each
--- address and its key does not.
-encodeHolder :: (KnownNetwork n) => Address n -> TokBalVal -> ByteString
-encodeHolder address v = encodeTokBal v <> addressBytes address
-
--- | The token balance and address of a holder of a category.
-decodeHolder :: (KnownNetwork n) => ByteString -> Either String (TokBalVal, Address n)
-decodeHolder bytes = (,) <$> decodeTokBal (BS.take 40 bytes) <*> decode (BS.drop 40 bytes)
-
 -- | The value of a transaction of a category in @tokens@ (kind 15): one
 -- byte, @01@, since an empty value deletes.
 catTxMarker :: ByteString
@@ -754,8 +779,7 @@ combineCoins :: ByteString -> ByteString -> ByteString -> ByteString
 combineCoins _ _ newer = newer
 
 -- | The combine of @tokens@: token balances and holders add up
--- ('addTokBalVal'; a holder keeps its address), an empty record adding
--- nothing; the transactions and unspent outputs of a category are the
+-- ('addTokBalVal'), an empty record adding nothing; the transactions and unspent outputs of a category are the
 -- newer record, an empty one deleting.
 combineTokens :: ByteString -> ByteString -> ByteString -> ByteString
 combineTokens key older newer = case BS.uncons key of
@@ -769,8 +793,7 @@ combineTokens key older newer = case BS.uncons key of
       | BS.null older = newer
       | BS.null newer = older
       | otherwise =
-          encodeTokBal (addTokBalVal (valueOf decodeTokBal (BS.take 40 older)) (valueOf decodeTokBal (BS.take 40 newer)))
-            <> BS.drop 40 newer
+          encodeTokBal (addTokBalVal (valueOf decodeTokBal older) (valueOf decodeTokBal newer))
 
 -- | A value that a combine reads, or an error: the folder is not what
 -- the store wrote.

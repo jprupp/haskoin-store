@@ -18,9 +18,10 @@ import Data.Bytewise (Serial, encode, putBE, runPut)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (nub, sortOn)
+import Data.List (nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromJust)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64, Word8)
 import Database.RocksDB (ColumnFamily, DB, Iterator)
@@ -31,9 +32,12 @@ import Haskoin
     BlockHeader (..),
     KnownNetwork,
     LockTime (..),
+    Net (..),
     Network,
     OutPoint (..),
     Satoshi (..),
+    TokenAmount (..),
+    TokenData (..),
     Tx (..),
     TxHash,
     TxIn (..),
@@ -41,6 +45,7 @@ import Haskoin
     bchRegTest,
     btcRegTest,
     buildMerkleRoot,
+    encodeTokenPrefix,
     finalSequence,
     genesisBlock,
     headerHash,
@@ -73,6 +78,7 @@ import Haskoin.Store.Database.Records
   ( BlockRecord (..),
     TokensKey (..),
     TxRecord (..),
+    addressBytes,
     addressKey,
     balanceKey,
     catTxMarker,
@@ -80,7 +86,6 @@ import Haskoin.Store.Database.Records
     encodeBalance,
     encodeBlockRecord,
     encodeCoin,
-    encodeHolder,
     encodeOutVal,
     encodeSpender,
     encodeTokBal,
@@ -122,6 +127,8 @@ spec = describe "The reads of a view of the sediment folder" $ do
       ioProperty (sameReads bchRegTest blocks)
   it "give the tokens of a category as the RocksDB database does" $
     sameReads bchRegTest ceilingChain >>= quickCheck'
+  it "give the holders of a category of every address type in the order of their bytes, as the RocksDB database does" $
+    sameReads bchRegTest holdersChain >>= quickCheck'
   it "give the outputs of a transaction of 300 outputs, past output 255, as the RocksDB database does" $
     sameReads btcRegTest wideChain >>= quickCheck'
   where
@@ -129,6 +136,37 @@ spec = describe "The reads of a view of the sediment folder" $ do
       quickCheckWithResult stdArgs {maxSuccess = 1, chatty = False} p >>= \case
         Success {} -> return ()
         failure -> expectationFailure (output failure)
+
+-- | A chain of Bitcoin Cash where one category goes to nine holders: three
+-- of each address type that a script gives (pay to public key hash, pay to
+-- script hash, pay to script hash of 32 bytes), with bytes that do not sort
+-- as the keys of their hashes do, and then moves from one of them to a
+-- fourth of the third type. The holders come in the order of their bytes:
+-- the type first, then the hash, whatever the length of the address.
+holdersChain :: [[Tx 'BchRegTest]]
+holdersChain = [[coinbase 1], [coinbase 2, genesis], [coinbase 3, move]]
+  where
+    coinbase :: Int -> Tx 'BchRegTest
+    coinbase h = Tx 1 [TxIn nullOutPoint (heightBytes h <> "\x00") finalSequence] [TxOut (Satoshi 5000000000) (pkh 0x77)] [] (LockTime 0)
+    pkh n = "\x76\xa9\x14" <> B.replicate 20 n <> "\x88\xac"
+    sh n = "\xa9\x14" <> B.replicate 20 n <> "\x87"
+    sh32 n = "\xaa\x20" <> B.replicate 32 n <> "\x87"
+    category = txHash (coinbase 1)
+    holding amount script = TxOut (Satoshi 400000000) (fromJust (encodeTokenPrefix (TokenData category (TokenAmount amount) Nothing)) <> script)
+    genesis =
+      Tx
+        2
+        [TxIn (OutPoint category 0) "" finalSequence]
+        (zipWith holding [10 ..] (concat [[pkh 0x90, pkh 0x20, pkh 0x55], [sh 0x70, sh 0x05, sh 0xa0], [sh32 0x40, sh32 0xf0, sh32 0x01]]))
+        []
+        (LockTime 0)
+    move =
+      Tx
+        2
+        [TxIn (OutPoint (txHash genesis) 8) "" finalSequence]
+        [holding 3 (sh32 0x33), holding 7 (pkh 0x20)]
+        []
+        (LockTime 0)
 
 -- | A chain with a transaction of 300 outputs to one address, three of
 -- which, 1, 256 and 299, a later block spends: the order of the outputs
@@ -262,7 +300,7 @@ viewOf db blockTxs = do
     TokBalKey a c -> return (tokensKey (TokBalOf (ak a) c), encodeTokBal v)
     other -> fail ("a key of tok-bal: " <> show other)
   holders <- rows db holderCF $ \k (v :: TokBalVal) -> case k :: HolderKey n of
-    HolderKey c a -> return (c, (tokensKey (HolderOf c (ak a)), encodeHolder a v))
+    HolderKey c a -> return (c, (tokensKey (HolderOf c (addressBytes a)), encodeTokBal v))
     other -> fail ("a key of holder: " <> show other)
   catTxs <- rows db catTxCF $ \k () -> case k of
     CatTxKey c t -> return (tokensKey (CatTxOf c (fromIntegral (numberOf t.block))), catTxMarker)
@@ -478,7 +516,7 @@ compareReads db chain made = do
               .| sinkList
         outOf u = (u.block, u.outpoint, u.value.get, u.script)
     sequence $
-      [ same "holders" <$> (sortOn show <$> Q.withCategoryHolders db c (\src -> runConduit (src .| sinkList))) <*> (sortOn show <$> C.withCategoryHolders chain c (\src -> runConduit (src .| sinkList)))
+      [ same "holders, in order" <$> Q.withCategoryHolders db c (\src -> runConduit (src .| sinkList)) <*> C.withCategoryHolders chain c (\src -> runConduit (src .| sinkList))
       ]
         <> [ same ("category txs from " <> show from) <$> catTxsOld from <*> runConduit (C.chainCatTxsC chain from c .| sinkList)
            | from <- froms
