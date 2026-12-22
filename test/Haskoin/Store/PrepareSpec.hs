@@ -18,8 +18,8 @@ import Control.Concurrent.STM
 import Control.Exception (bracket)
 import Control.Monad (forM_, forever)
 import Data.ByteString.Char8 qualified as C8
+import Data.Bytewise (BigEndian (..), encode)
 import Data.List (sort)
-import Data.Persist (BigEndian (..), encode)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)

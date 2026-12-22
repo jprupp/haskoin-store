@@ -25,9 +25,9 @@ import Control.Concurrent (runInBoundThread)
 import Control.Monad (foldM)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
+import Data.Bytewise (putBE, runPut)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
-import Data.Persist (putBE, runPut)
 import Data.Word (Word32)
 import Haskoin
   ( Block (..),

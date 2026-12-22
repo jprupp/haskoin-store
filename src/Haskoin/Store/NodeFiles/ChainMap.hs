@@ -251,6 +251,7 @@ import Control.Monad.ST (ST)
 import Data.Bits (shiftL, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (Serial, decode, encode)
 import Data.Either (isRight)
 import Data.Function (on)
 import Data.IntMap.Strict (IntMap)
@@ -263,7 +264,6 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Ord (Down (..))
-import Data.Persist (Persist, decode, encode)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as VU
@@ -425,11 +425,11 @@ linkBlocks net records = case firstRow hashes (encoded (headerHash net.genesisHe
               pure (end + 1)
 
 -- | The 32 bytes of a value whose binary form has them, such as a hash.
-encoded :: (Persist a) => a -> ByteString
+encoded :: (Serial a) => a -> ByteString
 encoded = encode
 
 -- | A value from its binary form, if it reads.
-decoded :: (Persist a) => ByteString -> Maybe a
+decoded :: (Serial a) => ByteString -> Maybe a
 decoded = either (const Nothing) Just . decode
 
 -- | The hash of the block before the block of a row: bytes 4 to 35 of its

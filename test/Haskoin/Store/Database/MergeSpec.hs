@@ -16,9 +16,9 @@ module Haskoin.Store.Database.MergeSpec (spec) where
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode, putBE, runPut)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Data.Persist (encode, putBE, runPut)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Database.RocksDB

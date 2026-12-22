@@ -62,11 +62,11 @@ import Control.Exception (Exception (..), SomeException, mask, throwIO, try)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (Get, describeFailure, get, remaining, runGetFailure)
+import Data.Bytewise qualified as Bytewise
 import Data.Functor ((<&>))
 import Data.IORef (readIORef)
 import Data.IntMap.Strict qualified as IntMap
-import Data.Persist (Get, get, remaining)
-import Data.Persist.Internal (GetException (..), runGetIO)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
@@ -193,13 +193,13 @@ more h s n = do
 -- | The next item of the block record, with its bytes.
 takeGet :: BlockHash -> Get a -> Stream -> IO ((ByteString, a), Stream)
 takeGet h parser s =
-  try (runGetIO ((,) <$> parser <*> remaining) s.buffer) >>= \case
+  case runGetFailure ((,) <$> parser <*> remaining) s.buffer of
     Right (a, left) ->
       let used = B.length s.buffer - left
        in return ((B.take used s.buffer, a), s {buffer = B.drop used s.buffer})
     -- the bytes so far end inside the item: read more of the record
-    Left (LengthException _ _) -> more h s 1 >>= takeGet h parser
-    Left e -> throwIO (PageFailure h ("bytes of the block record are not a transaction: " <> displayException e))
+    Left Bytewise.Short {} -> more h s 1 >>= takeGet h parser
+    Left e -> throwIO (PageFailure h ("bytes of the block record are not a transaction: " <> describeFailure e))
 
 -- | The next list of coins of the undo record, or its count of lists.
 takeParse :: BlockHash -> (ByteString -> Step a) -> Stream -> IO (a, Stream)

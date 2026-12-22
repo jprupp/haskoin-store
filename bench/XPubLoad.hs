@@ -107,6 +107,7 @@ import Data.Bits (shiftR, xor)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise (putBE, runPut)
 import Data.Char (toUpper)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
@@ -114,7 +115,6 @@ import Data.IntSet qualified as IntSet
 import Data.List (intercalate, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
-import Data.Persist (putBE, runPut)
 import Data.Streaming.Network (bindRandomPortTCP)
 import Data.Text qualified as T
 import Data.Vector qualified as V

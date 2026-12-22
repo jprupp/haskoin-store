@@ -53,11 +53,11 @@ import Data.Aeson qualified as Aeson
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise (encode, putBE, runPut)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.List.NonEmpty qualified as NE
 import Data.Maybe (fromMaybe)
-import Data.Persist (encode, putBE, runPut)
 import Data.Streaming.Network (bindRandomPortTCP)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)

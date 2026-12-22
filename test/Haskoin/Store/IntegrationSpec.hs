@@ -71,13 +71,13 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise (decode, encode)
 import Data.Foldable (toList)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, nub, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
-import Data.Persist (decode, encode)
 import Data.Sequence qualified as Seq
 import Data.Text (Text)
 import Data.Text qualified as T

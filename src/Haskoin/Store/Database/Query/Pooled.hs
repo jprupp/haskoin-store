@@ -91,6 +91,8 @@ import Control.Monad (unless, when)
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Bytewise (Serial, encode)
+import Data.Bytewise qualified as P
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
@@ -101,8 +103,6 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Ord (Down (..))
-import Data.Persist (Persist, encode)
-import Data.Persist qualified as P
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word16, Word32, Word64)
 import Database.RocksDB (Iterator)
@@ -1378,7 +1378,7 @@ holdsTokens b = b.confirmedTokens.get > 0 || b.unconfirmedTokens.get > 0 || b.nf
 -- | Token balances of the chain and what the pool does to tokens, by the
 -- same key, a category or an address: one for each key that either has,
 -- in the order of the keys' bytes, which is that of the chain's index.
-overlay :: (Persist k) => [(k, TokBalVal)] -> [(k, PoolTokens)] -> [(k, TokBalVal, Maybe PoolTokens)]
+overlay :: (Serial k) => [(k, TokBalVal)] -> [(k, PoolTokens)] -> [(k, TokBalVal, Maybe PoolTokens)]
 overlay chain pooled = Map.elems (Map.unionWith joined inChain inPool)
   where
     inChain = Map.fromList [(encodeSmall k, (k, v, Nothing)) | (k, v) <- chain]

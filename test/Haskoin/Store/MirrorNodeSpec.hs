@@ -35,9 +35,9 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bits (shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode)
 import Data.IORef (readIORef)
 import Data.List (sort)
-import Data.Persist (encode)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T

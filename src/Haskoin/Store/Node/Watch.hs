@@ -258,6 +258,7 @@ import Control.Exception (IOException, displayException, try)
 import Control.Monad (forM, join, mfilter)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (decode, getBE, getLE, runGet)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
@@ -268,7 +269,6 @@ import Data.List (isPrefixOf, isSuffixOf, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
-import Data.Persist (decode, getBE, getLE, runGet)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T

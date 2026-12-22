@@ -102,7 +102,6 @@ spec = do
       weighted 90 ((500, 510) : replicate 30 (1, 10)) `shouldBe` 500
       percentile 90 (500 : replicate 30 1) `shouldBe` 1
       weighted 90 [] `shouldBe` 0
-
   where
     steps c = scanl (flip (control c))
 

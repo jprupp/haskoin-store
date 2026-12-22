@@ -13,7 +13,7 @@ module Haskoin.Store.Database.GoldenSpec (spec) where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Persist (BigEndian (..), Persist, decode, encode)
+import Data.Bytewise (BigEndian (..), Serial, decode, encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -47,8 +47,8 @@ import Test.Hspec
 -- prefix of keys that a range query starts from. A prefix is only written,
 -- never read back, so only its bytes are checked.
 data Case where
-  Case :: (Persist a, Eq a, Show a) => String -> a -> Case
-  Prefix :: (Persist a) => String -> a -> Case
+  Case :: (Serial a, Eq a, Show a) => String -> a -> Case
+  Prefix :: (Serial a) => String -> a -> Case
 
 spec :: Spec
 spec = describe "the bytes of the database" $ do

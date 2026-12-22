@@ -109,12 +109,12 @@ import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (Get, Put, encode, get, put, runPut)
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust)
-import Data.Persist (Get, Put, encode, get, put, runPut)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
 import Haskoin (getLengthBytes, getList, putLengthBytes, putList)

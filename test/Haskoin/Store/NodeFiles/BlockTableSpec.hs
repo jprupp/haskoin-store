@@ -8,7 +8,7 @@ module Haskoin.Store.NodeFiles.BlockTableSpec (spec) where
 
 import Control.Exception (evaluate)
 import Control.Monad (forM)
-import Data.Persist (encode)
+import Data.Bytewise (encode)
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Common (headerHash)
 import Haskoin.Network.Constants (btcRegTest)

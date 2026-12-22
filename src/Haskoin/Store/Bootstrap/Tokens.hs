@@ -68,9 +68,9 @@ where
 
 import Control.Exception (throwIO)
 import Data.ByteString (ByteString)
+import Data.Bytewise (decode)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Persist (decode)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Word (Word64)

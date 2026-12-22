@@ -23,12 +23,12 @@ import Control.Monad (forM, forM_)
 import Data.Aeson (FromJSON (..), eitherDecodeFileStrict, withObject, (.:), (.:?))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode)
 import Data.Functor.Identity (Identity (..))
 import Data.List (sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
-import Data.Persist (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as VU

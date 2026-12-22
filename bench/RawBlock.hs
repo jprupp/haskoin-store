@@ -29,9 +29,9 @@ import Control.Monad (forM, unless, void)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (lazyByteString, toLazyByteString)
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise (encode, putBE, runPut)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
-import Data.Persist (encode, putBE, runPut)
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)

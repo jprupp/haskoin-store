@@ -32,8 +32,8 @@ import Control.Exception (Exception (..), handle, throwIO)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (Serial, decode)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Data.Persist (Persist, decode)
 import Data.Text qualified as T
 import Database.Redis qualified as Redis
 import Haskoin (BlockHash, KnownNetwork, Network)
@@ -209,7 +209,7 @@ withFleetEvents _ (Just member) action =
       FleetBlock h -> StoreBestBlock <$> hash h
       FleetEntered h -> StoreMempoolNew <$> hash h
       FleetLeft h -> StoreMempoolDelete <$> hash h
-    hash :: (Persist x) => ByteString -> Maybe x
+    hash :: (Serial x) => ByteString -> Maybe x
     hash = either (const Nothing) Just . decode
 
 -- | Open the database described by the configuration, check its version

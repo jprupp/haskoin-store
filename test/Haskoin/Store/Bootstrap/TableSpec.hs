@@ -9,10 +9,10 @@ import Control.Monad (forM, forM_, replicateM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCString)
+import Data.Bytewise (encode, putBE, putLE, runPut)
 import Data.Function ((&))
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Persist (encode, putBE, putLE, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Database.RocksDB (ColumnFamily, DB, ingestFilesCF, iterFirst, iterKey, iterNext, iterValue, withIterCF)

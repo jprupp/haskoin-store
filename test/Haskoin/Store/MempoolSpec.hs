@@ -71,10 +71,10 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
+import Data.Bytewise (decode, encode)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, transpose)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
-import Data.Persist (decode, encode)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -121,11 +121,11 @@ import Haskoin.Store.Fleet.CacheSpec (Standing (..), answering)
 import Haskoin.Store.Fleet.Member (Member (..), farthest, memberShortfall, memberTip)
 import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..), shortByReorganisation)
 import Haskoin.Store.Fleet.Redis (TipMoved (..))
+import Haskoin.Store.Integration.Backoff (holdsWithin, pollWithin)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Valkey (redisContainer)
 import Haskoin.Store.Integration.Valkey qualified as Valkey
-import Haskoin.Store.Integration.Backoff (holdsWithin, pollWithin)
 import Haskoin.Store.IntegrationSpec
   ( Server,
     arr,

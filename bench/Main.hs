@@ -87,10 +87,10 @@ import Data.Aeson (toEncoding)
 import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (decode, encode, putBE, runPut)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (fromMaybe, listToMaybe)
-import Data.Persist (decode, encode, putBE, runPut)
 import Data.Streaming.Network (bindPortTCP)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T

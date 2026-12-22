@@ -24,18 +24,21 @@ extra-deps:
   - hashtables-1.4.2
   # TEMPORARY: haskoin-core 5.0.0 and the libraries below carry work on their
   # master that no release on Hackage has yet (some under the version number
-  # of the release). Each is a commit of its master, except haskoin-client
-  # and rocksdb-haskell, on their branches perf-loop. At the release of each,
-  # replace its entry with the version on Hackage (as `nqe-0.7.2`), and its
-  # git input of flake.nix likewise.
+  # of the release). Each is a commit of its master, except: haskoin-core,
+  # haskoin-client and rocksdb-query are on their branches own-serial,
+  # bytewise on first-release (until it is on Hackage) and rocksdb-haskell
+  # on perf-loop. At the release of each, replace its entry with the version
+  # on Hackage (as `nqe-0.7.2`), and its git input of flake.nix likewise.
   - git: https://github.com/jprupp/haskoin-core
-    commit: 3af5dda497c21336ec8c628a1c9b4cdf373f546c
+    commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
   - git: https://github.com/jprupp/haskoin-client
-    commit: af55eb513d4a496928524400d2d7fd1ea346e54f
+    commit: aa23abdf06d42a633bd9a73ad97f893c161a33ad
   - git: https://github.com/jprupp/rocksdb-query
-    commit: 1b240f5ed82b2cbaa3dacccd7fc68fd04526d7f3
+    commit: 040d50b225139d3f8509cca491ff88fbd51527be
+  - git: https://github.com/jprupp/bytewise
+    commit: 24d32c4d9c6ea5b01bea4259b2478687bc2e41a7
   - git: https://github.com/jprupp/rocksdb-haskell
-    commit: 2b475887a9b7224ac4cfdc46ec2c26b0b33dae31
+    commit: 65374c16963b789d08131148132539a885e17810
   - git: https://github.com/jprupp/warpy
     commit: 90616846695bda9c532151e90fa6045dba3d91ca
   - git: https://github.com/jprupp/warpy-server

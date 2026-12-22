@@ -42,10 +42,10 @@ import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (Get, Put, encode, getBE, getByteString, putBE, putByteString, runGet)
+import Data.Bytewise qualified as S
 import Data.Functor.Identity (runIdentity)
 import Data.List (sortOn)
-import Data.Persist (Get, Put, encode, getBE, getByteString, putBE, putByteString, runGet)
-import Data.Persist qualified as S
 import Data.Vector qualified as V
 import Data.Word (Word32, Word64)
 import Haskoin (BlockHash, BlockHeader (..), BlockHeight, KnownNetwork, Network, blockSubsidy, fasterBlocksHeight)

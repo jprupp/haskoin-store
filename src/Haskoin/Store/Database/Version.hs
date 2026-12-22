@@ -107,7 +107,7 @@ import Control.Exception (Exception (..), bracket, throwIO)
 import Control.Monad (unless)
 import Data.ByteString qualified as B
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
-import Data.Persist (BigEndian (..), decode, encode)
+import Data.Bytewise (BigEndian (..), decode, encode)
 import Data.Text (Text)
 import Data.Word (Word32)
 import Database.RocksDB (Config (..), FullMerge, MergeOperator (..), PartialMerge)

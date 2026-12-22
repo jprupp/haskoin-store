@@ -27,12 +27,12 @@ import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode)
 import Data.Foldable (toList)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (elemIndex, sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust, mapMaybe)
-import Data.Persist (encode)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -58,9 +58,9 @@ import Haskoin.Bitcoind.Zmq
     zmqConnect,
   )
 import Haskoin.Store.Exception (tryAny)
+import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.MempoolSpec (Bed (..), chainOf, converges, fund, send, submit, withMemberIn, withNodeBed)
 import Haskoin.Store.Mirror qualified as Mirror

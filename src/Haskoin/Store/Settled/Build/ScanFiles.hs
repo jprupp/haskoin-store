@@ -96,7 +96,7 @@ import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
-import Data.Persist (getLE, putByteString, putLE, runGet, runPut)
+import Data.Bytewise (getLE, putByteString, putLE, runGet, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU

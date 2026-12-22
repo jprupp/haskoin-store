@@ -18,12 +18,12 @@ module Haskoin.Store.Node.WatchSpec (spec) where
 
 import Control.Monad (foldM, forM, forM_, void)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode, putBE, runPut)
 import Data.Either (isLeft, isRight)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
-import Data.Persist (encode, putBE, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)

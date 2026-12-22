@@ -46,8 +46,8 @@ import Control.Monad (foldM, forM_, unless, void, when)
 import Data.Bits (shiftR, xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (putBE, runPut)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Persist (putBE, runPut)
 import Data.Sequence (Seq)
 import Data.Sequence qualified as Seq
 import Data.Word (Word64)

@@ -17,10 +17,10 @@ module Haskoin.Store.Bootstrap.EqualSpec (spec) where
 import Control.Monad (foldM, forM, forM_, replicateM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode, putBE, runPut)
 import Data.Int (Int64)
 import Data.List (sort)
 import Data.Maybe (fromJust, listToMaybe)
-import Data.Persist (encode, putBE, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)

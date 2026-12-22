@@ -3,9 +3,9 @@ module Haskoin.Store.Database.VersionSpec (spec) where
 import Control.Exception (Exception (..))
 import Control.Monad (forM, forM_, replicateM_)
 import Data.ByteString qualified as B
+import Data.Bytewise (BigEndian (..), decode, encode)
 import Data.Either (isLeft)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
-import Data.Persist (BigEndian (..), decode, encode)
 import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)
 import Database.RocksDB

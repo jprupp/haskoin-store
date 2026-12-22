@@ -49,7 +49,7 @@ where
 
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
-import Data.Persist (encode)
+import Data.Bytewise (encode)
 import Data.Word (Word32)
 import Haskoin.Block.Common (Block (..))
 import Haskoin.Store.Settled.Build.SpendJoin (SpendRefusal (..))

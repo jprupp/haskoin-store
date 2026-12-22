@@ -16,12 +16,12 @@ import Control.Exception (Exception (..), evaluate, finally, try)
 import Control.Monad (forM, forM_, void)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as B8
+import Data.Bytewise (decode, encode, putBE, runPut)
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
-import Data.Persist (decode, encode, putBE, runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (addUTCTime)

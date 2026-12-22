@@ -24,7 +24,7 @@ module Haskoin.Store.BlockHead
   )
 where
 
-import Data.Persist (Persist (..), getBE, putBE)
+import Data.Bytewise (Serial (..), getBE, putBE)
 import Data.Word (Word32, Word64, Word8)
 import GHC.Generics (Generic)
 import Haskoin (BlockHeader, BlockHeight, Satoshi (..), TxHash, getInteger, putInteger)
@@ -64,7 +64,7 @@ data BlockHead = BlockHead
 -- | The encoding of a t'BlockData' in haskoin-core, with a count of 64
 -- bits in place of the list of ids, and the number of the first
 -- transaction (64 bits) after it.
-instance Persist BlockHead where
+instance Serial BlockHead where
   put b = do
     putBE @Word32 b.height
     put @Word8 (if b.main then 1 else 0)

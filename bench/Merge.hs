@@ -36,9 +36,9 @@ import Control.Monad (forM, forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (encode, putBE, runPut)
 import Data.List (sort)
 import Data.Maybe (fromMaybe)
-import Data.Persist (encode, putBE, runPut)
 import Data.Word (Word32, Word64)
 import Database.RocksDB
   ( BatchOp (..),

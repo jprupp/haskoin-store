@@ -43,6 +43,7 @@ import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Haskoin.Block (BlockHash, BlockHeader (..), BlockHeight, headerHash)
 import Haskoin.Network
+import Haskoin.Store.Api.Health qualified as Api
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (mainBlockTime)
 import Haskoin.Store.Data
@@ -54,7 +55,6 @@ import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberS
 import Haskoin.Store.Fleet.Pool.Decide (shortByReorganisation, shortByRestart)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..), ageSince, headerSince)
-import Haskoin.Store.Api.Health qualified as Api
 import Haskoin.Store.Web.Config (Coalesce, Feeds (..), WebConfig (..), coalesced, newCoalesce)
 import Haskoin.Store.Web.State
 import Haskoin.Store.WebCommon

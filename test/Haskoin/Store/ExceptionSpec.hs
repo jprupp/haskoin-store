@@ -6,8 +6,8 @@ module Haskoin.Store.ExceptionSpec (spec) where
 import Control.Concurrent (throwTo)
 import Control.Concurrent.Async (AsyncCancelled (..), async, asyncThreadId, cancel, wait, waitCatch)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception qualified as E
 import Control.Exception (ErrorCall (..), SomeException, fromException, throwIO, try)
+import Control.Exception qualified as E
 import Control.Monad (forM_, void)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import GHC.Conc (BlockReason (..), ThreadStatus (..))

@@ -170,7 +170,7 @@ module Haskoin.Store.Database.Types
 where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (forM_, replicateM, unless)
+import Control.Monad (forM_, replicateM, unless, void)
 import Data.Bits
   ( complement,
     countLeadingZeros,
@@ -183,21 +183,21 @@ import Data.Bits
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe qualified as BU
-import Data.Hashable (Hashable)
-import Data.Persist
+import Data.Bytewise
   ( BigEndian,
     Get,
-    Persist (..),
+    Put,
+    Serial (..),
     getBE,
     getByteString,
     getBytes,
-    grow,
     putBE,
     putByteString,
+    putWith,
     remaining,
     runPut,
   )
-import Data.Persist.Internal (Put (..), (:!:) (..))
+import Data.Hashable (Hashable)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Data.Vector.Unboxed qualified as VU
@@ -253,7 +253,7 @@ data AddrTxKey (n :: Net)
     AddrTxKeyS
   deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance (KnownNetwork n) => Persist (AddrTxKey n) where
+instance (KnownNetwork n) => Serial (AddrTxKey n) where
   -- 0x05 · Address · ~span (3 bytes)
   put (AddrTxKey a sp)
     | sp > maxSpan = error ("AddrTxKey: span " <> show sp <> " needs more than three bytes")
@@ -312,7 +312,7 @@ maxSpan = 0xffffff
 newtype HistoryRow = HistoryRow ByteString
   deriving stock (Show, Eq, Ord, Generic)
 
-instance Persist HistoryRow where
+instance Serial HistoryRow where
   put (HistoryRow b) = putByteString b
   get = HistoryRow <$> (remaining >>= getBytes)
 
@@ -366,7 +366,16 @@ putEntries bits = mapM_ (putEntry bits)
 -- | One entry of a row, as 'encodeEntries' writes it, in one write of at
 -- most 28 bytes: a row has an entry for each transaction of its address.
 putEntry :: Int -> Entry -> Put ()
-putEntry bits e = grow 28 >> Put (\_ at -> (:!: ()) <$> pokeEntry bits e at)
+putEntry bits e = putWith (entryLength e) (void . pokeEntry bits e)
+
+-- | Bytes of an entry, as 'pokeEntry' writes it: 28 at most.
+entryLength :: Entry -> Int
+entryLength e
+  | s == 0 = 3 + p
+  | otherwise = 3 + p + s + 1 + amountLength e.fee
+  where
+    p = amountLength e.paid
+    s = amountLength e.spent
 
 -- | Write an entry at a place with room for 28 bytes; the place after it.
 pokeEntry :: Int -> Entry -> Ptr Word8 -> IO (Ptr Word8)
@@ -532,7 +541,7 @@ newtype NumberKey = NumberKey Word64
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Persist NumberKey where
+instance Serial NumberKey where
   -- 0x1f · ~first (5 bytes)
   put (NumberKey n)
     | n > maxNumber = error ("NumberKey: number " <> show n <> " needs more than five bytes")
@@ -564,7 +573,7 @@ data NumberVal = NumberVal
   }
   deriving (Show, Eq, Ord, Generic, NFData)
 
-instance Persist NumberVal where
+instance Serial NumberVal where
   -- height (4) · block hash (32)
   put v = putBE @Word32 v.height >> put v.hash
   get = NumberVal <$> getBE @Word32 <*> get
@@ -581,7 +590,7 @@ data AddrOutKey (n :: Net)
     AddrOutKeyS
   deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance (KnownNetwork n) => Persist (AddrOutKey n) where
+instance (KnownNetwork n) => Serial (AddrOutKey n) where
   -- 0x06 · StoreAddr · BlockRef · OutPoint
 
   put (AddrOutKey a b p) = do
@@ -609,7 +618,7 @@ instance Key (AddrOutKey n)
 data OutVal = OutVal !Word64 !ByteString
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Persist OutVal where
+instance Serial OutVal where
   put (OutVal v s) = putBE @Word64 v >> putLengthBytes s
   get = OutVal <$> getBE @Word64 <*> getLengthBytes
 
@@ -624,7 +633,7 @@ data TxKey
     TxKeyS !(Word32, Word16)
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Persist TxKey where
+instance Serial TxKey where
   -- 0x02 · TxHash
   put (TxKey h) = do
     put @Word8 0x02
@@ -663,7 +672,7 @@ data UnspentKey
     UnspentKey !OutPoint
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Persist UnspentKey where
+instance Serial UnspentKey where
   -- 0x09 · TxHash · Index (4 bytes, most significant first)
   put (UnspentKey OutPoint {hash = h, index = i}) = do
     put @Word8 0x09
@@ -724,7 +733,7 @@ data MemSummary = MemSummary
 
 -- | Seven numbers of 8 bytes, most significant first, in the order of the
 -- fields.
-instance Persist MemSummary where
+instance Serial MemSummary where
   put v = mapM_ (putBE @Word64) [v.txs, v.paid, v.paidCount, v.spent, v.spentCount, v.both, v.bothCount]
   get =
     MemSummary
@@ -774,7 +783,7 @@ data PoolTokens = PoolTokens
 
 -- | Eight numbers of 8 bytes, most significant first, in the order of the
 -- fields.
-instance Persist PoolTokens where
+instance Serial PoolTokens where
   put v =
     mapM_
       (putBE @Word64)
@@ -805,7 +814,7 @@ data CategorySummary = CategorySummary
 
 -- | Three numbers of 8 bytes, most significant first, in the order of the
 -- fields.
-instance Persist CategorySummary where
+instance Serial CategorySummary where
   put v = putBE @Word64 v.txs >> putBE @Word64 v.free >> putBE @Word64 v.spent
   get = CategorySummary <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
 
@@ -836,7 +845,7 @@ data SpenderKey
     SpenderKeyS !BlockRef
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Persist SpenderKey where
+instance Serial SpenderKey where
   -- 0x10 · BlockRef · output
   put (SpenderKey b i) = do
     put (SpenderKeyS b)
@@ -862,7 +871,7 @@ data SpenderVal = SpenderVal
   }
   deriving (Show, Eq, Generic)
 
-instance Persist SpenderVal where
+instance Serial SpenderVal where
   put v = put v.block >> putBE @Word32 v.index
   get = SpenderVal <$> get <*> getBE @Word32
 
@@ -871,7 +880,7 @@ newtype BlockKey = BlockKey BlockHash
   deriving stock (Show, Read, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Persist BlockKey where
+instance Serial BlockKey where
   -- 0x01 · BlockHash
   put (BlockKey h) = do
     put @Word8 0x01
@@ -897,7 +906,7 @@ data BlockTxsKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Persist BlockTxsKey where
+instance Serial BlockTxsKey where
   -- 0x1e · BlockHash · chunk (four bytes, most significant first), so that
   -- the chunks of a block are in their order
   put (BlockTxsKey h k) = put @Word8 0x1e >> put h >> putBE @Word32 k
@@ -915,7 +924,7 @@ instance KeyValue BlockTxsKey TxIdChunk
 newtype TxIdChunk = TxIdChunk ByteString
   deriving stock (Show, Eq, Generic)
 
-instance Persist TxIdChunk where
+instance Serial TxIdChunk where
   put (TxIdChunk bytes) = putByteString bytes
   get = TxIdChunk <$> (remaining >>= getBytes)
 
@@ -949,7 +958,7 @@ data BlockFileKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Persist BlockFileKey where
+instance Serial BlockFileKey where
   -- 0x17 · BlockHash
   put (BlockFileKey h) = put @Word8 0x17 >> put h
   get = do
@@ -972,7 +981,7 @@ data BlockFileVal = BlockFileVal
   }
   deriving stock (Show, Eq, Generic)
 
-instance Persist BlockFileVal where
+instance Serial BlockFileVal where
   put v = do
     putPlace v.block
     case v.undo of
@@ -997,7 +1006,7 @@ data BlockModeKey = BlockModeKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Persist BlockModeKey where
+instance Serial BlockModeKey where
   -- 0x1a
   put BlockModeKey = put @Word8 0x1a
   get = do
@@ -1021,7 +1030,7 @@ data LeftForGoodKey = LeftForGoodKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Persist LeftForGoodKey where
+instance Serial LeftForGoodKey where
   -- 0x1d
   put LeftForGoodKey = put @Word8 0x1d
   get = do
@@ -1045,7 +1054,7 @@ data BlockMode
   = SharedFilesMode !FilePath !FilePath
   deriving stock (Show, Eq, Generic)
 
-instance Persist BlockMode where
+instance Serial BlockMode where
   put = \case
     SharedFilesMode blocks index -> put @Word8 1 >> path blocks >> path index
     where
@@ -1071,7 +1080,7 @@ data TxPlacesKey
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Persist TxPlacesKey where
+instance Serial TxPlacesKey where
   -- 0x1b · BlockHash
   put (TxPlacesKey h) = put @Word8 0x1b >> put h
   get = do
@@ -1098,7 +1107,7 @@ instance KeyValue TxPlacesKey TxPlaces
 newtype TxPlaces = TxPlaces ByteString
   deriving stock (Show, Eq, Generic)
 
-instance Persist TxPlaces where
+instance Serial TxPlaces where
   put (TxPlaces bytes) = putByteString bytes
   get = TxPlaces <$> (remaining >>= getBytes)
 
@@ -1121,7 +1130,7 @@ newtype HeightKey = HeightKey BlockHeight
   deriving stock (Show, Read, Eq, Ord, Generic)
   deriving anyclass (Hashable)
 
-instance Persist HeightKey where
+instance Serial HeightKey where
   -- 0x03 · BlockHeight (4 bytes, most significant first)
   put (HeightKey h) = do
     put @Word8 0x03
@@ -1139,7 +1148,7 @@ instance KeyValue HeightKey HeightVal
 newtype HeightVal = HeightVal [BlockHash]
   deriving stock (Show, Eq, Ord, Generic)
 
-instance Persist HeightVal where
+instance Serial HeightVal where
   put (HeightVal hs) = putList put hs
   get = HeightVal <$> getList get
 
@@ -1149,7 +1158,7 @@ data BalKey (n :: Net)
     BalKey !(Address n)
   deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance (KnownNetwork n) => Persist (BalKey n) where
+instance (KnownNetwork n) => Serial (BalKey n) where
   -- 0x04 · Address
   put (BalKey a) = do
     put @Word8 0x04
@@ -1173,7 +1182,7 @@ data TokBalKey (n :: Net)
     TokBalKeyA !(Address n)
   deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance (KnownNetwork n) => Persist (TokBalKey n) where
+instance (KnownNetwork n) => Serial (TokBalKey n) where
   -- 0x13 · Address · category
   put (TokBalKey a c) = put (TokBalKeyA a) >> put c
   -- 0x13 · Address
@@ -1196,7 +1205,7 @@ data HolderKey (n :: Net)
     HolderKeyC !TxHash
   deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance (KnownNetwork n) => Persist (HolderKey n) where
+instance (KnownNetwork n) => Serial (HolderKey n) where
   -- 0x14 · category · Address
   put (HolderKey c a) = put @Word8 0x14 >> put c >> put a
   -- 0x14 · category
@@ -1234,7 +1243,7 @@ data TokBalVal = TokBalVal
 
 -- | Five numbers of 8 bytes, most significant first, in the order of the
 -- fields, as t'BalVal'.
-instance Persist TokBalVal where
+instance Serial TokBalVal where
   put v = mapM_ (putBE @Word64) [v.amount, v.nfts, v.outputs, v.count, v.received]
   get = TokBalVal <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
 
@@ -1302,7 +1311,7 @@ data CatTxKey
     CatTxKeyB !TxHash !BlockRef
   deriving (Show, Eq, Ord, Generic, Hashable)
 
-instance Persist CatTxKey where
+instance Serial CatTxKey where
   -- 0x15 · category · BlockRef · TxHash
   put (CatTxKey c TxRef {block = b, txid = t}) = put (CatTxKeyB c b) >> put t
   -- 0x15 · category · BlockRef
@@ -1333,7 +1342,7 @@ data CatOutKey
     CatOutKeyB !TxHash !BlockRef
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Persist CatOutKey where
+instance Serial CatOutKey where
   -- 0x16 · category · BlockRef · OutPoint
   put (CatOutKey c b p) = put (CatOutKeyB c b) >> put p
   -- 0x16 · category · BlockRef
@@ -1352,7 +1361,7 @@ instance KeyValue CatOutKey OutVal
 data BestKey = BestKey
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
-instance Persist BestKey where
+instance Serial BestKey where
   -- 0x00 × 32
   put BestKey = putByteString (BS.replicate 32 0x00)
   get = do
@@ -1368,7 +1377,7 @@ instance KeyValue BestKey BlockHash
 data VersionKey = VersionKey
   deriving (Eq, Show, Read, Ord, Generic, Hashable)
 
-instance Persist VersionKey where
+instance Serial VersionKey where
   -- 0x0a
   put VersionKey = put @Word8 0x0a
   get = do
@@ -1408,7 +1417,7 @@ data BalVal = BalVal
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
 
-instance Persist BalVal where
+instance Serial BalVal where
   put v = mapM_ (putBE @Word64) [v.confirmed, v.unconfirmed, v.utxo, v.txs, v.received]
   get = BalVal <$> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64 <*> getBE @Word64
 
@@ -1474,7 +1483,7 @@ data UnspentVal = UnspentVal
 -- | The position (as t'BlockRef' writes it), the amount (8 bytes, most
 -- significant first) and the script (its length in 8 bytes, most
 -- significant first, then its bytes).
-instance Persist UnspentVal where
+instance Serial UnspentVal where
   put v = put v.block >> putBE @Word64 v.value >> putLengthBytes v.script
   get = UnspentVal <$> get <*> getBE @Word64 <*> getLengthBytes
 

@@ -16,11 +16,11 @@ module Haskoin.Store.Settled.Build.ScanSpec (spec) where
 import Control.Monad (forM, forM_)
 import Data.Bits (shiftR)
 import Data.ByteString qualified as BS
+import Data.Bytewise (encode)
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Maybe (fromMaybe)
-import Data.Persist (encode)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (Storable)

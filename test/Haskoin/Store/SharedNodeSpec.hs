@@ -34,12 +34,12 @@ import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (decode)
 import Data.Foldable (toList)
 import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
-import Data.Persist (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -65,10 +65,10 @@ import Haskoin.Store (Store (..), StoreConfig (..), withStore)
 import Haskoin.Store.CommandLineSpec (programPath)
 import Haskoin.Store.Data (NodeHealth (..))
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Spends (folderSpends)
 import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.IntegrationSpec (Server, getJSON, listening, storeConfig, webConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Node.Locate (Ask (..), Decision (..), SharedFolder (..), locateFiles)

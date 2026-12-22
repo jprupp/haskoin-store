@@ -43,7 +43,7 @@ where
 import Control.Exception (throwIO, try)
 import Control.Monad (forM, forM_, (>=>))
 import Data.ByteString qualified as B
-import Data.Persist (encode)
+import Data.Bytewise (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)

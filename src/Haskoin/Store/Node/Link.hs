@@ -132,6 +132,7 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Void (Void, absurd)
+import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
   ( BlockHash,
     BlockHeader,
@@ -181,7 +182,6 @@ import Haskoin.Store.Node.Rpc (RpcFailure (..), describeCallFailure)
 import Haskoin.Store.NodeHealth (nodeSynced)
 import Numeric (readHex)
 import System.Timeout (timeout)
-import GHC.Clock (getMonotonicTimeNSec)
 
 -- | What the link needs.
 data LinkConfig (n :: Net) = LinkConfig

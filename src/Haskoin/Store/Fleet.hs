@@ -121,7 +121,7 @@ where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Persist (getBE, putBE, runGet, runPut)
+import Data.Bytewise (getBE, putBE, runGet, runPut)
 import Data.Word (Word32, Word64)
 import Haskoin (getInteger, getLengthBytes, getMaybe, putInteger, putLengthBytes, putMaybe)
 

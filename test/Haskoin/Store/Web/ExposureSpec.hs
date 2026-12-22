@@ -9,10 +9,10 @@ module Haskoin.Store.Web.ExposureSpec (spec) where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (putBE, runPut)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (fromMaybe)
-import Data.Persist (putBE, runPut)
 import Data.Text (Text)
 import Data.Word (Word32, Word64, Word8)
 import Haskoin

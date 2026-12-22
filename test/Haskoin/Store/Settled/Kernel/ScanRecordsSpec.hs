@@ -14,9 +14,9 @@ import Control.Monad (forM, forM_)
 import Data.Bits (shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Bytewise (decode, encode)
 import Data.Either (isLeft, isRight)
 import Data.List (sort)
-import Data.Persist (decode, encode)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T

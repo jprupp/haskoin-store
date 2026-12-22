@@ -7,13 +7,13 @@ module Haskoin.Store.CommonSpec (spec) where
 
 import Conduit (runConduitPure, sinkList, takeC, yieldMany, (.|))
 import Data.ByteString.Char8 qualified as C8
+import Data.Bytewise (encode, putBE, runPut)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntSet qualified as IntSet
 import Data.List (nub, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
-import Data.Persist (encode, putBE, runPut)
 import Data.Word (Word32)
 import Haskoin (Address (..), Net (..), OutPoint (..), Satoshi (..), TxHash (..), ripemd160, sha256)
 import Haskoin.Store.Common

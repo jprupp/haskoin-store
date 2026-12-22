@@ -25,13 +25,13 @@ import Control.Monad (forM, unless)
 import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode)
 import Data.Maybe (fromMaybe)
-import Data.Persist (encode)
 import Data.Text (Text)
 import Data.Word (Word64)
 import Haskoin
-import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Backoff (holdsWithin)
+import Haskoin.Store.Integration.Node
 import Haskoin.Store.MempoolSpec (Bed (..), payOnce)
 import Test.Hspec
 

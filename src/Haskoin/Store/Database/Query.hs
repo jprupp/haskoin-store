@@ -105,12 +105,12 @@ import Control.Monad (forM, forM_, replicateM_, when, (>=>))
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Bytewise (Serial)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
-import Data.Persist (Persist)
 import Data.Set qualified as Set
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
@@ -839,7 +839,7 @@ usedAddresses = map (.address) . filter (not . nullBalance) . map (.balance)
 --
 -- The iterator is for the keys that start with a prefix, and RocksDB
 -- stops it where they end (@scanOf@).
-withIterCFStat :: (Persist k) => DatabaseReader n -> ColumnFamily -> k -> (Iterator -> IO a) -> IO a
+withIterCFStat :: (Serial k) => DatabaseReader n -> ColumnFamily -> k -> (Iterator -> IO a) -> IO a
 withIterCFStat r cf prefix f =
   bracket_ (gauge r 1) (gauge r (-1)) $ withIterConfig r.db (Just cf) (scanOf prefix) f
 
@@ -852,7 +852,7 @@ withIterCFStat r cf prefix f =
 -- With an upper bound it stops at the bound. The layout of the chain keeps
 -- such runs of deleted keys short, so the bound matters after a
 -- reorganisation that reverts many blocks.
-scanOf :: (Persist k) => k -> IterConfig
+scanOf :: (Serial k) => k -> IterConfig
 scanOf prefix = defaultIterConfig {upperBound = prefixUpperBound (encodeSmall prefix)}
 
 -- | Run an action with this many iterators on a column family. They are
@@ -863,7 +863,7 @@ scanOf prefix = defaultIterConfig {upperBound = prefixUpperBound (encodeSmall pr
 --
 -- There is one iterator for each of the prefixes given, in their order,
 -- and each is bounded to the keys of its prefix (@scanOf@).
-withManyIters :: (Persist k) => DatabaseReader n -> ColumnFamily -> [k] -> ([Iterator] -> IO a) -> IO a
+withManyIters :: (Serial k) => DatabaseReader n -> ColumnFamily -> [k] -> ([Iterator] -> IO a) -> IO a
 withManyIters r cf prefixes f =
   bracket_ (gauge r i) (gauge r (negate i)) $
     bracket (newIORef []) (readIORef >=> sequence_) $ \ref -> do
@@ -880,14 +880,14 @@ withManyIters r cf prefixes f =
 -- (@scanOf@): for a merge of the lists of many addresses that reads only
 -- those that its page reaches. They are closed together when the action
 -- ends, in one bracket, for the reason that 'withManyIters' gives.
-withLazyIters :: (Persist k) => DatabaseReader n -> ColumnFamily -> ((k -> IO Iterator) -> IO a) -> IO a
+withLazyIters :: (Serial k) => DatabaseReader n -> ColumnFamily -> ((k -> IO Iterator) -> IO a) -> IO a
 withLazyIters r cf f = bracket (lazyIters r cf) snd (f . fst)
 
 -- | What 'withLazyIters' gives, for iterators that outlive the action that
 -- opens them (those of a list read in pages while it is sent): the action
 -- that opens one, and the one that closes all those opened, which the
 -- caller must run once, when nothing reads them any more.
-lazyIters :: (Persist k) => DatabaseReader n -> ColumnFamily -> IO (k -> IO Iterator, IO ())
+lazyIters :: (Serial k) => DatabaseReader n -> ColumnFamily -> IO (k -> IO Iterator, IO ())
 lazyIters r cf = do
   ref <- newIORef []
   let open prefix = mask_ $ do
@@ -950,7 +950,7 @@ getEntriesFrom r lo as =
     keyed = sortOn (\(_, key, _) -> key) [(i, encodeSmall (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
 
 -- | The entries of each address in one span of numbers, in the order of
--- the addresses, each given by its bytes ('Data.Persist.encode', as the address lists
+-- the addresses, each given by its bytes ('Data.Bytewise.encode', as the address lists
 -- of a key hold them): the row of each, read with one multi-get, none for
 -- an address without one. What a range of a key holds
 -- ("Haskoin.Store.XPub.Tree"): a multi-get costs a lookup for each address,
@@ -982,7 +982,7 @@ gauge r n = count r $ \s ->
 -- key, and most requests about one transaction or one address ask for one.
 retrieveManyCF ::
   forall key value n.
-  (KeyValue key value, Persist key, Persist value) =>
+  (KeyValue key value, Serial key, Serial value) =>
   DatabaseReader n ->
   ColumnFamily ->
   [key] ->
@@ -998,12 +998,12 @@ data Declared key value where
 
 -- | A value read at a key, decoded as the type that the key is declared
 -- to have.
-valueOf :: (Persist value) => Declared key value -> ByteString -> value
+valueOf :: (Serial value) => Declared key value -> ByteString -> value
 valueOf Declared = either error id . decodeSmall
 
 -- | The bytes of the values of many keys, as 'retrieveManyCF' reads them,
 -- for values that are read in part.
-retrieveManyBytesCF :: (Persist key) => DatabaseReader n -> ColumnFamily -> [key] -> IO [Maybe ByteString]
+retrieveManyBytesCF :: (Serial key) => DatabaseReader n -> ColumnFamily -> [key] -> IO [Maybe ByteString]
 retrieveManyBytesCF _ _ [] = return []
 retrieveManyBytesCF r cf [key] = pure <$> getCF r.db cf (encodeSmall key)
 retrieveManyBytesCF r cf keys = multiGetCF r.db cf (map encodeSmall keys)
@@ -1014,13 +1014,13 @@ retrieveManyBytesCF r cf keys = multiGetCF r.db cf (map encodeSmall keys)
 -- The chunks start at 16 entries, so that a consumer that takes a few
 -- makes the database read few, and grow four times at each call up to
 -- 256, and to a mebibyte at most.
-scan :: (KeyValue key value, Persist key, Persist value) => Iterator -> key -> ConduitT i (key, value) IO ()
+scan :: (KeyValue key value, Serial key, Serial value) => Iterator -> key -> ConduitT i (key, value) IO ()
 scan it base = scanFrom it base base
 
 -- | Like 'scan', but from the second key, or after it if it has no entry:
 -- for the pages after the first, which seek straight to where they start.
 scanFrom ::
-  (KeyValue key value, Persist key, Persist value) =>
+  (KeyValue key value, Serial key, Serial value) =>
   Iterator ->
   key ->
   key ->
@@ -1031,7 +1031,7 @@ scanFrom it base start = scanPast it base start 0
 -- over them, and neither copies nor decodes them.
 scanPast ::
   forall key value i.
-  (KeyValue key value, Persist key, Persist value) =>
+  (KeyValue key value, Serial key, Serial value) =>
   Iterator ->
   key ->
   key ->
@@ -1054,7 +1054,7 @@ scanPast it base start skip = do
 -- list, for a long page.
 scanPastList ::
   forall key value a.
-  (KeyValue key value, Persist key, Persist value) =>
+  (KeyValue key value, Serial key, Serial value) =>
   Iterator ->
   key ->
   key ->
@@ -1087,7 +1087,7 @@ scanPastList it base start skip most make = do
 -- the last page is read. Each item is made from the bytes of its key and
 -- value, and may be dropped; one strict loop per page, without a conduit.
 scanPastPages ::
-  (Persist key) =>
+  (Serial key) =>
   Iterator ->
   key ->
   key ->

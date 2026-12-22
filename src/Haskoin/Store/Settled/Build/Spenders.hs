@@ -101,9 +101,9 @@ import Control.Exception (Exception, bracket, throwIO, try)
 import Control.Monad (forM, forM_, unless, void)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
+import Data.Bytewise (decode)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Monoid (Sum (..))
-import Data.Persist (decode)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU

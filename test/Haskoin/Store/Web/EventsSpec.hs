@@ -6,12 +6,12 @@ import Data.Aeson qualified as A
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as LB
+import Data.Bytewise (Serial, decode, encode, putBE, runPut)
 import Data.Either (isLeft, rights)
 import Data.Foldable (toList)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.Maybe (fromMaybe)
-import Data.Persist (Persist, decode, encode, putBE, runPut)
 import Data.Sequence qualified as Seq
 import Data.Word (Word32, Word8)
 import Haskoin
@@ -82,7 +82,7 @@ heard :: (KnownNetwork n) => Network n -> LB.ByteString -> Maybe (EventCommand n
 heard _ bytes = A.decode bytes >>= parseMaybe A.parseJSON
 
 -- | A hash of this many bytes, each of them this one.
-filled :: (Persist h) => Int -> Word8 -> h
+filled :: (Serial h) => Int -> Word8 -> h
 filled size n = either error id (decode (B.replicate size n))
 
 -- | The key of 'key' as the test networks write it, and as Bitcoin does.

@@ -46,8 +46,8 @@ import Control.Exception (Exception (..), throwIO)
 import Control.Monad (mfilter)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (BigEndian (..), decode)
 import Data.IORef (readIORef)
-import Data.Persist (BigEndian (..), decode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)

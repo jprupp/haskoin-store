@@ -156,10 +156,10 @@ import Control.Concurrent.STM
 import Control.Exception (finally, try)
 import Control.Monad (forM, forM_, forever, unless, when)
 import Data.ByteString (ByteString)
+import Data.Bytewise (decode)
 import Data.HashSet qualified as HashSet
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust)
-import Data.Persist (decode)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)

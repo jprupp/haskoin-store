@@ -108,6 +108,7 @@ import Control.DeepSeq (NFData, force)
 import Control.Exception (Exception, evaluate, throwIO)
 import Control.Monad (forM, forM_, unless, void, when, zipWithM_)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode)
 import Data.Either (rights)
 import Data.HashMap.Strict qualified as HM
 import Data.HashSet qualified as H
@@ -115,7 +116,6 @@ import Data.IntMap.Strict qualified as I
 import Data.List (nub, zip4)
 import Data.Map.Strict qualified as M
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
-import Data.Persist (encode)
 import Data.Set qualified as S
 import Data.Text (Text)
 import Data.Text qualified as T

@@ -18,11 +18,11 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word32LE)
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise (encode)
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (elemIndex, isPrefixOf, sort)
 import Data.Map.Strict qualified as Map
-import Data.Persist (encode)
 import Data.Word (Word32)
 import Haskoin.Store.Bootstrap.Survey (Survey (..))
 import Haskoin.Store.NodeFiles (Place (..))

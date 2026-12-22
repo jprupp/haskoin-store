@@ -7,6 +7,7 @@ module Haskoin.Store.XPub.TreeSpec (spec) where
 import Control.Monad (forM, forM_)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
+import Data.Bytewise (encode)
 import Data.Functor.Identity (Identity (..))
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
@@ -16,7 +17,6 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Data.Persist (encode)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
 import Haskoin (Address (..), Net (..), Satoshi (..), btc, ripemd160, xPubImport)

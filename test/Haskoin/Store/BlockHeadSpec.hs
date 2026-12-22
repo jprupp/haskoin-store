@@ -7,7 +7,7 @@
 module Haskoin.Store.BlockHeadSpec (spec) where
 
 import Data.ByteString qualified as B
-import Data.Persist (decode, encode)
+import Data.Bytewise (decode, encode)
 import Haskoin (Net (..), Satoshi (..))
 import Haskoin.Store.BlockHead (headOf, txIdChunk, withTxIds)
 import Haskoin.Store.Data

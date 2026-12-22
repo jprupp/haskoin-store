@@ -147,8 +147,8 @@ import Control.Monad (replicateM, unless, when)
 import Data.Bits (shiftL, xor, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (decode, encode)
 import Data.IORef (newIORef, readIORef, writeIORef)
-import Data.Persist (decode, encode)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (Block (..), BlockHash (..), BlockHeader, blockHashToHex, headerHash)

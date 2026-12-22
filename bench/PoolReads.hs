@@ -35,10 +35,10 @@ import Control.Monad (forM, forM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (putBE, runPut)
 import Data.Either (fromRight)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Persist (putBE, runPut)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as R
 import GHC.Clock (getMonotonicTimeNSec)

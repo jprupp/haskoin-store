@@ -30,13 +30,13 @@ where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Data.ByteString (ByteString)
+import Data.Bytewise (encode)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (mapMaybe)
-import Data.Persist (encode)
 import Data.Sequence (Seq, ViewL (..), viewl, (|>))
 import Data.Sequence qualified as Seq
 import Data.Word (Word32)

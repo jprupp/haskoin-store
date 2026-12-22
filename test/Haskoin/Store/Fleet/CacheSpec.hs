@@ -50,6 +50,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise (decode, encode, putBE, runPut)
 import Data.Char (toUpper)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -57,7 +58,6 @@ import Data.Int (Int64)
 import Data.List (nub, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
-import Data.Persist (decode, encode, putBE, runPut)
 import Data.Text qualified as T
 import Data.Time (utctDay)
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)

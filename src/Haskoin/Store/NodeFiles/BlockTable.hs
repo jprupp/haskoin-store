@@ -73,8 +73,8 @@ where
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (decode, encode)
 import Data.List (sortOn)
-import Data.Persist (decode, encode)
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as VUM
 import Haskoin.Block.Common (headerHash)

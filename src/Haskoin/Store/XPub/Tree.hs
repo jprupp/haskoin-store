@@ -142,6 +142,19 @@ import Data.Bits (setBit, shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise
+  ( Get,
+    Put,
+    encode,
+    get,
+    getBE,
+    getByteString,
+    put,
+    putBE,
+    putByteString,
+    remaining,
+    runPut,
+  )
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
@@ -155,19 +168,6 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Ord (Down (..))
-import Data.Persist
-  ( Get,
-    Put,
-    encode,
-    get,
-    getBE,
-    getByteString,
-    put,
-    putBE,
-    putByteString,
-    remaining,
-    runPut,
-  )
 import Data.Sequence (Seq, ViewL (..), viewl, (|>))
 import Data.Sequence qualified as Seq
 import Data.Set qualified as Set

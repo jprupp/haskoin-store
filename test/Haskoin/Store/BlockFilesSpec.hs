@@ -5,9 +5,9 @@ import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, replicateM, unless, when)
 import Data.Bits (complement, xor)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode)
 import Data.Either (isLeft)
 import Data.Maybe (catMaybes, isJust)
-import Data.Persist (encode)
 import Haskoin
   ( Block (..),
     BlockHash,

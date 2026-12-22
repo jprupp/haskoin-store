@@ -24,12 +24,12 @@ where
 
 import Control.Monad (forM)
 import Data.ByteString qualified as B
+import Data.Bytewise (putBE, runPut)
 import Data.Either (rights)
 import Data.List (find)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
-import Data.Persist (putBE, runPut)
 import Data.Set qualified as Set
 import Data.Word (Word32)
 import Haskoin

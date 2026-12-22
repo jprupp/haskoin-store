@@ -5,7 +5,7 @@
 module Haskoin.Store.Database.KeysSpec (spec) where
 
 import Data.ByteString qualified as B
-import Data.Persist (Persist, decode, encode)
+import Data.Bytewise (Serial, decode, encode)
 import Haskoin (Address, Net (..))
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
 import Haskoin.Store.Database.Types
@@ -51,5 +51,5 @@ spec = describe "the keys of the database" $ do
     block = BlockRef <$> arbitrary <*> arbitrary
 
 -- | Every key of the generator reads back as itself.
-back :: (Persist k, Eq k, Show k) => Gen k -> Property
+back :: (Serial k, Eq k, Show k) => Gen k -> Property
 back keys = forAll keys $ \k -> decode (encode k) === Right k

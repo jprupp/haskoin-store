@@ -87,22 +87,23 @@ where
 
 import Conduit
   ( ConduitT,
-    sinkList,
-    ($$+),
-    (.|),
     await,
     dropC,
     lift,
     mapC,
     sealConduitT,
+    sinkList,
     takeC,
     yield,
+    ($$+),
     ($$++),
+    (.|),
   )
 import Control.Concurrent.STM (atomically, newTVarIO, readTVar, retry, writeTVar)
 import Control.Exception (onException, throwIO)
 import Control.Monad (when)
 import Data.ByteString (ByteString)
+import Data.Bytewise (encode)
 import Data.Graph qualified as G
 import Data.HashMap.Strict qualified as M
 import Data.HashSet qualified as H
@@ -112,7 +113,6 @@ import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
-import Data.Persist (encode)
 import Data.Word (Word32, Word64)
 import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..))

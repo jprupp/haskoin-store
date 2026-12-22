@@ -49,9 +49,9 @@ import Control.Exception (evaluate)
 import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode, putBE, runPut)
 import Data.HashSet qualified as HashSet
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.Persist (encode, putBE, runPut)
 import Data.Word (Word64)
 import Haskoin
 import Haskoin.Store.BlockNode qualified as Store

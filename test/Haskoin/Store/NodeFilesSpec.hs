@@ -17,9 +17,9 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise (encode)
 import Data.Either (isLeft)
 import Data.Maybe (isJust)
-import Data.Persist (encode)
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Network.Constants (SomeNetwork (..), allNets, bch, bchChip, bchRegTest, bchTest4, btcRegTest)

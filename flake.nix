@@ -23,19 +23,24 @@
     # nixpkgs lacks the version, and update stack.yaml likewise.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/3af5dda497c21336ec8c628a1c9b4cdf373f546c";
+      url = "github:jprupp/haskoin-core/89051633c7f6103a739a8d25a3dcea67d41722cd";
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/af55eb513d4a496928524400d2d7fd1ea346e54f";
+      url = "github:jprupp/haskoin-client/aa23abdf06d42a633bd9a73ad97f893c161a33ad";
       flake = false;
     };
     rocksdb-query = {
-      url = "github:jprupp/rocksdb-query/1b240f5ed82b2cbaa3dacccd7fc68fd04526d7f3";
+      url = "github:jprupp/rocksdb-query/040d50b225139d3f8509cca491ff88fbd51527be";
+      flake = false;
+    };
+    # LOCAL until pushed
+    bytewise = {
+      url = "github:jprupp/bytewise/24d32c4d9c6ea5b01bea4259b2478687bc2e41a7";
       flake = false;
     };
     rocksdb-haskell = {
-      url = "github:jprupp/rocksdb-haskell/2b475887a9b7224ac4cfdc46ec2c26b0b33dae31";
+      url = "github:jprupp/rocksdb-haskell/65374c16963b789d08131148132539a885e17810";
       flake = false;
     };
     warpy = {
@@ -69,7 +74,7 @@
   };
 
   outputs =
-    { self, nixpkgs, haskoin-core, haskoin-client, rocksdb-query, rocksdb-haskell, warpy, warpy-server, nqe
+    { self, nixpkgs, bytewise, haskoin-core, haskoin-client, rocksdb-query, rocksdb-haskell, warpy, warpy-server, nqe
     , statsd-rupp, secp256k1-haskell, murmur3, testbed }:
     let
       inherit (nixpkgs) lib;
@@ -118,6 +123,7 @@
         # of them in nixpkgs at these versions). Tests off where a library's
         # own CI runs them, or where they need Podman, which the sandbox
         # lacks.
+        bytewise = final.callCabal2nix "bytewise" bytewise { };
         haskoin-core = hl.dontCheck (final.callCabal2nix "haskoin-core" haskoin-core { });
         haskoin-client = hl.dontCheck (final.callCabal2nix "haskoin-client" haskoin-client { });
         warpy = final.callCabal2nix "warpy" warpy { };

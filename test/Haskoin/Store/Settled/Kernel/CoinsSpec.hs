@@ -5,7 +5,7 @@ module Haskoin.Store.Settled.Kernel.CoinsSpec (spec) where
 
 import Data.ByteString qualified as B
 import Data.ByteString.Short (fromShort)
-import Data.Persist (decode)
+import Data.Bytewise (decode)
 import Data.Word (Word32, Word64)
 import Haskoin
 import Haskoin.Store.Settled.Kernel.Coins

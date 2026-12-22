@@ -98,7 +98,7 @@ import Control.Monad (guard, unless)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Persist (Get, Put, decode, encode, getBytes, getLE, put, putByteString, putLE, runGet, runPut)
+import Data.Bytewise (Get, Put, decode, encode, getBytes, getLE, put, putByteString, putLE, runGet, runPut)
 import Data.Word (Word32, Word64, Word8)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
 import Haskoin.Store.NodeFiles (Place (..))

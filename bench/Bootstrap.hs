@@ -20,9 +20,9 @@ module Bootstrap (bootstrapBench) where
 
 import Control.Monad (foldM, forM, forM_, when)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode, putBE, runPut)
 import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.Persist (encode, putBE, runPut)
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import Database.RocksDB (columnFamilies, iterFirst, iterNext, iterValid, withIterCF)

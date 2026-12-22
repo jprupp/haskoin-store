@@ -9,7 +9,7 @@ where
 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Persist (putBE, runPut)
+import Data.Bytewise (putBE, runPut)
 import Haskoin
   ( Block (..),
     BlockHeader (..),

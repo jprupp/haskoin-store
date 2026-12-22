@@ -70,9 +70,9 @@ import Control.Exception (evaluate)
 import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (encode)
 import Data.List (mapAccumL, sort, transpose)
 import Data.Maybe (fromMaybe)
-import Data.Persist (encode)
 import Data.Set qualified as Set
 import Data.Word (Word32)
 import Database.RocksDB (iterSeek, iterValid)

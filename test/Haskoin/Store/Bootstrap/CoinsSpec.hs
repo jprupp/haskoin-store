@@ -8,8 +8,8 @@ import Data.Bifunctor (first)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise (decode, encode, getBE, putBE, runGet, runPut)
 import Data.List (sort)
-import Data.Persist (decode, encode, getBE, putBE, runGet, runPut)
 import Data.Text (Text)
 import Data.Word (Word32)
 import Haskoin

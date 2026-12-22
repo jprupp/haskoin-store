@@ -69,12 +69,12 @@ import Control.Monad (forM, guard, unless)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
 import Data.Map.Strict qualified as Map
-import Data.Persist (encode)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Database.RocksDB (multiGetCF)

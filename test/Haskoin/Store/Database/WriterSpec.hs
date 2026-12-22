@@ -3,8 +3,8 @@ module Haskoin.Store.Database.WriterSpec (spec) where
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode, putBE, runPut)
 import Data.Maybe (fromMaybe)
-import Data.Persist (encode, putBE, runPut)
 import Data.Word (Word32, Word64)
 import Database.RocksDB (columnFamilies)
 import Database.RocksDB.Query (retrieveCF)

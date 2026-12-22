@@ -11,8 +11,8 @@ import Control.Monad (forM_, replicateM_, when)
 import Data.Bits (shiftL)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode)
 import Data.List (nub, sort)
-import Data.Persist (encode)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Database.RocksDB (compactRange, flush, mergeCF, putCF)

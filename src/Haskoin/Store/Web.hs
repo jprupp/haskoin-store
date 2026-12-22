@@ -174,6 +174,7 @@ import Data.Aeson.Types (parseMaybe)
 import Data.Bifunctor (bimap)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise (Serial)
 import Data.Foldable qualified as Foldable
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
@@ -181,7 +182,6 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
-import Data.Persist (Persist)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -1053,7 +1053,7 @@ feedEvents config feeds = case own.fleet of
       FleetBlock h -> Left <$> hash h
       FleetEntered h -> Right . (,True) <$> hash h
       FleetLeft h -> Right . (,False) <$> hash h
-    hash :: (Persist x) => C.ByteString -> Maybe x
+    hash :: (Serial x) => C.ByteString -> Maybe x
     hash = either (const Nothing) Just . decodeSmall
     fleetBody t m =
       memberPoolBody m t <&> \case

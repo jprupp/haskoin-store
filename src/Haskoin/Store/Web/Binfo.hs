@@ -73,6 +73,7 @@ import Data.Aeson (FromJSON, ToJSON (..), eitherDecode', encode)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise qualified as P
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet (HashSet)
@@ -81,7 +82,6 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (sortOn)
 import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
-import Data.Persist qualified as P
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T

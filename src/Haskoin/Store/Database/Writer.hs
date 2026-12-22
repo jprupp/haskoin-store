@@ -152,14 +152,12 @@ import Control.Exception (evaluate, throwIO)
 import Control.Monad (filterM, forM, forM_, mfilter)
 import Data.ByteString qualified as B
 import Data.ByteString.Internal (ByteString (BS))
+import Data.Bytewise (Put, Serial, decode, encode, put, putByteString, putInto, runPut)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust)
-import Data.Persist (Persist, Put, decode, encode, put, putByteString, runPut)
-import Data.Persist.Internal qualified as P
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64, Word8)
 import Database.RocksDB
@@ -184,8 +182,7 @@ import Database.RocksDB.Query
     writeBatch,
   )
 import Foreign.ForeignPtr (ForeignPtr, plusForeignPtr, withForeignPtr)
-import Foreign.Marshal.Alloc (allocaBytes, free)
-import Foreign.Ptr (Ptr, minusPtr, plusPtr)
+import Foreign.Ptr (plusPtr)
 import GHC.Clock (getMonotonicTime)
 import GHC.ForeignPtr (mallocPlainForeignPtrBytes)
 import Haskoin
@@ -663,7 +660,7 @@ smallestRead = 32
 --
 -- The results are in no particular order.
 readMany ::
-  (Persist k, NFData v) =>
+  (Serial k, NFData v) =>
   DB ->
   ColumnFamily ->
   (a -> k) ->
@@ -721,14 +718,14 @@ data Change
 -- | The change that sets a key of a column family, with the types that
 -- 'Database.RocksDB.Query.insertOpCF' asks for: the value must be of the
 -- type that the key is declared to have ('KeyValue').
-setOpCF :: (KeyValue k v, Persist k, Persist v) => ColumnFamily -> k -> v -> Change
+setOpCF :: (KeyValue k v, Serial k, Serial v) => ColumnFamily -> k -> v -> Change
 setOpCF cf k v = Set cf (put k) (put v)
   where
     -- never looked at: it is what asks for the pair of types to be declared
     _declared = insertOpCF cf k v
 
 -- | The change that deletes a key of a column family.
-dropOpCF :: (Key k, Persist k) => ColumnFamily -> k -> Change
+dropOpCF :: (Key k, Serial k) => ColumnFamily -> k -> Change
 dropOpCF cf k = Drop cf (put k)
   where
     _declared = deleteOpCF cf k
@@ -737,7 +734,7 @@ dropOpCF cf k = Drop cf (put k)
 -- record is of the type of the values of the key: both merge operators of
 -- the store take records in the format of a value
 -- ("Haskoin.Store.Database.Merge").
-joinOpCF :: (KeyValue k v, Persist k, Persist v) => ColumnFamily -> k -> v -> Change
+joinOpCF :: (KeyValue k v, Serial k, Serial v) => ColumnFamily -> k -> v -> Change
 joinOpCF cf k v = Join cf (put k) (put v)
   where
     _declared = insertOpCF cf k v
@@ -871,23 +868,6 @@ data Fit
   | -- | the buffer has no room for it
     NoRoom
 
--- | Run a writer into the room given, which starts at the pointer: the
--- bytes it wrote, or 'Nothing' if it needs more room than that. A writer
--- that runs out of room takes buffers of its own ('Data.Persist.grow'),
--- which are given back, and leaves what it wrote in the room unused.
-putInto :: Put () -> Ptr Word8 -> Int -> IO (Maybe Int)
-putInto (P.Put run) start room = do
-  let stop = start `plusPtr` room
-  chunks <- newIORef (P.Chunk start stop :| [])
-  end <- newIORef stop
-  next P.:!: () <- allocaBytes 8 $ \tmp -> run P.PutEnv {P.chunks = chunks, P.end = end, P.tmp = tmp} start
-  readIORef chunks >>= \case
-    _ :| [] -> return (Just (next `minusPtr` start))
-    taken :| rest -> do
-      -- every buffer but the room given
-      mapM_ free [begin | P.Chunk begin _ <- taken : rest, begin /= start]
-      return Nothing
-
 -- | Pack a change as a record at the end of what an arena holds: room for
 -- the header, the key, the value, and then the header, now that the
 -- lengths are known.
@@ -943,7 +923,7 @@ packChange ref change = case change of
             Arena buffer used used (packOps [whole] : before) (records + 1) (size + opBytes whole)
 
 -- | Decode a value read from the database.
-decoded :: (Persist v) => ByteString -> v
+decoded :: (Serial v) => ByteString -> v
 decoded = either error id . decode
 
 -- | Read ahead: put what the database has for some keys in the read cache

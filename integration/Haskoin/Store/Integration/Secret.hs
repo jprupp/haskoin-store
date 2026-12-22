@@ -27,7 +27,7 @@ where
 
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
-import Data.Persist (encode)
+import Data.Bytewise (encode)
 import Data.Text qualified as T
 import Haskoin (encodeHex, hmac256)
 import Haskoin.Store.Exception (finally)

@@ -103,10 +103,10 @@ import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (Get, Put, get, getBE, getByteString, put, putBE, putByteString, remaining, runPut)
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
-import Data.Persist (Get, Put, get, getBE, getByteString, put, putBE, putByteString, remaining, runPut)
 import Data.Set qualified as Set
 import Data.Word (Word16, Word32, Word64, Word8)
 import Haskoin.Store.Database.Small (runGetSmall)

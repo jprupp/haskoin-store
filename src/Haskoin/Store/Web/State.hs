@@ -68,11 +68,11 @@ import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
+import Data.Bytewise (Serial (..), runPut)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.Int (Int64)
 import Data.Maybe (catMaybes)
-import Data.Persist (Persist (..), runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -621,7 +621,7 @@ rawHex = hexBuilder . L.fromStrict
 -- | A value of its bytes as stored, such as a transaction that the
 -- database holds: bytes that do not decode are a fault, raised with what
 -- they were meant to be.
-decodedOf :: (Persist a) => String -> ByteString -> IO a
+decodedOf :: (Serial a) => String -> ByteString -> IO a
 decodedOf what bytes =
   either (throwIO . userError . (("A stored " <> what <> " does not decodeSmall: ") <>)) return (decodeSmall bytes)
 
@@ -630,7 +630,7 @@ decodedOf what bytes =
 -- bytes go out as they are, in hexadecimal, with no decoding and no
 -- encoding again. The value is decoded only if something reads it, and
 -- bytes that do not decode then are a fault, raised as 'decodedOf' says.
-serialEncoded :: (Persist a) => String -> ByteString -> Encoded a
+serialEncoded :: (Serial a) => String -> ByteString -> Encoded a
 serialEncoded what bytes =
   Encoded
     { bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"',

@@ -26,10 +26,10 @@ import Control.Exception (SomeException, finally, try)
 import Control.Monad (forM, forM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C8
+import Data.Bytewise (encode)
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust, listToMaybe)
-import Data.Persist (encode)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Database.Redis qualified as Redis
 import Haskoin (Net (..), scriptToAddressBS, txHash)

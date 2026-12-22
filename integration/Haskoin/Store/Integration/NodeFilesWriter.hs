@@ -46,9 +46,9 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word32LE, word8)
 import Data.ByteString.Lazy qualified as BL
+import Data.Bytewise (encode)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Maybe (isJust)
-import Data.Persist (encode)
 import Data.Word (Word32, Word64, Word8)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight)
 import Haskoin.Network.Common (VarInt (..))

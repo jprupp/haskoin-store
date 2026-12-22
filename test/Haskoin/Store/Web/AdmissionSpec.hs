@@ -7,9 +7,9 @@
 -- only for the threads of the requests to get where they are going.
 module Haskoin.Store.Web.AdmissionSpec (spec) where
 
-import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar)
 import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, forConcurrently, wait, withAsync)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryTakeMVar)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (forM, replicateM)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)

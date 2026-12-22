@@ -99,7 +99,7 @@ library:
     - aeson ^>= 2.2.5.1
     - async ^>= 2.2.6
     - bytestring ^>= 0.12.2.0
-    - persist >= 1.0 && < 1.1
+    - bytewise >= 0.1 && < 0.2
     - conduit ^>= 1.3.6.1
     - containers ^>= 0.7
     # the random source of the names and tenures of the fleet
@@ -174,7 +174,7 @@ internal-libraries:
     dependencies:
       - aeson ^>= 2.2.5.1
       - bytestring ^>= 0.12.2.0
-      - persist >= 1.0 && < 1.1
+      - bytewise >= 0.1 && < 0.2
       - containers ^>= 0.7
       - directory ^>= 1.3.10.1
       - filepath ^>= 1.5.5.0
@@ -282,7 +282,7 @@ tests:
       - async ^>= 2.2.6
       - bytestring ^>= 0.12.2.0
       - case-insensitive ^>= 1.2.1.0
-      - persist >= 1.0 && < 1.1
+      - bytewise >= 0.1 && < 0.2
       - conduit ^>= 1.3.6.1
       - containers ^>= 0.7
       - deepseq ^>= 1.5.1.0
@@ -345,7 +345,7 @@ benchmarks:
       - aeson ^>= 2.2.5.1
       - async ^>= 2.2.6
       - bytestring ^>= 0.12.2.0
-      - persist >= 1.0 && < 1.1
+      - bytewise >= 0.1 && < 0.2
       - conduit ^>= 1.3.6.1
       - containers ^>= 0.7
       - deepseq ^>= 1.5.1.0

@@ -134,6 +134,7 @@ import Data.Bits (complement, shiftL)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (Serial, encode, getBE, putBE, runPut)
 import Data.Either (isRight, rights)
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
@@ -146,7 +147,6 @@ import Data.IntSet qualified as IntSet
 import Data.List (nub, partition, sortOn)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
-import Data.Persist (Persist, encode, getBE, putBE, runPut)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -2521,7 +2521,7 @@ redisPool net conn keys pin checked =
     -- the postings of a key from a place, at most so many
     range kind key from n = map (posting kind) <$> ask "range" [kind, key, from, num n]
     listed p = (p.time, either error id (decodeSmall p.txid))
-    stamped :: (Persist k) => Maybe (UnixTime, k) -> ByteString
+    stamped :: (Serial k) => Maybe (UnixTime, k) -> ByteString
     stamped = maybe "" (\(time, k) -> stamp time (encodeSmall k))
     stamp time txid = runPut (putBE (complement time)) <> txid
     -- The outputs that the postings of a key make, from one of a time or

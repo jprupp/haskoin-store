@@ -82,8 +82,8 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (toShort)
 import Data.ByteString.Short qualified as SBS
+import Data.Bytewise (Get, encode, get, getBytes, remaining, runGet)
 import Data.Maybe (isJust)
-import Data.Persist (Get, encode, get, getBytes, remaining, runGet)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Address (Address, scriptToAddressBS, pattern CashAddress, pattern WitnessAddress)

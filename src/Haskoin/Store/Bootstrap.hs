@@ -93,10 +93,10 @@ import Control.Exception (Exception (..), bracket, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (popCount)
 import Data.ByteString qualified as B
+import Data.Bytewise (encode)
 import Data.Either (isRight)
 import Data.Foldable (toList)
 import Data.IntMap.Strict qualified as IntMap
-import Data.Persist (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V

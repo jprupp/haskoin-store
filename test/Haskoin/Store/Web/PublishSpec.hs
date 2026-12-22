@@ -5,9 +5,9 @@ module Haskoin.Store.Web.PublishSpec (spec) where
 
 import Control.Exception (throwIO)
 import Data.ByteString qualified as B
+import Data.Bytewise (putBE, runPut)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe)
-import Data.Persist (putBE, runPut)
 import Data.Word (Word32, Word64)
 import Haskoin
 import Haskoin.Store.Web.Exposure (Exposure (..))

@@ -13,6 +13,7 @@ import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (encode, getBE, putBE, runGet, runPut)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (isLeft)
 import Data.Functor ((<&>))
@@ -22,7 +23,6 @@ import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Ord (Down (..))
-import Data.Persist (encode, getBE, putBE, runGet, runPut)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
