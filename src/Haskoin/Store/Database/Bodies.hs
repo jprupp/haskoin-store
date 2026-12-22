@@ -71,13 +71,13 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
 import Data.Functor ((<&>))
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
-import Database.RocksDB (multiGetCF)
+import Database.RocksDB (multiGetCF, multiGetPartsCF)
 import Haskoin
   ( Block (..),
     BlockHash,
@@ -99,19 +99,20 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes, readUndoData)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (sharesCoinbaseId)
+import Haskoin.Store.Counter (Counter, addCounter, newCounter, readCounter)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getTxPlaces)
 import Haskoin.Store.Database.BlockTable (Row (..), rowAt)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, heightCF)
-import Haskoin.Store.Database.Small (decodeSmall)
+import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
     BlockKey (..),
     HeightKey (..),
     HeightVal (..),
-    TxPlaces,
+    TxPlaces (..),
     TxPlacesKey (..),
     txPlace,
     txPlaces,
@@ -172,7 +173,7 @@ data Held (n :: Net) = Held
   { hash :: !BlockHash,
     -- | the time in its header
     time :: !Word32,
-    places :: !(Maybe (BlockReader n, BlockFileVal, TxPlaces))
+    places :: !(Maybe (BlockReader n, BlockFileVal, Int -> Maybe (Word32, Word32)))
   }
 
 -- | The block of the main chain at a height, as the reader sees it, if any.
@@ -182,7 +183,7 @@ held r height = do
   forM found $ \(hash, block) -> do
     files <- getBlockFileVal r hash
     tx <- getTxPlaces r hash
-    return Held {hash, time = block.header.timestamp, places = (,,) <$> r.blockFiles <*> files <*> tx}
+    return Held {hash, time = block.header.timestamp, places = (,,) <$> r.blockFiles <*> files <*> fmap txPlace tx}
   where
     mainAt = \case
       [] -> return Nothing
@@ -238,13 +239,14 @@ chainTxBytes r txs = do
 -- it holds a transaction.
 batchOf :: DatabaseReader n -> [(TxHash, BlockRef)] -> IO (Map.Map BlockHeight (Held n))
 batchOf r txs = do
-  unless (null txs) (atomicModifyIORef' batchCount (\n -> (n + 1, ())))
+  unless (null txs) (addCounter batchCount 1)
   heldBlocks r (map snd txs)
 
 -- | The blocks of the main chain at the heights of some places in the
 -- chain, each looked up once. A reader of a view has them in its table
 -- ("Haskoin.Store.Database.BlockTable"), and reads only the places of
--- their transactions, in one multi-get. Another reads the blocks at the
+-- their transactions, in one multi-get of the sixteen bytes of each: its
+-- own place and the next one, where it ends ('txPlace'). Another reads the blocks at the
 -- heights in one multi-get, and the data and places of the first block of
 -- each height in another, which is nearly always the block of the main
 -- chain ('held' otherwise).
@@ -259,16 +261,24 @@ heldBlocks r refs = case r.table of
     fromTable table = do
       let rows = [(height, row) | height <- heights, Just row <- [rowAt table height]]
           placed = [(height, row, v) | (height, row@Row {files = Just v}) <- rows]
-      txs <- case r.blockFiles of
-        Just _ -> Q.retrieveManyCF r (blockCF r.db) [TxPlacesKey row.hash | (_, row, _) <- placed]
-        Nothing -> return []
-      let places = Map.fromList [(height, (v, tx)) | ((height, _, v), Just tx) <- zip placed txs]
+      let files = Map.fromList [(height, (row.hash, v)) | (height, row, v) <- placed]
+          asked = [(height, position, hash, v) | BlockRef {height, position} <- refs, Just (hash, v) <- [Map.lookup height files]]
+      parts <- case (r.blockFiles, asked) of
+        (Just _, _ : _) ->
+          multiGetPartsCF r.db (blockCF r.db) 16 [(encodeSmall (TxPlacesKey hash), 8 * fromIntegral position) | (_, position, hash, _) <- asked]
+        _ -> return []
+      let places =
+            Map.fromListWith
+              (\(v, a) (_, b) -> (v, IntMap.union a b))
+              [ (height, (v, partPlaces (fromIntegral position) part))
+              | ((height, position, _, v), Just part) <- zip asked parts
+              ]
       return . Map.fromList $
         [ ( height,
             Held
               { hash = row.hash,
                 time = row.time,
-                places = (\bf (v, tx) -> (bf, v, tx)) <$> r.blockFiles <*> Map.lookup height places
+                places = (\bf (v, tx) -> (bf, v, (`IntMap.lookup` tx))) <$> r.blockFiles <*> Map.lookup height places
               }
           )
         | (height, row) <- rows
@@ -287,12 +297,18 @@ heldBlocks r refs = case r.table of
                   (,,)
                     <$> r.blockFiles
                     <*> (eitherToMaybe . decodeSmall =<< files)
-                    <*> (eitherToMaybe . decodeSmall =<< tx)
+                    <*> (fmap txPlace . eitherToMaybe . decodeSmall =<< tx)
             return [(height, Held {hash, time = block.header.timestamp, places})]
           _ -> maybe [] (\b -> [(height, b)]) <$> held r height
       return (Map.fromList (concat found))
     triples (a : b : c : more) = (a, b, c) : triples more
     triples _ = []
+
+-- | The places at a position and the next one, from the part of a
+-- t'TxPlaces' that starts at the first: the next is not there for the
+-- last transaction of its block.
+partPlaces :: Int -> ByteString -> IntMap.IntMap (Word32, Word32)
+partPlaces i part = IntMap.fromList [(i + k, p) | k <- [0, 1], Just p <- [txPlace (TxPlaces part) k]]
 
 -- | The block of a place in the chain among those looked up.
 blockOf :: Map.Map BlockHeight (Held n) -> BlockRef -> Held n
@@ -305,11 +321,11 @@ blockOf blocks ref = case ref of
 -- what a benchmark reads before and after a request to count the bodies
 -- that the request read. Whole blocks read at once are not counted.
 bodiesRead :: IO Word64
-bodiesRead = readIORef bodyCount
+bodiesRead = readCounter bodyCount
 
 -- | The count of 'bodiesRead'.
-bodyCount :: IORef Word64
-bodyCount = unsafePerformIO (newIORef 0)
+bodyCount :: Counter
+bodyCount = unsafePerformIO newCounter
 {-# NOINLINE bodyCount #-}
 
 -- | How many batches of bodies this process has read since it started:
@@ -320,11 +336,11 @@ bodyCount = unsafePerformIO (newIORef 0)
 -- after a request, beside 'bodiesRead', to see that the bodies of a page
 -- are not read one by one.
 bodyBatches :: IO Word64
-bodyBatches = readIORef batchCount
+bodyBatches = readCounter batchCount
 
 -- | The count of 'bodyBatches'.
-batchCount :: IORef Word64
-batchCount = unsafePerformIO (newIORef 0)
+batchCount :: Counter
+batchCount = unsafePerformIO newCounter
 {-# NOINLINE batchCount #-}
 
 -- | The bytes of a confirmed transaction, the transaction, and, if asked
@@ -362,12 +378,12 @@ readTx r blocks relocating coins h ref = case ref of
   MemRef {} -> missing "not a place in the chain"
   where
     missing = return . Left
-    readAt bf files places i = case txPlace places i of
+    readAt bf files places i = case places i of
       Nothing -> return (Left "no place for its position")
       Just (start, coinStart) -> do
-        let end = maybe files.block.size (fromIntegral . fst) (txPlace places (i + 1))
+        let end = maybe files.block.size (fromIntegral . fst) (places (i + 1))
             at = files.block {offset = files.block.offset + fromIntegral start, size = end - fromIntegral start}
-        atomicModifyIORef' bodyCount (\n -> (n + 1, ()))
+        addCounter bodyCount 1
         readBlockBytes bf at >>= \case
           Nothing -> return (Left "the block file does not hold it")
           Just bytes -> case decodeSmall bytes of
@@ -380,7 +396,7 @@ readTx r blocks relocating coins h ref = case ref of
     readCoins bf files places i start tx = case files.undo of
       Nothing -> return (Left "its block has no undo record")
       Just undo -> do
-        let end = maybe undo.size (fromIntegral . snd) (txPlace places (i + 1))
+        let end = maybe undo.size (fromIntegral . snd) (places (i + 1))
         readUndoBytes bf undo {offset = undo.offset + start, size = end - start} <&&> \case
           Nothing -> Left "the undo file does not hold its coins"
           Just bytes -> case decodeUndoCoins r.net bytes of

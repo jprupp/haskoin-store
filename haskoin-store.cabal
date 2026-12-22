@@ -93,6 +93,7 @@ library
       Haskoin.Store.ChainView
       Haskoin.Store.Codec
       Haskoin.Store.Common
+      Haskoin.Store.Counter
       Haskoin.Store.Database.BlockIndex
       Haskoin.Store.Database.BlockPages
       Haskoin.Store.Database.BlockTable

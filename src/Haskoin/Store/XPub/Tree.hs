@@ -160,7 +160,6 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.Hashable (Hashable)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
@@ -177,6 +176,7 @@ import Database.Redis (Connection, Reply (..))
 import Database.Redis qualified as R
 import Haskoin (Address, KnownNetwork, Net, Satoshi (..), encodeHex, sha256)
 import Haskoin.Store.Common (scanXPubBals)
+import Haskoin.Store.Counter (Counter, addCounter, newCounter, readCounter)
 import Haskoin.Store.Data (Balance (..), XPubBal (..), XPubSpec, nullBalance, zeroBalance)
 import Haskoin.Store.Database.Small (decodeSmall, runGetSmall)
 import Haskoin.Store.Database.Types (Entry (..))
@@ -1205,7 +1205,7 @@ treeWallet conn prefix block want touch ids loose = do
     MultiBulk (Just ks) | length ks == length ids -> do
       let found = map key ks
           pages = sum [length k.pages | Right Found {keyRead = Just k} <- found]
-      atomicModifyIORef' pagesCounter (\n -> (n + fromIntegral pages, ()))
+      addCounter pagesCounter (fromIntegral pages)
       return found
     other -> fail ("Redis, wallet: an answer of another shape: " <> show other)
   where
@@ -1271,11 +1271,11 @@ treeWallet conn prefix block want touch ids loose = do
 -- read. The reads of an advance, and the groups of ranges, are not pages
 -- of a wallet and are not counted.
 pagesRead :: IO Word64
-pagesRead = readIORef pagesCounter
+pagesRead = readCounter pagesCounter
 
 -- | The count of 'pagesRead'.
-pagesCounter :: IORef Word64
-pagesCounter = unsafePerformIO (newIORef 0)
+pagesCounter :: Counter
+pagesCounter = unsafePerformIO newCounter
 {-# NOINLINE pagesCounter #-}
 
 -- | The root and every node of the tree of a key at a block, by name, the
