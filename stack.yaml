@@ -33,8 +33,7 @@ extra-deps:
     commit: aae1a31b25bc9f9071315a92641686e035ad302c
   - git: https://github.com/jprupp/rocksdb-query
     commit: 836cc276c48b83608cf015aedac5620c0e2f6a2a
-  - git: https://github.com/jprupp/rocksdb-haskell
-    commit: c1fc144330cc7a18b619e8a42f289ba70783c80f
+  - /home/jprupp/.cache/haskoin-work/loop-rocksdb
   - git: https://github.com/jprupp/warpy
     commit: e7b95d6db6fe56f161f551eea2296ee61aa877d3
   - git: https://github.com/jprupp/warpy-server

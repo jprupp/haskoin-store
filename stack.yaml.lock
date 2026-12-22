@@ -45,17 +45,6 @@ packages:
     commit: 836cc276c48b83608cf015aedac5620c0e2f6a2a
     git: https://github.com/jprupp/rocksdb-query
 - completed:
-    commit: c1fc144330cc7a18b619e8a42f289ba70783c80f
-    git: https://github.com/jprupp/rocksdb-haskell
-    name: rocksdb-haskell-jprupp
-    pantry-tree:
-      sha256: b5453d9245a875ed68d8fc24982a1c5e7805955ac1276e044b5b81dd4484e756
-      size: 1449
-    version: 3.0.0
-  original:
-    commit: c1fc144330cc7a18b619e8a42f289ba70783c80f
-    git: https://github.com/jprupp/rocksdb-haskell
-- completed:
     commit: e7b95d6db6fe56f161f551eea2296ee61aa877d3
     git: https://github.com/jprupp/warpy
     name: warpy
