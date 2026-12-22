@@ -45,16 +45,27 @@ packages:
     commit: 040d50b225139d3f8509cca491ff88fbd51527be
     git: https://github.com/jprupp/rocksdb-query
 - completed:
-    commit: 24d32c4d9c6ea5b01bea4259b2478687bc2e41a7
+    commit: f8c5e6a2c3bc0f2a058a7d766c8dcfc50fa56ff9
     git: https://github.com/jprupp/bytewise
     name: bytewise
     pantry-tree:
-      sha256: 224069a106f2e32fb3c24846ad9aaac572e1a31169c202f0ae64353db989c950
-      size: 738
+      sha256: 93b2ea43a837be5a7acb6602d3c3dc21d3061877855162478207e5551e64f8e7
+      size: 802
     version: 0.1.0
   original:
-    commit: 24d32c4d9c6ea5b01bea4259b2478687bc2e41a7
+    commit: f8c5e6a2c3bc0f2a058a7d766c8dcfc50fa56ff9
     git: https://github.com/jprupp/bytewise
+- completed:
+    commit: d75b47b8baa411b942bc03dcee41025045f8b7b5
+    git: https://github.com/jprupp/sediment
+    name: sediment
+    pantry-tree:
+      sha256: acfb6f3cedcb20c8eb654e0e6b5959ca32a54b9d968c67f99f97e48f49afda79
+      size: 4075
+    version: 0.1.0
+  original:
+    commit: d75b47b8baa411b942bc03dcee41025045f8b7b5
+    git: https://github.com/jprupp/sediment
 - completed:
     commit: 2b475887a9b7224ac4cfdc46ec2c26b0b33dae31
     git: https://github.com/jprupp/rocksdb-haskell

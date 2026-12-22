@@ -7,8 +7,8 @@
 -- Portability : POSIX
 --
 -- The tables of the sediment folder of the store: their names, kinds and
--- sizes, as plain values. The store gives them to the library as its
--- schema when it opens or builds a folder. The bytes of each record are
+-- sizes, as the library's schema ("Sediment.Schema"), which the store
+-- gives the library when it opens or builds a folder. The bytes of each record are
 -- in "Haskoin.Store.Database.Records".
 --
 -- +------------+------------+---------------------------------+-------------------------+
@@ -39,11 +39,11 @@
 module Haskoin.Store.Database.Schema
   ( -- * Tables
     Name,
-    Tables (..),
-    ArrayTable (..),
-    SlotsTable (..),
-    IndexTable (..),
-    RunTable (..),
+    Schema (..),
+    ArraySpec (..),
+    SlotSpec (..),
+    IndexSpec (..),
+    RunSpec (..),
     tables,
 
     -- * Names
@@ -81,68 +81,28 @@ import Haskoin.Store.Database.Records
     txRecordSize,
   )
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
+import Sediment.Schema
+  ( ArraySpec (..),
+    IndexSpec (..),
+    Name,
+    RunSpec (..),
+    Schema (..),
+    SlotSpec (..),
+  )
 
--- | The name of a table: the first part of the names of its files.
-type Name = ByteString
-
--- | The tables of a folder, by kind, as the library's @Schema@ has them.
-data Tables = Tables
-  { arrays :: [ArrayTable],
-    slots :: [SlotsTable],
-    indexes :: [IndexTable],
-    runs :: [RunTable]
-  }
-
--- | Records of one size, appended, read by their position.
-data ArrayTable = ArrayTable
-  { name :: !Name,
-    recordSize :: !Int
-  }
-  deriving stock (Show, Eq)
-
--- | Records of one size, appended empty and filled once. The stamp is
--- the first bytes of a record, least significant first, all @ff@ for an
--- empty slot.
-data SlotsTable = SlotsTable
-  { name :: !Name,
-    recordSize :: !Int,
-    stampSize :: !Int
-  }
-  deriving stock (Show, Eq)
-
--- | A hash index: candidates for a key, which the caller confirms.
-data IndexTable = IndexTable
-  { name :: !Name,
-    keySize :: !Int,
-    fingerprint :: !Int,
-    payload :: !Int,
-    -- | whether the key is hashed with the folder's seed first
-    seeded :: !Bool
-  }
-  deriving stock (Show, Eq)
-
--- | A sorted run: the records of one key combine, older then newer.
-data RunTable = RunTable
-  { name :: !Name,
-    keySize :: !Int,
-    -- | key, older, newer; an empty result means the key is gone;
-    -- associative
-    combine :: ByteString -> ByteString -> ByteString -> ByteString
-  }
-
--- | The tables of a folder: those of every network, and @tokens@ where
--- the network has CashTokens (the argument).
-tables :: Bool -> Tables
+-- | The tables of a folder, as the library's schema: those of every
+-- network, and @tokens@ where the network has CashTokens (the argument).
+tables :: Bool -> Schema
 tables cashTokens =
-  Tables
+  Schema
     { arrays =
-        [ ArrayTable {name = blocksName, recordSize = blockRecordSize},
-          ArrayTable {name = txsName, recordSize = txRecordSize},
-          ArrayTable {name = idsName, recordSize = 32}
+        [ ArraySpec {name = blocksName, recordSize = blockRecordSize},
+          ArraySpec {name = txsName, recordSize = txRecordSize},
+          ArraySpec {name = idsName, recordSize = 32}
         ],
-      slots = [SlotsTable {name = spendersName, recordSize = spenderSize, stampSize = spenderStampSize}],
+      slots = [SlotSpec {name = spendersName, recordSize = spenderSize, stampSize = spenderStampSize}],
       indexes =
-        [ IndexTable
+        [ IndexSpec
             { name = txidsName,
               keySize = txidKeySize,
               fingerprint = txidFingerprintSize,
@@ -151,10 +111,10 @@ tables cashTokens =
             }
         ],
       runs =
-        [ RunTable {name = addressesName, keySize = addressesKeySize, combine = combineAddresses},
-          RunTable {name = coinsName, keySize = coinsKeySize, combine = combineCoins}
+        [ RunSpec {name = addressesName, keySize = addressesKeySize, combine = combineAddresses},
+          RunSpec {name = coinsName, keySize = coinsKeySize, combine = combineCoins}
         ]
-          <> [RunTable {name = tokensName, keySize = tokensKeySize, combine = combineTokens} | cashTokens]
+          <> [RunSpec {name = tokensName, keySize = tokensKeySize, combine = combineTokens} | cashTokens]
     }
 
 -- | The blocks of the main chain, by height.

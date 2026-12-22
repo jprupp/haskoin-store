@@ -132,6 +132,9 @@ library:
     - nqe ^>= 0.7.2
     - rocksdb-haskell-jprupp ^>= 3.0.0
     - rocksdb-query ^>= 0.9.0
+    # the folder of flat files that replaces RocksDB
+    # (Haskoin.Store.Database.Schema, Haskoin.Store.Database.Step)
+    - sediment >= 0.1 && < 0.2
     # the keys of the compressed scripts of undo data
     # (Haskoin.Store.NodeFiles.Compress)
     - secp256k1-haskell >= 3.3.0 && < 3.4

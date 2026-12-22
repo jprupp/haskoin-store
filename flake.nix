@@ -36,7 +36,13 @@
     };
     # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
     bytewise = {
-      url = "github:jprupp/bytewise/24d32c4d9c6ea5b01bea4259b2478687bc2e41a7";
+      url = "github:jprupp/bytewise/f8c5e6a2c3bc0f2a058a7d766c8dcfc50fa56ff9";
+      flake = false;
+    };
+    # TEMPORARY: sediment, the store's folder of flat files, from its branch
+    # store until it is on Hackage; stack.yaml names the same commit.
+    sediment = {
+      url = "github:jprupp/sediment/d75b47b8baa411b942bc03dcee41025045f8b7b5";
       flake = false;
     };
     rocksdb-haskell = {
@@ -74,7 +80,7 @@
   };
 
   outputs =
-    { self, nixpkgs, bytewise, haskoin-core, haskoin-client, rocksdb-query, rocksdb-haskell, warpy, warpy-server, nqe
+    { self, nixpkgs, bytewise, sediment, haskoin-core, haskoin-client, rocksdb-query, rocksdb-haskell, warpy, warpy-server, nqe
     , statsd-rupp, secp256k1-haskell, murmur3, testbed }:
     let
       inherit (nixpkgs) lib;
@@ -124,6 +130,7 @@
         # own CI runs them, or where they need Podman, which the sandbox
         # lacks.
         bytewise = final.callCabal2nix "bytewise" bytewise { };
+        sediment = hl.dontCheck (final.callCabal2nix "sediment" sediment { });
         haskoin-core = hl.dontCheck (final.callCabal2nix "haskoin-core" haskoin-core { });
         haskoin-client = hl.dontCheck (final.callCabal2nix "haskoin-client" haskoin-client { });
         warpy = final.callCabal2nix "warpy" warpy { };
