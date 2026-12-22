@@ -173,17 +173,17 @@
     "sediment": {
       "flake": false,
       "locked": {
-        "lastModified": 1797976429,
-        "narHash": "sha256-pOD9TZensgMfK///OPAxmJKHo5B+ZV6emUdSnFTQfRQ=",
+        "lastModified": 1797978660,
+        "narHash": "sha256-ryzGy4Nlq4liDrmN4q7S7lBbK9sYHbmADKEoC+ce93A=",
         "owner": "jprupp",
         "repo": "sediment",
-        "rev": "1dcf57b1c30612d24c5f4cd2c098c0d803b9ca0d",
+        "rev": "d4f8d8fee6ec12ea03dd1d402f23059bbf6021e8",
         "type": "github"
       },
       "original": {
         "owner": "jprupp",
         "repo": "sediment",
-        "rev": "1dcf57b1c30612d24c5f4cd2c098c0d803b9ca0d",
+        "rev": "d4f8d8fee6ec12ea03dd1d402f23059bbf6021e8",
         "type": "github"
       }
     },
