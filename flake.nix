@@ -27,7 +27,7 @@
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/c55e40a2f815782a29586902498b0f7bfc2f9638";
+      url = "github:jprupp/haskoin-client/af55eb513d4a496928524400d2d7fd1ea346e54f";
       flake = false;
     };
     rocksdb-query = {
@@ -35,7 +35,7 @@
       flake = false;
     };
     rocksdb-haskell = {
-      url = "github:jprupp/rocksdb-haskell/65374c16963b789d08131148132539a885e17810";
+      url = "github:jprupp/rocksdb-haskell/2b475887a9b7224ac4cfdc46ec2c26b0b33dae31";
       flake = false;
     };
     warpy = {
