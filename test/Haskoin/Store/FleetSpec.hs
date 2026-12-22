@@ -73,6 +73,7 @@ spec :: Spec
 spec = do
   turns
   votes
+  takings
   remembered
 
 turns :: Spec
@@ -221,6 +222,34 @@ reaching n = reverse . snd . foldl step ([], [])
   where
     step (kept, reached) k =
       (take n (k : filter (/= k) kept), if k `elem` kept then reached else k : reached)
+
+takings :: Spec
+takings = describe "whether a store may take the keeping after the last keeper" $ do
+  let -- the rule asks for the work alone, so each height is another
+      at n w = Held {height = n, work = w}
+      few = [1 .. 4]
+      every = [(l, n, b) | l <- few, n <- few, b <- few]
+      takes (l, n, b) = mayTakeAfter (Just (at 9 l)) (Just (at 5 n)) (at 1 b)
+  it "it may at the last keeper's work, and at more" $ do
+    takes (2, 2, 2) `shouldBe` True
+    takes (2, 2, 3) `shouldBe` True
+    takes (2, 3, 3) `shouldBe` True
+  it "it may not while it, its node or both are below the last keeper's work" $ do
+    takes (3, 2, 3) `shouldBe` False
+    takes (3, 3, 2) `shouldBe` False
+    takes (3, 2, 2) `shouldBe` False
+  it "it may not while its node is behind it, whatever the last keeper had" $ do
+    takes (1, 3, 2) `shouldBe` False
+    mayTakeAfter Nothing (Just (at 3 3)) (at 2 2) `shouldBe` False
+  it "with no last block, it may as soon as its node has its newest block" $ do
+    mayTakeAfter Nothing (Just (at 1 1)) (at 1 1) `shouldBe` True
+    mayTakeAfter Nothing (Just (at 1 1)) (at 2 2) `shouldBe` True
+  it "it may not with a newest block that its node does not know" $ do
+    mayTakeAfter Nothing Nothing (at 2 2) `shouldBe` False
+    mayTakeAfter (Just (at 1 1)) Nothing (at 2 2) `shouldBe` False
+  it "the fleet never goes back at a change of keeper, and every store at the last work or past it is let in" $
+    [e | e@(l, n, b) <- every, takes e /= (minimum [n, b] >= l && maximum [l, n, b] == b)]
+      `shouldBe` []
 
 remembered :: Spec
 remembered = describe "remembered answers of the node (the work of a block)" $ do

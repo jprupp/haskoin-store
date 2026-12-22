@@ -30,7 +30,7 @@ where
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.Word (Word64)
-import Haskoin.Store.Fleet (StepDown)
+import Haskoin.Store.Fleet (Refusal, StepDown)
 
 -- | One store's time as the keeper of the pool: the name of the store and
 -- a random word that it drew when it took the keeping, as the field of
@@ -64,9 +64,8 @@ data Lease
   | -- | this store had it, in this tenure, and gave it up, for this
     -- reason ('Haskoin.Store.Fleet.stepsDown')
     SteppedDown !StepDown
-  | -- | nobody has it, and this store may not take it: it would have to
-    -- give it up at once ('Haskoin.Store.Fleet.stepsDown')
-    Declined
+  | -- | nobody has it, and this store may not take it, for this reason
+    Declined !Refusal
   deriving (Eq, Show)
 
 -- | What became of an attempt to move the tip.

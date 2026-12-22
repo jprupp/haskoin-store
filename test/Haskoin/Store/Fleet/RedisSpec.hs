@@ -75,12 +75,13 @@ keeperTenure conn keys =
 -- | The keeping of the pool for a store of this name, as its turn takes,
 -- renews or gives it up ('D.hold'), for a lease of so many milliseconds,
 -- with the tenure that it holds, if any, and its node's best block and
--- where it stands, if its node said one. A new tenure is drawn at random.
+-- where it stands, if its node said one: the store has that block, so its
+-- newest one stands there too. A new tenure is drawn at random.
 holdLease ::
   Redis.Connection -> FleetKeys -> ByteString -> Maybe Tenure -> Word64 -> Maybe (ByteString, Held) -> IO Lease
 holdLease conn keys name mine lease best = do
   fresh <- randomNumber
-  insist conn (D.hold (D.poolKeys keys.prefix) name mine fresh (toInteger lease) Nothing keys.size best)
+  insist conn (D.hold (D.poolKeys keys.prefix) name mine fresh (toInteger lease) Nothing keys.size best (snd <$> best))
 
 -- | A store reports its recent blocks, newest first, under a lease of so
 -- many milliseconds ('D.report'), with its ballot ('ballotValue'), if it
@@ -472,13 +473,13 @@ spec = do
       let k = D.poolKeys keys.prefix
           status =
             KeeperStatus {synced = True, primed = True, dirty = False, known = 0, held = 1, refilling = False}
-      a <- insist conn (D.hold k "a" Nothing "1" 10000 (Just 1000) 32 Nothing) >>= taken
+      a <- insist conn (D.hold k "a" Nothing "1" 10000 (Just 1000) 32 Nothing Nothing) >>= taken
       fleetReport conn keys Nothing 60000 "a" [block 1]
       fleetCommit conn keys 4 Nothing Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
       putAt conn keys 4 a [(txOf 7 [out 0 0])] `shouldReturn` True
       -- a renews, then stalls past its lease, and b takes the keeping
-      insist conn (D.hold k "a" (Just a) "2" 10000 (Just 5000) 32 Nothing) `shouldReturn` Renewed
-      insist conn (D.hold k "b" Nothing "3" 10000 (Just 40000) 32 Nothing) >>= \case
+      insist conn (D.hold k "a" (Just a) "2" 10000 (Just 5000) 32 Nothing Nothing) `shouldReturn` Renewed
+      insist conn (D.hold k "b" Nothing "3" 10000 (Just 40000) 32 Nothing Nothing) >>= \case
         TakenAnew b -> do
           -- a wakes: none of its writes is carried out
           putAt conn keys 4 a [(txOf 8 [out 0 1])] `shouldReturn` False
@@ -531,8 +532,12 @@ spec = do
         -- the stores go on voting on it while nobody keeps
         releaseLease conn keys a 60000
         fleetNext conn keys `shouldReturn` Just (block 2, held 2)
+        -- it stands in the way of a store below it
+        holdLease conn keys "b" Nothing 60000 Nothing `shouldReturn` Declined F.BelowLast
+        holdLease conn keys "b" Nothing 60000 (Just (block 1, held 1)) `shouldReturn` Declined F.BelowLast
+        fleetNext conn keys `shouldReturn` Just (block 2, held 2)
         -- a new keeper says its own: the old one's is gone with its tenure
-        b <- holdLease conn keys "b" Nothing 60000 Nothing >>= taken
+        b <- holdLease conn keys "b" Nothing 60000 (Just (block 2, held 2)) >>= taken
         fleetPropose conn keys a (block 3) (held 3) `shouldReturn` False
         fleetNext conn keys `shouldReturn` Nothing
         fleetPropose conn keys b (block 3) (held 3) `shouldReturn` True
@@ -556,7 +561,7 @@ spec = do
         holdLease conn keys "a" (Just a) 60000 (Just (block 1, ours)) `shouldReturn` SteppedDown F.Outnumbered
         fleetNext conn keys `shouldReturn` Just (block 1, ours)
         -- it may not take the keeping back, which it would give up at once
-        holdLease conn keys "a" Nothing 60000 (Just (block 1, ours)) `shouldReturn` Declined
+        holdLease conn keys "a" Nothing 60000 (Just (block 1, ours)) `shouldReturn` Declined F.AtOnce
         -- a store on the other branch may; its first block is its own
         void (holdLease conn keys "b" Nothing 60000 (Just (block 9, theirs)) >>= taken)
         fleetNext conn keys `shouldReturn` Nothing
@@ -577,7 +582,7 @@ spec = do
         void (says "c" 3)
         holdLease conn keys "a" (Just a) 60000 (Just (block 1, at 1)) `shouldReturn` SteppedDown F.Outpaced
         -- nor may it take the keeping back while they are
-        holdLease conn keys "a" Nothing 60000 (Just (block 1, at 1)) `shouldReturn` Declined
+        holdLease conn keys "a" Nothing 60000 (Just (block 1, at 1)) `shouldReturn` Declined F.AtOnce
         void (holdLease conn keys "b" Nothing 60000 (Just (block 3, at 3)) >>= taken)
     it "keeps each store's ballot and recent blocks until the ballot runs out" $
       \(conn, fresh) -> do

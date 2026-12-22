@@ -150,13 +150,16 @@ another when its count of moves is higher, or the same with a higher version.
    The argument is in [design/pool-view-cache.md](design/pool-view-cache.md).
 3. **A store without the tip's block waits.** It never answers from an older view of its own (`memberAwaitTip`, "At
    each block" below).
+4. **A new keeper starts from where the last one had got to**, or from as much work ("When the keeper changes").
 
-(1) is checked by property (g) of [keeper.md](keeper.md); (2) and (3) by `Haskoin.Store.Fleet.CacheSpec`.
+(1) and (4) are checked by properties (g) and (h) of [keeper.md](keeper.md); (2) and (3) by
+`Haskoin.Store.Fleet.CacheSpec`.
 
 **What is not guaranteed.**
 
 - **A Redis that lost its data.** Requests get 503 until a store takes the keeping, and the first keeper sets the tip
-  at its own newest block, which may be below the tip that was lost
+  at its own newest block, which may be below the tip that was lost: the last keeper's next block, which would have
+  kept a store from it, went with the data
   ([fleet-mempool.md](fleet-mempool.md#when-redis-goes-away)).
 - **A Redis restored from an older copy.** The tip, the count of moves and the versions go back, under the same word,
   and the stores cannot tell: they answer from the restored state.
@@ -196,6 +199,12 @@ A store that is merely behind, or that merely imported a block first, never coun
 keeps, a store takes the keeping only if these same rules would not make it step down at once. A change of keeper is
 cheap: the new keeper repairs the pool from its node's mempool.
 
+Nor does a store take the keeping while it is below what the fleet had reached: its newest block must have at least
+the work of the block that the last keeper held next, and its node must have that much too. So a lone store that comes
+back from a loss of power some blocks short, with a node that lost its newest blocks as well, waits for its node
+instead of moving the tip back and emptying the pool. Until then it answers 503, or, one block short, holds its
+requests.
+
 The rules, the steps that apply them and what a checker found of them are in [keeper.md](keeper.md): "The rules", and
 [keeper.md, "What the rules mean for a fleet"](keeper.md#what-the-rules-mean-for-a-fleet).
 
@@ -228,3 +237,5 @@ are built again on demand.
 - **A burst changes the keeper** when the keeper's node hears two blocks a few seconds after every other node. It is
   cheap by design: the new keeper repairs the pool by the difference with its node's mempool.
 - **A fleet split three ways has no keeper** until the next block.
+- **A fleet whose stores all lost their newest blocks has no keeper**, and answers 503 where a store lacks the tip,
+  until a node has the work that the fleet had reached. The tip does not go back instead.
