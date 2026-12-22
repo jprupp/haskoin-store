@@ -655,7 +655,7 @@ instance Key UnspentKey
 instance KeyValue UnspentKey UnspentVal
 
 -- | Build an t'Unspent' from an address output entry. Returns 'Nothing' for a short key.
-toUnspent :: (KnownNetwork n) => AddrOutKey n -> OutVal -> Maybe (Unspent n)
+toUnspent :: AddrOutKey n -> OutVal -> Maybe (Unspent n)
 toUnspent (AddrOutKey address block outpoint) (OutVal value script) =
   -- the key holds the address that 'scriptToAddressBS' gave the script
   -- when the output was indexed: no need to parse the script again
