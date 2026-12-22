@@ -183,11 +183,11 @@ associative f key a b c = f key (f key a b) c === f key a (f key b c)
 goldens :: [(String, ByteString, [Text])]
 goldens =
   [ ("a block record", encodeBlockRecord block0, blockHex <> ["000000000000000000000000"]),
-    ("a block record with an undo record", encodeBlockRecord block0 {undo = Just (Place 0 100 40)}, blockHex <> ["640000002800000001000000"]),
-    ("a tx record", encodeTxRecord (TxRecord 1 0x0203 0x04050607), ["010000000302000007060504"]),
+    ("a block record with an undo record", encodeBlockRecord block0 {undo = Just (Place 0 100 40)}, blockHex <> ["0000006400000028", "01", "000000"]),
+    ("a tx record", encodeTxRecord (TxRecord 1 0x0203 0x04050607), ["00000001", "00000203", "04050607"]),
     ("a txid", encodeTxId category, [countHex]),
-    ("a tx number", encodeTxNumber 0x01020304, ["04030201"]),
-    ("a spender", encodeSpender (Spender 0x01020304 5), ["0403020105000000"]),
+    ("a tx number", encodeTxNumber 0x01020304, ["01020304"]),
+    ("a spender (stamp, then input; both big-endian)", encodeSpender (Spender 0x01020304 5), ["01020304", "00000005"]),
     ("the bytes of an address", addressBytes p2pkh, ["00a79b7a52e65daf53d3a04d9120eb5cd6268bc674"]),
     ("an address key, with SHA-256 for the keyed hash", addressKeyBytes akey, [akeyHex]),
     ("the key of a balance", balanceKey akey, [akeyHex, "00000000"]),
@@ -207,14 +207,18 @@ goldens =
     ("an output of a category", encodeOutVal (OutVal 0x0102 "\x6a"), ["0000000000000102", "0000000000000001", "6a"])
   ]
 
--- | The first 212 bytes of 'block0', up to its undo place.
+-- | The first 212 bytes of 'block0', up to its undo place: header, hash,
+-- chain work, then the numbers, all most significant byte first.
 blockHex :: [Text]
 blockHex =
-  [ "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e",
-    "67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000000102030405060708090a0b0c0d0e0f",
-    "101112131415161718191a1b1c1d1e1f0200000000000000000000000000000000000000000000000000000000000000",
-    "1d0100007404000001000000000000000000000000000000000000000100000000f2052a010000000000000000000000",
-    "00f2052a0100000000000000080000001d010000"
+  [ "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000",
+    countHex,
+    "0000000000000000000000000000000000000000000000000000000000000002",
+    "0000011d00000474" <> "00000001",
+    "0000000000000000" <> "0000000000000000",
+    "00000001",
+    "000000012a05f200" <> "0000000000000000" <> "000000012a05f200",
+    "00000000" <> "00000008" <> "0000011d"
   ]
 
 -- | The genesis block of regtest, with a hash of the bytes 0 to 31.

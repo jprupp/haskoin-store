@@ -25,7 +25,9 @@
 -- = The records
 --
 -- * __Arrays__ (@blocks@, @txs@, @ids@) and __slots__ (@spenders@): records
---   of a fixed size, numbers least significant byte first.
+--   of a fixed size, numbers most significant byte first, as the stamp
+--   of a slot must be (the sediment library reads stamps most significant
+--   byte first).
 -- * __Index__ @txids@: the payload is a tx number, 4 bytes.
 -- * __Runs__ (@addresses@, @coins@, @tokens@): keys of a fixed size,
 --   numbers most significant byte first, so that the bytes sort as the
@@ -178,10 +180,8 @@ import Data.Bytewise
     encode,
     getBE,
     getBytes,
-    getLE,
     putBE,
     putByteString,
-    putLE,
     putWith,
     runGet,
     runPut,
@@ -360,16 +360,16 @@ encodeBlockRecord r = runPut $ do
   put r.header
   put r.hash
   putByteString (workBytes r.work)
-  mapM_ (putLE @Word32) [r.size, r.weight, r.count]
-  mapM_ (putLE @Word64) [r.first, r.firstOutput]
-  putLE @Word32 r.outputCount
-  mapM_ (putLE @Word64) [r.outputs, r.fee, r.subsidy]
-  mapM_ (putLE @Word32 . word32 "block place") [r.block.file, r.block.offset, r.block.size]
+  mapM_ (putBE @Word32) [r.size, r.weight, r.count]
+  mapM_ (putBE @Word64) [r.first, r.firstOutput]
+  putBE @Word32 r.outputCount
+  mapM_ (putBE @Word64) [r.outputs, r.fee, r.subsidy]
+  mapM_ (putBE @Word32 . word32 "block place") [r.block.file, r.block.offset, r.block.size]
   case r.undo of
-    Nothing -> mapM_ (putLE @Word32) [0, 0] >> putLE @Word8 0
+    Nothing -> mapM_ (putBE @Word32) [0, 0] >> putBE @Word8 0
     Just u
       | u.file /= r.block.file -> error "block record: an undo record in another file than its block"
-      | otherwise -> mapM_ (putLE @Word32 . word32 "undo place") [u.offset, u.size] >> putLE @Word8 1
+      | otherwise -> mapM_ (putBE @Word32 . word32 "undo place") [u.offset, u.size] >> putBE @Word8 1
   putByteString (BS.replicate 3 0)
 
 -- | A record of @blocks@ from its bytes.
@@ -380,36 +380,36 @@ decodeBlockRecord bytes
       header <- get
       hash <- get
       work <- workOf <$> getBytes 32
-      size <- getLE @Word32
-      weight <- getLE @Word32
-      count <- getLE @Word32
-      first <- getLE @Word64
-      firstOutput <- getLE @Word64
-      outputCount <- getLE @Word32
-      outputs <- getLE @Word64
-      fee <- getLE @Word64
-      subsidy <- getLE @Word64
+      size <- getBE @Word32
+      weight <- getBE @Word32
+      count <- getBE @Word32
+      first <- getBE @Word64
+      firstOutput <- getBE @Word64
+      outputCount <- getBE @Word32
+      outputs <- getBE @Word64
+      fee <- getBE @Word64
+      subsidy <- getBE @Word64
       block <- Place <$> int <*> int <*> int
       undoPlace <- Place block.file <$> int <*> int
       undo <-
-        getLE @Word8 >>= \case
+        getBE @Word8 >>= \case
           0 -> pure Nothing
           1 -> pure (Just undoPlace)
           b -> fail ("block record: " <> show b <> " for whether it has an undo record")
       pure BlockRecord {..}
   where
-    int = fromIntegral <$> getLE @Word32
+    int = fromIntegral <$> getBE @Word32
 
--- | Chain work in 32 bytes, least significant first. An error outside
+-- | Chain work in 32 bytes, most significant first. An error outside
 -- 0 to 2^256 - 1.
 workBytes :: Integer -> ByteString
 workBytes w
   | w < 0 || w >= 2 ^ (256 :: Int) = error ("block record: chain work " <> show w <> " outside 256 bits")
-  | otherwise = BS.pack [fromIntegral (w `shiftR` (8 * i)) | i <- [0 .. 31]]
+  | otherwise = BS.pack [fromIntegral (w `shiftR` (8 * i)) | i <- [31, 30 .. 0]]
 
 -- | Chain work from its 32 bytes.
 workOf :: ByteString -> Integer
-workOf = BS.foldr (\b acc -> acc `shiftL` 8 .|. fromIntegral b) 0
+workOf = BS.foldl' (\acc b -> acc `shiftL` 8 .|. fromIntegral b) 0
 
 -- | A number of a place in 4 bytes, or an error.
 word32 :: String -> Int -> Word32
@@ -453,20 +453,20 @@ data TxRecord = TxRecord
   }
   deriving stock (Show, Eq, Generic)
 
--- | Bytes of a record of @txs@: three numbers of 4 bytes, least
+-- | Bytes of a record of @txs@: three numbers of 4 bytes, most
 -- significant first.
 txRecordSize :: Int
 txRecordSize = 12
 
 -- | The bytes of a record of @txs@.
 encodeTxRecord :: TxRecord -> ByteString
-encodeTxRecord r = runPut (mapM_ (putLE @Word32) [r.offset, r.coins, r.firstOutput])
+encodeTxRecord r = runPut (mapM_ (putBE @Word32) [r.offset, r.coins, r.firstOutput])
 
 -- | A record of @txs@ from its bytes.
 decodeTxRecord :: ByteString -> Either String TxRecord
 decodeTxRecord bytes
   | BS.length bytes /= txRecordSize = Left ("a tx record of " <> show (BS.length bytes) <> " bytes")
-  | otherwise = runGet (TxRecord <$> getLE @Word32 <*> getLE @Word32 <*> getLE @Word32) bytes
+  | otherwise = runGet (TxRecord <$> getBE @Word32 <*> getBE @Word32 <*> getBE @Word32) bytes
 
 -- | A record of @ids@: the 32 bytes of a txid, in the order of the
 -- @Serial@ instance of haskoin-core, as the RocksDB keys have it.
@@ -479,29 +479,30 @@ decodeTxId bytes
   | BS.length bytes /= 32 = Left ("a txid of " <> show (BS.length bytes) <> " bytes")
   | otherwise = decode bytes
 
--- | The payload of the index @txids@: a tx number in 4 bytes, least
+-- | The payload of the index @txids@: a tx number in 4 bytes, most
 -- significant first.
 encodeTxNumber :: Word32 -> ByteString
-encodeTxNumber n = runPut (putLE @Word32 n)
+encodeTxNumber n = runPut (putBE @Word32 n)
 
 -- | A tx number from a payload of @txids@.
 decodeTxNumber :: ByteString -> Either String Word32
 decodeTxNumber bytes
   | BS.length bytes /= 4 = Left ("a tx number of " <> show (BS.length bytes) <> " bytes")
-  | otherwise = runGet (getLE @Word32) bytes
+  | otherwise = runGet (getBE @Word32) bytes
 
 -- | A record of the slots @spenders@: the spender's tx number (the stamp)
--- and its input index, 4 bytes each, least significant first, as the
--- file of spenders of the bootstrap has them
--- ("Haskoin.Store.Settled.Files.Spenders").
+-- and its input index, 4 bytes each, most significant first: the
+-- library reads a stamp most significant byte first. (The file of
+-- spenders of the bootstrap, "Haskoin.Store.Settled.Files.Spenders",
+-- still has them least significant first.)
 encodeSpender :: Spender -> ByteString
-encodeSpender s = runPut (putLE @Word32 s.tx >> putLE @Word32 s.input)
+encodeSpender s = runPut (putBE @Word32 s.tx >> putBE @Word32 s.input)
 
 -- | A spender from a record of @spenders@.
 decodeSpender :: ByteString -> Either String Spender
 decodeSpender bytes
   | BS.length bytes /= spenderSize = Left ("a spender of " <> show (BS.length bytes) <> " bytes")
-  | otherwise = runGet (Spender <$> getLE @Word32 <*> getLE @Word32) bytes
+  | otherwise = runGet (Spender <$> getBE @Word32 <*> getBE @Word32) bytes
 
 -------------------------------------------------------------------------------
 -- Keys of the runs
