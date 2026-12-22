@@ -121,9 +121,9 @@ where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Bytewise (getBE, putBE, runGet, runPut)
+import Data.Bytewise (getBE, getMaybeOf, putBE, putMaybeOf, runGet, runPut)
 import Data.Word (Word32, Word64)
-import Haskoin (getInteger, getLengthBytes, getMaybe, putInteger, putLengthBytes, putMaybe)
+import Haskoin (getInteger, getLengthBytes, putInteger, putLengthBytes)
 
 -- | Where a block stands in its chain: its height, and the work of the
 -- chain up to it, as the node gives them (@getblockheader@). Of the block
@@ -325,7 +325,7 @@ stepsDown now block next others
 -- most significant first, and the work ('putInteger').
 ballotValue :: Maybe (ByteString, Vote) -> Held -> ByteString
 ballotValue on best = runPut $ do
-  putMaybe (\(b, v) -> putLengthBytes b >> putLengthBytes (voteText v)) on
+  putMaybeOf (\(b, v) -> putLengthBytes b >> putLengthBytes (voteText v)) on
   putBE @Word32 best.height
   putInteger best.work
 
@@ -340,7 +340,7 @@ readBallot value = case C.readInteger value of
         Just Ballot {on = voted, best = Held {height, work}, expires = fromInteger expires}
   _ -> Nothing
   where
-    ballot = (,,) <$> getMaybe ((,) <$> getLengthBytes <*> getLengthBytes) <*> getBE @Word32 <*> getInteger
+    ballot = (,,) <$> getMaybeOf ((,) <$> getLengthBytes <*> getLengthBytes) <*> getBE @Word32 <*> getInteger
 
 -- | The block, the height and the work of a value of @fleet:next@, with
 -- blocks of this size: the block, then its height in 4 bytes, most

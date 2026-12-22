@@ -36,13 +36,13 @@
     };
     # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
     bytewise = {
-      url = "github:jprupp/bytewise/f8c5e6a2c3bc0f2a058a7d766c8dcfc50fa56ff9";
+      url = "github:jprupp/bytewise/23be95351e6ea19a3ef651266c88c7c7e7a04fe8";
       flake = false;
     };
     # TEMPORARY: sediment, the store's folder of flat files, from its branch
     # store until it is on Hackage; stack.yaml names the same commit.
     sediment = {
-      url = "github:jprupp/sediment/d75b47b8baa411b942bc03dcee41025045f8b7b5";
+      url = "github:jprupp/sediment/1dcf57b1c30612d24c5f4cd2c098c0d803b9ca0d";
       flake = false;
     };
     rocksdb-haskell = {
