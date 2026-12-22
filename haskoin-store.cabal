@@ -98,9 +98,14 @@ library
       Haskoin.Store.Database.BlockPages
       Haskoin.Store.Database.Blocks
       Haskoin.Store.Database.Chain
+      Haskoin.Store.Database.Derived
+      Haskoin.Store.Database.Folder
+      Haskoin.Store.Database.Logic
       Haskoin.Store.Database.Metrics
       Haskoin.Store.Database.Places
+      Haskoin.Store.Database.Query
       Haskoin.Store.Database.Query.Pooled
+      Haskoin.Store.Database.Reader
       Haskoin.Store.Database.Records
       Haskoin.Store.Database.Rocks.BlockIndex
       Haskoin.Store.Database.Rocks.BlockTable

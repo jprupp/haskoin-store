@@ -68,6 +68,7 @@ module Haskoin.Store.Database.Chain
     getTxIdsIn,
     checkSlots,
     getChainSpender,
+    outputSource,
     chainSpendersOf,
     withChainSpenders,
 
@@ -876,6 +877,29 @@ getChainSpender c p =
     head' = \case
       [h] -> h
       _ -> error "One id read for one number"
+
+-- | Where an output of the main chain is, if it is there and no block
+-- spends it: the number of its transaction and its output number, which
+-- is its slot in @spenders@. What the step of a block needs of each output
+-- that it spends ("Haskoin.Store.Database.Step"). Of two transactions with
+-- one id, the later one ('txNumberOf').
+outputSource :: Chain n -> OutPoint -> IO (Maybe (Word64, Word64))
+outputSource c p =
+  txNumberOf c p.hash >>= \case
+    Nothing -> return Nothing
+    Just n ->
+      refOf c n >>= \case
+        BlockRef {height}
+          | Just r <- recordAt c height -> do
+              (o, k) <- outputsOf c r n
+              let out = o + fromIntegral p.index
+              if p.index >= k
+                then return Nothing
+                else
+                  c.view.slot spendersName out 1 >>= \case
+                    [Nothing] -> return (Just (n, out))
+                    _ -> return Nothing
+        _ -> throwIO (NumberUnknown n)
 
 -- | Records of transactions, with the inputs of blocks that spend their
 -- outputs added to whatever spenders the records have already
