@@ -3,11 +3,11 @@
     "haskoin-client": {
       "flake": false,
       "locked": {
-        "lastModified": 1797904976,
-        "narHash": "sha256-EjksPNGlZslzViSVNLtTHRV78nMvnfLDblH3quedQxs=",
+        "lastModified": 1797920456,
+        "narHash": "sha256-TYEcV+ue9PqzVYBblFutI9mIpfE0PPBXboPI1niYJxM=",
         "ref": "perf-loop",
-        "rev": "a59c94e9661bc0a52dccbf3bb9b004f1c5a12485",
-        "revCount": 15,
+        "rev": "c55e40a2f815782a29586902498b0f7bfc2f9638",
+        "revCount": 17,
         "type": "git",
         "url": "file:///home/jprupp/.cache/haskoin-work/loop-client"
       },
