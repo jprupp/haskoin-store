@@ -425,7 +425,7 @@ checksum of its undo record, with no walk. A durable place that fails that check
 | at its recorded block place, with an undo record that holds the same bytes as the recorded one (twins, "Which undo record") | writes its new places, and says nothing |
 | nowhere | stops following, until a walk finds the files right |
 
-The database holds only the places of a block and of its transactions (`BlockFileKey`, `TxPlacesKey`), so a
+The database holds only the places of a block and of its transactions (`BlockFileKey`, and the records of `txs.dat`, [block-files.md](block-files.md)), so a
 block that moved needs only its places written again. Until a check passes with no restart of the node in the
 middle, no block is durable.
 

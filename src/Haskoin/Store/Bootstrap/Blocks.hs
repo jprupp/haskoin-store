@@ -7,12 +7,14 @@
 -- Portability : POSIX
 --
 -- The rows of the blocks that a bootstrap writes: in the family of the
--- blocks, each block's head (a t'Haskoin.Store.BlockHead.BlockHead'), the
--- chunks of the ids of its transactions, its places in the node's files,
--- the places of its transactions; in the family of the heights, the
--- block of each height; in the family of the numbers, the block of the
--- number of each block's first transaction. They are the rows that the import of each block
--- writes ("Haskoin.Store.Logic"), made with the same encoders.
+-- blocks, each block's head (a t'Haskoin.Store.BlockHead.BlockHead') and
+-- its places in the node's files; in the family of the heights, the block
+-- of each height; in the family of the numbers, the block of the number
+-- of each block's first transaction. They are the rows that the import of
+-- each block writes ("Haskoin.Store.Logic"), made with the same encoders.
+-- The ids and places of the transactions go in the records of the file of
+-- the slots ("Haskoin.Store.Database.TxSlots"), synced before the tables
+-- are taken in.
 --
 -- = Why apart from the large families
 --
@@ -27,7 +29,7 @@
 -- = The order
 --
 -- The keys of the family of the blocks start with a byte for each kind,
--- then the hash of the block (and the number of a chunk of ids): the rows
+-- then the hash of the block: the rows
 -- of each kind go in the order of their keys, one kind after the other,
 -- in one table file each. The facts are
 -- found by an index of their places in the files, sorted by hash.
@@ -52,7 +54,7 @@ import Haskoin (BlockHash, BlockHeader (..), BlockHeight, KnownNetwork, Network,
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Bootstrap.Table (TableError (..), TableOptions, TableWriter, tablePut, withTable)
-import Haskoin.Store.Database.TxSlots (closeTxSlots, noPlace, openTxSlots, writeRecords)
+import Haskoin.Store.Database.TxSlots (closeTxSlots, noPlace, openTxSlots, syncSlots, writeRecords)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
@@ -171,6 +173,11 @@ blockTables net options dir slotsPath chain factFiles = bracket (openTxSlots slo
         t
         (encode (NumberKey (firsts V.! fromIntegral b.block.height)))
         (encode NumberVal {height = b.block.height, hash = b.block.hash, slot = firsts V.! fromIntegral b.block.height})
+  -- the records on the drive before the tables that name them are taken
+  -- in and the mark of the bootstrap goes: after that, nothing builds the
+  -- file again, and a short file or one with holes would stop the store
+  -- or give wrong ids
+  syncSlots slots
   pure $
     [("block", path k) | (k, n) <- zip kinds counts, n > 0]
       <> [("height", path "heights") | heightRows > 0]
