@@ -1,0 +1,453 @@
+-- |
+-- Module      : Haskoin.Store.Database.Step
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- What the import of one block adds to the folder of flat files: a step of
+-- the library ("Sediment.Schema"), made of the records of the tables of
+-- "Haskoin.Store.Database.Schema", in the formats of
+-- "Haskoin.Store.Database.Records". It is the same data that the import of
+-- "Haskoin.Store.Logic" writes to RocksDB today, in the new layout.
+--
+-- 'blockStep' is pure. It is given what the import has of a block: the
+-- block worked out once, a t'PreparedBlock'; its node; its places in the
+-- node's files and its undo record; the numbers of the chain before it;
+-- and, for each output that the block spends from an earlier block, where
+-- that output is, a t'Source'. That is the one read that an import makes,
+-- and the caller makes it: a t'StepInput' holds it. Everything else comes
+-- from the block and its undo record: the amount, script and address of
+-- each spent output are in the undo record, so no unspent output is ever
+-- read.
+--
+-- = What a step holds
+--
+-- * @blocks@: one record. @txs@ and @ids@: one record per transaction,
+--   in the order of the block.
+-- * @txids@: one entry per transaction, its id and its number.
+-- * @spenders@: grows by the outputs of the block; one fill per input,
+--   at the output number of what it spends; its bound is the count of
+--   transactions after the block.
+-- * @addresses@: per address touched, the change of its balance; per
+--   address and span, the entries of the block's transactions, newest
+--   first, as one row record.
+-- * @coins@: an unspent output of each output with an address, and an
+--   empty record (a deletion) for each output with an address that the
+--   block spends from an earlier block.
+-- * @tokens@, on Bitcoin Cash: the token balances and holders that
+--   change, the transactions of each category, and the unspent outputs
+--   of each category, made and spent.
+--
+-- Each key comes once in a step: what the block does to it is worked out
+-- here, with the same sums as the combines of the runs. An output that the
+-- block makes and spends has no @coins@ record at all: its key never was
+-- in the folder. Tags are not set here: the caller adds @left-for-good@
+-- when it moves.
+--
+-- = Two coinbases with one id
+--
+-- Two coinbases of 2010 on Bitcoin have the id of an earlier one. The
+-- import of RocksDB moves the earlier to the later. A step does not: it
+-- adds the later as a transaction like any other, with an entry in
+-- @txids@, and the lookup takes the highest number, as the bootstrap does
+-- ("Haskoin.Store.Settled.Build.Twins"). Those blocks are deep under the
+-- bootstrap, which every folder starts from, so no step meets them.
+module Haskoin.Store.Database.Step
+  ( -- * The step of a block
+    blockStep,
+    StepInput (..),
+    Source (..),
+  )
+where
+
+import Data.Bits (shiftR)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.Bytewise (encode)
+import Data.List (zip4)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as M
+import Data.Maybe (isJust)
+import Data.Set qualified as S
+import Data.Word (Word32, Word64)
+import Haskoin
+  ( Address,
+    KnownNetwork,
+    Network,
+    OutPoint (..),
+    Satoshi (..),
+    TokenAmount (..),
+    TokenData (..),
+    Tx (..),
+    TxHash,
+    TxOut (..),
+    VarInt (..),
+    eitherToMaybe,
+    headerHash,
+    scriptToAddressBS,
+  )
+import Haskoin.Store.BlockNode (BlockNode (..))
+import Haskoin.Store.Data (scriptTokens)
+import Haskoin.Store.Database.Bodies (blockTxPlaces)
+import Haskoin.Store.Database.Records
+  ( AddressKey,
+    BalVal (..),
+    BlockRecord (..),
+    Entry (..),
+    OutVal (..),
+    TokBalVal (..),
+    TokensKey (..),
+    TxRecord (..),
+    addBalVal,
+    addTokBalVal,
+    addressKey,
+    balanceKey,
+    catTxMarker,
+    coinKey,
+    encodeBalance,
+    encodeBlockRecord,
+    encodeCoin,
+    encodeEntries,
+    encodeHolder,
+    encodeOutVal,
+    encodeSpender,
+    encodeTokBal,
+    encodeTxId,
+    encodeTxNumber,
+    encodeTxRecord,
+    entryOf,
+    plusEntry,
+    rowKey,
+    spanOf,
+    tokensKey,
+  )
+import Haskoin.Store.Database.Schema
+  ( addressesName,
+    blocksName,
+    coinsName,
+    idsName,
+    spendersName,
+    tokensName,
+    txidsName,
+    txsName,
+  )
+import Haskoin.Store.Database.Types (BlockFileVal (..), txPlace)
+import Haskoin.Store.Logic (ImportException (..), PreparedBlock (..), PreparedTx (..))
+import Haskoin.Store.NodeFiles (Utxo (..), decodeUndo)
+import Haskoin.Store.Settled.Files.Spenders (Spender (..))
+import Sediment.Schema (Step (..), StepId (..))
+
+-- | Where an output that a block spends is in the chain: the number of the
+-- transaction that made it, and its output number (the slot of its
+-- spender in @spenders@).
+data Source = Source
+  { number :: !Word32,
+    output :: !Word64
+  }
+  deriving stock (Eq, Show)
+
+-- | What the step of a block needs besides the block and its node.
+data StepInput n = StepInput
+  { net :: !(Network n),
+    -- | the seeded hash of the folder, for the keys of addresses
+    -- ('addressKey')
+    keyed :: ByteString -> ByteString,
+    -- | bits of a tx number below its span: those of the reader
+    spanBits :: !Int,
+    -- | the number of the block's first transaction: the count of
+    -- transactions before it in the chain
+    first :: !Word64,
+    -- | the output number of the block's first output: the count of
+    -- outputs before it in the chain
+    firstOutput :: !Word64,
+    -- | the new coins of the block, in satoshis
+    subsidy :: !Word64,
+    -- | where the node's files hold the block and its undo record
+    places :: !BlockFileVal,
+    -- | the undo record, without its checksum; a block of only a coinbase
+    -- may have none
+    undo :: !(Maybe ByteString),
+    -- | where an output of an earlier block is, if it is in the chain and
+    -- unspent: 'Nothing' for one that is not there, or that the chain has
+    -- as spent. Outputs of the block itself are not asked for.
+    source :: OutPoint -> Maybe Source
+  }
+
+-- | A transaction of the block with what its records need: its tx number, the position of its first output among the
+-- outputs of the block, and the outputs that it spends, each with its
+-- place and the coin that the undo record has of it.
+data Placed n = Placed
+  { number :: !Word32,
+    firstOut :: !Word32,
+    prepared :: !(PreparedTx n),
+    spent :: ![(OutPoint, Source, TxOut)]
+  }
+
+-- | The step of a block, or why it cannot be imported: 'Orphan' for an
+-- input whose output is not in the chain, is spent, or is spent twice in
+-- the block; 'BlockNotInFiles' for an undo record that is missing, does
+-- not decode, or does not have one coin for each input.
+blockStep ::
+  (KnownNetwork n) =>
+  StepInput n ->
+  PreparedBlock n ->
+  BlockNode ->
+  Either ImportException Step
+blockStep inp pb node = do
+  let txs = pb.txs
+      count = length txs
+      start = B.length (encode node.header) + B.length (encode (VarInt (fromIntegral count)))
+      outCounts = map (length . (.tx.outputs)) txs
+      firstOuts = scanl (+) 0 outCounts
+      outputCount = sum outCounts
+      numbers = [txNumber (inp.first + fromIntegral i) | i <- [0 .. count - 1]]
+      ours = M.fromList [(p.txid, i) | (i, p) <- zip [0 :: Int ..] txs]
+      local o = do
+        i <- M.lookup o.hash ours
+        if fromIntegral o.index < outCounts !! i
+          then
+            Just
+              Source
+                { number = numbers !! i,
+                  output = inp.firstOutput + fromIntegral (firstOuts !! i) + fromIntegral o.index
+                }
+          else Nothing
+      locate o = maybe (inp.source o) Just (local o)
+  places <- either (const (Left BlockNotInFiles)) Right (blockTxPlaces inp.net start (map (.size) txs) inp.undo)
+  coins <- undoCoins inp.net txs inp.undo
+  placed <-
+    sequence
+      [ do
+          sources <- maybe (Left Orphan) Right (mapM locate p.spends)
+          if length us /= length p.spends
+            then Left BlockNotInFiles
+            else
+              Right
+                Placed
+                  { number = n,
+                    firstOut = fromIntegral fo,
+                    prepared = p,
+                    spent = zip3 p.spends sources (map (.output) us)
+                  }
+      | (p, n, fo, us) <- zip4 txs numbers firstOuts coins
+      ]
+  let fills = [(s.output, encodeSpender Spender {tx = t.number, input = ix}) | t <- placed, (ix, (_, s, _)) <- zip [0 ..] t.spent]
+      filled = M.fromList fills
+  if M.size filled /= length fills then Left Orphan else Right ()
+  places' <-
+    maybe (Left BlockNotInFiles) Right (mapM (txPlace places) [0 .. count - 1])
+  let effects = foldl' (addTx inp) noEffects placed
+      fees = sum (map fee placed)
+      record =
+        BlockRecord
+          { header = node.header,
+            hash = headerHash node.header,
+            work = node.work,
+            size = fromIntegral pb.size,
+            weight = if inp.net.segWit then fromIntegral pb.weight else 0,
+            count = fromIntegral count,
+            first = inp.first,
+            firstOutput = inp.firstOutput,
+            outputCount = fromIntegral outputCount,
+            outputs = sum [o.value.get | p <- drop 1 txs, o <- p.tx.outputs],
+            fee = fees,
+            subsidy = inp.subsidy,
+            block = inp.places.block,
+            undo = inp.places.undo
+          }
+      txRecords =
+        [ encodeTxRecord TxRecord {offset, coins = c, firstOutput = t.firstOut}
+        | (t, (offset, c)) <- zip placed places'
+        ]
+  return
+    Step
+      { id = StepId {height = node.height, hash = encode (headerHash node.header)},
+        appended =
+          [ (blocksName, encodeBlockRecord record),
+            (txsName, B.concat txRecords),
+            (idsName, B.concat (map (encodeTxId . (.txid)) txs))
+          ],
+        grown = [(spendersName, fromIntegral outputCount)],
+        fills = [(spendersName, M.toList filled)],
+        bounds = [(spendersName, inp.first + fromIntegral count)],
+        entries = [(txidsName, [(encodeTxId t.prepared.txid, encodeTxNumber t.number) | t <- placed])],
+        records =
+          [(addressesName, addressRecords inp effects), (coinsName, coinRecords inp effects)]
+            <> [(tokensName, tokenRecords inp effects) | hasTokens effects],
+        tags = []
+      }
+
+-- | The coins that each transaction of a block spends, from its undo
+-- record, in the order of the block: none for the coinbase, which comes
+-- first.
+undoCoins :: Network n -> [PreparedTx n] -> Maybe ByteString -> Either ImportException [[Utxo]]
+undoCoins net txs = \case
+  Nothing
+    | all (null . (.spends)) txs -> Right (map (const []) txs)
+    | otherwise -> Left BlockNotInFiles
+  Just bytes -> case decodeUndo net bytes of
+    Right lists
+      | length lists + 1 == length txs -> Right ([] : lists)
+    _ -> Left BlockNotInFiles
+
+-- | A tx number in the 4 bytes that the tables keep: an error past 2^32 -
+-- 1, which no chain will reach for a long time.
+txNumber :: Word64 -> Word32
+txNumber n
+  | n `shiftR` 32 /= 0 = error ("tx number " <> show n <> " does not fit in 4 bytes")
+  | otherwise = fromIntegral n
+
+-- | The fee of a transaction: what it spends less what it pays, 0 if it
+-- pays more ('Haskoin.Store.Data.txDataFee'), and 0 for a coinbase.
+fee :: Placed n -> Word64
+fee t
+  | null t.spent = 0
+  | ins >= outs = ins - outs
+  | otherwise = 0
+  where
+    ins = sum [o.value.get | (_, _, o) <- t.spent]
+    outs = sum [o.value.get | o <- t.prepared.tx.outputs]
+
+-------------------------------------------------------------------------------
+-- What the transactions of a block do
+-------------------------------------------------------------------------------
+
+-- | What the transactions of a block do to the runs, by key: summed as
+-- the combines of the runs sum them.
+data Effects n = Effects
+  { balances :: !(Map (Address n) BalVal),
+    -- | entries of each address and span, by tx number
+    rows :: !(Map (Address n, Word32) (Map Word64 Entry)),
+    -- | unspent outputs made: (address, tx number, index) to amount and
+    -- script
+    made :: !(Map (Address n, Word32, Word32) (Word64, ByteString)),
+    -- | unspent outputs spent: (address, tx number, index)
+    taken :: !(S.Set (Address n, Word32, Word32)),
+    tokBals :: !(Map (Address n, TxHash) TokBalVal),
+    catTxs :: !(S.Set (TxHash, Word32)),
+    catMade :: !(Map (TxHash, Word32, Word32) OutVal),
+    catTaken :: !(S.Set (TxHash, Word32, Word32))
+  }
+
+-- | A block that does nothing.
+noEffects :: Effects n
+noEffects = Effects M.empty M.empty M.empty S.empty M.empty S.empty M.empty S.empty
+
+-- | Whether a block touches the tokens.
+hasTokens :: Effects n -> Bool
+hasTokens e = not (M.null e.tokBals && S.null e.catTxs && M.null e.catMade && S.null e.catTaken)
+
+-- | Add what one transaction does, as 'Haskoin.Store.Logic' does it.
+addTx :: forall n. (KnownNetwork n) => StepInput n -> Effects n -> Placed n -> Effects n
+addTx inp e t =
+  Effects
+    { balances = foldl' (\m (a, v) -> M.insertWith (flip addBalVal) a v m) e.balances balanceChanges,
+      rows = foldl' (\m (a, en) -> M.insertWith (M.unionWith plusEntry) (a, spanOf inp.spanBits en.number) (M.singleton en.number en) m) e.rows entries,
+      made = foldl' (\m (k, v) -> M.insert k v m) e.made coinsMade,
+      taken = foldl' (flip S.insert) e.taken coinsTaken,
+      tokBals = foldl' (\m (k, v) -> M.insertWith (flip addTokBalVal) k v m) e.tokBals tokenChanges,
+      catTxs = foldl' (\s c -> S.insert (c, n) s) e.catTxs categories,
+      catMade = foldl' (\m (k, v) -> M.insert k v m) e.catMade catOutsMade,
+      catTaken = foldl' (flip S.insert) e.catTaken catOutsTaken
+    }
+  where
+    p = t.prepared
+    n = t.number
+    number = fromIntegral n :: Word64
+    txFee = fee t
+    addressOf script = eitherToMaybe (scriptToAddressBS script)
+    tokensOf = scriptTokens inp.net
+    outs = zip3 [0 :: Word32 ..] p.tx.outputs p.paid
+    ins = [(o, s, out, addressOf out.script) | (o, s, out) <- t.spent]
+    -- what it pays to and spends from each of its addresses
+    amounts =
+      M.fromListWith
+        (\(p1, s1) (p2, s2) -> (p1 + p2, s1 + s2))
+        ( [(a, (o.value.get, 0)) | (_, o, Just a) <- outs]
+            <> [(a, (0, out.value.get)) | (_, _, out, Just a) <- ins]
+        )
+    entries :: [(Address n, Entry)]
+    entries = [(a, entryOf number paid out txFee) | (a, (paid, out)) <- M.toList amounts]
+    balanceChanges =
+      [(a, balance 0 0 1 0) | a <- M.keys amounts]
+        <> [(a, balance o.value.get 1 0 o.value.get) | (_, o, Just a) <- outs]
+        <> [(a, balance (negate out.value.get) (negate 1) 0 0) | (_, _, out, Just a) <- ins]
+    coinsMade = [((a, n, i), (o.value.get, o.script)) | (i, o, Just a) <- outs]
+    coinsTaken = [(a, s.number, o.index) | (o, s, _, Just a) <- ins]
+    spentTokens = [(a, tk, o, s) | (o, s, out, a) <- ins, Just tk <- [tokensOf out.script]]
+    madeTokens = [(a, tk, i, o) | ((i, o, a), Just tk) <- zip outs p.tokens]
+    categories = S.toList (S.fromList ([tk.category | (_, tk, _, _) <- spentTokens] <> [tk.category | (_, tk, _, _) <- madeTokens]))
+    holders = S.toList (S.fromList ([(a, tk.category) | (Just a, tk, _, _) <- spentTokens] <> [(a, tk.category) | (Just a, tk, _, _) <- madeTokens]))
+    tokenChanges =
+      [((a, c), TokBalVal 0 0 0 1 0) | (a, c) <- holders]
+        <> [((a, tk.category), addTokBalVal (tokensIn tk) (TokBalVal 0 0 0 0 tk.amount.get)) | (Just a, tk, _, _) <- madeTokens]
+        <> [((a, tk.category), tokensOut tk) | (Just a, tk, _, _) <- spentTokens]
+    catOutsMade = [((tk.category, n, i), OutVal o.value.get o.script) | (_, tk, i, o) <- madeTokens]
+    catOutsTaken = [(tk.category, s.number, o.index) | (_, tk, o, s) <- spentTokens]
+
+-- | A change of a balance: confirmed amount, unspent outputs,
+-- transactions, amount received; nothing unconfirmed, as the chain has
+-- none.
+balance :: Word64 -> Word64 -> Word64 -> Word64 -> BalVal
+balance confirmed utxo txs received = BalVal confirmed 0 utxo txs received
+
+-- | What an output that holds tokens adds to the token balance of its
+-- address: its fungible amount, its non-fungible token if any, and one
+-- output ('Haskoin.Store.Logic').
+tokensIn :: TokenData -> TokBalVal
+tokensIn tk = TokBalVal tk.amount.get (if isJust tk.nft then 1 else 0) 1 0 0
+
+-- | What an output that holds tokens takes off the token balance of its
+-- address when it is spent: 'tokensIn', each number by its two's
+-- complement. The amount received stays.
+tokensOut :: TokenData -> TokBalVal
+tokensOut tk = TokBalVal (negate i.amount) (negate i.nfts) (negate i.outputs) 0 0
+  where
+    i = tokensIn tk
+
+-------------------------------------------------------------------------------
+-- Records
+-------------------------------------------------------------------------------
+
+-- | The records of @addresses@, in the order of their keys.
+addressRecords :: (KnownNetwork n) => StepInput n -> Effects n -> [(ByteString, ByteString)]
+addressRecords inp e =
+  M.toList . M.fromList $
+    [(balanceKey (key inp a), encodeBalance v) | (a, v) <- M.toList e.balances]
+      <> [ (rowKey (key inp a) sp, encodeEntries inp.spanBits (map snd (M.toDescList es)))
+         | ((a, sp), es) <- M.toList e.rows
+         ]
+
+-- | The records of @coins@, in the order of their keys: an output made and
+-- spent in the block has none, as its key never was in the folder.
+coinRecords :: (KnownNetwork n) => StepInput n -> Effects n -> [(ByteString, ByteString)]
+coinRecords inp e =
+  M.toList . M.fromList $
+    [ (coinKey (key inp a) n i, encodeCoin a v script)
+    | (k@(a, n, i), (v, script)) <- M.toList e.made,
+      not (S.member k e.taken)
+    ]
+      <> [(coinKey (key inp a) n i, B.empty) | k@(a, n, i) <- S.toList e.taken, not (M.member k e.made)]
+
+-- | The records of @tokens@, in the order of their keys.
+tokenRecords :: (KnownNetwork n) => StepInput n -> Effects n -> [(ByteString, ByteString)]
+tokenRecords inp e =
+  M.toList . M.fromList $
+    concat
+      [ [ (tokensKey (TokBalOf (key inp a) c), encodeTokBal v),
+          (tokensKey (HolderOf c (key inp a)), encodeHolder a v)
+        ]
+      | ((a, c), v) <- M.toList e.tokBals
+      ]
+      <> [(tokensKey (CatTxOf c n), catTxMarker) | (c, n) <- S.toList e.catTxs]
+      <> [ (tokensKey (CatOutOf c n i), encodeOutVal v)
+         | (k@(c, n, i), v) <- M.toList e.catMade,
+           not (S.member k e.catTaken)
+         ]
+      <> [(tokensKey (CatOutOf c n i), B.empty) | k@(c, n, i) <- S.toList e.catTaken, not (M.member k e.catMade)]
+
+-- | The key of an address in the runs.
+key :: (KnownNetwork n) => StepInput n -> Address n -> AddressKey
+key inp = addressKey inp.keyed

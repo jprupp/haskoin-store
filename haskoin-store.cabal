@@ -108,6 +108,7 @@ library
       Haskoin.Store.Database.Schema
       Haskoin.Store.Database.Small
       Haskoin.Store.Database.Stalls
+      Haskoin.Store.Database.Step
       Haskoin.Store.Database.Table
       Haskoin.Store.Database.TxSlots
       Haskoin.Store.Database.Types
@@ -422,6 +423,7 @@ test-suite spec
       Haskoin.Store.Database.KeysSpec
       Haskoin.Store.Database.MergeSpec
       Haskoin.Store.Database.StallsSpec
+      Haskoin.Store.Database.StepSpec
       Haskoin.Store.Database.VersionSpec
       Haskoin.Store.Database.Views.ReadersSpec
       Haskoin.Store.Database.ViewsSpec
@@ -565,6 +567,7 @@ test-suite spec
     , rocksdb-haskell-jprupp >=3.0.0 && <3.1
     , rocksdb-query >=0.9.0 && <0.10
     , secp256k1-haskell >=3.3.0 && <3.4
+    , sediment ==0.1.*
     , stm >=2.5.3.1 && <2.6
     , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2

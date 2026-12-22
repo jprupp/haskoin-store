@@ -312,6 +312,8 @@ tests:
       # the keys of the compressed scripts of undo data
       # (Haskoin.Store.NodeFiles.Compress)
       - secp256k1-haskell >= 3.3.0 && < 3.4
+      # the steps of blocks (Haskoin.Store.Database.StepSpec)
+      - sediment >= 0.1 && < 0.2
       - stm ^>= 2.5.3.1
       - testbed ^>= 0.3.0
       - text ^>= 2.1.4
