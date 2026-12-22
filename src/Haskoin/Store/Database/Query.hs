@@ -37,6 +37,8 @@ module Haskoin.Store.Database.Query
     Places,
     withPlaces,
     placeOf,
+    placeAt,
+    chainPlacesC,
     startNumber,
     historyC,
     historySkipC,
@@ -46,6 +48,7 @@ module Haskoin.Store.Database.Query
     getTxRef,
     getTxRefs,
     getTxIdsAt,
+    getTxIdsIn,
     getChainSpender,
     chainSpendersOf,
     withChainSpenders,
@@ -210,7 +213,9 @@ rowEntries r a sp (HistoryRow bytes) =
 -- blocks.
 data Places = Places
   { iter :: !Iterator,
-    known :: !(IORef (Map.Map Word64 (Word64, BlockHeight)))
+    -- the first number of each block found, with the highest number found
+    -- in it
+    known :: !(IORef (Map.Map Word64 (Word64, BlockHeight, BlockHash)))
   }
 
 -- | Run an action with a t'Places' of the database of a reader.
@@ -227,18 +232,20 @@ withPlaces r f =
 -- block whose first number is not above it), and its position there. A
 -- number of no block is an error: the database contradicts itself.
 placeOf :: Places -> Word64 -> IO BlockRef
-placeOf p n =
+placeOf p n = fst <$> placeAt p n
+
+-- | 'placeOf' with the hash of the block of the main chain that holds it.
+placeAt :: Places -> Word64 -> IO (BlockRef, BlockHash)
+placeAt p n =
   readIORef p.known >>= \known -> case Map.lookupLE n known of
-    Just (first, (end, height)) | n < end -> return (at first height)
+    -- a number of a block already found, at or below the highest number
+    -- that was found in it: in it, as no block starts between the two
+    Just (first, (seen, height, hash)) | n <= seen -> return (at first height, hash)
     _ -> do
       iterSeek p.iter (encode (NumberKey n))
-      (first, NumberVal {height}) <- entry >>= maybe (throwIO (NumberUnknown n)) return
-      -- the block after it, if any, starts the next number that it does not
-      -- hold
-      iterPrev p.iter
-      end <- maybe maxBound fst <$> entry
-      modifyIORef' p.known (Map.insert first (end, height))
-      return (at first height)
+      (first, NumberVal {height, hash}) <- entry >>= maybe (throwIO (NumberUnknown n)) return
+      modifyIORef' p.known (Map.insertWith (\(a, _, _) (b, _, _) -> (max a b, height, hash)) first (n, height, hash))
+      return (at first height, hash)
   where
     at first height = BlockRef {height, position = fromIntegral (n - first)}
     entry =
@@ -338,6 +345,17 @@ chainRefsC ::
   ConduitT i BlockRef IO ()
 chainRefsC r p it a start = historyC r it a start .| mapMC (placeOf p . (.number))
 
+-- | 'chainRefsC' with the hash of the block of each.
+chainPlacesC ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Places ->
+  Iterator ->
+  Address n ->
+  Maybe Word64 ->
+  ConduitT i (BlockRef, BlockHash) IO ()
+chainPlacesC r p it a start = historyC r it a start .| mapMC (placeAt p . (.number))
+
 -- | Data of a block, with the ids of all its transactions: its head, and
 -- all the chunks of its ids in one multi-get ('blockTxIds'). For the
 -- answers that give a block whole; those that list its transactions read
@@ -425,6 +443,31 @@ instance Exception PlaceUnknown where
 -- The blocks at the heights are one multi-get, the head of the first
 -- block of each height another, and the chunks a third: a page of a
 -- hundred rows in a hundred blocks is three reads, not three hundred.
+-- | 'getTxIdsAt' for places whose block of the main chain is known
+-- ('placeAt'): only the chunks of ids are read, in one multi-get.
+getTxIdsIn :: DatabaseReader n -> [(BlockHash, BlockRef)] -> IO [TxHash]
+getTxIdsIn _ [] = return []
+getTxIdsIn r refs = do
+  let chunkOf (h, b) = BlockTxsKey h (fromIntegral (b.position `div` fromIntegral txIdChunk))
+      keys = Set.toList (Set.fromList (dedup (map chunkOf refs)))
+  chunks <- retrieveManyCF r (blockCF r.db) keys
+  byKey <- fmap Map.fromList $ forM (zip keys chunks) $ \case
+    (key, Just (TxIdChunk c)) -> return (key, c)
+    (BlockTxsKey h k, Nothing) -> throwIO (TxIdsMissing h k)
+  let idAt ref@(_, b) = case Map.lookup (chunkOf ref) byKey of
+        Just c
+          | o <- 32 * (fromIntegral b.position `mod` txIdChunk),
+            BS.length c >= o + 32,
+            Right t <- decode (BS.take 32 (BS.drop o c)) ->
+              Right t
+        _ -> Left (PlaceUnknown b)
+  either throwIO return (mapM idAt refs)
+  where
+    dedup = \case
+      x : y : more | x == y -> dedup (y : more)
+      x : more -> x : dedup more
+      [] -> []
+
 getTxIdsAt :: DatabaseReader n -> [BlockRef] -> IO [TxHash]
 getTxIdsAt _ [] = return []
 getTxIdsAt r refs = do

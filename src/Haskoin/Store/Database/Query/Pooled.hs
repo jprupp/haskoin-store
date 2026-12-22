@@ -100,7 +100,8 @@ import Data.Word (Word16, Word32, Word64)
 import Database.RocksDB (Iterator)
 import Database.RocksDB.Query (matchingAsListCF)
 import Haskoin
-  ( Address,
+  ( BlockHash,
+    Address,
     KnownNetwork,
     Net,
     OutPoint (..),
@@ -648,26 +649,26 @@ data From
 -- its place alone, as the index of an address has it (under t'AddrTxKey').
 data Row
   = Pooled !TxRef
-  | Chained !BlockRef
+  | Chained !BlockRef !BlockHash
 
 -- | The order of rows, which is that of 'txRefKey': a place of the chain
 -- names one transaction, so it needs no id to break a tie.
 rowKey :: Row -> (BlockRef, Down (Maybe TxHash))
 rowKey = \case
   Pooled t -> (t.block, Down (Just t.txid))
-  Chained b -> (b, Down Nothing)
+  Chained b _ -> (b, Down Nothing)
 
 -- | The transactions of rows, with the ids of those of the chain read from
 -- the rows of their blocks, all at once ('Q.getTxIdsAt').
 rowTxs :: DatabaseReader n -> [Row] -> IO [TxRef]
 rowTxs r rows = do
-  ids <- Q.getTxIdsAt r [b | Chained b <- rows]
+  ids <- Q.getTxIdsIn r [(h, b) | Chained b h <- rows]
   return (go rows ids)
   where
     go [] _ = []
     go (Pooled t : more) ids = t : go more ids
-    go (Chained b : more) (h : ids) = TxRef {block = b, txid = h} : go more ids
-    go (Chained b : _) [] = error ("No id read for " <> show b)
+    go (Chained b _ : more) (h : ids) = TxRef {block = b, txid = h} : go more ids
+    go (Chained b _ : _) [] = error ("No id read for " <> show b)
 
 -- | Transactions of an address in the chain, newest first, from where a
 -- page starts, streamed from the history of the address, each number
@@ -677,7 +678,7 @@ chainTxsC r places from a it = do
   start <- case from of
     InChain position -> liftIO (Q.startNumber r position)
     _ -> return Nothing
-  Q.chainRefsC r places it a start .| mapC Chained
+  Q.chainPlacesC r places it a start .| mapC (uncurry Chained)
 
 -- | Unspent outputs of an address in the chain, newest first, from where a
 -- page starts, streamed from the index of the address. Those that the
@@ -1086,7 +1087,7 @@ groupRefs r gs = do
   where
     row places g = case g.at of
       PoolAt t h -> return (Pooled TxRef {block = MemRef t, txid = h})
-      ChainAt n -> Chained <$> Q.placeOf places n
+      ChainAt n -> uncurry Chained <$> Q.placeAt places n
 
 -- | A member of the join of unspent outputs: an address, where it comes
 -- from, the outputs that the pool pays to it and does not spend, newest
