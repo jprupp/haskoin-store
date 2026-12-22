@@ -31,6 +31,7 @@ extra-source-files:
     cbits/haskoin_store_coins.h
     cbits/haskoin_store_memory.h
     cbits/haskoin_store_merge.h
+    cbits/haskoin_store_read.h
     cbits/haskoin_store_route.h
     cbits/haskoin_store_scan.h
     cbits/haskoin_store_sort.h
@@ -228,6 +229,7 @@ library
   c-sources:
       cbits/haskoin_store_merge.c
       cbits/haskoin_store_probe.c
+      cbits/haskoin_store_read.c
       cbits/haskoin_store_coins.c
       cbits/haskoin_store_memory.c
       cbits/haskoin_store_route.c

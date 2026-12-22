@@ -88,10 +88,11 @@
 -- * A failure of the system, such as a file that is not there or a read
 --   that the system refuses, throws an 'IOError', as any other.
 --
--- The size of the file is looked at before each read of a record: a place
--- that a damaged record of an index names can be gigabytes long, more
--- than any file of the node, and the memory taken for it would stop the
--- program. That is one @fstat@ for each read, and no lock.
+-- A read is tried first from the page cache of the system, with an unsafe
+-- call that does not wait for the drive (@cbits\/haskoin_store_read.c@),
+-- and only bytes that are not there are read with a safe call, which may
+-- wait: a safe call hands the capability over to another thread of the
+-- system and back, which costs more than the read of a transaction.
 module Haskoin.Store.BlockFiles
   ( -- * Opening a folder
     BlockReader (path, network, magic, key),
@@ -125,6 +126,7 @@ import Data.List (sort, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
+import Data.Int (Int64)
 import Data.Word (Word32, Word8)
 import Foreign.C.Error (throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt (..), CSize (..))
@@ -302,13 +304,11 @@ readUndoBytes :: BlockReader n -> Place -> IO (Maybe ByteString)
 readUndoBytes r = readRecord r UndoFile 0
 
 -- | The bytes at a place of a file, and some more after them, unmasked,
--- or 'Nothing' if the file does not hold them all. The size of the file
--- is looked at first: see the head of the module.
+-- or 'Nothing' if the file does not hold them all.
 readRecord :: BlockReader n -> Kind -> Int -> Place -> IO (Maybe ByteString)
 readRecord r kind more place = do
   fd <- descriptor r kind place.file
-  size <- fromIntegral . fileSize <$> getFdStatus fd
-  if place.offset < 0 || place.size < 0 || place.offset + wanted > size
+  if place.offset < 0 || place.size < 0
     then pure Nothing
     else do
       bytes <- preadBytes fd place.offset wanted (unmasking r place.offset)
@@ -363,6 +363,25 @@ withNodeFile r kind number action =
 foreign import capi safe "unistd.h pread"
   c_pread :: CInt -> Ptr Word8 -> CSize -> COff -> IO CSsize
 
+foreign import capi unsafe "haskoin_store_read.h haskoin_store_cached_read"
+  c_cachedRead :: CInt -> Ptr Word8 -> CSize -> Int64 -> IO Int64
+
+-- | At most so many bytes of a file at an offset, from the page cache if
+-- it holds them, and from the drive otherwise. Reads of more than 64 kB
+-- go to the drive at once: an unsafe call stops the collector of every
+-- capability while it runs.
+readSome :: CInt -> Ptr Word8 -> Int -> Int -> IO Int
+readSome fd buffer count offset = do
+  cached <-
+    if count <= 65536
+      then c_cachedRead fd buffer (fromIntegral count) (fromIntegral offset)
+      else pure (-1)
+  if cached >= 0
+    then pure (fromIntegral cached)
+    else
+      fromIntegral
+        <$> throwErrnoIfMinus1Retry "pread" (c_pread fd buffer (fromIntegral count) (fromIntegral offset))
+
 -- | At most so many bytes of a file from an offset: fewer at its end, and
 -- none past it or for a negative offset. The last argument is run on the
 -- bytes read, in the buffer, before it is given out.
@@ -379,7 +398,5 @@ preadBytes (Fd fd) offset count after
     go got buffer
       | got == count = pure got
       | otherwise = do
-          n <-
-            throwErrnoIfMinus1Retry "pread" $
-              c_pread fd (buffer `plusPtr` got) (fromIntegral (count - got)) (fromIntegral (offset + got))
-          if n == 0 then pure got else go (got + fromIntegral n) buffer
+          n <- readSome fd (buffer `plusPtr` got) (count - got) (offset + got)
+          if n == 0 then pure got else go (got + n) buffer
