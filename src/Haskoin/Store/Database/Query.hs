@@ -79,6 +79,7 @@ module Haskoin.Store.Database.Query
     scan,
     scanFrom,
     scanPast,
+    scanPastList,
     joinConduits,
     usedAddresses,
   )
@@ -901,6 +902,39 @@ scanPast it base start skip = do
       (entries, more) <- liftIO (iterChunk it chunk)
       forM_ entries $ \(k, v) -> yield (either error id (decode k), valueOf (Declared @key @value) v)
       when more (go (min 256 (n * 4)))
+
+-- | 'scanPast' read whole into a list, at most so many items (none for no
+-- limit), each made by a function that may drop it: one strict loop over
+-- the chunks of the iterator, without a conduit between the reads and the
+-- list, for a long page.
+scanPastList ::
+  forall key value a.
+  (KeyValue key value, Persist key, Persist value) =>
+  Iterator ->
+  key ->
+  key ->
+  Int ->
+  Int ->
+  (key -> value -> Maybe a) ->
+  IO [a]
+scanPastList it base start skip most make = do
+  iterSeek it (encode start) >> replicateM_ skip (iterNext it)
+  go 16 (if most <= 0 then maxBound else most) []
+  where
+    prefix = encode base
+    go n left acc
+      | left <= 0 = return (reverse acc)
+      | otherwise = do
+          let chunk = defaultChunkConfig {chunkPrefix = prefix, chunkEntries = min n left, chunkBytes = 1_048_576}
+          (entries, more) <- iterChunk it chunk
+          (left', acc') <- eat left acc entries
+          if more && left' > 0 then go (min 256 (n * 4)) left' acc' else return (reverse acc')
+    eat !left acc [] = return (left, acc)
+    eat left acc ((k, v) : rest)
+      | left <= 0 = return (left, acc)
+      | otherwise = case make (either error id (decode k)) (valueOf (Declared @key @value) v) of
+          Just !x -> eat (left - 1) (x : acc) rest
+          Nothing -> eat left acc rest
 
 -- | Merge streams sorted newest first, drop duplicates, and apply the offset
 -- and limit.

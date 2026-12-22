@@ -29,8 +29,7 @@ extra-deps:
   # git input of flake.nix likewise.
   - git: https://github.com/jprupp/haskoin-core
     commit: d66e9499d13840edf839d02f80775e81f8e813c6
-  - git: https://github.com/jprupp/haskoin-client
-    commit: aae1a31b25bc9f9071315a92641686e035ad302c
+  - /home/jprupp/.cache/haskoin-work/loop-client
   - git: https://github.com/jprupp/rocksdb-query
     commit: 836cc276c48b83608cf015aedac5620c0e2f6a2a
   - /home/jprupp/.cache/haskoin-work/loop-rocksdb

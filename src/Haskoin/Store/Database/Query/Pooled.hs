@@ -54,6 +54,7 @@ module Haskoin.Store.Database.Query.Pooled
     CoinPart (..),
     withCoinJoin,
     withCoinJoinPast,
+    coinsPast,
     holdsTokens,
     tokenBalance,
 
@@ -75,6 +76,7 @@ import Conduit
     mapC,
     runConduit,
     sinkList,
+    takeC,
     yield,
     yieldMany,
     (.|),
@@ -1126,6 +1128,29 @@ withCoinJoin ::
   (ConduitT () (Origin, Unspent n) IO () -> IO a) ->
   IO a
 withCoinJoin r from parts = withCoinJoinPast r from 0 parts
+
+-- | The outputs of 'withCoinJoinPast', at most so many (none for no
+-- limit), as a list: for one member in the chain that the pool does not
+-- touch, read in one strict loop of its index; any other through the join.
+coinsPast ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  From ->
+  Int ->
+  Int ->
+  [CoinPart n] ->
+  IO [(Origin, Unspent n)]
+coinsPast r from skip most parts = case parts of
+  [p] | p.chain && null p.made && null p.spentByPool ->
+    Q.withLazyIters r (addrOutCF r.db) $ \open -> do
+      it <- open (AddrOutKeyA p.address)
+      let start = case from of
+            InChain position -> AddrOutKeyB p.address position
+            _ -> AddrOutKeyA p.address
+      Q.scanPastList it (AddrOutKeyA p.address) start skip most (\k v -> (p.origin,) <$> toUnspent k v)
+  _ ->
+    withCoinJoinPast r from skip parts $ \c ->
+      runConduit (c .| (if most <= 0 then mapC id else takeC most) .| sinkList)
 
 -- | The join of 'withCoinJoin' after so many outputs. A join of one member
 -- in the chain that the pool does not touch passes over them in its index,

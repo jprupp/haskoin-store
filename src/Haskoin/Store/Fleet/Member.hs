@@ -224,6 +224,7 @@ import Haskoin.Store.Database.Query.Pooled
     pooledRead,
     withCoinJoin,
     withCoinJoinPast,
+    coinsPast,
     withJoin,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs, withSnapshotReader)
@@ -1497,8 +1498,7 @@ fleetQuery m pin r pool = do
               Nothing -> return []
               Just (from, _) -> do
                 w <- wallet T.Funded xs as
-                withCoinJoinPast r from (fromIntegral limits.offset) w.coinParts $ \c ->
-                  runConduit (c .| applyLimitC limits.limit .| sinkList)
+                coinsPast r from (fromIntegral limits.offset) (fromIntegral limits.limit) w.coinParts
       totalsOf x =
         HashMap.lookup x <$> readIORef kept >>= \case
           Just t -> return t
