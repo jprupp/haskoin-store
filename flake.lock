@@ -87,11 +87,11 @@
     "rocksdb-haskell": {
       "flake": false,
       "locked": {
-        "lastModified": 1797913567,
-        "narHash": "sha256-gwZ2QJz8qASXf96oVQWt+WryBG4IH45X+ZeyjbKosZU=",
+        "lastModified": 1797916019,
+        "narHash": "sha256-1JT3AbeBdjyIj2NQ19Lt8Rft7Mzmg3Dj1DtvNpoLmrQ=",
         "ref": "perf-loop",
-        "rev": "11d3b8df984c715a8de71e781cd0910a06bffcae",
-        "revCount": 259,
+        "rev": "65374c16963b789d08131148132539a885e17810",
+        "revCount": 260,
         "type": "git",
         "url": "file:///home/jprupp/.cache/haskoin-work/loop-rocksdb"
       },
