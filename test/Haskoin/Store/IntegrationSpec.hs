@@ -194,8 +194,8 @@ import Haskoin.Store.Data
     following,
     scriptTokens,
   )
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
-import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (bracket, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)

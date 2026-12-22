@@ -21,7 +21,7 @@ import Foreign.Ptr (castPtr)
 import Haskoin (Address (..), Net (..), TxHash, btcRegTest, ripemd160, sha256, witnessAddress)
 import Haskoin.Store.Bootstrap.Table
 import Haskoin.Store.Data (BlockRef (..))
-import Haskoin.Store.Database.Reader (DatabaseReader (..), addrTxCF, balanceCF, spenderCF, txCF, withLayeredReader)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), addrTxCF, balanceCF, spenderCF, txCF, withLayeredReader)
 import Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     BalKey (..),

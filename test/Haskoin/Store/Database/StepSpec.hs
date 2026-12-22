@@ -2,7 +2,7 @@
 -- all that the import of RocksDB writes of it.
 --
 -- The check is a difference between two imports of the same chain. One is
--- the import of today ("Haskoin.Store.Logic"), into RocksDB. The other
+-- the import of today ("Haskoin.Store.Database.Rocks.Logic"), into RocksDB. The other
 -- applies the steps of the blocks to a model of the tables: arrays of
 -- bytes, a map of the slots, a map of the index and maps of the runs, each
 -- record combined into the one before with the combine of its run
@@ -15,7 +15,18 @@
 -- The outputs that a block spends are found in the model as the store
 -- will find them: the txid in the index, confirmed in @ids@, the place of
 -- the output from @txs@ and @blocks@, and an empty slot in @spenders@.
-module Haskoin.Store.Database.StepSpec (spec) where
+module Haskoin.Store.Database.StepSpec
+  ( spec,
+
+    -- * The model of a folder, for "Haskoin.Store.Bootstrap.EqualSpec"
+    Model (..),
+    emptyModel,
+    apply,
+    locate,
+    records,
+    sameTables,
+  )
+where
 
 import Control.Monad (foldM, forM, forM_, unless)
 import Data.ByteString (ByteString)
@@ -31,9 +42,10 @@ import Haskoin.Store.BlockFiles (readUndoData)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Records qualified as R
+import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader
   ( DatabaseReader (..),
     addrOutCF,
     addrTxCF,
@@ -45,15 +57,14 @@ import Haskoin.Store.Database.Reader
     tokBalCF,
     txCF,
   )
-import Haskoin.Store.Database.Records qualified as R
+import Haskoin.Store.Database.Rocks.TxSlots (readRecords, recordId, recordPlace)
 import Haskoin.Store.Database.Schema
 import Haskoin.Store.Database.Schema qualified as Schema
 import Haskoin.Store.Database.Step (Source (..), StepInput (StepInput, source), blockStep)
-import Haskoin.Store.Database.TxSlots (readRecords, recordId, recordPlace)
 import Haskoin.Store.Database.Types qualified as T
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Logic (ImportException (..), PreparedBlock, prepareBlock)
+import Haskoin.Store.Prepared (ImportException (..), PreparedBlock, prepareBlock)
 import Haskoin.Store.Settled.Files.Spenders (Spender (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, nextBlock, script)
 import Sediment.Schema (Step (..), StepId (..))
@@ -178,7 +189,7 @@ blockRecords m =
 -- | Where an unspent output is, found in the model as the store finds it.
 locate :: Model -> OutPoint -> Maybe Source
 locate m o = do
-  payloads <- M.lookup (R.encodeTxId o.hash) m.index
+  payloads <- M.lookup (R.txidKey o.hash) m.index
   n <- either (const Nothing) Just . R.decodeTxNumber =<< lastOf payloads
   ident <- record m idsName 32 (fromIntegral n)
   unless' (ident == R.encodeTxId o.hash)
@@ -334,7 +345,7 @@ fromRocks net db blocks = do
           ]
       index =
         M.fromList
-          [ (R.encodeTxId h, [R.encodeTxNumber (number (decodeOr "tx ref" v))])
+          [ (R.txidKey h, [R.encodeTxNumber (number (decodeOr "tx ref" v))])
           | (k, v) <- txids,
             T.TxKey h <- [decodeOr @T.TxKey "tx key" k]
           ]

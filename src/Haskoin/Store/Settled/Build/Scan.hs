@@ -626,9 +626,10 @@ storeBatch run task (fundings, facts) blocks batch = do
 
 -- | What the rows of the blocks need of a block that was scanned
 -- ("Haskoin.Store.Bootstrap.Blocks"), as the import writes it
--- ("Haskoin.Store.Logic"): its weight on a network with witnesses only,
+-- ("Haskoin.Store.Database.Rocks.Logic"): its weight on a network with witnesses only,
 -- the outputs of its transactions but the coinbase, the ids of its
--- transactions, and their places in the block and in its undo data.
+-- transactions, and their places in the block and in its undo data, with
+-- the position of the first output of each.
 factsOf :: Network n -> BlockHash -> BlockJob -> BlockResult -> BlockRecords -> BlockFacts
 factsOf net hash job result records =
   BlockFacts
@@ -642,7 +643,7 @@ factsOf net hash job result records =
       places =
         runPut $
           forM_ (zip (VS.toList records.txPlaces) (VS.toList records.undoOffsets)) $ \(place, UndoOffset undo) ->
-            putBE place.offset >> putBE undo
+            putBE place.offset >> putBE undo >> putBE place.firstOutput
     }
 
 -- | The transactions of the blocks of a batch as runs that are written

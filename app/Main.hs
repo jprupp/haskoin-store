@@ -150,7 +150,7 @@ data Config = Config
     noWeb :: !Bool,
     blockCacheMB :: !Int,
     -- | delete a database of an older version and build it again, rather
-    -- than refuse it ("Haskoin.Store.Database.Version")
+    -- than refuse it ("Haskoin.Store.Database.Rocks.Version")
     replaceOldDatabase :: !Bool
   }
 

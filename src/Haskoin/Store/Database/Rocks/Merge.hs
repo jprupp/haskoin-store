@@ -1,5 +1,5 @@
 -- |
--- Module      : Haskoin.Store.Database.Merge
+-- Module      : Haskoin.Store.Database.Rocks.Merge
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -26,7 +26,7 @@
 -- which the key holds a plain value again.
 --
 -- So the import of a block writes, for each address, the differences to
--- its balance ('Haskoin.Store.Database.Writer.mergeBalance'), and does
+-- its balance ('Haskoin.Store.Database.Rocks.Writer.mergeBalance'), and does
 -- not read it.
 --
 -- = The operator
@@ -48,11 +48,11 @@
 --
 -- * __Every program that opens the database sets the operator__: it is
 --   in the configuration of the column families of the balances
---   ('Haskoin.Store.Database.Reader.columnFamilyConfig'), so nothing in
+--   ('Haskoin.Store.Database.Rocks.Reader.columnFamilyConfig'), so nothing in
 --   this package can open it without. RocksDB itself does not refuse to:
 --   it then drops the merge records that are still in its write-ahead log,
 --   and cannot read the others
---   ('Haskoin.Store.Database.Reader.layeredFamilyConfig').
+--   ('Haskoin.Store.Database.Rocks.Reader.layeredFamilyConfig').
 --
 -- * __Readers pay for the merge.__ A read of a key with merge records
 --   pending looks into every table file that has one of them, down to the
@@ -63,7 +63,7 @@
 --   Taking a block out of the chain, and everything else that changes a
 --   balance, reads the value and writes it whole, or deletes it: a put or
 --   a delete hides the merge records under it.
-module Haskoin.Store.Database.Merge
+module Haskoin.Store.Database.Rocks.Merge
   ( balanceOperator,
     tokenOperator,
     historyOperator,

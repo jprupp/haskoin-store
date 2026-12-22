@@ -1,0 +1,91 @@
+module Haskoin.Store.Database.BlocksSpec (spec) where
+
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.Word (Word32, Word64)
+import Haskoin (BlockHash, BlockHeader (..), genesisBlock, headerHash)
+import Haskoin qualified
+import Haskoin.Store.Database.Blocks qualified as Blocks
+import Haskoin.Store.Database.Records
+import Haskoin.Store.NodeFiles (Place (..))
+import Test.Hspec
+import Test.QuickCheck
+
+spec :: Spec
+spec = describe "The records of the blocks in memory" $ do
+  it "hold the blocks added, past the end of a chunk" $
+    checks (added [0 .. 599]) [0 .. 599]
+  it "are the same when the blocks come one by one" $
+    checks (foldl (\b h -> more [h] b) Blocks.noBlocks [0 .. 299]) [0 .. 299]
+  it "forget the blocks above a height, and take others there" $
+    property . withMaxSuccess 10 $
+      forAll ((,,) <$> choose (1, 600) <*> choose (0, 600) <*> choose (1, 300)) $ \(n, kept, new) -> do
+        let left = min n kept
+            blocks = more [1000 + fromIntegral left .. 999 + fromIntegral (left + new)] (Blocks.truncate kept (added [0 .. fromIntegral n - 1]))
+        checks blocks ([0 .. fromIntegral left - 1] <> [1000 + fromIntegral left .. 999 + fromIntegral (left + new)])
+        [Blocks.heightOf blocks (hashOf h) | h <- [fromIntegral left .. fromIntegral n - 1]] `shouldSatisfy` all (== Nothing)
+  it "find thousands of blocks by hash, sorted or added since" $
+    checks (more [5000 .. 5100] (added [0 .. 4999])) [0 .. 5100]
+  it "refuse bytes that are not whole records" $
+    either (const Nothing) (Just . Blocks.size) (Blocks.append (BS.drop 1 (record 0 0)) Blocks.noBlocks) `shouldBe` Nothing
+  it "of an empty folder give nothing" $ do
+    Blocks.size Blocks.noBlocks `shouldBe` 0
+    Blocks.at Blocks.noBlocks 0 `shouldBe` Nothing
+    Blocks.newest Blocks.noBlocks `shouldBe` Nothing
+    Blocks.heightOfNumber Blocks.noBlocks 0 `shouldBe` Nothing
+
+-- | The blocks are those of the seeds given, from height 0: each found at
+-- its height, by its hash and by its first and last tx number.
+checks :: Blocks.Blocks -> [Word32] -> Expectation
+checks blocks seeds = do
+  let n = length seeds
+      heights = [0 .. fromIntegral n - 1]
+  Blocks.size blocks `shouldBe` n
+  map (Blocks.hashAt blocks) heights `shouldBe` map (Just . hashOf) seeds
+  map (fmap (.hash) . Blocks.at blocks) heights `shouldBe` map (Just . hashOf) seeds
+  map (Blocks.heightOf blocks . hashOf) seeds `shouldBe` map Just heights
+  (Blocks.newest blocks >>= Blocks.heightOf blocks . (.hash)) `shouldBe` Just (fromIntegral n - 1)
+  map (Blocks.heightOfNumber blocks) (concat [[firstOf h, firstOf h + 2] | h <- heights]) `shouldBe` concat [[Just h, Just h] | h <- heights]
+  Blocks.heightOfNumber blocks (firstOf (fromIntegral n)) `shouldBe` Nothing
+  Blocks.at blocks (fromIntegral n) `shouldBe` Nothing
+
+added :: [Word32] -> Blocks.Blocks
+added seeds = more seeds Blocks.noBlocks
+
+-- | Blocks with the seeds given after others.
+more :: [Word32] -> Blocks.Blocks -> Blocks.Blocks
+more seeds blocks =
+  either error id $
+    Blocks.append (BS.concat (zipWith record [fromIntegral (Blocks.size blocks) ..] seeds)) blocks
+
+-- | Three transactions a block.
+firstOf :: Word32 -> Word64
+firstOf height = 3 * fromIntegral height
+
+hashOf :: Word32 -> BlockHash
+hashOf = headerHash . headerOf
+
+headerOf :: Word32 -> BlockHeader
+headerOf seed = case genesisBlock @Haskoin.Btc of
+  Haskoin.Block (BlockHeader v p m t bits _) _ -> BlockHeader v p m t bits seed
+
+-- | The record at a height of the block of a seed.
+record :: Word32 -> Word32 -> ByteString
+record height seed =
+  encodeBlockRecord
+    BlockRecord
+      { header = headerOf seed,
+        hash = hashOf seed,
+        work = 1,
+        size = 1,
+        weight = 4,
+        count = 3,
+        first = firstOf height,
+        firstOutput = 0,
+        outputCount = 0,
+        outputs = 0,
+        fee = 0,
+        subsidy = 0,
+        block = Place 0 0 0,
+        undo = Nothing
+      }

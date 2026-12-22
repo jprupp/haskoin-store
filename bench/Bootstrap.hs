@@ -30,7 +30,7 @@ import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)

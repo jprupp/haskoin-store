@@ -38,8 +38,8 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..))
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..), addrTxCF)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), addrTxCF)
 import Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     Entry (..),

@@ -35,12 +35,12 @@
 -- = The chain in memory
 --
 -- Each view holds the main chain of its snapshot as a table
--- ("Haskoin.Store.Database.BlockTable"), made from the snapshot itself
+-- ("Haskoin.Store.Database.Rocks.BlockTable"), made from the snapshot itself
 -- when the view is taken, so that a request that reads through the view
 -- finds its blocks in memory, and finds the same blocks there as in the
 -- snapshot. The table of the last view taken is kept to make the next
 -- one, which shares all but its newest rows with it
--- ("Haskoin.Store.Database.BlockTable.Sync").
+-- ("Haskoin.Store.Database.Rocks.BlockTable.Sync").
 --
 -- The blocks can be of any type that can be compared, as in
 -- "Haskoin.Store.Fleet".
@@ -62,9 +62,9 @@ import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Database.RocksDB (DB, Snapshot, createSnapshot, releaseSnapshot)
 import Haskoin.Network.Data (Net)
-import Haskoin.Store.Database.BlockTable (BlockTable, emptyTable)
-import Haskoin.Store.Database.BlockTable.Sync (syncTable)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), snapshotReader)
+import Haskoin.Store.Database.Rocks.BlockTable (BlockTable, emptyTable)
+import Haskoin.Store.Database.Rocks.BlockTable.Sync (syncTable)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), snapshotReader)
 import Haskoin.Store.Database.Views.Readers qualified as R
 import Haskoin.Store.Exception (bracket)
 

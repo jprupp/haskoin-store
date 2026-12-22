@@ -2,7 +2,7 @@
 -- said in Haskell.
 --
 -- The operator is C functions that RocksDB calls on its own threads
--- ("Haskoin.Store.Database.Merge"). They are tested twice. First by
+-- ("Haskoin.Store.Database.Rocks.Merge"). They are tested twice. First by
 -- calling them directly, as RocksDB would, with random values and merge
 -- records: the result must be the bytes of the Haskell fold of the same,
 -- records combined beforehand must do what they did one by one, and input
@@ -53,9 +53,6 @@ import Haskoin
     scriptToAddressBS,
     sha256,
   )
-import Haskoin.Store.Database.Merge (balanceOperator, historyOperator, tokenOperator)
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..), balanceCF, holderCF, tokBalCF)
 import Haskoin.Store.Database.Records
   ( AddressKey,
     TokensKey (..),
@@ -70,6 +67,9 @@ import Haskoin.Store.Database.Records
     rowKey,
     tokensKey,
   )
+import Haskoin.Store.Database.Rocks.Merge (balanceOperator, historyOperator, tokenOperator)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), balanceCF, holderCF, tokBalCF)
 import Haskoin.Store.Database.Types
   ( BalKey (..),
     BalVal (..),

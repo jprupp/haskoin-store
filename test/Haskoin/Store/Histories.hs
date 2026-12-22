@@ -3,7 +3,7 @@
 -- the chain alone; the mempool is the pool of the fleet, in Redis.
 --
 -- The database holds no transaction: it reads them in the node's files
--- ("Haskoin.Store.Database.Bodies"). So a database of 'openLayered' comes
+-- ("Haskoin.Store.Database.Rocks.Bodies"). So a database of 'openLayered' comes
 -- with a folder of block files of a made-up node, and 'mine' writes each
 -- block there before it imports it with its places, as the follower
 -- imports a node's blocks. The genesis block of 'startChain' is not
@@ -49,8 +49,9 @@ import Haskoin (Block (..), BlockHash, KnownNetwork, Network, Tx, genesisBlock, 
 import Haskoin.Store.BlockFiles (BlockReader (..), closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Rocks.Logic (importBlock, importBlockAt, initBest, revertBlock)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader
   ( DatabaseReader (..),
     layeredFamilyConfig,
     mergeGuardFamily,
@@ -58,7 +59,7 @@ import Haskoin.Store.Database.Reader
     withLayeredReader,
     withReader,
   )
-import Haskoin.Store.Database.Writer (Writer, runWriterReport)
+import Haskoin.Store.Database.Rocks.Writer (Writer, runWriterReport)
 import Haskoin.Store.Integration.BlockWriter
   ( ChainWriter,
     maxBlockFileSize,
@@ -67,7 +68,7 @@ import Haskoin.Store.Integration.BlockWriter
     writeRecords,
   )
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Logic (ImportException, importBlock, importBlockAt, initBest, revertBlock)
+import Haskoin.Store.Prepared (ImportException)
 import Haskoin.Store.TestBlocks (nextBlock)
 import System.Directory (removePathForcibly)
 import System.IO.Unsafe (unsafePerformIO)

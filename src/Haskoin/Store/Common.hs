@@ -771,7 +771,7 @@ blockAtOrAfterMTP r q =
 
 -- | The time of the block of the main chain at a height, given how to read
 -- the blocks at a height and a block: those of a t'StoreRead', or of the
--- batch of an import ("Haskoin.Store.Logic"). It is what
+-- batch of an import ("Haskoin.Store.Database.Rocks.Logic"). It is what
 -- 'Haskoin.Network.Ticks.fasterBlocksHeight' reads to find where a chain
 -- of Bitcoin Cash switched to one-minute blocks, for the subsidy of a
 -- block. A height without a block of the main chain, at or below the

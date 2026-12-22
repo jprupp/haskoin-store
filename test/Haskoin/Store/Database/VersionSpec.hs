@@ -20,8 +20,8 @@ import Database.RocksDB
   )
 import Database.RocksDB.Query (insert, retrieve)
 import Haskoin (btcRegTest)
-import Haskoin.Store.Database.BlockIndex (ModeChanged (..), settleBlockMode)
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Rocks.BlockIndex (ModeChanged (..), settleBlockMode)
+import Haskoin.Store.Database.Rocks.Reader
   ( DatabaseReader (..),
     columnFamilyConfig,
     mergeGuardFamily,
@@ -29,8 +29,8 @@ import Haskoin.Store.Database.Reader
     withLayeredReader,
     withReader,
   )
+import Haskoin.Store.Database.Rocks.Version
 import Haskoin.Store.Database.Types (BlockMode (..), BlockModeKey (..), VersionKey (..))
-import Haskoin.Store.Database.Version
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import System.Directory (createDirectory, getFileSize, getModificationTime, listDirectory)

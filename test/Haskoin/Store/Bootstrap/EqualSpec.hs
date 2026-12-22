@@ -11,15 +11,20 @@
 -- of tokens received that passes 2^64 - 1. The rows of the histories, with
 -- the amounts of their entries, have spans of 8 numbers, so that a chain
 -- crosses many spans and a block crosses spans. The tests against real
--- nodes are in "Haskoin.Store.StartSpec".
+-- nodes are in "Haskoin.Store.StartSpec". A sediment folder built by the
+-- bootstrap is, table for table, what the steps of the chain from the
+-- genesis block give ("Haskoin.Store.Database.StepSpec"), at its end and
+-- after the steps of the later blocks.
 module Haskoin.Store.Bootstrap.EqualSpec (spec, chainOf, ceilingChain) where
 
+import Control.Exception (bracket)
 import Control.Monad (foldM, forM, forM_, replicateM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode, putBE, runPut)
 import Data.Int (Int64)
 import Data.List (sort)
+import Data.Map.Strict qualified as M
 import Data.Maybe (fromJust, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -28,6 +33,7 @@ import Database.RocksDB (columnFamilies, iterEntry, iterFirst, iterNext, withIte
 import Haskoin
   ( Block (..),
     BlockHeader (..),
+    ChainFamily (..),
     KnownNetwork,
     LockTime (..),
     Net (..),
@@ -52,21 +58,33 @@ import Haskoin
     sha256,
     txHash,
   )
-import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readUndoData)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
+import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), Folder (..), addressSeedTag, build, buildFolder)
 import Haskoin.Store.Common (nextSubsidy)
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Writer (getBestBlock, runWriterReport)
+import Haskoin.Store.Database.Records qualified as R
+import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest, revertBlock)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Rocks.Writer (getBestBlock, runWriterReport)
+import Haskoin.Store.Database.Schema (addressesName, coinsName, idsName, spendersName, tokensName, txidsName, txsName)
+import Haskoin.Store.Database.Schema qualified as Schema
+import Haskoin.Store.Database.Step (StepInput (..), blockStep)
+import Haskoin.Store.Database.StepSpec (Model (..), apply, emptyModel, locate, records, sameTables)
+import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Logic (importBlockAt, initBest, revertBlock)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
+import Haskoin.Store.Prepared (prepareBlock)
+import Sediment (ArraySpec (..), RunSpec (..), Schema (..))
+import Sediment qualified as S
+import Sediment.Handle (Opened (..), View (..))
+import Sediment.Manifest.Typed (Manifest (..), SlotsEntry (..))
+import Sediment.Seeded (keyed128, newSeed, seedHex)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -78,6 +96,8 @@ spec :: Spec
 spec = do
   equalOn btcRegTest
   equalOn bchRegTest
+  folderOn btcRegTest
+  folderOn bchRegTest
   describe "The bootstrap across the switch of Bitcoin Cash to one-minute blocks" $ do
     it "gives each block of Bitcoin Cash the subsidy of its ticks, where the chain switches to one-minute blocks" $
       -- the switch at the median time past of any block of the chain, or
@@ -92,6 +112,10 @@ spec = do
     it "gives the amount of tokens received that the import gives when it passes 2^64 - 1, and after a revert" $
       once . ioProperty $
         conjoin <$> sequence [sameDatabases bchRegTest 600 ceilingChain end back | end <- [1, 4, 7], back <- [0, 2, 7]]
+  describe "The bootstrap into a sediment folder of a category whose tokens received pass 2^64 - 1" $
+    it "builds the folder of tokens that the steps give when the amount received passes 2^64 - 1" $
+      once . ioProperty $
+        conjoin <$> sequence [sameFolder bchRegTest ceilingChain end | end <- [1, 2, 4, 6, 7]]
 
 -- | A chain of Bitcoin Cash where the whole supply of a category, 2^63 - 1
 -- tokens, goes from one address to another and back, and comes to the first
@@ -104,6 +128,177 @@ equalOn net =
       property . forAll (chainOf net) $ \blocks ->
         forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
           ioProperty (sameDatabases net 600 blocks end back)
+
+-- | The bootstrap into a sediment folder: what the steps of the chain from
+-- the genesis block give, table for table, at the end of the bootstrap,
+-- and after the steps of the blocks after it.
+folderOn :: (KnownNetwork n) => Network n -> Spec
+folderOn net =
+  describe ("The bootstrap into a sediment folder on " <> net.name) $
+    it ("builds the folder that the steps of the chain give, on " <> net.name) $
+      property . forAll (chainOf net) $ \blocks ->
+        forAll (choose (1, length blocks)) $ \end -> ioProperty (sameFolder net blocks end)
+
+-- | The chain written to block files, bootstrapped into a sediment folder
+-- up to the block of a height, and taken from the genesis block as steps
+-- into a model ("Haskoin.Store.Database.StepSpec"): the two are the same
+-- at the end of the bootstrap, and after the steps of the later blocks
+-- in each. The folder has the tags of the store, the seed of its address
+-- keys among them.
+sameFolder :: forall n. (KnownNetwork n) => Network n -> [[Tx n]] -> Int -> IO Property
+sameFolder net txss end =
+  withSystemTempDirectory "haskoin-store-folder-" $ \dir -> do
+    let folder = dir </> "blocks"
+    writer <- newChainWriter net folder maxBlockFileSize
+    let genesis = genesisBlock @n
+    genesisPlaces <- writeChainBlock writer 0 genesis
+    (_, written) <-
+      foldM
+        ( \(parent, acc) txs -> do
+            let header =
+                  mineHeader $
+                    BlockHeader
+                      0x20000000
+                      (headerHash parent.header)
+                      (merkle txs)
+                      (parent.header.timestamp + 600)
+                      parent.header.bits
+                block = Block header txs
+                node = BlockNode {header, height = parent.height + 1, work = parent.work + headerWork header}
+            places <- writeChainBlock writer node.height block
+            pure (node, acc <> [(block, node, places)])
+        )
+        (genesisNode net, [])
+        txss
+    createDirectory (dir </> "index")
+    B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
+    B.writeFile (dir </> "index" </> "000003.log") "log"
+    seed <- newSeed
+    let chain = (genesis, genesisNode net, genesisPlaces) : written
+        (early, late) = splitAt (end + 1) chain
+        (_, endNode, _) = last early
+        paid = expectedSubsidies net [n.header.timestamp | (_, n, _) <- chain]
+        keyed = keyed128 seed
+        schema = Schema.tables (net.chain == BitcoinCash)
+        path = dir </> "folder"
+        -- the runs that the whole chain fills, so that none is the same
+        -- because both are empty: its last coinbase pays an address and is
+        -- never spent, and a chain of tokens fills the tokens
+        filled =
+          [addressesName, coinsName]
+            <> [tokensName | net.chain == BitcoinCash, any (any (B.isPrefixOf "\xef" . (.script)) . (.outputs)) (concat txss)]
+    done <-
+      buildFolder
+        Folder {seed, keep = 100}
+        Build
+          { net,
+            shared = SharedFolder {blocks = folder, index = dir </> "index"},
+            end = headerHash endNode.header,
+            dbDir = path,
+            buildDir = dir </> "build",
+            cached = False,
+            spanBits,
+            processors = 2,
+            memory = 256 * 1024 * 1024,
+            checkCoins = \_ _ _ -> pure (Right ()),
+            tell = \_ -> pure ()
+          }
+    done.height `shouldBe` endNode.height
+    reader <- openNodeReader net folder >>= either (fail . show) pure
+    let steps what m blocks = foldM (stepOf what reader keyed schema) m [(b, n, p, paid !! fromIntegral n.height) | (b, n, p) <- blocks]
+    stepped <- steps "the steps up to the end" emptyModel early
+    (built, seedTag) <- folderModel path schema
+    builtLate <- steps "the steps after the bootstrap" built late
+    whole <- steps "the steps after the end" stepped late
+    closeBlockReader reader
+    let verdict what = either (\d -> counterexample (what <> ": " <> d) False) (const (property True))
+    pure $
+      verdict "at the end of the bootstrap" (sameTables (sorted stepped) (sorted built))
+        .&&. verdict "after the later blocks" (sameTables (sorted whole) (sorted builtLate))
+        .&&. seedTag === Just (seedHex seed)
+        .&&. counterexample "a run of the folder is empty" (all (not . M.null) [M.findWithDefault M.empty name builtLate.runs | name <- filled])
+  where
+    merkle txs = either error id (buildMerkleRoot (map txHash txs))
+    spanBits = 3
+    -- the payloads of a key of the index in one order: the steps give them
+    -- in the order of the numbers, the folder in that of its tiers; and no
+    -- run that has no keys
+    sorted :: Model -> Model
+    sorted m =
+      Model
+        { arrays = m.arrays,
+          slots = m.slots,
+          grown = m.grown,
+          bound = m.bound,
+          index = fmap sort m.index,
+          runs = M.filter (not . M.null) m.runs
+        }
+    stepOf what reader keyed schema m (block, node, places, subsidy) = do
+      undo <- forM places.undo $ \at -> readUndoData reader at block.header.prev >>= either fail pure
+      pb <- prepareBlock net block
+      let input =
+            StepInput
+              { net,
+                keyed,
+                spanBits,
+                first = records m txsName R.txRecordSize,
+                firstOutput = m.grown,
+                subsidy,
+                places,
+                undo,
+                source = locate m
+              }
+      s <- either (\e -> fail (what <> ", block " <> show node.height <> ": " <> show e)) pure (blockStep input pb node)
+      pure (apply schema m s)
+
+-- | The tables of a sediment folder as a model, and its tag of the seed of
+-- the address keys.
+folderModel :: FilePath -> Schema -> IO (Model, Maybe ByteString)
+folderModel path schema = do
+  sediment <- S.open path schema S.Options {keep = 100, foldEvery = 100, joinAbove = maxBound} >>= either (fail . show) pure
+  model <- bracket (S.current sediment) S.release $ \v -> do
+    let table :: (S.Sediment -> S.Name -> Maybe t) -> S.Name -> IO t
+        table get name = maybe (fail ("no table " <> show name)) pure (get sediment name)
+    arrays <- forM schema.arrays $ \a -> do
+      t <- table S.arrayTable a.name
+      (a.name,) <$> S.element v t 0 (fromIntegral (S.count v t))
+    spenders <- table S.slotsTable spendersName
+    let grown = S.slotCount v spenders
+    filled <- S.slot v spenders 0 (fromIntegral grown)
+    bound <- case [e.bound | e <- v.opened.manifest.slots, e.name == spendersName] of
+      [b] -> pure b
+      _ -> fail "no bound of the spenders"
+    ids <- table S.arrayTable idsName
+    txids <- table S.indexTable txidsName
+    idBytes <- S.element v ids 0 (fromIntegral (S.count v ids))
+    keys <- forM [B.take 32 (B.drop at idBytes) | at <- [0, 32 .. B.length idBytes - 32]] $ \bytes ->
+      either fail (pure . R.txidKey) (R.decodeTxId bytes)
+    -- the candidates of a key that are its own, as the store confirms
+    -- them: the index is a hash index, and gives others too
+    let own k payload = case R.decodeTxNumber payload of
+          Right n -> drop (fromIntegral n) keys `startsWith` k
+          Left _ -> False
+        startsWith xs k = take 1 xs == [k]
+    index <- M.fromList <$> forM keys (\k -> (k,) . filter (own k) <$> S.candidates v txids k)
+    runs <- forM schema.runs $ \r -> do
+      t <- table S.runTable r.name
+      next <- S.range v t (B.replicate r.keySize 0)
+      let pull acc = next >>= maybe (pure acc) (\(k, x) -> pull (M.insert k x acc))
+      (r.name,) <$> pull M.empty
+    let tag = S.tag v addressSeedTag
+    pure
+      ( Model
+          { arrays = M.fromList arrays,
+            slots = M.fromList [(i, x) | (i, Just x) <- zip [0 ..] filled],
+            grown,
+            bound,
+            index,
+            runs = M.fromList [(n, m) | (n, m) <- runs, not (M.null m)]
+          },
+        tag
+      )
+  S.close sediment
+  pure model
 
 -- | A chain of Bitcoin Cash that moves one category of tokens, whose
 -- amount received passes 2^64 - 1, between two addresses.

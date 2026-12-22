@@ -93,30 +93,35 @@ library
       Haskoin.Store.ChainView
       Haskoin.Store.Codec
       Haskoin.Store.Common
+      Haskoin.Store.Cores
       Haskoin.Store.Counter
-      Haskoin.Store.Database.BlockIndex
       Haskoin.Store.Database.BlockPages
-      Haskoin.Store.Database.BlockTable
-      Haskoin.Store.Database.BlockTable.Sync
-      Haskoin.Store.Database.Bodies
+      Haskoin.Store.Database.Blocks
       Haskoin.Store.Database.Chain
-      Haskoin.Store.Database.Merge
-      Haskoin.Store.Database.Properties
-      Haskoin.Store.Database.Query
+      Haskoin.Store.Database.Metrics
+      Haskoin.Store.Database.Places
       Haskoin.Store.Database.Query.Pooled
-      Haskoin.Store.Database.Reader
       Haskoin.Store.Database.Records
+      Haskoin.Store.Database.Rocks.BlockIndex
+      Haskoin.Store.Database.Rocks.BlockTable
+      Haskoin.Store.Database.Rocks.BlockTable.Sync
+      Haskoin.Store.Database.Rocks.Bodies
+      Haskoin.Store.Database.Rocks.Logic
+      Haskoin.Store.Database.Rocks.Merge
+      Haskoin.Store.Database.Rocks.Properties
+      Haskoin.Store.Database.Rocks.Query
+      Haskoin.Store.Database.Rocks.Reader
+      Haskoin.Store.Database.Rocks.Stalls
+      Haskoin.Store.Database.Rocks.Table
+      Haskoin.Store.Database.Rocks.TxSlots
+      Haskoin.Store.Database.Rocks.Version
+      Haskoin.Store.Database.Rocks.Writer
       Haskoin.Store.Database.Schema
       Haskoin.Store.Database.Small
-      Haskoin.Store.Database.Stalls
       Haskoin.Store.Database.Step
-      Haskoin.Store.Database.Table
-      Haskoin.Store.Database.TxSlots
       Haskoin.Store.Database.Types
-      Haskoin.Store.Database.Version
       Haskoin.Store.Database.Views
       Haskoin.Store.Database.Views.Readers
-      Haskoin.Store.Database.Writer
       Haskoin.Store.Exception
       Haskoin.Store.Fleet
       Haskoin.Store.Fleet.Atomic
@@ -137,7 +142,6 @@ library
       Haskoin.Store.Follow
       Haskoin.Store.Follower
       Haskoin.Store.Log
-      Haskoin.Store.Logic
       Haskoin.Store.Manager
       Haskoin.Store.Manager.Config
       Haskoin.Store.Manager.Files
@@ -162,6 +166,7 @@ library
       Haskoin.Store.NodeHealth
       Haskoin.Store.Notify
       Haskoin.Store.Prepare
+      Haskoin.Store.Prepared
       Haskoin.Store.RedisChoice
       Haskoin.Store.Resolve
       Haskoin.Store.Runtime
@@ -416,6 +421,7 @@ test-suite spec
       Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.CommandLineSpec
       Haskoin.Store.CommonSpec
+      Haskoin.Store.Database.BlocksSpec
       Haskoin.Store.Database.BlockTableSpec
       Haskoin.Store.Database.ChainSpec
       Haskoin.Store.Database.CombineSpec

@@ -1,5 +1,5 @@
 -- | Tests of the table of the main chain that each view keeps in memory
--- ("Haskoin.Store.Database.BlockTable"): rows read back as written,
+-- ("Haskoin.Store.Database.Rocks.BlockTable"): rows read back as written,
 -- across the edges of chunks, after blocks are added and taken off, and
 -- the height of the block that holds a transaction of a given number.
 module Haskoin.Store.Database.BlockTableSpec (spec) where
@@ -8,7 +8,7 @@ import Data.ByteString qualified as B
 import Data.Word (Word32, Word64)
 import Haskoin (BlockHash)
 import Haskoin.Store.Codec (decodeSmall)
-import Haskoin.Store.Database.BlockTable
+import Haskoin.Store.Database.Rocks.BlockTable
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Test.Hspec

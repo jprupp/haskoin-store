@@ -163,9 +163,9 @@ import Haskoin.Store.Data
     zeroBalance,
   )
 import Haskoin.Store.Database.BlockPages (blockSlices, blockTxBytePages, blockTxDataPages)
-import Haskoin.Store.Database.Bodies (chainTxBytes, chainTxData)
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Rocks.Bodies (chainTxBytes, chainTxData)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader
   ( DatabaseReader (..),
     Derived (..),
     addrOutCF,
@@ -405,8 +405,8 @@ getManyTxData r pool hs = do
 -- block but the spenders of its outputs: its place is the height of the
 -- block and its position, its time the time of the block, and it is
 -- neither deleted nor replaceable (@prepareTxData@ of
--- "Haskoin.Store.Logic"). Before the status, the ids of the block are
--- read from its slots ('Haskoin.Store.Database.Query.blockTxIds'), with
+-- "Haskoin.Store.Database.Rocks.Logic"). Before the status, the ids of the block are
+-- read from its slots ('Haskoin.Store.Database.Rocks.Query.blockTxIds'), with
 -- no hash computed, and the spenders that the pool has for their outputs
 -- are asked in a few questions, for the whole block: the answer is of one
 -- moment of the pool, whatever the pool does while it is sent, and a tip
@@ -414,7 +414,7 @@ getManyTxData r pool hs = do
 -- the block, where the piece before it stopped
 -- ('Haskoin.Store.Database.BlockPages.blockTxDataPages'), and the
 -- spenders of its outputs in the chain with one multi-get
--- ('Haskoin.Store.Database.Query.chainSpendersOf'). What the answer holds
+-- ('Haskoin.Store.Database.Rocks.Query.chainSpendersOf'). What the answer holds
 -- is the ids of the block and the spenders in the pool, 32 bytes and a
 -- few words a transaction, and a piece its own transactions and a slice
 -- of the records, whatever the size of the block.
@@ -988,7 +988,7 @@ type JoinKey = Either Word64 (UnixTime, Down TxHash)
 -- groups at the cost of the entries alone. When every member
 -- is of one address and nothing is left out, each group is one entry, and
 -- the offset passes over whole rows of its history by their counts
--- ('Haskoin.Store.Database.Query.historySkipC').
+-- ('Haskoin.Store.Database.Rocks.Query.historySkipC').
 --
 -- From a number, the head of a member counts only below it, and the
 -- history is read from the row of its span; from a place in the pool, the
@@ -1095,7 +1095,7 @@ joinSource r start skip parts mores opener = do
 -- | Where the page of a query of a join starts (@pageStart@): as a t'From'
 -- for the join of unspent outputs, and as a t'JoinStart' for that of
 -- entries, where a place in the chain is the number of the last
--- transaction at or before it ('Haskoin.Store.Database.Query.startNumber'), and a place above the
+-- transaction at or before it ('Haskoin.Store.Database.Rocks.Query.startNumber'), and a place above the
 -- best block is above every number. 'Nothing' if it starts at a
 -- transaction that neither the pool nor the chain has.
 joinFrom :: DatabaseReader n -> PoolReads n -> Maybe Start -> IO (Maybe (From, JoinStart))
@@ -1207,7 +1207,7 @@ withCoinJoinPast r from skip parts action =
 -- | The outputs of 'coinSource' in pages of so many, at most so many (none
 -- for no limit), each made by a function of where its address comes from.
 -- For one member in the chain that the pool does not touch, read page by
--- page from its index ('Haskoin.Store.Database.Query.scanPastPages'), with the address of the member
+-- page from its index ('Haskoin.Store.Database.Rocks.Query.scanPastPages'), with the address of the member
 -- and not the one decoded from each key; any other through the join. The
 -- iterators must stay open while the pages are read.
 coinPagesOf ::

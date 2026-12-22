@@ -83,6 +83,9 @@ module Haskoin.Store.Bootstrap.Coins
     -- * The table files
     coinTables,
 
+    -- * Into a sediment folder
+    coinRecordsOf,
+
     -- * Records
     CoinRecord (..),
     decodeCoins,
@@ -110,6 +113,7 @@ import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
+import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
@@ -128,6 +132,8 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader (..), Kind (..), fileName)
 import Haskoin.Store.Bootstrap.Survey (pooled)
 import Haskoin.Store.Bootstrap.Table (TableOptions, tablePut, withTable)
+import Haskoin.Store.Database.Records (addressKey, encodeCoin)
+import Haskoin.Store.Database.Records qualified as R
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Settled.Build.Drive (Arena, readAt, readStartWith, release, withArena, withFd, withMemory)
@@ -577,7 +583,7 @@ blockHashOf entry = headerHash entry.header
 -- unspent outputs of each address, in the family @addr-out@, from the
 -- bucket files of the coins: several buckets at once, each sorted by key
 -- into a table file, as the import writes the rows
--- ("Haskoin.Store.Logic"). An address row goes to a bucket of the
+-- ("Haskoin.Store.Database.Rocks.Logic"). An address row goes to a bucket of the
 -- addresses by the route of its compact address, which keeps their
 -- order ("Haskoin.Store.Settled.Kernel.ScanRecords"); these buckets are
 -- then sorted by key, each into a table file. The action is told how
@@ -664,3 +670,43 @@ keyValues bytes
         else
           ((B.take keySize (B.drop 4 bytes), B.take valueSize (B.drop (valueAt + 4) bytes)) :)
             <$> keyValues (B.drop end bytes)
+
+-- | The records of the run @coins@ of a sediment folder, from the buckets
+-- of the coins, so many at once: each coin with an address, under the key
+-- of its address, its tx number and its index
+-- ('Haskoin.Store.Database.Records.coinKey'), as the steps of the blocks
+-- leave them. Gives the count of the coins of the buckets, those without
+-- an address too.
+coinRecordsOf ::
+  forall n.
+  (KnownNetwork n) =>
+  Int ->
+  Network n ->
+  -- | the keyed hash of the folder's seed
+  (ByteString -> ByteString) ->
+  -- | the number of the first transaction of each height
+  VS.Vector Word64 ->
+  -- | the folder of the temporary files
+  FilePath ->
+  -- | the buckets of the coins
+  Int ->
+  -- | where the records go
+  ([(ByteString, ByteString)] -> IO ()) ->
+  IO Int
+coinRecordsOf atOnce _ keyed firsts build buckets put =
+  fmap sum . pooled atOnce [0 .. buckets - 1] $ \bucket -> do
+    there <- doesFileExist (bucketPath build bucket)
+    bytes <- if there then B.readFile (bucketPath build bucket) else pure B.empty
+    coins <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins bytes)
+    records <- either (const (throwIO (BadBucket bucket))) pure (sequence [r | c <- coins, Just r <- [record c]])
+    put records
+    pure (length coins)
+  where
+    record c = do
+      address :: Address n <- eitherToMaybe (scriptToAddressBS c.script)
+      let number = firsts VS.!? fromIntegral c.height
+          index = B.foldl' (\i x -> i * 256 + fromIntegral x) (0 :: Word32) (B.drop 32 c.key)
+      pure $ case number of
+        Just first ->
+          Right (R.coinKey (addressKey keyed address) (fromIntegral (first + fromIntegral c.position)) index, encodeCoin address c.value c.script)
+        Nothing -> Left ()

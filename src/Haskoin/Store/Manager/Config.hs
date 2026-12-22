@@ -68,7 +68,7 @@ data StoreConfig (n :: Net) = StoreConfig
     -- data blocks; index and filter blocks stay outside it, with their open
     -- tables ('Nothing' = RocksDB default: 32 MiB per column family). The
     -- rest of the tuning of RocksDB is fixed
-    -- ('Haskoin.Store.Database.Reader.withLayeredReader')
+    -- ('Haskoin.Store.Database.Rocks.Reader.withLayeredReader')
     blockCache :: !(Maybe Int),
     -- | the clocks that no setting of the command line names: those of a
     -- store in production are 'defaultClocks'

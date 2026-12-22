@@ -1,7 +1,7 @@
 {-# LANGUAGE RecordWildCards #-}
 
 -- |
--- Module      : Haskoin.Store.Database.Reader
+-- Module      : Haskoin.Store.Database.Rocks.Reader
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -11,10 +11,10 @@
 -- The RocksDB database of the store: opening it ('withLayeredReader'), which
 -- also creates it, its column families, its metrics, and the
 -- memo of the addresses of extended public keys. The queries are in
--- "Haskoin.Store.Database.Query".
+-- "Haskoin.Store.Database.Rocks.Query".
 --
 -- The column families of the balances are opened with a merge operator
--- ("Haskoin.Store.Database.Merge"): what a reader gets from them is always
+-- ("Haskoin.Store.Database.Rocks.Merge"): what a reader gets from them is always
 -- a value, which RocksDB may have worked out from merge records on the
 -- way.
 --
@@ -39,14 +39,12 @@
 -- operation and two hashes, and an xpub query may need hundreds of them before it
 -- reads a single balance. Addresses depend only on the xpub, so the derivations
 -- of recently queried xpubs are kept and shared. The cache never goes stale.
-module Haskoin.Store.Database.Reader
+module Haskoin.Store.Database.Rocks.Reader
   ( -- * RocksDB Database Access
     DatabaseReader (..),
-    DataMetrics (..),
     Derived (..),
     DerivedCache,
     derivedAddrs,
-    createDataMetrics,
     withLayeredReader,
     withReader,
     columnFamilyConfig,
@@ -91,13 +89,13 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader)
 import Haskoin.Store.Common
 import Haskoin.Store.Data
-import Haskoin.Store.Database.BlockTable (BlockTable)
-import Haskoin.Store.Database.Merge (balanceOperator, historyOperator, tokenOperator)
-import Haskoin.Store.Database.Properties (Properties (..), properties, summed)
-import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
-import Haskoin.Store.Database.TxSlots (TxSlots, closeTxSlots, openTxSlots, slotsFile)
+import Haskoin.Store.Database.Metrics (DataMetrics)
+import Haskoin.Store.Database.Rocks.BlockTable (BlockTable)
+import Haskoin.Store.Database.Rocks.Merge (balanceOperator, historyOperator, tokenOperator)
+import Haskoin.Store.Database.Rocks.Properties (Properties (..), properties, summed)
+import Haskoin.Store.Database.Rocks.Stalls (defaultBackgroundJobs)
+import Haskoin.Store.Database.Rocks.TxSlots (TxSlots, closeTxSlots, openTxSlots, slotsFile)
 import Haskoin.Store.Database.Types (BlockFileVal)
-import System.Metrics.StatsD
 
 -- | Open database and its settings.
 data DatabaseReader (n :: Net) = DatabaseReader
@@ -146,13 +144,13 @@ data DatabaseReader (n :: Net) = DatabaseReader
     -- tests set fewer, so that a few blocks cross spans
     spanBits :: !Int,
     -- | the main chain of the snapshot that this reader reads, in memory
-    -- ("Haskoin.Store.Database.BlockTable"): set by
+    -- ("Haskoin.Store.Database.Rocks.BlockTable"): set by
     -- 'Haskoin.Store.Database.Views.withViewAt' to the table of its view.
     -- 'Nothing' for a reader of the live database, whose chain may move
     -- under it; its reads look the blocks up in the database
     table :: !(Maybe BlockTable),
     -- | the file of the slots of the transactions, @txs.dat@ in the folder
-    -- of the database ("Haskoin.Store.Database.TxSlots"): where each
+    -- of the database ("Haskoin.Store.Database.Rocks.TxSlots"): where each
     -- transaction starts in the node's files, and its id
     slots :: !TxSlots
   }
@@ -198,35 +196,6 @@ derivedAddrs r xpub = do
               | otherwise = c {newer = HashMap.insert xpub d c.newer}
          in (c', d)
 
--- | StatsD metrics of database reads. Counters count the items read.
-data DataMetrics = DataMetrics
-  { -- | best block reads (@db.best_block@)
-    dataBestCount :: !StatCounter,
-    -- | blocks read (@db.blocks@)
-    dataBlockCount :: !StatCounter,
-    -- | transactions read (@db.txs@)
-    dataTxCount :: !StatCounter,
-    -- | balances read (@db.balances@)
-    dataBalanceCount :: !StatCounter,
-    -- | unspent outputs read (@db.unspents@)
-    dataUnspentCount :: !StatCounter,
-    -- | open iterators (@db.iterators@)
-    dataIters :: !StatGauge
-  }
-
--- | Register the database metrics with a StatsD client. Samples are sent at a rate of one in ten.
-createDataMetrics :: Stats -> IO DataMetrics
-createDataMetrics s = do
-  dataBestCount <- newStatCounter s "db.best_block" n
-  dataBlockCount <- newStatCounter s "db.blocks" n
-  dataTxCount <- newStatCounter s "db.txs" n
-  dataBalanceCount <- newStatCounter s "db.balances" n
-  dataUnspentCount <- newStatCounter s "db.unspents" n
-  dataIters <- newStatGauge s "db.iterators" 0
-  return DataMetrics {..}
-  where
-    n = 10
-
 -- | Open the database and run an action with it. Creates the database and
 -- its column families if missing ('layeredFamilyConfig').
 --
@@ -235,13 +204,13 @@ createDataMetrics s = do
 -- and metrics. The rest of the tuning of RocksDB is fixed: Bloom filters
 -- ('columnFamilyConfig'), every table file kept open, @writeBufferBytes@,
 -- @maxWalBytes@ and the background jobs
--- ('Haskoin.Store.Database.Stalls.defaultBackgroundJobs'); a builder who
+-- ('Haskoin.Store.Database.Rocks.Stalls.defaultBackgroundJobs'); a builder who
 -- wants other values changes them here.
 --
 -- It neither checks nor sets the version of the database:
--- 'Haskoin.Store.Database.Version.checkVersion' does, and has to be
+-- 'Haskoin.Store.Database.Rocks.Version.checkVersion' does, and has to be
 -- called before anything reads the database. Nor does it open the block
--- files: "Haskoin.Store.Database.BlockIndex" does, after the version.
+-- files: "Haskoin.Store.Database.Rocks.BlockIndex" does, after the version.
 -- The store opens its database with the three ("Haskoin.Store.Manager").
 --
 -- Opening a database this way adds the column families of the layout to
@@ -377,7 +346,7 @@ xpubGapInit = 20
 --
 -- A property that RocksDB does not give, or gives as something other than
 -- a whole number, is 'Nothing': not known, never 0
--- ("Haskoin.Store.Database.Properties", which the check of the database in
+-- ("Haskoin.Store.Database.Rocks.Properties", which the check of the database in
 -- @\/health@ reads through too).
 --
 -- The block cache is read from the @default@ column family when the store
@@ -461,7 +430,7 @@ readDbStats r = do
 -- = The ones that merge
 --
 -- The column families of the balances and of the histories have merge
--- operators ("Haskoin.Store.Database.Merge"): the import
+-- operators ("Haskoin.Store.Database.Rocks.Merge"): the import
 -- of a block writes merge records to them, and RocksDB works out the values.
 -- It is set here, in the one place that every way of opening the database
 -- goes through, because a database with merge records must never be

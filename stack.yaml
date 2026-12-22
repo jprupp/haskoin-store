@@ -36,11 +36,11 @@ extra-deps:
   - git: https://github.com/jprupp/rocksdb-query
     commit: 040d50b225139d3f8509cca491ff88fbd51527be
   - git: https://github.com/jprupp/bytewise
-    commit: f8c5e6a2c3bc0f2a058a7d766c8dcfc50fa56ff9
+    commit: 23be95351e6ea19a3ef651266c88c7c7e7a04fe8
   # TEMPORARY: sediment, the store's folder of flat files, from its branch
   # store until it is on Hackage; flake.nix names the same commit.
   - git: https://github.com/jprupp/sediment
-    commit: d75b47b8baa411b942bc03dcee41025045f8b7b5
+    commit: d4f8d8fee6ec12ea03dd1d402f23059bbf6021e8
   - git: https://github.com/jprupp/rocksdb-haskell
     commit: 2b475887a9b7224ac4cfdc46ec2c26b0b33dae31
   - git: https://github.com/jprupp/warpy

@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- The reads of the chain over a view of the sediment folder: the twins of
--- the reads of "Haskoin.Store.Database.Query", and of the parts of
+-- the reads of "Haskoin.Store.Database.Rocks.Query", and of the parts of
 -- "Haskoin.Store.Database.Query.Pooled" that read the chain, with the same
 -- answers, in the same order, with the same pages and limits.
 --
@@ -17,7 +17,7 @@
 -- The tables are those of "Haskoin.Store.Database.Schema", their records
 -- those of "Haskoin.Store.Database.Records".
 --
--- Where a read of "Haskoin.Store.Database.Query" takes a RocksDB iterator,
+-- Where a read of "Haskoin.Store.Database.Rocks.Query" takes a RocksDB iterator,
 -- its twin here does not; where a read of
 -- "Haskoin.Store.Database.Query.Pooled" takes a @From@, its twin takes the
 -- place of the chain where the page starts, 'Nothing' for the newest.
@@ -63,6 +63,7 @@ module Haskoin.Store.Database.Chain
     -- * Transactions
     getTxRef,
     getTxRefs,
+    getTxIdsNumbered,
     getTxIdsAt,
     getTxIdsIn,
     checkSlots,
@@ -91,6 +92,7 @@ module Haskoin.Store.Database.Chain
     TxIdsMissing (..),
     NumberUnknown (..),
     PlaceUnknown (..),
+    LeftBlockUnknown (..),
   )
 where
 
@@ -116,13 +118,10 @@ import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Bytewise (decode)
-import Data.HashMap.Strict (HashMap)
-import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub)
 import Data.List qualified as List
-import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Haskoin
@@ -137,6 +136,7 @@ import Haskoin
     TxHash,
     TxOut (..),
     eitherToMaybe,
+    headerHash,
     scriptToAddressBS,
   )
 import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
@@ -151,7 +151,9 @@ import Haskoin.Store.Data
     Unspent (..),
     zeroBalance,
   )
-import Haskoin.Store.Database.Reader (DataMetrics (..))
+import Haskoin.Store.Database.Blocks (Blocks)
+import Haskoin.Store.Database.Blocks qualified as Blocks
+import Haskoin.Store.Database.Metrics (DataMetrics (..))
 import Haskoin.Store.Database.Records
   ( AddressKey,
     AddressesKey (..),
@@ -195,6 +197,8 @@ import Haskoin.Store.Database.Records
     tokBalPrefix,
     tokensKey,
     txRecordSize,
+    txidKey,
+    txidKeyOfIndex,
     valToBalance,
   )
 import Haskoin.Store.Database.Schema
@@ -210,10 +214,10 @@ import Haskoin.Store.Database.Schema
     txidsName,
     txsName,
   )
-import Haskoin.Store.Database.Small (decodeSmall)
+import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Settled.Files.Spenders qualified as Settled (Spender (..))
-import Sediment.Schema (StepId)
+import Sediment.Schema (StepId (..))
 import System.Metrics.StatsD (incrementCounter)
 
 -------------------------------------------------------------------------------
@@ -256,13 +260,12 @@ data LeftBlock = LeftBlock
   }
 
 -- | What the reads read: a view, the records of the blocks of the main
--- chain by height (all of @blocks@, read once), the heights of their
--- hashes, and the blocks taken back, newest first.
+-- chain (all of @blocks@, read once: "Haskoin.Store.Database.Blocks"), and
+-- the blocks taken back, newest first.
 data Chain n = Chain
   { view :: !ChainView,
     net :: !(Network n),
-    blocks :: !(V.Vector BlockRecord),
-    heights :: !(HashMap BlockHash BlockHeight),
+    blocks :: !Blocks,
     left :: ![LeftBlock],
     -- | the seeded hash of the folder, of at least 12 bytes
     -- ('Haskoin.Store.Database.Records.addressKey')
@@ -283,11 +286,10 @@ newChain ::
   ChainView ->
   IO (Either String (Chain n))
 newChain net keyed spanBits metrics left view =
-  fmap (\bs -> chainWith net keyed spanBits metrics left view bs) <$> readBlocks view
+  fmap (chainWith net keyed spanBits metrics left view) <$> readBlocks view Blocks.noBlocks
 
--- | A t'Chain' of a view and the records of its blocks, read before: a
--- view of the next step shares the records of the one before and adds
--- its block.
+-- | A t'Chain' of a view and the records of its blocks, which must be
+-- those of the view's step ('readBlocks').
 chainWith ::
   Network n ->
   (ByteString -> ByteString) ->
@@ -295,29 +297,45 @@ chainWith ::
   Maybe DataMetrics ->
   [LeftBlock] ->
   ChainView ->
-  V.Vector BlockRecord ->
+  Blocks ->
   Chain n
 chainWith net keyed spanBits metrics left view blocks =
-  Chain
-    { view,
-      net,
-      blocks,
-      heights = HashMap.fromList [(r.hash, fromIntegral h) | (h, r) <- zip [0 :: Int ..] (V.toList blocks)],
-      left,
-      keyed,
-      spanBits,
-      metrics
-    }
+  Chain {view, net, blocks, left, keyed, spanBits, metrics}
 
--- | Every record of @blocks@ of a view, by height, in one read.
-readBlocks :: ChainView -> IO (Either String (V.Vector BlockRecord))
-readBlocks view = do
-  let n = fromIntegral (view.count blocksName)
-  bytes <- view.element blocksName 0 n
-  return $
-    if BS.length bytes /= n * blockRecordSize
-      then Left ("The view has " <> show n <> " blocks and gives " <> show (BS.length bytes) <> " bytes of them")
-      else V.fromList <$> mapM decodeBlockRecord (records blockRecordSize bytes)
+-- | The records of the blocks of a view, given those of another step, or
+-- why they are refused. Blocks above the last one that both have are
+-- dropped, and those that are missing are read, in one read. It reads
+-- nothing when the blocks given are those of the view.
+readBlocks :: ChainView -> Blocks -> IO (Either String Blocks)
+readBlocks view before = case view.step of
+  Nothing -> return (Right Blocks.noBlocks)
+  Just tip -> do
+    let total = fromIntegral (view.count blocksName) :: Int
+        same h = (encodeSmall <$> Blocks.hashAt before (fromIntegral h)) == Just tip.hash
+    if total == fromIntegral tip.height + 1
+      then
+        if Blocks.size before >= total && same (total - 1)
+          then return (Right (Blocks.truncate total before))
+          else do
+            shared <- lastShared (min total (Blocks.size before))
+            bytes <- view.element blocksName (fromIntegral shared) (total - shared)
+            return $
+              if BS.length bytes /= (total - shared) * blockRecordSize
+                then Left ("the view has " <> show total <> " blocks, and gives " <> show (BS.length bytes) <> " bytes of those from height " <> show shared)
+                else do
+                  blocks <- Blocks.append bytes (Blocks.truncate shared before)
+                  if (encodeSmall <$> Blocks.hashAt blocks tip.height) == Just tip.hash
+                    then Right blocks
+                    else Left ("the last of the " <> show total <> " blocks is not the block of the view's step")
+      else return (Left ("the view is at height " <> show tip.height <> " and has " <> show total <> " blocks"))
+  where
+    -- how many blocks from the genesis block up are the same, of so many
+    lastShared 0 = return 0
+    lastShared n = do
+      bytes <- view.element blocksName (fromIntegral (n - 1)) 1
+      if ((.hash) <$> eitherToMaybe (decodeBlockRecord bytes)) == Blocks.hashAt before (fromIntegral (n - 1))
+        then return n
+        else lastShared (n - 1 :: Int)
 
 -- | Records of a size, one after the other.
 records :: Int -> ByteString -> [ByteString]
@@ -357,31 +375,13 @@ orFail what = either (throwIO . userError . ((what <> ": ") <>)) return
 
 -- | The record of the block of the main chain at a height.
 recordAt :: Chain n -> BlockHeight -> Maybe BlockRecord
-recordAt c h = c.blocks V.!? fromIntegral h
-
--- | The height of the block of the main chain that holds a tx number.
-heightOfNumber :: V.Vector BlockRecord -> Word64 -> Maybe BlockHeight
-heightOfNumber blocks n
-  | V.null blocks || (V.head blocks).first > n = Nothing
-  | otherwise =
-      let h = go 0 (V.length blocks - 1)
-          r = blocks V.! h
-       in if n < r.first + fromIntegral r.count then Just (fromIntegral h) else Nothing
-  where
-    -- the highest block whose first number is not above n
-    go lo hi
-      | lo >= hi = lo
-      | otherwise =
-          let mid = (lo + hi + 1) `div` 2
-           in if (blocks V.! mid).first <= n then go mid hi else go lo (mid - 1)
+recordAt c = Blocks.at c.blocks
 
 -- | Hash of the best block, if the folder has any.
 getBestBlock :: Chain n -> IO (Maybe BlockHash)
 getBestBlock c = do
   count c $ \s -> incrementCounter s.dataBestCount 1
-  return ((.hash) <$> V.unsnoc c.blocks `bind` snd)
-  where
-    bind m f = f <$> m
+  return ((.hash) <$> Blocks.newest c.blocks)
 
 -- | Hashes of the blocks at a height: of the main chain, then those taken
 -- back, newest first.
@@ -395,7 +395,7 @@ getBlocksAtHeight c h = do
 -- chain, or one taken back. Its slot is its first tx number.
 getBlockHead :: Chain n -> BlockHash -> IO (Maybe BlockHead)
 getBlockHead c h = do
-  let found = case HashMap.lookup h c.heights of
+  let found = case Blocks.heightOf c.blocks h of
         Just height | Just r <- recordAt c height -> Just (recordHead height r)
         _ -> (.head) <$> leftBlock c h
   mapM_ (\_ -> count c $ \s -> incrementCounter s.dataBlockCount 1) found
@@ -411,9 +411,7 @@ getBlock :: Chain n -> BlockHash -> IO (Maybe (BlockData n))
 getBlock c h =
   getBlockHead c h >>= \case
     Nothing -> return Nothing
-    Just b
-      | b.main -> Just . withTxIds b <$> blockTxIds c b.first b.count
-      | otherwise -> return (withTxIds b . (.txids) <$> leftBlock c h)
+    Just b -> Just . withTxIds b <$> blockTxIds c b
 
 -- | @ids@ does not hold records that a read names: the number of the
 -- first asked, and how many were asked.
@@ -424,30 +422,43 @@ instance Exception TxIdsMissing where
   displayException (TxIdsMissing from n) =
     "The view names " <> show n <> " transactions from number " <> show from <> ", and ids does not hold them all"
 
--- | The ids of all the transactions of a block of the main chain, in its
--- order, from its first tx number and its count: one read.
-blockTxIds :: Chain n -> Word64 -> Int -> IO [TxHash]
-blockTxIds c first n = txIdsFrom c first 0 n
+-- | The ids of all the transactions of a block, in its order, from its
+-- head: one read.
+blockTxIds :: Chain n -> BlockHead -> IO [TxHash]
+blockTxIds c b = txIdsFrom c b 0 b.count
 
--- | The ids of the transactions of a block of the main chain, in pages of
--- the size given: one independent action a page, in the order of the
--- block.
-txIdPages :: Chain n -> Word64 -> Int -> Int -> [IO [TxHash]]
-txIdPages c first n size = [txIdsFrom c first start k | (start, k) <- spans]
+-- | The ids of the transactions of a block, in pages of the size given:
+-- one independent action a page, in the order of the block.
+txIdPages :: Chain n -> BlockHead -> Int -> [IO [TxHash]]
+txIdPages c b n = [txIdsFrom c b start k | (start, k) <- spans]
   where
-    step = max 1 size
-    spans = [(start, min step (n - start)) | start <- [0, step .. n - 1]]
+    step = max 1 n
+    spans = [(start, min step (b.count - start)) | start <- [0, step .. b.count - 1]]
 
--- | The ids of so many transactions of a block from a position, given the
--- first tx number of the block: one read of @ids@.
-txIdsFrom :: Chain n -> Word64 -> Int -> Int -> IO [TxHash]
-txIdsFrom c first start n
+-- | The ids of so many transactions of a block from a position, given its
+-- head ('getBlockHead'): one read of @ids@, or those kept of a block taken
+-- back.
+txIdsFrom :: Chain n -> BlockHead -> Int -> Int -> IO [TxHash]
+txIdsFrom c b start n
   | n <= 0 = return []
-  | otherwise = do
-      let from = first + fromIntegral start
+  | b.main = do
+      let from = b.first + fromIntegral start
       bytes <- c.view.element idsName from n
       unless (BS.length bytes == n * 32) $ throwIO (TxIdsMissing from n)
       orFail "ids" (mapM decodeTxId (records 32 bytes))
+  | otherwise = case leftBlock c (headerHash b.header) of
+      Just l
+        | ids <- take n (drop start l.txids), length ids == n -> return ids
+      _ -> throwIO (LeftBlockUnknown (headerHash b.header))
+
+-- | A block taken back that the view does not hold with all the ids
+-- asked.
+newtype LeftBlockUnknown = LeftBlockUnknown BlockHash
+  deriving (Eq, Show)
+
+instance Exception LeftBlockUnknown where
+  displayException (LeftBlockUnknown h) =
+    "The view does not hold the ids asked of the transactions of the block " <> show h <> ", which is off the main chain"
 
 -------------------------------------------------------------------------------
 -- Histories
@@ -477,7 +488,7 @@ rowEntries c a sp bytes =
 
 -- | What finds the block of a tx number: the records of the blocks, and
 -- the block found last, as the numbers of a history come many to a block.
-data Places = Places !(V.Vector BlockRecord) !(IORef Found)
+data Places = Places !Blocks !(IORef Found)
 
 -- | The first number of the block found last, the first after it, and
 -- its height.
@@ -498,18 +509,17 @@ placeAt :: Places -> Word64 -> IO (BlockRef, Word64)
 placeAt (Places blocks last') n =
   readIORef last' >>= \case
     Found first end height | n >= first && n < end -> return (at first height, n)
-    _ -> case heightOfNumber blocks n of
-      Just height -> do
-        let r = blocks V.! fromIntegral height
+    _ -> case Blocks.heightOfNumber blocks n of
+      Just height | Just r <- Blocks.at blocks height -> do
         writeIORef last' (Found r.first (r.first + fromIntegral r.count) height)
         return (at r.first height, n)
-      Nothing -> throwIO (NumberUnknown n)
+      _ -> throwIO (NumberUnknown n)
   where
     at first height = BlockRef {height, position = fromIntegral (n - first)}
 
 -- | The place of a number, without a t'Places'.
 refOf :: Chain n -> Word64 -> IO BlockRef
-refOf c n = case heightOfNumber c.blocks n of
+refOf c n = case Blocks.heightOfNumber c.blocks n of
   Just height
     | Just r <- recordAt c height -> return BlockRef {height, position = fromIntegral (n - r.first)}
   _ -> throwIO (NumberUnknown n)
@@ -736,11 +746,23 @@ getSpanEntries c sp = mapM entries
 -- has twice (BIP 30).
 txNumberOf :: Chain n -> TxHash -> IO (Maybe Word64)
 txNumberOf c th = do
-  let key = encodeTxId th
+  numbers <- candidatesOf c (txidKey th)
+  confirmed <- filterM (\n -> (== encodeTxId th) <$> c.view.element idsName n 1) numbers
+  return (if null confirmed then Nothing else Just (maximum confirmed))
+
+-- | The tx numbers that @txids@ gives for a key, each once: to be confirmed.
+candidatesOf :: Chain n -> ByteString -> IO [Word64]
+candidatesOf c key = do
   payloads <- c.view.candidates txidsName key
-  numbers <- orFail "a payload of txids" (mapM decodeTxNumber payloads)
-  confirmed <- filterM (\n -> (== key) <$> c.view.element idsName (fromIntegral n) 1) (nub numbers)
-  return (if null confirmed then Nothing else Just (fromIntegral (maximum confirmed)))
+  map fromIntegral . nub <$> orFail "a payload of txids" (mapM decodeTxNumber payloads)
+
+-- | The ids of the transactions of the main chain with a numeric identifier
+-- of the Blockchain.info API ('txidKeyOfIndex'), each once.
+getTxIdsNumbered :: Chain n -> Word64 -> IO [TxHash]
+getTxIdsNumbered c i = do
+  let key = txidKeyOfIndex i
+  ids <- candidatesOf c key >>= mapM (\n -> idsOfNumbers c [n])
+  return (nub [h | h <- concat ids, txidKey h == key])
 
 -- | Where a confirmed transaction is in the chain, if it is.
 getTxRef :: Chain n -> TxHash -> IO (Maybe BlockRef)
@@ -807,9 +829,9 @@ numberAt c ref = case ref of
 -- | Whether @ids@ and @txs@ hold the records of the best block. The words
 -- of the fault if not.
 checkSlots :: Chain n -> IO (Either String ())
-checkSlots c = return $ case V.unsnoc c.blocks of
+checkSlots c = return $ case Blocks.newest c.blocks of
   Nothing -> Right ()
-  Just (_, best) ->
+  Just best ->
     let needed = best.first + fromIntegral best.count
         short = [(name, held) | name <- [idsName, txsName], let held = c.view.count name, held < needed]
      in case short of
@@ -916,7 +938,7 @@ getBalances c as = do
 -- | Unspent output, if the chain has it and does not spend it: its
 -- transaction by @txids@, its slot in @spenders@ empty, and its value and
 -- script from the body of the transaction, which the function given reads
--- from the node's files ("Haskoin.Store.Database.Bodies"). An output that
+-- from the node's files ("Haskoin.Store.Database.Rocks.Bodies"). An output that
 -- can never be spent, or one of the genesis block, is none, as the
 -- RocksDB database kept none of them.
 getUnspent :: (KnownNetwork n) => Chain n -> (TxHash -> BlockRef -> IO (Tx n)) -> OutPoint -> IO (Maybe (Unspent n))

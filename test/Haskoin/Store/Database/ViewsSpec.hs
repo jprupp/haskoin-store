@@ -2,7 +2,7 @@ module Haskoin.Store.Database.ViewsSpec (spec) where
 
 import Data.List (sort)
 import Haskoin (BlockHash, btcRegTest)
-import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Database.Views
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)

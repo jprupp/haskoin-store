@@ -1,7 +1,7 @@
 -- |
 -- Module      : Haskoin.Store.LogicSpec
 --
--- Tests of "Haskoin.Store.Logic": the import and the revert of blocks,
+-- Tests of "Haskoin.Store.Database.Rocks.Logic": the import and the revert of blocks,
 -- the tokens of Bitcoin Cash and their holders, and the preparation of a
 -- block.
 module Haskoin.Store.LogicSpec (spec) where
@@ -46,7 +46,6 @@ import Haskoin
 import Haskoin.Store.BlockHead qualified as Head
 import Haskoin.Store.Common (Limits (..), StoreRead (..), defaultLimits, sortTxs)
 import Haskoin.Store.Data (BlockData (..), TokenBalance (..))
-import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( PoolReads (..),
     emptyPool,
@@ -55,7 +54,9 @@ import Haskoin.Store.Database.Query.Pooled
     pooledRead,
     tokenBalance,
   )
-import Haskoin.Store.Database.Reader (DatabaseReader (..), catOutCF, catTxCF, holderCF, tokBalCF)
+import Haskoin.Store.Database.Rocks.Logic (revertBlock)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), catOutCF, catTxCF, holderCF, tokBalCF)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockKey (..),
@@ -70,7 +71,7 @@ import Haskoin.Store.Fleet.Pool.Layout (Posting (..), tokenTotals)
 import Haskoin.Store.Fleet.Pool.Types (PoolEntry (..), PoolTokenOut (..))
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Logic (ImportException (..), PreparedBlock (..), PreparedTx (..), prepareBlock, revertBlock)
+import Haskoin.Store.Prepared (ImportException (..), PreparedBlock (..), PreparedTx (..), prepareBlock)
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Test.Hspec
 import Test.QuickCheck
@@ -441,7 +442,7 @@ plan = choose (0, 3) >>= \m -> vectorOf m payment
 -- name in the list of the blocks at its height. Then import other blocks:
 -- the database is the one that imported them in place of those taken
 -- back, and never saw those, but for the slots of the blocks
--- ("Haskoin.Store.Database.TxSlots"), which are never given twice: those
+-- ("Haskoin.Store.Database.Rocks.TxSlots"), which are never given twice: those
 -- of the blocks taken back stay theirs, and their ids read back as
 -- before, and the blocks after them have others, with the same ids.
 --

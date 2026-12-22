@@ -69,7 +69,7 @@
 -- +-----------+------------------+-------------------------------------------+
 --
 -- The values of t'BalKey' can also be written as merge records, which
--- RocksDB combines into the value: "Haskoin.Store.Database.Merge". So can
+-- RocksDB combines into the value: "Haskoin.Store.Database.Rocks.Merge". So can
 -- those of t'TokBalKey' and t'HolderKey', with an operator of the same
 -- format whose amount received stops at 2^64 - 1 ('addTokBalVal'), and
 -- those of t'AddrTxKey', whose operator puts entries in front of the row.
@@ -86,7 +86,7 @@
 -- The row of a block under t'BlockKey' is a t'BlockHead', without the ids
 -- of its transactions, which are in the file @txs.dat@ beside the
 -- database, one record of a transaction a slot, with where it starts in
--- the records of its block ("Haskoin.Store.Database.TxSlots"). The head
+-- the records of its block ("Haskoin.Store.Database.Rocks.TxSlots"). The head
 -- names the slot of the first transaction of the block. The prefixes
 -- @0x1b@ and @0x1e@, which held the places and the ids of the
 -- transactions of a block before version 34, are no longer used.
@@ -95,7 +95,7 @@
 -- under t'TxKey' says where it is in the chain, and its bytes and the
 -- outputs that it spends are read in the node's block and undo files,
 -- where the slots of its block say that they start
--- ("Haskoin.Store.Database.Bodies"). The history of an address (under
+-- ("Haskoin.Store.Database.Rocks.Bodies"). The history of an address (under
 -- t'AddrTxKey') names a transaction by its number, and the spenders (under
 -- t'SpenderKey') by its place in the chain.
 module Haskoin.Store.Database.Types
@@ -240,7 +240,7 @@ import Haskoin.Store.NodeFiles (Place (..))
 
 -- | Key of a row of the history of an address, in the @addr-tx@ column
 -- family: the address and a span, the number of a transaction shifted
--- right by the span bits ('Haskoin.Store.Database.Reader.spanBits'). The
+-- right by the span bits ('Haskoin.Store.Database.Rocks.Reader.spanBits'). The
 -- span is written in three bytes with every bit turned, so that the newest
 -- span of an address sorts first. Its value is a t'HistoryRow': the
 -- entries of the address in that span.
@@ -248,7 +248,7 @@ import Haskoin.Store.NodeFiles (Place (..))
 -- The key has no id of a transaction: a number names one transaction of
 -- the main chain, found by the block that holds it (under t'NumberKey'), and the
 -- id is in the row of that block
--- ('Haskoin.Store.Database.Query.getTxIdsAt').
+-- ('Haskoin.Store.Database.Rocks.Query.getTxIdsAt').
 data AddrTxKey (n :: Net)
   = -- | the row of an address and a span, which is also where a scan of
     -- the address starts at a span; a span is below 2^24
@@ -298,7 +298,7 @@ expectByte b = do
 -- address lists of a key hold them), made with one copy. A @Put@ starts a
 -- buffer of kilobytes for each key, which costs more than the lookup of
 -- the key in a multi-get of the thousands of addresses of a key
--- ('Haskoin.Store.Database.Query.getSpanEntries').
+-- ('Haskoin.Store.Database.Rocks.Query.getSpanEntries').
 addrTxKeyBytes :: Word32 -> ByteString -> ByteString
 addrTxKeyBytes sp
   | sp > maxSpan = error ("AddrTxKey: span " <> show sp <> " needs more than three bytes")
@@ -313,7 +313,7 @@ maxSpan = 0xffffff
 
 -- | The value of a row of a history (under t'AddrTxKey'): its entries as
 -- 'encodeEntries' writes them, and as the merge operator of @addr-tx@
--- joins them ("Haskoin.Store.Database.Merge"). Kept as bytes, since only
+-- joins them ("Haskoin.Store.Database.Rocks.Merge"). Kept as bytes, since only
 -- the span of the key says what numbers they are: 'decodeEntries'.
 newtype HistoryRow = HistoryRow ByteString
   deriving stock (Show, Eq, Ord, Generic)
@@ -357,7 +357,7 @@ maxNumber = 0xffffffffff
 
 -- | The block of the main chain whose first transaction has the number of
 -- the key (see t'NumberKey'): its height, its hash, and the slot of its
--- first transaction ("Haskoin.Store.Database.TxSlots").
+-- first transaction ("Haskoin.Store.Database.Rocks.TxSlots").
 data NumberVal = NumberVal
   { height :: !BlockHeight,
     hash :: !BlockHash,
@@ -443,7 +443,7 @@ instance Key TxKey
 
 -- | The record of a confirmed transaction is where it is in the chain: the
 -- height of its block and its position there. Its bytes, and the outputs
--- that it spends, are in the node's files ("Haskoin.Store.Database.Bodies").
+-- that it spends, are in the node's files ("Haskoin.Store.Database.Rocks.Bodies").
 -- It is written when a block confirms the transaction, and deleted when
 -- the block is reverted.
 instance KeyValue TxKey BlockRef
@@ -609,7 +609,7 @@ instance Serial CategorySummary where
 --
 -- A place in the chain is 9 bytes where an id is 32, and names one
 -- transaction of the main chain, whose id is in the row of its block
--- ('Haskoin.Store.Database.Query.getTxIdsAt'). With a key for each output,
+-- ('Haskoin.Store.Database.Rocks.Query.getTxIdsAt'). With a key for each output,
 -- a spend is one put and a revert one delete, and nothing is merged.
 --
 -- The import of a block knows the place of the transaction of each output

@@ -1,7 +1,7 @@
 {-# LANGUAGE RecordWildCards #-}
 
 -- |
--- Module      : Haskoin.Store.Database.Writer
+-- Module      : Haskoin.Store.Database.Rocks.Writer
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -54,7 +54,7 @@
 -- change to a value that it has not read: the differences to the five
 -- numbers of a balance ('mergeBalance'). They are written as merge
 -- records, one for each key, which RocksDB combines with the value when it
--- is read ("Haskoin.Store.Database.Merge"). A spender needs none: each
+-- is read ("Haskoin.Store.Database.Rocks.Merge"). A spender needs none: each
 -- spent output has a key of its own, which the import puts without
 -- reading anything ('insertSpender').
 --
@@ -75,9 +75,9 @@
 --   a key that nobody asks for.
 --
 -- Only the import of a block merges
--- ('Haskoin.Store.Logic.importBlock'). Reverting a block reads each value
+-- ('Haskoin.Store.Database.Rocks.Logic.importBlock'). Reverting a block reads each value
 -- and writes it whole.
-module Haskoin.Store.Database.Writer
+module Haskoin.Store.Database.Rocks.Writer
   ( -- * Batches
     Writer,
     runWriterReport,
@@ -92,10 +92,6 @@ module Haskoin.Store.Database.Writer
     -- * Timing the import of a block
     BlockTimes (..),
     noteBlockTimes,
-    stopwatch,
-
-    -- * Work on all cores
-    onAllCores,
 
     -- * Reads, with the changes of the batch applied
     getBestBlock,
@@ -147,8 +143,7 @@ module Haskoin.Store.Database.Writer
   )
 where
 
-import Control.Concurrent (getNumCapabilities)
-import Control.Concurrent.Async (wait, withAsync, withAsyncOn)
+import Control.Concurrent.Async (wait, withAsync)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate, throwIO)
 import Control.Monad (filterM, forM, forM_, mfilter)
@@ -185,7 +180,6 @@ import Database.RocksDB.Query
   )
 import Foreign.ForeignPtr (ForeignPtr, plusForeignPtr, withForeignPtr)
 import Foreign.Ptr (plusPtr)
-import GHC.Clock (getMonotonicTime)
 import GHC.ForeignPtr (mallocPlainForeignPtrBytes)
 import Haskoin
   ( Address,
@@ -200,12 +194,14 @@ import Haskoin
     headerHash,
   )
 import Haskoin.Store.BlockHead (BlockHead, headOf)
+import Haskoin.Store.Cores (onAllCores, stopwatch)
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader
-import Haskoin.Store.Database.Table (Table, TableKey)
-import Haskoin.Store.Database.Table qualified as T
-import Haskoin.Store.Database.TxSlots (encodeRecords, noPlace, setSlotsEnd, slotsEnd, syncSlots, writeRecords)
+import Haskoin.Store.Database.Metrics (DataMetrics (..))
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader
+import Haskoin.Store.Database.Rocks.Table (Table, TableKey)
+import Haskoin.Store.Database.Rocks.Table qualified as T
+import Haskoin.Store.Database.Rocks.TxSlots (encodeRecords, noPlace, setSlotsEnd, slotsEnd, syncSlots, writeRecords)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Log (Logger)
 import System.Metrics.StatsD (incrementCounter)
@@ -271,7 +267,7 @@ type Entries = Map Word64 Entry
 --   put whole at its end, or deleted when it has no entry;
 -- * 'Pending': entries for a row that the batch did not read, all of them
 --   newer than those of the row, written at the end as one merge record,
---   which RocksDB puts in front of the row ("Haskoin.Store.Database.Merge");
+--   which RocksDB puts in front of the row ("Haskoin.Store.Database.Rocks.Merge");
 -- * 'Cut': the row as it is to be, as the bytes of a row: what the revert
 --   of a block left of a row of the database ('dropHistoryFrom'), put
 --   whole at the end, or deleted when empty.
@@ -383,7 +379,7 @@ insertBlock :: Writer n -> Word64 -> Word64 -> BlockData n -> IO ()
 insertBlock w first slot b = T.insert w.memory.blockTable (headerHash b.header) (first, slot, b)
 
 -- | Give the transactions of a block fresh slots in the file of the slots
--- ("Haskoin.Store.Database.TxSlots"), for their ids, written before the
+-- ("Haskoin.Store.Database.Rocks.TxSlots"), for their ids, written before the
 -- batch: the first. No slot is given twice: a block connected again gets
 -- new ones, and those of a block taken back stay what they were, for the
 -- views that read it.
@@ -405,7 +401,7 @@ setBlocksAtHeight w h g = T.insert w.memory.heightTable g h
 
 -- | Add or replace the record of a confirmed transaction: where it is in
 -- the chain. Its body stays in the node's files
--- ("Haskoin.Store.Database.Bodies").
+-- ("Haskoin.Store.Database.Rocks.Bodies").
 insertTxRef :: Writer n -> TxHash -> BlockRef -> IO ()
 insertTxRef w h ref = T.insert w.memory.txTable h (Just ref)
 
@@ -529,7 +525,7 @@ setBalance w b = do
 -- If the batch has the balance as a whole value, the differences are
 -- applied to it. Otherwise they are added to those that the batch holds
 -- for the address, and written as one merge record
--- ("Haskoin.Store.Database.Merge").
+-- ("Haskoin.Store.Database.Rocks.Merge").
 --
 -- Nothing checks that a number does not go below zero, since that takes
 -- the value, and the balance is never deleted, even if every number comes
@@ -702,36 +698,6 @@ readMany db cf key value items = concat <$> onAllCores readsPerCore smallestRead
       found <- multiGetCF db cf (map (encode . key) xs)
       forM (zip xs found) $ \(x, bytes) -> (x,) <$> evaluate (force (value x bytes))
 
--- | Split a list in pieces, as many for each core as the first number says
--- and none shorter than the second unless it is the only one, and work on
--- the pieces at the same time. The results are in the order of the pieces.
---
--- Each piece is given to a thread that is bound to a core, the pieces in
--- turn. Left to the scheduler, new threads start on the core of the thread
--- that made them and move to idle cores only as it gets to them, which is
--- too late for work of a few milliseconds.
-onAllCores :: Int -> Int -> ([a] -> IO b) -> [a] -> IO [b]
-onAllCores perCore least work items = do
-  cores <- getNumCapabilities
-  let pieces = max 1 (cores * perCore)
-      size = max least ((length items + pieces - 1) `div` pieces)
-  case chunksOf size items of
-    [] -> return []
-    [one] -> pure <$> work one
-    many -> go (zip [0 ..] many)
-  where
-    -- every thread is stopped if one of them fails
-    go [] = return []
-    go ((core, piece) : more) =
-      withAsyncOn core (work piece) $ \running -> do
-        others <- go more
-        (: others) <$> wait running
-
--- | A list in pieces of a length, the last one shorter.
-chunksOf :: Int -> [a] -> [[a]]
-chunksOf _ [] = []
-chunksOf n xs = let (a, b) = splitAt n xs in a : chunksOf n b
-
 -- | A change of a batch that is not serialised yet.
 data Change
   = -- | set a key of a column family to a value
@@ -762,7 +728,7 @@ dropOpCF cf k = Drop cf (put k)
 -- | The change that adds a merge record to a key of a column family. The
 -- record is of the type of the values of the key: both merge operators of
 -- the store take records in the format of a value
--- ("Haskoin.Store.Database.Merge").
+-- ("Haskoin.Store.Database.Rocks.Merge").
 joinOpCF :: (KeyValue k v, Serial k, Serial v) => ColumnFamily -> k -> v -> Change
 joinOpCF cf k v = Join cf (put k) (put v)
   where
@@ -1026,14 +992,6 @@ noteBlockTimes w prepare prefetch unspentReads apply =
             apply = t.apply + apply
           }
 
--- | Run an action and say how many seconds it took.
-stopwatch :: IO a -> IO (a, Double)
-stopwatch action = do
-  start <- getMonotonicTime
-  x <- action
-  end <- getMonotonicTime
-  return (x, end - start)
-
 -- | What a batch did, besides what its function returned.
 data BatchReport = BatchReport
   { -- | how long the stages of the import of a block took, if it imported
@@ -1141,7 +1099,7 @@ bestBlockOp r =
 
 -- | Operations for changed blocks: the head of a block under t'BlockKey',
 -- which names its slots, where its ids are. A block that leaves the main
--- chain ('Haskoin.Store.Logic.revertBlock') is written again with @main@
+-- chain ('Haskoin.Store.Database.Rocks.Logic.revertBlock') is written again with @main@
 -- false: it keeps its head and its slots, for @\/block\/:block@ answers for
 -- a block of a side chain with its ids, and the block may come back. A
 -- block is never dropped.
