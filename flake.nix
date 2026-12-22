@@ -34,13 +34,13 @@
       url = "github:jprupp/rocksdb-query/040d50b225139d3f8509cca491ff88fbd51527be";
       flake = false;
     };
-    # LOCAL until pushed
+    # TEMPORARY: bytewise, from its branch first-release until it is on Hackage.
     bytewise = {
       url = "github:jprupp/bytewise/24d32c4d9c6ea5b01bea4259b2478687bc2e41a7";
       flake = false;
     };
     rocksdb-haskell = {
-      url = "github:jprupp/rocksdb-haskell/65374c16963b789d08131148132539a885e17810";
+      url = "github:jprupp/rocksdb-haskell/2b475887a9b7224ac4cfdc46ec2c26b0b33dae31";
       flake = false;
     };
     warpy = {

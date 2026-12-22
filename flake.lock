@@ -20,34 +20,34 @@
     "haskoin-client": {
       "flake": false,
       "locked": {
-        "lastModified": 1797947812,
-        "narHash": "sha256-FijOHNoyO3LTRjRLEe1NginqCEPTm331Og0kyDkSl+k=",
+        "lastModified": 1797952205,
+        "narHash": "sha256-cI4M5UuVrvGShhLL+BEuM7+6iXhNolScW3sqhe9a2oM=",
         "owner": "jprupp",
         "repo": "haskoin-client",
-        "rev": "4f33394ce1879cc15ea9f83dc42e32de0e7dbb39",
+        "rev": "aa23abdf06d42a633bd9a73ad97f893c161a33ad",
         "type": "github"
       },
       "original": {
         "owner": "jprupp",
         "repo": "haskoin-client",
-        "rev": "4f33394ce1879cc15ea9f83dc42e32de0e7dbb39",
+        "rev": "aa23abdf06d42a633bd9a73ad97f893c161a33ad",
         "type": "github"
       }
     },
     "haskoin-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1797947486,
-        "narHash": "sha256-ugEaQYCkYGsSLxjWJA2UiUOBYItNAlLzg1zr4A7GSLQ=",
+        "lastModified": 1797952119,
+        "narHash": "sha256-1cdn7Xw/E8ZHABQSA4DeSLRP2AUghclqF8HdfuAAcT8=",
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "42b2468973f603b77ddf2ccfb99663933c7d470f",
+        "rev": "89051633c7f6103a739a8d25a3dcea67d41722cd",
         "type": "github"
       },
       "original": {
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "42b2468973f603b77ddf2ccfb99663933c7d470f",
+        "rev": "89051633c7f6103a739a8d25a3dcea67d41722cd",
         "type": "github"
       }
     },
@@ -104,17 +104,17 @@
     "rocksdb-haskell": {
       "flake": false,
       "locked": {
-        "lastModified": 1797916019,
-        "narHash": "sha256-1JT3AbeBdjyIj2NQ19Lt8Rft7Mzmg3Dj1DtvNpoLmrQ=",
+        "lastModified": 1797952250,
+        "narHash": "sha256-+xZUwz1f1jGApxwHshKV1i/SWaFB5yR5MYJQCE0L+tg=",
         "owner": "jprupp",
         "repo": "rocksdb-haskell",
-        "rev": "65374c16963b789d08131148132539a885e17810",
+        "rev": "2b475887a9b7224ac4cfdc46ec2c26b0b33dae31",
         "type": "github"
       },
       "original": {
         "owner": "jprupp",
         "repo": "rocksdb-haskell",
-        "rev": "65374c16963b789d08131148132539a885e17810",
+        "rev": "2b475887a9b7224ac4cfdc46ec2c26b0b33dae31",
         "type": "github"
       }
     },

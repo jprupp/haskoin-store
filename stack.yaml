@@ -38,7 +38,7 @@ extra-deps:
   - git: https://github.com/jprupp/bytewise
     commit: 24d32c4d9c6ea5b01bea4259b2478687bc2e41a7
   - git: https://github.com/jprupp/rocksdb-haskell
-    commit: 65374c16963b789d08131148132539a885e17810
+    commit: 2b475887a9b7224ac4cfdc46ec2c26b0b33dae31
   - git: https://github.com/jprupp/warpy
     commit: 90616846695bda9c532151e90fa6045dba3d91ca
   - git: https://github.com/jprupp/warpy-server
