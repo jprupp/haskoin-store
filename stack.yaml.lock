@@ -12,6 +12,61 @@ packages:
   original:
     hackage: hashtables-1.4.2
 - completed:
+    commit: 42b2468973f603b77ddf2ccfb99663933c7d470f
+    git: https://github.com/jprupp/haskoin-core
+    name: haskoin-core
+    pantry-tree:
+      sha256: f59c9796990a4643d1e85aae0ed5e8ef448d74b8ad1b2147e6979701e0977366
+      size: 15649
+    version: 4.0.0
+  original:
+    commit: 42b2468973f603b77ddf2ccfb99663933c7d470f
+    git: https://github.com/jprupp/haskoin-core
+- completed:
+    commit: 4f33394ce1879cc15ea9f83dc42e32de0e7dbb39
+    git: https://github.com/jprupp/haskoin-client
+    name: haskoin-client
+    pantry-tree:
+      sha256: 4b9386cd7bded0e32a3ed29106d7ca7064cfb5f71b2da104d3f28548029f6c96
+      size: 4052
+    version: 1.0.0
+  original:
+    commit: 4f33394ce1879cc15ea9f83dc42e32de0e7dbb39
+    git: https://github.com/jprupp/haskoin-client
+- completed:
+    commit: 040d50b225139d3f8509cca491ff88fbd51527be
+    git: https://github.com/jprupp/rocksdb-query
+    name: rocksdb-query
+    pantry-tree:
+      sha256: ae5ce1f32cb1d9ea5188d91d419a6d89877c302adb832456658c8cd79b7a7dfc
+      size: 816
+    version: 0.9.0
+  original:
+    commit: 040d50b225139d3f8509cca491ff88fbd51527be
+    git: https://github.com/jprupp/rocksdb-query
+- completed:
+    commit: 24d32c4d9c6ea5b01bea4259b2478687bc2e41a7
+    git: https://github.com/jprupp/bytewise
+    name: bytewise
+    pantry-tree:
+      sha256: 224069a106f2e32fb3c24846ad9aaac572e1a31169c202f0ae64353db989c950
+      size: 738
+    version: 0.1.0
+  original:
+    commit: 24d32c4d9c6ea5b01bea4259b2478687bc2e41a7
+    git: https://github.com/jprupp/bytewise
+- completed:
+    commit: 65374c16963b789d08131148132539a885e17810
+    git: https://github.com/jprupp/rocksdb-haskell
+    name: rocksdb-haskell-jprupp
+    pantry-tree:
+      sha256: 052d80635df14741e77a6567ebf6bb756bfacfac8870d4508c9d6939ffa27613
+      size: 1450
+    version: 3.0.0
+  original:
+    commit: 65374c16963b789d08131148132539a885e17810
+    git: https://github.com/jprupp/rocksdb-haskell
+- completed:
     commit: e7b95d6db6fe56f161f551eea2296ee61aa877d3
     git: https://github.com/jprupp/warpy
     name: warpy

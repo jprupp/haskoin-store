@@ -31,8 +31,8 @@ where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Bytewise (Fixed (..), Get, getByteString, putByteString, remaining, runPut)
 import Data.Foldable (for_)
-import Data.Persist (Get, getBE, getByteString, putBE, putByteString, remaining, runPut)
 import Data.Word (Word16)
 import Haskoin.Store.Database.Small (runGetSmall)
 
