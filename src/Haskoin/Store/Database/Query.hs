@@ -425,7 +425,11 @@ historyPages r it a start skip most size make = do
               (skipping'', acc', got') <- eat skipping' acc got rows
               if more then go skipping'' acc' got' else done acc' False
         done acc more =
-          let numbers = VU.concat (reverse acc)
+          -- one array is sliced, not copied: a row of a busy address
+          -- holds the numbers of many pages
+          let numbers = case filter (not . VU.null) acc of
+                [one] -> one
+                some -> VU.concat (reverse some)
               (shown, kept) = VU.splitAt want numbers
               left' = left - VU.length shown
            in return (shown, if (more || not (VU.null kept)) && left' > 0 then Just (kept, left') else Nothing)
