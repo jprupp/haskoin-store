@@ -42,6 +42,7 @@ module Haskoin.Store.Database.Query
     startNumber,
     historyC,
     historySkipC,
+    historyPages,
     chainRefsC,
 
     -- * Transactions
@@ -157,6 +158,7 @@ import Haskoin.Store.Database.BlockTable (BlockTable, Row (..), heightOfNumber, 
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, retrieve, retrieveCF)
 import Haskoin.Store.Database.Types
+import Data.Vector.Unboxed qualified as VU
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Web.Pieces (pageSpans)
 import System.Metrics.StatsD (decrementGauge, incrementCounter, incrementGauge)
@@ -371,6 +373,84 @@ historySkipC r it a start skip = rows .| go skip
     entries _ n = return n
     keep :: Entry -> Bool
     keep e = maybe True (e.number <=) start
+
+-- | The numbers of the history of an address as 'historySkipC' gives
+-- them, at most so many (none for no limit), in pages of so many, each
+-- made into items by an action: the first page now, each later one when
+-- its action runs, in order ('orderedPages'), from where the one before it
+-- stopped. One strict loop over the rows for each page, with the numbers
+-- of a row in one array ('rowNumbers'): no conduit, and no value on the
+-- heap for each entry, which the collections of the young heap copied
+-- while a page of a long history was read. The iterator must stay open
+-- until the last page is read.
+historyPages ::
+  forall n b.
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Iterator ->
+  Address n ->
+  Maybe Word64 ->
+  Int ->
+  Int ->
+  Int ->
+  (VU.Vector Word64 -> IO [b]) ->
+  IO (Pages b)
+historyPages r it a start skip most size make = do
+  iterSeek it (encodeSmall seekKey)
+  (first, next) <- page (Left skip) VU.empty (if most <= 0 then maxBound else most)
+  firstItems <- make first
+  case next of
+    Nothing -> return (Pages firstItems [])
+    Just s -> Pages firstItems <$> orderedPages s step
+  where
+    seekKey = case start of
+      Just n | n `shiftR` r.spanBits <= fromIntegral maxSpan -> AddrTxKey a (spanOf r.spanBits n)
+      _ -> AddrTxKeyA a
+    prefix = encodeSmall (AddrTxKeyA a)
+    step (held, left) =
+      page (Right ()) held left >>= \case
+        (numbers, next)
+          | VU.null numbers -> return Nothing
+          | otherwise -> return (Just (make numbers, next))
+    -- a page of at most @size@ numbers within what is left of the limit:
+    -- the numbers held from the rows read before, then rows until it is
+    -- full; and what is held and left after it, if there may be more
+    page skipping held left = go skipping [held] (VU.length held)
+      where
+        want = min size left
+        go skipping' acc !got
+          | got >= want = done acc True
+          | otherwise = do
+              (rows, more) <- iterChunk it defaultChunkConfig {chunkPrefix = prefix, chunkEntries = 64, chunkBytes = 1_048_576}
+              (skipping'', acc', got') <- eat skipping' acc got rows
+              if more then go skipping'' acc' got' else done acc' False
+        done acc more =
+          let numbers = VU.concat (reverse acc)
+              (shown, kept) = VU.splitAt want numbers
+              left' = left - VU.length shown
+           in return (shown, if (more || not (VU.null kept)) && left' > 0 then Just (kept, left') else Nothing)
+    -- the numbers of rows, newest first, after the offset if it is not
+    -- used up: a row whose numbers are all passed over is counted, not
+    -- decoded, unless it is the row of the start
+    eat skipping acc !got [] = return (skipping, acc, got)
+    eat skipping acc !got ((k, v) : rows) = case decodeSmall @(AddrTxKey n) k of
+      Right (AddrTxKey _ sp) -> case skipping of
+        Left n
+          | n > 0,
+            maybe True ((/= sp) . spanOf r.spanBits) start,
+            Right c <- countEntries v,
+            c <= n ->
+              eat (Left (n - c)) acc got rows
+        _ -> do
+          numbers <- either (throwIO . userError . bad sp) return (rowNumbers r.spanBits sp v)
+          let kept = maybe numbers (\s -> VU.dropWhile (> s) numbers) start
+              n = either id (const 0) skipping
+              shown = VU.drop n kept
+              -- the offset may pass over this row and go on into the next
+              skipping' = if n > VU.length kept then Left (n - VU.length kept) else Right ()
+          eat skipping' (shown : acc) (got + VU.length shown) rows
+      _ -> eat skipping acc got rows
+    bad sp e = "row of the history of " <> show a <> ", span " <> show sp <> ": " <> e
 
 -- | The places of the transactions of the history of an address, newest
 -- first, from a number down ('historyC').

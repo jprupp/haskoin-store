@@ -223,6 +223,7 @@ import Haskoin.Store.Database.Query.Pooled
     Posted (..),
     applySummary,
     groupRefs,
+    numberRefs,
     joinFrom,
     pooledRead,
     withCoinJoin,
@@ -233,7 +234,7 @@ import Haskoin.Store.Database.Query.Pooled
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), addrOutCF, addrTxCF, derivedAddrs, withSnapshotReader)
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, runGetSmall)
-import Haskoin.Store.Database.Types (Entry (..), MemSummary (..), TxKey (..))
+import Haskoin.Store.Database.Types (AddrTxKey (..), Entry (..), MemSummary (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Database.Writer (onAllCores)
 import Haskoin.Store.Exception (bracket)
@@ -1511,8 +1512,18 @@ fleetQuery m pin r pool = do
                 w <- wallet (T.Newest (most limits) (above start)) xs as
                 (open, close) <- Q.lazyIters r (addrTxCF r.db)
                 atEnd pin close
-                source <- joinSource r start (fromIntegral limits.offset) w.parts w.more open
-                conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
+                case (w.parts, w.more) of
+                  -- one address in the chain alone: its history read page
+                  -- by page in strict loops, with no join
+                  ([p], []) | null p.posted -> do
+                    it <- open (AddrTxKeyA p.address)
+                    let from = case start of
+                          FromNumber n -> Just n
+                          _ -> Nothing
+                    Q.historyPages r it p.address from (fromIntegral limits.offset) (fromIntegral limits.limit) pageItems (numberRefs r)
+                  _ -> do
+                    source <- joinSource r start (fromIntegral limits.offset) w.parts w.more open
+                    conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
       -- 'coins' in pages, as 'txPages'
       coinPages make xs as limits
         | null xs && null as = return (onePage [])

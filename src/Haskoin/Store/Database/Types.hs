@@ -1,3 +1,4 @@
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE DeriveAnyClass #-}
 
 -- |
@@ -112,6 +113,7 @@ module Haskoin.Store.Database.Types
     putEntries,
     decodeEntries,
     newestEntries,
+    rowNumbers,
     newerBytes,
     countEntries,
     NumberKey (..),
@@ -198,6 +200,7 @@ import Data.Persist
 import Data.Persist.Internal (Put (..), (:!:) (..))
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word16, Word32, Word64, Word8)
 import Database.RocksDB.Query (Key, KeyValue)
 import Foreign.Ptr (Ptr, plusPtr)
@@ -440,6 +443,25 @@ newestEntries bits sp bytes = go Nothing 0
               spent = amount (at + 3 + pl) sl,
               fee = if sl == 0 then 0 else amount (amounts + 1) fl
             }
+
+-- | The numbers of the entries of the row of a span, newest first, as
+-- 'newestEntries' gives them, in one array and without their amounts: for
+-- the pages of a history that show only the transactions. Fails on a row
+-- cut short, on low bits outside the span and on numbers out of order; the
+-- amounts are not read.
+rowNumbers :: Int -> Word32 -> ByteString -> Either String (VU.Vector Word64)
+rowNumbers bits sp bytes = do
+  n <- countEntries bytes
+  let lows = VU.unfoldrExactN n (\at -> (low at, entryEnd bytes at)) 0
+      ordered = VU.and (VU.zipWith (>) lows (VU.drop 1 lows))
+  if
+    | VU.any (\l -> l `shiftR` bits /= 0) lows ->
+        Left ("entry of a history: low bits outside a span of " <> show bits <> " bits")
+    | not ordered -> Left "entries of a history out of order"
+    | otherwise -> Right (VU.map (base .|.) lows)
+  where
+    base = fromIntegral sp `shiftL` bits :: Word64
+    low at = fromIntegral (BU.unsafeIndex bytes at) `shiftL` 8 .|. fromIntegral (BU.unsafeIndex bytes (at + 1)) :: Word64
 
 -- | How many bytes at the front of the row of a span hold its entries
 -- numbered at or after a number: the row without those entries is the

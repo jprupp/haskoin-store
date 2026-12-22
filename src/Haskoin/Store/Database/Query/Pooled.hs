@@ -51,6 +51,7 @@ module Haskoin.Store.Database.Query.Pooled
     withJoin,
     joinFrom,
     groupRefs,
+    numberRefs,
     CoinPart (..),
     withCoinJoin,
     withCoinJoinPast,
@@ -102,6 +103,7 @@ import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Ord (Down (..))
 import Data.Persist (Persist, encode)
 import Data.Persist qualified as P
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word16, Word32, Word64)
 import Database.RocksDB (Iterator)
 import Database.RocksDB.Query (matchingAsListCF)
@@ -1121,6 +1123,16 @@ groupRefs r gs = do
     row places g = case g.at of
       PoolAt t h -> return (Pooled TxRef {block = MemRef t, txid = h})
       ChainAt n -> uncurry Chained <$> Q.placeAt places n
+
+-- | The transactions of numbers of the chain, in their order, as
+-- 'groupRefs' gives them for groups of one number each: the places in one
+-- strict loop, and the ids read from the rows of their blocks, all at once.
+numberRefs :: DatabaseReader n -> VU.Vector Word64 -> IO [TxRef]
+numberRefs r numbers = do
+  places <- Q.withPlaces r $ \p -> VU.foldM' (\acc n -> (\(!b, !h) -> (h, b) : acc) <$> Q.placeAt p n) [] numbers
+  let refs = reverse places
+  ids <- Q.getTxIdsIn r refs
+  return (zipWith (\(_, b) h -> TxRef {block = b, txid = h}) refs ids)
 
 -- | A member of the join of unspent outputs: an address, where it comes
 -- from, the outputs that the pool pays to it and does not spend, newest
