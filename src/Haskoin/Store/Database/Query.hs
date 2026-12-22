@@ -125,6 +125,7 @@ import Database.RocksDB
     iterNext,
     iterSeek,
     multiGetCF,
+    multiGetPartsCF,
     prefixUpperBound,
     withIterConfig,
   )
@@ -444,34 +445,21 @@ instance Exception PlaceUnknown where
 -- block of each height another, and the chunks a third: a page of a
 -- hundred rows in a hundred blocks is three reads, not three hundred.
 -- | 'getTxIdsAt' for places whose block of the main chain is known
--- ('placeAt'): only the chunks of ids are read, in one multi-get.
+-- ('placeAt'): only the chunks of ids are read, in one multi-get of the
+-- 32 bytes of each id.
 getTxIdsIn :: DatabaseReader n -> [(BlockHash, BlockRef)] -> IO [TxHash]
 getTxIdsIn _ [] = return []
 getTxIdsIn r refs = do
-  let chunkOf (h, b) = BlockTxsKey h (fromIntegral (b.position `div` fromIntegral txIdChunk))
-      keys = Set.toList (Set.fromList (dedup (map chunkOf refs)))
-  chunks <- retrieveManyCF r (blockCF r.db) keys
-  byKey <- fmap Map.fromList $ forM (zip keys chunks) $ \case
-    (key, Just (TxIdChunk c)) -> return (key, c)
-    (BlockTxsKey h k, Nothing) -> throwIO (TxIdsMissing h k)
-  let idAt ref@(_, b) = case Map.lookup (chunkOf ref) byKey of
-        Just c
-          | o <- 32 * (fromIntegral b.position `mod` txIdChunk),
-            BS.length c >= o + 32,
-            Right t <- decodeSmall (BS.take 32 (BS.drop o c)) ->
-              Right t
-        _ -> Left (PlaceUnknown b)
-  let loop acc = \case
-        [] -> return (reverse acc)
-        ref : more -> case idAt ref of
-          Right !t -> loop (t : acc) more
-          Left e -> throwIO e
-  loop [] refs
-  where
-    dedup = \case
-      x : y : more | x == y -> dedup (y : more)
-      x : more -> x : dedup more
-      [] -> []
+  -- of each chunk only the 32 bytes of each place asked are copied out
+  -- of the database, and a chunk asked twice in a row is looked up once
+  let keyOf (h, b) = BlockTxsKey h (fromIntegral (b.position `div` fromIntegral txIdChunk))
+      offsetOf (_, b) = 32 * (fromIntegral b.position `mod` txIdChunk)
+  parts <- multiGetPartsCF r.db (blockCF r.db) 32 [(encodeSmall (keyOf ref), offsetOf ref) | ref <- refs]
+  forM (zip refs parts) $ \case
+    (ref, Nothing) | BlockTxsKey h k <- keyOf ref -> throwIO (TxIdsMissing h k)
+    ((_, b), Just bytes)
+      | BS.length bytes == 32, Right t <- decodeSmall bytes -> return t
+      | otherwise -> throwIO (PlaceUnknown b)
 
 getTxIdsAt :: DatabaseReader n -> [BlockRef] -> IO [TxHash]
 getTxIdsAt _ [] = return []
