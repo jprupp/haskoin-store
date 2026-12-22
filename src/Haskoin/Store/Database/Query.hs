@@ -104,7 +104,7 @@ import Control.Monad (forM, forM_, replicateM_, when, (>=>))
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
@@ -153,7 +153,7 @@ import Haskoin.Store.Common
     orderedPages,
   )
 import Haskoin.Store.Data
-import Haskoin.Store.Database.BlockTable (BlockTable, Row (..), hashFirstAt, heightOfNumber, rowAt)
+import Haskoin.Store.Database.BlockTable (BlockTable, Row (..), heightOfNumber, rowAt)
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, retrieve, retrieveCF)
 import Haskoin.Store.Database.Types
@@ -218,9 +218,15 @@ rowEntries r a sp (HistoryRow bytes) =
 -- blocks.
 data Places
   = -- | the table of the view of the reader, which has every block
-    InTable !BlockTable
+    InTable !BlockTable !(IORef Found)
   | -- | an iterator, for a reader of no view
     Seeking !Seek
+
+-- | The block that the last number looked up in the table was in: the
+-- numbers of a history come many to a block, newest first, and the next
+-- one is most often in the same block, which this finds with no search
+-- and no new hash.
+data Found = Found !Word64 !Word64 !BlockHeight !BlockHash | NoneFound
 
 -- | An iterator on the column family @number@, and the blocks that it found.
 data Seek = Seek
@@ -234,7 +240,7 @@ data Seek = Seek
 -- table, if it is a reader of a view, or else an iterator.
 withPlaces :: DatabaseReader n -> (Places -> IO a) -> IO a
 withPlaces r f = case r.table of
-  Just table -> f (InTable table)
+  Just table -> newIORef NoneFound >>= f . InTable table
   Nothing ->
     bracket_ (gauge r 1) (gauge r (-1)) $
       withIterConfig r.db (Just (numberCF r.db)) defaultIterConfig $ \it -> do
@@ -252,11 +258,17 @@ placeOf p n = fst <$> placeAt p n
 
 -- | 'placeOf' with the hash of the block of the main chain that holds it.
 placeAt :: Places -> Word64 -> IO (BlockRef, BlockHash)
-placeAt (InTable table) n = case heightOfNumber table n of
-  Just height
-    | Just (hash, first) <- hashFirstAt table height ->
-        return (BlockRef {height, position = fromIntegral (n - first)}, hash)
-  _ -> throwIO (NumberUnknown n)
+placeAt (InTable table last') n =
+  readIORef last' >>= \case
+    Found first end height hash | n >= first && n < end -> return (at first height, hash)
+    _ -> case heightOfNumber table n of
+      Just height
+        | Just row <- rowAt table height -> do
+            writeIORef last' (Found row.first (row.first + fromIntegral row.count) height row.hash)
+            return (at row.first height, row.hash)
+      _ -> throwIO (NumberUnknown n)
+  where
+    at first height = BlockRef {height, position = fromIntegral (n - first)}
 placeAt (Seeking p) n =
   readIORef p.known >>= \known -> case Map.lookupLE n known of
     -- a number of a block already found, at or below the highest number

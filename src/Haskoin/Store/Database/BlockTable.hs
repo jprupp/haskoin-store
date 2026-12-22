@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 -- |
 -- Module      : Haskoin.Store.Database.BlockTable
 -- Copyright   : (c) Haskoin Developers
@@ -52,6 +53,7 @@ import Data.ByteString.Builder qualified as BB
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe qualified as BU
 import Data.Vector qualified as V
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Haskoin (BlockHash, BlockHeight)
 import Haskoin.Store.Codec (decodeSmall, encodeSmall)
@@ -64,7 +66,10 @@ data BlockTable = BlockTable
   { -- | how many rows: the height of the newest block, plus one
     size :: !Int,
     -- | the rows, 'chunkRows' a chunk; the last chunk holds the rest
-    chunks :: !(V.Vector ByteString)
+    chunks :: !(V.Vector ByteString),
+    -- | the first number of the first row of each chunk: what
+    -- 'heightOfNumber' looks in before it looks in a chunk
+    starts :: !(VU.Vector Word64)
   }
 
 -- | A block of the main chain, as the table keeps it.
@@ -91,7 +96,7 @@ chunkRows = 256
 
 -- | No blocks.
 emptyTable :: BlockTable
-emptyTable = BlockTable 0 V.empty
+emptyTable = BlockTable 0 V.empty VU.empty
 
 -- | How many blocks: the height of the newest, plus one.
 tableSize :: BlockTable -> Int
@@ -126,25 +131,30 @@ heightOfNumber :: BlockTable -> Word64 -> Maybe BlockHeight
 heightOfNumber t n
   | t.size == 0 = Nothing
   | otherwise =
-      let i = search 0 (t.size - 1)
+      let k = chunkOf 0 (VU.length t.starts - 1)
+          c = V.unsafeIndex t.chunks k
+          i = k * chunkRows + inChunk c 0 (BS.length c `quot` rowBytes - 1)
           last' = t.size - 1
        in case rowBytesAt t last' of
-            Just (c, o)
+            Just (lc, o)
               | i == last',
-                n >= firstIn c o + fromIntegral (word32 c (o + 40)) ->
+                n >= firstIn lc o + fromIntegral (word32 lc (o + 40)) ->
                   Nothing
             _ -> Just (fromIntegral i)
   where
-    firstOf i = case rowBytesAt t i of
-      Just (c, o) -> firstIn c o
-      Nothing -> maxBound
-    -- the last index in [lo, hi] whose first number is at most n; lo's is
+    -- the last chunk in [lo, hi] whose first number is at most n; lo's is
     -- (the genesis block's first number is 0)
-    search lo hi
+    chunkOf !lo !hi
       | lo >= hi = lo
       | otherwise =
           let mid = (lo + hi + 1) `quot` 2
-           in if firstOf mid <= n then search mid hi else search lo (mid - 1)
+           in if VU.unsafeIndex t.starts mid <= n then chunkOf mid hi else chunkOf lo (mid - 1)
+    -- the same for the rows of a chunk
+    inChunk c !lo !hi
+      | lo >= hi = lo
+      | otherwise =
+          let mid = (lo + hi + 1) `quot` 2
+           in if firstIn c (mid * rowBytes) <= n then inChunk c mid hi else inChunk c lo (mid - 1)
 
 firstIn :: ByteString -> Int -> Word64
 firstIn c o = (fromIntegral (word32 c (o + 32)) `shiftL` 32) .|. fromIntegral (word32 c (o + 36))
@@ -159,7 +169,7 @@ truncateTable n t
           lastRows = n - (full - 1) * chunkRows
           kept = V.take full t.chunks
           lastChunk = BS.take (lastRows * rowBytes) (V.last kept)
-       in BlockTable n (V.snoc (V.init kept) lastChunk)
+       in BlockTable n (V.snoc (V.init kept) lastChunk) (VU.take full t.starts)
 
 -- | The table with blocks after its newest, in order of height. The last
 -- chunk and the vector of chunks are copied, the other chunks shared.
@@ -172,7 +182,11 @@ appendRows rows t =
       kept = maybe t.chunks (const (V.init t.chunks)) partial
       new = BL.toStrict (BB.toLazyByteString (maybe mempty BB.byteString partial <> foldMap encodeRow rows))
       added = length rows
-   in BlockTable (t.size + added) (kept <> V.fromList (slices new))
+      fresh = slices new
+   in BlockTable
+        (t.size + added)
+        (kept <> V.fromList fresh)
+        (VU.take (V.length kept) t.starts <> VU.fromList [firstIn c 0 | c <- fresh])
   where
     slices bytes
       | BS.null bytes = []

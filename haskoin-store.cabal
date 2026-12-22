@@ -94,6 +94,8 @@ library
       Haskoin.Store.Common
       Haskoin.Store.Database.BlockIndex
       Haskoin.Store.Database.BlockPages
+      Haskoin.Store.Database.BlockTable
+      Haskoin.Store.Database.BlockTable.Sync
       Haskoin.Store.Database.Bodies
       Haskoin.Store.Database.Merge
       Haskoin.Store.Database.Properties
