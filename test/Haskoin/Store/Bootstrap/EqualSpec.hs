@@ -12,7 +12,7 @@
 -- the amounts of their entries, have spans of 8 numbers, so that a chain
 -- crosses many spans and a block crosses spans. The tests against real
 -- nodes are in "Haskoin.Store.StartSpec".
-module Haskoin.Store.Bootstrap.EqualSpec (spec) where
+module Haskoin.Store.Bootstrap.EqualSpec (spec, chainOf, ceilingChain) where
 
 import Control.Monad (foldM, forM, forM_, replicateM_, void)
 import Data.ByteString (ByteString)
@@ -105,6 +105,8 @@ equalOn net =
         forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
           ioProperty (sameDatabases net 600 blocks end back)
 
+-- | A chain of Bitcoin Cash that moves one category of tokens, whose
+-- amount received passes 2^64 - 1, between two addresses.
 ceilingChain :: [[Tx 'BchRegTest]]
 ceilingChain = [coinbase h : maybe [] pure (lookup h moves) | h <- [1 .. 7]]
   where
@@ -125,12 +127,12 @@ ceilingChain = [coinbase h : maybe [] pure (lookup h moves) | h <- [1 .. 7]]
     chain = scanl (\prev n -> move (OutPoint (txHash prev) 0) n) genesis [0x22, 0x11, 0x22, 0x11]
     moves = zip [2 ..] chain
 
--- | The made-up chain: the transactions of each block after the genesis
--- block, the coinbase first.
 -- | A height in eight bytes, the most significant first.
 heightBytes :: Int -> ByteString
 heightBytes h = runPut (putBE (fromIntegral h :: Int64))
 
+-- | The made-up chain: the transactions of each block after the genesis
+-- block, the coinbase first.
 chainOf :: Network n -> Gen [[Tx n]]
 chainOf net = do
   count <- choose (8, 30)

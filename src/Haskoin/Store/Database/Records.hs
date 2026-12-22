@@ -32,7 +32,9 @@
 -- * __Runs__ (@addresses@, @coins@, @tokens@): keys of a fixed size,
 --   numbers most significant byte first, so that the bytes sort as the
 --   numbers do. @~x@ is @x@ with every bit inverted, so that newer sorts
---   first.
+--   first. Only the output index of a coin or of an output of a category
+--   is least significant byte first, to keep the order of the RocksDB
+--   database and of the pool.
 --
 -- A tx number is the count of transactions before a transaction in the
 -- main chain. An output number is the same for outputs.
@@ -182,6 +184,7 @@ import Data.Bytewise
     getBytes,
     putBE,
     putByteString,
+    putLE,
     putWith,
     runGet,
     runPut,
@@ -516,6 +519,17 @@ be32 n = runPut (putBE @Word32 n)
 be32At :: ByteString -> Int -> Word32
 be32At bytes at = BS.foldl' (\acc b -> acc `shiftL` 8 .|. fromIntegral b) 0 (BS.take 4 (BS.drop at bytes))
 
+-- | An output index in 4 bytes, least significant first: the outputs of
+-- a transaction then sort as the keys of RocksDB sorted them, by the
+-- serialized outpoint, whose index is little-endian. The merges of the
+-- chain and the pool rely on that order ('Haskoin.Store.Common.unspentKey').
+le32 :: Word32 -> ByteString
+le32 n = runPut (putLE @Word32 n)
+
+-- | The number that @le32@ wrote at an offset; the bytes are there.
+le32At :: ByteString -> Int -> Word32
+le32At bytes at = BS.foldr (\b acc -> acc `shiftL` 8 .|. fromIntegral b) 0 (BS.take 4 (BS.drop at bytes))
+
 -- | The key of the balance of an address in @addresses@: its address key,
 -- then sub 0 (4 zero bytes).
 balanceKey :: AddressKey -> ByteString
@@ -549,10 +563,13 @@ decodeAddressesKey key
     sub = be32At key addressKeySize
 
 -- | The key of an unspent output of an address in @coins@: its address
--- key, @~tx number@ (4 bytes) and the output index (4 bytes): newest
--- transaction first, then the outputs in their order.
+-- key, @~tx number@ (4 bytes, most significant first) and the output
+-- index (4 bytes, least significant first, @le32@): newest transaction
+-- first, then the outputs in the order of RocksDB and of the pool, which
+-- is that of the index's bytes least significant first (output 256 comes
+-- before output 1). The design had the index most significant first.
 coinKey :: AddressKey -> Word32 -> Word32 -> ByteString
-coinKey a n i = coinPrefix a <> be32 (complement n) <> be32 i
+coinKey a n i = coinPrefix a <> be32 (complement n) <> le32 i
 
 -- | The first bytes of the keys of the unspent outputs of an address.
 coinPrefix :: AddressKey -> ByteString
@@ -562,7 +579,7 @@ coinPrefix (AddressKey a) = a
 decodeCoinKey :: ByteString -> Either String (AddressKey, Word32, Word32)
 decodeCoinKey key
   | BS.length key /= 20 = Left ("a key of coins of " <> show (BS.length key) <> " bytes")
-  | otherwise = Right (AddressKey (BS.take addressKeySize key), complement (be32At key 12), be32At key 16)
+  | otherwise = Right (AddressKey (BS.take addressKeySize key), complement (be32At key 12), le32At key 16)
 
 -- | What a key of @tokens@ names. Its first byte is the kind: that of the
 -- RocksDB key of the same data.
@@ -574,7 +591,7 @@ data TokensKey
   | -- | @15@: a transaction of a category, by tx number
     CatTxOf !TxHash !Word32
   | -- | @16@: an unspent output of a category, by tx number and output
-    -- index
+    -- index (least significant byte first, as in 'coinKey')
     CatOutOf !TxHash !Word32 !Word32
   deriving stock (Show, Eq)
 
@@ -598,7 +615,7 @@ tokensKey = \case
   TokBalOf a c -> tokBalPrefix a <> encode c
   HolderOf c (AddressKey a) -> holderPrefix c <> a
   CatTxOf c n -> catTxPrefix c <> be32 (complement n) <> BS.replicate 8 0
-  CatOutOf c n i -> catOutPrefix c <> be32 (complement n) <> be32 i <> BS.replicate 4 0
+  CatOutOf c n i -> catOutPrefix c <> be32 (complement n) <> le32 i <> BS.replicate 4 0
 
 -- | What a key of @tokens@ names, from its 45 bytes.
 decodeTokensKey :: ByteString -> Either String TokensKey
@@ -608,7 +625,7 @@ decodeTokensKey key
       0x13 -> TokBalOf (AddressKey (part 1 12)) <$> decode (part 13 32)
       0x14 -> (\c -> HolderOf c (AddressKey (part 33 12))) <$> decode (part 1 32)
       0x15 -> (\c -> CatTxOf c (complement (be32At key 33))) <$> decode (part 1 32)
-      0x16 -> (\c -> CatOutOf c (complement (be32At key 33)) (be32At key 37)) <$> decode (part 1 32)
+      0x16 -> (\c -> CatOutOf c (complement (be32At key 33)) (le32At key 37)) <$> decode (part 1 32)
       k -> Left ("a key of tokens of kind " <> show k)
   where
     part at n = BS.take n (BS.drop at key)

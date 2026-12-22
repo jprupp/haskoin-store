@@ -99,6 +99,7 @@ library
       Haskoin.Store.Database.BlockTable
       Haskoin.Store.Database.BlockTable.Sync
       Haskoin.Store.Database.Bodies
+      Haskoin.Store.Database.Chain
       Haskoin.Store.Database.Merge
       Haskoin.Store.Database.Properties
       Haskoin.Store.Database.Query
@@ -416,6 +417,7 @@ test-suite spec
       Haskoin.Store.CommandLineSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.Database.BlockTableSpec
+      Haskoin.Store.Database.ChainSpec
       Haskoin.Store.Database.CombineSpec
       Haskoin.Store.Database.DbStatsSpec
       Haskoin.Store.Database.GoldenSpec

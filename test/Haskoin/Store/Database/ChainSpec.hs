@@ -1,0 +1,526 @@
+-- | The reads of a view of the sediment folder
+-- ("Haskoin.Store.Database.Chain") give what the reads of the RocksDB
+-- database give ("Haskoin.Store.Database.Query" and the chain streams of
+-- "Haskoin.Store.Database.Query.Pooled"), on the same made-up chain: of
+-- Bitcoin and of Bitcoin Cash, with every kind of script
+-- ("Haskoin.Store.Bootstrap.EqualSpec"), a category of tokens, and a
+-- transaction of 300 outputs. The view is one of maps, filled from the
+-- rows of the database after the import, each turned into the record of
+-- the folder ("Haskoin.Store.Database.Records"). The rows of the
+-- histories have spans of 8 numbers, so that a chain crosses many spans.
+module Haskoin.Store.Database.ChainSpec (spec) where
+
+import Conduit (ConduitT, concatMapC, runConduit, sinkList, takeC, (.|))
+import Control.Monad (foldM, forM, unless)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.Bytewise (Serial, encode, putBE, runPut)
+import Data.IORef (atomicModifyIORef', newIORef)
+import Data.Int (Int64)
+import Data.IntMap.Strict qualified as IntMap
+import Data.List (nub, sortOn)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Vector.Unboxed qualified as VU
+import Data.Word (Word32, Word64, Word8)
+import Database.RocksDB (ColumnFamily, DB, Iterator)
+import Haskoin
+  ( Address,
+    Block (..),
+    BlockHash,
+    BlockHeader (..),
+    KnownNetwork,
+    LockTime (..),
+    Network,
+    OutPoint (..),
+    Satoshi (..),
+    Tx (..),
+    TxHash,
+    TxIn (..),
+    TxOut (..),
+    bchRegTest,
+    btcRegTest,
+    buildMerkleRoot,
+    finalSequence,
+    genesisBlock,
+    headerHash,
+    nullOutPoint,
+    sha256,
+    txHash,
+  )
+import Haskoin.Store.BlockHead (BlockHead (..))
+import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
+import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
+import Haskoin.Store.Common (Pages (..))
+import Haskoin.Store.Data (BlockData (..), BlockRef (..), TxData (..), TxRef (..), Unspent (..))
+import Haskoin.Store.Database.Bodies (chainTxData)
+import Haskoin.Store.Database.Chain (ChainView (..))
+import Haskoin.Store.Database.Chain qualified as C
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader
+  ( DatabaseReader (..),
+    addrOutCF,
+    addrTxCF,
+    balanceCF,
+    catOutCF,
+    catTxCF,
+    holderCF,
+    spenderCF,
+    tokBalCF,
+    txCF,
+  )
+import Haskoin.Store.Database.Records
+  ( BlockRecord (..),
+    TokensKey (..),
+    TxRecord (..),
+    addressKey,
+    balanceKey,
+    catTxMarker,
+    coinKey,
+    encodeBalance,
+    encodeBlockRecord,
+    encodeCoin,
+    encodeHolder,
+    encodeOutVal,
+    encodeSpender,
+    encodeTokBal,
+    encodeTxId,
+    encodeTxNumber,
+    encodeTxRecord,
+    rowKey,
+    tokensKey,
+  )
+import Haskoin.Store.Database.Schema
+  ( Name,
+    addressesName,
+    blocksName,
+    coinsName,
+    idsName,
+    spendersName,
+    tokensName,
+    txidsName,
+    txsName,
+  )
+import Haskoin.Store.Database.Small (decodeSmall)
+import Haskoin.Store.Database.Types
+import Haskoin.Store.Histories (dump, importWritten, openLayered, startChain)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.Settled.Files.Spenders qualified as Settled (Spender (..))
+import System.FilePath ((</>))
+import Test.Hspec
+import Test.QuickCheck
+
+spec :: Spec
+spec = describe "The reads of a view of the sediment folder" $ do
+  it "give what the RocksDB database gives, on chains of Bitcoin" $
+    property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
+      ioProperty (sameReads btcRegTest blocks)
+  it "give what the RocksDB database gives, on chains of Bitcoin Cash" $
+    property . withMaxSuccess 10 . forAll (chainOf bchRegTest) $ \blocks ->
+      ioProperty (sameReads bchRegTest blocks)
+  it "give the tokens of a category as the RocksDB database does" $
+    sameReads bchRegTest ceilingChain >>= quickCheck'
+  it "give the outputs of a transaction of 300 outputs, past output 255, as the RocksDB database does" $
+    sameReads btcRegTest wideChain >>= quickCheck'
+  where
+    quickCheck' p =
+      quickCheckWithResult stdArgs {maxSuccess = 1, chatty = False} p >>= \case
+        Success {} -> return ()
+        failure -> expectationFailure (output failure)
+
+-- | A chain with a transaction of 300 outputs to one address, three of
+-- which, 1, 256 and 299, a later block spends: the order of the outputs
+-- of a transaction, and the spenders of one wider than 256 outputs.
+wideChain :: [[Tx n]]
+wideChain = [[coinbase 1 0x11], [coinbase 2 0x22, wide], [coinbase 3 0x33, spend]]
+  where
+    coinbase :: Int -> Word8' -> Tx n
+    coinbase h n = Tx 1 [TxIn nullOutPoint (heightBytes h <> "\x00") finalSequence] [TxOut (Satoshi 5000000000) (pay n)] [] (LockTime 0)
+    wide = Tx 2 [TxIn (OutPoint (txHash (coinbase 1 0x11)) 0) "" finalSequence] [TxOut (Satoshi 10000000) (pay 0x44) | _ <- [1 .. 300 :: Int]] [] (LockTime 0)
+    spend = Tx 2 [TxIn (OutPoint (txHash wide) i) "" finalSequence | i <- [1, 256, 299]] [TxOut (Satoshi 29000000) (pay 0x55)] [] (LockTime 0)
+    pay n = "\x76\xa9\x14" <> B.replicate 20 n <> "\x88\xac"
+
+type Word8' = Word8
+
+-- | A height in eight bytes, the most significant first.
+heightBytes :: Int -> ByteString
+heightBytes h = runPut (putBE (fromIntegral h :: Int64))
+
+-- | The seeded hash of the folder, for the tests: 16 bytes of SHA-256.
+keyedHash :: ByteString -> ByteString
+keyedHash = B.take 16 . encode . sha256
+
+-- | The chain imported into a RocksDB database, and a view of maps made
+-- from its rows: every read of the two gives the same.
+sameReads :: forall n. (KnownNetwork n) => Network n -> [[Tx n]] -> IO Property
+sameReads net txss =
+  withSystemTempDirectory "haskoin-store-chain-" $ \dir ->
+    openLayered net (dir </> "db") $ \db0 -> do
+      let db = db0 {spanBits = 3}
+      startChain db
+      _ <-
+        foldM
+          ( \parent txs -> do
+              let header =
+                    mineHeader $
+                      BlockHeader
+                        0x20000000
+                        (headerHash parent.header)
+                        (either error id (buildMerkleRoot (map txHash txs)))
+                        (parent.header.timestamp + 600)
+                        parent.header.bits
+                  node = BlockNode {header, height = parent.height + 1, work = parent.work + headerWork header}
+              importWritten net db (Block header txs) node >>= either (fail . show) return
+              return node
+          )
+          (genesisNode net)
+          txss
+      let blockTxs = (case genesisBlock @n of Block _ txs -> txs) : txss
+      (view, made) <- viewOf db blockTxs
+      chain <- C.newChain net keyedHash 3 Nothing [] view >>= either fail return
+      compareReads db chain made
+
+-- | What the view was made from, which the comparisons ask about.
+data Made n = Made
+  { hashes :: [BlockHash],
+    txs :: Map TxHash (Tx n),
+    refs :: [(TxHash, BlockRef)],
+    numbers :: Word64,
+    addresses :: [Address n],
+    categories :: [TxHash]
+  }
+
+-- | A view of maps of the rows of a database after the import of blocks
+-- with these transactions, from the genesis block.
+viewOf :: forall n. (KnownNetwork n) => DatabaseReader n -> [[Tx n]] -> IO (ChainView, Made n)
+viewOf db blockTxs = do
+  heads <- forM (zip [0 ..] blockTxs) $ \(h, txs) ->
+    Q.getBlocksAtHeight db h >>= \case
+      hash : _ -> Q.getBlockHead db hash >>= maybe (fail "no head") (\b -> return (hash, b, txs))
+      [] -> fail ("no block at the height " <> show h)
+  let counts = [length txs | (_, _, txs) <- heads]
+      firsts = scanl (+) 0 (map fromIntegral counts) :: [Word64]
+      outsOf txs = [length tx.outputs | tx <- txs]
+      blockOuts = [sum (outsOf txs) | (_, _, txs) <- heads]
+      firstOuts = scanl (+) 0 (map fromIntegral blockOuts) :: [Word64]
+      txCount = last firsts
+      totalOuts = last firstOuts
+  unless (and [b.first == f && b.count == k | ((_, b, _), f, k) <- zip3 heads firsts counts]) $
+    fail "the tx numbers of the database are not those of the blocks in order"
+  let records =
+        [ encodeBlockRecord
+            BlockRecord
+              { header = b.header,
+                hash,
+                work = b.work,
+                size = b.size,
+                weight = b.weight,
+                count = fromIntegral b.count,
+                first = b.first,
+                firstOutput = fo,
+                outputCount = fromIntegral oc,
+                outputs = b.outputs,
+                fee = b.fee,
+                subsidy = b.subsidy,
+                block = Place 0 0 0,
+                undo = Nothing
+              }
+        | ((hash, b, _), fo, oc) <- zip3 heads firstOuts blockOuts
+        ]
+      txRecords =
+        [ encodeTxRecord TxRecord {offset = 0, coins = 0, firstOutput = fromIntegral k}
+        | (_, _, txs) <- heads,
+          k <- init (scanl (+) 0 (outsOf txs))
+        ]
+      ids = [encodeTxId (txHash tx) | (_, _, txs) <- heads, tx <- txs]
+      firstsV = Map.fromList (zip [0 :: Word32 ..] firsts)
+      blockFirstOut = Map.fromList (zip [0 :: Word32 ..] firstOuts)
+      txFirstOut = Map.fromList [((h, p), fromIntegral k) | (h, (_, _, txs)) <- zip [0 :: Word32 ..] heads, (p, k) <- zip [0 ..] (init (scanl (+) 0 (outsOf txs)))]
+      numberOf = \case
+        BlockRef {height, position} -> firstsV Map.! height + fromIntegral position
+        MemRef {} -> error "a place of the pool in the database"
+      outputOf ref = case ref of
+        BlockRef {height, position} -> blockFirstOut Map.! height + txFirstOut Map.! (height, position)
+        MemRef {} -> error "a place of the pool in the database"
+      ak = addressKey keyedHash
+  txRows <- rows db txCF $ \k ref -> case k of
+    TxKey th -> return (th, ref :: BlockRef)
+    other -> fail ("a key of tx: " <> show other)
+  spenderRows <- rows db spenderCF $ \k (v :: SpenderVal) -> case k of
+    SpenderKey ref i -> return (outputOf ref + fromIntegral i, encodeSpender Settled.Spender {tx = fromIntegral (numberOf v.block), input = v.index})
+    other -> fail ("a key of spender: " <> show other)
+  balances <- rows db balanceCF $ \(BalKey a :: BalKey n) v -> return (a, (balanceKey (ak a), encodeBalance v))
+  histories <- rows db addrTxCF $ \k (HistoryRow bytes) -> case k :: AddrTxKey n of
+    AddrTxKey a sp -> return (rowKey (ak a) sp, bytes)
+    other -> fail ("a key of addr-tx: " <> show other)
+  coins <- rows db addrOutCF $ \k (OutVal amount script) -> case k :: AddrOutKey n of
+    AddrOutKey a ref p -> return (coinKey (ak a) (fromIntegral (numberOf ref)) p.index, encodeCoin a amount script)
+    other -> fail ("a key of addr-out: " <> show other)
+  tokBals <- rows db tokBalCF $ \k (v :: TokBalVal) -> case k :: TokBalKey n of
+    TokBalKey a c -> return (tokensKey (TokBalOf (ak a) c), encodeTokBal v)
+    other -> fail ("a key of tok-bal: " <> show other)
+  holders <- rows db holderCF $ \k (v :: TokBalVal) -> case k :: HolderKey n of
+    HolderKey c a -> return (c, (tokensKey (HolderOf c (ak a)), encodeHolder a v))
+    other -> fail ("a key of holder: " <> show other)
+  catTxs <- rows db catTxCF $ \k () -> case k of
+    CatTxKey c t -> return (tokensKey (CatTxOf c (fromIntegral (numberOf t.block))), catTxMarker)
+    other -> fail ("a key of cat-tx: " <> show other)
+  catOuts <- rows db catOutCF $ \k v -> case k of
+    CatOutKey c ref p -> return (tokensKey (CatOutOf c (fromIntegral (numberOf ref)) p.index), encodeOutVal v)
+    other -> fail ("a key of cat-out: " <> show other)
+  let number32 ref = fromIntegral (numberOf ref) :: Word32
+      -- each txid has the number of another transaction too, older than
+      -- its own: a candidate that @ids@ does not confirm
+      index =
+        Map.fromList
+          [ (encodeTxId th, [encodeTxNumber ((number32 ref + 1) `mod` fromIntegral txCount), encodeTxNumber (number32 ref)])
+          | (th, ref) <- txRows
+          ]
+      arrays =
+        Map.fromList
+          [ (blocksName, (224, B.concat records)),
+            (txsName, (12, B.concat txRecords)),
+            (idsName, (32, B.concat ids))
+          ]
+      runs =
+        Map.fromList
+          [ (addressesName, Map.fromList (map snd balances <> histories)),
+            (coinsName, Map.fromList coins),
+            (tokensName, Map.fromList (tokBals <> map snd holders <> catTxs <> catOuts))
+          ]
+      made =
+        Made
+          { hashes = [h | (h, _, _) <- heads],
+            txs = Map.fromList [(txHash tx, tx) | (_, _, txs) <- heads, tx <- txs],
+            refs = txRows,
+            numbers = txCount,
+            addresses = map fst balances,
+            categories = nub (map fst holders)
+          }
+  return (mapView arrays (totalOuts, Map.fromList spenderRows) index runs, made)
+
+-- | The rows of a column family, each decoded and turned into something.
+rows ::
+  (Serial k, Serial v) =>
+  DatabaseReader n ->
+  (DB -> ColumnFamily) ->
+  (k -> v -> IO a) ->
+  IO [a]
+rows db cf f = do
+  found <- dump db (cf db.db)
+  forM found $ \(k, v) -> case (decodeSmall k, decodeSmall v) of
+    (Right key, Right value) -> f key value
+    (Left e, _) -> fail ("a key of the database: " <> e)
+    (_, Left e) -> fail ("a value of the database: " <> e)
+
+-- | A view of the arrays (record size and bytes), the slots of
+-- @spenders@ (how many and the filled ones), the index @txids@ and the
+-- runs given.
+mapView ::
+  Map Name (Int, ByteString) ->
+  (Word64, Map Word64 ByteString) ->
+  Map ByteString [ByteString] ->
+  Map Name (Map ByteString ByteString) ->
+  ChainView
+mapView arrays (slots, spenders) index runs =
+  ChainView
+    element
+    slot
+    (\name key -> if name == txidsName then return (Map.findWithDefault [] key index) else fail ("no index " <> show name))
+    (\name key -> return (Map.lookup key =<< Map.lookup name runs))
+    range
+    count
+    (const Nothing)
+    Nothing
+  where
+    element name from n = case Map.lookup name arrays of
+      Just (size, bytes) -> return (B.take (n * size) (B.drop (fromIntegral from * size) bytes))
+      Nothing -> fail ("no array " <> show name)
+    slot name from n
+      | name == spendersName = return [Map.lookup s spenders | s <- takeWhile (< slots) (take n [from ..])]
+      | otherwise = fail ("no slots " <> show name)
+    range name from = do
+      left <- newIORef (Map.toAscList (Map.dropWhileAntitone (< from) (Map.findWithDefault Map.empty name runs)))
+      return (atomicModifyIORef' left (\case [] -> ([], Nothing); kv : more -> (more, Just kv)))
+    count name
+      | name == spendersName = slots
+      | otherwise = maybe 0 (\(size, bytes) -> fromIntegral (B.length bytes `div` size)) (Map.lookup name arrays)
+
+-- | Every read of the database and of the view, on the blocks, the
+-- transactions, the addresses and the categories of the chain.
+compareReads :: forall n. (KnownNetwork n) => DatabaseReader n -> C.Chain n -> Made n -> IO Property
+compareReads db chain made = do
+  let best = fromIntegral (length made.hashes) - 1 :: Word32
+      unknownHash = txHash (Tx 9 [] [] [] (LockTime 0))
+      unknownBlock = case genesisBlock @n of
+        Block g _ -> headerHash (BlockHeader 0x20000000 (headerHash g) (either error id (buildMerkleRoot [unknownHash])) 1 g.bits 0)
+      positions = [BlockRef h p | h <- nub [0, 1, best `div` 2, best, best + 1], p <- [0, 1, maxBound]]
+      outpoints = [OutPoint th i | (th, tx) <- Map.toList made.txs, i <- [0 .. fromIntegral (length tx.outputs)]]
+      oldIt :: forall k a. (Serial k) => (DB -> ColumnFamily) -> k -> (Iterator -> IO a) -> IO a
+      oldIt cf prefix f = Q.withManyIters db (cf db.db) [prefix] $ \case
+        [iter] -> f iter
+        _ -> fail "one iterator"
+  -- blocks
+  blocks <-
+    sequence
+      [ same "best block" <$> Q.getBestBlock db <*> C.getBestBlock chain,
+        same "blocks at heights" <$> mapM (Q.getBlocksAtHeight db) [0 .. best + 1] <*> mapM (C.getBlocksAtHeight chain) [0 .. best + 1],
+        same "block heads" <$> mapM (fmap (fmap headOf) . Q.getBlockHead db) (unknownBlock : made.hashes) <*> mapM (fmap (fmap headOf) . C.getBlockHead chain) (unknownBlock : made.hashes),
+        same "blocks" <$> mapM (fmap (fmap dataOf) . Q.getBlock db) (unknownBlock : made.hashes) <*> mapM (fmap (fmap dataOf) . C.getBlock chain) (unknownBlock : made.hashes),
+        do
+          heads <- forM made.hashes $ \h -> Q.getBlockHead db h >>= maybe (fail "no head") return
+          old <- sequence [sequence (Q.txIdPages db b.slot b.count 2) | b <- heads]
+          new <- sequence [sequence (C.txIdPages chain b.first b.count 2) | b <- heads]
+          return (same "pages of txids" old new),
+        same "checked slots" <$> Q.checkSlots db <*> C.checkSlots chain,
+        same "start numbers" <$> mapM (Q.startNumber db) (MemRef 0 : positions) <*> mapM (C.startNumber chain) (MemRef 0 : positions)
+      ]
+  -- transactions
+  let ths = unknownHash : map fst made.refs
+      numbers = reverse [0 .. made.numbers - 1]
+  oldPlaces <- Q.withPlaces db $ \p -> mapM (Q.placeAt p) numbers
+  newPlaces <- C.withPlaces chain $ \p -> mapM (C.placeAt p) numbers
+  oldTds <- chainTxData db made.refs
+  newTds <- chainTxData db made.refs
+  transactions <-
+    sequence
+      [ same "tx refs" <$> mapM (Q.getTxRef db) ths <*> mapM (C.getTxRef chain) ths,
+        same "lists of tx refs" <$> Q.getTxRefs db ths <*> C.getTxRefs chain ths,
+        same "txids at places" <$> Q.getTxIdsAt db (reverse (map snd made.refs)) <*> C.getTxIdsAt chain (reverse (map snd made.refs)),
+        return (same "places of numbers" (map fst oldPlaces) (map fst newPlaces)),
+        return (same "slots of numbers" numbers (map snd newPlaces)),
+        same "txids in slots" <$> Q.getTxIdsIn db [(s, r) | (r, s) <- oldPlaces] <*> C.getTxIdsIn chain [(s, r) | (r, s) <- newPlaces],
+        same "spenders" <$> mapM (Q.getChainSpender db) outpoints <*> mapM (C.getChainSpender chain) outpoints,
+        same "spenders of transactions" <$> Q.chainSpendersOf db oldTds <*> C.chainSpendersOf chain newTds,
+        same "transactions with spenders"
+          <$> (map (IntMap.toList . (.spenders)) <$> Q.withChainSpenders db [(txHash td.tx, td) | td <- oldTds])
+          <*> (map (IntMap.toList . (.spenders)) <$> C.withChainSpenders chain [(txHash td.tx, td) | td <- newTds]),
+        same "unspent outputs" <$> mapM (Q.getUnspent db) outpoints <*> mapM (C.getUnspent chain body) outpoints
+      ]
+  -- addresses
+  let as = made.addresses
+      spans = [0 .. fromIntegral (made.numbers `div` 8) + 1] :: [Word32]
+      starts = Nothing : Just maxBound : Just (2 ^ (30 :: Int)) : map Just (nub [0, 1, 7, 8, made.numbers `div` 2, made.numbers - 1])
+      froms = Nothing : map Just positions
+  addressReads <- fmap concat . forM as $ \a -> do
+    let historyOld start skip = oldIt addrTxCF (AddrTxKeyA a) $ \iter -> runConduit (Q.historySkipC db iter a start skip .| sinkList)
+        historyNew start skip = runConduit (C.historySkipC chain a start skip .| sinkList)
+        pagesOld start skip most size = oldIt addrTxCF (AddrTxKeyA a) $ \iter -> Q.historyPages db iter a start skip most size (return . VU.toList) >>= allPages
+        pagesNew start skip most size = C.historyPages chain a start skip most size (return . VU.toList) >>= allPages
+        unspentOld from skip = oldIt addrOutCF (AddrOutKeyA a) $ \iter -> runConduit (oldUnspents iter from skip .| sinkList)
+        -- the stream of @Query.Pooled.chainUnspentsPastC@
+        oldUnspents :: Iterator -> Maybe BlockRef -> Int -> ConduitT () (Unspent n) IO ()
+        oldUnspents iter from skip =
+          Q.scanPast iter (AddrOutKeyA a) (maybe (AddrOutKeyA a) (AddrOutKeyB a) from) skip
+            .| concatMapC (\case (AddrOutKey _ block outpoint, OutVal value script) -> Just Unspent {block, outpoint, value = Satoshi value, script, address = Just a}; _ -> Nothing)
+        chunks _ [] = []
+        chunks k xs = take k xs : chunks k (drop k xs)
+    sequence $
+      [ same "balance" <$> Q.getBalance db a <*> C.getBalance chain a,
+        same "rows" <$> mapM (Q.getHistoryRow db a) spans <*> mapM (C.getHistoryRow chain a) spans,
+        same "span entries" <$> mapM (\sp -> Q.getSpanEntries db sp [encode a]) spans <*> mapM (\sp -> C.getSpanEntries chain sp [encode a]) spans,
+        same "entry heads" <$> mapM (\k -> Q.getEntryHeads db k [a]) [1, 3] <*> mapM (\k -> C.getEntryHeads chain k [a]) [1, 3],
+        same "tx heads" <$> Q.getTxHeads db 3 [a] <*> C.getTxHeads chain 3 [a],
+        same "entries from" <$> mapM (\lo -> Q.getEntriesFrom db lo [a]) [0, 5, made.numbers] <*> mapM (\lo -> C.getEntriesFrom chain lo [a]) [0, 5, made.numbers]
+      ]
+        <> [ same ("history from " <> show start <> " past " <> show skip) <$> historyOld start skip <*> historyNew start skip
+           | start <- starts,
+             skip <- [0, 1, 3, 9]
+           ]
+        <> [ same ("pages from " <> show start <> " past " <> show skip <> ", at most " <> show most <> ", of " <> show size)
+               <$> pagesOld start skip most size
+               <*> pagesNew start skip most size
+           | start <- take 4 starts,
+             skip <- [0, 2],
+             most <- [0, 5],
+             size <- [1, 3]
+           ]
+        <> [ same ("unspent from " <> show from <> " past " <> show skip) <$> unspentOld from skip <*> C.unspentsPast chain from a skip 0
+           | from <- froms,
+             skip <- [0, 1, 3]
+           ]
+        <> [ same ("unspent pages from " <> show from <> " past 1, at most " <> show most <> ", of " <> show size)
+               <$> (chunks size . (if most > 0 then take most else id) <$> unspentOld from 1)
+               <*> (C.unspentPages chain from a 1 most size id >>= allPages')
+           | from <- take 3 froms,
+             most <- [0, 4],
+             size <- [1, 2]
+           ]
+        <> [same "unspent stream" <$> unspentOld Nothing 0 <*> runConduit (C.chainUnspentsC chain Nothing a .| sinkList)]
+        <> [ same ("places of the history from " <> show from)
+               <$> ( Q.withPlaces db $ \p -> oldIt addrTxCF (AddrTxKeyA a) $ \iter -> do
+                       start <- maybe (return Nothing) (Q.startNumber db) from
+                       runConduit (Q.chainRefsC db p iter a start .| sinkList)
+                   )
+               <*> (C.withPlaces chain $ \p -> runConduit (C.chainTxsC chain p from a .| sinkList) >>= return . map fst)
+           | from <- froms
+           ]
+        <> [ same "token balances" <$> Q.getAddressTokens db a <*> C.getAddressTokens chain a,
+             same "token balance of each category" <$> mapM (Q.getTokBal db a) (unknownHash : made.categories) <*> mapM (C.getTokBal chain a) (unknownHash : made.categories)
+           ]
+  -- tokens
+  let allBalances = same "balances of all addresses" <$> Q.getBalances db (unknownAddress : as) <*> C.getBalances chain (unknownAddress : as)
+      unknownAddress = case as of
+        a : _ -> a
+        [] -> error "no address"
+  tokens <- fmap concat . forM (unknownHash : made.categories) $ \c -> do
+    let catTxsOld from = oldIt catTxCF (CatTxKeyC c) $ \iter ->
+          runConduit $
+            maybe (Q.scan iter (CatTxKeyC c)) (Q.scanFrom iter (CatTxKeyC c) . CatTxKeyB c) from
+              .| concatMapC (\case (CatTxKey _ t, ()) -> Just t; _ -> Nothing)
+              .| sinkList
+        catOutsOld from = oldIt catOutCF (CatOutKeyC c) $ \iter ->
+          runConduit $
+            maybe (Q.scan iter (CatOutKeyC c)) (Q.scanFrom iter (CatOutKeyC c) . CatOutKeyB c) from
+              .| concatMapC (\case (CatOutKey _ block outpoint, OutVal value script) -> Just (block, outpoint, value, script); _ -> Nothing)
+              .| sinkList
+        outOf u = (u.block, u.outpoint, u.value.get, u.script)
+    sequence $
+      [ same "holders" <$> (sortOn show <$> Q.withCategoryHolders db c (\src -> runConduit (src .| sinkList))) <*> (sortOn show <$> C.withCategoryHolders chain c (\src -> runConduit (src .| sinkList)))
+      ]
+        <> [ same ("category txs from " <> show from) <$> catTxsOld from <*> runConduit (C.chainCatTxsC chain from c .| sinkList)
+           | from <- froms
+           ]
+        <> [ same ("category outputs from " <> show from) <$> catOutsOld from <*> (map outOf <$> runConduit (C.chainCatUnspentsC chain from c .| takeC 1000 .| sinkList))
+           | from <- froms
+           ]
+  balancesAll <- allBalances
+  -- the comparisons are not of empty reads only
+  histories <- forM as $ \a -> oldIt addrTxCF (AddrTxKeyA a) $ \iter -> runConduit (Q.historySkipC db iter a Nothing 0 .| sinkList)
+  unspents <- forM as $ \a -> runConduit (C.chainUnspentsC chain Nothing a .| sinkList)
+  categoryTxs <- forM made.categories $ \c -> runConduit (C.chainCatTxsC chain Nothing c .| sinkList)
+  let filled =
+        counterexample "no history" (any (not . null) histories)
+          .&&. counterexample "no unspent output" (any (not . null) unspents)
+          .&&. counterexample "categories without txs" (all (not . null) categoryTxs)
+  return (conjoin (blocks <> transactions <> addressReads <> tokens <> [balancesAll, filled]))
+  where
+    body th _ = maybe (fail ("no body of " <> show th)) return (Map.lookup th made.txs)
+
+-- | The items of all the pages.
+allPages :: Pages a -> IO [[a]]
+allPages (Pages first more) = (first :) <$> go more
+  where
+    go [] = return []
+    go (next : rest) =
+      next >>= \case
+        Nothing -> return []
+        Just items -> (items :) <$> go rest
+
+-- | The items of all the pages of 'Haskoin.Store.Common.conduitPages'.
+allPages' :: Pages a -> IO [[a]]
+allPages' pages = filter (not . null) <$> allPages pages
+
+-- | A head, without its slot, which only the RocksDB database has.
+headOf :: BlockHead -> (Word32, Bool, Integer, BlockHeader, Word32, Word32, Int, Word64, Word64, Word64, Word64)
+headOf b = (b.height, b.main, b.work, b.header, b.size, b.weight, b.count, b.first, b.outputs, b.fee, b.subsidy)
+
+-- | The data of a block, which have no slot.
+dataOf :: BlockData n -> (Word32, Bool, BlockHeader, [TxHash], Satoshi, Satoshi, Satoshi)
+dataOf b = (b.height, b.main, b.header, b.txs, b.outputs, b.fee, b.subsidy)
+
+-- | Both reads gave the same.
+same :: (Eq a, Show a) => String -> a -> a -> Property
+same what old new = counterexample (what <> ":\n  RocksDB: " <> show old <> "\n  view:    " <> show new) (old == new)
