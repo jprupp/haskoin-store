@@ -33,8 +33,10 @@ end
 -- The version of the pool that a read reads, given the block of the tip
 -- that its request answers from and the version that the request took,
 -- with the word of the counter, or two '' for the first read of the
--- request: the answer so far, {'ok', word, version}, and the version; or
--- the answer alone, {'raced'} or {'gone'}, and no version.
+-- request: the answer so far, {'ok', word, version}, the version, and the
+-- starts of the tips (pool:tips, '' for none) read in the same call; or
+-- the answer alone, {'raced'} or {'gone'}, and no version. One MGET reads
+-- all it needs: each call out of the script costs more than a key.
 --
 -- A first read takes the version that the keeper published, if the fleet
 -- tip is still the block of the request: the tip and that version are
@@ -44,21 +46,23 @@ end
 -- one (a Redis that lost its data counts again under another word), and
 -- the clean-up may not yet have taken anything that was in the pool then.
 function pool.pin(k, prefix, tip, epoch, version)
-  local word = redis.call('GET', k.epoch) or ''
   if version == '' then
-    if (redis.call('GET', prefix .. 'fleet:tip') or '') ~= tip then
+    local got = redis.call('MGET', k.epoch, prefix .. 'fleet:tip', k.published, k.tips)
+    if (got[2] or '') ~= tip then
       return {'raced'}, nil
     end
-    local v = tonumber(redis.call('GET', k.published) or '0')
-    return {'ok', word, tostring(v)}, v
+    local v = tonumber(got[3] or '0')
+    return {'ok', got[1] or '', tostring(v)}, v, got[4] or ''
   end
+  local got = redis.call('MGET', k.epoch, k.floor, k.tips)
+  local word = got[1] or ''
   local v = tonumber(version)
   -- version 0 of any counter is a pool with nothing in it: the only one
   -- that a request can take before the first word is drawn
-  if (word ~= epoch and not (epoch == '' and v == 0)) or v < tonumber(redis.call('GET', k.floor) or '0') then
+  if (word ~= epoch and not (epoch == '' and v == 0)) or v < tonumber(got[2] or '0') then
     return {'gone'}, nil
   end
-  return {'ok', word, version}, v
+  return {'ok', word, version}, v, got[3] or ''
 end
 
 -- whether a transaction of a life, as pool:life keeps it, is in the pool at

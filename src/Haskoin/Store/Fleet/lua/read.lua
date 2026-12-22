@@ -83,7 +83,7 @@ if what == 'remember' then
   end
   return {}
 end
-local answer, v = pool.pin(k, prefix, ARGV[4], ARGV[5], ARGV[6])
+local answer, v, tips = pool.pin(k, prefix, ARGV[4], ARGV[5], ARGV[6])
 if not v then
   return answer
 end
@@ -101,15 +101,21 @@ local function posted(m)
 end
 
 -- the version at which the tip of the request began: the newest start of
--- a tip at or below it, or 0 before the first move of a tip
+-- a tip at or below it, or 0 before the first move of a tip; worked out
+-- once, and only for a read that needs it
+local started
 local function tipStart()
+  if started then
+    return started
+  end
   local start = 0
-  for w in string.gmatch(redis.call('GET', k.tips) or '', '%d+') do
+  for w in string.gmatch(tips, '%d+') do
     local t = tonumber(w)
     if t <= v and t > start then
       start = t
     end
   end
+  started = start
   return start
 end
 -- the addresses of ARGV from a place on that no posting was ever put for,
@@ -129,13 +135,13 @@ local function absentFrom(first)
 end
 -- the answer of 'sums' for one key, its place given: true if its fold is
 -- kept and was given
-local function sumsOf(place, kind, fold, key, zkey, start)
+local function sumsOf(place, kind, fold, key, zkey)
   answer[#answer + 1] = tostring(place)
   -- the fold is the same at every version of one tip from the last
   -- change on: a transaction dies unmarked only where a tip begins
   local last = redis.call('HGET', k.changed, kind .. key)
   if last and tonumber(last) <= v then
-    last = last .. ' ' .. start
+    last = last .. ' ' .. tipStart()
   else
     last = ''
   end
@@ -158,7 +164,6 @@ local function sumsOf(place, kind, fold, key, zkey, start)
 end
 if what == 'sums' then
   local kind, fold = ARGV[7], ARGV[8]
-  local start = tipStart()
   local zkey = k.addr
   if kind == 'c' then
     zkey = k.cat
@@ -169,15 +174,14 @@ if what == 'sums' then
   end
   for i = 9, #ARGV do
     if not absent[i] then
-      sumsOf(i - 9, kind, fold, ARGV[i], zkey, start)
+      sumsOf(i - 9, kind, fold, ARGV[i], zkey)
     end
   end
 elseif what == 'ranges' then
   local fold, many = ARGV[7], tonumber(ARGV[8])
-  local start = tipStart()
   local absent = absentFrom(9)
   for i = 9, #ARGV do
-    if not absent[i] and sumsOf(i - 9, 'a', fold, ARGV[i], k.addr, start) then
+    if not absent[i] and sumsOf(i - 9, 'a', fold, ARGV[i], k.addr) then
       local p = pool.prefix(ARGV[i])
       local found = pool.range(k, k.addr, '[' .. p, pool.upto(p), many, v, posted)
       answer[#answer + 1] = tostring(#found)
