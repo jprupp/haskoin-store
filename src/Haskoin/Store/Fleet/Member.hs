@@ -64,6 +64,7 @@ module Haskoin.Store.Fleet.Member
     memberShortfall,
     memberAwaiting,
     setHealthy,
+    noteSynced,
     memberTick,
     memberLoop,
     memberListen,
@@ -376,6 +377,9 @@ data Member (n :: Net) = Member
     -- | whether the store has a new best block since the last whole turn
     -- ('noteBest')
     newBest :: !(TVar Bool),
+    -- | whether the store's follower has been in sync with its node since
+    -- the store started ('noteSynced'): no turn before
+    synced :: !(TVar Bool),
     -- | how many turns the member took ('memberLoop'), whether they
     -- worked or not: the mirror of a store that follows a node hears at
     -- each whether its store keeps the pool ("Haskoin.Store.Mirror.Run")
@@ -499,6 +503,8 @@ newMember config redis db = do
   healthy <- newTVarIO False
   owed <- newTVarIO True
   newBest <- newTVarIO False
+  -- and no turn before its follower is first in sync ('noteSynced')
+  synced <- newTVarIO False
   turns <- newTVarIO 0
   keeping <- newTVarIO Nothing
   writing <- newMVar ()
@@ -567,6 +573,15 @@ setHealthy :: Member n -> Bool -> STM ()
 setHealthy m well = do
   writeTVar m.healthy well
   unless well (writeTVar m.owed True)
+
+-- | The store's follower ended a walk at its node's best block
+-- ('Haskoin.Store.Follow.InSync'). The member takes no turn before the
+-- first since the store started ('Haskoin.Store.Fleet.turn'): a store
+-- that starts again replays the blocks above what it kept, and does not
+-- speak for its fleet meanwhile. It stays so for as long as the store
+-- runs.
+noteSynced :: Member n -> STM ()
+noteSynced m = writeTVar m.synced True
 
 -- | Whether the pool of the fleet is short of what a reorganisation or a
 -- restart took out of it
@@ -695,6 +710,7 @@ memberLoop m = registerDelay 2000000 >>= go
             <*> readTVar m.owed
             <*> readTVar m.newBest
             <*> readTVar timer
+            <*> readTVar m.synced
         unless (F.turn wake) retry
         writeTVar m.owed False
         writeTVar m.newBest False
@@ -2084,7 +2100,7 @@ walletRead m pin r pool p xs loose0 = do
   looseBals <- Q.getBalances r loose
   let looseParts =
         [ Part {address = a, origin = Loose, posted = [], history = Tallied b.txs}
-          | (a, b) <- zip loose looseBals
+        | (a, b) <- zip loose looseBals
         ]
       coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
       coins =

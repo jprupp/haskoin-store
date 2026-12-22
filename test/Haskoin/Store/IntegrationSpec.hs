@@ -200,6 +200,7 @@ import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (bracket, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
 import Haskoin.Store.Fleet.Pool.Layout qualified as L
+import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Integration.Backoff (holdsWithin, pollWithin)
 import Haskoin.Store.Integration.Image (testProgram, toolsAttribute, toolsImage)
 import Haskoin.Store.Integration.Node
@@ -571,6 +572,8 @@ baseConfig :: Network n -> Logger -> FilePath -> String -> StoreConfig n
 baseConfig net logger dir redisURL =
   StoreConfig
     { db = dir,
+      folder = dir,
+      keep = defaultKeep,
       net = net,
       redis = Just redisURL,
       gap = gap,

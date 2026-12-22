@@ -123,6 +123,7 @@ One thread, the follower's, walks the node's chain each time that it is woken
 | whether the RPC and the subscription are up (`rpcUp`, `zmqUp`) | the link | one `TVar` each (2) |
 | whether a check of the store's chain is due (`recheck`), and how far one has gone (`checking`) | the link's session sets `recheck`; the follower moves it to `checking` and clears both | one STM transaction each way (4) |
 | whether `/health` asked for a look at the node (`asked`) | `/health` sets it; the thread of the probes clears it | one `TVar` (3) |
+| the highest height of the store's tip since it started (`highest`) | the follower, at each walk | single writer (5) |
 
 1. Wakes that come while the follower walks become one, and the walk that follows asks the node anew.
 2. A call of the RPC that answers sets the RPC up. One that fails or runs out of time sets it down, which ends
@@ -132,6 +133,15 @@ One thread, the follower's, walks the node's chain each time that it is woken
    check from the one to the other in one, and back if the check fails, so that no reader sees the store follow
    its node between the end of a session and the end of the check that it owes. Tested: `nodeRestarts` of
    `MempoolSpec`.
+5. How deep a reorganisation goes is counted from it, not from the tip when a walk began, so two walks that each
+   take back sixty blocks count a hundred and twenty. The walk takes back no tip whose fork is more than `keep`
+   blocks (100) below it (`Haskoin.Store.Follow.tooDeep`, a pure function of the two heights and `keep`): it
+   ends refused (`TooDeep`). The follower then writes the marker `rebuild` in the folder of the network and syncs
+   it, says why in the log and as `stop` of the check `node`, and throws `RebuildNeeded`. The store unwinds as at
+   any stop: the mirror lets its lease go, the member stops with it, and the program exits with status 75. The next
+   start builds the database again from nothing ([bootstrap.md](bootstrap.md)), its `/health` answering 503
+   with the check `preparation`. To its fleet that is a store that stopped, then one that joins. Tested: the tables
+   and the model of `FollowSpec`, the markers in `PrepareSpec`.
 
 `/health`, the mirror and the member's turn read `nodeBest`. `/health` reports `stopped` as `stop` of its check
 `node`. The member's turn asks the node nothing on a clock: it reads `nodeBest` with `rpcUp` and `zmqUp` in one
@@ -334,14 +344,21 @@ of blocks, writes, evictions and reads gives a request balances of another block
 | --- | --- | --- |
 | `views`, with `recent`, `reported`, `tip` | the member and the follower, which both let old views go | one STM transaction per change (`keepViews`) |
 | `healthy`, `owed`, `newBest`: what wakes the member | set by the web server's health check (`setHealthy`) and the importer (`noteBest`); cleared by the member | read and cleared in one STM transaction (1) |
+| `synced`: whether the follower has been in sync with its node since the store started | set once by the follower at the end of a walk at its node's best block (`noteSynced`); never cleared | read with the others (1, 2) |
 | `started`, the start of the time of the pool after a block (`BlockStart`) | the importer starts it (`noteBest`), the keeper's move marks it (`moveTip`), the machine's thread ends or drops it | one STM transaction per change, with what it depends on. Only observation: no decision reads it |
 
 1. `memberLoop` reads them, and clears what its turn sees to, in one STM transaction, so a signal that comes
    during a turn wakes the next. A member starts unwell and owing a turn, and is fit for turns only once the web
    server says so.
+2. A member takes no turn, so no report, no vote and no keeping, before its follower's first walk that ends in sync
+   (`InSync`) since the store started. A store that starts again may be behind what it last reported, and replays
+   the blocks above what it kept; meanwhile it may be within the lag allowed and 50 blocks of its node (fit), and
+   a lone store that took the keeping then would move the fleet tip back. Once in sync it stays so for its life:
+   falling behind later is for `memberWell` to judge.
 
 When the member takes a turn is a pure function, `Haskoin.Store.Fleet.turn`: none while the store is not fit for
-turns; one at a new block; one every two seconds; one as soon as the store is fit again.
+turns or before it was first in sync; one at a new block; one every two seconds; one as soon as the store is fit
+again, or in sync for the first time.
 
 A store is **fit for turns** when (`Haskoin.Store.Fleet.memberWell`):
 
@@ -351,7 +368,8 @@ A store is **fit for turns** when (`Haskoin.Store.Fleet.memberWell`):
    the tip would make the fleet start its pool again.
 
 Being fit is not being well: a store that fails the check `fleet` (unwell) still takes its turns. `FleetSpec`
-replays any sequence of blocks, health changes and timers through `turn`. A turn puts no transaction. The mirror
+replays any sequence of blocks, health changes, timers and the first sync through `turn`: none before the sync, and
+one as soon as the member is both fit and in sync. A turn puts no transaction. The mirror
 does, in batches (`memberPut`).
 
 ### The keeper of the pool

@@ -58,7 +58,7 @@ import Haskoin.Store.Data (NodeHealth (..), confirmed)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Exception (bracket_)
-import Haskoin.Store.Fleet.Member (Member (..), noteBest)
+import Haskoin.Store.Fleet.Member (Member (..), noteBest, noteSynced)
 import Haskoin.Store.Follower
   ( Follower (..),
     FollowerConfig (..),
@@ -263,6 +263,9 @@ withStoreNode cfg lc files redis db pub action = do
           link = lk,
           shared,
           batch = 100,
+          keep = cfg.keep,
+          folder = cfg.folder,
+          onSynced = mapM_ noteSynced member,
           logger = withSource "Follower" cfg.logger,
           nodeBest = lastBest
         }

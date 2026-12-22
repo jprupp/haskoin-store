@@ -367,7 +367,8 @@ keep :: [b] -> Maybe b -> [b]
 keep reported seen = maybe reported (: reported) seen
 
 -- | What a store's member knows when it decides whether to take a turn:
--- whether the store is well, and what happened since its last turn.
+-- whether the store is well, whether it has been in sync with its node
+-- since it started, and what happened since its last turn.
 data Wake = Wake
   { -- | the store's own health checks pass
     well :: !Bool,
@@ -376,7 +377,10 @@ data Wake = Wake
     -- | the store has a new best block
     block :: !Bool,
     -- | two seconds went by since the last turn
-    due :: !Bool
+    due :: !Bool,
+    -- | the follower has ended a walk at the node's best block since the
+    -- store started ('Haskoin.Store.Follow.InSync'); it stays so
+    synced :: !Bool
   }
   deriving (Eq, Show)
 
@@ -385,10 +389,18 @@ data Wake = Wake
 -- block changed, when two seconds went by, and as soon as it is well
 -- again after it was not.
 --
+-- None before its follower was first in sync with its node since the
+-- store started ('synced'): no report, no vote, no keeping. A store that
+-- starts again may be behind what it last reported, and replays the
+-- blocks above what it kept; a lone store that took the keeping during
+-- that replay would move the fleet tip back to an old block. A member
+-- starts owing a turn, so it takes its first as soon as it is in sync
+-- and well.
+--
 -- A turn reports and moves the tip. It puts no transaction: the mirror of
 -- the node's mempool ("Haskoin.Store.Mirror") does that, as each comes.
 turn :: Wake -> Bool
-turn w = w.well && (w.owed || w.block || w.due)
+turn w = w.well && w.synced && (w.owed || w.block || w.due)
 
 -- | One step of a store's turn ('Haskoin.Store.Fleet.Member.memberTick'),
 -- in the order that 'nextStep' gives. 'StepTurn' and 'StepMove' are each

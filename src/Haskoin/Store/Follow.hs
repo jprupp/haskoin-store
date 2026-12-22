@@ -66,6 +66,13 @@
 --    walk ends refused ('Behind'). It is looked at again at the node's
 --    next block, or when its files change ("Haskoin.Store.Follower").
 --
+-- Steps 3 and 4 take the tip back only while the reorganisation is no
+-- deeper than the store keeps ('tooDeep'): the block that both chains
+-- share, the fork, at most @keep@ blocks below the highest block that
+-- the store's tip has been at since it started. A deeper one ends the
+-- walk refused ('TooDeep'), and the store is built again from nothing
+-- (see below).
+--
 -- 'walk' carries the steps out, against any source of answers, a t'Walk':
 -- the store's RPC client and database, or a model of a node in the tests.
 -- It asks for the hashes at the heights to take in, then for each block in
@@ -98,6 +105,20 @@
 --   copy of the newest blocks, for a case that needs a crash of the node
 --   and then a reorganisation that leaves the blocks that it forgot.
 --
+-- = A reorganisation deeper than the store keeps
+--
+-- The store keeps what it needs to take back its newest blocks, @keep@
+-- of them (100 in a store, 'defaultKeep'), and no more. The walk counts
+-- how deep it goes: before it takes back the tip at height @h@, whose
+-- fork is at most at @h - 1@, it asks whether that fork is more than
+-- @keep@ below the highest height of the store's tip ('tooDeep', with
+-- the field @top@ of the t'Walk'). If it is, the walk takes nothing back and
+-- ends refused ('TooDeep'): the follower writes the marker @rebuild@, and
+-- the store stops, to be built again at its next start
+-- ("Haskoin.Store.Prepare"). The highest height, not the height of the
+-- tip when the walk began: two walks that each take back sixty blocks
+-- take the store back a hundred and twenty.
+--
 -- = Why one step at a time
 --
 -- A plan of every step from one set of answers would be stale as soon as
@@ -120,6 +141,7 @@ module Haskoin.Store.Follow
     -- * One step
     Step (..),
     Leaving (..),
+    Depth (..),
     next,
     Misfit (..),
     fits,
@@ -130,12 +152,17 @@ module Haskoin.Store.Follow
     Problem (..),
     describeProblem,
     walk,
+
+    -- * How deep it goes
+    tooDeep,
+    defaultKeep,
   )
 where
 
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Word (Word32)
 import Haskoin (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex, headerHash)
 
 -- | A block of the store's chain: its hash and its height.
@@ -180,14 +207,14 @@ data Leaving
     Shortened
   deriving (Eq, Show)
 
--- | The next step, from the tip, what the node says of the tip ('Nothing'
--- for a block that it does not have), the block of the node's best chain
--- at the tip's height ('Nothing' if that chain is shorter; asked only when
--- the tip is not on it, and not looked at otherwise), and the node's best
--- block. At most so many blocks are taken in at once. See the head of the
--- module.
-next :: Int -> Tip -> Maybe Seen -> Maybe BlockHash -> Seen -> Step
-next batch tip ours there best = case ours of
+-- | The next step, from how deep the store may go, a t'Depth', the tip,
+-- what the node says of the tip ('Nothing' for a block that it does not
+-- have), the block of the node's best chain at the tip's height
+-- ('Nothing' if that chain is shorter; asked only when the tip is not on
+-- it, and not looked at otherwise), and the node's best block. At most so
+-- many blocks are taken in at once. See the head of the module.
+next :: Int -> Depth -> Tip -> Maybe Seen -> Maybe BlockHash -> Seen -> Step
+next batch depth tip ours there best = case ours of
   Just seen | seen.onBest -> forward
   _ -> case there of
     Just h
@@ -197,16 +224,42 @@ next batch tip ours there best = case ours of
       -- the genesis block is never taken back: a node of another network,
       -- which the link refuses before any walk
       | tip.height == 0 -> Stop (Genesis tip.hash h)
-      | otherwise -> Revert (Replaced h) tip.hash
+      | otherwise -> back (Replaced h)
     Nothing
       | tip.height == 0 -> Stop (Behind tip best.hash best.height)
-      | Just _ <- ours -> Revert Shortened tip.hash
+      | Just _ <- ours -> back Shortened
       | otherwise -> Stop (Behind tip best.hash best.height)
   where
     forward
       | best.hash == tip.hash = InSync
       | best.height <= tip.height = Again
       | otherwise = Import [tip.height + 1 .. min best.height (tip.height + fromIntegral (max 1 batch))]
+    -- the tip, above the genesis block, has its fork at most one lower
+    back leaving
+      | tooDeep depth.keep depth.top (tip.height - 1) = Stop (TooDeep tip depth.top depth.keep)
+      | otherwise = Revert leaving tip.hash
+
+-- | How deep the walk may take the store's chain back: the most blocks
+-- that the store keeps, and the highest height that its tip has been at
+-- since the store started.
+data Depth = Depth
+  { keep :: !Word32,
+    top :: !BlockHeight
+  }
+  deriving (Eq, Show)
+
+-- | Whether a reorganisation is deeper than the store keeps: given the
+-- most blocks that it keeps, the highest height of its tip, and the
+-- height of the fork (the block that both chains share), whether the
+-- fork is more than that many blocks below that height. A fork at or
+-- above it is no reorganisation of the store's chain.
+tooDeep :: Word32 -> BlockHeight -> BlockHeight -> Bool
+tooDeep keep top fork = fork < top && top - fork > keep
+
+-- | The most blocks that a store takes back in a reorganisation, 100:
+-- deeper, it is built again from nothing ('TooDeep').
+defaultKeep :: Word32
+defaultKeep = 100
 
 -- | Why a block that came does not fit on the tip.
 data Misfit
@@ -238,6 +291,11 @@ data Problem
     -- the node's files no longer hold the tip, or its undo record, to take
     -- it back: the tip, and the node's block at its height
     Gone !Tip !BlockHash
+  | -- | the node's best chain left the tip, and its fork is more blocks
+    -- below the highest height of the store's tip than the store keeps
+    -- ('tooDeep'): the tip, that height, and how many blocks the store
+    -- keeps. The store is built again
+    TooDeep !Tip !BlockHeight !Word32
   | -- | the node's best chain has another block at height 0 than the
     -- store's genesis block: the store's, then the node's
     Genesis !BlockHash !BlockHash
@@ -284,6 +342,20 @@ describeProblem = \case
         "Only a new database mends this: delete the store's database, and start the store again.",
         "The store follows the node no more, and goes on answering from its own chain."
       ]
+  TooDeep tip top keep ->
+    T.unwords
+      [ "The node's best chain left block",
+        blockHashToHex tip.hash,
+        "of height",
+        T.pack (show tip.height) <> ",",
+        "and goes back further than",
+        T.pack (show keep),
+        "blocks below height",
+        T.pack (show top) <> ",",
+        "the highest that the store has been at:",
+        "a reorganisation deeper than the store keeps.",
+        "The store stops, and builds its database again from nothing at its next start."
+      ]
   Genesis ours theirs ->
     T.unwords
       [ "The node's best chain starts at block",
@@ -310,6 +382,9 @@ describeProblem = \case
 data Walk m block = Walk
   { -- | the tip of the store, now
     tip :: !(m Tip),
+    -- | the highest height that the store's tip has been at since the
+    -- store started, asked after 'tip' and counting it
+    top :: !(m BlockHeight),
     -- | the node's best block (@getbestblockhash@, then @getblockheader@)
     best :: !(m Seen),
     -- | what the node says of a block (@getblockheader@): 'Nothing' if it
@@ -341,12 +416,14 @@ data Outcome
   deriving (Eq, Show)
 
 -- | Follow the node until the tip is its best block, at most so many
--- blocks taken in to a round: see the head of the module.
-walk :: (Monad m) => Int -> Walk m block -> m Outcome
-walk batch w = go 0 0
+-- blocks taken in to a round, and no reorganisation deeper than so many
+-- blocks taken back ('tooDeep'): see the head of the module.
+walk :: (Monad m) => Int -> Word32 -> Walk m block -> m Outcome
+walk batch keep w = go 0 0
   where
     go reverted imported = do
       t <- w.tip
+      top <- w.top
       b <- w.best
       ours <- if t.hash == b.hash then return (Just b) else w.seen t.hash
       -- the block of the best chain at the tip's height, asked only when
@@ -354,7 +431,7 @@ walk batch w = go 0 0
       there <- case ours of
         Just o | o.onBest -> return Nothing
         _ -> listToMaybe <$> w.hashesAt [t.height]
-      case next batch t ours there b of
+      case next batch Depth {keep, top} t ours there b of
         InSync -> return (Followed reverted imported)
         Again -> go reverted imported
         Stop p -> return (Refused p)
