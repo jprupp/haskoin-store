@@ -11,7 +11,9 @@
 module Haskoin.Store.Database.ChainSpec (spec) where
 
 import Conduit (ConduitT, concatMapC, runConduit, sinkList, takeC, (.|))
+import Control.Exception (try)
 import Control.Monad (foldM, forM, unless)
+import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytewise (Serial, encode, putBE, runPut)
@@ -80,6 +82,7 @@ import Haskoin.Store.Database.Records
     encodeTxRecord,
     rowKey,
     tokensKey,
+    txidKey,
   )
 import Haskoin.Store.Database.Rocks.Bodies (chainTxData)
 import Haskoin.Store.Database.Rocks.Query qualified as Q
@@ -106,13 +109,14 @@ import Haskoin.Store.Database.Schema
     txidsName,
     txsName,
   )
-import Haskoin.Store.Database.Small (decodeSmall)
+import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Histories (dump, importWritten, openLayered, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Files.Spenders qualified as Settled (Spender (..))
+import Sediment (StepId (..))
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.QuickCheck
@@ -127,6 +131,9 @@ spec = describe "The reads of a view of the sediment folder" $ do
       ioProperty (sameReads bchRegTest blocks)
   it "give the tokens of a category as the RocksDB database does" $
     sameReads bchRegTest ceilingChain >>= quickCheck'
+  it "give a block taken back with its transactions, beside the main chain" $
+    property . withMaxSuccess 10 . forAll (chainOf btcRegTest) $ \blocks ->
+      ioProperty (leftReads btcRegTest blocks)
   it "give the holders of a category of every address type in the order of their bytes, as the RocksDB database does" $
     sameReads bchRegTest holdersChain >>= quickCheck'
   it "give the outputs of a transaction of 300 outputs, past output 255, as the RocksDB database does" $
@@ -193,7 +200,20 @@ keyedHash = B.take 16 . encode . sha256
 -- | The chain imported into a RocksDB database, and a view of maps made
 -- from its rows: every read of the two gives the same.
 sameReads :: forall n. (KnownNetwork n) => Network n -> [[Tx n]] -> IO Property
-sameReads net txss =
+sameReads net txss = withViewOf net txss $ \db view made -> do
+  chain <- C.newChain net keyedHash 3 Nothing [] view >>= either fail return
+  compareReads db chain made
+
+-- | Run an action with the RocksDB database of a chain and the view of
+-- maps made from its rows.
+withViewOf ::
+  forall n a.
+  (KnownNetwork n) =>
+  Network n ->
+  [[Tx n]] ->
+  (DatabaseReader n -> ChainView -> Made n -> IO a) ->
+  IO a
+withViewOf net txss f =
   withSystemTempDirectory "haskoin-store-chain-" $ \dir ->
     openLayered net (dir </> "db") $ \db0 -> do
       let db = db0 {spanBits = 3}
@@ -217,8 +237,41 @@ sameReads net txss =
           txss
       let blockTxs = (case genesisBlock @n of Block _ txs -> txs) : txss
       (view, made) <- viewOf db blockTxs
-      chain <- C.newChain net keyedHash 3 Nothing [] view >>= either fail return
-      compareReads db chain made
+      f db view made
+
+-- | A block taken back beside the block of the main chain at its height:
+-- it is found by its hash and after the other at its height, with all its
+-- transactions, whole and in pages, and it is not of the main chain.
+leftReads :: forall n. (KnownNetwork n) => Network n -> [[Tx n]] -> IO Property
+leftReads net txss = withViewOf net txss $ \db view made -> do
+  tip <- Q.getBestBlock db >>= maybe (fail "no best block") return
+  mainHead <- Q.getBlockHead db tip >>= maybe (fail "no head") return
+  let ids = map fst made.refs
+      header = case mainHead.header of
+        BlockHeader v p m t bits _ -> mineHeader (BlockHeader v p m (t + 1) bits)
+      hash = headerHash header
+      left = C.LeftBlock {hash, head = mainHead {header, main = False, count = length ids}, txids = ids}
+  chain <- C.newChain net keyedHash 3 Nothing [left] view >>= either fail return
+  b <- C.getBlockHead chain hash >>= maybe (fail "no head of the block taken back") return
+  whole <- C.getBlock chain hash
+  pages <- sequence (C.txIdPages chain b 2)
+  part <- C.txIdsFrom chain b 1 2
+  best <- C.getBestBlock chain
+  atHeight <- C.getBlocksAtHeight chain mainHead.height
+  gone <- C.getBlockHead chain {C.left = []} hash
+  refused <- try (sequence (C.txIdPages chain {C.left = []} b 2))
+  return $
+    conjoin
+      [ same "main" False b.main,
+        same "txids of the block" (Just ids) ((.txs) <$> whole),
+        same "pages" ids (concat pages),
+        same "sizes of pages" True (all ((<= 2) . length) pages),
+        same "part" (take 2 (drop 1 ids)) (if length ids > 2 then part else take 2 (drop 1 ids)),
+        same "best block" (Just tip) best,
+        same "blocks at the height" [tip, hash] atHeight,
+        same "head of a block that is not kept" Nothing (headOf <$> gone),
+        same "ids of a block that is not kept" (Left (C.LeftBlockUnknown hash)) refused
+      ]
 
 -- | What the view was made from, which the comparisons ask about.
 data Made n = Made
@@ -312,8 +365,9 @@ viewOf db blockTxs = do
       -- each txid has the number of another transaction too, older than
       -- its own: a candidate that @ids@ does not confirm
       index =
-        Map.fromList
-          [ (encodeTxId th, [encodeTxNumber ((number32 ref + 1) `mod` fromIntegral txCount), encodeTxNumber (number32 ref)])
+        Map.fromListWith
+          (<>)
+          [ (txidKey th, [encodeTxNumber ((number32 ref + 1) `mod` fromIntegral txCount), encodeTxNumber (number32 ref)])
           | (th, ref) <- txRows
           ]
       arrays =
@@ -337,7 +391,10 @@ viewOf db blockTxs = do
             addresses = map fst balances,
             categories = nub (map fst holders)
           }
-  return (mapView arrays (totalOuts, Map.fromList spenderRows) index runs, made)
+  tip <- case reverse (zip [0 ..] heads) of
+    (height, (hash, _, _)) : _ -> return (StepId height (encodeSmall hash))
+    [] -> fail "no blocks"
+  return (mapView arrays (totalOuts, Map.fromList spenderRows) index runs tip, made)
 
 -- | The rows of a column family, each decoded and turned into something.
 rows ::
@@ -361,8 +418,9 @@ mapView ::
   (Word64, Map Word64 ByteString) ->
   Map ByteString [ByteString] ->
   Map Name (Map ByteString ByteString) ->
+  StepId ->
   ChainView
-mapView arrays (slots, spenders) index runs =
+mapView arrays (slots, spenders) index runs step =
   ChainView
     element
     slot
@@ -371,7 +429,7 @@ mapView arrays (slots, spenders) index runs =
     range
     count
     (const Nothing)
-    Nothing
+    (Just step)
   where
     element name from n = case Map.lookup name arrays of
       Just (size, bytes) -> return (B.take (n * size) (B.drop (fromIntegral from * size) bytes))
@@ -410,7 +468,7 @@ compareReads db chain made = do
         do
           heads <- forM made.hashes $ \h -> Q.getBlockHead db h >>= maybe (fail "no head") return
           old <- sequence [sequence (Q.txIdPages db b.slot b.count 2) | b <- heads]
-          new <- sequence [sequence (C.txIdPages chain b.first b.count 2) | b <- heads]
+          new <- sequence [sequence (C.txIdPages chain b 2) | b <- heads]
           return (same "pages of txids" old new),
         same "checked slots" <$> Q.checkSlots db <*> C.checkSlots chain,
         same "start numbers" <$> mapM (Q.startNumber db) (MemRef 0 : positions) <*> mapM (C.startNumber chain) (MemRef 0 : positions)
@@ -425,6 +483,8 @@ compareReads db chain made = do
   transactions <-
     sequence
       [ same "tx refs" <$> mapM (Q.getTxRef db) ths <*> mapM (C.getTxRef chain) ths,
+        same "ids of numeric identifiers" [[th] | (th, _) <- made.refs] <$> mapM (C.getTxIdsNumbered chain . numericOf . fst) made.refs,
+        same "id of an unknown numeric identifier" [] <$> C.getTxIdsNumbered chain (numericOf unknownHash),
         same "lists of tx refs" <$> Q.getTxRefs db ths <*> C.getTxRefs chain ths,
         same "txids at places" <$> Q.getTxIdsAt db (reverse (map snd made.refs)) <*> C.getTxIdsAt chain (reverse (map snd made.refs)),
         return (same "places of numbers" (map fst oldPlaces) (map fst newPlaces)),
@@ -535,6 +595,8 @@ compareReads db chain made = do
           .&&. counterexample "categories without txs" (all (not . null) categoryTxs)
   return (conjoin (blocks <> transactions <> addressReads <> tokens <> [balancesAll, filled]))
   where
+    -- the first 53 bits of a txid, as the Blockchain.info API gives them
+    numericOf th = B.foldl' (\n byte -> n * 256 + fromIntegral byte) 0 (B.take 8 (encodeTxId th)) `shiftR` 11 :: Word64
     body th _ = maybe (fail ("no body of " <> show th)) return (Map.lookup th made.txs)
 
 -- | The items of all the pages.

@@ -178,7 +178,7 @@ blockRecords m =
 -- | Where an unspent output is, found in the model as the store finds it.
 locate :: Model -> OutPoint -> Maybe Source
 locate m o = do
-  payloads <- M.lookup (R.encodeTxId o.hash) m.index
+  payloads <- M.lookup (R.txidKey o.hash) m.index
   n <- either (const Nothing) Just . R.decodeTxNumber =<< lastOf payloads
   ident <- record m idsName 32 (fromIntegral n)
   unless' (ident == R.encodeTxId o.hash)
@@ -334,7 +334,7 @@ fromRocks net db blocks = do
           ]
       index =
         M.fromList
-          [ (R.encodeTxId h, [R.encodeTxNumber (number (decodeOr "tx ref" v))])
+          [ (R.txidKey h, [R.encodeTxNumber (number (decodeOr "tx ref" v))])
           | (k, v) <- txids,
             T.TxKey h <- [decodeOr @T.TxKey "tx key" k]
           ]
