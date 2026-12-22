@@ -102,7 +102,7 @@ import Conduit
     (.|),
   )
 import Control.Exception (Exception (..), mask_, throwIO)
-import Control.Monad (forM, forM_, replicateM_, when, (>=>))
+import Control.Monad (foldM, forM, forM_, replicateM_, when, (>=>))
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import Data.Bytewise (Serial)
@@ -551,27 +551,25 @@ instance Exception PlaceUnknown where
     "The database has a row of the chain at " <> show ref <> ", where no block of the main chain has a transaction"
 
 -- | 'getTxIdsAt' for places whose slots are known ('placeAt'): the
--- records of the slots, read with one read for each group of slots close
--- together, in the order of the slots. Throws @TxIdsMissing@ if the file
--- of the slots does not hold one.
+-- records of the slots, in the order asked, with one read for each run of
+-- slots close together in that order (each within 100 of the run, the run
+-- at most 1,024 records long): the transactions of a busy address come
+-- many to a block, in the order of their numbers. Throws @TxIdsMissing@ if
+-- the file of the slots does not hold one.
 getTxIdsIn :: DatabaseReader n -> [(Word64, BlockRef)] -> IO [TxHash]
-getTxIdsIn _ [] = return []
-getTxIdsIn r refs = do
-  let slots = Set.toAscList (Set.fromList (map fst refs))
-  found <- IntMap.unions <$> mapM readGroup (groups slots)
-  forM refs $ \(slot, _) -> maybe (throwIO (TxIdsMissing slot 1)) return (IntMap.lookup (fromIntegral slot) found)
+getTxIdsIn r refs = go [] (map fst refs)
   where
-    -- slots no further apart than a page of the system are read together
-    groups = \case
-      [] -> []
-      s : more -> go s s more
-    go lo hi = \case
-      s : more | s - hi <= 100 -> go lo s more
-      more -> (lo, hi) : groups more
-    readGroup (lo, hi) = do
-      let n = fromIntegral (hi - lo) + 1
-      bytes <- readRecords r.slots lo n
-      return (IntMap.fromList [(fromIntegral lo + k, t) | k <- [0 .. n - 1], Just t <- [recordId bytes k]])
+    go acc [] = return (reverse acc)
+    go acc ss@(s : more) = do
+      let (lo, hi, k) = runOf s s 1 more
+          (this, rest) = splitAt k ss
+      bytes <- readRecords r.slots lo (fromIntegral (hi - lo) + 1)
+      acc' <- foldM (\a t -> idAt bytes lo t >>= \ !h -> return (h : a)) acc this
+      go acc' rest
+    runOf lo hi k (t : more)
+      | t + 100 >= lo, t <= hi + 100, max hi t - min lo t < 1024 = runOf (min lo t) (max hi t) (k + 1) more
+    runOf lo hi k _ = (lo, hi, k)
+    idAt bytes lo t = maybe (throwIO (TxIdsMissing t 1)) return (recordId bytes (fromIntegral (t - lo)))
 
 -- | The ids of the transactions of the main chain at some places, in the
 -- same order: the spenders name a transaction by its place alone. The
