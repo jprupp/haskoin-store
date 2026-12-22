@@ -98,7 +98,7 @@ syncTable r old =
     linked parent (((x, b), files) : more) = do
       when (maybe False (/= b.header.prev) parent) $
         broken ("block " <> hex x <> " at height " <> show b.height <> " is not the child of the block before it")
-      (Row {hash = x, first = b.first, count = fromIntegral b.count, time = b.header.timestamp, files} :)
+      (Row {hash = x, first = b.first, count = fromIntegral b.count, time = b.header.timestamp, files, slot = b.slot} :)
         <$> linked (Just x) more
     -- the heads read, back in the groups of their heights
     regroup [] _ = []

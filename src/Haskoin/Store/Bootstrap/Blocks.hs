@@ -38,31 +38,29 @@ module Haskoin.Store.Bootstrap.Blocks
   )
 where
 
-import Control.Exception (throwIO)
+import Control.Exception (bracket, throwIO)
 import Control.Monad (forM, forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Bytewise (Get, Put, encode, getBE, getByteString, putBE, putByteString, runGet)
+import Data.Bytewise (Get, Put, encode, getBE, getByteString, putBE, putByteString, runGet, runPut)
 import Data.Bytewise qualified as S
 import Data.Functor.Identity (runIdentity)
 import Data.List (sortOn)
 import Data.Vector qualified as V
 import Data.Word (Word32, Word64)
 import Haskoin (BlockHash, BlockHeader (..), BlockHeight, KnownNetwork, Network, blockSubsidy, fasterBlocksHeight)
-import Haskoin.Store.BlockHead (BlockHead (..), txIdChunk)
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Bootstrap.Table (TableError (..), TableOptions, TableWriter, tablePut, withTable)
+import Haskoin.Store.Database.TxSlots (closeTxSlots, noPlace, openTxSlots, writeRecords)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
     BlockKey (..),
-    BlockTxsKey (..),
     HeightKey (..),
     HeightVal (..),
     NumberKey (..),
     NumberVal (..),
-    TxIdChunk (..),
-    TxPlacesKey (..),
   )
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..))
 import System.FilePath ((</>))
@@ -82,8 +80,8 @@ data BlockFacts = BlockFacts
     fee :: !Word64,
     -- | the ids of its transactions, in its order, 32 bytes each
     txids :: !ByteString,
-    -- | the places of its transactions, 8 bytes each, as the value of
-    -- t'Haskoin.Store.Database.Types.TxPlacesKey' holds them
+    -- | the places of its transactions, 8 bytes each, as their records in
+    -- the file of the slots hold them ("Haskoin.Store.Database.TxSlots")
     places :: !ByteString
   }
   deriving (Eq, Show)
@@ -121,8 +119,11 @@ getFacts = do
 data Found = Found !BlockHash !Int !Integer
 
 -- | Writes the table files of the blocks of a chain, from its blocks of
--- the map of the node's files and the files of the facts of its chunks.
--- The chain has each height from 0 once. Gives each table file with the name
+-- the map of the node's files and the files of the facts of its chunks,
+-- and the records of their transactions in the file of the slots given
+-- ("Haskoin.Store.Database.TxSlots"): the slots of a block are the numbers
+-- of its transactions, as if each block had been imported in turn. The
+-- chain has each height from 0 once. Gives each table file with the name
 -- of its family. Throws a t'TableError' when the facts are not those of
 -- the chain.
 blockTables ::
@@ -131,21 +132,23 @@ blockTables ::
   (String -> TableOptions) ->
   -- | the folder of the table files
   FilePath ->
+  -- | the file of the slots, of the new database
+  FilePath ->
   V.Vector ChainBlock ->
   [FilePath] ->
   IO [(String, FilePath)]
-blockTables net options dir chain factFiles = do
+blockTables net options dir slotsPath chain factFiles = bracket (openTxSlots slotsPath) closeTxSlots $ \slots -> do
   index <- sortOn (\(Found h _ _) -> encode h) . concat <$> forM (zip [0 ..] factFiles) indexFile
   unless (length index == V.length chain) $
     throwIO (TableError dir "the facts of the scan are not those of every block of the chain")
   let path kind = dir </> ("blocks-" <> kind <> ".sst")
       -- one file for each kind of key: they share no key, and each goes
       -- in the order of the hashes
-      kinds = ["data", "txids", "files", "places"]
+      kinds = ["data", "files"]
       table :: String -> (TableWriter -> IO b) -> IO (b, Int)
       table k = withTable (options "block") (path k)
-  ((((((), placess), files), txidss), datas)) <-
-    table "data" $ \datas -> table "txids" $ \txidss -> table "files" $ \files -> table "places" $ \placess ->
+  (((), files), datas) <-
+    table "data" $ \datas -> table "files" $ \files ->
       forM_ index $ \found@(Found h _ _) -> do
         f <- readFacts found
         b <-
@@ -153,13 +156,12 @@ blockTables net options dir chain factFiles = do
             chain V.!? fromIntegral f.height
         unless (b.block.hash == h) $ throwIO (TableError dir "a block of the facts is not that of its height")
         tablePut datas (encode (BlockKey h)) (encode (blockHead b f))
-        forM_ (zip [0 ..] (idChunks f.txids)) $ \(k, ids) ->
-          tablePut txidss (encode (BlockTxsKey h k)) (encode (TxIdChunk ids))
         -- the import of the genesis block records no place
-        unless (b.block.height == 0) $ do
+        let genesis = b.block.height == 0
+        writeRecords slots (firsts V.! fromIntegral f.height) (records genesis f)
+        unless genesis $
           tablePut files (encode (BlockFileKey h)) (encode BlockFileVal {block = b.block.place, undo = b.undo})
-          tablePut placess (encode (TxPlacesKey h)) f.places
-  let counts = [datas, txidss, files, placess]
+  let counts = [datas, files]
   (_, heightRows) <- withTable (options "height") (path "heights") $ \t ->
     V.forM_ chain $ \b -> tablePut t (encode (HeightKey b.block.height)) (encode (HeightVal [b.block.hash]))
   -- the newest block first, the order of the keys, which turn the number
@@ -168,7 +170,7 @@ blockTables net options dir chain factFiles = do
       tablePut
         t
         (encode (NumberKey (firsts V.! fromIntegral b.block.height)))
-        (encode NumberVal {height = b.block.height, hash = b.block.hash})
+        (encode NumberVal {height = b.block.height, hash = b.block.hash, slot = firsts V.! fromIntegral b.block.height})
   pure $
     [("block", path k) | (k, n) <- zip kinds counts, n > 0]
       <> [("height", path "heights") | heightRows > 0]
@@ -200,10 +202,19 @@ blockTables net options dir chain factFiles = do
           weight = f.weight,
           count = B.length f.txids `div` 32,
           first = firsts V.! fromIntegral f.height,
+          slot = firsts V.! fromIntegral f.height,
           outputs = f.outputs,
           fee = f.fee,
           subsidy = blockSubsidy net switched f.height
         }
+    -- the records of the transactions of a block: the place of each and
+    -- its id, as they come in the facts
+    records genesis f =
+      B.concat
+        [ (if genesis then noPlaceBytes else B.take 8 (B.drop (8 * i) f.places)) <> B.take 32 (B.drop (32 * i) f.txids)
+        | i <- [0 .. B.length f.txids `div` 32 - 1]
+        ]
+    noPlaceBytes = runPut (putBE (fst noPlace) >> putBE (snd noPlace))
     readFacts (Found _ file offset) =
       withBinaryFile (factFiles !! file) ReadMode $ \h -> do
         hSeek h AbsoluteSeek offset
@@ -224,10 +235,3 @@ indexFile (number, path) =
               (size, hash) <- either fail pure (runGet ((,) <$> getBE @Word32 <*> S.get) header)
               go (offset + 4 + fromIntegral size) (Found hash number offset : acc)
     go 0 []
-
--- | The ids of a block, 32 bytes each, cut into the chunks of its rows
--- (keys @0x1e@ in "Haskoin.Store.Database.Types"), without being decoded.
-idChunks :: ByteString -> [ByteString]
-idChunks bytes
-  | B.null bytes = []
-  | otherwise = B.take (32 * txIdChunk) bytes : idChunks (B.drop (32 * txIdChunk) bytes)

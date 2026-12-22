@@ -43,6 +43,7 @@ import Haskoin
     sha256,
     txHash,
   )
+import Haskoin.Store.BlockHead qualified as Head
 import Haskoin.Store.Common (Limits (..), StoreRead (..), defaultLimits, sortTxs)
 import Haskoin.Store.Data (BlockData (..), TokenBalance (..))
 import Haskoin.Store.Database.Query qualified as Q
@@ -58,12 +59,11 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), catOutCF, catTxCF, ho
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockKey (..),
-    BlockTxsKey (..),
     HeightVal (..),
     HolderKey (..),
+    NumberVal (..),
     PoolTokens (..),
     TokBalVal (..),
-    TxPlacesKey (..),
     defaultTokBalVal,
   )
 import Haskoin.Store.Fleet.Pool.Layout (Posting (..), tokenTotals)
@@ -440,7 +440,10 @@ plan = choose (0, 3) >>= \m -> vectorOf m payment
 -- its data, marked off the main chain, its places in the files, and its
 -- name in the list of the blocks at its height. Then import other blocks:
 -- the database is the one that imported them in place of those taken
--- back, and never saw those.
+-- back, and never saw those, but for the slots of the blocks
+-- ("Haskoin.Store.Database.TxSlots"), which are never given twice: those
+-- of the blocks taken back stay theirs, and their ids read back as
+-- before, and the blocks after them have others, with the same ids.
 --
 -- The histories of addresses are in spans of 8 numbers, so that the blocks
 -- cross many spans, and the revert cuts rows inside a span.
@@ -454,6 +457,8 @@ revertedProperty net plans k extra =
       (coins, snapshots, hashes) <- foldM (block db) ([[]], [first], []) (zip [1 :: Int ..] plans)
       let n = length plans
           gone = drop (n - k) hashes
+      let idsOf d = mapM (fmap (fmap (.txs)) . Q.getBlock d)
+      goneIds <- idsOf db gone
       replicateM_ k (revert db)
       -- the blocks taken back are off the main chain
       mains <- forM gone $ \h -> fmap (.main) <$> Q.getBlock db h
@@ -461,22 +466,26 @@ revertedProperty net plans k extra =
       let expected = snapshots !! (n - k)
       (_, _, again) <- foldM (block db) ([coins !! (n - k)], [], []) (zip [n - k + 1 ..] extra)
       later <- allFamilies db
-      fresh <- withSystemTempDirectory "haskoin-store-revert-" $ \dir' ->
+      goneLater <- idsOf db gone
+      ours <- idsOf db (take (n - k) hashes <> again)
+      (fresh, theirs) <- withSystemTempDirectory "haskoin-store-revert-" $ \dir' ->
         openLayered net dir' $ \other0 -> do
           let other = other0 {spanBits = 3}
           startChain other
-          _ <- foldM (block other) ([[]], [], []) (zip [1 :: Int ..] (take (n - k) plans <> extra))
-          allFamilies other
+          (_, _, made) <- foldM (block other) ([[]], [], []) (zip [1 :: Int ..] (take (n - k) plans <> extra))
+          (,) <$> allFamilies other <*> idsOf other made
       -- where the blocks are in the files of the node differs: those of
       -- the first database hold the blocks taken back too
       let seen = placeless (without [h | h <- gone, h `notElem` again] later)
           wanted = placeless fresh
-          placeless = map (fmap (filter (\(key, _) -> B.take 1 key `notElem` ["\x17", "\x1b"])))
+          placeless = map (\(name, rows) -> (name, [unslotted name row | row@(key, _) <- rows, B.take 1 key /= "\x17"]))
       return $
         mains
           === map (const (Just False)) gone
           .&&. counterexample (firstDifference expected reverted) (reverted == expected)
           .&&. counterexample ("after the others: " <> firstDifference wanted seen) (seen == wanted)
+          .&&. counterexample "the ids of the blocks taken back" (goneLater === goneIds)
+          .&&. counterexample "the ids of the chain" (ours === theirs)
   where
     scripts = case net.bech32Prefix of
       Just _ ->
@@ -511,7 +520,7 @@ revertedProperty net plans k extra =
     -- the families after the revert, without what the import keeps of the
     -- blocks taken back
     without gone = map $ \(name, rows) -> (name,) $ case name of
-      "block" -> [(key, v) | (key, v) <- rows, key `notElem` concatMap blockKeys gone, not (any (ofIds key) gone)]
+      "block" -> [(key, v) | (key, v) <- rows, key `notElem` concatMap blockKeys gone]
       "height" ->
         [ (key, encode (HeightVal rest))
         | (key, v) <- rows,
@@ -520,9 +529,12 @@ revertedProperty net plans k extra =
           not (null rest)
         ]
       _ -> rows
-    blockKeys h = [encode (BlockKey h), encode (BlockFileKey h), encode (TxPlacesKey h)]
-    -- the chunks of the ids of a block: its prefix and hash, then a number
-    ofIds key h = B.take 33 (encode (BlockTxsKey h 0)) `B.isPrefixOf` key
+    blockKeys h = [encode (BlockKey h), encode (BlockFileKey h)]
+    -- a head of a block or the value of a number, with no slot
+    unslotted name (key, v) = case name of
+      "block" | Right (BlockKey _) <- decode key, Right (b :: Head.BlockHead) <- decode v -> (key, encode b {Head.slot = 0})
+      "number" | Right (nv :: NumberVal) <- decode v -> (key, encode nv {slot = 0})
+      _ -> (key, v)
 
 -- | What differs first between the families of two databases.
 firstDifference :: [(a, [(ByteString, ByteString)])] -> [(a, [(ByteString, ByteString)])] -> String

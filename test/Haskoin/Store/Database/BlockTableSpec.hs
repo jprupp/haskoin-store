@@ -84,7 +84,8 @@ rowFrom n = do
           undo <- oneof [pure Nothing, Just <$> (Place file <$> choose (0, 0x7fffffff) <*> choose (0, 0x7fffffff))]
           return (Just BlockFileVal {block, undo})
       ]
-  return Row {hash, first = n, count, time, files}
+  slot <- arbitrary
+  return Row {hash, first = n, count, time, files, slot}
 
 -- | The rows cut in consecutive batches.
 batches :: [a] -> Gen [[a]]

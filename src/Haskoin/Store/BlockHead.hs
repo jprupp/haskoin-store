@@ -9,8 +9,8 @@
 -- Portability : POSIX
 --
 -- A block as the database keeps it under its key: a t'BlockData' without
--- the ids of its transactions, which are kept apart, in chunks of
--- 'txIdChunk' ids ("Haskoin.Store.Database.Types", t'Haskoin.Store.Database.Types.BlockTxsKey').
+-- the ids of its transactions, which are kept apart, in the slots of the
+-- block in the file @txs.dat@ ("Haskoin.Store.Database.TxSlots").
 --
 -- Most reads of a block want its height, its header or its time, and a
 -- block of 20,000 transactions has 640 KB of ids. The row of a block is a
@@ -20,7 +20,6 @@ module Haskoin.Store.BlockHead
   ( BlockHead (..),
     headOf,
     withTxIds,
-    txIdChunk,
   )
 where
 
@@ -52,6 +51,10 @@ data BlockHead = BlockHead
     -- histories of the addresses name transactions by number
     -- ("Haskoin.Store.Database.Types", t'Haskoin.Store.Database.Types.AddrTxKey')
     first :: !Word64,
+    -- | the slot of its first transaction in the file @txs.dat@
+    -- ("Haskoin.Store.Database.TxSlots"): the slots of a block follow each
+    -- other, and a block is given fresh ones each time it is connected
+    slot :: !Word64,
     -- | sum of the outputs of its transactions
     outputs :: !Word64,
     -- | sum of the fees of its transactions
@@ -63,7 +66,7 @@ data BlockHead = BlockHead
 
 -- | The encoding of a t'BlockData' in haskoin-core, with a count of 64
 -- bits in place of the list of ids, and the number of the first
--- transaction (64 bits) after it.
+-- transaction (64 bits) and its slot (64 bits) after it.
 instance Serial BlockHead where
   put b = do
     putBE @Word32 b.height
@@ -74,6 +77,7 @@ instance Serial BlockHead where
     putBE @Word32 b.weight
     putBE @Word64 (fromIntegral b.count)
     putBE @Word64 b.first
+    putBE @Word64 b.slot
     putBE @Word64 b.outputs
     putBE @Word64 b.fee
     putBE @Word64 b.subsidy
@@ -94,15 +98,16 @@ instance Serial BlockHead where
         then return (fromIntegral n)
         else fail "BlockHead: count too large"
     first <- getBE @Word64
+    slot <- getBE @Word64
     outputs <- getBE @Word64
     fee <- getBE @Word64
     subsidy <- getBE @Word64
     return BlockHead {..}
 
 -- | What the database keeps of a block under its key, given the number of
--- its first transaction.
-headOf :: Word64 -> BlockData n -> BlockHead
-headOf first BlockData {..} =
+-- its first transaction and its slot.
+headOf :: Word64 -> Word64 -> BlockData n -> BlockHead
+headOf first slot BlockData {..} =
   BlockHead {count = length txs, outputs = outputs.get, fee = fee.get, subsidy = subsidy.get, ..}
 
 -- | A block whole, from its head and the ids of its transactions, in the
@@ -110,8 +115,3 @@ headOf first BlockData {..} =
 withTxIds :: BlockHead -> [TxHash] -> BlockData n
 withTxIds BlockHead {..} txs =
   BlockData {outputs = Satoshi outputs, fee = Satoshi fee, subsidy = Satoshi subsidy, ..}
-
--- | How many ids one chunk of the ids of a block holds: 256, 8 KiB. The
--- last chunk of a block holds the rest.
-txIdChunk :: Int
-txIdChunk = 256

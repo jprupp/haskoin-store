@@ -155,7 +155,7 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, isGenesis)
 import Haskoin.Store.Common (mainBlockTime, nub', sortTxs, sortTxsWith)
 import Haskoin.Store.Data
-import Haskoin.Store.Database.BlockIndex (blockFileOps, txPlacesOps)
+import Haskoin.Store.Database.BlockIndex (blockFileOps)
 import Haskoin.Store.Database.Bodies (blockTxData, blockTxPlaces)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types
@@ -306,7 +306,8 @@ importPrepared wr b n = do
 -- reorganisation is given its places again, as the node has them.
 --
 -- It writes where each transaction of the block starts in the two records
--- too ("Haskoin.Store.Database.Bodies"): the database holds no
+-- too, in the slots of the block ("Haskoin.Store.Database.Bodies",
+-- "Haskoin.Store.Database.TxSlots"): the database holds no
 -- transaction, and that is how one is read. The offsets in the block come
 -- from the sizes of the transactions, worked out for the import already;
 -- those in the undo record from a read of it, which the watch of the
@@ -335,7 +336,11 @@ importBlockAt wr b n places = do
       logError wr $ "Cannot find the transactions of block " <> blockHashToHex h <> ": " <> T.pack e
       throwIO BlockNotInFiles
   writeRaw wr (blockFileOps db h places)
-  writeRaw wr (txPlacesOps db h txs)
+  getBlockHead wr h >>= \case
+    Just head' -> setSlotPlaces wr head'.slot txs
+    Nothing -> do
+      logError wr $ "No head for block " <> blockHashToHex h <> " just imported"
+      throwIO BestBlockNotFound
   return done
   where
     h = headerHash b.header
@@ -486,8 +491,9 @@ applyBlock wr b n pb coinOf = do
             fee = mconcat $ map txDataFee tds,
             outputs = mconcat $ map (mconcat . map (.value) . (.outputs)) (drop 1 b.txs)
           }
-  insertBlock wr first bd
-  insertNumber wr first NumberVal {height = n.height, hash = headerHash n.header}
+  slot <- allocSlots wr bd.txs
+  insertBlock wr first slot bd
+  insertNumber wr first NumberVal {height = n.height, hash = headerHash n.header, slot}
   logDebug wr $ "Finished importing block: " <> blockHashToHex (headerHash n.header)
   return (bd, tds)
 
@@ -646,9 +652,9 @@ revertBlock wr bh = do
       Nothing -> do
         logError wr $ "Cannot read the transactions of block " <> blockHashToHex bh <> " in the node's files"
         throwIO BlockNotInFiles
-  first <-
+  (first, slot) <-
     getBlockHead wr bh >>= \case
-      Just h -> return h.first
+      Just h -> return (h.first, h.slot)
       Nothing -> do
         logError wr $ "No head for block " <> blockHashToHex bh
         throwIO BestBlockNotFound
@@ -662,7 +668,7 @@ revertBlock wr bh = do
       rows = [(a, sp) | a <- nub' (concatMap (txDataAddresses wr) (HM.elems tds)), sp <- spans]
   dropHistoryFrom wr first rows $ do
     setBest wr bd.header.prev
-    insertBlock wr first bd {main = False}
+    insertBlock wr first slot bd {main = False}
     deleteNumber wr first
     -- out of the chain, each after the transactions that spend it
     forM_ (reverse (sortTxs (map (.tx) (HM.elems tds)))) (leave tds . txHash . snd)

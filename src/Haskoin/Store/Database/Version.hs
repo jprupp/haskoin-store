@@ -61,6 +61,15 @@
 -- ("Haskoin.Store.Manager.Fleet", "Haskoin.Store.Bootstrap"): it gives a
 -- new database its version, and refuses any other there too.
 --
+-- = Version 34
+--
+-- The ids of the transactions of each block, and where each starts in the
+-- node's files, are no longer in the database (prefixes @0x1e@ and
+-- @0x1b@), but in the file @txs.dat@ in its folder, one record of 40 bytes
+-- a slot ("Haskoin.Store.Database.TxSlots"); the head of a block and the
+-- value of its number name its first slot. A database of version 33 has no
+-- such file, and is replaced, as any older one.
+--
 -- = Version 33
 --
 -- The database holds the chain alone, merge records and the tokens of
@@ -86,7 +95,8 @@
 -- * It keeps no copy of the newest blocks: a block is taken back from the
 --   node's files alone, at any depth ("Haskoin.Store.Follow").
 -- * The row of a block holds no ids of transactions: they are in chunks
---   under keys of their own (prefix @0x1e@), read a page at a time.
+--   under keys of their own (prefix @0x1e@), read a page at a time (until
+--   version 34).
 module Haskoin.Store.Database.Version
   ( -- * The version
     currentVersion,
@@ -125,7 +135,7 @@ import System.FilePath ((</>))
 
 -- | The version that the store runs on: see the head of the module.
 currentVersion :: Word32
-currentVersion = 33
+currentVersion = 34
 
 -- | What a store does with the database that it finds at its start: see
 -- the head of the module.

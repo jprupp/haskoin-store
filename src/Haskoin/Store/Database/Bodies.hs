@@ -22,9 +22,11 @@
 --
 -- 1. Its record gives the height of its block and its position there.
 -- 2. The block of the main chain at that height gives the places of its
---    records in the node's files, a t'BlockFileVal', and where each of its
---    transactions starts in them, a t'TxPlaces', which the import of the
---    block wrote ('blockTxPlaces').
+--    records in the node's files, a t'BlockFileVal', and its first slot in
+--    the file of the slots ("Haskoin.Store.Database.TxSlots"), where the
+--    import of the block wrote where each of its transactions starts in
+--    them ('blockTxPlaces'): one read of the record of the transaction
+--    and of the next one, where it ends.
 -- 3. The bytes of the transaction are one read of their own size in the
 --    block file, and the coins that it spends one more in the undo file.
 --
@@ -77,7 +79,7 @@ import Data.List (zip4)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
-import Database.RocksDB (multiGetCF, multiGetPartsCF)
+import Database.RocksDB (multiGetCF)
 import Haskoin
   ( Block (..),
     BlockHash,
@@ -101,20 +103,19 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (sharesCoinbaseId)
 import Haskoin.Store.Counter (Counter, addCounter, newCounter, readCounter)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getTxPlaces)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.BlockTable (Row (..), rowAt)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, heightCF)
-import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
+import Haskoin.Store.Database.Small (decodeSmall)
+import Haskoin.Store.Database.TxSlots (readRecords, recordPlace)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
     BlockKey (..),
     HeightKey (..),
     HeightVal (..),
-    TxPlaces (..),
-    TxPlacesKey (..),
-    txPlace,
+    TxPlaces,
     txPlaces,
   )
 import Haskoin.Store.NodeFiles (Place (..), UndoError (..), Utxo (..), decodeUndo, decodeUndoCoins, undoListOffsets)
@@ -176,14 +177,15 @@ data Held (n :: Net) = Held
     places :: !(Maybe (BlockReader n, BlockFileVal, Int -> Maybe (Word32, Word32)))
   }
 
--- | The block of the main chain at a height, as the reader sees it, if any.
-held :: DatabaseReader n -> BlockHeight -> IO (Maybe (Held n))
-held r height = do
+-- | The block of the main chain at a height, as the reader sees it, if
+-- any, with the places of the transactions at some of its positions.
+held :: DatabaseReader n -> BlockHeight -> [Word32] -> IO (Maybe (Held n))
+held r height positions = do
   found <- mainAt =<< Q.getBlocksAtHeight r height
   forM found $ \(hash, block) -> do
     files <- getBlockFileVal r hash
-    tx <- getTxPlaces r hash
-    return Held {hash, time = block.header.timestamp, places = (,,) <$> r.blockFiles <*> files <*> fmap txPlace tx}
+    tx <- slotPlaces r block.slot (fromIntegral block.count) positions
+    return Held {hash, time = block.header.timestamp, places = (\bf v -> (bf, v, (`IntMap.lookup` tx))) <$> r.blockFiles <*> files}
   where
     mainAt = \case
       [] -> return Nothing
@@ -245,70 +247,74 @@ batchOf r txs = do
 -- | The blocks of the main chain at the heights of some places in the
 -- chain, each looked up once. A reader of a view has them in its table
 -- ("Haskoin.Store.Database.BlockTable"), and reads only the places of
--- their transactions, in one multi-get of the sixteen bytes of each: its
--- own place and the next one, where it ends ('txPlace'). Another reads the blocks at the
--- heights in one multi-get, and the data and places of the first block of
--- each height in another, which is nearly always the block of the main
--- chain ('held' otherwise).
+-- their transactions in the file of the slots ('slotPlaces'). Another
+-- reads the blocks at the heights in one multi-get, and the data and places
+-- of the first block of each height in another, which is nearly always the
+-- block of the main chain ('held' otherwise), and the places of their
+-- transactions in the same way.
 heldBlocks :: DatabaseReader n -> [BlockRef] -> IO (Map.Map BlockHeight (Held n))
 heldBlocks r refs = case r.table of
   Just table -> fromTable table
   Nothing -> fromKeys
   where
     heights = Set.toList (Set.fromList [height | BlockRef {height} <- refs])
+    asked = Map.fromListWith (<>) [(height, [position]) | BlockRef {height, position} <- refs]
+    positionsAt height = Map.findWithDefault [] height asked
     -- the blocks from the table of the view, and the places of their
-    -- transactions in one multi-get
+    -- transactions in the file of the slots
     fromTable table = do
       let rows = [(height, row) | height <- heights, Just row <- [rowAt table height]]
-          placed = [(height, row, v) | (height, row@Row {files = Just v}) <- rows]
-      let files = Map.fromList [(height, (row.hash, v)) | (height, row, v) <- placed]
-          asked = [(height, position, hash, v) | BlockRef {height, position} <- refs, Just (hash, v) <- [Map.lookup height files]]
-      parts <- case (r.blockFiles, asked) of
-        (Just _, _ : _) ->
-          multiGetPartsCF r.db (blockCF r.db) 16 [(encodeSmall (TxPlacesKey hash), 8 * fromIntegral position) | (_, position, hash, _) <- asked]
-        _ -> return []
-      let places =
-            Map.fromListWith
-              (\(v, a) (_, b) -> (v, IntMap.union a b))
-              [ (height, (v, partPlaces (fromIntegral position) part))
-              | ((height, position, _, v), Just part) <- zip asked parts
-              ]
-      return . Map.fromList $
-        [ ( height,
-            Held
-              { hash = row.hash,
-                time = row.time,
-                places = (\bf (v, tx) -> (bf, v, (`IntMap.lookup` tx))) <$> r.blockFiles <*> Map.lookup height places
-              }
-          )
-        | (height, row) <- rows
-        ]
+      fmap Map.fromList . forM rows $ \(height, row) -> do
+        places <- case (r.blockFiles, row.files) of
+          (Just bf, Just v) -> do
+            tx <- slotPlaces r row.slot row.count (positionsAt height)
+            return (Just (bf, v, (`IntMap.lookup` tx)))
+          _ -> return Nothing
+        return (height, Held {hash = row.hash, time = row.time, places})
     fromKeys = do
       lists <- Q.retrieveManyCF r (heightCF r.db) (map HeightKey heights)
       let firsts = [(height, h) | (height, Just (HeightVal (h : _))) <- zip heights lists]
-          keys h = [encode (BlockKey h), encode (BlockFileKey h), encode (TxPlacesKey h)]
+          keys h = [encode (BlockKey h), encode (BlockFileKey h)]
       rows <- case firsts of
         [] -> return []
         _ -> multiGetCF r.db (blockCF r.db) (concatMap (keys . snd) firsts)
-      found <- forM (zip firsts (triples rows)) $ \((height, hash), (row, files, tx)) ->
+      found <- forM (zip firsts (pairs rows)) $ \((height, hash), (row, files)) ->
         case eitherToMaybe . decodeSmall @BlockHead =<< row of
           Just block | block.main -> do
-            let places =
-                  (,,)
-                    <$> r.blockFiles
-                    <*> (eitherToMaybe . decodeSmall =<< files)
-                    <*> (fmap txPlace . eitherToMaybe . decodeSmall =<< tx)
+            places <- case (r.blockFiles, eitherToMaybe . decodeSmall =<< files) of
+              (Just bf, Just v) -> do
+                tx <- slotPlaces r block.slot (fromIntegral block.count) (positionsAt height)
+                return (Just (bf, v, (`IntMap.lookup` tx)))
+              _ -> return Nothing
             return [(height, Held {hash, time = block.header.timestamp, places})]
-          _ -> maybe [] (\b -> [(height, b)]) <$> held r height
+          _ -> maybe [] (\b -> [(height, b)]) <$> held r height (positionsAt height)
       return (Map.fromList (concat found))
-    triples (a : b : c : more) = (a, b, c) : triples more
-    triples _ = []
+    pairs (a : b : more) = (a, b) : pairs more
+    pairs _ = []
 
--- | The places at a position and the next one, from the part of a
--- t'TxPlaces' that starts at the first: the next is not there for the
--- last transaction of its block.
-partPlaces :: Int -> ByteString -> IntMap.IntMap (Word32, Word32)
-partPlaces i part = IntMap.fromList [(i + k, p) | k <- [0, 1], Just p <- [txPlace (TxPlaces part) k]]
+-- | The places of the transactions at some positions of a block, and of
+-- the one after each in the block, where it ends: read in the file of the
+-- slots, from the first slot of the block and its count of transactions.
+-- Positions close together are one read, and those far apart one each. A
+-- position that the block does not have has no place, and neither has the
+-- one after the last transaction of the block, nor a transaction of a
+-- block without places in the node's files ('noPlace').
+slotPlaces :: DatabaseReader n -> Word64 -> Word32 -> [Word32] -> IO (IntMap.IntMap (Word32, Word32))
+slotPlaces r slot count positions = case [p | p <- positions, p < count] of
+  [] -> return IntMap.empty
+  ps@(p0 : _)
+    | fromIntegral (hi - lo) <= 2 * length ps + 64 -> span' lo hi
+    | otherwise -> IntMap.unions <$> mapM (\p -> span' p p) (Set.toList (Set.fromList ps))
+    where
+      lo = foldr min p0 ps
+      hi = foldr max p0 ps
+  where
+    -- the records from one position to another, with the one after the
+    -- second if the block has it
+    span' a b = do
+      let n = fromIntegral (min (b + 1) (count - 1) - a) + 1
+      bytes <- readRecords r.slots (slot + fromIntegral a) n
+      return (IntMap.fromList [(fromIntegral a + k, place) | k <- [0 .. n - 1], Just place <- [recordPlace bytes k]])
 
 -- | The block of a place in the chain among those looked up.
 blockOf :: Map.Map BlockHeight (Held n) -> BlockRef -> Held n

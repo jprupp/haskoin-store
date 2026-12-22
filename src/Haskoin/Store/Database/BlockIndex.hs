@@ -15,13 +15,13 @@
 -- For each block imported, the places of its block record and of its
 -- undo record in the node's files, keys t'BlockFileKey' with values
 -- t'BlockFileVal', in the column family of the blocks, beside its
--- t'Haskoin.Store.Data.BlockData', and where each of its transactions
--- starts in them, keys t'TxPlacesKey' with values t'TxPlaces'
--- ("Haskoin.Store.Database.Bodies"). They are written in the batch of the
--- import of the block ('Haskoin.Store.Logic.importBlockAt'), as the watch
--- of the node's files found them. On a reorganisation nothing changes:
--- the records of a reverted block stay where they are, as in the nodes,
--- and a block imported again finds them there.
+-- t'Haskoin.Store.Data.BlockData'; where each of its transactions starts
+-- in them is in the slots of the block ("Haskoin.Store.Database.TxSlots").
+-- They are written with the batch of the import of the block
+-- ('Haskoin.Store.Logic.importBlockAt'), as the watch of the node's files
+-- found them. On a reorganisation nothing changes: the records of a
+-- reverted block stay where they are, as in the nodes, and a block
+-- imported again finds them there.
 --
 -- = The folder
 --
@@ -32,11 +32,9 @@ module Haskoin.Store.Database.BlockIndex
   ( settleBlockMode,
     ModeChanged (..),
     getBlockFileVal,
-    getTxPlaces,
     getRawBlock,
     holdsBlock,
     blockFileOps,
-    txPlacesOps,
     getLeftForGood,
     leftForGoodOps,
   )
@@ -68,8 +66,6 @@ import Haskoin.Store.Database.Types
     BlockMode (..),
     BlockModeKey (..),
     LeftForGoodKey (..),
-    TxPlaces,
-    TxPlacesKey (..),
   )
 
 -- | A start that would read the blocks from another folder than the one
@@ -130,11 +126,6 @@ leftForGoodOps n = insertOp LeftForGoodKey (BigEndian (fromIntegral n :: Word32)
 getBlockFileVal :: DatabaseReader n -> BlockHash -> IO (Maybe BlockFileVal)
 getBlockFileVal r h = retrieveCF r.db (blockCF r.db) (BlockFileKey h)
 
--- | Where each transaction of a block starts in its records, if the import
--- recorded it ("Haskoin.Store.Database.Bodies").
-getTxPlaces :: DatabaseReader n -> BlockHash -> IO (Maybe TxPlaces)
-getTxPlaces r h = retrieveCF r.db (blockCF r.db) (TxPlacesKey h)
-
 -- | A block as the bytes of the network, read from the block files with
 -- one read: 'Nothing' if the reader has no block files, or they do not
 -- hold the block.
@@ -174,8 +165,3 @@ holdsBlock h bytes = B.length bytes >= 80 && (headerHash <$> decode (B.take 80 b
 -- the node's files.
 blockFileOps :: DB -> BlockHash -> BlockFileVal -> BatchOp
 blockFileOps db h = insertOpCF (blockCF db) (BlockFileKey h)
-
--- | The write of the batch of a block that says where each of its
--- transactions starts in its records.
-txPlacesOps :: DB -> BlockHash -> TxPlaces -> BatchOp
-txPlacesOps db h = insertOpCF (blockCF db) (TxPlacesKey h)

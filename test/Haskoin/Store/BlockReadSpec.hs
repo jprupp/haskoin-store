@@ -6,7 +6,7 @@
 -- @\/transactions\/block\/:hash@ and the Blockchain.info blocks write it,
 -- its raw bytes, and the cut of the pieces must be the same bytes. So
 -- must the other readers of a block in pages, against the whole read: the
--- ids of its transactions in chunks ('Q.txIdPages') and its bytes in
+-- ids of its transactions in pages ('Q.txIdPages') and its bytes in
 -- slices ('blockSlices'). And what a page reads in the files must be
 -- bounded by the page, not by the block.
 --
@@ -87,7 +87,9 @@ data World = World
   { db :: DatabaseReader 'BtcRegTest,
     -- | the blocks of the database, by height, from 1
     blocks :: [BlockData 'BtcRegTest],
-    -- | the number of the first transaction of each block, by its hash
+    -- | the number of the first transaction of each block, by its hash,
+    -- which is its first slot too: the blocks were imported in turn, with
+    -- no reorganisation
     firsts :: Map.Map BlockHash Word64,
     pool :: PoolReads 'BtcRegTest
   }
@@ -130,11 +132,10 @@ spec = sequential $ aroundAll withWorld $ do
       let json = L.toStrict (mconcat (map (encodingToLazyByteString . toEncoding) found))
       encodeUtf8 (txHashToHex poolSpender) `B.isInfixOf` json `shouldBe` True
   describe "the ids of a block" $ do
-    it "are read in pages as the block lists them, across the chunks of 256" $ \w ->
+    it "are read in pages as the block lists them" $ \w ->
       forM_ [(b, size) | b <- w.blocks, size <- [1, 7, 100, 256, 257, 1000]] $ \(b, size) -> do
-        let h = headerHash b.header
-            n = length b.txs
-        pages <- sequence (Q.txIdPages w.db h n size)
+        let n = length b.txs
+        pages <- sequence (Q.txIdPages w.db (headIn w b).slot n size)
         map length pages `shouldBe` map snd (pageSpans size n)
         concat pages `shouldBe` b.txs
         chained <- sequence ((chainRead w.db).getBlockTxIds size (headIn w b))
@@ -245,7 +246,9 @@ tipChain = [[], [t1], [t2, t3], [payout], spends, [t4, t5]]
 
 -- | The head of a block of the world, as the database has it.
 headIn :: World -> BlockData 'BtcRegTest -> BlockHead
-headIn w b = headOf (Map.findWithDefault (error "a block not of the world") (headerHash b.header) w.firsts) b
+headIn w b = headOf first first b
+  where
+    first = Map.findWithDefault (error "a block not of the world") (headerHash b.header) w.firsts
 
 -- | The world of the tests: see the head of the module.
 withWorld :: (World -> IO ()) -> IO ()

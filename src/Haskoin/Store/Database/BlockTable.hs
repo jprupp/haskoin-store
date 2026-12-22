@@ -30,7 +30,8 @@
 -- count (4), the time (4), the file of the records (4, all ones when the
 -- database has no place for them), the offset and size of the block's
 -- record (4 each), and the offset and size of its undo record (4 each,
--- all ones in the offset when it has none). The rows are in chunks of
+-- all ones in the offset when it has none), and the slot of its first
+-- transaction ("Haskoin.Store.Database.TxSlots", 8). The rows are in chunks of
 -- @chunkRows@, each one pinned byte string: the collector never copies
 -- them or looks inside.
 module Haskoin.Store.Database.BlockTable
@@ -83,13 +84,15 @@ data Row = Row
     -- | the time in its header
     time :: !Word32,
     -- | where its records are in the node's files, if the database knows
-    files :: !(Maybe BlockFileVal)
+    files :: !(Maybe BlockFileVal),
+    -- | the slot of its first transaction in the file @txs.dat@
+    slot :: !Word64
   }
   deriving (Eq, Show)
 
 -- | Bytes of a row.
 rowBytes :: Int
-rowBytes = 68
+rowBytes = 76
 
 -- | Rows of a chunk.
 chunkRows :: Int
@@ -199,7 +202,10 @@ encodeRow r =
     <> BB.word64BE r.first
     <> BB.word32BE r.count
     <> BB.word32BE r.time
-    <> case r.files of
+    <> files
+    <> BB.word64BE r.slot
+  where
+    files = case r.files of
       Nothing -> BB.word32BE none <> BB.word32BE 0 <> BB.word32BE 0 <> BB.word32BE none <> BB.word32BE 0
       Just v ->
         BB.word32BE (w v.block.file)
@@ -208,7 +214,6 @@ encodeRow r =
           <> case v.undo of
             Nothing -> BB.word32BE none <> BB.word32BE 0
             Just u -> BB.word32BE (w u.offset) <> BB.word32BE (w u.size)
-  where
     w :: Int -> Word32
     w = fromIntegral
 
@@ -232,7 +237,8 @@ decodeRow c o = do
                       then Nothing
                       else Just (Place (fromIntegral file) (fromIntegral undoAt) (int (o + 64)))
                 }
-  return Row {hash, first = firstIn c o, count = word32 c (o + 40), time = word32 c (o + 44), files}
+      slot = (fromIntegral (word32 c (o + 68)) `shiftL` 32) .|. fromIntegral (word32 c (o + 72))
+  return Row {hash, first = firstIn c o, count = word32 c (o + 40), time = word32 c (o + 44), files, slot}
 
 word32 :: ByteString -> Int -> Word32
 word32 c o =

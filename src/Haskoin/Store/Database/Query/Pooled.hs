@@ -109,7 +109,6 @@ import Database.RocksDB (Iterator)
 import Database.RocksDB.Query (matchingAsListCF)
 import Haskoin
   ( Address,
-    BlockHash,
     KnownNetwork,
     Net,
     OutPoint (..),
@@ -255,7 +254,7 @@ pooledRead r pool =
       getBlocksAtHeight = Q.getBlocksAtHeight r,
       getBlock = Q.getBlock r,
       getBlockHead = Q.getBlockHead r,
-      getBlockTxIds = \size b -> Q.txIdPages r (headerHash b.header) b.count size,
+      getBlockTxIds = \size b -> Q.txIdPages r b.slot b.count size,
       getTxData = \h -> only <$> getManyTxData r pool [h],
       getManyTxData = getManyTxData r pool,
       getManyTxBytes = getManyTxBytes r pool,
@@ -332,7 +331,7 @@ chainRead r =
       getBlockHead = \h -> one (\q -> q.getBlockHead h),
       -- each page on a snapshot of its own, as the other queries
       getBlockTxIds = \size b ->
-        [ withSnapshotReader r (\s -> Q.txIdsFrom s (headerHash b.header) start n)
+        [ withSnapshotReader r (\s -> Q.txIdsFrom s b.slot start n)
         | (start, n) <- pageSpans size b.count
         ],
       getTxData = \h -> one (\q -> q.getTxData h),
@@ -407,7 +406,7 @@ getManyTxData r pool hs = do
 -- block and its position, its time the time of the block, and it is
 -- neither deleted nor replaceable (@prepareTxData@ of
 -- "Haskoin.Store.Logic"). Before the status, the ids of the block are
--- read from their chunks ('Haskoin.Store.Database.Query.blockTxIds'), with
+-- read from its slots ('Haskoin.Store.Database.Query.blockTxIds'), with
 -- no hash computed, and the spenders that the pool has for their outputs
 -- are asked in a few questions, for the whole block: the answer is of one
 -- moment of the pool, whatever the pool does while it is sent, and a tip
@@ -442,7 +441,7 @@ tipBlockTransactions r pool byKey size b =
       -- the ids, and the spenders in the pool, of the whole block at once,
       -- before the status: as one answer, whatever the pool does while it
       -- is sent, and a few questions to the pool, not one a page
-      ids <- Q.blockTxIds r h b.count
+      ids <- Q.blockTxIds r b.slot b.count
       poolSpenders pool ids <&> \case
         Nothing -> blockTxPieces byKey size b
         Just pooled ->
@@ -662,10 +661,11 @@ data From
 
 -- | A transaction in a list of those of some addresses, before the ids of
 -- the page are read: one of the pool, with its id, or one of the chain by
--- its place alone, as the index of an address has it (under t'AddrTxKey').
+-- its place alone, as the index of an address has it (under t'AddrTxKey'),
+-- with its slot, where its id is ('Q.placeAt').
 data Row
   = Pooled !TxRef
-  | Chained !BlockRef !BlockHash
+  | Chained !BlockRef !Word64
 
 -- | The order of rows, which is that of 'txRefKey': a place of the chain
 -- names one transaction, so it needs no id to break a tie.
@@ -675,10 +675,10 @@ rowKey = \case
   Chained b _ -> (b, Down Nothing)
 
 -- | The transactions of rows, with the ids of those of the chain read from
--- the rows of their blocks, all at once ('Q.getTxIdsAt').
+-- their slots, all at once ('Q.getTxIdsIn').
 rowTxs :: DatabaseReader n -> [Row] -> IO [TxRef]
 rowTxs r rows = do
-  ids <- Q.getTxIdsIn r [(h, b) | Chained b h <- rows]
+  ids <- Q.getTxIdsIn r [(slot, b) | Chained b slot <- rows]
   return (go rows ids)
   where
     go [] _ = []
@@ -1129,7 +1129,7 @@ groupRefs r gs = do
 -- strict loop, and the ids read from the rows of their blocks, all at once.
 numberRefs :: DatabaseReader n -> VU.Vector Word64 -> IO [TxRef]
 numberRefs r numbers = do
-  places <- Q.withPlaces r $ \p -> VU.foldM' (\acc n -> (\(!b, !h) -> (h, b) : acc) <$> Q.placeAt p n) [] numbers
+  places <- Q.withPlaces r $ \p -> VU.foldM' (\acc n -> (\(!b, !slot) -> (slot, b) : acc) <$> Q.placeAt p n) [] numbers
   let refs = reverse places
   ids <- Q.getTxIdsIn r refs
   return (zipWith (\(_, b) h -> TxRef {block = b, txid = h}) refs ids)

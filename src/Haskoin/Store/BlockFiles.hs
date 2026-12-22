@@ -118,6 +118,9 @@ module Haskoin.Store.BlockFiles
 
     -- * A walk of a whole file
     withNodeFile,
+
+    -- * A read of any file
+    preadBytes,
   )
 where
 

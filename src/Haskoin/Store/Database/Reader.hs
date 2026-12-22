@@ -76,6 +76,7 @@ module Haskoin.Store.Database.Reader
   )
 where
 
+import Control.Exception (bracket)
 import Control.Monad (forM)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
@@ -94,6 +95,7 @@ import Haskoin.Store.Database.BlockTable (BlockTable)
 import Haskoin.Store.Database.Merge (balanceOperator, historyOperator, tokenOperator)
 import Haskoin.Store.Database.Properties (Properties (..), properties, summed)
 import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
+import Haskoin.Store.Database.TxSlots (TxSlots, closeTxSlots, openTxSlots, slotsFile)
 import Haskoin.Store.Database.Types (BlockFileVal)
 import System.Metrics.StatsD
 
@@ -148,7 +150,11 @@ data DatabaseReader (n :: Net) = DatabaseReader
     -- 'Haskoin.Store.Database.Views.withViewAt' to the table of its view.
     -- 'Nothing' for a reader of the live database, whose chain may move
     -- under it; its reads look the blocks up in the database
-    table :: !(Maybe BlockTable)
+    table :: !(Maybe BlockTable),
+    -- | the file of the slots of the transactions, @txs.dat@ in the folder
+    -- of the database ("Haskoin.Store.Database.TxSlots"): where each
+    -- transaction starts in the node's files, and its id
+    slots :: !TxSlots
   }
 
 -- | Addresses of an xpub, external then change, in order of index. Each
@@ -274,7 +280,7 @@ withReader ::
   IO a
 withReader families check net gap dir blockCache stats m = do
   jobs <- defaultBackgroundJobs <$> getNumProcessors
-  withDBCF dir (cfg jobs) (families False) $ \db -> do
+  withDBCF dir (cfg jobs) (families False) $ \db -> bracket (openTxSlots (slotsFile dir)) closeTxSlots $ \slots -> do
     derived <- newIORef (DerivedCache HashMap.empty HashMap.empty)
     relocate <- newIORef (\_ -> return Nothing)
     let bdb =
@@ -291,7 +297,8 @@ withReader families check net gap dir blockCache stats m = do
               familyNames = map (T.pack . fst) (families False),
               blockCacheSize = blockCache,
               spanBits = productionSpanBits,
-              table = Nothing
+              table = Nothing,
+              slots
             }
     check bdb
     m bdb

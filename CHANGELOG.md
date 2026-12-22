@@ -21,6 +21,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **The ids and places of the transactions of a block are in a flat file,
+  `txs.dat`, out of RocksDB: a resync is needed.** Each transaction of a
+  block that is imported has a slot, a 40-byte record in `txs.dat` in the
+  database folder: where it starts in the node's block file and in its undo
+  file (4 bytes each), then its id (32). A block's slots are given when it is
+  imported and never given again, also when a reorganisation takes it back,
+  so a view that is still open reads the same records. The record of a
+  transaction is one read at 40 times its slot, where before the store
+  decoded the places of the whole block (12 kB for 3,000 transactions) and
+  the chunks of its ids. The keys `0x1b` (places) and `0x1e` (chunks of
+  ids) are gone; the head of a block and the value of a number hold the
+  slot. The records are written and synced before the RocksDB batch of the
+  block, so a crash leaves at most records that nothing names. The database
+  version is 34: an older database is removed and built again on start.
 - **`/blockchain/multiaddr` lists its loose addresses in a set order.** The
   addresses of no key in `addresses` come after the keys, sorted by their
   bytes (the kind of address, then its hash). Before, their order was that

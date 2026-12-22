@@ -110,6 +110,8 @@ module Haskoin.Store.Database.Writer
     -- * Writes
     setBest,
     insertBlock,
+    allocSlots,
+    setSlotPlaces,
     setBlocksAtHeight,
     insertTxRef,
     addEntry,
@@ -203,6 +205,7 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Table (Table, TableKey)
 import Haskoin.Store.Database.Table qualified as T
+import Haskoin.Store.Database.TxSlots (encodeRecords, noPlace, setSlotsEnd, slotsEnd, syncSlots, writeRecords)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Log (Logger)
 import System.Metrics.StatsD (incrementCounter)
@@ -235,7 +238,7 @@ writerLogger w = w.logger
 type BestRef = IORef (Maybe (Maybe BlockHash))
 
 -- | Changed blocks, each with the number of its first transaction.
-type BlockTable n = Table BlockHash (Word64, BlockData n)
+type BlockTable n = Table BlockHash (Word64, Word64, BlockData n)
 
 -- | Changed lists of blocks at a height.
 type HeightTable = Table BlockHeight [BlockHash]
@@ -358,7 +361,16 @@ data Memory (n :: Net) = Memory
     cache :: !(ReadCache n),
     -- | how long the stages of the imports of blocks took, if any block was
     -- imported
-    times :: !(IORef (Maybe BlockTimes))
+    times :: !(IORef (Maybe BlockTimes)),
+    -- | the next slot free in the file of the slots, once the batch has
+    -- given any ('allocSlots')
+    nextSlot :: !(IORef (Maybe Word64)),
+    -- | the slots given in the batch: the first, and the ids of the
+    -- transactions of the block, from the last given
+    freshSlots :: !(IORef [(Word64, [TxHash])]),
+    -- | where the transactions given slots start in the node's files, by
+    -- their first slot ('setSlotPlaces'): 'noPlace' for a block without
+    freshPlaces :: !(IORef (Map Word64 TxPlaces))
   }
 
 -- | Set the best block.
@@ -366,9 +378,26 @@ setBest :: Writer n -> BlockHash -> IO ()
 setBest w h = writeIORef w.memory.best (Just (Just h))
 
 -- | Add or replace the data of a block, with the number of its first
--- transaction (see t'Haskoin.Store.BlockHead.BlockHead').
-insertBlock :: Writer n -> Word64 -> BlockData n -> IO ()
-insertBlock w first b = T.insert w.memory.blockTable (headerHash b.header) (first, b)
+-- transaction and its first slot (see t'Haskoin.Store.BlockHead.BlockHead').
+insertBlock :: Writer n -> Word64 -> Word64 -> BlockData n -> IO ()
+insertBlock w first slot b = T.insert w.memory.blockTable (headerHash b.header) (first, slot, b)
+
+-- | Give the transactions of a block fresh slots in the file of the slots
+-- ("Haskoin.Store.Database.TxSlots"), for their ids, written before the
+-- batch: the first. No slot is given twice: a block connected again gets
+-- new ones, and those of a block taken back stay what they were, for the
+-- views that read it.
+allocSlots :: Writer n -> [TxHash] -> IO Word64
+allocSlots w ids = do
+  slot <- readIORef w.memory.nextSlot >>= maybe (slotsEnd w.reader.slots) return
+  writeIORef w.memory.nextSlot (Just (slot + fromIntegral (length ids)))
+  modifyIORef' w.memory.freshSlots ((slot, ids) :)
+  return slot
+
+-- | Where the transactions of the slots that the batch gave from one start
+-- in the node's files, written with their ids.
+setSlotPlaces :: Writer n -> Word64 -> TxPlaces -> IO ()
+setSlotPlaces w slot places = modifyIORef' w.memory.freshPlaces (Map.insert slot places)
 
 -- | Set the hashes of the blocks at a height.
 setBlocksAtHeight :: Writer n -> [BlockHash] -> BlockHeight -> IO ()
@@ -1040,17 +1069,39 @@ runWriterReport net bdb@DatabaseReader {db} logger f = do
   let w = Writer {reader = bdb, memory = hm, logger}
   x <- f w
   ((operations, bytes), took) <- stopwatch $ do
+    -- the records of the slots first, on the drive before the batch that
+    -- names them: a crash between leaves slots that nothing names
+    next <- writeSlots bdb hm
     ops <- hashMapOps db bdb.spanBits hm
-    encodeChanges ops >>= \case
-      Plain batch -> do
-        writeBatch db batch
-        return (length batch, sum (map opBytes batch))
-      Packed chunks records size -> do
-        writePacked db chunks
-        return (records, size)
+    written <-
+      encodeChanges ops >>= \case
+        Plain batch -> do
+          writeBatch db batch
+          return (length batch, sum (map opBytes batch))
+        Packed chunks records size -> do
+          writePacked db chunks
+          return (records, size)
+    mapM_ (setSlotsEnd bdb.slots) next
+    return written
   times <- readIORef hm.times
   let block = (\t -> (t :: BlockTimes) {write = took}) <$> times
   return (x, BatchReport {block, operations, bytes})
+
+-- | Write the records of the slots that a batch gave, and have the system
+-- put them on the drive: the end of the slots after them, if the batch gave
+-- any. A slot without places has 'noPlace' for each transaction.
+writeSlots :: DatabaseReader n -> Memory n -> IO (Maybe Word64)
+writeSlots r hm =
+  readIORef hm.nextSlot >>= \case
+    Nothing -> return Nothing
+    Just next -> do
+      places <- readIORef hm.freshPlaces
+      fresh <- readIORef hm.freshSlots
+      forM_ fresh $ \(slot, ids) -> do
+        let at i = fromMaybe noPlace (Map.lookup slot places >>= (`txPlace` i))
+        writeRecords r.slots slot (encodeRecords [(at i, h) | (i, h) <- zip [0 ..] ids])
+      syncSlots r.slots
+      return (Just next)
 
 -- | Database operations for all changes of a batch.
 hashMapOps :: (KnownNetwork n) => DB -> Int -> Memory n -> IO [Change]
@@ -1084,18 +1135,15 @@ bestBlockOp r =
     Just (Just b) -> return [Ready (insertOp BestKey b)]
 
 -- | Operations for changed blocks: the head of a block under t'BlockKey',
--- and the chunks of its ids under t'BlockTxsKey', written again whole
--- when a block is written again. A block that leaves the main chain
--- ('Haskoin.Store.Logic.revertBlock') is written again with @main@ false:
--- it keeps its head and its chunks, for @\/block\/:block@ answers for a
--- block of a side chain with its ids, and the block may come back. A block
--- is never dropped.
+-- which names its slots, where its ids are. A block that leaves the main
+-- chain ('Haskoin.Store.Logic.revertBlock') is written again with @main@
+-- false: it keeps its head and its slots, for @\/block\/:block@ answers for
+-- a block of a side chain with its ids, and the block may come back. A
+-- block is never dropped.
 blockHashOps :: DB -> BlockTable n -> IO [Change]
-blockHashOps db t = concatMap (uncurry f) <$> T.toList t
+blockHashOps db t = map (uncurry f) <$> T.toList t
   where
-    f k (first, d) =
-      setOpCF (blockCF db) (BlockKey k) (headOf first d)
-        : [setOpCF (blockCF db) (BlockTxsKey k n) c | (n, c) <- txIdChunks d.txs]
+    f k (first, slot, d) = setOpCF (blockCF db) (BlockKey k) (headOf first slot d)
 
 -- | Operations for changed block heights.
 blockHeightOps :: DB -> HeightTable -> IO [Change]
@@ -1219,7 +1267,7 @@ getBlocksAtHeight w bh = getLayered w (getBlocksAtHeightH bh) (`Q.getBlocksAtHei
 getBlock :: Writer n -> BlockHash -> IO (Maybe (BlockData n))
 getBlock w bh =
   getBlockH bh w.memory >>= \case
-    Just (_, d) -> return (Just d)
+    Just (_, _, d) -> return (Just d)
     Nothing -> Q.getBlock w.reader bh
 
 -- | The head of a block, with the changes of the batch applied: with the
@@ -1227,7 +1275,7 @@ getBlock w bh =
 getBlockHead :: Writer n -> BlockHash -> IO (Maybe BlockHead)
 getBlockHead w bh =
   getBlockH bh w.memory >>= \case
-    Just (first, d) -> return (Just (headOf first d))
+    Just (first, slot, d) -> return (Just (headOf first slot d))
     Nothing -> Q.getBlockHead w.reader bh
 
 -- | Where a confirmed transaction is in the chain, with the changes of the
@@ -1299,6 +1347,9 @@ newMemory net = do
   raw <- newIORef []
   cache <- newReadCache
   times <- newIORef Nothing
+  nextSlot <- newIORef Nothing
+  freshSlots <- newIORef []
+  freshPlaces <- newIORef Map.empty
   return Memory {..}
 
 -- | Nothing read yet.
@@ -1318,5 +1369,5 @@ getBlocksAtHeightH :: BlockHeight -> Memory n -> IO (Maybe [BlockHash])
 getBlocksAtHeightH h s = T.lookup s.heightTable h
 
 -- | Read a block from the changes of the batch: 'Nothing' if unchanged.
-getBlockH :: BlockHash -> Memory n -> IO (Maybe (Word64, BlockData n))
+getBlockH :: BlockHash -> Memory n -> IO (Maybe (Word64, Word64, BlockData n))
 getBlockH h s = T.lookup s.blockTable h

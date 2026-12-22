@@ -50,6 +50,7 @@ module Haskoin.Store.Database.Query
     getTxRefs,
     getTxIdsAt,
     getTxIdsIn,
+    checkSlots,
     getChainSpender,
     chainSpendersOf,
     withChainSpenders,
@@ -104,7 +105,6 @@ import Control.Exception (Exception (..), mask_, throwIO)
 import Control.Monad (forM, forM_, replicateM_, when, (>=>))
 import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as BS
 import Data.Bytewise (Serial)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
@@ -128,7 +128,6 @@ import Database.RocksDB
     iterNext,
     iterSeek,
     multiGetCF,
-    multiGetPartsCF,
     prefixUpperBound,
     withIterConfig,
   )
@@ -146,7 +145,7 @@ import Haskoin
     TxHash,
     blockHashToHex,
   )
-import Haskoin.Store.BlockHead (BlockHead (..), txIdChunk, withTxIds)
+import Haskoin.Store.BlockHead (BlockHead (..), withTxIds)
 import Haskoin.Store.Common
   ( Limits (..),
     Pages (..),
@@ -158,6 +157,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.BlockTable (BlockTable, Row (..), heightOfNumber, rowAt)
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, retrieve, retrieveCF)
+import Haskoin.Store.Database.TxSlots (readRecords, recordId, slotsEnd)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Web.Pieces (pageSpans)
@@ -226,16 +226,17 @@ data Places
 
 -- | The block that the last number looked up in the table was in: the
 -- numbers of a history come many to a block, newest first, and the next
--- one is most often in the same block, which this finds with no search
--- and no new hash.
-data Found = Found !Word64 !Word64 !BlockHeight !BlockHash | NoneFound
+-- one is most often in the same block, which this finds with no search.
+-- With its first number, the first after it, its height and its first
+-- slot ("Haskoin.Store.Database.TxSlots").
+data Found = Found !Word64 !Word64 !BlockHeight !Word64 | NoneFound
 
 -- | An iterator on the column family @number@, and the blocks that it found.
 data Seek = Seek
   { iter :: !Iterator,
     -- the first number of each block found, with the highest number found
     -- in it
-    known :: !(IORef (Map.Map Word64 (Word64, BlockHeight, BlockHash)))
+    known :: !(IORef (Map.Map Word64 (Word64, BlockHeight, Word64)))
   }
 
 -- | Run an action with a t'Places' of the database of a reader: its
@@ -258,16 +259,17 @@ withPlaces r f = case r.table of
 placeOf :: Places -> Word64 -> IO BlockRef
 placeOf p n = fst <$> placeAt p n
 
--- | 'placeOf' with the hash of the block of the main chain that holds it.
-placeAt :: Places -> Word64 -> IO (BlockRef, BlockHash)
+-- | 'placeOf' with the slot of the transaction in the file of the slots,
+-- where its id is ("Haskoin.Store.Database.TxSlots").
+placeAt :: Places -> Word64 -> IO (BlockRef, Word64)
 placeAt (InTable table last') n =
   readIORef last' >>= \case
-    Found first end height hash | n >= first && n < end -> return (at first height, hash)
+    Found first end height slot | n >= first && n < end -> return (at first height, slot + (n - first))
     _ -> case heightOfNumber table n of
       Just height
         | Just row <- rowAt table height -> do
-            writeIORef last' (Found row.first (row.first + fromIntegral row.count) height row.hash)
-            return (at row.first height, row.hash)
+            writeIORef last' (Found row.first (row.first + fromIntegral row.count) height row.slot)
+            return (at row.first height, row.slot + (n - row.first))
       _ -> throwIO (NumberUnknown n)
   where
     at first height = BlockRef {height, position = fromIntegral (n - first)}
@@ -275,12 +277,12 @@ placeAt (Seeking p) n =
   readIORef p.known >>= \known -> case Map.lookupLE n known of
     -- a number of a block already found, at or below the highest number
     -- that was found in it: in it, as no block starts between the two
-    Just (first, (seen, height, hash)) | n <= seen -> return (at first height, hash)
+    Just (first, (seen, height, slot)) | n <= seen -> return (at first height, slot + (n - first))
     _ -> do
       iterSeek p.iter (encodeSmall (NumberKey n))
-      (first, NumberVal {height, hash}) <- entry >>= maybe (throwIO (NumberUnknown n)) return
-      modifyIORef' p.known (Map.insertWith (\(a, _, _) (b, _, _) -> (max a b, height, hash)) first (n, height, hash))
-      return (at first height, hash)
+      (first, NumberVal {height, slot}) <- entry >>= maybe (throwIO (NumberUnknown n)) return
+      modifyIORef' p.known (Map.insertWith (\(a, _, _) (b, _, _) -> (max a b, height, slot)) first (n, height, slot))
+      return (at first height, slot + (n - first))
   where
     at first height = BlockRef {height, position = fromIntegral (n - first)}
     entry =
@@ -469,7 +471,7 @@ chainRefsC ::
   ConduitT i BlockRef IO ()
 chainRefsC r p it a start = historyC r it a start .| mapMC (placeOf p . (.number))
 
--- | 'chainRefsC' with the hash of the block of each.
+-- | 'chainRefsC' with the slot of each ('placeAt').
 chainPlacesC ::
   (KnownNetwork n) =>
   DatabaseReader n ->
@@ -477,67 +479,54 @@ chainPlacesC ::
   Iterator ->
   Address n ->
   Maybe Word64 ->
-  ConduitT i (BlockRef, BlockHash) IO ()
+  ConduitT i (BlockRef, Word64) IO ()
 chainPlacesC r p it a start = historyC r it a start .| mapMC (placeAt p . (.number))
 
 -- | Data of a block, with the ids of all its transactions: its head, and
--- all the chunks of its ids in one multi-get ('blockTxIds'). For the
--- answers that give a block whole; those that list its transactions read
--- them a page at a time ('txIdPages').
+-- the records of its slots in one read ('blockTxIds'). For the answers
+-- that give a block whole; those that list its transactions read them a
+-- page at a time ('txIdPages').
 getBlock :: DatabaseReader n -> BlockHash -> IO (Maybe (BlockData n))
 getBlock r h =
   getBlockHead r h >>= \case
     Nothing -> return Nothing
-    Just b -> Just . withTxIds b <$> blockTxIds r h b.count
+    Just b -> Just . withTxIds b <$> blockTxIds r b.slot b.count
 
--- | The chunks of the ids of a block are not all in the database: the
--- hash of the block, and the first chunk missing. The head of the block
--- says that it has them: the database contradicts itself.
-data TxIdsMissing = TxIdsMissing !BlockHash !Word32
+-- | The file of the slots does not hold records that the database names:
+-- the slot of the first asked, and how many were asked. The batch that
+-- names slots is written after their records are on the drive
+-- ("Haskoin.Store.Database.Writer"): the database contradicts itself.
+data TxIdsMissing = TxIdsMissing !Word64 !Int
   deriving (Eq, Show)
 
 instance Exception TxIdsMissing where
-  displayException (TxIdsMissing h k) =
-    "The database has the head of block " <> show (blockHashToHex h) <> " and not chunk " <> show k <> " of its ids"
+  displayException (TxIdsMissing slot n) =
+    "The database names " <> show n <> " slots from slot " <> show slot <> ", and the file of the slots does not hold them all"
 
--- | The ids of all the transactions of a block of so many transactions,
--- in its order: all its chunks, in one multi-get. Throws @TxIdsMissing@
--- if a chunk is not there.
-blockTxIds :: DatabaseReader n -> BlockHash -> Int -> IO [TxHash]
-blockTxIds r h n = txIdsFrom r h 0 n
+-- | The ids of all the transactions of a block, in its order, from its
+-- first slot and its count of transactions: one read. Throws
+-- @TxIdsMissing@ if the file of the slots does not hold them.
+blockTxIds :: DatabaseReader n -> Word64 -> Int -> IO [TxHash]
+blockTxIds r slot n = txIdsFrom r slot 0 n
 
 -- | The ids of the transactions of a block, in pages of the size given:
 -- one action a page, in the order of the block, each of which reads only
--- the chunks that hold its ids. The actions are independent of each
+-- the records that hold its ids. The actions are independent of each
 -- other: they may run in any order, at once, or not at all. The block has
--- the hash and the count of transactions given, from its head.
-txIdPages :: DatabaseReader n -> BlockHash -> Int -> Int -> [IO [TxHash]]
-txIdPages r h n size = [txIdsFrom r h start k | (start, k) <- pageSpans size n]
+-- the first slot and the count of transactions given, from its head.
+txIdPages :: DatabaseReader n -> Word64 -> Int -> Int -> [IO [TxHash]]
+txIdPages r slot n size = [txIdsFrom r slot start k | (start, k) <- pageSpans size n]
 
--- | The ids of so many transactions of a block from a position, read from
--- the chunks that hold them. Throws @TxIdsMissing@ if a chunk is not
--- there.
-txIdsFrom :: DatabaseReader n -> BlockHash -> Int -> Int -> IO [TxHash]
-txIdsFrom r h start n
+-- | The ids of so many transactions of a block from a position, given the
+-- first slot of the block: one read of their records. Throws
+-- @TxIdsMissing@ if the file of the slots does not hold them.
+txIdsFrom :: DatabaseReader n -> Word64 -> Int -> Int -> IO [TxHash]
+txIdsFrom r slot start n
   | n <= 0 = return []
   | otherwise = do
-      let first = start `div` txIdChunk
-          lastChunk = (start + n - 1) `div` txIdChunk
-          numbers = [fromIntegral first .. fromIntegral lastChunk]
-      found <- retrieveManyCF r (blockCF r.db) [BlockTxsKey h k | k <- numbers]
-      either throwIO (return . concat) (idsOf [] (zip numbers found))
-  where
-    -- of each chunk, only the ids of the positions asked; a pure loop
-    -- with no frame for each chunk
-    idsOf acc [] = Right (reverse acc)
-    idsOf acc ((k, Just c) : rest) =
-      let base = fromIntegral k * txIdChunk
-          from = max start base
-          to = min (start + n) (base + txIdChunk)
-       in case chunkTxIdsIn (from - base) (to - from) c of
-            Right ids -> idsOf (ids : acc) rest
-            Left e -> Left (toException (userError e))
-    idsOf _ ((k, Nothing) : _) = Left (toException (TxIdsMissing h k))
+      let from = slot + fromIntegral start
+      bytes <- readRecords r.slots from n
+      maybe (throwIO (TxIdsMissing from n)) return (mapM (recordId bytes) [0 .. n - 1])
 
 -------------------------------------------------------------------------------
 -- Transactions
@@ -561,127 +550,87 @@ instance Exception PlaceUnknown where
   displayException (PlaceUnknown ref) =
     "The database has a row of the chain at " <> show ref <> ", where no block of the main chain has a transaction"
 
--- | The ids of the transactions of the main chain at some places, in the
--- same order: the spenders name a transaction by its place alone, and so
--- do the histories once their numbers are placed ('placeOf'). Each block is read
--- once, and only the chunks of its ids that hold the places asked for.
--- Throws @PlaceUnknown@ for a place where the main chain has no
--- transaction.
---
--- The blocks at the heights are one multi-get, the head of the first
--- block of each height another, and the chunks a third: a page of a
--- hundred rows in a hundred blocks is three reads, not three hundred.
--- | 'getTxIdsAt' for places whose block of the main chain is known
--- ('placeAt'): only the chunks of ids are read, in one multi-get of the
--- 32 bytes of each id.
-getTxIdsIn :: DatabaseReader n -> [(BlockHash, BlockRef)] -> IO [TxHash]
+-- | 'getTxIdsAt' for places whose slots are known ('placeAt'): the
+-- records of the slots, read with one read for each group of slots close
+-- together, in the order of the slots. Throws @TxIdsMissing@ if the file
+-- of the slots does not hold one.
+getTxIdsIn :: DatabaseReader n -> [(Word64, BlockRef)] -> IO [TxHash]
 getTxIdsIn _ [] = return []
 getTxIdsIn r refs = do
-  -- of each chunk only the 32 bytes of each place asked are copied out
-  -- of the database, and a chunk asked twice in a row is looked up once
-  parts <- multiGetPartsCF r.db (blockCF r.db) 32 (asked Nothing refs)
-  ids [] refs parts
+  let slots = Set.toAscList (Set.fromList (map fst refs))
+  found <- IntMap.unions <$> mapM readGroup (groups slots)
+  forM refs $ \(slot, _) -> maybe (throwIO (TxIdsMissing slot 1)) return (IntMap.lookup (fromIntegral slot) found)
   where
-    chunkOf (h, b) = (h, b.position `div` fromIntegral txIdChunk)
-    keyOf ref | (h, k) <- chunkOf ref = BlockTxsKey h (fromIntegral k)
-    offsetOf (_, b) = 32 * (fromIntegral b.position `mod` txIdChunk)
-    -- the key of a chunk is written once for the places in a row that
-    -- are in it: the transactions of a busy address come many to a block
-    asked _ [] = []
-    asked before (ref : more)
-      | Just (chunk, key) <- before, chunk == chunkOf ref = (key, offsetOf ref) : asked before more
-      | otherwise =
-          let !key = encodeSmall (keyOf ref)
-           in (key, offsetOf ref) : asked (Just (chunkOf ref, key)) more
-    -- a loop that keeps no frame for each id: a page may hold many
-    ids acc (ref : more) (part : parts) = do
-      !t <- idOf ref part
-      ids (t : acc) more parts
-    ids acc _ _ = return (reverse acc)
-    idOf ref Nothing | BlockTxsKey h k <- keyOf ref = throwIO (TxIdsMissing h k)
-    idOf (_, b) (Just bytes)
-      | BS.length bytes == 32, Right t <- decodeSmall bytes = return t
-      | otherwise = throwIO (PlaceUnknown b)
+    -- slots no further apart than a page of the system are read together
+    groups = \case
+      [] -> []
+      s : more -> go s s more
+    go lo hi = \case
+      s : more | s - hi <= 100 -> go lo s more
+      more -> (lo, hi) : groups more
+    readGroup (lo, hi) = do
+      let n = fromIntegral (hi - lo) + 1
+      bytes <- readRecords r.slots lo n
+      return (IntMap.fromList [(fromIntegral lo + k, t) | k <- [0 .. n - 1], Just t <- [recordId bytes k]])
 
+-- | The ids of the transactions of the main chain at some places, in the
+-- same order: the spenders name a transaction by its place alone. The
+-- block of each place gives its slots: the table of the view, or else the
+-- blocks at the heights in one multi-get and the head of the first block of
+-- each height in another, which is nearly always the block of the main
+-- chain. The ids are then read as 'getTxIdsIn' reads them. Throws
+-- @PlaceUnknown@ for a place where the main chain has no transaction.
 getTxIdsAt :: DatabaseReader n -> [BlockRef] -> IO [TxHash]
 getTxIdsAt _ [] = return []
-getTxIdsAt r@DatabaseReader {table = Just table} refs =
-  -- the blocks from the table of the view, and of each chunk only the 32
-  -- bytes of each place asked
-  getTxIdsIn r =<< mapM placed refs
-  where
-    placed ref = case ref of
-      BlockRef {height, position}
-        | Just row <- rowAt table height,
-          position < row.count ->
-            return (row.hash, ref)
-      _ -> throwIO (PlaceUnknown ref)
 getTxIdsAt r refs = do
-  -- runs of the refs at one height, in their order: a page of a busy
-  -- address has many refs in each block
-  runs <- either throwIO return (runsOf refs)
-  let heights = Set.toList (Set.fromList (map fst runs))
+  let heights = Set.toList (Set.fromList [height | BlockRef {height} <- refs])
   mains <- case r.table of
     -- the blocks from the table of the view
     Just table ->
-      return [(height, (row.hash, fromIntegral row.count)) | height <- heights, Just row <- [rowAt table height]]
-    -- the blocks at each height, and the head of the first of each, in
-    -- one multi-get each: the first is nearly always the block of the
-    -- main chain
+      return [(height, (row.slot, row.count)) | height <- heights, Just row <- [rowAt table height]]
     Nothing -> do
       lists <- retrieveManyCF r (heightCF r.db) [HeightKey height | height <- heights]
       let wanted = [(height, hs) | (height, Just (HeightVal hs@(_ : _))) <- zip heights lists]
       heads :: [Maybe BlockHead] <- retrieveManyCF r (blockCF r.db) [BlockKey h | (_, h : _) <- wanted]
       count r $ \s -> incrementCounter s.dataBlockCount (length heads)
       fmap catMaybes . forM (zip wanted heads) $ \case
-        ((height, h : _), Just b) | b.main -> return (Just (height, (h, b.count)))
-        ((height, hs), _) -> fmap (\(h, b) -> (height, (h, b.count))) <$> mainOf (drop 1 hs)
+        ((height, _ : _), Just b) | b.main -> return (Just (height, (b.slot, fromIntegral b.count)))
+        ((height, hs), _) -> fmap (\b -> (height, (b.slot, fromIntegral b.count))) <$> mainOf (drop 1 hs)
   let mainAt = Map.fromList mains
-      -- the chunks of all the places, in one multi-get
-      keys =
-        Set.toList . Set.fromList $
-          [ BlockTxsKey h (fromIntegral c)
-          | (height, ps) <- runs,
-            Just (h, n) <- [Map.lookup height mainAt],
-            c <- dedup [fromIntegral p `div` txIdChunk | p <- ps, fromIntegral p < n]
-          ]
-  chunks <- retrieveManyCF r (blockCF r.db) keys
-  byKey <- fmap Map.fromList $ forM (zip keys chunks) $ \case
-    (key, Just (TxIdChunk c)) -> return (key, c)
-    (BlockTxsKey h k, Nothing) -> throwIO (TxIdsMissing h k)
-  -- of each chunk, only the 32 bytes of each place asked
-  let idAt height p = case Map.lookup height mainAt of
-        Just (h, n)
-          | fromIntegral p < n,
-            Just c <- Map.lookup (BlockTxsKey h (fromIntegral (fromIntegral p `div` txIdChunk))) byKey,
-            o <- 32 * (fromIntegral p `mod` txIdChunk),
-            BS.length c >= o + 32,
-            Right t <- decodeSmall (BS.take 32 (BS.drop o c)) ->
-              Right t
-        _ -> Left (PlaceUnknown BlockRef {height, position = p})
-  either throwIO return (sequence [idAt height p | (height, ps) <- runs, p <- ps])
+      slotOf ref = case ref of
+        BlockRef {height, position}
+          | Just (slot, n) <- Map.lookup height mainAt,
+            position < n ->
+              return (slot + fromIntegral position, ref)
+        _ -> throwIO (PlaceUnknown ref)
+  getTxIdsIn r =<< mapM slotOf refs
   where
-    dedup = \case
-      x : y : more | x == y -> dedup (y : more)
-      x : more -> x : dedup more
-      [] -> []
-    runsOf = \case
-      [] -> Right []
-      BlockRef {height, position} : more -> go height [position] more
-      ref : _ -> Left (PlaceUnknown ref)
-    go height ps = \case
-      BlockRef {height = h, position} : more
-        | h == height -> go height (position : ps) more
-        | otherwise -> ((height, reverse ps) :) <$> go h [position] more
-      [] -> Right [(height, reverse ps)]
-      ref : _ -> Left (PlaceUnknown ref)
     -- the block of the main chain among the others of a height
     mainOf = \case
       [] -> return Nothing
       h : hs ->
         getBlockHead r h >>= \case
-          Just b | b.main -> return (Just (h, b))
+          Just b | b.main -> return (Just b)
           _ -> mainOf hs
+
+-- | Whether the file of the slots holds those of the best block: the file
+-- and the database are one database, and a file that is shorter than the
+-- slots that the database names is not that of the database. The words of
+-- the fault if not.
+checkSlots :: DatabaseReader n -> IO (Either String ())
+checkSlots r =
+  getBestBlock r >>= \case
+    Nothing -> return (Right ())
+    Just h ->
+      getBlockHead r h >>= \case
+        Nothing -> return (Left ("The database has no head for its best block " <> show (blockHashToHex h)))
+        Just b -> do
+          end <- slotsEnd r.slots
+          let needed = b.slot + fromIntegral b.count
+          return $
+            if needed <= end
+              then Right ()
+              else Left ("The file of the slots holds " <> show end <> " slots, and the best block of the database names slots up to " <> show needed <> ": it is not the file of this database")
 
 -- | Where each of some transactions is in the chain, in their order, read
 -- with one multi-get.

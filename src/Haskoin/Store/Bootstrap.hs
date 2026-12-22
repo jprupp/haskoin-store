@@ -135,6 +135,7 @@ import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
 import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.BlockIndex (leftForGoodOps, settleBlockMode)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
+import Haskoin.Store.Database.TxSlots (slotsFile)
 import Haskoin.Store.Database.Types (BestKey (..), BlockMode (..))
 import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Log (Logger)
@@ -347,7 +348,8 @@ buildWith b node = do
   unless (coins == found.coins) . failed $ printf "%d coins were counted, and %d written" found.coins coins
   b.tell "writing the blocks"
   blockFiles <-
-    blockTables b.net options tables chain (map (factsFile folders) (fileNumbers chain))
+    createDirectoryIfMissing True b.dbDir
+      >> blockTables b.net options tables (slotsFile b.dbDir) chain (map (factsFile folders) (fileNumbers chain))
   b.tell "loading the tables into the database"
   let files =
         [("tx", f) | f <- txFiles]

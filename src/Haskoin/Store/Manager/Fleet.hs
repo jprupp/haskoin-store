@@ -41,6 +41,7 @@ import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.Database.BlockIndex (ModeChanged, settleBlockMode)
+import Haskoin.Store.Database.Query (checkSlots)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     createDataMetrics,
@@ -237,6 +238,7 @@ connectDB cfg files f = do
       -- program reports in words
       handle (\(v :: VersionRefused) -> throwIO (StartupError (T.pack (displayException v)))) $
         checkVersion (logAt LevelInfo (withSource "Database" cfg.logger)) db
+      checkSlots db >>= either (throwIO . StartupError . T.pack) return
       withBlockFiles db f
   where
     -- the mode first: a database whose places are of another folder is

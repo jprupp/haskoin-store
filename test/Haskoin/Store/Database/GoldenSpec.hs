@@ -95,8 +95,8 @@ cases =
     (Prefix "AddrTxKeyS" (AddrTxKeyS :: AddrTxKey Btc), ["05"]),
     (Case "HistoryRow" (HistoryRow (BS.pack [1, 2, 3, 250])), ["010203fa"]),
     (Case "NumberKey" (NumberKey 0x0102030405), ["1ffefdfcfbfa"]),
-    ( Case "NumberVal" (NumberVal 700000 block1),
-      [ "000aae60b7259dc3a26b64dc29047edc2d016e9751c50ae3658e28700e9a415a296e2880"
+    ( Case "NumberVal" (NumberVal 700000 block1 0x0102030405060708),
+      [ "000aae60b7259dc3a26b64dc29047edc2d016e9751c50ae3658e28700e9a415a296e28800102030405060708"
       ]
     ),
     ( Case "AddrOutKey" (AddrOutKey p2wsh confirmed op),
@@ -139,23 +139,15 @@ cases =
     ( Case "BlockHead" blockHead,
       [ "000cd140010101000000000000000f0f0e0d0c0b0a0908070605040302010000002094e39ab60d4ea948dd8c8b1c38a6",
         "eb99405a01dbd1086d249806195690eb57947975edd9e7393c229e744913fe0d0bb86fb4cf46906e2e51152137e20ad1",
-        "5590b7072366194203177d9863ea00237c71003ceec10000000000000bea000000003b9aca0000000000000026940000",
-        "000000000eb20000000012a05f20"
+        "5590b7072366194203177d9863ea00237c71003ceec10000000000000bea000000003b9aca00000000003b9aca7b0000",
+        "0000000026940000000000000eb20000000012a05f20"
       ]
     ),
     ( Case "BlockHead of a side chain" blockHead {main = False, work = 0},
       [ "000cd1400000000000000000002094e39ab60d4ea948dd8c8b1c38a6eb99405a01dbd1086d249806195690eb57947975",
         "edd9e7393c229e744913fe0d0bb86fb4cf46906e2e51152137e20ad15590b7072366194203177d9863ea00237c71003c",
-        "eec10000000000000bea000000003b9aca0000000000000026940000000000000eb20000000012a05f20"
-      ]
-    ),
-    ( Case "BlockTxsKey" (BlockTxsKey block1 2),
-      [ "1eb7259dc3a26b64dc29047edc2d016e9751c50ae3658e28700e9a415a296e288000000002"
-      ]
-    ),
-    ( Case "TxIdChunk" (TxIdChunk (BS.replicate 64 0xab)),
-      [ "abababababababababababababababababababababababababababababababababababababababababababababababab",
-        "abababababababababababababababab"
+        "eec10000000000000bea000000003b9aca00000000003b9aca7b00000000000026940000000000000eb20000000012a0",
+        "5f20"
       ]
     ),
     ( Case "BlockFileKey" (BlockFileKey block1),
@@ -178,7 +170,6 @@ cases =
     (Case "LeftForGoodKey" LeftForGoodKey, ["1d"]),
     (Case "Word32" (BigEndian (0x01020304 :: Word32)), ["01020304"]),
     (Case "Word32 of the version 24" (BigEndian (24 :: Word32)), ["00000018"]),
-    (Case "TxPlacesKey" (TxPlacesKey block1), ["1bb7259dc3a26b64dc29047edc2d016e9751c50ae3658e28700e9a415a296e2880"]),
     (Case "TxPlaces" (TxPlaces (BS.pack [0, 0, 0, 81, 0, 0, 0, 225])), ["00000051000000e1"]),
     (Case "HeightKey" (HeightKey 840000), ["03000cd140"]),
     ( Case "list of BlockHash" (HeightVal [block1, block2]),
@@ -296,6 +287,7 @@ blockHead =
       weight = 3993281,
       count = 3050,
       first = 1000000000,
+      slot = 1000000123,
       outputs = 9876,
       fee = 3762,
       subsidy = 312500000

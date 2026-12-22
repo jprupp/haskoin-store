@@ -107,6 +107,7 @@ library
       Haskoin.Store.Database.Small
       Haskoin.Store.Database.Stalls
       Haskoin.Store.Database.Table
+      Haskoin.Store.Database.TxSlots
       Haskoin.Store.Database.Types
       Haskoin.Store.Database.Version
       Haskoin.Store.Database.Views

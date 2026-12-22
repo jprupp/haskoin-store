@@ -61,14 +61,8 @@
 -- +-----------+------------------+-------------------------------------------+
 -- | 0x1a      | t'BlockModeKey'  | t'BlockMode': where the node's files are  |
 -- +-----------+------------------+-------------------------------------------+
--- | 0x1b      | t'TxPlacesKey'   | t'TxPlaces': where each transaction of a  |
--- |           |                  | block starts in its records               |
--- +-----------+------------------+-------------------------------------------+
 -- | 0x1d      | t'LeftForGoodKey'| the first block file of the node that is  |
 -- |           |                  | not left for good (4 bytes)               |
--- +-----------+------------------+-------------------------------------------+
--- | 0x1e      | t'BlockTxsKey'   | t'TxIdChunk': the ids of a chunk of the   |
--- |           |                  | transactions of a block                   |
 -- +-----------+------------------+-------------------------------------------+
 -- | 0x1f      | t'NumberKey'     | t'NumberVal': the block that holds a      |
 -- |           |                  | number                                    |
@@ -90,13 +84,17 @@
 -- (@docs\/shared-files.md@), and t'BlockModeKey' says where they are.
 --
 -- The row of a block under t'BlockKey' is a t'BlockHead', without the ids
--- of its transactions, which are under t'BlockTxsKey' in chunks of
--- 'txIdChunk', so that an answer reads them a page at a time.
+-- of its transactions, which are in the file @txs.dat@ beside the
+-- database, one record of a transaction a slot, with where it starts in
+-- the records of its block ("Haskoin.Store.Database.TxSlots"). The head
+-- names the slot of the first transaction of the block. The prefixes
+-- @0x1b@ and @0x1e@, which held the places and the ids of the
+-- transactions of a block before version 34, are no longer used.
 --
 -- The database holds no transaction: the record of a confirmed transaction
 -- under t'TxKey' says where it is in the chain, and its bytes and the
 -- outputs that it spends are read in the node's block and undo files,
--- where t'TxPlacesKey' says that they start
+-- where the slots of its block say that they start
 -- ("Haskoin.Store.Database.Bodies"). The history of an address (under
 -- t'AddrTxKey') names a transaction by its number, and the spenders (under
 -- t'SpenderKey') by its place in the chain.
@@ -121,11 +119,6 @@ module Haskoin.Store.Database.Types
     AddrOutKey (..),
     BestKey (..),
     BlockKey (..),
-    BlockTxsKey (..),
-    TxIdChunk (..),
-    txIdChunks,
-    chunkTxIds,
-    chunkTxIdsIn,
     BalKey (..),
     TokBalKey (..),
     HolderKey (..),
@@ -151,7 +144,6 @@ module Haskoin.Store.Database.Types
     BlockModeKey (..),
     LeftForGoodKey (..),
     BlockMode (..),
-    TxPlacesKey (..),
     TxPlaces (..),
     txPlaces,
     txPlace,
@@ -170,7 +162,7 @@ module Haskoin.Store.Database.Types
 where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (forM_, replicateM, unless, void)
+import Control.Monad (forM_, unless, void)
 import Data.Bits
   ( complement,
     countLeadingZeros,
@@ -222,14 +214,13 @@ import Haskoin
     putList,
     scriptToAddressBS,
   )
-import Haskoin.Store.BlockHead (BlockHead, txIdChunk)
+import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockRef,
     TxRef (..),
     Unspent (..),
   )
-import Haskoin.Store.Database.Small (runGetSmall)
 import Haskoin.Store.NodeFiles (Place (..))
 
 -- | Key of a row of the history of an address, in the @addr-tx@ column
@@ -566,17 +557,19 @@ maxNumber :: Word64
 maxNumber = 0xffffffffff
 
 -- | The block of the main chain whose first transaction has the number of
--- the key (see t'NumberKey'): its height and its hash.
+-- the key (see t'NumberKey'): its height, its hash, and the slot of its
+-- first transaction ("Haskoin.Store.Database.TxSlots").
 data NumberVal = NumberVal
   { height :: !BlockHeight,
-    hash :: !BlockHash
+    hash :: !BlockHash,
+    slot :: !Word64
   }
   deriving (Show, Eq, Ord, Generic, NFData)
 
 instance Serial NumberVal where
-  -- height (4) · block hash (32)
-  put v = putBE @Word32 v.height >> put v.hash
-  get = NumberVal <$> getBE @Word32 <*> get
+  -- height (4) · block hash (32) · slot (8)
+  put v = putBE @Word32 v.height >> put v.hash >> putBE @Word64 v.slot
+  get = NumberVal <$> getBE @Word32 <*> get <*> getBE @Word64
 
 -- | Database key for an address output.
 data AddrOutKey (n :: Net)
@@ -893,63 +886,6 @@ instance Key BlockKey
 
 instance KeyValue BlockKey BlockHead
 
--- | Key of a chunk of the ids of the transactions of a block, in the column
--- family of the blocks: the hash of the block and the number of the chunk,
--- from 0. Chunk @k@ holds the ids of the positions from @k * 'txIdChunk'@,
--- 'txIdChunk' of them, or the rest in the last chunk. A block of @n@
--- transactions has @ceiling (n \/ 'txIdChunk')@ chunks, whose count is in
--- its t'BlockHead'. Written beside the head, in the same batch, and never
--- deleted: a block that leaves the main chain keeps its ids.
-data BlockTxsKey
-  = -- | the key of a chunk of a block
-    BlockTxsKey !BlockHash !Word32
-  deriving stock (Show, Eq, Ord, Generic)
-  deriving anyclass (Hashable)
-
-instance Serial BlockTxsKey where
-  -- 0x1e · BlockHash · chunk (four bytes, most significant first), so that
-  -- the chunks of a block are in their order
-  put (BlockTxsKey h k) = put @Word8 0x1e >> put h >> putBE @Word32 k
-  get = do
-    expectByte 0x1e
-    BlockTxsKey <$> get <*> getBE @Word32
-
-instance Key BlockTxsKey
-
-instance KeyValue BlockTxsKey TxIdChunk
-
--- | The ids of a chunk of transactions of a block, in its order: their 32
--- bytes each, one after the other, as a list of ids would have them
--- without its count.
-newtype TxIdChunk = TxIdChunk ByteString
-  deriving stock (Show, Eq, Generic)
-
-instance Serial TxIdChunk where
-  put (TxIdChunk bytes) = putByteString bytes
-  get = TxIdChunk <$> (remaining >>= getBytes)
-
--- | The chunks of the ids of a block, in its order, with their numbers.
-txIdChunks :: [TxHash] -> [(Word32, TxIdChunk)]
-txIdChunks = zip [0 ..] . map (TxIdChunk . runPut . mapM_ put) . chunks
-  where
-    chunks [] = []
-    chunks hs = let (a, b) = splitAt txIdChunk hs in a : chunks b
-
--- | The ids of a chunk, or 'Left' for bytes that are not a whole number
--- of ids.
-chunkTxIds :: TxIdChunk -> Either String [TxHash]
-chunkTxIds (TxIdChunk bytes)
-  | BS.length bytes `mod` 32 /= 0 = Left "a chunk of ids is not a whole number of ids"
-  | otherwise = runGetSmall (replicateM (BS.length bytes `div` 32) get) bytes
-
--- | The ids of so many positions of a chunk from one, counted in the
--- chunk, or 'Left' if the chunk does not have them all: only their bytes
--- are read, not those of the rest of the chunk.
-chunkTxIdsIn :: Int -> Int -> TxIdChunk -> Either String [TxHash]
-chunkTxIdsIn from n (TxIdChunk bytes)
-  | from < 0 || n < 0 || 32 * (from + n) > BS.length bytes = Left "a chunk of ids does not have the positions asked"
-  | otherwise = runGetSmall (replicateM n get) (BS.take (32 * n) (BS.drop (32 * from) bytes))
-
 -- | Key of the places of the records of a block in the block files
 -- ("Haskoin.Store.BlockFiles"), in the column family of the blocks.
 data BlockFileKey
@@ -1068,28 +1004,6 @@ instance Serial BlockMode where
       _ -> fail "Not the place of a node's block files"
     where
       path = getBE @Word32 >>= getByteString . fromIntegral >>= either (fail . show) (return . T.unpack) . decodeUtf8'
-
--- | Key of where each transaction of a block starts in the records of the
--- block in the node's files, t'TxPlaces', in the column family of the
--- blocks. Written in the batch of the import of the block, beside its
--- t'BlockFileKey' ('Haskoin.Store.Logic.importBlockAt'), and left as it
--- is when the block is reverted, as the records are.
-data TxPlacesKey
-  = -- | the key of a block
-    TxPlacesKey !BlockHash
-  deriving stock (Show, Eq, Ord, Generic)
-  deriving anyclass (Hashable)
-
-instance Serial TxPlacesKey where
-  -- 0x1b · BlockHash
-  put (TxPlacesKey h) = put @Word8 0x1b >> put h
-  get = do
-    expectByte 0x1b
-    TxPlacesKey <$> get
-
-instance Key TxPlacesKey
-
-instance KeyValue TxPlacesKey TxPlaces
 
 -- | Where each transaction of a block starts: in the bytes of the block,
 -- and in the undo data of the block, the list of the coins that it spends.
