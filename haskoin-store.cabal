@@ -5,7 +5,7 @@ cabal-version: 2.0
 -- see: https://github.com/sol/hpack
 
 name:           haskoin-store
-version:        3.0.0
+version:        4.0.0
 synopsis:       Storage and index for Bitcoin and Bitcoin Cash
 description:    An indexer for Bitcoin and Bitcoin Cash. It follows a full node on the same
                 machine, Bitcoin Core or Bitcoin Cash Node, which validates everything: it
@@ -258,7 +258,7 @@ library
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-client >=1.0.0 && <1.1
-    , haskoin-core >=4.0.0 && <5.1
+    , haskoin-core >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-client-tls >=0.4.0 && <0.5
@@ -267,8 +267,8 @@ library
     , nqe >=0.7.2 && <0.8
     , rocksdb-haskell-jprupp >=3.0.0 && <3.1
     , rocksdb-query >=0.9.0 && <0.10
-    , secp256k1-haskell >=3.2.0 && <3.3
-    , statsd-rupp >=0.7.0 && <0.8
+    , secp256k1-haskell >=3.3.0 && <3.4
+    , statsd-rupp >=0.8.0 && <0.9
     , stm >=2.5.3.1 && <2.6
     , text >=2.1.4 && <2.2
     , time ==1.14.*
@@ -282,8 +282,8 @@ library
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5
-    , warpy >=0.1.0 && <0.2
-    , warpy-server >=0.1.0 && <0.2
+    , warpy >=0.2.0 && <0.3
+    , warpy-server >=0.2.0 && <0.3
     , websockets >=0.13.0.0 && <0.14
   default-language: GHC2024
   if flag(fallback-certificates)
@@ -323,10 +323,10 @@ library integration
     , containers ==0.7.*
     , directory >=1.3.10.1 && <1.4
     , filepath >=1.5.5.0 && <1.6
-    , haskoin-core >=4.0.0 && <5.1
+    , haskoin-core >=5.0.0 && <5.1
     , haskoin-store
     , random >=1.3.1 && <1.4
-    , secp256k1-haskell >=3.2.0 && <3.3
+    , secp256k1-haskell >=3.3.0 && <3.4
     , temporary ==1.3.*
     , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
@@ -356,7 +356,7 @@ executable haskoin-node-files
     , deepseq >=1.5.1.0 && <1.6
     , directory >=1.3.10.1 && <1.4
     , filepath >=1.5.5.0 && <1.6
-    , haskoin-core >=4.0.0 && <5.1
+    , haskoin-core >=5.0.0 && <5.1
     , haskoin-store
     , text >=2.1.4 && <2.2
   default-language: GHC2024
@@ -381,13 +381,13 @@ executable haskoin-store
     , directory >=1.3.10.1 && <1.4
     , filepath >=1.5.5.0 && <1.6
     , haskoin-client >=1.0.0 && <1.1
-    , haskoin-core >=4.0.0 && <5.1
+    , haskoin-core >=5.0.0 && <5.1
     , haskoin-store
     , hedis >=0.16.4 && <0.17
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.2 && <0.8
     , optparse-applicative >=0.19.0.0 && <0.20
-    , statsd-rupp >=0.7.0 && <0.8
+    , statsd-rupp >=0.8.0 && <0.9
     , stm >=2.5.3.1 && <2.6
     , streaming-commons >=0.2.3 && <0.3
     , text >=2.1.4 && <2.2
@@ -543,7 +543,7 @@ test-suite spec
     , fast-logger >=3.2.7 && <3.4
     , filepath >=1.5.5.0 && <1.6
     , haskoin-client >=1.0.0 && <1.1
-    , haskoin-core >=4.0.0 && <5.1
+    , haskoin-core >=5.0.0 && <5.1
     , haskoin-store
     , hedis >=0.16.4 && <0.17
     , hspec >=2.11.17 && <2.12
@@ -556,7 +556,7 @@ test-suite spec
     , process >=1.6.26.1 && <1.7
     , rocksdb-haskell-jprupp >=3.0.0 && <3.1
     , rocksdb-query >=0.9.0 && <0.10
-    , secp256k1-haskell >=3.2.0 && <3.3
+    , secp256k1-haskell >=3.3.0 && <3.4
     , stm >=2.5.3.1 && <2.6
     , testbed >=0.3.0 && <0.4
     , text >=2.1.4 && <2.2
@@ -567,7 +567,7 @@ test-suite spec
     , wai >=3.2.5 && <3.3
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
-    , warpy >=0.1.0 && <0.2
+    , warpy >=0.2.0 && <0.3
     , websockets >=0.13.0.0 && <0.14
     , zlib >=0.7.1 && <0.8
     , zstd >=0.1.4.0 && <0.2
@@ -616,7 +616,7 @@ benchmark haskoin-store-bench
     , fast-logger >=3.2.7 && <3.4
     , filepath >=1.5.5.0 && <1.6
     , haskoin-client >=1.0.0 && <1.1
-    , haskoin-core >=4.0.0 && <5.1
+    , haskoin-core >=5.0.0 && <5.1
     , haskoin-store
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
@@ -632,5 +632,5 @@ benchmark haskoin-store-bench
     , text >=2.1.4 && <2.2
     , unordered-containers >=0.2.21 && <0.3
     , vector >=0.13.2.0 && <0.14
-    , warpy-server >=0.1.0 && <0.2
+    , warpy-server >=0.2.0 && <0.3
   default-language: GHC2024
