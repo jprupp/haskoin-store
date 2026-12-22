@@ -23,9 +23,11 @@ module Haskoin.Store.Web.Config
   )
 where
 
-import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, retry, writeTVar)
-import Control.Exception (SomeException, mask, throwIO, try)
-import Data.IORef (IORef)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar)
+import Control.Concurrent.STM (TVar)
+import Control.Exception (SomeException, mask, throwIO, try, uninterruptibleMask_)
+import Control.Monad (forM_)
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Int (Int64)
 import Haskoin.Bitcoind.Rpc (RpcConfig)
 import Haskoin.Block (BlockHash, BlockHeight)
@@ -149,35 +151,43 @@ data Feeds (n :: Net) = Feeds
 -- that starts after it arrived, and takes its result: so each answer is of
 -- a moment within its request, and a burst of requests makes one read in
 -- place of one each.
-data Coalesce a = Coalesce
-  { started :: !(TVar Int),
-    running :: !(TVar Bool),
-    finished :: !(TVar (Int, Maybe (Either SomeException a)))
-  }
+-- | The state of a coalesced action: idle, or one run going with the
+-- result that its waiters will share, and maybe the run that waits for it,
+-- which the requests that came during the first join.
+newtype Coalesce a = Coalesce (IORef (Turn a))
+
+data Turn a
+  = Idle
+  | Going !(MVar ()) !(Maybe (MVar (Either SomeException a)))
 
 newCoalesce :: IO (Coalesce a)
-newCoalesce = Coalesce <$> newTVarIO 0 <*> newTVarIO False <*> newTVarIO (0, Nothing)
+newCoalesce = Coalesce <$> newIORef Idle
 
 -- | Run the action, or take the result of a run of it that started after
--- this call.
+-- this call: a call during a run joins the next one, which starts when the
+-- run ends.
 coalesced :: Coalesce a -> IO a -> IO a
-coalesced c act = do
-  want <- atomically $ (+ 1) <$> readTVar c.started
-  let turn = do
-        (m, r) <- readTVar c.finished
-        case r of
-          Just done | m >= want -> return (Right done)
-          _ ->
-            readTVar c.running >>= \case
-              True -> retry
-              False -> do
-                n <- (+ 1) <$> readTVar c.started
-                writeTVar c.started n
-                writeTVar c.running True
-                return (Left n)
-  atomically turn >>= \case
-    Right r -> either throwIO return r
-    Left n -> mask $ \restore -> do
+coalesced (Coalesce ref) act = do
+  mine <- newEmptyMVar
+  slot <- newEmptyMVar
+  role <- atomicModifyIORef' ref $ \case
+    Idle -> (Going mine Nothing, Lead)
+    Going d Nothing -> (Going d (Just slot), Next d)
+    t@(Going _ (Just n)) -> (t, Join n)
+  case role of
+    Lead -> lead mine Nothing
+    Next d -> uninterruptibleMask_ (readMVar d) >> lead mine (Just slot)
+    Join n -> readMVar n >>= either throwIO return
+  where
+    lead mine shared = mask $ \restore -> do
+      -- the run before this one has ended and leaves the turn to it
+      forM_ shared $ \_ -> atomicModifyIORef' ref (const (Going mine Nothing, ()))
       r <- try (restore act)
-      atomically $ writeTVar c.finished (n, Just r) >> writeTVar c.running False
+      forM_ shared (`putMVar` r)
+      atomicModifyIORef' ref $ \case
+        Going d Nothing | d == mine -> (Idle, ())
+        t -> (t, ())
+      putMVar mine ()
       either throwIO return r
+
+data Role a = Lead | Next !(MVar ()) | Join !(MVar (Either SomeException a))
