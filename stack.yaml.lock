@@ -23,6 +23,17 @@ packages:
     commit: d66e9499d13840edf839d02f80775e81f8e813c6
     git: https://github.com/jprupp/haskoin-core
 - completed:
+    commit: c55e40a2f815782a29586902498b0f7bfc2f9638
+    git: https://github.com/jprupp/haskoin-client
+    name: haskoin-client
+    pantry-tree:
+      sha256: b3648bd7897b943d92b14037045d582dd0613cc7f867525a2c1d59d2d490a8ad
+      size: 4052
+    version: 1.0.0
+  original:
+    commit: c55e40a2f815782a29586902498b0f7bfc2f9638
+    git: https://github.com/jprupp/haskoin-client
+- completed:
     commit: 836cc276c48b83608cf015aedac5620c0e2f6a2a
     git: https://github.com/jprupp/rocksdb-query
     name: rocksdb-query
@@ -33,6 +44,17 @@ packages:
   original:
     commit: 836cc276c48b83608cf015aedac5620c0e2f6a2a
     git: https://github.com/jprupp/rocksdb-query
+- completed:
+    commit: 65374c16963b789d08131148132539a885e17810
+    git: https://github.com/jprupp/rocksdb-haskell
+    name: rocksdb-haskell-jprupp
+    pantry-tree:
+      sha256: 052d80635df14741e77a6567ebf6bb756bfacfac8870d4508c9d6939ffa27613
+      size: 1450
+    version: 3.0.0
+  original:
+    commit: 65374c16963b789d08131148132539a885e17810
+    git: https://github.com/jprupp/rocksdb-haskell
 - completed:
     commit: e7b95d6db6fe56f161f551eea2296ee61aa877d3
     git: https://github.com/jprupp/warpy
