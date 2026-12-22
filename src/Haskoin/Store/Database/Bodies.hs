@@ -298,7 +298,7 @@ heldBlocks r refs = case r.table of
 -- Positions close together are one read, and those far apart one each. A
 -- position that the block does not have has no place, and neither has the
 -- one after the last transaction of the block, nor a transaction of a
--- block without places in the node's files ('noPlace').
+-- block without places in the node's files ('Haskoin.Store.Database.TxSlots.noPlace').
 slotPlaces :: DatabaseReader n -> Word64 -> Word32 -> [Word32] -> IO (IntMap.IntMap (Word32, Word32))
 slotPlaces r slot count positions = case [p | p <- positions, p < count] of
   [] -> return IntMap.empty

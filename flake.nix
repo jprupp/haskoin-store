@@ -27,7 +27,7 @@
       flake = false;
     };
     haskoin-client = {
-      url = "github:jprupp/haskoin-client/aa23abdf06d42a633bd9a73ad97f893c161a33ad";
+      url = "github:jprupp/haskoin-client/98cc8caaf1300c6528377e5adf5d4302eabc5921";
       flake = false;
     };
     rocksdb-query = {

@@ -23,6 +23,17 @@ packages:
     commit: 89051633c7f6103a739a8d25a3dcea67d41722cd
     git: https://github.com/jprupp/haskoin-core
 - completed:
+    commit: 98cc8caaf1300c6528377e5adf5d4302eabc5921
+    git: https://github.com/jprupp/haskoin-client
+    name: haskoin-client
+    pantry-tree:
+      sha256: 94cd622e15f13e83aa7d01ad1eea157b69d47a500cff4b06fe27b84edfeb7c8a
+      size: 3996
+    version: 1.0.0
+  original:
+    commit: 98cc8caaf1300c6528377e5adf5d4302eabc5921
+    git: https://github.com/jprupp/haskoin-client
+- completed:
     commit: 040d50b225139d3f8509cca491ff88fbd51527be
     git: https://github.com/jprupp/rocksdb-query
     name: rocksdb-query
