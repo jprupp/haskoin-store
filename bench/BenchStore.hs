@@ -37,7 +37,8 @@ import Haskoin.Store
 import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Writer (runWriterReport)
-import Haskoin.Store.Fleet.Member (noteBest)
+import Haskoin.Store.Fleet.Member (noteBest, noteSynced)
+import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
@@ -119,6 +120,9 @@ benchStoreWith folder cfg write action = do
               atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
               forM_ member (`noteBest` h)
               publish (StoreBestBlock h) pub
+        -- the bench writes every block itself: its store is in sync from
+        -- the start, and its member may take turns once it is well
+        forM_ member (atomically . noteSynced)
         withStoreFleet member . withFleetEvents pub member $ \events ->
           action
             Store
@@ -159,6 +163,8 @@ storeConfig :: Network n -> FilePath -> Maybe String -> Logger -> Int -> StoreCo
 storeConfig net dir redis logger cache =
   StoreConfig
     { db = dir,
+      folder = dir,
+      keep = defaultKeep,
       net = net,
       redis = redis,
       gap = 32,

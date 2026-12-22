@@ -599,6 +599,8 @@ deletes the data.
   ([node.md](node.md#setting-it-up)).
 - **The store stops with status 78.** It found a database of another version: see
   [When the store refuses the database](#when-the-store-refuses-the-database).
+- **The store stops with status 75 and starts again.** Its node's chain changed by more than the 100 blocks that the
+  store keeps. It builds its database again from nothing; the check `preparation` of `/health` says so until it ends.
 - **Nix compiles for hours.** The binary cache was not used, or the machine is ARM. A commit of `master` without a
   pre-release in the cache builds the store itself, about an hour, and nothing else.
 

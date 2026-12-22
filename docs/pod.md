@@ -48,7 +48,9 @@ through Unix sockets in a third volume, `haskoin-btc-sockets`, mounted at `/sock
 systemd starts the pod at boot and starts again any container that stops. The store starts after the node and
 waits for it. It exits with status 78 (`EX_CONFIG`) when it refuses a database, and its unit has
 `RestartPreventExitStatus=78`, so systemd does not start it again in a loop
-([bootstrap.md](bootstrap.md)).
+([bootstrap.md](bootstrap.md)). It exits with status 75 (`EX_TEMPFAIL`) after a reorganisation deeper than the 100
+blocks that it keeps: systemd starts it again, and it builds its database again from nothing, its `/health` saying so
+meanwhile.
 
 ## The networks and their ports
 

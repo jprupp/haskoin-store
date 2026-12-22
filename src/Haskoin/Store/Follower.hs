@@ -59,6 +59,14 @@
 -- read in the node's files too, at the places that its import recorded
 -- ('Haskoin.Store.Logic.revertBlock'): the store keeps no copy of it.
 --
+-- = When it is in sync
+--
+-- Each walk that ends with the store at its node's best block
+-- ('Haskoin.Store.Follow.InSync') tells it ('onSynced'): the member of
+-- the fleet takes no turn before the first, so that a store that starts
+-- behind what it last reported does not speak for old blocks
+-- ('Haskoin.Store.Fleet.turn').
+--
 -- = While it reorganises
 --
 -- From before the first block that a walk takes back until the walk has
@@ -81,6 +89,11 @@
 -- * the node's best chain left a block of the store's chain whose records
 --   the node's files no longer hold ('Haskoin.Store.Follow.Gone'). This
 --   one is for good: only a new database mends it;
+-- * a reorganisation deeper than the store keeps
+--   ('Haskoin.Store.Follow.TooDeep'). The follower writes the marker
+--   @rebuild@ ('Haskoin.Store.Prepare.markRebuild') and throws
+--   t'RebuildNeeded': the store stops, the program exits with status 75,
+--   and the next start builds the database again from nothing;
 -- * the node gives bytes that do not hash to the block asked for, or its
 --   files do not give a block that it has;
 -- * a block of the store's chain that the node has is not in its files;
@@ -138,6 +151,7 @@ import Control.Concurrent.STM
 import Control.Exception (Exception (..), SomeException, finally, fromException, onException, throwIO)
 import Control.Monad (forM_, forever, unless, when)
 import Data.Functor ((<&>))
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Int (Int64)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -209,6 +223,7 @@ import Haskoin.Store.Node.Shared
   )
 import Haskoin.Store.Node.Watch (Located (..), StampChange (..), WatchFailure (..))
 import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.Prepare (RebuildNeeded (..), markRebuild, rebuildMarker)
 import NQE (publish)
 
 -- | What the follower needs.
@@ -219,6 +234,17 @@ data FollowerConfig (n :: Net) = FollowerConfig
     shared :: !(Shared n),
     -- | the most blocks taken in to a round of the walk
     batch :: !Int,
+    -- | the most blocks taken back in a reorganisation: deeper, the store
+    -- is built again ('Haskoin.Store.Follow.tooDeep',
+    -- 'Haskoin.Store.Follow.defaultKeep')
+    keep :: !Word32,
+    -- | the folder of the network, where the marker @rebuild@ goes
+    -- ('Haskoin.Store.Prepare.rebuildMarker')
+    folder :: !FilePath,
+    -- | told at the end of each walk that ends with the store at its
+    -- node's best block: the member of the fleet takes no turn before the
+    -- first ('Haskoin.Store.Fleet.Member.noteSynced')
+    onSynced :: !(STM ()),
     logger :: !Logger,
     -- | where the follower keeps the node's best block as it last heard
     -- it (the follower's @nodeBest@), which it alone writes: made by
@@ -302,7 +328,12 @@ data Follower (n :: Net) = Follower
     checking :: !(TVar (Maybe (Int, Int))),
     -- | how many blocks the last check looked at, or the first would: what
     -- @\/health@ says of a check that is due and has not begun
-    checkTotal :: !(TVar Int)
+    checkTotal :: !(TVar Int),
+    -- | the highest height that the store's tip has been at since the
+    -- follower started: how deep a reorganisation goes is counted from it
+    -- ('Haskoin.Store.Follow.tooDeep'). Each walk raises it to the tip
+    -- that it reads, so 0 before the first is the same as the tip
+    highest :: !(IORef BlockHeight)
   }
 
 -- | An import that failed: the walk stops, for good.
@@ -334,6 +365,7 @@ withFollower config action = do
   walkedFrom <- newTVarIO Nothing
   checking <- newTVarIO Nothing
   checkTotal <- newTVarIO 0
+  highest <- newIORef 0
   let self =
         Follower
           { config,
@@ -347,7 +379,8 @@ withFollower config action = do
             reorganising,
             walkedFrom,
             checking,
-            checkTotal
+            checkTotal,
+            highest
           }
   startImporter importer
   (_, _, total) <- checkSpan self config.shared
@@ -431,14 +464,16 @@ follow self = do
       when (walkDue relinked (stop >>= (.waits)) now) (walkFrom now)
   where
     walkFrom now =
-      tryAny (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch . walking self)
+      tryAny (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch self.config.keep . walking self)
         >>= \r ->
           reopen >> case r of
             Right (Followed back on) -> do
+              atomically self.config.onSynced
               clear
               when (back > 0 || on > 1) . say self LevelInfo . T.pack . unwords $
                 ["Following the node: took", show back, "blocks back and", show on, "in"]
               setStoreHeight self.importer
+            Right (Refused p@(Follow.TooDeep tip _ _)) -> rebuild p tip
             Right (Refused p) -> refuse now p
             Left e
               | Just (ImportFailed why) <- fromException e -> lasting why
@@ -466,6 +501,28 @@ follow self = do
             Follow.Gone {} -> Lasting
             _ -> Walked
       stopWith self kind (if kind == Walked then Just now else Nothing) h height (describeProblem p)
+    -- deeper than the store keeps: the marker, synced, then the stop of
+    -- the store, which the program ends with status 75
+    rebuild p tip = do
+      now <- getCurrentTime
+      let why = describeProblem p
+      stopWith self Lasting Nothing tip.hash tip.height why
+      markRebuild self.config.folder . T.unwords $
+        [ "A reorganisation deeper than",
+          T.pack (show self.config.keep),
+          "blocks: the node's best chain left block",
+          blockHashToHex tip.hash,
+          "at height",
+          T.pack (show tip.height) <> ",",
+          "at",
+          T.pack (show now)
+        ]
+      say self LevelError . T.pack . unwords $
+        [ "The store stops: it wrote the marker",
+          rebuildMarker self.config.folder <> ",",
+          "and its next start builds the database again from nothing"
+        ]
+      throwIO (RebuildNeeded why)
     filesFailed now failure = do
       tip <- storeTip self
       let reason = T.pack (displayException (SharedFailed failure))
@@ -502,6 +559,7 @@ problemBlock :: Problem -> (BlockHash, BlockHeight)
 problemBlock = \case
   Follow.Behind tip _ _ -> (tip.hash, tip.height)
   Follow.Gone tip _ -> (tip.hash, tip.height)
+  Follow.TooDeep tip _ _ -> (tip.hash, tip.height)
   Follow.Genesis ours _ -> (ours, 0)
   Follow.WrongBytes asked height _ -> (asked, height)
   Follow.FilesWrong asked height _ -> (asked, height)
@@ -818,6 +876,9 @@ walking :: (KnownNetwork n) => Follower n -> Int -> Walk IO (Block n, BlockFileV
 walking self since =
   Walk
     { tip = storeTip self,
+      top = do
+        t <- storeTip self
+        atomicModifyIORef' self.highest (\h -> let m = max h t.height in (m, m)),
       best = do
         seen <- bestSeen lk
         known <- readTVarIO self.nodeBest

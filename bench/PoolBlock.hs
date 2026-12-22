@@ -83,6 +83,7 @@ import Haskoin
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet.Member (Member (..), memberTip, setHealthy)
 import Haskoin.Store.Fleet.Redis (newPin, poolIds)
+import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withTempDirectory)
@@ -142,6 +143,8 @@ poolBlockBench args = do
           let config =
                 StoreConfig
                   { db = dir,
+                    folder = dir,
+                    keep = defaultKeep,
                     net,
                     redis = Just (redisURL redisSecret.password p),
                     gap = 32,

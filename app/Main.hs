@@ -50,10 +50,11 @@ import Haskoin.Store
   )
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
+import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Log (LogLevel (..), Logger, logInfo, withLogger, withSource)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Notify (notifyReady)
-import Haskoin.Store.Prepare (DatabaseRefused, PrepareConfig (..), PrepareFailed, askAgain, newAsk, prepare)
+import Haskoin.Store.Prepare (DatabaseRefused, PrepareConfig (..), PrepareFailed, RebuildNeeded, askAgain, newAsk, prepare)
 import Haskoin.Store.RedisChoice (redisPort)
 import Haskoin.Store.Resolve (Given (..), fasterBlocksTimeOf, nodeNetworkFor, withFasterBlocksTime)
 import Haskoin.Store.Runtime (runtimeMetrics)
@@ -582,7 +583,9 @@ statsdAggregates = False
 -- holds), is printed as one message that says what to do, and the program
 -- exits with status 1 ("Haskoin.Store.Startup"). So is the loss of the
 -- connection to Redis while the store runs, and a Redis that refuses a
--- write because it is full, with what to do about it.
+-- write because it is full, with what to do about it. A reorganisation
+-- deeper than the store keeps ends it with status 75, to be started again
+-- and to build its database from nothing ("Haskoin.Store.Prepare").
 main :: IO ()
 main = handle startupError $ do
   -- SIGTERM, which systemd and Podman send, stops the store as SIGINT does
@@ -615,11 +618,23 @@ main = handle startupError $ do
       | Just (s :: DatabaseRefused) <- fromException e = do
           hPutStrLn stderr ("haskoin-store: " <> displayException s)
           exitWith (ExitFailure 78)
+    -- EX_TEMPFAIL of sysexits: a reorganisation deeper than the store
+    -- keeps left the marker @rebuild@, and the next start builds the
+    -- database again from nothing ("Haskoin.Store.Prepare"); the units
+    -- start it again
+    startupError e
+      | Just (s :: RebuildNeeded) <- rebuildOf e = do
+          hPutStrLn stderr ("haskoin-store: " <> displayException s <> " The store stops, to build its database again at its next start.")
+          exitWith (ExitFailure 75)
     startupError e = case startupOf e of
       Just msg -> do
         hPutStrLn stderr ("haskoin-store: " <> msg)
         exitWith (ExitFailure 1)
       Nothing -> throwIO e
+    rebuildOf :: SomeException -> Maybe RebuildNeeded
+    rebuildOf e
+      | Just (ExceptionInLinkedThread _ inner) <- fromException e = rebuildOf inner
+      | otherwise = fromException e
     startupOf :: SomeException -> Maybe String
     startupOf e
       | Just (StartupError msg) <- fromException e = Just (T.unpack msg)
@@ -789,6 +804,8 @@ run cfg =
       withStore
         StoreConfig
           { db = started.folder </> "db",
+            folder = started.folder,
+            keep = defaultKeep,
             net,
             redis = Just started.redis,
             gap = cfg.webLimits.xpubGap,

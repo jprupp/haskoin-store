@@ -54,9 +54,11 @@ import Haskoin.Store.Prepare
     awaitAsk,
     bootstrapMarker,
     clearMarked,
+    markRebuild,
     needsIndex,
     newAsk,
     prepareStep,
+    rebuildMarker,
     replacedFolder,
     settleVersion,
   )
@@ -66,6 +68,7 @@ import Network.Socket.ByteString (recv, sendAll)
 import System.Directory
   ( createDirectory,
     doesDirectoryExist,
+    doesFileExist,
     doesPathExist,
     getFileSize,
     getModificationTime,
@@ -119,6 +122,29 @@ spec = describe "Haskoin.Store.Prepare" $ do
         createDirectory (folder </> "db")
         clearMarked quiet folder `shouldReturn` []
         doesPathExist (folder </> "db") `shouldReturn` True
+    it "deletes the database after a reorganisation deeper than the store keeps, and says why the marker says" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        createDirectory (folder </> "db")
+        writeFile (folder </> "db" </> "CURRENT") "x"
+        -- what a replacement cut short left, and the files of a bootstrap
+        createDirectory (replacedFolder folder)
+        createDirectory (folder </> "bootstrap")
+        markRebuild folder "A reorganisation deeper than 100 blocks"
+        doesFileExist (rebuildMarker folder) `shouldReturn` True
+        clearMarked quiet folder `shouldReturn` ["A reorganisation deeper than 100 blocks"]
+        listDirectory folder `shouldReturn` []
+    it "says a reason of its own for a marker that says nothing, and deletes a folder with no database too" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        writeFile (rebuildMarker folder) ""
+        clearMarked quiet folder `shouldReturn` ["A reorganisation deeper than the store keeps"]
+        listDirectory folder `shouldReturn` []
+    it "says both reasons when both markers are there, the reorganisation first" $
+      withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
+        createDirectory (folder </> "db")
+        markRebuild folder "deep"
+        writeFile (bootstrapMarker folder) ""
+        clearMarked quiet folder `shouldReturn` ["deep", "A bootstrap started and did not end"]
+        listDirectory folder `shouldReturn` []
   describe "settleVersion" $ do
     it "replaces a database of an older version with the setting: deleted, and why said" $
       withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do

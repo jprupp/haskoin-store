@@ -49,6 +49,20 @@
 -- next start, the marker makes the store delete its database and its
 -- temporary files, and prepare again: a bootstrap, on its own.
 --
+-- = A reorganisation deeper than the store keeps
+--
+-- A store takes back at most @keep@ blocks (100) in a reorganisation
+-- ("Haskoin.Store.Follow", 'Haskoin.Store.Follow.TooDeep'). Deeper, its
+-- follower writes the marker @rebuild@ in the folder of the network, with
+-- why, the block and the time, and syncs it ('markRebuild'); then the
+-- store stops as at any stop, and the program exits with EX_TEMPFAIL (75,
+-- t'RebuildNeeded'), which its units restart. At the next start the
+-- marker is handled as that of a bootstrap that did not end, before
+-- anything else: the database is moved aside, deleted, and built again
+-- from nothing, and every report of the preparation says why, with the
+-- check @preparation@ of @\/health@ (503). To its fleet, this is a store
+-- that stopped and a new one that joins.
+--
 -- = A database of another version
 --
 -- Before it looks at the data, the store reads the version of its
@@ -125,8 +139,11 @@ module Haskoin.Store.Prepare
     databaseState,
     prepare,
 
-    -- * The marker
+    -- * The markers
     bootstrapMarker,
+    rebuildMarker,
+    markRebuild,
+    RebuildNeeded (..),
     clearMarked,
 
     -- * The version
@@ -139,7 +156,7 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (Exception (..), throwIO, try)
+import Control.Exception (Exception (..), bracket, throwIO, try)
 import Control.Monad (void, when)
 import Data.Foldable (find)
 import Data.List.NonEmpty qualified as NE
@@ -180,6 +197,8 @@ import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import Haskoin.Store.NodeHealth (isRegtest, nodeSynced)
 import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly, renameDirectory)
 import System.FilePath ((</>))
+import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
+import System.Posix.Unistd (fileSynchronise)
 import System.Timeout (timeout)
 
 -- | Whether the database of a store holds anything.
@@ -349,6 +368,35 @@ data PrepareConfig (n :: Net) = PrepareConfig
 bootstrapMarker :: FilePath -> FilePath
 bootstrapMarker folder = folder </> "bootstrap-started"
 
+-- | The marker of a database to be built again from nothing, after a
+-- reorganisation deeper than the store keeps, in the folder of a network:
+-- see the head of the module.
+rebuildMarker :: FilePath -> FilePath
+rebuildMarker folder = folder </> "rebuild"
+
+-- | Write the marker of a database to be built again, in the folder of a
+-- network, with why (the reason, the block and the time), and sync it
+-- and the folder: once this returns, the next start builds the database
+-- again, whatever happens to the process. The next start reads only that
+-- the marker is there; what it says is for the operator.
+markRebuild :: FilePath -> Text -> IO ()
+markRebuild folder why = do
+  let marker = rebuildMarker folder
+  T.writeFile marker (why <> "\n")
+  synced marker
+  synced folder
+  where
+    synced path = bracket (openFd path ReadOnly defaultFileFlags) closeFd fileSynchronise
+
+-- | The store stops to be built again at its next start: it wrote the
+-- marker ('markRebuild'), and says why. The program exits with
+-- EX_TEMPFAIL (75), and whatever runs it starts it again.
+newtype RebuildNeeded = RebuildNeeded Text
+  deriving (Eq, Show)
+
+instance Exception RebuildNeeded where
+  displayException (RebuildNeeded why) = T.unpack why
+
 -- | Whether the database in the folder of a network has data: see the
 -- head of the module. The database is opened and closed again, before the
 -- store opens it.
@@ -361,11 +409,49 @@ databaseState net folder = do
     else withLayeredReader net 20 dir Nothing Nothing $ \reader ->
       maybe EmptyDatabase (const HasData) <$> (chainRead reader).getBestBlock
 
--- | Delete the database and the temporary files of a bootstrap that did
--- not end, as its marker says, with a warning that says why: gives why,
--- if the marker was there.
+-- | Delete the database to be built again, as a marker says: that of a
+-- reorganisation deeper than the store keeps ('rebuildMarker'), or that
+-- of a bootstrap that did not end ('bootstrapMarker'), with its
+-- temporary files. Each with a warning that says why: gives why, for
+-- each marker that was there. The marker goes last, once the database
+-- is gone: a start killed in between does it again.
 clearMarked :: Logger -> FilePath -> IO [Text]
 clearMarked logger folder = do
+  deep <- clearRebuild logger folder
+  started <- clearBootstrap logger folder
+  pure (deep <> started)
+
+-- | The marker of a database to be built again after a reorganisation
+-- deeper than the store keeps: the database is moved aside in one step
+-- of the file system, then deleted, as for a database of an older version
+-- ('settleVersion'). What a replacement cut short left aside goes first.
+clearRebuild :: Logger -> FilePath -> IO [Text]
+clearRebuild logger folder = do
+  let marker = rebuildMarker folder
+      dir = folder </> "db"
+      aside = replacedFolder folder
+  there <- doesFileExist marker
+  if not there
+    then pure []
+    else do
+      said <- T.strip <$> T.readFile marker
+      let why
+            | T.null said = "A reorganisation deeper than the store keeps"
+            | otherwise = said
+      logWarn logger . T.unwords $
+        [why <> ":", "the store deletes its database and builds it again from nothing"]
+      removePathForcibly aside
+      exists <- doesDirectoryExist dir
+      when exists (renameDirectory dir aside)
+      removePathForcibly aside
+      removePathForcibly (folder </> "bootstrap")
+      removeFile marker
+      pure [why]
+
+-- | The marker of a bootstrap that did not end: the database and the
+-- temporary files of the bootstrap are deleted.
+clearBootstrap :: Logger -> FilePath -> IO [Text]
+clearBootstrap logger folder = do
   let marker = bootstrapMarker folder
       why = "A bootstrap started and did not end"
   there <- doesFileExist marker

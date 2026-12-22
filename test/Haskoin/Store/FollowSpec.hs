@@ -23,7 +23,8 @@
 -- blocks from the first, and the walk takes blocks back from its end and
 -- puts blocks on it. A walk that ends because the node is behind is made
 -- again while the node moves, as the follower walks again at the node's
--- next block.
+-- next block. The store takes back no more than it keeps, counted from
+-- the highest that its tip has been in the run: deeper, the walk stops.
 module Haskoin.Store.FollowSpec (spec) where
 
 import Control.Monad (unless, when)
@@ -34,6 +35,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Word (Word32)
 import Haskoin (BlockHash, BlockHeader (..), BlockHeight, btcRegTest, headerHash, sha256)
 import Haskoin.Store.Follow
 import System.Timeout (timeout)
@@ -45,33 +47,66 @@ spec :: Spec
 spec = do
   describe "The next step of a store that follows a node" $ do
     it "is nothing when the tip is the node's best block" $
-      next 10 (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 5 'a' True) `shouldBe` InSync
+      next 10 deep (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 5 'a' True) `shouldBe` InSync
     it "takes in the next blocks, at most so many, when the tip is on the best chain below its end" $ do
-      next 10 (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 30 'z' True) `shouldBe` Import [6 .. 15]
-      next 10 (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 7 'z' True) `shouldBe` Import [6, 7]
-      next 0 (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 7 'z' True) `shouldBe` Import [6]
+      next 10 deep (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 30 'z' True) `shouldBe` Import [6 .. 15]
+      next 10 deep (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 7 'z' True) `shouldBe` Import [6, 7]
+      next 0 deep (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 7 'z' True) `shouldBe` Import [6]
     it "takes the tip back when the best chain has another block at its height, whether the node has it or not" $ do
-      next 10 (tip 5 'a') (Just (seen 5 'a' False)) (Just (hashOf 'b')) (seen 7 'z' True)
+      next 10 deep (tip 5 'a') (Just (seen 5 'a' False)) (Just (hashOf 'b')) (seen 7 'z' True)
         `shouldBe` Revert (Replaced (hashOf 'b')) (hashOf 'a')
-      next 10 (tip 5 'a') Nothing (Just (hashOf 'b')) (seen 7 'z' True)
+      next 10 deep (tip 5 'a') Nothing (Just (hashOf 'b')) (seen 7 'z' True)
         `shouldBe` Revert (Replaced (hashOf 'b')) (hashOf 'a')
       -- however far the node's best block is, and with no floor
-      next 10 (tip 900 'a') Nothing (Just (hashOf 'b')) (seen 900 'z' True)
+      next 10 deep (tip 900 'a') Nothing (Just (hashOf 'b')) (seen 900 'z' True)
         `shouldBe` Revert (Replaced (hashOf 'b')) (hashOf 'a')
     it "takes the tip back when the node has it off a shorter best chain" $
-      next 10 (tip 5 'a') (Just (seen 5 'a' False)) Nothing (seen 2 'z' True) `shouldBe` Revert Shortened (hashOf 'a')
+      next 10 deep (tip 5 'a') (Just (seen 5 'a' False)) Nothing (seen 2 'z' True) `shouldBe` Revert Shortened (hashOf 'a')
     it "takes nothing back, and waits, when the node does not have the tip and its chain is shorter" $
-      next 10 (tip 5 'a') Nothing Nothing (seen 2 'z' True) `shouldBe` Stop (Behind (tip 5 'a') (hashOf 'z') 2)
+      next 10 deep (tip 5 'a') Nothing Nothing (seen 2 'z' True) `shouldBe` Stop (Behind (tip 5 'a') (hashOf 'z') 2)
     it "asks again when the node's answers do not agree" $ do
-      next 10 (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 5 'z' True) `shouldBe` Again
-      next 10 (tip 5 'a') (Just (seen 5 'a' False)) (Just (hashOf 'a')) (seen 7 'z' True) `shouldBe` Again
+      next 10 deep (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 5 'z' True) `shouldBe` Again
+      next 10 deep (tip 5 'a') (Just (seen 5 'a' False)) (Just (hashOf 'a')) (seen 7 'z' True) `shouldBe` Again
     it "never takes the genesis block back" $ do
-      next 10 (tip 0 'g') (Just (seen 0 'g' False)) (Just (hashOf 'h')) (seen 9 'z' True)
+      next 10 deep (tip 0 'g') (Just (seen 0 'g' False)) (Just (hashOf 'h')) (seen 9 'z' True)
         `shouldBe` Stop (Genesis (hashOf 'g') (hashOf 'h'))
-      next 10 (tip 0 'g') (Just (seen 0 'g' False)) Nothing (seen 9 'z' True)
+      next 10 deep (tip 0 'g') (Just (seen 0 'g' False)) Nothing (seen 9 'z' True)
         `shouldSatisfy` \case
           Stop _ -> True
           _ -> False
+  describe "How deep a store that follows a node takes its chain back" $ do
+    it "is too deep only for a fork more than so many blocks below the highest tip" $ do
+      tooDeep 100 1000 900 `shouldBe` False
+      tooDeep 100 1000 899 `shouldBe` True
+      tooDeep 100 1000 0 `shouldBe` True
+      tooDeep 100 99 0 `shouldBe` False
+      tooDeep 0 5 4 `shouldBe` True
+      tooDeep 0 5 5 `shouldBe` False
+      tooDeep 100 5 5 `shouldBe` False
+      tooDeep 100 5 9 `shouldBe` False
+      tooDeep maxBound maxBound 0 `shouldBe` False
+    it "takes the tip back while its fork is no more than so many blocks below the highest tip" $ do
+      next 10 (Depth 100 1000) (tip 1000 'a') Nothing (Just (hashOf 'b')) (seen 1001 'z' True)
+        `shouldBe` Revert (Replaced (hashOf 'b')) (hashOf 'a')
+      next 10 (Depth 100 1000) (tip 901 'a') Nothing (Just (hashOf 'b')) (seen 1001 'z' True)
+        `shouldBe` Revert (Replaced (hashOf 'b')) (hashOf 'a')
+      next 10 (Depth 100 1000) (tip 901 'a') (Just (seen 901 'a' False)) Nothing (seen 800 'z' True)
+        `shouldBe` Revert Shortened (hashOf 'a')
+    it "stops, taking nothing back, for a fork deeper than that" $ do
+      next 10 (Depth 100 1000) (tip 900 'a') Nothing (Just (hashOf 'b')) (seen 1001 'z' True)
+        `shouldBe` Stop (TooDeep (tip 900 'a') 1000 100)
+      next 10 (Depth 100 1000) (tip 900 'a') (Just (seen 900 'a' False)) Nothing (seen 800 'z' True)
+        `shouldBe` Stop (TooDeep (tip 900 'a') 1000 100)
+      next 10 (Depth 0 5) (tip 5 'a') Nothing (Just (hashOf 'b')) (seen 7 'z' True)
+        `shouldBe` Stop (TooDeep (tip 5 'a') 5 0)
+    it "goes forward, waits and asks again whatever it keeps" $ do
+      next 10 (Depth 0 900) (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 5 'a' True) `shouldBe` InSync
+      next 10 (Depth 0 900) (tip 5 'a') (Just (seen 5 'a' True)) Nothing (seen 7 'z' True) `shouldBe` Import [6, 7]
+      next 10 (Depth 0 900) (tip 5 'a') Nothing Nothing (seen 2 'z' True) `shouldBe` Stop (Behind (tip 5 'a') (hashOf 'z') 2)
+      next 10 (Depth 0 900) (tip 5 'a') (Just (seen 5 'a' False)) (Just (hashOf 'a')) (seen 7 'z' True) `shouldBe` Again
+    it "never takes the genesis block back, whatever it keeps" $
+      next 10 (Depth 0 900) (tip 0 'g') (Just (seen 0 'g' False)) (Just (hashOf 'h')) (seen 9 'z' True)
+        `shouldBe` Stop (Genesis (hashOf 'g') (hashOf 'h'))
   describe "Whether a block that came fits on the tip" $ do
     let parent = header btcRegTest.genesisHeader.prev 1
         child = header (headerHash parent) 2
@@ -86,7 +121,7 @@ spec = do
   describe "A store that walks the chain of a node that moves at any moment" $ do
     prop "ends with the node's best chain, waits for a node behind, or stops for a block that the files lost" $
       checkCoverage . forAll world $ \w -> ioProperty $ do
-        r <- run w Nothing Nothing
+        r <- run maxBound w Nothing Nothing
         let moved = length [() | Reorganise _ _ <- w.schedule]
         return $
           cover 30 (r.reverted > 0) "took blocks back" $
@@ -96,7 +131,7 @@ spec = do
                   null r.faults .&&. ended r
     prop "never takes a block back because the node is behind, and follows it when it has the blocks again" $
       checkCoverage . forAll crashWorld $ \w -> ioProperty $ do
-        r <- run w Nothing Nothing
+        r <- run maxBound w Nothing Nothing
         return $
           cover 20 (r.waited > 0) "waited for the node" $
             cover 20 (r.waited > 0 && isFollowed r.outcome) "followed the node once it had the blocks again" $
@@ -106,11 +141,19 @@ spec = do
     prop "stops at bytes that are not the block asked for, and takes nothing of them" $
       checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n ->
         ioProperty $
-          stopsAtBadRead <$> run w (Just n) Nothing
+          stopsAtBadRead <$> run maxBound w (Just n) Nothing
     prop "stops at a block that the node's files cannot give, and takes nothing of it" $
       checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n ->
         ioProperty $
-          stopsAtBadRead <$> run w Nothing (Just n)
+          stopsAtBadRead <$> run maxBound w Nothing (Just n)
+    prop "takes back no more than it keeps, and stops for a reorganisation deeper than that" $
+      checkCoverage . forAll world $ \w -> forAll (choose (1, 10)) $ \keep -> ioProperty $ do
+        r <- run keep w Nothing Nothing
+        return $
+          cover 10 (isTooDeep r.outcome) "stopped for a reorganisation deeper than it keeps" $
+            cover 10 (r.reverted > 0 && not (isTooDeep r.outcome)) "took blocks back within what it keeps" $
+              counterexample (show (r.outcome, r.faults)) $
+                null r.faults .&&. ended r
     -- the sixth read is of a block that the node forgot between its
     -- getblockhash and its getblock, a read that the properties above do
     -- not give
@@ -125,13 +168,18 @@ spec = do
                     <> replicate 4 Stay
                     <> [Forget 7 False False, Stay, Recover, Reorganise 20 4, Stay, Stay, Stay, Recover]
               }
-      rs <- mapM (uncurry (run forgot)) [(Just 5, Nothing), (Nothing, Just 5)]
+      rs <- mapM (uncurry (run maxBound forgot)) [(Just 5, Nothing), (Nothing, Just 5)]
       return . conjoin $ [property (r.vanished > 0 && isJust r.bad) .&&. stopsAtBadRead r | r <- rs]
   where
     tip :: BlockHeight -> Char -> Tip
     tip height c = Tip (hashOf c) height
     seen :: BlockHeight -> Char -> Bool -> Seen
     seen height c = Seen (hashOf c) height
+    -- no floor: the store takes back any depth
+    deep = Depth {keep = maxBound, top = 0}
+    isTooDeep = \case
+      Refused (TooDeep {}) -> True
+      _ -> False
     hashOf :: Char -> BlockHash
     hashOf c = headerHash (header (btcRegTest.genesisHeader.prev) (fromIntegral (fromEnum c)))
     isFollowed = \case
@@ -156,7 +204,9 @@ spec = do
 -- which does not have the tip on its best chain, shorter than the
 -- store's, and does not have the tip or its files no longer hold it; or
 -- refused for good for a tip that the node's best chain replaced and
--- whose records the files lost.
+-- whose records the files lost; or refused for good for a tip that the
+-- node's best chain left, whose fork is deeper than the store keeps below
+-- the highest tip of the run.
 ended :: Ran -> Property
 ended r = case r.outcome of
   Followed _ _ -> r.store === r.best
@@ -173,6 +223,13 @@ ended r = case r.outcome of
         .&&. property (Set.member t.hash r.lost)
         .&&. lookupAt t.height r.best === Just other
         .&&. property (other /= t.hash)
+  Refused (TooDeep t top keep) ->
+    counterexample "a stop for a reorganisation that is not too deep" $
+      t.hash === last r.store
+        .&&. top === r.top
+        .&&. keep === r.keep
+        .&&. property (tooDeep keep top (t.height - 1))
+        .&&. property (lookupAt t.height r.best /= Just t.hash)
   Refused p -> counterexample (show p) False
 
 -- | A header on a parent, told apart by its nonce.
@@ -341,8 +398,9 @@ step ref = do
 -- lost, what the walks did wrong, how many blocks were taken back and in,
 -- the most taken back in one walk, how many walks ended waiting for the
 -- node, the bad read if the node gave one (as the problem that the walk
--- must stop with), and how many reads were of a block that the node no
--- longer had.
+-- must stop with), how many reads were of a block that the node no
+-- longer had, the highest height of the store's tip, and how many blocks
+-- the store keeps.
 data Ran = Ran
   { outcome :: !Outcome,
     store :: ![BlockHash],
@@ -355,7 +413,9 @@ data Ran = Ran
     deepest :: !Int,
     waited :: !Int,
     bad :: !(Maybe Problem),
-    vanished :: !Int
+    vanished :: !Int,
+    top :: !BlockHeight,
+    keep :: !Word32
   }
 
 -- | Run walks in a world, with the node giving the bytes of another block
@@ -364,9 +424,9 @@ data Ran = Ran
 -- follower does at its next block, unless a walk stopped for good. Only
 -- the reads of a block that the node has are counted: a block that it no
 -- longer has gives nothing, and the walk rightly asks again, so a bad read
--- put on it would be no read at all.
-run :: World -> Maybe Int -> Maybe Int -> IO Ran
-run w forgeAfter unreadableAfter = do
+-- put on it would be no read at all. The store keeps so many blocks.
+run :: Word32 -> World -> Maybe Int -> Maybe Int -> IO Ran
+run keep w forgeAfter unreadableAfter = do
   let genesis = headerHash btcRegTest.genesisHeader
   ref <-
     newIORef
@@ -388,6 +448,7 @@ run w forgeAfter unreadableAfter = do
   bad <- newIORef Nothing
   vanished <- newIORef (0 :: Int)
   back <- newIORef (0 :: Int)
+  highest <- newIORef (0 :: BlockHeight)
   let fault s = modifyIORef' faults (<> [s])
       answer :: (Node -> IO a) -> IO a
       answer f = step ref >> readIORef ref >>= f
@@ -400,6 +461,10 @@ run w forgeAfter unreadableAfter = do
       walker =
         Walk
           { tip = storeTip,
+            top = do
+              t <- storeTip
+              modifyIORef' highest (max t.height)
+              readIORef highest,
             best = answer $ \n -> case seenOf n (last n.chain) of
               Just s -> return s
               Nothing -> fail "the model lost its best block",
@@ -423,6 +488,8 @@ run w forgeAfter unreadableAfter = do
               t <- storeTip
               unless (t.hash == h) (fault "took back a block that is not the tip")
               when (t.height == 0) (fault "took back the first block")
+              hi <- readIORef highest
+              when (tooDeep keep hi (t.height - 1)) (fault "took back more than the store keeps")
               -- the node does not move between its last answer and this
               n <- readIORef ref
               when (lookupAt t.height n.chain == Just h) (fault "took back a block of the node's best chain")
@@ -449,7 +516,7 @@ run w forgeAfter unreadableAfter = do
       walks (reverted, imported, deepest, waited) = do
         moving <- not . null . (.moves) <$> readIORef ref
         was <- readIORef back
-        o <- walk 5 walker
+        o <- walk 5 keep walker
         taken <- subtract was <$> readIORef back
         let totals = case o of
               Followed _ on -> (reverted + taken, imported + on, max deepest taken, waited)
@@ -469,6 +536,7 @@ run w forgeAfter unreadableAfter = do
   fs <- readIORef faults
   b <- readIORef bad
   v <- readIORef vanished
+  hi <- readIORef highest
   return
     Ran
       { outcome,
@@ -482,7 +550,9 @@ run w forgeAfter unreadableAfter = do
         deepest,
         waited,
         bad = b,
-        vanished = v
+        vanished = v,
+        top = hi,
+        keep
       }
   where
     takeWhile' = \case

@@ -71,6 +71,12 @@ of its `-rpcwhitelist`, is named with the method in `problem`, and the store ask
 it at its end. A bootstrap that stops, or a process killed in the middle of one, leaves the marker. The next
 start deletes the database and the temporary files and bootstraps again from nothing.
 
+**A reorganisation deeper than the store keeps.** A store takes back at most 100 blocks. When its node's chain
+leaves the store's further below the highest block that the store has been at, its follower writes the marker
+`rebuild` in the folder of the network (why, the block and the time), syncs it, and the store stops with status
+75. The next start moves the database aside, deletes it, and builds it from nothing as above; `rebuild` of the
+check `preparation` says why, and `/health` answers 503 until the store is ready.
+
 **No margin.** The bootstrap ends at the node's best block, not some blocks below it. The store takes back a
 block that the bootstrap wrote like one it imported, from the node's files at the places the bootstrap
 recorded, so a reorganisation of the end is followed as any other. The check of the coins (step 9) names the

@@ -9,7 +9,7 @@ import Haskoin.Store.Manager.Fleet (remembering)
 import Test.Hspec
 
 -- | What happens to a member, for the spec of its turns.
-data Happening = Best | Health Bool | Timer
+data Happening = Best | Health Bool | Timer | Synced
   deriving (Show)
 
 -- | Every order of four happenings: 256 runs. A member that is well has
@@ -23,9 +23,24 @@ everyRun = mapM (const [Best, Health True, Health False, Timer]) [1 .. 4 :: Int]
 breaking :: ([Happening] -> Bool) -> [[Happening]]
 breaking holds = filter (not . holds) everyRun
 
--- | A member that is well and has nothing to do.
+-- | Every order of five happenings, the follower's first sync among
+-- them: 3125 runs, from a member that just started. It is unwell, owes a
+-- turn and has not been in sync: two happenings reach every state of
+-- health and sync, and the others take every happening from each.
+everyStart :: [[Happening]]
+everyStart = mapM (const [Best, Health True, Health False, Timer, Synced]) [1 .. 5 :: Int]
+
+-- | The runs of 'everyStart' that break a rule: none, if it holds.
+breakingStart :: ([Happening] -> Bool) -> [[Happening]]
+breakingStart holds = filter (not . holds) everyStart
+
+-- | A member that is well, has been in sync, and has nothing to do.
 idle :: Wake
-idle = Wake {well = True, owed = False, block = False, due = False}
+idle = Wake {well = True, owed = False, block = False, due = False, synced = True}
+
+-- | A member as it starts: unwell, owing a turn, and not yet in sync.
+fresh :: Wake
+fresh = Wake {well = False, owed = True, block = False, due = False, synced = False}
 
 -- | What the member knows after a happening, as @memberLoop@ and
 -- @setHealthy@ keep it, and whether it then takes a turn, which clears
@@ -35,14 +50,21 @@ happen w = \case
   Best -> settle w {block = True}
   Health ok -> settle w {well = ok, owed = w.owed || not ok}
   Timer -> settle w {due = True}
+  Synced -> settle w {synced = True}
   where
     settle v
       | turn v = (v {owed = False, block = False, due = False}, True)
       | otherwise = (v, False)
 
--- | Every happening with whether it brought a turn, and the member before it.
+-- | Every happening with whether it brought a turn, and the member before
+-- it, from a member that is well and in sync ('idle').
 history :: [Happening] -> [(Wake, Happening, Bool)]
-history = go idle
+history = historyFrom idle
+
+-- | Every happening with whether it brought a turn, and the member before
+-- it, from a member.
+historyFrom :: Wake -> [Happening] -> [(Wake, Happening, Bool)]
+historyFrom = go
   where
     go _ [] = []
     go w (h : hs) = let (w', t) = happen w h in (w, h, t) : go w' hs
@@ -65,6 +87,26 @@ turns = describe "turns of a member" $ do
     breaking (\hs -> and [t | (w, Health True, t) <- history hs, not w.well]) `shouldSatisfy` null
   it "takes a turn at each block and each time the two seconds are over, while the store is well" $
     breaking (\hs -> and [t | (w, h, t) <- history hs, w.well, case h of Health _ -> False; _ -> True])
+      `shouldSatisfy` null
+  it "takes none, from its start, before its follower was first in sync, whatever else happens" $
+    breakingStart (\hs -> and [not t | (w, h, t) <- historyFrom fresh hs, not (fst (happen w h)).synced])
+      `shouldSatisfy` null
+  it "takes one as soon as the store is both well and in sync after its start, and leaves nothing undone then" $
+    let ready v = v.well && v.synced
+        waiting v = v.owed || v.block || v.due
+     in breakingStart
+          ( \hs ->
+              and
+                [ t && not (waiting later)
+                | (w, h, t) <- historyFrom fresh hs,
+                  let later = fst (happen w h),
+                  ready later,
+                  not (ready w)
+                ]
+          )
+          `shouldSatisfy` null
+  it "takes none while the store is unwell, from its start" $
+    breakingStart (\hs -> and [not t | (w, h, t) <- historyFrom fresh hs, not (fst (happen w h)).well])
       `shouldSatisfy` null
   -- a store that has not heard its node's best block has only its own
   -- blocks to measure its check against, and passes

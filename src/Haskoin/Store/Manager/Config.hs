@@ -31,6 +31,14 @@ import System.Metrics.StatsD (Stats)
 data StoreConfig (n :: Net) = StoreConfig
   { -- | RocksDB database path
     db :: !FilePath,
+    -- | the folder of the network, which holds the database and the
+    -- marker @rebuild@ that a reorganisation deeper than @keep@ writes
+    -- ('Haskoin.Store.Prepare.rebuildMarker')
+    folder :: !FilePath,
+    -- | the most blocks that the store takes back in a reorganisation:
+    -- deeper, it stops, to be built again from nothing at its next start
+    -- ('Haskoin.Store.Follow.defaultKeep', 100, in production)
+    keep :: !Word32,
     -- | network constants
     net :: !(Network n),
     -- | Redis URL of the fleet: its tip, pool and cache of extended public
