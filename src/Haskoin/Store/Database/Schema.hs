@@ -30,7 +30,7 @@
 -- | @coins@    | sorted run | address key · ~tx number ·      | unspent output of an    |
 -- |            |            | output index (20 bytes)         | address                 |
 -- +------------+------------+---------------------------------+-------------------------+
--- | @tokens@   | sorted run | kind · 44 bytes (45 bytes)      | CashTokens tables, on   |
+-- | @tokens@   | sorted run | kind · 65 bytes (66 bytes)      | CashTokens tables, on   |
 -- |            |            |                                 | Bitcoin Cash only       |
 -- +------------+------------+---------------------------------+-------------------------+
 --
@@ -78,6 +78,7 @@ import Haskoin.Store.Database.Records
     combineAddresses,
     combineCoins,
     combineTokens,
+    tokensKeyLength,
     txRecordSize,
   )
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
@@ -176,9 +177,9 @@ addressesKeySize = 16
 coinsKeySize :: Int
 coinsKeySize = 20
 
--- | Bytes of a key of @tokens@: kind (1) and 44 bytes.
+-- | Bytes of a key of @tokens@: kind (1) and 65 bytes (see 'Haskoin.Store.Database.Records.tokensKey').
 tokensKeySize :: Int
-tokensKeySize = 45
+tokensKeySize = tokensKeyLength
 
 -- | The tag of the version of the store's data: was @VersionKey@.
 versionTag :: ByteString

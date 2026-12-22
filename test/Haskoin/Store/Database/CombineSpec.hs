@@ -21,6 +21,8 @@ import Data.Word (Word32, Word64)
 import Haskoin
   ( Address (..),
     BlockHeader,
+    Hash160,
+    Hash256,
     Net (..),
     TxHash,
     addressToScriptBS,
@@ -66,20 +68,22 @@ spec = describe "the records of the sediment folder" $ do
           (decodeTxRecord (encodeTxRecord r), decodeTxId (encodeTxId h), decodeTxNumber (encodeTxNumber n), decodeSpender (encodeSpender s))
             === (Right r, Right h, Right n, Right s)
     prop "keys of the runs" $
-      forAll ((,,,) <$> genAddressKey <*> arbitraryTxHash <*> arbitrary <*> arbitrary) $ \(a, c, n, i) ->
+      forAll ((,,,,) <$> genAddressKey <*> arbitraryTxHash <*> arbitrary <*> arbitrary <*> genHolderAddress) $ \(a, c, n, i, h) ->
         conjoin
           [ decodeAddressesKey (balanceKey a) === Right (BalanceOf a),
             decodeAddressesKey (rowKey a (min n (maxBound - 1))) === Right (RowOf a (min n (maxBound - 1))),
             decodeCoinKey (coinKey a n i) === Right (a, n, i),
-            conjoin [decodeTokensKey (tokensKey k) === Right k | k <- [TokBalOf a c, HolderOf c a, CatTxOf c n, CatOutOf c n i]],
-            map (BS.length . tokensKey) [TokBalOf a c, HolderOf c a, CatTxOf c n, CatOutOf c n i] === replicate 4 45
+            conjoin [decodeTokensKey (tokensKey k) === Right k | k <- [TokBalOf a c, HolderOf c h, CatTxOf c n, CatOutOf c n i]],
+            map (BS.length . tokensKey) [TokBalOf a c, HolderOf c h, CatTxOf c n, CatOutOf c n i] === replicate 4 66
           ]
+    prop "the keys of the holders of a category sort as the bytes of their addresses" $
+      forAll ((,,) <$> arbitraryTxHash <*> genHolderAddress <*> genHolderAddress) $ \(c, a, b) ->
+        compare (tokensKey (HolderOf c a)) (tokensKey (HolderOf c b)) === compare a b
     prop "values of the runs" $
       forAll ((,,,) <$> genBalVal <*> genTokBalVal <*> btcAddress <*> number) $ \(b, t, address, amount) ->
         conjoin
           [ decodeBalance (encodeBalance b) === Right b,
             decodeTokBal (encodeTokBal t) === Right t,
-            decodeHolder (encodeHolder address t) === Right (t, address),
             decodeOutVal (encodeOutVal (OutVal amount "\x6a\x01")) === Right (OutVal amount "\x6a\x01"),
             decodeCoin address (encodeCoin address amount "\x6a") === Right (amount, "\x6a"),
             case addressToScriptBS address of
@@ -92,6 +96,16 @@ spec = describe "the records of the sediment folder" $ do
       decodeTokBal (BS.replicate 39 0) `shouldBe` Left "a token balance of 39 bytes"
       decodeAddressesKey (BS.replicate 15 0) `shouldBe` Left "a key of addresses of 15 bytes"
       decodeOutVal (encodeOutVal (OutVal 1 "\x6a") <> "\0") `shouldBe` Left "an unspent output of a category with bytes after it"
+    it "refuses a key of tokens whose end is not zeros, or a holder of an unknown kind of address" $ do
+      let changeLast k = BS.init k <> BS.singleton 1
+      mapM_
+        (\k -> decodeTokensKey (changeLast (tokensKey k)) `shouldBe` Left "a key of tokens whose end is not zeros")
+        [TokBalOf akey category, HolderOf category (addressBytes p2pkh), CatTxOf category 7, CatOutOf category 7 2]
+      decodeTokensKey (BS.take 65 (tokensKey (CatTxOf category 7))) `shouldBe` Left "a key of tokens of 65 bytes"
+      decodeTokensKey (BS.cons 0x14 (encode category) <> BS.cons 4 (BS.replicate 32 0))
+        `shouldBe` Left "a holder key of an unknown kind of address"
+      evaluate (tokensKey (HolderOf category (BS.cons 4 (BS.replicate 20 0)))) `shouldThrow` anyErrorCall
+      evaluate (tokensKey (HolderOf category (BS.cons 5 (BS.replicate 20 0)))) `shouldThrow` anyErrorCall
 
   describe "the combine of addresses" $ do
     it "adds a balance and its differences as the merge operator did, modulo 2^64" $ do
@@ -147,9 +161,9 @@ spec = describe "the records of the sediment folder" $ do
         `shouldBe` encodeTokBal TokBalVal {amount = 30, nfts = 1, outputs = 1, count = 4, received = maxBound}
       let supply = encodeTokBal (TokBalVal 0 0 0 0 (2 ^ (63 :: Int) - 1))
       foldl1 (combineTokens tokBal) (replicate 3 supply) `shouldBe` encodeTokBal (TokBalVal 0 0 0 0 (maxBound))
-    it "adds the balances of holders and keeps the address" $
-      combineTokens holder (encodeHolder p2pkh (TokBalVal 1 0 1 1 1)) (encodeHolder p2pkh (TokBalVal 2 0 0 1 2))
-        `shouldBe` encodeHolder p2pkh (TokBalVal 3 0 1 2 3)
+    it "adds the balances of holders" $
+      combineTokens holder (encodeTokBal (TokBalVal 1 0 1 1 1)) (encodeTokBal (TokBalVal 2 0 0 1 2))
+        `shouldBe` encodeTokBal (TokBalVal 3 0 1 2 3)
     it "keeps token balances and holders of zeros, as the merge operator did" $
       combineTokens tokBal (encodeTokBal (TokBalVal 1 0 1 1 0)) (encodeTokBal (TokBalVal (negate 1) 0 (negate 1) (negate 1) 0))
         `shouldBe` BS.replicate 40 0
@@ -157,7 +171,7 @@ spec = describe "the records of the sediment folder" $ do
       combineTokens catTx catTxMarker "" `shouldBe` ""
       combineTokens catOut "" (encodeOutVal (OutVal 1 "\x6a")) `shouldBe` encodeOutVal (OutVal 1 "\x6a")
     it "refuses a key of another kind" $
-      evaluate (combineTokens (BS.cons 0x20 (BS.replicate 44 0)) "\x01" "\x02") `shouldThrow` anyErrorCall
+      evaluate (combineTokens (BS.cons 0x20 (BS.replicate 65 0)) "\x01" "\x02") `shouldThrow` anyErrorCall
     prop "is associative for every kind" $
       forAll ((,,) <$> genTokBal <*> genTokBal <*> genTokBal) $ \(a, b, c) ->
         forAll ((,,) <$> genHolder <*> genHolder <*> genHolder) $ \(d, e, f) ->
@@ -193,16 +207,16 @@ goldens =
     ("the key of a balance", balanceKey akey, [akeyHex, "00000000"]),
     ("the key of a row", rowKey akey 5, [akeyHex, "fffffffa"]),
     ("the key of a coin", coinKey akey 7 2, [akeyHex, "fffffff802000000"]),
-    ("the key of a token balance", tokensKey (TokBalOf akey category), ["13", akeyHex, countHex]),
-    ("the key of a holder", tokensKey (HolderOf category akey), ["14", countHex, akeyHex]),
-    ("the key of a transaction of a category", tokensKey (CatTxOf category 7), ["15", countHex, "fffffff80000000000000000"]),
-    ("the key of an output of a category", tokensKey (CatOutOf category 7 2), ["16", countHex, "fffffff80200000000000000"]),
+    ("the key of a token balance", tokensKey (TokBalOf akey category), ["13", akeyHex, countHex, zeros 21]),
+    ("the key of a holder of a pay to public key hash", tokensKey (HolderOf category (addressBytes p2pkh)), ["14", countHex, "00a79b7a52e65daf53d3a04d9120eb5cd6268bc674", zeros 12]),
+    ("the key of a holder of a pay to script hash of 32 bytes", tokensKey (HolderOf category (addressBytes sh32)), ["14", countHex, "05", encodeHex (encode (sha256 ("script" :: ByteString)))]),
+    ("the key of a transaction of a category", tokensKey (CatTxOf category 7), ["15", countHex, "fffffff8", zeros 29]),
+    ("the key of an output of a category", tokensKey (CatOutOf category 7 2), ["16", countHex, "fffffff8", "02000000", zeros 25]),
     ("a balance", encodeBalance (BalVal 1 0 300 2 maxBound), ["0100822c02", "81ffffffffffffffff7f"]),
     ("a row", rowOf [entryOf 0x12345 0 70000 1000, entryOf 0x12344 0x0102030405 0 0], ["2345030111700203e8", "2344500102030405"]),
     ("a coin of a standard script", encodeCoin p2pkh 0x0102 p2pkhScript, ["0000000000000102"]),
     ("a coin of another script", encodeCoin p2pkh 0x0102 "\x6a", ["0000000000000102", "6a"]),
     ("a token balance", encodeTokBal (TokBalVal 1 2 3 4 5), [T.concat ["000000000000000" <> n | n <- ["1", "2", "3", "4", "5"]]]),
-    ("a holder", encodeHolder p2pkh (TokBalVal 1 2 3 4 5), [T.concat ["000000000000000" <> n | n <- ["1", "2", "3", "4", "5"]], "00a79b7a52e65daf53d3a04d9120eb5cd6268bc674"]),
     ("a transaction of a category", catTxMarker, ["01"]),
     ("an output of a category", encodeOutVal (OutVal 0x0102 "\x6a"), ["0000000000000102", "0000000000000001", "6a"])
   ]
@@ -252,6 +266,14 @@ category = fromHex countHex
 p2pkh :: Address 'Btc
 p2pkh = PubKeyAddress (ripemd160 ("key" :: ByteString))
 
+-- | An address of Bitcoin Cash with a hash of 32 bytes.
+sh32 :: Address 'Bch
+sh32 = Script32Address (sha256 ("script" :: ByteString))
+
+-- | Zero bytes, in hex.
+zeros :: Int -> Text
+zeros n = T.replicate (2 * n) "0"
+
 p2pkhScript :: ByteString
 p2pkhScript = hex "76a914a79b7a52e65daf53d3a04d9120eb5cd6268bc67488ac"
 
@@ -272,7 +294,7 @@ balance = balanceKey akey
 row = rowKey akey 5
 coin = coinKey akey 7 2
 tokBal = tokensKey (TokBalOf akey category)
-holder = tokensKey (HolderOf category akey)
+holder = tokensKey (HolderOf category (addressBytes p2pkh))
 catTx = tokensKey (CatTxOf category 7)
 catOut = tokensKey (CatOutOf category 7 2)
 
@@ -311,7 +333,17 @@ genTokBal :: Gen ByteString
 genTokBal = frequency [(1, pure ""), (4, encodeTokBal <$> genTokBalVal)]
 
 genHolder :: Gen ByteString
-genHolder = frequency [(1, pure ""), (4, encodeHolder p2pkh <$> genTokBalVal)]
+genHolder = genTokBal
+
+-- | The 'addressBytes' of an address of each kind that a script gives on
+-- Bitcoin Cash: 21 bytes for the kinds of 20 bytes, 33 for that of 32.
+genHolderAddress :: Gen ByteString
+genHolderAddress =
+  oneof
+    [ addressBytes . (PubKeyAddress :: Hash160 -> Address 'Bch) . ripemd160 <$> bytes,
+      addressBytes . (ScriptAddress :: Hash160 -> Address 'Bch) . ripemd160 <$> bytes,
+      addressBytes . (Script32Address :: Hash256 -> Address 'Bch) . sha256 <$> bytes
+    ]
 
 bytes :: Gen ByteString
 bytes = BS.pack <$> listOf arbitrary

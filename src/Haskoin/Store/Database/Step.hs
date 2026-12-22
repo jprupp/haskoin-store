@@ -102,6 +102,7 @@ import Haskoin.Store.Database.Records
     TxRecord (..),
     addBalVal,
     addTokBalVal,
+    addressBytes,
     addressKey,
     balanceKey,
     catTxMarker,
@@ -110,7 +111,6 @@ import Haskoin.Store.Database.Records
     encodeBlockRecord,
     encodeCoin,
     encodeEntries,
-    encodeHolder,
     encodeOutVal,
     encodeSpender,
     encodeTokBal,
@@ -438,7 +438,7 @@ tokenRecords inp e =
   M.toList . M.fromList $
     concat
       [ [ (tokensKey (TokBalOf (key inp a) c), encodeTokBal v),
-          (tokensKey (HolderOf c (key inp a)), encodeHolder a v)
+          (tokensKey (HolderOf c (addressBytes a)), encodeTokBal v)
         ]
       | ((a, c), v) <- M.toList e.tokBals
       ]
