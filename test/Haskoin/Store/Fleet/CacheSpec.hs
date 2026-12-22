@@ -1333,6 +1333,11 @@ awaitTipTest bed = do
   answering bed.a (\_ _ -> return ()) >>= \case
     Behind -> return ()
     _ -> expectationFailure "The other store answered from a block that it has no view of"
+  -- its follower was not in sync since it started: it does not wait, and
+  -- another store answers the request
+  atomically (writeTVar bed.a.synced False)
+  memberAwaitTip bed.a (encode h) `shouldReturn` False
+  atomically (noteSynced bed.a)
   withBedWeb bed $ \server _ -> do
     asked <- async (getJSON server "/block/best")
     timeout 10000000 (atomically (memberAwaiting bed.a >>= STM.check))

@@ -97,6 +97,8 @@ module Haskoin.Store.Fleet
     -- * When the keeper changes
     StepDown (..),
     stepsDown,
+    mayTakeAfter,
+    Refusal (..),
 
     -- * In Redis
     ballotValue,
@@ -316,6 +318,43 @@ stepsDown now block next others
       | otherwise = vote next (block `elem` recent) b.best
     outpaces b = not (close b.best next) && b.best.work >= next.work
 
+-- | Whether a store may take the keeping that nobody has, after the last
+-- keeper: given where the block that the last keeper held next stands
+-- (@fleet:next@, which stays when a keeper goes), if there is one; where
+-- the store's own newest block stands, if its node said; and where its
+-- node's best block stands. It may when
+--
+-- > last.work <= newest.work <= best.work
+--
+-- and a tie passes on both sides. The new keeper moves the tip to its
+-- newest block and says its node's best block next, and neither may have
+-- less work than what the fleet reached under the last keeper. A store
+-- that lost power comes back some blocks below what it had, and its node
+-- may have forgotten its newest blocks too. Alone, such a store would move
+-- the tip of the fleet back and empty the pool, for blocks that its node
+-- has again a moment later.
+--
+-- It compares work, not blocks: when the last keeper's block was abandoned
+-- for good, the branch that won has at least its work, and a store on it
+-- takes the keeping. With no last block (a new Redis, or one that lost its
+-- data) only the second half asks something. A store whose newest block
+-- its node does not know may not take the keeping: its node is behind it.
+mayTakeAfter :: Maybe Held -> Maybe Held -> Held -> Bool
+mayTakeAfter lastNext newest best = case newest of
+  Nothing -> False
+  Just mine -> maybe True (\l -> l.work <= mine.work) lastNext && mine.work <= best.work
+
+-- | Why a store does not take a keeping that nobody has.
+data Refusal
+  = -- | it would have to give it up at once ('stepsDown'), or its node said
+    -- no block and other stores run
+    AtOnce
+  | -- | its newest block, or its node's best block, is below what the fleet
+    -- reached under the last keeper, or its node is behind the store itself
+    -- ('mayTakeAfter')
+    BelowLast
+  deriving (Eq, Show)
+
 -- | A ballot as a store gives it to its report: its vote on the keeper's
 -- next block, with that block, if a keeper said one, and where the
 -- store's newest block stands. The report puts the time it runs out in
@@ -419,14 +458,15 @@ data Step
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | The step that comes after this one in a turn, if one does, given
--- whether the store keeps after it: a turn is 'StepLook' and 'StepTurn',
--- and the keeper goes on to 'StepMove'. The model of the fleet takes the
--- same steps (@Haskoin.Store.Fleet.KeepingSpec@).
+-- whether the store may move the tip after it
+-- (@Haskoin.Store.Fleet.Pool.Decide.moves@): a turn is 'StepLook' and
+-- 'StepTurn', and the keeper goes on to 'StepMove'. The model of the fleet
+-- takes the same steps (@Haskoin.Store.Fleet.KeepingSpec@).
 nextStep :: Step -> Bool -> Maybe Step
-nextStep step keeps = case step of
+nextStep step mayMove = case step of
   StepLook -> Just StepTurn
   StepTurn
-    | keeps -> Just StepMove
+    | mayMove -> Just StepMove
     | otherwise -> Nothing
   StepMove -> Nothing
 

@@ -125,6 +125,7 @@ import Control.Concurrent.STM
     registerDelay,
     retry,
     stateTVar,
+    swapTVar,
     writeTVar,
   )
 import Control.Exception (finally, handle, throwIO, try)
@@ -398,6 +399,9 @@ data Member (n :: Net) = Member
     -- whether its newest block is close to it, as its last report said
     -- them; nothing while no keeper says a block ('memberAilment')
     standing :: !(TVar (Maybe (F.Vote, Bool))),
+    -- | why the store did not take the keeping at its last turn, when
+    -- nobody had it: said in the log when it changes ('memberTurn')
+    refusal :: !(TVar (Maybe F.Refusal)),
     -- | how many requests wait for the store to import the block of the
     -- fleet tip ('memberAwaitTip', 'memberAwaiting')
     awaiting :: !(TVar Int),
@@ -509,6 +513,7 @@ newMember config redis db = do
   keeping <- newTVarIO Nothing
   writing <- newMVar ()
   standing <- newTVarIO Nothing
+  refusal <- newTVarIO Nothing
   awaiting <- newTVarIO 0
   metrics <- mapM newCacheMetrics config.stats
   restarts <- newTVarIO Nothing
@@ -759,8 +764,8 @@ memberEvents m whole tell = newIORef (if whole then Just "0-0" else Nothing) >>=
 -- What the step needs from the store is read before it: the recent
 -- blocks, where the store's newest block stands, and whether its main
 -- chain has the next block that it read; a next block that changed since
--- is voted on by the recent blocks, in the step. The tenure in which
--- the store keeps now, if it does.
+-- is voted on by the recent blocks, in the step. Gives the tenure in which
+-- the store may move the tip now, if it keeps and may (@moves@ of 'Haskoin.Store.Fleet.Pool.Decide.Turned').
 --
 -- Steps down, and declines to take the keeping, are logged, with why.
 memberTurn :: Member n -> Maybe (BlockHash, F.Held) -> IO (Maybe Tenure)
@@ -769,7 +774,12 @@ memberTurn m best = do
   held <- heldViews m.views
   recent <- readTVarIO m.recent
   blocks <- filterM main (filter (`elem` held) recent)
-  newest <- Q.getBestBlock m.db >>= maybe (return Nothing) m.config.nodeWork
+  -- where the first of the reported blocks stands, which the keeper moves
+  -- the tip to ('keeperTarget'), and not a block imported since they were
+  -- read: the rules judge the store by the block that the tip would go to
+  newest <-
+    maybe (Q.getBestBlock m.db) (return . Just) (listToMaybe blocks)
+      >>= maybe (return Nothing) m.config.nodeWork
   seen <- fleetNext m.redis m.keys >>= mapM onMain
   fresh <- randomNumber
   let k = D.poolKeys m.keys.prefix
@@ -795,21 +805,36 @@ memberTurn m best = do
     SteppedDown why -> do
       m.config.note LevelWarn (steppedDown why)
       return Nothing
-    Declined -> do
-      m.config.note LevelDebug $
-        "No store keeps the pool, and this one may not take the keeping: \
-        \it would have to give it up at once"
-      return Nothing
+    Declined _ -> return Nothing
+  -- said when it begins or its reason changes, not at every turn
+  let refusal = case t.lease of
+        Declined why -> Just why
+        _ -> Nothing
+  before <- atomically (swapTVar m.refusal refusal)
+  when (refusal /= before) (mapM_ declined refusal)
   atomically $ do
     writeTVar m.keeping now
     writeTVar m.reported blocks
     writeTVar m.standing ((\(_, v, near) -> (v, near)) <$> t.standing)
-  return now
+  return (if t.moves then now else Nothing)
   where
     main h = maybe False (.main) <$> Q.getBlock m.db h
     onMain (bytes, next) = case decodeSmall bytes of
       Right h -> (bytes,) . maybe False (\bd -> bd.main && bd.height == next.height) <$> Q.getBlock m.db h
       Left _ -> return (bytes, False)
+    declined = \case
+      F.AtOnce ->
+        m.config.note LevelDebug $
+          "No store keeps the pool, and this one may not take the keeping: \
+          \it would have to give it up at once"
+      F.BelowLast ->
+        m.config.note LevelInfo $
+          "No store keeps the pool, and this one does not take the keeping: \
+          \its newest block, or its node's best block, has less work than the block that the last keeper held next, \
+          \or its node is behind the store. The fleet waits for a block of enough work, so that its tip does not go \
+          \back. If that block is gone for good, delete the key "
+            <> decodeUtf8 m.keys.prefix
+            <> "fleet:next in Redis to let a store take the keeping"
     steppedDown = \case
       F.Outnumbered ->
         "This store gave up the keeping of the pool: more stores are in conflict with its node's best block \
@@ -1403,7 +1428,10 @@ memberPoolBody m h =
 -- be answered again: 'False' when the store is unwell by the rules of the
 -- keeper's next block ('memberAilment'), in conflict with the keeper or
 -- two blocks below it, so that the block may not come soon and the
--- request is better answered by another store.
+-- request is better answered by another store. 'False' too while the
+-- store's follower was not yet in sync with its node since the store
+-- started ('noteSynced'): the store may be many blocks below the tip then,
+-- as after a power loss, and it takes no turn that would say so.
 --
 -- It waits on events alone: the import, which takes the view; the
 -- member's turn, which reads another tip from Redis; and the member's
@@ -1427,8 +1455,10 @@ memberAwaitTip m tip = case decodeSmall tip of
         Nothing -> do
           has <- hasView m.views block
           now <- readTVar m.tip
-          unless (has || now /= seen) retry
-          return True
+          synced <- readTVar m.synced
+          if has || now /= seen
+            then return True
+            else if synced then retry else return False
   where
     enter = atomically (modifyTVar' m.awaiting (+ 1) >> readTVar m.tip)
     leave _ = atomically (modifyTVar' m.awaiting (subtract 1))

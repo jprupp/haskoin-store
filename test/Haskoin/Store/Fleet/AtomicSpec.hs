@@ -11,8 +11,12 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Maybe (isJust)
 import Database.Redis qualified as Redis
 import Haskoin.Store.Explicit
+import Haskoin.Store.Fleet (Held (..), Refusal (..), nextValue)
 import Haskoin.Store.Fleet.Atomic
+import Haskoin.Store.Fleet.Atomic.Keys qualified as K
 import Haskoin.Store.Fleet.Atomic.Redis
+import Haskoin.Store.Fleet.Pool.Decide qualified as D
+import Haskoin.Store.Fleet.Pool.Types (Lease (..), Tenure (..))
 import Haskoin.Store.Services (Valkey (..), withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Test.Hspec
@@ -79,6 +83,24 @@ spec = do
       case runExplicit (runAtomic ticking decision) 1000 of
         (Decided times _ _ rounds, _) -> (times, rounds) `shouldBe` ((1000, 1000), 3)
         (Stuck why, _) -> expectationFailure (show why)
+  -- a keeper went and left its next block: work 5
+  describe "the taking of a keeping that nobody has" $ do
+    let keys = D.poolKeys ""
+        at w = Held {height = fromInteger w, work = w}
+        left = either (error . show) snd (runPure 0 (K.set keys.next (nextValue "n" (at 5))) emptyDb)
+        take' newest best = runPure 0 (D.hold keys "a" Nothing "1" 10 Nothing 1 best newest) left
+    it "is refused below the last keeper's next block, and changes nothing in Redis" $
+      forM_ [(4, 4), (4, 5), (5, 4), (4, 9)] $ \(newest, best) ->
+        take' (Just (at newest)) (Just ("b", at best)) `shouldBe` Right (Declined BelowLast, left)
+    it "is refused to a store whose node says no block, or does not know the store's" $ do
+      take' (Just (at 9)) Nothing `shouldBe` Right (Declined BelowLast, left)
+      take' Nothing (Just ("b", at 9)) `shouldBe` Right (Declined BelowLast, left)
+    it "is allowed at as much work, and takes the last keeper's next block away" $
+      case take' (Just (at 5)) (Just ("b", at 5)) of
+        Right (taken, db) -> do
+          taken `shouldBe` TakenAnew (Tenure "a:1")
+          fst <$> runPure 0 (K.get keys.next) db `shouldBe` Right Nothing
+        Left why -> expectationFailure (show why)
   describe "the monad of a decision" $ do
     -- a decision that asks, writes, reads the clock and may stop, given by a
     -- number: the same number is the same decision in any monad
