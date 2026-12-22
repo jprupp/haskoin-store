@@ -47,8 +47,8 @@ import Haskoin.Store.Api.Health qualified as Api
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (mainBlockTime)
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberShortfall)
@@ -141,7 +141,7 @@ data HealthReport = HealthReport
 -- The checks ask neither the node nor Redis. Redis is not reported: a store
 -- runs only while it has Redis, and stops when it loses it. The database
 -- is read every five seconds by a thread of its own
--- ("Haskoin.Store.Database.Stalls"), and is the last state it read. How
+-- ("Haskoin.Store.Database.Rocks.Stalls"), and is the last state it read. How
 -- the store stands with its node and with the mempool of its node are what
 -- the parts that take them from the node say now (the record
 -- @HealthReads@ of "Haskoin.Store.NodeHealth"): a stop of the follower

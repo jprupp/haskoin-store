@@ -24,12 +24,12 @@
 -- Redis, the database, the link to the node, the follower that imports its
 -- blocks, the mirror of its mempool, and the store's membership of its
 -- fleet. The t'Store' it returns has a t'DatabaseReader'; query it with the functions of
--- "Haskoin.Store.Database.Query", which take the reader and run in 'IO'.
+-- "Haskoin.Store.Database.Rocks.Query", which take the reader and run in 'IO'.
 --
 -- @
 -- 'withStore' cfg $ \\store ->
 --   withSubscription store.pub $ \\events -> do
---     best <- Haskoin.Store.Database.Query.getBestBlock store.db
+--     best <- Haskoin.Store.Database.Rocks.Query.getBestBlock store.db
 --     ...
 -- @
 --
@@ -39,16 +39,16 @@
 -- * "Haskoin.Store.Common": helpers for paging, ordering and deriving
 --   addresses, and t'StoreRead', the queries of a store as a record of
 --   functions in 'IO'.
--- * "Haskoin.Store.Database.Reader": opening the RocksDB database.
--- * "Haskoin.Store.Database.Query": queries of the chain in RocksDB, as
+-- * "Haskoin.Store.Database.Rocks.Reader": opening the RocksDB database.
+-- * "Haskoin.Store.Database.Rocks.Query": queries of the chain in RocksDB, as
 --   plain functions, and "Haskoin.Store.Database.Query.Pooled", which lays
 --   the fleet's pool over them: what the store answers with.
--- * "Haskoin.Store.Logic": the rules that import and revert blocks, and
---   "Haskoin.Store.Database.Version", the version of the database. The
+-- * "Haskoin.Store.Database.Rocks.Logic": the rules that import and revert blocks, and
+--   "Haskoin.Store.Database.Rocks.Version", the version of the database. The
 --   database has no mempool; see @docs\/one-fleet.md@.
 -- * "Haskoin.Store.BlockFiles": the reader of the block and undo files of
 --   the node, read where the node wrote them and never written, and
---   "Haskoin.Store.Database.BlockIndex", where each block is in them; see
+--   "Haskoin.Store.Database.Rocks.BlockIndex", where each block is in them; see
 --   @docs\/block-files.md@.
 -- * "Haskoin.Store.Fleet": how stores that share a Redis agree on the block
 --   that they all answer from, as pure decisions, and
@@ -114,7 +114,7 @@ module Haskoin.Store
     StoreEvent (..),
     withStore,
     module Haskoin.Store.Web,
-    module Haskoin.Store.Database.Reader,
+    module Haskoin.Store.Database.Rocks.Reader,
     module Haskoin.Store.Database.Types,
     module Haskoin.Store.Data,
     cachePrefix,
@@ -138,7 +138,7 @@ import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Rocks.Reader
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))

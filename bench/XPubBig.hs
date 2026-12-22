@@ -66,7 +66,7 @@ import GHC.Conc (getNumCapabilities, getNumProcessors)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, scanXPubBals)
-import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),

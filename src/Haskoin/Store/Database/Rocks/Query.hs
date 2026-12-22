@@ -1,5 +1,5 @@
 -- |
--- Module      : Haskoin.Store.Database.Query
+-- Module      : Haskoin.Store.Database.Rocks.Query
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -21,7 +21,7 @@
 --
 -- Streams are still conduits, run in 'IO': they are a good fit for merging the
 -- sorted indices of many addresses and reading only as far as a page needs.
-module Haskoin.Store.Database.Query
+module Haskoin.Store.Database.Rocks.Query
   ( -- * Blocks
     getBestBlock,
     getBlocksAtHeight,
@@ -154,10 +154,11 @@ import Haskoin.Store.Common
     orderedPages,
   )
 import Haskoin.Store.Data
-import Haskoin.Store.Database.BlockTable (BlockTable, Row (..), heightOfNumber, rowAt)
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Metrics (DataMetrics (..))
+import Haskoin.Store.Database.Rocks.BlockTable (BlockTable, Row (..), heightOfNumber, rowAt)
+import Haskoin.Store.Database.Rocks.Reader
+import Haskoin.Store.Database.Rocks.TxSlots (readRecords, recordId, slotsEnd)
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, retrieve, retrieveCF)
-import Haskoin.Store.Database.TxSlots (readRecords, recordId, slotsEnd)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Web.Pieces (pageSpans)
@@ -228,7 +229,7 @@ data Places
 -- numbers of a history come many to a block, newest first, and the next
 -- one is most often in the same block, which this finds with no search.
 -- With its first number, the first after it, its height and its first
--- slot ("Haskoin.Store.Database.TxSlots").
+-- slot ("Haskoin.Store.Database.Rocks.TxSlots").
 data Found = Found !Word64 !Word64 !BlockHeight !Word64 | NoneFound
 
 -- | An iterator on the column family @number@, and the blocks that it found.
@@ -260,7 +261,7 @@ placeOf :: Places -> Word64 -> IO BlockRef
 placeOf p n = fst <$> placeAt p n
 
 -- | 'placeOf' with the slot of the transaction in the file of the slots,
--- where its id is ("Haskoin.Store.Database.TxSlots").
+-- where its id is ("Haskoin.Store.Database.Rocks.TxSlots").
 placeAt :: Places -> Word64 -> IO (BlockRef, Word64)
 placeAt (InTable table last') n =
   readIORef last' >>= \case
@@ -495,7 +496,7 @@ getBlock r h =
 -- | The file of the slots does not hold records that the database names:
 -- the slot of the first asked, and how many were asked. The batch that
 -- names slots is written after their records are on the drive
--- ("Haskoin.Store.Database.Writer"): the database contradicts itself.
+-- ("Haskoin.Store.Database.Rocks.Writer"): the database contradicts itself.
 data TxIdsMissing = TxIdsMissing !Word64 !Int
   deriving (Eq, Show)
 
@@ -534,7 +535,7 @@ txIdsFrom r slot start n
 
 -- | Where a confirmed transaction is in the chain, if it is: its record,
 -- under t'TxKey'. Its body is in the node's files
--- ("Haskoin.Store.Database.Bodies").
+-- ("Haskoin.Store.Database.Rocks.Bodies").
 getTxRef :: DatabaseReader n -> TxHash -> IO (Maybe BlockRef)
 getTxRef r th = do
   count r $ \s -> incrementCounter s.dataTxCount 1

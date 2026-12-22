@@ -64,7 +64,7 @@ import Haskoin
 import Haskoin.Store (Store (..), StoreConfig (..), withStore)
 import Haskoin.Store.CommandLineSpec (programPath)
 import Haskoin.Store.Data (NodeHealth (..))
-import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Spends (folderSpends)

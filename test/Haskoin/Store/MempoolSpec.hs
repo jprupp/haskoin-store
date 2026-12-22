@@ -114,9 +114,9 @@ import Haskoin.Store
     withStore,
   )
 import Haskoin.Store.Data (BlockData (..), NodeHealth (..), TxData (..))
-import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
-import Haskoin.Store.Database.Reader (DatabaseReader)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader)
 import Haskoin.Store.Fleet.CacheSpec (Standing (..), answering)
 import Haskoin.Store.Fleet.Member (Member (..), farthest, memberShortfall, memberTip)
 import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..), shortByReorganisation)

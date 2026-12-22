@@ -20,7 +20,7 @@ import Data.Text.IO qualified as T
 import Database.RocksDB (flush, putCF)
 import Haskoin (Net (..), btcRegTest)
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Rocks.Reader
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Test.Hspec
 

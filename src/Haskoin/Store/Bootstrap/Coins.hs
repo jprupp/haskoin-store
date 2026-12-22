@@ -577,7 +577,7 @@ blockHashOf entry = headerHash entry.header
 -- unspent outputs of each address, in the family @addr-out@, from the
 -- bucket files of the coins: several buckets at once, each sorted by key
 -- into a table file, as the import writes the rows
--- ("Haskoin.Store.Logic"). An address row goes to a bucket of the
+-- ("Haskoin.Store.Database.Rocks.Logic"). An address row goes to a bucket of the
 -- addresses by the route of its compact address, which keeps their
 -- order ("Haskoin.Store.Settled.Kernel.ScanRecords"); these buckets are
 -- then sorted by key, each into a table file. The action is told how

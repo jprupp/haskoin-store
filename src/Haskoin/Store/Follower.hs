@@ -45,7 +45,7 @@
 -- The store keeps no block files of its own (@docs\/shared-files.md@):
 -- it reads each block where the node wrote it ("Haskoin.Store.Node.Shared"),
 -- and the import records its places, block and undo record, in the same
--- batch ('Haskoin.Store.Logic.importBlockAt'): nothing is copied, and
+-- batch ('Haskoin.Store.Database.Rocks.Logic.importBlockAt'): nothing is copied, and
 -- nothing is written to the node's files. Before each walk it updates its
 -- watch of the node's files, and at the first walk, after each new
 -- session of the link, after the node started again, and when the update
@@ -57,7 +57,7 @@
 --
 -- A block is not validated: the node is its judge. A block taken back is
 -- read in the node's files too, at the places that its import recorded
--- ('Haskoin.Store.Logic.revertBlock'): the store keeps no copy of it.
+-- ('Haskoin.Store.Database.Rocks.Logic.revertBlock'): the store keeps no copy of it.
 --
 -- = When it is in sync
 --
@@ -184,11 +184,12 @@ import Haskoin.Store.BlockStore.Import
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal, getLeftForGood, leftForGoodOps)
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Rocks.BlockIndex (blockFileOps, getBlockFileVal, getLeftForGood, leftForGoodOps)
+import Haskoin.Store.Database.Rocks.Logic (importBlockAt, revertBlock)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Rocks.Writer (writeRaw)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.Database.Writer (writeRaw)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Follow
   ( Outcome (..),
@@ -201,7 +202,6 @@ import Haskoin.Store.Follow
   )
 import Haskoin.Store.Follow qualified as Follow
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Haskoin.Store.Logic (ImportException (..), importBlockAt, revertBlock)
 import Haskoin.Store.Node.Link (NodeLink, bestSeen, hashesAt, headerAt, seenOf)
 import Haskoin.Store.Node.Shared
   ( Fetched (..),
@@ -224,6 +224,7 @@ import Haskoin.Store.Node.Shared
 import Haskoin.Store.Node.Watch (Located (..), StampChange (..), WatchFailure (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Prepare (RebuildNeeded (..), markRebuild, rebuildMarker)
+import Haskoin.Store.Prepared (ImportException (..))
 import NQE (publish)
 
 -- | What the follower needs.
@@ -406,7 +407,7 @@ followerUnlinkedSTM self = writeTVar self.recheck True
 
 -- | Where a block is now in the node's files, asked by a reader that found
 -- other bytes at the places that the database recorded for it
--- ('Haskoin.Store.Database.Reader.relocate'): the block read and checked
+-- ('Haskoin.Store.Database.Rocks.Reader.relocate'): the block read and checked
 -- where the watch finds it, or 'Nothing' if the files do not hold it, or
 -- the watch failed. It wakes the follower to check its chain at once,
 -- which writes the new places, so that the next read finds them; the

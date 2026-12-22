@@ -10,7 +10,7 @@
 -- the library ("Sediment.Schema"), made of the records of the tables of
 -- "Haskoin.Store.Database.Schema", in the formats of
 -- "Haskoin.Store.Database.Records". It is the same data that the import of
--- "Haskoin.Store.Logic" writes to RocksDB today, in the new layout.
+-- "Haskoin.Store.Database.Rocks.Logic" writes to RocksDB today, in the new layout.
 --
 -- 'blockStep' is pure. It is given what the import has of a block: the
 -- block worked out once, a t'PreparedBlock'; its node; its places in the
@@ -90,7 +90,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.Data (scriptTokens)
-import Haskoin.Store.Database.Bodies (blockTxPlaces)
+import Haskoin.Store.Database.Places (blockTxPlaces)
 import Haskoin.Store.Database.Records
   ( AddressKey,
     BalVal (..),
@@ -134,8 +134,8 @@ import Haskoin.Store.Database.Schema
     txsName,
   )
 import Haskoin.Store.Database.Types (BlockFileVal (..), txPlace)
-import Haskoin.Store.Logic (ImportException (..), PreparedBlock (..), PreparedTx (..))
 import Haskoin.Store.NodeFiles (Utxo (..), decodeUndo)
+import Haskoin.Store.Prepared (ImportException (..), PreparedBlock (..), PreparedTx (..))
 import Haskoin.Store.Settled.Files.Spenders (Spender (..))
 import Sediment.Schema (Step (..), StepId (..))
 
@@ -339,7 +339,7 @@ noEffects = Effects M.empty M.empty M.empty S.empty M.empty S.empty M.empty S.em
 hasTokens :: Effects n -> Bool
 hasTokens e = not (M.null e.tokBals && S.null e.catTxs && M.null e.catMade && S.null e.catTaken)
 
--- | Add what one transaction does, as 'Haskoin.Store.Logic' does it.
+-- | Add what one transaction does, as 'Haskoin.Store.Database.Rocks.Logic' does it.
 addTx :: forall n. (KnownNetwork n) => StepInput n -> Effects n -> Placed n -> Effects n
 addTx inp e t =
   Effects
@@ -395,7 +395,7 @@ balance confirmed utxo txs received = BalVal confirmed 0 utxo txs received
 
 -- | What an output that holds tokens adds to the token balance of its
 -- address: its fungible amount, its non-fungible token if any, and one
--- output ('Haskoin.Store.Logic').
+-- output ('Haskoin.Store.Database.Rocks.Logic').
 tokensIn :: TokenData -> TokBalVal
 tokensIn tk = TokBalVal tk.amount.get (if isJust tk.nft then 1 else 0) 1 0 0
 

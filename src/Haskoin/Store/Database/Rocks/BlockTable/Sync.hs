@@ -1,12 +1,12 @@
 -- |
--- Module      : Haskoin.Store.Database.BlockTable.Sync
+-- Module      : Haskoin.Store.Database.Rocks.BlockTable.Sync
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The block table ("Haskoin.Store.Database.BlockTable") of what a reader
+-- The block table ("Haskoin.Store.Database.Rocks.BlockTable") of what a reader
 -- sees, made from an older table: the rows that the older one shares with
 -- the main chain of the reader are kept, the others read from it. For a
 -- new block, that is one row read; after a reorganisation, the rows of the
@@ -18,7 +18,7 @@
 -- block that the snapshot has as main at its height, each row's block is
 -- the parent of the next one's, and the last is the snapshot's best block.
 -- A database that does not say so contradicts itself: an exception.
-module Haskoin.Store.Database.BlockTable.Sync
+module Haskoin.Store.Database.Rocks.BlockTable.Sync
   ( syncTable,
     TableBroken (..),
   )
@@ -28,9 +28,9 @@ import Control.Exception (Exception (..), throwIO)
 import Control.Monad (forM, when)
 import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..))
-import Haskoin.Store.Database.BlockTable
-import Haskoin.Store.Database.Query (getBestBlock, getBlockHead, getBlocksAtHeight, retrieveManyCF)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, heightCF)
+import Haskoin.Store.Database.Rocks.BlockTable
+import Haskoin.Store.Database.Rocks.Query (getBestBlock, getBlockHead, getBlocksAtHeight, retrieveManyCF)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), blockCF, heightCF)
 import Haskoin.Store.Database.Types (BlockFileKey (..), BlockFileVal, BlockKey (..), HeightKey (..), HeightVal (..))
 
 -- | The database of a reader contradicts itself about its main chain.

@@ -55,14 +55,15 @@ import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.BlockFiles (openNodeReader, readBlockBytes)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.Database.Version (checkVersion)
-import Haskoin.Store.Database.Writer
+import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Rocks.Version (checkVersion)
+import Haskoin.Store.Database.Rocks.Writer
   ( BatchReport (..),
     BlockTimes (..),
     runWriterReport,
   )
+import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter
   ( ChainWriter,
     maxBlockFileSize,
@@ -72,7 +73,6 @@ import Haskoin.Store.Integration.BlockWriter
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Logic (importBlockAt, initBest)
 import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Node.Shared (Fetched (..), checkBytes, fetchBlock, refresh, startsSeen)

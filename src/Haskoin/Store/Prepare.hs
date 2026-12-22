@@ -67,7 +67,7 @@
 --
 -- Before it looks at the data, the store reads the version of its
 -- database and decides what to do with it ('settleVersion', with the
--- decision of "Haskoin.Store.Database.Version"): keep it, refuse it and
+-- decision of "Haskoin.Store.Database.Rocks.Version"): keep it, refuse it and
 -- stop, or, for one of an older version with @--replace-old-database@,
 -- delete it and prepare as for an empty database, which is a bootstrap.
 -- Every report of the preparation then says why the database is built
@@ -175,8 +175,8 @@ import Haskoin.Store.Bootstrap.Node (nodeFolder)
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data (PreparationHealth (..), PreparePhase (..))
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Reader (withLayeredReader)
-import Haskoin.Store.Database.Version
+import Haskoin.Store.Database.Rocks.Reader (withLayeredReader)
+import Haskoin.Store.Database.Rocks.Version
   ( VersionStep (..),
     currentVersion,
     storedVersion,

@@ -35,9 +35,9 @@ import Haskoin.Store.Data
     PreparePhase (..),
     checkType,
   )
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Rocks.Version (currentVersion, versionRefusal)
 import Haskoin.Store.Database.Types (BestKey (..), VersionKey (..))
-import Haskoin.Store.Database.Version (currentVersion, versionRefusal)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Notify (notifyReadyTo)

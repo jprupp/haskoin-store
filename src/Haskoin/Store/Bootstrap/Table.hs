@@ -65,7 +65,7 @@ import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Utils (with)
 import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import Foreign.Storable (Storable (..))
-import Haskoin.Store.Database.Reader (layeredFamilyConfig)
+import Haskoin.Store.Database.Rocks.Reader (layeredFamilyConfig)
 
 -- | The options of a table file: those of the column family it goes to,
 -- as the store opens it, so that the file has the filter of its family.

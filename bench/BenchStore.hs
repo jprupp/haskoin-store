@@ -10,7 +10,7 @@
 -- its best block: written to block files as a node writes them, with the
 -- writer of the tests ("Haskoin.Store.Integration.BlockWriter"), and
 -- imported with the import that the follower runs
--- ('Haskoin.Store.Logic.importBlockAt'). A request goes through the same
+-- ('Haskoin.Store.Database.Rocks.Logic.importBlockAt'). A request goes through the same
 -- web server and the same readers as in a store that follows a node.
 module BenchStore
   ( benchStore,
@@ -35,14 +35,14 @@ import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..))
 import Haskoin.Bitcoind.Zmq (Topic (..))
 import Haskoin.Store
 import Haskoin.Store.BlockNode qualified as Store
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Writer (runWriterReport)
+import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Writer (runWriterReport)
 import Haskoin.Store.Fleet.Member (noteBest, noteSynced)
 import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Logic (importBlockAt, initBest)
 import Haskoin.Store.Manager.Fleet (connectDB, storeMember, withFleetEvents, withStalls, withStoreFleet)
 import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
 import Haskoin.Store.Node.Locate (SharedFolder (..))

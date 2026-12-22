@@ -11,9 +11,9 @@
 -- its places in the node's files; in the family of the heights, the block
 -- of each height; in the family of the numbers, the block of the number
 -- of each block's first transaction. They are the rows that the import of
--- each block writes ("Haskoin.Store.Logic"), made with the same encoders.
+-- each block writes ("Haskoin.Store.Database.Rocks.Logic"), made with the same encoders.
 -- The ids and places of the transactions go in the records of the file of
--- the slots ("Haskoin.Store.Database.TxSlots"), synced before the tables
+-- the slots ("Haskoin.Store.Database.Rocks.TxSlots"), synced before the tables
 -- are taken in.
 --
 -- = Why apart from the large families
@@ -54,7 +54,7 @@ import Haskoin (BlockHash, BlockHeader (..), BlockHeight, KnownNetwork, Network,
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Bootstrap.Table (TableError (..), TableOptions, TableWriter, tablePut, withTable)
-import Haskoin.Store.Database.TxSlots (closeTxSlots, noPlace, openTxSlots, syncSlots, writeRecords)
+import Haskoin.Store.Database.Rocks.TxSlots (closeTxSlots, noPlace, openTxSlots, syncSlots, writeRecords)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
@@ -83,7 +83,7 @@ data BlockFacts = BlockFacts
     -- | the ids of its transactions, in its order, 32 bytes each
     txids :: !ByteString,
     -- | the places of its transactions, 8 bytes each, as their records in
-    -- the file of the slots hold them ("Haskoin.Store.Database.TxSlots")
+    -- the file of the slots hold them ("Haskoin.Store.Database.Rocks.TxSlots")
     places :: !ByteString
   }
   deriving (Eq, Show)
@@ -123,7 +123,7 @@ data Found = Found !BlockHash !Int !Integer
 -- | Writes the table files of the blocks of a chain, from its blocks of
 -- the map of the node's files and the files of the facts of its chunks,
 -- and the records of their transactions in the file of the slots given
--- ("Haskoin.Store.Database.TxSlots"): the slots of a block are the numbers
+-- ("Haskoin.Store.Database.Rocks.TxSlots"): the slots of a block are the numbers
 -- of its transactions, as if each block had been imported in turn. The
 -- chain has each height from 0 once. Gives each table file with the name
 -- of its family. Throws a t'TableError' when the facts are not those of

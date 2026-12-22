@@ -1,5 +1,5 @@
 -- |
--- Module      : Haskoin.Store.Database.Bodies
+-- Module      : Haskoin.Store.Database.Rocks.Bodies
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -23,7 +23,7 @@
 -- 1. Its record gives the height of its block and its position there.
 -- 2. The block of the main chain at that height gives the places of its
 --    records in the node's files, a t'BlockFileVal', and its first slot in
---    the file of the slots ("Haskoin.Store.Database.TxSlots"), where the
+--    the file of the slots ("Haskoin.Store.Database.Rocks.TxSlots"), where the
 --    import of the block wrote where each of its transactions starts in
 --    them ('blockTxPlaces'): one read of the record of the transaction
 --    and of the next one, where it ends.
@@ -40,20 +40,17 @@
 -- crash (@docs\/shared-files.md@). So the bytes of a transaction are taken
 -- only if they hash to its id, and its coins only if they decode to as
 -- many coins as it has inputs. Otherwise the store asks where the block is
--- now, as for a raw block ('Haskoin.Store.Database.BlockIndex.getRawBlock'),
+-- now, as for a raw block ('Haskoin.Store.Database.Rocks.BlockIndex.getRawBlock'),
 -- and reads there. A transaction that the files no longer hold throws
 -- @BodyMissing@: the database says that it is in the chain, and an answer
 -- without it would be wrong.
 --
 -- = The genesis block
 --
--- The genesis block is imported without places ('Haskoin.Store.Logic.initBest'):
+-- The genesis block is imported without places ('Haskoin.Store.Database.Rocks.Logic.initBest'):
 -- its one transaction comes from the network's constants.
-module Haskoin.Store.Database.Bodies
-  ( -- * Writing
-    blockTxPlaces,
-
-    -- * Reading
+module Haskoin.Store.Database.Rocks.Bodies
+  ( -- * Reading
     chainTxData,
     chainTxDataHere,
     chainTxBytes,
@@ -70,7 +67,6 @@ import Control.Exception (Exception (..), throwIO)
 import Control.Monad (forM, guard, unless)
 import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
 import Data.Bytewise (encode)
 import Data.Functor ((<&>))
 import Data.IORef (readIORef)
@@ -87,7 +83,6 @@ import Haskoin
     BlockHeight,
     KnownNetwork,
     Net,
-    Network,
     Tx (..),
     TxHash,
     TxOut (..),
@@ -103,49 +98,21 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (sharesCoinbaseId)
 import Haskoin.Store.Counter (Counter, addCounter, newCounter, readCounter)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
-import Haskoin.Store.Database.BlockTable (Row (..), rowAt)
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, heightCF)
+import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal)
+import Haskoin.Store.Database.Rocks.BlockTable (Row (..), rowAt)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), blockCF, heightCF)
+import Haskoin.Store.Database.Rocks.TxSlots (readRecords, recordPlace)
 import Haskoin.Store.Database.Small (decodeSmall)
-import Haskoin.Store.Database.TxSlots (readRecords, recordPlace)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
     BlockKey (..),
     HeightKey (..),
     HeightVal (..),
-    TxPlaces,
-    txPlaces,
   )
-import Haskoin.Store.NodeFiles (Place (..), UndoError (..), Utxo (..), decodeUndo, decodeUndoCoins, undoListOffsets)
+import Haskoin.Store.NodeFiles (Place (..), Utxo (..), decodeUndo, decodeUndoCoins)
 import System.IO.Unsafe (unsafePerformIO)
-
--------------------------------------------------------------------------------
--- Writing
--------------------------------------------------------------------------------
-
--- | Where each transaction of a block starts, for its t'TxPlaces': the
--- offset of the first transaction in the block (after the header and the
--- count), the size of each transaction with its witness, in the order of
--- the block, and the undo data of the block without its checksum, which a
--- block of only a coinbase may lack. 'Left' for undo data that does not
--- decode, or that has not one list of coins for each transaction but the
--- coinbase.
-blockTxPlaces :: Network n -> Int -> [Int] -> Maybe ByteString -> Either String TxPlaces
-blockTxPlaces net first sizes undo = do
-  let starts = take (length sizes) (scanl (+) first sizes)
-  coins <- case undo of
-    Nothing
-      | length sizes <= 1 -> return [0]
-      | otherwise -> Left "a block that spends coins has no undo data"
-    Just bytes -> do
-      lists <- Bifunctor.first (\(BadUndoData e) -> e) (undoListOffsets net bytes)
-      unless (length lists + 1 == length sizes) $
-        Left "the undo data has not one list of coins for each transaction but the coinbase"
-      -- the coinbase has none: its list ends where it starts
-      return (take 1 (lists <> [B.length bytes]) <> lists)
-  return (txPlaces (zip (map fromIntegral starts) (map fromIntegral coins)))
 
 -------------------------------------------------------------------------------
 -- Reading
@@ -246,7 +213,7 @@ batchOf r txs = do
 
 -- | The blocks of the main chain at the heights of some places in the
 -- chain, each looked up once. A reader of a view has them in its table
--- ("Haskoin.Store.Database.BlockTable"), and reads only the places of
+-- ("Haskoin.Store.Database.Rocks.BlockTable"), and reads only the places of
 -- their transactions in the file of the slots ('slotPlaces'). Another
 -- reads the blocks at the heights in one multi-get, and the data and places
 -- of the first block of each height in another, which is nearly always the
@@ -298,7 +265,7 @@ heldBlocks r refs = case r.table of
 -- Positions close together are one read, and those far apart one each. A
 -- position that the block does not have has no place, and neither has the
 -- one after the last transaction of the block, nor a transaction of a
--- block without places in the node's files ('Haskoin.Store.Database.TxSlots.noPlace').
+-- block without places in the node's files ('Haskoin.Store.Database.Rocks.TxSlots.noPlace').
 slotPlaces :: DatabaseReader n -> Word64 -> Word32 -> [Word32] -> IO (IntMap.IntMap (Word32, Word32))
 slotPlaces r slot count positions = case [p | p <- positions, p < count] of
   [] -> return IntMap.empty
@@ -423,10 +390,10 @@ readTx r blocks relocating coins h ref = case ref of
 --
 -- Bytes that are not the block (another header, or an undo record whose
 -- checksum over the hash of the parent fails) are never used: the store
--- asks where the block is now, as 'Haskoin.Store.Database.BlockIndex.getRawBlock' does, and reads it
+-- asks where the block is now, as 'Haskoin.Store.Database.Rocks.BlockIndex.getRawBlock' does, and reads it
 -- there, or gives 'Nothing'.
 --
--- It is how a block is read to be taken back ('Haskoin.Store.Logic.revertBlock'):
+-- It is how a block is read to be taken back ('Haskoin.Store.Database.Rocks.Logic.revertBlock'):
 -- the database keeps no copy of any block, the newest neither.
 blockTxData :: (KnownNetwork n) => DatabaseReader n -> BlockData n -> IO (Maybe [(TxHash, TxData n)])
 blockTxData r b

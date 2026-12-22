@@ -23,7 +23,7 @@
 -- spender to the groups of as many transactions and changes 14,000
 -- balances, about what a block of mainnet does. The import in stages reads
 -- the outputs, and writes the balances as merge records, without reading
--- them ("Haskoin.Store.Database.Merge"), and the spenders as keys of their
+-- them ("Haskoin.Store.Database.Rocks.Merge"), and the spenders as keys of their
 -- own. The
 -- outputs of the set come from transactions of 50 outputs each, and a
 -- block spends outputs of thousands of them.
@@ -55,22 +55,22 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Word (Word64)
 import Haskoin
 import Haskoin.Store.BlockNode qualified as Store
+import Haskoin.Store.Cores (stopwatch)
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Rocks.Logic (importBlock, initBest)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader
   ( DatabaseReader (..),
     withLayeredReader,
   )
-import Haskoin.Store.Database.Writer
+import Haskoin.Store.Database.Rocks.Writer
   ( BatchReport (..),
     BlockTimes (..),
     Writer,
     runWriterReport,
-    stopwatch,
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Logic (importBlock, initBest)
 import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import System.IO (hFlush, stdout)

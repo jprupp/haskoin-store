@@ -40,15 +40,15 @@ import Haskoin (BlockHash, KnownNetwork, Network)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
-import Haskoin.Store.Database.BlockIndex (ModeChanged, settleBlockMode)
-import Haskoin.Store.Database.Query (checkSlots)
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Metrics (createDataMetrics)
+import Haskoin.Store.Database.Rocks.BlockIndex (ModeChanged, settleBlockMode)
+import Haskoin.Store.Database.Rocks.Query (checkSlots)
+import Haskoin.Store.Database.Rocks.Reader
   ( DatabaseReader (..),
-    createDataMetrics,
     withLayeredReader,
   )
-import Haskoin.Store.Database.Stalls (noStall, watchStalls)
-import Haskoin.Store.Database.Version (VersionRefused, checkVersion)
+import Haskoin.Store.Database.Rocks.Stalls (noStall, watchStalls)
+import Haskoin.Store.Database.Rocks.Version (VersionRefused, checkVersion)
 import Haskoin.Store.Exception (bracket, tryAny)
 import Haskoin.Store.Fleet (Held (..))
 import Haskoin.Store.Fleet.Member
@@ -174,7 +174,7 @@ remembering n ask = do
       Nothing -> ask k >>= mapM (\v -> v <$ keep k v)
 
 -- | Watch RocksDB for write stalls while an action runs
--- ("Haskoin.Store.Database.Stalls"), and give the action the latest state.
+-- ("Haskoin.Store.Database.Rocks.Stalls"), and give the action the latest state.
 withStalls :: StoreConfig n -> DatabaseReader n -> (TVar DatabaseHealth -> IO a) -> IO a
 withStalls cfg db action = do
   writes <- newTVarIO noStall
@@ -215,7 +215,7 @@ withFleetEvents _ (Just member) action =
 
 -- | Open the database described by the configuration, check its version
 -- ('checkVersion'), check that it names places in the node's folder that
--- this start reads ("Haskoin.Store.Database.BlockIndex"), open that
+-- this start reads ("Haskoin.Store.Database.Rocks.BlockIndex"), open that
 -- folder for reading, and run an action with the reader. A database of
 -- another version, or of another folder, is refused before the folder is
 -- opened, and is left as it was.

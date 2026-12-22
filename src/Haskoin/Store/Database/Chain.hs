@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- The reads of the chain over a view of the sediment folder: the twins of
--- the reads of "Haskoin.Store.Database.Query", and of the parts of
+-- the reads of "Haskoin.Store.Database.Rocks.Query", and of the parts of
 -- "Haskoin.Store.Database.Query.Pooled" that read the chain, with the same
 -- answers, in the same order, with the same pages and limits.
 --
@@ -17,7 +17,7 @@
 -- The tables are those of "Haskoin.Store.Database.Schema", their records
 -- those of "Haskoin.Store.Database.Records".
 --
--- Where a read of "Haskoin.Store.Database.Query" takes a RocksDB iterator,
+-- Where a read of "Haskoin.Store.Database.Rocks.Query" takes a RocksDB iterator,
 -- its twin here does not; where a read of
 -- "Haskoin.Store.Database.Query.Pooled" takes a @From@, its twin takes the
 -- place of the chain where the page starts, 'Nothing' for the newest.
@@ -151,7 +151,7 @@ import Haskoin.Store.Data
     Unspent (..),
     zeroBalance,
   )
-import Haskoin.Store.Database.Reader (DataMetrics (..))
+import Haskoin.Store.Database.Metrics (DataMetrics (..))
 import Haskoin.Store.Database.Records
   ( AddressKey,
     AddressesKey (..),
@@ -916,7 +916,7 @@ getBalances c as = do
 -- | Unspent output, if the chain has it and does not spend it: its
 -- transaction by @txids@, its slot in @spenders@ empty, and its value and
 -- script from the body of the transaction, which the function given reads
--- from the node's files ("Haskoin.Store.Database.Bodies"). An output that
+-- from the node's files ("Haskoin.Store.Database.Rocks.Bodies"). An output that
 -- can never be spent, or one of the genesis block, is none, as the
 -- RocksDB database kept none of them.
 getUnspent :: (KnownNetwork n) => Chain n -> (TxHash -> BlockRef -> IO (Tx n)) -> OutPoint -> IO (Maybe (Unspent n))

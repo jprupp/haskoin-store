@@ -1,9 +1,8 @@
-{-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# OPTIONS_GHC -Wno-ambiguous-fields #-}
 
 -- |
--- Module      : Haskoin.Store.Logic
+-- Module      : Haskoin.Store.Database.Rocks.Logic
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -43,7 +42,7 @@
 --
 -- 2. __Read ahead__: the outputs that the block spends are read with
 --    multi-gets on all cores into the read cache of the batch
---    ("Haskoin.Store.Database.Writer").
+--    ("Haskoin.Store.Database.Rocks.Writer").
 --
 -- 3. __Apply__: the rules, one transaction after another, without a read of
 --    the database between them.
@@ -53,7 +52,7 @@
 -- The balances of the addresses of a block and the spenders of the outputs
 -- that it spends are not read at all: the block writes how the balances
 -- change, as merge records, and RocksDB works out the values when they are
--- read (@addChainTx@, "Haskoin.Store.Database.Merge"); each spender is a
+-- read (@addChainTx@, "Haskoin.Store.Database.Rocks.Merge"); each spender is a
 -- key of its own, put as it is.
 --
 -- = The node is the judge
@@ -82,7 +81,7 @@
 -- hashes).
 --
 -- A block is written whole or not at all, since a batch that throws writes
--- nothing ("Haskoin.Store.Database.Writer"). It is refused when the one
+-- nothing ("Haskoin.Store.Database.Rocks.Writer"). It is refused when the one
 -- read that stays finds nothing: an output that does not exist, that the
 -- chain has as spent, or that an earlier transaction of the block spent,
 -- is not there to be read, and the block is an 'Orphan'. That is how a
@@ -90,22 +89,15 @@
 -- ("Haskoin.Store.Follower"). A transaction that spends one output twice
 -- stops the batch too, when it comes to spend what it just spent
 -- (@addChainTx@): a look in the changes of the batch, in memory.
-module Haskoin.Store.Logic
-  ( ImportException (..),
-    initBest,
+module Haskoin.Store.Database.Rocks.Logic
+  ( initBest,
     revertBlock,
     importBlock,
     importBlockAt,
-
-    -- * What a block needs worked out once
-    PreparedBlock (..),
-    PreparedTx (..),
-    prepareBlock,
   )
 where
 
-import Control.DeepSeq (NFData, force)
-import Control.Exception (Exception, evaluate, throwIO)
+import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, unless, void, when, zipWithM_)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
@@ -120,32 +112,26 @@ import Data.Set qualified as S
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
-import GHC.Generics (Generic)
 import Haskoin
   ( Address,
     Block (..),
     BlockHash,
     BlockHeader (..),
     KnownNetwork,
-    Net,
-    Network,
     OutPoint (..),
     Satoshi (..),
     TokenAmount (..),
     TokenData (..),
     Tx (..),
     TxHash (..),
-    TxIn (..),
     TxOut (..),
     VarInt (..),
     blockHashToHex,
     blockSubsidy,
-    doubleSHA256,
     eitherToMaybe,
     fasterBlocksHeight,
     genesisBlock,
     headerHash,
-    nullOutPoint,
     scriptToAddressBS,
     txHash,
     txHashToHex,
@@ -153,11 +139,14 @@ import Haskoin
 import Haskoin.Store.BlockFiles (readUndoData)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, isGenesis)
-import Haskoin.Store.Common (mainBlockTime, nub', sortTxs, sortTxsWith)
+import Haskoin.Store.Common (mainBlockTime, nub', sortTxs)
+import Haskoin.Store.Cores (stopwatch)
 import Haskoin.Store.Data
-import Haskoin.Store.Database.BlockIndex (blockFileOps)
-import Haskoin.Store.Database.Bodies (blockTxData, blockTxPlaces)
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Places (blockTxPlaces)
+import Haskoin.Store.Database.Rocks.BlockIndex (blockFileOps)
+import Haskoin.Store.Database.Rocks.Bodies (blockTxData)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Rocks.Writer
 import Haskoin.Store.Database.Types
   ( BalVal (..),
     BlockFileVal (..),
@@ -171,37 +160,9 @@ import Haskoin.Store.Database.Types
     entryOf,
     spanOf,
   )
-import Haskoin.Store.Database.Writer
 import Haskoin.Store.Log (LogLevel (..), logAt)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
-
--- | Reasons why an import can fail.
-data ImportException
-  = -- | the block does not build on the best block
-    PrevBlockNotBest
-  | -- | the transaction spends an output that is unknown or already spent
-    Orphan
-  | -- | the database has no best block, or it cannot be read
-    BestBlockNotFound
-  | -- | only the best block can be reverted
-    BlockNotBest
-  | -- | a transaction that should be in the database is not
-    TxNotFound
-  | -- | a transaction cannot be taken out while another one spends it
-    TxSpent
-  | -- | the node's files do not hold the block to revert, or its undo
-    -- record: what it spent cannot be put back
-    BlockNotInFiles
-  deriving (Eq, Ord, Exception)
-
-instance Show ImportException where
-  show PrevBlockNotBest = "Previous block not best"
-  show Orphan = "Orphan"
-  show BestBlockNotFound = "Best block not found"
-  show BlockNotBest = "Block not best"
-  show TxNotFound = "Transaction not found"
-  show TxSpent = "Transaction is spent"
-  show BlockNotInFiles = "Block not in the node's files"
+import Haskoin.Store.Prepared
 
 -------------------------------------------------------------------------------
 -- Reading
@@ -299,15 +260,15 @@ importPrepared wr b n = do
   return (pb, done)
 
 -- | 'importBlock', with where the node's files hold the block and its undo
--- record in the same batch ("Haskoin.Store.Database.BlockIndex"): the
+-- record in the same batch ("Haskoin.Store.Database.Rocks.BlockIndex"): the
 -- import of the follower, which found the places in the node's files
 -- ("Haskoin.Store.Node.Shared"), and of the tests and benchmarks that
 -- wrote block files of a made-up chain. A block imported again after a
 -- reorganisation is given its places again, as the node has them.
 --
 -- It writes where each transaction of the block starts in the two records
--- too, in the slots of the block ("Haskoin.Store.Database.Bodies",
--- "Haskoin.Store.Database.TxSlots"): the database holds no
+-- too, in the slots of the block ("Haskoin.Store.Database.Rocks.Bodies",
+-- "Haskoin.Store.Database.Rocks.TxSlots"): the database holds no
 -- transaction, and that is how one is read. The offsets in the block come
 -- from the sizes of the transactions, worked out for the import already;
 -- those in the undo record from a read of it, which the watch of the
@@ -345,78 +306,6 @@ importBlockAt wr b n places = do
   where
     h = headerHash b.header
     db = (writerReader wr).db
-
--- | A transaction of a block with what its import needs of it, worked out
--- once, from the transaction alone.
-data PreparedTx (n :: Net) = PreparedTx
-  { tx :: !(Tx n),
-    -- | its hash
-    txid :: !TxHash,
-    -- | the outputs that it spends, in the order of its inputs: none for a
-    -- coinbase
-    spends :: ![OutPoint],
-    -- | the address of each of its outputs, for those that have one
-    paid :: ![Maybe (Address n)],
-    -- | the tokens of each of its outputs, for those that hold any
-    -- (CashTokens, on Bitcoin Cash only)
-    tokens :: ![Maybe TokenData],
-    -- | bytes that it takes in a block, with its witness
-    size :: !Int,
-    -- | the same without its witness
-    base :: !Int
-  }
-  deriving stock (Eq, Show, Generic)
-  deriving anyclass (NFData)
-
--- | A block with what its import needs of it, worked out once.
-data PreparedBlock (n :: Net) = PreparedBlock
-  { -- | its transactions, in its order
-    txs :: ![PreparedTx n],
-    -- | the same, each after those that it spends, with its position in
-    -- the block ('sortTxs')
-    ordered :: ![(Word32, PreparedTx n)],
-    -- | bytes of the block
-    size :: !Int,
-    -- | weight of the block, as BIP 141 defines it
-    weight :: !Int
-  }
-  deriving (Eq, Show)
-
--- | Work out what the import of a block needs of it, on all cores.
---
--- Each transaction is serialised once without its witness: the hash is
--- taken of those bytes, and their length is its part of the size of the
--- block. One with a witness is serialised once more for its length. The
--- size and the weight of the block are sums of those, with the header and
--- the count of transactions, instead of two more serialisations of the
--- whole block.
-prepareBlock :: (KnownNetwork n) => Network n -> Block n -> IO (PreparedBlock n)
-prepareBlock net b = do
-  txs <- concat <$> onAllCores 2 16 (evaluate . force . map (prepareTx net)) b.txs
-  let count = length txs
-      overhead = B.length (encode b.header) + B.length (encode (VarInt (fromIntegral count)))
-      base = overhead + sum (map (.base) txs)
-      full = overhead + sum (map (.size) txs)
-      ordered = sortTxsWith (.txid) (.tx) txs
-  -- the sort is part of this stage
-  _ <- evaluate (length ordered)
-  return PreparedBlock {txs, ordered, size = full, weight = 3 * base + full}
-
--- | Work out what the import of a block needs of one of its transactions.
-prepareTx :: forall n. (KnownNetwork n) => Network n -> Tx n -> PreparedTx n
-prepareTx net tx =
-  PreparedTx
-    { tx,
-      txid = TxHash (doubleSHA256 stripped),
-      spends = prevOuts tx,
-      paid = map (eitherToMaybe . scriptToAddressBS . (.script)) tx.outputs,
-      tokens = map (scriptTokens net . (.script)) tx.outputs,
-      size = if null tx.witness then B.length stripped else B.length (encode tx),
-      base = B.length stripped
-    }
-  where
-    -- what 'txHash' hashes
-    stripped = encode (tx {witness = []} :: Tx n)
 
 -- | Read ahead what the rules will read from the database for a block,
 -- into the read cache of the batch: the outputs that the block spends and
@@ -620,7 +509,7 @@ paidTo p = M.fromListWith (+) [(a, o.value.get) | (Just a, o) <- zip p.paid p.tx
 -- block is not the best block, and 'BlockNotInFiles' if the node's files no
 -- longer hold it or its undo record: its transactions and the outputs that
 -- they spent are read there, at the places that its import recorded
--- ("Haskoin.Store.Database.Bodies"), and the database keeps no copy of
+-- ("Haskoin.Store.Database.Rocks.Bodies"), and the database keeps no copy of
 -- them. A node that crashed before it flushed its files may have written
 -- other blocks over those places; the bytes are then not the block's, and
 -- are not used ("Haskoin.Store.Follow", "A block that cannot be taken
@@ -810,7 +699,7 @@ lessReceived x y = x - min x y
 --
 -- A balance is changed by its differences ('mergeBalance') without reading
 -- it: the batch writes them as merge records, and RocksDB works out the
--- values when they are read ("Haskoin.Store.Database.Merge"). A spender is
+-- values when they are read ("Haskoin.Store.Database.Rocks.Merge"). A spender is
 -- a key of its own for each spent output ('insertSpender'), put without
 -- reading anything.
 --
@@ -946,7 +835,3 @@ txDataAddresses _ t =
   nub' . rights $
     map (scriptToAddressBS . (.script)) (I.elems t.prevs)
       <> map (scriptToAddressBS . (.script)) t.tx.outputs
-
--- | Outputs spent by a transaction, without the null outpoint of a coinbase.
-prevOuts :: Tx n -> [OutPoint]
-prevOuts tx = filter (/= nullOutPoint) (map (.outpoint) tx.inputs)

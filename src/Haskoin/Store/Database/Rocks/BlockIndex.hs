@@ -1,5 +1,5 @@
 -- |
--- Module      : Haskoin.Store.Database.BlockIndex
+-- Module      : Haskoin.Store.Database.Rocks.BlockIndex
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -16,9 +16,9 @@
 -- undo record in the node's files, keys t'BlockFileKey' with values
 -- t'BlockFileVal', in the column family of the blocks, beside its
 -- t'Haskoin.Store.Data.BlockData'; where each of its transactions starts
--- in them is in the slots of the block ("Haskoin.Store.Database.TxSlots").
+-- in them is in the slots of the block ("Haskoin.Store.Database.Rocks.TxSlots").
 -- They are written with the batch of the import of the block
--- ('Haskoin.Store.Logic.importBlockAt'), as the watch of the node's files
+-- ('Haskoin.Store.Database.Rocks.Logic.importBlockAt'), as the watch of the node's files
 -- found them. On a reorganisation nothing changes: the records of a
 -- reverted block stay where they are, as in the nodes, and a block
 -- imported again finds them there.
@@ -28,7 +28,7 @@
 -- Every place in the database is in one folder
 -- of the node (@docs\/shared-files.md@). 'settleBlockMode' writes it in a
 -- new database, and refuses a start that would read another folder.
-module Haskoin.Store.Database.BlockIndex
+module Haskoin.Store.Database.Rocks.BlockIndex
   ( settleBlockMode,
     ModeChanged (..),
     getBlockFileVal,
@@ -59,7 +59,7 @@ import Database.RocksDB.Query
   )
 import Haskoin (BlockHash, headerHash)
 import Haskoin.Store.BlockFiles (readBlockBytes)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), blockCF)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
@@ -99,7 +99,7 @@ instance Exception ModeChanged where
 -- has: a start that would read the blocks from another folder throws
 -- t'ModeChanged', and changes nothing. The function given is told of a
 -- mode written. The version of the database must have been checked first
--- ('Haskoin.Store.Database.Version.checkVersion'). Paths are compared
+-- ('Haskoin.Store.Database.Rocks.Version.checkVersion'). Paths are compared
 -- as given: the caller makes them absolute.
 settleBlockMode :: (Text -> IO ()) -> DatabaseReader n -> BlockMode -> IO ()
 settleBlockMode report r wanted =

@@ -3,7 +3,7 @@
 -- > haskoin-store-bench merge [KEYS [READS [CACHE_MIB [DIR]]]]
 --
 -- The import of a block does not read the balances of its addresses: it writes merge records, which say how they
--- change, and RocksDB works out the values when they are read ("Haskoin.Store.Database.Merge"). The
+-- change, and RocksDB works out the values when they are read ("Haskoin.Store.Database.Rocks.Merge"). The
 -- work has moved to whoever reads a key that has merge records which no
 -- compaction has reached yet: RocksDB looks into every table file that has
 -- one of them, down to the value, and merges. This says how long that
@@ -52,8 +52,8 @@ import Database.RocksDB
 import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.Data (Balance (..))
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader
   ( DatabaseReader (..),
     balanceCF,
     layeredFamilyConfig,

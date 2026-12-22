@@ -61,11 +61,12 @@ import Haskoin
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Writer (BatchReport (..), BlockTimes (..), Writer, runWriterReport)
+import Haskoin.Store.Database.Rocks.Logic (initBest)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Rocks.Writer (BatchReport (..), BlockTimes (..), Writer, runWriterReport)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Haskoin.Store.Logic (ImportException (..), initBest)
+import Haskoin.Store.Prepared (ImportException (..))
 import NQE (Publisher, publish)
 import System.Metrics.StatsD
 
@@ -124,7 +125,7 @@ data StoreMetrics = StoreMetrics
     -- | milliseconds to import a block (@store.block@)
     block :: !StatTiming,
     -- | milliseconds of each stage of the import of a block
-    -- ('Haskoin.Store.Logic.importBlock'): working out what it
+    -- ('Haskoin.Store.Database.Rocks.Logic.importBlock'): working out what it
     -- needs of the block (@store.block_prepare@)
     blockPrepare :: !StatTiming,
     -- | reading ahead what the rules will read (@store.block_prefetch@)

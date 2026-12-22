@@ -1,6 +1,6 @@
 -- | The reads of a view of the sediment folder
 -- ("Haskoin.Store.Database.Chain") give what the reads of the RocksDB
--- database give ("Haskoin.Store.Database.Query" and the chain streams of
+-- database give ("Haskoin.Store.Database.Rocks.Query" and the chain streams of
 -- "Haskoin.Store.Database.Query.Pooled"), on the same made-up chain: of
 -- Bitcoin and of Bitcoin Cash, with every kind of script
 -- ("Haskoin.Store.Bootstrap.EqualSpec"), a category of tokens, and a
@@ -58,22 +58,8 @@ import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap.EqualSpec (ceilingChain, chainOf)
 import Haskoin.Store.Common (Pages (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), TxData (..), TxRef (..), Unspent (..))
-import Haskoin.Store.Database.Bodies (chainTxData)
 import Haskoin.Store.Database.Chain (ChainView (..))
 import Haskoin.Store.Database.Chain qualified as C
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader
-  ( DatabaseReader (..),
-    addrOutCF,
-    addrTxCF,
-    balanceCF,
-    catOutCF,
-    catTxCF,
-    holderCF,
-    spenderCF,
-    tokBalCF,
-    txCF,
-  )
 import Haskoin.Store.Database.Records
   ( BlockRecord (..),
     TokensKey (..),
@@ -94,6 +80,20 @@ import Haskoin.Store.Database.Records
     encodeTxRecord,
     rowKey,
     tokensKey,
+  )
+import Haskoin.Store.Database.Rocks.Bodies (chainTxData)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader
+  ( DatabaseReader (..),
+    addrOutCF,
+    addrTxCF,
+    balanceCF,
+    catOutCF,
+    catTxCF,
+    holderCF,
+    spenderCF,
+    tokBalCF,
+    txCF,
   )
 import Haskoin.Store.Database.Schema
   ( Name,

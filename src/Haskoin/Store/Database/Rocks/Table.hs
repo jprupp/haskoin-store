@@ -1,12 +1,12 @@
 -- |
--- Module      : Haskoin.Store.Database.Table
+-- Module      : Haskoin.Store.Database.Rocks.Table
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The hash tables of a batch of writes ("Haskoin.Store.Database.Writer"):
+-- The hash tables of a batch of writes ("Haskoin.Store.Database.Rocks.Writer"):
 -- mutable tables whose keys are hashed quickly.
 --
 -- = Why not the 'Hashable' instances of the keys
@@ -21,7 +21,7 @@
 -- key or a script. Those bytes are as good as random, so 'tableHash' mixes
 -- them and nothing else: the same output of two transactions, or two
 -- outputs of the same address, differ in them.
-module Haskoin.Store.Database.Table
+module Haskoin.Store.Database.Rocks.Table
   ( Table,
     TableKey (..),
     new,

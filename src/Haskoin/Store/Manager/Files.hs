@@ -22,7 +22,7 @@
 --
 -- 'decideFiles' runs before the database is opened, since the database
 -- opens the folder that it decides, and checks that it is the one that
--- the database recorded ('Haskoin.Store.Database.BlockIndex.settleBlockMode').
+-- the database recorded ('Haskoin.Store.Database.Rocks.BlockIndex.settleBlockMode').
 -- It asks the node's RPC for its log path and its best block, again every
 -- @rpcWait@ while the node does not answer, as the link does.
 module Haskoin.Store.Manager.Files
@@ -36,8 +36,8 @@ import Control.Exception (throwIO)
 import Data.Text qualified as T
 import Haskoin (KnownNetwork, Network)
 import Haskoin.Bitcoind.Rpc (RpcInfo (..), getBestBlockHash, getRpcInfo, one)
-import Haskoin.Store.Database.BlockIndex (getLeftForGood)
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Rocks.BlockIndex (getLeftForGood)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockMode (..))
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
@@ -100,7 +100,7 @@ decideFiles net logger blocksFolder lc = do
 -- | The watch of the node's files for the follower
 -- ("Haskoin.Store.Node.Shared"), from the first block file that the
 -- database says may not be left for good
--- ('Haskoin.Store.Database.BlockIndex.getLeftForGood'): the bootstrap
+-- ('Haskoin.Store.Database.Rocks.BlockIndex.getLeftForGood'): the bootstrap
 -- writes it, and the follower moves it up as the node flushes. The watch
 -- walks and keeps the records of the files from it only: a few files on a
 -- main network, whatever the length of the chain. A database without it,

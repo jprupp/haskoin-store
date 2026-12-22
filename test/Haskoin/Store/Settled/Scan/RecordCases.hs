@@ -10,7 +10,7 @@
 -- @stale.json@, or is written out here from those files. The compact
 -- address of an output is the one of the address that the node names
 -- for it, which haskoin-core reads and serializes, and the offsets of
--- the undo data are those of 'Haskoin.Store.Database.Bodies.blockTxPlaces'.
+-- the undo data are those of 'Haskoin.Store.Database.Places.blockTxPlaces'.
 -- @test\/data\/regtest\/README.md@ says where each case is.
 module Haskoin.Store.Settled.Scan.RecordCases
   ( Asked (..),
@@ -40,7 +40,7 @@ import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Network.Constants (KnownNetwork, btcRegTest)
 import Haskoin.Network.Data (Net (..), Network)
-import Haskoin.Store.Database.Bodies (blockTxPlaces)
+import Haskoin.Store.Database.Places (blockTxPlaces)
 import Haskoin.Store.Database.Types (txPlace)
 import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), ScanError)

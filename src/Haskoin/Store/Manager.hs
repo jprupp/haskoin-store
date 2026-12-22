@@ -45,7 +45,7 @@ import Control.Concurrent.STM (TVar)
 import Haskoin (KnownNetwork, Net, Network)
 import Haskoin.Store.Common (StoreEvent)
 import Haskoin.Store.Data (DatabaseHealth)
-import Haskoin.Store.Database.Reader (DatabaseReader)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader)
 import Haskoin.Store.Fleet.Member (Member)
 import Haskoin.Store.Log (withSource)
 import Haskoin.Store.Manager.Config (FollowNode (..), StoreClocks (..), StoreConfig (..), defaultClocks)
@@ -76,7 +76,7 @@ data Store (n :: Net) = Store
     net :: !(Network n),
     -- | the state of the database: whether RocksDB lets writes through,
     -- and its work in the background, polled every five seconds
-    -- ("Haskoin.Store.Database.Stalls"); @\/health@ reports it
+    -- ("Haskoin.Store.Database.Rocks.Stalls"); @\/health@ reports it
     writes :: !(TVar DatabaseHealth),
     -- | what @\/health@ reads of the node, the follower and the mempool:
     -- the seam in front of them

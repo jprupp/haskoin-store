@@ -10,7 +10,7 @@
 -- and paying two outputs: about 1.6 MB, a full block of Bitcoin by its
 -- bytes. The writer of the tests writes the blocks first, as a node would
 -- ("Haskoin.Store.Integration.BlockWriter"), and the import records the
--- places of their records ('Haskoin.Store.Logic.importBlockAt'). The
+-- places of their records ('Haskoin.Store.Database.Rocks.Logic.importBlockAt'). The
 -- database holds no transaction, so there is no other way to measure.
 --
 -- Then it answers the raw block of that block READS times (100) as the
@@ -39,15 +39,15 @@ import Haskoin
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.BlockNode qualified as Store
-import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Version (checkVersion)
-import Haskoin.Store.Database.Writer (runWriterReport)
+import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Rocks.Version (checkVersion)
+import Haskoin.Store.Database.Rocks.Writer (runWriterReport)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Logic (importBlockAt, initBest)
 import Haskoin.Store.Web (rawBlock, rawHex)
 import Haskoin.Store.Web.Pieces (rendered)
 import System.FilePath ((</>))

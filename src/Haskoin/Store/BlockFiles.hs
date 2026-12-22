@@ -53,7 +53,7 @@
 --   ignored ('openNodeReader').
 --
 -- The place of each block and of its undo record is in the database of
--- the store ("Haskoin.Store.Database.BlockIndex"), as the watch of the
+-- the store ("Haskoin.Store.Database.Rocks.BlockIndex"), as the watch of the
 -- node's files found it.
 --
 -- = Two ways to read
@@ -311,7 +311,7 @@ readUndoData r place parent =
 
 -- | Bytes of an undo file at a place, unmasked, or 'Nothing' if the file
 -- does not have all of them: a part of an undo record, such as the coins
--- of one transaction ("Haskoin.Store.Database.Bodies"). Nothing is
+-- of one transaction ("Haskoin.Store.Database.Rocks.Bodies"). Nothing is
 -- checked: the checksum is over the whole record, and the caller checks
 -- what it reads.
 readUndoBytes :: BlockReader n -> Place -> IO (Maybe ByteString)
