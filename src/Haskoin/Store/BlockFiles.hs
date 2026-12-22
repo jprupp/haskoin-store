@@ -88,6 +88,13 @@
 -- * A failure of the system, such as a file that is not there or a read
 --   that the system refuses, throws an 'IOError', as any other.
 --
+-- The size of the file is looked at before a read of more than 64 KiB: a
+-- place that the records of a file that the node wrote again name can be
+-- gigabytes long, more than any file of the node, and the memory taken for
+-- it would stop the program. A shorter read takes its memory first, and
+-- gives 'Nothing' if the file holds fewer bytes: one @fstat@ would cost
+-- more than the read of a transaction.
+--
 -- A read is tried first from the page cache of the system, with an unsafe
 -- call that does not wait for the drive (@cbits\/haskoin_store_read.c@),
 -- and only bytes that are not there are read with a safe call, which may
@@ -115,10 +122,11 @@ module Haskoin.Store.BlockFiles
 where
 
 import Control.Exception (Exception (..), bracket)
-import Control.Monad (guard, when)
+import Control.Monad (guard)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Internal (createAndTrim)
+import Data.ByteString.Unsafe qualified as BU
 import Data.Char (isDigit)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
@@ -127,10 +135,10 @@ import Data.List (sort, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
-import Data.Word (Word32, Word8)
+import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Error (throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt (..), CSize (..))
-import Foreign.Ptr (Ptr, plusPtr)
+import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Haskoin (BlockHash, ChainFamily (..), Net, Network)
 import Haskoin.Store.NodeFiles
   ( File (..),
@@ -197,6 +205,8 @@ data BlockReader (n :: Net) = BlockReader
     -- | whether the key masks anything: a key of zeros leaves the bytes
     -- as they are read
     masked :: !Bool,
+    -- | the 8 bytes of the key, for the C code that unmasks
+    keyBytes :: !ByteString,
     -- | descriptors open for reading, shared by every reader of a record
     descriptors :: !(IORef (Map (Kind, Int) Fd))
   }
@@ -255,8 +265,9 @@ openNodeReader net dir = case diskMagic net of
     make magic key = do
       descriptors <- newIORef Map.empty
       -- the key masks nothing if it turns zeros into zeros
-      let masked = B.any (/= 0) (NodeFiles.unmask key 0 (B.replicate 8 0))
-      pure BlockReader {path = dir, network = net, magic, key, masked, descriptors}
+      let keyBytes = NodeFiles.unmask key 0 (B.replicate 8 0)
+          masked = B.any (/= 0) keyBytes
+      pure BlockReader {path = dir, network = net, magic, key, masked, keyBytes, descriptors}
 
 -- | Close every descriptor that the reads of records kept. The reader
 -- must not be used after.
@@ -308,7 +319,11 @@ readUndoBytes r = readRecord r UndoFile 0
 readRecord :: BlockReader n -> Kind -> Int -> Place -> IO (Maybe ByteString)
 readRecord r kind more place = do
   fd <- descriptor r kind place.file
-  if place.offset < 0 || place.size < 0
+  size <-
+    if wanted > 65536
+      then fromIntegral . fileSize <$> getFdStatus fd
+      else pure (place.offset + wanted)
+  if place.offset < 0 || place.size < 0 || place.offset + wanted > size
     then pure Nothing
     else do
       bytes <- preadBytes fd place.offset wanted (unmasking r place.offset)
@@ -317,9 +332,16 @@ readRecord r kind more place = do
     wanted = place.size + more
 
 -- | What takes the mask off the bytes read at an offset, where they were
--- read: no copy. Nothing for a key of zeros.
+-- read: no copy. Nothing for a key of zeros. Up to 64 KiB, such as a
+-- transaction, in an unsafe call: a safe one hands the capability to
+-- another thread of the system and back, which costs more than the work.
 unmasking :: BlockReader n -> Int -> Ptr Word8 -> Int -> IO ()
-unmasking r offset buffer count = when r.masked (unmaskInPlace r.key offset buffer count)
+unmasking r offset buffer count
+  | not r.masked = pure ()
+  | count <= 65536 =
+      BU.unsafeUseAsCString r.keyBytes $ \keyPtr ->
+        c_unmaskSmall buffer (fromIntegral (max 0 count)) (castPtr keyPtr) (fromIntegral offset)
+  | otherwise = unmaskInPlace r.key offset buffer count
 
 -- | The descriptor open for reading of a file, shared by every reader.
 -- Two readers that open it at once keep one, and the other closes its own.
@@ -362,6 +384,9 @@ withNodeFile r kind number action =
 
 foreign import capi safe "unistd.h pread"
   c_pread :: CInt -> Ptr Word8 -> CSize -> COff -> IO CSsize
+
+foreign import ccall unsafe "haskoin_store_scan_unmask"
+  c_unmaskSmall :: Ptr Word8 -> CSize -> Ptr Word8 -> Word64 -> IO ()
 
 foreign import capi unsafe "haskoin_store_read.h haskoin_store_cached_read"
   c_cachedRead :: CInt -> Ptr Word8 -> CSize -> Int64 -> IO Int64
