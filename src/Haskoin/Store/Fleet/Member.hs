@@ -143,7 +143,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (nub, partition, sortOn)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
-import Data.Persist (Persist, decode, encode, getBE, putBE, runGet, runPut)
+import Data.Persist (Persist, encode, getBE, putBE, runPut)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -233,7 +233,7 @@ import Haskoin.Store.Database.Query.Pooled
     withJoin,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), addrOutCF, addrTxCF, derivedAddrs, withSnapshotReader)
-import Haskoin.Store.Database.Small (encodeSmall)
+import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, runGetSmall)
 import Haskoin.Store.Database.Types (Entry (..), MemSummary (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Database.Writer (onAllCores)
@@ -462,7 +462,7 @@ startMoved now to s
 randomNumber :: IO ByteString
 randomNumber = do
   bytes <- getRandomBytes 8
-  either (throwIO . userError) (return . C.pack . show) (runGet (getBE @Word64) bytes)
+  either (throwIO . userError) (return . C.pack . show) (runGetSmall (getBE @Word64) bytes)
 
 -- | A member with no views yet, on a connection to the Redis of the fleet.
 newMember :: MemberConfig -> R.Connection -> DatabaseReader n -> IO (Member n)
@@ -599,7 +599,7 @@ memberTick m = do
     atomically (writeTVar m.tip (fromMaybe Nothing tip))
   prune m
   where
-    decoded = either (const Nothing) Just . decode
+    decoded = either (const Nothing) Just . decodeSmall
 
 -- | The ids of the double-spend proofs of the pool of the fleet, in
 -- hexadecimal, as the keeper of the pool wrote them to Redis
@@ -752,7 +752,7 @@ memberTurn m best = do
   return now
   where
     main h = maybe False (.main) <$> Q.getBlock m.db h
-    onMain (bytes, next) = case decode bytes of
+    onMain (bytes, next) = case decodeSmall bytes of
       Right h -> (bytes,) . maybe False (\bd -> bd.main && bd.height == next.height) <$> Q.getBlock m.db h
       Left _ -> return (bytes, False)
     steppedDown = \case
@@ -813,7 +813,7 @@ moveTip m tenure = do
       collected <- collector
       tried <- newIORef []
       cleaned <- newIORef 0
-      way <- case (traverse decode seen, decode target) of
+      way <- case (traverse decodeSmall seen, decodeSmall target) of
         (Right from, Right to) -> wayBetween m.db from to
         _ -> return NoWay
       found <- getMonotonicTimeNSec
@@ -937,7 +937,7 @@ moveTip m tenure = do
           noteRestarts m
           -- with the instant of the move, for the timing of the pool
           -- after a block ('BlockStart')
-          forM_ (decode target) $ \to -> atomically $ do
+          forM_ (decodeSmall target) $ \to -> atomically $ do
             writeTVar m.tip (Just to)
             modifyTVar' m.started (fmap (startMoved ended to))
           case way of
@@ -1363,7 +1363,7 @@ memberPoolBody m h =
 -- closing it would buy only that the requests in line did not count the
 -- wait against their patience.
 memberAwaitTip :: Member n -> ByteString -> IO Bool
-memberAwaitTip m tip = case decode tip of
+memberAwaitTip m tip = case decodeSmall tip of
   Left _ -> return False
   Right block -> bracket enter leave $ \seen ->
     atomically $
@@ -1420,7 +1420,7 @@ answeringAt m tip action = answeringWith m tip (\_ r pool confirm -> action r po
 answeringWith ::
   (KnownNetwork n) =>
   Member n -> ByteString -> (Pin -> DatabaseReader n -> PoolReads n -> IO () -> IO a) -> IO (Maybe a)
-answeringWith m tip action = case decode tip of
+answeringWith m tip action = case decodeSmall tip of
   Left _ -> return Nothing
   Right block -> withViewAt m.views block $ \r -> do
     -- whether a read of Redis since the request began found the tip there
@@ -2171,14 +2171,14 @@ walletRead m pin r pool p xs loose0 = do
     posted q =
       Posted
         { time = q.time,
-          txid = either (error . ("A posting of the pool with an id that does not read: " <>)) id (decode q.txid),
+          txid = either (error . ("A posting of the pool with an id that does not read: " <>)) id (decodeSmall q.txid),
           paid = sum [v | PoolPays _ _ v _ <- q.entries],
           spent = sum [v | PoolSpends _ _ v <- q.entries]
         }
     -- the coins of a member from its postings: the outputs that the pool
     -- pays to it and does not spend, and those of the chain that it spends
     coinPart a o chain newest ps =
-      let outOf b = either (error . ("An output of a posting that does not read: " <>)) id (decode b)
+      let outOf b = either (error . ("An output of a posting that does not read: " <>)) id (decodeSmall b)
           spentHere = HashSet.fromList [outOf ob | q <- ps, PoolSpends _ ob _ <- q.entries]
           made =
             [ Unspent {block = MemRef q.time, outpoint = op, value = Satoshi v, script = s, address = Just a}
@@ -2324,7 +2324,7 @@ xpubTree m pin r x i written0 = do
                 chgAs
                 old
     -- the number of the first transaction after a block of the chain
-    nextNumber bytes = case decode bytes of
+    nextNumber bytes = case decodeSmall bytes of
       Left e -> fail ("A base block that is not a hash: " <> e)
       Right h ->
         Q.getBlockHead r h >>= \case
@@ -2333,7 +2333,7 @@ xpubTree m pin r x i written0 = do
 
 -- | The block that a request answers from, in its view of the database.
 pinnedBlock :: DatabaseReader n -> Pin -> IO (BlockData n)
-pinnedBlock r pin = case decode pin.tip of
+pinnedBlock r pin = case decodeSmall pin.tip of
   Left e -> fail ("A pinned block that is not a hash: " <> e)
   Right hash ->
     Q.getBlock r hash >>= \case
@@ -2342,7 +2342,7 @@ pinnedBlock r pin = case decode pin.tip of
 
 -- | A block as a log names it.
 blockName :: ByteString -> Text
-blockName bytes = either (const "?") blockHashToHex (decode bytes :: Either String BlockHash)
+blockName bytes = either (const "?") blockHashToHex (decodeSmall bytes :: Either String BlockHash)
 
 shown :: (Show a) => a -> Text
 shown = T.pack . show
@@ -2379,7 +2379,7 @@ parentRoom = 16 * 1024 * 1024
 txRecord :: forall n. (KnownNetwork n) => Network n -> ByteString -> Maybe (TxData n)
 txRecord net bytes
   | B.null bytes = Nothing
-  | otherwise = case L.readRecord "" bytes >>= decode . (.body) of
+  | otherwise = case L.readRecord "" bytes >>= decodeSmall . (.body) of
       Right td -> Just (td :: TxData n) {rbf = net.chain == Bitcoin}
       Left e -> error ("A record of the pool that does not read: " <> e)
 
@@ -2409,14 +2409,14 @@ redisPool net conn keys pin checked =
       spenders = spenders,
       page = \offset limit -> do
         rows <- ask "page" [num offset, num limit]
-        return [(number time, h) | [member, time] <- groups 2 rows, Right h <- [decode member]],
-      startingWith = \start -> rights . map decode <$> ask "ids" [B.drop 1 (encodeSmall (TxKeyS start))],
+        return [(number time, h) | [member, time] <- groups 2 rows, Right h <- [decodeSmall member]],
+      startingWith = \start -> rights . map decodeSmall <$> ask "ids" [B.drop 1 (encodeSmall (TxKeyS start))],
       addressTokens = \a -> do
         totals <- concat <$> folds "a" "t" (L.tokenTotals (Just . (.category))) [encodeSmall a]
-        return [(c, t) | (m, t) <- totals, Right c <- [decode m]],
+        return [(c, t) | (m, t) <- totals, Right c <- [decodeSmall m]],
       categoryHolders = \c -> do
         totals <- concat <$> folds "c" "h" (L.tokenTotals (.address)) [encodeSmall c]
-        return [(a, t) | (m, t) <- totals, Right a <- [decode m]],
+        return [(a, t) | (m, t) <- totals, Right a <- [decodeSmall m]],
       categorySummary = \c ->
         folds "c" "c" L.categoryTotals [encodeSmall c] >>= \case
           [s] -> return s
@@ -2434,7 +2434,7 @@ redisPool net conn keys pin checked =
     posting kind m = either error id ((if kind == "a" then L.readAddressPosting else L.readCategoryPosting) 32 m)
     -- the postings of a key from a place, at most so many
     range kind key from n = map (posting kind) <$> ask "range" [kind, key, from, num n]
-    listed p = (p.time, either error id (decode p.txid))
+    listed p = (p.time, either error id (decodeSmall p.txid))
     stamped :: (Persist k) => Maybe (UnixTime, k) -> ByteString
     stamped = maybe "" (\(time, k) -> stamp time (encodeSmall k))
     stamp time txid = runPut (putBE (complement time)) <> txid
@@ -2458,7 +2458,7 @@ redisPool net conn keys pin checked =
           let these =
                 [ (o, time, v, s)
                 | (time, ob, v, s, _) <- made ps,
-                  Right o <- [decode ob],
+                  Right o <- [decodeSmall ob],
                   maybe True (\(t, p) -> (complement time, o.hash, o.index) >= (complement t, p.hash, p.index)) start
                 ]
               acc' = acc <> these
@@ -2494,10 +2494,10 @@ redisPool net conn keys pin checked =
        in (txRecord net bytes, inputs) : transactions more
     transactions _ = []
     outpoint :: ByteString -> Either String OutPoint
-    outpoint = decode
+    outpoint = decodeSmall
     spender t i
       | B.null t = Nothing
-      | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decode t)
+      | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decodeSmall t)
 
 -- | Whether a member of a join brings the head of its history.
 isHead :: History -> Bool

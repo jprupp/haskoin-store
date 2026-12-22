@@ -106,9 +106,10 @@ import Data.ByteString.Char8 qualified as C
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
-import Data.Persist (Get, Put, get, getBE, getByteString, put, putBE, putByteString, remaining, runGet, runPut)
+import Data.Persist (Get, Put, get, getBE, getByteString, put, putBE, putByteString, remaining, runPut)
 import Data.Set qualified as Set
 import Data.Word (Word16, Word32, Word64, Word8)
+import Haskoin.Store.Database.Small (runGetSmall)
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..), addReceived)
 import Haskoin.Store.Fleet.Pool.Types
 
@@ -296,7 +297,7 @@ record tx = runPut $ do
 
 -- | The transaction of a record, given its id.
 readRecord :: ByteString -> ByteString -> Either String PoolTx
-readRecord txid = runGet $ do
+readRecord txid = runGetSmall $ do
   time <- getBE @Word64
   inputs <- getBE @Word32 >>= \n -> replicateM (fromIntegral n) getShort
   body <- getLong
@@ -436,7 +437,7 @@ stamp tx = putBE @Word64 (complement tx.time) >> putByteString tx.txid
 
 -- | A posting of @pool:addr@, given the size of a transaction id.
 readAddressPosting :: Int -> ByteString -> Either String Posting
-readAddressPosting tsize = runGet $ do
+readAddressPosting tsize = runGetSmall $ do
   a <- getShort
   (time, txid) <- getStamp tsize
   entries <- many (entryAt a)
@@ -458,7 +459,7 @@ readAddressPosting tsize = runGet $ do
 
 -- | A posting of @pool:cat@, given the size of a transaction id.
 readCategoryPosting :: Int -> ByteString -> Either String Posting
-readCategoryPosting tsize = runGet $ do
+readCategoryPosting tsize = runGetSmall $ do
   c <- getShort
   (time, txid) <- getStamp tsize
   entries <- many (entryOf c)
@@ -497,7 +498,7 @@ spentMember o t i = runPut (putByteString o >> putByteString t >> putBE @Word32 
 -- | The output, the spender and the number of its input of a member of
 -- @pool:spent@, given the size of a transaction id.
 readSpentMember :: Int -> ByteString -> Either String (ByteString, ByteString, Int)
-readSpentMember tsize = runGet $ do
+readSpentMember tsize = runGetSmall $ do
   o <- getByteString (tsize + 4)
   t <- getByteString tsize
   i <- getBE @Word32

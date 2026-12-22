@@ -111,10 +111,11 @@ import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe, isJust)
-import Data.Persist (Get, Put, decode, encode, get, put, runGet, runPut)
+import Data.Persist (Get, Put, encode, get, put, runPut)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
 import Haskoin (getLengthBytes, getList, putLengthBytes, putList)
+import Haskoin.Store.Database.Small (decodeSmall, runGetSmall)
 import Haskoin.Store.Database.Types (CategorySummary, MemSummary, PoolTokens)
 import Haskoin.Store.Fleet (Held (..), Time, nextBlock)
 import Haskoin.Store.Fleet.Atomic (Atomic)
@@ -513,7 +514,7 @@ poolFolds conn keys tsize p above kind fold f ks = do
   return (map (either id (\(_, _, r) -> r)) results)
   where
     each (place : "=" : bytes : rest)
-      | Just (m, "") <- C.readInt place = case runGet getFold bytes of
+      | Just (m, "") <- C.readInt place = case runGetSmall getFold bytes of
           Right r -> ((m, Left r) :) <$> each rest
           Left e -> throwIO (userError ("A kept fold of the pool that does not read: " <> e))
     each (place : last' : count : rest)
@@ -599,7 +600,7 @@ poolWallet conn keys tsize p many as = do
     each (place : "=" : bytes : count : rest)
       | Just (m, "") <- C.readInt place,
         Just (n, "") <- C.readInt count = do
-          s <- either (throwIO . userError . ("A kept fold of the pool that does not read: " <>)) return (decode bytes)
+          s <- either (throwIO . userError . ("A kept fold of the pool that does not read: " <>)) return (decodeSmall bytes)
           let (these, after) = splitAt n rest
           ps <- mapM posting these
           ((m, Left (s, ps)) :) <$> each after

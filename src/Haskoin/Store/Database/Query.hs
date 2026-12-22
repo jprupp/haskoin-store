@@ -108,7 +108,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
-import Data.Persist (Persist, decode)
+import Data.Persist (Persist)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Database.RocksDB
@@ -150,7 +150,7 @@ import Haskoin.Store.Common
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Reader
-import Haskoin.Store.Database.Small (encodeSmall, retrieve, retrieveCF)
+import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, retrieve, retrieveCF)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Web.Pieces (pageSpans)
@@ -251,7 +251,7 @@ placeAt p n =
     entry =
       iterEntry p.iter >>= \case
         Nothing -> return Nothing
-        Just (k, v) -> case (decode k, decode v) of
+        Just (k, v) -> case (decodeSmall k, decodeSmall v) of
           (Right (NumberKey first), Right val) -> return (Just (first, val))
           _ -> throwIO (NumberUnknown n)
 
@@ -458,7 +458,7 @@ getTxIdsIn r refs = do
         Just c
           | o <- 32 * (fromIntegral b.position `mod` txIdChunk),
             BS.length c >= o + 32,
-            Right t <- decode (BS.take 32 (BS.drop o c)) ->
+            Right t <- decodeSmall (BS.take 32 (BS.drop o c)) ->
               Right t
         _ -> Left (PlaceUnknown b)
   let loop acc = \case
@@ -509,7 +509,7 @@ getTxIdsAt r refs = do
             Just c <- Map.lookup (BlockTxsKey h (fromIntegral (fromIntegral p `div` txIdChunk))) byKey,
             o <- 32 * (fromIntegral p `mod` txIdChunk),
             BS.length c >= o + 32,
-            Right t <- decode (BS.take 32 (BS.drop o c)) ->
+            Right t <- decodeSmall (BS.take 32 (BS.drop o c)) ->
               Right t
         _ -> Left (PlaceUnknown BlockRef {height, position = p})
   either throwIO return (sequence [idAt height p | (height, ps) <- runs, p <- ps])
@@ -790,9 +790,9 @@ getEntryHeads r n as =
       iterSeek it key
       -- every row has an entry at least: n rows have the n newest
       (rows, _) <- iterChunk it defaultChunkConfig {chunkPrefix = encodeSmall (AddrTxKeyA a), chunkEntries = n}
-      entries <- fmap concat . forM rows $ \(k, v) -> case (decode k :: Either String (AddrTxKey n), decode v) of
+      entries <- fmap concat . forM rows $ \(k, v) -> case (decodeSmall k :: Either String (AddrTxKey n), decodeSmall v) of
         (Right (AddrTxKey _ sp), Right row) -> rowEntries r a sp row
-        _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decode"))
+        _ -> throwIO (userError ("A row of the history of " <> show a <> " that does not decodeSmall"))
       return (i, take n entries)
     return (map snd (sortOn fst found))
   where
@@ -829,7 +829,7 @@ getSpanEntries r sp as = do
       Right es -> return es
       Left e -> throwIO (userError ("row of the history of " <> named a <> ", span " <> show sp <> ": " <> e))
   where
-    named a = either (const (show a)) show (decode a :: Either String (Address n))
+    named a = either (const (show a)) show (decodeSmall a :: Either String (Address n))
 
 -- | Change the gauge of open iterators.
 gauge :: DatabaseReader n -> Int -> IO ()
@@ -860,7 +860,7 @@ data Declared key value where
 -- | A value read at a key, decoded as the type that the key is declared
 -- to have.
 valueOf :: (Persist value) => Declared key value -> ByteString -> value
-valueOf Declared = either error id . decode
+valueOf Declared = either error id . decodeSmall
 
 -- | The bytes of the values of many keys, as 'retrieveManyCF' reads them,
 -- for values that are read in part.
@@ -906,7 +906,7 @@ scanPast it base start skip = do
     go n = do
       let chunk = defaultChunkConfig {chunkPrefix = prefix, chunkEntries = n, chunkBytes = 1_048_576}
       (entries, more) <- liftIO (iterChunk it chunk)
-      forM_ entries $ \(k, v) -> yield (either error id (decode k), valueOf (Declared @key @value) v)
+      forM_ entries $ \(k, v) -> yield (either error id (decodeSmall k), valueOf (Declared @key @value) v)
       when more (go (min 256 (n * 4)))
 
 -- | 'scanPast' read whole into a list, at most so many items (none for no
@@ -938,7 +938,7 @@ scanPastList it base start skip most make = do
     eat !left acc [] = return (left, acc)
     eat left acc ((k, v) : rest)
       | left <= 0 = return (left, acc)
-      | otherwise = case make (either error id (decode k)) (valueOf (Declared @key @value) v) of
+      | otherwise = case make (either error id (decodeSmall k)) (valueOf (Declared @key @value) v) of
           Just !x -> eat (left - 1) (x : acc) rest
           Nothing -> eat left acc rest
 

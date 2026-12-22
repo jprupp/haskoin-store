@@ -158,7 +158,6 @@ import Data.Ord (Down (..))
 import Data.Persist
   ( Get,
     Put,
-    decode,
     encode,
     get,
     getBE,
@@ -167,7 +166,6 @@ import Data.Persist
     putBE,
     putByteString,
     remaining,
-    runGet,
     runPut,
   )
 import Data.Sequence (Seq, ViewL (..), viewl, (|>))
@@ -180,6 +178,7 @@ import Database.Redis qualified as R
 import Haskoin (Address, KnownNetwork, Net, Satoshi (..), encodeHex, sha256)
 import Haskoin.Store.Common (scanXPubBals)
 import Haskoin.Store.Data (Balance (..), XPubBal (..), XPubSpec, nullBalance, zeroBalance)
+import Haskoin.Store.Database.Small (decodeSmall, runGetSmall)
 import Haskoin.Store.Database.Types (Entry (..))
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
 import System.IO.Unsafe (unsafePerformIO)
@@ -339,7 +338,7 @@ encodePage ss = runPut $ do
 
 -- | The slots of a page, given its addresses, or why it is none.
 decodePage :: [Address n] -> ByteString -> Either String [Slot n]
-decodePage as = runGet $ do
+decodePage as = runGetSmall $ do
   kind <- get @Word8
   when (kind /= 112) (fail "not a page")
   n <- fromIntegral <$> get @Word8
@@ -379,7 +378,7 @@ encodeNode cs = runPut (put @Word8 110 >> put @Word8 (fromIntegral (length cs)) 
 
 -- | The children of a node, or why it is none.
 decodeNode :: ByteString -> Either String [Child]
-decodeNode = runGet $ do
+decodeNode = runGetSmall $ do
   kind <- get @Word8
   when (kind /= 110) (fail "not a node")
   n <- get @Word8
@@ -413,7 +412,7 @@ encodeRoot r = runPut $ do
 
 -- | A root, or why it is none.
 decodeRoot :: ByteString -> Either String Root
-decodeRoot = runGet $ do
+decodeRoot = runGetSmall $ do
   kind <- get @Word8
   when (kind /= 114) (fail "not a root")
   width <- get @Word8
@@ -496,7 +495,7 @@ decodeMarks bytes = case B.uncons bytes of
 
 -- | The ranges of a group, newest first, or why it is none.
 decodeGroup :: ByteString -> Either String [Range]
-decodeGroup = runGet $ do
+decodeGroup = runGetSmall $ do
   kind <- get @Word8
   when (kind /= 103) (fail "not a group of ranges")
   n <- get @Word8
@@ -1075,7 +1074,7 @@ addressList = B.concat . map encode
 decodeAddresses :: (KnownNetwork n) => Word8 -> ByteString -> Either String [Address n]
 decodeAddresses w bytes
   | w == 0 = if B.null bytes then Right [] else Left "addresses of width 0"
-  | otherwise = mapM decode (cut bytes)
+  | otherwise = mapM decodeSmall (cut bytes)
   where
     cut b
       | B.null b = []
@@ -1227,11 +1226,11 @@ treeWallet conn prefix block want touch ids loose = do
       Right Found {written = maybe [] writtenOf o, keyRead = Nothing}
     key (MultiBulk (Just [Bulk (Just "hit"), Bulk o, Bulk (Just r), Bulk (Just b), ps, pl, lo])) = do
       root <- decodeRoot r
-      bound <- runGet (getBE @Word64) b
+      bound <- runGetSmall (getBE @Word64) b
       pages <- maybe (Left "pages") Right (bulks ps) >>= pagesOf root.width
       pooled <-
         maybe (Left "pooled") Right (bulks pl)
-          >>= triples (\c i a -> (,,) <$> readNum c <*> readNum i <*> decode a)
+          >>= triples (\c i a -> (,,) <$> readNum c <*> readNum i <*> decodeSmall a)
       mine <-
         maybe (Left "loose") Right (bulks lo)
           >>= triples

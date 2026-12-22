@@ -13,17 +13,22 @@
 module Haskoin.Store.Database.Small
   ( encodeSmall,
     runPutSmall,
+    decodeSmall,
+    runGetSmall,
     retrieve,
     retrieveCF,
   )
 where
 
+import Control.Exception (catch, displayException)
+import Control.Monad ((<$!>))
 import Data.ByteString (ByteString)
 import Data.ByteString.Internal qualified as B
 import Data.IORef (newIORef, readIORef)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Persist (Persist, decode, put, runPut)
-import Data.Persist.Internal (Chunk (..), Put (..), PutEnv (..), (:!:) (..))
+import Data.Persist (Get, Persist, put, runPut)
+import Data.Persist qualified as P
+import Data.Persist.Internal (Chunk (..), GetException, Put (..), PutEnv (..), runGetIO, (:!:) (..))
 import Database.RocksDB (ColumnFamily, DB, get, getCF)
 import Database.RocksDB.Query (KeyValue)
 import Foreign.ForeignPtr (touchForeignPtr)
@@ -78,4 +83,21 @@ retrieveCF db cf key = getCF db cf (encodeSmall key) >>= mapM decoded
 
 -- | A value from its bytes in the database.
 decoded :: (Persist value) => ByteString -> IO value
-decoded = either error return . decode
+decoded = either error return . decodeSmall
+
+-- | 'Data.Persist.decode' without its walk of the stack. The general way
+-- runs under @unsafePerformIO@, which first makes sure that no other
+-- thread is doing the same work, by walking the stack of the thread. A
+-- request reads keys and values deep in its stack, and a tenth of the
+-- time of a page of an address's transactions went into those walks.
+-- Decoding only reads bytes that do not change and holds nothing to
+-- release, so two threads that decode the same bytes at once do no harm.
+decodeSmall :: (Persist a) => ByteString -> Either String a
+decodeSmall = runGetSmall P.get
+
+-- | 'Data.Persist.runGet' without its walk of the stack ('decodeSmall').
+runGetSmall :: Get a -> ByteString -> Either String a
+runGetSmall g bytes = unsafeDupablePerformIO (catch (Right <$!> runGetIO g bytes) refused)
+  where
+    refused :: GetException -> IO (Either String a)
+    refused = return . Left . displayException

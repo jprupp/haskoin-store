@@ -181,7 +181,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (nub)
 import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
-import Data.Persist (Persist, decode)
+import Data.Persist (Persist)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -217,7 +217,7 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Small (encodeSmall)
+import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
 import Haskoin.Store.Exception (bracket, bracket_, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member
   ( Member (..),
@@ -1043,7 +1043,7 @@ feedEvents config feeds = case own.fleet of
       FleetEntered h -> Right . (,True) <$> hash h
       FleetLeft h -> Right . (,False) <$> hash h
     hash :: (Persist x) => C.ByteString -> Maybe x
-    hash = either (const Nothing) Just . decode
+    hash = either (const Nothing) Just . decodeSmall
     fleetBody t m =
       memberPoolBody m t <&> \case
         Right td -> td
@@ -1217,7 +1217,7 @@ withPinned ::
   Once (Publish.Decision n) ->
   (Pinned n -> IO () -> IO a) ->
   IO (Maybe a)
-withPinned config m tip o action = case decode tip of
+withPinned config m tip o action = case decodeSmall tip of
   Left _ -> return Nothing
   Right block ->
     answeringWith m tip $ \pin r pool confirm -> do

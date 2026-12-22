@@ -74,7 +74,7 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (zip4)
 import Data.Map.Strict qualified as Map
-import Data.Persist (decode, encode)
+import Data.Persist (encode)
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import Database.RocksDB (multiGetCF)
@@ -103,6 +103,7 @@ import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getTxPlaces)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, heightCF)
+import Haskoin.Store.Database.Small (decodeSmall)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
@@ -252,9 +253,9 @@ heldBlocks r refs = do
     [] -> return []
     _ -> multiGetCF r.db (blockCF r.db) (concatMap (keys . snd) firsts)
   found <- forM (zip firsts (triples rows)) $ \((height, hash), (row, files, tx)) ->
-    case eitherToMaybe . decode =<< row of
+    case eitherToMaybe . decodeSmall =<< row of
       Just block | block.main -> do
-        let places = (,,) <$> r.blockFiles <*> (eitherToMaybe . decode =<< files) <*> (eitherToMaybe . decode =<< tx)
+        let places = (,,) <$> r.blockFiles <*> (eitherToMaybe . decodeSmall =<< files) <*> (eitherToMaybe . decodeSmall =<< tx)
         return [(height, Held {hash, block, places})]
       _ -> maybe [] (\b -> [(height, b)]) <$> held r height
   return (Map.fromList (concat found))
@@ -338,7 +339,7 @@ readTx r blocks relocating coins h ref = case ref of
         atomicModifyIORef' bodyCount (\n -> (n + 1, ()))
         readBlockBytes bf at >>= \case
           Nothing -> return (Left "the block file does not hold it")
-          Just bytes -> case decode bytes of
+          Just bytes -> case decodeSmall bytes of
             Right tx
               | txHash tx == h ->
                   if not coins || i == 0
@@ -392,7 +393,7 @@ blockTxData r b
       Nothing -> return Nothing
       Just undoPlace -> fromRecords <$> readBlockBytes bf v.block <*> readUndoData bf undoPlace b.header.prev
     fromRecords raw undo = do
-      block :: Block n <- eitherToMaybe . decode =<< raw
+      block :: Block n <- eitherToMaybe . decodeSmall =<< raw
       coins <- eitherToMaybe (Bifunctor.first show . decodeUndo r.net =<< undo)
       guard (block.header == b.header && length block.txs == length b.txs)
       guard (length coins + 1 == length block.txs)

@@ -72,7 +72,7 @@ import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.Int (Int64)
 import Data.Maybe (catMaybes)
-import Data.Persist (Persist (..), decode, runPut)
+import Data.Persist (Persist (..), runPut)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -91,6 +91,7 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
+import Haskoin.Store.Database.Small (decodeSmall)
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Log (Logger (..))
 import Haskoin.Store.NodeHealth (isRegtest)
@@ -622,7 +623,7 @@ rawHex = hexBuilder . L.fromStrict
 -- they were meant to be.
 decodedOf :: (Persist a) => String -> ByteString -> IO a
 decodedOf what bytes =
-  either (throwIO . userError . (("A stored " <> what <> " does not decode: ") <>)) return (decode bytes)
+  either (throwIO . userError . (("A stored " <> what <> " does not decodeSmall: ") <>)) return (decodeSmall bytes)
 
 -- | A value stored serialized, as an item of a stream whose codec writes it
 -- in hexadecimal in a JSON string (haskoin-core's @serialHexJson@): its
@@ -633,7 +634,7 @@ serialEncoded :: (Persist a) => String -> ByteString -> Encoded a
 serialEncoded what bytes =
   Encoded
     { bytes = Builder.char7 '"' <> rawHex bytes <> Builder.char7 '"',
-      value = either (error . (("A stored " <> what <> " does not decode: ") <>)) id (decode bytes)
+      value = either (error . (("A stored " <> what <> " does not decodeSmall: ") <>)) id (decodeSmall bytes)
     }
 
 -- | Transactions by their hashes, in pieces of 'pieceSize' that are each
