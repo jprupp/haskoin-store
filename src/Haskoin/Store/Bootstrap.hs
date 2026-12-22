@@ -14,7 +14,7 @@
 -- = What it builds
 --
 -- The database that the import of every block from the genesis block
--- would leave, key for key ("Haskoin.Store.Logic"), up to the node's best
+-- would leave, key for key ("Haskoin.Store.Database.Rocks.Logic"), up to the node's best
 -- block when the bootstrap starts. The store then imports the blocks that
 -- the node found meanwhile, as it imports every new block. A property test
 -- compares the two databases (@Haskoin.Store.Bootstrap.EqualSpec@ of the
@@ -133,11 +133,11 @@ import Haskoin.Store.Bootstrap.Survey (Survey (..), describeSurveyError, pooled,
 import Haskoin.Store.Bootstrap.Table (Spread (..), TableOptions, familyTable, spenderTable)
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
 import Haskoin.Store.Data (BlockRef (..))
-import Haskoin.Store.Database.BlockIndex (leftForGoodOps, settleBlockMode)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
-import Haskoin.Store.Database.TxSlots (slotsFile)
+import Haskoin.Store.Database.Rocks.BlockIndex (leftForGoodOps, settleBlockMode)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
+import Haskoin.Store.Database.Rocks.TxSlots (slotsFile)
+import Haskoin.Store.Database.Rocks.Version (checkVersion)
 import Haskoin.Store.Database.Types (BestKey (..), BlockMode (..))
-import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.NodeFiles (Place (..))
@@ -262,7 +262,7 @@ data Build (n :: Net) = Build
     buildDir :: !FilePath,
     cached :: !Bool,
     -- | the bits of a number that a row of a history leaves out
-    -- ('Haskoin.Store.Database.Reader.spanBits'): those of the store that
+    -- ('Haskoin.Store.Database.Rocks.Reader.spanBits'): those of the store that
     -- opens the database
     spanBits :: !Int,
     processors :: !Int,
@@ -389,7 +389,7 @@ buildWith b node = do
     byFile :: V.Vector ChainBlock -> IntMap.IntMap [BlockHeight]
     byFile chain = IntMap.fromListWith (<>) [(c.block.place.file, [c.block.height]) | c <- toList chain]
     -- The import writes an output of the genesis block that has an
-    -- address under its address ('Haskoin.Store.Logic.addChainTx'), and
+    -- address under its address ('Haskoin.Store.Database.Rocks.Logic.addChainTx'), and
     -- the coins leave out the genesis block, which no node counts. No
     -- network has one: their genesis blocks pay to a public key.
     genesisPaysAddress =

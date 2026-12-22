@@ -209,7 +209,7 @@ instance Storable TxRow where
 -- the undo data in a block of a coinbase only, or 0 in a block with no
 -- undo record. These are the offsets of
 -- 'Haskoin.Store.NodeFiles.undoListOffsets', with the one of the coinbase
--- as 'Haskoin.Store.Database.Bodies.blockTxPlaces' gives it.
+-- as 'Haskoin.Store.Database.Places.blockTxPlaces' gives it.
 newtype UndoOffset = UndoOffset Word32
   deriving (Eq, Show)
 

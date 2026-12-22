@@ -1,7 +1,7 @@
 {-# LANGUAGE CApiFFI #-}
 
 -- |
--- Module      : Haskoin.Store.Database.TxSlots
+-- Module      : Haskoin.Store.Database.Rocks.TxSlots
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -36,7 +36,7 @@
 --
 -- = The order of a write
 --
--- A batch of the writer ("Haskoin.Store.Database.Writer") writes the
+-- A batch of the writer ("Haskoin.Store.Database.Rocks.Writer") writes the
 -- records of the blocks that it connects past the end of the file, has
 -- the system put them on the drive, and only then writes its batch of
 -- RocksDB, which names them. The end in memory moves past the records
@@ -48,7 +48,7 @@
 -- the last whole one) leaves them to the next batch, which writes them
 -- again; nothing names them. There is no key for the end: it is the size
 -- of the file, read at the start ('openTxSlots').
-module Haskoin.Store.Database.TxSlots
+module Haskoin.Store.Database.Rocks.TxSlots
   ( TxSlots,
     slotsFile,
     openTxSlots,

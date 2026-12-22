@@ -35,7 +35,7 @@
 --
 -- == The same numbers as the import
 --
--- 'txTokens' is @addChainTx@ of "Haskoin.Store.Logic" for the tokens, with
+-- 'txTokens' is @addChainTx@ of "Haskoin.Store.Database.Rocks.Logic" for the tokens, with
 -- the spends that the chain made later already known:
 --
 -- * a transaction is in the history of every category that it spends or
@@ -98,7 +98,7 @@ import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader (..), readBlockBytes, readUndoData)
 import Haskoin.Store.Bootstrap.Survey (pooled)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..), scriptTokens)
-import Haskoin.Store.Database.Reader (catOutCF, catTxCF, holderCF, tokBalCF)
+import Haskoin.Store.Database.Rocks.Reader (catOutCF, catTxCF, holderCF, tokBalCF)
 import Haskoin.Store.Database.Types
   ( CatOutKey (..),
     CatTxKey (..),
@@ -170,7 +170,7 @@ txTokens net unspent block tx spent acc
     add m (k, v) = Map.insertWith addTokBalVal k v m
 
 -- | What an output that holds tokens adds to the balance of its address
--- while it is unspent, as 'Haskoin.Store.Logic.tokensIn' counts it.
+-- while it is unspent, as 'Haskoin.Store.Database.Rocks.Logic.tokensIn' counts it.
 tokensIn :: TokenData -> TokBalVal
 tokensIn t = defaultTokBalVal {amount = t.amount.get, nfts = maybe 0 (const 1) t.nft, outputs = 1}
 

@@ -11,7 +11,7 @@
 -- ("Haskoin.Store.Integration.BlockWriter": the store itself writes no
 -- block file), and imports it with the places of its records, with the
 -- import that the follower of a store runs
--- ('Haskoin.Store.Logic.importBlockAt'). It serves through a t'Store'
+-- ('Haskoin.Store.Database.Rocks.Logic.importBlockAt'). It serves through a t'Store'
 -- that it puts together from the parts that 'Haskoin.Store.withStore'
 -- starts: the same database, the same reader of the node's block files,
 -- member of the fleet and its events, with a node whose health is always
@@ -100,7 +100,7 @@ import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey)
-import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..), withLogger)
 import Import (importBench)

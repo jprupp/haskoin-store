@@ -578,10 +578,10 @@ encoders = min 8 <$> getNumCapabilities
 -- each page one slice, read when the page is
 -- ('Haskoin.Store.Database.BlockPages.blockSlices'). A block whose record
 -- is not at its place, as after a crash of the node
--- ("Haskoin.Store.Database.BlockIndex"), is made from its parts: its
+-- ("Haskoin.Store.Database.Rocks.BlockIndex"), is made from its parts: its
 -- header and the number of its transactions, then its transactions, each
 -- read at its own place in the node's files
--- ("Haskoin.Store.Database.Bodies"), a hundred at a time, with their ids
+-- ("Haskoin.Store.Database.Rocks.Bodies"), a hundred at a time, with their ids
 -- read a page at a time too ('getBlockTxIds'). The first page has
 -- transactions too, so that a response does not begin before something of
 -- them was read. Both give the same bytes.

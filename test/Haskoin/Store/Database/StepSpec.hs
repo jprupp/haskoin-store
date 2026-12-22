@@ -2,7 +2,7 @@
 -- all that the import of RocksDB writes of it.
 --
 -- The check is a difference between two imports of the same chain. One is
--- the import of today ("Haskoin.Store.Logic"), into RocksDB. The other
+-- the import of today ("Haskoin.Store.Database.Rocks.Logic"), into RocksDB. The other
 -- applies the steps of the blocks to a model of the tables: arrays of
 -- bytes, a map of the slots, a map of the index and maps of the runs, each
 -- record combined into the one before with the combine of its run
@@ -31,9 +31,10 @@ import Haskoin.Store.BlockFiles (readUndoData)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Records qualified as R
+import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader
   ( DatabaseReader (..),
     addrOutCF,
     addrTxCF,
@@ -45,15 +46,14 @@ import Haskoin.Store.Database.Reader
     tokBalCF,
     txCF,
   )
-import Haskoin.Store.Database.Records qualified as R
+import Haskoin.Store.Database.Rocks.TxSlots (readRecords, recordId, recordPlace)
 import Haskoin.Store.Database.Schema
 import Haskoin.Store.Database.Schema qualified as Schema
 import Haskoin.Store.Database.Step (Source (..), StepInput (StepInput, source), blockStep)
-import Haskoin.Store.Database.TxSlots (readRecords, recordId, recordPlace)
 import Haskoin.Store.Database.Types qualified as T
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Logic (ImportException (..), PreparedBlock, prepareBlock)
+import Haskoin.Store.Prepared (ImportException (..), PreparedBlock, prepareBlock)
 import Haskoin.Store.Settled.Files.Spenders (Spender (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, nextBlock, script)
 import Sediment.Schema (Step (..), StepId (..))

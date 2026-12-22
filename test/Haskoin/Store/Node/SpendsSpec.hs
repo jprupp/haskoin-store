@@ -21,7 +21,7 @@ import Haskoin
     txHash,
   )
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Histories (mine, openLayered, revert, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Node.Spends (storeSpends)

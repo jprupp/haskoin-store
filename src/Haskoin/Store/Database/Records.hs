@@ -51,7 +51,7 @@
 -- @combine@ function of the run: 'combineAddresses', 'combineCoins',
 -- 'combineTokens'. Each is associative. An empty result means the key is
 -- gone. These are the merge operators of RocksDB, said in Haskell
--- ("Haskoin.Store.Database.Merge"):
+-- ("Haskoin.Store.Database.Rocks.Merge"):
 --
 -- * A balance and a token balance add up, each number modulo 2^64, the
 --   amount of tokens received stopping at 2^64 - 1. An empty record adds
@@ -840,7 +840,7 @@ spanOf bits n = fromIntegral (n `shiftR` bits)
 -- | The bytes of entries of one span, in the order given, which must be
 -- newest first: a page of the newest entries of a row reads only its
 -- front, and the merge operator of @addr-tx@ puts the entries of a new
--- block in front of a row ("Haskoin.Store.Database.Merge"). Each entry is
+-- block in front of a row ("Haskoin.Store.Database.Rocks.Merge"). Each entry is
 -- the low @bits@ bits of its number (2 bytes, most significant first); one
 -- byte, the length of the amount paid in its high four bits and of the
 -- amount spent in the low four; and the two amounts, most significant byte
@@ -1037,7 +1037,7 @@ countEntries bytes = go 0 0
 --
 -- The column family has merge records too, which
 -- the import of a block writes instead of reading a balance to change it
--- ("Haskoin.Store.Database.Merge"). A merge record is of this type and
+-- ("Haskoin.Store.Database.Rocks.Merge"). A merge record is of this type and
 -- these bytes, with five differences in place of the five numbers: each is
 -- added to its number modulo 2^64, so that a number goes down by the two's
 -- complement of what is taken off. RocksDB adds them up when the balance
@@ -1086,7 +1086,7 @@ balanceToVal b =
 -- | The sum of two stored balances, or of a balance and its differences,
 -- or of two sets of differences: each number modulo 2^64. It is what the
 -- merge operator of the column family does
--- ('Haskoin.Store.Database.Merge.balanceOperator').
+-- ('Haskoin.Store.Database.Rocks.Merge.balanceOperator').
 addBalVal :: BalVal -> BalVal -> BalVal
 addBalVal a b =
   BalVal
@@ -1110,7 +1110,7 @@ defaultBalVal =
 
 -- | The tokens of a category that an address holds in the chain: five
 -- numbers, as a t'BalVal' has, so that a merge operator of the same format
--- adds them ("Haskoin.Store.Database.Merge"). The tokens in the mempool are
+-- adds them ("Haskoin.Store.Database.Rocks.Merge"). The tokens in the mempool are
 -- in the pool that the fleet shares, not here.
 data TokBalVal = TokBalVal
   { -- | fungible tokens in unspent outputs
@@ -1144,7 +1144,7 @@ defaultTokBalVal = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 0, rece
 
 -- | The sum of two token balances, or of a balance and its differences, or
 -- of two sets of differences, as the merge operator of the tokens adds them
--- ('Haskoin.Store.Database.Merge.tokenOperator'): the first four numbers
+-- ('Haskoin.Store.Database.Rocks.Merge.tokenOperator'): the first four numbers
 -- modulo 2^64, so that a number goes down by adding its two's complement,
 -- and the amount received with 'addReceived', which stops at 2^64 - 1.
 --

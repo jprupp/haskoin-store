@@ -1,5 +1,5 @@
 -- |
--- Module      : Haskoin.Store.Database.Version
+-- Module      : Haskoin.Store.Database.Rocks.Version
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -38,7 +38,7 @@
 -- = Reading the version without opening the database
 --
 -- A store opens its database with the column families of its own layout
--- ("Haskoin.Store.Database.Reader"). RocksDB refuses to open a database
+-- ("Haskoin.Store.Database.Rocks.Reader"). RocksDB refuses to open a database
 -- that has families that it is not given, and an open adds the families that are missing: the point of no return
 -- of an upgrade. So 'storedVersion' asks RocksDB for the names of the
 -- families of the database, opens it read-only with all of them, whatever
@@ -46,7 +46,7 @@
 -- data is written.
 --
 -- The families that have a merge operator in the store's layout
--- ('Haskoin.Store.Database.Reader.layeredFamilyConfig') are opened with
+-- ('Haskoin.Store.Database.Rocks.Reader.layeredFamilyConfig') are opened with
 -- it. A read-only open still reads the write-ahead log, into memory, and
 -- a store that stops leaves the merge records of its last blocks there,
 -- often in several log files, when other families were written to table
@@ -66,7 +66,7 @@
 -- The ids of the transactions of each block, and where each starts in the
 -- node's files, are no longer in the database (prefixes @0x1e@ and
 -- @0x1b@), but in the file @txs.dat@ in its folder, one record of 40 bytes
--- a slot ("Haskoin.Store.Database.TxSlots"); the head of a block and the
+-- a slot ("Haskoin.Store.Database.Rocks.TxSlots"); the head of a block and the
 -- value of its number name its first slot. A database of version 33 has no
 -- such file, and is replaced, as any older one.
 --
@@ -87,17 +87,17 @@
 --   (the key t'Haskoin.Store.Database.Types.BlockModeKey', @docs\/shared-files.md@).
 -- * It has no column family for the mempool, and an empty one under a
 --   name that keeps older stores out
---   ('Haskoin.Store.Database.Reader.mergeGuardFamily'). The node keeps its
+--   ('Haskoin.Store.Database.Rocks.Reader.mergeGuardFamily'). The node keeps its
 --   mempool, and the pool in Redis mirrors it.
 -- * It keeps no body of a transaction: the record of one says where it is
 --   in the chain, and its body is read in the node's files
---   ("Haskoin.Store.Database.Bodies").
+--   ("Haskoin.Store.Database.Rocks.Bodies").
 -- * It keeps no copy of the newest blocks: a block is taken back from the
 --   node's files alone, at any depth ("Haskoin.Store.Follow").
 -- * The row of a block holds no ids of transactions: they are in chunks
 --   under keys of their own (prefix @0x1e@), read a page at a time (until
 --   version 34).
-module Haskoin.Store.Database.Version
+module Haskoin.Store.Database.Rocks.Version
   ( -- * The version
     currentVersion,
     storedVersion,
@@ -128,7 +128,7 @@ import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array (allocaArray, peekArray, withArray, withArrayLen)
 import Foreign.Ptr (FunPtr, Ptr, nullPtr)
 import Foreign.Storable (peek, poke)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), layeredFamilyConfig)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), layeredFamilyConfig)
 import Haskoin.Store.Database.Types (VersionKey (..))
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))

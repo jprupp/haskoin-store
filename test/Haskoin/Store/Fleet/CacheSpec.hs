@@ -132,7 +132,6 @@ import Haskoin.Store.Data
     XPubUnspent (..),
     confirmed,
   )
-import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( From (..),
     Group (..),
@@ -144,7 +143,8 @@ import Haskoin.Store.Database.Query.Pooled
     withCoinJoin,
     withJoin,
   )
-import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Atomic.Redis (insist)
 import Haskoin.Store.Fleet.Lease (releaseLease)

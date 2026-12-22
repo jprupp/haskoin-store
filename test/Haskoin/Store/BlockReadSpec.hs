@@ -51,7 +51,6 @@ import Haskoin.Store.Data
     Transaction,
     toBinfoTxSimple,
   )
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
 import Haskoin.Store.Database.BlockPages
   ( PageFailure (..),
     Reads (..),
@@ -62,7 +61,6 @@ import Haskoin.Store.Database.BlockPages
     blockTxDataPagesWith,
     plainReads,
   )
-import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( PoolReads (..),
     chainRead,
@@ -70,7 +68,9 @@ import Haskoin.Store.Database.Query.Pooled
     pooledRead,
     tipBlockTransactions,
   )
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal, getRawBlock)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Histories (mineIn, openLayered, startChainIn)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter)

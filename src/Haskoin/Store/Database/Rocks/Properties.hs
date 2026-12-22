@@ -1,5 +1,5 @@
 -- |
--- Module      : Haskoin.Store.Database.Properties
+-- Module      : Haskoin.Store.Database.Rocks.Properties
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -8,8 +8,8 @@
 --
 -- The numbers that RocksDB gives about itself (its properties), read in
 -- one place for the two parts of the store that report them: the check of
--- the database in @\/health@ ("Haskoin.Store.Database.Stalls") and
--- @\/dbstats@ ('Haskoin.Store.Database.Reader.readDbStats').
+-- the database in @\/health@ ("Haskoin.Store.Database.Rocks.Stalls") and
+-- @\/dbstats@ ('Haskoin.Store.Database.Rocks.Reader.readDbStats').
 --
 -- RocksDB answers a property as text, or not at all: a property that this
 -- version does not know, a level past the last one, a column family of
@@ -21,7 +21,7 @@
 -- The reads go through a t'Properties', not straight to the database, so
 -- that a test can give a reader that answers nothing, as a RocksDB that
 -- does not know the properties would.
-module Haskoin.Store.Database.Properties
+module Haskoin.Store.Database.Rocks.Properties
   ( Properties (..),
     properties,
     summed,

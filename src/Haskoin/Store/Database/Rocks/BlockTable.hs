@@ -1,7 +1,7 @@
 {-# LANGUAGE BangPatterns #-}
 
 -- |
--- Module      : Haskoin.Store.Database.BlockTable
+-- Module      : Haskoin.Store.Database.Rocks.BlockTable
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -19,7 +19,7 @@
 --
 -- A table is a value: it never changes. Each view of the database
 -- ("Haskoin.Store.Database.Views") holds the table of its own block, made
--- from the snapshot of that view ("Haskoin.Store.Database.BlockTable.Sync"),
+-- from the snapshot of that view ("Haskoin.Store.Database.Rocks.BlockTable.Sync"),
 -- so a request reads the same chain from the table as from the database.
 -- The table of the next block shares all but its last chunk with the
 -- table before it.
@@ -31,10 +31,10 @@
 -- database has no place for them), the offset and size of the block's
 -- record (4 each), and the offset and size of its undo record (4 each,
 -- all ones in the offset when it has none), and the slot of its first
--- transaction ("Haskoin.Store.Database.TxSlots", 8). The rows are in chunks of
+-- transaction ("Haskoin.Store.Database.Rocks.TxSlots", 8). The rows are in chunks of
 -- @chunkRows@, each one pinned byte string: the collector never copies
 -- them or looks inside.
-module Haskoin.Store.Database.BlockTable
+module Haskoin.Store.Database.Rocks.BlockTable
   ( BlockTable,
     Row (..),
     emptyTable,

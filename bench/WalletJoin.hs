@@ -156,9 +156,10 @@ import Haskoin.Store
 import Haskoin.Store.BlockFiles (Kind (..), fileName)
 import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
 import Haskoin.Store.Common (childKey)
-import Haskoin.Store.Database.Bodies (bodiesRead, bodyBatches)
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Writer (runWriterReport)
+import Haskoin.Store.Database.Rocks.Bodies (bodiesRead, bodyBatches)
+import Haskoin.Store.Database.Rocks.Logic (revertBlock)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Writer (runWriterReport)
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),
@@ -175,7 +176,6 @@ import Haskoin.Store.Integration.BlockWriter
     writeChainBlock,
     writeRecords,
   )
-import Haskoin.Store.Logic (revertBlock)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))

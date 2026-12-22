@@ -1,7 +1,7 @@
 {-# LANGUAGE RecordWildCards #-}
 
 -- |
--- Module      : Haskoin.Store.Database.Stalls
+-- Module      : Haskoin.Store.Database.Rocks.Stalls
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -44,10 +44,10 @@
 -- walks the files of every version that a read or a compaction still holds.
 --
 -- A property that RocksDB does not give is not known, and is said so
--- ("Haskoin.Store.Database.Properties"): a store that cannot read whether
+-- ("Haskoin.Store.Database.Rocks.Properties"): a store that cannot read whether
 -- its writes are stopped fails the check, and a number that cannot be read
 -- decides nothing.
-module Haskoin.Store.Database.Stalls
+module Haskoin.Store.Database.Rocks.Stalls
   ( -- * Background jobs
     defaultBackgroundJobs,
 
@@ -68,7 +68,7 @@ import Data.Text qualified as T
 import Data.Word (Word32, Word64)
 import Database.RocksDB (DB, Property (..))
 import Haskoin.Store.Data (DatabaseHealth (..), DatabaseWrites (..))
-import Haskoin.Store.Database.Properties (Properties (..), properties, summed)
+import Haskoin.Store.Database.Rocks.Properties (Properties (..), properties, summed)
 import Haskoin.Store.Log (LogLevel (..))
 import System.Metrics.StatsD (Stats, newStatGauge, setGauge)
 

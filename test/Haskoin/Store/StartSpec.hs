@@ -67,11 +67,11 @@ import Haskoin.Store.Data
     PreparationHealth (..),
     PreparePhase (..),
   )
-import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Rocks.Version (currentVersion, storedVersion, versionRefusal)
 import Haskoin.Store.Database.Types (VersionKey (..))
-import Haskoin.Store.Database.Version (currentVersion, storedVersion, versionRefusal)
 import Haskoin.Store.Histories (allFamilies)
 import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Integration.Image (bchnImage, coreImage)

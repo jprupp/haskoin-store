@@ -92,7 +92,7 @@
 --
 -- The store keeps no copy of a block: it takes a block back from the
 -- node's block and undo files, at the places that its import recorded
--- ("Haskoin.Store.Logic"). A node that crashed before it flushed its
+-- ("Haskoin.Store.Database.Rocks.Logic"). A node that crashed before it flushed its
 -- files forgets its newest blocks, and writes other blocks over their
 -- places. If the store had taken such a block in, the files may no longer
 -- hold it ('revert' gives 'False', and nothing changed):

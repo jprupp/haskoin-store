@@ -36,8 +36,8 @@ import Haskoin
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
-import Haskoin.Store.Database.BlockIndex (getLeftForGood, leftForGoodOps)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Rocks.BlockIndex (getLeftForGood, leftForGoodOps)
+import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.NodeFiles (Place (..))
