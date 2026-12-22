@@ -23,7 +23,7 @@
     # nixpkgs lacks the version, and update stack.yaml likewise.
     # haskoin-core also holds the Nix definitions of the nodes (below).
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/d66e9499d13840edf839d02f80775e81f8e813c6";
+      url = "github:jprupp/haskoin-core/3af5dda497c21336ec8c628a1c9b4cdf373f546c";
       flake = false;
     };
     haskoin-client = {
@@ -31,7 +31,7 @@
       flake = false;
     };
     rocksdb-query = {
-      url = "github:jprupp/rocksdb-query/836cc276c48b83608cf015aedac5620c0e2f6a2a";
+      url = "github:jprupp/rocksdb-query/1b240f5ed82b2cbaa3dacccd7fc68fd04526d7f3";
       flake = false;
     };
     rocksdb-haskell = {
@@ -39,27 +39,27 @@
       flake = false;
     };
     warpy = {
-      url = "github:jprupp/warpy/e7b95d6db6fe56f161f551eea2296ee61aa877d3";
+      url = "github:jprupp/warpy/90616846695bda9c532151e90fa6045dba3d91ca";
       flake = false;
     };
     warpy-server = {
-      url = "github:jprupp/warpy-server/8a8bb5c872987bcdda9711327273b1eba683a520";
+      url = "github:jprupp/warpy-server/d3b8aa3ed58461750cfc57679c4601a8900829ef";
       flake = false;
     };
     nqe = {
-      url = "github:jprupp/nqe/c253ca235bbd7a3eff562ac865e0f2261a337cd2";
+      url = "github:jprupp/nqe/80693e2841a418e53fb3d4f4f0eefd552f6e70ce";
       flake = false;
     };
     statsd-rupp = {
-      url = "github:jprupp/statsd-rupp/b49b6a003eaf63a00ffee8c30c1d23995761ab99";
+      url = "github:jprupp/statsd-rupp/91dad6c2a50d0ec780546388c97c4fcd9d2256e7";
       flake = false;
     };
     secp256k1-haskell = {
-      url = "github:jprupp/secp256k1-haskell/1396102c8603a5a74053636f8c0fd0df881cc385";
+      url = "github:jprupp/secp256k1-haskell/d6d745585d3fd6656b06782eefde4122a318f812";
       flake = false;
     };
     murmur3 = {
-      url = "github:jprupp/murmur3/ff58a70e3914dde118fd1537ce0defb3d21fef9f";
+      url = "github:jprupp/murmur3/da9625037629036d5673f15426356dda23fb75a1";
       flake = false;
     };
     testbed = {
