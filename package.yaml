@@ -1,5 +1,5 @@
 name: haskoin-store
-version: 3.0.0
+version: 4.0.0
 synopsis: Storage and index for Bitcoin and Bitcoin Cash
 description: |
   An indexer for Bitcoin and Bitcoin Cash. It follows a full node on the same
@@ -122,22 +122,19 @@ library:
     - hashable ^>= 1.5.1.0
     - hashtables ^>= 1.4.2
     - haskoin-client ^>= 1.0.0
-    # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
-    # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
-    # is on Hackage, make this ^>= 5.0.0.
-    - haskoin-core >= 4.0.0 && < 5.1
+    - haskoin-core >= 5.0.0 && < 5.1
     - hedis ^>= 0.16.4
     - http-client ^>= 0.7.19
     - http-client-tls ^>= 0.4.0
     - http-types ^>= 0.12.6
     - network ^>= 3.2.12.0
-    - nqe ^>= 0.7.1
+    - nqe ^>= 0.7.2
     - rocksdb-haskell-jprupp ^>= 3.0.0
     - rocksdb-query ^>= 0.9.0
     # the keys of the compressed scripts of undo data
     # (Haskoin.Store.NodeFiles.Compress)
-    - secp256k1-haskell >= 3.2.0 && < 3.3
-    - statsd-rupp ^>= 0.7.0
+    - secp256k1-haskell >= 3.3.0 && < 3.4
+    - statsd-rupp ^>= 0.8.0
     - stm ^>= 2.5.3.1
     - text ^>= 2.1.4
     - time ^>= 1.14
@@ -160,8 +157,8 @@ library:
     # the endpoints of the API as values, which haskoin-core holds, and the
     # server that makes routes of them (Haskoin.Store.Web); taken by commit
     # until their release (stack.yaml)
-    - warpy ^>= 0.1.0
-    - warpy-server ^>= 0.1.0
+    - warpy ^>= 0.2.0
+    - warpy-server ^>= 0.2.0
     - websockets ^>= 0.13.0.0
   when:
     - condition: flag(fallback-certificates)
@@ -181,15 +178,12 @@ internal-libraries:
       - containers ^>= 0.7
       - directory ^>= 1.3.10.1
       - filepath ^>= 1.5.5.0
-      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
-      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
-      # is on Hackage, make this ^>= 5.0.0.
-      - haskoin-core >= 4.0.0 && < 5.1
+      - haskoin-core >= 5.0.0 && < 5.1
       - haskoin-store
       - random ^>= 1.3.1
       # the keys of the compressed scripts of undo data
       # (Haskoin.Store.NodeFiles.Compress)
-      - secp256k1-haskell >= 3.2.0 && < 3.3
+      - secp256k1-haskell >= 3.3.0 && < 3.4
       - temporary ^>= 1.3
       - testbed ^>= 0.3.0
       - text ^>= 2.1.4
@@ -227,16 +221,13 @@ executables:
       - directory ^>= 1.3.10.1
       - filepath ^>= 1.5.5.0
       - haskoin-client ^>= 1.0.0
-      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
-      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
-      # is on Hackage, make this ^>= 5.0.0.
-      - haskoin-core >= 4.0.0 && < 5.1
+      - haskoin-core >= 5.0.0 && < 5.1
       - haskoin-store
       - hedis ^>= 0.16.4
       - network ^>= 3.2.12.0
-      - nqe ^>= 0.7.1
+      - nqe ^>= 0.7.2
       - optparse-applicative ^>= 0.19.0.0
-      - statsd-rupp ^>= 0.7.0
+      - statsd-rupp ^>= 0.8.0
       - stm ^>= 2.5.3.1
       - streaming-commons ^>= 0.2.3
       - text ^>= 2.1.4
@@ -257,10 +248,7 @@ executables:
       - deepseq ^>= 1.5.1.0
       - directory ^>= 1.3.10.1
       - filepath ^>= 1.5.5.0
-      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
-      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
-      # is on Hackage, make this ^>= 5.0.0.
-      - haskoin-core >= 4.0.0 && < 5.1
+      - haskoin-core >= 5.0.0 && < 5.1
       - haskoin-store
       - text ^>= 2.1.4
 tests:
@@ -298,10 +286,7 @@ tests:
       - fast-logger >= 3.2.7 && < 3.4
       - filepath ^>= 1.5.5.0
       - haskoin-client ^>= 1.0.0
-      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
-      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
-      # is on Hackage, make this ^>= 5.0.0.
-      - haskoin-core >= 4.0.0 && < 5.1
+      - haskoin-core >= 5.0.0 && < 5.1
       - haskoin-store
       - hedis ^>= 0.16.4
       - hspec >= 2.11.17 && < 2.12
@@ -310,14 +295,14 @@ tests:
       - http-types ^>= 0.12.6
       - integration
       - network ^>= 3.2.12.0
-      - nqe ^>= 0.7.1
+      - nqe ^>= 0.7.2
       - process ^>= 1.6.26.1
       - QuickCheck >= 2.16 && < 2.18
       - rocksdb-haskell-jprupp ^>= 3.0.0
       - rocksdb-query ^>= 0.9.0
       # the keys of the compressed scripts of undo data
       # (Haskoin.Store.NodeFiles.Compress)
-      - secp256k1-haskell >= 3.2.0 && < 3.3
+      - secp256k1-haskell >= 3.3.0 && < 3.4
       - stm ^>= 2.5.3.1
       - testbed ^>= 0.3.0
       - text ^>= 2.1.4
@@ -333,7 +318,7 @@ tests:
       # the endpoints of the API as values, which haskoin-core holds, and the
       # server that makes routes of them (Haskoin.Store.Web); taken by commit
       # until their release (stack.yaml)
-      - warpy ^>= 0.1.0
+      - warpy ^>= 0.2.0
       - websockets ^>= 0.13.0.0
       # the recorder of the refusals of the web server reads answers
       # compressed with gzip, and their headers (Haskoin.Store.Wire); the
@@ -364,17 +349,14 @@ benchmarks:
       - fast-logger >= 3.2.7 && < 3.4
       - filepath ^>= 1.5.5.0
       - haskoin-client ^>= 1.0.0
-      # TEMPORARY: haskoin-core 5.0.0 is not released, and its package.yaml still
-      # says 4.0.0 (stack.yaml and flake.nix take it from a git commit). When it
-      # is on Hackage, make this ^>= 5.0.0.
-      - haskoin-core >= 4.0.0 && < 5.1
+      - haskoin-core >= 5.0.0 && < 5.1
       - haskoin-store
       - hedis ^>= 0.16.4
       - http-client ^>= 0.7.19
       - http-types ^>= 0.12.6
       - integration
       - network ^>= 3.2.12.0
-      - nqe ^>= 0.7.1
+      - nqe ^>= 0.7.2
       - random ^>= 1.3.1
       - rocksdb-haskell-jprupp ^>= 3.0.0
       - stm ^>= 2.5.3.1
@@ -385,4 +367,4 @@ benchmarks:
       # the records that the scanner kernel fills, read where they are, and the
       # columns of the map of the chain (Haskoin.Store.Settled)
       - vector ^>= 0.13.2.0
-      - warpy-server ^>= 0.1.0
+      - warpy-server ^>= 0.2.0
