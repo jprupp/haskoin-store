@@ -56,6 +56,7 @@ module Haskoin.Store.Database.Query.Pooled
     withCoinJoinPast,
     coinsPast,
     coinSource,
+    coinPagesOf,
     joinSource,
     holdsTokens,
     tokenBalance,
@@ -100,6 +101,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Ord (Down (..))
 import Data.Persist (Persist, encode)
+import Data.Persist qualified as P
 import Data.Word (Word16, Word32, Word64)
 import Database.RocksDB (Iterator)
 import Database.RocksDB.Query (matchingAsListCF)
@@ -122,6 +124,8 @@ import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common
   ( onePage,
+    Pages,
+    conduitPages,
     Group (..),
     GroupAt (..),
     Limits (..),
@@ -171,7 +175,7 @@ import Haskoin.Store.Database.Reader
     txCF,
     withSnapshotReader,
   )
-import Haskoin.Store.Database.Small (encodeSmall)
+import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, runGetSmall)
 import Haskoin.Store.Database.Types
   ( AddrOutKey (..),
     AddrTxKey (..),
@@ -1187,6 +1191,42 @@ withCoinJoinPast ::
   IO a
 withCoinJoinPast r from skip parts action =
   Q.withLazyIters r (addrOutCF r.db) $ \open -> coinSource r from skip parts open >>= action
+
+-- | The outputs of 'coinSource' in pages of so many, at most so many (none
+-- for no limit), each made by a function of where its address comes from.
+-- For one member in the chain that the pool does not touch, read page by
+-- page from its index ('Haskoin.Store.Database.Query.scanPastPages'), with the address of the member
+-- and not the one decoded from each key; any other through the join. The
+-- iterators must stay open while the pages are read.
+coinPagesOf ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  From ->
+  Int ->
+  Int ->
+  Int ->
+  [CoinPart n] ->
+  (AddrOutKey n -> IO Iterator) ->
+  (Origin -> Unspent n -> a) ->
+  IO (Pages a)
+coinPagesOf r from skip most size parts open make = case parts of
+  [p] | p.chain && null p.made && null p.spentByPool -> do
+    it <- open (AddrOutKeyA p.address)
+    let base = AddrOutKeyA p.address
+        start = case from of
+          InChain position -> AddrOutKeyB p.address position
+          _ -> base
+        -- the key is the bytes of the base, then the place and the output
+        skipped = BS.length (encodeSmall base)
+        output k v = case (runGetSmall ((,) <$> P.get <*> P.get) (BS.drop skipped k), decodeSmall v) of
+          (Right (block, outpoint), Right (OutVal value script)) ->
+            Just (make p.origin Unspent {block, outpoint, value = Satoshi value, script, address = Just p.address})
+          (Left e, _) -> error e
+          (_, Left e) -> error e
+    Q.scanPastPages it base start skip most size output
+  _ -> do
+    source <- coinSource r from skip parts open
+    conduitPages size (source .| (if most <= 0 then mapC id else takeC most) .| mapC (uncurry make)) return
 
 -- | The stream of 'withCoinJoinPast', which opens the iterators of the
 -- members that it comes to read with the action given: they must stay

@@ -53,6 +53,7 @@ allowed :: [String]
 allowed =
   [ "Haskoin.Store.BlockHead",
     "Haskoin.Store.ChainView",
+    "Haskoin.Store.Codec",
     "Haskoin.Store.Common",
     "Haskoin.Store.Data",
     "Haskoin.Store.Exception",

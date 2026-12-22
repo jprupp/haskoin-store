@@ -583,7 +583,7 @@ blockHashOf entry = headerHash entry.header
 -- then sorted by key, each into a table file. The action is told how
 -- many buckets of coins are done, of how many. Gives the count of coins,
 -- and the table files of each family. Throws a @CoinsError@, a
--- t'TableError', or the 'IOError' of a file.
+-- t'Haskoin.Store.Bootstrap.Table.TableError', or the 'IOError' of a file.
 --
 -- The rows of an address hold a key and a script, of no fixed size: they
 -- are sorted in Haskell, a bucket at a time.

@@ -80,6 +80,7 @@ import Data.Word (Word32, Word64)
 import Haskoin.Block qualified as H
 import Haskoin.Network
 import Haskoin.Store.BlockHead (BlockHead (..))
+import Haskoin.Store.Codec (decodeSmall)
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,
     blockAtOrAfterMTP,
@@ -91,7 +92,6 @@ import Haskoin.Store.Common hiding
   )
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Small (decodeSmall)
 import Haskoin.Store.Exception (bracket, bracket_)
 import Haskoin.Store.Log (Logger (..))
 import Haskoin.Store.NodeHealth (isRegtest)

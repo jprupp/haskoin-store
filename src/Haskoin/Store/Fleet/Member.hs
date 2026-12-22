@@ -179,7 +179,6 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common
   ( applyLimitC,
     conduitPages,
-    mapPages,
     onePage,
     Counted (..),
     Group (..),
@@ -227,7 +226,7 @@ import Haskoin.Store.Database.Query.Pooled
     joinFrom,
     pooledRead,
     withCoinJoin,
-    coinSource,
+    coinPagesOf,
     coinsPast,
     joinSource,
     withJoin,
@@ -1515,7 +1514,7 @@ fleetQuery m pin r pool = do
                 source <- joinSource r start (fromIntegral limits.offset) w.parts w.more open
                 conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
       -- 'coins' in pages, as 'txPages'
-      coinPages xs as limits
+      coinPages make xs as limits
         | null xs && null as = return (onePage [])
         | otherwise =
             joinFrom r pool limits.start >>= \case
@@ -1524,8 +1523,7 @@ fleetQuery m pin r pool = do
                 w <- wallet T.Funded xs as
                 (open, close) <- Q.lazyIters r (addrOutCF r.db)
                 atEnd pin close
-                source <- coinSource r from (fromIntegral limits.offset) w.coinParts open
-                conduitPages pageItems (source .| applyLimitC limits.limit) return
+                coinPagesOf r from (fromIntegral limits.offset) (fromIntegral limits.limit) pageItems w.coinParts open make
       coins xs as limits
         | null xs && null as = return []
         | otherwise =
@@ -1551,7 +1549,7 @@ fleetQuery m pin r pool = do
         getAddressUnspents = \a l -> map snd <$> coins [] [a] l,
         getAddressesUnspents = \as l -> map snd <$> coins [] as l,
         addressesTxPages = txPages [],
-        addressesUnspentPages = \as l -> mapPages snd <$> coinPages [] as l,
+        addressesUnspentPages = coinPages (\_ u -> u) [],
         xPubBals = \x ->
           wallet T.EveryPage [x] [] >>= \w -> case w.balances of
             [bs] -> return bs
@@ -2505,7 +2503,7 @@ isHead = \case
   Head _ _ -> True
   _ -> False
 
--- | How many items a page of a long list holds ('Pages'): a list of fewer
+-- | How many items a page of a long list holds (t'Haskoin.Store.Common.Pages'): a list of fewer
 -- is read whole, as one of any length was before, and a longer one is
 -- held a few pages at a time while it is sent.
 pageItems :: Int

@@ -81,6 +81,7 @@ module Haskoin.Store.Database.Query
     scanFrom,
     scanPast,
     scanPastList,
+    scanPastPages,
     joinConduits,
     usedAddresses,
   )
@@ -146,8 +147,10 @@ import Haskoin
 import Haskoin.Store.BlockHead (BlockHead (..), txIdChunk, withTxIds)
 import Haskoin.Store.Common
   ( Limits (..),
+    Pages (..),
     applyLimitsC,
     mergeDescGroups,
+    orderedPages,
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Reader
@@ -402,15 +405,19 @@ txIdsFrom r h start n
           lastChunk = (start + n - 1) `div` txIdChunk
           numbers = [fromIntegral first .. fromIntegral lastChunk]
       found <- retrieveManyCF r (blockCF r.db) [BlockTxsKey h k | k <- numbers]
-      -- of each chunk, only the ids of the positions asked
-      ids <- forM (zip numbers found) $ \case
-        (k, Just c) ->
-          let base = fromIntegral k * txIdChunk
-              from = max start base
-              to = min (start + n) (base + txIdChunk)
-           in either (throwIO . userError) return (chunkTxIdsIn (from - base) (to - from) c)
-        (k, Nothing) -> throwIO (TxIdsMissing h k)
-      return (concat ids)
+      either throwIO (return . concat) (idsOf [] (zip numbers found))
+  where
+    -- of each chunk, only the ids of the positions asked; a pure loop
+    -- with no frame for each chunk
+    idsOf acc [] = Right (reverse acc)
+    idsOf acc ((k, Just c) : rest) =
+      let base = fromIntegral k * txIdChunk
+          from = max start base
+          to = min (start + n) (base + txIdChunk)
+       in case chunkTxIdsIn (from - base) (to - from) c of
+            Right ids -> idsOf (ids : acc) rest
+            Left e -> Left (toException (userError e))
+    idsOf _ ((k, Nothing) : _) = Left (toException (TxIdsMissing h k))
 
 -------------------------------------------------------------------------------
 -- Transactions
@@ -816,7 +823,7 @@ getEntriesFrom r lo as =
     keyed = sortOn (\(_, key, _) -> key) [(i, encodeSmall (AddrTxKeyA a), a) | (i, a) <- zip [0 :: Int ..] as]
 
 -- | The entries of each address in one span of numbers, in the order of
--- the addresses, each given by its bytes ('encode', as the address lists
+-- the addresses, each given by its bytes ('Data.Persist.encode', as the address lists
 -- of a key hold them): the row of each, read with one multi-get, none for
 -- an address without one. What a range of a key holds
 -- ("Haskoin.Store.XPub.Tree"): a multi-get costs a lookup for each address,
@@ -826,12 +833,14 @@ getSpanEntries :: forall n. (KnownNetwork n) => DatabaseReader n -> Word32 -> [B
 getSpanEntries _ _ [] = return []
 getSpanEntries r sp as = do
   rows <- multiGetCF r.db (addrTxCF r.db) (map (addrTxKeyBytes sp) as)
-  forM (zip as rows) $ \case
-    (_, Nothing) -> return []
-    (a, Just bytes) -> case decodeEntries r.spanBits sp bytes of
-      Right es -> return es
-      Left e -> throwIO (userError ("row of the history of " <> named a <> ", span " <> show sp <> ": " <> e))
+  either (throwIO . userError) return (entriesOf [] (zip as rows))
   where
+    -- a pure loop with no frame for each address: a key may have many
+    entriesOf acc [] = Right (reverse acc)
+    entriesOf acc ((_, Nothing) : rest) = entriesOf ([] : acc) rest
+    entriesOf acc ((a, Just bytes) : rest) = case decodeEntries r.spanBits sp bytes of
+      Right es -> entriesOf (es : acc) rest
+      Left e -> Left ("row of the history of " <> named a <> ", span " <> show sp <> ": " <> e)
     named a = either (const (show a)) show (decodeSmall a :: Either String (Address n))
 
 -- | Change the gauge of open iterators.
@@ -944,6 +953,53 @@ scanPastList it base start skip most make = do
       | otherwise = case make (either error id (decodeSmall k)) (valueOf (Declared @key @value) v) of
           Just !x -> eat (left - 1) (x : acc) rest
           Nothing -> eat left acc rest
+
+-- | 'scanPastList' in pages of so many items (t'Pages'): the first page read
+-- now, each later one when its action runs, in order ('orderedPages'),
+-- from where the one before it stopped. The iterator must stay open until
+-- the last page is read. Each item is made from the bytes of its key and
+-- value, and may be dropped; one strict loop per page, without a conduit.
+scanPastPages ::
+  (Persist key) =>
+  Iterator ->
+  key ->
+  key ->
+  Int ->
+  Int ->
+  Int ->
+  (ByteString -> ByteString -> Maybe a) ->
+  IO (Pages a)
+scanPastPages it base start skip most size make = do
+  iterSeek it (encodeSmall start) >> replicateM_ skip (iterNext it)
+  (first, next) <- page (if most <= 0 then maxBound else most)
+  case next of
+    Nothing -> return (Pages first [])
+    Just left -> Pages first <$> orderedPages left step
+  where
+    prefix = encodeSmall base
+    step left =
+      page left >>= \case
+        ([], _) -> return Nothing
+        (xs, next) -> return (Just (return xs, next))
+    -- a page of at most @size@ items within what is left of the limit, and
+    -- what is left after it if the index may hold more
+    page left = go 0 []
+      where
+        want = min size left
+        go !got acc = do
+          let chunk = defaultChunkConfig {chunkPrefix = prefix, chunkEntries = want - got, chunkBytes = 1_048_576}
+          (entries, more) <- iterChunk it chunk
+          (got', acc') <- eat got acc entries
+          if not more
+            then return (reverse acc', Nothing)
+            else
+              if got' < want
+                then go got' acc'
+                else return (reverse acc', if left > got' then Just (left - got') else Nothing)
+        eat !got acc [] = return (got, acc)
+        eat got acc ((k, v) : rest) = case make k v of
+          Just !x -> eat (got + 1) (x : acc) rest
+          Nothing -> eat got acc rest
 
 -- | Merge streams sorted newest first, drop duplicates, and apply the offset
 -- and limit.

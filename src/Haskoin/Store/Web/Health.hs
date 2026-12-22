@@ -69,7 +69,7 @@ import Warpy.Response (Outgoing (..), Payload (..), Response (..), Streaming (..
 -- headers and body ('healthEndpoint'): the requests of one moment share
 -- one read of the checks ('coalesced'), and a read that finds what the
 -- one before found, within the same second, sends the same bytes, made
--- once ('HealthKept').
+-- once (t'HealthKept').
 handleHealth ::
   WebConfig n ->
   Feeds n ->
@@ -107,7 +107,7 @@ data HealthKept = HealthKept
 newHealthKept :: IO HealthKept
 newHealthKept = HealthKept <$> newCoalesce <*> newIORef Nothing
 
--- | The endpoint of @\/health@ ('Api.getHealth') as the server answers
+-- | The endpoint of @\/health@ ('Haskoin.Store.Api.Health.getHealth') as the server answers
 -- it: with what the endpoint sends for a health, made already
 -- ('handleHealth'). Its documentation is that of the endpoint.
 healthEndpoint :: Endpoint GetHealth Outgoing
