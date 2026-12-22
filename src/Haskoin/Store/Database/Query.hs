@@ -461,7 +461,12 @@ getTxIdsIn r refs = do
             Right t <- decode (BS.take 32 (BS.drop o c)) ->
               Right t
         _ -> Left (PlaceUnknown b)
-  either throwIO return (mapM idAt refs)
+  let loop acc = \case
+        [] -> return (reverse acc)
+        ref : more -> case idAt ref of
+          Right !t -> loop (t : acc) more
+          Left e -> throwIO e
+  loop [] refs
   where
     dedup = \case
       x : y : more | x == y -> dedup (y : more)

@@ -1082,9 +1082,14 @@ joinFrom r pool s =
 -- blocks, all at once. For the groups shown, after an offset.
 groupRefs :: DatabaseReader n -> [Group n] -> IO [TxRef]
 groupRefs r gs = do
-  rows <- Q.withPlaces r $ \places -> mapM (row places) gs
+  rows <- Q.withPlaces r $ \places -> rowsOf places [] gs
   rowTxs r rows
   where
+    -- a loop that keeps no frame for each group: a page may hold many
+    rowsOf _ acc [] = return (reverse acc)
+    rowsOf places acc (g : more) = do
+      !x <- row places g
+      rowsOf places (x : acc) more
     row places g = case g.at of
       PoolAt t h -> return (Pooled TxRef {block = MemRef t, txid = h})
       ChainAt n -> uncurry Chained <$> Q.placeAt places n
