@@ -452,14 +452,29 @@ getTxIdsIn _ [] = return []
 getTxIdsIn r refs = do
   -- of each chunk only the 32 bytes of each place asked are copied out
   -- of the database, and a chunk asked twice in a row is looked up once
-  let keyOf (h, b) = BlockTxsKey h (fromIntegral (b.position `div` fromIntegral txIdChunk))
-      offsetOf (_, b) = 32 * (fromIntegral b.position `mod` txIdChunk)
-  parts <- multiGetPartsCF r.db (blockCF r.db) 32 [(encodeSmall (keyOf ref), offsetOf ref) | ref <- refs]
-  forM (zip refs parts) $ \case
-    (ref, Nothing) | BlockTxsKey h k <- keyOf ref -> throwIO (TxIdsMissing h k)
-    ((_, b), Just bytes)
-      | BS.length bytes == 32, Right t <- decodeSmall bytes -> return t
-      | otherwise -> throwIO (PlaceUnknown b)
+  parts <- multiGetPartsCF r.db (blockCF r.db) 32 (asked Nothing refs)
+  ids [] refs parts
+  where
+    chunkOf (h, b) = (h, b.position `div` fromIntegral txIdChunk)
+    keyOf ref | (h, k) <- chunkOf ref = BlockTxsKey h (fromIntegral k)
+    offsetOf (_, b) = 32 * (fromIntegral b.position `mod` txIdChunk)
+    -- the key of a chunk is written once for the places in a row that
+    -- are in it: the transactions of a busy address come many to a block
+    asked _ [] = []
+    asked before (ref : more)
+      | Just (chunk, key) <- before, chunk == chunkOf ref = (key, offsetOf ref) : asked before more
+      | otherwise =
+          let !key = encodeSmall (keyOf ref)
+           in (key, offsetOf ref) : asked (Just (chunkOf ref, key)) more
+    -- a loop that keeps no frame for each id: a page may hold many
+    ids acc (ref : more) (part : parts) = do
+      !t <- idOf ref part
+      ids (t : acc) more parts
+    ids acc _ _ = return (reverse acc)
+    idOf ref Nothing | BlockTxsKey h k <- keyOf ref = throwIO (TxIdsMissing h k)
+    idOf (_, b) (Just bytes)
+      | BS.length bytes == 32, Right t <- decodeSmall bytes = return t
+      | otherwise = throwIO (PlaceUnknown b)
 
 getTxIdsAt :: DatabaseReader n -> [BlockRef] -> IO [TxHash]
 getTxIdsAt _ [] = return []
