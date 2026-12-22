@@ -91,6 +91,8 @@ module Haskoin.Store.Database.Records
     encodeTxRecord,
     decodeTxRecord,
     encodeTxId,
+    txidKey,
+    txidKeyOfIndex,
     decodeTxId,
     encodeTxNumber,
     decodeTxNumber,
@@ -475,6 +477,21 @@ decodeTxRecord bytes
 -- @Serial@ instance of haskoin-core, as the RocksDB keys have it.
 encodeTxId :: TxHash -> ByteString
 encodeTxId = encode
+
+-- | The key of a transaction in the index @txids@: the first 53 bits of its
+-- txid, in 7 bytes, the 3 bits after them 0. Those 53 bits are the numeric
+-- transaction identifier of the Blockchain.info API, so the index answers it
+-- too ('txidKeyOfIndex'). About a hundred pairs of transactions of mainnet
+-- share a key, and every candidate is confirmed in @ids@.
+txidKey :: TxHash -> ByteString
+txidKey h =
+  let bytes = encodeTxId h
+   in BS.snoc (BS.take 6 bytes) (BS.index bytes 6 .&. 0xf8)
+
+-- | The key in @txids@ of the transactions with a numeric identifier, of
+-- which the low 53 bits count.
+txidKeyOfIndex :: Word64 -> ByteString
+txidKeyOfIndex i = BS.take 7 (runPut (putBE @Word64 (i `shiftL` 11)))
 
 -- | A txid from a record of @ids@.
 decodeTxId :: ByteString -> Either String TxHash

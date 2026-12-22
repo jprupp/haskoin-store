@@ -122,6 +122,7 @@ import Haskoin.Store.Database.Records
     rowKey,
     spanOf,
     tokensKey,
+    txidKey,
   )
 import Haskoin.Store.Database.Schema
   ( addressesName,
@@ -272,7 +273,7 @@ blockStep inp pb node = do
         grown = [(spendersName, fromIntegral outputCount)],
         fills = [(spendersName, M.toList filled)],
         bounds = [(spendersName, inp.first + fromIntegral count)],
-        entries = [(txidsName, [(encodeTxId t.prepared.txid, encodeTxNumber t.number) | t <- placed])],
+        entries = [(txidsName, [(txidKey t.prepared.txid, encodeTxNumber t.number) | t <- placed])],
         records =
           [(addressesName, addressRecords inp effects), (coinsName, coinRecords inp effects)]
             <> [(tokensName, tokenRecords inp effects) | hasTokens effects],

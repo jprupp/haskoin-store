@@ -154,9 +154,10 @@ tokensName = "tokens"
 spenderStampSize :: Int
 spenderStampSize = 4
 
--- | Bytes of a key of @txids@: a txid.
+-- | Bytes of a key of @txids@: the first 53 bits of a txid
+-- ('Haskoin.Store.Database.Records.txidKey').
 txidKeySize :: Int
-txidKeySize = 32
+txidKeySize = 7
 
 -- | Bytes of the fingerprint that @txids@ keeps of a key.
 txidFingerprintSize :: Int
