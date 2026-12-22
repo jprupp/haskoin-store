@@ -103,7 +103,7 @@ import Data.Bits (complement)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Bytewise (Get, Put, get, getBE, getByteString, put, putBE, putByteString, remaining, runPut)
+import Data.Bytewise (Get, Put, get, getBE, getByteString, getMaybeOf, put, putBE, putByteString, putMaybeOf, remaining, runPut)
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
@@ -325,12 +325,6 @@ putLong s = putBE @Word32 (fromIntegral (B.length s)) >> putByteString s
 getLong :: Get ByteString
 getLong = getBE @Word32 >>= getByteString . fromIntegral
 
-putMaybe :: (a -> Put ()) -> Maybe a -> Put ()
-putMaybe f = maybe (put @Word8 0) (\x -> put @Word8 1 >> f x)
-
-getMaybe :: Get a -> Get (Maybe a)
-getMaybe g = get @Word8 >>= \case 0 -> return Nothing; _ -> Just <$> g
-
 putEntry :: PoolEntry -> Put ()
 putEntry = \case
   PoolTouches a -> put @Word8 0 >> putShort a
@@ -340,12 +334,12 @@ putEntry = \case
   PoolUses o -> put @Word8 4 >> putToken o
   where
     putToken o = do
-      putMaybe putShort o.address
+      putMaybeOf putShort o.address
       putShort o.output
       putShort o.category
       putBE @Word64 o.amount
       put @Word8 (if o.nft then 1 else 0)
-      putMaybe (\(v, s) -> putBE @Word64 v >> putShort s) o.coins
+      putMaybeOf (\(v, s) -> putBE @Word64 v >> putShort s) o.coins
 
 getEntry :: Get PoolEntry
 getEntry =
@@ -358,12 +352,12 @@ getEntry =
     _ -> fail "Not an entry of the pool"
   where
     getToken = do
-      address <- getMaybe getShort
+      address <- getMaybeOf getShort
       output <- getShort
       category <- getShort
       amount <- getBE @Word64
       nft <- (/= 0) <$> get @Word8
-      coins <- getMaybe ((,) <$> getBE @Word64 <*> getShort)
+      coins <- getMaybeOf ((,) <$> getBE @Word64 <*> getShort)
       return PoolTokenOut {address, output, category, amount, nft, coins}
 
 -------------------------------------------------------------------------------
@@ -433,11 +427,11 @@ categoryPostings tx =
     -- the category is the posting's: it is not written again
     putOf (kind, o) = do
       put @Word8 kind
-      putMaybe putShort o.address
+      putMaybeOf putShort o.address
       putShort o.output
       putBE @Word64 o.amount
       put @Word8 (if o.nft then 1 else 0)
-      putMaybe (\(v, s) -> putBE @Word64 v >> putShort s) o.coins
+      putMaybeOf (\(v, s) -> putBE @Word64 v >> putShort s) o.coins
 
 -- | The time, upside down, and the id of a transaction, after the key of a
 -- posting.
@@ -476,11 +470,11 @@ readCategoryPosting tsize = runGetSmall $ do
   where
     entryOf c = do
       kind <- get @Word8
-      address <- getMaybe getShort
+      address <- getMaybeOf getShort
       output <- getShort
       amount <- getBE @Word64
       nft <- (/= 0) <$> get @Word8
-      coins <- getMaybe ((,) <$> getBE @Word64 <*> getShort)
+      coins <- getMaybeOf ((,) <$> getBE @Word64 <*> getShort)
       let o = PoolTokenOut {address, output, category = c, amount, nft, coins}
       case kind of
         3 -> return (PoolMakes o)
