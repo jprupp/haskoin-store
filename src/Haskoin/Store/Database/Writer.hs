@@ -1072,6 +1072,12 @@ runWriterReport net bdb@DatabaseReader {db} logger f = do
     -- the records of the slots first, on the drive before the batch that
     -- names them: a crash between leaves slots that nothing names
     next <- writeSlots bdb hm
+    -- the end moves past them before the batch of RocksDB, not after: an
+    -- exception (an asynchronous one too) after the batch is in must not
+    -- leave the end behind it, or the next batch would be given slots that
+    -- committed heads name and write them again. Moved too early, the end
+    -- only skips slots that nothing names, which is harmless.
+    mapM_ (setSlotsEnd bdb.slots) next
     ops <- hashMapOps db bdb.spanBits hm
     written <-
       encodeChanges ops >>= \case
@@ -1081,7 +1087,6 @@ runWriterReport net bdb@DatabaseReader {db} logger f = do
         Packed chunks records size -> do
           writePacked db chunks
           return (records, size)
-    mapM_ (setSlotsEnd bdb.slots) next
     return written
   times <- readIORef hm.times
   let block = (\t -> (t :: BlockTimes) {write = took}) <$> times

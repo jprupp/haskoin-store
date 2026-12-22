@@ -39,10 +39,15 @@
 -- A batch of the writer ("Haskoin.Store.Database.Writer") writes the
 -- records of the blocks that it connects past the end of the file, has
 -- the system put them on the drive, and only then writes its batch of
--- RocksDB, which names them. A crash in between leaves records past the
--- end of what the database names, which the next batch writes again.
--- There is no key for the end: it is the size of the file, read at the
--- start ('openTxSlots').
+-- RocksDB, which names them. The end in memory moves past the records
+-- before that batch, so no exception leaves a committed batch with the end
+-- behind its slots. A crash in between leaves records past the end of
+-- what the database names: the start counts them in the end, so they are
+-- skipped, never written again, and nothing reads them. A failure inside
+-- the process before the end moves (or a record cut short by a crash, past
+-- the last whole one) leaves them to the next batch, which writes them
+-- again; nothing names them. There is no key for the end: it is the size
+-- of the file, read at the start ('openTxSlots').
 module Haskoin.Store.Database.TxSlots
   ( TxSlots,
     slotsFile,
@@ -115,8 +120,8 @@ closeTxSlots s = closeFd s.fd
 slotsEnd :: TxSlots -> IO Word64
 slotsEnd s = readIORef s.end
 
--- | Note that the slots up to one are written: after a batch of the writer
--- is in the database.
+-- | Note that the slots up to one are written: after the writer has put
+-- the records of a batch on the drive, before its batch of RocksDB.
 setSlotsEnd :: TxSlots -> Word64 -> IO ()
 setSlotsEnd s = writeIORef s.end
 

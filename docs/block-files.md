@@ -41,8 +41,7 @@ The shared words (store, node, the chain, the tip) are in [README.md](README.md)
 | The coins each block spent | a record of the undo file of the same number, in the node's folder |
 | The key that masks the files (Bitcoin only) | the node's `xor.dat`, 8 bytes |
 | The place of the records of each block | the database, key `0x17` and the hash, in the column family of the blocks |
-| Where each transaction of a block starts in its two records | the database, key `0x1b` (`TxPlacesKey`), in the column family of the blocks |
-| The ids of the transactions of each block, 256 to a chunk | the database, key `0x1e` (`BlockTxsKey`), in the column family of the blocks |
+| Where each transaction of a block starts in its two records, and its id | `txs.dat` in the database folder, one record a transaction ("The file of the transactions") |
 | The node's folder: its `blocks` folder and its block index, as absolute paths | the database, key `0x1a` (`BlockModeKey`) |
 | The first block file that the node may still write in | the database, key `0x1d` (`LeftForGoodKey`) |
 | Every index of the chain | the database ([architecture.md](architecture.md), "The database") |
@@ -59,6 +58,23 @@ the length, the undo data, and a 32-byte checksum over the hash of the parent bl
 | --- | --- | --- |
 | The magic | the magic of the network | a disk magic of its own (`diskMagic`) |
 | The mask | every byte, with the key of `xor.dat` | none, and no `xor.dat` |
+
+## The file of the transactions
+
+`txs.dat`, beside RocksDB in the database folder, holds one record of 40 bytes, a *slot*, for each transaction
+of each block the store ever connected: where the transaction starts in its block's record (4 bytes, most
+significant first), where its coins start in the block's undo record (4 bytes), then its id (32 bytes). The
+slots of a block follow each other in the block's order, and the block's head (key `0x01`) and its number row
+(`0x1f`) name the slot of its first transaction. A transaction is read with two records, its own and the next
+(where it ends), at 40 times the slot (`Haskoin.Store.Database.TxSlots`). A block with no place in the node's
+files, the genesis block, has all ones in both offsets.
+
+The file only grows. A connected block is given fresh slots past every other, and a slot is never written
+again, also when a reorganisation takes its block back or brings it back (it gets fresh slots then), so an
+open view keeps reading the same records. The writer writes a batch's records and syncs them before the RocksDB
+batch that names them; a crash in between leaves records that nothing names, which are skipped. The end of
+the slots is the size of the file, read at the start; a file shorter than the best block names stops the store.
+The bootstrap writes the records of the whole chain and syncs them before it takes its tables in.
 
 ## Read, never written
 

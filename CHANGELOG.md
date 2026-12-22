@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **The ids and places of the transactions of a block are in a flat file,
   `txs.dat`, out of RocksDB: a resync is needed.** Each transaction of a
   block that is imported has a slot, a 40-byte record in `txs.dat` in the
-  database folder: where it starts in the node's block file and in its undo
-  file (4 bytes each), then its id (32). A block's slots are given when it is
+  database folder: where it starts in its block's record and in the block's
+  undo record (4 bytes each), then its id (32). A block's slots are given when it is
   imported and never given again, also when a reorganisation takes it back,
   so a view that is still open reads the same records. The record of a
   transaction is one read at 40 times its slot, where before the store
@@ -34,7 +34,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   ids) are gone; the head of a block and the value of a number hold the
   slot. The records are written and synced before the RocksDB batch of the
   block, so a crash leaves at most records that nothing names. The database
-  version is 34: an older database is removed and built again on start.
+  version is 34: the store refuses an older one; delete it or start with
+  `--replace-old-database`.
 - **`/blockchain/multiaddr` lists its loose addresses in a set order.** The
   addresses of no key in `addresses` come after the keys, sorted by their
   bytes (the kind of address, then its hash). Before, their order was that
@@ -131,7 +132,7 @@ Three words used below:
    user, or give its user read access to the block and undo files,
    `xor.dat`, and every folder above them. With `-blocksdir`, name the folder
    with `--node-blocks` ([docs/shared-files.md](docs/shared-files.md)).
-4. **Build the database again.** Its format is new (version 33; 2.2.0 wrote
+4. **Build the database again.** Its format is new (version 34; 2.2.0 wrote
    24) and nothing converts it. The store refuses another version and says
    what to do: delete the folder, give a new `--dir`, or start with
    `--replace-old-database`. An empty database is built from the node's
