@@ -34,7 +34,7 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Database.Version (FoundVersion (..), storeVersion, versionRefusal)
 import Haskoin.Store.Histories (openSettling, rocksFolder, settledFolder, stampFormat, stampTag, stampVersion)
-import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Integration.Temp (withSocketDirectory, withSystemTempDirectory)
 import Haskoin.Store.IntegrationSpec (baseConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Manager.Fleet (connectDB)
@@ -298,7 +298,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
     -- a test; the action that the store runs once it has accepted its
     -- database sends READY=1 there and records the database as it is then
     let notified go =
-          withSystemTempDirectory "haskoin-store-notify-" $ \dir ->
+          withSocketDirectory "haskoin-store-notify-" $ \dir ->
             bracket (socket AF_UNIX Datagram 0) close $ \s -> do
               let path = dir </> "notify"
               bind s (SockAddrUnix path)

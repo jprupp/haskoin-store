@@ -25,7 +25,7 @@ import Haskoin.Store.Prepare (DatabaseRefused (..))
 import Haskoin.Store.Services (inProcessOfItsOwn)
 import Haskoin.Store.Startup (StartupError (..), evictionProblem, explainDatabase, redisConnectInfo, shownRedisUrl, stopOnTerminate)
 import Sediment (OpenFailure (..))
-import System.IO.Error (doesNotExistErrorType, mkIOError, permissionErrorType)
+import System.IO.Error (doesNotExistErrorType, ioeSetErrorString, mkIOError, permissionErrorType)
 import System.Posix.Signals (installHandler, raiseSignal, sigTERM)
 import Test.Hspec
 
@@ -48,8 +48,13 @@ spec = do
           failed why = mkIOError why "openFile" Nothing (Just missing)
       opening (failed doesNotExistErrorType)
         `shouldThrow` (== StartupError "Cannot open the database in d: /srv/store/a-file: does not exist.")
-      opening (failed permissionErrorType) `shouldThrow` \(StartupError why) ->
-        "Cannot open the database in d: /srv/store/a-file: permission denied." `T.isPrefixOf` why
+      -- as the system makes it: the advice goes by the description
+      opening (ioeSetErrorString (failed permissionErrorType) "Permission denied")
+        `shouldThrow` ( ==
+                          StartupError
+                            "Cannot open the database in d: /srv/store/a-file: permission denied. \
+                            \Run haskoin-store as the user that owns the directory, or set --dir to another one."
+                      )
       opening (mkIOError doesNotExistErrorType "openFile" Nothing Nothing)
         `shouldThrow` (== StartupError "Cannot open the database in d: does not exist.")
   describe "SIGTERM" $
