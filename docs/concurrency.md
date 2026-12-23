@@ -424,6 +424,7 @@ threads share:
 | When the newest transaction entered the pool (`newestTx`) | `feedEvents` | single writer (2) |
 | Background loops | `supervised` | a loop that fails is logged and started again |
 | The threads at work on lists (`Fan`) | `shared` of `Haskoin.Store.Cores` | a request counts itself and the helpers that it takes in one `atomicModifyIORef'`, and gives them back however it ends (3) |
+| The best block that was sent last (`BestBlock`) | `keptBest` of `Haskoin.Store.Web.State` | one write of a value that never changes, checked against the tip of each request (4) |
 
 1. Before each check, `rerunOn` reads, in one STM transaction, what health depends on, except the clock: the
    count of best blocks published, the node's state, its best block, and whether the mirror says the mempool is in
@@ -435,13 +436,17 @@ threads share:
 2. The reader of the fleet's events writes it, at the time Redis gave the event. `/health` reads it for `age`
    of its check `mempool`.
 3. A request that reads a list shares it with the cores that no other list is using.
+4. A request takes the kept block only if its hash is the one of the block that the request answers from, and
+   otherwise reads the block and keeps it. The best block of a tip is the same for every request, so two that write
+   at once may only make a third read it again.
 
 ### Lists read on several cores
 
-A request for a list of transactions by their ids, for their raw bytes, or for the balances of a list of addresses
-reads its items in the node's files or in the folder, one after another. With one client the other cores would
-idle meanwhile. With a client for each core, more threads would only make the requests wait for each other. So a
-list is read with helpers only when there are cores for them (`shared` in `Haskoin.Store.Cores`):
+A request for a list of transactions by their ids, for their raw bytes, for the balances of a list of addresses, or
+for the unspent outputs or the transactions of several addresses reads its items in the node's files or in the
+folder, one after another. With one client the other cores would idle meanwhile. With a client for each core, more
+threads would only make the requests wait for each other. So a list is read with helpers only when there are cores
+for them (`shared` in `Haskoin.Store.Cores`):
 
 - **Who helps is decided once, in one step.** One count for the database (`Fan`) says how many threads work on lists.
   A request adds itself and takes as many helpers as the count leaves under the number of cores, and no more than it

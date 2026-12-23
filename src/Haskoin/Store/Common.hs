@@ -201,7 +201,7 @@ data PagesOf p = Pages !p [IO (Maybe p)]
 type Pages a = PagesOf [a]
 
 -- | The transactions of addresses in pages: in lists, or in arrays where
--- they are the history of one address in the chain alone.
+-- they are of the chain alone and none waits for a join.
 data RefPages
   = RefLists !(Pages TxRef)
   | RefArrays !(PagesOf RefPage)
@@ -826,12 +826,12 @@ mainBlockTime blocksAt blockOf height = do
     bd : _ -> return bd.header.timestamp
     [] -> throwIO (userError ("The database has no block of the main chain at height " <> show height))
 
--- | The subsidy of the block after that of the main chain of a reader at a
--- height, in satoshi: that of the block that its miner may make next, a tenth of
--- that of a block of ten minutes once the chain up to the block given has
--- switched to blocks of one minute, on Bitcoin Cash. The block after the
--- switching one is the first of one minute, so the chain up to the block
--- given says it ('fasterBlocksHeight').
+-- | The subsidy of the block after the one at a height of the main chain of
+-- a reader, in satoshi: that of the block that its miner may make next, a
+-- tenth of that of a block of ten minutes once the chain up to that height
+-- has switched to blocks of one minute, on Bitcoin Cash. The block after
+-- the switching one is the first of one minute, so the chain up to that
+-- height says it ('fasterBlocksHeight').
 nextSubsidy :: (KnownNetwork n) => Network n -> StoreRead n -> BlockHeight -> IO Word64
 nextSubsidy net r height = do
   switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlock) height

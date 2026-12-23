@@ -8,7 +8,7 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- A page of the history of an address in arrays: for each transaction its
+-- A page of the history of addresses in arrays: for each transaction its
 -- id and its place in the chain. A history may have hundreds of thousands
 -- of them, and an answer that sends them needs no value of its own for
 -- each: their JSON is written straight from the arrays ('refJson').

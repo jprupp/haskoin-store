@@ -1555,10 +1555,11 @@ answeringFrom m given tip action = case decodeSmall tip of
 --   ('walletRead') for the newest pages, as many addresses as the offset
 --   and the page, or every page with a number above the start; then the
 --   join ('withJoin'), whose offset reads only entries, and ids read only
---   for the page shown ('groupRefs'). An offset of one key past its pool
---   passes over whole ranges of its tree (@rangesPast@).
+--   for the page shown ('groupRefs'), or the histories in hand if they are
+--   short ('refsPast'). An offset of one key past its pool passes over
+--   whole ranges of its tree (@rangesPast@).
 -- * __Unspent outputs:__ the pages with coins, and the join of coins
---   ('withCoinJoin').
+--   ('withCoinJoin'), or the coins in hand if they are few ('coinsPast').
 -- * __The balances of a key__ come from every page; __its totals__ from
 --   the roots and the pool alone, kept for the other reads of the key in
 --   the request. The balances that a caller gives to a read of its
