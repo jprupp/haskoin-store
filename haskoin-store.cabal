@@ -401,6 +401,28 @@ executable haskoin-store
     , text >=2.1.4 && <2.2
   default-language: GHC2024
 
+executable haskoin-store-snapshot
+  main-is: Main.hs
+  other-modules:
+      Paths_haskoin_store
+  autogen-modules:
+      Paths_haskoin_store
+  hs-source-dirs:
+      tools/snapshot
+  default-extensions:
+      DuplicateRecordFields
+      NoFieldSelectors
+      OverloadedRecordDot
+      OverloadedStrings
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -Wunused-packages -threaded -rtsopts "-with-rtsopts=-T -A64m --disable-delayed-os-memory-return"
+  build-depends:
+      base >=4.21.2.0 && <4.22
+    , filepath >=1.5.5.0 && <1.6
+    , haskoin-core >=5.0.0 && <5.1
+    , haskoin-store
+    , text >=2.1.4 && <2.2
+  default-language: GHC2024
+
 test-suite spec
   type: exitcode-stdio-1.0
   main-is: Main.hs

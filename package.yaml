@@ -254,6 +254,21 @@ executables:
       - haskoin-core >= 5.0.0 && < 5.1
       - haskoin-store
       - text ^>= 2.1.4
+  # The first build of a folder from a copy of the block files of a Bitcoin
+  # node, with no block index beside them, for the measure on mainnet
+  # (tools/snapshot/Main.hs). Give +RTS -N the processors that it plans with.
+  haskoin-store-snapshot:
+    main: Main.hs
+    source-dirs: tools/snapshot
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - '"-with-rtsopts=-T -A64m --disable-delayed-os-memory-return"'
+    dependencies:
+      - filepath ^>= 1.5.5.0
+      - haskoin-core >= 5.0.0 && < 5.1
+      - haskoin-store
+      - text ^>= 2.1.4
 tests:
   spec:
     main: Main.hs
