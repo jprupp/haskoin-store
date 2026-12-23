@@ -93,11 +93,17 @@ wait for up to two of GHC's time slices, 40 ms. So nothing may compute for long 
 | **Long**, in a turn | A thread apart. With the control off, every long request counts as one in a turn. |
 | A stream of events, a WebSocket | The thread of the connection: it sleeps between events. The addresses of an xpub that a client watches are derived apart. |
 
-A request asks for little when it names at most 100 addresses or transactions in its query (not in a form), has no
+A request asks for little when it names at most 100 addresses or 7 transactions in its query (not in a form), has no
 `offset`, and asks for one of these: the transactions or the unspent outputs of an address or of several, the balances
 of several addresses, or transactions by their ids. That is what wallets ask for most, and a thread apart would wake
 another core for each. If the list proves huge, only its first three pages are read on the thread of the connection:
 the request then waits for a turn, and is answered from the start apart.
+
+The transactions are few because each can be large, and a list of them is read, encoded and compressed whole: 100 of
+100 kB each are 20 MB in hexadecimal. The wake that staying saves is little beside the work of 8 or more, and the
+store shares a list of that length with other cores anyway (raw ones from 24). The limit is a count, not a size: 7
+transactions of 100 kB each, 1.4 MB in hexadecimal, are still answered on the thread of the connection, and so is a
+single one of any size, which is **Short**.
 
 The probes are held as the connections are, so the signal is what a request really waits. If long requests computed
 on held threads, one of them could put the delay over the target while the other cores are idle: the limit would
@@ -225,7 +231,8 @@ changes there:
 | --- | --- | --- |
 | `minRequestsPerCore` | 2 a core | Minimum of the limit, where it starts; never above the ceiling |
 | `targetDelay` | 25 ms | Delay of the scheduler that counts as congestion |
-| `heldItems` | 100 | Most addresses or transactions that a long request may name and be answered on the thread of its connection |
+| `heldAddresses` | 100 | Most addresses that a long request may name and be answered on the thread of its connection |
+| `heldTxs` | 7 | Most transactions that a long request may name and be answered there |
 | `requestQueue` | 64 | Most requests that may wait |
 | `requestWait` | 1 s | Longest wait while the line moves |
 | `hugeItems` | 5,000 | Entries of the longest list that is answered in a slot |

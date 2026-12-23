@@ -111,7 +111,8 @@ module Haskoin.Store.Web
     Cost (..),
     protectAsked,
     asksLittle,
-    heldItems,
+    heldAddresses,
+    heldTxs,
     AfterMove (..),
     afterMove,
     answeredAgain,
@@ -154,9 +155,11 @@ import Control.Concurrent.STM
     modifyTVar',
     newTQueueIO,
     newTVarIO,
+    orElse,
     readTQueue,
     readTVar,
     readTVarIO,
+    registerDelay,
     retry,
     stateTVar,
     writeTQueue,
@@ -366,9 +369,22 @@ serveWeb = withWebApplication
 -- thread may start, so a thread is never running unseen; the thread takes
 -- itself out as it ends. This returns once the set is empty: a thread that
 -- is killed has cleanups to run, and may have to stop another that answers
--- for it ('apart'), so nothing of the server is used after this returns.
+-- for it ('apart'), and the store that it reads must not be closed before.
 -- Warp's graceful shutdown waits for the connections to end by themselves,
 -- and a stream of events does not.
+--
+-- The threads that are still there after a second are killed again, and so
+-- on each second, since Warp's own cleanup may wait for the client. Over
+-- TLS it says goodbye, which waits for ever if the client has stopped
+-- reading and the socket is full, and then gives the client 5 seconds to
+-- close too. Each kill ends one such wait. It does not cut short what the
+-- store gives back, a view, a slot or a thread apart: those cleanups cannot
+-- be interrupted ("Haskoin.Store.Exception"). A limit on the wait, in place
+-- of the kills, would return with a thread that may still read the store.
+--
+-- Over HTTP\/2 that holds for the thread of the connection alone. The
+-- library has told the threads that answer its requests to stop by then,
+-- and does not wait for them.
 --
 -- = Held on the cores in turn
 --
@@ -395,9 +411,12 @@ ownedConnections run = do
         t <- forkOnWithUnmask core $ \unmask -> (readMVar added >> io unmask) `E.finally` gone
         atomically (modifyTVar' live (Set.insert t))
         putMVar added ()
+      -- it runs where no exception gets in ('finally'), a 'timeout' neither
       end = do
         readTVarIO live >>= mapM_ killThread
-        atomically (readTVar live >>= check . Set.null)
+        late <- registerDelay 1000000
+        ended <- atomically $ (True <$ (readTVar live >>= check . Set.null)) `orElse` (False <$ (readTVar late >>= check))
+        unless ended end
   run (setFork fork defaultSettings) `finally` end
 
 -- | The fewest long requests answered at once for each core: the floor of
@@ -1279,10 +1298,11 @@ data Meta = Meta
     -- same, told from its raw query string before its parameters are read
     -- (@POST \/transactions?protect=true@): see 'Cost'
     longWhen :: !(Maybe (Request -> Bool)),
-    -- | the parameters that list what a request to a 'Long' route names, if
-    -- the thread of the connection answers one that asks for little
-    -- ('asksLittle'); 'Nothing' if a thread apart answers them all
-    little :: !(Maybe [C.ByteString])
+    -- | the parameters that list what a request to a 'Long' route names,
+    -- each with the most that it may name, if the thread of the connection
+    -- answers one that asks for little ('asksLittle'); 'Nothing' if a
+    -- thread apart answers them all
+    little :: !(Maybe [(C.ByteString, Int)])
   }
 
 -- | The cost of a request to a route: that of the route, or 'Long' when
@@ -1300,8 +1320,8 @@ protectAsked req = ("protect", Just "true") `elem` queryString req
 
 -- | Whether a long request asks for so little that the thread of its
 -- connection, which is held on a core, may answer it: it has each of these
--- parameters once, with no more than 'heldItems' items, and it skips
--- nothing (@offset@), since what is skipped is read too.
+-- parameters once, with no more items than the number beside it, and it
+-- skips nothing (@offset@), since what is skipped is read too.
 --
 -- The answer may still be long: a few addresses can have a huge list. Its
 -- first pages are then read here, and the rest in a turn, on a thread
@@ -1310,21 +1330,33 @@ protectAsked req = ("protect", Just "true") `elem` queryString req
 -- It is told from the query alone. So a request that brings a form is not
 -- little, whatever its query says: the body can name anything, and is yet
 -- to be read.
-asksLittle :: [C.ByteString] -> Request -> Bool
+asksLittle :: [(C.ByteString, Int)] -> Request -> Bool
 asksLittle lists req =
   not (isForm (lookup hContentType (requestHeaders req)))
     && isNothing (lookup "offset" query)
     && all few lists
   where
     query = queryString req
-    few name = case [value | (key, value) <- query, key == name] of
-      [Just items] -> C.count ',' items < heldItems
+    few (name, most) = case [value | (key, value) <- query, key == name] of
+      [Just items] -> C.count ',' items < most
       _ -> False
 
--- | The most items that a request may name and be answered on the thread of
--- its connection ('asksLittle'): those of one piece of an answer.
-heldItems :: Int
-heldItems = pieceSize
+-- | The most addresses that a request may name and be answered on the
+-- thread of its connection ('asksLittle').
+heldAddresses :: Int
+heldAddresses = 100
+
+-- | The most transactions that a request may name and be answered on the
+-- thread of its connection ('asksLittle'): those of a list too short to be
+-- shared with other cores ('fewestShared'). Staying on that thread is there
+-- to save the wake of another core, which is little beside the work of a
+-- longer list, and which sharing does anyway.
+--
+-- It is far below 'heldAddresses' because a transaction can be large, and
+-- a list of them is read, encoded and compressed whole, as one piece: 100
+-- of 100 kB each are 20 MB of hexadecimal.
+heldTxs :: Int
+heldTxs = fewestShared - 1
 
 -- | Whether a request with this content type brings a form, whose fields are
 -- parameters like those of its query.
@@ -1503,16 +1535,16 @@ webRoutes config feeds healthKept st n =
     streamed Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
     streamed Long (.blockRaw) (Api.getBlockTimeRaw net) handleBlockTimeRaw,
     streamed Long (.blockRaw) (Api.getBlockMTPRaw net) handleBlockMTPRaw,
-    asking ["txids"] $ streamed Long (.tx) Api.getTxs handleTxs,
-    asking ["txids"] $ streamed Long (.txRaw) Api.getTxsRaw handleTxsRaw,
+    asking [("txids", heldTxs)] $ streamed Long (.tx) Api.getTxs handleTxs,
+    asking [("txids", heldTxs)] $ streamed Long (.txRaw) Api.getTxsRaw handleTxsRaw,
     listed (.txBlock) Api.getTxsBlock handleTxsBlock,
     streamed Long (.txBlockRaw) Api.getTxsBlockRaw handleTxsBlockRaw,
     long (Api.getTxAfter net) handleTxAfter,
-    asking ["addresses"] $ inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
+    asking [("addresses", heldAddresses)] $ inTurns (.addressTx) (Api.getAddrsTxs lims) handleAddrsTxs,
     listed (.addressTxFull) (Api.getAddrTxsFull lims) handleAddrTxsFull,
     listed (.addressTxFull) (Api.getAddrsTxsFull lims) handleAddrsTxsFull,
-    asking ["addresses"] $ longList Api.getAddrsBalance handleAddrsBalance,
-    asking ["addresses"] $ inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
+    asking [("addresses", heldAddresses)] $ longList Api.getAddrsBalance handleAddrsBalance,
+    asking [("addresses", heldAddresses)] $ inTurns (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
     eventsRoute,
     eventsSocketRoute,
     light dbStatsEndpoint (dbStats config.store.db),
@@ -1564,7 +1596,7 @@ webRoutes config feeds healthKept st n =
     light e h = W.withMeta (Meta Light Nothing False Nothing Nothing) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
     -- a long route of which the thread of the connection answers a request
     -- that asks for little, by the parameters that list what it names
-    asking :: [C.ByteString] -> W.Route c Meta -> W.Route c Meta
+    asking :: [(C.ByteString, Int)] -> W.Route c Meta -> W.Route c Meta
     asking lists r = r {W.meta = r.meta {little = Just lists}}
     -- routes of a whole answer from the pinned state, by their cost
     short, long :: Warpy.Endpoint i o -> (WebState n -> Pinned n -> i -> IO o) -> W.Route (Ctx n) Meta
