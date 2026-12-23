@@ -571,7 +571,7 @@ withMetrics st df go =
       addTiming (df m) (t2 - t1)
 
 -- | The @Date@ header of a second, and that second, in seconds since 1970.
-data Dated = Dated !Int !C.ByteString
+data Dated = Dated !Int64 !C.ByteString
 
 -- | HTTP status of an error.
 errStatus :: Except -> Status
