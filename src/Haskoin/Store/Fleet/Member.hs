@@ -2041,9 +2041,11 @@ keyAddressBytes m r x i root = do
 -- | Read a wallet of keys and loose addresses at the state of a request,
 -- with the pages of each key that a t'Haskoin.Store.XPub.Tree.Want' asks for: read one of every
 -- key and read two of every address that the pool touches and every loose
--- one, two calls to Redis for any number of keys and addresses (besides
--- the tip and the pin). A loose address that a key has below a cut is that
--- key's member.
+-- one, at most two calls to Redis for any number of keys and addresses
+-- (besides the tip and the pin). Read two comes from the pool of the
+-- request, so with a view of the pool in memory it asks Redis only for the
+-- addresses that the view may hold ('answeringFrom'). A loose address that
+-- a key has below a cut is that key's member.
 --
 -- The totals of a key are its root sums with what the pool does at its
 -- addresses below a cut. A posting of the pool at an address of the last
@@ -2071,13 +2073,13 @@ walletRead m pin r pool p xs loose0 = do
   -- as well: the scan goes on past them only in a rare case
   reached <- concat <$> mapM (uncurry reach) (zip xs keyReads)
   let two = nubOrd ([a | (a, _) <- asked] <> reached)
-  sums <- readTwo two
+  sums <- pool.postings two
   let found = HashMap.fromList (zip two sums)
   scanned <- forM (zip3 [0 ..] xs keyReads) $ \(ki, x, k) -> extension ki x k found
   let extended = map (filter (\(_, _, b) -> not (nullBalance b))) scanned
       extAddrs = [a | (a, _, _) <- concat extended]
       missing = nubOrd [a | a <- extAddrs, not (HashMap.member a found)]
-  further <- if null missing then return [] else readTwo missing
+  further <- if null missing then return [] else pool.postings missing
   let found' = HashMap.union found (HashMap.fromList (zip missing further))
       later = [fromMaybe (Nothing, []) (HashMap.lookup a found') | a <- extAddrs]
   let byKey =
@@ -2100,8 +2102,8 @@ walletRead m pin r pool p xs loose0 = do
       -- the addresses that read two asked for, with their postings; and
       -- those past the cuts, with their history in the chain too
       poolParts =
-        [ Part {address = a, origin = o, posted = map posted ps, history = Head 0 []}
-        | ((a, o), (_, ps)) <- zip asked sums,
+        [ poolPart member ps
+        | (member, (_, ps)) <- zip asked sums,
           not (null ps)
         ]
           <> [ Part {address = a, origin = o, posted = map posted ps, history = NoHead}
@@ -2120,8 +2122,7 @@ walletRead m pin r pool p xs loose0 = do
   -- the join of transactions reads what it needs of the loose addresses by
   -- itself; only the coins need their balances here
   looseBals <- if p == T.Funded then Q.getBalances r loose else return []
-  let looseParts = [Part {address = a, origin = Loose, posted = [], history = NoHead} | a <- loose]
-      coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
+  let coinOf (a, o, chain, (_, ps)) = coinPart a o chain (HashMap.lookup a chainNewest) ps
       coins =
         filter
           (\c -> c.chain || not (null c.made))
@@ -2158,7 +2159,7 @@ walletRead m pin r pool p xs loose0 = do
       { trees = keyReads,
         totals,
         balances,
-        parts = poolParts <> chainParts <> looseParts,
+        parts = poolParts <> chainParts <> map loosePart loose,
         more,
         coinParts = coins,
         owned =
@@ -2167,7 +2168,6 @@ walletRead m pin r pool p xs loose0 = do
             (HashMap.fromList [(a, o) | (a, o, _, _) <- concat byKey, a `elem` loose])
       }
   where
-    readTwo as = poolWallet m.redis m.keys 32 pin 0 (map encodeSmall as)
     splitPlaces [] _ = []
     splitPlaces (n : ns) xs' = let (a, b) = splitAt n xs' in a : splitPlaces ns b
     pageKey pg = (pg.chain, pg.first)
@@ -2289,13 +2289,6 @@ walletRead m pin r pool p xs loose0 = do
               lastExternal = lastOf 0 k.root.external,
               lastChange = lastOf 1 k.root.change
             }
-    posted q =
-      Posted
-        { time = q.time,
-          txid = either (error . ("A posting of the pool with an id that does not read: " <>)) id (decodeSmall q.txid),
-          paid = sum [v | PoolPays _ _ v _ <- q.entries],
-          spent = sum [v | PoolSpends _ _ v <- q.entries]
-        }
     -- the coins of a member from its postings: the outputs that the pool
     -- pays to it and does not spend, and those of the chain that it spends
     coinPart a o chain newest ps =
@@ -2317,6 +2310,24 @@ walletRead m pin r pool p xs loose0 = do
               chain,
               newest
             }
+
+-- | The member of a join for what the pool does at an address.
+poolPart :: (Address n, Origin) -> [L.Posting] -> Part n
+poolPart (a, o) ps = Part {address = a, origin = o, posted = map posted ps, history = Head 0 []}
+
+-- | The member of a join for the history of a loose address in the chain.
+loosePart :: Address n -> Part n
+loosePart a = Part {address = a, origin = Loose, posted = [], history = NoHead}
+
+-- | What a transaction of the pool does at an address, from its posting.
+posted :: L.Posting -> Posted
+posted q =
+  Posted
+    { time = q.time,
+      txid = either (error . ("A posting of the pool with an id that does not read: " <>)) id (decodeSmall q.txid),
+      paid = sum [v | PoolPays _ _ v _ <- q.entries],
+      spent = sum [v | PoolSpends _ _ v <- q.entries]
+    }
 
 -- | How many times a store offers the tree of a key that it advanced
 -- before it builds the tree from nothing: an offer fails only when the
@@ -2520,6 +2531,7 @@ redisPool :: forall n. (KnownNetwork n) => Network n -> R.Connection -> FleetKey
 redisPool net conn keys pin checked =
   PoolReads
     { summaries = \as -> folds "a" "s" L.summarise (map encodeSmall as),
+      postings = \as -> poolWallet conn keys 32 pin 0 (map encodeSmall as) <* checked,
       addressTxs = \a start n -> map listed <$> range "a" (encodeSmall a) (stamped start) n,
       addressOuts = \a start n ->
         outs "a" (encodeSmall a) start n L.paidOutputs (\_ -> Just a),
@@ -2629,7 +2641,8 @@ viewedPool :: forall n. (KnownNetwork n) => Maybe PoolView -> PoolReads n -> Poo
 viewedPool Nothing pool = pool
 viewedPool (Just v) pool =
   pool
-    { summaries = some (address . id) pool.summaries Nothing,
+    { summaries = some address pool.summaries Nothing,
+      postings = some address pool.postings (Nothing, []),
       addressTxs = \a start n -> if address a then pool.addressTxs a start n else return [],
       addressOuts = \a start n -> if address a then pool.addressOuts a start n else return [],
       spentOutputs = \a ps -> if address a then pool.spentOutputs a ps else return (map (const False) ps),
@@ -2643,15 +2656,14 @@ viewedPool (Just v) pool =
     -- read only those that the pool may hold, and answer the others with
     -- what the pool gives for nothing, each in its place
     some :: (a -> Bool) -> ([a] -> IO [b]) -> b -> [a] -> IO [b]
-    some may get none xs
-      | not (any may xs) = return (map (const none) xs)
-      | all may xs = get xs
-      | otherwise = place xs <$> get (filter may xs)
+    some may get none xs = case [x | (x, True) <- marked] of
+      [] -> return (map (const none) xs)
+      held -> place marked <$> get held
       where
-        place (y : ys) got
-          | may y, g : gs <- got = g : place ys gs
-          | may y = error "A read of the pool that answered fewer than it was asked"
-          | otherwise = none : place ys got
+        marked = [(x, may x) | x <- xs]
+        place ((_, False) : more) got = none : place more got
+        place ((_, True) : more) (g : gs) = g : place more gs
+        place ((_, True) : _) [] = error "A read of the pool that answered fewer than it was asked"
         place [] _ = []
 
 -- | Whether a member of a join brings the head of its history.

@@ -19,10 +19,11 @@
 -- its database at that block ("Haskoin.Store.Database.Views"), and from the
 -- one pool that they share. The mempool's part comes through a
 -- t'PoolReads', a handful of functions that say what a pool has: its
--- summaries, the entries of an address by the page, bodies, spenders,
--- its list, and what it does to tokens (CashTokens). A pool far away
--- answers each in one round trip, and 'emptyPool' answers for no pool at
--- all, which is how the chain alone is read ('chainRead').
+-- summaries, the postings of addresses, the entries of an address by the
+-- page, bodies, spenders, its list, and what it does to tokens
+-- (CashTokens). A pool far away answers each in one round trip, and
+-- 'emptyPool' answers for no pool at all, which is how the chain alone is
+-- read ('chainRead').
 --
 -- = What a pool cannot say
 --
@@ -174,6 +175,7 @@ import Haskoin.Store.Database.Types
     decodeTxKey,
     defaultTokBalVal,
   )
+import Haskoin.Store.Fleet.Pool.Layout (Posting)
 import Haskoin.Store.Web.Pieces (pageSpans)
 
 -- | What a mempool has, as much as the queries need of it. Each function
@@ -183,6 +185,9 @@ data PoolReads (n :: Net) = PoolReads
   { -- | the summary of each address, in their order, or 'Nothing' for an
     -- address that the pool does not touch
     summaries :: [Address n] -> IO [Maybe MemSummary],
+    -- | what the pool does at each address, in their order: the summary,
+    -- as 'summaries' gives it, and its postings, newest first, in one read
+    postings :: [Address n] -> IO [(Maybe MemSummary, [Posting])],
     -- | transactions of an address, newest first and in the order of their
     -- hashes within a second, from the one that entered at a time with a
     -- hash, or where it would be, or from the newest; at most so many
@@ -284,6 +289,7 @@ emptyPool :: PoolReads n
 emptyPool =
   PoolReads
     { summaries = return . map (const Nothing),
+      postings = return . map (const (Nothing, [])),
       addressTxs = \_ _ _ -> return [],
       addressOuts = \_ _ _ -> return [],
       spentOutputs = \_ ps -> return (map (const False) ps),

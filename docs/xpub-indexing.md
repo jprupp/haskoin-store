@@ -132,12 +132,14 @@ A request takes the fleet tip and pins the pool, as every request does. After th
      `pool:addrs`, the set of addresses that have any posting, which of them it has. Only those addresses travel.
      The same pass says which loose addresses of the request belong to a key.
 2. **Read two**, for all the members at once, at the pinned version of the pool: what the pool does at each
-   loose address and each member that read one returned, and their newest postings.
+   loose address and each member that read one returned, and their postings. A request that took the store's view
+   of the pool ([design/pool-view-cache.md](design/pool-view-cache.md)) asks only for the addresses that the view says
+   the pool may hold, and makes no call if there are none.
 
 The totals of a key are its root sums plus what the pool does at the few addresses of read two. If the pool pays
 an address of the last gap of a branch, that address is used for this request and the scan goes on past the cut,
 by the rule of the scan: derive, read, until `gap` unused ones in a row. The tree does not change. So a hit costs
-the same two round trips for any number of keys, addresses and loose addresses.
+at most two round trips, for any number of keys, addresses and loose addresses.
 
 ### The join
 

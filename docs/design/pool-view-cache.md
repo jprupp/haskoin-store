@@ -165,13 +165,18 @@ than the mark:
 - `viewedPool` lays the sets of that same value of the view over the reads of `redisPool`, and answers from them
   what they can, with no read of Redis. The sets are used only with the pin that comes from the same value: a pin
   taken from Redis may be newer than the sets.
-  - `summaries`, `addressTxs`, `addressOuts`, `spentOutputs` and `addressTokens`, for an address whose hash is not
-    in `addrs`: no postings;
+  - `summaries`, `postings`, `addressTxs`, `addressOuts`, `spentOutputs` and `addressTokens`, for an address whose
+    hash is not in `addrs`: no postings;
   - `bodies`, for an id in neither `txs` nor `spent`: not in the pool, and no output spent there;
   - `spenders`, for an output whose id is not in `spent`: not spent.
 
   The other reads (categories, pages of the mempool, prefixes of ids), and the rest of a mixed list, go to Redis at
   the pinned version.
+
+  `postings` is what the read of a wallet asks of the pool for all its addresses at once
+  ([xpub-indexing.md](../xpub-indexing.md), "The two reads of Redis"). So a request for the transactions or the
+  unspent outputs of addresses that the pool does not touch makes no call to Redis. A request for a key still makes
+  one call, for its trees.
 
 Otherwise, the request takes its state from Redis, and its pin raises the mark.
 
@@ -284,5 +289,8 @@ the log has a warning each time that the listener loses the news.
 
 - `Haskoin.Store.Fleet.PoolViewSpec`: the entries of the news, read back and applied to a view; gaps and other
   words; the freshness and the mark.
-- `Haskoin.Store.Fleet.CacheSpec`: a request that takes the view gives the same answer as one that reads Redis, as
-  the pool changes.
+- `Haskoin.Store.Fleet.CacheSpec`:
+  - a request that takes the view gives the same answer as one that reads Redis, as the pool changes;
+  - the calls to Redis of a request for the lists of addresses, with a view and without one, for addresses in the
+    pool and not in it;
+  - a request that took a view gives the same answer after a payment enters the pool and after the tip moves.

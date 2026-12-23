@@ -269,6 +269,10 @@ spec = do
       (`withBed` joinGoneTest)
     it "answers from the view of the pool in memory as it answers from Redis, as the pool changes" $
       (`withBed` poolViewTest)
+    it "asks Redis what the pool does at an address only if the view of the pool may hold it, or without a view" $
+      (`withBed` viewCallsTest)
+    it "answers an address from the view that the request took, whatever the pool and the tip do meanwhile" $
+      (`withBed` viewMovesTest)
 
 -------------------------------------------------------------------------------
 -- The tests
@@ -288,32 +292,117 @@ poolViewTest bed = do
       answer view tip = do
         let ask = \pin r pool _ -> fleetQuery bed.a pin r pool >>= listed
         (,) <$> answeringFrom bed.a (Just view) tip ask <*> answeringWith bed.a tip ask
-      -- the view, once it holds the state that Redis holds now; a wait of
-      -- a few milliseconds at a time, ten seconds at most
-      caughtUp = do
-        (tip, word, version) <- fleetState bed.a.redis bed.a.keys
-        let go :: Int -> IO PoolView
-            go 0 = fail "The view of the pool did not catch up with Redis"
-            go n =
-              memberFreshView bed.a >>= \case
-                Just v | Just v.tip == tip, v.word == word, v.version >= version -> return v
-                _ -> threadDelay 5000 >> go (n - 1)
-        go 2000
   payKey bed x [0] True
   payKey bed x [1] False
   withAsync (memberListen bed.a) $ \listener -> do
     link listener
-    v <- caughtUp
+    v <- viewNow bed
     (viaView, viaRedis) <- answer v v.tip
     viaView `shouldBe` viaRedis
     fmap (length . snd) viaView `shouldBe` Just 2
     -- another payment enters the pool: the view follows
     payKey bed x [2] False
-    v' <- caughtUp
+    v' <- viewNow bed
     v'.version `shouldSatisfy` (> v.version)
     (viaView', viaRedis') <- answer v' v'.tip
     viaView' `shouldBe` viaRedis'
     fmap (length . snd) viaView' `shouldBe` Just 3
+
+-- | The view of the pool of the first member, once it holds the state that
+-- Redis holds now; a wait of a few milliseconds at a time, ten seconds at
+-- most.
+viewNow :: Bed n -> IO PoolView
+viewNow bed = do
+  (tip, word, version) <- fleetState bed.a.redis bed.a.keys
+  let go :: Int -> IO PoolView
+      go 0 = fail "The view of the pool did not catch up with Redis"
+      go n =
+        memberFreshView bed.a >>= \case
+          Just v | Just v.tip == tip, v.word == word, v.version >= version -> return v
+          _ -> threadDelay 5000 >> go (n - 1)
+  go 2000
+
+-- | Two addresses with a transaction in a block: the first is not in the
+-- pool, and the second is.
+quietAndBusy :: Bed 'BtcRegTest -> IO (Address 'BtcRegTest, Address 'BtcRegTest)
+quietAndBusy bed = do
+  payKey bed (xpub 4) [0, 1] True
+  payKey bed (xpub 4) [1] False
+  (,) <$> externalAddress bed (xpub 4) 0 <*> externalAddress bed (xpub 4) 1
+
+-- | The transactions of some addresses, in the pages that the server
+-- sends, and their unspent outputs.
+listsOf :: StoreRead n -> [Address n] -> IO ([TxRef], [Unspent n])
+listsOf q as = do
+  refs <-
+    q.addressesTxPages as defaultLimits >>= \case
+      RefLists (Pages first more) -> concat . (first :) <$> mapM (fmap (fromMaybe [])) more
+      RefArrays (Pages first more) -> (refPageList first <>) . concat <$> mapM (fmap (maybe [] refPageList)) more
+  (refs,) <$> q.getAddressesUnspents as defaultLimits
+
+-- | With a view of the pool, the transactions and the unspent outputs of
+-- addresses that the pool does not touch are read with no call to Redis,
+-- and those of others with one call for each list; without a view, with one
+-- call for each list whatever the addresses. The answers are those of the
+-- scan.
+viewCallsTest :: Bed 'BtcRegTest -> IO ()
+viewCallsTest bed = do
+  (quiet, busy) <- quietAndBusy bed
+  let cases = [([quiet], 0), ([busy], 2), ([quiet, busy], 2), ([busy, quiet, busy, quiet], 2), ([quiet, quiet], 0)]
+      read' view tip as =
+        answeringFrom
+          bed.a
+          view
+          tip
+          ( \pin r pool _ -> do
+              q <- fleetQuery bed.a pin r pool
+              ran <- commandsRun bed
+              got <- listsOf q as
+              done <- commandsRun bed
+              return (got, done - ran)
+          )
+          >>= maybe (fail "No view of the fleet tip") return
+  withAsync (memberListen bed.a) $ \listener -> do
+    link listener
+    v <- viewNow bed
+    forM_ cases $ \(as, calls) -> do
+      want <- atTip bed (\q -> listsOf q (nub as))
+      length (fst want) `shouldBe` (if busy `elem` as then 2 else 1)
+      read' (Just v) v.tip as `shouldReturn` (want, calls)
+      read' Nothing v.tip as `shouldReturn` (want, 2)
+
+-- | A request that took a view answers every read at its version and its
+-- block. Two addresses, of which the pool touches one in that view, are
+-- paid between two reads of the request, in the pool and then in a block:
+-- the request does not see it, nor does a later one with the same view,
+-- and one that takes the view of after does.
+viewMovesTest :: Bed 'BtcRegTest -> IO ()
+viewMovesTest bed = do
+  (quiet, busy) <- quietAndBusy bed
+  withAsync (memberListen bed.a) $ \listener -> do
+    link listener
+    v <- viewNow bed
+    let with :: PoolView -> (StoreRead 'BtcRegTest -> IO a) -> IO a
+        with seen act =
+          answeringFrom bed.a (Just seen) seen.tip (\pin r pool _ -> fleetQuery bed.a pin r pool >>= act)
+            >>= maybe (fail "No view of the fleet tip") return
+        everything q = (,,) <$> listsOf q [quiet] <*> listsOf q [quiet, busy] <*> q.getBalances [quiet, busy]
+        count ((refs, _), _, _) = length refs
+    first <- with v everything
+    count first `shouldBe` 1
+    with v $ \q -> do
+      everything q `shouldReturn` first
+      payKey bed (xpub 4) [0, 1] False
+      paid <- viewNow bed
+      paid.version `shouldSatisfy` (> v.version)
+      everything q `shouldReturn` first
+      with v everything `shouldReturn` first
+      (count <$> with paid everything) `shouldReturn` 2
+      payKey bed (xpub 4) [0, 1] True
+      moved <- viewNow bed
+      moved.tip `shouldNotBe` v.tip
+      everything q `shouldReturn` first
+      (count <$> with moved everything) `shouldReturn` 3
 
 -- | Two members answer a key alike, with the layer there or not, and as the
 -- chain at the tip and the pool give it. The first read leaves the layer of
@@ -1696,6 +1785,7 @@ wrapReadsWith note mv given =
     { pool =
         PoolReads
           { summaries = \x -> at AtPool (p.summaries x),
+            postings = \x -> at AtPool (p.postings x),
             addressTxs = \x y z -> at AtPool (p.addressTxs x y z),
             addressOuts = \x y z -> at AtPool (p.addressOuts x y z),
             spentOutputs = \x y -> at AtPool (p.spentOutputs x y),
