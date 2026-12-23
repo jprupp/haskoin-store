@@ -37,11 +37,11 @@ extra-deps:
   # TEMPORARY: sediment, the store's folder of flat files, from its branch
   # checksums until it is on Hackage; flake.nix names the same commit.
   - git: https://github.com/jprupp/sediment
-    commit: a147bd9f37bf4b34cf8babe84bb0fdc0d6fd7d13
+    commit: adbb5ae628d8f1519125610734d3117b564e350e
   - git: https://github.com/jprupp/warpy
-    commit: 2adbb4c40f919ac016bc52e6d588d5870cc8f90b
+    commit: 6178aafd957b7eb4e0bb089e7205867f5cc89ea0
   - git: https://github.com/jprupp/warpy-server
-    commit: 41833e7b8ba7a27e7ddd19b40384d3c03728ddb8
+    commit: eb16d5214692523224108b9029021af3f6beba64
   - git: https://github.com/jprupp/nqe
     commit: 80693e2841a418e53fb3d4f4f0eefd552f6e70ce
   - git: https://github.com/jprupp/statsd-rupp
