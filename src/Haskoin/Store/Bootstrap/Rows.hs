@@ -237,7 +237,7 @@ keyedRecords bytes
 -- | The records of the run @addresses@ from the buckets of the address
 -- records of the spread, so many buckets at once, into key buckets: the
 -- balance of each address and a row for each span of its history
--- ('addressRowsOf'). Deletes the buckets of the spread.
+-- (@addressRowsOf@). Deletes the buckets of the spread.
 addressRecordsOf ::
   Int ->
   -- | the keyed hash of the folder's seed
