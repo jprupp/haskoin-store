@@ -128,7 +128,7 @@ One thread, the follower's, walks the node's chain each time that it is woken
 1. Wakes that come while the follower walks become one, and the walk that follows asks the node anew.
 2. A call of the RPC that answers sets the RPC up. One that fails or runs out of time sets it down, which ends
    the session. A reader may see one of the two a moment late; nothing decides on both at once.
-3. Requests that come while a probe runs become one.
+3. Requests that come while a probe runs become one: a request sets it only when it is not set.
 4. `/health` reads `recheck` and `checking` in one transaction (`followerChecking`), and the walk moves a due
    check from the one to the other in one, and back if the check fails, so that no reader sees the store follow
    its node between the end of a session and the end of the check that it owes. Tested: `nodeRestarts` of
@@ -422,6 +422,7 @@ threads share:
 | Events: the log and each client's place | `Haskoin.Store.Web.Events` | append-only log; a client's start is taken before its filter (which needs `functions`, `tweak` and `flags`) |
 | The health check that the web server runs by itself (`healthCheckLoop`) | `rerunOn` | runs again when what it reads changes (1) |
 | When the newest transaction entered the pool (`newestTx`) | `feedEvents` | single writer (2) |
+| The last answer of `/health` (`HealthKept`), and the store's own best block (`best`) | the requests of `/health`, and the health check | one `IORef` each, written whole (4) |
 | Background loops | `supervised` | a loop that fails is logged and started again |
 | The threads at work on lists (`Fan`) | `shared` of `Haskoin.Store.Cores` | a request counts itself and the helpers that it takes in one `atomicModifyIORef'`, and gives them back however it ends (3) |
 
@@ -429,12 +430,18 @@ threads share:
    count of best blocks published, the node's state, its best block, and whether the mirror says the mempool is in
    sync. After the check it waits for any of these to differ, or for the
    moment at which the best block's age passes its limit (`ageDeadline`; [block-gaps.md](block-gaps.md)). A
-   change during a check runs it again; nothing else wakes it. `/health` itself works out its answer when asked,
-   from the store's own best block in the view and everything else that it reads, in memory, in one STM
-   transaction (`gatherHealth`).
+   change during a check runs it again; nothing else wakes it. `/health` reads what its answer is made of
+   when asked, in memory, in one STM transaction (`healthInputs`), and works its answer out only if any of that
+   is not as it was for the last answer, which it keeps with it (`healthAnswer`; 4).
 2. The reader of the fleet's events writes it, at the time Redis gave the event. `/health` reads it for `age`
    of its check `mempool`.
 3. A request that reads a list shares it with the cores that no other list is using.
+4. The answer kept and what it was made of are one value, compared whole, so requests that write it at once cannot
+   mix two: each keeps a right one, and the next request compares again. What it is made of holds the second of the
+   clock, so no answer is kept longer than that. The store's own best block (`best`) is kept the same way, with its
+   hash, and is read from the database again when the newest step of the folder is of another block. An input that
+   `/health` came to read outside `HealthInputs` would make an answer stale: `reportOf` is given nothing else.
+   Tested: `HealthSpec` changes every input alone.
 
 ### Lists read on several cores
 

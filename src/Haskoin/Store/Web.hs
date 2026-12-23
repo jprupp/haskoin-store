@@ -504,10 +504,10 @@ withWebApplication config serve = do
   -- events of the fleet tell it ('feedEvents'), for the check @mempool@
   newestTx <- newTVarIO Nothing
   let prices = (.health) <$> pricing
-  switched <- newIORef Nothing
+  best <- newIORef Nothing
   eventLog <- newEventLog
   healthKept <- newHealthKept
-  let feeds = Feeds {newestTx, switched, eventLog}
+  let feeds = Feeds {newestTx, best, eventLog}
   first <- gatherHealth config feeds prices
   -- A member of a fleet takes no turn before its store is known to be
   -- well: its blocks within the lag allowed of its node's best block,

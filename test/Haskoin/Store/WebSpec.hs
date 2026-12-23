@@ -36,7 +36,6 @@ import Haskoin
     KnownNetwork,
     Net (..),
     Network,
-    Satoshi (..),
     SomeNetwork (..),
     Tx (..),
     addrToText,
@@ -62,9 +61,9 @@ import Haskoin
   )
 import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
 import Haskoin.Store.Api.Transactions (postTx)
+import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Data
   ( BinfoBalance (..),
-    BlockData (..),
     BlocksHealth (..),
     Check (..),
     CheckStatus (..),
@@ -260,19 +259,21 @@ noLegacyForm net =
 
 -- | The blocks of a chain of a network, at heights from 0, with the times
 -- of their headers: the main chain of a store, as 'switchedAt' reads it.
-chainTimed :: Network n -> [Word32] -> [BlockData n]
+chainTimed :: Network n -> [Word32] -> [BlockHead]
 chainTimed net times =
-  [ BlockData
+  [ BlockHead
       { height = h,
         main = True,
         work = 0,
         header = net.genesisHeader {timestamp = t, nonce = h},
         size = 0,
         weight = 0,
-        txs = [],
-        outputs = Satoshi 0,
-        fee = Satoshi 0,
-        subsidy = Satoshi 0
+        count = 0,
+        first = 0,
+        slot = 0,
+        outputs = 0,
+        fee = 0,
+        subsidy = 0
       }
   | (h, t) <- zip [0 ..] times
   ]
@@ -451,59 +452,21 @@ spec = do
         map passes [0, limit - 1, limit, limit + 1] `shouldBe` [True, True, True, False]
         map failing [limit, limit + 1] `shouldBe` [Just True, Just False]
   describe "where the chain switched, for that limit" $ do
-    -- 'switchedAt' reads the headers of a chain once for each best block
-    -- and keeps what it found with that block's hash
     let net time = setFasterBlocksTime time bchRegTest
-        -- the reads of a chain, and how many blocks were read
-        bed chain = do
-          count <- newIORef (0 :: Int)
-          let atHeight h = return [headerHash b.header | b <- chain, b.height == h]
-              byHash hash = do
-                modifyIORef' count (+ 1)
-                return (listToMaybe [b | b <- chain, headerHash b.header == hash])
-          return (atHeight, byHash, count)
+        -- the reads of a chain
+        atHeight chain h = return [headerHash b.header | b <- chain, b.height == h]
+        byHash chain hash = return (listToMaybe [b | b <- chain, headerHash b.header == hash])
         gaps = choose (1, 3000)
     prop "is where the times of the headers put it, for every best block of a chain" $
       forAll ((,,) <$> listOf1 gaps <*> choose (0, 40) <*> choose (0, 600)) $ \(steps, k, extra) -> do
         let times = scanl (+) 1000000 steps
             time = 1000000 + fromIntegral (k * 600 + extra :: Int)
             chain = chainTimed (net time) times
-        cell <- newIORef Nothing
-        (atHeight, byHash, _) <- bed chain
         forM_ chain $ \best ->
-          switchedAt cell (net time) atHeight byHash best
+          switchedAt (net time) (atHeight chain) (byHash chain) best.height
             `shouldReturn` firstMedianAtOrAfter time (take (fromIntegral best.height + 1) times)
-    it "reads the headers for a best block once, and again for another, a reorganisation included" $ do
-      -- two chains that part after block 20 and have as many blocks: the
-      -- second has its blocks further apart, and switches earlier
-      let slow = scanl (+) 1000000 (replicate 40 600)
-          quick = take 21 slow <> scanl (+) (slow !! 20 + 1200) (replicate 19 1200)
-          time = 1000000 + 25 * 600
-          n = net time
-          (chainA, chainB) = (chainTimed n slow, chainTimed n quick)
-          (tipA, tipB) = (last chainA, last chainB)
-          (wantA, wantB) = (firstMedianAtOrAfter time slow, firstMedianAtOrAfter time quick)
-      cell <- newIORef Nothing
-      (atA, byHashA, readsA) <- bed chainA
-      (atB, byHashB, readsB) <- bed chainB
-      wantA `shouldNotBe` wantB
-      switchedAt cell n atA byHashA tipA `shouldReturn` wantA
-      readIORef readsA >>= (`shouldSatisfy` (> 0))
-      -- the same best block again: no read at all
-      readBefore <- readIORef readsA
-      switchedAt cell n atA byHashA tipA `shouldReturn` wantA
-      readIORef readsA `shouldReturn` readBefore
-      -- the other chain's best block, of the same height: read again, and its own answer
-      switchedAt cell n atB byHashB tipB `shouldReturn` wantB
-      readIORef readsB >>= (`shouldSatisfy` (> 0))
-      -- and back to the first chain: its own answer again
-      switchedAt cell n atA byHashA tipA `shouldReturn` wantA
-    it "reads nothing on a network that never switches" $ do
-      let chain = chainTimed btcRegTest [1000000, 1000600, 1001200]
-      cell <- newIORef Nothing
-      (atHeight, byHash, count) <- bed chain
-      switchedAt cell btcRegTest atHeight byHash (last chain) `shouldReturn` Nothing
-      readIORef count `shouldReturn` 0
+    it "reads nothing on a network that never switches" $
+      switchedAt btcRegTest (\_ -> fail "read a height") (\_ -> fail "read a block") 2 `shouldReturn` Nothing
   describe "the deadline of an age" $ do
     -- the health check wakes when an age passes its maximum, and not
     -- before: a second after the deadline the age fails, and not at it.

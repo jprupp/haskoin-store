@@ -535,6 +535,7 @@ test-suite spec
       Haskoin.Store.Web.CongestionSpec
       Haskoin.Store.Web.EventsSpec
       Haskoin.Store.Web.ExposureSpec
+      Haskoin.Store.Web.HealthSpec
       Haskoin.Store.Web.PagingSpec
       Haskoin.Store.Web.PiecesSpec
       Haskoin.Store.Web.PinnedSpec

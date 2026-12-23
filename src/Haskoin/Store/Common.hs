@@ -796,7 +796,7 @@ coinbaseOnly True r = r {getBlock = \h -> r.getBlockHead h >>= mapM short}
     short b = withTxIds b . concat <$> sequence (take 1 (r.getBlockTxIds 1 b))
 
 -- | The time of the block of the main chain at a height, given how to read
--- the blocks at a height and a block: those of a t'StoreRead', or of an
+-- the blocks at a height and the head of one: those of a t'StoreRead', or of an
 -- import ("Haskoin.Store.Database.Logic"). It is what
 -- 'Haskoin.Network.Ticks.fasterBlocksHeight' reads to find where a chain
 -- of Bitcoin Cash switched to one-minute blocks, for the subsidy of a
@@ -805,13 +805,13 @@ coinbaseOnly True r = r {getBlock = \h -> r.getBlockHead h >>= mapM short}
 -- time that would move the switch.
 mainBlockTime ::
   (BlockHeight -> IO [BlockHash]) ->
-  (BlockHash -> IO (Maybe (BlockData n))) ->
+  (BlockHash -> IO (Maybe BlockHead)) ->
   BlockHeight ->
   IO Word32
-mainBlockTime blocksAt blockOf height = do
-  found <- mapM blockOf =<< blocksAt height
-  case [bd | Just bd <- found, bd.main] of
-    bd : _ -> return bd.header.timestamp
+mainBlockTime blocksAt headOf height = do
+  found <- mapM headOf =<< blocksAt height
+  case [b | Just b <- found, b.main] of
+    b : _ -> return b.header.timestamp
     [] -> throwIO (userError ("The database has no block of the main chain at height " <> show height))
 
 -- | The subsidy of the block after a block of the main chain of a reader,
@@ -822,7 +822,7 @@ mainBlockTime blocksAt blockOf height = do
 -- given says it ('fasterBlocksHeight').
 nextSubsidy :: (KnownNetwork n) => Network n -> StoreRead n -> BlockData n -> IO Word64
 nextSubsidy net r b = do
-  switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlock) b.height
+  switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlockHead) b.height
   return (blockSubsidy net switched (b.height + 1))
 
 -- | Events that the store can generate.

@@ -223,8 +223,8 @@ says how the limits come out and what the check cannot tell apart (a network tha
 like a stuck node). On regtest there is no limit: its blocks come only when asked for. `--block-timeout`, given, is
 used as it is, on every network, and `-1` means no limit on any network (any other negative number is refused at
 start). With no limit, `max-age` says -1. The store finds where the chain
-switched from the times of its headers, once for each new best block, and keeps it with that block's hash, so
-`/health` reads nothing for it and a reorganisation needs no care.
+switched from the times of its headers, once for each new best block, and keeps it with that block's hash, its
+height and its time, so `/health` reads the database once for each new best block, and a reorganisation needs no care.
 
 The ages of the best block and of the newest transaction (`age` of `blocks` and `mempool`) count from the block's
 time, or from when the store first heard of the block if that is earlier, and are never negative. By the rules of

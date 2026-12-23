@@ -81,6 +81,7 @@ module Haskoin.Store.Database.Folder
     pushStep,
     rollbackTo,
     settledStep,
+    newestStep,
 
     -- * Beside the steps
     setTag,
@@ -291,6 +292,12 @@ awaitRoom folder =
 -- for a folder that has none.
 settledStep :: Folder -> IO (Maybe StepId)
 settledStep folder = S.settled folder.sediment
+
+-- | The newest step of the folder: that of the view that 'withHeld' takes
+-- now, without taking it. 'Nothing' for a folder that has none, and for a
+-- closed one.
+newestStep :: Folder -> STM (Maybe StepId)
+newestStep folder = (>>= \now -> Recent.top now.layer) <$> readTVar folder.sediment.published
 
 -------------------------------------------------------------------------------
 -- Views
