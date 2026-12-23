@@ -83,8 +83,8 @@ import Haskoin.Store.Database.Types
     defaultTokBalVal,
     valToBalance,
   )
-import Haskoin.Store.Histories (openLayered)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.RocksHistories (openLayered)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck

@@ -24,13 +24,16 @@
 --
 -- Pure, and tested whole:
 --
--- * __The database has data__ (a best block): the store follows its node.
+-- * __The database has data__ (its files hold a block): the store follows
+--   its node. A store that stopped before the first fold of its folder
+--   left files with no block, and prepares again.
 -- * __The database is empty and the node is in its initial block
 --   download__: the store waits for the download to end. It is the case of
 --   a node that starts with nothing.
--- * __The database is empty, and the node has the genesis block alone__:
---   the bootstrap would build nothing, and the store follows from the
---   genesis block.
+-- * __The database is empty, and the node has at most 'bootstrapMargin'
+--   blocks__: the bootstrap, which stops that many blocks below the best
+--   one, would build nothing, and the store follows from the genesis
+--   block.
 -- * __The database is empty, the chain is longer, and the node's index of
 --   coin statistics has the chain__: the bootstrap, then the store
 --   follows the blocks that came meanwhile one by one.
@@ -67,7 +70,7 @@
 --
 -- Before it looks at the data, the store reads the version of its
 -- database and decides what to do with it ('settleVersion', with the
--- decision of "Haskoin.Store.Database.Rocks.Version"): keep it, refuse it and
+-- decision of "Haskoin.Store.Database.Version"): keep it, refuse it and
 -- stop, or, for one of an older version with @--replace-old-database@,
 -- delete it and prepare as for an empty database, which is a bootstrap.
 -- Every report of the preparation then says why the database is built
@@ -125,6 +128,7 @@ module Haskoin.Store.Prepare
     IndexState (..),
     PrepareStep (..),
     prepareStep,
+    bootstrapMargin,
     needsIndex,
 
     -- * Running it
@@ -156,7 +160,7 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (Exception (..), bracket, throwIO, try)
+import Control.Exception (Exception (..), bracket, handle, throwIO, try)
 import Control.Monad (void, when)
 import Data.Foldable (find)
 import Data.List.NonEmpty qualified as NE
@@ -170,15 +174,15 @@ import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), call, getBlockchainI
 import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
 import Haskoin.Bitcoind.Zmq (Topic (..), ZmqEnd (..), describeZmqEnd, zmqConnect)
 import Haskoin.Bitcoind.Zmq.Discover (ZmqDiscovery (..))
-import Haskoin.Store.Bootstrap (BootstrapFailed (..), Bootstrapped (..), Settings (..), bootstrap)
+import Haskoin.Store.Bootstrap (BootstrapFailed (..), Bootstrapped (..), Settings (..), bootstrapFolder)
 import Haskoin.Store.Bootstrap.Node (nodeFolder)
-import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data (PreparationHealth (..), PreparePhase (..))
-import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Rocks.Reader (withLayeredReader)
-import Haskoin.Store.Database.Rocks.Version
+import Haskoin.Store.Database.Folder (FolderFailure)
+import Haskoin.Store.Database.Version
   ( VersionStep (..),
-    currentVersion,
+    describeFound,
+    settledData,
+    storeVersion,
     storedVersion,
     versionRefusal,
     versionStep,
@@ -203,10 +207,10 @@ import System.Timeout (timeout)
 
 -- | Whether the database of a store holds anything.
 data DatabaseState
-  = -- | no best block: no database, or one that the store never followed
-    -- a block into
+  = -- | no database, or one whose files hold no block: what the store
+    -- followed and did not fold went with its process
     EmptyDatabase
-  | -- | a best block
+  | -- | files that hold a block
     HasData
   deriving (Eq, Show, Enum, Bounded)
 
@@ -236,21 +240,26 @@ data PrepareStep
     NeedsIndex
   deriving (Eq, Show)
 
--- | The decision, from the network, the state of the
--- database, what the node last said of its chain and of its index. Pure:
+-- | The decision, from the network, the state of the database, what the node last said of its chain and of its index. Pure:
 -- see the head of the module.
 prepareStep :: Network n -> DatabaseState -> NodeState -> IndexState -> PrepareStep
 prepareStep net database node index = case database of
   HasData -> FollowData
   EmptyDatabase
     | not (nodeSynced net node.initialDownload) -> WaitForNode
-    | node.height == 0 -> FollowFromGenesis
+    | node.height <= bootstrapMargin -> FollowFromGenesis
     | otherwise -> case index of
         IndexReady -> Bootstrap
         IndexAt _ -> WaitForIndex
         NoIndex
           | isRegtest net -> FollowFromGenesis
           | otherwise -> NeedsIndex
+
+-- | How far below the node's best block a bootstrap stops
+-- ('Haskoin.Store.Bootstrap.bootstrapFolder'), so that the store follows
+-- the last blocks one by one, as steps that it can take back.
+bootstrapMargin :: BlockHeight
+bootstrapMargin = 100
 
 -- | What an operator reads when the node has no index of coin
 -- statistics: what is missing, and the line to add.
@@ -343,10 +352,10 @@ data PrepareConfig (n :: Net) = PrepareConfig
     folder :: !FilePath,
     -- | the node, as the start found or started it
     node :: !FollowNode,
-    -- | whether the store opens its database with its index and filter
-    -- blocks in a shared cache: the table files of a bootstrap are written
-    -- with the same options
-    cached :: !Bool,
+    -- | the most blocks that the store takes back in a reorganisation, the
+    -- @keep@ of its configuration, which the bootstrap records in the
+    -- folder
+    keep :: !BlockHeight,
     -- | the events that ask the node again besides its blocks (a t'Ask')
     ask :: !Ask,
     -- | the wait between two calls while the node does not answer
@@ -398,16 +407,12 @@ instance Exception RebuildNeeded where
   displayException (RebuildNeeded why) = T.unpack why
 
 -- | Whether the database in the folder of a network has data: see the
--- head of the module. The database is opened and closed again, before the
--- store opens it.
-databaseState :: (KnownNetwork n) => Network n -> FilePath -> IO DatabaseState
-databaseState net folder = do
-  let dir = folder </> "db"
-  exists <- doesDirectoryExist dir
-  if not exists
-    then pure EmptyDatabase
-    else withLayeredReader net 20 dir Nothing Nothing $ \reader ->
-      maybe EmptyDatabase (const HasData) <$> (chainRead reader).getBestBlock
+-- head of the module. Only the manifest of its folder is read: nothing is
+-- opened or locked.
+databaseState :: FilePath -> IO DatabaseState
+databaseState folder = do
+  settled <- settledData (folder </> "db")
+  pure (if settled then HasData else EmptyDatabase)
 
 -- | Delete the database to be built again, as a marker says: that of a
 -- reorganisation deeper than the store keeps ('rebuildMarker'), or that
@@ -474,7 +479,8 @@ replacedFolder folder = folder </> "db-replaced"
 -- version, given @--replace-old-database@, and do it: see the head of the
 -- module. First delete what a replacement cut short left. Gives why the
 -- database is built again, if it is replaced; throws t'DatabaseRefused',
--- having changed nothing, if it is refused.
+-- having changed nothing, if it is refused, and t'PrepareFailed' for a
+-- folder whose manifest cannot be read.
 settleVersion :: Logger -> Bool -> FilePath -> IO [Text]
 settleVersion logger replaceOld folder = do
   let dir = folder </> "db"
@@ -483,17 +489,17 @@ settleVersion logger replaceOld folder = do
   when left $ do
     logWarn logger "A database that was being replaced was not wholly deleted: the store deletes the rest"
     removePathForcibly aside
-  found <- storedVersion dir
+  found <- handle (\(e :: FolderFailure) -> throwIO (PrepareFailed (T.pack (displayException e)))) (storedVersion dir)
   case versionStep replaceOld found of
     KeepDatabase -> pure []
     RefuseDatabase v -> throwIO (DatabaseRefused (T.pack (versionRefusal replaceOld v)))
     ReplaceDatabase v -> do
       let why =
             T.unwords
-              [ "The database was of version",
-                T.pack (show v) <> ",",
+              [ "The database was",
+                T.pack (describeFound v) <> ",",
                 "older than version",
-                T.pack (show currentVersion),
+                T.pack (show storeVersion),
                 "that this store runs on, and --replace-old-database is on"
               ]
       logWarn logger . T.unwords $
@@ -533,7 +539,7 @@ prepare cfg = do
   let rebuild = case again of
         [] -> Nothing
         whys -> Just (T.intercalate "; " whys)
-  databaseState cfg.net cfg.folder >>= \case
+  databaseState cfg.folder >>= \case
     HasData -> logInfo cfg.logger "The database has data: the store follows its node from its best block"
     EmptyDatabase -> do
       logInfo cfg.logger "The database is empty: the store asks its node whether it has the chain"
@@ -625,17 +631,21 @@ prepare cfg = do
                 rpc = cfg.node.rpc,
                 dbDir = cfg.folder </> "db",
                 buildDir = cfg.folder </> "bootstrap",
-                cached = cfg.cached,
+                -- of the files of RocksDB, which this build writes none of
+                cached = False,
                 processors,
                 logger = cfg.logger
               }
       T.writeFile (bootstrapMarker cfg.folder) "A bootstrap started and did not end"
+      -- a store that followed a few blocks and stopped before it wrote one
+      -- leaves a folder with no block, which a build does not start on
+      removePathForcibly (cfg.folder </> "db")
       -- each step in the log too: a bootstrap of Bitcoin takes hours, and
       -- the report of the step is only on /health
       let step what = do
             logInfo cfg.logger ("The bootstrap is " <> what)
             cfg.report (stepped said what)
-      try (bootstrap settings step) >>= \case
+      try (bootstrapFolder (fromIntegral cfg.keep) settings step) >>= \case
         Left (BootstrapFailed why) ->
           throwIO . PrepareFailed . T.unwords $
             ["The bootstrap stopped:", why, "The next start deletes what it wrote and starts it again."]

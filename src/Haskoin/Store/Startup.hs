@@ -17,8 +17,8 @@
 -- on, and the certificate and key of HTTPS if it is to speak it. When one
 -- is missing, the library that finds out throws an exception about its own
 -- part, such as @Network.Socket.connect: \<socket: 123\>: does not exist
--- (Connection refused)@ for a Redis that is not running, or a RocksDB
--- @LOCK@ file for a second store on the same directory. Those say what
+-- (Connection refused)@ for a Redis that is not running, or a lock that is
+-- held for a second store on the same directory. Those say what
 -- failed, deep down, but not what it was for: the operator has to guess
 -- which of the store's connections it was, and how to fix it.
 --
@@ -37,7 +37,7 @@
 -- * Redis: 'connectRedis', the first thing that 'Haskoin.Store.withStore'
 --   does, before it opens the database or the network, so that a store
 --   without Redis stops at once instead of after the database opened.
--- * The database: 'explainDatabase', around the opening of RocksDB.
+-- * The database: 'explainDatabase', around the opening of its folder.
 -- * The data directory: 'makeDataDirectory'.
 -- * The web server: 'explainListen', around the binding of its port, and
 --   'checkReadable' for the files of HTTPS.
@@ -72,9 +72,11 @@ import Control.Concurrent (myThreadId)
 import Control.Exception
   ( AsyncException (UserInterrupt),
     Exception (..),
+    Handler (..),
     IOException,
     SomeException,
     catch,
+    catches,
     throwIO,
     throwTo,
     try,
@@ -87,6 +89,8 @@ import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Database.Redis qualified as R
+import Haskoin.Store.Database.Folder (FolderFailure (..))
+import Sediment (OpenFailure (LockHeld))
 import System.Directory (createDirectoryIfMissing)
 import System.IO (IOMode (ReadMode), withFile)
 import System.IO.Error
@@ -95,7 +99,8 @@ import System.IO.Error
     isDoesNotExistError,
     isPermissionError,
   )
-import System.Posix.Signals (Handler (Catch), installHandler, sigTERM)
+import System.Posix.Signals (installHandler, sigTERM)
+import System.Posix.Signals qualified as Signals
 import System.Timeout (timeout)
 import Text.Read (readMaybe)
 
@@ -431,23 +436,29 @@ checkReadable option path =
 -- write it. Only the opening is explained: once the action has started,
 -- an error of the action goes through as it is, since it is not about
 -- opening the database.
-explainDatabase :: FilePath -> ((r -> IO a) -> IO a) -> (r -> IO a) -> IO a
+explainDatabase :: forall r a. FilePath -> ((r -> IO a) -> IO a) -> (r -> IO a) -> IO a
 explainDatabase dir open action = do
   started <- newIORef False
-  open (\r -> writeIORef started True >> action r) `catch` \(e :: IOException) ->
-    readIORef started >>= \case
-      True -> throwIO e
-      False -> explain e
+  let opening :: (Exception e) => (e -> IO a) -> e -> IO a
+      opening say e =
+        readIORef started >>= \case
+          True -> throwIO e
+          False -> say e
+  open (\r -> writeIORef started True >> action r)
+    `catches` [Handler (opening refused), Handler (opening explain)]
   where
-    explain e
-      | "LOCK" `isInfixOf` why && ("unavailable" `isInfixOf` why || "lock" `isInfixOf` why) =
-          failWith
-            [ "The database in",
-              T.pack dir,
-              "is in use by another process, most likely another haskoin-store",
-              "with the same --dir and --net. Stop that one first,",
-              "or give this one a data directory of its own with --dir."
-            ]
+    refused :: FolderFailure -> IO a
+    refused = \case
+      FolderNotOpened _ (LockHeld _) ->
+        failWith
+          [ "The database in",
+            T.pack dir,
+            "is in use by another process, most likely another haskoin-store",
+            "with the same --dir and --net. Stop that one first,",
+            "or give this one a data directory of its own with --dir."
+          ]
+      e -> failWith [T.pack (displayException e)]
+    explain (e :: IOException)
       | "Permission denied" `isInfixOf` why =
           failWith
             [ "Cannot open the database in",
@@ -507,7 +518,7 @@ explainListen address action = do
 -- held for the fleet to wait out; as the first process of a container,
 -- which ignores a signal that it has no handler for, it is not stopped
 -- at all until the kill that follows.
-stopOnTerminate :: IO Handler
+stopOnTerminate :: IO Signals.Handler
 stopOnTerminate = do
   thread <- myThreadId
-  installHandler sigTERM (Catch (throwTo thread UserInterrupt)) Nothing
+  installHandler sigTERM (Signals.Catch (throwTo thread UserInterrupt)) Nothing

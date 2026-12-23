@@ -8,15 +8,15 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The part of the store that writes blocks to the database: an import or
--- a revert in one batch, the event of the new best block after it, and
--- the metrics of the import.
+-- The part of the store that takes blocks into the database: an import or
+-- the taking back of a block, the event of the new best block after it,
+-- and the metrics of the import.
 --
 -- = Why apart
 --
 -- The follower of the node ("Haskoin.Store.Follower") decides which
 -- blocks to take and where they are in the node's files; what is done
--- with a block once it is there is here. Every write of a block goes
+-- with a block once it is there is here. Every block goes in and out
 -- through an t'Importer', so that the member of the fleet and the
 -- subscribers of the events see each block the same way.
 module Haskoin.Store.BlockStore.Import
@@ -26,10 +26,9 @@ module Haskoin.Store.BlockStore.Import
     newImporter,
     startImporter,
 
-    -- * Writing
-    runImport,
-    runImportNotify,
-    withBlockTiming,
+    -- * Blocks in and out
+    importNotify,
+    takeBackNotify,
     setStoreHeight,
 
     -- * Metrics
@@ -40,7 +39,7 @@ module Haskoin.Store.BlockStore.Import
   )
 where
 
-import Control.Exception (throwIO, try)
+import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, (>=>))
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
@@ -61,12 +60,12 @@ import Haskoin
 import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Rocks.Logic (initBest)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Rocks.Writer (BatchReport (..), BlockTimes (..), Writer, runWriterReport)
+import Haskoin.Store.Database.Logic (BlockTimes (..), TakeBackFailure, importBlockTimed, initBest, takeBack)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader)
+import Haskoin.Store.Database.Types (BlockFileVal)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Haskoin.Store.Prepared (ImportException (..))
+import Haskoin.Store.Prepared (ImportException)
 import NQE (Publisher, publish)
 import System.Metrics.StatsD
 
@@ -74,12 +73,12 @@ import System.Metrics.StatsD
 data ImporterConfig (n :: Net) = ImporterConfig
   { -- | where the events of the store go: the new best block
     pub :: !(Publisher StoreEvent),
-    -- | RocksDB database handle
+    -- | the reader of the store's folder, at its newest view
     db :: !(DatabaseReader n),
     -- | network constants
     net :: !(Network n),
     -- | what to do with the best block right after it changes, and when
-    -- the store starts, before anything else is written to the database:
+    -- the store starts, before anything else changes the database:
     -- a member of a fleet takes a view of the database for the block here
     -- ('Haskoin.Store.Fleet.Member.noteBest')
     onBest :: !(BlockHash -> IO ()),
@@ -108,7 +107,7 @@ newImporter config = do
 startImporter :: (KnownNetwork n) => Importer n -> IO ()
 startImporter self = do
   let cfg = self.config
-  runImport self cfg.net initBest >>= \case
+  initBest cfg.db >>= \case
     Left e -> do
       logError self ("Could not initialize: " <> T.pack (show e))
       throwIO e
@@ -125,17 +124,18 @@ data StoreMetrics = StoreMetrics
     -- | milliseconds to import a block (@store.block@)
     block :: !StatTiming,
     -- | milliseconds of each stage of the import of a block
-    -- ('Haskoin.Store.Database.Rocks.Logic.importBlock'): working out what it
+    -- ('Haskoin.Store.Database.Logic.importBlockTimed'): working out what it
     -- needs of the block (@store.block_prepare@)
     blockPrepare :: !StatTiming,
-    -- | reading ahead what the rules will read (@store.block_prefetch@)
+    -- | reading its undo record and finding the outputs that it spends
+    -- (@store.block_prefetch@)
     blockPrefetch :: !StatTiming,
-    -- | of the read ahead, the unspent outputs that the block spends
+    -- | of those, finding the outputs that the block spends
     -- (@store.block_read_unspents@)
     blockReadUnspents :: !StatTiming,
-    -- | the rules, in memory (@store.block_apply@)
+    -- | making its step, in memory (@store.block_apply@)
     blockApply :: !StatTiming,
-    -- | writing the batch to RocksDB (@store.block_write@)
+    -- | putting the step on the recent layer (@store.block_write@)
     blockWrite :: !StatTiming,
     -- | the same times of the latest block, as gauges that keep their value
     -- until the next block (@store.last_block_ms@, @store.last_block_prepare_ms@,
@@ -188,62 +188,53 @@ setStoreHeight self =
   forM_ self.metrics $ \m ->
     getBestBlock self >>= mapM_ (getBlock self >=> mapM_ (setGauge m.blocks . fromIntegral . (.height)))
 
--- | Record how long a successful block import took.
-withBlockTiming :: Importer n -> IO (Either l r) -> IO (Either l r)
-withBlockTiming self go = do
-  case self.metrics of
-    Just m -> do
-      start <- round . (* 1000) <$> getPOSIXTime
-      go >>= \case
-        Right x -> do
-          end <- round . (* 1000) <$> getPOSIXTime
-          addTiming m.block (end - start)
-          setGauge m.lastBlock (end - start)
-          return (Right x)
-        Left y -> return (Left y)
-    Nothing -> go
-
--- | Run an import against the database, returning the import error if it fails.
-runImport :: (KnownNetwork n) => Importer n -> Network n -> (Writer n -> IO a) -> IO (Either ImportException a)
-runImport self net f = do
-  r <- try $ runWriterReport net self.config.db self.config.logger f
-  forM_ r $ \(_, report) ->
-    forM_
-      self.metrics
-      ( \m ->
-          -- only a batch that imported a block has these
-          forM_ report.block $ \t -> do
-            addTiming m.blockPrepare (milliseconds t.prepare)
-            addTiming m.blockPrefetch (milliseconds t.prefetch)
-            addTiming m.blockReadUnspents (milliseconds t.unspentReads)
-            addTiming m.blockApply (milliseconds t.apply)
-            addTiming m.blockWrite (milliseconds t.write)
-            setGauge m.lastPrepare (milliseconds t.prepare)
-            setGauge m.lastPrefetch (milliseconds t.prefetch)
-            setGauge m.lastApply (milliseconds t.apply)
-            setGauge m.lastWrite (milliseconds t.write)
-      )
-  return (fst <$> r)
+-- | Import a block that builds on the best block, given where the node's
+-- files hold it ('importBlockTimed'), record how long it took, and tell
+-- 'onBest' and then the subscribers of the new best block. A block that is
+-- refused changes nothing, and nobody is told.
+importNotify ::
+  (KnownNetwork n) =>
+  Importer n -> Block n -> BlockNode -> BlockFileVal -> IO (Either ImportException (BlockData n))
+importNotify self b node places = do
+  start <- getPOSIXTime
+  importBlockTimed self.config.db b node places >>= \case
+    Left e -> return (Left e)
+    Right (bd, times) -> do
+      told self (headerHash b.header)
+      end <- getPOSIXTime
+      forM_ self.metrics (timed times (realToFrac (end - start)))
+      return (Right bd)
   where
+    timed :: BlockTimes -> Double -> StoreMetrics -> IO ()
+    timed t took m = do
+      addTiming m.block (milliseconds took)
+      addTiming m.blockPrepare (milliseconds t.prepare)
+      addTiming m.blockPrefetch (milliseconds t.prefetch)
+      addTiming m.blockReadUnspents (milliseconds t.unspentReads)
+      addTiming m.blockApply (milliseconds t.apply)
+      addTiming m.blockWrite (milliseconds t.write)
+      setGauge m.lastBlock (milliseconds took)
+      setGauge m.lastPrepare (milliseconds t.prepare)
+      setGauge m.lastPrefetch (milliseconds t.prefetch)
+      setGauge m.lastApply (milliseconds t.apply)
+      setGauge m.lastWrite (milliseconds t.write)
     milliseconds :: Double -> Int
     milliseconds = round . (* 1000)
 
--- | Run an import, then publish the new best block if there is one.
-runImportNotify ::
-  (KnownNetwork n) =>
-  Importer n -> Maybe BlockHash -> (Writer n -> IO a) -> IO (Either ImportException a)
-runImportNotify self block f = do
-  net <- getNetwork self
-  runImport self net f >>= \case
+-- | Take the best block back ('takeBack'), and tell 'onBest' and then the
+-- subscribers of its parent, the best block again.
+takeBackNotify :: Importer n -> BlockHash -> IO (Either TakeBackFailure ())
+takeBackNotify self h =
+  takeBack self.config.db h >>= \case
     Left e -> return (Left e)
-    Right x -> do
-      let l = self.config.pub
-      forM_ block $ \h -> do
-        -- before the event, so that whoever hears of the block finds what
-        -- was done for it
-        self.config.onBest h
-        publish (StoreBestBlock h) l
-      return (Right x)
+    Right _ -> Right () <$ (getBestBlock self >>= mapM_ (told self))
+
+-- | Tell of a new best block: 'onBest' before the event, so that whoever
+-- hears of the block finds what was done for it.
+told :: Importer n -> BlockHash -> IO ()
+told self h = do
+  self.config.onBest h
+  publish (StoreBestBlock h) self.config.pub
 
 -- | Best block in the database.
 getBestBlock :: Importer n -> IO (Maybe BlockHash)
@@ -252,10 +243,6 @@ getBestBlock self = Q.getBestBlock self.config.db
 -- | Data of a block in the database.
 getBlock :: Importer n -> BlockHash -> IO (Maybe (BlockData n))
 getBlock self = Q.getBlock self.config.db
-
--- | Network of the block store.
-getNetwork :: Importer n -> IO (Network n)
-getNetwork self = return self.config.net
 
 -- | Describe a block for logs: height, time, hash and, if the block is given, size.
 blockText :: (KnownNetwork n) => BlockNode -> Maybe (Block n) -> Text

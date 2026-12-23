@@ -592,7 +592,7 @@ undoCoins net = listOf (undoCoin net)
 --
 -- The store keeps these offsets for each block that it imports, so that
 -- the coins of one transaction are a read of their own bytes, and not of
--- the whole undo record ("Haskoin.Store.Database.Rocks.Bodies").
+-- the whole undo record ("Haskoin.Store.Database.Bodies").
 undoListOffsets :: Network n -> ByteString -> Either UndoError [Int]
 undoListOffsets net = whole $ do
   n <- parseCompactSize

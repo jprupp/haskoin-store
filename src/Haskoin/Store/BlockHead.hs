@@ -9,8 +9,8 @@
 -- Portability : POSIX
 --
 -- A block as the database keeps it under its key: a t'BlockData' without
--- the ids of its transactions, which are kept apart, in the slots of the
--- block in the file @txs.dat@ ("Haskoin.Store.Database.Rocks.TxSlots").
+-- the ids of its transactions, which are kept apart, in the table @txs@
+-- ("Haskoin.Store.Database.Schema").
 --
 -- Most reads of a block want its height, its header or its time, and a
 -- block of 20,000 transactions has 640 KB of ids. The row of a block is a
@@ -51,8 +51,8 @@ data BlockHead = BlockHead
     -- histories of the addresses name transactions by number
     -- ("Haskoin.Store.Database.Types", t'Haskoin.Store.Database.Types.AddrTxKey')
     first :: !Word64,
-    -- | the slot of its first transaction in the file @txs.dat@
-    -- ("Haskoin.Store.Database.Rocks.TxSlots"): the slots of a block follow each
+    -- | the slot of its first transaction in the table @txs@
+    -- ("Haskoin.Store.Database.Schema"): the slots of a block follow each
     -- other, and a block is given fresh ones each time it is connected
     slot :: !Word64,
     -- | sum of the outputs of its transactions

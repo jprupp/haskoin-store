@@ -46,9 +46,11 @@ import Haskoin
     TxIn (..),
     TxOut (..),
     bchRegTest,
+    blockSubsidy,
     btcRegTest,
     buildMerkleRoot,
     encodeTokenPrefix,
+    fasterBlocksHeight,
     finalSequence,
     genesisBlock,
     headerHash,
@@ -61,9 +63,8 @@ import Haskoin
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readUndoData)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), Folder (..), build, buildFolder)
-import Haskoin.Store.Common (nextSubsidy)
+import Haskoin.Store.Common (mainBlockTime)
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Query.Pooled (chainRead)
 import Haskoin.Store.Database.Records qualified as R
 import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest, revertBlock)
 import Haskoin.Store.Database.Rocks.Query qualified as Q
@@ -527,7 +528,7 @@ sameDatabases net branchStep txss end back =
 
 -- | The subsidy of each block of the main chain of a database, from the
 -- genesis block to its best block, then that of the block after it, which
--- @\/blockchain\/q\/bcperblock@ gives ('nextSubsidy').
+-- @\/blockchain\/q\/bcperblock@ gives ('Haskoin.Store.Common.nextSubsidy').
 subsidies :: (KnownNetwork n) => Network n -> DatabaseReader n -> IO [Word64]
 subsidies net db = do
   best <- Q.getBestBlock db >>= maybe (error "no best block") (fmap fromJust . Q.getBlock db)
@@ -536,8 +537,8 @@ subsidies net db = do
     case [bd.subsidy.get | Just bd <- found, bd.main] of
       [one] -> pure one
       other -> error ("blocks of the main chain at height " <> show h <> ": " <> show (length other))
-  next <- nextSubsidy net (chainRead db) best
-  pure (paid <> [next])
+  switched <- fasterBlocksHeight net (mainBlockTime (Q.getBlocksAtHeight db) (Q.getBlock db)) best.height
+  pure (paid <> [blockSubsidy net switched (best.height + 1)])
 
 -- | The subsidy of each block of a chain of regtest, from the times of its
 -- blocks, stated without the functions of haskoin-core: 50 coins up to the

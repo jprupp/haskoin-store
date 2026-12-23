@@ -152,7 +152,6 @@ poolBlockBench args = do
                     xpubCache = True,
                     follow = Just (followOf node),
                     stats = Nothing,
-                    blockCache = Just (64 * 1024 * 1024),
                     clocks = defaultClocks,
                     logger
                   }

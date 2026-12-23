@@ -13,10 +13,10 @@
 --
 -- = The problem
 --
--- A view is a RocksDB snapshot. Releasing one hands its memory back to
--- RocksDB, so a snapshot released while a request reads through it is a
--- read of freed memory, and one never released keeps every old version
--- of every key it can see, for as long as the store runs. A view can be
+-- A view of the database maps files. Releasing one unmaps those that no
+-- other view has, so a view released while a request reads through it is a
+-- read of memory that is gone, and one never released keeps every old file
+-- that it reads on the disk, for as long as the store runs. A view can be
 -- let go ('letGo') while requests read it, so each view counts its
 -- readers, and one that is let go while it is read is /doomed/: the last
 -- of its readers releases it.

@@ -10,7 +10,7 @@
 -- its best block: written to block files as a node writes them, with the
 -- writer of the tests ("Haskoin.Store.Integration.BlockWriter"), and
 -- imported with the import that the follower runs
--- ('Haskoin.Store.Database.Rocks.Logic.importBlockAt'). A request goes through the same
+-- ('Haskoin.Store.Database.Logic.importBlockAt'). A request goes through the same
 -- web server and the same readers as in a store that follows a node.
 module BenchStore
   ( benchStore,
@@ -35,9 +35,8 @@ import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..))
 import Haskoin.Bitcoind.Zmq (Topic (..))
 import Haskoin.Store
 import Haskoin.Store.BlockNode qualified as Store
-import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Writer (runWriterReport)
+import Haskoin.Store.Database.Logic (importBlockAt, initBest)
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Member (noteBest, noteSynced)
 import Haskoin.Store.Follow (defaultKeep)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
@@ -101,7 +100,7 @@ benchStoreWith folder cfg write action = do
       lk <- newNodeLink (noNode cfg folder)
       -- no node, so no best block heard from it: the member does not vote
       member <- storeMember cfg lk (pure Nothing) redis db
-      _ <- runWriterReport cfg.net db cfg.logger initBest
+      initBest db >>= either (fail . show) return
       own <-
         Q.getBestBlock db
           >>= maybe (fail "The database has no best block") (Q.getBlock db)
@@ -115,7 +114,7 @@ benchStoreWith folder cfg write action = do
             let node = Store.BlockNode b.header (best.height + 1) (best.work + Store.headerWork b.header)
                 h = headerHash b.header
             places <- write node.height b
-            _ <- runWriterReport cfg.net db cfg.logger (\w -> importBlockAt w b node places)
+            _ <- importBlockAt db b node places >>= either (fail . show) return
             atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
             forM_ member (`noteBest` h)
             publish (StoreBestBlock h) pub
@@ -156,9 +155,9 @@ alwaysWell heard =
       walkedFrom = return Nothing
     }
 
--- | The store of the benchmark, with the megabytes of its block cache.
-storeConfig :: Network n -> FilePath -> Maybe String -> Logger -> Int -> StoreConfig n
-storeConfig net dir redis logger cache =
+-- | The store of the benchmark.
+storeConfig :: Network n -> FilePath -> Maybe String -> Logger -> StoreConfig n
+storeConfig net dir redis logger =
   StoreConfig
     { db = dir,
       folder = dir,
@@ -171,7 +170,6 @@ storeConfig net dir redis logger cache =
       clocks = defaultClocks,
       follow = Nothing,
       stats = Nothing,
-      blockCache = Just (cache * 1024 * 1024),
       logger = logger
     }
 

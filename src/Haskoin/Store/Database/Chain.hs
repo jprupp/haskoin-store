@@ -6,10 +6,9 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The reads of the chain over a view of the sediment folder: the twins of
--- the reads of "Haskoin.Store.Database.Rocks.Query", and of the parts of
--- "Haskoin.Store.Database.Query.Pooled" that read the chain, with the same
--- answers, in the same order, with the same pages and limits.
+-- The reads of the chain over a view of the sediment folder.
+-- "Haskoin.Store.Database.Query" gives them for the reader of a store, and
+-- "Haskoin.Store.Database.Query.Pooled" puts the pool of the fleet on top.
 --
 -- A read takes a t'Chain': a t'ChainView', the read functions of one view
 -- of the folder, and the blocks of the main chain in memory. A view does
@@ -17,15 +16,14 @@
 -- The tables are those of "Haskoin.Store.Database.Schema", their records
 -- those of "Haskoin.Store.Database.Records".
 --
--- Where a read of "Haskoin.Store.Database.Rocks.Query" takes a RocksDB iterator,
--- its twin here does not; where a read of
--- "Haskoin.Store.Database.Query.Pooled" takes a @From@, its twin takes the
--- place of the chain where the page starts, 'Nothing' for the newest.
+-- A read of a page takes the place of the chain where the page starts,
+-- 'Nothing' for the newest.
 module Haskoin.Store.Database.Chain
   ( -- * Views
     ChainView (..),
     Chain (..),
     LeftBlock (..),
+    leftBlock,
     newChain,
     chainWith,
     readBlocks,
@@ -71,6 +69,7 @@ module Haskoin.Store.Database.Chain
     checkSlots,
     getChainSpender,
     outputSource,
+    outputPlaces,
     chainSpendersOf,
     withChainSpenders,
 
@@ -218,6 +217,7 @@ import Haskoin.Store.Database.Schema
     txsName,
   )
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
+import Haskoin.Store.Database.Types (BlockFileVal)
 import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Settled.Files.Spenders qualified as Settled (Spender (..))
 import Sediment.Schema (StepId (..))
@@ -254,12 +254,14 @@ data ChainView = ChainView
   }
 
 -- | A block that this process took back: not in the arrays of the view
--- any more, kept with the ids of its transactions. Its head has
+-- any more, kept with the ids of its transactions and where the node's
+-- files hold it, which still serve its bytes. Its head has
 -- @main = False@.
 data LeftBlock = LeftBlock
   { hash :: !BlockHash,
     head :: !BlockHead,
-    txids :: ![TxHash]
+    txids :: ![TxHash],
+    places :: !BlockFileVal
   }
 
 -- | What the reads read: a view, the records of the blocks of the main
@@ -910,6 +912,29 @@ outputSource c p =
                     _ -> return Nothing
         _ -> throwIO (NumberUnknown n)
 
+-- | Where an output of the main chain was made, and where the
+-- transaction that spends it is, if a block spends it: the places of the
+-- two transactions. 'Nothing' for an output that the chain does not have.
+outputPlaces :: Chain n -> OutPoint -> IO (Maybe (BlockRef, Maybe BlockRef))
+outputPlaces c p =
+  txNumberOf c p.hash >>= \case
+    Nothing -> return Nothing
+    Just n ->
+      refOf c n >>= \case
+        made@BlockRef {height}
+          | Just r <- recordAt c height -> do
+              (o, k) <- outputsOf c r n
+              if p.index >= k
+                then return Nothing
+                else
+                  c.view.slot spendersName (o + fromIntegral p.index) 1 >>= \case
+                    [Just bytes] -> do
+                      s <- orFail "spenders" (decodeSpender bytes)
+                      spender <- refOf c (fromIntegral s.tx)
+                      return (Just (made, Just spender))
+                    _ -> return (Just (made, Nothing))
+        _ -> throwIO (NumberUnknown n)
+
 -- | Records of transactions, with the inputs of blocks that spend their
 -- outputs added to whatever spenders the records have already
 -- ('chainSpendersOf').
@@ -971,9 +996,8 @@ getBalances c as = do
 -- | Unspent output, if the chain has it and does not spend it: its
 -- transaction by @txids@, its slot in @spenders@ empty, and its value and
 -- script from the body of the transaction, which the function given reads
--- from the node's files ("Haskoin.Store.Database.Rocks.Bodies"). An output that
--- can never be spent, or one of the genesis block, is none, as the
--- RocksDB database kept none of them.
+-- from the node's files ("Haskoin.Store.Database.Bodies"). An output that
+-- can never be spent, or one of the genesis block, is none.
 getUnspent :: (KnownNetwork n) => Chain n -> (TxHash -> BlockRef -> IO (Tx n)) -> OutPoint -> IO (Maybe (Unspent n))
 getUnspent c body p =
   txNumberOf c p.hash >>= \case
@@ -1085,8 +1109,7 @@ getAddressTokens c a =
 
 -- | The records of the holders of a category in the chain, one token
 -- balance per address, as a stream that the consumer reads as far as it
--- needs. They come in the order of the addresses' bytes, as the RocksDB
--- database gave them: the key holds the address itself. A record stays
+-- needs. They come in the order of the addresses' bytes: the key holds the address itself. A record stays
 -- when its tokens are gone.
 withCategoryHolders :: (KnownNetwork n) => Chain n -> TxHash -> (ConduitT () (Address n, TokBalVal) IO () -> IO a) -> IO a
 withCategoryHolders c cat f =

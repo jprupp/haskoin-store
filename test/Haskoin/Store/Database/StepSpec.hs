@@ -62,9 +62,9 @@ import Haskoin.Store.Database.Schema
 import Haskoin.Store.Database.Schema qualified as Schema
 import Haskoin.Store.Database.Step (Source (..), StepInput (StepInput, source), blockStep)
 import Haskoin.Store.Database.Types qualified as T
-import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Prepared (ImportException (..), PreparedBlock, prepareBlock)
+import Haskoin.Store.RocksHistories
 import Haskoin.Store.Settled.Files.Spenders (Spender (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, nextBlock, script)
 import Sediment.Schema (Step (..), StepId (..))

@@ -18,14 +18,10 @@ import Control.Concurrent.STM
 import Control.Exception (bracket)
 import Control.Monad (forM_, forever)
 import Data.ByteString.Char8 qualified as C8
-import Data.Bytewise (BigEndian (..), encode)
 import Data.List (sort)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime)
-import Data.Word (Word32)
-import Database.RocksDB (Config (..), defaultConfig, put, withDBCF)
-import Database.RocksDB.Query (insert)
-import Haskoin (Block (..), Net (..), bchRegTest, btc, btcRegTest, genesisBlock, headerHash)
+import Haskoin (bchRegTest, btc, btcRegTest)
 import Haskoin.Store.Data
   ( Check (..),
     CheckStatus (..),
@@ -35,9 +31,8 @@ import Haskoin.Store.Data
     PreparePhase (..),
     checkType,
   )
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Rocks.Version (currentVersion, versionRefusal)
-import Haskoin.Store.Database.Types (BestKey (..), VersionKey (..))
+import Haskoin.Store.Database.Version (FoundVersion (..), storeVersion, versionRefusal)
+import Haskoin.Store.Histories (rocksFolder, settledFolder, stampVersion)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Notify (notifyReadyTo)
@@ -52,6 +47,7 @@ import Haskoin.Store.Prepare
     answered,
     askAgain,
     awaitAsk,
+    bootstrapMargin,
     bootstrapMarker,
     clearMarked,
     markRebuild,
@@ -96,10 +92,10 @@ spec = describe "Haskoin.Store.Prepare" $ do
       prepareStep btcRegTest EmptyDatabase (NodeState True 0) NoIndex `shouldBe` FollowFromGenesis
       prepareStep bchRegTest EmptyDatabase (NodeState True 0) NoIndex `shouldBe` FollowFromGenesis
       prepareStep btc EmptyDatabase (NodeState True 0) NoIndex `shouldBe` WaitForNode
-    it "follows from the genesis block a node that has the genesis block alone" $
-      forM_ [(r, x) | r <- [False, True], x <- indexes] $ \(r, x) ->
-        stepOn r EmptyDatabase (NodeState False 0) x `shouldBe` FollowFromGenesis
-    it "bootstraps a chain of one block or more when the node's index of coin statistics has it" $
+    it "follows from the genesis block a node with no more blocks than a bootstrap leaves to follow" $
+      forM_ [(r, h, x) | r <- [False, True], h <- [0, 1, 7, bootstrapMargin], x <- indexes] $ \(r, h, x) ->
+        stepOn r EmptyDatabase (NodeState False h) x `shouldBe` FollowFromGenesis
+    it "bootstraps a longer chain when the node's index of coin statistics has it" $
       forM_ [(r, h) | r <- [False, True], h <- longer] $ \(r, h) ->
         stepOn r EmptyDatabase (NodeState False h) IndexReady `shouldBe` Bootstrap
     it "waits for an index of coin statistics that is being built" $
@@ -148,38 +144,33 @@ spec = describe "Haskoin.Store.Prepare" $ do
   describe "settleVersion" $ do
     it "replaces a database of an older version with the setting: deleted, and why said" $
       withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
-        versioned folder (currentVersion - 1)
+        versioned folder (storeVersion - 1)
         writeFile (folder </> "store.lock") ""
         settleVersion quiet True folder `shouldReturn` [replacedWhy]
         -- the lock of the folder stays, and nothing of the database
         listDirectory folder `shouldReturn` ["store.lock"]
-    it "replaces and refuses alike a database of the column families of 2.2.0, which the store cannot open" $
+    it "refuses a RocksDB database of an earlier release, untouched, and replaces it with the setting" $
       withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
-        withDBCF
-          (folder </> "db")
-          defaultConfig {createIfMissing = True, createMissingColumnFamilies = True}
-          families22
-          $ \db -> put db (encode VersionKey) (encode (BigEndian (24 :: Word32)))
+        rocksFolder (folder </> "db")
         was <- treeOf folder
         settleVersion quiet False folder `shouldThrow` \(DatabaseRefused why) ->
-          T.pack (versionRefusal False 24) == why
+          T.pack (versionRefusal False RocksDatabase) == why
         treeOf folder `shouldReturn` was
-        let why24 = T.replace (T.pack (show (currentVersion - 1))) "24" replacedWhy
-        settleVersion quiet True folder `shouldReturn` [why24]
+        settleVersion quiet True folder `shouldReturn` [replacedAs "a RocksDB database, of an earlier release"]
         listDirectory folder `shouldReturn` []
     it "refuses a database of an older version without the setting, and of a newer one with it, untouched" $
-      forM_ [(False, currentVersion - 1), (True, currentVersion + 1), (False, currentVersion + 1)] $ \(on, v) ->
+      forM_ [(False, storeVersion - 1), (True, storeVersion + 1), (False, storeVersion + 1)] $ \(on, v) ->
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
           versioned folder v
           was <- treeOf folder
           settleVersion quiet on folder `shouldThrow` \(DatabaseRefused why) ->
-            T.pack (versionRefusal on v) == why
+            T.pack (versionRefusal on (FolderVersion v)) == why
           treeOf folder `shouldReturn` was
     it "keeps a database of the current version, and a folder with none, setting or not" $
       forM_ [False, True] $ \on ->
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
           settleVersion quiet on folder `shouldReturn` []
-          versioned folder currentVersion
+          versioned folder storeVersion
           was <- treeOf folder
           settleVersion quiet on folder `shouldReturn` []
           treeOf folder `shouldReturn` was
@@ -188,13 +179,13 @@ spec = describe "Haskoin.Store.Prepare" $ do
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> do
           -- killed after the rename, in the middle of the deletion: part
           -- of the old database under the other name, and none under db
-          versioned folder (currentVersion - 1)
+          versioned folder (storeVersion - 1)
           renameDirectory (folder </> "db") (replacedFolder folder)
           listDirectory (replacedFolder folder) >>= mapM_ (removeFile . (replacedFolder folder </>)) . take 2
           settleVersion quiet on folder `shouldReturn` []
           listDirectory folder `shouldReturn` []
           -- killed before the rename: the old database whole, decided again
-          versioned folder (currentVersion - 1)
+          versioned folder (storeVersion - 1)
           createDirectory (replacedFolder folder)
           if on
             then settleVersion quiet on folder `shouldReturn` [replacedWhy]
@@ -221,7 +212,7 @@ spec = describe "Haskoin.Store.Prepare" $ do
             connect c (SockAddrUnix path)
             sendAll c (C8.pack "END")
     it "sends READY once the database is accepted, before anything changes it" $
-      forM_ [(False, Nothing), (True, Nothing), (False, Just currentVersion), (True, Just currentVersion)] $
+      forM_ [(False, Nothing), (True, Nothing), (False, Just storeVersion), (True, Just storeVersion)] $
         \(on, v) -> withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> notified $ \s path -> do
           mapM_ (versioned folder) v
           was <- treeOf folder
@@ -232,11 +223,11 @@ spec = describe "Haskoin.Store.Prepare" $ do
           nextMessage s path `shouldReturn` Just (C8.pack "READY=1")
     it "sends READY after an older database is replaced, which is no migration" $
       withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> notified $ \s path -> do
-        versioned folder (currentVersion - 1)
+        versioned folder (storeVersion - 1)
         acceptDatabase quiet True folder (notifyReadyTo (Just path)) `shouldReturn` [replacedWhy]
         nextMessage s path `shouldReturn` Just (C8.pack "READY=1")
     it "sends nothing when it refuses the database" $
-      forM_ [(False, currentVersion - 1), (True, currentVersion + 1)] $ \(on, v) ->
+      forM_ [(False, storeVersion - 1), (True, storeVersion + 1)] $ \(on, v) ->
         withSystemTempDirectory "haskoin-store-prepare-" $ \folder -> notified $ \s path -> do
           versioned folder v
           acceptDatabase quiet on folder (notifyReadyTo (Just path)) `shouldThrow` \(DatabaseRefused _) -> True
@@ -327,35 +318,30 @@ spec = describe "Haskoin.Store.Prepare" $ do
       health.text `shouldSatisfy` T.isInfixOf "initial block download"
       health.text `shouldSatisfy` T.isInfixOf "A bootstrap started and did not end"
   where
-    replacedWhy =
+    replacedWhy = replacedAs ("of version " <> T.pack (show (storeVersion - 1)))
+    replacedAs found =
       T.unwords
-        [ "The database was of version",
-          T.pack (show (currentVersion - 1)) <> ",",
+        [ "The database was",
+          found <> ",",
           "older than version",
-          T.pack (show currentVersion),
+          T.pack (show storeVersion),
           "that this store runs on, and --replace-old-database is on"
         ]
-    -- the column families of 2.2.0 that this layout has not
-    families22 = [(n, defaultConfig) | n <- ["mempool", "mempool-addr", "merge-operators"]]
-    -- a database in the folder of a network, of a version, with a block
-    versioned folder v =
-      withLayeredReader btcRegTest 32 (folder </> "db") Nothing Nothing $ \db ->
-        insert db.db VersionKey (BigEndian v)
-          >> insert db.db BestKey (headerHash (genesisBlock @'BtcRegTest).header)
+    -- a database in the folder of a network, of a version, with blocks
+    versioned folder v = settledFolder (folder </> "db") >> stampVersion (folder </> "db") v
     quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> pure ()}
-    heights = [0, 1, 144, 925301, maxBound]
-    longer = [1, 7, 144, 925301, maxBound]
+    heights = [0, 1, bootstrapMargin, bootstrapMargin + 1, 144, 925301, maxBound]
+    longer = [bootstrapMargin + 1, 144, 925301, maxBound]
     indexes = [NoIndex, IndexAt 0, IndexAt 500, IndexReady]
 
 -- | Every file under a folder, with its size and time of change, by its
--- path in the folder, but RocksDB's own log of what it did (@LOG@), which
--- it starts again at each open, even read-only.
+-- path in the folder.
 treeOf :: FilePath -> IO [(FilePath, (Integer, UTCTime))]
 treeOf top = go ""
   where
     go rel = do
       names <- sort <$> listDirectory (top </> rel)
-      concat <$> mapM (entry . (rel </>)) [n | n <- names, take 3 n /= "LOG"]
+      concat <$> mapM (entry . (rel </>)) names
     entry rel = do
       isDir <- doesDirectoryExist (top </> rel)
       if isDir

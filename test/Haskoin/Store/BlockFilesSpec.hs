@@ -25,10 +25,10 @@ import Haskoin
 import Haskoin.Store.BlockFiles
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data (BlockData (..))
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal, getRawBlock)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.BlockWriter (newChainWriter, writeRecords)

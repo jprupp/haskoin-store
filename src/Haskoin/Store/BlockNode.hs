@@ -10,7 +10,7 @@
 -- header, its height and the work of the chain up to it. The follower
 -- makes one from what the node gives ("Haskoin.Store.Follower"), and the
 -- import writes its height and work with the block
--- ("Haskoin.Store.Database.Rocks.Logic").
+-- ("Haskoin.Store.Database.Logic").
 --
 -- = Why the store has its own
 --

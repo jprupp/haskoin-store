@@ -52,9 +52,9 @@ import Haskoin
     scriptToAddressBS,
   )
 import Haskoin.Store.Data (BlockData (..), Prev (..), TxData (..))
-import Haskoin.Store.Database.Rocks.Bodies (blockTxDataOrKeys)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Bodies (blockTxDataOrKeys)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.XPub.Tree (Written (..))
 
 -- | What a block did to addresses.

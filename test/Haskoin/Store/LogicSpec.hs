@@ -1,12 +1,12 @@
 -- |
 -- Module      : Haskoin.Store.LogicSpec
 --
--- Tests of "Haskoin.Store.Database.Rocks.Logic": the import and the revert of blocks,
+-- Tests of "Haskoin.Store.Database.Logic": the import and the revert of blocks,
 -- the tokens of Bitcoin Cash and their holders, and the preparation of a
 -- block.
 module Haskoin.Store.LogicSpec (spec) where
 
-import Conduit (runConduit, runConduitPure, sinkList, yieldMany, (.|))
+import Conduit (lengthC, runConduit, runConduitPure, sinkList, yieldMany, (.|))
 import Control.Monad (foldM, forM, forM_, replicateM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -14,8 +14,6 @@ import Data.Bytewise (decode, encode, putBE, runPut)
 import Data.List (nub, sortOn)
 import Data.Maybe (fromJust, fromMaybe, isJust, isNothing)
 import Data.Word (Word32, Word64, Word8)
-import Database.RocksDB (columnFamilies)
-import Database.RocksDB.Query (retrieveCF)
 import Haskoin
   ( Address,
     Block (..),
@@ -43,9 +41,10 @@ import Haskoin
     sha256,
     txHash,
   )
-import Haskoin.Store.BlockHead qualified as Head
 import Haskoin.Store.Common (Limits (..), StoreRead (..), defaultLimits, sortTxs)
 import Haskoin.Store.Data (BlockData (..), TokenBalance (..))
+import Haskoin.Store.Database.Folder (FolderOptions (..))
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( PoolReads (..),
     emptyPool,
@@ -54,16 +53,9 @@ import Haskoin.Store.Database.Query.Pooled
     pooledRead,
     tokenBalance,
   )
-import Haskoin.Store.Database.Rocks.Logic (revertBlock)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), catOutCF, catTxCF, holderCF, tokBalCF)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withFixed)
 import Haskoin.Store.Database.Types
-  ( BlockFileKey (..),
-    BlockKey (..),
-    HeightVal (..),
-    HolderKey (..),
-    NumberVal (..),
-    PoolTokens (..),
+  ( PoolTokens (..),
     TokBalVal (..),
     defaultTokBalVal,
   )
@@ -71,8 +63,10 @@ import Haskoin.Store.Fleet.Pool.Layout (Posting (..), tokenTotals)
 import Haskoin.Store.Fleet.Pool.Types (PoolEntry (..), PoolTokenOut (..))
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Prepared (ImportException (..), PreparedBlock (..), PreparedTx (..), prepareBlock)
+import Haskoin.Store.Prepared (PreparedBlock (..), PreparedTx (..), prepareBlock)
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
+import System.Directory (copyFile, listDirectory)
+import System.FilePath ((</>))
 import Test.Hspec
 import Test.QuickCheck
   ( Gen,
@@ -101,7 +95,7 @@ spec = describe "the rules of the chain" $ do
           Q.getBlock db first >>= \case
             Just bd | h : _ <- bd.txs -> return h
             _ -> fail "no coinbase"
-        kept <- chainFamilies db
+        kept <- tablesOf db
         let spend =
               Tx
                 1
@@ -111,35 +105,27 @@ spec = describe "the rules of the chain" $ do
                 (LockTime 0)
         second <- mine db [spend]
         Q.getTxRef db (txHash spend) >>= (`shouldSatisfy` maybe False (const True))
-        Q.getUnspent db (OutPoint coinbase 0) >>= (`shouldBe` Nothing) . fmap (const ())
+        Q.getUnspent db (\_ _ -> fail "a spent output was read") (OutPoint coinbase 0) >>= (`shouldBe` Nothing) . fmap (const ())
         revert db
         Q.getBestBlock db `shouldReturn` Just first
         fmap (.main) <$> Q.getBlock db second `shouldReturn` Just False
         Q.getTxRef db (txHash spend) >>= (`shouldBe` Nothing) . fmap (const ())
-        chainFamilies db `shouldReturn` kept
+        tablesOf db `shouldReturn` kept
 
-  it "refuse a revert of a block that the node's files no longer hold, and change nothing" $
+  it "take back a block that the node's files no longer hold" $
     withSystemTempDirectory "haskoin-store-logic-" $ \dir ->
       openLayered btcRegTest dir $ \db -> do
         startChain db
         first <- mine db []
-        coinbase <-
-          Q.getBlock db first >>= \case
-            Just bd | h : _ <- bd.txs -> return h
-            _ -> fail "no coinbase"
-        replicateM_ 8 (mine db [])
-        let spend =
-              Tx 1 [TxIn (OutPoint coinbase 0) "" (Sequence maxBound)] [TxOut (Satoshi 1000) script] [] (LockTime 0)
-        top <- mine db [spend]
-        kept <- allFamilies db
-        -- the node forgot the newest block: no files hold it, and the
-        -- database keeps no copy of it
-        run db {blockFiles = Nothing} (`revertBlock` top) >>= (`shouldBe` Left BlockNotInFiles)
-        allFamilies db `shouldReturn` kept
+        kept <- tablesOf db
+        _ <- mine db []
+        revert db {blockFiles = Nothing}
+        Q.getBestBlock db `shouldReturn` Just first
+        tablesOf db `shouldReturn` kept
 
   describe "a revert of any depth" $
     forM_ [SomeNetwork btcRegTest, SomeNetwork bchRegTest] $ \(SomeNetwork net) ->
-      it ("takes back every key that the blocks put in, from the node's files alone, on " <> net.name) $
+      it ("takes back all that the blocks put in, down to the files' step, on " <> net.name) $
         property . forAll ((,) <$> history <*> others) $
           \((plans, k), extra) -> ioProperty (revertedProperty net plans k extra)
 
@@ -152,8 +138,7 @@ spec = describe "the rules of the chain" $ do
           Q.getBlock db first >>= \case
             Just bd | h : _ <- bd.txs -> return h
             _ -> fail "no coinbase"
-        kept <- tokenFamilies db
-        familiesBefore <- chainFamilies db
+        kept <- tablesOf db
         -- the first input spends output 0 of the coinbase, so the category
         -- is the coinbase's id: 1000 tokens and a minting token to one
         -- address, the coins to another
@@ -188,16 +173,19 @@ spec = describe "the rules of the chain" $ do
         Q.getTokBal db b category `shouldReturn` Just (TokBalVal 400 0 1 1 400)
         -- under the category too, the two holders, two transactions and two
         -- unspent outputs
-        [holders, txs, outs] <- mapM (fmap length . dump db) [holderCF db.db, catTxCF db.db, catOutCF db.db]
-        (holders, txs, outs) `shouldBe` (2, 2, 2)
+        holders <- Q.withCategoryHolders db category (\c -> runConduit (c .| lengthC))
+        (txs, outs) <- withFixed db $ \r ->
+          (,)
+            <$> runConduit (Q.chainCatTxsC r Nothing category .| lengthC)
+            <*> runConduit (Q.chainCatUnspentsC r Nothing category .| lengthC)
+        (holders, txs, outs) `shouldBe` (2 :: Int, 2 :: Int, 2 :: Int)
         revert db
         Q.getTokBal db a category `shouldReturn` Just (TokBalVal 1000 1 1 1 1000)
         Q.getTokBal db b category `shouldReturn` Nothing
         revert db
         Q.getBestBlock db `shouldReturn` Just first
         fmap (.main) <$> Q.getBlock db second `shouldReturn` Just False
-        tokenFamilies db `shouldReturn` kept
-        chainFamilies db `shouldReturn` familiesBefore
+        tablesOf db `shouldReturn` kept
 
   it "stop the amount of tokens received at 2^64 - 1, with the pool on top, and take it back without failing" $
     withSystemTempDirectory "haskoin-store-tokens-" $ \dir ->
@@ -208,7 +196,7 @@ spec = describe "the rules of the chain" $ do
           Q.getBlock db first >>= \case
             Just bd | h : _ <- bd.txs -> return h
             _ -> fail "no coinbase"
-        kept <- tokenFamilies db
+        kept <- tablesOf db
         -- the whole supply of a category, 2^63 - 1 tokens, goes from alice
         -- to bob and back, and comes to alice three times in all
         let category = coinbase
@@ -237,21 +225,21 @@ spec = describe "the rules of the chain" $ do
         -- a third time in the chain: at the ceiling, under both keys
         forM_ (drop 3 moves) $ \tx -> mine db [tx]
         Q.getTokBal db a category `shouldReturn` Just (TokBalVal supply 0 1 5 maxBound)
-        retrieveCF db.db (holderCF db.db) (HolderKey category a) `shouldReturn` Just (TokBalVal supply 0 1 5 maxBound)
+        lookup a <$> Q.withCategoryHolders db category (\c -> runConduit (c .| sinkList))
+          `shouldReturn` Just (TokBalVal supply 0 1 5 maxBound)
         receivedBy b `shouldReturn` Just (2 * supply)
-        -- taken back: below the true sum, a lower bound, and never a failure
-        -- for going below zero, down to nothing
+        -- taken back: the amounts before each block, exact, as its step goes
         revert db
-        receivedBy a `shouldReturn` Just (maxBound - supply)
+        receivedBy a `shouldReturn` Just (2 * supply)
         revert db
         receivedBy b `shouldReturn` Just supply
         revert db
-        receivedBy a `shouldReturn` Just 1
+        receivedBy a `shouldReturn` Just supply
         revert db
         receivedBy b `shouldReturn` Nothing
         revert db
         receivedBy a `shouldReturn` Nothing
-        tokenFamilies db `shouldReturn` kept
+        tablesOf db `shouldReturn` kept
 
   describe "the holders of a category" $ do
     it "are the addresses that hold some of it now, in the chain or with the pool" $
@@ -358,14 +346,6 @@ spec = describe "the rules of the chain" $ do
     it "gives the hash of each transaction, the order of sortTxs, and the size and weight of the block" $
       property . forAll payments $
         \txs -> ioProperty (prepared txs)
-  where
-    -- the column families of the chain whose keys a block adds and a revert
-    -- takes out: addresses, outputs, transactions, unspent outputs,
-    -- spenders and balances
-    chainFamilies db = forM [0, 1, 2, 3, 4, 7] $ \i -> dump db (columnFamilies db.db !! i)
-    -- the column families of the tokens: balances by address and by
-    -- category, transactions and unspent outputs of the categories
-    tokenFamilies db = mapM (dump db . ($ db.db)) [tokBalCF, holderCF, catTxCF, catOutCF]
 
 -- | What 'prepareBlock' gives of a block of these payments after a
 -- coinbase: the hash of each transaction, the order of 'sortTxs', and the
@@ -435,70 +415,69 @@ plan = choose (0, 3) >>= \m -> vectorOf m payment
 
 -- | Import the blocks of the plans, each paying the coins that the blocks
 -- before it and the payments before it in the block left, then take the
--- last so many back, reading each in the files of the made-up node: every
--- column family is as it was before those blocks, but for what the import
--- of a block keeps of a block taken back, as any reorganisation keeps it:
--- its data, marked off the main chain, its places in the files, and its
--- name in the list of the blocks at its height. Then import other blocks:
--- the database is the one that imported them in place of those taken
--- back, and never saw those, but for the slots of the blocks
--- ("Haskoin.Store.Database.Rocks.TxSlots"), which are never given twice: those
--- of the blocks taken back stay theirs, and their ids read back as
--- before, and the blocks after them have others, with the same ids.
+-- last so many back: every table is as it was before those blocks, which
+-- are kept off the main chain, with their ids. Then import other blocks:
+-- the tables are those of a folder that never saw the blocks taken back.
 --
--- The histories of addresses are in spans of 8 numbers, so that the blocks
--- cross many spans, and the revert cuts rows inside a span.
+-- The layer keeps only as many steps as are taken back, so that the
+-- blocks before them are in the files. The histories of addresses are in
+-- spans of 8 numbers, so that the blocks cross many spans, and the revert
+-- cuts rows inside a span. The other folder starts as a copy of the first
+-- one, still empty: the keys of addresses are hashed with a seed that each
+-- folder draws when it is made.
 revertedProperty :: forall n. (KnownNetwork n) => Network n -> [Plan] -> Int -> [Plan] -> IO Property
 revertedProperty net plans k extra =
-  withSystemTempDirectory "haskoin-store-revert-" $ \dir ->
-    openLayered net dir $ \db0 -> do
+  withSystemTempDirectory "haskoin-store-revert-" $ \dir -> withSystemTempDirectory "haskoin-store-revert-" $ \dir' -> do
+    openWith small net dir (\_ -> return ())
+    listDirectory dir >>= mapM_ (\f -> copyFile (dir </> f) (dir' </> f))
+    openWith small net dir $ \db0 -> do
       let db = db0 {spanBits = 3}
       startChain db
-      first <- allFamilies db
+      first <- tablesOf db
       (coins, snapshots, hashes) <- foldM (block db) ([[]], [first], []) (zip [1 :: Int ..] plans)
       let n = length plans
           gone = drop (n - k) hashes
-      let idsOf d = mapM (fmap (fmap (.txs)) . Q.getBlock d)
+          idsOf d = mapM (fmap (fmap (.txs)) . Q.getBlock d)
       goneIds <- idsOf db gone
       replicateM_ k (revert db)
       -- the blocks taken back are off the main chain
       mains <- forM gone $ \h -> fmap (.main) <$> Q.getBlock db h
-      reverted <- without gone <$> allFamilies db
+      reverted <- tablesOf db
       let expected = snapshots !! (n - k)
       (_, _, again) <- foldM (block db) ([coins !! (n - k)], [], []) (zip [n - k + 1 ..] extra)
-      later <- allFamilies db
+      seen <- tablesOf db
       goneLater <- idsOf db gone
       ours <- idsOf db (take (n - k) hashes <> again)
-      (fresh, theirs) <- withSystemTempDirectory "haskoin-store-revert-" $ \dir' ->
-        openLayered net dir' $ \other0 -> do
+      (wanted, theirs) <-
+        openWith small net dir' $ \other0 -> do
           let other = other0 {spanBits = 3}
           startChain other
           (_, _, made) <- foldM (block other) ([[]], [], []) (zip [1 :: Int ..] (take (n - k) plans <> extra))
-          (,) <$> allFamilies other <*> idsOf other made
-      -- where the blocks are in the files of the node differs: those of
-      -- the first database hold the blocks taken back too
-      let seen = placeless (without [h | h <- gone, h `notElem` again] later)
-          wanted = placeless fresh
-          placeless = map (\(name, rows) -> (name, [unslotted name row | row@(key, _) <- rows, B.take 1 key /= "\x17"]))
+          (,) <$> tablesOf other <*> idsOf other made
+      -- a block taken back is forgotten once the best one is as many
+      -- above it as the blocks kept, unless it is in the chain again
+      let top = n - k + length extra
+          stillKept = zipWith3 (\height h ids -> if height + k > top || h `elem` again then ids else Nothing) [n - k + 1 ..] gone
       return $
         mains
           === map (const (Just False)) gone
           .&&. counterexample (firstDifference expected reverted) (reverted == expected)
           .&&. counterexample ("after the others: " <> firstDifference wanted seen) (seen == wanted)
-          .&&. counterexample "the ids of the blocks taken back" (goneLater === goneIds)
+          .&&. counterexample "the ids of the blocks taken back" (goneLater === stillKept goneIds)
           .&&. counterexample "the ids of the chain" (ours === theirs)
   where
+    small = FolderOptions {keep = k, foldEvery = 1, joinAbove = 1024 * 1024}
     scripts = case net.bech32Prefix of
       Just _ ->
         [script, p2sh 0x33, "\x00\x14" <> B.replicate 20 0x44, "\x51\x20" <> B.replicate 32 0x55, "\x6a\x01\x01"]
       Nothing -> [script, p2sh 0x33, "\x76\xa9\x14" <> B.replicate 20 0x66 <> "\x88\xac", "\x6a\x01\x01"]
     p2sh b = "\xa9\x14" <> B.replicate 20 b <> "\x87"
-    -- the coins left after each block, the families after each, and the
+    -- the coins left after each block, the tables after each, and the
     -- hashes of the blocks
     block db (coins, snapshots, hashes) (height, pays) = do
       let (txs, left) = paying (last coins) pays
       h <- mine db txs
-      snapshot <- allFamilies db
+      snapshot <- tablesOf db
       let coinbase = coinbaseTx (fromIntegral height) :: Tx n
           made = [(OutPoint (txHash coinbase) 0, 5000000000)]
       return (coins <> [left <> made], snapshots <> [snapshot], hashes <> [h])
@@ -518,26 +497,8 @@ revertedProperty net plans k extra =
            in (tx : more, left)
       where
         usable = filter ((> 10000) . snd) coins :: [(OutPoint, Word64)]
-    -- the families after the revert, without what the import keeps of the
-    -- blocks taken back
-    without gone = map $ \(name, rows) -> (name,) $ case name of
-      "block" -> [(key, v) | (key, v) <- rows, key `notElem` concatMap blockKeys gone]
-      "height" ->
-        [ (key, encode (HeightVal rest))
-        | (key, v) <- rows,
-          Right (HeightVal hs) <- [decode v],
-          let rest = filter (`notElem` gone) hs,
-          not (null rest)
-        ]
-      _ -> rows
-    blockKeys h = [encode (BlockKey h), encode (BlockFileKey h)]
-    -- a head of a block or the value of a number, with no slot
-    unslotted name (key, v) = case name of
-      "block" | Right (BlockKey _) <- decode key, Right (b :: Head.BlockHead) <- decode v -> (key, encode b {Head.slot = 0})
-      "number" | Right (nv :: NumberVal) <- decode v -> (key, encode nv {slot = 0})
-      _ -> (key, v)
 
--- | What differs first between the families of two databases.
+-- | What differs first between the tables of two databases.
 firstDifference :: [(a, [(ByteString, ByteString)])] -> [(a, [(ByteString, ByteString)])] -> String
 firstDifference a b = case [(xs, ys) | ((_, xs), (_, ys)) <- zip a b, xs /= ys] of
   [] -> "no difference"

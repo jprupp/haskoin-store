@@ -22,7 +22,7 @@ spec = describe "The records of the blocks in memory" $ do
       forAll ((,,) <$> choose (1, 600) <*> choose (0, 600) <*> choose (1, 300)) $ \(n, kept, new) -> do
         let left = min n kept
             blocks = more [1000 + fromIntegral left .. 999 + fromIntegral (left + new)] (Blocks.truncate kept (added [0 .. fromIntegral n - 1]))
-        checks blocks ([0 .. fromIntegral left - 1] <> [1000 + fromIntegral left .. 999 + fromIntegral (left + new)])
+        checks blocks (take left [0 ..] <> [1000 + fromIntegral left .. 999 + fromIntegral (left + new)])
         [Blocks.heightOf blocks (hashOf h) | h <- [fromIntegral left .. fromIntegral n - 1]] `shouldSatisfy` all (== Nothing)
   it "find thousands of blocks by hash, sorted or added since" $
     checks (more [5000 .. 5100] (added [0 .. 4999])) [0 .. 5100]

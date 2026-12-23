@@ -11,7 +11,7 @@
 -- ("Haskoin.Store.Integration.BlockWriter": the store itself writes no
 -- block file), and imports it with the places of its records, with the
 -- import that the follower of a store runs
--- ('Haskoin.Store.Database.Rocks.Logic.importBlockAt'). It serves through a t'Store'
+-- ('Haskoin.Store.Database.Logic.importBlockAt'). It serves through a t'Store'
 -- that it puts together from the parts that 'Haskoin.Store.withStore'
 -- starts: the same database, the same reader of the node's block files,
 -- member of the fleet and its events, with a node whose health is always
@@ -100,7 +100,7 @@ import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..), withLogger)
 import Import (importBench)
@@ -151,12 +151,9 @@ server args = do
     -- MAX_REQUESTS: the ceiling of the limit on the long requests answered
     -- at once, whose other inputs are the store's; no limit by default
     capped <- maybe 0 read <$> lookupEnv "MAX_REQUESTS"
-    -- BLOCK_CACHE_MB: RocksDB's block cache, for a store whose reads go to
-    -- the disk; 1024 MB otherwise
-    cache <- maybe 1024 read <$> lookupEnv "BLOCK_CACHE_MB"
     let withLog f = if logged then withLogger LevelDebug f else f quiet
     withLog $ \logger ->
-      benchStore (dir </> "blocks") (storeConfig net (dir </> "db") redis logger cache) $ \store add -> do
+      benchStore (dir </> "blocks") (storeConfig net (dir </> "db") redis logger) $ \store add -> do
         mapM_ add blocks
         T.putStrLn $ "hot address: " <> addrText net hotAddr
         T.putStrLn $ "xpub: " <> xPubExport net benchXPub

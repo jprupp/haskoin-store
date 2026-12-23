@@ -12,7 +12,7 @@
 --
 -- t'StoreRead' is the queries that the web server asks about blocks,
 -- transactions, addresses and extended public keys, as a record of functions
--- in 'IO': "Haskoin.Store.Database.Query.Pooled" gives them for the RocksDB
+-- in 'IO': "Haskoin.Store.Database.Query.Pooled" gives them for the
 -- database with the fleet's pool on top, and the web server puts the cache
 -- of xpubs in front of some.
 --
@@ -770,8 +770,8 @@ blockAtOrAfterMTP r q =
     Right (Just h) -> r.getBlock h
 
 -- | The time of the block of the main chain at a height, given how to read
--- the blocks at a height and a block: those of a t'StoreRead', or of the
--- batch of an import ("Haskoin.Store.Database.Rocks.Logic"). It is what
+-- the blocks at a height and a block: those of a t'StoreRead', or of an
+-- import ("Haskoin.Store.Database.Logic"). It is what
 -- 'Haskoin.Network.Ticks.fasterBlocksHeight' reads to find where a chain
 -- of Bitcoin Cash switched to one-minute blocks, for the subsidy of a
 -- block. A height without a block of the main chain, at or below the

@@ -6,13 +6,15 @@
 -- * a store that shares the folder of the running node follows its
 --   blocks and a reorganisation from the genesis block, and serves the
 --   spent outputs of its transactions, which come from the undo records of
---   the node's files: on both nodes, whose files differ;
+--   the node's files. Started again, it gives the same answers, and a
+--   reorganisation deeper than it keeps stops it, with the marker that has
+--   it built again: on both nodes, whose files differ;
 -- * on Bitcoin Core, a store that follows the node from the genesis block, when the node is
 --   killed with @SIGKILL@ and forgets its newest blocks, waits while the
 --   node is behind and takes nothing back, follows on once the node has
---   the blocks again, and stops for good, saying why, once the node makes
---   other blocks over the places of those that it forgot again and leaves
---   them: the store keeps no copy of a block to take it back. A watch of
+--   the blocks again, and takes them back once the node makes other blocks
+--   over the places of those that it forgot again and leaves them: it
+--   needs nothing of the node's files for that. A watch of
 --   the node's files ("Haskoin.Store.Node.Watch") follows the same node
 --   beside the store, as the store's own does: the node's flush, its
 --   crossing into a new file, and its start after the kill, as a real
@@ -25,10 +27,11 @@
 --   do, and refuses another folder on its database.
 module Haskoin.Store.SharedNodeSpec (spec) where
 
-import Control.Concurrent.Async (link, race, wait, withAsync)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (ExceptionInLinkedThread (..), link, race, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically, check)
-import Control.Exception (onException)
+import Control.Exception (SomeException, fromException, onException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key qualified as Key
@@ -42,6 +45,7 @@ import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Vector qualified as V
 import Data.Word (Word64)
 import Haskoin
   ( BlockHash,
@@ -64,7 +68,7 @@ import Haskoin
 import Haskoin.Store (Store (..), StoreConfig (..), withStore)
 import Haskoin.Store.CommandLineSpec (programPath)
 import Haskoin.Store.Data (NodeHealth (..))
-import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Spends (folderSpends)
@@ -94,6 +98,7 @@ import Haskoin.Store.Node.Watch
 import Haskoin.Store.Node.Watch qualified as Watch
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.NodeHealth (HealthReads (..))
+import Haskoin.Store.Prepare (RebuildNeeded (..), rebuildMarker)
 import Haskoin.Store.Services
   ( Backend (..),
     Secret (..),
@@ -132,12 +137,12 @@ spec = do
   -- key, and only Bitcoin Cash Node's undo records hold tokens
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     describe ("A store that shares the folder of a running node, on " <> name kind) $
-      it "follows blocks and a reorganisation, serves spent outputs of its undo files" $
+      it "follows blocks and a reorganisation, serves spent outputs of its undo files, and starts again on its own files" $
         inPlace kind
   -- what a node writes after a crash, and what the store does with it, is
   -- the same on both
   describe "A store that shares the files of a node killed with SIGKILL, on Bitcoin Core" $
-    it "waits while the node is behind, follows it on, and stops for good for a block that it cannot take back" $
+    it "waits while the node is behind, follows it on, and takes back blocks that the node wrote over" $
       killed BitcoinCore
   -- the rules of the folder are the same for both nodes, and the check of
   -- a folder of Bitcoin Cash Node's is that of "Haskoin.Store.StartSpec",
@@ -164,9 +169,12 @@ inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
   (logger, logged) <- keeping
   let cfg =
         (storeConfig net logger (dir </> "store") chain.redisUrl node)
-          { follow = Just (followReading blocks node)
+          { follow = Just (followReading blocks node),
+            -- fewer blocks than the chain has, so that most of it goes to
+            -- the files of the store
+            keep = 4
           }
-  showingLog logged $ served logger cfg $ \store server -> do
+  (top, paths, first) <- showingLog logged $ served logger cfg $ \store server -> do
     waitBest store =<< bestOf node
     -- a payment, and a branch of two blocks that the node leaves for four
     to <- getNewAddress node
@@ -175,11 +183,54 @@ inPlace kind = withChain "shared-boot" kind [] $ \chain dir blocks -> do
     waitBest store =<< hashOf (last left)
     forM_ (take 1 left) (\h -> rpc node "invalidateblock" [String h])
     void (sendTo node to 450000)
-    right <- generateTo node 4 miner
+    right <- generateTo node 4 =<< getNewAddress node
     waitBest store =<< hashOf (last right)
     -- every transaction of the chain, with the outputs that it spends
     top <- heightOf node =<< bestOf node
     spentServed node server top
+    -- both payments, each once, whichever branch had them
+    (_, balance) <- getJSON server ("/address/" <> T.unpack to <> "/balance")
+    field "confirmed" balance `shouldBe` Just (Number 800000)
+    (_, stats) <- getJSON server "/dbstats"
+    (field "settled" stats >>= field "height") `shouldSatisfy` (> Just (Number 100))
+    txids <- fmap concat . forM [0 .. top] $ \h ->
+      rpc node "getblockhash" [Number (fromIntegral h)] >>= \case
+        String t -> blockTxids node t
+        other -> fail ("getblockhash: " <> show other)
+    let paths =
+          ["/block/height/" <> show h | h <- [0 .. top]]
+            <> ["/transaction/" <> T.unpack t | t <- txids]
+            <> ["/address/" <> T.unpack a <> what | a <- [to, miner], what <- ["/balance", "/transactions?limit=200", "/unspent?limit=200"]]
+    first <- mapM (answer server) paths
+    [path | (path, (status, _)) <- zip paths first, status /= 200] `shouldBe` []
+    return (top, paths, first)
+  -- started again, the store reads its files, takes the newest blocks from
+  -- the node once more, and gives the same answers. The node then leaves
+  -- more blocks than the store keeps: it stops, to be built again
+  let marker = rebuildMarker cfg.folder
+  ended <- try . showingLog logged $ served logger cfg $ \store server -> do
+    waitBest store =<< bestOf node
+    again <- mapM (answer server) paths
+    [path | (path, a, b) <- zip3 paths first again, a /= b] `shouldBe` []
+    doesFileExist marker `shouldReturn` False
+    rpc node "getblockhash" [Number (fromIntegral (top - 5))] >>= \h -> void (rpc node "invalidateblock" [h])
+    -- to another address: a block to the same one, of the same second, would
+    -- be the block that the node was just told to refuse
+    void (generateTo node 8 =<< getNewAddress node)
+    threadDelay 120000000
+  case ended of
+    Left e | Just (RebuildNeeded _) <- rebuildOf e -> doesFileExist marker `shouldReturn` True
+    Left e -> throwIO e
+    Right () -> expectationFailure "The store did not stop for a reorganisation deeper than it keeps"
+  where
+    -- the blocks taken back are kept for the life of the process only:
+    -- those of a height are compared without them
+    answer server path =
+      fmap (\case Array v -> Array (V.filter ((/= Just (Bool False)) . field "mainchain") v); other -> other) <$> getJSON server path
+    rebuildOf :: SomeException -> Maybe RebuildNeeded
+    rebuildOf e
+      | Just (ExceptionInLinkedThread _ inner) <- fromException e = rebuildOf inner
+      | otherwise = fromException e
 
 -- | Every transaction of the blocks up to a height but the coinbases is
 -- served with the amount and the script of each output that it spends,
@@ -267,7 +318,9 @@ killed kind = withChain "shared-kill" kind [] $ \chain dir blocks -> do
   (logger, logged) <- keeping
   let shared =
         (storeConfig net logger (dir </> "shared") chain.redisUrl node)
-          { follow = Just (followReading blocks node)
+          { follow = Just (followReading blocks node),
+            -- more blocks than the node forgets below
+            keep = 1000
           }
   showingLog logged $ served logger shared $ \store server -> do
     to <- getNewAddress node
@@ -346,16 +399,18 @@ killed kind = withChain "shared-kill" kind [] $ \chain dir blocks -> do
     -- asked for is the block or an error, never other bytes
     neverOther net server lostBlocks
     -- the node left the store's best block, and its files no longer hold
-    -- it: the store cannot take it back, and stops for good, with why
-    waitStop store "Only a new database mends this"
-    Just stop <- (.stop) <$> atomically store.nodeHealth.node
-    stop `shouldSatisfy` T.isInfixOf (blockHashToHex top)
-    Q.getBestBlock store.db `shouldReturn` Just top
+    -- it: the store takes it back all the same, from what it keeps of it
+    -- in memory, and follows the new chain
+    let newTop = last newHashes
+    waitBest store newTop
     neverOther net server lostBlocks
-    fst <$> getJSON server "/health" `shouldReturn` 503
-    -- it goes on answering from its own chain
+    -- a block taken back is gone, or said to be off the main chain
+    left <- forM lostBlocks $ \(h, _) -> getJSON server ("/block/" <> T.unpack h <> "?notx=true")
+    left `shouldSatisfy` all (\(code, b) -> code == 404 || field "mainchain" b == Just (Bool False))
+    (balanceStatus, balance) <- getJSON server ("/address/" <> T.unpack gone <> "/balance")
+    (balanceStatus, field "confirmed" balance, field "received" balance) `shouldBe` (200, Just (Number 0), Just (Number 0))
     (status, best) <- getJSON server "/block/best?notx=true"
-    (status, textField "hash" best) `shouldBe` (200, Just (blockHashToHex top))
+    (status, textField "hash" best) `shouldBe` (200, Just (blockHashToHex newTop))
     -- the new blocks become durable at the node's next flush, given
     -- before an update that came before it
     u9 <- updated folder watch8
@@ -490,8 +545,8 @@ commandLine kind = do
       -- a path inside it, and a plain process is given a log of its own
       moved <-
         backend <&> \case
-          Processes -> ["-debuglogfile=" <> logDir </> "debug.log"]
-          Containers -> []
+          Processes -> ["-coinstatsindex=1", "-debuglogfile=" <> logDir </> "debug.log"]
+          Containers -> ["-coinstatsindex=1"]
       withChain "shared-locate" kind moved $ \chain dir blocks -> do
         let node = chain.node
             net = nodeNetwork kind
@@ -508,10 +563,11 @@ commandLine kind = do
               ]
             says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
             refused text result@(code, _) = (code `shouldBe` Just (ExitFailure 1)) >> says text result
-        -- a block ends the node's initial download, which a store with an
-        -- empty database waits for ("Haskoin.Store.Prepare")
+        -- more blocks than the store keeps in memory, so that it builds its
+        -- files at its first start ("Haskoin.Store.Prepare"): they record
+        -- the folder of the node
         ensureWallet node
-        void (generateTo node 1 =<< getNewAddress node)
+        void (generateTo node 130 =<< getNewAddress node)
         -- the node is on this machine, and its log path is
         -- inside its container: no folder of this machine is at it
         refusal <- runUntil program (args "refused") (const False)
@@ -520,7 +576,7 @@ commandLine kind = do
         doesDirectoryExist (dir </> "refused" </> net.name </> "db") `shouldReturn` False
         -- the folder given
         sharing <-
-          runUntil program (args "shared" <> ["--node-blocks", blocks]) (reads' "in the node's block files in")
+          runUntil program (args "shared" <> ["--node-blocks", blocks]) ("The bootstrap ended at block" `isInfixOf`)
         says ("The store reads the node's block files in " <> blocks) sharing
         -- a copy of the node's folder, which passes every check of a
         -- node's folder, is not the folder of the database
@@ -528,9 +584,6 @@ commandLine kind = do
         callProcess "cp" ["-r", blocks, copy]
         refused ("Name " <> blocks <> " with --node-blocks")
           =<< runUntil program (args "shared" <> ["--node-blocks", copy]) (const False)
-  where
-    -- the line of the database that writes the mode
-    reads' text line = "The database " `isInfixOf` line && text `isInfixOf` line
 
 -- | Runs the program until a line of what it writes satisfies a test, and
 -- then stops it, or until it ends by itself, for two minutes at most:

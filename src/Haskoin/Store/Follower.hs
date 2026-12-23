@@ -44,8 +44,8 @@
 --
 -- The store keeps no block files of its own (@docs\/shared-files.md@):
 -- it reads each block where the node wrote it ("Haskoin.Store.Node.Shared"),
--- and the import records its places, block and undo record, in the same
--- batch ('Haskoin.Store.Database.Rocks.Logic.importBlockAt'): nothing is copied, and
+-- and the import records its places, block and undo record, in the step of
+-- the block ('Haskoin.Store.Database.Logic.importBlockAt'): nothing is copied, and
 -- nothing is written to the node's files. Before each walk it updates its
 -- watch of the node's files, and at the first walk, after each new
 -- session of the link, after the node started again, and when the update
@@ -56,8 +56,8 @@
 -- a block that the node has and its files do not stops the store.
 --
 -- A block is not validated: the node is its judge. A block taken back is
--- read in the node's files too, at the places that its import recorded
--- ('Haskoin.Store.Database.Rocks.Logic.revertBlock'): the store keeps no copy of it.
+-- not read at all: the store drops its step from the recent layer of its
+-- folder ('Haskoin.Store.Database.Logic.takeBack'), in memory.
 --
 -- = When it is in sync
 --
@@ -86,11 +86,8 @@
 --   before it flushed its files ('Haskoin.Store.Follow.Behind'). The store
 --   takes nothing back for that, and follows on once the node's chain
 --   reaches its height;
--- * the node's best chain left a block of the store's chain whose records
---   the node's files no longer hold ('Haskoin.Store.Follow.Gone'). This
---   one is for good: only a new database mends it;
 -- * a reorganisation deeper than the store keeps
---   ('Haskoin.Store.Follow.TooDeep'). The follower writes the marker
+--   ('Haskoin.Store.Follow.TooDeep', 'Haskoin.Store.Follow.NotKept'). The follower writes the marker
 --   @rebuild@ ('Haskoin.Store.Prepare.markRebuild') and throws
 --   t'RebuildNeeded': the store stops, the program exits with status 75,
 --   and the next start builds the database again from nothing;
@@ -174,21 +171,18 @@ import Haskoin.Store.BlockStore.Import
   ( Importer (..),
     ImporterConfig (..),
     blockText,
+    importNotify,
     newImporter,
-    runImport,
-    runImportNotify,
     setStoreHeight,
     startImporter,
-    withBlockTiming,
+    takeBackNotify,
   )
 import Haskoin.Store.ChainView (ChainHeader (..))
-import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Rocks.BlockIndex (blockFileOps, getBlockFileVal, getLeftForGood, leftForGoodOps)
-import Haskoin.Store.Database.Rocks.Logic (importBlockAt, revertBlock)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Rocks.Writer (writeRaw)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getLeftForGood, noteMoved, setLeftForGood)
+import Haskoin.Store.Database.Logic (TakeBackFailure (..))
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Follow
@@ -225,7 +219,6 @@ import Haskoin.Store.Node.Watch (Located (..), StampChange (..), WatchFailure (.
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Prepare (RebuildNeeded (..), markRebuild, rebuildMarker)
 import Haskoin.Store.Prepared (ImportException (..))
-import NQE (publish)
 
 -- | What the follower needs.
 data FollowerConfig (n :: Net) = FollowerConfig
@@ -407,7 +400,7 @@ followerUnlinkedSTM self = writeTVar self.recheck True
 
 -- | Where a block is now in the node's files, asked by a reader that found
 -- other bytes at the places that the database recorded for it
--- ('Haskoin.Store.Database.Rocks.Reader.relocate'): the block read and checked
+-- ('Haskoin.Store.Database.Reader.relocate'): the block read and checked
 -- where the watch finds it, or 'Nothing' if the files do not hold it, or
 -- the watch failed. It wakes the follower to check its chain at once,
 -- which writes the new places, so that the next read finds them; the
@@ -475,6 +468,7 @@ follow self = do
                 ["Following the node: took", show back, "blocks back and", show on, "in"]
               setStoreHeight self.importer
             Right (Refused p@(Follow.TooDeep tip _ _)) -> rebuild p tip
+            Right (Refused p@(Follow.NotKept tip)) -> rebuild p tip
             Right (Refused p) -> refuse now p
             Left e
               | Just (ImportFailed why) <- fromException e -> lasting why
@@ -494,14 +488,10 @@ follow self = do
           atomically (writeTVar self.stopped Nothing)
           say self LevelWarn "The node can be followed again: following it"
         _ -> return ()
-    -- a block that the store cannot take back is for good; the rest is
     -- looked at again when the node or its files change
     refuse now p = do
       let (h, height) = problemBlock p
-          kind = case p of
-            Follow.Gone {} -> Lasting
-            _ -> Walked
-      stopWith self kind (if kind == Walked then Just now else Nothing) h height (describeProblem p)
+      stopWith self Walked (Just now) h height (describeProblem p)
     -- deeper than the store keeps: the marker, synced, then the stop of
     -- the store, which the program ends with status 75
     rebuild p tip = do
@@ -559,7 +549,7 @@ witness self = do
 problemBlock :: Problem -> (BlockHash, BlockHeight)
 problemBlock = \case
   Follow.Behind tip _ _ -> (tip.hash, tip.height)
-  Follow.Gone tip _ -> (tip.hash, tip.height)
+  Follow.NotKept tip -> (tip.hash, tip.height)
   Follow.TooDeep tip _ _ -> (tip.hash, tip.height)
   Follow.Genesis ours _ -> (ours, 0)
   Follow.WrongBytes asked height _ -> (asked, height)
@@ -602,18 +592,15 @@ prepareFiles self = do
       checkChain self shared `onException` atomically (writeTVar self.recheck True)
   recordLeftForGood self shared
 
--- | The first block file that may not be left for good, written to the
--- database when the watch moved it up: the next start of the store walks
+-- | The first block file that may not be left for good, set in the
+-- database when the watch moved it up (the next fold writes it): the next start of the store walks
 -- the files from it, and checks only the blocks that may be above it
 -- ('Haskoin.Store.Manager.Files.startShared', 'checkChain').
-recordLeftForGood :: (KnownNetwork n) => Follower n -> Shared n -> IO ()
+recordLeftForGood :: Follower n -> Shared n -> IO ()
 recordLeftForGood self shared = do
   now <- leftForGoodNow shared
   recorded <- getLeftForGood db
-  when (maybe True (< now) recorded) $
-    runImport self.importer self.importer.config.net (\wr -> writeRaw wr (leftForGoodOps now)) >>= \case
-      Left e -> throwIO (ImportFailed e)
-      Right () -> return ()
+  when (maybe True (< now) recorded) (setLeftForGood db now)
   where
     db = self.importer.config.db
 
@@ -624,8 +611,8 @@ recordLeftForGood self shared = do
 -- later flush of the node makes durable.
 --
 -- * Where the files hold it, nothing changes.
--- * Somewhere else, the block is read at its new place, and its places
---   are written over the old ones, with a warning: after the node starts
+-- * Somewhere else, the block is read at its new place, and that
+--   place is noted in memory over the old one, with a warning: after the node starts
 --   again, it writes again the blocks that it had not flushed, at other
 --   places. The block's transactions do not change: what the database
 --   holds of them is within the block, not of a file.
@@ -682,7 +669,6 @@ checkChain self shared = do
   markChecked shared since
   where
     db = self.importer.config.db
-    net = self.importer.config.net
     progressEvery = 500
     look since tip height nodes =
       mainAt db height >>= \case
@@ -724,9 +710,8 @@ checkChain self shared = do
         Right _ -> return ()
         Left what -> throwIO (FilesBroken h height (describeFetched h (OtherBytes located.block what)))
       let val = BlockFileVal {block = located.block, undo = located.undo}
-      runImport self.importer net (\wr -> writeRaw wr (blockFileOps db.db h val)) >>= \case
-        Left e -> throwIO (ImportFailed e)
-        Right () -> tell (describePlaces located.block located.undo)
+      noteMoved db h val
+      tell (describePlaces located.block located.undo)
 
 -- | What a check of the store's chain looks at: the store's tip, the
 -- lowest height to check, and how many blocks that is.
@@ -904,39 +889,30 @@ walking self since =
           writeTVar self.reorganising True
           modifyTVar' self.walkedFrom (maybe (Just from) Just)
         say self LevelWarn ("Taking back block " <> blockHashToHex h <> ": the node left it")
-        runImport self.importer net (`revertBlock` h) >>= \case
-          -- the node's files no longer hold it: nothing was written
-          Left BlockNotInFiles -> return False
-          Left e -> throwIO (ImportFailed e)
-          Right () -> do
-            -- as after an import: the member first, then whoever listens
-            Q.getBestBlock db >>= mapM_ (\b -> cfg.onBest b >> publish (StoreBestBlock b) cfg.pub)
-            return True,
+        takeBackNotify self.importer h >>= \case
+          Right () -> return True
+          -- the files have its step: nothing changed
+          Left (StepsNotDropped _) -> return False
+          Left (NotToTakeBack e) -> throwIO (ImportFailed e),
       import' = \t (blk, places) -> do
         parent <-
           Q.getBlock db t.hash >>= \case
             Just bd -> return bd
             Nothing -> throwIO (userError ("The database lacks block " <> T.unpack (blockHashToHex t.hash)))
-        let h = headerHash blk.header
-            node =
+        let node =
               BlockNode
                 { header = blk.header,
                   height = t.height + 1,
                   work = parent.work + headerWork blk.header
                 }
-            -- the places in the node's files, in the batch of the import
-            keep wr = importBlockAt wr blk node places
-        r <- withBlockTiming self.importer (runImportNotify self.importer (Just h) keep)
-        case r of
+        importNotify self.importer blk node places >>= \case
           Left e -> throwIO (ImportFailed e)
           Right _ -> do
             say self LevelInfo ("Best block: " <> blockText node (Just blk))
     }
   where
     lk = self.config.link
-    cfg = self.importer.config
-    db = cfg.db
-    net = cfg.net
+    db = self.importer.config.db
     -- a new best block of the node, with when the store first heard of it
     heard height h = do
       now <- round <$> getPOSIXTime

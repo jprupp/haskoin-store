@@ -42,7 +42,7 @@ where
 
 import Haskoin (KnownNetwork, Net, Network)
 import Haskoin.Store.Common (StoreEvent)
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader)
+import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Fleet.Member (Member)
 import Haskoin.Store.Log (withSource)
 import Haskoin.Store.Manager.Config (FollowNode (..), StoreClocks (..), StoreConfig (..), defaultClocks)

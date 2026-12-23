@@ -8,13 +8,13 @@
 -- The web server answers a request about a wallet from the database alone:
 -- the balances of the wallet's addresses come from its tree in the
 -- cache of xpubs ("Haskoin.Store.XPub.Tree") or are scanned, and the
--- transactions and unspent outputs of each address are read from RocksDB
+-- transactions and unspent outputs of each address are read from its files
 -- at each request. This measures that on a made-up chain with a store as
 -- the load test builds it ("XPubLoad", "BenchStore"):
 --
 -- A. __Depth from the database, breadth given.__ With the used addresses
 --    of a wallet and their balance records in hand (read once, untimed),
---    how long RocksDB alone takes, with no Redis and an empty pool, for the
+--    how long the database alone takes, with no Redis and an empty pool, for the
 --    newest 100 transaction ids of the wallet ('getAddressesTxs' with a
 --    limit of 100, over the addresses that have transactions) and for its
 --    unspent outputs (over the addresses that have some, with a limit of
@@ -29,9 +29,8 @@
 --
 -- Also timed, for the same sets of addresses: the scan split in two (deriving
 -- the addresses alone, with no database, and the balance reads alone), and
--- one multi-get of the balances ('getBalances') against one 'getBalance' for
--- each address, which shows what opening and seeking N iterators costs by
--- itself.
+-- one read of all the balances ('getBalances') against one 'getBalance' for
+-- each address.
 --
 -- = The chain
 --
@@ -75,14 +74,14 @@ import Data.List (mapAccumL, sort, transpose)
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Word (Word32)
-import Database.RocksDB (iterSeek, iterValid)
 import GHC.Conc (getNumCapabilities, getNumProcessors)
 import GHC.RTS.Flags (GCFlags (..), getGCFlags)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, xPubTxCount)
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Reader (withSnapshotReader)
 import Haskoin.Store.Fleet.Member (memberTip, setHealthy)
 import Haskoin.Store.Integration.Secret (Secret (..), withSecret)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
@@ -292,11 +291,9 @@ deriveScanned net gap w = do
 -- read of the history does before it asks for the ids.
 positionsOf :: (KnownNetwork n) => DatabaseReader n -> Address n -> IO [BlockRef]
 positionsOf db a =
-  Q.withManyIters db (addrTxCF db.db) [AddrTxKeyA a] $ \case
-    [it] -> Q.withPlaces db $ \places -> do
-      refs <- runConduit (Q.chainRefsC db places it a Nothing .| sinkList)
-      evaluate (foldl' (\n b -> b `seq` n + 1) (0 :: Int) refs) >> return refs
-    its -> fail ("xpub-depth: one iterator wanted, not " <> show (length its))
+  withSnapshotReader db $ \r -> Q.withPlaces r $ \places -> do
+    refs <- runConduit (Q.chainRefsC r places a Nothing .| sinkList)
+    evaluate (foldl' (\n b -> b `seq` n + 1) (0 :: Int) refs) >> return refs
 
 -- | One read, as it is repeated: its name and what it runs, which gives
 -- how many rows it returned.
@@ -346,7 +343,7 @@ measureA cfg net gap db chain w = do
           Probe "all unspent outputs" (length <$> chain.getAddressesUnspents withOuts defaultLimits),
           Probe "scan, xPubBals (derived)" (length <$> chain.xPubBals spec),
           Probe "  derive the scanned addresses" (length <$> deriveScanned net gap w),
-          Probe "  getBalances, one multi-get" (length <$> chain.getBalances scanAddrs),
+          Probe "  getBalances, all at once" (length <$> chain.getBalances scanAddrs),
           Probe "  getBalance, one per address" (length <$> mapM chain.getBalance scanAddrs),
           Probe "history, positions only (scan, per address)" (sum <$> mapM (fmap length . positionsOf db) withTxs),
           Probe "  ids, getTxIdsAt once per address" (sum <$> mapM (\ps -> length <$> Q.getTxIdsAt db ps) places),
@@ -411,45 +408,6 @@ reportA cfg s ks = do
     range xs = let ys = sort xs in printf "%d to %d" (head' ys) (last ys) :: String
 
 -------------------------------------------------------------------------------
--- C: what an iterator costs
--------------------------------------------------------------------------------
-
--- | Time opening N iterators on the transaction index with 'Q.withManyIters',
--- and opening and seeking each (no row read), for the addresses given.
-iteratorCosts :: (KnownNetwork n) => Config -> DatabaseReader n -> [Address n] -> IO ()
-iteratorCosts cfg r addrs = do
-  putStrLn "\nC. What N iterators cost by themselves (the transaction index of the addresses of one wallet, ms)"
-  printf
-    "  %-8s %-44s %10s %10s %14s\n"
-    ("N" :: String)
-    ("" :: String)
-    ("median" :: String)
-    ("worst" :: String)
-    ("us per iterator" :: String)
-  forM_ [10, 100, 1000, 10000] $ \n -> do
-    let as = take n addrs
-        keys = map AddrTxKeyA as
-        open = Q.withManyIters r (addrTxCF r.db) keys (\its -> evaluate (length its))
-        seek =
-          Q.withManyIters r (addrTxCF r.db) keys $ \its ->
-            fmap length . forM (zip as its) $ \(a, it) -> iterSeek it (encode (AddrTxKeyA a)) >> iterValid it
-    if length as < n
-      then printf "  %-8d the wallet has only %d addresses\n" n (length as)
-      else forM_
-        [("open (withManyIters)", open), ("open and seek each (iterSeek, iterValid)", seek)]
-        $ \(label :: String, act) -> do
-          _ <- act
-          ts <- forM [1 .. cfg.reps] (const (snd <$> timed act))
-          printf
-            "  %-8d %-44s %10.3f %10.3f %14.2f\n"
-            n
-            label
-            (median ts)
-            (worst ts)
-            (1000 * median ts / fromIntegral n)
-  hFlush stdout
-
--------------------------------------------------------------------------------
 -- The run
 -------------------------------------------------------------------------------
 
@@ -488,7 +446,7 @@ xpubDepthBench args = do
     (fromIntegral (t1 - t0) / 1e9 :: Double)
   withSystemTempDirectory "haskoin-store-xpub-depth-" $ \dir ->
     withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet 1024
+      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "xpub-depth: the store has no fleet member") return store.fleet
         -- no web server says that the store is well: the member takes no turn
@@ -505,13 +463,7 @@ xpubDepthBench args = do
         timeout 120000000 waitTip >>= maybe (fail "xpub-depth: the fleet did not reach the best block in 120 s") return
         let chain = pooledRead store.db emptyPool
             gap = fromIntegral store.db.maxGap
-        putStrLn "\nA. Depth from the database with the addresses known (RocksDB alone, no Redis, empty pool)"
-        known <- forM sets $ \s -> do
+        putStrLn "\nA. Depth from the database with the addresses known (the database alone, no Redis, empty pool)"
+        forM_ sets $ \s -> do
           ks <- forM s.members (measureA cfg net gap store.db chain)
           reportA cfg s ks
-          return (s, ks)
-        case [w | (s, _) <- known, s.kind.label == "10,000 addresses", w <- take 1 s.members] of
-          w : _ -> do
-            bals <- chain.xPubBals XPubSpec {key = w.key, deriv = DeriveNormal}
-            iteratorCosts cfg store.db (Q.usedAddresses bals)
-          [] -> putStrLn "no wallet of 10,000 addresses for C"

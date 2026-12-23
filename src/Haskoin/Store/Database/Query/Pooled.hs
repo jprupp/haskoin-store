@@ -72,7 +72,6 @@ import Conduit
   ( ConduitT,
     await,
     awaitForever,
-    concatMapC,
     dropC,
     filterC,
     lift,
@@ -92,7 +91,6 @@ import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Bytewise (Serial, encode)
-import Data.Bytewise qualified as P
 import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
@@ -105,8 +103,6 @@ import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Ord (Down (..))
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word16, Word32, Word64)
-import Database.RocksDB (Iterator)
-import Database.RocksDB.Query (matchingAsListCF)
 import Haskoin
   ( Address,
     KnownNetwork,
@@ -123,6 +119,7 @@ import Haskoin
     scriptToAddressBS,
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
+import Haskoin.Store.Codec (encodeSmall)
 import Haskoin.Store.Common
   ( Group (..),
     GroupAt (..),
@@ -163,36 +160,23 @@ import Haskoin.Store.Data
     zeroBalance,
   )
 import Haskoin.Store.Database.BlockPages (blockSlices, blockTxBytePages, blockTxDataPages)
-import Haskoin.Store.Database.Rocks.Bodies (chainTxBytes, chainTxData)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader
+import Haskoin.Store.Database.Bodies (chainTx, chainTxBytes, chainTxData)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     Derived (..),
-    addrOutCF,
-    addrTxCF,
-    catOutCF,
-    catTxCF,
     derivedAddrs,
-    txCF,
     withSnapshotReader,
   )
-import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, runGetSmall)
 import Haskoin.Store.Database.Types
-  ( AddrOutKey (..),
-    AddrTxKey (..),
-    CatOutKey (..),
-    CatTxKey (..),
-    CategorySummary (..),
+  ( CategorySummary (..),
     Entry (..),
     MemSummary (..),
-    OutVal (..),
     PoolTokens (..),
     TokBalVal (..),
-    TxKey (..),
     addReceived,
     decodeTxKey,
     defaultTokBalVal,
-    toUnspent,
   )
 import Haskoin.Store.Web.Pieces (pageSpans)
 
@@ -254,7 +238,7 @@ pooledRead r pool =
       getBlocksAtHeight = Q.getBlocksAtHeight r,
       getBlock = Q.getBlock r,
       getBlockHead = Q.getBlockHead r,
-      getBlockTxIds = \size b -> Q.txIdPages r b.slot b.count size,
+      getBlockTxIds = \size b -> Q.txIdPages r b size,
       getTxData = \h -> only <$> getManyTxData r pool [h],
       getManyTxData = getManyTxData r pool,
       getManyTxBytes = getManyTxBytes r pool,
@@ -316,7 +300,7 @@ emptyPool =
       categoryOuts = \_ _ _ -> return []
     }
 
--- | The queries of the chain alone, each on a snapshot of the database of
+-- | The queries of the chain alone, each on a view of the database of
 -- its own, taken when it is asked: for code that asks one thing at a time,
 -- outside of a request, such as the block store and the web server before
 -- it has a view of the fleet tip. Queries asked one after the other may see
@@ -329,9 +313,9 @@ chainRead r =
       getBlocksAtHeight = \h -> one (\q -> q.getBlocksAtHeight h),
       getBlock = \h -> one (\q -> q.getBlock h),
       getBlockHead = \h -> one (\q -> q.getBlockHead h),
-      -- each page on a snapshot of its own, as the other queries
+      -- each page on a view of its own, as the other queries
       getBlockTxIds = \size b ->
-        [ withSnapshotReader r (\s -> Q.txIdsFrom s b.slot start n)
+        [ withSnapshotReader r (\s -> Q.txIdsFrom s b start n)
         | (start, n) <- pageSpans size b.count
         ],
       getTxData = \h -> one (\q -> q.getTxData h),
@@ -339,7 +323,7 @@ chainRead r =
       getManyTxBytes = \hs -> one (\q -> q.getManyTxBytes hs),
       -- the slices are read in the node's files, not in the database
       getBlockSlices = \h -> one (\q -> q.getBlockSlices h),
-      -- each piece on a snapshot of its own, as the other queries, by key
+      -- each piece on a view of its own, as the other queries, by key
       getBlockTransactions = \size b -> return (blockTxPieces (chainRead r) size b),
       getBlockTxBytes = \size b -> return (blockBytePieces (chainRead r) size b),
       getSpender = \p -> one (\q -> q.getSpender p),
@@ -405,16 +389,16 @@ getManyTxData r pool hs = do
 -- block but the spenders of its outputs: its place is the height of the
 -- block and its position, its time the time of the block, and it is
 -- neither deleted nor replaceable (@prepareTxData@ of
--- "Haskoin.Store.Database.Rocks.Logic"). Before the status, the ids of the block are
--- read from its slots ('Haskoin.Store.Database.Rocks.Query.blockTxIds'), with
+-- "Haskoin.Store.Database.Logic"). Before the status, the ids of the block are
+-- read from the folder ('Haskoin.Store.Database.Query.blockTxIds'), with
 -- no hash computed, and the spenders that the pool has for their outputs
 -- are asked in a few questions, for the whole block: the answer is of one
 -- moment of the pool, whatever the pool does while it is sent, and a tip
 -- that moves does not end it. Then each piece reads on in the records of
 -- the block, where the piece before it stopped
 -- ('Haskoin.Store.Database.BlockPages.blockTxDataPages'), and the
--- spenders of its outputs in the chain with one multi-get
--- ('Haskoin.Store.Database.Rocks.Query.chainSpendersOf'). What the answer holds
+-- spenders of its outputs in the chain with one read
+-- ('Haskoin.Store.Database.Query.chainSpendersOf'). What the answer holds
 -- is the ids of the block and the spenders in the pool, 32 bytes and a
 -- few words a transaction, and a piece its own transactions and a slice
 -- of the records, whatever the size of the block.
@@ -441,7 +425,7 @@ tipBlockTransactions r pool byKey size b =
       -- the ids, and the spenders in the pool, of the whole block at once,
       -- before the status: as one answer, whatever the pool does while it
       -- is sent, and a few questions to the pool, not one a page
-      ids <- Q.blockTxIds r b.slot b.count
+      ids <- Q.blockTxIds r b
       poolSpenders pool ids <&> \case
         Nothing -> blockTxPieces byKey size b
         Just pooled ->
@@ -550,9 +534,8 @@ known r pool hs = do
 getNumTxData :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> Word64 -> IO [TxData n]
 getNumTxData r pool i = do
   inPool <- pool.startingWith prefix
-  chain <- matchingAsListCF r.db (txCF r.db) (TxKeyS prefix)
-  let confirmed = [h | (TxKey h, _ :: BlockRef) <- chain]
-  found <- known r pool (filter seventh (inPool <> confirmed))
+  confirmed <- Q.getTxIdsNumbered r i
+  found <- known r pool (filter seventh inPool <> confirmed)
   return (Map.elems found)
   where
     (prefix, bits) = decodeTxKey i
@@ -628,7 +611,7 @@ getUnspent r pool p =
   pool.spenders [p] >>= \case
     [Just _] -> return Nothing
     _ ->
-      Q.getUnspent r p >>= \case
+      Q.getUnspent r (chainTx r) p >>= \case
         Just u -> return (Just u)
         Nothing -> (>>= output) . only <$> pool.bodies [p.hash]
   where
@@ -658,6 +641,13 @@ data From
   | -- | in the chain's part, at this position: nothing of the pool is in
     -- the page
     InChain !BlockRef
+
+-- | The position in the chain where a page starts, or 'Nothing' for the
+-- newest of the chain.
+inChain :: From -> Maybe BlockRef
+inChain = \case
+  InChain position -> Just position
+  _ -> Nothing
 
 -- | A transaction in a list of those of some addresses, before the ids of
 -- the page are read: one of the pool, with its id, or one of the chain by
@@ -689,37 +679,19 @@ rowTxs r rows = do
 -- | Transactions of an address in the chain, newest first, from where a
 -- page starts, streamed from the history of the address, each number
 -- turned into its place ('Q.chainRefsC').
-chainTxsC :: (KnownNetwork n) => DatabaseReader n -> Q.Places -> From -> Address n -> Iterator -> ConduitT i Row IO ()
-chainTxsC r places from a it = do
-  start <- case from of
-    InChain position -> liftIO (Q.startNumber r position)
-    _ -> return Nothing
-  Q.chainPlacesC r places it a start .| mapC (uncurry Chained)
+chainTxsC :: (KnownNetwork n) => DatabaseReader n -> Q.Places -> From -> Address n -> ConduitT i Row IO ()
+chainTxsC r places from a = Q.chainTxsC r places (inChain from) a .| mapC (uncurry Chained)
 
 -- | Unspent outputs of an address in the chain, newest first, from where a
 -- page starts, streamed from the index of the address. Those that the
 -- pool spends are among them.
-chainUnspentsC :: (KnownNetwork n) => DatabaseReader n -> From -> Address n -> Iterator -> ConduitT i (Unspent n) IO ()
-chainUnspentsC r from a it = chainUnspentsPastC r from a it 0
+chainUnspentsC :: (KnownNetwork n) => DatabaseReader n -> From -> Address n -> ConduitT i (Unspent n) IO ()
+chainUnspentsC r from = Q.chainUnspentsC r (inChain from)
 
 -- | The unspent outputs of 'chainUnspentsC' after so many, which are passed
 -- over without being read.
-chainUnspentsPastC ::
-  forall n i.
-  (KnownNetwork n) =>
-  DatabaseReader n ->
-  From ->
-  Address n ->
-  Iterator ->
-  Int ->
-  ConduitT i (Unspent n) IO ()
-chainUnspentsPastC _ from a it skip = chain .| concatMapC output
-  where
-    chain = case from of
-      InChain position -> Q.scanPast it (AddrOutKeyA a) (AddrOutKeyB a position) skip
-      _ -> Q.scanPast it (AddrOutKeyA a) (AddrOutKeyA a) skip
-    output :: (AddrOutKey n, OutVal) -> Maybe (Unspent n)
-    output = uncurry toUnspent
+chainUnspentsPastC :: (KnownNetwork n) => DatabaseReader n -> From -> Address n -> Int -> ConduitT i (Unspent n) IO ()
+chainUnspentsPastC r from = Q.chainUnspentsPastC r (inChain from)
 
 -- | Where the page of a query starts, or 'Nothing' if it starts at a
 -- transaction that neither the pool nor the chain has.
@@ -797,15 +769,14 @@ getAddressesTxs r pool as limits = paged r pool limits $ \from -> do
   touched <- touchedBy pool from as
   rows <-
     Q.withPlaces r $ \places ->
-      Q.withManyIters r (addrTxCF r.db) (map AddrTxKeyA as) $ \its ->
-        Q.joinConduits rowKey (zipWith3 (stream places from) as touched its) limits
+      Q.joinConduits rowKey (zipWith (stream places from) as touched) limits
   rowTxs r rows
   where
-    stream places from a t it =
-      (poolTxsC pool from (firstPage limits) a t .| mapC Pooled) >> chainTxsC r places from a it
+    stream places from a t =
+      (poolTxsC pool from (firstPage limits) a t .| mapC Pooled) >> chainTxsC r places from a
 
 -- | The stream of unspent outputs of each address, from where a page
--- starts, given the iterators on the chain's index: the outputs that the
+-- starts: the outputs that the
 -- pool pays and does not spend, then those of the chain that the pool does
 -- not spend ('unspentStream'). One read of the pool gives the summaries of
 -- all the addresses, which say which of them have anything in the pool.
@@ -816,12 +787,12 @@ unspentStreams ::
   From ->
   Limits ->
   [Address n] ->
-  IO ([Iterator] -> [ConduitT () (Unspent n) IO ()])
+  IO [ConduitT () (Unspent n) IO ()]
 unspentStreams r pool from limits as = do
   sums <- pool.summaries as
-  return $ \its -> zipWith3 stream as sums its
+  return (zipWith stream as sums)
   where
-    stream a summary it =
+    stream a summary =
       unspentStream
         from
         limits
@@ -829,7 +800,7 @@ unspentStreams r pool from limits as = do
         (pool.addressOuts a)
         (pool.spentOutputs a)
         (maybe 0 (\s -> less (spending a) s.spentCount s.bothCount) summary)
-        (chainUnspentsC r from a it)
+        (chainUnspentsC r from a)
     spending a = "The outputs of " <> show a <> " that the pool spends"
 
 -- | A stream of unspent outputs, newest first, from where a page starts:
@@ -890,8 +861,7 @@ getAddressesUnspents :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> [
 getAddressesUnspents _ _ [] _ = return []
 getAddressesUnspents r pool as limits = paged r pool limits $ \from -> do
   streams <- unspentStreams r pool from limits as
-  Q.withManyIters r (addrOutCF r.db) (map AddrOutKeyA as) $ \its ->
-    Q.joinConduits unspentKey (streams its) limits
+  Q.joinConduits unspentKey streams limits
 
 -- | Unspent outputs of an extended public key, newest first, given its
 -- balances.
@@ -902,15 +872,14 @@ xPubUnspents r pool xbals limits = paged r pool limits $ \from -> do
         l -> Just l
       tag b = mapC (\u -> XPubUnspent {path = b.path, unspent = u})
   streams <- unspentStreams r pool from limits (map (.balance.address) funded)
-  Q.withManyIters r (addrOutCF r.db) (map (AddrOutKeyA . (.balance.address)) funded) $ \its ->
-    runConduit $
-      mergeDescGroups
-        (.unspent.block)
-        (unspentKey . (.unspent))
-        quota
-        (zipWith (\b s -> s .| tag b) funded (streams its))
-        .| applyLimitsC limits
-        .| sinkList
+  runConduit $
+    mergeDescGroups
+      (.unspent.block)
+      (unspentKey . (.unspent))
+      quota
+      (zipWith (\b s -> s .| tag b) funded streams)
+      .| applyLimitsC limits
+      .| sinkList
   where
     funded = filter ((> 0) . (.balance.utxo)) xbals
 
@@ -929,8 +898,8 @@ data History
     -- entries, newest first; the rest is read only if the join goes below
     -- them
     Head !Word64 ![Entry]
-  | -- | nothing: the join reads the balance of each such member, all in one
-    -- multi-get, and the history of one that has transactions, with one
+  | -- | nothing: the join reads the balance of each such member, all in
+    -- one read, and the history of one that has transactions, with one
     -- seek at its newest row (a loose address)
     NoHead
   | -- | no head, but its number of transactions in the chain, read with
@@ -988,7 +957,7 @@ type JoinKey = Either Word64 (UnixTime, Down TxHash)
 -- groups at the cost of the entries alone. When every member
 -- is of one address and nothing is left out, each group is one entry, and
 -- the offset passes over whole rows of its history by their counts
--- ('Haskoin.Store.Database.Rocks.Query.historySkipC').
+-- ('Haskoin.Store.Database.Query.historySkipC').
 --
 -- From a number, the head of a member counts only below it, and the
 -- history is read from the row of its span; from a place in the pool, the
@@ -997,11 +966,10 @@ withJoin ::
   (KnownNetwork n) =>
   DatabaseReader n -> JoinStart -> Int -> [Part n] -> [More n] -> (ConduitT () (Group n) IO () -> IO a) -> IO a
 withJoin r start skip parts mores action =
-  Q.withLazyIters r (addrTxCF r.db) $ \open -> joinSource r start skip parts mores open >>= action
+  joinSource r start skip parts mores >>= action
 
--- | The stream of 'withJoin', which opens the iterators of the histories
--- that it comes to read with the action given: they must stay open while
--- the stream is read.
+-- | The stream of 'withJoin', which reads the histories that it comes to:
+-- the view of the reader must be held while the stream is read.
 joinSource ::
   (KnownNetwork n) =>
   DatabaseReader n ->
@@ -1009,41 +977,40 @@ joinSource ::
   Int ->
   [Part n] ->
   [More n] ->
-  (AddrTxKey n -> IO Iterator) ->
   IO (ConduitT () (Group n) IO ())
-joinSource r start skip parts mores opener = do
+joinSource r start skip parts mores = do
   counts <- countsOf HashMap.empty parts
   return $ case (nub (map (.address) parts), mores) of
-    ([_], []) -> alone opener counts .| grouped
-    _ -> merged opener counts parts mores .| grouped .| (dropC skip >> awaitForever yield)
+    ([_], []) -> alone counts .| grouped
+    _ -> merged counts parts mores .| grouped .| (dropC skip >> awaitForever yield)
   where
-    merged open counts ps ms =
+    merged counts ps ms =
       mergeDescBounded
         fst
         (\(_, t) -> Down (t.origin, t.address))
         Nothing
-        (concatMap (partStreams open counts) ps <> map (moreStream open counts) ms)
+        (concatMap (partStreams counts) ps <> map (moreStream counts) ms)
     -- one address: its postings in memory, then its history, each a group
-    alone open counts = do
+    alone counts = do
       let ps = sortOn (Down . fst) (concatMap postings parts)
       yieldMany (drop skip ps)
       let left = skip - min skip (length ps)
-      sequence_ [s | p <- parts, (_, s) <- chainStream open counts left p]
+      sequence_ [s | p <- parts, (_, s) <- chainStream counts left p]
     cap = case start of
       FromNumber s -> min s
       _ -> id
-    moreStream open counts m =
+    moreStream counts m =
       ( Just (Left (cap m.bound)),
         do
           (ps, m') <- liftIO m.next
           counts' <- liftIO (countsOf counts ps)
-          merged open counts' ps (maybeToList m')
+          merged counts' ps (maybeToList m')
       )
-    -- the counts of the members with no head, read in one multi-get
+    -- the counts of the members with no head, read together
     countsOf counts ps = do
       balances <- Q.getBalances r [p.address | p@Part {history = NoHead} <- ps]
       return (HashMap.union counts (HashMap.fromList [(b.address, b.txs) | b <- balances]))
-    partStreams open counts p = poolStream p <> chainStream open counts 0 p
+    partStreams counts p = poolStream p <> chainStream counts 0 p
     postings p = [(Right (q.time, Down q.txid), touch p q.paid q.spent) | q <- p.posted, inStart q]
     poolStream p = case postings p of
       [] -> []
@@ -1058,12 +1025,12 @@ joinSource r start skip parts mores opener = do
       FromNumber s -> Just s
       _ -> Nothing
     -- the history of a member in the chain, after so many entries
-    chainStream open counts k p = case p.history of
+    chainStream counts k p = case p.history of
       NoHead -> case HashMap.lookup p.address counts of
-        Just n | n > 0 -> [(Nothing, history open p from k)]
+        Just n | n > 0 -> [(Nothing, history p from k)]
         _ -> []
       Tallied n
-        | n > 0 -> [(Nothing, history open p from k)]
+        | n > 0 -> [(Nothing, history p from k)]
         | otherwise -> []
       Head n es -> case es of
         [] | n > 0 -> error ("No head for the transactions of " <> show p.address)
@@ -1076,13 +1043,11 @@ joinSource r start skip parts mores opener = do
                     case reverse es of
                       oldest : _
                         | n > fromIntegral (length es) && oldest.number > 0 ->
-                            history open p (Just (cap (oldest.number - 1))) (k - min k (length shown))
+                            history p (Just (cap (oldest.number - 1))) (k - min k (length shown))
                       _ -> return ()
                 )
               ]
-    history open p at k = do
-      it <- liftIO (open (AddrTxKeyA p.address))
-      Q.historySkipC r it p.address at k .| entries p
+    history p at k = Q.historySkipC r p.address at k .| entries p
     grouped = await >>= maybe (return ()) (uncurry gather . fmap pure)
     gather :: JoinKey -> [Touch n] -> ConduitT (JoinKey, Touch n) (Group n) IO ()
     gather k ts =
@@ -1095,7 +1060,7 @@ joinSource r start skip parts mores opener = do
 -- | Where the page of a query of a join starts (@pageStart@): as a t'From'
 -- for the join of unspent outputs, and as a t'JoinStart' for that of
 -- entries, where a place in the chain is the number of the last
--- transaction at or before it ('Haskoin.Store.Database.Rocks.Query.startNumber'), and a place above the
+-- transaction at or before it ('Haskoin.Store.Database.Query.startNumber'), and a place above the
 -- best block is above every number. 'Nothing' if it starts at a
 -- transaction that neither the pool nor the chain has.
 joinFrom :: DatabaseReader n -> PoolReads n -> Maybe Start -> IO (Maybe (From, JoinStart))
@@ -1179,13 +1144,9 @@ coinsPast ::
   [CoinPart n] ->
   IO [(Origin, Unspent n)]
 coinsPast r from skip most parts = case parts of
-  [p] | p.chain && null p.made && null p.spentByPool ->
-    Q.withLazyIters r (addrOutCF r.db) $ \open -> do
-      it <- open (AddrOutKeyA p.address)
-      let start = case from of
-            InChain position -> AddrOutKeyB p.address position
-            _ -> AddrOutKeyA p.address
-      Q.scanPastList it (AddrOutKeyA p.address) start skip most (\k v -> (p.origin,) <$> toUnspent k v)
+  [p]
+    | p.chain && null p.made && null p.spentByPool ->
+        map (p.origin,) <$> Q.unspentsPast r (inChain from) p.address skip most
   _ ->
     withCoinJoinPast r from skip parts $ \c ->
       runConduit (c .| (if most <= 0 then mapC id else takeC most) .| sinkList)
@@ -1202,14 +1163,14 @@ withCoinJoinPast ::
   (ConduitT () (Origin, Unspent n) IO () -> IO a) ->
   IO a
 withCoinJoinPast r from skip parts action =
-  Q.withLazyIters r (addrOutCF r.db) $ \open -> coinSource r from skip parts open >>= action
+  coinSource r from skip parts >>= action
 
 -- | The outputs of 'coinSource' in pages of so many, at most so many (none
 -- for no limit), each made by a function of where its address comes from.
 -- For one member in the chain that the pool does not touch, read page by
--- page from its index ('Haskoin.Store.Database.Rocks.Query.scanPastPages'), with the address of the member
--- and not the one decoded from each key; any other through the join. The
--- iterators must stay open while the pages are read.
+-- page from its index ('Haskoin.Store.Database.Query.unspentPages'); any
+-- other through the join. The view of the reader must be held while the
+-- pages are read.
 coinPagesOf ::
   (KnownNetwork n) =>
   DatabaseReader n ->
@@ -1218,43 +1179,29 @@ coinPagesOf ::
   Int ->
   Int ->
   [CoinPart n] ->
-  (AddrOutKey n -> IO Iterator) ->
   (Origin -> Unspent n -> a) ->
   IO (Pages a)
-coinPagesOf r from skip most size parts open make = case parts of
-  [p] | p.chain && null p.made && null p.spentByPool -> do
-    it <- open (AddrOutKeyA p.address)
-    let base = AddrOutKeyA p.address
-        start = case from of
-          InChain position -> AddrOutKeyB p.address position
-          _ -> base
-        -- the key is the bytes of the base, then the place and the output
-        skipped = BS.length (encodeSmall base)
-        output k v = case (runGetSmall ((,) <$> P.get <*> P.get) (BS.drop skipped k), decodeSmall v) of
-          (Right (block, outpoint), Right (OutVal value script)) ->
-            Just (make p.origin Unspent {block, outpoint, value = Satoshi value, script, address = Just p.address})
-          (Left e, _) -> error e
-          (_, Left e) -> error e
-    Q.scanPastPages it base start skip most size output
+coinPagesOf r from skip most size parts make = case parts of
+  [p]
+    | p.chain && null p.made && null p.spentByPool ->
+        Q.unspentPages r (inChain from) p.address skip most size (make p.origin)
   _ -> do
-    source <- coinSource r from skip parts open
+    source <- coinSource r from skip parts
     conduitPages size (source .| (if most <= 0 then mapC id else takeC most) .| mapC (uncurry make)) return
 
--- | The stream of 'withCoinJoinPast', which opens the iterators of the
--- members that it comes to read with the action given: they must stay
--- open while the stream is read.
+-- | The stream of 'withCoinJoinPast', which reads the members that it
+-- comes to: the view of the reader must be held while the stream is read.
 coinSource ::
   (KnownNetwork n) =>
   DatabaseReader n ->
   From ->
   Int ->
   [CoinPart n] ->
-  (AddrOutKey n -> IO Iterator) ->
   IO (ConduitT () (Origin, Unspent n) IO ())
-coinSource r from skip parts open = case parts of
-  [p] | p.chain && null p.made && null p.spentByPool -> do
-    it <- open (AddrOutKeyA p.address)
-    return (chainUnspentsPastC r from p.address it skip .| mapC (p.origin,))
+coinSource r from skip parts = case parts of
+  [p]
+    | p.chain && null p.made && null p.spentByPool ->
+        return (chainUnspentsPastC r from p.address skip .| mapC (p.origin,))
   _ -> do
     bounds <- Q.withPlaces r $ \places -> mapM (boundOf places) parts
     return (mergeDescBounded key key Nothing (zip bounds (map stream parts)) .| (dropC skip >> mapC id))
@@ -1267,9 +1214,8 @@ coinSource r from skip parts open = case parts of
     stream p = do
       yieldMany [(p.origin, u) | u <- p.made, fresh u]
       when p.chain $ do
-        it <- liftIO (open (AddrOutKeyA p.address))
         let spent = HashSet.fromList p.spentByPool
-        chainUnspentsC r from p.address it
+        chainUnspentsC r from p.address
           .| filterC (\u -> not (HashSet.member u.outpoint spent))
           .| mapC (p.origin,)
     fresh u = case from of
@@ -1379,10 +1325,10 @@ holdsTokens b = b.confirmedTokens.get > 0 || b.unconfirmedTokens.get > 0 || b.nf
 -- same key, a category or an address: one for each key that either has,
 -- in the order of the keys' bytes, which is that of the chain's index.
 overlay :: (Serial k) => [(k, TokBalVal)] -> [(k, PoolTokens)] -> [(k, TokBalVal, Maybe PoolTokens)]
-overlay chain pooled = Map.elems (Map.unionWith joined inChain inPool)
+overlay chain pooled = Map.elems (Map.unionWith joined ofChain ofPool)
   where
-    inChain = Map.fromList [(encodeSmall k, (k, v, Nothing)) | (k, v) <- chain]
-    inPool = Map.fromList [(encodeSmall k, (k, defaultTokBalVal, Just t)) | (k, t) <- pooled]
+    ofChain = Map.fromList [(encodeSmall k, (k, v, Nothing)) | (k, v) <- chain]
+    ofPool = Map.fromList [(encodeSmall k, (k, defaultTokBalVal, Just t)) | (k, t) <- pooled]
     joined (k, v, _) (_, _, t) = (k, v, t)
 
 -- | A token balance as the API answers it, from what the chain has, with
@@ -1424,8 +1370,7 @@ tokenBalance address category v = \case
 -- the pool, then those of the chain, paged as those of an address.
 getTokenTxs :: DatabaseReader n -> PoolReads n -> TxHash -> Limits -> IO [TxRef]
 getTokenTxs r pool c limits = paged r pool limits $ \from ->
-  Q.withManyIters r (catTxCF r.db) [CatTxKeyC c] $ \its ->
-    Q.joinConduits txRefKey [inPool from >> chainCatTxsC from c it | it <- its] limits
+  Q.joinConduits txRefKey [inPool from >> Q.chainCatTxsC r (inChain from) c] limits
   where
     inPool from = case from of
       InChain _ -> return ()
@@ -1434,25 +1379,13 @@ getTokenTxs r pool c limits = paged r pool limits $ \from ->
     stream start =
       pages id (pool.categoryTxs c) (firstPage limits) start .| mapC (\(t, h) -> TxRef {block = MemRef t, txid = h})
 
--- | Transactions of a category in the chain, newest first, from where a
--- page starts.
-chainCatTxsC :: From -> TxHash -> Iterator -> ConduitT i TxRef IO ()
-chainCatTxsC from c it = chain .| concatMapC ref
-  where
-    chain = case from of
-      InChain position -> Q.scanFrom it (CatTxKeyC c) (CatTxKeyB c position)
-      _ -> Q.scan it (CatTxKeyC c)
-    ref :: (CatTxKey, ()) -> Maybe TxRef
-    ref (CatTxKey _ t, ()) = Just t
-    ref _ = Nothing
-
 -- | Unspent outputs that hold tokens of a category, newest first: those
 -- that the pool makes and does not use up, then those of the chain that
 -- the pool does not use up, as for an address ('unspentStream').
 getTokenUnspents :: (KnownNetwork n) => DatabaseReader n -> PoolReads n -> TxHash -> Limits -> IO [Unspent n]
 getTokenUnspents r pool c limits = paged r pool limits $ \from -> do
   summary <- pool.categorySummary c
-  let stream it =
+  let stream =
         unspentStream
           from
           limits
@@ -1460,25 +1393,5 @@ getTokenUnspents r pool c limits = paged r pool limits $ \from -> do
           (pool.categoryOuts c)
           (fmap (map isJust) . pool.spenders)
           (maybe 0 (.spent) summary)
-          (chainCatUnspentsC r from c it)
-  Q.withManyIters r (catOutCF r.db) [CatOutKeyC c] $ \its -> Q.joinConduits unspentKey (map stream its) limits
-
--- | Unspent outputs of a category in the chain, newest first, from where a
--- page starts. Those that the pool uses up are among them.
-chainCatUnspentsC ::
-  forall n i.
-  (KnownNetwork n) =>
-  DatabaseReader n ->
-  From ->
-  TxHash ->
-  Iterator ->
-  ConduitT i (Unspent n) IO ()
-chainCatUnspentsC _ from c it = chain .| concatMapC output
-  where
-    chain = case from of
-      InChain position -> Q.scanFrom it (CatOutKeyC c) (CatOutKeyB c position)
-      _ -> Q.scan it (CatOutKeyC c)
-    output :: (CatOutKey, OutVal) -> Maybe (Unspent n)
-    output (CatOutKey _ block outpoint, OutVal value script) =
-      Just Unspent {block, outpoint, value = Satoshi value, script, address = eitherToMaybe (scriptToAddressBS script)}
-    output _ = Nothing
+          (Q.chainCatUnspentsC r (inChain from) c)
+  Q.joinConduits unspentKey [stream] limits

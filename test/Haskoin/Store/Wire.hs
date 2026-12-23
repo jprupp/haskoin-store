@@ -75,6 +75,7 @@ import Haskoin.Store.Data
     BinfoTxId (..),
     DeriveType (..),
   )
+import Haskoin.Store.Web.Health (dbStatsEndpoint)
 import Haskoin.Store.WebCommon
 import Haskoin.Transaction (Tx, TxHash)
 import Haskoin.Util (encodeHex)
@@ -346,7 +347,7 @@ probesOf net lims s =
     probe Api.getDsProofs [Api.DsProofs],
     probe Api.getDsProof (map (T.pack . show) s.txids),
     probe Api.getHealth [GetHealth],
-    probe Api.getDbStats [GetDbStats],
+    probe dbStatsEndpoint [GetDbStats],
     probe (Api.getEvents @n) events,
     probe (Api.getBinfoMultiAddr @n) [multiaddr w | w <- wallets],
     probe (Api.getBinfoBalance @n) [Api.BinfoBalanceRequest w c | w <- wallets, c <- bools],

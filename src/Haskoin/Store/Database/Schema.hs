@@ -66,6 +66,7 @@ module Haskoin.Store.Database.Schema
     tokensKeySize,
 
     -- * Tags of the manifest
+    storeVersion,
     versionTag,
     blockModeTag,
     leftForGoodTag,
@@ -73,6 +74,7 @@ module Haskoin.Store.Database.Schema
 where
 
 import Data.ByteString (ByteString)
+import Data.Word (Word32)
 import Haskoin.Store.Database.Records
   ( blockRecordSize,
     combineAddresses,
@@ -180,6 +182,14 @@ coinsKeySize = 20
 -- | Bytes of a key of @tokens@: kind (1) and 65 bytes (see 'Haskoin.Store.Database.Records.tokensKey').
 tokensKeySize :: Int
 tokensKeySize = tokensKeyLength
+
+-- | The version of the database that this store writes and reads, the one
+-- that the bootstrap records too. A RocksDB database of the same number is
+-- told apart by its files, not by its number.
+-- Raised when a change of the tables makes older folders unreadable, or
+-- wrong ("Haskoin.Store.Database.Version").
+storeVersion :: Word32
+storeVersion = 34
 
 -- | The tag of the version of the store's data: was @VersionKey@.
 versionTag :: ByteString

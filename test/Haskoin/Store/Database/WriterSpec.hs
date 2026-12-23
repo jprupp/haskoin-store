@@ -34,9 +34,9 @@ import Haskoin.Store.Database.Rocks.Query qualified as Q
 import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), spenderCF)
 import Haskoin.Store.Database.Rocks.Writer
 import Haskoin.Store.Database.Types (BalVal (..), SpenderKey (..), SpenderVal (..), entryOf)
-import Haskoin.Store.Histories (dump, openLayered)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.RocksHistories (dump, openLayered)
 import Test.Hspec
 
 -- | A difference to a balance, by what it changes: the confirmed balance,

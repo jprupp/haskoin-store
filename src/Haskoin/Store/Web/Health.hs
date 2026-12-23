@@ -50,9 +50,10 @@ import Haskoin.Store.Api.Health qualified as Api
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (mainBlockTime)
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader
-import Haskoin.Store.Database.Stats (FolderStats, folderStatsJson)
+import Haskoin.Store.Database.BlockIndex (readerFolder)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Stats (FolderStats, folderStats, folderStatsJson)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Member (Member, memberAilment, memberKeeping, memberShortfall)
@@ -402,8 +403,8 @@ dbStatsEndpoint =
     $ get "The statistics of the database" (GetDbStats <$ segment "dbstats") (jsonAnswer folderStatsJson)
 
 -- | The statistics of the database.
-dbStats :: DatabaseReader n -> WebState n -> GetDbStats -> IO DbStats
-dbStats db st _ = withMetrics st (.db) $ readDbStats db
+dbStats :: DatabaseReader n -> WebState n -> GetDbStats -> IO FolderStats
+dbStats db st _ = withMetrics st (.db) $ folderStats (readerFolder db)
 
 -- | What is wrong with a store whose health fails, for its log: the texts
 -- of the checks that fail, in their order.

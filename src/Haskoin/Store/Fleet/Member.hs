@@ -181,6 +181,7 @@ import Haskoin
     txHash,
   )
 import Haskoin.Store.BlockHead (BlockHead (..))
+import Haskoin.Store.Codec (decodeSmall, encodeSmall, runGetSmall)
 import Haskoin.Store.Common
   ( Counted (..),
     Group (..),
@@ -213,6 +214,8 @@ import Haskoin.Store.Data
     nullBalance,
     scriptTokens,
   )
+import Haskoin.Store.Database.Bodies (blockTxDataOrKeys, chainTx)
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( CoinPart (..),
     From (..),
@@ -235,18 +238,13 @@ import Haskoin.Store.Database.Query.Pooled
     withCoinJoin,
     withJoin,
   )
-import Haskoin.Store.Database.Rocks.Bodies (blockTxDataOrKeys)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader
+import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     Derived (..),
-    addrOutCF,
-    addrTxCF,
     derivedAddrs,
     withSnapshotReader,
   )
-import Haskoin.Store.Database.Small (decodeSmall, encodeSmall, runGetSmall)
-import Haskoin.Store.Database.Types (AddrTxKey (..), Entry (..), MemSummary (..), TxKey (..))
+import Haskoin.Store.Database.Types (Entry (..), MemSummary (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, hasView, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Fleet (farthest)
@@ -1354,7 +1352,7 @@ memberPut m tenure txs =
             Just _ -> return (Left InBlock)
             Nothing -> do
               found <- forM tx.inputs $ \i ->
-                Q.getUnspent at i.outpoint <&> \case
+                Q.getUnspent at (chainTx at) i.outpoint <&> \case
                   Just u -> Right (Prev u.script u.value)
                   Nothing -> Left i.outpoint.hash
               return (Right (time, tx, found))
@@ -1605,7 +1603,7 @@ fleetQuery m pin r pool = do
                     runConduit (c .| applyLimitC limits.limit .| sinkList)
                 groupRefs r gs
       -- 'txsJoined' in pages: the join is read as the pages are asked
-      -- for, with its iterators open until the request is answered; each
+      -- for, from the view that the request holds until it is answered; each
       -- page reads its places and its ids by itself
       txPages xs as limits
         | null xs && null as = return (onePage [])
@@ -1614,19 +1612,15 @@ fleetQuery m pin r pool = do
               Nothing -> return (onePage [])
               Just (_, start) -> do
                 w <- wallet (T.Newest (most limits) (above start)) xs as
-                (open, close) <- Q.lazyIters r (addrTxCF r.db)
-                atEnd pin close
                 case (w.parts, w.more) of
                   -- one address in the chain alone: its history read page
                   -- by page in strict loops, with no join
                   ([p], []) | null p.posted -> do
-                    it <- open (AddrTxKeyA p.address)
                     let from = case start of
                           FromNumber n -> Just n
                           _ -> Nothing
                     Q.historyPages
                       r
-                      it
                       p.address
                       from
                       (fromIntegral limits.offset)
@@ -1634,7 +1628,7 @@ fleetQuery m pin r pool = do
                       pageItems
                       (numberRefs r)
                   _ -> do
-                    source <- joinSource r start (fromIntegral limits.offset) w.parts w.more open
+                    source <- joinSource r start (fromIntegral limits.offset) w.parts w.more
                     conduitPages pageItems (source .| applyLimitC limits.limit) (groupRefs r)
       -- 'coins' in pages, as 'txPages'
       coinPages make xs as limits
@@ -1644,8 +1638,6 @@ fleetQuery m pin r pool = do
               Nothing -> return (onePage [])
               Just (from, _) -> do
                 w <- wallet T.Funded xs as
-                (open, close) <- Q.lazyIters r (addrOutCF r.db)
-                atEnd pin close
                 coinPagesOf
                   r
                   from
@@ -1653,7 +1645,6 @@ fleetQuery m pin r pool = do
                   (fromIntegral limits.limit)
                   pageItems
                   w.coinParts
-                  open
                   make
       coins xs as limits
         | null xs && null as = return []
@@ -1827,8 +1818,8 @@ data Wallet (n :: Net) = Wallet
 --
 -- Whole ranges are passed over by their counts. From the range where the
 -- offset ends, each range is read whole and alone: the rows of its span
--- of the addresses of the pages that it marks, with a multi-get on each
--- core, no join and no iterator; the rest of the offset passes over its numbers,
+-- of the addresses of the pages that it marks, on all
+-- cores, with no join; the rest of the offset passes over its numbers,
 -- and older ranges are read until the limit is reached. A root without
 -- ranges has them built here, by the whole history of the key (entries
 -- alone), which answers too; they take the place of its root in the cache

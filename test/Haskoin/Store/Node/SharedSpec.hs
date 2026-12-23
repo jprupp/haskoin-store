@@ -26,7 +26,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (addUTCTime)
 import Data.Word (Word32)
-import Database.RocksDB.Query (writeBatch)
 import Haskoin
   ( Block (..),
     BlockHash,
@@ -49,12 +48,12 @@ import Haskoin
   )
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Bootstrap (Build (..), build)
-import Haskoin.Store.Database.Rocks.BlockIndex (blockFileOps, getBlockFileVal, getRawBlock)
-import Haskoin.Store.Database.Rocks.Logic (importBlockAt)
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), productionSpanBits, withLayeredReader)
-import Haskoin.Store.Database.Rocks.Reader qualified as Reader
-import Haskoin.Store.Database.Rocks.Writer (runWriterReport)
+import Haskoin.Store.Bootstrap (Build (..), Folder (..), buildFolder)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock, noteMoved)
+import Haskoin.Store.Database.Folder (storeOptions)
+import Haskoin.Store.Database.Logic (importBlockAt)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), productionSpanBits, withStoreReader)
+import Haskoin.Store.Database.Reader qualified as Reader
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Follower (StopKind (..), StopWitness (..), filesStopKind, walkDue)
 import Haskoin.Store.Histories (openLayered)
@@ -62,7 +61,6 @@ import Haskoin.Store.Integration.BlockWriter (newChainWriter, writeChainBlock, w
 import Haskoin.Store.Integration.Spends (folderSpends, writeSiblings)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Node.Shared
@@ -159,19 +157,18 @@ spec = describe "The node's files shared by a store" $ do
           openLayered btcRegTest out $ \db0 -> do
             let db :: DatabaseReader 'BtcRegTest
                 db = db0 {Reader.blockFiles = Just shared.reader}
-            writeBatch db.db [blockFileOps db.db h (val wrong)]
+            noteMoved db h (val wrong)
             asked <- newIORef (0 :: Int)
             -- nobody to ask: the block is not in the files
+            getRawBlock db h `shouldReturn` Nothing
+            -- a follower that is wrong too: still nothing
+            writeIORef db.relocate (\_ -> return (Just (val wrong)))
             getRawBlock db h `shouldReturn` Nothing
             -- the follower finds it at its place
             writeIORef db.relocate (\_ -> modifyIORef' asked (+ 1) >> return (Just (val right)))
             getRawBlock db h `shouldReturn` expected
             readIORef asked `shouldReturn` 1
-            -- a follower that is wrong too: still nothing
-            writeIORef db.relocate (\_ -> return (Just (val wrong)))
-            getRawBlock db h `shouldReturn` Nothing
-            -- the place recorded right: read at once, nobody asked
-            writeBatch db.db [blockFileOps db.db h (val right)]
+            -- the store keeps that place: read at once, nobody asked
             writeIORef db.relocate (\_ -> fail "asked for a block at its place")
             getRawBlock db h `shouldReturn` expected
         expected `shouldSatisfy` isJust
@@ -491,7 +488,6 @@ withBootstrappedOf count fileSize txsOf action =
         windows = \case
           [] -> []
           blocks -> let (window, rest) = splitAt 16 blocks in window : windows rest
-        quiet = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
     writer <- newChainWriter net folder fileSize
     _ <- writeChainBlock writer 0 genesis
     placed <- fmap concat . forM (windows chain) $ \window -> do
@@ -507,7 +503,8 @@ withBootstrappedOf count fileSize txsOf action =
     let shared = SharedFolder {blocks = folder, index = dir </> "index"}
         (early, late) = splitAt (length chain - 6) chain
     _ <-
-      build
+      buildFolder
+        Folder {keep = 100}
         Build
           { net,
             shared,
@@ -523,11 +520,11 @@ withBootstrappedOf count fileSize txsOf action =
           }
     reader <- either (fail . displayException) return =<< openNodeReader net folder
     flip finally (closeBlockReader reader) $
-      withLayeredReader net 20 (dir </> "db") Nothing Nothing $ \db0 -> do
+      withStoreReader net False 20 (dir </> "db") storeOptions Nothing $ \db0 -> do
         let db = db0 {Reader.blockFiles = Just reader}
         forM_ late $ \(block, node) -> do
           places <- maybe (fail "a block not written") return (lookup (headerHash block.header) placed)
-          void (runWriterReport net db quiet (\wr -> importBlockAt wr block node places))
+          importBlockAt db block node places >>= either (fail . show) (void . return)
         started <- startShared net shared db
         action db started (map (headerHash . (.header) . fst) chain)
 

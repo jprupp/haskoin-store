@@ -73,8 +73,9 @@ import Control.Concurrent.STM
     tryPutTMVar,
   )
 import Control.Exception (Exception (..), mask_, throwIO)
-import Control.Monad (forever, void)
+import Control.Monad (forM_, forever, void, when)
 import Data.ByteString (ByteString)
+import Data.ByteString.Char8 qualified as B8
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -85,7 +86,7 @@ import Haskoin.Store.Database.Blocks (Blocks)
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Chain (Chain, ChainView (..), LeftBlock (..), chainWith, readBlocks)
 import Haskoin.Store.Database.Metrics (DataMetrics)
-import Haskoin.Store.Database.Schema (Name, tables, tokensName)
+import Haskoin.Store.Database.Schema (Name, storeVersion, tables, tokensName, versionTag)
 import Haskoin.Store.Database.Types (BlockFileVal)
 import Haskoin.Store.Exception (bracket, onException)
 import Sediment (Options (..), Sediment, Step (..), StepId (..))
@@ -143,6 +144,9 @@ data Folder = Folder
 data FolderFailure
   = -- | the library refused to open it
     FolderNotOpened !FilePath !S.OpenFailure
+  | -- | the folder records this version of the database, not the store's
+    -- ('storeVersion'; "Haskoin.Store.Database.Version")
+    OtherStoreVersion !FilePath !ByteString
   | -- | the records of the blocks of a view do not decode, or are not of
     -- its step
     BrokenBlocks !String
@@ -153,6 +157,14 @@ data FolderFailure
 instance Exception FolderFailure where
   displayException = \case
     FolderNotOpened dir e -> "Cannot open the folder " <> dir <> ": " <> show e
+    OtherStoreVersion dir v ->
+      unwords
+        [ "The database in the folder",
+          dir,
+          "is of version",
+          B8.unpack v <> ", and this haskoin-store runs on version",
+          show storeVersion <> ". Nothing was changed."
+        ]
     BrokenBlocks e -> "The blocks of the folder are broken: " <> e
     FoldFailed (S.FoldFailure e) -> "A fold of the folder failed: " <> e
 
@@ -160,14 +172,22 @@ instance Exception FolderFailure where
 -- action with it, and close it. The folds run in a thread meanwhile; one
 -- that fails stops the action with 'FoldFailed'. The tables of the tokens
 -- are there when the network has CashTokens.
+--
+-- A folder that records another version of the database than the store's
+-- is refused ('OtherStoreVersion'). One that records none is new: each
+-- step that this process puts carries the store's version.
 withFolder :: FilePath -> Bool -> FolderOptions -> (Folder -> IO a) -> IO a
 withFolder dir cashTokens opts action =
   bracket open' S.close $ \sediment -> do
-    seed <- bracket (S.current sediment) S.release $ \v -> return v.opened.manifest.seed
+    (seed, version) <-
+      bracket (S.current sediment) S.release $ \v ->
+        return (v.opened.manifest.seed, lookup versionTag v.opened.manifest.tags)
+    let ours = B8.pack (show storeVersion)
+    forM_ version $ \v -> when (v /= ours) (throwIO (OtherStoreVersion dir v))
     latest <- newMVar Blocks.noBlocks
     left <- newTVarIO []
     due <- newEmptyTMVarIO
-    ownTags <- newTVarIO Map.empty
+    ownTags <- newTVarIO (Map.singleton versionTag ours)
     moved <- newTVarIO Map.empty
     let folder = Folder {sediment, cashTokens, keep = opts.keep, keyed = keyed128 seed, latest, left, due, ownTags, moved}
     withAsync (maintainer folder) $ \a -> link a >> action folder
@@ -267,8 +287,8 @@ withHeld folder net spanBits metrics = bracket (takeHeld folder net spanBits met
 
 -- | Put the step of a block on top of the layer, with the tags that this
 -- process set ('setTag'), but those that the step sets itself. The block
--- is no longer one taken back, if it was; those more than @keep@ heights
--- below it are forgotten. A fold may be due after it.
+-- is no longer one taken back, if it was; those @keep@ heights below
+-- it or more are forgotten. A fold may be due after it.
 pushStep :: Folder -> Step -> IO (Either S.PushFailure ())
 pushStep folder step = mask_ $ do
   own <- readTVarIO folder.ownTags

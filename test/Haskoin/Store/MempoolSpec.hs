@@ -114,9 +114,10 @@ import Haskoin.Store
     withStore,
   )
 import Haskoin.Store.Data (BlockData (..), NodeHealth (..), TxData (..))
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader)
+import Haskoin.Store.Database.Reader (DatabaseReader)
+import Haskoin.Store.Database.Records (blockRecordSize)
 import Haskoin.Store.Fleet.CacheSpec (Standing (..), answering)
 import Haskoin.Store.Fleet.Member (Member (..), farthest, memberShortfall, memberTip)
 import Haskoin.Store.Fleet.Pool.Decide (Shortfall (..), shortByReorganisation)
@@ -1206,14 +1207,17 @@ hears bed = withRamDir $ \dir -> do
       said <- takeWhile (/= "--- at every level") <$> bed.logTail
       return (length (filter (\l -> "for its mempool" `isInfixOf` l || "Reading the mempool" `isInfixOf` l) said))
 
--- | The heap of a store does not grow with the blocks that it follows.
+-- | The heap of a store does not grow with the blocks that it follows, but
+-- for the record of each.
 --
 -- The store follows the node to its tip, and the heap is measured once it
 -- is quiet; the node then finds many blocks more, in pieces, and the heap
 -- is measured again once the store has them and is quiet. Measured in the
 -- middle of its work, the heap holds what a step keeps of its last block,
 -- whichever the sample catches, so it is measured quiet at both ends. The
--- limit is small enough to fail a leak of a few bytes a block. The test
+-- store holds the record of each block of the main chain by design
+-- ("Haskoin.Store.Database.Blocks"): the limit is that and a little more,
+-- small enough to fail a leak of a hundred bytes a block. The test
 -- suite runs with @+RTS -T@; without it, the test fails.
 --
 -- What is measured is the store alone: no web server and a logger that
@@ -1233,8 +1237,10 @@ heapFlat bed = do
       reaches store 120
       late <- rested
       let growth = fromIntegral late - fromIntegral early :: Integer
-      growth `shouldSatisfy` (< 256 * 1024)
+      growth `shouldSatisfy` (< 256 * 1024 + 2000 * recordInMemory)
   where
+    -- the record of a block, and its entry of the index by hash
+    recordInMemory = fromIntegral blockRecordSize + 16
     silent = Logger {level = LevelError, source = "", priorities = False, push = \_ -> return ()}
     -- the store has the best block of its node, within so many seconds
     reaches store seconds = do

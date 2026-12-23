@@ -47,7 +47,7 @@
 -- the database at the fleet tip, which the request holds until its last
 -- page is written ('Haskoin.Store.Database.Views.withViewAt'): the
 -- pages are of one state of the chain, as a whole answer is. The price
--- is that a slow client holds that view, and the files of RocksDB that it
+-- is that a slow client holds that view, and the files of the database that it
 -- reads, for as long as it reads. The pool of the fleet, in Redis, is no
 -- part of the view (@docs\/one-fleet.md@).
 --

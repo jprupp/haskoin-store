@@ -51,12 +51,12 @@
 -- 2. The tip is on the best chain, below the best block: take in the
 --    blocks at the next heights ('Import'), at most so many at once.
 -- 3. The best chain has another block at the tip's height: take the tip
---    back ('Revert', 'Replaced'), whether the node has the tip off its
+--    back ('Revert'), whether the node has the tip off its
 --    best chain or does not have it at all. This is a reorganisation, of
 --    any depth: the next step looks at the new tip, one block lower, and
 --    the walk goes down until the tip is on the best chain.
 -- 4. The best chain is shorter than the store's, and the node has the tip
---    off it: take the tip back ('Revert', 'Shortened'). That is a node
+--    off it: take the tip back ('Revert'). That is a node
 --    told to forget blocks (@invalidateblock@, @parkblock@), or one that
 --    knows the block and is still connecting it, as a node started again
 --    after a crash may be.
@@ -90,20 +90,16 @@
 --
 -- = A block that cannot be taken back
 --
--- The store keeps no copy of a block: it takes a block back from the
--- node's block and undo files, at the places that its import recorded
--- ("Haskoin.Store.Database.Rocks.Logic"). A node that crashed before it flushed its
--- files forgets its newest blocks, and writes other blocks over their
--- places. If the store had taken such a block in, the files may no longer
--- hold it ('revert' gives 'False', and nothing changed):
---
--- * after step 4, the node is behind ('Behind'): it may connect the block
---   again, and the store waits for it;
--- * after step 3, the node left the block for good, and nothing will
---   give the store the block back ('Gone'). The store follows the node no
---   more: only a new database mends it. That is the cost of keeping no
---   copy of the newest blocks, for a case that needs a crash of the node
---   and then a reorganisation that leaves the blocks that it forgot.
+-- The store holds, in memory, the step of each of its newest blocks, and
+-- takes a block back by dropping its step ("Haskoin.Store.Database.Logic"):
+-- it reads nothing of the node's files, so a node that crashed and wrote
+-- other blocks over the places of those that it forgot makes no
+-- difference. A step that was written to the store's files cannot be
+-- dropped ('revert' gives 'False', and nothing changed). The files are
+-- always at least @keep@ blocks below the highest block that the store
+-- was at, so this is a reorganisation deeper than the store keeps, also
+-- after a start, when the store does not know how high it was before: the
+-- walk ends refused ('NotKept'), and what follows is that of 'TooDeep'.
 --
 -- = A reorganisation deeper than the store keeps
 --
@@ -140,7 +136,6 @@ module Haskoin.Store.Follow
 
     -- * One step
     Step (..),
-    Leaving (..),
     Depth (..),
     next,
     Misfit (..),
@@ -187,7 +182,7 @@ data Step
   = -- | the tip is the node's best block
     InSync
   | -- | take the tip back: the node's best chain does not have it
-    Revert !Leaving !BlockHash
+    Revert !BlockHash
   | -- | take in the blocks of the best chain at these heights, in order
     Import ![BlockHeight]
   | -- | the node's answers do not agree with each other: its chain moved
@@ -195,16 +190,6 @@ data Step
     Again
   | -- | the store does not follow the node for now
     Stop !Problem
-  deriving (Eq, Show)
-
--- | How the node's best chain left the tip, which says what to do if the
--- node's files no longer hold the tip (see the head of the module).
-data Leaving
-  = -- | it has this other block at the tip's height
-    Replaced !BlockHash
-  | -- | it is shorter than the store's chain, and the node has the tip off
-    -- it
-    Shortened
   deriving (Eq, Show)
 
 -- | The next step, from how deep the store may go, a t'Depth', the tip,
@@ -224,10 +209,10 @@ next batch depth tip ours there best = case ours of
       -- the genesis block is never taken back: a node of another network,
       -- which the link refuses before any walk
       | tip.height == 0 -> Stop (Genesis tip.hash h)
-      | otherwise -> back (Replaced h)
+      | otherwise -> back
     Nothing
       | tip.height == 0 -> Stop (Behind tip best.hash best.height)
-      | Just _ <- ours -> back Shortened
+      | Just _ <- ours -> back
       | otherwise -> Stop (Behind tip best.hash best.height)
   where
     forward
@@ -235,9 +220,9 @@ next batch depth tip ours there best = case ours of
       | best.height <= tip.height = Again
       | otherwise = Import [tip.height + 1 .. min best.height (tip.height + fromIntegral (max 1 batch))]
     -- the tip, above the genesis block, has its fork at most one lower
-    back leaving
+    back
       | tooDeep depth.keep depth.top (tip.height - 1) = Stop (TooDeep tip depth.top depth.keep)
-      | otherwise = Revert leaving tip.hash
+      | otherwise = Revert tip.hash
 
 -- | How deep the walk may take the store's chain back: the most blocks
 -- that the store keeps, and the highest height that its tip has been at
@@ -283,14 +268,13 @@ fits tip asked header
 -- believed.
 data Problem
   = -- | the node does not have the tip on its best chain, which does not
-    -- reach the tip's height, and the store took nothing back that the
-    -- node's files do not hold: the tip, then the node's best block and
-    -- its height
+    -- reach the tip's height, and does not have the tip at all: the tip,
+    -- then the node's best block and its height
     Behind !Tip !BlockHash !BlockHeight
-  | -- | the node's best chain has another block at the tip's height, and
-    -- the node's files no longer hold the tip, or its undo record, to take
-    -- it back: the tip, and the node's block at its height
-    Gone !Tip !BlockHash
+  | -- | the node's best chain left the tip, and the store no longer
+    -- holds the step of the tip, to take it back: it is in the files of
+    -- its database. The store is built again
+    NotKept !Tip
   | -- | the node's best chain left the tip, and its fork is more blocks
     -- below the highest height of the store's tip than the store keeps
     -- ('tooDeep'): the tip, that height, and how many blocks the store
@@ -327,20 +311,15 @@ describeProblem = \case
         "The store takes no block back because its node is behind.",
         "It follows the node again once the node's chain reaches that height."
       ]
-  Gone tip other ->
+  NotKept tip ->
     T.unwords
-      [ "The best chain of the node has block",
-        blockHashToHex other,
-        "at height",
+      [ "The node's best chain left block",
+        blockHashToHex tip.hash,
+        "of height",
         T.pack (show tip.height) <> ",",
-        "where the store has block",
-        blockHashToHex tip.hash <> ",",
-        "and the node's files no longer hold that block or its undo record:",
-        "the node crashed before it flushed them, wrote other blocks over them,",
-        "and then left the block.",
-        "The store keeps no copy of a block, and cannot take it back.",
-        "Only a new database mends this: delete the store's database, and start the store again.",
-        "The store follows the node no more, and goes on answering from its own chain."
+        "which the store wrote to its files and can no longer take back:",
+        "a reorganisation deeper than the store keeps.",
+        "The store stops, and builds its database again from nothing at its next start."
       ]
   TooDeep tip top keep ->
     T.unwords
@@ -399,8 +378,8 @@ data Walk m block = Walk
     block :: !(BlockHash -> m (Either Text (Maybe block))),
     -- | the header of a block that came
     headerOf :: !(block -> BlockHeader),
-    -- | take the tip back: 'False', with nothing changed, if the node's
-    -- files no longer hold it or its undo record
+    -- | take the tip back: 'False', with nothing changed, if the store no
+    -- longer holds its step
     revert :: !(BlockHash -> m Bool),
     -- | take a block in, on the tip given
     import' :: !(Tip -> block -> m ())
@@ -435,12 +414,10 @@ walk batch keep w = go 0 0
         InSync -> return (Followed reverted imported)
         Again -> go reverted imported
         Stop p -> return (Refused p)
-        Revert leaving h ->
+        Revert h ->
           w.revert h >>= \case
             True -> go (reverted + 1) imported
-            False -> return . Refused $ case leaving of
-              Replaced other -> Gone t other
-              Shortened -> Behind t b.hash b.height
+            False -> return (Refused (NotKept t))
         Import hs -> do
           hashes <- w.hashesAt hs
           r <- along t (zip hs hashes) 0

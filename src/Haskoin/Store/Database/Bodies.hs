@@ -35,7 +35,8 @@
 module Haskoin.Store.Database.Bodies
   ( BodyMissing (..),
     chainTxData,
-    chainTxDataHere,
+    chainTx,
+    chainTxHere,
     chainTxBytes,
     blockTxData,
     blockTxDataOrKeys,
@@ -100,16 +101,21 @@ chainTxData r txs = withChain r $ \c ->
       Right (_, tx, coins, time) -> return (txData ref tx coins time)
       Left e -> throwIO (BodyMissing h ref e)
 
--- | 'chainTxData' where the places of the blocks hold the transactions,
--- and 'Nothing' where they do not, without asking where a block is now:
--- for the watch of the node's files ("Haskoin.Store.Node.Spends"), which
--- is what finds that out.
-chainTxDataHere :: (KnownNetwork n) => DatabaseReader n -> [(TxHash, BlockRef)] -> IO [Maybe (TxData n)]
-chainTxDataHere r txs = withChain r $ \c ->
-  forM txs $ \(h, ref) ->
-    readTx r c False True h ref >>= \case
-      Right (_, tx, coins, time) -> return (Just (txData ref tx coins time))
-      Left _ -> return Nothing
+-- | A confirmed transaction, given with its id and where it is in the
+-- chain, read as 'chainTxData' reads it, without its coins.
+chainTx :: (KnownNetwork n) => DatabaseReader n -> TxHash -> BlockRef -> IO (Tx n)
+chainTx r h ref = withChain r $ \c ->
+  readTx r c True False h ref >>= \case
+    Right (_, tx, _, _) -> return tx
+    Left e -> throwIO (BodyMissing h ref e)
+
+-- | A confirmed transaction, given with its id and where it is in the
+-- chain, if the recorded place of its block holds it, without asking where
+-- the block is now: for the watch of the node's files
+-- ("Haskoin.Store.Node.Spends"), which is what finds that out.
+chainTxHere :: (KnownNetwork n) => DatabaseReader n -> TxHash -> BlockRef -> IO (Maybe (Tx n))
+chainTxHere r h ref = withChain r $ \c ->
+  either (const Nothing) (\(_, tx, _, _) -> Just tx) <$> readTx r c False False h ref
 
 -- | The bytes of confirmed transactions in the format of the network, as
 -- 'chainTxData' reads them, without their coins.

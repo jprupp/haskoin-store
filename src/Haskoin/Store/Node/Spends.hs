@@ -24,94 +24,67 @@
 -- The outputs must be those of the parent's chain: an output made on a
 -- branch that the node left must not pass for a block of the new branch,
 -- and one that the stale sibling spent must still be found for the new
--- block. The store asks in two cases, and each has its read:
+-- block. An output counts if its transaction is in a block of the store's
+-- chain at the parent's height or below, and either no block spends it, or
+-- the block one above the parent does. The store asks in two cases:
 --
 -- * __Taking a block in.__ Its parent is the store's best block: the
 --   follower took back the blocks of the branch left first
---   ("Haskoin.Store.Follow"), which gave back the coins that they spent
---   and took away those that they made. So the unspent coins, made at the
---   parent's height or below, are those of the parent's chain, and every
---   output that the block spends is among them: one multi-get, which
---   gives the output, its height and whether a coinbase made it.
+--   ("Haskoin.Store.Follow"), and with them what they made and spent. So
+--   every output that the block spends is there, unspent.
 -- * __Checking a block of the store's chain__, at a start of the store, or to
 --   find a block that moved: the store took the block in, and the outputs
---   that it spends are spent. The input that spends an output is in the
---   spenders of the chain; it counts if its transaction is in a block one
---   above the parent, which is the block itself, the only one of the
---   store's chain at that height. One multi-get of the places of the
---   transactions of the outputs, one of the spenders, and the spending
---   transactions read in the node's files at their places, whose undo
---   coins (@prevs@) give the amount and the script of each output.
+--   that it spends are spent, by the only block of the store's chain at its
+--   height, which is itself.
 --
--- An output found by neither is unknown: the record is not told, and the
+-- The place of the transaction of an output, and of the one that spends it,
+-- are in the store's folder. The amount and the script are not: they are
+-- read in the transaction itself, in the node's files, at the place that
+-- the store recorded. That block is at the parent's height or below, so a
+-- check that goes up the chain has checked its place already.
+--
+-- An output that is not found is unknown: the record is not told, and the
 -- look says so ('Haskoin.Store.Node.Watch.SpendsUnknown'), as for an undo
 -- record that is not written yet.
 --
 -- = The cost
 --
--- The import of the block reads the same unspent coins again, with its own
--- read-ahead into the batch; the two reads are not shared.
+-- One lookup and one short read of a block file for each output, on all
+-- cores. The import of the block looks the same outputs up again.
 module Haskoin.Store.Node.Spends
   ( storeSpends,
   )
 where
 
-import Control.Applicative ((<|>))
-import Data.IntMap.Strict qualified as IntMap
-import Data.Map.Strict qualified as Map
-import Data.Set qualified as Set
-import Data.Word (Word32)
-import Haskoin (OutPoint (..), Satoshi (..), TxOut (..))
+import Haskoin (OutPoint (..), Tx (..))
 import Haskoin.Network.Constants (KnownNetwork)
-import Haskoin.Store.Common (StoreRead (..))
-import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
-import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Rocks.Bodies (chainTxDataHere)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), spenderCF, unspentCF)
-import Haskoin.Store.Database.Types (SpenderKey (..), SpenderVal (..), UnspentKey (..), UnspentVal (..))
+import Haskoin.Store.Cores (onAllCores)
+import Haskoin.Store.Data (BlockData (..), BlockRef (..))
+import Haskoin.Store.Database.Bodies (chainTxHere)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader, withFixed)
 import Haskoin.Store.Node.Watch (Coin (..), Spends, Spent (..))
 
 -- | The coins that a block spends, from the store's database: see the
 -- head of the module.
 storeSpends :: (KnownNetwork n) => DatabaseReader n -> Spends
-storeSpends db parent ops = do
-  (chainRead db).getBlock parent >>= \case
-    Just bd | bd.main -> Just . Spent bd.height <$> coinsAt bd.height
+storeSpends live parent ops = withFixed live $ \db ->
+  Q.getBlock db parent >>= \case
+    Just bd
+      | bd.main ->
+          Just . Spent bd.height . concat <$> onAllCores 8 64 (mapM (coinAt db bd.height)) ops
     _ -> pure Nothing
   where
-    coinsAt height = do
-      unspent <- Q.retrieveManyCF db (unspentCF db.db) (map UnspentKey ops)
-      let found = Map.fromList [(op, c) | (op, Just v) <- zip ops unspent, Just c <- [ofUnspent height v]]
-          missing = [op | op <- ops, not (Map.member op found)]
-      spentHere <- if null missing then pure Map.empty else spentAt (height + 1) missing
-      pure [Map.lookup op found <|> Map.lookup op spentHere | op <- ops]
-    -- an unspent coin of the parent's chain
-    ofUnspent :: Word32 -> UnspentVal -> Maybe Coin
-    ofUnspent height v = case v.block of
-      BlockRef {height = h, position}
-        | h <= height -> Just Coin {output = TxOut (Satoshi v.value) v.script, made = Just (h, position == 0)}
-      _ -> Nothing
-    -- the outputs that inputs of a block at this height of the chain spent,
-    -- as the store kept them with its transactions
-    spentAt :: Word32 -> [OutPoint] -> IO (Map.Map OutPoint Coin)
-    spentAt height missing = do
-      let made = Set.toList (Set.fromList [op.hash | op <- missing])
-      places <- Map.fromList . zip made <$> Q.getTxRefs db made
-      let keyed = [(op, SpenderKey ref op.index) | op <- missing, Just (Just ref) <- [Map.lookup op.hash places]]
-      found <- Q.retrieveManyCF db (spenderCF db.db) (map snd keyed)
-      let spenders =
-            [ (op, v)
-            | ((op, _), Just v@SpenderVal {block = BlockRef {height = h}}) <- zip keyed found,
-              h == height
-            ]
-          here = Set.toList (Set.fromList [v.block | (_, v) <- spenders])
-      txids <- Q.getTxIdsAt db here
-      records <- chainTxDataHere db (zip txids here)
-      let txs = Map.fromList [(ref, td) | (ref, Just td) <- zip here records]
-      pure . Map.fromList $
-        [ (op, Coin {output = TxOut prev.value prev.script, made = Nothing})
-        | (op, v) <- spenders,
-          Just td <- [Map.lookup v.block txs],
-          Just prev <- [IntMap.lookup (fromIntegral v.index) td.prevs]
-        ]
+    coinAt db height op =
+      Q.outputPlaces db op >>= \case
+        Just (made@BlockRef {height = h, position}, spender)
+          | h <= height,
+            maybe True (atHeight (height + 1)) spender ->
+              chainTxHere db op.hash made >>= \tx ->
+                pure $ case drop (fromIntegral op.index) . (.outputs) <$> tx of
+                  Just (output : _) -> Just Coin {output, made = Just (h, position == 0)}
+                  _ -> Nothing
+        _ -> pure Nothing
+    atHeight h = \case
+      BlockRef {height} -> height == h
+      _ -> False

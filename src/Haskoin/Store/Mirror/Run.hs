@@ -165,7 +165,7 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin (BlockHash, KnownNetwork, Net, TxHash)
 import Haskoin.Store.Data (confirmed)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet.Lease (Lease (..), Tenure, releaseLease)
 import Haskoin.Store.Fleet.Member

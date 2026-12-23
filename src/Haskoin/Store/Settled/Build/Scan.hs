@@ -626,7 +626,7 @@ storeBatch run task (fundings, facts) blocks batch = do
 
 -- | What the rows of the blocks need of a block that was scanned
 -- ("Haskoin.Store.Bootstrap.Blocks"), as the import writes it
--- ("Haskoin.Store.Database.Rocks.Logic"): its weight on a network with witnesses only,
+-- ("Haskoin.Store.Database.Logic"): its weight on a network with witnesses only,
 -- the outputs of its transactions but the coinbase, the ids of its
 -- transactions, and their places in the block and in its undo data, with
 -- the position of the first output of each.

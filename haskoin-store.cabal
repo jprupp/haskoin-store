@@ -128,6 +128,7 @@ library
       Haskoin.Store.Database.Stats
       Haskoin.Store.Database.Step
       Haskoin.Store.Database.Types
+      Haskoin.Store.Database.Version
       Haskoin.Store.Database.Views
       Haskoin.Store.Database.Views.Readers
       Haskoin.Store.Exception
@@ -435,10 +436,12 @@ test-suite spec
       Haskoin.Store.Database.CombineSpec
       Haskoin.Store.Database.DbStatsSpec
       Haskoin.Store.Database.FolderSpec
+      Haskoin.Store.Database.FolderVersionSpec
       Haskoin.Store.Database.GoldenSpec
       Haskoin.Store.Database.HistorySpec
       Haskoin.Store.Database.KeysSpec
       Haskoin.Store.Database.MergeSpec
+      Haskoin.Store.Database.RocksLogicSpec
       Haskoin.Store.Database.StallsSpec
       Haskoin.Store.Database.StatsSpec
       Haskoin.Store.Database.StepSpec
@@ -489,6 +492,7 @@ test-suite spec
       Haskoin.Store.Records
       Haskoin.Store.RedisChoiceSpec
       Haskoin.Store.ResolveSpec
+      Haskoin.Store.RocksHistories
       Haskoin.Store.Services
       Haskoin.Store.ServicesSpec
       Haskoin.Store.Settled.Build.BlocksFileSpec

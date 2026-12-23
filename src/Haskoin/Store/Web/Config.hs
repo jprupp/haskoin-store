@@ -107,8 +107,8 @@ laggingBlocks = 3
 -- | The reads of a request that can see the state move: the pool in Redis
 -- at the version of the request's pin, and the double-spend proofs. The pinned state of the
 -- request ('Haskoin.Store.Web.Pinned.Pinned') is made of these and of its
--- view of the database, which is a snapshot of RocksDB at the block of
--- the pin: nothing done to the store after the snapshot was taken is in
+-- view of the database, which is fixed at the block of
+-- the pin: nothing done to the store after the view was taken is in
 -- it, so no read of it can see the state move, and it is not here.
 --
 -- They are a record of their own only for 'wrapReads', so that a test can

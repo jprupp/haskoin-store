@@ -60,12 +60,9 @@
 -- themselves take), and the time that Valkey says it spent in the commands
 -- (@usec@ of @INFO commandstats@). The store's own background traffic to
 -- Valkey is in them too; a median over many requests leaves it out unless
--- it is every request's. The bodies read from the block files, the
--- batches in which they are read and the pages of trees fetched from Valkey
--- are the median, per request, of the process-wide counters 'bodiesRead',
--- 'bodyBatches' and 'pagesRead' (the web server runs in this process); a
--- store without such a counter shows @n/a@. RocksDB seeks are @n/a@: the
--- store keeps no such counter.
+-- it is every request's. The pages of trees fetched from Valkey are the
+-- median, per request, of the process-wide counter 'pagesRead' (the web
+-- server runs in this process).
 --
 -- = The cases
 --
@@ -156,10 +153,8 @@ import Haskoin.Store
 import Haskoin.Store.BlockFiles (Kind (..), fileName)
 import Haskoin.Store.Bootstrap (Bootstrapped (..), Build (..), build)
 import Haskoin.Store.Common (childKey)
-import Haskoin.Store.Database.Rocks.Bodies (bodiesRead, bodyBatches)
-import Haskoin.Store.Database.Rocks.Logic (revertBlock)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Writer (runWriterReport)
+import Haskoin.Store.Database.Logic (takeBack)
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),
@@ -898,8 +893,6 @@ steps env =
 data Sample = Sample
   { ms :: !Double,
     used :: !Snap,
-    bodies :: !Word64,
-    batches :: !Word64,
     pages :: !Word64
   }
 
@@ -912,25 +905,19 @@ runCase env c = do
   samples <- forM [1 .. c.count] $ \_ -> do
     c.prep
     a <- snap env.redis
-    n <- bodiesRead
-    nb <- bodyBatches
     np <- pagesRead
     (t, body) <- fetch env.manager r
-    m <- bodiesRead
-    mb <- bodyBatches
     mp <- pagesRead
     b <- snap env.redis
-    return (Sample {ms = t, used = delta a b, bodies = m - n, batches = mb - nb, pages = mp - np}, body)
+    return (Sample {ms = t, used = delta a b, pages = mp - np}, body)
   let ts = [s.ms | (s, _) <- samples]
       ds = [s.used | (s, _) <- samples]
-      bs = [s.bodies | (s, _) <- samples]
-      cs = [s.batches | (s, _) <- samples]
       ps = [s.pages | (s, _) <- samples]
       clamp = max 0
       bodyLast = snd (last samples)
   env.emit $
     printf
-      "| %s | %d | %.2f | %.2f | %d | %d | %d | %d | n/a | %d | %d | %d | %s, %d B |"
+      "| %s | %d | %.2f | %.2f | %d | %d | %d | %d | %d | %s, %d B |"
       c.label
       c.count
       (med ts)
@@ -939,8 +926,6 @@ runCase env c = do
       (clamp (med (map (.bytesIn) ds) - env.tare.bytesIn))
       (clamp (med (map (.bytesOut) ds) - env.tare.bytesOut))
       (clamp (med (map (.usec) ds) - env.tare.usec))
-      (med bs)
-      (med cs)
       (med ps)
       (answerCount bodyLast)
       (L.length bodyLast)
@@ -1146,7 +1131,7 @@ walletJoinBench args = do
       (fromIntegral dbBytes / 1073741824 :: Double)
       dbBytes
   tailW <- newTail net work wblocks chainFiles
-  let scfg = storeConfig net (work </> "db") (Just cfg.redisURL) quiet 1024
+  let scfg = storeConfig net (work </> "db") (Just cfg.redisURL) quiet
   benchStoreWith wblocks scfg (writeTail tailW) $ \store add -> do
     m <- maybe (fail "wallet-join: the store has no fleet member") return store.fleet
     atomically (setHealthy m True)
@@ -1182,7 +1167,7 @@ walletJoinBench args = do
         (fromIntegral cfg.importBlocks / importSeconds)
         (fromIntegral (cfg.importBlocks * perBlock) / importSeconds)
     tr0 <- nanos
-    _ <- runWriterReport store.net store.db quiet (\w -> revertBlock w (headerHash lastMade.header))
+    _ <- takeBack store.db (headerHash lastMade.header) >>= either (fail . show) return
     tr1 <- nanos
     emit $ printf "| revert of the last of them | %.1f ms |" (fromIntegral (tr1 - tr0) / 1e6 :: Double)
     addOne (last made)
@@ -1243,8 +1228,8 @@ walletJoinBench args = do
       emit "\n## Requests\n"
       emit $
         "| case | requests | median ms | worst ms | Valkey commands | bytes in | bytes out | Valkey us "
-          <> "| RocksDB seeks | bodies read | body batches | pages read | answer |"
-      emit "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+          <> "| pages read | answer |"
+      emit "|---|---|---|---|---|---|---|---|---|---|"
       forM_ (steps env) $ \case
         Run c
           | null cfg.only || any (`isInfixOf` c.label) cfg.only -> runCase env c
@@ -1255,7 +1240,5 @@ walletJoinBench args = do
           [ "\nValkey figures: commands counted are all but INFO (a script's own commands count);",
             "bytes are Valkey's totals less the two INFO requests that read them;",
             "microseconds are Valkey's own time in commands.",
-            "Bodies read: from the block files, by the store's counter; body batches: the reads of them by page.",
-            "Pages read: pages of trees that the reads of wallets fetched from Valkey, by the store's counter.",
-            "Seeks: the store has no counter."
+            "Pages read: pages of trees that the reads of wallets fetched from Valkey, by the store's counter."
           ]

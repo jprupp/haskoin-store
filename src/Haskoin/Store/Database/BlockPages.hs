@@ -19,7 +19,7 @@
 -- of the record in the files ("Haskoin.Store.BlockFiles"), and not whole.
 -- The first slice is read before the answer begins, and must start with
 -- the header of the block: if it does not, the store asks where the block
--- is now, as 'Haskoin.Store.Database.Rocks.BlockIndex.getRawBlock' does, and
+-- is now, as 'Haskoin.Store.Database.BlockIndex.getRawBlock' does, and
 -- reads there, or gives 'Nothing' so that the caller reads by key.
 --
 -- = Transactions
@@ -28,7 +28,7 @@
 -- once the one before it is read. So the pages of transactions read the
 -- records one after the other: the bytes of the block, and its undo data,
 -- the coins that its transactions spend, with no checksum checked (the
--- import checks it, "Haskoin.Store.Database.Rocks.Bodies"). Each page reads on
+-- import checks it, "Haskoin.Store.Database.Bodies"). Each page reads on
 -- where the one before it stopped, and keeps the part of the slice that
 -- it did not use for the next. The pages of an answer are read in
 -- parallel ("Warpy.Server.Pieces"): a page waits for the one before it to
@@ -82,8 +82,8 @@ import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes)
 import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.Common (sharesCoinbaseId)
 import Haskoin.Store.Data (BlockRef (..), Prev (..), TxData (..))
-import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal, holdsBlock)
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, holdsBlock)
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.NodeFiles (Place (..), Utxo (..), undoCoins)
 import Haskoin.Store.NodeFiles.Compress (Step (..), parseCompactSize, runParse)
@@ -306,10 +306,10 @@ blockTxBytePagesWith how r b size
       txs (n - 1) (Cursor s' u) (bytes : acc)
 
 -- | The transactions of a block of the main chain with the coins that they
--- spend, as 'Haskoin.Store.Database.Rocks.Bodies.blockTxData' gives them but
+-- spend, as 'Haskoin.Store.Database.Bodies.blockTxData' gives them but
 -- without their ids, in pages of the size given, each read on from the
 -- one before it, and the undo data with no checksum checked (the head of
--- the module). 'Nothing' for the blocks that 'Haskoin.Store.Database.Rocks.Bodies.blockTxData' does not read
+-- the module). 'Nothing' for the blocks that 'Haskoin.Store.Database.Bodies.blockTxData' does not read
 -- either, and for one whose records have not as many transactions, or
 -- lists of coins, as its head says: those are read by key.
 blockTxDataPages :: (KnownChain n) => DatabaseReader n -> BlockHead -> Int -> IO (Maybe [IO [TxData n]])

@@ -120,10 +120,10 @@ import Haskoin.Store.Database.Schema
   )
 import Haskoin.Store.Database.Small (decodeSmall, encodeSmall)
 import Haskoin.Store.Database.Types
-import Haskoin.Store.Histories (dump, importWritten, openLayered, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.RocksHistories (dump, importWritten, openLayered, startChain)
 import Haskoin.Store.Settled.Files.Spenders qualified as Settled (Spender (..))
 import Sediment (StepId (..))
 import Sediment qualified as S
@@ -345,7 +345,7 @@ leftReads net txss = withViewOf net txss $ \db view made -> do
       header = case mainHead.header of
         BlockHeader v p m t bits _ -> mineHeader (BlockHeader v p m (t + 1) bits)
       hash = headerHash header
-      left = C.LeftBlock {hash, head = mainHead {header, main = False, count = length ids}, txids = ids}
+      left = C.LeftBlock {hash, head = mainHead {header, main = False, count = length ids}, txids = ids, places = BlockFileVal {block = Place 0 8 285, undo = Nothing}}
   chain <- C.newChain net keyedHash 3 Nothing [left] view >>= either fail return
   b <- C.getBlockHead chain hash >>= maybe (fail "no head of the block taken back") return
   whole <- C.getBlock chain hash

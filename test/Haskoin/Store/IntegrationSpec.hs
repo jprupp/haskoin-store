@@ -164,7 +164,7 @@ import Haskoin.Store.Api.Blocks qualified as Api (getBlockBest)
 import Haskoin.Store.Api.Client qualified as Client
 import Haskoin.Store.Api.Errors (ApiError (..))
 import Haskoin.Store.Api.Events (noEvents)
-import Haskoin.Store.Api.Health qualified as Api (getDbStats, getHealth)
+import Haskoin.Store.Api.Health qualified as Api (getHealth)
 import Haskoin.Store.Api.Transactions qualified as Api (getTx, getTxRaw)
 import Haskoin.Store.Api.XPubs qualified as Api (getXPubBalances)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes, readUndoData)
@@ -175,8 +175,6 @@ import Haskoin.Store.Data
     BlockRef (..),
     BlocksHealth (..),
     Check (..),
-    DbFamilyStats (..),
-    DbStats (..),
     Detail (..),
     Event (..),
     EventCommand (..),
@@ -193,8 +191,9 @@ import Haskoin.Store.Data
     following,
     scriptTokens,
   )
-import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Stats (FolderStats (..), StatsBlock (..), TableFile (..))
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Exception (bracket, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
@@ -209,6 +208,7 @@ import Haskoin.Store.Records (loggingTo)
 import Haskoin.Store.Services (Backend (..), Valkey (..), backend, withNode, withValkey)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.Web (rawAddrAt)
+import Haskoin.Store.Web.Health (dbStatsEndpoint)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.State (maxFormBytes)
 import Haskoin.Store.Web.ToNode (sendNode)
@@ -557,8 +557,7 @@ tailLines = 400
 
 -- | A store that follows a node of the tests, by its RPC and its ZeroMQ
 -- socket, and reads the node's block files where they are, with the
--- default gaps, caching every used xpub, with small RocksDB buffers and
--- caches.
+-- default gaps, caching every used xpub.
 storeConfig :: Network n -> Logger -> FilePath -> String -> Node -> StoreConfig n
 storeConfig net logger dir redisURL node =
   (baseConfig net logger dir redisURL)
@@ -585,7 +584,6 @@ baseConfig net logger dir redisURL =
       -- less for it
       clocks = testClocks,
       stats = Nothing,
-      blockCache = Just (16 * 1024 * 1024),
       logger = logger
     }
 
@@ -2234,11 +2232,13 @@ clientTest env = do
   [m.primed | Check {detail = MempoolDetail m} <- health.checks] `shouldSatisfy` ((== 1) . length)
   -- the database has no check of its own
   [d | Check {detail = DatabaseDetail d} <- health.checks] `shouldBe` []
-  -- the state of the database, typed: the client refuses totals that are
-  -- not the sums of the column families
-  stats <- call Api.getDbStats GetDbStats
-  map (.name) stats.families `shouldSatisfy` elem "tx"
-  (stats.writeStopped, stats.backgroundErrors) `shouldBe` (Just False, Just 0)
+  -- the state of the database, typed: the best block of the store, which
+  -- is in memory, above the files, and the tables
+  stats <- call dbStatsEndpoint GetDbStats
+  tip <- Q.getBestBlock env.store.db
+  (Just . (.hash) =<< stats.best) `shouldBe` tip
+  stats.layerSteps `shouldSatisfy` (> 0)
+  map (.table) stats.files `shouldSatisfy` elem "txs"
   -- an error comes back as the error that it is
   unknown <- Client.storeCall sc (Api.getTx @n) (GetTx (TxHash (sha256 ("nothing" :: C8.ByteString))))
   either (\case Refused _ e -> Just e; _ -> Nothing) (const Nothing) unknown `shouldBe` Just (ApiExcept ThingNotFound)

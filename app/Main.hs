@@ -16,7 +16,7 @@ import Control.Exception
     handle,
     throwIO,
   )
-import Control.Monad (when)
+import Control.Monad (forM_, when)
 import Data.Char (toLower, toUpper)
 import Data.List (intercalate, isInfixOf)
 import Data.Streaming.Network (bindPortTCP)
@@ -51,7 +51,7 @@ import Haskoin.Store
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
 import Haskoin.Store.Follow (defaultKeep)
-import Haskoin.Store.Log (LogLevel (..), Logger, logInfo, withLogger, withSource)
+import Haskoin.Store.Log (LogLevel (..), Logger, logInfo, logWarn, withLogger, withSource)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Notify (notifyReady)
 import Haskoin.Store.Prepare (DatabaseRefused, PrepareConfig (..), PrepareFailed, RebuildNeeded, askAgain, newAsk, prepare)
@@ -148,9 +148,11 @@ data Config = Config
     tlsCert :: !String,
     tlsKey :: !String,
     noWeb :: !Bool,
-    blockCacheMB :: !Int,
+    -- | taken and ignored: the size of a cache of RocksDB, which the store
+    -- no longer has
+    blockCacheMB :: !(Maybe Int),
     -- | delete a database of an older version and build it again, rather
-    -- than refuse it ("Haskoin.Store.Database.Rocks.Version")
+    -- than refuse it ("Haskoin.Store.Database.Version")
     replaceOldDatabase :: !Bool
   }
 
@@ -244,7 +246,7 @@ defConfig = do
   tlsKey <-
     env "TLS_KEY" "" pure
   blockCacheMB <-
-    env "BLOCK_CACHE_MB" 1024 readMaybe
+    env "BLOCK_CACHE_MB" Nothing (fmap Just . readMaybe)
   replaceOldDatabase <-
     env "REPLACE_OLD_DATABASE" False parseBool
   return Config {version = False, ..}
@@ -524,18 +526,16 @@ config c = do
         <> helpEnv "TLS_KEY" "Private key of the certificate of --tls-cert, in PEM"
         <> value c.tlsKey
   blockCacheMB <-
-    option auto $
+    option (Just <$> auto) $
       metavar "MB"
         <> long "block-cache-mb"
         <> helpEnv
           "BLOCK_CACHE_MB"
           ( unwords
-              [ "RocksDB block cache of data blocks in MiB, shared by all column",
-                "families; index and filter blocks stay outside it with their open",
-                "tables (0 = RocksDB default of 32 MiB per column family)"
+              [ "Ignored: the size of a cache of RocksDB, which the store no longer uses.",
+                "It is taken so that a configuration that has it still starts"
               ]
           )
-        <> showDefault
         <> value c.blockCacheMB
   replaceOldDatabase <-
     flag c.replaceOldDatabase True $
@@ -698,6 +698,8 @@ activationOf c = do
 run :: Config -> IO ()
 run cfg =
   withLogger level $ \logger -> do
+    forM_ cfg.blockCacheMB $ \_ ->
+      logWarn logger "Ignored: --block-cache-mb (or BLOCK_CACHE_MB). The store has no block cache any more, and the option can go"
     given <- either (throwIO . StartupError) return (givenOf cfg)
     fasterBlocksTime <- either (throwIO . StartupError) return (activationOf cfg)
     environment <- currentEnvironment
@@ -791,7 +793,7 @@ run cfg =
             { net,
               folder = started.folder,
               node = started.follow,
-              cached = cfg.blockCacheMB > 0,
+              keep = defaultKeep,
               ask,
               rpcWait = defaultClocks.rpcWait,
               replaceOld = cfg.replaceOldDatabase,
@@ -814,10 +816,6 @@ run cfg =
             follow = Just started.follow,
             clocks = defaultClocks,
             stats = stats,
-            blockCache =
-              if cfg.blockCacheMB > 0
-                then Just (cfg.blockCacheMB * 1024 * 1024)
-                else Nothing,
             logger = logger
           }
     run_web :: (KnownNetwork n) => Logger -> Maybe Stats -> Started -> Store n -> Socket -> IO ()

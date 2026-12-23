@@ -12,9 +12,9 @@ import Haskoin.Store.Data (Check (..), CheckStatus (..), DatabaseHealth (..), Da
 import Haskoin.Store.Database.Rocks.Properties (Properties (..), properties)
 import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Rocks.Stalls
-import Haskoin.Store.Histories (openLayered)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Log (LogLevel (..))
+import Haskoin.Store.RocksHistories (openLayered)
 import Test.Hspec
 
 spec :: Spec

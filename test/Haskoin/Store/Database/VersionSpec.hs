@@ -31,8 +31,8 @@ import Haskoin.Store.Database.Rocks.Reader
   )
 import Haskoin.Store.Database.Rocks.Version
 import Haskoin.Store.Database.Types (BlockMode (..), BlockModeKey (..), VersionKey (..))
-import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.RocksHistories
 import System.Directory (createDirectory, getFileSize, getModificationTime, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Error (ioeGetErrorString)

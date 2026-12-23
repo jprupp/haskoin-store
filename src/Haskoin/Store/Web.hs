@@ -201,7 +201,6 @@ import Haskoin.Store.Api.Common qualified as Api
 import Haskoin.Store.Api.Docs qualified as Api
 import Haskoin.Store.Api.Errors qualified as Api
 import Haskoin.Store.Api.Events qualified as Api
-import Haskoin.Store.Api.Health qualified as Api
 import Haskoin.Store.Api.Mempool qualified as Api
 import Haskoin.Store.Api.Transactions qualified as Api
 import Haskoin.Store.Api.XPubs qualified as Api
@@ -393,7 +392,7 @@ ownedConnections run = do
 
 -- | The fewest long requests answered at once for each core: the floor of
 -- the limit that adapts ("Haskoin.Store.Web.Admission"), where it starts,
--- two a core. Two, not one: a request spends part of its time in RocksDB
+-- two a core. Two, not one: a request spends part of its time on the disk
 -- and Redis, off its core, and a slot handed to a thread that has yet to
 -- run is idle until it does. Never above the ceiling,
 -- @maxRequests@ of t'WebLimits'.
@@ -1269,7 +1268,7 @@ data BodyState
 -- | Send an answer, and return only once its body, if it is streamed, has
 -- ended or will never begin: the view of the database that the body reads
 -- is let go when the handler returns, and a body that read it after that
--- would read a snapshot that RocksDB has released.
+-- would read a view that is released.
 --
 -- On HTTP\/1.1, Warp runs the body inside @respond@, in the thread of the
 -- request, and this changes nothing. On HTTP\/2, which Warp speaks to a
@@ -1529,7 +1528,7 @@ webRoutes config feeds healthKept st n =
     streamed Long (.addressUnspent) (Api.getAddrsUnspent lims) handleAddrsUnspent,
     eventsRoute,
     eventsSocketRoute,
-    light Api.getDbStats (dbStats config.store.db),
+    light dbStatsEndpoint (dbStats config.store.db),
     long (Api.getXPub net) handleXPub,
     longList (Api.getXPubTxs net lims) handleXPubTxs,
     listed (.xpubTxFull) (Api.getXPubTxsFull lims) handleXPubTxsFull,

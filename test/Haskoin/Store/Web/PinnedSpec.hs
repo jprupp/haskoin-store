@@ -66,13 +66,13 @@ allowed =
 
 -- | Whether a module imported by a module of the handlers is refused: a
 -- module of the store not allowed, the RPC of a node, or a client of
--- Redis or RocksDB. The endpoints of haskoin-core
+-- Redis, RocksDB or sediment. The endpoints of haskoin-core
 -- (@Haskoin.Store.Api.*@) are allowed: they are values that say a route.
 refused :: String -> Bool
 refused m
   | under "Haskoin.Store.Api" m = False
   | under "Haskoin.Store" m = m `notElem` allowed
-  | otherwise = any (`under` m) ["Haskoin.Bitcoind", "Database.Redis", "Database.RocksDB"]
+  | otherwise = any (`under` m) ["Haskoin.Bitcoind", "Database.Redis", "Database.RocksDB", "Sediment"]
 
 -- | The modules that a source file imports.
 imports :: T.Text -> [String]

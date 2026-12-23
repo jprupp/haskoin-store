@@ -10,7 +10,7 @@
 -- and paying two outputs: about 1.6 MB, a full block of Bitcoin by its
 -- bytes. The writer of the tests writes the blocks first, as a node would
 -- ("Haskoin.Store.Integration.BlockWriter"), and the import records the
--- places of their records ('Haskoin.Store.Database.Rocks.Logic.importBlockAt'). The
+-- places of their records ('Haskoin.Store.Database.Logic.importBlockAt'). The
 -- database holds no transaction, so there is no other way to measure.
 --
 -- Then it answers the raw block of that block READS times (100) as the
@@ -39,12 +39,11 @@ import Haskoin
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockHead (BlockHead)
 import Haskoin.Store.BlockNode qualified as Store
+import Haskoin.Store.Database.Folder (storeOptions)
+import Haskoin.Store.Database.Logic (importBlockAt, initBest)
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
-import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Rocks.Version (checkVersion)
-import Haskoin.Store.Database.Rocks.Writer (runWriterReport)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
@@ -90,19 +89,18 @@ measure ::
   (Block 'BtcRegTest, Store.BlockNode) ->
   IO (Double, (L.ByteString, [Double]))
 measure reads' dir funding full =
-  withLayeredReader net 32 (dir </> "db") Nothing Nothing $ \db0 -> do
-    checkVersion (\_ -> return ()) db0
+  withStoreReader net False 32 (dir </> "db") storeOptions Nothing $ \db0 -> do
     -- the blocks written first, as a node writes them, untimed: the
     -- import only records their places
     writer <- newChainWriter net (dir </> "blocks") maxBlockFileSize
     [atFunding, atFull] <- mapM (\(b, n) -> writeChainBlock writer n.height b) [funding, full]
     reader <- openNodeReader net (dir </> "blocks") >>= either (fail . show) return
-    let import' at w (b, n) = void (importBlockAt w b n at)
     let db = db0 {blockFiles = Just reader}
-    void (runWriterReport net db quiet initBest)
-    void (runWriterReport net db quiet (\w -> import' atFunding w funding))
+        import' at (b, n) = importBlockAt db b n at >>= either (fail . show) (void . return)
+    initBest db >>= either (fail . show) return
+    import' atFunding funding
     start <- getMonotonicTime
-    void (runWriterReport net db quiet (\w -> import' atFull w full))
+    import' atFull full
     imported <- subtract start <$> getMonotonicTime
     Just bd <- Q.getBlockHead db (headerHash (fst full).header)
     answers <- forM [1 .. reads'] $ \_ -> answer db bd

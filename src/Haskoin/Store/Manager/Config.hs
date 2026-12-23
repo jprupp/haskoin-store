@@ -29,7 +29,7 @@ import System.Metrics.StatsD (Stats)
 
 -- | Configuration for a store ("Haskoin.Store.Manager").
 data StoreConfig (n :: Net) = StoreConfig
-  { -- | RocksDB database path
+  { -- | the folder of the database ("Haskoin.Store.Database.Folder")
     db :: !FilePath,
     -- | the folder of the network, which holds the database and the
     -- marker @rebuild@ that a reorganisation deeper than @keep@ writes
@@ -64,12 +64,6 @@ data StoreConfig (n :: Net) = StoreConfig
     follow :: !(Maybe FollowNode),
     -- | StatsD
     stats :: !(Maybe Stats),
-    -- | bytes of RocksDB block cache shared by all column families, for
-    -- data blocks; index and filter blocks stay outside it, with their open
-    -- tables ('Nothing' = RocksDB default: 32 MiB per column family). The
-    -- rest of the tuning of RocksDB is fixed
-    -- ('Haskoin.Store.Database.Rocks.Reader.withLayeredReader')
-    blockCache :: !(Maybe Int),
     -- | the clocks that no setting of the command line names: those of a
     -- store in production are 'defaultClocks'
     clocks :: !StoreClocks,

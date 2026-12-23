@@ -15,7 +15,7 @@
 -- @docs\/congestion-control.md@ explains the signal and the controller for a
 -- reader new to congestion control.
 --
--- No fixed number is right. A request that waits for RocksDB on the disk
+-- No fixed number is right. A request that waits for the disk
 -- gives its core back while it waits, in a safe foreign call, and a disk
 -- answers more reads a second with many of them in flight: such requests
 -- want many slots. A request that computes wants about one a core, and

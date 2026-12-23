@@ -21,7 +21,7 @@ import Haskoin
     txHash,
   )
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Histories (mine, openLayered, revert, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Node.Spends (storeSpends)
@@ -55,10 +55,9 @@ spec = describe "storeSpends" $
             ownTx = spend two 1900
             madeStale = OutPoint (txHash staleTx) 0
             madeOwn = OutPoint (txHash ownTx) 0
-            -- an unspent coin, with where it was made; a spent one, as the
-            -- transaction that spent it kept it
+            -- a coin, spent or not, with where it was made
             coin value height = Just Coin {output = TxOut (Satoshi value) script, made = Just (height, False)}
-            spent value = Just Coin {output = TxOut (Satoshi value) script, made = Nothing}
+            reward = Just Coin {output = TxOut (Satoshi 5000000000) script, made = Just (1, True)}
             asked parent ops = fmap (.coins) <$> storeSpends db parent ops
             heightOf parent = fmap (.height) <$> storeSpends db parent []
         parent <- mine db [funding]
@@ -72,14 +71,14 @@ spec = describe "storeSpends" $
         -- output that it spent is found in its transaction, the one that
         -- the stale block made is gone, and the one that it made itself is
         -- above the parent
-        asked parent [one, two, madeStale, madeOwn] `shouldReturn` Just [coin 1000 2, spent 2000, Nothing, Nothing]
+        asked parent [one, two, madeStale, madeOwn] `shouldReturn` Just [coin 1000 2, coin 2000 2, Nothing, Nothing]
         -- a coin that a coinbase made, which the next block spent, and
         -- which a block two above does not see
-        asked first [OutPoint coinbase 0] `shouldReturn` Just [spent 5000000000]
+        asked first [OutPoint coinbase 0] `shouldReturn` Just [reward]
         asked parent [OutPoint coinbase 0] `shouldReturn` Just [Nothing]
         -- an unspent coin that a coinbase made
-        reward <- coinbaseOf parent
-        asked parent [OutPoint reward 0]
+        own <- coinbaseOf parent
+        asked parent [OutPoint own 0]
           `shouldReturn` Just [Just Coin {output = TxOut (Satoshi 5000000000) script, made = Just (2, True)}]
         heightOf parent `shouldReturn` Just 2
         -- a block that is not on the chain, and one that the store does

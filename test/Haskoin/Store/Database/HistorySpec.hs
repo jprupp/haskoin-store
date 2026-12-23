@@ -51,8 +51,8 @@ import Haskoin.Store.Database.Types
     newestEntries,
     rowNumbers,
   )
-import Haskoin.Store.Histories (importWritten, mine, openLayered, startChain)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.RocksHistories (importWritten, mine, openLayered, startChain)
 import Haskoin.Store.TestBlocks (coinbaseTx, nextBlock, script)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)

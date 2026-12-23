@@ -55,8 +55,8 @@ import Haskoin.Store.BlockStore.Import (ImporterConfig (..))
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common (StoreEvent)
 import Haskoin.Store.Data (NodeHealth (..), confirmed)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Exception (bracket_)
 import Haskoin.Store.Fleet.Member (Member (..), noteBest, noteSynced)
 import Haskoin.Store.Follower

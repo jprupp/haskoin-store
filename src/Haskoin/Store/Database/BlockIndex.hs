@@ -19,7 +19,8 @@
 -- block somewhere else after a crash (@docs\/shared-files.md@), the store
 -- finds it there, with @relocate@ of t'DatabaseReader', and keeps the new places in
 -- memory only ('movePlaces'): the folder's own record stays as it was. A
--- block taken back has no places: nothing reads it.
+-- block that this process took back keeps its places in memory too, so that
+-- its bytes are still served.
 --
 -- = Tags
 --
@@ -48,6 +49,7 @@ module Haskoin.Store.Database.BlockIndex
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Exception (Exception (..), throwIO)
 import Control.Monad (mfilter)
 import Data.ByteString (ByteString)
@@ -61,7 +63,7 @@ import Data.Text qualified as T
 import Haskoin (BlockHash, headerHash)
 import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.Blocks qualified as Blocks
-import Haskoin.Store.Database.Chain (Chain (..), ChainView (..), recordAt)
+import Haskoin.Store.Database.Chain (Chain (..), ChainView (..), LeftBlock (..), leftBlock, recordAt)
 import Haskoin.Store.Database.Folder (Folder, Held (..), movePlaces, movedPlaces, ownTag, setTag)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Source (..), withChain)
 import Haskoin.Store.Database.Records (BlockRecord (..))
@@ -77,31 +79,34 @@ readerFolder r = case r.db of
   Live folder -> folder
   Fixed held -> held.folder
 
--- | Where the node's files hold a block of the main chain: where this
--- process found it last if it moved ('noteMoved'), else where the folder
--- recorded it. 'Nothing' for a block that is not of the main chain.
+-- | Where the node's files hold a block of the main chain, or one that
+-- this process took back: where the process found it last if it moved
+-- ('noteMoved'), else where the folder recorded it. 'Nothing' for any
+-- other block.
 getBlockFileVal :: DatabaseReader n -> BlockHash -> IO (Maybe BlockFileVal)
 getBlockFileVal r h =
   movedPlaces (readerFolder r) h >>= \case
     Just v -> return (Just v)
     Nothing -> withChain r $ \c -> return (recordedPlaces c h)
 
--- | The places that the folder recorded for a block of the main chain.
+-- | The places that the folder recorded for a block, kept with one taken
+-- back.
 recordedPlaces :: Chain n -> BlockHash -> Maybe BlockFileVal
-recordedPlaces c h = do
-  height <- Blocks.heightOf c.blocks h
-  b <- recordAt c height
-  if b.hash == h then Just BlockFileVal {block = b.block, undo = b.undo} else Nothing
+recordedPlaces c h = ofMain <|> ((.places) <$> leftBlock c h)
+  where
+    ofMain = do
+      b <- recordAt c =<< Blocks.heightOf c.blocks h
+      if b.hash == h then Just BlockFileVal {block = b.block, undo = b.undo} else Nothing
 
 -- | Note where the node's files hold a block now, after the store found it
 -- there: kept in memory only, for the life of the process.
 noteMoved :: DatabaseReader n -> BlockHash -> BlockFileVal -> IO ()
 noteMoved r = movePlaces (readerFolder r)
 
--- | The bytes of a block of the main chain in the node's block files, read
+-- | The bytes of a block ('getBlockFileVal') in the node's block files, read
 -- at its places, or where the node's files hold it now if those bytes are
--- not the block. 'Nothing' if the reader has no block files, or the block
--- is not of the main chain or no longer in the files.
+-- not the block. 'Nothing' if the reader has no block files, or the
+-- block has no places or is no longer in the files.
 getRawBlock :: DatabaseReader n -> BlockHash -> IO (Maybe ByteString)
 getRawBlock r h = case r.blockFiles of
   Nothing -> return Nothing
@@ -134,15 +139,21 @@ data ModeChanged = ModeChanged
 
 instance Exception ModeChanged where
   displayException m =
-    unwords
-      [ "The folder names the places of its blocks",
+    unwords $
+      [ "The database names the places of its blocks",
         place m.recorded <> ",",
         "and this start would read them",
         place m.wanted <> ".",
-        "The places are of other files: build the folder again."
+        "The places are of the first folder, so the store does not start.",
+        "Nothing was changed."
       ]
+        <> advice m.recorded
     where
       place (SharedFilesMode blocks _) = "in the node's block files in " <> blocks
+      advice (SharedFilesMode blocks _) =
+        [ "Name " <> blocks <> " with --node-blocks, if it is still the node's;",
+          "a folder that moved or was made again needs a new bootstrap: its places are not checked one by one."
+        ]
 
 -- | Settle where the folder reads the node's files: set the tag on a
 -- folder that has none, which the function given is told
@@ -156,7 +167,7 @@ settleBlockMode report r wanted = do
   case maybe tagged Just own of
     Nothing -> do
       report $ case wanted of
-        SharedFilesMode blocks _ -> "The folder reads its blocks in the node's block files in " <> T.pack blocks
+        SharedFilesMode blocks _ -> "The database reads its blocks in the node's block files in " <> T.pack blocks
       setTag folder blockModeTag (hexOf (encode wanted))
     Just text -> case decode =<< unhex text of
       Left e -> throwIO (userError ("The tag of the block mode does not decode: " <> e))

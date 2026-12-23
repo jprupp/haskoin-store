@@ -10,7 +10,7 @@
 --
 -- Haskoin Store follows a full node, Bitcoin Core or Bitcoin Cash Node,
 -- through its RPC and its ZeroMQ messages: it takes the node's best chain
--- and mirrors the node's mempool, and indexes them in RocksDB. The node
+-- and mirrors the node's mempool, and indexes them in flat files. The node
 -- validates; the store does not. The mempool is one pool in Redis, shared
 -- by every store of a fleet, even a fleet of one, and so are the entries
 -- of extended public keys (@docs\/one-fleet.md@). The indices answer
@@ -24,12 +24,12 @@
 -- Redis, the database, the link to the node, the follower that imports its
 -- blocks, the mirror of its mempool, and the store's membership of its
 -- fleet. The t'Store' it returns has a t'DatabaseReader'; query it with the functions of
--- "Haskoin.Store.Database.Rocks.Query", which take the reader and run in 'IO'.
+-- "Haskoin.Store.Database.Query", which take the reader and run in 'IO'.
 --
 -- @
 -- 'withStore' cfg $ \\store ->
 --   withSubscription store.pub $ \\events -> do
---     best <- Haskoin.Store.Database.Rocks.Query.getBestBlock store.db
+--     best <- Haskoin.Store.Database.Query.getBestBlock store.db
 --     ...
 -- @
 --
@@ -39,16 +39,17 @@
 -- * "Haskoin.Store.Common": helpers for paging, ordering and deriving
 --   addresses, and t'StoreRead', the queries of a store as a record of
 --   functions in 'IO'.
--- * "Haskoin.Store.Database.Rocks.Reader": opening the RocksDB database.
--- * "Haskoin.Store.Database.Rocks.Query": queries of the chain in RocksDB, as
+-- * "Haskoin.Store.Database.Folder": the folder of the database, its views
+--   and its changes, and "Haskoin.Store.Database.Reader": the reader of it.
+-- * "Haskoin.Store.Database.Query": queries of the chain in the folder, as
 --   plain functions, and "Haskoin.Store.Database.Query.Pooled", which lays
 --   the fleet's pool over them: what the store answers with.
--- * "Haskoin.Store.Database.Rocks.Logic": the rules that import and revert blocks, and
---   "Haskoin.Store.Database.Rocks.Version", the version of the database. The
+-- * "Haskoin.Store.Database.Logic": the rules that import and revert blocks, and
+--   "Haskoin.Store.Database.Version", the version of the database. The
 --   database has no mempool; see @docs\/one-fleet.md@.
 -- * "Haskoin.Store.BlockFiles": the reader of the block and undo files of
 --   the node, read where the node wrote them and never written, and
---   "Haskoin.Store.Database.Rocks.BlockIndex", where each block is in them; see
+--   "Haskoin.Store.Database.BlockIndex", where each block is in them; see
 --   @docs\/block-files.md@.
 -- * "Haskoin.Store.Fleet": how stores that share a Redis agree on the block
 --   that they all answer from, as pure decisions, and
@@ -81,13 +82,15 @@
 --   its node took, blocks and transactions, and so agrees with it by
 --   construction (@docs\/node.md@).
 --
--- * __Every import is atomic.__ A block is applied as one RocksDB write. A
---   crash leaves the database at the previous block, never half-way through
---   one, so there is no recovery step.
+-- * __Every import is atomic.__ A block is one step, on a layer in memory
+--   that queries see whole or not at all. Some steps at a time are folded
+--   into the files, and a manifest that names them is replaced in one step
+--   of the file system. A crash leaves the files of the last fold, and the
+--   store takes the blocks after it from its node again.
 --
 -- * __Indices are designed around reads.__ Keys are laid out so that every API
 --   query is a seek and a short scan, newest first; see
---   "Haskoin.Store.Database.Types".
+--   "Haskoin.Store.Database.Schema".
 --
 -- * __Plain functions in 'IO'.__ Queries take the database reader, or a
 --   t'StoreRead' record of them, which the web server builds with the
@@ -114,7 +117,7 @@ module Haskoin.Store
     StoreEvent (..),
     withStore,
     module Haskoin.Store.Web,
-    module Haskoin.Store.Database.Rocks.Reader,
+    module Haskoin.Store.Database.Reader,
     module Haskoin.Store.Database.Types,
     module Haskoin.Store.Data,
     cachePrefix,
@@ -138,7 +141,7 @@ import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Rocks.Reader
+import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..), MirrorHealth (..))

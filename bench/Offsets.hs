@@ -370,7 +370,7 @@ offsetsBench args = do
     sz.deepEach
   withSystemTempDirectory "haskoin-store-offsets-" $ \dir ->
     withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet 1024
+      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "offsets: the store has no fleet member") return store.fleet
         atomically (setHealthy m True)

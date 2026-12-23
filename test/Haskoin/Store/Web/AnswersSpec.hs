@@ -73,8 +73,8 @@ import Haskoin.Store.Data
     Unspent (..),
     XPubSpec (..),
   )
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (Derived (..), derivedAddrs)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (Derived (..), derivedAddrs)
 import Haskoin.Store.Fleet.CacheSpec (Bed (..), coins, settle, withBed, xpub)
 import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Redis (fleetKeys)

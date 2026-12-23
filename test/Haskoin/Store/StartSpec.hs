@@ -30,12 +30,11 @@
 module Haskoin.Store.StartSpec (spec) where
 
 import Control.Concurrent.Async (link, withAsync)
-import Control.Exception (bracket, finally, try)
+import Control.Exception (SomeException, bracket, finally, throwIO, try)
 import Control.Monad (forM, forM_, forever, unless, void)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as C
-import Data.Bytewise (BigEndian (..))
 import Data.Either (isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isPrefixOf)
@@ -43,8 +42,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime)
 import Data.Vector qualified as V
-import Database.RocksDB (get, put)
-import Database.RocksDB.Query (insert)
 import Haskoin
   ( Address (..),
     BlockHash,
@@ -61,18 +58,14 @@ import Haskoin
 import Haskoin.Bitcoind.Local (Environment (..), Platform (..))
 import Haskoin.Bitcoind.Rpc (NodeKind (..), RpcConfig, call, describeRpcError, rawMethod)
 import Haskoin.Store (Store (..), StoreConfig (..), withStore)
-import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data
   ( BlockData (..),
     PreparationHealth (..),
     PreparePhase (..),
   )
-import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Rocks.Version (currentVersion, storedVersion, versionRefusal)
-import Haskoin.Store.Database.Types (VersionKey (..))
-import Haskoin.Store.Histories (allFamilies)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Version (FoundVersion (..), storeVersion, storedVersion, versionRefusal)
+import Haskoin.Store.Histories (openLayered, stampVersion, startChain)
 import Haskoin.Store.Integration.Backoff (holdsWithin)
 import Haskoin.Store.Integration.Image (bchnImage, coreImage)
 import Haskoin.Store.Integration.Node (quietNetwork)
@@ -123,7 +116,7 @@ import System.Directory
     getModificationTime,
     listDirectory,
   )
-import System.FilePath (takeFileName, (</>))
+import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
 import Test.Hspec
 import Testbed.Address qualified as Process (Address (..))
@@ -156,6 +149,7 @@ everything = do
         it "builds the database of an empty store by the bootstrap, as a store that followed from the genesis block" $
           bootstrapped BitcoinCore
         it "is followed on from a store whose database has data, block by block, however far behind it is" hasData
+        it "builds the database in the folder of a store that wrote no block, and again after each build that stopped" stoppedBuild
         it "refuses a database of an older version untouched, and with --replace-old-database builds it again" $
           olderDatabase
   describe "the user's BitcoinCashNode with its index of coin statistics" $
@@ -267,20 +261,18 @@ startsAtOnce = withDir $ \dir -> withTestLog $ \logger _ ->
       readIORef reports >>= \rs -> [p.phase | p <- rs] `shouldNotContain` [PrepareWaitingForDownload]
       follows logger btcRegTest started
 
--- | A store that followed its node's short chain, stopped while the node
+-- | A store whose database has blocks in its files, stopped while the node
 -- found 150 blocks more: started again, it catches up block by block.
 hasData :: Shared -> IO ()
 hasData (Shared dir rpc) = withTestLog $ \logger _ ->
   withValkey $ \url -> do
     let cfg = (startConfigIn logger dir "has-data" 1) {redisUrl = Just (T.pack url)}
         folder = dir </> "has-data" </> btcRegTest.name
-    -- a block ends the node's initial download: its genesis block alone
-    -- is too old
-    _ <- mine rpc btcRegTest
+    _ <- mineMany rpc btcRegTest 130
     withStart cfg $ \started -> do
       prepareConfig logger started (\_ -> return ()) prepare
       follows logger btcRegTest started
-    databaseState btcRegTest folder `shouldReturn` HasData
+    databaseState folder `shouldReturn` HasData
     tip <- mineMany rpc btcRegTest 150
     withStart cfg $ \started -> do
       reports <- newIORef []
@@ -288,53 +280,93 @@ hasData (Shared dir rpc) = withTestLog $ \logger _ ->
       readIORef reports `shouldReturn` []
       storeOf logger started $ \c -> withStore c (`waitBest` tip)
 
+-- | A store that followed the first blocks of its node and stopped before
+-- it wrote one to its files, so that its folder has no block: once the
+-- node has a chain, the store builds its database by the bootstrap in that
+-- folder.
+--
+-- The build is then stopped at its first step, and that of the next start
+-- at its second, and so on: each start deletes what the last one left, and
+-- builds from nothing, until a build ends.
+stoppedBuild :: Shared -> IO ()
+stoppedBuild (Shared dir rpc) = withTestLog $ \logger _ ->
+  withValkey $ \url -> do
+    let cfg = (startConfigIn logger dir "stopped-build" 1) {redisUrl = Just (T.pack url)}
+        folder = dir </> "stopped-build" </> btcRegTest.name
+        -- a start whose build is stopped at a step, and those after it:
+        -- the step at which the build ended first
+        stoppedAt :: Int -> IO Int
+        stoppedAt n = do
+          seen <- newIORef 0
+          reports <- newIORef []
+          let report r = do
+                modifyIORef' reports (r :)
+                forM_ r.step $ \_ -> modifyIORef' seen (+ 1)
+                k <- readIORef seen
+                if k == n then fail "stopped by the test" else return ()
+          result <- try (withStart cfg $ \started -> prepareConfig logger started report prepare)
+          said <- readIORef reports
+          -- every start but the first says that a build did not end
+          [T.isInfixOf "did not end" <$> r.rebuild | r <- said] `shouldSatisfy` all (== if n == 1 then Nothing else Just True)
+          case result of
+            Right () -> return n
+            Left (e :: SomeException) -> do
+              k <- readIORef seen
+              if k == n then return () else throwIO e
+              databaseState folder `shouldReturn` EmptyDatabase
+              doesFileExist (bootstrapMarker folder) `shouldReturn` True
+              stoppedAt (n + 1)
+    tip <- mineMany rpc btcRegTest 130
+    createDirectoryIfMissing True folder
+    openLayered btcRegTest (folder </> "db") startChain
+    databaseState folder `shouldReturn` EmptyDatabase
+    steps <- stoppedAt 1
+    steps `shouldSatisfy` (> 2)
+    databaseState folder `shouldReturn` HasData
+    doesFileExist (bootstrapMarker folder) `shouldReturn` False
+    withStart cfg $ \started -> storeOf logger started $ \c -> withStore c (`waitBest` tip)
+
 -- | A store whose database a release of an older version wrote: without
 -- @--replace-old-database@ it refuses the database, and no file of it
 -- changes; with it, the store deletes the database and builds it again by
--- the bootstrap, to the node's best block, and says why on each report of
--- the preparation (what @\/health@ serves). The old database is made by a
--- bootstrap of this store, with an older version written over its own and
--- a key that only it has.
+-- the bootstrap, follows the node to its best block, and says why on each
+-- report of the preparation (what @\/health@ serves). The old database is
+-- made by a bootstrap of this store, with an older version written over
+-- its own and a file that only it has.
 olderDatabase :: Shared -> IO ()
 olderDatabase (Shared dir rpc) = withTestLog $ \logger _ ->
   withValkey $ \url -> do
     let cfg = (startConfigIn logger dir "older" 1) {redisUrl = Just (T.pack url)}
         folder = dir </> "older" </> btcRegTest.name
         db = folder </> "db"
-        old = currentVersion - 1
-        oldKey = C.pack "left by the older version"
-        opened :: (DatabaseReader 'BtcRegTest -> IO a) -> IO a
-        opened = withLayeredReader btcRegTest 32 db Nothing Nothing
-    _ <- mine rpc btcRegTest
+        old = storeVersion - 1
+        oldFile = db </> "left-by-the-older-version"
+    _ <- mineMany rpc btcRegTest 130
     withStart cfg $ \started -> prepareConfig logger started (\_ -> return ()) prepare
-    stored <- opened $ \r -> insert r.db VersionKey (BigEndian old) >> put r.db oldKey oldKey >> allFamilies r
+    stampVersion db old
+    writeFile oldFile "old"
     tip <- mineMany rpc btcRegTest 5
     was <- filesOf folder
     withStart cfg $ \started ->
       prepareConfig logger started (\_ -> return ()) prepare `shouldThrow` \(DatabaseRefused why) ->
-        T.pack (versionRefusal False old) == why
-    -- every file as it was, but RocksDB's own log of what it did, LOG,
-    -- which it starts again at each open
-    let kept = filter (not . ("LOG" `isPrefixOf`) . takeFileName . fst)
-    (kept <$> filesOf folder) `shouldReturn` kept was
-    opened allFamilies `shouldReturn` stored
+        T.pack (versionRefusal False (FolderVersion old)) == why
+    filesOf folder `shouldReturn` was
     withStart cfg $ \started -> do
       reports <- newIORef []
       prepareConfig logger started (\r -> modifyIORef' reports (r :)) (\c -> prepare c {replaceOld = True})
       said <- readIORef reports
       map (.phase) said `shouldSatisfy` elem PrepareBootstrap
       map (.rebuild) said `shouldSatisfy` all (maybe False (T.isInfixOf "--replace-old-database"))
-    storedVersion db `shouldReturn` Just currentVersion
-    opened $ \r -> do
-      (chainRead r).getBestBlock `shouldReturn` Just tip
-      get r.db oldKey `shouldReturn` Nothing
-    doesDirectoryExist (replacedFolder folder) `shouldReturn` False
+      storedVersion db `shouldReturn` Just (FolderVersion storeVersion)
+      doesFileExist oldFile `shouldReturn` False
+      doesDirectoryExist (replacedFolder folder) `shouldReturn` False
+      storeOf logger started $ \c -> withStore c (`waitBest` tip)
 
 -- | A store started with no argument in an empty folder, on the user's
 -- node with its index of coin statistics, which finds 130 blocks first
 -- (on top of what the other examples of the shared node left): the
--- bootstrap builds its database to the node's best block, checked by the
--- node. The store then follows the node to its tip, and answers the
+-- bootstrap builds its database to 100 blocks below the node's best block,
+-- checked by the node. The store then follows the node to its tip, and answers the
 -- blocks, the transactions and the address of the miner as a store that
 -- followed the same node from the genesis block does. Neither adds a file
 -- to the node's folder, or changes one of its block files.
@@ -356,14 +388,13 @@ bootstrapped kind (Shared dir rpc) = withTestLog $ \logger _ ->
       map (.phase) said `shouldSatisfy` elem PrepareBootstrap
       -- each step of the bootstrap is told, in the same phase
       [st | r <- said, r.phase == PrepareBootstrap, Just st <- [r.step]] `shouldSatisfy` (not . null)
-      databaseState net started.folder `shouldReturn` HasData
+      databaseState started.folder `shouldReturn` HasData
       doesFileExist (bootstrapMarker started.folder) `shouldReturn` False
       let genesis = (baseConfig net logger (dir </> "genesis-db") genesisUrl) {Manager.follow = Just started.follow}
           miner = T.unpack (addressText net)
-      storeOf logger started $ \c -> withStore c $ \(built :: Store n) -> do
-        best <- Q.getBestBlock built.db
-        height <- traverse (Q.getBlock built.db) best
-        fmap (fmap (\(d :: BlockData n) -> fromIntegral d.height)) height `shouldBe` Just (Just top)
+      openLayered net (started.folder </> "db") $ \db -> do
+        best <- Q.getBestBlock db >>= traverse (Q.getBlock db)
+        fmap (fmap (\d -> fromIntegral d.height)) best `shouldBe` Just (Just (top - 100))
       storeOf logger started $ \c -> serving logger c $ \fromBoot -> serving logger genesis $ \fromGenesis -> do
         waitBest fromBoot.store tip
         waitBest fromGenesis.store tip
@@ -450,7 +481,7 @@ prepareConfig logger started report go = do
           { net,
             folder = started.folder,
             node = started.follow,
-            cached = False,
+            keep = 100,
             ask,
             rpcWait = 1000000,
             replaceOld = False,

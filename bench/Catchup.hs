@@ -9,15 +9,14 @@
 -- as a node writes them ("Haskoin.Store.Integration.BlockWriter"): first
 -- blocks that make COINS coins (2,000,000), then BLOCKS blocks (200) of TXS
 -- transactions (3,000) each. It imports the blocks that make the coins into
--- a database opened with the options of a store (a block cache of 1 GiB,
--- 256 MiB of memtables, a write-ahead log of 1 GiB, a background job for
--- each core), closes it, and then imports the heavy blocks into a copy of
+-- a database opened with the options of a store, whose thread writes the
+-- older blocks to its files beside the imports, closes it, and then imports the heavy blocks into a copy of
 -- it for each run of RUNS, a list of these separated by commas (@f,1@):
 --
--- * @f@: as the follower does, one block a batch, each found and read
+-- * @f@: as the follower does, one block after the other, each found and read
 --   through the watch of the node's files ("Haskoin.Store.Node.Shared"),
 --   which asks the database for the coins that the block spends;
--- * a number @n@: @n@ blocks a batch, each read at the place where it was
+-- * a number @n@: @n@ blocks read, then imported, each read at the place where it was
 --   written and checked as the follower checks it ('checkBytes'), with no
 --   watch.
 --
@@ -35,12 +34,11 @@
 -- about 1.4 MB with 7,500 inputs.
 --
 -- It prints, for each run, the time of the whole and of each stage, a
--- block and a transaction a second, and the bytes that the batches wrote.
+-- block and a transaction a second, and the size of the database.
 -- DIR is where the files and the databases go: a temporary directory
 -- unless given. Run it on the release build.
 module Catchup (catchupBench) where
 
-import BenchStore (quiet)
 import Control.Concurrent (getNumCapabilities)
 import Control.Monad (foldM, forM_, unless, void, when)
 import Data.Bits (shiftR, xor)
@@ -55,14 +53,9 @@ import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.BlockFiles (openNodeReader, readBlockBytes)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
-import Haskoin.Store.Database.Rocks.Logic (importBlockAt, initBest)
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Rocks.Version (checkVersion)
-import Haskoin.Store.Database.Rocks.Writer
-  ( BatchReport (..),
-    BlockTimes (..),
-    runWriterReport,
-  )
+import Haskoin.Store.Database.Folder (storeOptions)
+import Haskoin.Store.Database.Logic (BlockTimes (..), importBlockAt, importBlockTimed, initBest)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter
   ( ChainWriter,
@@ -158,7 +151,7 @@ run plan dir = do
   createDirectory funded
   t3 <- getMonotonicTime
   open funded folder $ \db -> do
-    void (runWriterReport net db quiet initBest)
+    initBest db >>= either (fail . show) return
     forM_ funding $ \w -> importOne db folder w
   t4 <- getMonotonicTime
   size <- directorySize funded
@@ -171,15 +164,12 @@ run plan dir = do
   where
     importOne db folder w = do
       blk <- readAt db folder w
-      void (runWriterReport net db quiet (\wr -> importBlockAt wr blk w.node w.places))
+      importBlockAt db blk w.node w.places >>= either (fail . show) (void . return)
 
--- | Open a database with the options that a store gives it by default
--- ("app/Main.hs": a block cache of 1024 MiB; the rest is fixed), and the
--- node's files for its reads.
+-- | Open a database as a store does, with the node's files for its reads.
 open :: FilePath -> FilePath -> (DatabaseReader 'BtcRegTest -> IO a) -> IO a
 open dir folder f =
-  withLayeredReader net 32 dir (Just (1024 * 1024 * 1024)) Nothing $ \db0 -> do
-    checkVersion (\_ -> return ()) db0
+  withStoreReader net False 32 dir storeOptions Nothing $ \db0 -> do
     reader <- openNodeReader net folder >>= either (fail . show) return
     f db0 {blockFiles = Just reader}
 
@@ -199,9 +189,7 @@ data Sums = Sums
     prefetch :: !Double,
     apply :: !Double,
     write :: !Double,
-    batch :: !Double,
-    operations :: !Int,
-    bytes :: !Int
+    batch :: !Double
   }
 
 -- | Import the heavy blocks into a database, as a run says.
@@ -218,28 +206,23 @@ measure _ dir folder index how measured = open dir folder $ \db -> do
               _ -> fail "the watch did not find a block"
       return (1, fetcher)
     n -> return (read n, \w -> (,w.places) <$> readAt db folder w)
-  sums <- newIORef (Sums 0 0 0 0 0 0 0 0)
+  sums <- newIORef (Sums 0 0 0 0 0 0)
   start <- getMonotonicTime
   forM_ (chunks group measured) $ \ws -> do
     f0 <- getMonotonicTime
     got <- mapM fetcher ws
     f1 <- getMonotonicTime
-    (_, report) <-
-      runWriterReport net db quiet $ \wr ->
-        forM_ (zip ws got) $ \(w, (blk, places)) -> importBlockAt wr blk w.node places
+    forM_ (zip ws got) $ \(w, (blk, places)) -> do
+      (_, t) <- importBlockTimed db blk w.node places >>= either (fail . show) return
+      modifyIORef' sums $ \s ->
+        s
+          { prepare = s.prepare + t.prepare,
+            prefetch = s.prefetch + t.prefetch,
+            apply = s.apply + t.apply,
+            write = s.write + t.write
+          }
     f2 <- getMonotonicTime
-    t <- maybe (fail "no times") return report.block
-    modifyIORef' sums $ \s ->
-      s
-        { fetch = s.fetch + (f1 - f0),
-          prepare = s.prepare + t.prepare,
-          prefetch = s.prefetch + t.prefetch,
-          apply = s.apply + t.apply,
-          write = s.write + t.write,
-          batch = s.batch + (f2 - f1),
-          operations = s.operations + report.operations,
-          bytes = s.bytes + report.bytes
-        }
+    modifyIORef' sums (\s -> s {fetch = s.fetch + (f1 - f0), batch = s.batch + (f2 - f1)})
   end <- getMonotonicTime
   s <- readIORef sums
   let n = length measured
@@ -252,22 +235,18 @@ measure _ dir folder index how measured = open dir folder $ \db -> do
   printf "  %.2f blocks/s, %.0f transactions/s, %.0f inputs/s\n" (rate n whole) (rate txs whole) (rate ins whole)
   printf "  milliseconds a block:\n"
   printf "    %-48s %8.1f\n" (("read, decode and check the block" :: String) <> watchNote how) (ms s.fetch)
-  printf "    %-48s %8.1f\n" ("prepare (serialise, hash, addresses)" :: String) (ms s.prepare)
+  printf "    %-48s %8.1f\n" ("prepare (serialise, hash)" :: String) (ms s.prepare)
   printf "    %-48s %8.1f\n" ("read ahead the spent coins" :: String) (ms s.prefetch)
-  printf "    %-48s %8.1f\n" ("apply the rules" :: String) (ms s.apply)
-  printf "    %-48s %8.1f\n" ("undo record, places, recent copy, checks" :: String) (ms other)
-  printf "    %-48s %8.1f\n" ("encode and write the batch" :: String) (ms s.write)
+  printf "    %-48s %8.1f\n" ("make the step of the block" :: String) (ms s.apply)
+  printf "    %-48s %8.1f\n" ("the rest" :: String) (ms other)
+  printf "    %-48s %8.1f\n" ("put the step on the layer" :: String) (ms s.write)
   printf "    %-48s %8.1f\n" ("whole" :: String) (ms whole)
-  printf
-    "  written: %d keys, %.1f MB a block\n"
-    (s.operations `div` n)
-    (fromIntegral s.bytes / fromIntegral n / 1e6 :: Double)
   size <- directorySize dir
   printf "  database at the end: %.0f MB\n\n" (fromIntegral size / 1e6 :: Double)
   hFlush stdout
   where
-    describe "f" = "the follower's path, one block a batch, through the watch" :: String
-    describe n = n <> " block(s) a batch, read at their places"
+    describe "f" = "the follower's path, one block at a time, through the watch" :: String
+    describe n = n <> " block(s) read at their places at a time"
     watchNote :: String -> String
     watchNote "f" = " (watch)"
     watchNote _ = ""

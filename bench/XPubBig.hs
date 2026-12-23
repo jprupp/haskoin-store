@@ -6,7 +6,7 @@
 -- > haskoin-store-bench xpub-big [--OPTION VALUE ...] +RTS -N8 -A64m
 --
 -- The store answers a request about an xpub at once: it derives the
--- addresses, reads their balances from RocksDB, and keeps one record for
+-- addresses, reads their balances from the database, and keeps one record for
 -- each xpub and block in Valkey ("Haskoin.Store.XPub.Tree", key
 -- @xt…:\<id\>@, 'treeKey'). This measures that for one wallet of 'addresses' used
 -- addresses (65,536 by default) on a made-up chain ("BenchStore"):
@@ -66,7 +66,7 @@ import GHC.Conc (getNumCapabilities, getNumProcessors)
 import Haskoin
 import Haskoin.Store
 import Haskoin.Store.Common (childKey, deriveAddresses, deriveFunction, scanXPubBals)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),
@@ -433,7 +433,7 @@ xpubBigBench args = do
     (fromIntegral (t1 - t0) / 1e9 :: Double)
   withSystemTempDirectory "haskoin-store-xpub-big-" $ \dir ->
     withSecret $ \secret -> withContainer (valkey secret cfg.valkeyMB) $ \pod -> do
-      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet 1024
+      let scfg = storeConfig net (dir </> "db") (Just (redisURL secret.password pod)) quiet
       redis <- connectRedis (redisURL secret.password pod)
       benchStore (dir </> "blocks") scfg $ \store add -> do
         m <- maybe (fail "xpub-big: the store has no fleet member") return store.fleet

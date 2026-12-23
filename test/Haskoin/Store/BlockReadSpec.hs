@@ -51,6 +51,7 @@ import Haskoin.Store.Data
     Transaction,
     toBinfoTxSimple,
   )
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
 import Haskoin.Store.Database.BlockPages
   ( PageFailure (..),
     Reads (..),
@@ -61,6 +62,7 @@ import Haskoin.Store.Database.BlockPages
     blockTxDataPagesWith,
     plainReads,
   )
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled
   ( PoolReads (..),
     chainRead,
@@ -68,9 +70,7 @@ import Haskoin.Store.Database.Query.Pooled
     pooledRead,
     tipBlockTransactions,
   )
-import Haskoin.Store.Database.Rocks.BlockIndex (getBlockFileVal, getRawBlock)
-import Haskoin.Store.Database.Rocks.Query qualified as Q
-import Haskoin.Store.Database.Rocks.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withSnapshotReader)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Histories (mineIn, openLayered, startChainIn)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter)
@@ -112,8 +112,8 @@ spec = sequential $ aroundAll withWorld $ do
       map (length . (.txs)) w.blocks `shouldBe` [1, 2, 3, 2, 251, 3]
     -- a block whose record is not at its place in the block files is made
     -- from its transactions, each read at its own place
-    it "is never served raw without a transaction that its header counts" $ \w -> do
-      let q = pooledRead w.db w.pool
+    it "is never served raw without a transaction that its header counts" $ \w -> withSnapshotReader w.db $ \fixed -> do
+      let q = pooledRead fixed w.pool
           b = last w.blocks
           lost = last b.txs
           scattered = q {getBlockSlices = \_ -> return Nothing}
@@ -135,7 +135,7 @@ spec = sequential $ aroundAll withWorld $ do
     it "are read in pages as the block lists them" $ \w ->
       forM_ [(b, size) | b <- w.blocks, size <- [1, 7, 100, 256, 257, 1000]] $ \(b, size) -> do
         let n = length b.txs
-        pages <- sequence (Q.txIdPages w.db (headIn w b).slot n size)
+        pages <- withSnapshotReader w.db $ \r -> sequence (Q.txIdPages r (headIn w b) size)
         map length pages `shouldBe` map snd (pageSpans size n)
         concat pages `shouldBe` b.txs
         chained <- sequence ((chainRead w.db).getBlockTxIds size (headIn w b))

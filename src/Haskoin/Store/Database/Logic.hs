@@ -29,6 +29,8 @@
 module Haskoin.Store.Database.Logic
   ( importBlock,
     importBlockAt,
+    importBlockTimed,
+    BlockTimes (..),
     initBest,
     takeBack,
     TakenBack (..),
@@ -38,7 +40,7 @@ module Haskoin.Store.Database.Logic
   )
 where
 
-import Control.Exception (throwIO)
+import Control.Exception (evaluate, throwIO)
 import Data.ByteString qualified as B
 import Data.Bytewise (encode)
 import Data.Map.Strict qualified as Map
@@ -62,7 +64,7 @@ import Haskoin.Store.BlockHead (BlockHead (..))
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, isGenesis)
 import Haskoin.Store.Codec (encodeSmall)
 import Haskoin.Store.Common (mainBlockTime)
-import Haskoin.Store.Cores (onAllCores)
+import Haskoin.Store.Cores (onAllCores, stopwatch)
 import Haskoin.Store.Data (BlockData)
 import Haskoin.Store.Database.Blocks qualified as Blocks
 import Haskoin.Store.Database.Chain (Chain (..), LeftBlock (..))
@@ -119,7 +121,34 @@ importBlockAt ::
   BlockNode ->
   BlockFileVal ->
   IO (Either ImportException (BlockData n))
-importBlockAt r b node places = do
+importBlockAt r b node places = fmap fst <$> importBlockTimed r b node places
+
+-- | How long each stage of the import of a block took, in seconds.
+data BlockTimes = BlockTimes
+  { -- | working out what the import needs of the block
+    prepare :: !Double,
+    -- | reading the undo record of the block and finding the outputs that
+    -- it spends
+    prefetch :: !Double,
+    -- | of those, finding the outputs
+    unspentReads :: !Double,
+    -- | making the step of the block, in memory
+    apply :: !Double,
+    -- | putting the step on the layer, and reading the block back
+    write :: !Double
+  }
+  deriving (Eq, Show)
+
+-- | 'importBlockAt', with how long its stages took: for the metrics of the
+-- store.
+importBlockTimed ::
+  (KnownNetwork n) =>
+  DatabaseReader n ->
+  Block n ->
+  BlockNode ->
+  BlockFileVal ->
+  IO (Either ImportException (BlockData n, BlockTimes))
+importBlockTimed r b node places = do
   made <- withHeld folder r.net r.spanBits r.metrics $ \held -> do
     let c = held.chain
         parent = Blocks.newest c.blocks
@@ -127,13 +156,13 @@ importBlockAt r b node places = do
       Nothing | not (isGenesis node) -> return (Left BestBlockNotFound)
       Just p | p.hash /= b.header.prev -> return (Left PrevBlockNotBest)
       _ -> do
-        pb <- prepareBlock r.net b
-        undo <- readUndo
+        (pb, prepare) <- stopwatch (prepareBlock r.net b)
+        (undo, reading) <- stopwatch readUndo
         case undo of
           Left e -> return (Left e)
           Right bytes -> do
-            sources <- findSources c pb
-            subsidy <- subsidyOf c
+            (sources, unspentReads) <- stopwatch (findSources c pb)
+            (subsidy, counting) <- stopwatch (subsidyOf c)
             let first = maybe 0 (\p -> p.first + fromIntegral p.count) parent
                 firstOutput = maybe 0 (\p -> p.firstOutput + fromIntegral p.outputCount) parent
                 inp =
@@ -148,10 +177,16 @@ importBlockAt r b node places = do
                       undo = bytes,
                       source = (`Map.lookup` sources)
                     }
-            return (blockStep inp pb node)
+            (step, apply) <- stopwatch (evaluate (blockStep inp pb node))
+            let times write = BlockTimes {prepare, prefetch = reading + unspentReads + counting, unspentReads, apply, write}
+            return ((,times) <$> step)
   case made of
     Left e -> return (Left e)
-    Right step ->
+    Right (step, times) -> do
+      (done, write) <- stopwatch (put step)
+      return ((,times write) <$> done)
+  where
+    put step =
       pushStep folder step >>= \case
         Left (S.NotNext _ _) -> return (Left PrevBlockNotBest)
         Left (S.Malformed e) -> throwIO (userError ("The step of block " <> hex <> " is malformed: " <> e))
@@ -160,7 +195,6 @@ importBlockAt r b node places = do
             C.getBlock held.chain h >>= \case
               Just bd -> return (Right bd)
               Nothing -> throwIO (userError ("The folder lacks block " <> hex <> " just imported"))
-  where
     folder = writerFolder r
     h = headerHash b.header
     hex = show (blockHashToHex h)
@@ -236,7 +270,7 @@ takeBack r h = do
     Left e -> return (Left (NotToTakeBack e))
     Right (height, best, bhead, txids) -> do
       let parent = StepId {height = height - 1, hash = encodeSmall best.header.prev}
-      rollbackTo folder parent [LeftBlock {hash = h, head = bhead, txids}] >>= \case
+      rollbackTo folder parent [LeftBlock {hash = h, head = bhead, txids, places = BlockFileVal {block = best.block, undo = best.undo}}] >>= \case
         Left e -> return (Left (StepsNotDropped e))
         Right () -> return (Right TakenBack {hash = h, head = bhead})
   where

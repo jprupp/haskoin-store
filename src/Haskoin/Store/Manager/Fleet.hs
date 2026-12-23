@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- The half of the wiring of a store that stays whatever the store takes
--- its blocks from: the RocksDB database, with the places of its blocks in
+-- its blocks from: the folder of the database, with the places of its blocks in
 -- the node's files, and the store as a
 -- member of its fleet in Redis, with the events that the fleet tells the
 -- clients.
@@ -35,17 +35,15 @@ import Data.Bytewise (Serial, decode)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text qualified as T
 import Database.Redis qualified as Redis
-import Haskoin (BlockHash, KnownNetwork, Network)
+import Haskoin (BlockHash, ChainFamily (BitcoinCash), KnownNetwork, Network)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
+import Haskoin.Store.Database.BlockIndex (ModeChanged, settleBlockMode)
+import Haskoin.Store.Database.Folder (FolderOptions (..), storeOptions)
 import Haskoin.Store.Database.Metrics (createDataMetrics)
-import Haskoin.Store.Database.Rocks.BlockIndex (ModeChanged, settleBlockMode)
-import Haskoin.Store.Database.Rocks.Query (checkSlots)
-import Haskoin.Store.Database.Rocks.Reader
-  ( DatabaseReader (..),
-    withLayeredReader,
-  )
-import Haskoin.Store.Database.Rocks.Version (VersionRefused, checkVersion)
+import Haskoin.Store.Database.Query (checkSlots)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withStoreReader)
+import Haskoin.Store.Database.Version (VersionStep (..), storedVersion, versionRefusal, versionStep)
 import Haskoin.Store.Exception (bracket, tryAny)
 import Haskoin.Store.Fleet (Held (..))
 import Haskoin.Store.Fleet.Member
@@ -202,11 +200,13 @@ withFleetEvents _ (Just member) action =
     hash = either (const Nothing) Just . decode
 
 -- | Open the database described by the configuration, check its version
--- ('checkVersion'), check that it names places in the node's folder that
--- this start reads ("Haskoin.Store.Database.Rocks.BlockIndex"), open that
--- folder for reading, and run an action with the reader. A database of
--- another version, or of another folder, is refused before the folder is
--- opened, and is left as it was.
+-- ("Haskoin.Store.Database.Version"), check that it names places in the
+-- node's folder that this start reads
+-- ("Haskoin.Store.Database.BlockIndex"), open that folder for reading, and
+-- run an action with the reader. A database of another version, or of
+-- another folder, is refused before the node's folder is opened, and is
+-- left as it was: one of RocksDB too, which has no manifest, and would
+-- otherwise get one beside its files.
 connectDB ::
   StoreConfig n ->
   SharedFolder ->
@@ -214,26 +214,29 @@ connectDB ::
   IO a
 connectDB cfg files f = do
   stats <- mapM createDataMetrics cfg.stats
-  withLayeredReader
+  versionStep False <$> storedVersion cfg.db >>= \case
+    KeepDatabase -> return ()
+    RefuseDatabase v -> refuse (versionRefusal False v)
+    ReplaceDatabase v -> refuse (versionRefusal False v)
+  withStoreReader
     cfg.net
+    (cfg.net.chain == BitcoinCash)
     cfg.gap
     cfg.db
-    cfg.blockCache
+    FolderOptions {keep = fromIntegral cfg.keep, foldEvery = storeOptions.foldEvery, joinAbove = storeOptions.joinAbove}
     stats
     $ \db0 -> do
       let db = db0 {maxAddrs = cfg.maxAddresses}
-      -- a database of another version is a fault of the start, which the
-      -- program reports in words
-      handle (\(v :: VersionRefused) -> throwIO (StartupError (T.pack (displayException v)))) $
-        checkVersion (logAt LevelInfo (withSource "Database" cfg.logger)) db
-      checkSlots db >>= either (throwIO . StartupError . T.pack) return
+      checkSlots db >>= either refuse return
       withBlockFiles db f
   where
+    -- a fault of the start, which the program reports in words
+    refuse :: String -> IO x
+    refuse = throwIO . StartupError . T.pack
     -- the mode first: a database whose places are of another folder is
-    -- refused before any folder is opened, as a fault of the start that
-    -- the program reports in words
+    -- refused before any folder is opened
     withBlockFiles db g = do
-      handle (\(m :: ModeChanged) -> throwIO (StartupError (T.pack (displayException m)))) $
+      handle (\(m :: ModeChanged) -> refuse (displayException m)) $
         settleBlockMode (logAt LevelInfo (withSource "Database" cfg.logger)) db (blockModeOf files)
       -- read where they are, and never written; the reader keeps each
       -- file open, and the limit of open files must hold them all
@@ -241,4 +244,4 @@ connectDB cfg files f = do
         (openNodeReader cfg.net files.blocks >>= either throwIO return >>= roomChecked)
         closeBlockReader
         (\r -> g db {blockFiles = Just r})
-    roomChecked r = roomForFolder r >>= maybe (pure r) (throwIO . StartupError . T.pack)
+    roomChecked r = roomForFolder r >>= maybe (pure r) refuse
