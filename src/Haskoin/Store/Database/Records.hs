@@ -112,6 +112,7 @@ module Haskoin.Store.Database.Records
     coinKey,
     coinPrefix,
     decodeCoinKey,
+    coinOrder,
 
     -- * Keys of the run @tokens@
     TokensKey (..),
@@ -627,6 +628,14 @@ decodeCoinKey key
   | BS.length key /= 20 = Left ("a key of coins of " <> show (BS.length key) <> " bytes")
   | otherwise = Right (AddressKey (BS.take addressKeySize key), complement (be32At key 12), le32At key 16)
 
+-- | Where the unspent output of a key of @coins@, which must be one that
+-- 'decodeCoinKey' reads, comes among those of all addresses: the newest
+-- first ('Haskoin.Store.Common.unspentKey'), so a smaller number is a newer
+-- output. It is what the key has after the address, and no two addresses
+-- have an output with the same.
+coinOrder :: ByteString -> Word64
+coinOrder key = word64At key addressKeySize
+
 -- | What a key of @tokens@ names. Its first byte is the kind.
 data TokensKey
   = -- | @13@: the tokens of a category at an address
@@ -771,7 +780,9 @@ decodeCoin address = coin
       | otherwise = do
           txid <- decodeTxId (BS.take 32 (BS.drop 8 bytes))
           script <- case own of
-            _ | BS.length bytes > 40 -> Right (BS.drop 40 bytes)
+            -- a copy, so that an output in hand does not keep what was read
+            -- of the file with its row
+            _ | BS.length bytes > 40 -> Right (BS.copy (BS.drop 40 bytes))
             Just script -> Right script
             Nothing -> Left "an unspent output without its script, of an address that has none"
           Right (txid, word64At bytes 0, script)

@@ -62,6 +62,7 @@ module Haskoin.Store.Database.Query
     chainUnspentsPastC,
     unspentsPast,
     unspentPages,
+    unspentsTogether,
     chainCatTxsC,
     chainCatUnspentsC,
 
@@ -259,6 +260,11 @@ unspentsPast r from a skip most = withChain r (\c -> C.unspentsPast c from a ski
 -- | The confirmed unspent outputs of an address in pages.
 unspentPages :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> Address n -> Int -> Int -> Int -> (Unspent n -> a) -> IO (Pages a)
 unspentPages r = C.unspentPages (fixedChain "unspentPages" r)
+
+-- | Confirmed unspent outputs of several addresses, newest first: so many
+-- of each at most, and of those the ones that a function keeps.
+unspentsTogether :: (KnownNetwork n) => DatabaseReader n -> Maybe BlockRef -> [(Address n, Int, Unspent n -> Maybe a)] -> IO [a]
+unspentsTogether r from asked = withChain r (\c -> C.unspentsTogether r.fan c from asked)
 
 -- | The balance of an address in tokens of a category.
 getTokBal :: (KnownNetwork n) => DatabaseReader n -> Address n -> TxHash -> IO (Maybe TokBalVal)
